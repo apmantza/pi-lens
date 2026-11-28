@@ -15,7 +15,8 @@
 		"local-5699 (formal/instance-reaper: PosixQuitStubborn and PosixQuitLedger, TLC 1.7.4 local runs)",
 		"local-5733 (formal/instance-reaper: PosixDescendantHeld, PosixDescendantConfirm and PosixDescendantCrash, TLC 1.7.4 local runs)",
 		"local-5727 (formal/blocker-pending: CarryByServer and MutCarryByServer measured by check-tla-models.mjs in a full local pool)",
-		"local-5782-r3 (formal/adopted-root-trust: ManagerAsBuilt and the three ManagerPreFix configs, TLC 1.7.4 local runs)"
+		"local-5782-r3 (formal/adopted-root-trust: ManagerAsBuilt and the three ManagerPreFix configs, TLC 1.7.4 local runs)",
+		"local-5834 (formal/cascade-delivery/late-write-answer-tlc.txt; measured TLC seconds and states)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -79,6 +80,7 @@
 		"formal/blocker-pending/NoDelta.cfg": 2.4,
 		"formal/blocker-pending/RangeGatedResidual.cfg": 1.4,
 		"formal/cascade-delivery/AsBuilt.cfg": 3.4,
+		"formal/cascade-delivery/LateWriteAnswer.cfg": 0.6,
 		"formal/cascade-delivery/Merged.cfg": 399.1,
 		"formal/cascade-delivery/MergedOutside.cfg": 121.8,
 		"formal/cascade-delivery/MergedPiWrite.cfg": 182,
@@ -87,6 +89,7 @@
 		"formal/cascade-delivery/MutDelta.cfg": 7.9,
 		"formal/cascade-delivery/MutExpiryRead.cfg": 7.3,
 		"formal/cascade-delivery/MutFallbackGate.cfg": 4.6,
+		"formal/cascade-delivery/MutLateWriteAnswer.cfg": 0.6,
 		"formal/cascade-delivery/MutPassiveGate.cfg": 4.3,
 		"formal/cascade-delivery/MutPendingDrop.cfg": 16.7,
 		"formal/cascade-delivery/MutPendingGate.cfg": 23.7,
@@ -1004,6 +1007,7 @@
 		"formal/blocker-pending/NoDelta.cfg": 239,
 		"formal/blocker-pending/RangeGatedResidual.cfg": 310,
 		"formal/cascade-delivery/AsBuilt.cfg": 4601,
+		"formal/cascade-delivery/LateWriteAnswer.cfg": 10,
 		"formal/cascade-delivery/Merged.cfg": 1492946,
 		"formal/cascade-delivery/MergedOutside.cfg": 1374957,
 		"formal/cascade-delivery/MergedPiWrite.cfg": 1664771,
@@ -1012,6 +1016,7 @@
 		"formal/cascade-delivery/MutDelta.cfg": 28694,
 		"formal/cascade-delivery/MutExpiryRead.cfg": 14559,
 		"formal/cascade-delivery/MutFallbackGate.cfg": 4834,
+		"formal/cascade-delivery/MutLateWriteAnswer.cfg": 10,
 		"formal/cascade-delivery/MutPassiveGate.cfg": 4709,
 		"formal/cascade-delivery/MutPendingDrop.cfg": 178845,
 		"formal/cascade-delivery/MutPendingGate.cfg": 178845,

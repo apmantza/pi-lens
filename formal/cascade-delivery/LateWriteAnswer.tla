@@ -21,7 +21,7 @@ Answer(w) == /\ w \in started \ completed
              /\ completed' = completed \cup {w}
              /\ answers' = [answers EXCEPT
                     ![IF SlotOwnership THEN w ELSE current] = TRUE]
-             /\ latestAnswered' = latestAnswered \/ w = current
+             /\ latestAnswered' = (latestAnswered \/ w = current)
              /\ UNCHANGED <<current, started, pending>>
 Settle == /\ current > 0
           /\ pending' = IF answers[current] THEN FALSE ELSE pending

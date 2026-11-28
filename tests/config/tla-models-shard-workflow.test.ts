@@ -509,6 +509,30 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 			.filter((id) => !(id in table.files));
 		expect(unreached).toEqual([]);
 	});
+	// #5834: scheduling costs are measured values, not guessed admissions.
+	// Keep the two new rows tied to the committed TLC output.
+	it("pins the #5834 TLC costs to their recorded measurements", () => {
+		const transcript = readFileSync(
+			join(ROOT, "formal/cascade-delivery/late-write-answer-tlc.txt"),
+			"utf8",
+		);
+		const rows = [
+			...transcript.matchAll(
+				/^MEASURED (formal\/cascade-delivery\/\w+\.cfg): exit=(\d+), seconds=([\d.]+), states=(\d+)$/gm,
+			),
+		];
+		expect(rows.map((row) => row[1])).toEqual([
+			"formal/cascade-delivery/LateWriteAnswer.cfg",
+			"formal/cascade-delivery/MutLateWriteAnswer.cfg",
+		]);
+		const table = JSON.parse(
+			readFileSync(join(ROOT, MODEL_COSTS_FILE), "utf8"),
+		) as { files: Record<string, number>; states: Record<string, number> };
+		for (const row of rows) {
+			expect(table.files[row[1]]).toBe(Number(row[3]));
+			expect(table.states[row[1]]).toBe(Number(row[4]));
+		}
+	});
 });
 
 /**
