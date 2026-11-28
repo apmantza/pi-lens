@@ -48,6 +48,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { realIsPidAlive } from "../../clients/pid-liveness.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { adoptProcessTree } from "../support/kill-guard.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { McpHarness } from "./harness.js";
 
 const STUBBORN_SERVER = fileURLToPath(
@@ -64,7 +65,7 @@ const CRASH_PRELOAD = new URL(
 
 /** How long a server may take to die once its host is gone (a SIGKILL from
  *  the host's exit handler lands in microseconds; the margin is a loaded box). */
-const DEATH_WAIT_MS = 10_000;
+const DEATH_WAIT_MS = scaledTestTimeout(10_000);
 /** How long the next host's start-time reaper may take: it runs fire and
  *  forget after the host's start, and queries `ps` before each kill. */
 const REAP_WAIT_MS = 30_000;
@@ -213,6 +214,52 @@ function registryRowPids(home: string): number[] {
 	}
 }
 
+type WorkerCleanupObservation = {
+	serverSurvives: boolean;
+	workerRowLeft: boolean;
+	firstObserved: "server-exit" | "row-removal" | "deadline";
+};
+
+/**
+ * #5831: the worker's exit can be observed before its registry write removes
+ * the row. Poll both real effects together so a delayed row removal is not
+ * mistaken for a failed cleanup, while a row that never leaves still reds.
+ */
+async function observeWorkerCleanup(
+	home: string,
+	server: number,
+	worker: number,
+	waitMs: number,
+): Promise<WorkerCleanupObservation> {
+	let serverExited = false;
+	let rowRemoved = false;
+	let firstObserved: WorkerCleanupObservation["firstObserved"] | undefined;
+	try {
+		await vi.waitFor(
+			() => {
+				if (!serverExited && !realIsPidAlive(server)) {
+					serverExited = true;
+					firstObserved ??= "server-exit";
+				}
+				if (!rowRemoved && !registryRowPids(home).includes(worker)) {
+					rowRemoved = true;
+					firstObserved ??= "row-removal";
+				}
+				if (!serverExited || !rowRemoved)
+					throw new Error("worker cleanup is still pending");
+			},
+			{ timeout: waitMs, interval: 100 },
+		);
+	} catch {
+		firstObserved ??= "deadline";
+	}
+	return {
+		serverSurvives: !serverExited,
+		workerRowLeft: !rowRemoved,
+		firstObserved: firstObserved ?? "deadline",
+	};
+}
+
 /** The durable `instance-registry-exit-settle-timeout` rows in `latency.log`. */
 function settleTimeoutRows(home: string): unknown[] {
 	let text: string;
@@ -334,10 +381,16 @@ describe.runIf(process.platform === "linux")(
 			const { server, host: worker } = pids as { server: number; host: number };
 			expect(realIsPidAlive(worker)).toBe(false);
 
-			expect({
-				serverSurvives: await survives(server, DEATH_WAIT_MS),
-				workerRowLeft: registryRowPids(ws.home).includes(worker),
-			}).toEqual({ serverSurvives: false, workerRowLeft: false });
+			const cleanup = await observeWorkerCleanup(
+				ws.home,
+				server,
+				worker,
+				DEATH_WAIT_MS,
+			);
+			expect(cleanup).toMatchObject({
+				serverSurvives: false,
+				workerRowLeft: false,
+			});
 		}, 150_000);
 
 		it("exits the fresh worker past a stalled registry write and records the abandoned join", async () => {
