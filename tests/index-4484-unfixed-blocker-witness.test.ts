@@ -671,7 +671,11 @@ async function openSession(
 			return scrub((r?.content ?? []).map((p) => p.text ?? "").join("\n"));
 		},
 		/** Round 4 (P18): a host `write` of another file in the same session. */
-		async writeOther(file: string, content: string): Promise<void> {
+		async writeOther(
+			file: string,
+			content: string,
+			signal?: AbortSignal,
+		): Promise<void> {
 			const other = path.join(tmpDir, file);
 			fs.mkdirSync(path.dirname(other), { recursive: true });
 			fs.writeFileSync(other, content);
@@ -682,7 +686,7 @@ async function openSession(
 					input: { path: other, content },
 					content: [{ type: "text", text: "wrote" }],
 				},
-				ctx(),
+				{ ...ctx(), signal },
 			);
 		},
 		/** #5812 r6: a host `edit` of another file that changed `line` (1-based). */
@@ -4164,5 +4168,56 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 		}
 		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
 		await fixAndDrain(s);
+	}, 120_000);
+	// #5834 premise: real bootstrap demand and pipeline, with cancellation
+	// supplied by the hook context instead of a null-demand module double.
+	it("#5834 keeps the cascade error when an older turn answers after an aborted write", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("late-abort", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await s.endTurn();
+		fs.writeFileSync(neighbour, NEIGHBOUR_BAD);
+		await s.write(TARGET_FIXED + "export const d = 4;\n");
+		expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+		expect(
+			listCascadePendingNeighbors().find((e) => e.filePath === neighbour)
+				?.errorCount,
+		).toBe(1);
+		boundary.lsp.mode = "hold";
+		let inFlight: Promise<void> | undefined;
+		const holding = new Promise<void>((resolve) => {
+			boundary.lsp.onHold = resolve;
+		});
+		try {
+			inFlight = s.writeOther(
+				NEIGHBOUR,
+				NEIGHBOUR_FIXED + "export const e = 5;\n",
+			);
+			await holding;
+			await s.endTurn();
+			const aborted = new AbortController();
+			aborted.abort();
+			const touches = boundary.lsp.touches;
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD, aborted.signal);
+			expect(boundary.lsp.touches).toBe(touches);
+			boundary.lsp.mode = "answer";
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+			await settlePendingRunnerFindingsForTests();
+			await s.endTurn();
+			expect(
+				listCascadePendingNeighbors().find((e) => e.filePath === neighbour)
+					?.errorCount,
+			).toBe(1);
+			expect(await s.commitBlocked()).toBe(true);
+		} finally {
+			boundary.lsp.mode = "answer";
+			boundary.lsp.onHold = undefined;
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+			forgetCascadePendingNeighbor(neighbour);
+		}
 	}, 120_000);
 });

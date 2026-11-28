@@ -1513,6 +1513,7 @@ function publishInlineVerdict(args: {
 	cacheManager: CacheManager;
 	filePath: string;
 	result: PipelineResult;
+	noteCascadeVerdict: (sources: readonly string[]) => void;
 	writeSession: LineageHandle;
 	writeIndex: number;
 	writeOrderTurn: number;
@@ -1529,6 +1530,7 @@ function publishInlineVerdict(args: {
 		cacheManager,
 		filePath,
 		result,
+		noteCascadeVerdict,
 		writeSession,
 		writeIndex,
 		writeOrderTurn,
@@ -1608,8 +1610,7 @@ function publishInlineVerdict(args: {
 		// #5804: an applied run a language server answered for reports whatever
 		// error the file still holds, so it speaks for the file's pending
 		// cascade errors; a run it did not answer for speaks for none.
-		if (inlineVerdictApplied)
-			noteCascadeWrite(filePath, result.verdictSourceIds ?? []);
+		if (inlineVerdictApplied) noteCascadeVerdict(result.verdictSourceIds ?? []);
 		// #5020: this write's clean verdict on `filePath` also speaks for the rows
 		// OTHER files' records hold against it. A chart-wide runner reports
 		// `other-b.yaml` while `deploy-a.yaml` is written, so the row sits in
@@ -1761,7 +1762,11 @@ async function dispatchPipelineAnalysis(args: {
 	ownFileTimeStamp?: boolean;
 	preserveNativeAuthorship?: boolean;
 }): Promise<
-	| { crashed: false; result: PipelineResult }
+	| {
+			crashed: false;
+			result: PipelineResult;
+			noteCascadeVerdict: (sources: readonly string[]) => void;
+	  }
 	| {
 			crashed: true;
 			response: {
@@ -1816,7 +1821,7 @@ async function dispatchPipelineAnalysis(args: {
 	// #5804: the write has no verdict until a run publishes one a language
 	// server answered for, so a crash, timeout or abort leaves the file's
 	// pending cascade errors standing at turn end.
-	noteCascadeWrite(filePath, []);
+	const noteCascadeVerdict = noteCascadeWrite(filePath, []);
 	const pipelinePromise = runPipeline(
 		{
 			signal: deps.signal,
@@ -2167,6 +2172,7 @@ async function dispatchPipelineAnalysis(args: {
 		sessionGeneration.guardedWrite(filePath, () => true) === true
 	) {
 		publishInlineVerdict({
+			noteCascadeVerdict,
 			runtime,
 			cacheManager: deps.cacheManager,
 			filePath,
@@ -2205,7 +2211,7 @@ async function dispatchPipelineAnalysis(args: {
 		}
 	}
 
-	return { crashed: false, result };
+	return { crashed: false, result, noteCascadeVerdict };
 }
 
 /**
@@ -4329,6 +4335,7 @@ export async function handleToolResult(
 					// authorship evidence (the claim above runs with `authored: true`).
 					if (observedDispatchOutcome) {
 						publishInlineVerdict({
+							noteCascadeVerdict: observedDispatchOutcome.noteCascadeVerdict,
 							runtime,
 							cacheManager,
 							filePath: observedPath,
@@ -5089,6 +5096,7 @@ export async function handleToolResult(
 	});
 
 	publishInlineVerdict({
+		noteCascadeVerdict: dispatchOutcome.noteCascadeVerdict,
 		runtime,
 		cacheManager,
 		filePath,

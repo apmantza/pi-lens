@@ -189,6 +189,11 @@
 							"title": "turn_end renders one pending line per server for unconfirmed neighbours, once per turn"
 						}
 					]
+				},
+				"SlotOwnership": {
+					"value": "TRUE",
+					"test": "tests/index-4484-unfixed-blocker-witness.test.ts",
+					"title": "#5834 keeps the cascade error when an older turn answers after an aborted write"
 				}
 			},
 			"notCodeChoice": [
@@ -239,13 +244,18 @@
 			"notCodeChoice": [
 				{
 					"reason": "Owners bounds the two actors whose cut endpoint names can collide; no runtime branch reads this model population.",
-					"constants": ["Owners"]
+					"constants": [
+						"Owners"
+					]
 				}
 			],
 			"deferred": [
 				{
 					"reason": "The real bind and client witnesses in tests/mcp/harness-socket-teardown.test.ts and tests/clients/mcp/ipc.test.ts are conditional on Unix socket support and fixture path room. Their mutation proofs cover both guards, but the live-declaration pin reader intentionally excludes conditional cases.",
-					"constants": ["GuardWorkspaceBind", "GuardClients"]
+					"constants": [
+						"GuardWorkspaceBind",
+						"GuardClients"
+					]
 				}
 			]
 		},

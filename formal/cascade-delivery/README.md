@@ -161,3 +161,11 @@ code.
 ```
 node scripts/check-tla-models.mjs
 ```
+
+`LateWriteAnswer` models #5834's write-owned answer slots separately: two writes,
+answers in either order, and a turn-end settle. `SlotOwnership = FALSE` models
+publishing into the latest path slot and violates `NoLateAnswerRetires` when
+write 1 answers after unanswered write 2. The as-built `TRUE` directs each
+answer into its captured slot and passes. The two-write bound does not model
+server diagnostics, eviction, or session reset; runtime tests cover the latter
+two through the same slot detachment.

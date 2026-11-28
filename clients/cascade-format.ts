@@ -772,9 +772,10 @@ export function forgetCascadePendingNeighbor(
 // #5804: the sources that reached a verdict on each file's last write. A
 // note lives until that file's next write is recorded. Bounded like the
 // record: an evicted note reads as "no answer", which keeps the file's errors.
-const answeredWrites = new BoundedFifoMap<string, readonly string[]>(
-	MAX_PENDING_NEIGHBORS,
-);
+const answeredWrites = new BoundedFifoMap<
+	string,
+	{ sources: readonly string[] }
+>(MAX_PENDING_NEIGHBORS);
 
 /**
  * #5804: note a write of `filePath` with the sources that reached a verdict
@@ -788,16 +789,22 @@ const answeredWrites = new BoundedFifoMap<string, readonly string[]>(
  * agent_settled drain (deferred format and autofix) notes none for each file
  * it rewrites (#5812 r5). A server-initiated workspace edit, the turn-end
  * warnings fix and a co-process bridge write still do not. Consumed by
- * {@link settleCascadePendingAfterWrite}.
+ * {@link settleCascadePendingAfterWrite}. The returned publisher completes
+ * only this write; a later write or session reset detaches its answer slot.
  */
 export function noteCascadeWrite(
 	filePath: string,
 	verdictSourceIds: readonly string[],
-): void {
+): (sources: readonly string[]) => void {
 	const key = normalizeMapKey(filePath);
+	const slot = { sources: [...verdictSourceIds] as readonly string[] };
 	answeredWrites.delete(key);
-	if (verdictSourceIds.length > 0)
-		answeredWrites.set(key, [...verdictSourceIds]);
+	answeredWrites.set(key, slot);
+	// #5834: a later write, eviction or session reset detaches this slot.
+	// Its publisher can finish without restoring an answer for newer bytes.
+	return (sources) => {
+		slot.sources = [...sources];
+	};
 }
 
 /**
@@ -823,7 +830,7 @@ export function settleCascadePendingAfterWrite(
 	at: number,
 ): boolean {
 	const key = normalizeMapKey(filePath);
-	const covered = answeredWrites.get(key) ?? [];
+	const covered = answeredWrites.get(key)?.sources ?? [];
 	forgetCascadePendingNeighbor(filePath, undefined, covered);
 	const entry = pendingNeighbors.get(key);
 	if (!entry)
