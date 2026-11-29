@@ -55,6 +55,10 @@ import {
 } from "./config-resolve.js";
 import { getToolPlan } from "./dispatch/plan.js";
 import { disabledRunnersOf } from "./dispatch/disabled-runners.js";
+import {
+	configuredLintForFile,
+	isUnconfiguredLinter,
+} from "./dispatch/language-lint.js";
 import { getAvailableRunners } from "./dispatch/integration.js";
 import { detectFileKind } from "./file-kinds.js";
 import { getGlobalPiLensDir } from "./file-utils.js";
@@ -67,6 +71,7 @@ import {
 	explainServersForFile,
 	lspConfigOf,
 	newLspConfigProblems,
+	projectLspChoice,
 	registerLSPConfig,
 	type RegisteredLSPConfig,
 	type ServerSelectionReason,
@@ -84,6 +89,19 @@ import {
 } from "./path-utils.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 import { compareOrdinal } from "./string-utils.js";
+import {
+	configuredAutofixOf,
+	type FileLanguagePolicy,
+	LANGUAGE_DOMAINS,
+	type LanguageDomain,
+	type LanguageMatch,
+	languagePointer,
+	languagePolicyForFile,
+	type ProjectChoice,
+	yieldsToProject,
+} from "./language-config.js";
+import { projectFormatterChoice } from "./formatters.js";
+import { projectLintChoice } from "./tool-policy.js";
 import { LENS_TOOL_NAMES, resolveLensToolEnabled } from "./tool-config.js";
 
 /** A tool's on/off switch as a provenance pointer (`/tools/<name>/enabled`). */
@@ -161,6 +179,8 @@ export interface EffectiveServerDecision {
 type ToolSelectionReason =
 	| "selected"
 	| "disabled-by-config"
+	/** A linter the file's `languages.<id>.lint` policy does not list (#195). */
+	| "not-configured-for-language"
 	| "no-project-config"
 	| "not-registered-for-kind"
 	| "no-dispatch-plan";
@@ -177,6 +197,37 @@ interface EffectiveToolDecision {
 	readonly resolvedCwd: string;
 }
 
+/**
+ * The `languages.<id>` policy (#195) that governs a file, when one does.
+ * Absent = every domain takes the default path.
+ */
+export interface EffectiveLanguagePolicyView {
+	/** The governing entry's language key (`typescript`, `zsh`). */
+	readonly key: string;
+	/** `files` (a pattern matched) or `language` (the file's language key). */
+	readonly via: LanguageMatch;
+	/**
+	 * What decided the file's language, for a `language` match: `name`
+	 * (extension or file name).
+	 */
+	readonly languageSource?: string;
+	/** The resolved shell dialect and its evidence, when one decided the key. */
+	readonly dialect?: { readonly dialect: string; readonly source: string };
+	/**
+	 * The domains the entry configures, as the runtime holds them (an
+	 * `lsp.server` that names no registered language server carries
+	 * `unusable: true`). A domain absent here takes the default path.
+	 */
+	readonly domains: Partial<Record<LanguageDomain, unknown>>;
+	/**
+	 * #5840: each domain whose `apply: "unconfigured"` choice stepped aside,
+	 * with the project's own choice and the config file that shows it. That
+	 * domain takes the default path.
+	 */
+	readonly yieldsTo?: Partial<Record<LanguageDomain, ProjectChoice>>;
+	readonly decidedBy?: ProvenanceViewEntry;
+}
+
 /** The per-file half: language, servers, tools. */
 export interface EffectiveFileView {
 	/** Home-relative when the file is under `$HOME`. */
@@ -185,6 +236,8 @@ export interface EffectiveFileView {
 	readonly language?: string;
 	/** The coarse dispatch kind, when `file-kinds.ts` classifies the file. */
 	readonly kind?: string;
+	/** The opt-in `languages.<id>` policy governing this file, if any (#195). */
+	readonly languagePolicy?: EffectiveLanguagePolicyView;
 	readonly servers: readonly EffectiveServerDecision[];
 	readonly tools: readonly EffectiveToolDecision[];
 }
@@ -669,11 +722,128 @@ function toolReason(
 	disabled: boolean,
 	lacksConfig: boolean,
 	kind: ReturnType<typeof detectFileKind>,
+	unconfigured = false,
 ): ToolSelectionReason {
 	if (disabled) return "disabled-by-config";
+	if (unconfigured) return "not-configured-for-language";
 	if (selected && lacksConfig) return "no-project-config";
 	if (selected) return "selected";
 	return kind === undefined ? "no-dispatch-plan" : "not-registered-for-kind";
+}
+
+/** The `lint` domain's provenance for an unconfigured linter, else none. */
+function lintDecidedBy(
+	unconfigured: boolean,
+	match: FileLanguagePolicy | undefined,
+	resolved: Resolved<Record<string, unknown>>,
+	homeDir: string,
+	realHomeDir: string,
+): ProvenanceViewEntry | undefined {
+	return unconfigured
+		? domainProvenance(match, "lint", resolved, homeDir, realHomeDir)
+		: undefined;
+}
+
+/** The provenance of a policy domain (or of the whole entry, `domain` unset). */
+function domainProvenance(
+	match: FileLanguagePolicy | undefined,
+	domain: LanguageDomain | undefined,
+	resolved: Resolved<Record<string, unknown>>,
+	homeDir: string,
+	realHomeDir: string,
+): ProvenanceViewEntry | undefined {
+	if (match === undefined) return undefined;
+	const pointer =
+		domain === undefined
+			? languagePointer(match.policy.key)
+			: languagePointer(match.policy.key, domain);
+	return viewOf(provenanceOfSubtree(resolved, pointer), homeDir, realHomeDir);
+}
+
+/**
+ * The domains that step aside for the project's own choice (#5840), asked
+ * through the same probes the runtime gates use. The autofix domain follows
+ * whichever domain chose its fixers (`configuredAutofixOf`).
+ */
+function yieldsView(
+	match: FileLanguagePolicy,
+	absolute: string,
+	workspaceCwd: string,
+	homeDir: string,
+	realHomeDir: string,
+): Partial<Record<LanguageDomain, ProjectChoice>> | undefined {
+	const { policy } = match;
+	const lint = () => projectLintChoice(absolute);
+	const autofixFrom = configuredAutofixOf(policy)?.from;
+	const found: Partial<Record<LanguageDomain, ProjectChoice | undefined>> = {
+		lsp: yieldsToProject(policy.lsp, () =>
+			projectLspChoice(absolute, policy.parsed.language),
+		),
+		lint: yieldsToProject(policy.lint, lint),
+		format: yieldsToProject(policy.format, () =>
+			projectFormatterChoice(absolute, workspaceCwd),
+		),
+		autofix: yieldsToProject(
+			autofixFrom === "lint" ? policy.lint : policy.autofix,
+			lint,
+		),
+	};
+	const out: Partial<Record<LanguageDomain, ProjectChoice>> = {};
+	for (const domain of LANGUAGE_DOMAINS) {
+		const choice = found[domain];
+		if (choice === undefined) continue;
+		out[domain] = {
+			tool: choice.tool,
+			...(choice.file === undefined
+				? {}
+				: {
+						file: homeRelativeWithRealFallback(
+							choice.file,
+							homeDir,
+							realHomeDir,
+						),
+					}),
+		};
+	}
+	return Object.keys(out).length === 0 ? undefined : out;
+}
+
+/** The governing language policy as the view renders it. */
+function languagePolicyView(
+	match: FileLanguagePolicy | undefined,
+	resolved: Resolved<Record<string, unknown>>,
+	homeDir: string,
+	realHomeDir: string,
+	absolute: string,
+	workspaceCwd: string,
+): EffectiveLanguagePolicyView | undefined {
+	if (match === undefined) return undefined;
+	const { policy, via, language } = match;
+	const domains: Partial<Record<LanguageDomain, unknown>> = {};
+	for (const domain of LANGUAGE_DOMAINS) {
+		const value = policy[domain];
+		if (value !== undefined) domains[domain] = value;
+	}
+	const yieldsTo = yieldsView(
+		match,
+		absolute,
+		workspaceCwd,
+		homeDir,
+		realHomeDir,
+	);
+	return {
+		key: policy.key,
+		via,
+		...(language?.languageSource === undefined
+			? {}
+			: { languageSource: language.languageSource }),
+		...(language?.dialect === undefined ? {} : { dialect: language.dialect }),
+		domains,
+		...(yieldsTo === undefined ? {} : { yieldsTo }),
+		...decidedByOrNothing(
+			domainProvenance(match, undefined, resolved, homeDir, realHomeDir),
+		),
+	};
 }
 
 async function fileView(
@@ -724,11 +894,28 @@ async function fileView(
 		);
 	};
 
+	// The SAME lookup the gates make (`languagePolicyForFile` over the
+	// registered policies), so the entry named here is the one that decided.
+	const policyMatch = languagePolicyForFile(lspConfig.languages, absolute);
+	const languagePolicy = languagePolicyView(
+		policyMatch,
+		resolved,
+		homeDir,
+		realHomeDir,
+		absolute,
+		workspaceCwd,
+	);
+	const decidedByPolicy = (): ProvenanceViewEntry | undefined =>
+		domainProvenance(policyMatch, "lsp", resolved, homeDir, realHomeDir);
+
 	const servers: EffectiveServerDecision[] = explainServersForFile(
 		absolute,
 		lspConfig,
 	).map((entry) => {
 		const spec = redactServerSpec(customServers[entry.server.id]);
+		const policyDecided =
+			entry.reason === "configured-for-language" ||
+			entry.reason === "not-configured-for-language";
 		return {
 			id: entry.server.id,
 			selected: entry.selected,
@@ -737,6 +924,7 @@ async function fileView(
 			...(entry.reason === "disabled-by-config"
 				? decidedByOrNothing(decidedByDeny(entry.server.id))
 				: {}),
+			...(policyDecided ? decidedByOrNothing(decidedByPolicy()) : {}),
 			...(spec === undefined
 				? {}
 				: {
@@ -789,15 +977,34 @@ async function fileView(
 	const wouldRun = new Set(
 		await getAvailableRunners(absolute, { configCwd: runnerCwdOf }),
 	);
+	// The SAME validated policy the dispatcher's context carries
+	// (`configuredLintForFile` over this query's resolution), so a linter named
+	// unconfigured here is the one the dispatch skips.
+	const configuredLint = configuredLintForFile(resolution, absolute).lint;
 	const tools: EffectiveToolDecision[] = ids.map((id) => {
 		const denied = disabledRunners.has(id);
+		const unconfigured = isUnconfiguredLinter(configuredLint, id);
 		const lacksConfig = available.has(id) && !wouldRun.has(id);
 		return {
 			id,
-			selected: available.has(id) && !denied && !lacksConfig,
-			reason: toolReason(available.has(id), denied, lacksConfig, kind),
+			selected: available.has(id) && !denied && !unconfigured && !lacksConfig,
+			reason: toolReason(
+				available.has(id),
+				denied,
+				lacksConfig,
+				kind,
+				unconfigured,
+			),
 			...decidedByOrNothing(
-				viewOf(disabledRunners.get(id)?.decidedBy, homeDir, realHomeDir),
+				denied
+					? viewOf(disabledRunners.get(id)?.decidedBy, homeDir, realHomeDir)
+					: lintDecidedBy(
+							unconfigured,
+							policyMatch,
+							resolved,
+							homeDir,
+							realHomeDir,
+						),
 			),
 			resolvedCwd: homeRelativeWithRealFallback(
 				runnerCwdOf(id),
@@ -811,6 +1018,7 @@ async function fileView(
 		path: homeRelativeWithRealFallback(absolute, homeDir, realHomeDir),
 		...(language === undefined ? {} : { language: language.id }),
 		...(kind === undefined ? {} : { kind }),
+		...(languagePolicy === undefined ? {} : { languagePolicy }),
 		servers,
 		tools,
 	};

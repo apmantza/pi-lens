@@ -626,6 +626,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the merged ast-grep rule directory and sgconfig under the scanner report directory",
 	},
+	"clients/shell-dialect.ts": {
+		sites: 1,
+		cls: "no-write",
+		why: "readRegularFileHead opens with numeric O_RDONLY | O_NONBLOCK flags (#195), read-only; no string flag spells a non-blocking read",
+	},
 	"clients/staged-delta.ts": {
 		sites: 6,
 		cls: "scratch",

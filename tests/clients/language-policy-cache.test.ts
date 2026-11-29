@@ -1,0 +1,79 @@
+/**
+ * The resolved `languages` policy map (#195) cache in
+ * `clients/language-policy-for-file.ts`. Same contract as the formatter's
+ * detection cache (#1603): no filesystem access on a hit; pi's config writes
+ * clear it (`invalidateLanguagePolicyCacheForPath`); session start clears it
+ * (`resetLanguagePolicyCache`); an edit made outside pi waits for the next
+ * session.
+ */
+
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+	_languagePolicyCacheCountsForTests,
+	invalidateLanguagePolicyCacheForPath,
+	languagePolicyForFilePath,
+	resetLanguagePolicyCache,
+} from "../../clients/language-policy-for-file.js";
+import { useLanguageConfigFixture } from "../support/language-config-fixture.js";
+
+const fx = useLanguageConfigFixture("pi-lens-policy-cache-");
+
+const serverFor = (file: string): string | undefined =>
+	languagePolicyForFilePath(file)?.match.policy.lsp?.server;
+
+function python(server: string): unknown {
+	return { languages: { python: { lsp: { server } } } };
+}
+
+describe("language policy cache", () => {
+	// The no-filesystem property of a hit is pinned through the formatter's
+	// real warm path: tests/clients/formatters-signature-warm-path.test.ts
+	// (#1603) mocks node:fs and asserts no existsSync/access/readdir.
+	it("serves a warm read without re-resolving", () => {
+		fx.writeProject(python("python-jedi"));
+		const file = fx.writeFile("a.py", "x = 1\n");
+		expect(serverFor(file)).toBe("python-jedi");
+		expect(serverFor(file)).toBe("python-jedi");
+		expect(_languagePolicyCacheCountsForTests()).toEqual({
+			hits: 1,
+			misses: 1,
+		});
+	});
+
+	it.each([
+		["a project config", () => path.join(fx.projectDir, ".pi-lens.json")],
+		["the global config", () => path.join(fx.globalDir, "config.json")],
+	])("re-resolves after pi writes %s", (_, configPath) => {
+		fx.writeProject(python("python-jedi"));
+		const file = fx.writeFile("a.py", "x = 1\n");
+		expect(serverFor(file)).toBe("python-jedi");
+		fx.writeProject(python("python"));
+		fx.writeGlobal({});
+		invalidateLanguagePolicyCacheForPath(configPath());
+		expect(serverFor(file)).toBe("python");
+		expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+	});
+
+	it("keeps its entries when pi writes a file that is not config", () => {
+		fx.writeProject(python("python-jedi"));
+		const file = fx.writeFile("a.py", "x = 1\n");
+		serverFor(file);
+		invalidateLanguagePolicyCacheForPath(file);
+		serverFor(file);
+		expect(_languagePolicyCacheCountsForTests()).toEqual({
+			hits: 1,
+			misses: 1,
+		});
+	});
+
+	it("reads an edit made outside pi at the next session", () => {
+		fx.writeProject(python("python-jedi"));
+		const file = fx.writeFile("a.py", "x = 1\n");
+		expect(serverFor(file)).toBe("python-jedi");
+		fx.writeProject(python("python"));
+		expect(serverFor(file)).toBe("python-jedi");
+		resetLanguagePolicyCache();
+		expect(serverFor(file)).toBe("python");
+	});
+});

@@ -87,6 +87,7 @@
 		"clients/persistence-worker-exit.test.ts": 1,
 		"clients/project-data-dir-slug.test.ts": 1,
 		"clients/project-snapshot-cross-process.test.ts": 2,
+		"clients/read-regular-file-head-fifo.test.ts": 2,
 		"clients/review-graph.service.test.ts": 7,
 		"clients/ruff-target-version-real.test.ts": 3,
 		"clients/runtime-turn-knip-checkout-root.test.ts": 1,

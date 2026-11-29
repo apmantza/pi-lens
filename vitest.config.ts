@@ -795,6 +795,9 @@ export const wallClockBudgetInclude = [
 	// backtracking against a long non-matching path; the test measures the real
 	// synchronous matcher cost and belongs in the quiet serialized phase.
 	"tests/clients/read-guard-glob-nonbacktracking.test.ts",
+	// #195 review: one real `mkfifo` proves the head read never blocks on a
+	// named pipe (flake-shape admission).
+	"tests/clients/read-regular-file-head-fifo.test.ts",
 	// #4638: the fix passes are measured through the real ruff binary (flake-shape admission).
 	"tests/clients/ruff-target-version-real.test.ts",
 	// #4780 R3 review: the reload-timer case asserts a negative (a cancelled timer

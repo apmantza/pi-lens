@@ -63,6 +63,7 @@ import {
 	isRecordableProjectPath,
 } from "./file-utils.js";
 import { invalidateFormatterCacheForPath } from "./formatters.js";
+import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
 import {
 	deliveredLineEvidence,
@@ -2700,6 +2701,7 @@ export async function handleToolResult(
 	if (filePath) {
 		invalidateProjectIgnoreMatcherForPath(filePath);
 		invalidateFormatterCacheForPath(filePath);
+		invalidateLanguagePolicyCacheForPath(filePath);
 	}
 
 	// Purely diagnostic: tool_call's call-time verdict (computed on ITS OWN
@@ -5004,6 +5006,7 @@ export async function handleToolResult(
 	for (const changedFile of result.changedFiles ?? []) {
 		const resolvedChanged = path.resolve(changedFile);
 		invalidateFormatterCacheForPath(resolvedChanged);
+		invalidateLanguagePolicyCacheForPath(resolvedChanged);
 		if (!nodeFs.existsSync(resolvedChanged)) continue;
 		recordProjectChange({
 			runtime,

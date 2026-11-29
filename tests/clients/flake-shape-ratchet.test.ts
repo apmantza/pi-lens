@@ -1237,6 +1237,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the sibling snapshot writer must be a second real process: the stage sweep keys on its pid, and a second module instance here shares ours",
 	},
+	// #195 review: only a real named pipe shows the head read opens without
+	// blocking; node has no mkfifo, so the test starts one.
+	"real-process-spawn:clients/read-regular-file-head-fifo.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a FIFO with no writer is the defect; a mocked fs cannot show that the open does not block",
+	},
 	// 2026-10-20 (#4638): ruff's own config discovery and target-gated fixes are the
 	// behaviour under test, so the case runs the real binary and its outcome
 	// (fixed/changed) is the witness; it is serialized in the wall-clock lane.

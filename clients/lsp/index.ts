@@ -107,6 +107,7 @@ import {
 	warmAnswerBinding,
 } from "./diagnostic-binding.js";
 import { getServersForFileWithConfig } from "./config.js";
+import { lspLanguageIdForFile } from "./language-id.js";
 import { serverIdsForConfigFile } from "./server-config-files.js";
 import {
 	isLspRequestTimeoutError,
@@ -148,7 +149,6 @@ export type {
 	LSPClientAcquisitionOutcome,
 	SpawnedServer,
 } from "./client-registry.js";
-import { getLanguageId } from "./language.js";
 import {
 	getReverseDepsFromIndex,
 	loadReverseDependencyIndexFromSnapshot,
@@ -4076,7 +4076,7 @@ export class LSPService {
 						client.notify.open(
 							filePath,
 							content,
-							getLanguageId(filePath) ?? "plaintext",
+							lspLanguageIdForFile(filePath),
 							undefined,
 							undefined,
 							undefined,
@@ -4408,7 +4408,7 @@ export class LSPService {
 			undefined,
 			options?.spawnBudgetMs,
 			async (spawned) => {
-				const languageId = getLanguageId(filePath) ?? "plaintext";
+				const languageId = lspLanguageIdForFile(filePath);
 				const sent = await spawned.client.notify.open(
 					filePath,
 					content,
@@ -4758,7 +4758,7 @@ export class LSPService {
 				return { diags: [] };
 			}
 
-			const languageId = getLanguageId(filePath) ?? "plaintext";
+			const languageId = lspLanguageIdForFile(filePath);
 			const silent = options.silent ?? false;
 			// When the same content was already pushed to the LSP within the touch
 			// debounce window, skip the notify — pushing again clears the LSP's
@@ -8765,7 +8765,7 @@ export class LSPService {
 			// wrong languageId here degrades that server's diagnostics until the
 			// next genuine open (#1147 P3-7).
 			const content = await fs.readFile(oldFilePath, "utf-8");
-			const languageId = getLanguageId(oldFilePath) ?? "plaintext";
+			const languageId = lspLanguageIdForFile(oldFilePath);
 			const resyncFailures: RenameNotifyFailure[] = [];
 			// #1621 F1: the resync write is the SAME class of notify as the didClose
 			// it is repairing after — a pipe that is wedged for didClose is wedged
@@ -9753,7 +9753,7 @@ export class LSPService {
 					continue; // processFile's own read will surface the real error.
 				}
 				contentCache.set(filePath, content);
-				const languageId = getLanguageId(filePath) ?? "plaintext";
+				const languageId = lspLanguageIdForFile(filePath);
 				// #615: this pre-open pass had NO bound at all — unlike every other
 				// per-file step in this sweep (`processFile`'s `touchFile` call
 				// below is `withDeadline`-wrapped). `getClientsForFile` can wait on
