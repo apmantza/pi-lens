@@ -64,6 +64,25 @@ function parseShebang(content: string): string | null {
 	return interpreter[1].trim();
 }
 
+/** How many leading bytes a shebang-only read inspects (one line suffices). */
+const SHEBANG_SNIFF_BYTES = 256;
+
+/**
+ * The interpreter NAME a file's shebang names (`python3`, `node`, `zsh`), or
+ * null when the file has none, cannot be read, or is not a regular file. The same pinned parser
+ * dialect resolution uses, exported so a seam classifying any interpreted
+ * file (`clients/language-key.ts`) shares it rather than re-deriving it.
+ * Reads at most {@link SHEBANG_SNIFF_BYTES}.
+ */
+export function readShebangInterpreter(filePath: string): string | null {
+	// Through the safe head read: a FIFO or device named like a script never
+	// blocks the process (#195 review).
+	const head = readRegularFileHead(filePath, SHEBANG_SNIFF_BYTES);
+	if (head === null) return null;
+	// Only the first line can be a shebang.
+	return parseShebang(head.split("\n", 1)[0] ?? "");
+}
+
 function parseShellDirective(content: string): string | null {
 	for (const line of content.split("\n")) {
 		const match = SHELLCHECK_SHELL_OR_EMPTY_REGEXP.exec(line);
