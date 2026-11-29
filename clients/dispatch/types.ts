@@ -505,6 +505,20 @@ export interface RunnerDefinition {
 	 */
 	requiresConfig?: (cwd: string) => boolean;
 	/**
+	 * Why the project's lint policy would make this runner skip the file, or
+	 * `undefined` when it would run. Asked with the same inputs `run()` resolves
+	 * its own cwd from, so `run()` and `effective_config` call one predicate
+	 * (#5830) and a runner that skips through the policy is never reported as
+	 * selected. A runner whose policy skip is only its `requiresConfig` gate
+	 * does not declare it.
+	 */
+	policySkip?: (ctx: {
+		cwd: string;
+		filePath: string;
+		projectRoot?: string;
+		suppressTelemetry?: boolean;
+	}) => RunnerSkipReason | undefined;
+	/**
 	 * #5621: the runner lints `ctx.givenContent` instead of the file's own
 	 * bytes when the context carries it (a seed run over bytes not on disk): its
 	 * tool reads them from stdin under the file's real path, or the runner reads
