@@ -34,7 +34,10 @@ describe("exploreInterleavings", () => {
 		});
 
 		expect(outcome).toEqual({ tapPointCount: 3, executions: 4 });
-		// Baseline (tapIndex: null) + one pass per tap point (0, 1, 2).
+		// Baseline (tapIndex: null, no reset fired) + one pass per tap point
+		// (0, 1, 2). The list ends at the LAST tap point: a loop bound of
+		// `target < tapPointCount - 1` drops it, and a skipped baseline pass
+		// drops the leading null.
 		expect(invariant.mock.calls.map((c) => c[0].tapIndex)).toEqual([
 			null,
 			0,
@@ -53,47 +56,6 @@ describe("exploreInterleavings", () => {
 
 		// Baseline run: no reset. Then one reset each for taps 0..3.
 		expect(resetCallsPerRun).toEqual([0, 1, 1, 1, 1]);
-	});
-
-	it("checks the invariant against the baseline pass with no reset fired", async () => {
-		// Mutation-proof: if the explorer skipped the baseline pass, this would
-		// never see tapIndex === null, or would see it fire a reset.
-		let baselineSawReset = false;
-		const { run, reset } = makePath(2, () => {});
-		let sawBaseline = false;
-
-		await exploreInterleavings({
-			run,
-			reset: () => {
-				reset();
-				if (!sawBaseline) baselineSawReset = true;
-			},
-			invariant: ({ tapIndex }) => {
-				if (tapIndex === null) sawBaseline = true;
-			},
-		});
-
-		expect(sawBaseline).toBe(true);
-		expect(baselineSawReset).toBe(false);
-	});
-
-	it("visits the LAST tap point, not just every point before it", async () => {
-		// The mutation-proof case for "skips await points": a loop bound of
-		// `target < tapPointCount - 1` (an off-by-one that silently drops the
-		// final point) would make this list stop at 1 instead of reaching 2,
-		// and this test would fail.
-		const { run, reset } = makePath(3, () => {});
-		const seenTapIndexes: Array<number | null> = [];
-
-		await exploreInterleavings({
-			run,
-			reset,
-			invariant: ({ tapIndex }) => {
-				seenTapIndexes.push(tapIndex);
-			},
-		});
-
-		expect(seenTapIndexes).toEqual([null, 0, 1, 2]);
 	});
 
 	it("propagates an invariant failure at the exact tap index that violated it", async () => {
