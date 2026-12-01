@@ -80,13 +80,8 @@ function ipv4Prefix(host: string): [number, number] | undefined {
  * `http://127.0.0.1@evil.example/` has the host `evil.example`.
  */
 export function isLocalEndpoint(baseUrl: unknown): boolean {
-	if (typeof baseUrl !== "string") return false;
-	let url: URL;
-	try {
-		url = new URL(baseUrl);
-	} catch {
-		return false;
-	}
+	if (typeof baseUrl !== "string" || !URL.canParse(baseUrl)) return false;
+	const url = new URL(baseUrl);
 	if (url.protocol !== "http:" && url.protocol !== "https:") return false;
 	const host = url.hostname.toLowerCase();
 	if (host === "localhost") return true;
