@@ -244,6 +244,41 @@ describe("languages.<id>.lsp — the configured server", () => {
 		expect(lspLanguageIdForFile(at("functions/myfunc"))).toBe("plaintext");
 	});
 
+	// Recurrence (#5838 r6 G2): `lspLanguageIdForFile` tried the name or
+	// extension id first, so a `files` placement chose the server but the file
+	// still opened as `json` (comments rejected, #4636) or `typescript`;
+	// docs/languages.md promises "a `files` match wins over the file's
+	// extension". The no-placement arms pin the unchanged id (G2a).
+	it("opens a file a `files` entry placed under that language's id, not its extension's", async () => {
+		await configured({
+			languages: {
+				jsonc: { files: ["settings.json"], lint: { enabled: false } },
+				typescriptreact: { files: ["foo.ts"], lint: { enabled: false } },
+			},
+		});
+		fx.writeFile("settings.json", "{}\n");
+		fx.writeFile("other.json", "{}\n");
+		fx.writeFile("foo.ts", "export {};\n");
+		await initLSPConfig(fx.projectDir);
+		expect(lspLanguageIdForFile(at("settings.json"))).toBe("jsonc");
+		expect(lspLanguageIdForFile(at("foo.ts"))).toBe("typescriptreact");
+		// A file the patterns do not match keeps its extension's id (G2a).
+		expect(lspLanguageIdForFile(at("other.json"))).toBe("json");
+		expect(lspLanguageIdForFile(at("a.ts"))).toBe("typescript");
+	});
+
+	it("keeps every extension id when no `files` entry exists (G2a)", async () => {
+		await configured({
+			languages: { python: { lint: { enabled: false } } },
+		});
+		fx.writeFile("settings.json", "{}\n");
+		await initLSPConfig(fx.projectDir);
+		expect(lspLanguageIdForFile(at("settings.json"))).toBe("json");
+		expect(lspLanguageIdForFile(at("a.ts"))).toBe("typescript");
+		expect(lspLanguageIdForFile(at("x.py"))).toBe("python");
+		expect(lspLanguageIdForFile(at(".zshrc"))).toBe("plaintext");
+	});
+
 	it("makes the named server the runtime's primary", async () => {
 		await configured({ languages: { shell: { lsp: { server: "shuck" } } } });
 		await initLSPConfig(fx.projectDir);
