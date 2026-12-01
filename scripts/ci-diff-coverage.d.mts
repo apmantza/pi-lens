@@ -45,6 +45,11 @@ export declare function renderReport(
 	result: DiffCoverageResult,
 	context: { tests: CoverageTests; vitestStatus: number | null },
 ): string[];
+export declare function readAddedRanges(
+	files: string[],
+	refs: { base: string; head: string; cwd?: string },
+	git?: (args: string[], options: Record<string, unknown>) => string,
+): Map<string, ChangedRanges>;
 export declare function run(
 	argv: string[],
 	io?: {

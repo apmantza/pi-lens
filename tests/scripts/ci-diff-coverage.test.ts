@@ -11,6 +11,7 @@ import {
 	formatLineRanges,
 	intersectDiffCoverage,
 	parseArgs,
+	readAddedRanges,
 	renderReport,
 	run,
 	selectCoverageTests,
@@ -212,6 +213,38 @@ describe("intersectDiffCoverage on hand-built shapes", () => {
 				root,
 			}),
 		).toThrow("coverage of clients/a.js is not source-mapped");
+	});
+});
+
+describe("readAddedRanges", () => {
+	// Recurrence: the report reading the diff the way the mutation lane does (a
+	// deletion-only hunk collapsed to the line at the deletion point), or
+	// leaving renamed sources out of the diff filter. git is the process
+	// boundary: the double answers with a `--unified=0` payload and records the
+	// arguments the job would send.
+	it("asks for the three-dot added lines of the named files and drops a deletion-only hunk", () => {
+		let seen: string[] = [];
+		const git = (args: string[]) => {
+			seen = args;
+			return diffOf("clients/a.ts", [
+				"@@ -9,3 +8,0 @@ gone",
+				"@@ -30 +29,2 @@ moved",
+			]);
+		};
+		const ranges = readAddedRanges(
+			["clients/a.ts"],
+			{ base: "HEAD^1", head: "HEAD" },
+			git as never,
+		);
+		expect(ranges.get("clients/a.ts")).toEqual([[29, 30]]);
+		expect(seen).toEqual([
+			"diff",
+			"--unified=0",
+			"--diff-filter=AMR",
+			"HEAD^1...HEAD",
+			"--",
+			"clients/a.ts",
+		]);
 	});
 });
 

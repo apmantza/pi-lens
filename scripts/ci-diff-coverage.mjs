@@ -265,19 +265,25 @@ export function renderReport(result, { tests, vitestStatus }) {
 }
 
 /**
- * The one git call: the head-side added lines of `files`.
+ * The one git call: the head-side added lines of `files`. `AMR`: git detects
+ * renames by default, so a renamed and edited source is an `R` entry.
  *
  * @param {string[]} files
  * @param {{ base: string, head: string, cwd?: string }} refs
+ * @param {typeof gitExecFileSync} [git] the process boundary
  */
-function readAddedRanges(files, { base, head, cwd }) {
+export function readAddedRanges(
+	files,
+	{ base, head, cwd },
+	git = gitExecFileSync,
+) {
 	return parseChangedLineRanges(
-		gitExecFileSync(
+		git(
 			[
 				"diff",
 				"--unified=0",
 				"--diff-filter=AMR",
-				`${base}...${head}`,
+				base + "..." + head,
 				"--",
 				...files,
 			],
