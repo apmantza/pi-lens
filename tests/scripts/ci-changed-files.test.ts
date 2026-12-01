@@ -491,6 +491,10 @@ describe("classifyChangedFiles: trust-boundary blind pass (#5855)", () => {
 		expect(trust([file])).toBe(true);
 	});
 
+	it("matches the area:security label case-insensitively", () => {
+		expect(trust(["docs/a.md"], ["Area:Security"])).toBe(true);
+	});
+
 	// Recurrence: a list entry with invalid grammar, a renamed/deleted seam left
 	// behind as a dead entry, or duplicate entries.
 	it.each(TRUST_BOUNDARY_PATHS)(
@@ -516,9 +520,16 @@ describe("classifyChangedFiles: trust-boundary blind pass (#5855)", () => {
 	it("covers every adopted-root-trust file and project-trust seam module", () => {
 		const coverageMap = JSON.parse(
 			fs.readFileSync(path.join(root, "formal/coverage-map.json"), "utf8"),
-		) as { files?: Record<string, string[]> };
-		const adoptedTrustFiles = Object.entries(coverageMap.files ?? {})
-			.filter(([, families]) => families.includes("adopted-root-trust"))
+		) as { map?: Record<string, string[] | string | { families?: string[] }> };
+		const adoptedTrustFiles = Object.entries(coverageMap.map ?? {})
+			.filter(([, value]) => {
+				const families = Array.isArray(value)
+					? value
+					: (value as { families?: string[] }).families;
+				return (
+					Array.isArray(families) && families.includes("adopted-root-trust")
+				);
+			})
 			.map(([file]) => file);
 		expect(adoptedTrustFiles.length).toBeGreaterThan(0);
 		for (const file of adoptedTrustFiles) {

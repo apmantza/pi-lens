@@ -4,7 +4,6 @@ export declare const HOT_PATH_PATHS: string[];
 export declare const INSTALL_PATHS: string[];
 export declare const TRUST_LABEL: string;
 export declare const TRUST_BOUNDARY_PATHS: string[];
-export declare const KNOWN_TOP_LEVEL_DIRS: string[];
 export declare function classifyChangedFiles(
 	paths: string[],
 	options?: { labels?: readonly string[] },

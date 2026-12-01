@@ -246,14 +246,13 @@ export const TRUST_BOUNDARY_PATHS = [
  * Known top-level repo directories. A path whose first segment sits outside
  * this list is unclassified and fails closed to `trust=true` (#5855).
  */
-export const KNOWN_TOP_LEVEL_DIRS = [
+const KNOWN_TOP_LEVEL_DIRS = [
 	".changelog",
 	".claude",
 	".github",
 	".husky",
 	".vale",
 	".vscode",
-	"bin",
 	"cases",
 	"clients",
 	"config",
@@ -394,7 +393,8 @@ export function classifyChangedFiles(paths, options = {}) {
 	const install = paths.some((path) => matchesPathList(path, INSTALL_PATHS));
 	const labels = Array.isArray(options.labels) ? options.labels : [];
 	const hasSecurityLabel = labels.some(
-		(label) => typeof label === "string" && label.trim() === TRUST_LABEL,
+		(label) =>
+			typeof label === "string" && label.trim().toLowerCase() === TRUST_LABEL,
 	);
 	const hasUnclassifiedPath = paths.some((path) => !isKnownRepoPath(path));
 	const trust =
