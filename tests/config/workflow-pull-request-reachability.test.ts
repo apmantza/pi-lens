@@ -1313,10 +1313,10 @@ describe("workflow files no pull request executes (#3085 gap 1)", () => {
 	);
 
 	// The blind spot as a fixture: the job-level sweep reads clean over a
-	// schedule + workflow_dispatch file (stryker-nightly's shape, never on
+	// schedule + workflow_dispatch file (shuffle-census-nightly's shape, never on
 	// master as of 2026-10-07) while the file-level rule demands evidence.
 	const nightly: WorkflowFile = {
-		path: ".github/workflows/stryker-nightly.yml",
+		path: ".github/workflows/shuffle-census-nightly.yml",
 		text: [
 			"name: nightly",
 			"on:",

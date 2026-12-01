@@ -86,8 +86,7 @@ fence at 20 lines (#5003).
    whose merge with `origin/master` was not tested against the exact-pin
    sweeps is not green — run the sweep on the merge before merging. Apply
    AGENTS.md's one mutation layer (#4005): new-guard proof and demonstrated
-   correctness gaps gate the merge. `ci-verdict` prints no mutation line, and
-   the nightly Stryker report is not a merge input. Every bot review thread
+   correctness gaps gate the merge. `ci-verdict` prints no mutation line. Every bot review thread
    carries its disposition reply and is resolved before the merge.
 5. **Merge.** `gh pr merge <N> --merge` (merge commit, repo convention).
    If "not up to date", `gh api -X PUT .../pulls/<N>/update-branch`, wait for

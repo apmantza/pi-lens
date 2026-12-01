@@ -26,7 +26,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import yaml from "../../clients/deps/js-yaml.js";
 import { gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import { acquireTestLock, getLockPath } from "../../scripts/lib/suite-lock.mjs";
 import { probeReportsDirectory } from "../../scripts/lib/mutation-test-selection.mjs";
@@ -60,7 +59,6 @@ import {
 	MAX_DRY_RUN_SECONDS,
 	mutationLaneExclusion,
 	MutationLaneExclusionError,
-	MUTATION_BUDGET_MINUTES,
 	mutationRangePatterns,
 	parseChangedLineRanges,
 	parseDryRunCost,
@@ -71,7 +69,6 @@ import {
 	TEST_FILE_OVERHEAD_SECONDS,
 	UNKNOWN_TEST_SECONDS,
 } from "../../scripts/lib/stryker-diff.mjs";
-import { coverageGaps } from "../../scripts/stryker-nightly.mjs";
 import { stripSource } from "../support/sweep-kit.js";
 import {
 	buildLineIndex,
@@ -87,21 +84,7 @@ const driver = readFileSync(
 	resolve(import.meta.dirname, "../../scripts/stryker-diff.mjs"),
 	"utf8",
 );
-// #4005: the driver's only scheduled caller is the nightly job; the cap is read
-// from that job, never from the first `timeout-minutes:` in the file.
-const mutationJob = (
-	yaml.load(
-		readFileSync(
-			resolve(
-				import.meta.dirname,
-				"../../.github/workflows/stryker-nightly.yml",
-			),
-			"utf8",
-		),
-	) as { jobs: Record<string, { "timeout-minutes"?: number }> }
-).jobs.mutate;
-
-// lane: the nightly Stryker report -- dry run and mutant runs. That lane mutates the
+// lane: a Stryker diff run -- dry run and mutant runs. That run mutates the
 // driver in place (stryker.config.mjs `inPlace: true`) and every expression of
 // an instrumented file is rewritten to
 // `stryMutAct_<ns>("<id>") ? <mutant> : (stryCov_<ns>("<id>"), <original>)`
@@ -1472,10 +1455,10 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		}
 	}, 60_000);
 	// Recurrence this guards (#4171, run 41295346200, 2026-11-01): the no-launch
-	// report left out filesNoSourceMap and filesNoMutableLines. coverageGaps then
-	// read the compiled-skip file as unevaluated, and nextQueue re-queued it on
-	// every night the sampler found no range that fits.
-	it("carries the compiled-skip lists into the no-launch report, so the skipped file is not re-queued (#4171)", () => {
+	// report left out filesNoSourceMap and filesNoMutableLines, so a consumer of
+	// the report read the compiled-skip file as unevaluated and re-queued it on
+	// every run where the sampler found no range that fits.
+	it("carries the compiled-skip lists into the no-launch report (#4171)", () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1507,7 +1490,6 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					"utf8",
 				),
 			);
-			expect(coverageGaps(report).retry).not.toContain("clients/skipped.ts");
 			expect(report.piLensMutationDiff.filesNoSourceMap).toEqual([
 				"clients/skipped.ts",
 			]);
@@ -2980,18 +2962,6 @@ describe("stryker diff mutation ranges", () => {
 });
 
 describe("stryker diff wall-clock budget", () => {
-	it("bounds the driver strictly below the nightly job cap", () => {
-		// Recurrence: run 36098718085 was cancelled by the runner at
-		// timeout-minutes, so the driver never regained control and its
-		// "no mutants evaluated" message never printed. The driver's own bound
-		// must leave the job room to report it.
-		const cap = Number(mutationJob?.["timeout-minutes"]);
-
-		expect(cap).toBeGreaterThan(0);
-		expect(MUTATION_BUDGET_MINUTES).toBeLessThan(cap);
-		expect(cap - MUTATION_BUDGET_MINUTES).toBeGreaterThanOrEqual(20);
-	});
-
 	it("names the budget as the cause when Stryker is killed at the bound", () => {
 		// Recurrence: "the budget ran out" must not be reported with the same
 		// wording as "the dry run failed", or issue #2991's distinction between
