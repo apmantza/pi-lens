@@ -352,6 +352,32 @@ describe("brief-catalog.mjs CLI", () => {
 		expect(run.stdout).toContain("Full catalog: docs/defect-shapes.md");
 	});
 
+	it("diffs a named --head, not only HEAD", () => {
+		// Pinned SHAs: this PR's docs-only commit, so the case survives later
+		// history (the diff stays the docs commit, 3 files).
+		const docsOnly = runCli(
+			[
+				"--diff",
+				"2befad2c3566c1e6a9c19326be6f3b5c5342e710",
+				"--head",
+				"423d5e484e90a036e51649727535fdcf33293b80",
+				"--json",
+			],
+			REPO_ROOT,
+		);
+		expect(docsOnly.status).toBe(0);
+		const payload = JSON.parse(docsOnly.stdout) as {
+			base: string;
+			head: string;
+			changedFiles: string[];
+			blocks: unknown[];
+		};
+		expect(payload.head).toBe("423d5e484e90a036e51649727535fdcf33293b80");
+		// The docs commit matches no block: the selection is empty, not failed.
+		expect(payload.changedFiles).toHaveLength(3);
+		expect(payload.blocks).toEqual([]);
+	});
+
 	it("answers --json with the same counts", () => {
 		const run = runCli(["--diff", "HEAD", "--json"], REPO_ROOT);
 		expect(run.status).toBe(0);

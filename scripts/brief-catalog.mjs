@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Select the defect-shape catalog entries a diff bites (#5860 item 1).
 //
-//   node scripts/brief-catalog.mjs --diff <base> [--json]
+//   node scripts/brief-catalog.mjs --diff <base> [--head <ref>] [--json]
 //
 // The brief generator injects only the entries a change can reach: the blocks
 // of docs/defect-shapes.md whose `<!-- trigger: {...} -->` line names path
@@ -12,6 +12,8 @@
 // Flags and environment (probe seams, mirroring PI_LENS_AGENTS_PATH):
 //   --diff <base>     the diff's base ref (merge-base diff against HEAD);
 //                     required, and `HEAD` answers the empty diff.
+//   --head <ref>      the diff's far end (default HEAD); a merged PR's brief
+//                     is measured at its merge commit, not at a moved tree.
 //   --json            emit one JSON payload instead of brief text.
 //   PI_LENS_CATALOG_PATH  catalog override (default docs/defect-shapes.md,
 //                     relative to the working directory).
@@ -38,10 +40,13 @@ const usage = (message) => {
 
 const args = process.argv.slice(2);
 let base = null;
+let head = "HEAD";
 let json = false;
 for (let i = 0; i < args.length; i++) {
 	if (args[i] === "--diff")
 		base = args[++i] ?? usage("--diff needs a base ref");
+	else if (args[i] === "--head")
+		head = args[++i] ?? usage("--head needs a ref");
 	else if (args[i] === "--json") json = true;
 	else if (args[i] === "--help") {
 		console.log("usage: node scripts/brief-catalog.mjs --diff <base> [--json]");
@@ -79,7 +84,7 @@ const changedFiles = git([
 	.split("\n")
 	.map((line) => line.trim())
 	.filter(Boolean);
-const addedLines = git(["diff", `${base}...HEAD`, "--unified=0"])
+const addedLines = git(["diff", `${base}...${head}`, "--unified=0"])
 	.split("\n")
 	.filter((line) => line.startsWith("+") && !line.startsWith("+++"))
 	.map((line) => line.slice(1));
@@ -105,6 +110,7 @@ if (json) {
 	console.log(
 		JSON.stringify({
 			base,
+			head,
 			changedFiles,
 			addedLineCount: addedLines.length,
 			catalogPath,
