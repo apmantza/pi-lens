@@ -14,7 +14,7 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
-	RunnerSkipReason,
+	PolicySkipReason,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
@@ -134,7 +134,7 @@ function parseKtlintOutput(
 function ktlintPolicySkip(
 	filePath: string,
 	cwd: string,
-): RunnerSkipReason | undefined {
+): PolicySkipReason | undefined {
 	const policy = getLinterPolicyForCwd(filePath, cwd);
 	return policy && !policy.preferredRunners.includes("ktlint")
 		? "not-preferred"

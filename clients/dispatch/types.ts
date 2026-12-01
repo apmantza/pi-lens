@@ -517,7 +517,7 @@ export interface RunnerDefinition {
 		filePath: string;
 		projectRoot?: string;
 		suppressTelemetry?: boolean;
-	}) => RunnerSkipReason | undefined;
+	}) => PolicySkipReason | undefined;
 	/**
 	 * #5621: the runner lints `ctx.givenContent` instead of the file's own
 	 * bytes when the context carries it (a seed run over bytes not on disk): its
@@ -569,6 +569,15 @@ export const RUNNER_SKIP_REASONS = [
 	"runtime-missing",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
+
+/**
+ * The skip reasons a runner's `policySkip` may return, and the only skip
+ * reasons `effective_config` reports as a tool's `reason` (#5830).
+ */
+export type PolicySkipReason = Extract<
+	RunnerSkipReason,
+	"not-preferred" | "configured-non-biome-linter"
+>;
 
 /**
  * The skip reasons that are a verdict about the file: the runner reached a

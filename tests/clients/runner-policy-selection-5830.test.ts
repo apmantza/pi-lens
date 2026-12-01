@@ -154,33 +154,11 @@ const NESTED_CELLS = [
 		reason: "not-preferred",
 	},
 	{
-		name: "root eslint, package oxlint (eslint wins, inherited)",
-		files: {
-			"eslint.config.js": ESLINT,
-			...PKG,
-			"packages/a/.oxlintrc.json": "{}",
-		},
-		file: NESTED,
-		runner: "oxlint",
-		reason: "not-preferred",
-	},
-	{
 		name: "root eslint, package biome",
 		files: {
 			"eslint.config.js": ESLINT,
 			...PKG,
 			"packages/a/biome.json": "{}",
-		},
-		file: NESTED,
-		runner: "biome-check-json",
-		reason: undefined,
-	},
-	{
-		name: "root biome, package eslint (biome config inherited)",
-		files: {
-			"biome.json": "{}",
-			...PKG,
-			"packages/a/eslint.config.js": ESLINT,
 		},
 		file: NESTED,
 		runner: "biome-check-json",

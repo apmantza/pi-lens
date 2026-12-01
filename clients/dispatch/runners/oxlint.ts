@@ -26,7 +26,7 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
-	RunnerSkipReason,
+	PolicySkipReason,
 } from "../types.js";
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
@@ -109,7 +109,7 @@ async function resolveVitePlusCommand(
 // The lint policy asks at the package the file lives in, never at a config
 // anchor that only moved the spawn (#5541). `run()` and `policySkip` (the one
 // predicate `effective_config` asks, #5830) both end here.
-function oxlintPolicySkip(packageDir: string): RunnerSkipReason | undefined {
+function oxlintPolicySkip(packageDir: string): PolicySkipReason | undefined {
 	return getJstsLintPolicyForCwd(packageDir).preferredRunners.includes("oxlint")
 		? undefined
 		: "not-preferred";

@@ -23,7 +23,7 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
-	RunnerSkipReason,
+	PolicySkipReason,
 } from "../types.js";
 import { faultResult, faultSkip, skipped } from "../types.js";
 
@@ -276,7 +276,7 @@ export async function resolveBiomeFixKinds(
 // runs as the default linter only when no alternative is present. `run()` and
 // `policySkip` (the one predicate `effective_config` asks, #5830) both end
 // here; which of the two linter-config rules should hold is #5829's decision.
-function biomePolicySkip(cwd: string): RunnerSkipReason | undefined {
+function biomePolicySkip(cwd: string): PolicySkipReason | undefined {
 	const policy = getJstsLintPolicyForCwd(cwd);
 	return !policy.hasBiomeConfig && policy.hasExplicitNonBiomeLinter
 		? "configured-non-biome-linter"

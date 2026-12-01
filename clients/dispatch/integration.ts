@@ -64,9 +64,9 @@ import type {
 	DispatchResult,
 	ModifiedRange,
 	PiAgentAPI,
+	PolicySkipReason,
 	RunnerGroup,
 	RunnerResult,
-	RunnerSkipReason,
 } from "./types.js";
 
 export type { DispatchLatencyReport, RunnerLatency };
@@ -4131,8 +4131,8 @@ export async function getAvailableRunners(
 export function getRunnerPolicySkips(
 	filePath: string,
 	ctx: { cwd: string; projectRoot?: string },
-): Map<string, RunnerSkipReason> {
-	const skips = new Map<string, RunnerSkipReason>();
+): Map<string, PolicySkipReason> {
+	const skips = new Map<string, PolicySkipReason>();
 	const kind = detectFileKind(filePath);
 	if (!kind) return skips;
 	const normalizedPath = toPosix(filePath);

@@ -4,4 +4,4 @@ audience: user
 area: tools
 ---
 
-- **`lens_config` no longer reports a runner as selected when the lint policy skips it.** On a project with an ESLint config, oxlint and biome-check-json showed `selected` while dispatch skipped both, and ktlint did the same in a project that formats with ktfmt. `effective_config` and `pilens_health` now ask each runner's own policy gate and name the reason dispatch uses (`not-preferred`, `configured-non-biome-linter`). (refs #5830)
+- **`effective_config` no longer reports a runner as selected when the lint policy skips it.** On a project with an ESLint config, oxlint and biome-check-json showed `selected` while dispatch skipped both, and ktlint did the same in a project that formats with ktfmt. A file's `tools[]` now asks each runner's own policy gate and names the reason dispatch uses (`not-preferred`, `configured-non-biome-linter`). `pilens_health` is unchanged: it reads no per-file view. (refs #5830)

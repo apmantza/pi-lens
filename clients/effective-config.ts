@@ -59,7 +59,7 @@ import {
 	getAvailableRunners,
 	getRunnerPolicySkips,
 } from "./dispatch/integration.js";
-import type { RunnerSkipReason } from "./dispatch/types.js";
+import type { PolicySkipReason } from "./dispatch/types.js";
 import { detectFileKind } from "./file-kinds.js";
 import { getGlobalPiLensDir } from "./file-utils.js";
 import { type LanguageEntry, resolveLanguage } from "./language-registry.js";
@@ -166,7 +166,7 @@ type ToolSelectionReason =
 	| "selected"
 	| "disabled-by-config"
 	| "no-project-config"
-	| RunnerSkipReason
+	| PolicySkipReason
 	| "not-registered-for-kind"
 	| "no-dispatch-plan";
 
@@ -673,7 +673,7 @@ function toolReason(
 	selected: boolean,
 	disabled: boolean,
 	lacksConfig: boolean,
-	policySkip: RunnerSkipReason | undefined,
+	policySkip: PolicySkipReason | undefined,
 	kind: ReturnType<typeof detectFileKind>,
 ): ToolSelectionReason {
 	if (disabled) return "disabled-by-config";
