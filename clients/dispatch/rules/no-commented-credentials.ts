@@ -37,7 +37,7 @@ export const commentedCredentialsRule: FactRule = {
 	appliesTo(ctx) {
 		return (
 			(isTypeScriptFile(ctx.filePath) ||
-				/\.(py|go|rb|ya?ml|json|env)$/.test(ctx.filePath)) &&
+				/\.(py|go|rb|ya?ml|json|env)$/i.test(ctx.filePath)) &&
 			!isCredentialsExempt(ctx.filePath)
 		);
 	},
