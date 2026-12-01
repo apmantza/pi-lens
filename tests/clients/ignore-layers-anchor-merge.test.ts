@@ -449,6 +449,19 @@ describe("the merged `ignore` list (#5871)", () => {
 		expect(verdict("in.ts")).toBe(true);
 	});
 
+	// Recurrence (#5880 r2): a sweep that compares the chain wrongly reads every
+	// window as a change and rebuilds the matcher each cadence, dropping its
+	// verdict memo (and `getModuleSourceFiles`, which keys on matcher identity).
+	it("an unchanged chain keeps the same matcher across the cadence window", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["in.ts"] });
+		const session = path.join(tmpDir, "a/b");
+		const first = getProjectIgnoreMatcher(session);
+		vi.advanceTimersByTime(PROJECT_IGNORE_FRESHNESS_CADENCE_MS + 1);
+		expect(getProjectIgnoreMatcher(session)).toBe(first);
+	});
+
 	it("an edit to a farther layered file reaches the cached matcher", () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const outer = path.join(tmpDir, "a/.pi-lens.json");
