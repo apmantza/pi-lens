@@ -523,6 +523,102 @@ describe("brief-catalog.mjs CLI", () => {
 		).toBe(1);
 	});
 
+	// Class: a git output reader that assumes the default porcelain (colour
+	// off, unquoted paths, no `+++` content). Each case builds a one-block
+	// catalog and a small repo whose diff the default reader mishandles.
+	const smallRepos: string[] = [];
+	afterAll(() => {
+		for (const dir of smallRepos)
+			fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	/** A repo with one base commit and one commit adding `files`. */
+	function smallRepo(
+		files: Record<string, string>,
+		config: [string, string][] = [],
+	): { dir: string; baseSha: string } {
+		const dir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-brief-catalog-small-"),
+		);
+		smallRepos.push(dir);
+		for (const args of [
+			["init", "-q"],
+			["config", "user.email", "t@t.t"],
+			["config", "user.name", "t"],
+			...config.map(([key, value]) => ["config", key, value]),
+			["commit", "--allow-empty", "-m", "base"],
+		])
+			git(args, dir);
+		const baseSha = git(["rev-parse", "HEAD"], dir).trim();
+		for (const [name, content] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+			fs.writeFileSync(path.join(dir, name), content);
+			git(["add", "--", name], dir);
+		}
+		git(["commit", "-q", "-m", "change"], dir);
+		return { dir, baseSha };
+	}
+
+	/** Reasons the one-block `trigger` is selected for the repo's diff. */
+	function reasonsFor(
+		repo: { dir: string; baseSha: string },
+		trigger: string,
+	): { reasons: string[]; files: string[]; addedLineCount: number } {
+		const catalog = `<important if="x">\n<!-- trigger: ${trigger} -->\n\n1. **Only shape:** x.\n\n</important>\n`;
+		const run = runCli(["--diff", repo.baseSha, "--json"], repo.dir, {
+			PI_LENS_CATALOG_PATH: writeFixture("small-catalog", catalog),
+			PI_LENS_AGENTS_PATH: writeFixture("small-agents", FIXTURE_AGENTS),
+		});
+		expect(run.status).toBe(0);
+		const payload = JSON.parse(run.stdout) as {
+			changedFiles: string[];
+			addedLineCount: number;
+			blocks: { reason: string }[];
+		};
+		return {
+			reasons: payload.blocks.map((row) => row.reason),
+			files: payload.changedFiles,
+			addedLineCount: payload.addedLineCount,
+		};
+	}
+
+	it("selects the diff axis when color.diff=always colours every added line (#5860)", () => {
+		// Recurrence this prevents: `git diff` honours the host's colour config
+		// even when piped, so every added line began with an escape byte, no
+		// line started with `+`, and the diff axis selected nothing at exit 0.
+		const repo = smallRepo({ "src/a.ts": "makeWidget(1);\n" }, [
+			["color.diff", "always"],
+		]);
+		const got = reasonsFor(repo, '{"diff": "makeWidget\\\\("}');
+		expect(got.addedLineCount).toBe(1);
+		expect(got.reasons).toEqual(["diff"]);
+	});
+
+	it("selects an exact path trigger for a non-ASCII changed path (#5860)", () => {
+		// Recurrence this prevents: without `-z`, git quotes `clients/café.ts` as
+		// `"clients/caf\\303\\251.ts"`, so an exact path trigger never matched it.
+		const repo = smallRepo({ "clients/café.ts": "export {};\n" });
+		const got = reasonsFor(repo, '{"paths": ["clients/café.ts"]}');
+		expect(got.files).toEqual(["clients/café.ts"]);
+		expect(got.reasons).toEqual(["paths"]);
+	});
+
+	it("keeps an added line that begins with ++ but not a file header (#5860)", () => {
+		// Recurrence this prevents: dropping every line that starts with `+++`
+		// also dropped the added line `++counter;` (patch line `+++counter;`).
+		// The second file's real `+++ b/` header must still stay out: its path
+		// holds the needle, and the diff regex is anchored to the line start.
+		const repo = smallRepo({
+			"src/a.ts": "++counter;\n",
+			"src/needle-b.ts": "plain\n",
+		});
+		const got = reasonsFor(repo, '{"diff": "^\\\\+\\\\+counter"}');
+		expect(got.addedLineCount).toBe(2);
+		expect(got.reasons).toEqual(["diff"]);
+		const header = reasonsFor(repo, '{"diff": "needle-b"}');
+		expect(header.reasons).toEqual([]);
+	});
+
 	it("answers --json with the same counts", () => {
 		const run = runCli(["--diff", "HEAD", "--json"], REPO_ROOT);
 		expect(run.status).toBe(0);
