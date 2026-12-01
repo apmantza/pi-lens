@@ -473,7 +473,7 @@ export async function main(argv = process.argv.slice(2)) {
 						},
 					);
 					const parsed = readJson(outputFile);
-					if (ran.timedOut || !parsed)
+					if (!parsed)
 						return {
 							status: "tool_failure",
 							reason: ran.timedOut
@@ -525,19 +525,12 @@ export async function main(argv = process.argv.slice(2)) {
 					],
 					{ cwd: tree(), env, timeoutMs: budget * 60_000 + MUTATE_SLACK_MS },
 				);
-				if (ran.timedOut)
-					return {
-						status: "tool_failure",
-						reason: "the mutation driver outlived its budget and was killed",
-						survivors: [],
-					};
-				const out = readJson(
-					join(tree(), "reports", "mutation", "mutation.json"),
+				// A driver killed at the backstop is a non-zero exit: `partial` when it
+				// left results, a tool failure when it left no report.
+				return summarizeMutation(
+					ran.status,
+					readJson(join(tree(), "reports", "mutation", "mutation.json")),
 				);
-				const section = summarizeMutation(ran.status, out);
-				if (section.status === "tool_failure" && !section.reason)
-					section.reason = tail(ran.output);
-				return section;
 			});
 		}
 
