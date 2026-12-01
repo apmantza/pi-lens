@@ -661,19 +661,21 @@ describe("TRUST_BOUNDARY_PATHS census (#5855 F1)", () => {
 	);
 
 	// Recurrence: an enumerated gate misses the next spelling (AGENTS.md shape
-	// 48). Each plant is a form the census author did not write a row for.
+	// 48). Each plant is a form the census author did not write a row for. The
+	// import plants spell the specifier without an extension so the path-literal
+	// arm cannot satisfy them: each reds only when the import arm is neutered.
 	it.each([
 		[
 			"an alias of an export",
-			'import { getProjectTrustState as t } from "../project-trust.js";',
+			'import { getProjectTrustState as t } from "../project-trust";',
 			true,
 		],
 		[
 			"a dynamic import of the module",
-			'const m = await import("../project-trust.js");',
+			'const m = await import("../project-trust");',
 			true,
 		],
-		["a re-export", 'export * from "../project-trust.js";', true],
+		["a re-export", 'export * from "../project-trust";', true],
 		[
 			"a path literal reached through another binding",
 			'const n = "project-trust.js";\nconst p = path.join(dir, "project-trust.js");',
