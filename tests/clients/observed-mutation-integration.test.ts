@@ -38,6 +38,11 @@ import {
 	shouldArmObservationForTool,
 } from "../../clients/mutation-attribution.js";
 import { PI_LENS_TOOL_NAMES } from "../../clients/tool-config.js";
+import {
+	_languagePolicyCacheCountsForTests,
+	_resetLanguagePolicyCacheForTests,
+	languagePolicyForFilePath,
+} from "../../clients/language-policy-for-file.js";
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import {
 	armObservedMutation,
@@ -3149,5 +3154,58 @@ describe("#5812 F2: a write that never dispatches voids the file's earlier answe
 				expect(heldErrorCount()).toBe(1);
 			},
 		);
+	});
+});
+
+describe("#195 review: a bulk rewrite of a config file clears the language policy cache", () => {
+	it("re-reads languages after a tool rewrites .pi-lens.json through the mutation bridge", async () => {
+		const env = setupTestEnvironment("pi-lens-195-bulk-config-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const config = path.join(env.tmpDir, ".pi-lens.json");
+			fs.writeFileSync(config, JSON.stringify({ languages: {} }));
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export {};\n");
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			_resetLanguagePolicyCacheForTests();
+			languagePolicyForFilePath(file);
+			languagePolicyForFilePath(file);
+			expect(_languagePolicyCacheCountsForTests()).toEqual({
+				hits: 1,
+				misses: 1,
+			});
+
+			// The tool names no file; the bridge recorded the config it rewrote.
+			fs.writeFileSync(
+				config,
+				JSON.stringify({
+					languages: { typescript: { format: { enabled: false } } },
+				}),
+			);
+			runtime.noteCallWrite("call-195-bulk", config);
+			await handleToolResult(
+				toolResultDeps({
+					event: {
+						toolName: "ast_grep_replace",
+						toolCallId: "call-195-bulk",
+						input: { pattern: "a", rewrite: "b", lang: "json" },
+						content: [{ type: "text", text: "replaced" }],
+					},
+					runtime,
+					cacheManager,
+				}),
+			);
+
+			expect(languagePolicyForFilePath(file)?.match.policy.key).toBe(
+				"typescript",
+			);
+			expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+		} finally {
+			_resetLanguagePolicyCacheForTests();
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
 	});
 });

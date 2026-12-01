@@ -1900,6 +1900,10 @@ export function getLinterPolicyForCwd(
 	const policy = getLinterPolicyForFile(filePath, context);
 	if (policy && selected !== undefined) {
 		policy.preferredRunners = explicitPreferred(policy.runnerNames, selected);
+		// The record names a runner the replaced preference still runs.
+		const [first] = policy.preferredRunners;
+		if (first === undefined) delete policy.defaultRunner;
+		else policy.defaultRunner = first;
 	}
 	if (policy) {
 		const conventions = getCachedProjectConventions(cwd);
@@ -1961,6 +1965,17 @@ export function projectLintChoice(filePath: string): ProjectChoice | undefined {
 	const runners = getLinterPolicyForFile(filePath)?.runnerNames ?? [];
 	const start = dirname(resolve(filePath));
 	for (const runner of runners) {
+		// ktlint has no config file of its own: a project chooses it through
+		// Spotless or the ktlint Gradle plugin, the detectors pi-lens already
+		// uses for it (#195 review).
+		if (runner === "ktlint") {
+			if (
+				hasKtlintConfig(start) ||
+				hasGradleKtlintPlugin(start).kind === "owned"
+			)
+				return { tool: runner };
+			continue;
+		}
 		const tool = LINT_RUNNER_CONFIGS.get(runner);
 		if (tool === undefined) continue;
 		const hit = findToolConfig(tool, start);

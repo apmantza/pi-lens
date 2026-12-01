@@ -379,6 +379,28 @@ describe("languages.<id>.lsp — validation", () => {
 			).toBe(true);
 	});
 
+	it("reports a field named like a built-in method instead of throwing", async () => {
+		await configured({ languages: { python: { toString: {} } } });
+		expect(
+			fx.notified.some((m) =>
+				m.includes("languages.python.toString is not a known setting"),
+			),
+		).toBe(true);
+	});
+
+	it("leaves an auxiliary named as the server to its own matching", async () => {
+		const config = await configured({
+			languages: { shell: { lsp: { server: "typos" } } },
+		});
+		const { dir, config: base } = await control();
+		expect(reasonOf(at("plain.sh"), config, "typos")).toBe(
+			reasonOf(path.join(dir, "plain.sh"), base, "typos"),
+		);
+		expect(reasonOf(at("plain.sh"), config, "typos")).not.toBe(
+			"configured-for-language",
+		);
+	});
+
 	it("drops an unknown language key, including a dispatch kind", async () => {
 		const config = await configured({
 			languages: { jsts: { lsp: { server: "deno" } } },
@@ -448,6 +470,20 @@ describe("languages — effective_config", () => {
 			/pyrightconfig\.json$/,
 		);
 		expect(file.languagePolicy?.yieldsTo?.format).toBeUndefined();
+	});
+
+	it("credits a custom server's selection to the policy, not its definition", async () => {
+		fx.writeGlobal({
+			lsp: {
+				servers: {
+					myzsh: { name: "My zsh", command: "/bin/echo", extensions: [".zsh"] },
+				},
+			},
+		});
+		await configured({ languages: { zsh: { lsp: { server: "myzsh" } } } });
+		const myzsh = (await viewOf("a.zsh")).servers.find((s) => s.id === "myzsh");
+		expect(myzsh?.reason).toBe("configured-for-language");
+		expect(myzsh?.decidedBy?.tier).toBe("project");
 	});
 
 	it("renders no policy for a file the config does not govern", async () => {

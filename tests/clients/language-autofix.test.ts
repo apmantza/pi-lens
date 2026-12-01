@@ -7,6 +7,8 @@
  * that turns fixing off, and the global switch that a policy cannot override.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runAutofix } from "../../clients/pipeline.js";
 import { getAutofixPolicyForFile } from "../../clients/tool-policy.js";
@@ -26,12 +28,18 @@ function preferred(
 
 describe("languages.<id>.autofix — the owner", () => {
 	it("leaves the default policy alone with no policy, or a policy that chooses neither lint nor autofix", () => {
-		const ts = file("a.ts", "export {};\n");
-		const before = getAutofixPolicyForFile(ts, { hasEslintConfig: true });
+		// Each answer is read cold: the format-only entry is on disk before its
+		// project's first read, and the control is a separate folder.
 		writeProject({ languages: { typescript: { format: { enabled: false } } } });
-		expect(getAutofixPolicyForFile(ts, { hasEslintConfig: true })).toEqual(
-			before,
-		);
+		const governed = file("a.ts", "export {};\n");
+		const controlDir = path.join(fx.home, "control");
+		fs.mkdirSync(controlDir, { recursive: true });
+		const control = path.join(controlDir, "a.ts");
+		fs.writeFileSync(control, "export {};\n");
+		const before = getAutofixPolicyForFile(control, { hasEslintConfig: true });
+		expect(
+			getAutofixPolicyForFile(governed, { hasEslintConfig: true }),
+		).toEqual(before);
 		expect(before?.preferredTools).toEqual(["eslint"]);
 	});
 

@@ -93,6 +93,7 @@ import {
 	configuredLintFor,
 	continuesPastSuccess,
 	endsLintFallback,
+	endsLintFallbackWhenDeferred,
 	isUnconfiguredLinter,
 	NOT_CONFIGURED_FOR_LANGUAGE_SKIP_REASON,
 	orderLintFallback,
@@ -1504,6 +1505,11 @@ async function runGroup(
 					...(coalesced && { coalesced: true }),
 				},
 			});
+			if (
+				group.mode === "fallback" &&
+				endsLintFallbackWhenDeferred(ctx.configuredLint, runner.id)
+			)
+				break;
 			continue;
 		}
 

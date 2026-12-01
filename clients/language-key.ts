@@ -114,8 +114,11 @@ function shellDialect(filePath: string): ResolvedDialect | undefined {
 	if (resolved.shebang !== null)
 		return { dialect: resolved.dialect, source: "shebang" };
 	const ext = extname(filePath).toLowerCase();
-	if (SHELL_DIALECT_EXTENSIONS.has(ext))
-		return { dialect: resolved.dialect, source: "extension" };
+	// The extension's own dialect: the resolver's bash default for an
+	// unreadable `.zsh` is not extension evidence (#195 review).
+	const byExtension = SHELL_DIALECT_EXTENSIONS.get(ext);
+	if (byExtension !== undefined)
+		return { dialect: byExtension, source: "extension" };
 	// `.sh` with no shebang or directive: the resolver's bash default is
 	// upstream's own answer for it, so it is stated as such.
 	if (ext === ".sh") return { dialect: resolved.dialect, source: "default" };

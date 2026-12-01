@@ -7,6 +7,7 @@
  * session.
  */
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -30,6 +31,19 @@ describe("language policy cache", () => {
 	// The no-filesystem property of a hit is pinned through the formatter's
 	// real warm path: tests/clients/formatters-signature-warm-path.test.ts
 	// (#1603) mocks node:fs and asserts no existsSync/access/readdir.
+	it("keys one entry per directory, however a path spells it", () => {
+		fx.writeProject(python("python-jedi"));
+		const file = fx.writeFile("a.py", "x = 1\n");
+		const link = path.join(fx.home, "linked-project");
+		fs.symlinkSync(fx.projectDir, link, "dir");
+		expect(serverFor(file)).toBe("python-jedi");
+		expect(serverFor(path.join(link, "a.py"))).toBe("python-jedi");
+		expect(_languagePolicyCacheCountsForTests()).toEqual({
+			hits: 1,
+			misses: 1,
+		});
+	});
+
 	it("serves a warm read without re-resolving", () => {
 		fx.writeProject(python("python-jedi"));
 		const file = fx.writeFile("a.py", "x = 1\n");

@@ -294,7 +294,8 @@ function unknownFieldRecords(
 			),
 		);
 	for (const [field, value] of Object.entries(body)) {
-		if (!(field in KNOWN_FIELDS)) {
+		// Own properties only: `toString` is an unknown field, not a method.
+		if (!Object.hasOwn(KNOWN_FIELDS, field)) {
 			unknown(languagePointer(key, field), boundedKeyLabel(field));
 			continue;
 		}
@@ -561,9 +562,8 @@ export function languagePolicyForFile(
 
 /**
  * The `lsp` choice for `filePath`: `[server]`, `[]` for `enabled: false`
- * (which wins over a merged-in `server`), or undefined for the default path.
- * An unusable server needs no branch: it matches no registered server, so
- * none attaches.
+ * (which wins over a merged-in `server`), `[]` for an unusable server, or
+ * undefined for the default path.
  */
 export function configuredLspServers(
 	config: LanguageConfig | undefined,
@@ -575,7 +575,10 @@ export function configuredLspServers(
 	const lsp = match?.policy.lsp;
 	if (!match || !lsp) return undefined;
 	if (lsp.enabled === false) return { ids: [], match };
-	if (lsp.server !== undefined) return { ids: [lsp.server], match };
+	// An unusable server (unknown, auxiliary, or refused) names nothing: the
+	// language gets no primary, and an auxiliary keeps its own matching.
+	if (lsp.server !== undefined)
+		return { ids: lsp.unusable ? [] : [lsp.server], match };
 	return undefined;
 }
 

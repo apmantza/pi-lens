@@ -20,7 +20,12 @@ import {
 	dispatchForFile,
 	RunnerRegistry,
 } from "../../../clients/dispatch/dispatcher.js";
+import {
+	observeRunnerLatency,
+	resetObservedRunnerLatency,
+} from "../../../clients/dispatch/collect-later-tier.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
+import { resetPendingRunnerFindings } from "../../../clients/dispatch/pending-runner-findings.js";
 import {
 	registerRunnerId,
 	resetRunnerIdentityForTests,
@@ -133,6 +138,20 @@ function contextFor(file = "a.ts", facts = new FactStore()) {
 		{ getFlag: () => false },
 		facts,
 		false,
+	);
+}
+
+/** A post-write dispatch: the only kind that defers a slow runner. */
+function postWriteContext(file = "a.ts") {
+	return createDispatchContext(
+		path.join(fx.projectDir, file),
+		fx.projectDir,
+		{ getFlag: () => false },
+		new FactStore(),
+		false,
+		[{ start: 1, end: 1 }],
+		fx.projectDir,
+		1,
 	);
 }
 
@@ -360,6 +379,52 @@ describe("languages.<id>.lint — dispatch", () => {
 		expect(broke.runs("eslint")).toBe(1);
 	});
 
+	it("mode fallback: stops at a listed linter deferred to turn end", async () => {
+		writeProject({
+			languages: {
+				typescript: { lint: { tools: ["oxlint", "eslint"], mode: "fallback" } },
+			},
+		});
+		writeFile("a.ts", "export {};\n");
+		observeRunnerLatency({
+			projectRoot: fx.projectDir,
+			runnerId: "oxlint",
+			durationMs: 60_000,
+		});
+		try {
+			const { registry, runs } = jstsRegistry();
+			const result = await dispatchForFile(
+				postWriteContext(),
+				SPLIT_LINT_GROUPS,
+				registry,
+			);
+			expect(result.inconclusiveSources?.collectLaterRunnerIds).toEqual([
+				"oxlint",
+			]);
+			expect(runs("eslint")).toBe(0);
+		} finally {
+			resetObservedRunnerLatency();
+			resetPendingRunnerFindings();
+		}
+	});
+
+	it("control: the plan's own fallback group still advances past a deferred member", async () => {
+		writeFile("a.ts", "export {};\n");
+		observeRunnerLatency({
+			projectRoot: fx.projectDir,
+			runnerId: "eslint",
+			durationMs: 60_000,
+		});
+		try {
+			const { registry, runs } = jstsRegistry();
+			await dispatchForFile(postWriteContext(), JSTS_LINT_GROUP, registry);
+			expect(runs("oxlint")).toBe(1);
+		} finally {
+			resetObservedRunnerLatency();
+			resetPendingRunnerFindings();
+		}
+	});
+
 	it("control: the plan's own fallback group keeps going past findings", async () => {
 		writeFile("a.ts", "export {};\n");
 		const { registry, runs } = jstsRegistry({ eslint: FINDINGS });
@@ -471,32 +536,41 @@ describe("languages.<id>.lint — the preference owners", () => {
 			getLinterPolicyForCwd(file, fx.projectDir, ["eslint", "ruff-lint"])
 				?.preferredRunners,
 		).toEqual(["ruff-lint"]);
+		// The linter_selected record names a runner the list still runs.
+		expect(
+			getLinterPolicyForCwd(file, fx.projectDir, ["mypy"])?.defaultRunner,
+		).toBe("mypy");
+		expect(
+			getLinterPolicyForCwd(file, fx.projectDir, [])?.defaultRunner,
+		).toBeUndefined();
 	});
 });
 
 describe("languages.<id>.lint — a listed linter beats covers", () => {
+	// taplo on TOML: a pair the toml server covers and the taplo runner can
+	// lint, so a claim removed here is a linter that runs (#195 review).
 	const coveringServer = (tools?: string[]) =>
 		lspPrimaryCoversFile(
 			{
-				filePath: writeFile("a.zsh", "echo\n"),
+				filePath: writeFile("a.toml", "x = 1\n"),
 				pi: { getFlag: () => false },
 				...(tools === undefined
 					? {}
 					: { configuredLint: { tools, mode: "all" } }),
 			} as unknown as DispatchContext,
-			"shellcheck",
+			"taplo",
 		)?.serverId;
 
-	it("control: with no policy, shuck covers shellcheck", () => {
-		expect(coveringServer()).toBe("shuck");
+	it("control: with no policy, the toml server covers taplo", () => {
+		expect(coveringServer()).toBe("toml");
 	});
 
 	it("leaves a listed linter uncovered, so it runs", () => {
-		expect(coveringServer(["shellcheck"])).toBeUndefined();
+		expect(coveringServer(["taplo"])).toBeUndefined();
 	});
 
 	it("keeps the default covers answer for an unlisted linter", () => {
-		expect(coveringServer(["shfmt"])).toBe("shuck");
+		expect(coveringServer(["shellcheck"])).toBe("toml");
 	});
 });
 
@@ -591,6 +665,23 @@ describe("languages.<id>.lint — effective_config", () => {
 			fileView.tools.find((tool) => tool.id === "tree-sitter")?.reason,
 		).not.toBe("not-configured-for-language");
 	});
+
+	it("attributes an excluded linter to the file that set lint.tools, not lint.mode", async () => {
+		writeGlobal({ languages: { typescript: { lint: { tools: ["oxlint"] } } } });
+		writeProject({ languages: { typescript: { lint: { mode: "fallback" } } } });
+		const file = writeFile("a.ts", "export {};\n");
+		const view = (await effectiveConfig({
+			cwd: fx.projectDir,
+			homeDir: fx.home,
+			redact: true,
+			file,
+		})) as EffectiveConfigView;
+		const eslint = (view.file as EffectiveFileView).tools.find(
+			(tool) => tool.id === "eslint",
+		);
+		expect(eslint?.reason).toBe("not-configured-for-language");
+		expect(eslint?.decidedBy?.tier).toBe("global");
+	});
 });
 
 describe("languages.<id> apply — a project's own tool config (#5840)", () => {
@@ -655,6 +746,12 @@ describe("languages.<id> apply — a project's own tool config (#5840)", () => {
 		writeProject({ languages: { typescript: { lint: { enabled: false } } } });
 		eslintProject();
 		expect(lintAt(writeFile("a.ts", "export {};\n"))?.tools).toEqual([]);
+	});
+
+	it("steps aside for a ktlint the project chose through Spotless", () => {
+		writeGlobal({ languages: { kotlin: { lint: { tools: ["detekt"] } } } });
+		writeFile("build.gradle.kts", "spotless { kotlin { ktlint() } }\n");
+		expect(lintAt(writeFile("A.kt", "fun a() {}\n"))).toBeUndefined();
 	});
 
 	it("drops an apply value it does not know, with a record, and uses the default", () => {

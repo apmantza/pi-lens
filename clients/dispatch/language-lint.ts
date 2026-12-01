@@ -170,6 +170,24 @@ export function endsLintFallback(
 }
 
 /**
+ * Under `mode: "fallback"`, a listed linter deferred to turn end (the
+ * collect-later tier) also ends the group: it is available, and its findings
+ * arrive at turn end, so the next listed linter must not start alongside it
+ * (#195 review). The plan's own fallback groups keep advancing past a
+ * deferred member, as before.
+ */
+export function endsLintFallbackWhenDeferred(
+	lint: ConfiguredLint | undefined,
+	runnerId: string,
+): boolean {
+	return (
+		lint !== undefined &&
+		lint.mode === "fallback" &&
+		lint.tools.includes(runnerId)
+	);
+}
+
+/**
  * For `mode: "fallback"`: moves the listed linters, in order, into one
  * sequential group (plan groups run in parallel, so `ruff-lint` then
  * `mypy` can only fall back inside one group). Linters in a group that sets

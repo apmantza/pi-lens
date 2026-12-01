@@ -4155,6 +4155,10 @@ export async function handleToolResult(
 						stateHash: preSettleStateHash ?? getFileStateHash(filePath),
 					})
 				: [];
+			// #195 review: a config file a bulk tool rewrote (ast_grep_replace)
+			// clears the language policy cache, as a named write does above.
+			for (const observedPath of observedChangedPaths)
+				invalidateLanguagePolicyCacheForPath(observedPath);
 			// Analyse the files the observation actually RECORDED, not merely the
 			// path the tool named. A directory is never a pipeline target.
 			const observedDispatchPaths = observedChangedPaths

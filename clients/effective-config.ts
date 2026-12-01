@@ -731,7 +731,10 @@ function toolReason(
 	return kind === undefined ? "no-dispatch-plan" : "not-registered-for-kind";
 }
 
-/** The `lint` domain's provenance for an unconfigured linter, else none. */
+/**
+ * The provenance of the `lint` field that excluded an unconfigured linter:
+ * `enabled` when it turned linting off, else `tools`. None otherwise.
+ */
 function lintDecidedBy(
 	unconfigured: boolean,
 	match: FileLanguagePolicy | undefined,
@@ -739,9 +742,18 @@ function lintDecidedBy(
 	homeDir: string,
 	realHomeDir: string,
 ): ProvenanceViewEntry | undefined {
-	return unconfigured
-		? domainProvenance(match, "lint", resolved, homeDir, realHomeDir)
-		: undefined;
+	if (!unconfigured || match === undefined) return undefined;
+	// The field that excluded the linter, never the domain's first sorted
+	// leaf (which can be `mode`): `enabled: false` or the tools list.
+	const field = match.policy.lint?.enabled === false ? "enabled" : "tools";
+	return viewOf(
+		provenanceOfSubtree(
+			resolved,
+			languagePointer(match.policy.key, "lint", field),
+		),
+		homeDir,
+		realHomeDir,
+	);
 }
 
 /** The provenance of a policy domain (or of the whole entry, `domain` unset). */
@@ -929,7 +941,9 @@ async function fileView(
 				? {}
 				: {
 						spec,
-						...(entry.reason === "disabled-by-config"
+						// The definition's provenance only when neither a denial nor
+						// a language policy decided (#195 review).
+						...(entry.reason === "disabled-by-config" || policyDecided
 							? {}
 							: {
 									decidedBy: viewOf(

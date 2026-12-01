@@ -83,6 +83,12 @@ describe("resolveLanguageKey — by name", () => {
 });
 
 describe("resolveLanguageKey — shell dialects", () => {
+	it("takes the extension's dialect for a .zsh file it cannot read", () => {
+		const key = resolveLanguageKey(path.join(dir, "missing.zsh"));
+		expect(key.dialect).toEqual({ dialect: "zsh", source: "extension" });
+		expect(key.candidates).toEqual(["zsh", "shell"]);
+	});
+
 	it("puts the dialect key ahead of shell, from a shebang over the extension", () => {
 		const key = resolveLanguageKey(write("deploy.sh", "#!/usr/bin/env zsh\n"));
 		expect(key.dialect).toEqual({ dialect: "zsh", source: "shebang" });
