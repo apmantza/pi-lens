@@ -61,7 +61,7 @@ import type {
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
-import { faultSkip, findingsResult } from "../types.js";
+import { faultSkip, findingsResult, skipped } from "../types.js";
 /**
  * Heuristic: does this YAML look like a Kubernetes manifest (vs a CI workflow,
  * a Compose file, etc.)? A k8s object always declares a top-level `apiVersion:`
@@ -187,17 +187,10 @@ const trivyConfigRunner: RunnerDefinition = {
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "trivy-config");
 
+		// Stated, so a denied sibling's coverage notice names the opt-in rather
+		// than a failed tool (#5042).
 		const policySkip = trivyConfigPolicySkip(cwd);
-		if (policySkip) {
-			// Stated, so a denied sibling's coverage notice names the opt-in
-			// rather than a failed tool (#5042).
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				skipReason: policySkip,
-			};
-		}
+		if (policySkip) return skipped(policySkip);
 
 		const absPath = path.resolve(cwd, ctx.filePath);
 

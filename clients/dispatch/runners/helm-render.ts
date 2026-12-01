@@ -100,6 +100,7 @@ import type {
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
+import { skipped } from "../types.js";
 import { describeUnavailability } from "./utils/availability-policy.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
 import { skipUnlessToolRan } from "./utils/tool-failure.js";
@@ -1164,7 +1165,7 @@ const helmRenderRunner: RunnerDefinition = {
 
 		// Gate 1 — consent, read from the project whose chart would run.
 		const policySkip = helmRenderPolicySkip(workspaceRoot);
-		if (policySkip) return { ...SKIPPED, skipReason: policySkip };
+		if (policySkip) return skipped(policySkip);
 
 		const startDir = path.dirname(path.resolve(ctx.filePath));
 		const discovered = findNearestDirWithMarker(startDir, "chartYamlPath");
