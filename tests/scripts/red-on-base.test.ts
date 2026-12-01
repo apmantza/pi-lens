@@ -788,11 +788,10 @@ describe("shared test-suite slot (#3853)", () => {
 			});
 		});
 		child.kill("SIGINT");
-		// Ends on the exit, or on a real-clock deadline far past any slot poll.
+		// Ends on the exit; a tool that keeps waiting runs into the case's own
+		// timeout, which the cleanup above then kills.
 		const ended = await new Promise<string>((settle) => {
-			const deadline = setTimeout(() => settle("still running"), 15_000);
 			child.once("exit", (status, signal) => {
-				clearTimeout(deadline);
 				settle(`exit ${status ?? signal}`);
 			});
 		});
