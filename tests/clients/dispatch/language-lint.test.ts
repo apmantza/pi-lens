@@ -540,6 +540,75 @@ describe("languages.<id>.lint — dispatch", () => {
 	});
 });
 
+/**
+ * PHP's plan shape: a language server and a syntax check (neither a selectable
+ * linter) ahead of the one listed linter, in one fallback group (#5838 r6 G1).
+ */
+const PHP_LINT_GROUPS: RunnerGroup[] = [
+	{ mode: "fallback", runnerIds: ["lsp", "php-lint", "phpstan"] },
+	{ mode: "all", runnerIds: ["tree-sitter"], filterKinds: ["php"] },
+];
+
+describe("orderLintFallback mode all", () => {
+	it("lifts a listed linter behind a non-linter into its own all group, other runners keep their order", () => {
+		expect(
+			orderLintFallback(PHP_LINT_GROUPS, { tools: ["phpstan"], mode: "all" }),
+		).toEqual([
+			{ mode: "fallback", runnerIds: ["lsp", "php-lint"] },
+			{ mode: "all", runnerIds: ["tree-sitter"], filterKinds: ["php"] },
+			{ mode: "all", runnerIds: ["phpstan"] },
+		]);
+	});
+
+	it("keeps the lifted group's filterKinds", () => {
+		expect(
+			orderLintFallback(
+				[
+					{
+						mode: "fallback",
+						runnerIds: ["lsp", "phpstan"],
+						filterKinds: ["php"],
+					},
+				],
+				{ tools: ["phpstan"], mode: "all" },
+			),
+		).toEqual([
+			{ mode: "fallback", runnerIds: ["lsp"], filterKinds: ["php"] },
+			{ mode: "all", runnerIds: ["phpstan"], filterKinds: ["php"] },
+		]);
+	});
+
+	// G1a/G1e: a plan with no listed linter behind a non-linter, and every
+	// call with no policy, comes back exactly as given.
+	it("returns the plan unchanged with no policy, with an empty list, and when no listed linter sits behind a non-linter", () => {
+		expect(orderLintFallback(PHP_LINT_GROUPS, undefined)).toEqual(
+			PHP_LINT_GROUPS,
+		);
+		expect(
+			orderLintFallback(PHP_LINT_GROUPS, { tools: [], mode: "all" }),
+		).toEqual(PHP_LINT_GROUPS);
+		expect(
+			orderLintFallback(PHP_LINT_GROUPS, { tools: ["mypy"], mode: "all" }),
+		).toEqual(PHP_LINT_GROUPS);
+		const linterFirst: RunnerGroup[] = [
+			{ mode: "fallback", runnerIds: ["phpstan", "lsp"] },
+		];
+		expect(
+			orderLintFallback(linterFirst, { tools: ["phpstan"], mode: "all" }),
+		).toEqual(linterFirst);
+	});
+
+	it("leaves a semantic group and a non-fallback group alone", () => {
+		const groups: RunnerGroup[] = [
+			{ mode: "fallback", runnerIds: ["lsp", "phpstan"], semantic: "blocking" },
+			{ mode: "all", runnerIds: ["lsp", "mypy"] },
+		];
+		expect(
+			orderLintFallback(groups, { tools: ["phpstan", "mypy"], mode: "all" }),
+		).toEqual(groups);
+	});
+});
+
 describe("orderLintFallback", () => {
 	it("is the plan unchanged without a fallback policy", () => {
 		expect(orderLintFallback(SPLIT_LINT_GROUPS, undefined)).toEqual(
