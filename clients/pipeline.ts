@@ -81,6 +81,7 @@ import {
 } from "./dispatch/runners/utils/runner-helpers.js";
 import {
 	findMarkdownlintCli2Config,
+	markdownlintCli2AllowsNoGlobs,
 	findToolConfig,
 	hasToolConfig,
 } from "./tool-config-presence.js";
@@ -880,6 +881,36 @@ async function tryMarkdownlintFix(
 	const selectedConfig = pathCommand
 		? findMarkdownlintCli2Config(cwd)
 		: undefined;
+	if (pathCommand && !selectedConfig) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: "the project config changed before markdownlint could run",
+		});
+		return 0;
+	}
+	if (selectedConfig && !markdownlintCli2AllowsNoGlobs(selectedConfig)) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: "the markdownlint config cannot be used without its globs",
+		});
+		return 0;
+	}
+	const fixCwd = selectedConfig ? path.dirname(selectedConfig) : cwd;
+	const targetArg = optionSafeTargetArg(fixCwd, filePath);
+	if (
+		pathCommand &&
+		(!/^[A-Za-z0-9_./-]+$/.test(targetArg) ||
+			targetArg.split("/").includes(".."))
+	) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: "the markdownlint target cannot be passed as a safe glob",
+		});
+		return 0;
+	}
 	// Shared config-args seam (#1247): the lint runner consumes the same
 	// builder, so the bare --fix here can never fall back to markdownlint's
 	// default all-rules-on config again (the whole-file CHANGELOG/AGENTS
@@ -893,14 +924,11 @@ async function tryMarkdownlintFix(
 		filePath,
 		cmd,
 		[
-			...(selectedConfig && path.dirname(selectedConfig) !== path.resolve(cwd)
-				? ["--config", selectedConfig]
-				: markdownlintConfigArgs(cwd)),
-			"--no-globs",
+			...(pathCommand ? ["--no-globs"] : markdownlintConfigArgs(cwd)),
 			"--fix",
-			optionSafeTargetArg(cwd, filePath),
+			targetArg,
 		],
-		cwd,
+		fixCwd,
 	);
 }
 

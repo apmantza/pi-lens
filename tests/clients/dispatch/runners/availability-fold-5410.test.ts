@@ -92,6 +92,7 @@ const {
 				};
 			}
 			const isProbe =
+				args.includes("--help") ||
 				args.includes("--version") ||
 				args.includes("--no-globs") ||
 				args.includes("-version") ||
@@ -122,6 +123,15 @@ const {
 				}
 				if (mode === "reject") {
 					return { error: null, status: 2, stdout: "", stderr: "bad flag" };
+				}
+				if (args[0] === "--help") {
+					return {
+						error: null,
+						status: 2,
+						stdout:
+							'markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n- --no-globs      ignores the "globs" property\n',
+						stderr: "",
+					};
 				}
 				return { error: null, status: 0, stdout: "1.0.0\n", stderr: "" };
 			}
@@ -279,7 +289,7 @@ describe("one availability ladder per binary (#5410)", () => {
 
 		expect(
 			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--no-globs"),
+				(call) => call.cmd === executable && call.args.includes("--help"),
 			),
 		).toBe(true);
 		expect(
@@ -309,7 +319,7 @@ describe("one availability ladder per binary (#5410)", () => {
 
 		expect(
 			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--no-globs"),
+				(call) => call.cmd === executable && call.args.includes("--help"),
 			),
 		).toBe(true);
 		expect(

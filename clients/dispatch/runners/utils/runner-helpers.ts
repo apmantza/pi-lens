@@ -839,6 +839,9 @@ export interface AvailabilityCheckerOptions {
 	pathOnly?: boolean;
 	/** Use the same absolute PATH command for the probe and the write. */
 	boundPath?: boolean;
+	acceptProbeResult?: (
+		result: Awaited<ReturnType<typeof safeSpawnAsync>>,
+	) => boolean;
 	/**
 	 * Rung order after the project (#5492 r2). `managed-first` (the default,
 	 * every runner): managed installs, then PATH. `path-first` (formatters): the
@@ -1660,7 +1663,10 @@ export function createAvailabilityChecker(
 					result.failure,
 				);
 
-				if (!result.error && result.status === 0) {
+				if (
+					!result.error &&
+					(options.acceptProbeResult?.(result) ?? result.status === 0)
+				) {
 					note({
 						available: true,
 						command: cmd,
@@ -2091,10 +2097,11 @@ function toolBinaryChecker(
 	if (existing) return existing;
 	const spec = getToolCommandSpec(toolId);
 	if (!spec) return null;
+	const markdownlintHelp = order === "bound-path" && toolId === "markdownlint";
 	const checker = createAvailabilityChecker(
 		spec.command,
 		spec.windowsExt ?? "",
-		spec.versionArgs ?? ["--version"],
+		markdownlintHelp ? ["--help"] : (spec.versionArgs ?? ["--version"]),
 		{
 			projectBinDirs: [...VENV_BIN_DIRS, ...NODE_MODULES_BIN_DIRS],
 			projectBinDirWindowsExt: PROJECT_BIN_DIR_WINDOWS_EXT,
@@ -2133,6 +2140,13 @@ function toolBinaryChecker(
 				: order === "path-only" || order === "bound-path"
 					? { pathOnly: true, boundPath: order === "bound-path" }
 					: { order }),
+			// CLI2 exits with status 2 before it reads config when it prints help.
+			...(markdownlintHelp && {
+				acceptProbeResult: ({ status, stdout }) =>
+					status === 2 &&
+					/^markdownlint-cli2 v\d+\.\d+\.\d+\b/m.test(stdout) &&
+					/^\s*- --no-globs\s/m.test(stdout),
+			}),
 		},
 	);
 	toolBinaryCheckers.set(key, checker);

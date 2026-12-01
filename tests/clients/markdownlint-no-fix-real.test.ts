@@ -65,6 +65,7 @@ let filePath: string;
 beforeEach(() => {
 	setProjectTrustState("trusted");
 	cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5119-md-"));
+	fs.mkdirSync(path.join(cwd, ".git"));
 	fs.writeFileSync(
 		path.join(cwd, ".markdownlint-cli2.jsonc"),
 		'{ "fix": true }\n',
@@ -160,6 +161,127 @@ describe.skipIf(!hasCli2)(
 			expect(fs.readFileSync(sibling, "utf-8")).toBe(SOURCE);
 		});
 
+		it("autofix preserves the project ignore list", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ ignores: ["doc.md"] }),
+			);
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+			const other = path.join(cwd, "other.md");
+			fs.writeFileSync(other, SOURCE);
+			await runAutofix(
+				other,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+			expect(fs.readFileSync(other, "utf-8")).toBe(FIXED);
+		});
+
+		it("autofix honors gitignore settings", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ gitignore: true }),
+			);
+			fs.writeFileSync(path.join(cwd, ".gitignore"), "doc.md\n");
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+			const other = path.join(cwd, "other.md");
+			fs.writeFileSync(other, SOURCE);
+			await runAutofix(
+				other,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+			expect(fs.readFileSync(other, "utf-8")).toBe(FIXED);
+		});
+
+		it("autofix with a Node lockfile preserves negative config globs", async () => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["!doc.md"] }),
+			);
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("autofix preserves negative config globs", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["!doc.md"] }),
+			);
+			spawnSync("markdownlint-cli2", ["--fix", "doc.md"], { cwd });
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
 		it("autofix does not treat the target name as a glob", async () => {
 			fs.unlinkSync(path.join(cwd, "package.json"));
 			fs.unlinkSync(path.join(cwd, "package-lock.json"));
@@ -183,13 +305,93 @@ describe.skipIf(!hasCli2)(
 			expect(fs.readFileSync(sibling, "utf-8")).toBe(SOURCE);
 		});
 
-		it("does not load a project config without trust", async () => {
+		it("preserves negative globs from a YAML config", async () => {
 			fs.unlinkSync(path.join(cwd, "package.json"));
 			fs.unlinkSync(path.join(cwd, "package-lock.json"));
 			fs.unlinkSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
-			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.yaml"),
+				"globs:\n  - '!doc.md'\n",
+			);
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("rechecks config globs after the file hold", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			let acquired = false;
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+				undefined,
+				{
+					acquire: async () => {
+						acquired = true;
+						fs.writeFileSync(
+							path.join(cwd, ".markdownlint-cli2.jsonc"),
+							JSON.stringify({ globs: ["!doc.md"] }),
+						);
+					},
+					enter: async () => {},
+					release: () => {},
+				},
+			);
+
+			expect(acquired).toBe(true);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not use a dynamic CLI2 options file for PATH autofix", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			fs.unlinkSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
 			fs.writeFileSync(
 				path.join(cwd, ".markdownlint-cli2.cjs"),
+				"module.exports = {};\n",
+			);
+
+			await runAutofix(
+				filePath,
+				cwd,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not load a project config without trust", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
 				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
 			);
 			setProjectTrustState("unknown");
@@ -209,13 +411,44 @@ describe.skipIf(!hasCli2)(
 			expect(fs.existsSync(marker)).toBe(false);
 		});
 
+		it("does not load the host config during the PATH probe", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			const host = path.join(cwd, "probe-host");
+			fs.mkdirSync(host);
+			const marker = path.join(host, "loaded.txt");
+			fs.writeFileSync(
+				path.join(host, ".markdownlint-cli2.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+			const previousCwd = process.cwd();
+			try {
+				process.chdir(host);
+				await runAutofix(
+					filePath,
+					cwd,
+					() => false,
+					() => {},
+					{
+						biomeClient: {} as never,
+						ruffClient: {} as never,
+						fixedThisTurn: new Set<string>(),
+					},
+				);
+			} finally {
+				process.chdir(previousCwd);
+			}
+
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(FIXED);
+		});
+
 		it("rechecks project trust after the file hold", async () => {
 			fs.unlinkSync(path.join(cwd, "package.json"));
 			fs.unlinkSync(path.join(cwd, "package-lock.json"));
-			fs.unlinkSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
 			const marker = path.join(cwd, "loaded.txt");
 			fs.writeFileSync(
-				path.join(cwd, ".markdownlint-cli2.cjs"),
+				path.join(cwd, ".markdownlint.cjs"),
 				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
 			);
 
@@ -269,6 +502,75 @@ describe.skipIf(!hasCli2)(
 			);
 
 			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not expand a parent-relative directory as a glob", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			const child = path.join(cwd, "docs[1]");
+			const sibling = path.join(cwd, "docs1");
+			fs.mkdirSync(child);
+			fs.mkdirSync(sibling);
+			const file = path.join(child, "doc.md");
+			const siblingFile = path.join(sibling, "doc.md");
+			fs.writeFileSync(file, SOURCE);
+			fs.writeFileSync(siblingFile, SOURCE);
+
+			await runAutofix(
+				file,
+				child,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(siblingFile, "utf-8")).toBe(SOURCE);
+		});
+
+		it("autofix honors a parent config ignore with nested rules", async () => {
+			fs.unlinkSync(path.join(cwd, "package.json"));
+			fs.unlinkSync(path.join(cwd, "package-lock.json"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ ignores: ["docs/doc.md"] }),
+			);
+			const child = path.join(cwd, "docs");
+			fs.mkdirSync(child);
+			fs.writeFileSync(path.join(child, ".markdownlint.json"), "{}\n");
+			const file = path.join(child, "doc.md");
+			const other = path.join(child, "other.md");
+			fs.writeFileSync(file, SOURCE);
+			fs.writeFileSync(other, SOURCE);
+
+			await runAutofix(
+				file,
+				child,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
+			await runAutofix(
+				other,
+				child,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+			expect(fs.readFileSync(other, "utf-8")).toBe(FIXED);
 		});
 
 		it("autofix uses a PATH command without a Node package declaration", async () => {

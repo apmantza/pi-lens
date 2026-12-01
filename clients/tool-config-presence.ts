@@ -42,7 +42,16 @@ import * as path from "node:path";
 import { hasTomlTable, normalizeToml } from "./cargo-manifest.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import { readJsonCache } from "./json-cache-read.js";
-import { pathsEqual, realpathOrResolve, walkUpDirs } from "./path-utils.js";
+import {
+	findNearestMarkerRoot,
+	isAtOrAboveHomeDir,
+	pathsEqual,
+	realpathOrResolve,
+	walkUpDirs,
+} from "./path-utils.js";
+import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
+import { parseJsonc } from "./review-graph/tsconfig-paths.js";
+import { load as loadYaml } from "./deps/js-yaml.js";
 
 export type ToolConfigId =
 	| "detekt"
@@ -752,23 +761,55 @@ export function* toolConfigDirs(
 	}
 }
 
+export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
+	const name = path.basename(configPath);
+	if (!name.startsWith(".markdownlint-cli2.")) return true;
+	if (name.endsWith(".cjs") || name.endsWith(".mjs")) return false;
+	try {
+		if (fs.statSync(configPath).size > 1024 * 1024) return false;
+		const content = fs.readFileSync(configPath, "utf8");
+		const parsed: unknown = name.endsWith(".yaml")
+			? loadYaml(content)
+			: parseJsonc<unknown>(content);
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+			return false;
+		const globs = (parsed as Record<string, unknown>).globs;
+		return (
+			globs === undefined ||
+			(Array.isArray(globs) &&
+				globs.every(
+					(glob: unknown) =>
+						typeof glob === "string" &&
+						!glob.startsWith("!") &&
+						!glob.startsWith("#"),
+				))
+		);
+	} catch {
+		return false;
+	}
+}
+
 export function findMarkdownlintCli2Config(
 	startDir: string,
 ): string | undefined {
-	for (const dir of toolConfigDirs(startDir)) {
-		for (const name of MARKDOWNLINT_CLI2_CONFIG_FILES) {
-			const candidate = path.join(dir, name);
-			try {
-				fs.lstatSync(candidate);
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-				return undefined;
-			}
-			try {
-				return fs.statSync(candidate).isFile() ? candidate : undefined;
-			} catch {
-				return undefined;
-			}
+	// CLI2 applies base ignores from its working directory. A nested rules
+	// file must not move that base away from the project root.
+	const base =
+		findNearestMarkerRoot(startDir, PROJECT_ROOT_MARKERS) ??
+		realpathOrResolve(startDir);
+	if (isAtOrAboveHomeDir(base)) return undefined;
+	for (const name of MARKDOWNLINT_CLI2_CONFIG_FILES) {
+		const candidate = path.join(base, name);
+		try {
+			fs.lstatSync(candidate);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			return undefined;
+		}
+		try {
+			return fs.statSync(candidate).isFile() ? candidate : undefined;
+		} catch {
+			return undefined;
 		}
 	}
 	return undefined;
