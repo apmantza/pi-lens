@@ -55,7 +55,11 @@ import {
 } from "./config-resolve.js";
 import { getToolPlan } from "./dispatch/plan.js";
 import { disabledRunnersOf } from "./dispatch/disabled-runners.js";
-import { getAvailableRunners } from "./dispatch/integration.js";
+import {
+	getAvailableRunners,
+	getRunnerPolicySkips,
+} from "./dispatch/integration.js";
+import type { PolicySkipReason } from "./dispatch/types.js";
 import { detectFileKind } from "./file-kinds.js";
 import { getGlobalPiLensDir } from "./file-utils.js";
 import { type LanguageEntry, resolveLanguage } from "./language-registry.js";
@@ -162,6 +166,7 @@ type ToolSelectionReason =
 	| "selected"
 	| "disabled-by-config"
 	| "no-project-config"
+	| PolicySkipReason
 	| "not-registered-for-kind"
 	| "no-dispatch-plan";
 
@@ -668,10 +673,12 @@ function toolReason(
 	selected: boolean,
 	disabled: boolean,
 	lacksConfig: boolean,
+	policySkip: PolicySkipReason | undefined,
 	kind: ReturnType<typeof detectFileKind>,
 ): ToolSelectionReason {
 	if (disabled) return "disabled-by-config";
 	if (selected && lacksConfig) return "no-project-config";
+	if (selected && policySkip) return policySkip;
 	if (selected) return "selected";
 	return kind === undefined ? "no-dispatch-plan" : "not-registered-for-kind";
 }
@@ -789,13 +796,28 @@ async function fileView(
 	const wouldRun = new Set(
 		await getAvailableRunners(absolute, { configCwd: runnerCwdOf }),
 	);
+	// A runner that skips through the project's lint policy (`not-preferred`,
+	// `configured-non-biome-linter`) is not selected either, and is named with
+	// the reason its own `run()` returns (#5830).
+	const policySkips = getRunnerPolicySkips(absolute, { cwd: workspaceCwd });
 	const tools: EffectiveToolDecision[] = ids.map((id) => {
 		const denied = disabledRunners.has(id);
 		const lacksConfig = available.has(id) && !wouldRun.has(id);
+		const policySkip = policySkips.get(id);
 		return {
 			id,
-			selected: available.has(id) && !denied && !lacksConfig,
-			reason: toolReason(available.has(id), denied, lacksConfig, kind),
+			selected:
+				available.has(id) &&
+				!denied &&
+				!lacksConfig &&
+				policySkip === undefined,
+			reason: toolReason(
+				available.has(id),
+				denied,
+				lacksConfig,
+				policySkip,
+				kind,
+			),
 			...decidedByOrNothing(
 				viewOf(disabledRunners.get(id)?.decidedBy, homeDir, realHomeDir),
 			),
