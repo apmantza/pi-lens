@@ -141,12 +141,13 @@ const T = {
 		"tests/data-dir.test.ts",
 		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records its data dir", () => { writeFileSync(process.env.PROVE_MARKER!, process.env.PILENS_DATA_DIR ?? ""); });\n',
 	],
-	// Writes its pid, optionally signals the tool under test (PROVE_DIFF_PID is
-	// its pid: see `run`), then waits PROVE_HANG_MS. The tool's own kill is what
-	// ends it, so no harness timer or poll is needed.
+	// Writes its pid (and its vitest's pid beside it), optionally signals the
+	// tool under test (PROVE_DIFF_PID is its pid: see `run`), then waits
+	// PROVE_HANG_MS. The tool's own kill is what ends it, so no harness timer or
+	// poll is needed.
 	hang: [
 		"tests/hang.test.ts",
-		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("hangs", async () => { writeFileSync(process.env.PROVE_MARKER!, String(process.pid)); if (process.env.PROVE_SIGNAL) process.kill(Number(process.env.PROVE_DIFF_PID), process.env.PROVE_SIGNAL as NodeJS.Signals); await new Promise((resolve) => setTimeout(resolve, Number(process.env.PROVE_HANG_MS ?? 60000))); }, 130000);\n',
+		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("hangs", async () => { writeFileSync(process.env.PROVE_MARKER!, String(process.pid)); writeFileSync(`${process.env.PROVE_MARKER}.vitest`, String(process.ppid)); if (process.env.PROVE_SIGNAL) process.kill(Number(process.env.PROVE_DIFF_PID), process.env.PROVE_SIGNAL as NodeJS.Signals); await new Promise((resolve) => setTimeout(resolve, Number(process.env.PROVE_HANG_MS ?? 60000))); }, 130000);\n',
 	],
 } as const;
 
@@ -1119,6 +1120,15 @@ describe("prove-diff interruption and timeout", () => {
 		// The leftover is real: a registered tree, still holding the link.
 		expect(worktrees(repo)).toBe(2);
 		expect(cleanupLines(repo)).toEqual([]);
+		// The orphaned vitest writes its report into the killed run's directory
+		// when it ends; a reap before that sees the directory come back. Wait for
+		// it, so the reap below races nothing (6 of 16 runs left it, #5870 r5).
+		const orphan = Number(fs.readFileSync(`${repo.marker}.vitest`, "utf8"));
+		expect(orphan).not.toBe(killed.pid);
+		const deadline = Date.now() + 30_000;
+		while (alive(orphan) && Date.now() < deadline)
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+		expect(alive(orphan)).toBe(false);
 
 		// The next run's fixture test returns at once: a finding, after the reap.
 		const next = run(repo, ["--base", "HEAD~1", "--revert-only"], {
