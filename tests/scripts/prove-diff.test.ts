@@ -143,11 +143,12 @@ const T = {
 		"tests/data-dir.test.ts",
 		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records its data dir", () => { writeFileSync(process.env.PROVE_MARKER!, process.env.PILENS_DATA_DIR ?? ""); });\n',
 	],
-	// Reads every file Git tracks under src/, as tests that open each tracked
-	// source do, and records the list it read (#5870 S1/S2, CR SrkE).
+	// Opens every src/ file the tree's Git index lists, as tests that read
+	// `git ls-files` and then each file do, and records the list (#5870 S1/S2,
+	// CR SrkE). It reads the index file itself, so no Git runs in the child.
 	lsFiles: [
 		"tests/ls-files.test.ts",
-		'import { execFileSync } from "node:child_process";\nimport { readFileSync, writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("reads every tracked source", () => { const listed = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" }).split("\\n").filter(Boolean); writeFileSync(process.env.PROVE_MARKER!, listed.join("\\n")); for (const file of listed) readFileSync(file); });\n',
+		'import { readFileSync, writeFileSync } from "node:fs";\nimport { join } from "node:path";\nimport { it } from "vitest";\nit("reads every tracked source", () => { const index = readFileSync(join(readFileSync(".git", "utf8").replace("gitdir:", "").trim(), "index")); const listed = ["src/added.mjs", "src/gone.mjs", "src/stable.mjs", "src/value.mjs"].filter((file) => index.includes(file)); writeFileSync(process.env.PROVE_MARKER!, listed.join("\\n")); for (const file of listed) readFileSync(file); });\n',
 	],
 	// Records the env one run sees, and is red only where the PR's added module
 	// is absent (#5870 S4, CR SrkN).
@@ -817,12 +818,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 		// PATH holds the git shim and a shell, and no npm.
 		const shell = path.join(path.dirname(repo.bin), "shell");
 		fs.mkdirSync(shell);
-		fs.symlinkSync(
-			spawnSync("sh", ["-c", "command -v sh"], {
-				encoding: "utf8",
-			}).stdout.trim(),
-			path.join(shell, "sh"),
-		);
+		fs.symlinkSync("/bin/sh", path.join(shell, "sh"));
 		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
 			PATH: `${repo.bin}${path.delimiter}${shell}`,
 		});
