@@ -40,6 +40,7 @@
  * apart again (#1618 acceptance criterion 6).
  */
 
+import { toPositiveFinite } from "../env-utils.js";
 import { logLatency } from "../latency-logger.js";
 import { getProcessSingleton } from "../process-singletons.js";
 
@@ -196,6 +197,8 @@ export function _resetWorkspaceSweepHoldForTests(): void {
  * override mid-run.
  */
 export function getFullScanWallClockMs(): number {
-	const raw = Number(process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 300_000; // 5 min default
+	return (
+		toPositiveFinite(process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS) ||
+		300_000 // 5 min default
+	);
 }
