@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { claimScratchDir } from "../../scripts/lib/scratch-dir.mjs";
 import { removeTempDirSync } from "../clients/test-utils.js";
+import { writeFakeScanner } from "../support/fake-scanner-shim.js";
 import { withRealPi } from "../support/real-pi-harness.js";
 
 // flake-shape: real-process-spawn — only a real pi host can prove that its
@@ -29,17 +30,7 @@ describe("real pi: out-of-root write notice and exemptions", () => {
 		const home = claimScratchDir(sharedTmp, "scanner-home");
 		const bin = path.join(home, "tools", "node_modules", ".bin");
 		const marker = path.join(home, "scanner-marker");
-		const fake = path.resolve("tests/fixtures/fake-scanner.mjs");
-		mkdirSync(bin, { recursive: true });
-		writeFileSync(
-			path.join(bin, "jscpd"),
-			`#!/bin/sh\nexec node "${fake}" "$@"\n`,
-			{ mode: 0o755 },
-		);
-		writeFileSync(
-			path.join(bin, "jscpd.cmd"),
-			`@echo off\r\nnode "${fake}" %*\r\n`,
-		);
+		writeFakeScanner(bin, "jscpd");
 		// The fake writes its marker in one write; plant the empty state a poll can
 		// see first, so the wait must read content, not existence (#5105).
 		writeFileSync(marker, "");
