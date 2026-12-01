@@ -39,6 +39,11 @@ import {
 } from "../../clients/mutation-attribution.js";
 import { PI_LENS_TOOL_NAMES } from "../../clients/tool-config.js";
 import {
+	_getFormatterResetStateForTests,
+	clearFormatterCache,
+	getFormattersForFile,
+} from "../../clients/formatters.js";
+import {
 	_languagePolicyCacheCountsForTests,
 	_resetLanguagePolicyCacheForTests,
 	languagePolicyForFilePath,
@@ -3203,6 +3208,47 @@ describe("#195 review: a bulk rewrite of a config file clears the language polic
 			expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
 		} finally {
 			_resetLanguagePolicyCacheForTests();
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+});
+
+describe("#195 review: a bulk rewrite of a formatter config clears the formatter cache", () => {
+	it("drops the cached formatter choice after a tool rewrites .prettierrc through the mutation bridge", async () => {
+		const env = setupTestEnvironment("pi-lens-195-bulk-formatter-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export {};\n");
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			clearFormatterCache();
+			await getFormattersForFile(file, env.tmpDir);
+			const { detectionCache } = _getFormatterResetStateForTests();
+			expect(detectionCache.size).toBeGreaterThan(0);
+
+			// The tool names no file; the bridge recorded the config it rewrote.
+			const config = path.join(env.tmpDir, ".prettierrc");
+			fs.writeFileSync(config, "{}\n");
+			runtime.noteCallWrite("call-195-bulk-fmt", config);
+			await handleToolResult(
+				toolResultDeps({
+					event: {
+						toolName: "ast_grep_replace",
+						toolCallId: "call-195-bulk-fmt",
+						input: { pattern: "a", rewrite: "b", lang: "json" },
+						content: [{ type: "text", text: "replaced" }],
+					},
+					runtime,
+					cacheManager,
+				}),
+			);
+
+			expect(detectionCache.size).toBe(0);
+		} finally {
+			clearFormatterCache();
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
