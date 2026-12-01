@@ -224,4 +224,25 @@ describe("the cascade's pending neighbour-error record (#4487)", () => {
 		expect(settleCascadePendingAfterWrite(file, 2000)).toBe(true);
 		expect(paths()).toEqual([]);
 	});
+
+	// #5834 r3: a re-tokened run (#3506) re-reads the file, so its claim
+	// covers the writes before that read and no write after it. Verify r2 V1:
+	// the run was exempt from its claim, and a write after the re-read lost.
+	it.each([
+		{ order: "before", settles: true },
+		{ order: "after", settles: false },
+	])(
+		"a re-read claim answers only when no write follows the re-read ($order)",
+		({ order, settles }) => {
+			const file = "/repo/reread.ts";
+			recordDeliveredCascadeNeighbor(file, [error(file)], 1, 1000);
+			const older = noteCascadeWrite(file, []);
+			if (order === "before") noteCascadeWrite(file, []);
+			const reread = older.reread();
+			if (order === "after") noteCascadeWrite(file, []);
+			reread.answer(["lsp"]);
+			expect(settleCascadePendingAfterWrite(file, 2000)).toBe(settles);
+			expect(paths()).toEqual(settles ? [] : [file]);
+		},
+	);
 });

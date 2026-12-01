@@ -802,8 +802,7 @@ export interface CascadeWrite {
 	/**
 	 * #5834 r3: the claim for a re-read of the file's bytes, drawn where the
 	 * analysis re-tokens (#3506). It is fenced by writes after the re-read
-	 * only: a write before it is in the bytes the analysis read. It bumps
-	 * nothing, since a re-read is not a write.
+	 * only: a write before it is in the bytes the analysis read.
 	 */
 	reread(): CascadeWrite;
 }

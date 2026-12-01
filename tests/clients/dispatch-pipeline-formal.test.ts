@@ -146,6 +146,11 @@ import {
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import {
+	recordDeliveredCascadeNeighbor,
+	resetCascadePendingNeighbors,
+	settleCascadePendingAfterWrite,
+} from "../../clients/cascade-format.js";
 
 function gate() {
 	let open!: () => void;
@@ -1259,9 +1264,12 @@ describe("formal/dispatch-pipeline replays", () => {
 		 * B's bytes and re-tokens. `fixed` is the dispatch verdict on the fixed
 		 * bytes (v3). `afterReload` (#3540 r2) runs the replay in a second
 		 * session whose turn restarted while the order turn did not.
+		 * `clean-answered` (#5834 r3): the clean verdict's `lsp` runner answered,
+		 * and the file holds a pending cascade error; `settled` says whether
+		 * the re-tokened run's answer reached the turn-end settle.
 		 */
 		async function reTokenAcrossTurn(
-			fixed: "blocker" | "clean",
+			fixed: "blocker" | "clean" | "clean-answered",
 			afterReload = false,
 		) {
 			const env = setupTestEnvironment("tla-fixer-token-turn-");
@@ -1279,7 +1287,16 @@ describe("formal/dispatch-pipeline replays", () => {
 					const bytes = fs.readFileSync(fp as string, "utf8");
 					if (bytes.includes("const a"))
 						return (
-							fixed === "blocker" ? blocking(fp as string, "v3") : clean("v3")
+							fixed === "blocker"
+								? blocking(fp as string, "v3")
+								: {
+										...clean("v3"),
+										...(fixed === "clean-answered" && {
+											latencyReport: {
+												runners: [{ runnerId: "lsp", status: "succeeded" }],
+											},
+										}),
+									}
 						) as never;
 					const rev = bytes.includes("E2") ? "v2" : "v1";
 					return blocking(fp as string, rev) as never;
@@ -1318,6 +1335,13 @@ describe("formal/dispatch-pipeline replays", () => {
 				expect(inlineSummaries(runtime)).toEqual([
 					{ writeIndex: 2, blocker: "BLOCKER-FROM-v2" },
 				]);
+				if (fixed === "clean-answered")
+					recordDeliveredCascadeNeighbor(
+						filePath,
+						[{ ...blocking(filePath, "v2").blockers[0], tool: "lsp" }] as never,
+						1,
+						Date.now(),
+					);
 				runtime.beginTurn();
 				probed.open();
 				await write;
@@ -1327,8 +1351,12 @@ describe("formal/dispatch-pipeline replays", () => {
 				return {
 					inline: inlineSummaries(runtime),
 					widget: (getFileDiagnostics(filePath) ?? []).map((d) => d.message),
+					...(fixed === "clean-answered" && {
+						settled: settleCascadePendingAfterWrite(filePath, Date.now()),
+					}),
 				};
 			} finally {
+				resetCascadePendingNeighbors();
 				env.cleanup();
 			}
 		}
@@ -1351,6 +1379,18 @@ describe("formal/dispatch-pipeline replays", () => {
 			expect(await reTokenAcrossTurn("clean")).toEqual({
 				inline: [],
 				widget: [],
+			});
+		});
+
+		// #5834 r3: the cascade answer takes the same re-read claim as the
+		// clear. Drift it catches: an answer left on the dispatch claim, which
+		// the newer edit detached, so the pending error outlived the run that
+		// answered for the bytes on disk.
+		it("FixerQueueNoReToken across turns (#3559, #5834): a re-tokened run's answer settles the file's pending cascade error", async () => {
+			expect(await reTokenAcrossTurn("clean-answered")).toEqual({
+				inline: [],
+				widget: [],
+				settled: true,
 			});
 		});
 
