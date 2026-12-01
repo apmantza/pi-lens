@@ -6,6 +6,7 @@ import {
 	failedTestIds,
 	HEAD_GREEN_MESSAGE,
 } from "../../scripts/red-on-base.mjs";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 import { acquireTestLock, getLockPath } from "../../scripts/lib/suite-lock.mjs";
@@ -146,15 +147,14 @@ function makeRepo(base: Scenario, head: Scenario) {
 }
 
 function childEnv(repo: Repo, extraEnv: Record<string, string> = {}) {
-	const env: NodeJS.ProcessEnv = {
-		...gitFixtureEnv(repo.root),
+	const base = mergeWindowsEnvironment(gitFixtureEnv(repo.root), {
 		PATH: `${repo.bin}${path.delimiter}${process.env.PATH}`,
 		TMPDIR: repo.tmp,
 		PI_LENS_HOME: repo.ambientHome,
 		PROBE_LOG: repo.probeLog,
 		CLEANUP_LOG: repo.cleanupLog,
-		...extraEnv,
-	};
+	});
+	const env = mergeWindowsEnvironment(base, extraEnv);
 	// A hermetic fixture: the ambient runner's test-lock bypass (CI sets
 	// `PI_LENS_TEST_NO_LOCK=1` for an isolated box) must not leak into the
 	// child, or the #3853 exclusive-holder arm silently skips the lock it

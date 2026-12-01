@@ -1692,7 +1692,6 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 	// spelling the ambient block carried.
 	"tests/scripts/pre-push-targeted-tests.test.ts#enterFixture:256ee0ba#PATH":
 		"unclassified-spelling",
-	"tests/scripts/red-on-base.test.ts#run:9af7db0a#PATH": "spread-override",
 	"tests/scripts/release-qa.test.ts#row:11e81b7f#PATH": "spread-override",
 	"tests/scripts/release-qa.test.ts#row:ca835e61#PATH": "spread-override",
 	"tests/scripts/release-qa.test.ts#row:f4153f23#PATH": "spread-override",
