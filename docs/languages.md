@@ -290,7 +290,9 @@ yet. The `lsp` and
 - pi-lens does not look for formatter config files, and does not use its own
   default, for those files. A named formatter such as rubocop or clang-format
   runs without its config file. Two formatters still need theirs: `black`
-  and `oxfmt`.
+  and `oxfmt`. `biome`, `prettier`, and `oxfmt` also run only where the
+  project's `package.json` and lockfile pin them, and `ktlint` does not run
+  where Gradle runs it for the project.
 - If the formatter is not installed, pi-lens does not format those files. It
   does not switch to another formatter.
 - A `format` entry with neither field keeps the automatic choice.
@@ -311,6 +313,12 @@ writes it.
 
 - pi-lens runs each listed fixer in your order, if it can find it. It does
   not run any other fixer for those files.
+- A listed fixer runs without its config file, with these exceptions. The
+  Node fixers (`eslint`, `oxlint`, `biome`, `stylelint`, `markdownlint`) run
+  only where the project's `package.json` and lockfile pin them, and
+  `ktlint` does not run where Gradle runs it. `eslint` and `detekt` need
+  their config file, `rust-clippy` a `Cargo.toml`, and `dart-analyze` a
+  `pubspec.yaml`.
 - If you leave out `autofix` but set `lint`, autofix uses your linters'
   fixers. A linter that cannot fix, such as `mypy` or `shellcheck`, fixes
   nothing. If `lint` runs no linters, nothing fixes the file either.

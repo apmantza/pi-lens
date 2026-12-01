@@ -283,8 +283,8 @@
   "clients/language-format-named.test.ts": {
     "reason": "starts real `which` and `getconf` children through `getFormattersForFile`: each case puts a real executable on PATH, and the named formatter's availability probe (`which` in clients/formatters.ts) has no seam a test can answer; the case is whether that probe runs without the project's config file (#5838 r4 F8).",
     "routes": [
-      "spawn:which via tests/clients/language-format-named.test.ts:26",
-      "exec:getconf via tests/clients/language-format-named.test.ts:26"
+      "spawn:which via tests/clients/language-format-named.test.ts:41",
+      "exec:getconf via tests/clients/language-format-named.test.ts:41"
     ]
   },
   "clients/language-profile-warmup.test.ts": {
