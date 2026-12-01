@@ -111,6 +111,7 @@ const CELLS: Record<string, Cell> = {
 	"lsp-refresh-landing.mjs": {},
 	"npm-retry.mjs": { args: [] },
 	"playground-verify-rule.mjs": { args: ["--help"] },
+	"pr-body-sections.mjs": {},
 	"pr-preflight.mjs": {},
 	"pr-worktree.mjs": {},
 	"prune-agent-worktrees.mjs": {},

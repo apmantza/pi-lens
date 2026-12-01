@@ -315,6 +315,17 @@ brief misnamed; #5254 read "turn" as a prompt).
 
 ## Handoff
 
+- Scaffold the body after the final commit (it diffs `<base>...HEAD`; a
+  worker with grant `none` writes `PR_BODY.md` by hand from the template):
+  `node scripts/pr-body-sections.mjs --base origin/master --tests <vitest-json>
+  (--fold <file> | --fold-none) > PR_BODY.md`, with `--docs` for a docs-only
+  diff. Run the red-first tests with `--reporter=json --outputFile=<file>`.
+  Write the fold file with the orchestrator's `fold-candidates.py` (not in this
+  repo) as `... > <file> 2>&1`, and scaffold only when it exited 0: `--fold`
+  when it lists candidates, `--fold-none` when it printed nothing. Replace
+  every `<fill: ...>` line, the Notes bullet the template left, and any
+  `TLA+ unaffected:` line the lint asks for.
+  Read the script's stderr for a failing test file it could not place.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
   closing keyword, which GitHub ignores in a title, and with counted sentences
