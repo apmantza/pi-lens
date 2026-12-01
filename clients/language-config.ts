@@ -419,16 +419,30 @@ function filesBaseOf(
 }
 
 /**
- * How near the document that declared an entry's `files` is: its index in the
- * resolution's documents, which are listed lowest precedence first. An entry
- * with no `files` (or no provenance) ranks lowest; it is never tried.
+ * How near the document that declared an entry's `files` is (its index in the
+ * resolution's documents, which are listed lowest precedence first), and the
+ * entry's place in that document's own `languages` order: the tie-break, since
+ * the merged key order keeps a key both tiers name in its farther slot. An
+ * entry with no `files` (or no provenance) ranks lowest; it is never tried.
  */
-function filesRankOf(resolution: PiLensConfigResolution, key: string): number {
+function filesRankOf(
+	resolution: PiLensConfigResolution,
+	key: string,
+): { rank: number; order: number } {
 	const file = resolution.provenance.get(languagePointer(key, "files"))?.file;
-	if (file === undefined) return -1;
-	for (let index = resolution.documents.length - 1; index >= 0; index -= 1)
-		if (resolution.documents[index]?.file === file) return index;
-	return -1;
+	if (file === undefined) return { rank: -1, order: 0 };
+	for (let index = resolution.documents.length - 1; index >= 0; index -= 1) {
+		const document = resolution.documents[index];
+		if (document?.file !== file) continue;
+		const section = asRecord(
+			asRecord(document.value)?.[LANGUAGES_NAMESPACE_KEY],
+		);
+		return {
+			rank: index,
+			order: section === undefined ? 0 : Object.keys(section).indexOf(key),
+		};
+	}
+	return { rank: -1, order: 0 };
 }
 
 /**
@@ -440,7 +454,7 @@ export function languageConfigOf(
 ): LanguageConfigResolution {
 	const section = asRecord(resolution.value[LANGUAGES_NAMESPACE_KEY]);
 	if (!section) return { config: undefined, records: [] };
-	const ranked: { policy: LanguagePolicy; rank: number }[] = [];
+	const ranked: { policy: LanguagePolicy; rank: number; order: number }[] = [];
 	const records: MigrationRecord[] = [];
 	for (const [key, raw] of Object.entries(section)) {
 		const parsed = parseLanguageKey(key);
@@ -492,7 +506,9 @@ export function languageConfigOf(
 		const modeRecord = lintModeRecord(resolution, key, lint);
 		if (modeRecord) records.push(modeRecord);
 		ranked.push({
-			rank: files === undefined ? -1 : filesRankOf(resolution, key),
+			...(files === undefined
+				? { rank: -1, order: 0 }
+				: filesRankOf(resolution, key)),
 			policy: {
 				key,
 				parsed,
@@ -507,8 +523,9 @@ export function languageConfigOf(
 	}
 	// Nearest document first. The merged key order is farthest first (a key
 	// both tiers name keeps its global slot), so a global entry would beat a
-	// nearer project entry for a file both name. The sort is stable.
-	ranked.sort((a, b) => b.rank - a.rank);
+	// nearer project entry for a file both name. Within one document the
+	// document's own key order decides, as docs/languages.md states.
+	ranked.sort((a, b) => b.rank - a.rank || a.order - b.order);
 	const entries = new Map(ranked.map(({ policy }) => [policy.key, policy]));
 	return {
 		config: entries.size === 0 ? undefined : { entries },

@@ -50,6 +50,25 @@ describe("languages.<id>.files — overlapping entries (#195 review F1)", () => 
 		});
 		expect(governingKey(fx.writeFile(".rc", "echo\n"))).toBe("zsh");
 	});
+
+	// Recurrence (#5838 verify V2): the merged key order keeps a key both
+	// tiers name in its global slot, so `bash` here sorted ahead of `zsh` and
+	// won, against the documented "the order the file lists them".
+	it("keeps the file's own order when a global entry also names one of its keys", () => {
+		fx.writeGlobal({ languages: { bash: { format: { enabled: false } } } });
+		fx.writeProject({
+			languages: { zsh: { files: [".rc"] }, bash: { files: [".rc"] } },
+		});
+		expect(governingKey(fx.writeFile(".rc", "echo\n"))).toBe("zsh");
+	});
+
+	it("keeps the file's own order when the farther tier names the same key with files", () => {
+		fx.writeGlobal({ languages: { bash: { files: [".other"] } } });
+		fx.writeProject({
+			languages: { zsh: { files: [".rc"] }, bash: { files: [".rc"] } },
+		});
+		expect(governingKey(fx.writeFile(".rc", "echo\n"))).toBe("zsh");
+	});
 });
 
 describe("languages.<id>.files — a project reached through a symlink (#195 review F4)", () => {

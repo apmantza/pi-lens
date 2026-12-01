@@ -427,6 +427,78 @@ describe("languages.<id>.lint — dispatch", () => {
 		}
 	});
 
+	// Recurrence these two cells name: `endsLintFallbackWhenDeferred` ends a
+	// group at a deferred runner, and the policy's `mode: "fallback"` is the
+	// operator's choice for the listed linters only. A deferred member that is
+	// not listed, or one in a group that runs every member, must not end
+	// somebody else's group. No default plan holds either shape today (#5838
+	// verify V3); a plan that adds one (a semantic `all` group of linters, a
+	// fallback group beside an unlisted slow runner) would lose its later
+	// members silently.
+	it("mode fallback: a deferred runner the policy does not list does not end its group", async () => {
+		writeProject({
+			languages: {
+				typescript: { lint: { tools: ["eslint"], mode: "fallback" } },
+			},
+		});
+		writeFile("a.ts", "export {};\n");
+		observeRunnerLatency({
+			projectRoot: fx.projectDir,
+			runnerId: "tree-sitter",
+			durationMs: 60_000,
+		});
+		try {
+			const { registry, runs } = jstsRegistry();
+			const result = await dispatchForFile(
+				postWriteContext(),
+				[
+					{
+						mode: "fallback",
+						semantic: "none",
+						runnerIds: ["tree-sitter", "eslint"],
+					},
+				],
+				registry,
+			);
+			expect(result.inconclusiveSources?.collectLaterRunnerIds).toEqual([
+				"tree-sitter",
+			]);
+			expect(runs("eslint")).toBe(1);
+		} finally {
+			resetObservedRunnerLatency();
+			resetPendingRunnerFindings();
+		}
+	});
+
+	it("mode fallback: a deferred listed linter does not end a group that runs every member", async () => {
+		writeProject({
+			languages: {
+				typescript: { lint: { tools: ["eslint", "oxlint"], mode: "fallback" } },
+			},
+		});
+		writeFile("a.ts", "export {};\n");
+		observeRunnerLatency({
+			projectRoot: fx.projectDir,
+			runnerId: "eslint",
+			durationMs: 60_000,
+		});
+		try {
+			const { registry, runs } = jstsRegistry();
+			const result = await dispatchForFile(
+				postWriteContext(),
+				[{ mode: "all", semantic: "none", runnerIds: ["eslint", "oxlint"] }],
+				registry,
+			);
+			expect(result.inconclusiveSources?.collectLaterRunnerIds).toEqual([
+				"eslint",
+			]);
+			expect(runs("oxlint")).toBe(1);
+		} finally {
+			resetObservedRunnerLatency();
+			resetPendingRunnerFindings();
+		}
+	});
+
 	it("control: the plan's own fallback group keeps going past findings", async () => {
 		writeFile("a.ts", "export {};\n");
 		const { registry, runs } = jstsRegistry({ eslint: FINDINGS });

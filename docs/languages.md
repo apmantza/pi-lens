@@ -238,7 +238,11 @@ id. Your own `lsp.servers` entries use the id you gave them.
   covers it. For example, the TOML language server covers taplo, so pi-lens
   normally skips taplo for TOML files. Listing `taplo` turns it back on.
 - With `fallback`, pi-lens tries the linters in your order. If the first one
-  is not installed, it tries the next.
+  is not installed, or it fails to run, it tries the next. It stops at the
+  first listed linter that runs and reports findings, and at one that pi-lens
+  defers to the end of the turn because it is slow. The linters after a
+  stopped one do not start for that edit, even if the stopped one later fails
+  at turn end.
 - If you list more than one tool and leave out `mode`, pi-lens runs them all
   and shows a warning asking you to set `mode`.
 - A `lint` entry with only `mode` keeps the automatic choice of linters.
