@@ -674,8 +674,8 @@ describe("Fold check", () => {
 			reads: { "fold.txt": candidates },
 		});
 		const bare = body
-			.replace(/<fill:[^\n]*>/, "not folded")
-			.replace(/<fill:[^\n]*>/, "not folded");
+			.replace(/<fill: decision and reason[^>]*>/, "not folded")
+			.replace(/<fill: decision and reason[^>]*>/, "not folded");
 		expect(foldErrors(bare)).toContain(
 			'"## Fold check" must decide each candidate',
 		);
