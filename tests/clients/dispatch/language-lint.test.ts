@@ -48,6 +48,7 @@ import {
 	type EffectiveFileView,
 } from "../../../clients/effective-config.js";
 import { getFormattersForFile } from "../../../clients/formatters.js";
+import { languagePolicyForFilePath } from "../../../clients/language-policy-for-file.js";
 import {
 	getJstsLintPolicyForCwd,
 	getLinterPolicyForCwd,
@@ -865,6 +866,94 @@ describe("languages.<id>.lint — effective_config", () => {
 			});
 		},
 	);
+
+	// Recurrence (#5838 r6 G3): `languagePolicy.domains` read the LSP loader's
+	// wider resolution, so a legacy `pi-lens.json` shadowed by a canonical
+	// `.pi-lens.json` showed its lint, format and autofix choices as applied
+	// while dispatch took the default path for all three. The `lsp` half keeps
+	// the loader's resolution (docs/languages.md): the LSP gate still reads the
+	// legacy file. The independent witness is the dispatch-side reader
+	// (`languagePolicyForFilePath`, the one the formatter and autofix seams use).
+	describe("a legacy pi-lens.json beside a canonical .pi-lens.json (#5838 r6 G3)", () => {
+		const PYTHON = {
+			lsp: { server: "python-jedi" },
+			lint: { tools: ["mypy"], mode: "all" },
+			format: { formatter: "black" },
+			autofix: { tools: ["ruff"] },
+		};
+		const viewOf = async (file: string) =>
+			(
+				(await effectiveConfig({
+					cwd: fx.projectDir,
+					homeDir: fx.home,
+					redact: true,
+					file,
+				})) as EffectiveConfigView
+			).file as EffectiveFileView;
+		const writeLegacy = (languages: unknown) =>
+			fs.writeFileSync(
+				path.join(fx.projectDir, "pi-lens.json"),
+				JSON.stringify({ languages }),
+			);
+
+		// G3b
+		it("shows only the lsp domain as applied; lint, format and autofix take the default path", async () => {
+			writeProject({});
+			writeLegacy({ python: PYTHON });
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)).toBeUndefined();
+			const { languagePolicy } = await viewOf(file);
+			expect(languagePolicy?.key).toBe("python");
+			expect(Object.keys(languagePolicy?.domains ?? {})).toEqual(["lsp"]);
+			expect(languagePolicy?.domains.lsp).toMatchObject({
+				server: "python-jedi",
+			});
+			expect(languagePolicy?.yieldsTo?.lint).toBeUndefined();
+		});
+
+		it("shows no policy at all when the legacy entry sets only dispatch-side domains", async () => {
+			writeProject({});
+			writeLegacy({
+				python: {
+					lint: PYTHON.lint,
+					format: PYTHON.format,
+					autofix: PYTHON.autofix,
+				},
+			});
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)).toBeUndefined();
+			expect((await viewOf(file)).languagePolicy).toBeUndefined();
+		});
+
+		// G3a: the canonical file's entry is the one the dispatch reads, so
+		// every domain shows.
+		it("shows every domain when the canonical file holds the entry", async () => {
+			writeProject({ languages: { python: PYTHON } });
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)?.match.policy.key).toBe("python");
+			const { languagePolicy } = await viewOf(file);
+			expect(Object.keys(languagePolicy?.domains ?? {}).sort()).toEqual([
+				"autofix",
+				"format",
+				"lint",
+				"lsp",
+			]);
+		});
+
+		// G3c: with no canonical file the legacy one is read by every consumer.
+		it("shows every domain when only the legacy file exists", async () => {
+			writeLegacy({ python: PYTHON });
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)?.match.policy.key).toBe("python");
+			const { languagePolicy } = await viewOf(file);
+			expect(Object.keys(languagePolicy?.domains ?? {}).sort()).toEqual([
+				"autofix",
+				"format",
+				"lint",
+				"lsp",
+			]);
+		});
+	});
 
 	// docs/languages.md "What counts as the project choosing": a lint area
 	// names the tool and the file that shows it; a format area names the tool

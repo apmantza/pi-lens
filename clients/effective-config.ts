@@ -103,6 +103,7 @@ import {
 	type LanguageMatch,
 	languagePointer,
 	languagePolicyForFile,
+	type LanguagePolicy,
 	type ProjectChoice,
 	TOOL_CHOICE_FIELD,
 	yieldsToProject,
@@ -861,6 +862,39 @@ function overridesView(
 	return { lsp: choiceView(choice, homeDir, realHomeDir) };
 }
 
+/**
+ * The entry the view renders: the `lsp` half from the loader's match
+ * (`lsp`, its documented legacy exception) and the lint, format and autofix
+ * halves from the dispatch-side match (`dispatch`, which drops a legacy
+ * `pi-lens.json` beside a canonical `.pi-lens.json`), so a domain the
+ * dispatch ignores is not shown as applied (#5838 r6 G3). The view is absent
+ * when no domain is left to show.
+ */
+function dispatchSideMatch(
+	lsp: FileLanguagePolicy | undefined,
+	dispatch: FileLanguagePolicy | undefined,
+): FileLanguagePolicy | undefined {
+	if (lsp === undefined) return undefined;
+	const {
+		lint: _lint,
+		format: _format,
+		autofix: _autofix,
+		...kept
+	} = lsp.policy;
+	const from = dispatch?.policy;
+	const policy: LanguagePolicy = {
+		...kept,
+		...(from?.lint === undefined ? {} : { lint: from.lint }),
+		...(from?.format === undefined ? {} : { format: from.format }),
+		...(from?.autofix === undefined ? {} : { autofix: from.autofix }),
+	};
+	const shown = LANGUAGE_DOMAINS.some((domain) => policy[domain] !== undefined);
+	const held = LANGUAGE_DOMAINS.some(
+		(domain) => lsp.policy[domain] !== undefined,
+	);
+	return shown || !held ? { ...lsp, policy } : undefined;
+}
+
 /** The governing language policy as the view renders it. */
 function languagePolicyView(
 	match: FileLanguagePolicy | undefined,
@@ -945,8 +979,16 @@ async function fileView(
 	// The SAME lookup the gates make (`languagePolicyForFile` over the
 	// registered policies), so the entry named here is the one that decided.
 	const policyMatch = languagePolicyForFile(lspConfig.languages, absolute);
+	// A linter's exclusion is credited from the resolution the dispatch read
+	// (`resolution`, which drops a legacy `pi-lens.json` beside a canonical
+	// `.pi-lens.json`), not from the LSP loader's wider one (#5838 r4 F7); the
+	// lint, format and autofix domains of `languagePolicy` read it too (r6 G3).
+	const lintMatch = languagePolicyForFile(
+		languageConfigOf(resolution).config,
+		absolute,
+	);
 	const languagePolicy = languagePolicyView(
-		policyMatch,
+		dispatchSideMatch(policyMatch, lintMatch),
 		resolved,
 		homeDir,
 		realHomeDir,
@@ -954,13 +996,6 @@ async function fileView(
 	);
 	const decidedByPolicy = (): ProvenanceViewEntry | undefined =>
 		decidingFieldProvenance(policyMatch, "lsp", resolved, homeDir, realHomeDir);
-	// A linter's exclusion is credited from the resolution the dispatch read
-	// (`resolution`, which drops a legacy `pi-lens.json` beside a canonical
-	// `.pi-lens.json`), not from the LSP loader's wider one (#5838 r4 F7).
-	const lintMatch = languagePolicyForFile(
-		languageConfigOf(resolution).config,
-		absolute,
-	);
 
 	const servers: EffectiveServerDecision[] = explainServersForFile(
 		absolute,

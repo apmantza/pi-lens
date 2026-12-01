@@ -452,6 +452,10 @@ answer shows which entry applied and why:
 }
 ```
 
+`domains` lists what pi-lens applies. A deprecated `pi-lens.json` beside a
+`.pi-lens.json` is ignored for `lint`, `format` and `autofix`, so its entries
+for those do not appear. Its `lsp` setting is still read, so it does.
+
 Each server in the answer has a reason. `configured-for-language` means the
 `lsp` setting attached it. `not-configured-for-language` means the setting
 left it out. Each linter in the answer's `tools` list has a reason too. A
