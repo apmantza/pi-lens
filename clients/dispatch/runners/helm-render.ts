@@ -81,7 +81,7 @@ import {
 	normalizeMapKey,
 	toProjectRelativePath,
 } from "../../path-utils.js";
-import { loadPiLensProjectConfig } from "../../project-lens-config.js";
+import { peekPiLensProjectConfig } from "../../project-lens-config.js";
 import { projectTrustDenialReason } from "../../project-trust.js";
 import { type SpawnResult, safeSpawnAsync } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
@@ -152,10 +152,16 @@ const SKIPPED: RunnerResult = {
  * Pass the WORKSPACE ROOT of the chart about to render, not a process cwd: this
  * answers "did THIS project consent", and reading it from an unrelated cwd let
  * one directory's opt-in authorize another project root's chart.
+ *
+ * The read is QUIET (`peekPiLensProjectConfig`, #5875 F3): `effective_config`
+ * asks this predicate through `policySkip`, and a status query must not report
+ * a deprecation or an ignored key or consume the warn-once latch
+ * (effective-config.ts rule 2). Dispatch still reports through its own loud
+ * project load (`createDispatchContext`); nothing here owes the notice.
  */
 export function isHelmRenderEnabled(workspaceRoot: string): boolean {
 	try {
-		const config = loadPiLensProjectConfig(workspaceRoot);
+		const config = peekPiLensProjectConfig(workspaceRoot);
 		const helmConfig = (
 			config.raw as
 				| { helm?: { renderValidation?: { enabled?: unknown } } }

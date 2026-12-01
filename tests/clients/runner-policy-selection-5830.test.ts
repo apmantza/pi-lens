@@ -37,6 +37,13 @@ import {
 } from "../../clients/project-trust.js";
 import { createDispatchContext } from "../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { resetIgnoredConfigWarnCache } from "../../clients/config-warn.js";
+import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
+import {
+	resetUserNotifier,
+	wireUserNotifier,
+} from "../../clients/user-notify.js";
 import { useConfigPath } from "../support/global-config.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -274,6 +281,60 @@ describe("an opt-in runner left off is reported by the view as not enabled (#583
 			expect(ran.skipReason).toBe("not-enabled");
 			expect(toolOf(view, "helm-render")?.selected).toBe(false);
 			expect(toolOf(view, "helm-render")?.reason).toBe("not-enabled");
+		});
+	});
+});
+
+// #5875 F3: the view's policySkip ask must not warn. `isHelmRenderEnabled` and
+// trivy's consent read the project config, and a LOUD read reports an unknown
+// key and consumes the process-lifetime warn-once latch on a status query,
+// against effective-config.ts rule 2. The gate answers must not move: the
+// opt-in cells above pin the verdicts through the same predicates.
+describe("a status query emits no config notice, and dispatch keeps its own (#5875 F3)", () => {
+	const notices: string[] = [];
+
+	beforeEach(() => {
+		notices.length = 0;
+		wireUserNotifier(() => (message) => {
+			notices.push(message);
+		});
+		resetIgnoredConfigWarnCache();
+		resetProjectLensConfigCache();
+		resetDegradationLedger();
+	});
+
+	afterEach(() => {
+		resetUserNotifier();
+		resetIgnoredConfigWarnCache();
+		resetProjectLensConfigCache();
+		resetDegradationLedger();
+	});
+
+	// One unknown project key the gate reads must not turn into a user notice.
+	// The gates are still asked: both opt-in runners answer `not-enabled` for
+	// this file, so a silent-but-unasked view would read as green here.
+	const UNKNOWN_KEY: Fixture = {
+		files: { ".pi-lens.json": '{"bogusKey":1}' },
+		file: "k8s/a.yaml",
+	};
+
+	it("effective_config asks the opt-in gates without reporting the project's unknown key", async () => {
+		await withProject(UNKNOWN_KEY, async (_projectDir, view) => {
+			expect(toolOf(view, "trivy-config")?.reason).toBe("not-enabled");
+			expect(toolOf(view, "helm-render")?.reason).toBe("not-enabled");
+			expect(notices.filter((message) => message.includes("bogusKey"))).toEqual(
+				[],
+			);
+		});
+	});
+
+	it("run()'s dispatch context still reports the unknown key to the user", async () => {
+		await withProject(UNKNOWN_KEY, async (projectDir, _view) => {
+			await runnerSkip("trivy-config", projectDir, UNKNOWN_KEY);
+			const reported = notices.filter((message) =>
+				message.includes("bogusKey"),
+			);
+			expect(reported.length).toBeGreaterThanOrEqual(1);
 		});
 	});
 });

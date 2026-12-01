@@ -49,7 +49,7 @@ import { incrementDegradationCount } from "../../degradation-ledger.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import {
-	isTrivyEnabled,
+	peekTrivyEnabled,
 	resolveSeverityFloor,
 	type TrivySeverity,
 } from "../../trivy-client.js";
@@ -170,9 +170,13 @@ export function parseTrivyConfigOutput(
 }
 
 // Single opt-in switch: trivy is opt-in across all modes. `run()` and
-// `policySkip` (the one predicate `effective_config` asks, #5830) both end here.
+// `policySkip` (the one predicate `effective_config` asks, #5830) both end
+// here. The consent is read QUIETLY (#5875 F3): the report must not warn the
+// user while it answers (effective-config.ts rule 2), and dispatch still
+// reports through its own loud project load; `isTrivyEnabled` stays loud for
+// `shouldScanTrivy`'s session-scan callers and helm-render's IaC consent.
 function trivyConfigPolicySkip(cwd: string): PolicySkipReason | undefined {
-	return isTrivyEnabled(cwd) ? undefined : "not-enabled";
+	return peekTrivyEnabled(cwd) ? undefined : "not-enabled";
 }
 
 const trivyConfigRunner: RunnerDefinition = {

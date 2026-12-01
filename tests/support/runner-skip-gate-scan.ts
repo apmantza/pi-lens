@@ -21,13 +21,21 @@
  * |   direct callee (alias, value, argument, shorthand)                   |                     |
  * | `skipped` imported under another name, `types` imported as a whole    | unresolved (member) |
  * |   module, or loaded by `import()` / `require()`                       |                     |
+ * | a call whose callee is a binding initialized from the bare `require`  | unresolved (member) |
+ * |   identifier (`const __require = require`), or a member `.require()`  |                     |
+ * |   / `.import()` callee — the loader under another spelling (#5875 F4) |                     |
  * | an identifier `skipped` in a module that does not import it from      | admitted (a local   |
  * |   `types` (a local binding such as `const skipped = ...`)             |   binding)          |
  * | `skipReason: <string literal>`, a non-gate reason, with or without    | admitted            |
  * |   `as const` / `satisfies` / parentheses                              |                     |
  * | `skipReason: <anything else>`, a shorthand `{ skipReason }`, a key    | unresolved (member) |
  * |   spelled by a computed expression, `x.skipReason = <non-literal>`,   |                     |
- * |   `x["skipReason"] = <non-literal>`                                   |                     |
+ * |   `x["skipReason"] = <non-literal>`, or a computed assignment target  |                     |
+ * |   `x[key] = <non-literal>` — the pair branch's twin (#5875 F5)        |                     |
+ * | a computed assignment target beside a literal value                   | admitted (the       |
+ * |   (`x[key] = "not-installed"`)                                        |   whole-module      |
+ * |                                                                       |   string scan reads |
+ * |                                                                       |   every literal)    |
  * | a reason built in a module outside `clients/dispatch/runners/`        | not read (residual) |
  *
  * The gate reasons and the predicate a definition must declare for each are
@@ -92,6 +100,27 @@ function stringValue(rawNode: SgNode): string | undefined {
 const isStringLiteral = (node: SgNode | null | undefined): boolean =>
 	node !== null && node !== undefined && stringValue(node) !== undefined;
 
+/**
+ * Bindings that hold the `require` loader itself (`const __require = require`),
+ * collected before the main pass so a call through one is unresolved wherever
+ * it sits (#5875 F4): the value it returns is whatever the call loaded, and
+ * `types` is a reachable answer the scan cannot rule out.
+ */
+function loaderAliasesOf(root: SgNode): Set<string> {
+	const aliases = new Set<string>();
+	for (const binding of root.findAll({
+		rule: {
+			any: [{ kind: "variable_declarator" }, { kind: "assignment_expression" }],
+		},
+	})) {
+		const value = binding.field("value");
+		if (value?.kind() !== "identifier" || value.text() !== "require") continue;
+		const name = binding.field("name")?.text();
+		if (name) aliases.add(name);
+	}
+	return aliases;
+}
+
 /** The one place a `skipReason` key is read: a bare or quoted property name. */
 function keyIsSkipReason(key: SgNode): boolean {
 	const kind = key.kind();
@@ -104,6 +133,7 @@ export function skipGateScan(source: string): SkipGateScan {
 	const reasons = new Set<string>();
 	const unresolved = new Set<string>();
 	const root = parse(Lang.TypeScript, source).root();
+	const loaderAliases = loaderAliasesOf(root);
 	// `skipped` is the types helper only where the module imports it by name.
 	let importsSkipped = false;
 	for (const statement of root.findAll({
@@ -138,10 +168,21 @@ export function skipGateScan(source: string): SkipGateScan {
 	})) {
 		const kind = node.kind();
 		if (kind === "call_expression") {
-			const name = node.field("function")?.text() ?? "";
-			if (name !== "import" && name !== "require") continue;
+			const fn = node.field("function");
+			const name = fn?.text() ?? "";
 			const arg = node.field("arguments")?.child(1);
 			const specifier = arg ? stringValue(arg) : undefined;
+			// A loader call keeps its unresolved verdict on every spelling:
+			// the bare `require`/`import()`, a call through a binding that
+			// holds one (#5875 F4), and a member callee that names one.
+			const isLoaderCall =
+				name === "import" ||
+				name === "require" ||
+				(fn?.kind() === "identifier" && loaderAliases.has(name)) ||
+				(fn?.kind() === "member_expression" &&
+					(fn.field("property")?.text() === "require" ||
+						fn.field("property")?.text() === "import"));
+			if (!isLoaderCall) continue;
 			if (specifier === undefined || TYPES_MODULE.test(specifier)) {
 				unresolved.add("`types` loaded by `import()` or `require()`");
 			}
@@ -178,6 +219,20 @@ export function skipGateScan(source: string): SkipGateScan {
 		} else if (kind === "assignment_expression") {
 			const left = node.field("left");
 			const right = node.field("right");
+			if (left?.kind() === "subscript_expression") {
+				// The pair branch's twin (#5875 F5): a target spelled by an
+				// expression may be `skipReason`, so only a literal value on it is
+				// admitted — the whole-module string scan already read every
+				// literal, and a non-literal value could be the gate's answer. A
+				// literal index falls through to the named check below.
+				const index = left.field("index");
+				if (index && !isStringLiteral(index) && !isStringLiteral(right)) {
+					unresolved.add(
+						"a computed assignment target beside a value that is not a literal",
+					);
+					continue;
+				}
+			}
 			const target =
 				left?.kind() === "member_expression"
 					? left.field("property")

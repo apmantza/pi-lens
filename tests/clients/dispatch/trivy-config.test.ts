@@ -33,10 +33,10 @@ describe("trivy-config appliesTo", () => {
 
 // ── Terraform files skip the yaml/k8s content gate ─────────────────────────────
 
-const { safeSpawnAsync, isTrivyEnabled, resolveSeverityFloor } = vi.hoisted(
+const { safeSpawnAsync, peekTrivyEnabled, resolveSeverityFloor } = vi.hoisted(
 	() => ({
 		safeSpawnAsync: vi.fn(),
-		isTrivyEnabled: vi.fn(),
+		peekTrivyEnabled: vi.fn(),
 		resolveSeverityFloor: vi.fn(),
 	}),
 );
@@ -46,9 +46,13 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-vi.mock("../../../clients/trivy-client.js", () => ({
-	isTrivyEnabled,
-	resolveSeverityFloor,
+// The gate now reads the quiet consent (`peekTrivyEnabled`, #5875 F3), so the
+// override moves to it; the loud `isTrivyEnabled` stays live in the spread.
+vi.mock("../../../clients/trivy-client.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../clients/trivy-client.js")
+	>()),
+	peekTrivyEnabled,
 }));
 
 vi.mock(
@@ -80,9 +84,9 @@ describe("trivy-config run() — terraform pass-through", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		safeSpawnAsync.mockReset();
-		isTrivyEnabled.mockReset();
+		peekTrivyEnabled.mockReset();
 		resolveSeverityFloor.mockReset();
-		isTrivyEnabled.mockReturnValue(true);
+		peekTrivyEnabled.mockReturnValue(true);
 		resolveSeverityFloor.mockReturnValue(["HIGH", "CRITICAL"]);
 	});
 
@@ -113,7 +117,7 @@ describe("trivy-config run() — terraform pass-through", () => {
 	// Recurrence (#5042): an opt-in runner left off returned a bare skip, which
 	// a denied sibling's coverage notice reads as a failed tool.
 	it("states a not-enabled skip, and spawns nothing, while trivy is not opted in", async () => {
-		isTrivyEnabled.mockReturnValue(false);
+		peekTrivyEnabled.mockReturnValue(false);
 
 		const runner = (
 			await import("../../../clients/dispatch/runners/trivy-config.js")
@@ -261,9 +265,9 @@ describe("trivy-config run() — CloudFormation content gate", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		safeSpawnAsync.mockReset();
-		isTrivyEnabled.mockReset();
+		peekTrivyEnabled.mockReset();
 		resolveSeverityFloor.mockReset();
-		isTrivyEnabled.mockReturnValue(true);
+		peekTrivyEnabled.mockReturnValue(true);
 		resolveSeverityFloor.mockReturnValue(["HIGH", "CRITICAL"]);
 		cfnCwd = setupTestEnvironment("pi-lens-trivy-config-cfn-test-").tmpDir;
 	});

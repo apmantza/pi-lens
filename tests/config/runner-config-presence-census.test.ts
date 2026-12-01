@@ -304,6 +304,15 @@ describe("runner config-read detector: plants it was not designed around", () =>
  * now passes without it fails.
  */
 const GATE_EXEMPT: Readonly<Record<string, string>> = {
+	// #5875 F5 made a computed assignment target fail closed, so these three
+	// modules' benign data-map writes read as unresolved. Each row names the
+	// one form and why no skip reason can flow through it.
+	"ast-grep-napi.ts":
+		"not a project gate: the one computed subscript counts diagnostics by severity (`bySeverity[d.severity]`); the module spells no gate reason, and no skip reason can flow through that count",
+	"detekt.ts":
+		"not a project gate: the one computed subscript writes the detekt overlay rule map keyed by a config key (`place()[key]`); the module spells no gate reason",
+	"phpstan.ts":
+		"not a project gate: the one computed subscript writes an excludePaths list keyed by a config name (`lists[name]`); the module spells no gate reason",
 	"shfmt.ts":
 		"not askable: `not-configured` is returned after the spawn, when shfmt exited 1 on this file's own bytes and .editorconfig is absent; no project state alone decides it",
 	"utils/runner-helpers.ts":
@@ -412,6 +421,8 @@ describe("runner skip-gate detector: plants it was not designed around (#5830)",
 			'const r = pick(); return { ["skip" + "Reason"]: r };',
 			"const o = {}; o.skipReason = pick();",
 			'const o = {}; o["skipReason"] = pick();',
+			// #5875 F5: a computed assignment target, the pair branch's twin.
+			'const key = ["skip", "Reason"].join(""); const o = {}; o[key] = reasonOf(ctx);',
 		]) {
 			expect(gated(body), body).toEqual(["policySkip"]);
 		}
@@ -423,11 +434,32 @@ describe("runner skip-gate detector: plants it was not designed around (#5830)",
 			'import * as t from "../types.js"; return t.skipped("x");',
 			'const t = await import("../types.js"); return t.skipped("x");',
 			'const t = require("../types.js"); return t.skipped("x");',
+			// #5875 F4: a loader reached through another binding. `__require` is
+			// not the bare `require`, and the module imports no `skipped` name,
+			// so the direct forms' checks never arm.
+			'const __require = require;\nconst t = __require("../types.js");\nreturn t.skipped("not-enabled");',
+			'const __require = require;\nreturn __require("../types.js");',
 			header + 'const s = skipped; return s("x");',
 			header + "return [1].map(skipped);",
 		]) {
 			expect(gated(source), source).toEqual(["policySkip"]);
 		}
+	});
+
+	// #5875 F5: an assignment target whose index is not a literal may spell
+	// `skipReason`, so it is unresolved exactly when the pair branch flags a
+	// computed key: beside a value that is not a literal.
+	it("flags a value assigned through a computed subscript, and admits a literal non-gate index", () => {
+		expect(
+			gated(
+				'const key = ["skip", "Reason"].join("");\nconst o = {};\no[key] = pick();',
+			),
+		).toEqual(["policySkip"]);
+		expect(
+			gated(
+				'const key = ["skip", "Reason"].join("");\nconst o = {};\no[key] = "not-installed";',
+			),
+		).toEqual([]);
 	});
 
 	it("admits a literal non-gate reason, `as const`, a local binding and prose", () => {
