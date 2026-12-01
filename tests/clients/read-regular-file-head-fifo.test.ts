@@ -3,7 +3,8 @@
  * `readRegularFileHead` never blocks on a FIFO (#195 review): a named pipe
  * with no writer, named like a shell file, answers null at once instead of
  * hanging the process in `openSync`, and dialect resolution keeps its bash
- * default for it. POSIX only.
+ * default for it; an extensionless one gets no shebang language. POSIX
+ * only.
  */
 
 import { execFileSync } from "node:child_process";
@@ -11,6 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveFileLanguage } from "../../clients/language-key.js";
 import {
 	readRegularFileHead,
 	resolveShellFileDialect,
@@ -35,6 +37,10 @@ describe.skipIf(process.platform === "win32")(
 			expect(readRegularFileHead(fifo, 16)).toBeNull();
 			// The dialect read keeps its bash default for it.
 			expect(resolveShellFileDialect(fifo).dialect).toBe("bash");
+			// An extensionless FIFO: the shebang read must not block either.
+			const bare = path.join(dir, "deploy");
+			execFileSync("mkfifo", [bare]);
+			expect(resolveFileLanguage(bare)).toBeUndefined();
 		}, 5000);
 	},
 );

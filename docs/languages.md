@@ -28,8 +28,9 @@ in a project's `.pi-lens.json` (for that project only).
 }
 ```
 
-This covers `.zsh` files, `.sh` files whose first line is `#!/bin/zsh`, and
-the dotfiles listed under `files`.
+This covers `.zsh` files, `.sh` files whose first line is `#!/bin/zsh`,
+extensionless scripts such as `bin/deploy` with that first line, and the
+dotfiles listed under `files`.
 
 **Make your own language server the primary one for shell scripts:**
 
@@ -150,9 +151,12 @@ pi-lens takes these steps for every file, and the first match wins:
    applies.
 2. Otherwise, pi-lens decides the file's language from its file name or its
    extension. `deploy.py` is `python`, and `Dockerfile` is `dockerfile`.
-3. For a shell file, pi-lens also decides the dialect. It uses the dialect
+3. If the file has no extension and pi-lens does not know its name, the first
+   line decides. `bin/tool` starting with `#!/usr/bin/env python3` is
+   `python`. A file with an extension never uses its first line for this.
+4. For a shell file, pi-lens also decides the dialect. It uses the dialect
    entry first (`zsh`), then the `shell` entry.
-4. If no entry matches, the file keeps the automatic choice.
+5. If no entry matches, the file keeps the automatic choice.
 
 ### How the shell dialect is decided
 
@@ -166,10 +170,44 @@ pi-lens reads the start of the file and checks these in order:
 A shell file that states none of these, such as a `Makefile`, uses only the
 `shell` entry, never `bash`.
 
+### First lines that set a language
+
+These programs on the first line of an extensionless file set its language.
+pi-lens ignores a version number after the name, so `python3.12` counts as
+`python`. A dotfile such as `.envrc` has no extension, so its first line
+counts too.
+
+| Program | Language |
+| --- | --- |
+| `python`, `pypy` | `python` |
+| `node`, `nodejs`, `bun` | `javascript` |
+| `deno`, `ts-node`, `tsx` | `typescript` |
+| `sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `mksh`, `busybox` | `shell`, with that dialect |
+| `fish` | `fish` |
+| `ruby`, `jruby` | `ruby` |
+| `perl` | `perl` |
+| `lua`, `luajit` | `lua` |
+| `php` | `php` |
+| `pwsh` | `powershell` |
+| `elixir`, `swift`, `groovy`, `julia` | that language |
+| `Rscript` | `r` |
+
+Any other program leaves the file without a language. So do `perl6` and
+`perl6.0`, which are Raku and not a Perl version, and a launcher that can run
+anything, such as `uv run`. BusyBox runs many programs, so `busybox` counts
+only with its `sh` or `ash` applet: `#!/bin/busybox sh` is shell, and
+`#!/usr/bin/env -S busybox awk -f` leaves the file unplaced.
+
+pi-lens reads only the first 256 bytes of a file. A program name that reaches
+that limit with no space after it leaves the file unplaced.
+
+If you change a script's shebang during a session, pi-lens keeps the first
+placed language's document until the session restarts.
+
 ### `files` patterns
 
-Use `files` for files that pi-lens cannot place by name, such as dotfiles
-and extensionless scripts.
+Use `files` for files that pi-lens cannot place by name or first line, such
+as dotfiles.
 
 - A pattern without a `/` matches the file name, in any folder: `.zshrc`,
   `*.zsh-theme`.
@@ -198,7 +236,9 @@ entries in one config file win in the order the file lists them.
 | `enabled` | `false` means no language server for those files. |
 
 - The server you name attaches to those files, whatever their extensions. Its
-  diagnostics decide whether pi-lens reports the file as clean.
+  diagnostics decide whether pi-lens reports the file as clean. For a script
+  that only its first line places, such as `bin/deploy`, the server attaches,
+  but its diagnostics do not yet decide the clean verdict.
 - Other language servers do not attach to those files.
 - Scanners such as `typos` and `opengrep` are not language servers. They keep
   their own rules, and you cannot name them here.
@@ -271,8 +311,8 @@ Most other linters use the tool's name, such as `eslint`, `oxlint`,
 language.
 
 Linters run only on files that pi-lens recognizes by extension or file name.
-A file that matches only through `files`, such as `.zshrc`, gets no linters
-yet. The `lsp` and
+A file that matches only through `files`, such as `.zshrc`, or only through
+its first line, such as `bin/deploy`, gets no linters yet. The `lsp` and
 `format` settings do apply to those files.
 
 ## The `format` setting
@@ -445,7 +485,7 @@ answer shows which entry applied and why:
 "languagePolicy": {
   "key": "zsh",
   "via": "language",          // or "files" when a pattern matched
-  "languageSource": "name",   // extension or file name
+  "languageSource": "name",   // or "shebang" for an extensionless script
   "dialect": { "dialect": "zsh", "source": "shebang" },
   "domains": { "lsp": { "server": "shuck" }, "format": { "formatter": "shfmt" } },
   "decidedBy": { "tier": "project", "file": "~/my-project/.pi-lens.json" }
