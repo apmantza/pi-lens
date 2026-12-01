@@ -60,11 +60,13 @@ const RETAIN_DEFAULT_APIS: ReadonlySet<string> = new Set([
  */
 const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["llama.cpp"]);
 
-/** The first two octets of a canonical dotted IPv4 address, or undefined. */
+/**
+ * The first two octets of a canonical dotted IPv4 address, or undefined. `host`
+ * is a `URL` hostname, which has already rejected an octet above 255.
+ */
 function ipv4Prefix(host: string): [number, number] | undefined {
 	if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return undefined;
 	const octets = host.split(".").map(Number);
-	if (octets.some((octet) => octet > 255)) return undefined;
 	return [octets[0] as number, octets[1] as number];
 }
 
@@ -83,7 +85,7 @@ export function isLocalEndpoint(baseUrl: unknown): boolean {
 	if (typeof baseUrl !== "string" || !URL.canParse(baseUrl)) return false;
 	const url = new URL(baseUrl);
 	if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-	const host = url.hostname.toLowerCase();
+	const host = url.hostname;
 	if (host === "localhost") return true;
 	if (host.startsWith("[") && host.endsWith("]")) {
 		if (host === "[::1]") return true;
