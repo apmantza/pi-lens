@@ -92,9 +92,9 @@ const {
 				};
 			}
 			const isProbe =
-				args.includes("--help") ||
+				args[0] === "--help" ||
 				args.includes("--version") ||
-				args.includes("--no-globs") ||
+				(args[0] === "--no-globs" && args[1] === "-") ||
 				args.includes("-version") ||
 				(args[0] === "version" && args[1] === "--short");
 			if (isProbe) {
@@ -237,7 +237,7 @@ describe("one availability ladder per binary (#5410)", () => {
 		vi.restoreAllMocks();
 	});
 
-	const autofix = (file: string, cwd: string) =>
+	const autofix = (file: string, cwd: string, acquire?: () => void) =>
 		runAutofix(
 			file,
 			cwd,
@@ -248,6 +248,14 @@ describe("one availability ladder per binary (#5410)", () => {
 				biomeClient: {} as never,
 				fixedThisTurn: new Set(),
 			},
+			undefined,
+			acquire
+				? {
+						acquire: async () => acquire(),
+						enter: async () => {},
+						release: () => {},
+					}
+				: undefined,
 		);
 
 	async function dispatch(
@@ -269,287 +277,99 @@ describe("one availability ladder per binary (#5410)", () => {
 		);
 	}
 
-	it("uses the PATH markdownlint command for config-only autofix", async () => {
-		// A managed or project command must not replace the PATH selection.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
-		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		plantTool(root, "markdownlint-cli2", path.join("node_modules", ".bin"));
-		fs.writeFileSync(path.join(root, ".markdownlint-cli2.jsonc"), "{}\n");
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
+	describe("markdownlint PATH autofix", () => {
+		let root: string;
+		let executable: string;
+		let config: string;
+		let file: string;
 
-		await autofix(file, root);
-
-		expect(
-			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--help"),
-			),
-		).toBe(true);
-		expect(
-			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--fix"),
-			),
-		).toBe(true);
-	});
-
-	it("binds a relative PATH entry to the command used for the probe", async () => {
-		// The probe and the write use different working directories.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
-		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		vi.stubEnv("PATH", path.relative(process.cwd(), pathEnv.tmpDir));
-		fs.writeFileSync(path.join(root, ".markdownlint-cli2.jsonc"), "{}\n");
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-
-		await autofix(file, root);
-
-		expect(
-			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--help"),
-			),
-		).toBe(true);
-		expect(
-			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--fix"),
-			),
-		).toBe(true);
-	});
-
-	it("probes the new PATH command after PATH changes", async () => {
-		// A session can change its PATH after the first autofix.
-		const root = workspace.tmpDir;
-		const name =
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2";
-		const firstDir = path.join(pathEnv.tmpDir, "first");
-		const secondDir = path.join(pathEnv.tmpDir, "second");
-		fs.mkdirSync(firstDir);
-		fs.mkdirSync(secondDir);
-		for (const dir of [firstDir, secondDir]) {
-			const executable = path.join(dir, name);
-			fs.writeFileSync(executable, "#!/bin/sh\n");
-			fs.chmodSync(executable, 0o755);
-		}
-		fs.writeFileSync(path.join(root, ".markdownlint-cli2.jsonc"), "{}\n");
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		vi.stubEnv("PATH", firstDir);
-		await autofix(file, root);
-		vi.stubEnv("PATH", secondDir);
-		await autofix(file, root);
-
-		expect(
-			spawnCalls.some(
-				(call) =>
-					call.cmd === path.join(secondDir, name) &&
-					call.args.includes("--fix"),
-			),
-		).toBe(true);
-	});
-
-	it("rechecks agreement after the file hold is acquired", async () => {
-		// A package declaration can arrive while the file hold waits.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
-		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		fs.writeFileSync(path.join(root, ".markdownlint-cli2.jsonc"), "{}\n");
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		await runAutofix(
-			file,
-			root,
-			() => false,
-			() => {},
-			{
-				ruffClient: new RuffClient(),
-				biomeClient: {} as never,
-				fixedThisTurn: new Set(),
-			},
-			undefined,
-			{
-				acquire: async () => {
-					fs.writeFileSync(
-						path.join(root, "package.json"),
-						JSON.stringify({
-							devDependencies: { "markdownlint-cli2": "^0.23.2" },
-						}),
-					);
-				},
-				enter: async () => {},
-				release: () => {},
-			},
-		);
-
-		expect(
-			spawnCalls.some(
-				(call) => call.cmd === executable && call.args.includes("--fix"),
-			),
-		).toBe(false);
-	});
-
-	it("rechecks the package declaration before the next PATH autofix", async () => {
-		// A declaration added during a session must not inherit config-only admission.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
-		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		fs.writeFileSync(path.join(root, ".markdownlint-cli2.jsonc"), "{}\n");
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		await autofix(file, root);
-		fs.writeFileSync(
-			path.join(root, "package.json"),
-			JSON.stringify({
-				devDependencies: { "markdownlint-cli2": "^0.23.2" },
-			}),
-		);
-		await autofix(file, root);
-
-		expect(
-			spawnCalls.filter(
-				(call) => call.cmd === executable && call.args.includes("--fix"),
-			),
-		).toHaveLength(1);
-	});
-
-	it("does not reuse fallback admission after the config is removed", async () => {
-		// A removed config must not leave the PATH command admitted.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
-		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		const config = path.join(root, ".markdownlint-cli2.jsonc");
-		fs.writeFileSync(config, "{}\n");
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		await autofix(file, root);
-		fs.unlinkSync(config);
-		await autofix(file, root);
-
-		expect(
-			spawnCalls.filter(
-				(call) => call.cmd === executable && call.args.includes("--fix"),
-			),
-		).toHaveLength(1);
-	});
-
-	it.each([".markdownlintrc", ".markdownlint-cli2.yml"])(
-		"declines a config name CLI2 does not read: %s",
-		async (configName) => {
-			// CLI2 does not load these names when it starts without --config.
-			const root = workspace.tmpDir;
-			const executable = path.join(
-				pathEnv.tmpDir,
-				process.platform === "win32"
-					? "markdownlint-cli2.cmd"
-					: "markdownlint-cli2",
-			);
-			fs.writeFileSync(executable, "#!/bin/sh\n");
-			fs.chmodSync(executable, 0o755);
-			fs.writeFileSync(path.join(root, configName), "{}\n");
-			const file = path.join(root, "README.md");
+		beforeEach(() => {
+			root = workspace.tmpDir;
+			executable = plantTool(pathEnv.tmpDir, "markdownlint-cli2", ".");
+			config = path.join(root, ".markdownlint-cli2.jsonc");
+			file = path.join(root, "README.md");
+			fs.writeFileSync(config, "{}\n");
 			fs.writeFileSync(file, "# Title\n");
+		});
 
+		function declarePackage(): void {
+			fs.writeFileSync(
+				path.join(root, "package.json"),
+				JSON.stringify({ devDependencies: { "markdownlint-cli2": "^0.23.2" } }),
+			);
+		}
+
+		const callsFor = (command: string) =>
+			spawnCalls.filter((call) => call.cmd === command);
+		const fixesFor = (command: string) =>
+			callsFor(command).filter((call) => call.args.includes("--fix"));
+
+		it.each(["absolute", "relative"])(
+			"binds the CLI2 command on %s PATH",
+			async (spelling) => {
+				plantTool(root, "markdownlint-cli2", path.join("node_modules", ".bin"));
+				if (spelling === "relative") {
+					vi.stubEnv("PATH", path.relative(process.cwd(), pathEnv.tmpDir));
+				}
+				await autofix(file, root);
+				expect(callsFor(executable).map((call) => call.args)).toEqual([
+					["--help"],
+					["--no-globs", "--fix", "README.md"],
+				]);
+			},
+		);
+
+		it("probes the new CLI2 command after PATH changes", async () => {
+			const second = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "second");
 			await autofix(file, root);
+			vi.stubEnv("PATH", path.dirname(second));
+			await autofix(file, root);
+			expect(fixesFor(executable)).toHaveLength(1);
+			expect(callsFor(second).map((call) => call.args)).toEqual([
+				["--help"],
+				["--no-globs", "--fix", "README.md"],
+			]);
+		});
 
-			expect(spawnCalls.some((call) => call.cmd === executable)).toBe(false);
-		},
-	);
+		it("rechecks agreement after the file hold", async () => {
+			await autofix(file, root, declarePackage);
+			expect(callsFor(executable).map((call) => call.args)).toEqual([
+				["--help"],
+			]);
+		});
 
-	it("declines a directory named as a CLI2 config", async () => {
-		// A directory cannot supply markdownlint rules.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
+		it.each(["package declaration", "config removal"])(
+			"rechecks agreement before the next fix after %s",
+			async (change) => {
+				await autofix(file, root);
+				if (change === "package declaration") declarePackage();
+				else fs.unlinkSync(config);
+				await autofix(file, root);
+				expect(fixesFor(executable)).toHaveLength(1);
+			},
 		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		fs.mkdirSync(path.join(root, ".markdownlint-cli2.jsonc"));
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
 
-		await autofix(file, root);
-
-		expect(spawnCalls.some((call) => call.cmd === executable)).toBe(false);
-	});
-
-	it("declines a PATH markdownlint command without a project config", async () => {
-		// A binary alone must not select markdownlint for this project.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
+		it.each([
+			"absent",
+			".markdownlintrc",
+			".markdownlint-cli2.yml",
+			"directory",
+			"no lockfile",
+		])(
+			"declines PATH autofix with unusable project evidence: %s",
+			async (evidence) => {
+				if (evidence === "no lockfile") {
+					declarePackage();
+				} else {
+					fs.unlinkSync(config);
+					if (evidence === "directory") fs.mkdirSync(config);
+					else if (evidence !== "absent")
+						fs.writeFileSync(path.join(root, evidence), "{}\n");
+				}
+				await autofix(file, root);
+				expect(callsFor(executable)).toEqual([]);
+			},
 		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-
-		await autofix(file, root);
-
-		expect(spawnCalls.some((call) => call.cmd === executable)).toBe(false);
-	});
-
-	it("declines a declared markdownlint package without a lockfile despite PATH", async () => {
-		// A config must not bypass a package declaration with missing version evidence.
-		const root = workspace.tmpDir;
-		const executable = path.join(
-			pathEnv.tmpDir,
-			process.platform === "win32"
-				? "markdownlint-cli2.cmd"
-				: "markdownlint-cli2",
-		);
-		fs.writeFileSync(executable, "#!/bin/sh\n");
-		fs.chmodSync(executable, 0o755);
-		fs.writeFileSync(path.join(root, ".markdownlint-cli2.jsonc"), "{}\n");
-		fs.writeFileSync(
-			path.join(root, "package.json"),
-			JSON.stringify({
-				devDependencies: { "markdownlint-cli2": "^0.23.2" },
-			}),
-		);
-		const file = path.join(root, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-
-		await autofix(file, root);
-
-		expect(spawnCalls.some((call) => call.cmd === executable)).toBe(false);
 	});
 
 	// Recurrence: the lint runner and the autofix lane each held a checker for

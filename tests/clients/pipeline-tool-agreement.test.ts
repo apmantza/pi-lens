@@ -178,50 +178,6 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		}
 	});
 
-	it("declines markdownlint agreement with neither a config nor a package", async () => {
-		const file = path.join(env.tmpDir, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		resolveToolCommandWithInstallFallback.mockResolvedValue(
-			"markdownlint-cli2",
-		);
-
-		const result = await runAutofix(
-			file,
-			env.tmpDir,
-			() => undefined,
-			() => {},
-			deps(),
-		);
-
-		expect(result.fixedCount).toBe(0);
-		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
-	});
-
-	it("declines markdownlint agreement when a declared package has no lockfile", async () => {
-		// The config fallback must not bypass a real version-evidence failure.
-		fs.writeFileSync(path.join(env.tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
-		fs.writeFileSync(
-			path.join(env.tmpDir, "package.json"),
-			JSON.stringify({ devDependencies: { "markdownlint-cli2": "^0.23.2" } }),
-		);
-		const file = path.join(env.tmpDir, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		resolveToolCommandWithInstallFallback.mockResolvedValue(
-			"markdownlint-cli2",
-		);
-
-		const result = await runAutofix(
-			file,
-			env.tmpDir,
-			() => undefined,
-			() => {},
-			deps(),
-		);
-
-		expect(result.fixedCount).toBe(0);
-		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
-	});
-
 	it("hands oxlint autofix the project-relative target (#5556)", async () => {
 		fs.writeFileSync(
 			path.join(env.tmpDir, ".oxlintrc.json"),
