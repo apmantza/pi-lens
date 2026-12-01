@@ -199,7 +199,15 @@ export interface PiLensProjectConfig {
 		mode?: "quick" | "full" | "minimal";
 		scans?: { enabled?: boolean };
 	};
-	/** gitignore-style glob patterns added to every diagnostic scan. */
+	/**
+	 * `ignore` lines, as the read shape supplies them: the per-directory nested
+	 * layer (`loadPiLensConfigInDir`, the matcher's `patternsForDir`) reads one
+	 * file's lines through it, and a layered project read holds the nearest
+	 * file's list. The matcher matches through
+	 * {@link PiLensProjectConfig.ignoreScopes}, which keeps each line's
+	 * declaring file and anchor (#5871); the merged list had no consumer
+	 * (#5880 r1).
+	 */
 	ignore: string[];
 	/**
 	 * `ignore` again, one entry per contributing file, outermost first (#5871):

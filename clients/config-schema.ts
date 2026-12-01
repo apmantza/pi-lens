@@ -514,13 +514,14 @@ function buildConfigSchema(): ConfigSchemaNode {
 		[STABILITY_TIER_KEY]: "stable",
 	};
 
-	// #5871: gitignore lines. `append`, so every layered file's lines apply,
-	// outermost first, and a nearer `!` can lift a farther line. Not a denial:
-	// `!` re-includes, which a union of denials could not express.
+	// #5871: gitignore lines. Not an append key: the matcher matches through
+	// `ignoreScopes` (#5880 r1), which keeps each line's declaring file and
+	// anchor, so no consumer needs the merged list; a nearer `!` lifting a
+	// farther line is the per-file order `ignoreScopes` preserves, not a union
+	// of denials.
 	properties.ignore = {
 		type: "array",
 		items: { type: "string", [STABILITY_TIER_KEY]: "stable" },
-		[MERGE_STRATEGY_KEY]: "append",
 		[STABILITY_TIER_KEY]: "stable",
 	};
 

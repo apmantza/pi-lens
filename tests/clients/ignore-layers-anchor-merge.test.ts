@@ -351,10 +351,13 @@ describe("the merged `ignore` list (#5871)", () => {
 	it("the loader returns every layered file's lines, outermost first", () => {
 		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["one"] });
 		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["two"] });
-		expect(loadPiLensProjectConfig(path.join(tmpDir, "a/b")).ignore).toEqual([
-			"one",
-			"two",
-		]);
+		// Per file, outermost first: the shape the matcher matches (#5880 r1 —
+		// the merged `ignore` list had no production consumer and is gone).
+		expect(
+			loadPiLensProjectConfig(path.join(tmpDir, "a/b")).ignoreScopes.map(
+				(scope) => scope.patterns,
+			),
+		).toEqual([["one"], ["two"]]);
 	});
 
 	it("a nearer non-array `ignore` or non-string member drops alone", () => {
@@ -364,7 +367,14 @@ describe("the merged `ignore` list (#5871)", () => {
 			ignore: [3, "three"],
 		});
 		const session = path.join(tmpDir, "a/b/c");
-		expect(loadPiLensProjectConfig(session).ignore).toEqual(["one", "three"]);
+		// Per file, outermost first: the nearer file's non-array drops alone,
+		// and the malformed members drop with it (#5880 r1 — the merged list is
+		// gone; the matcher reads these per-file lists).
+		expect(
+			loadPiLensProjectConfig(session).ignoreScopes.map(
+				(scope) => scope.patterns,
+			),
+		).toEqual([["one"], [], ["three"]]);
 		const matcher = getProjectIgnoreMatcher(session);
 		expect(matcher.isIgnored(path.join(session, "one"))).toBe(true);
 		expect(matcher.isIgnored(path.join(session, "three"))).toBe(true);

@@ -231,20 +231,20 @@ const ENUMERATED_DELTAS: Readonly<
 			"root's `lsp.disabledServers` (inside `raw`) unless the package sets " +
 			"them; before, the package file won every field as a whole. This is " +
 			"the same field-wise layering the `lsp` projection of this layout " +
-			"already records. `ignore` is now the union of both files' lists, " +
-			"outermost first (#5871: it is an append key, as " +
-			"`rules.<id>.ignorePaths` is).",
+			"already records. `ignore` is the package file's list (#5880 r1: the " +
+			"merged union had no consumer; the matcher matches through " +
+			"`ignoreScopes`, one entry per file, outermost first).",
 		apply: (frozen) => {
 			const project = frozen as Record<string, unknown>;
 			const raw = project.raw as Record<string, unknown>;
 			const lsp = raw.lsp as Record<string, unknown>;
 			return {
 				...project,
-				ignore: ["dist/**", "fixtures/**"],
+				ignore: ["fixtures/**"],
 				maxProjectFiles: 9000,
 				raw: {
 					...raw,
-					ignore: ["dist/**", "fixtures/**"],
+					ignore: ["fixtures/**"],
 					maxProjectFiles: 9000,
 					lsp: { ...lsp, disabledServers: ["typos"] },
 				},
