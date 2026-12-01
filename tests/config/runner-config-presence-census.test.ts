@@ -17,6 +17,15 @@
  * reached through another binding, and the forms #5414 review planted past r1
  * (`readFileContent`, an aliased tool-policy finder, `import = require`,
  * `process` and `require` aliases).
+ *
+ * The second half (#5830) is the same question for a runner's SKIP gates: a
+ * runner that can skip a file for project state (a lint policy, an opt-in left
+ * off, missing config) must declare the predicate `effective_config` asks, or
+ * the report names it `selected` while `run()` skips it. Recurrence: oxlint,
+ * biome-check-json and ktlint (#5836), trivy-config and helm-render (#5830
+ * remainder), found one report at a time because nothing scanned the runners'
+ * gates. Detector: `tests/support/runner-skip-gate-scan.ts` (STATE TABLE in its
+ * header).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -24,6 +33,10 @@ import { describe, expect, it } from "vitest";
 import { assertNonEmptyScan, listSourceFiles } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 import { configReadReasons } from "../support/runner-config-read-scan.js";
+import {
+	requiredPredicates,
+	skipGateScan,
+} from "../support/runner-skip-gate-scan.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const RUNNERS_ROOT = path.join(REPO_ROOT, "clients/dispatch/runners");
@@ -282,5 +295,151 @@ describe("runner config-read detector: plants it was not designed around", () =>
 			false,
 		);
 		expect(flagged("const msg = \"import fs from 'node:fs'\";")).toBe(false);
+	});
+});
+
+/**
+ * Runner-directory modules that spell or compute a gate reason and cannot
+ * declare the predicate, with why. The table only shrinks: a row whose module
+ * now passes without it fails.
+ */
+const GATE_EXEMPT: Readonly<Record<string, string>> = {
+	"shfmt.ts":
+		"not askable: `not-configured` is returned after the spawn, when shfmt exited 1 on this file's own bytes and .editorconfig is absent; no project state alone decides it",
+	"utils/runner-helpers.ts":
+		"not a project gate: toolAbsentSkip picks between the two tool-state reasons `install-disabled` and `not-installed`; its computed argument can name nothing else",
+};
+
+/** Each module that fails the census, with the predicates it lacks. */
+async function gateFailures(): Promise<Map<string, string[]>> {
+	const files = listSourceFiles(RUNNERS_ROOT, {
+		extensions: [".ts"],
+		skipTests: true,
+	});
+	assertNonEmptyScan("runner modules", files.length, 40);
+	const failures = new Map<string, string[]>();
+	for (const file of files) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		const relative = path
+			.relative(RUNNERS_ROOT, file)
+			.split(path.sep)
+			.join("/");
+		const required = requiredPredicates(
+			skipGateScan(fs.readFileSync(file, "utf8")),
+		);
+		if (required.length === 0) continue;
+		const mod = (await import(/* @vite-ignore */ file)) as {
+			default?: Record<string, unknown>;
+		};
+		const definition = mod.default;
+		const isRunner = typeof definition?.run === "function";
+		const missing = required.filter(
+			(predicate) => !isRunner || typeof definition?.[predicate] !== "function",
+		);
+		if (missing.length > 0) failures.set(relative, missing);
+	}
+	return failures;
+}
+
+describe("runner skip-gate census (#5830)", () => {
+	it(
+		"every runner that can skip a file for project state declares the predicate the report asks",
+		async () => {
+			const failures = await gateFailures();
+			expect(
+				[...failures.keys()].sort(),
+				"modules lacking a predicate: " + JSON.stringify([...failures]),
+			).toEqual(Object.keys(GATE_EXEMPT).sort());
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it("every exemption row states why the gate cannot be asked", () => {
+		for (const [file, reason] of Object.entries(GATE_EXEMPT)) {
+			expect(reason, file).toMatch(/^(not askable|not a project gate): .{12,}/);
+		}
+	});
+});
+
+describe("runner skip-gate detector: plants it was not designed around (#5830)", () => {
+	const header = 'import { skipped } from "../types.js";\n';
+	const gated = (source: string) => requiredPredicates(skipGateScan(source));
+	const gatedWithHelper = (body: string) => gated(header + body);
+
+	it("reads each gate reason, in any position", () => {
+		expect(gatedWithHelper('return skipped("not-preferred");')).toEqual([
+			"policySkip",
+		]);
+		expect(gatedWithHelper('return skipped("not-configured");')).toEqual([
+			"requiresConfig",
+		]);
+		expect(gated('const r = { skipReason: "not-enabled" };')).toEqual([
+			"policySkip",
+		]);
+		expect(gated("const r = `not-preferred`;")).toEqual(["policySkip"]);
+		expect(
+			gated(
+				'type R = Extract<RunnerSkipReason, "configured-non-biome-linter">;',
+			),
+		).toEqual(["policySkip"]);
+	});
+
+	it("flags an ALIAS: the reason in a constant, the call on the constant", () => {
+		expect(
+			gatedWithHelper('const R = "not-enabled"; return skipped(R);'),
+		).toEqual(["policySkip"]);
+		expect(
+			skipGateScan(header + "const R = pick(); return skipped(R);").unresolved,
+		).toHaveLength(1);
+	});
+
+	it("flags an INDIRECT call: the reason is a call, a ternary or a template", () => {
+		for (const arg of [
+			"reasonOf(ctx)",
+			'c ? "a" : "b"',
+			"`x-" + "$" + "{y}`",
+		]) {
+			expect(gatedWithHelper("return skipped(" + arg + ");"), arg).toEqual([
+				"policySkip",
+			]);
+		}
+	});
+
+	it("flags a value reached through ANOTHER BINDING: a variable, a shorthand, a computed key, an assignment", () => {
+		for (const body of [
+			"const r = pick(); return { skipReason: r };",
+			"const skipReason = pick(); return { skipReason };",
+			'const r = pick(); return { ["skip" + "Reason"]: r };',
+			"const o = {}; o.skipReason = pick();",
+			'const o = {}; o["skipReason"] = pick();',
+		]) {
+			expect(gated(body), body).toEqual(["policySkip"]);
+		}
+	});
+
+	it("flags the helper reached under another name, as a whole module, or by import()", () => {
+		for (const source of [
+			'import { skipped as s } from "../types.js"; return s("x");',
+			'import * as t from "../types.js"; return t.skipped("x");',
+			'const t = await import("../types.js"); return t.skipped("x");',
+			'const t = require("../types.js"); return t.skipped("x");',
+			header + 'const s = skipped; return s("x");',
+			header + "return [1].map(skipped);",
+		]) {
+			expect(gated(source), source).toEqual(["policySkip"]);
+		}
+	});
+
+	it("admits a literal non-gate reason, `as const`, a local binding and prose", () => {
+		for (const source of [
+			header + 'return skipped("not-installed");',
+			'return { skipReason: "no-files-matched" as const };',
+			"const skipped = run(); if (skipped) return skipped;",
+			'// skipped("not-preferred") is never returned\nconst a = 1;',
+			'const msg = "the not-enabled runner";',
+			"return result.skipped;",
+		]) {
+			expect(gated(source), source).toEqual([]);
+		}
 	});
 });

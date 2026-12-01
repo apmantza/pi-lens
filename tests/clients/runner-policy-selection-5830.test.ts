@@ -106,6 +106,9 @@ const RUNNER_MODULE: Readonly<Record<string, string>> = {
 	ktlint: "ktlint",
 	"trivy-config": "trivy-config",
 	"helm-render": "helm-render",
+	"golangci-lint": "golangci-lint",
+	phpstan: "phpstan",
+	detekt: "detekt",
 };
 
 async function runnerSkip(
@@ -183,6 +186,30 @@ const NESTED_CELLS = [
 	runner: string;
 	reason: string | undefined;
 })[];
+
+// The runners whose lint-policy skip was only their own `requiresConfig` gate
+// (preferred exactly when the config exists). Recurrence: each repeated the
+// policy check ahead of `requiresConfig`, so on an unconfigured project `run()`
+// named `not-preferred` where the view named `no-project-config`.
+describe("a runner that skips for want of its config reports the config, not the policy (#5830)", () => {
+	it.each([
+		["golangci-lint", "a.go"],
+		["phpstan", "a.php"],
+		["detekt", "A.kt"],
+	] as const)(
+		"%s: run() and effective_config name the missing config",
+		async (name, file) => {
+			const fixture = { files: {}, file };
+			await withProject(fixture, async (projectDir, view) => {
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.status).toBe("skipped");
+				expect(ran.skipReason).toBe("not-configured");
+				expect(toolOf(view, name)?.selected).toBe(false);
+				expect(toolOf(view, name)?.reason).toBe("no-project-config");
+			});
+		},
+	);
+});
 
 // The opt-in runners (`not-enabled`). Recurrence: `effective_config` read
 // `selected` for trivy-config and helm-render on every default project while
