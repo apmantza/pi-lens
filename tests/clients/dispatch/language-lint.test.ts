@@ -760,31 +760,42 @@ describe("languages.<id>.lint — effective_config", () => {
 	// Recurrence (#5838 r4 F7): the exclusion was credited from the LSP
 	// loader's resolution, which still merges a legacy `pi-lens.json` that the
 	// dispatch drops beside a canonical `.pi-lens.json`.
-	it("credits an excluded linter to the file the dispatch read, never an ignored legacy file", async () => {
-		writeGlobal({ languages: { typescript: { lint: { tools: ["eslint"] } } } });
-		fs.writeFileSync(
-			path.join(fx.projectDir, "pi-lens.json"),
-			JSON.stringify({
-				languages: { typescript: { lint: { tools: ["oxlint"] } } },
-			}),
-		);
-		writeProject({});
-		const file = writeFile("a.ts", "export {};\n");
-		const view = (await effectiveConfig({
-			cwd: fx.projectDir,
-			homeDir: fx.home,
-			redact: true,
-			file,
-		})) as EffectiveConfigView;
-		const oxlint = (view.file as EffectiveFileView).tools.find(
-			(tool) => tool.id === "oxlint",
-		);
-		expect(oxlint?.reason).toBe("not-configured-for-language");
-		expect(oxlint?.decidedBy).toMatchObject({
-			key: "/languages/typescript/lint/tools",
-			tier: "global",
-		});
-	});
+	// The second row's legacy entry names the file through `files` under
+	// another key, so the LSP loader's match is that entry, not the dispatch's.
+	it.each([
+		["the same key", { typescript: { lint: { tools: ["oxlint"] } } }],
+		[
+			"another key that names the file",
+			{ javascript: { files: ["a.ts"], lint: { tools: ["oxlint"] } } },
+		],
+	])(
+		"credits an excluded linter to the file the dispatch read, never an ignored legacy file (%s)",
+		async (_, legacy) => {
+			writeGlobal({
+				languages: { typescript: { lint: { tools: ["eslint"] } } },
+			});
+			fs.writeFileSync(
+				path.join(fx.projectDir, "pi-lens.json"),
+				JSON.stringify({ languages: legacy }),
+			);
+			writeProject({});
+			const file = writeFile("a.ts", "export {};\n");
+			const view = (await effectiveConfig({
+				cwd: fx.projectDir,
+				homeDir: fx.home,
+				redact: true,
+				file,
+			})) as EffectiveConfigView;
+			const oxlint = (view.file as EffectiveFileView).tools.find(
+				(tool) => tool.id === "oxlint",
+			);
+			expect(oxlint?.reason).toBe("not-configured-for-language");
+			expect(oxlint?.decidedBy).toMatchObject({
+				key: "/languages/typescript/lint/tools",
+				tier: "global",
+			});
+		},
+	);
 
 	// docs/languages.md "What counts as the project choosing": a lint area
 	// names the tool and the file that shows it; a format area names the tool

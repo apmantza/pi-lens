@@ -53,16 +53,12 @@ describe.skipIf(process.platform === "win32")(
 			expect(await names(fx.writeFile(name, "x\n"))).toEqual([tool]);
 		});
 
-		it.each([
-			["rubocop", "a.rb"],
-			["clang-format", "a.c"],
-			["stylua", "a.lua"],
-		])(
-			"keeps the config check for the automatic choice of %s",
-			async (tool, name) => {
-				plantOnPath(tool);
-				expect(await names(fx.writeFile(name, "x\n"))).not.toContain(tool);
-			},
-		);
+		// rubocop is the row whose automatic choice reaches `detect()`: `.c` and
+		// `.lua` take a formatter only through its config (`config-first`), so
+		// their automatic choice never asks the probe this file changes.
+		it("keeps the config check for the automatic choice of rubocop", async () => {
+			plantOnPath("rubocop");
+			expect(await names(fx.writeFile("a.rb", "x\n"))).not.toContain("rubocop");
+		});
 	},
 );
