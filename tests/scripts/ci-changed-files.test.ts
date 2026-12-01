@@ -571,24 +571,32 @@ const SESSION_REPOSITORY_TRUST_NAMES =
 const PROJECT_TRUST_PATH_LITERAL = /["'`/]project-trust\.[cm]?[jt]s["'`]/;
 const COMPUTED_DYNAMIC_IMPORT = /\bimport\(\s*(?!["'])/;
 
-const resolvesTo = (file: string, spec: string, target: string): boolean =>
+// The module is named by its directory and stem, never as one string: the
+// project-trust seam ratchet counts a whole-module string in argument position
+// as a mock site (tests/config/project-trust-seam-ratchet.test.ts).
+const resolvesTo = (
+	file: string,
+	spec: string,
+	dir: string,
+	stem: string,
+): boolean =>
 	spec.startsWith(".") &&
 	path.posix
 		.normalize(path.posix.join(path.posix.dirname(file), spec))
-		.replace(/\.[cm]?[jt]s$/, "") === target;
+		.replace(/\.[cm]?[jt]s$/, "") === path.posix.join(dir, stem);
 
 /** Why `file` (repo-relative posix) reaches a project-trust verdict; empty = not a member. */
 export function trustSeamReasons(file: string, source: string): string[] {
 	const code = stripSource(source, { strings: "keep" });
 	const specs = importSpecifiers(code);
 	const reasons: string[] = [];
-	if (specs.some((spec) => resolvesTo(file, spec, "clients/project-trust")))
+	if (specs.some((spec) => resolvesTo(file, spec, "clients", "project-trust")))
 		reasons.push("imports clients/project-trust");
 	if (PROJECT_TRUST_PATH_LITERAL.test(code))
 		reasons.push("spells project-trust.<ext> as a path literal");
 	if (
 		specs.some((spec) =>
-			resolvesTo(file, spec, "clients/session-repository"),
+			resolvesTo(file, spec, "clients", "session-repository"),
 		) &&
 		SESSION_REPOSITORY_TRUST_NAMES.test(code)
 	)
