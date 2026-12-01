@@ -328,6 +328,68 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		});
 	});
 
+	// #5838 r5 N1: a tool the file's `languages.<id>` policy chose needs no
+	// project config electing it, so a named rubocop or clang-format runs in a
+	// project without one. The end-to-end cases are in
+	// language-format-named.test.ts; these pin the checks a choice must not skip.
+	it("establishes a named tool with no project config, apart from the same tool unnamed", () => {
+		const namedFirst = path.join(env.tmpDir, "named-first");
+		const unnamedFirst = path.join(env.tmpDir, "unnamed-first");
+		fs.mkdirSync(namedFirst);
+		fs.mkdirSync(unnamedFirst);
+		// Both orders in one generation: the cache must answer each identity.
+		expect(
+			establishToolAgreement("rubocop", namedFirst, { named: true }),
+		).toEqual({ decision: "established" });
+		expect(establishToolAgreement("rubocop", namedFirst)).toMatchObject({
+			decision: "decline",
+			subject: "project:rubocop",
+		});
+		expect(establishToolAgreement("rubocop", unnamedFirst)).toMatchObject({
+			decision: "decline",
+		});
+		expect(
+			establishToolAgreement("rubocop", unnamedFirst, { named: true }),
+		).toEqual({ decision: "established" });
+	});
+
+	// The fixer needs the evidence to run: detekt passes its config file,
+	// clippy and dart fix the Cargo or pub package. Skipping the check moved
+	// the decline into the fixer, which records nothing.
+	it.each(["detekt", "rust-clippy", "dart-analyze"])(
+		"still declines a named %s that has no config or package",
+		(tool) => {
+			expect(
+				establishToolAgreement(tool, env.tmpDir, { named: true }),
+			).toMatchObject({ decision: "decline", subject: `project:${tool}` });
+		},
+	);
+
+	it("still declines a named tool on evidence that can contradict the choice", () => {
+		// Gradle owns ktlint: the project resolves its own ktlint version.
+		const gradle = path.join(env.tmpDir, "gradle");
+		fs.mkdirSync(gradle);
+		fs.writeFileSync(
+			path.join(gradle, "build.gradle.kts"),
+			'plugins { id("org.jlleitschuh.gradle.ktlint") version "14.2.0" }\n',
+		);
+		expect(
+			establishToolAgreement("ktlint", gradle, { named: true }),
+		).toMatchObject({ decision: "decline", subject: "kotlin:gradle-ktlint" });
+		// A Node tool runs only at the version the project's lockfile pins.
+		expect(
+			establishToolAgreement("biome", env.tmpDir, { named: true }),
+		).toMatchObject({
+			decision: "decline",
+			subject: "node:biome",
+			reasonCode: "evidence-absent",
+		});
+		// A writer with no registered evidence policy never runs.
+		expect(
+			establishToolAgreement("unregistered-tool", env.tmpDir, { named: true }),
+		).toMatchObject({ decision: "decline", subject: "tool:unregistered-tool" });
+	});
+
 	it("keeps every safe pipeline autofix tool in the conservative agreement registry", () => {
 		// Population guard for TA-003 and future policy drift: this is the full
 		// autonomous pipeline-writer population, not only the formatter registry.

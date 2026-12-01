@@ -438,7 +438,7 @@ function jobsOf(
 describe("npm auto-cache writers across workflows", () => {
 	const scan = (ciSource?: string, overrideFile = "ci.yml") => {
 		// #5182: preserve deferred workflow bytes until scheduled master validation.
-		// 29 exact-step admissions preserve workflows awaiting hosted validation.
+		// 24 exact-step admissions preserve workflows awaiting hosted validation.
 		const deferredOptOutBaseline = new Set([
 			"compat-smoke.yml:compat-smoke-alert:0",
 			"compat-smoke.yml:compat-smoke:0",
@@ -454,11 +454,6 @@ describe("npm auto-cache writers across workflows", () => {
 			"shuffle-census-nightly.yml:confirm-report:0",
 			"shuffle-census-nightly.yml:publish-issue:0",
 			"stale-open-issues.yml:detect:0",
-			"stryker-nightly.yml:mutate:0",
-			"stryker-nightly.yml:prepare:0",
-			"stryker-nightly.yml:publish-issue:0",
-			"stryker-nightly.yml:publish:0",
-			"stryker-pertest.yml:mutate:0",
 			"tool-smoke.yml:snapshot-persist-bench:0",
 			"tool-smoke.yml:snapshot-persist-notify:0",
 			"tool-smoke.yml:test-history-notify:0",

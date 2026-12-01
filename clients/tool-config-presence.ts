@@ -84,7 +84,9 @@ export type ToolConfigId =
 	| "swiftformat"
 	| "fantomas"
 	| "mixFormat"
-	| "ktfmt";
+	| "ktfmt"
+	| "deno"
+	| "pyright";
 
 /** Where the config was found, and what kind of evidence it is. */
 export interface ToolConfigHit {
@@ -165,6 +167,16 @@ interface ToolConfigSpec {
 }
 
 const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
+	// #5840: the markers that choose a language server, not merely mark a
+	// project. `deno.json` already makes the TypeScript server step aside for
+	// deno (`DenoExcludeRoot`); pyright reads `pyrightconfig.json` and
+	// `[tool.pyright]`. A `languages.<id>.lsp` entry with
+	// `apply: "unconfigured"` steps aside when the project has one.
+	deno: { files: ["deno.json", "deno.jsonc"] },
+	pyright: {
+		files: ["pyrightconfig.json"],
+		tomlTables: [{ file: "pyproject.toml", table: String.raw`tool\.pyright` }],
+	},
 	detekt: {
 		files: [
 			"detekt.yml",

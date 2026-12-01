@@ -478,8 +478,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 	},
 	"clients/installer/index.ts": {
 		// 80: the duplicate compatibility downloader was removed; payload writes
-		// are owned by clients/installer/download.ts.
-		sites: 80,
+		// are owned by clients/installer/download.ts. 80 -> 81 (#5827): the venv
+		// rung removes the pip-less venv it refuses.
+		sites: 81,
 		cls: "install",
 		why: "tool installs, their stamps and their locks",
 	},
@@ -625,6 +626,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 8,
 		cls: "state",
 		why: "the merged ast-grep rule directory and sgconfig under the scanner report directory",
+	},
+	"clients/shell-dialect.ts": {
+		sites: 1,
+		cls: "no-write",
+		why: "readRegularFileHead opens with numeric O_RDONLY | O_NONBLOCK flags (#195), read-only; no string flag spells a non-blocking read",
 	},
 	"clients/staged-delta.ts": {
 		sites: 6,

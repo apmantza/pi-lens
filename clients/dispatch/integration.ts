@@ -64,6 +64,7 @@ import type {
 	DispatchResult,
 	ModifiedRange,
 	PiAgentAPI,
+	PolicySkipReason,
 	RunnerGroup,
 	RunnerResult,
 } from "./types.js";
@@ -102,6 +103,7 @@ import type {
 } from "../cascade-types.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import type { GenerationHandle } from "../generation-guard.js";
+import type { ConfiguredLint } from "../language-config.js";
 import {
 	classifyCascadeWaitTier,
 	isTierAwareCascadeEnabled,
@@ -4118,4 +4120,37 @@ export async function getAvailableRunners(
 		.flatMap((r) =>
 			configCwd && r.requiresConfig?.(configCwd(r.id)) === false ? [] : [r.id],
 		);
+}
+
+/**
+ * The runners of a file's dispatch plan that skip it through the project's lint
+ * policy, each with the skip reason its own `run()` returns (#5830). Each
+ * runner is asked its own `policySkip`, the predicate `run()` gates on, so the
+ * answer cannot drift from the run. Asks write no telemetry beyond the policy
+ * lookup's own record.
+ */
+export function getRunnerPolicySkips(
+	filePath: string,
+	ctx: {
+		cwd: string;
+		projectRoot?: string;
+		configuredLint?: ConfiguredLint;
+	},
+): Map<string, PolicySkipReason> {
+	const skips = new Map<string, PolicySkipReason>();
+	const kind = detectFileKind(filePath);
+	if (!kind) return skips;
+	const normalizedPath = toPosix(filePath);
+	const pathForFilter = normalizedPath.startsWith("/")
+		? normalizedPath
+		: `/${normalizedPath}`;
+	for (const runner of sessionRunnerRegistry.getForKind(kind, pathForFilter)) {
+		const reason = runner.policySkip?.({
+			...ctx,
+			filePath,
+			suppressTelemetry: true,
+		});
+		if (reason) skips.set(runner.id, reason);
+	}
+	return skips;
 }

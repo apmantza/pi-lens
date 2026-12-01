@@ -892,7 +892,19 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"process-wide: a resolved tool path is a fact about this machine, keyed by tool id",
 		resetName: "resetResolvedPathCache",
 		reason:
-			"Bare cached commands return without a spawnability check, so a PATH change between sessions must clear this positive cache.",
+			"Bare cached commands return without a spawnability check, so a PATH change between sessions must clear this positive cache. The same reset drops `installAttempts` (#5827): `/lens-tools` renders an attempt's reason, which must be this session's.",
+	},
+	{
+		id: "language-policy-for-file:languageConfigCache",
+		module: "language-policy-for-file.ts",
+		state: "languageConfigCache",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"the cache is a process Map keyed by directory, so a second live session shares its entries; every entry is the resolution of the config files on disk, which no session owns, and pi's own config writes clear it for every session (invalidateLanguagePolicyCacheForPath)",
+		resetName: "resetLanguagePolicyCache",
+		reason:
+			"#195: the resolved `languages` policy map follows the formatter cache's contract (#1603): no filesystem access on a hit, cleared when pi writes a config file, and cleared at session start so a config edited outside pi is read by the next session.",
 	},
 	{
 		id: "language-profile:topology-derived-cache",
@@ -2007,7 +2019,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey:
 			"process-wide: the held-children ledger safe-spawn.ts provides at load (#5699)",
 		reason:
-			"one process singleton cell holding the provider of the held-children answers; the held LSP children it answers for belong to the process and its exit, not to a session, and the provider is a function pair, not session data",
+			"one process singleton cell holding the provider of the held-children answers; the held LSP children it answers for belong to the process and its exit, not to a session, and the providers are functions, not session data",
 	},
 	"instance-registry-lock.ts": {
 		ownerKey:
@@ -2626,6 +2638,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"instance-registry.ts": 0,
 	"jscpd-client.ts": 2,
 	"knip-client.ts": 5,
+	"language-policy-for-file.ts": 1,
 	"language-profile.ts": 1,
 	"language-registry.ts": 3,
 	"latency-logger.ts": 2,

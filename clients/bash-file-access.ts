@@ -1300,7 +1300,9 @@ function moveOperands(args: ShellOperand[]): MoveOperands {
  * `\`, so it would return the whole operand and the join would name
  * `dest/C:\work\a.ts`. Shape-based, not host-based (AGENTS.md shape 2): a
  * Windows-SHAPED operand is parsed with `path.win32` on every platform, the
- * same rule `basenameForShape` in `clients/generated-artifacts.ts` applies.
+ * same rule `basenameForShape` in `clients/path-utils.ts` applies. The
+ * non-Windows arm stays `path.posix` rather than the host's `path`: a bash
+ * operand is POSIX text on every host, so a backslash in it is a name character.
  */
 function basenameForOperand(operand: string): string {
 	return isWindowsPath(operand)

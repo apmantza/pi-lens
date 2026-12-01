@@ -10,7 +10,7 @@ export const corsWildcardRule: FactRule = {
 	id: "cors-wildcard",
 	requires: ["file.content"],
 	appliesTo(ctx) {
-		return isTypeScriptFile(ctx.filePath) || /\.(py|go)$/.test(ctx.filePath);
+		return isTypeScriptFile(ctx.filePath) || /\.(py|go)$/i.test(ctx.filePath);
 	},
 	evaluate(ctx, store) {
 		const content = store.getFileFact<string>(ctx.filePath, "file.content");

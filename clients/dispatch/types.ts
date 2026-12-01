@@ -20,6 +20,7 @@ import type {
 } from "../lsp/diagnostic-binding.js";
 import type { FileKind } from "../file-kinds.js";
 import type { FileRole } from "../file-role.js";
+import type { ConfiguredLint } from "../language-config.js";
 import type { GeneratedArtifactEvidence } from "../generated-artifacts.js";
 import type { PiLensProjectConfig } from "../project-lens-config.js";
 import type { RulePolicyMap } from "./rule-policy.js";
@@ -505,6 +506,23 @@ export interface RunnerDefinition {
 	 */
 	requiresConfig?: (cwd: string) => boolean;
 	/**
+	 * Why the project's lint policy would make this runner skip the file, or
+	 * `undefined` when it would run. Asked with the same inputs `run()` resolves
+	 * its own cwd from, so `run()` and `effective_config` call one predicate
+	 * (#5830) and a runner that skips through the policy is never reported as
+	 * selected. A runner whose policy skip is only its `requiresConfig` gate
+	 * does not declare it.
+	 */
+	policySkip?: (ctx: {
+		cwd: string;
+		filePath: string;
+		projectRoot?: string;
+		suppressTelemetry?: boolean;
+		/** The file's `languages` lint selection: `run()` reads it from its
+		 * `DispatchContext`, so the predicate must be asked with it too. */
+		configuredLint?: ConfiguredLint;
+	}) => PolicySkipReason | undefined;
+	/**
 	 * #5621: the runner lints `ctx.givenContent` instead of the file's own
 	 * bytes when the context carries it (a seed run over bytes not on disk): its
 	 * tool reads them from stdin under the file's real path, or the runner reads
@@ -549,12 +567,22 @@ export const RUNNER_SKIP_REASONS = [
 	"install-disabled",
 	"not-configured",
 	"not-preferred",
+	"not-configured-for-language",
 	"probe-incomplete",
 	"probe-rejected",
 	"trust-refused",
 	"runtime-missing",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
+
+/**
+ * The skip reasons a runner's `policySkip` may return, and the only skip
+ * reasons `effective_config` reports as a tool's `reason` (#5830).
+ */
+export type PolicySkipReason = Extract<
+	RunnerSkipReason,
+	"not-preferred" | "configured-non-biome-linter"
+>;
 
 /**
  * The skip reasons that are a verdict about the file: the runner reached a
@@ -570,6 +598,9 @@ export const VERDICT_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"dialect-unsupported",
 	"covered-by-primary",
 	"disabled-by-config",
+	// The operator chose other linters for this language
+	// (`languages.<id>.lint`, #195): a decision, like a denial.
+	"not-configured-for-language",
 ];
 
 /**
@@ -604,6 +635,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 		"not installed, and the managed install is off (PI_LENS_DISABLE_TOOL_INSTALL=1)",
 	"not-configured": "not configured",
 	"not-preferred": "the project's lint policy prefers another tool",
+	"not-configured-for-language":
+		"not listed in this language's languages.<id>.lint.tools",
 	"probe-incomplete": "its availability probe did not finish",
 	// The binary may be a runtime the tool needs (Java for SpotBugs), not the
 	// tool itself, so the phrase does not say the tool was found.
@@ -632,6 +665,7 @@ export const NOT_APPLICABLE_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"not-enabled",
 	"not-configured",
 	"not-preferred",
+	"not-configured-for-language",
 ];
 
 /** Whether a skip reason states the runner had nothing to check. */
@@ -1137,6 +1171,11 @@ export interface DispatchContext {
 	 * dispatcher skips these before their `when`/`run`, so the tool never spawns.
 	 */
 	readonly disabledRunnerIds?: ReadonlySet<string>;
+	/**
+	 * The file's validated `languages.<id>.lint` policy (#195,
+	 * `dispatch/language-lint.ts`). Absent = the default path.
+	 */
+	readonly configuredLint?: ConfiguredLint;
 	/** Only run blocking rules (severity: error) - used for fast feedback on file write */
 	readonly blockingOnly?: boolean;
 	readonly modifiedRanges?: ModifiedRange[];

@@ -57,9 +57,12 @@ are the author's claims. A verify round is exempt (#5319).
    against the caller's real retry interval, both directions); input channels,
    trust boundaries, strict consumers, and old-record parsing; and doubles'
    fidelity, including the same double in sibling test files.
-5. Run the targeted suites, every test file that references a touched symbol,
-   and the governance selection in `docs/pi-lens-subagent.md`, after
-   `npm run build`.
+5. Run the targeted suites and every test file that references a touched
+   symbol, after `npm run build`. Run the governance selection in
+   `docs/pi-lens-subagent.md` only when CI has not executed Unit tests green on
+   the exact head, or when the diff touches a gate file (see "Self-judging
+   gate"). CI already runs it on the head, and a rerun is tokens spent on a
+   known answer: the #5848 review re-ran 215 green governance files.
 6. Write `FINDINGS_<pr>.json` from your own probes, each row with
    `"source": "reviewer"` and `"matched": []`. On a first review, copy it to
    `FINDINGS_<pr>.blind.json` before your first read of bot output, and never
@@ -160,9 +163,8 @@ real seam. Check that every gate the diff adds is exercised through that path.
   `origin/master` and the head.
 - Apply AGENTS.md's one mutation layer (#4005): required new-guard proof and
   demonstrated correctness gaps gate the review. Spot-check at most one of the
-  fixer's hand mutations. There is no per-PR Stryker comment or `MUTATION`
-  line to read; the nightly Stryker report on master is exploratory and is not
-  a review input.
+  fixer's hand mutations. There is no Stryker comment or `MUTATION` line to
+  read.
 - For every relaxed or rewritten existing assertion, mutate the behaviour the
   test is named for; a rewrite that stays green is a finding (#4390). This is
   the exception to the one-spot-check cap above.

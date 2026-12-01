@@ -2110,7 +2110,16 @@ function activateExtension(hostPi: ExtensionAPI) {
 			if (trulyMissing.length > 0) {
 				lines.push("", `❌ Missing (${trulyMissing.length}):`);
 				for (const tool of trulyMissing) {
-					lines.push(`  ✗ ${tool.name} (${tool.strategy})`);
+					// The same-session install-failure reason, when the attempt
+					// recorded one, bounded for the TUI line (#5827).
+					const reason = tool.reason
+						? ` — ${
+								tool.reason.length > 200
+									? `${tool.reason.slice(0, 197)}…`
+									: tool.reason
+							}`
+						: "";
+					lines.push(`  ✗ ${tool.name} (${tool.strategy})${reason}`);
 				}
 				lines.push(
 					"",
@@ -5054,10 +5063,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 			}
 
 			// #4743: off, the ledger is neither read nor written, and the request is
-			// exactly what it was without the flag. #5770: unset, it is on for the
-			// API THIS request's model reports (`ctx.model` is the host's live
-			// model, so a mid-session switch changes the answer at the next
-			// request); the flag and `contextInjection.retain` decide alone.
+			// exactly what it was without the flag. #5770, #5852: unset, it is on
+			// for the API, provider and base URL THIS request's model reports
+			// (`ctx.model` is the host's live model, so a mid-session switch
+			// changes the answer at the next request); the flag and
+			// `contextInjection.retain` decide alone.
 			const retainInjections = resolveRetainInjections(
 				resolvePiLensFlagWithSource(
 					"lens-retain-injections",
@@ -5065,7 +5075,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					globalConfig,
 					loadPiLensProjectConfig(runtime.projectRoot),
 				),
-				ctx.model?.api,
+				ctx.model,
 				prefixSessionId,
 			);
 			const ledger = retainInjections ? injectionLedger : undefined;

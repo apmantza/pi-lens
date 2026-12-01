@@ -2,7 +2,7 @@
 // census parts, one confirm-and-report job, one guarded issue writer), not a
 // PR check. The real YAML is loaded and judged by one shape function; each
 // MUTATION case below plants one regression into the real text and expects the
-// function to name it. Modeled on stryker-nightly-workflow.test.ts.
+// function to name it.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";

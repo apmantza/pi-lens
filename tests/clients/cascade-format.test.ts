@@ -4,6 +4,8 @@ import {
 	formatCascadeNeighborDiagnostics,
 	listCascadePendingNeighbors,
 	markCascadeUnansweredPrimariesDelivered,
+	noteCascadeWrite,
+	settleCascadePendingAfterWrite,
 	recordDeliveredCascadeNeighbor,
 	renderCascadeResult,
 	resetCascadePendingNeighbors,
@@ -183,4 +185,64 @@ describe("the cascade's pending neighbour-error record (#4487)", () => {
 			),
 		).toHaveLength(1);
 	});
+	// #5834: a late answer belongs to its write, including after replacement,
+	// session reset and bounded eviction. Assert the pending record's effect.
+	it.each(["write", "reset", "eviction"])(
+		"keeps an error after %s detaches the answering write",
+		(replacement) => {
+			const file = "/repo/late.ts";
+			const older = noteCascadeWrite(file, []);
+			if (replacement === "reset") resetCascadePendingNeighbors();
+			else if (replacement === "write") noteCascadeWrite(file, []);
+			else
+				for (let i = 0; i < 256; i++)
+					noteCascadeWrite(`/repo/other${i}.ts`, []);
+			recordDeliveredCascadeNeighbor(file, [error(file)], 1, 1000);
+			older.answer(["lsp"]);
+			expect(settleCascadePendingAfterWrite(file, 2000)).toBe(false);
+			expect(paths()).toEqual([file]);
+			// The drop is observable (#1754): one ledger row names the store.
+			expect(
+				getDegradationSummary()
+					.filter((group) => group.kind === "generation-guard-stale-write")
+					.flatMap((group) => group.latestReasons.map((r) => r.subject)),
+			).toEqual([
+				expect.stringMatching(
+					/^cascade-latest-write\[.*late\.ts\]:answer-note$/,
+				),
+			]);
+		},
+	);
+
+	it("lets the current write answer after the older write finishes", () => {
+		const file = "/repo/current.ts";
+		recordDeliveredCascadeNeighbor(file, [error(file)], 1, 1000);
+		const older = noteCascadeWrite(file, []);
+		const current = noteCascadeWrite(file, []);
+		current.answer(["lsp"]);
+		older.answer([]);
+		expect(settleCascadePendingAfterWrite(file, 2000)).toBe(true);
+		expect(paths()).toEqual([]);
+	});
+
+	// #5834 r3: a re-tokened run (#3506) re-reads the file, so its claim
+	// covers the writes before that read and no write after it. Verify r2 V1:
+	// the run was exempt from its claim, and a write after the re-read lost.
+	it.each([
+		{ order: "before", settles: true },
+		{ order: "after", settles: false },
+	])(
+		"a re-read claim answers only when no write follows the re-read ($order)",
+		({ order, settles }) => {
+			const file = "/repo/reread.ts";
+			recordDeliveredCascadeNeighbor(file, [error(file)], 1, 1000);
+			const older = noteCascadeWrite(file, []);
+			if (order === "before") noteCascadeWrite(file, []);
+			const reread = older.reread();
+			if (order === "after") noteCascadeWrite(file, []);
+			reread.answer(["lsp"]);
+			expect(settleCascadePendingAfterWrite(file, 2000)).toBe(settles);
+			expect(paths()).toEqual(settles ? [] : [file]);
+		},
+	);
 });

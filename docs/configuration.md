@@ -131,6 +131,29 @@ that server covers instead of double-reporting the same findings.
   array — a project value replaces the user-level value for that server;
   fields are never united across tiers.
 
+### `languages.<language>` — per-language settings (experimental)
+
+`languages` lets you choose the language server, the linters, the formatter,
+and the autofix tools for a language yourself. It is opt-in: a language you
+do not list, and any setting you leave out, keeps the automatic choice.
+
+```jsonc
+"languages": {
+  "zsh": { "files": [".zshrc"], "lsp": { "server": "shuck" }, "format": { "formatter": "shfmt" } },
+  "typescript": { "lint": { "tools": ["eslint", "oxlint"], "mode": "all" } },
+  "python": { "format": { "enabled": false } }
+}
+```
+
+Keys are language names such as `typescript`, `python`, or `zsh`. pi-lens
+combines config files one field at a time, and the nearest file wins each
+field. `lsp.disabledServers`, `dispatch.disabledRunners`, and a top-level
+`autofix.enabled: false` still win over `languages`. In the global file a tool
+choice is a default: it steps aside where the project has its own tool config,
+unless the entry says `"apply": "always"`. A project can set it
+without pi project trust. [Per-language settings](languages.md) explains the
+names, how pi-lens finds the entry for a file, and how to check what applies.
+
 **Some settings are global-only.** A handful of switches — `lsp.enabled`
 (`--no-lsp`), `tests.enabled`, `delta.enabled` and the other session-wide
 toggles — are decided once for the machine, not per project, so writing one in a
@@ -489,7 +512,10 @@ unrecognized-key notice (`PILENS_CFG_0004`) and is counted in ONE whole-file
 
 A file that is unreadable, unparsable, or not a JSON object is **ignored, never
 partially applied** — pi-lens runs on defaults for it and says so once, with the
-code `PILENS_CFG_0001`. A field whose value does not match its declared type is
+code `PILENS_CFG_0001`. A config file larger than 1 MiB (1,048,576 bytes) counts
+as unreadable: the notice names its size, and none of its settings apply. This
+holds for every config file, project or global. Earlier versions read a config
+file of any size. A field whose value does not match its declared type is
 dropped on its own (`PILENS_CFG_0005`), and an unrecognized field is dropped
 with a message naming the key (`PILENS_CFG_0004`). If resolving a file fails
 internally the whole file is ignored and said so under its own code
@@ -548,6 +574,22 @@ it is a superset of the workspace's own; the rejection names the `cwd` it was
 measured against and the remedy is to re-query with `cwd` set to that file's
 own workspace. A confined `path` always passes back through the workspace's
 own documents on its way up, so they are always included too.
+
+Each of them also lists every config path pi-lens looked at as
+`inspectedConfigSources`, including the ones that do not exist. Each entry carries the path and its tier,
+and one of three states:
+
+| `state` | Meaning | Extra fields |
+| --- | --- | --- |
+| `absent` | No file at that path. | none |
+| `unreadable` | The file exists but could not be read, or is over 1 MiB. | none |
+| `readable` | The file was read. | `parsed` (did it parse as JSON), `sha256`, `byteLength` |
+
+The MCP server also compares these digests on each call. When a file is added,
+removed or edited, it resets its cached session context, so the next call starts
+from the new configuration instead of the one read at the first call. A file
+that stays unreadable, such as one over 1 MiB, keeps the same digest, so editing
+it does not reset the session.
 
 It reports **sources, never values**. Environment values never appear, a custom
 server's command line is cut to the binary itself, and every path is rewritten

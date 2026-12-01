@@ -122,3 +122,24 @@ describe("project scan skips files no consumer can use (#2424 review F2)", () =>
 		expect(scan?.fileCount).toBe(2);
 	}, 60000);
 });
+
+describe("project scan reads an upper-case extension as its lower-case twin", () => {
+	// Recurrence: the scan looked the grammar up by the raw `path.extname`, so
+	// `UP.PY` raised nothing while `low.py` raised mutable-default-arg, though
+	// the per-edit pipeline treats both as Python (measured on master 5fef67182).
+	it("reads UP.PY as low.py", async () => {
+		const body = "def f(x=[]):\n    return x\n";
+		fs.writeFileSync(path.join(tmp, "low.py"), body);
+		fs.writeFileSync(path.join(tmp, "UP.PY"), body);
+
+		const snapshot = await scanProjectDiagnostics({ cwd: tmp, tier: "all" });
+		const rulesByFile = (name: string): (string | undefined)[] =>
+			snapshot.diagnostics
+				.filter((d) => path.basename(d.filePath) === name)
+				.map((d) => d.rule)
+				.sort();
+
+		expect(rulesByFile("low.py")).toContain("mutable-default-arg");
+		expect(rulesByFile("UP.PY")).toEqual(rulesByFile("low.py"));
+	}, 60000);
+});

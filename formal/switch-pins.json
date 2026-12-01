@@ -189,6 +189,11 @@
 							"title": "turn_end renders one pending line per server for unconfirmed neighbours, once per turn"
 						}
 					]
+				},
+				"SlotOwnership": {
+					"value": "TRUE",
+					"test": "tests/index-4484-unfixed-blocker-witness.test.ts",
+					"title": "#5834 keeps the cascade error when an older turn answers after an aborted write"
 				}
 			},
 			"notCodeChoice": [

@@ -1598,6 +1598,8 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 		"spread-override",
 	"tests/clients/installer/pip-pep668.test.ts#writeConstraintAwarePipx:f7d1c605#PATH~2":
 		"spread-override",
+	"tests/clients/installer/pip-venv-no-pip-5827.test.ts#runInstaller:e5211340#PATH":
+		"spread-override",
 	"tests/clients/installer/tool-discovery.test.ts#withEmptyPath:06098579#PATH":
 		"dual-spelling",
 	"tests/clients/installer/tool-discovery.test.ts#withEmptyPath:3061167c#PATH":

@@ -38,6 +38,7 @@ import {
 	recordPythonCompileVerdictDrop,
 	type PythonTargetVersion,
 } from "../clients/python-environment.js";
+import { toPositiveFinite } from "../clients/env-utils.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
 import {
 	combineAbortSignals,
@@ -383,8 +384,10 @@ export function renderBatchOutcomeLines(
 }
 
 function batchFileDeadlineMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_BATCH_FILE_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_BATCH_FILE_DEADLINE_MS;
+	return (
+		toPositiveFinite(process.env.PI_LENS_LSP_BATCH_FILE_MS) ||
+		DEFAULT_BATCH_FILE_DEADLINE_MS
+	);
 }
 
 // #646: `primaryServerId` moved to clients/lsp/config.ts so this tool and
@@ -513,7 +516,10 @@ async function collectFiles(
 			if (entry.isDirectory()) {
 				if (!isExcludedDirName(entry.name) && !isIgnored(full, true))
 					await walk(full);
-			} else if (entry.isFile() && extensions.includes(path.extname(full))) {
+			} else if (
+				entry.isFile() &&
+				extensions.includes(path.extname(full).toLowerCase())
+			) {
 				if (isIgnored(full, false)) continue;
 				files.push(full);
 			}

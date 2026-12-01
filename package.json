@@ -165,7 +165,6 @@
 		"@jridgewell/sourcemap-codec": "^1.6.0",
 		"@jridgewell/trace-mapping": "^0.3.31",
 		"@stryker-mutator/core": "10.1.1",
-		"@stryker-mutator/vitest-runner": "10.1.1",
 		"@taplo/cli": "0.7.0",
 		"@types/node": "^26.6.3",
 		"@types/pidusage": "^2.0.5",
@@ -177,12 +176,12 @@
 		"husky": "^9.1.7",
 		"jscpd": "5.4.3",
 		"json5": "^2.2.3",
-		"knip": "6.46.1",
-		"marked": "18.2.1",
-		"oxc-parser": "0.159.0",
-		"oxfmt": "0.79.0",
-		"oxlint": "1.94.0",
-		"oxlint-tsgolint": "7.0.2007",
+		"knip": "6.48.0",
+		"marked": "18.3.0",
+		"oxc-parser": "0.160.0",
+		"oxfmt": "0.80.0",
+		"oxlint": "1.95.0",
+		"oxlint-tsgolint": "7.0.2009",
 		"publint": "0.3.25",
 		"semver": "^7.8.0",
 		"typebox": "^1.0.0",
@@ -201,7 +200,6 @@
 	},
 	"allowScripts": {
 		"@ast-grep/cli@0.51.3": true,
-		"@google/genai@2.32.0": true,
 		"esbuild@0.28.2": true,
 		"fsevents@2.3.3": false,
 		"protobufjs@7.6.6": true
@@ -210,6 +208,7 @@
 		"@stryker-mutator/core": {
 			"minimatch": "$minimatch"
 		},
+		"cross-spawn": "^7.1.2",
 		"qs": "^6.15.4",
 		"undici": "^8.12.2"
 	}

@@ -97,16 +97,6 @@
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save). The graded step above it carries --min-pass=11, and losing the cache costs a cold install on the next run, not a verdict."
 		},
-		".github/workflows/stryker-nightly.yml#mutate#Mutate this shard's half of the deterministic 24-file population": {
-			"status": "no-floor",
-			"reason": "Exploratory by design and gates nothing (#4005). The gating 'Fail the shard when the driver failed' step turns a failed shard red, and scripts/stryker-nightly.mjs combine classifies a shard with no report, another shard's report or an unreadable report as failed and lists every incomplete range in the tracking-issue body."
-		},
-		".github/workflows/stryker-pertest.yml#mutate#Mutate the module": {
-			"status": "floored",
-			"floorStep": "List tests that kill no mutant",
-			"evidence": "--count \"stryker-pertest=",
-			"reason": "The mutant count is the verdict, not the report's presence: Stryker writes {\"files\":{}} and exits 0 for a range with nothing to mutate, so the always() candidates step judges the count through assert-evaluated.mjs --floor 1 and its exit status reds the run. Pinned by tests/scripts/floor-steps-executed.test.ts."
-		},
 		".github/workflows/tool-smoke.yml#snapshot-persist-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: snapshot-persist-bench's own step outcome and drift state are the verdict, and this job only files, refreshes or closes the tracking issue by fixed title."
