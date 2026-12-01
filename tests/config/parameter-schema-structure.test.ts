@@ -115,7 +115,7 @@ describe("trimmed parameter schema structure (#2800 item 13)", () => {
 	// Recurrence this prevents: #5873, an array-valued `type` on
 	// lsp_navigation's commandArguments made GitHub Copilot's Gemini endpoint
 	// answer 400 invalid_request_body to every request.
-	it("advertises one string `type`, or none, on every node of every tool", () => {
+	it("advertises a string type or no type on every node of every tool", () => {
 		// A tool the walk never saw is not a clean tool.
 		const registered = (key: "piName" | "mcpName") =>
 			TOOL_REGISTRY.flatMap((entry) => entry[key] ?? []).sort();
@@ -128,7 +128,7 @@ describe("trimmed parameter schema structure (#2800 item 13)", () => {
 		expect([...piTools, ...mcpTools].flatMap(providerHostileNodes)).toEqual([]);
 	});
 
-	it("refuses every non-string `type` wherever it sits (#5873)", () => {
+	it("refuses a non-string type wherever it sits (#5873)", () => {
 		const list = ["string", "null"];
 		const alias = { type: list };
 		const indirect = () => alias;
