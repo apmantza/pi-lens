@@ -505,6 +505,20 @@ export interface RunnerDefinition {
 	 */
 	requiresConfig?: (cwd: string) => boolean;
 	/**
+	 * Why the project's lint policy would make this runner skip the file, or
+	 * `undefined` when it would run. Asked with the same inputs `run()` resolves
+	 * its own cwd from, so `run()` and `effective_config` call one predicate
+	 * (#5830) and a runner that skips through the policy is never reported as
+	 * selected. A runner whose policy skip is only its `requiresConfig` gate
+	 * does not declare it.
+	 */
+	policySkip?: (ctx: {
+		cwd: string;
+		filePath: string;
+		projectRoot?: string;
+		suppressTelemetry?: boolean;
+	}) => PolicySkipReason | undefined;
+	/**
 	 * #5621: the runner lints `ctx.givenContent` instead of the file's own
 	 * bytes when the context carries it (a seed run over bytes not on disk): its
 	 * tool reads them from stdin under the file's real path, or the runner reads
@@ -555,6 +569,15 @@ export const RUNNER_SKIP_REASONS = [
 	"runtime-missing",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
+
+/**
+ * The skip reasons a runner's `policySkip` may return, and the only skip
+ * reasons `effective_config` reports as a tool's `reason` (#5830).
+ */
+export type PolicySkipReason = Extract<
+	RunnerSkipReason,
+	"not-preferred" | "configured-non-biome-linter"
+>;
 
 /**
  * The skip reasons that are a verdict about the file: the runner reached a

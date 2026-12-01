@@ -3,7 +3,7 @@ import { skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
 import {
 	getAutofixCapability,
 	getLinterPolicyForCwd,
@@ -14,6 +14,7 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
+	PolicySkipReason,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
@@ -128,18 +129,33 @@ function parseKtlintOutput(
 	}
 }
 
+// A project that formats with ktfmt does not lint with ktlint. `run()` and
+// `policySkip` (the one predicate `effective_config` asks, #5830) both end here.
+function ktlintPolicySkip(
+	filePath: string,
+	cwd: string,
+): PolicySkipReason | undefined {
+	const policy = getLinterPolicyForCwd(filePath, cwd);
+	return policy && !policy.preferredRunners.includes("ktlint")
+		? "not-preferred"
+		: undefined;
+}
+
 const ktlintRunner: RunnerDefinition = {
 	id: "ktlint",
 	appliesTo: ["kotlin"],
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
+	policySkip: (ctx) =>
+		ktlintPolicySkip(
+			ctx.filePath,
+			resolveToolCwd("runner", "ktlint", ctx.filePath, ctx).cwd,
+		),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "ktlint");
-		const policy = getLinterPolicyForCwd(ctx.filePath, cwd);
-		if (policy && !policy.preferredRunners.includes("ktlint")) {
-			return skipped("not-preferred");
-		}
+		const policySkip = ktlintPolicySkip(ctx.filePath, cwd);
+		if (policySkip) return skipped(policySkip);
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "ktlint");
 

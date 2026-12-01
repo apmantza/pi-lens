@@ -1942,7 +1942,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/pending-runner-findings.ts": 1,
 		"clients/dispatch/runners/actionlint.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 11,
-		"clients/dispatch/runners/biome-check.ts": 7,
+		"clients/dispatch/runners/biome-check.ts": 6,
 		"clients/dispatch/runners/cpp-check.ts": 2,
 		"clients/dispatch/runners/cue-vet.ts": 5,
 		// 6 -> 5 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
