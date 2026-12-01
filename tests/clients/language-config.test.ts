@@ -13,6 +13,7 @@ import { loadLSPConfig } from "../../clients/lsp/config.js";
 import { languagePolicyForFilePath } from "../../clients/language-policy-for-file.js";
 import { resolvePiLensConfig } from "../../clients/config-resolve.js";
 import { languageConfigOf } from "../../clients/language-config.js";
+import { realpathOrResolve } from "../../clients/path-utils.js";
 import { useLanguageConfigFixture } from "../support/language-config-fixture.js";
 
 const fx = useLanguageConfigFixture("pi-lens-language-config-");
@@ -198,7 +199,11 @@ describe("languages — records name the file that holds the mistake (#195 revie
 		fx.writeProject({ languages: { "a/b": { lint: { enabled: false } } } });
 		const [record] = languageConfigOf(resolutionAt()).records;
 		expect(record?.tier).toBe("project");
-		expect(record?.file).toBe(path.join(fx.projectDir, ".pi-lens.json"));
+		// The resolver records the file by its real path: on macOS the temp
+		// directory sits under the `/tmp` -> `/private/tmp` link.
+		expect(record?.file).toBe(
+			path.join(realpathOrResolve(fx.projectDir), ".pi-lens.json"),
+		);
 	});
 
 	it("attributes a mistake in the global file to it, beside a valid project file", () => {
