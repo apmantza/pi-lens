@@ -70,6 +70,7 @@ import {
 	endHeldChildren,
 	holdsChildren,
 	provideOwnedChildLedger,
+	settleOwnedChildRows,
 } from "./held-children.js";
 import { getSubagentIdentity, isSubagentSession } from "./subagent-mode.js";
 
@@ -1187,13 +1188,20 @@ const EXIT_SETTLE_MS = 2_000;
  * that exits mid-write leaves its entry behind. A no-op queued on the tail
  * lands after every write queued before it.
  *
+ * A spawned command's row work is joined first (#5831): its removal is
+ * chained after its row write, off the tail, so a write that landed late
+ * queued the removal behind the no-op. That removal held the lock at
+ * `process.exit`, and the worker's entry stayed with its server gone.
+ *
  * Bounded so a hung lock holder or a stalled write cannot keep the process
  * alive. When the bound fires it resolves `false` and records one degradation
  * per process (r5 F5): the entry may outlive the process.
  */
 export async function settleRegistryWritesBeforeExit(): Promise<boolean> {
 	const settled = await withDeadline(
-		queueRegistryMutation(async () => {}).then(() => true),
+		settleOwnedChildRows()
+			.then(() => queueRegistryMutation(async () => {}))
+			.then(() => true),
 		{ ms: EXIT_SETTLE_MS, onTimeout: "undefined" },
 	);
 	if (settled === true) return true;
