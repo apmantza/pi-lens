@@ -23,7 +23,7 @@ describe("languages.<id>.files — overlapping entries (#195 review F1)", () => 
 	// Recurrence: `languageConfigOf` built entries in merged key order, which
 	// is farthest tier first, so a global entry's pattern beat a nearer project
 	// entry's pattern for the same file.
-	it("lets the nearer tier's entry govern a file both tiers name", () => {
+	it("nearer tier governs an overlap", () => {
 		fx.writeGlobal({ languages: { zsh: { files: [".zshrc"] } } });
 		fx.writeProject({ languages: { bash: { files: [".zshrc"] } } });
 		expect(governingKey(fx.writeFile(".zshrc", "setopt x\n"))).toBe("bash");
@@ -57,7 +57,7 @@ describe("languages.<id>.files — a project reached through a symlink (#195 rev
 	// (`/private/tmp/...` on macOS) while a caller names a file through a link
 	// (`/tmp/...`); only the realpath retry in `insideBase` matches them, and
 	// no Linux test reached it.
-	it("matches a rooted pattern for a file named through a link to the project", () => {
+	it("rooted pattern matches through a link", () => {
 		fx.writeProject({ languages: { bash: { files: ["/scripts/*"] } } });
 		fx.writeFile("scripts/run", "echo\n");
 		const link = path.join(fx.home, "linked-project");
@@ -120,7 +120,7 @@ describe("languages — names that Object.prototype also has (#195 review B2)", 
 		}
 	});
 
-	it("reports an object-valued toString and valueOf as unknown settings", async () => {
+	it("toString and valueOf are unknown settings", async () => {
 		fx.writeProject({
 			languages: { typescript: { toString: {}, valueOf: { a: 1 } } },
 		});
@@ -148,7 +148,7 @@ describe("languages — records name the file that holds the mistake (#195 revie
 			globalConfigPath: path.join(fx.globalDir, "config.json"),
 		});
 
-	it("attributes a dropped language key to the project file that wrote it", () => {
+	it("dropped key names its project file", () => {
 		fx.writeProject({ languages: { "a/b": { lint: { enabled: false } } } });
 		const [record] = languageConfigOf(resolutionAt()).records;
 		expect(record?.tier).toBe("project");
