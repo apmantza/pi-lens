@@ -116,7 +116,7 @@ New files:
 | `pilens_ast_grep_search` | `ast_grep_search` | AST-aware structural search. |
 | `pilens_ast_grep_replace` | `ast_grep_replace` | AST-aware structural replace. |
 | `pilens_diagnostics` | `lens_diagnostics` | session or LSP diagnostics, selected by `source`, `scope`, and `severity`. |
-| `pilens_effective_config` | `effective_config` | resolved configuration and provenance, plus a digest of every config path inspected. A changed config file resets the MCP session on the next call. |
+| `pilens_effective_config` | `effective_config` | resolved configuration and provenance, plus a digest of every config path inspected. Adding, removing or editing a readable config file resets the MCP session on the next call; edits to a file that stays unreadable (including one over 1 MiB) do not. |
 | `pilens_project_scan` | `scanProjectDiagnostics` | project-wide cheap scan. |
 | `pilens_latency` | `getLatencyReports` | latency records (latency.log schema). **Review-loop measurement.** |
 | `pilens_health` | `/lens-health` internals | runtime health snapshot. |
