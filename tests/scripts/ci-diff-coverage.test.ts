@@ -454,19 +454,29 @@ describe("run", () => {
 	// Recurrence (#4397 F3 shape): a killed or report-less run read as a clean
 	// zero-line report; both are unproven and exit 3.
 	it("is unproven when the run times out or writes no coverage report", () => {
+		const timedOutLines: string[] = [];
 		const timedOut = run(refs, {
 			...base,
 			exec: () => ({ status: null, output: "", timedOut: true }),
-			log: () => {},
+			log: (line) => timedOutLines.push(line),
 		});
 		expect(timedOut).toBe(3);
+		expect(timedOutLines).toContain("diff-coverage: exit 3 (unproven)");
+		expect(timedOutLines.join("\n")).toContain(
+			"the coverage run did not finish in 360s",
+		);
+		const noReportLines: string[] = [];
 		const noReport = run(refs, {
 			...base,
 			exec: () => ({ status: 1, output: "boom", timedOut: false }),
 			readCoverage: () => null,
-			log: () => {},
+			log: (line) => noReportLines.push(line),
 		});
 		expect(noReport).toBe(3);
+		expect(noReportLines).toContain("diff-coverage: exit 3 (unproven)");
+		expect(noReportLines.join("\n")).toContain(
+			"vitest exited 1 and wrote no coverage report",
+		);
 	});
 
 	// Recurrence: an unreadable diff or changed-file list reading as "nothing

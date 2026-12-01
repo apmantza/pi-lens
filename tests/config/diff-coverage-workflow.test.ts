@@ -30,6 +30,20 @@ function diffCoverageJob(): Job | undefined {
 	return workflow.jobs["diff-coverage"];
 }
 
+const measurements = JSON.parse(
+	readFileSync(
+		resolve(ROOT, "tests/support/diff-coverage-job-measurements.json"),
+		"utf8",
+	),
+) as {
+	runs: Array<{
+		vitestLine: string;
+		wallLine: string;
+		vitestSeconds: number;
+		wallSeconds: number;
+	}>;
+};
+
 describe("ci.yml diff-coverage job (#5857)", () => {
 	// Recurrence: a lane that lists "uncovered lines" becoming a merge gate or a
 	// required name. It is advisory by the name suffix (ci-verdict reads that),
@@ -81,5 +95,33 @@ describe("ci.yml diff-coverage job (#5857)", () => {
 		expect(at("npm ci --no-audit --no-fund --ignore-scripts")).toBeLessThan(
 			maps,
 		);
+	});
+
+	// Recurrence: a budget set by guess (#4456: the shuffle budget missed the
+	// slowest real plan by 30 s). The raw lines of four merged PRs are tracked;
+	// the script's budget keeps 25% over the slowest vitest start, the step cap
+	// holds that run's whole wall plus the margin.
+	it("sizes the budget from the tracked measurements of four merged PRs", () => {
+		expect(measurements.runs).toHaveLength(4);
+		for (const run of measurements.runs) {
+			// The numbers are the raw lines' own, not retyped.
+			expect(run.vitestLine).toContain(
+				"in " + run.vitestSeconds.toFixed(1) + "s",
+			);
+			expect(run.wallLine).toContain(
+				"wall " + run.wallSeconds.toFixed(2) + "s",
+			);
+		}
+		const slowest = Math.max(
+			...measurements.runs.map((run) => run.vitestSeconds),
+		);
+		expect(BUDGET_MS).toBeGreaterThanOrEqual(slowest * 1.25 * 1000);
+		const step = diffCoverageJob()?.steps?.find((entry) =>
+			entry.run?.startsWith("node scripts/ci-diff-coverage.mjs"),
+		);
+		const slowestWall = Math.max(
+			...measurements.runs.map((run) => run.wallSeconds),
+		);
+		expect((step?.["timeout-minutes"] ?? 0) * 60).toBeGreaterThan(slowestWall);
 	});
 });

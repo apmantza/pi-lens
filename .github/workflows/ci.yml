@@ -449,9 +449,12 @@ jobs:
   # The tree is GitHub's merge of the head into the base tip, so the diff base
   # is its first parent (HEAD^1) and the added line numbers are the tree's own.
   # The build emits source maps (tsconfig.mutation.json) so coverage of the
-  # compiled `.js` comes back as `.ts` lines. Cost: see the PR body of #5857
-  # for the measured local and CI times; the 6 min vitest budget in the script
-  # sits 2 min under the step's cap, and the step's cap 4 min under the job's.
+  # compiled `.js` comes back as `.ts` lines. Cost: the coverage start took 14,
+  # 45, 88 and 272 s on four merged PRs (#5821, #5820, #5848, #5815; 29 to 64
+  # test files, four cores; tests/support/diff-coverage-job-measurements.json),
+  # plus about 40 s of setup. The script's 6 min budget keeps 25% over the
+  # slowest, sits 2 min under the step's cap, and the step's cap 4 min under the
+  # job's; a run past it ends as exit 3 (unproven) with no report, still green.
   diff-coverage:
     name: Diff coverage (advisory)
     if: github.event_name == 'pull_request'
