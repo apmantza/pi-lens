@@ -10,7 +10,7 @@ conflict.
 
 User-facing prose follows the live standard in `docs/prose-standard.md`.
 
-## Worktree and Git
+## Core
 
 Work only in the assigned worktree. Before editing, verify its absolute path,
 registered `git worktree list` entry, branch, and base. Preserve linked or
@@ -18,11 +18,6 @@ junctioned dependencies. Never switch another checkout's branch, never pass the
 main checkout's path as `repoRoot` or `cwd` to a probe that writes or deletes
 (#2704), and never use `git stash`. Save a patch before temporarily reverting
 uncommitted work.
-
-A lane never writes files to the shared session scratchpad: lanes spawned from
-one session share it and overwrite each other's fixed names (#3850). Probe
-scripts, PR bodies, and TLC logs go under `$TMPDIR` (its value is in
-"Orchestrator lane mechanics") or `<worktree>/../probes-<lane>`.
 
 The Bash-hook rules in `AGENTS.md` "Contributing" bind every runner, hooked or
 not. Hooks always run. A hook or CI red is unrelated only when
@@ -52,6 +47,25 @@ and tracking one reds `tests/config/gitignore-tracked-shadow.test.ts`. Read
 `git ls-files | grep -E 'PR_BODY|COMMIT_MSG'` prints nothing. Build output,
 `.probe-home/`, and scratch fixtures stay out of the diff.
 
+Every Vitest invocation on the maintainer host exports
+`PI_LENS_TEST_MAX_WORKERS=6` and the lane's `TMPDIR` ("Orchestrator lane
+mechanics"; scratch goes in a private subdirectory) and names its files. The full suite is CI's job. Run up
+to about 15 files with `npx vitest run <files>` in the foreground with an
+explicit timeout; run the governance batch through
+`npm run test:targeted -- <files>` (one of two machine-wide slots), also in
+the foreground.
+
+Never park a turn behind a background command. When a run cannot finish in the
+foreground, push with the targeted and governance suites green and say that
+the full suite was delegated to CI.
+
+## Worktree and Git
+
+A lane never writes files to the shared session scratchpad: lanes spawned from
+one session share it and overwrite each other's fixed names (#3850). Probe
+scripts, PR bodies, and TLC logs go under `$TMPDIR` (its value is in
+"Orchestrator lane mechanics") or `<worktree>/../probes-<lane>`.
+
 When updating a lane from the moving base, master is merged in, never rebased.
 Force-pushes are not a recovery path: use a normal push, and require
 explicit orchestrator authorization for
@@ -76,7 +90,7 @@ the brief gives.
   `/tmp`, which is tmpfs on the maintainer host (RAM plus swap), and
   `guard-bash.mjs` denies it (#3526). A worker that must cut its own worktree
   follows its harness note and still names the lane. Verify the checkout as
-  "Worktree and Git" says before the first edit.
+  "Core" says before the first edit.
 - **Paths.** Use absolute paths only: a relative path lands in whichever
   checkout the shell happens to sit in, and agent shells reset their working
   directory between calls. Never edit the main checkout: other lanes and the
@@ -132,7 +146,7 @@ the brief gives.
     merge.
   - `none`: edit and test in the worktree, leave every change uncommitted, and
     write `PR_BODY.md` and `COMMIT_MSG.txt` at the worktree root
-    ("Worktree and Git"). A reviewer is always `none` and read-only.
+    ("Core"). A reviewer is always `none` and read-only.
   GitHub comments and issue edits are separate: only a brief that grants them
   allows them. Before any `gh issue comment`, `gh pr comment` or thread reply
   over 12 lines, run `node scripts/check-prose.mjs --comment --body-file <f>`
@@ -164,14 +178,6 @@ the brief gives.
   claims.
 
 ## Tests and probes
-
-Every Vitest invocation on the maintainer host exports
-`PI_LENS_TEST_MAX_WORKERS=6` and the lane's `TMPDIR` ("Orchestrator lane
-mechanics"; scratch goes in a private subdirectory) and names its files. The full suite is CI's job. Run up
-to about 15 files with `npx vitest run <files>` in the foreground with an
-explicit timeout; run the governance batch through
-`npm run test:targeted -- <files>` (one of two machine-wide slots), also in
-the foreground.
 
 Before handback, run `npm run lane:check` (and `--body <file>` when
 applicable) and quote its JSON record and ORCHESTRATOR SUMMARY. Its verdict
@@ -224,10 +230,6 @@ to `build-failed` or `self-scan-failed`. The write uses a same-directory
 temporary file and rename, and record I/O is best-effort: a warning is emitted
 once and the hook keeps its real build/test result. Quote this path when
 reporting targeted-test evidence instead of relying on prose.
-
-Never park a turn behind a background command. When a run cannot finish in the
-foreground, push with the targeted and governance suites green and say that
-the full suite was delegated to CI.
 
 Pin `PI_LENS_HOME` and `PILENS_DATA_DIR` to `<worktree>/.probe-home` for
 probes, smoke scripts, and `npm install`/`npm ci` (`docs/invariants/paths-os.md`

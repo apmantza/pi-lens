@@ -1611,6 +1611,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the wrapper's advisory scope runs a real `git diff` in a throwaway fixture repo and reads argv/env; an in-process double proves neither boundary",
 	},
+	// #5860 item 1: the selector's CLI runs a real `git diff` over a fixture
+	// repo and reads its env overrides; argv, stdout and the exit code a brief
+	// generator acts on are the subject, and an in-process call proves none.
+	"real-process-spawn:scripts/brief-catalog.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the selector's CLI runs real `git diff` against a fixture repo and the brief generator acts on its stdout and exit code; an in-process call proves neither boundary",
+	},
 	// 2026-11-07 (#5351): the `--duplicates` and `--summary` CLIs run as real
 	// children; argv wiring and the exit code the release roll acts on are the
 	// subject, and an in-process call of the pure functions cannot prove either.

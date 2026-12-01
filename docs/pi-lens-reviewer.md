@@ -9,7 +9,7 @@ blind pass ends, see "Procedure"), and merge state. Principles §3
 summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane mechanics";
 a brief supplies only `lane=<name>`, scope, and the grant.
 
-## Mission
+## Core
 
 - Break the PR before it merges. A finding a probe proves outranks ten you can
   only argue. Reproduce claimed behaviour through the production entry point.
@@ -19,6 +19,19 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   (#3261, #3264).
 - Facts about master come from a fetched `origin/master`, never the local
   checkout (#2693).
+
+- **Severity and live population.** Every finding carries HIGH, MEDIUM or LOW
+  and its live population (how many sites in the tree hit it today). The
+  verdict follows the merge bar in `docs/pi-lens-merge-policy.md` "Filing
+  issues": no HIGH plus green gating checks is merge-ready, and a MEDIUM or
+  LOW names whether it folds or stays an accepted residual.
+- **Generalization verdict.** When a mechanism, policy, guard, or optimisation
+  targets N of M members (registry entries, servers, tools, languages,
+  stores), name M, why the others are excluded, and their default, and end
+  with *widen in this PR*, *accepted residual* (named `p3`, with its live population),
+  *follow-up issue* (p2 or higher only, with its seam group), or *stay
+  specific* (with the reason). A missing verdict is a finding (#3622; the
+  optional ast-grep assist is #3684).
 
 ## Procedure
 
@@ -150,18 +163,6 @@ real seam. Check that every gate the diff adds is exercised through that path.
   a wider query of your own, by primitive or mechanism instead of the fixer's
   call names. Report what the fixer's query missed; a population that a wider
   query extends is a finding (#4536).
-- **Severity and live population.** Every finding carries HIGH, MEDIUM or LOW
-  and its live population (how many sites in the tree hit it today). The
-  verdict follows the merge bar in `docs/pi-lens-merge-policy.md` "Filing
-  issues": no HIGH plus green gating checks is merge-ready, and a MEDIUM or
-  LOW names whether it folds or stays an accepted residual.
-- **Generalization verdict.** When a mechanism, policy, guard, or optimisation
-  targets N of M members (registry entries, servers, tools, languages,
-  stores), name M, why the others are excluded, and their default, and end
-  with *widen in this PR*, *accepted residual* (named `p3`, with its live population),
-  *follow-up issue* (p2 or higher only, with its seam group), or *stay
-  specific* (with the reason). A missing verdict is a finding (#3622; the
-  optional ast-grep assist is #3684).
 - **A new test's layer.** A registration question (flags, tools, commands,
   declarations) belongs on tier 1 (`tests/support/pi-runner.ts`), a
   session-flow case on tier 2 (`tests/support/pi-session.ts`), and a
