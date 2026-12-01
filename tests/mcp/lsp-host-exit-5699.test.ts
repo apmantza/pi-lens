@@ -202,15 +202,23 @@ async function survives(pid: number, waitMs: number): Promise<boolean> {
 	}
 }
 
-function registryRowPids(home: string): number[] {
+type RegistryRow = { pid: number; lspChildren: Array<{ serverId: string }> };
+
+function registryRows(home: string): RegistryRow[] {
+	let text: string;
 	try {
-		const file = JSON.parse(
-			fs.readFileSync(path.join(home, "instances.json"), "utf-8"),
-		) as { instances: Array<{ pid: number }> };
-		return file.instances.map((row) => row.pid);
-	} catch {
-		return [];
+		text = fs.readFileSync(path.join(home, "instances.json"), "utf-8");
+	} catch (error) {
+		// #5850 F3: only a missing file means no rows. Any other failed read
+		// throws, so a "row gone" assertion cannot pass on a read that failed.
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
 	}
+	return (JSON.parse(text) as { instances: RegistryRow[] }).instances;
+}
+
+function registryRowPids(home: string): number[] {
+	return registryRows(home).map((row) => row.pid);
 }
 
 /** The durable `instance-registry-exit-settle-timeout` rows in `latency.log`. */
@@ -339,6 +347,57 @@ describe.runIf(process.platform === "linux")(
 				workerRowLeft: registryRowPids(ws.home).includes(worker),
 			}).toEqual({ serverSurvives: false, workerRowLeft: false });
 		}, 150_000);
+
+		it("lands a spawned command's late row removal before the worker's exit (#5831)", async () => {
+			// #5831: the case above failed on CI with the server gone and the
+			// worker's row left. A spawned command's row is recorded off the
+			// registry tail, and its removal is chained after that record. When
+			// the record landed late (behind a slower write, or a peer's hold on
+			// the lock), the worker's exit join had already queued its no-op, so
+			// the removal started after the join, held the lock at process.exit,
+			// and the exit hook skipped the worker's row on its own hold.
+			const env = setupTestEnvironment("worker-exit-join-5831-");
+			cleanups.push(env.cleanup);
+			const home = path.join(env.tmpDir, "home");
+			fs.mkdirSync(home);
+			const { registerInstance, settleRegistryWritesBeforeExit } =
+				await import("../../clients/instance-registry.js");
+			const { queueRegistryMutation } =
+				await import("../../clients/instance-registry-tail.js");
+			const { safeSpawnAsync } = await import("../../clients/safe-spawn.js");
+			// An earlier write still landing holds the tail, so the command
+			// closes before its row is recorded.
+			let landEarlierWrite: () => void = () => {};
+			const earlierWrite = new Promise<void>((resolve) => {
+				landEarlierWrite = resolve;
+			});
+			const previousHome = process.env.PI_LENS_HOME;
+			process.env.PI_LENS_HOME = home;
+			try {
+				await registerInstance(env.tmpDir);
+				const backlog = queueRegistryMutation(() => earlierWrite);
+				await safeSpawnAsync(process.execPath, ["-e", "0"], {
+					timeout: 30_000,
+					resourceLabel: "worker-exit-join-5831",
+				});
+				const join = settleRegistryWritesBeforeExit();
+				landEarlierWrite();
+				const settled = await join;
+				const own = registryRows(home).find((row) => row.pid === process.pid);
+				await backlog;
+				expect({
+					settled,
+					ownRow: own !== undefined,
+					commandRows: own?.lspChildren.map((child) => child.serverId),
+				}).toEqual({ settled: true, ownRow: true, commandRows: [] });
+			} finally {
+				// Before the home goes: nothing may land in it afterwards.
+				landEarlierWrite();
+				await settleRegistryWritesBeforeExit();
+				if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = previousHome;
+			}
+		}, 60_000);
 
 		it("exits the fresh worker past a stalled registry write and records the abandoned join", async () => {
 			// #5745 r5 F5: the worker's bounded exit join wrote only stderr when
