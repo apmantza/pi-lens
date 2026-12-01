@@ -527,6 +527,55 @@ describe("lsp_diagnostics tool", () => {
 		}
 	});
 
+	// Recurrence: AGENTS.md shape 83. `batchFileDeadlineMs` spelled the
+	// positive-finite guard by hand beside `toPositiveFinite`. A knob value that
+	// is not a positive number reads as the 15 s default, so the deadline fires
+	// at 15 s and words the reason `File check exceeded 15000ms.`; a deadline
+	// taken from the value (zero or less) fires at once with that number.
+	it.each(["0", "-1", "abc", ""])(
+		"reads PI_LENS_LSP_BATCH_FILE_MS=%j as the default per-file deadline",
+		async (value) => {
+			vi.stubEnv("PI_LENS_LSP_BATCH_FILE_MS", value);
+			const tool = createLspDiagnosticsTool();
+			const controller = new AbortController();
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-lsp-diag-deadline-knob-"),
+			);
+			const file = path.join(tmpDir, "a.ts");
+			fs.writeFileSync(file, "const value = 1;\n");
+			const touchFile = vi.fn(
+				() =>
+					new Promise((resolve) => {
+						controller.signal.addEventListener("abort", () =>
+							resolve(undefined),
+						);
+					}),
+			);
+			(mocked.service as any).touchFile = touchFile;
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const pending = tool.execute(
+					"diag-deadline-knob",
+					{ paths: [file], concurrency: 1, waitMs: 1 },
+					controller.signal,
+					null,
+					{ cwd: process.cwd() },
+				);
+				await vi.waitFor(() => expect(touchFile).toHaveBeenCalled());
+				await vi.advanceTimersByTimeAsync(15_000);
+				const result = (await pending) as any;
+				expect(result.details?.outcomes?.[0]?.reason).toBe(
+					"File check exceeded 15000ms.",
+				);
+			} finally {
+				controller.abort();
+				vi.useRealTimers();
+				vi.unstubAllEnvs();
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
 	it("bounds an in-flight file and the whole batch on abort (#837)", async () => {
 		const previous = process.env.PI_LENS_LSP_BATCH_FILE_MS;
 		// #5645: far past the test's own 5 s budget, so only the abort can release

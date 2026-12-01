@@ -100,10 +100,7 @@ import {
 } from "../degradation-ledger.js";
 import { GitleaksClient } from "../gitleaks-client.js";
 import { GovulncheckClient } from "../govulncheck-client.js";
-import {
-	isToolInstallAllowedByTrust,
-	projectTrustDenialReason,
-} from "../project-trust.js";
+import { projectTrustDenialReason } from "../project-trust.js";
 import { TrivyClient } from "../trivy-client.js";
 import { reasonFromAvailabilityVerdict } from "./extractors.js";
 import { deadCodeResultToProjectDiagnostics } from "./runner-adapters/dead-code.js";
@@ -698,12 +695,11 @@ export async function fetchFreshProjectDiagnostics(
 				// (a real timeout/absence) when trust isn't the reason.
 				markCold(
 					"govulncheck",
-					isToolInstallAllowedByTrust()
-						? reasonFromAvailabilityVerdict(
-								"govulncheck",
-								clients.govulncheckClient.getAvailabilityVerdict?.(),
-							)
-						: (projectTrustDenialReason() ?? "govulncheck binary unavailable"),
+					projectTrustDenialReason() ??
+						reasonFromAvailabilityVerdict(
+							"govulncheck",
+							clients.govulncheckClient.getAvailabilityVerdict?.(),
+						),
 				);
 				return;
 			}

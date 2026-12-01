@@ -725,9 +725,7 @@ describe("kill-by-pid ownership (#2042)", () => {
 				await writeFor(firstOwned.pid).called;
 				// This copy's drain: the last one of that name registered.
 				const ledger = registeredBackgroundWriteDrainsForTests()
-					.filter(
-						({ drain }) => drain.name === "settleOwnedChildLedgerForTests",
-					)
+					.filter(({ drain }) => drain.name === "settleOwnedChildLedger")
 					.at(-1);
 				if (!ledger) throw new Error("safe-spawn registers no ledger drain");
 				let drained = false;

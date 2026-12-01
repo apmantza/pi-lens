@@ -57,9 +57,12 @@ are the author's claims. A verify round is exempt (#5319).
    against the caller's real retry interval, both directions); input channels,
    trust boundaries, strict consumers, and old-record parsing; and doubles'
    fidelity, including the same double in sibling test files.
-5. Run the targeted suites, every test file that references a touched symbol,
-   and the governance selection in `docs/pi-lens-subagent.md`, after
-   `npm run build`.
+5. Run the targeted suites and every test file that references a touched
+   symbol, after `npm run build`. Run the governance selection in
+   `docs/pi-lens-subagent.md` only when CI has not executed Unit tests green on
+   the exact head, or when the diff touches a gate file (see "Self-judging
+   gate"). CI already runs it on the head, and a rerun is tokens spent on a
+   known answer: the #5848 review re-ran 215 green governance files.
 6. Write `FINDINGS_<pr>.json` from your own probes, each row with
    `"source": "reviewer"` and `"matched": []`. On a first review, copy it to
    `FINDINGS_<pr>.blind.json` before your first read of bot output, and never
