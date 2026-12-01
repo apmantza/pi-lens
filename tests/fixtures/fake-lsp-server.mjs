@@ -342,6 +342,8 @@ const failedModuleLookups = new Set();
 // Created, republishes nothing on a reload, and only the `reloadProjects`
 // request forgets a failed lookup. "ok" answers it, "fail" answers
 // `success: false` and keeps the lookups. Off by default.
+// `FAKE_LSP_STALE_MODULE_NO_COMMAND=1` keeps the 2307 but does not advertise the
+// command: a server that reports the miss and cannot be asked to reload.
 // `FAKE_LSP_STALE_MODULE_FAILED=<path>` starts with that lookup already failed,
 // the miss a server cached before any open document reported it.
 const TSSERVER_STALE = process.env.FAKE_LSP_STALE_MODULE_TSSERVER ?? "";
@@ -1224,7 +1226,8 @@ function handle(raw) {
 							// it; "cancel" answers the cancel with RequestCancelled. Off by
 							// default so the advertised list the other suites pin does not
 							// move.
-							...(HANG_PROJECT_INFO || TSSERVER_STALE
+							...(HANG_PROJECT_INFO ||
+							(TSSERVER_STALE && !process.env.FAKE_LSP_STALE_MODULE_NO_COMMAND)
 								? ["typescript.tsserverRequest"]
 								: []),
 						],

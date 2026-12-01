@@ -16,7 +16,10 @@
  *   reported, an unrelated file created -> no reload (the module is absent)
  *   a namesake still missing after it   -> no second reload
  *   created, deleted, then reported     -> no reload
+ *   created, importer closed, namesake -> no reload (the report died with the document)
+ *   report cleared by a clean answer    -> no reload for a later namesake
  *   server without the tsserver command -> no request
+ *   server that cannot be reached       -> no request, no row
  *   reload refused                      -> `ok: false`, cached answers kept
  */
 import * as fs from "node:fs";
@@ -185,7 +188,12 @@ describe("a created module the server still reports missing (#5835)", () => {
 		fs.writeFileSync(created, MODULE_TEXT);
 		await client!.notify.open(created, MODULE_TEXT, "typescript");
 		client!.notify.flushWatched!();
+		// The importer is announced and flushed before it is opened, so its own
+		// open is a Changed and no flush follows its publication: only the
+		// publication can send the reload (a Created flush after it would).
 		const importer = write("late.ts", importing("./early_module"));
+		announce(importer);
+		client!.notify.flushWatched!();
 		const before = createdAt(created);
 
 		expect(await check(importer, importing("./early_module"))).toHaveLength(1);
@@ -193,9 +201,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 
 		// The reload answered: cached answers from before it are refused.
 		expect(createdAt(created)).toBeGreaterThan(before);
-		expect(await check(importer, `${importing("./early_module")}\n`)).toEqual(
-			[],
-		);
+		expect(await check(importer, `\n`)).toEqual([]);
 		expect(reloadsReceived()).toBe(1);
 	});
 
@@ -246,18 +252,73 @@ describe("a created module the server still reports missing (#5835)", () => {
 	it("sends no request to a server without the tsserver command", async (ctx) => {
 		requireBirthtime(ctx);
 		const created = path.join(dir, "plain.ts");
-		await startClient({ FAKE_LSP_STALE_MODULE_FAILED: created });
+		// The server still reports code 2307, so the evidence gate admits the
+		// creation; only the advertised-command gate keeps the request off the wire.
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_NO_COMMAND: "1",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
 		fs.writeFileSync(created, MODULE_TEXT);
 		await client!.notify.open(created, MODULE_TEXT, "typescript");
 		client!.notify.flushWatched!();
 		const importer = write("uses_plain.ts", importing("./plain"));
 
-		await check(importer, importing("./plain"));
-		await check(importer, `${importing("./plain")}\n`);
+		expect(await check(importer, importing("./plain"))).toHaveLength(1);
+		await check(importer, `\n`);
 
 		expect(
 			wire().filter((line) => line.startsWith("recv workspace/executeCommand")),
 		).toEqual([]);
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("sends no request once the server can no longer be reached", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "late_gone.ts");
+		await startClient({ FAKE_LSP_STALE_MODULE_FAILED: created });
+		const importer = write("uses_gone.ts", importing("./late_gone"));
+		expect(await check(importer, importing("./late_gone"))).toHaveLength(1);
+		fs.writeFileSync(created, MODULE_TEXT);
+		announce(created);
+		await killProcessTree(proc!.process, proc!.pid);
+		await vi.waitFor(() => expect(client!.isAlive()).toBe(false), {
+			timeout: 5_000,
+		});
+
+		client!.notify.flushWatched!();
+
+		expect(await refreshRows()).toEqual([]);
+	});
+
+	it("forgets what a closed importer reported, so a namesake created later costs no reload", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const importer = write("closed_importer.ts", importing("./utils"));
+		expect(await check(importer, importing("./utils"))).toHaveLength(1);
+		await client!.closeDocument(importer);
+		fs.mkdirSync(path.join(dir, "other"));
+
+		announce(write("other/utils.ts", MODULE_TEXT));
+		client!.notify.flushWatched!();
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("forgets what a clean answer replaced, so a namesake created later costs no reload", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const importer = write("fixed_importer.ts", importing("./utils"));
+		expect(await check(importer, importing("./utils"))).toHaveLength(1);
+		expect(await check(importer, "export {};\n")).toEqual([]);
+		fs.mkdirSync(path.join(dir, "other"));
+
+		announce(write("other/utils.ts", MODULE_TEXT));
+		client!.notify.flushWatched!();
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+
+		expect(reloadsReceived()).toBe(0);
 	});
 
 	it("records a refused reload and refuses no cached answer for it", async (ctx) => {

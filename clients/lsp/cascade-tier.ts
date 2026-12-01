@@ -57,6 +57,7 @@ import type { GenerationHandle } from "../generation-guard.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
+import { TSSERVER_REQUEST_COMMAND } from "./tsserver-sync.js";
 
 import {
 	classifyCascadeWaitTier as classifySharedCascadeWaitTier,
@@ -84,14 +85,6 @@ export type CascadeWaitTier =
 	| SharedCascadeWaitTier
 	| "collect-later"
 	| "command-pull";
-
-/**
- * typescript-language-server's command channel to tsserver, which the #707
- * sync confirm sends `projectInfo` and `geterr` through. Owned by
- * `clients/lsp/tsserver-sync.ts`, which does not export it; spelled once
- * more here so the cascade can tell a server it can ask from one it cannot.
- */
-const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
 
 /**
  * The cascade lane's wait tier for `filePath`. DELEGATES to the shared

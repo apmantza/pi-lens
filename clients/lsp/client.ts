@@ -78,7 +78,10 @@ import {
 	type TextDocumentSyncKind,
 } from "./sync-kind.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
-import { probeTsserverProjectIdentity } from "./tsserver-sync.js";
+import {
+	probeTsserverProjectIdentity,
+	TSSERVER_REQUEST_COMMAND,
+} from "./tsserver-sync.js";
 import { getStrategy } from "./wait-policy/index.js";
 import {
 	isAuxiliary,
@@ -5474,9 +5477,6 @@ function enqueueWatchedChange(
 	state.watchQueue.enqueue(uri, type);
 }
 
-/** The command only `typescript-language-server`-shaped servers advertise. */
-const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
-
 /** #5835: paths named in one `lsp_project_refresh` row. */
 const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
 
@@ -6512,6 +6512,8 @@ async function closeDocumentOnce(
 	retainFindings = false,
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
+	// #5835: a closed document's last report is no evidence a creation is missed.
+	state.reportedMissingModules?.delete(normalizedPath);
 	if (!state.openDocuments.has(normalizedPath)) {
 		// Not open here, but still closed for this client: see closedAndGone.
 		state.closedDocuments?.add(normalizedPath);
