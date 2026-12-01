@@ -223,4 +223,122 @@ exit 1
 		);
 		expect(row?.latestReasons?.[0]?.reason).toContain("No module named venv");
 	});
+
+	// Recurrence (#5827 review r1 F2): the real Debian ensurepip stderr is long
+	// and multi-line. The hint used to be the tail of a string bounded to 200
+	// chars, so the bound cut "python3-venv" out of the ledger, the log and
+	// /lens-tools while the short-stderr tests above stayed green.
+	it("keeps the python3-venv hint ahead of the bound on the real Debian ensurepip stderr", async () => {
+		const root = scratchDir();
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		writeExecutable(
+			path.join(bin, "python3"),
+			`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.14.4"
+  exit 0
+fi
+echo 'The virtual environment was not created successfully because ensurepip is not' >&2
+echo 'available.  On Debian/Ubuntu systems, you need to install the python3-venv' >&2
+echo 'package using the following command.' >&2
+echo >&2
+echo '    apt install python3.14-venv' >&2
+echo >&2
+echo 'You may need to use sudo with that command.  After installing the python3-venv' >&2
+echo 'package, recreate your virtual environment.' >&2
+echo >&2
+echo 'Failed to import ensurepip: No module named ensurepip' >&2
+exit 1
+`,
+		);
+		writeFailingPipx(bin);
+
+		const result = await runInstaller(root, bin);
+
+		expect(result.installed).toBe(false);
+		const status = result.statuses.find((entry) => entry.id === "ruff");
+		// What /lens-tools renders is a 200-char slice of the reason.
+		expect(status?.reason?.slice(0, 200)).toContain("python3-venv");
+		// The venv error leads the aggregate, ahead of the candidate errors
+		// (recurrence: [...candidateErrors, ...venvErrors] reorders the hint
+		// out of every bounded view).
+		expect(status?.reason?.indexOf("python3-venv")).toBeLessThan(
+			status?.reason?.indexOf("pip3 install --user") ?? -1,
+		);
+		// The venv rung's own reason stays bounded at 200 chars (recurrence: the
+		// cap widened, and a Debian stderr floods the install log).
+		const logged = /auto-install pip ruff: (pip venv unusable[^\n]*)/.exec(
+			result.log,
+		);
+		expect(logged?.[1]).toContain("python3-venv");
+		expect(logged?.[1]?.length).toBeLessThanOrEqual(200);
+	});
+
+	// Recurrence (#5827 review r1 F1): any non-zero verdict of the pip probe,
+	// a timeout, spawn error or signal included, removed the pip-tools venv
+	// every pip tool shares, and blamed python3-venv on a healthy host.
+	it("keeps the shared venv when the pip probe is killed instead of exiting", async () => {
+		const root = scratchDir();
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		writeEnsurepiplessPython3(bin);
+		writeFailingPipx(bin);
+
+		const result = await runInstaller(root, bin, (home) => {
+			const venvBin = path.join(home, "pip-tools", "bin");
+			fs.mkdirSync(venvBin, { recursive: true });
+			writeExecutable(path.join(venvBin, "sqlfluff"), "#!/bin/sh\nexit 0\n");
+			// The probe never answers: killed by a signal, no exit status. (The
+			// production 120 s timeout lands in the same SpawnResult.failure
+			// branch; a real timeout would make this test two minutes long.)
+			writeExecutable(path.join(venvBin, "pip"), "#!/bin/sh\nkill -9 $$\n");
+		});
+
+		expect(result.installed).toBe(false);
+		// Another pip tool's install survives a probe that never exited.
+		expect(fs.existsSync(path.join(root, "pip-tools", "bin", "sqlfluff"))).toBe(
+			true,
+		);
+		// A probe that never answered says nothing about python3-venv.
+		expect(result.reason).not.toContain("python3-venv");
+		expect(result.reason).toContain("did not complete");
+		const row = result.summary.find(
+			(entry) => entry.kind === "pip-venv-unusable",
+		);
+		expect(row?.latestReasons?.[0]?.reason).toContain("did not complete");
+		expect(row?.latestReasons?.[0]?.reason).not.toContain("python3-venv");
+	});
+
+	// Recurrence (#5827 review r1 F1, the create-failure removal): a
+	// `python -m venv` that is killed leaves a half-built venv that is not
+	// evidence about ensurepip either, and must not take the shared venv.
+	it("keeps the shared venv when venv creation is killed instead of exiting", async () => {
+		const root = scratchDir();
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		writeExecutable(
+			path.join(bin, "python3"),
+			`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.14.4"
+  exit 0
+fi
+kill -9 $$
+`,
+		);
+		writeFailingPipx(bin);
+
+		const result = await runInstaller(root, bin, (home) => {
+			const venvBin = path.join(home, "pip-tools", "bin");
+			fs.mkdirSync(venvBin, { recursive: true });
+			writeExecutable(path.join(venvBin, "sqlfluff"), "#!/bin/sh\nexit 0\n");
+		});
+
+		expect(result.installed).toBe(false);
+		expect(fs.existsSync(path.join(root, "pip-tools", "bin", "sqlfluff"))).toBe(
+			true,
+		);
+		expect(result.reason).not.toContain("python3-venv");
+	});
 });

@@ -665,12 +665,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #5561 r3 re-pins the identity, count unchanged: the npm and gem install
 	// catches (:6033, :6479) now pass `InstallLockLostError` to the shared helper.
 	// #5827: 55 -> 56: the venv rung's best-effort `fs.rm` of the pip-less venv
-	// catches around its already-recorded `pip-venv-unusable` row.
+	// catches around its already-recorded `pip-venv-unusable` row; the r2 verdict
+	// split moved that catch, count unchanged.
 	"clients/installer/index.ts": {
 		silent: 56,
-		identities: "a8677001a500e2b3",
+		identities: "ec807a4eb34a4474",
 		reason: PRE_RULE,
-	}, // :205, :210, :220, :231, :244, :301, :2365, :2709, :2805, :2940, :2952, :2978, :3324, :3372, :3407, :3419, :3541, :3564, :3586, :3756, :3858, :3954, :4113, :4121, :4830, :4883, :5074, :5114, :5606, :5641, :5808, :5825, :5851, :5882, :5885, :5891, :5907, :5950, :5951, :5954, :6047, :6134, :6235, :6242, :6475, :6498, :6584, :6593, :6607, :6611, :6713, :6749, :6787, :6905, :7064, :7134
+	}, // :205, :210, :220, :231, :244, :301, :2365, :2709, :2805, :2940, :2952, :2978, :3324, :3372, :3407, :3419, :3541, :3564, :3586, :3756, :3858, :3954, :4113, :4121, :4830, :4883, :5074, :5114, :5606, :5641, :5808, :5825, :5851, :5882, :5885, :5891, :5907, :5950, :5951, :5954, :6047, :6134, :6235, :6242, :6475, :6498, :6602, :6611, :6626, :6630, :6732, :6768, :6806, :6924, :7083, :7153
 	"clients/installer/managed-tool-refresh.ts": {
 		silent: 4,
 		identities: "dbbc0961e686ccc4",

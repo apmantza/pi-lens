@@ -6554,7 +6554,21 @@ async function installPipTool(
 		// carried only raw "No module named pip" text from the user rung. The
 		// ladder's throws lead with these so the reason is actionable.
 		const venvErrors: string[] = [];
+		// The process ran to a clean non-zero exit. A timeout, spawn error or
+		// signal sets `failure` (or leaves `status` null): not a verdict.
+		const ranAndFailed = (r: {
+			status: number | null;
+			failure?: string;
+		}): boolean =>
+			r.failure === undefined && typeof r.status === "number" && r.status !== 0;
+		// `broken`: the interpreter or the pip script answered and there is no
+		// pip (a clean non-zero exit, or no pip script at all): the venv is
+		// removed and the reason leads with the python3-venv hint, ahead of the
+		// 200-char bound. `incomplete`: the check never answered (timeout,
+		// spawn error, signal): no evidence about ensurepip, so the venv, shared
+		// by every pip tool, stays and no hint is given.
 		const venvUnavailable = async (
+			verdict: "broken" | "incomplete",
 			description: string,
 			detail: string,
 		): Promise<void> => {
@@ -6562,8 +6576,11 @@ async function installPipTool(
 			// `<PI_LENS_HOME>/pip-tools`, and the ledger truncates reasons at
 			// 200 chars — a path would push the candidate errors out of the
 			// managed-tool-install row.
+			const text = `${description}${detail ? ` (${detail})` : ""}`;
 			const reason = boundInstallError(
-				`pip venv unusable: ${description}${detail ? ` (${detail})` : ""} — install python3-venv`,
+				verdict === "broken"
+					? `pip venv unusable - install python3-venv: ${text}`
+					: `pip venv check did not complete, venv kept: ${text}`,
 				INSTALL_CANDIDATE_ERROR_LIMIT,
 			);
 			if (!venvErrors.includes(reason)) venvErrors.push(reason);
@@ -6577,6 +6594,7 @@ async function installPipTool(
 			) {
 				logSessionStart(`auto-install pip ${packageName}: ${reason}`);
 			}
+			if (verdict === "incomplete") return;
 			// A venv the interpreter cannot give pip is what the next run finds
 			// and reuses; drop it so the next attempt starts from scratch.
 			try {
@@ -6596,6 +6614,7 @@ async function installPipTool(
 				if (created.status !== 0) {
 					refuse("venv", error || "python venv module unavailable");
 					await venvUnavailable(
+						ranAndFailed(created) ? "broken" : "incomplete",
 						`${candidate.command} -m venv failed`,
 						error || "python venv module unavailable",
 					);
@@ -6612,7 +6631,7 @@ async function installPipTool(
 					// #5827: the reported host — `python -m venv` exits 0 but the
 					// venv holds no pip. Name it and drop the venv rather than
 					// skipping silently.
-					await venvUnavailable("the venv has no pip", "");
+					await venvUnavailable("broken", "the venv has no pip", "");
 					continue;
 				}
 			}
@@ -6621,7 +6640,11 @@ async function installPipTool(
 			const pipProbe = await run(venvPip, ["--version"]);
 			const pipProbeError = (pipProbe.error?.message ?? pipProbe.stderr).trim();
 			if (pipProbe.status !== 0) {
-				await venvUnavailable("the venv's pip does not run", pipProbeError);
+				await venvUnavailable(
+					ranAndFailed(pipProbe) ? "broken" : "incomplete",
+					"the venv's pip does not run",
+					pipProbeError,
+				);
 				continue;
 			}
 			const result = await run(venvPip, [...verb, packageName]);
@@ -6666,9 +6689,7 @@ async function installPipTool(
 		if (!userRefused)
 			throw new Error(
 				`pip install failed: ${
-					[...venvErrors, ...candidateErrors]
-						.filter((entry) => entry.length > 0)
-						.join(" | ") || "unknown error"
+					[...venvErrors, ...candidateErrors].join(" | ") || "unknown error"
 				}`,
 			);
 
@@ -6705,9 +6726,7 @@ async function installPipTool(
 
 		throw new Error(
 			`pip install failed: ${
-				[...venvErrors, ...candidateErrors]
-					.filter((entry) => entry.length > 0)
-					.join(" | ") || "unknown error"
+				[...venvErrors, ...candidateErrors].join(" | ") || "unknown error"
 			}`,
 		);
 	} catch (err) {
