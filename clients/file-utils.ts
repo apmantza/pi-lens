@@ -1624,8 +1624,9 @@ const projectIgnoreMatcherCache = new Map<
 		configSources: IgnoreSource[];
 		/**
 		 * Every canonical config candidate on the layered chain, present or
-		 * absent (#5880 r1): the axis that notices a farther file CREATED after
-		 * the matcher was built, which moves no tracked file signature.
+		 * absent (#5880 r1), in walk order (#5880 r2): the axis that notices a
+		 * farther file CREATED, or the chain's `.git` boundary moved, after the
+		 * matcher was built, which moves no tracked file signature.
 		 */
 		chainCandidates: IgnoreSource[];
 		globalConfigMtimeMs: number;
@@ -1718,6 +1719,33 @@ function lensChainCandidates(rootDir: string): IgnoreSource[] {
 }
 
 /**
+ * Whether the layered chain differs from the one stamped at fill time (#5880
+ * r2): a fresh walk, compared as a list of paths and then by signature.
+ * Re-statting only the stamped paths cannot see the chain's boundary move — a
+ * `.git` created in a chain directory shortens it, one removed lengthens it —
+ * because no stamped member changes. One `existsSync` per directory plus one
+ * stat per candidate, once per cadence window per root.
+ */
+function ignoreChainDrifted(
+	stamped: readonly IgnoreSource[],
+	rootDir: string,
+): boolean {
+	const fresh = lensChainCandidates(rootDir);
+	return (
+		fresh.length !== stamped.length ||
+		fresh.some((candidate, index) => {
+			const was = stamped[index];
+			return (
+				was === undefined ||
+				candidate.path !== was.path ||
+				candidate.mtimeMs !== was.mtimeMs ||
+				candidate.size !== was.size
+			);
+		})
+	);
+}
+
+/**
  * The project config file found by the same upward walk as the loader. Cache
  * invalidation must track the actual file found, not only a file directly under
  * the git root: nested worktrees/submodules can legitimately inherit a
@@ -1768,11 +1796,12 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 		// is in the key below. A drifted one rebuilds the matcher.
 		if (hasIgnoreSourceDrift(cached.configSources)) {
 			cached = undefined;
-		} else if (hasIgnoreSourceDrift(cached.chainCandidates)) {
-			// #5880 r1: a canonical config created or deleted anywhere on the
-			// layered chain since the matcher was built. A farther file's lines
-			// are merged into the matcher only through the loader's scopes, so
-			// the whole matcher rebuilds — the negative space `configSources`
+		} else if (ignoreChainDrifted(cached.chainCandidates, resolvedRoot)) {
+			// #5880 r1/r2: a canonical config created or deleted anywhere on the
+			// layered chain, or a `.git` boundary created or removed that moves
+			// where the chain ends, since the matcher was built. A farther file's
+			// lines are merged into the matcher only through the loader's scopes,
+			// so the whole matcher rebuilds — the negative space `configSources`
 			// cannot see, because a created file is not in it.
 			cached = undefined;
 		} else if (hasIgnoreSourceDrift(cached.ignoreSources)) {

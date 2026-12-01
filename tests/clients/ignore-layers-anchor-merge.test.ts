@@ -408,6 +408,47 @@ describe("the merged `ignore` list (#5871)", () => {
 		expect(verdict("near.ts")).toBe(true);
 	});
 
+	// Recurrence (#5880 r2 F5): the sweep re-statted only the candidates cached
+	// at fill time, so a `.git` created in or removed from a chain directory
+	// moved the loader's chain while the matcher kept serving the old one, with
+	// no signature moving, unbounded. Both directions, through the production
+	// matcher, with the loader's own scopes as the oracle.
+	it("a .git created in the matcher root drops the farther file's lines", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["in.ts"] });
+		const session = path.join(tmpDir, "a/b");
+		const verdict = (name: string) =>
+			getProjectIgnoreMatcher(session).isIgnored(path.join(session, name));
+		expect(verdict("out.ts")).toBe(true);
+		fs.mkdirSync(path.join(session, ".git"));
+		vi.advanceTimersByTime(PROJECT_IGNORE_FRESHNESS_CADENCE_MS + 1);
+		// The loader stops at the new boundary, so the matcher must too.
+		expect(
+			loadPiLensProjectConfig(session).ignoreScopes.map((s) => s.patterns),
+		).toEqual([["in.ts"]]);
+		expect(verdict("out.ts")).toBe(false);
+		expect(verdict("in.ts")).toBe(true);
+	});
+
+	it("a .git removed from the matcher root adds the farther file's lines", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["in.ts"] });
+		const session = path.join(tmpDir, "a/b");
+		fs.mkdirSync(path.join(session, ".git"));
+		const verdict = (name: string) =>
+			getProjectIgnoreMatcher(session).isIgnored(path.join(session, name));
+		expect(verdict("out.ts")).toBe(false);
+		fs.rmdirSync(path.join(session, ".git"));
+		vi.advanceTimersByTime(PROJECT_IGNORE_FRESHNESS_CADENCE_MS + 1);
+		expect(
+			loadPiLensProjectConfig(session).ignoreScopes.map((s) => s.patterns),
+		).toEqual([["out.ts"], ["in.ts"]]);
+		expect(verdict("out.ts")).toBe(true);
+		expect(verdict("in.ts")).toBe(true);
+	});
+
 	it("an edit to a farther layered file reaches the cached matcher", () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const outer = path.join(tmpDir, "a/.pi-lens.json");

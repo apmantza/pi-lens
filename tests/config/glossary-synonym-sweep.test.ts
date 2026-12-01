@@ -1262,7 +1262,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 69 -> 70 (#5871): the per-scope `path.relative(level.baseDir, resolved)`.
 		// 70 -> 72 (#5880 r1): `lensChainCandidates` joins each chain candidate
 		// (`path.join`) and carries it under the `path` key of its stamp.
-		"clients/file-utils.ts": 72,
+		// 72 -> 74 (#5880 r2): `ignoreChainDrifted` reads the `path` key of a
+		// fresh candidate and of its stamp, to compare the chain as a list.
+		"clients/file-utils.ts": 74,
 		"clients/fix-worklog.ts": 3,
 		// 3 -> 2, 16 -> 15 (#4689): the formatter is handed `realpathOrResolve`,
 		// not a `path.resolve` of the spelling it was given. 2 -> 3 (#4675 F2):
