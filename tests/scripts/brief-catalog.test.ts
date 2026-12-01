@@ -619,6 +619,20 @@ describe("brief-catalog.mjs CLI", () => {
 		expect(header.reasons).toEqual([]);
 	});
 
+	it("reads the patch past a diff.external driver (#5860 r1 F1)", () => {
+		// Recurrence this prevents: a host's `diff.external` (a difftastic driver,
+		// or GIT_EXTERNAL_DIFF) replaces the patch `git diff` prints, so no line
+		// starts with `+` and the diff axis selected nothing at exit 0, while the
+		// name-only read still listed the changed file.
+		const repo = smallRepo({ "src/a.ts": "makeWidget(1);\n" }, [
+			["diff.external", "echo EXTERNAL-DRIVER-OUTPUT"],
+		]);
+		const got = reasonsFor(repo, '{"diff": "makeWidget\\\\("}');
+		expect(got.files).toEqual(["src/a.ts"]);
+		expect(got.addedLineCount).toBe(1);
+		expect(got.reasons).toEqual(["diff"]);
+	});
+
 	it("answers --json with the same counts", () => {
 		const run = runCli(["--diff", "HEAD", "--json"], REPO_ROOT);
 		expect(run.status).toBe(0);

@@ -81,8 +81,10 @@ const git = (gitArgs) => {
 //
 // Both reads state the porcelain they depend on (#5860): `-z` returns paths
 // raw, NUL-separated (git quotes a non-ASCII path otherwise, and a path may
-// hold any byte but NUL, so no trimming), and `--no-color` keeps a host's
-// `color.diff=always` from putting an escape byte before every added line.
+// hold any byte but NUL, so no trimming). The patch read passes `--no-color`,
+// which keeps a host's `color.diff=always` from putting an escape byte before
+// every added line, and `--no-ext-diff`, which keeps a `diff.external` driver
+// from replacing the patch text with its own output.
 const changedFiles = git([
 	"diff",
 	"--name-only",
@@ -111,7 +113,13 @@ function addedPatchLines(patch) {
 	return added;
 }
 const addedLines = addedPatchLines(
-	git(["diff", "--no-color", "--unified=0", `${base}...${head}`]),
+	git([
+		"diff",
+		"--no-color",
+		"--no-ext-diff",
+		"--unified=0",
+		`${base}...${head}`,
+	]),
 );
 
 // The display spelling stays as given (repo-relative by default); only the
