@@ -5473,6 +5473,7 @@ function enqueueWatchedChange(
 	} else if (type === FILE_DELETED) {
 		state.createdAnnounced?.delete(normalizedPath);
 		state.unrefreshedCreations?.delete(normalizedPath);
+		state.reportedMissingModules?.delete(normalizedPath);
 	}
 	state.watchQueue.enqueue(uri, type);
 }

@@ -17,6 +17,7 @@
  *   a namesake still missing after it   -> no second reload
  *   created, deleted, then reported     -> no reload
  *   created, importer closed, namesake -> no reload (the report died with the document)
+ *   created, importer deleted, namesake -> no reload (the report died with the file)
  *   report cleared by a clean answer    -> no reload for a later namesake
  *   server without the tsserver command -> no request
  *   reload refused                      -> `ok: false`, cached answers kept
@@ -278,6 +279,22 @@ describe("a created module the server still reports missing (#5835)", () => {
 		const importer = write("closed_importer.ts", importing("./utils"));
 		expect(await check(importer, importing("./utils"))).toHaveLength(1);
 		await client!.closeDocument(importer);
+		fs.mkdirSync(path.join(dir, "other"));
+
+		announce(write("other/utils.ts", MODULE_TEXT));
+		client!.notify.flushWatched!();
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("forgets what a deleted importer reported, so a namesake created later costs no reload", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const importer = write("deleted_importer.ts", importing("./utils"));
+		expect(await check(importer, importing("./utils"))).toHaveLength(1);
+		fs.rmSync(importer);
+		client!.notify.watchedFileChange(importer, 3);
 		fs.mkdirSync(path.join(dir, "other"));
 
 		announce(write("other/utils.ts", MODULE_TEXT));
