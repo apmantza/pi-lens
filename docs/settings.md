@@ -89,7 +89,7 @@ column is the effective behavior when nothing is set.
 | `--no-read-guard` | `readGuard.enabled` | global | read-before-edit monitor **on** |
 | `--no-read-expansion` | `readGuard.expandReads` | global | read widening **on** (guard stays active when disabled) |
 | `--no-lens-context` | `contextInjection.enabled` | global | context injection **on** |
-| `--lens-retain-injections` | `contextInjection.retain` | global | **off**, except **on** for `anthropic-messages` models when unset (#5770) |
+| `--lens-retain-injections` | `contextInjection.retain` | global | **off**, except **on** when unset for `anthropic-messages` models (#5770) and for locally served models: pi's `llama.cpp` provider or a base URL on this machine or its own network (#5852) |
 | `--lens-turn-summary` | `turnSummary.enabled` | global | **off** |
 | `--lens-actionable-warnings` | `actionableWarnings.enabled` | global | **off** |
 | `--lens-actionable-warning-actions` | `actionableWarnings.includeLspCodeActions` | global | **off** |

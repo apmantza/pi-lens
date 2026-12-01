@@ -870,6 +870,58 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		]);
 	});
 
+	it("reports the base URL and provider the model options set, and no base URL for null", async () => {
+		// #5852: `modelBaseUrl` and `modelProvider` set the labels `ctx.model`
+		// reports, which pi-lens reads to tell a locally served model. Recurrence
+		// prevented: a `null` that fell back to the remote default would make the
+		// session cell for a model with no base URL test a remote URL and pass.
+		const start = (
+			name: string,
+			options: { modelBaseUrl?: string | null; modelProvider?: string },
+		) =>
+			startPiSession({
+				root: fixture.root,
+				cwd: path.join(fixture.root, name, "proj"),
+				...options,
+				responses: [fauxAssistantMessage(fauxText("ready"))],
+			});
+
+		const fallback = await start("labels-default", {});
+		try {
+			expect(fallback.session.model).toMatchObject({
+				baseUrl: "https://faux.invalid/v1",
+				provider: "faux",
+			});
+		} finally {
+			await fallback.dispose();
+		}
+
+		const custom = await start("labels-custom", {
+			modelBaseUrl: "http://10.0.0.5:8080/v1",
+			modelProvider: "llama.cpp",
+		});
+		try {
+			expect(custom.session.model).toMatchObject({
+				baseUrl: "http://10.0.0.5:8080/v1",
+				provider: "llama.cpp",
+			});
+			await custom.switchModel({}, undefined, "https://api.example.com/v1");
+			expect(custom.session.model).toMatchObject({
+				baseUrl: "https://api.example.com/v1",
+				provider: "llama.cpp",
+			});
+		} finally {
+			await custom.dispose();
+		}
+
+		const none = await start("labels-null", { modelBaseUrl: null });
+		try {
+			expect(none.session.model).not.toHaveProperty("baseUrl");
+		} finally {
+			await none.dispose();
+		}
+	});
+
 	it("gives the default model the faux provider's real mid-conversation system support", async () => {
 		// The faux provider answers from the raw transcript and never folds
 		// system messages into one head, so its honest fact is `true`; a case
