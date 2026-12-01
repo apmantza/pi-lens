@@ -27,6 +27,12 @@ const fx = useLanguageConfigFixture("pi-lens-php-all-");
 
 let callLog = "";
 
+// The fixture also unstubs; this file's own teardown keeps the PATH stub
+// visibly paired (tests/config/test-env-restore-sweep.test.ts).
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
 /** Fake `php` (clean syntax check) and `phpstan` (one finding), each logging its argv. */
 function installFakeBinaries(): void {
 	const bin = path.join(fx.home, "bin");

@@ -252,20 +252,20 @@ function liftBehindNonLinters(
 	const lifted: RunnerGroup[] = [];
 	for (const group of groups) {
 		const gate = group.runnerIds.findIndex((id) => !isSelectableLinterId(id));
-		const behind =
-			group.mode !== "fallback" || group.semantic !== undefined || gate < 0
-				? []
-				: group.runnerIds.filter(
-						(id, index) => index > gate && lint.tools.includes(id),
-					);
+		if (group.mode !== "fallback" || group.semantic !== undefined || gate < 0) {
+			kept.push(group);
+			continue;
+		}
+		const stays = group.runnerIds.slice(0, gate + 1);
+		const behind: string[] = [];
+		for (const id of group.runnerIds.slice(gate + 1))
+			if (lint.tools.includes(id)) behind.push(id);
+			else stays.push(id);
 		if (behind.length === 0) {
 			kept.push(group);
 			continue;
 		}
-		kept.push({
-			...group,
-			runnerIds: group.runnerIds.filter((id) => !behind.includes(id)),
-		});
+		kept.push({ ...group, runnerIds: stays });
 		lifted.push({
 			mode: "all",
 			runnerIds: behind,
