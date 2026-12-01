@@ -29,20 +29,45 @@ function moduleStem(file: string): string {
 }
 
 /**
+ * The most distinct module names kept per path. A path past it is a file with
+ * more broken imports than a reload could answer one by one; the rest are
+ * dropped and counted (`missingModuleNames`), never kept without bound.
+ */
+export const MISSING_MODULE_NAMES_MAX = 64;
+
+/** The most characters (summed over the names) kept per path. */
+export const MISSING_MODULE_NAMES_CHARS_MAX = 2048;
+
+/**
  * The module names a publication's module-not-found diagnostics report: the
  * last segment of each import specifier, so a relative import and a path alias
- * read alike.
+ * read alike. Each name once, in report order, at most
+ * `MISSING_MODULE_NAMES_MAX` of them within `MISSING_MODULE_NAMES_CHARS_MAX`
+ * characters; `dropped` counts the distinct names left out, so the caller can
+ * say that a creation it never tracked cannot reload anything.
  */
 export function missingModuleNames(
 	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
-): string[] {
-	const names: string[] = [];
+): { names: string[]; dropped: number } {
+	const kept: string[] = [];
+	const seen = new Set<string>();
+	let chars = 0;
 	for (const { code, message } of diagnostics) {
 		if (!MODULE_NOT_FOUND_CODES.has(String(code))) continue;
 		const specifier = /'([^']+)'/.exec(message)?.[1];
-		if (specifier) names.push(moduleStem(specifier));
+		if (!specifier) continue;
+		const name = moduleStem(specifier);
+		if (seen.has(name)) continue;
+		seen.add(name);
+		if (
+			kept.length >= MISSING_MODULE_NAMES_MAX ||
+			chars + name.length > MISSING_MODULE_NAMES_CHARS_MAX
+		)
+			continue;
+		kept.push(name);
+		chars += name.length;
 	}
-	return names;
+	return { names: kept, dropped: seen.size - kept.length };
 }
 
 /**

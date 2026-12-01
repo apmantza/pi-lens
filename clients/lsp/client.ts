@@ -90,6 +90,8 @@ import {
 } from "./server-traits.js";
 import {
 	creationsReportedMissing,
+	MISSING_MODULE_NAMES_CHARS_MAX,
+	MISSING_MODULE_NAMES_MAX,
 	missingModuleNames,
 } from "./swallowed-creation.js";
 import {
@@ -3299,14 +3301,40 @@ export function setupIncomingHandlers(
 			// nor is an empty that lands in its finding's phase; refused here, it
 			// also leaves a pending finding's debounce timer running.
 			const newDiags = normalizeLspDiagnostics(params.diagnostics || []);
+			// Late/superseded-push guard: if the server stamped this push with a
+			// version and that version already lags the latest didChange we sent,
+			// this is analysis for an edit that's since been overtaken — caching it
+			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
+			// of which consult isVersionStale — that check only gates the *wait*
+			// helper below) serve stale results as current until the next genuinely
+			// fresh push overwrites them. Drop it before it reaches the cache instead.
+			// Checked at write time (not at notification-receipt time) so a push that
+			// arrives fresh but whose debounce timer fires after a later didChange is
+			// still caught. Version-less servers (docVersion undefined) are
+			// unaffected — that's an intentional, separate tradeoff (see
+			// isVersionStale below), not something this guard touches.
+			//
+			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
+			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
+			// version stamp to compare against in this codebase's current handling,
+			// so nothing analogous is applied there. The other gap this note used to
+			// record — `diagnosticsVersion` being a single global counter, so an
+			// unrelated path's fresh push satisfied a wait for THIS path — is closed by
+			// #1531: every bump also stamps `diagnosticsVersionsByPath`, and both the
+			// `minVersion` freshness gate and the auxiliary answered/silent evidence
+			// check read that per-path stamp.
+			const isSupersededPush = (): boolean => {
+				if (docVersion === undefined) return false;
+				const currentVersion = state.documentVersions.get(normalizedPath);
+				return currentVersion !== undefined && docVersion < currentVersion;
+			};
+
 			// #5835: a module reported missing may be one the server was told of.
-			const missing = missingModuleNames(newDiags);
-			if (missing.length === 0)
-				state.reportedMissingModules?.delete(normalizedPath);
-			else {
-				state.reportedMissingModules?.set(normalizedPath, missing);
-				refreshProjectForCreations(state);
-			}
+			// Tracked at receipt, for a CURRENT answer only: a superseded one
+			// describes an edit the importer has already replaced, and restoring its
+			// names would send a project reload (seconds) for an import that is gone.
+			if (!isSupersededPush())
+				trackMissingModules(state, normalizedPath, newDiags);
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
 				(state.unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
@@ -3477,34 +3505,6 @@ export function setupIncomingHandlers(
 					contentHash:
 						sent && sent.version === docVersion ? sent.hash : undefined,
 				});
-			};
-
-			// Late/superseded-push guard: if the server stamped this push with a
-			// version and that version already lags the latest didChange we sent,
-			// this is analysis for an edit that's since been overtaken — caching it
-			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
-			// of which consult isVersionStale — that check only gates the *wait*
-			// helper below) serve stale results as current until the next genuinely
-			// fresh push overwrites them. Drop it before it reaches the cache instead.
-			// Checked at write time (not at notification-receipt time) so a push that
-			// arrives fresh but whose debounce timer fires after a later didChange is
-			// still caught. Version-less servers (docVersion undefined) are
-			// unaffected — that's an intentional, separate tradeoff (see
-			// isVersionStale below), not something this guard touches.
-			//
-			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
-			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
-			// version stamp to compare against in this codebase's current handling,
-			// so nothing analogous is applied there. The other gap this note used to
-			// record — `diagnosticsVersion` being a single global counter, so an
-			// unrelated path's fresh push satisfied a wait for THIS path — is closed by
-			// #1531: every bump also stamps `diagnosticsVersionsByPath`, and both the
-			// `minVersion` freshness gate and the auxiliary answered/silent evidence
-			// check read that per-path stamp.
-			const isSupersededPush = (): boolean => {
-				if (docVersion === undefined) return false;
-				const currentVersion = state.documentVersions.get(normalizedPath);
-				return currentVersion !== undefined && docVersion < currentVersion;
 			};
 
 			// #4763: HOLD an empty publish that precedes `semgrep/rulesRefreshed`.
@@ -5476,6 +5476,34 @@ function enqueueWatchedChange(
 		state.reportedMissingModules?.delete(normalizedPath);
 	}
 	state.watchQueue.enqueue(uri, type);
+}
+
+/**
+ * #5835: remember which modules a current publication reports missing for
+ * `normalizedPath` (a clean answer forgets them), then reload for a creation
+ * those names answer. Names past `MISSING_MODULE_NAMES_MAX` are not kept: a
+ * creation of one of them reloads nothing, and the first path that overflows
+ * records it once per server.
+ */
+function trackMissingModules(
+	state: LSPClientState,
+	normalizedPath: string,
+	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
+): void {
+	const { names, dropped } = missingModuleNames(diagnostics);
+	if (names.length === 0) {
+		state.reportedMissingModules?.delete(normalizedPath);
+		return;
+	}
+	state.reportedMissingModules?.set(normalizedPath, names);
+	if (dropped > 0) {
+		recordDegradationOnce({
+			kind: "lsp-missing-module-names-capped",
+			subject: state.serverId,
+			reason: `dropped ${dropped} module names past the cap of ${MISSING_MODULE_NAMES_MAX} names or ${MISSING_MODULE_NAMES_CHARS_MAX} characters on one path; a creation of a dropped name does not reload the project`,
+		});
+	}
+	refreshProjectForCreations(state);
 }
 
 /** #5835: paths named in one `lsp_project_refresh` row. */

@@ -3,6 +3,8 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	creationsReportedMissing,
+	MISSING_MODULE_NAMES_CHARS_MAX,
+	MISSING_MODULE_NAMES_MAX,
 	missingModuleNames,
 } from "../../../clients/lsp/swallowed-creation.js";
 
@@ -13,7 +15,7 @@ const notFound = (specifier: string, code: number | string = 2307) => ({
 const file = (name: string) => path.join("/proj", "scripts", name);
 const matched = (specifier: string, creations: string[]) =>
 	creationsReportedMissing(creations, [
-		missingModuleNames([notFound(specifier)]),
+		missingModuleNames([notFound(specifier)]).names,
 	]);
 
 describe("creationsReportedMissing (#5835)", () => {
@@ -42,10 +44,56 @@ describe("creationsReportedMissing (#5835)", () => {
 	);
 
 	it("reads only the module-not-found codes", () => {
-		expect(missingModuleNames([notFound("./a", 2305)])).toEqual([]);
-		expect(missingModuleNames([notFound("./a", "2792")])).toEqual(["a"]);
+		expect(missingModuleNames([notFound("./a", 2305)]).names).toEqual([]);
+		expect(missingModuleNames([notFound("./a", "2792")]).names).toEqual(["a"]);
 		expect(
-			missingModuleNames([{ message: "Cannot find module './a'" }]),
+			missingModuleNames([{ message: "Cannot find module './a'" }]).names,
 		).toEqual([]);
+	});
+});
+
+describe("missingModuleNames bounds (#5835)", () => {
+	// Recurrence: AGENTS.md shape 9. The per-path map bounded its paths and kept
+	// every name, duplicates included, so one broken file's cost was unbounded.
+	it("keeps a name once however many imports report it", () => {
+		const repeated = ["./a", "./a", "../x/a", "./b", "./a"].map((s) =>
+			notFound(s),
+		);
+		expect(missingModuleNames(repeated)).toEqual({
+			names: ["a", "b"],
+			dropped: 0,
+		});
+	});
+
+	it("keeps the first names up to the count cap and counts the rest", () => {
+		const reports = Array.from(
+			{ length: MISSING_MODULE_NAMES_MAX + 3 },
+			(_, i) => notFound(`./m${i}`),
+		);
+		const { names, dropped } = missingModuleNames(reports);
+		expect(names).toHaveLength(MISSING_MODULE_NAMES_MAX);
+		expect(names[0]).toBe("m0");
+		expect(dropped).toBe(3);
+	});
+
+	it("keeps a path's names within the size cap and counts the rest", () => {
+		const long = (i: number) =>
+			`n${i}`.padEnd(Math.floor(MISSING_MODULE_NAMES_CHARS_MAX / 4), "x");
+		const { names, dropped } = missingModuleNames(
+			Array.from({ length: 6 }, (_, i) => notFound(`./${long(i)}`)),
+		);
+		expect(names.join("").length).toBeLessThanOrEqual(
+			MISSING_MODULE_NAMES_CHARS_MAX,
+		);
+		expect(names.length).toBeGreaterThan(0);
+		expect(names.length + dropped).toBe(6);
+		expect(dropped).toBeGreaterThan(0);
+	});
+
+	it("drops a single name larger than the whole size cap", () => {
+		const huge = "h".repeat(MISSING_MODULE_NAMES_CHARS_MAX + 1);
+		expect(
+			missingModuleNames([notFound(`./${huge}`), notFound("./ok")]),
+		).toEqual({ names: ["ok"], dropped: 1 });
 	});
 });

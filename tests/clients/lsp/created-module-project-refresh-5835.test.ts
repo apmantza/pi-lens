@@ -19,6 +19,8 @@
  *   created, importer closed, namesake -> no reload (the report died with the document)
  *   created, importer deleted, namesake -> no reload (the report died with the file)
  *   report cleared by a clean answer    -> no reload for a later namesake
+ *   a late report for an older version  -> no reload (the importer dropped it)
+ *   more names than the cap             -> names past it untracked, one record
  *   server without the tsserver command -> no request
  *   reload refused                      -> `ok: false`, cached answers kept
  */
@@ -30,6 +32,11 @@ import {
 	killProcessTree,
 } from "../../../clients/lsp/client.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import { MISSING_MODULE_NAMES_MAX } from "../../../clients/lsp/swallowed-creation.js";
 import { workspaceFileCreatedAtFor } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	flushLatencyLog,
@@ -54,6 +61,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		dir = setupTestEnvironment("pi-lens-5835-").tmpDir;
 		trace = path.join(dir, "server.trace");
+		resetDegradationLedger();
 	});
 
 	afterEach(async () => {
@@ -70,6 +78,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 		client = undefined;
 		proc = undefined;
 		vi.unstubAllEnvs();
+		resetDegradationLedger();
 	});
 
 	const startClient = async (
@@ -317,6 +326,72 @@ describe("a created module the server still reports missing (#5835)", () => {
 		await check(write("barrier.ts", "export {};\n"), "export {};\n");
 
 		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("forgets a report for an older version that arrives after a newer answer", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence: a slow analysis of version 0 published after version 1 had
+		// dropped the import restored the name, and a later namesake creation sent
+		// a project reload (6.7 to 13.8 s on this repository) for an import that
+		// no longer exists.
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_HOLD: "1",
+		});
+		const importer = write("edited_importer.ts", importing("./utils"));
+		await client!.notify.open(importer, importing("./utils"), "typescript");
+		const version = client!.diagnosticsVersion;
+		await client!.notify.open(importer, "export {};\n", "typescript");
+		expect(
+			await client!.waitForDiagnostics(importer, 5_000, {
+				minVersion: version,
+			}),
+		).toBe("answered");
+		expect(client!.getDiagnostics(importer)).toEqual([]);
+		// The server releases the held version-0 answer ahead of the next document
+		// it opens, so the barrier's own answer follows it on the same stream.
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+		expect(wire()).toContain("module publish v0 n=1");
+		expect(client!.getDiagnostics(importer)).toEqual([]);
+		fs.mkdirSync(path.join(dir, "other"));
+
+		announce(write("other/utils.ts", MODULE_TEXT));
+		client!.notify.flushWatched!();
+		await check(write("barrier2.ts", "export {};\n"), "export {};\n");
+
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("tracks at most the cap of names per path and records the overflow once", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence (AGENTS.md shape 9): the map bounded its paths and not the
+		// names it kept per path, so one file with thousands of broken imports
+		// held them all for the client's life.
+		await startClient();
+		const names = Array.from(
+			{ length: MISSING_MODULE_NAMES_MAX + 2 },
+			(_, index) => `mod_${String(index).padStart(3, "0")}`,
+		);
+		const text = names.map((name) => importing(`./${name}`)).join("");
+		const importer = write("many_imports.ts", text);
+		expect(await check(importer, text)).toHaveLength(names.length);
+		expect(await check(importer, `${text}\n`)).toHaveLength(names.length);
+
+		const capRows = getDegradationSummary().filter(
+			(group) => group.kind === "lsp-missing-module-names-capped",
+		);
+		expect(capRows.map((group) => group.count)).toEqual([1]);
+		expect(capRows[0]?.latestReasons[0]?.subject).toBe("fake-5835");
+
+		// A name past the cap is not tracked: its creation costs no reload. One
+		// inside the cap still reloads (the module the first import names).
+		announce(write(`${names.at(-1)}.ts`, MODULE_TEXT));
+		client!.notify.flushWatched!();
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+		expect(reloadsReceived()).toBe(0);
+		announce(write(`${names[0]}.ts`, MODULE_TEXT));
+		await refreshRecorded();
+		expect(reloadsReceived()).toBe(1);
 	});
 
 	it("records a refused reload and refuses no cached answer for it", async (ctx) => {

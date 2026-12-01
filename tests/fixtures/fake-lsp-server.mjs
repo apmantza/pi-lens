@@ -347,6 +347,20 @@ const failedModuleLookups = new Set();
 // `FAKE_LSP_STALE_MODULE_FAILED=<path>` starts with that lookup already failed,
 // the miss a server cached before any open document reported it.
 const TSSERVER_STALE = process.env.FAKE_LSP_STALE_MODULE_TSSERVER ?? "";
+// `FAKE_LSP_STALE_MODULE_HOLD=1` models a slow analysis of an older document
+// version: a publication that carries module-not-found findings is stamped with
+// the document version it was computed for and held until the next didOpen of a
+// different document, which it precedes on the wire; a clean one goes out at
+// once. The trace file gets `module publish v<version> n=<findings>` as each
+// leaves.
+const STALE_MODULE_HOLD = process.env.FAKE_LSP_STALE_MODULE_HOLD === "1";
+const heldModulePublications = [];
+function releaseHeldModulePublications(exceptUri) {
+	for (const held of heldModulePublications.splice(0)) {
+		if (held.uri === exceptUri) heldModulePublications.push(held);
+		else held.publish();
+	}
+}
 if (process.env.FAKE_LSP_STALE_MODULE_FAILED)
 	failedModuleLookups.add(process.env.FAKE_LSP_STALE_MODULE_FAILED);
 
@@ -384,7 +398,7 @@ function resolvesFromConfig(target) {
 	);
 }
 
-function publishModuleLookups(uri) {
+function publishModuleLookups(uri, version) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
 	const diagnostics = [];
@@ -412,11 +426,27 @@ function publishModuleLookups(uri) {
 			});
 		}
 	}
-	send({
-		jsonrpc: "2.0",
-		method: "textDocument/publishDiagnostics",
-		params: { uri, diagnostics },
-	});
+	const publish = () => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				diagnostics,
+				...(STALE_MODULE_HOLD && version !== undefined
+					? { version }
+					: {}),
+			},
+		});
+		if (STALE_MODULE_HOLD && process.env.FAKE_LSP_TRACE_FILE)
+			fs.appendFileSync(
+				process.env.FAKE_LSP_TRACE_FILE,
+				`module publish v${version} n=${diagnostics.length}\n`,
+			);
+	};
+	if (STALE_MODULE_HOLD && diagnostics.length > 0)
+		heldModulePublications.push({ uri, publish });
+	else publish();
 }
 
 // #4476/#4507: a checker whose view of a CLOSED file is what it read first, as
@@ -1439,7 +1469,13 @@ function handle(raw) {
 				RECOMPILE_CLEARS_MS,
 			);
 		}
-		if (STALE_MODULE_LOOKUP) publishModuleLookups(data.params?.textDocument?.uri);
+		if (STALE_MODULE_LOOKUP) {
+			releaseHeldModulePublications(data.params?.textDocument?.uri);
+			publishModuleLookups(
+				data.params?.textDocument?.uri,
+				data.params?.textDocument?.version,
+			);
+		}
 		if (CLOSED_FILE_CACHE)
 			checkEveryOpenDocument(data.params?.textDocument?.uri);
 		if (process.env.FAKE_LSP_PUSH_DIAGNOSTIC === "1") {
@@ -1505,7 +1541,11 @@ function handle(raw) {
 			);
 			recompileCompile(data.params?.textDocument?.uri, text, 0);
 		}
-		if (STALE_MODULE_LOOKUP) publishModuleLookups(data.params?.textDocument?.uri);
+		if (STALE_MODULE_LOOKUP)
+			publishModuleLookups(
+				data.params?.textDocument?.uri,
+				data.params?.textDocument?.version,
+			);
 		if (CLOSED_FILE_CACHE)
 			checkEveryOpenDocument(data.params?.textDocument?.uri);
 		// #4493 r2: a scanner that re-parses on every change (ast-grep's live

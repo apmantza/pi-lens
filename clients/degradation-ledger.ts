@@ -1269,6 +1269,15 @@ export type DegradationKind =
 	 */
 	| "lsp-liveness-probe-unsupported"
 	/**
+	 * `lsp-missing-module-names-capped`: #5835: a path's publication reported more
+	 * module-not-found names than the client keeps per path
+	 * (`MISSING_MODULE_NAMES_MAX` names within `MISSING_MODULE_NAMES_CHARS_MAX`
+	 * characters), so the rest are untracked: a created module with one of those
+	 * names does not trigger the classic TypeScript server's project reload.
+	 * Subject is the server id, ONCE per server per session.
+	 */
+	| "lsp-missing-module-names-capped"
+	/**
 	 * `lsp-mutation-bridge-unmounted`: A server-initiated `workspace/applyEdit` fell back to the mutation
 	 * bridge (`clients/lsp-mutation.ts`, #2450) because its `LspMutationContext`
 	 * carried no `runtime`/`cacheManager`, and no bridge is mounted in this
