@@ -62,9 +62,13 @@ produce zero confirmed rows with `matched: []`.
    every callee it now reaches, every sibling seam that does the same job, and
    every test double that depends on the changed shape (#2568, #2583, #2585).
    Screen the diff against the `AGENTS.md` defect catalog.
-3. Verify the red-first claim: revert the source, keep the tests, rebuild, and
-   confirm the claimed failures (`AGENTS.md` covers the behaviour-preserving
-   exception). When the fixer settled before its evidence pass, run the
+3. Verify the red-first claim: run `node scripts/prove-diff.mjs --base
+   origin/master --json <file>` on the head and compare its per-file verdicts
+   with the fixer's pasted report (#5854); it reverts, rebuilds and runs the
+   changed tests in its own detached tree, so a hand revert is for a head it
+   cannot run, with the reason said. A `still_passes`, `red_at_head` or
+   unaccepted `compile_only` is a finding (`AGENTS.md` covers the
+   behaviour-preserving exception). When the fixer settled before its evidence pass, run the
    mutation table yourself and say so.
 4. Attack with probes and quote the output. Probe scripts live outside the
    worktree (`<worktree>/../probes-<pr>` or the lane's `$TMPDIR`): an untracked `.mjs`
@@ -176,8 +180,10 @@ real seam. Check that every gate the diff adds is exercised through that path.
   `origin/master` and the head.
 - Apply AGENTS.md's one mutation layer (#4005): required new-guard proof and
   demonstrated correctness gaps gate the review. Spot-check at most one of the
-  fixer's hand mutations. There is no Stryker comment or `MUTATION` line to
-  read.
+  fixer's hand mutations, and read the `mutate.survivors` of your own
+  `scripts/prove-diff.mjs` run: evidence to weigh. A survivor blocks only as a
+  demonstrated correctness gap (`AGENTS.md` "Issue and PR design contract").
+  There is no Stryker comment or `MUTATION` line to read.
 - For every relaxed or rewritten existing assertion, mutate the behaviour the
   test is named for; a rewrite that stays green is a finding (#4390). This is
   the exception to the one-spot-check cap above.

@@ -115,6 +115,9 @@ const CELLS: Record<string, Cell> = {
 	"pr-body-sections.mjs": {},
 	"pr-preflight.mjs": {},
 	"pr-worktree.mjs": {},
+	// The default probe argument is an unknown flag: the usage line and exit 1,
+	// no tree cut.
+	"prove-diff.mjs": {},
 	"prune-agent-worktrees.mjs": {},
 	"red-on-base.mjs": {},
 	"rekey-hook-await-exemptions.mjs": {},

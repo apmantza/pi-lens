@@ -1872,6 +1872,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the probe executes on import and ends in process.exit, so only a real run shows whether the tracked matrix doc is rewritten; a source scan of the gate stayed green with the updateMatrix call removed",
 	},
+	// #5854: the CLI cuts real detached worktrees, builds and runs a real vitest in
+	// them; cleanup on success, red, tool failure, timeout and signal is the contract.
+	"real-process-spawn:scripts/prove-diff.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the real CLI, detached Git worktrees, a real build and vitest run, and process-group cleanup on exit, timeout and signal are the behavior under test; an in-process substitute cannot prove tree removal or child death",
+	},
 	"real-process-spawn:scripts/prune-agent-worktrees.test.ts": {
 		detector: "real-process-spawn",
 		reason:

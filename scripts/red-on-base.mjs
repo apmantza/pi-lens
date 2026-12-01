@@ -1,25 +1,22 @@
-import { execFileSync, spawn } from "node:child_process";
 import {
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	readFileSync,
-	readdirSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
-	unlinkSync,
 } from "node:fs";
-import { constants as osConstants } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
+import { claimScratchDir, SCRATCH_DIR_ROOT } from "./lib/scratch-dir.mjs";
 import {
-	claimScratchDir,
-	ownerAlive,
-	SCRATCH_DIR_ROOT,
-	sweepScratchDirs,
-} from "./lib/scratch-dir.mjs";
+	createGroupRunner,
+	Interrupted,
+	materializeTree,
+	reapStaleRuns,
+	removeWorktree,
+} from "./lib/scratch-worktree.mjs";
 import { acquireSharedSlot } from "./lib/suite-lock.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
@@ -45,7 +42,6 @@ const USAGE =
 	"usage: node scripts/red-on-base.mjs <test files…> [--base ref] [--repeat N]";
 
 class UsageError extends Error {}
-class Interrupted extends Error {}
 
 /**
  * Classify each HEAD-failing test against the base run.
@@ -156,91 +152,6 @@ function tail(text) {
 	return text.slice(-1500).trim();
 }
 
-/** Unlink the shared-install symlink BEFORE git sees the worktree: a forced
- *  remove that follows it can delete the shared install (#3173). An archive
- *  base tree has its own `.git` directory and is no registered worktree, so Git
- *  is only asked to remove a linked one (whose `.git` is a file). */
-function removeWorktree(cwd, worktree) {
-	const nodeModules = join(worktree, "node_modules");
-	try {
-		if (lstatSync(nodeModules).isSymbolicLink()) unlinkSync(nodeModules);
-	} catch {
-		// no link (never created, or already gone)
-	}
-	let linked = false;
-	try {
-		linked = lstatSync(join(worktree, ".git")).isFile();
-	} catch {
-		// no `.git` at all: an archive tree cut short, or nothing was created
-	}
-	if (linked)
-		try {
-			git(["worktree", "remove", "--force", worktree], cwd);
-		} catch (error) {
-			console.error(`red-on-base: worktree remove failed: ${error.message}`);
-		}
-	rmSync(worktree, { recursive: true, force: true });
-}
-
-/** The base tree at `baseSha`. A linked worktree when Git allows it; when the
- *  lane refuses `git worktree add` (a guarded plegma worker), the same commit
- *  from the object database: `git archive | tar -x`, then `git init` + `git
- *  add -A` (no commit). The index is not optional: without it the governance
- *  suites that read Git state red on a clean base and a real head red would
- *  read RED-ON-BASE (#4047 review H1: 5 false reds in 4 files). */
-function materializeBase(cwd, worktree, baseSha, tarFile, ref) {
-	try {
-		git(["worktree", "add", "--detach", worktree, baseSha], cwd);
-		return;
-	} catch (error) {
-		const reason = String(error.stderr || error.message)
-			.trim()
-			.split("\n")[0];
-		console.error(
-			`red-on-base: git worktree add refused (${reason}); using a git archive base tree`,
-		);
-	}
-	rmSync(worktree, { recursive: true, force: true });
-	mkdirSync(worktree);
-	git(["archive", "--format=tar", "-o", tarFile, baseSha], cwd);
-	execFileSync("tar", ["-xf", tarFile, "-C", worktree], { stdio: "pipe" });
-	rmSync(tarFile, { force: true });
-	git(["init", "-q"], worktree);
-	git(["add", "-A"], worktree);
-	// The archive is only the base if Git reads the same tree back: a file an
-	// `export-ignore`, a tar fault or an ignore rule dropped would make base
-	// reds that are not the base's (or hide the change's).
-	const got = git(["write-tree"], worktree).trim();
-	const want = git(["rev-parse", `${baseSha}^{tree}`], cwd).trim();
-	if (got !== want)
-		throw new Error(
-			`archive base tree ${got} differs from ${ref}^{tree} ${want}; not evidence of unrelated`,
-		);
-	console.log("BASE-TREE git-archive");
-}
-
-/** A SIGKILLed run leaves a registered worktree behind; reap the ones whose
- *  owner is dead, with the same unlink-first order as a normal exit. */
-function reapStaleRuns(cwd) {
-	let entries;
-	try {
-		entries = readdirSync(SCRATCH_DIR_ROOT);
-	} catch {
-		return;
-	}
-	for (const entry of entries) {
-		if (!entry.startsWith(RUN_PREFIX)) continue;
-		const dir = join(SCRATCH_DIR_ROOT, entry);
-		if (ownerAlive(dir) === false) removeWorktree(cwd, join(dir, "base"));
-	}
-	sweepScratchDirs(SCRATCH_DIR_ROOT, RUN_PREFIX);
-	try {
-		git(["worktree", "prune"], cwd);
-	} catch {
-		// prune is housekeeping; the run itself does not depend on it
-	}
-}
-
 function readReport(file) {
 	try {
 		return JSON.parse(readFileSync(file, "utf8"));
@@ -272,7 +183,27 @@ export async function main(argv = process.argv.slice(2)) {
 	}
 	const { files, base, repeat, testCommand } = args;
 
-	reapStaleRuns(cwd);
+	// #3853: the whole red-on-base run (every comparison and repeat run, plus
+	// the two builds) takes ONE shared test-suite slot. Several agents may run
+	// targeted suites concurrently, but none may overlap a full-suite run. The
+	// slot is acquired once here, not per spawn, so there is no recursive
+	// acquisition; `PI_LENS_TEST_NO_LOCK=1` (the same bypass with-test-lock
+	// honors) skips it when the caller already holds one. The wait comes before
+	// anything needs cleaning up and before the runner owns SIGINT, so a signal
+	// while the slot is busy ends the tool at once (#5870 T4).
+	let lock = null;
+	if (process.env.PI_LENS_TEST_NO_LOCK !== "1") {
+		try {
+			lock = await acquireSharedSlot({
+				log: (message) => console.error(`red-on-base: ${message}`),
+			});
+		} catch (error) {
+			console.error(`red-on-base: ${error.message}`);
+			return EXIT.INCONCLUSIVE;
+		}
+	}
+
+	reapStaleRuns(cwd, RUN_PREFIX, "base", "red-on-base");
 	const runRoot = realpathSync(claimScratchDir(SCRATCH_DIR_ROOT, RUN_PREFIX));
 	const worktree = join(runRoot, "base");
 	const tmp = join(runRoot, "tmp");
@@ -285,64 +216,14 @@ export async function main(argv = process.argv.slice(2)) {
 		...process.env,
 		TMPDIR: tmp,
 		...scratchHomeEnv(homes[side]),
+		// The caller's project data stays out of both sides (#5870 T3).
+		PILENS_DATA_DIR: join(homes[side], ".pilens-data"),
 		PI_LENS_TEST_MAX_WORKERS: "6",
 	});
 
-	const live = new Set();
-	let interrupted = 0;
 	let added = false;
-	const throwIfInterrupted = () => {
-		if (interrupted) throw new Interrupted();
-	};
-	const signalGroup = (child, signal) => {
-		try {
-			// detached children lead their own group, so a build's or a
-			// runner's grandchildren die with them
-			if (process.platform === "win32") child.kill(signal);
-			else process.kill(-child.pid, signal);
-		} catch {
-			// already gone
-		}
-	};
-	const onSignal = (signal) => {
-		if (interrupted) return;
-		interrupted = osConstants.signals[signal];
-		for (const entry of live) {
-			signalGroup(entry.child, "SIGTERM");
-			setTimeout(() => signalGroup(entry.child, "SIGKILL"), 3000).unref();
-		}
-	};
-	const onSigint = () => onSignal("SIGINT");
-	const onSigterm = () => onSignal("SIGTERM");
-	process.on("SIGINT", onSigint);
-	process.on("SIGTERM", onSigterm);
-
-	async function run(command, commandArgs, options) {
-		const child = spawn(command, commandArgs, {
-			...options,
-			stdio: ["ignore", "pipe", "pipe"],
-			detached: process.platform !== "win32",
-		});
-		let output = "";
-		for (const stream of [child.stdout, child.stderr]) {
-			stream.setEncoding("utf8");
-			stream.on("data", (chunk) => {
-				output = (output + chunk).slice(-4000);
-			});
-		}
-		const entry = { child };
-		live.add(entry);
-		const result = await new Promise((settle) => {
-			child.once("close", (status, signal) => settle({ status, signal }));
-			child.once("error", (error) => {
-				output += String(error);
-				settle({ status: null, signal: null });
-			});
-		});
-		live.delete(entry);
-		throwIfInterrupted();
-		return { ...result, output };
-	}
+	const runner = createGroupRunner();
+	const run = runner.run;
 
 	const build = (cwdOfTree, side) =>
 		run("npm", ["run", "build"], { cwd: cwdOfTree, env: envFor(side) });
@@ -380,19 +261,7 @@ export async function main(argv = process.argv.slice(2)) {
 		};
 	}
 
-	// #3853: the whole red-on-base run (every comparison and repeat run, plus
-	// the two builds) takes ONE shared test-suite slot. Several agents may run
-	// targeted suites concurrently, but none may overlap a full-suite run. The
-	// slot is acquired once here, not per spawn, so there is no recursive
-	// acquisition; `PI_LENS_TEST_NO_LOCK=1` (the same bypass with-test-lock
-	// honors) skips it when the caller already holds one.
-	let lock = null;
 	try {
-		if (process.env.PI_LENS_TEST_NO_LOCK !== "1") {
-			lock = await acquireSharedSlot({
-				log: (message) => console.error(`red-on-base: ${message}`),
-			});
-		}
 		console.log(`HEAD ${headSha}`);
 		console.log(`BASE ${base} ${baseSha}`);
 
@@ -404,7 +273,18 @@ export async function main(argv = process.argv.slice(2)) {
 			return EXIT.BUILD;
 		}
 		added = true;
-		materializeBase(cwd, worktree, baseSha, join(runRoot, "base.tar"), base);
+		if (
+			materializeTree({
+				cwd,
+				worktree,
+				sha: baseSha,
+				tarFile: join(runRoot, "base.tar"),
+				ref: base,
+				tool: "red-on-base",
+				label: "base tree",
+			}) === "archive"
+		)
+			console.log("BASE-TREE git-archive");
 		symlinkSync(
 			resolve(cwd, "node_modules"),
 			join(worktree, "node_modules"),
@@ -472,13 +352,12 @@ export async function main(argv = process.argv.slice(2)) {
 			}[result.verdict] ?? EXIT.OK
 		);
 	} catch (error) {
-		if (error instanceof Interrupted) return 128 + interrupted;
+		if (error instanceof Interrupted) return 128 + runner.interrupted();
 		console.error(`red-on-base: ${error.message}`);
 		return EXIT.INCONCLUSIVE;
 	} finally {
-		process.removeListener("SIGINT", onSigint);
-		process.removeListener("SIGTERM", onSigterm);
-		if (added) removeWorktree(cwd, worktree);
+		runner.dispose();
+		if (added) removeWorktree(cwd, worktree, "red-on-base");
 		rmSync(runRoot, { recursive: true, force: true });
 		if (lock) await lock.release();
 	}

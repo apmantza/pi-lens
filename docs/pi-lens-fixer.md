@@ -125,17 +125,34 @@ registry; other doubles only as `AGENTS.md` admits them.
   A silent omission is a defect.
 - With Git authority, commit the code once the targeted suite is green and
   after every proven step, before any checkout-based proof; add evidence in a
-  later commit (#3268). Produce a red by restoring only the mutated source path
-  from the pre-fix SHA (`git checkout <sha> -- clients/…`), never `tests`
-  (#3166) and never uncommitted work, and run `git status` after any bulk
-  restore. Without Git authority, use a saved patch.
+  later commit (#3268). Prove red-first with `node scripts/prove-diff.mjs
+  --base origin/master --json <file>` on the committed head and paste its
+  report instead of reverting by hand (#5854): it restores every changed path
+  outside `tests/` from the merge base in its own detached tree, builds, and
+  runs only the changed test files. Each file is `failed` (proves the change:
+  each case it failed passes at HEAD in the same scratch tree), `red_at_head`
+  (not confirmed at HEAD, so the revert proves nothing), `compile_only` (the
+  reverted tree did not build or the file did not load: proves nothing) or
+  `still_passes`; the last three are findings, exit 2; exit 1 is a tool
+  failure. Name an accepted
+  reason with `--accept <file>=<reason>`. A `failed` file lists the cases that
+  passed on the reverted tree: a case the diff adds that passes there proves
+  nothing. The closing line says `clean` only when every half was conclusive. The
+  tool refuses uncommitted tracked edits, so a lane without Git authority saves
+  a patch and the orchestrator runs it.
 - Hand-mutate only the NEW guard, branch, filter, or cap the PR is about, and
   the behaviour behind each relaxed assertion (next bullet), both directions,
   one row per direction, and quote the compile-valid red. The new test is the
-  only red under at least one mutation. These rows are the whole PR mutation
-  layer (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or
-  `MUTATION` line, and no survivor triage. Use bounded hand probes locally;
-  never run a full Stryker campaign in a worktree.
+  only red under at least one mutation. These rows are the PR mutation layer
+  (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or `MUTATION`
+  line. Use bounded hand probes locally; never run a full Stryker campaign in a
+  worktree. Paste the prove-diff report's `mutate` section beside the rows, not
+  instead of them. Its `survivors` are the mutants of the diff's own lines that
+  no test killed: evidence to weigh, which blocks only as a demonstrated
+  correctness gap (`AGENTS.md` "Issue and PR design contract"). A limit (a range
+  sample, a file or test cap, a file with no covering test, a report field the
+  tool does not know), and a `zero_mutants`, `incomplete` or `partial` status,
+  says what it did not cover, and the hand rows carry those guards.
 - For parsers, path keys, config merging and any round-trip or invariant code,
   prefer a `fast-check` property (a dev dependency; see
   `tests/clients/dispatch/rule-policy-merge-properties.test.ts`) over

@@ -195,6 +195,7 @@
 		"scripts/pre-push-lock-admission.test.ts": 4,
 		"scripts/pre-push-targeted-tests.test.ts": 16,
 		"scripts/probe-matrix-write-gate.test.ts": 2,
+		"scripts/prove-diff.test.ts": 5,
 		"scripts/prune-agent-worktrees.test.ts": 8,
 		"scripts/red-on-base.test.ts": 5,
 		"scripts/rekey-hook-await-exemptions.test.ts": 2,
