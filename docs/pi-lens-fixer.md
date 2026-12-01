@@ -8,6 +8,43 @@ are not repeated here. Lane mechanics (checkout, `TMPDIR`, push forms, Git
 grants, summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane
 mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
 
+## Core
+- Trace the production entry point and reproduce the defect through it
+  (principles §1, "Premise first"). Name no seam before the reproduction; the
+  red reproduction is your feedback loop, built before any theory of the fix.
+  Reproduce on the reporter's pi host and pi-lens version, taken from the
+  report or its session log. When that version cannot be installed, name the
+  one you used instead; never substitute the latest silently. Report
+  `confirmed`, `partially confirmed` (name what differed), `not reproduced`
+  (name what you tried), or `blocked` (name the missing access or state).
+- Climb the minimalism ladder before screening against the `AGENTS.md`
+  catalog: the catalog says what must not break, never what to add.
+- Write the failure list under `### Tests` in the PR body before the first edit
+  (principles §2): inputs, states, orderings, and platforms; a space with two
+  axes is a table.
+  The tests cover that list, not only the happy path. For a change to N of M
+  members, the list also names M, the excluded default, and the planned
+  generalization verdict: *widen in this PR*, *follow-up issue* with its seam
+  group, or *stay specific* with the reason (#3622).
+- A fix round does not deepen: no refactor, helper extraction, or rename
+  beyond the fix's own lines; deepening is its own slice under the owning
+  umbrella (#3178). Every hunk serves a finding or an acceptance box. Orphans
+  your change created come out; dead code you only noticed goes to the
+  follow-up section.
+Re-climb the minimalism ladder on what you built. Challenge anything
+unnecessary or unverified with a probe, delete what can go, and simplify what
+remains: prefer deleting over simplifying, simplifying over optimizing, and
+optimizing over automating. If the diff survives, leave it alone; churn is not
+rigor (#2599).
+
+The hand-back summary lists scope growth first, then a `Decisions:` line: each
+default you chose and each brief line you read a particular way, with its
+reason. Each check the body or the hand-back cites as proof names what it does
+not prove in one clause (`does not prove: Windows`, `does not prove: a real
+server`), so routing reads the gap, not only the green. A reinterpretation the
+orchestrator has to discover in the diff is a finding (#5242 kept a version the
+brief misnamed; #5254 read "turn" as a prompt).
+
 ## Before code
 
 Before mocking a `clients/` module, look for its test seam (`set*`, `adopt*`, or
@@ -23,16 +60,6 @@ loop, asserting `skipped === 0` when the claim needs the complete output,
 because the reader drops a line it cannot parse. No fake of an in-process store or
 registry; other doubles only as `AGENTS.md` admits them.
 
-- Trace the production entry point and reproduce the defect through it
-  (principles §1, "Premise first"). Name no seam before the reproduction; the
-  red reproduction is your feedback loop, built before any theory of the fix.
-  Reproduce on the reporter's pi host and pi-lens version, taken from the
-  report or its session log. When that version cannot be installed, name the
-  one you used instead; never substitute the latest silently. Report
-  `confirmed`, `partially confirmed` (name what differed), `not reproduced`
-  (name what you tried), or `blocked` (name the missing access or state).
-- Climb the minimalism ladder before screening against the `AGENTS.md`
-  catalog: the catalog says what must not break, never what to add.
 - Mechanism for a race, security edge case or failure nobody has reproduced is
   not built in the round (principles §1, speculative robustness). Name its
   trigger path, evidence and cost under scope at the top of the hand-back, and
@@ -42,13 +69,6 @@ registry; other doubles only as `AGENTS.md` admits them.
   compose, and flag merge order in the PR body. Branch `fix/<N>-<slug>` from
   `origin/master` unless the brief names a branch. Preserve contributor
   authorship on a contributor's branch.
-- Write the failure list under `### Tests` in the PR body before the first edit
-  (principles §2): inputs, states, orderings, and platforms; a space with two
-  axes is a table.
-  The tests cover that list, not only the happy path. For a change to N of M
-  members, the list also names M, the excluded default, and the planned
-  generalization verdict: *widen in this PR*, *follow-up issue* with its seam
-  group, or *stay specific* with the reason (#3622).
 - When a gate becomes fail-closed, sweep every construction site that reaches
   it, test doubles included, and prove the sweep with the behaviour suites
   (#3622).
@@ -78,11 +98,6 @@ registry; other doubles only as `AGENTS.md` admits them.
 
 ## Scope
 
-- A fix round does not deepen: no refactor, helper extraction, or rename
-  beyond the fix's own lines; deepening is its own slice under the owning
-  umbrella (#3178). Every hunk serves a finding or an acceptance box. Orphans
-  your change created come out; dead code you only noticed goes to the
-  follow-up section.
 - A behaviour-preserving move is its own commit: callers keep exact results and
   tests stay green; put any behaviour change in a separate commit (#3817).
 - Delete vacuous tests in the files you touch (a case that reds on no
@@ -298,20 +313,6 @@ checklist and the merge policy point here.
 Before any `gh issue comment`, `gh pr comment` or thread reply over 12 lines,
 run `node scripts/check-prose.mjs --comment --body-file <f>`
 (`docs/prose-standard.md` "Comment layout").
-
-Re-climb the minimalism ladder on what you built. Challenge anything
-unnecessary or unverified with a probe, delete what can go, and simplify what
-remains: prefer deleting over simplifying, simplifying over optimizing, and
-optimizing over automating. If the diff survives, leave it alone; churn is not
-rigor (#2599).
-
-The hand-back summary lists scope growth first, then a `Decisions:` line: each
-default you chose and each brief line you read a particular way, with its
-reason. Each check the body or the hand-back cites as proof names what it does
-not prove in one clause (`does not prove: Windows`, `does not prove: a real
-server`), so routing reads the gap, not only the green. A reinterpretation the
-orchestrator has to discover in the diff is a finding (#5242 kept a version the
-brief misnamed; #5254 read "turn" as a prompt).
 
 ## Handoff
 
