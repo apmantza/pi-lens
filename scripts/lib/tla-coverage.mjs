@@ -452,16 +452,24 @@ export function withoutDeclaredFamilies(text = "", families = []) {
 }
 
 /**
- * The rule itself. Given the parsed map, the diff's changed paths, and the PR
- * body, return `{ errors, advisories }`. A changed mapped file is satisfied
- * when ANY family on its row moved (a `.tla`/`.cfg` under `formal/<family>/`)
- * or is declared unaffected in the body; an unmet row with fewer than
- * `HUB_FAMILY_THRESHOLD` families is an error, an unmet hub row a note. An
- * anchored row (`{ families, anchors }`) is judged on the families of the hooks
- * in `changedAnchors` (`<file>#<hook>`) and is a note when none fired.
- * `unmodelled` seams stay advisories.
+ * The rule itself, as a structured verdict per map row the diff touches, in
+ * map order. Shared by the lint's renderer (`evaluateTlaCoverage`) and the
+ * body scaffold (`scripts/pr-body-sections.mjs`), so both derive their lines
+ * from one reading of the map and cannot drift apart (#5861 remainder).
+ *
+ * A changed mapped file is satisfied when ANY family on its row moved (a
+ * `.tla`/`.cfg` under `formal/<family>/`) or is declared unaffected in the
+ * body; an unmet row with fewer than `HUB_FAMILY_THRESHOLD` families is a
+ * `gate-unmet` verdict, an unmet hub row a `hub-unmet` note. An anchored row
+ * (`{ families, anchors }`) is judged on the families of the hooks in
+ * `changedAnchors` (`<file>#<hook>`); when none fired the verdict is
+ * `anchored-unfired` and carries the row's anchor names, so a caller that
+ * cannot place hunks can tell that state apart from a computed no-fire and
+ * say so instead of borrowing the lint's advisory (#5861).
+ * `unmodelled` seams carry their advisory; a row the map cannot classify is
+ * `malformed` or `unknown-family` and carries no line to write.
  */
-export function evaluateTlaCoverage({
+export function classifyTlaCoverage({
 	map,
 	changedFiles = [],
 	changedAnchors = [],
@@ -470,17 +478,22 @@ export function evaluateTlaCoverage({
 	const changed = changedFiles.map(toPosix).sort(compareStrings);
 	const formalChanged = changed.filter((file) => file.startsWith("formal/"));
 	const lines = blankMarkdown(body, { indentedCode: false }).split(/\r?\n/);
-	const errors = new Set();
-	const advisories = new Set();
 	const families = new Set(Array.isArray(map?.families) ? map.families : []);
+	const verdicts = [];
 	for (const [glob, value] of Object.entries(map?.map ?? {})) {
 		const matched = changed.filter((file) => matchGlob(glob, file));
 		if (!matched.length) continue;
 		if (value === UNMODELLED) {
-			for (const file of matched)
-				advisories.add(
-					`TLA+ unmodelled: ${file} has no formal family yet; leave the gap visible in ${COVERAGE_MAP_PATH}.`,
-				);
+			verdicts.push({
+				glob,
+				matched,
+				kind: "unmodelled",
+				families: [],
+				advisories: matched.map(
+					(file) =>
+						`TLA+ unmodelled: ${file} has no formal family yet; leave the gap visible in ${COVERAGE_MAP_PATH}.`,
+				),
+			});
 			continue;
 		}
 		const row = anchoredRow(value);
@@ -495,15 +508,20 @@ export function evaluateTlaCoverage({
 		if (fired.length)
 			list = [...new Set(fired.flatMap((hook) => anchors[hook] ?? []))];
 		if (!list.length) {
-			errors.add(
-				`coverage map row ${glob} is neither "${UNMODELLED}" nor a family list`,
-			);
+			verdicts.push({ glob, matched, kind: "malformed", families: [] });
 			continue;
 		}
 		const unknown = list.filter((family) => !families.has(family));
-		for (const family of unknown)
-			errors.add(`coverage map row ${glob} names unknown family ${family}`);
-		if (unknown.length) continue;
+		if (unknown.length) {
+			verdicts.push({
+				glob,
+				matched,
+				kind: "unknown-family",
+				families: [],
+				unknown,
+			});
+			continue;
+		}
 		const satisfied = list.some(
 			(family) =>
 				formalChanged.some(
@@ -511,23 +529,78 @@ export function evaluateTlaCoverage({
 						file.startsWith(`formal/${family}/`) && MODEL_FILE.test(file),
 				) || bodyNamesFamily(lines, family),
 		);
-		if (satisfied) continue;
+		if (satisfied) {
+			verdicts.push({ glob, matched, kind: "satisfied", families: list });
+			continue;
+		}
 		if (row && !fired.length) {
-			advisories.add(
-				`TLA+ note: ${matched[0]} changed outside its lifecycle hook handlers (${Object.keys(anchors).join(", ")}), so no hook gate applied; if the change moves lifecycle, timing or identity behaviour, change a .tla/.cfg under one of ${list.join(", ")} or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (#3878).`,
-			);
+			verdicts.push({
+				glob,
+				matched,
+				kind: "anchored-unfired",
+				families: list,
+				anchors: Object.keys(anchors),
+			});
 			continue;
 		}
 		if (!row && list.length >= HUB_FAMILY_THRESHOLD) {
-			advisories.add(
-				`TLA+ note: ${matched[0]} maps to ${list.length} families (${list.join(", ")}) and file-level matching cannot tell which your change moves; if it changes lifecycle, timing or identity behaviour, change a .tla/.cfg under one of them or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (hunk-level matching is #3878).`,
-			);
+			verdicts.push({
+				glob,
+				matched,
+				kind: "hub-unmet",
+				families: list,
+				advisories: [
+					`TLA+ note: ${matched[0]} maps to ${list.length} families (${list.join(", ")}) and file-level matching cannot tell which your change moves; if it changes lifecycle, timing or identity behaviour, change a .tla/.cfg under one of them or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (hunk-level matching is #3878).`,
+				],
+			});
 			continue;
 		}
-		const target = list.map((family) => `formal/${family}/`).join(", ");
-		errors.add(
-			`Changed file ${matched[0]} is modelled by ${target}: change a .tla/.cfg under any listed family, or add "TLA+ unaffected: ${list[0]} \u2014 <reason>" (naming any listed family) to the PR body.`,
-		);
+		verdicts.push({ glob, matched, kind: "gate-unmet", families: list });
+	}
+	return verdicts;
+}
+
+/**
+ * The lint's rendering of `classifyTlaCoverage`: one error per unmet gate row
+ * and per unclassifiable row, one advisory per unmodelled file and per unmet
+ * hub row. An anchored row that fired no hook prints the lint's note.
+ */
+export function evaluateTlaCoverage({
+	map,
+	changedFiles = [],
+	changedAnchors = [],
+	body = "",
+}) {
+	const errors = new Set();
+	const advisories = new Set();
+	for (const verdict of classifyTlaCoverage({
+		map,
+		changedFiles,
+		changedAnchors,
+		body,
+	})) {
+		for (const advisory of verdict.advisories ?? []) advisories.add(advisory);
+		if (verdict.kind === "gate-unmet") {
+			const target = verdict.families
+				.map((family) => `formal/${family}/`)
+				.join(", ");
+			errors.add(
+				`Changed file ${verdict.matched[0]} is modelled by ${target}: change a .tla/.cfg under any listed family, or add "TLA+ unaffected: ${verdict.families[0]} \u2014 <reason>" (naming any listed family) to the PR body.`,
+			);
+		} else if (verdict.kind === "malformed") {
+			errors.add(
+				`coverage map row ${verdict.glob} is neither "${UNMODELLED}" nor a family list`,
+			);
+		} else if (verdict.kind === "unknown-family") {
+			for (const family of verdict.unknown)
+				errors.add(
+					`coverage map row ${verdict.glob} names unknown family ${family}`,
+				);
+		} else if (verdict.kind === "anchored-unfired") {
+			advisories.add(
+				`TLA+ note: ${verdict.matched[0]} changed outside its lifecycle hook handlers (${verdict.anchors.join(", ")}), so no hook gate applied; if the change moves lifecycle, timing or identity behaviour, change a .tla/.cfg under one of ${verdict.families.join(", ")} or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (#3878).`,
+			);
+		}
 	}
 	return {
 		errors: [...errors].sort(compareStrings),
