@@ -71,7 +71,8 @@ const expected = {
 		// `path`, for the same shared-schema reason.
 		// 1851 -> 2205 (#1449, #5506): `view` adds the JSON hatch to the text
 		// default, and strict providers need typed items for command arguments.
-		total: 2205,
+		// 2205 -> 2145 (#5873): command-argument items are unconstrained again.
+		total: 2145,
 		maximum: 2593,
 		keys: [
 			"operation",

@@ -236,16 +236,7 @@
 				},
 				"commandArguments": {
 					"type": "array",
-					"items": {
-						"type": [
-							"string",
-							"number",
-							"boolean",
-							"object",
-							"array",
-							"null"
-						]
-					}
+					"items": {}
 				},
 				"query": {
 					"type": "string"
@@ -515,16 +506,7 @@
 				},
 				"commandArguments": {
 					"type": "array",
-					"items": {
-						"type": [
-							"string",
-							"number",
-							"boolean",
-							"object",
-							"array",
-							"null"
-						]
-					}
+					"items": {}
 				},
 				"query": {
 					"type": "string"

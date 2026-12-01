@@ -168,14 +168,22 @@ type ConstrainedSamplingModule = {
 	): boolean | undefined;
 };
 
+/** The argument check pi's agent loop runs before a tool's `execute`. */
+type ValidationModule = {
+	validateToolArguments(
+		tool: SamplingTool,
+		call: { name: string; arguments: unknown },
+	): unknown;
+};
+
 /**
  * `@earendil-works/pi-ai` is not a dependency of this repo (#4664 F1): it ships
- * inside the host install. The conversion module is loaded at runtime from the
+ * inside the host install. Its modules are loaded at runtime from the
  * host's node_modules, as `tests/support/pi-session.ts` loads pi-ai, never
  * through a static specifier the dependency graph (and knip) would read. A
  * `PI_LENS_PI_HOST_PACKAGE` override is searched from that host's directory.
  */
-async function hostConstrainedSampling(): Promise<ConstrainedSamplingModule> {
+async function hostPiAi<T>(...module: string[]): Promise<T> {
 	const override = process.env.PI_LENS_PI_HOST_PACKAGE;
 	const start = override
 		? path.resolve(override)
@@ -187,16 +195,13 @@ async function hostConstrainedSampling(): Promise<ConstrainedSamplingModule> {
 			"@earendil-works",
 			"pi-ai",
 			"dist",
-			"api",
-			"constrained-sampling.js",
+			...module,
 		);
 		if (fs.existsSync(candidate))
-			return (await import(
-				pathToFileURL(candidate).href
-			)) as ConstrainedSamplingModule;
+			return (await import(pathToFileURL(candidate).href)) as T;
 		if (path.dirname(dir) === dir)
 			throw new Error(
-				`no @earendil-works/pi-ai constrained-sampling module is reachable from ${start} (#5471)`,
+				`no @earendil-works/pi-ai ${module.join("/")} is reachable from ${start} (#5471)`,
 			);
 	}
 }
@@ -220,9 +225,11 @@ describe("MCP schema projection (#5138 PR 3)", () => {
 	let harness: McpHarness;
 
 	let sampling: ConstrainedSamplingModule;
+	let validation: ValidationModule;
 
 	beforeAll(async () => {
-		sampling = await hostConstrainedSampling();
+		sampling = await hostPiAi("api", "constrained-sampling.js");
+		validation = await hostPiAi("utils", "validation.js");
 		const pi = await startPiRunner();
 		piDefinitions = pi
 			.getAllRegisteredTools()
@@ -313,6 +320,30 @@ describe("MCP schema projection (#5138 PR 3)", () => {
 			}
 		});
 	}
+
+	// Recurrence this prevents: a schema edit for a provider (#5506, #5873)
+	// narrowing or coercing the LSPAny values `executeCommand` forwards.
+	it("passes every JSON value through pi's argument validation as a commandArguments item", () => {
+		const definition = piByName().get("lsp_navigation") as SamplingTool;
+		const commandArguments = [
+			"s",
+			"42",
+			42,
+			1.5,
+			true,
+			false,
+			{ uri: "file:///x.ts", options: { nested: [1, null] } },
+			[1, ["x"], {}],
+			null,
+		];
+		const call = {
+			name: "lsp_navigation",
+			arguments: { operation: "executeCommand", commandArguments },
+		};
+		expect(validation.validateToolArguments(definition, call)).toStrictEqual(
+			call.arguments,
+		);
+	});
 
 	it("names no pi-only tool in the two property descriptions that cited one", () => {
 		const properties = (name: string, key: string) => {
