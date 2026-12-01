@@ -23,6 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
+import { pinFixtureHome } from "./clients/test-utils.js";
 import { withEnv } from "./support/with-env.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
@@ -36,6 +37,7 @@ vi.mock("../clients/safe-spawn.js", async (importOriginal) => ({
 }));
 
 let piLensHome: string;
+let fixtureHome: ReturnType<typeof pinFixtureHome>;
 let restoreEnv: () => void;
 
 /** A pip failure whose reason is longer than the 200-character TUI bound. */
@@ -75,11 +77,11 @@ async function loadLensTools() {
 beforeEach(() => {
 	safeSpawnAsync.mockReset();
 	piLensHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-tools-5827-"));
+	// An empty home and PATH, so no host copy of the tool under test makes
+	// `/lens-tools` list it as installed. The home sits outside PI_LENS_HOME.
+	fixtureHome = pinFixtureHome("lens-tools-5827");
 	restoreEnv = withEnv({
 		PI_LENS_HOME: piLensHome,
-		// An empty PATH and home, so no host copy of the tool under test makes
-		// `/lens-tools` list it as installed.
-		HOME: piLensHome,
 		PATH: path.join(piLensHome, "empty-bin"),
 		PI_LENS_DISABLE_TOOL_INSTALL: undefined,
 	});
@@ -87,6 +89,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	restoreEnv();
+	fixtureHome.restore();
 	fs.rmSync(piLensHome, { recursive: true, force: true });
 });
 
