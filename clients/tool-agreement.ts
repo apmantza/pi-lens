@@ -878,13 +878,22 @@ export function establishToolAgreement(
 			boundaries: [".git", ".hg", ".svn"],
 		});
 		const node = root ? nodeAgreement(tool, root) : undefined;
-		agreement = node ?? {
-			decision: "decline",
-			subject: `node:${tool}`,
-			reason:
-				"the project has no package declaration and lockfile evidence for this tool",
-			reasonCode: "evidence-absent",
-		};
+		// A tool that carries a config check lets a project elect it without a
+		// Node package: a non-Node project (Nix, Go, docs only) has no
+		// package.json to declare it in. This runs only when no package
+		// declaration exists. A declaration without a lockfile, or with an
+		// unreadable one, still declines inside `nodeAgreement`.
+		agreement =
+			node ??
+			(policy.check?.(cwd)
+				? { decision: "established" }
+				: {
+						decision: "decline",
+						subject: `node:${tool}`,
+						reason:
+							"the project has no package declaration and lockfile evidence for this tool",
+						reasonCode: "evidence-absent",
+					});
 	} else if (
 		agreement.decision === "established" &&
 		policy.bucket === "project-config" &&
