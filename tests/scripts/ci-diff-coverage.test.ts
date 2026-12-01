@@ -5,7 +5,7 @@
 // cases, a real `git diff --unified=0` and a real V8 coverage entry.
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
 	coverageIncludeFor,
 	formatLineRanges,
@@ -356,6 +356,53 @@ describe("selectCoverageTests", () => {
 	});
 });
 
+describe("selectCoverageTests CI-only suites", () => {
+	// Recurrence (#5876 F3): a line only a CI-only suite covers read "0 of 2 ran"
+	// with no word on the dropped suite (scripts/hooks/guard-bash.mjs lines under
+	// guard-bash-hook.test.ts). The pre-push selector removes the suite and the
+	// lane discarded that list.
+	it("names the CI-only suites the selector removed, not the governance ones", () => {
+		const reasons = new Map([
+			["tests/clients/a.test.ts", "mirror"],
+			["tests/scripts/slow.test.ts", "import"],
+			["tests/config/sweep.test.ts", "governance"],
+		]);
+		const picked = selectCoverageTests(
+			["clients/a.ts"],
+			[...reasons.keys()],
+			() => ({
+				selected: ["tests/clients/a.test.ts"],
+				selectionReasons: reasons,
+				capped: false,
+				excludedCiOnly: [
+					"tests/config/sweep.test.ts",
+					"tests/scripts/slow.test.ts",
+				],
+			}),
+		);
+		expect(picked.tests).toEqual(["tests/clients/a.test.ts"]);
+		expect(picked.ciOnlyLeftOut).toEqual(["tests/scripts/slow.test.ts"]);
+	});
+
+	it("says so in the report, beside the cap sentence", () => {
+		const lines = renderReport(
+			{ files: [], unmeasured: [], covered: 0, executable: 0 },
+			{
+				tests: {
+					tests: ["tests/a.test.ts"],
+					byReason: { changed: 1, mirror: 0, import: 0 },
+					capped: false,
+					ciOnlyLeftOut: ["tests/scripts/slow.test.ts", "tests/x/y.test.ts"],
+				},
+				vitestStatus: 0,
+			},
+		).join("\n");
+		expect(lines).toContain(
+			"2 CI-only suite(s) left out (`tests/scripts/slow.test.ts`, `tests/x/y.test.ts`); a line only they cover is reported uncovered here.",
+		);
+	});
+});
+
 describe("coverageIncludeFor", () => {
 	// Recurrence: including the `.ts` path measures nothing (tests run the
 	// compiled twin), and a missing twin must be reported, not dropped.
@@ -415,6 +462,9 @@ describe("run", () => {
 		exists: () => true,
 		readCoverage: coverage,
 		now: () => 0,
+		// The runner's own env stays out: under CI it carries GITHUB_STEP_SUMMARY,
+		// and every case below would append a fake report to the job summary.
+		env: {} as NodeJS.ProcessEnv,
 	};
 	const ok = { status: 0, output: "", timedOut: false };
 
@@ -460,6 +510,23 @@ describe("run", () => {
 		expect(lines.join("\n")).toContain(
 			"`clients/a.ts`: no test file selected for it",
 		);
+	});
+
+	// Recurrence (#5876 F2): eight cases ran with the runner env and wrote fake
+	// "Diff coverage (advisory)" sections (exit 3, clients/a.ts) into every Unit
+	// shard summary on CI. A case that passes no env must not touch the summary.
+	it("leaves the runner's step summary alone when a case passes no env", () => {
+		const scratch = setupTestEnvironment("pi-lens-5876-summary-");
+		cleanups.push(scratch.cleanup);
+		const summary = path.join(scratch.tmpDir, "runner-summary.md");
+		vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+		try {
+			const code = run(refs, { ...base, exec: () => ok, log: () => {} });
+			expect(code).toBe(0);
+			expect(fs.existsSync(summary)).toBe(false);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	// Recurrence: one coverage run per test file (the mutation probe's shape)

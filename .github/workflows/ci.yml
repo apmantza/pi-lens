@@ -454,7 +454,8 @@ jobs:
   # test files, four cores; tests/support/diff-coverage-job-measurements.json),
   # plus about 40 s of setup. The script's 6 min budget keeps 25% over the
   # slowest, sits 2 min under the step's cap, and the step's cap 4 min under the
-  # job's; a run past it ends as exit 3 (unproven) with no report, still green.
+  # job's; a run past it ends as exit 3 (unproven) with no report, and the
+  # check row reads failure (advisory red; continue-on-error keeps the PR green).
   diff-coverage:
     name: Diff coverage (advisory)
     if: github.event_name == 'pull_request'

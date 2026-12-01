@@ -6,6 +6,8 @@ export interface CoverageTests {
 	tests: string[];
 	byReason: { changed: number; mirror: number; import: number };
 	capped: boolean;
+	/** CI-only suites the pre-push selector removed that matched a source. */
+	ciOnlyLeftOut?: string[];
 }
 export interface DiffCoverageResult {
 	files: Array<{ file: string; covered: number; uncovered: number[] }>;
@@ -27,6 +29,7 @@ export declare function selectCoverageTests(
 		selected: string[];
 		selectionReasons: Map<string, string>;
 		capped: boolean;
+		excludedCiOnly?: string[];
 	},
 ): CoverageTests;
 export declare function coverageIncludeFor(

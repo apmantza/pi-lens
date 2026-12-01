@@ -121,10 +121,17 @@ export function selectCoverageTests(
 		.sort();
 	const byReason = { changed: 0, mirror: 0, import: 0 };
 	for (const test of tests) byReason[picked.selectionReasons.get(test)] += 1;
+	// The pre-push selector removes the CI-only tier for its budget; a line only
+	// such a suite covers would read uncovered, so the report names the ones that
+	// matched a source (governance and history picks are not measured anyway).
+	const ciOnlyLeftOut = (picked.excludedCiOnly ?? [])
+		.filter((test) => SOURCE_REASONS.has(picked.selectionReasons.get(test)))
+		.sort();
 	return {
 		tests,
 		byReason,
 		capped: picked.capped,
+		ciOnlyLeftOut,
 	};
 }
 
@@ -242,6 +249,12 @@ export function renderReport(result, { tests, vitestStatus }) {
 				: ""
 		}`,
 	);
+	if (tests.ciOnlyLeftOut?.length > 0) {
+		const named = tests.ciOnlyLeftOut.map((test) => `\`${test}\``).join(", ");
+		lines.push(
+			`${tests.ciOnlyLeftOut.length} CI-only suite(s) left out (${named}); a line only they cover is reported uncovered here.`,
+		);
+	}
 	if (vitestStatus !== 0 && vitestStatus !== null)
 		lines.push(
 			`The coverage run exited ${vitestStatus}: a selected test failed, so lines only that test reaches read as uncovered. The Unit tests job owns the failure.`,

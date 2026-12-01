@@ -85,6 +85,7 @@ const CELLS: Record<string, Cell> = {
 	"check-test-timeout-headroom.mjs": {},
 	"check-tla-models.mjs": {},
 	"ci-changed-files.mjs": {},
+	"ci-diff-coverage.mjs": {},
 	"ci-shuffle-census.mjs": {},
 	"ci-shuffle-changed-tests.mjs": {},
 	"ci-test-diff.mjs": {},
