@@ -89,12 +89,15 @@ describe("ci.yml diff-coverage job (#5857)", () => {
 		expect(maps).toBeLessThan(script);
 		expect(at("npm run build:dist")).toBeGreaterThan(-1);
 		expect(at("npm run build:dist")).toBeLessThan(script);
-		expect(
-			at("node scripts/download-grammars.js --core --dest grammars"),
-		).toBeLessThan(script);
-		expect(at("npm ci --no-audit --no-fund --ignore-scripts")).toBeLessThan(
-			maps,
+		// A removed prerequisite reads as index -1, which is "before" everything.
+		const grammars = at(
+			"node scripts/download-grammars.js --core --dest grammars",
 		);
+		const install = at("npm ci --no-audit --no-fund --ignore-scripts");
+		expect(grammars).toBeGreaterThan(-1);
+		expect(grammars).toBeLessThan(script);
+		expect(install).toBeGreaterThan(-1);
+		expect(install).toBeLessThan(maps);
 	});
 
 	// Recurrence: a budget set by guess (#4456: the shuffle budget missed the

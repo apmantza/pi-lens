@@ -254,7 +254,7 @@ export function renderReport(result, { tests, vitestStatus }) {
 				`| \`${entry.file}\` | ${formatLineRanges(entry.uncovered)} |`,
 			);
 	} else if (result.executable > 0) {
-		lines.push("", "Every executable added line ran.");
+		lines.push("", "Every measured executable added line ran.");
 	}
 	if (result.unmeasured.length > 0) {
 		lines.push("", "Not measured:");
@@ -266,7 +266,10 @@ export function renderReport(result, { tests, vitestStatus }) {
 
 /**
  * The one git call: the head-side added lines of `files`. `AMR`: git detects
- * renames by default, so a renamed and edited source is an `R` entry.
+ * renames by default, so a renamed and edited source is an `R` entry. The diff
+ * is read whole and filtered after: a pathspec is applied before rename
+ * detection, so a pure rename of one named file reads as an added file and
+ * every line of it as added.
  *
  * @param {string[]} files
  * @param {{ base: string, head: string, cwd?: string }} refs
@@ -277,20 +280,16 @@ export function readAddedRanges(
 	{ base, head, cwd },
 	git = gitExecFileSync,
 ) {
-	return parseChangedLineRanges(
-		git(
-			[
-				"diff",
-				"--unified=0",
-				"--diff-filter=AMR",
-				base + "..." + head,
-				"--",
-				...files,
-			],
-			{ cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-		),
+	const wanted = new Set(files);
+	const all = parseChangedLineRanges(
+		git(["diff", "--unified=0", "--diff-filter=AMR", base + "..." + head], {
+			cwd,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+		}),
 		{ addedOnly: true },
 	);
+	return new Map([...all].filter(([file]) => wanted.has(file)));
 }
 
 /**

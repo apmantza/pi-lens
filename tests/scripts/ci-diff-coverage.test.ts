@@ -217,33 +217,37 @@ describe("intersectDiffCoverage on hand-built shapes", () => {
 });
 
 describe("readAddedRanges", () => {
-	// Recurrence: the report reading the diff the way the mutation lane does (a
-	// deletion-only hunk collapsed to the line at the deletion point), or
-	// leaving renamed sources out of the diff filter. git is the process
-	// boundary: the double answers with a `--unified=0` payload and records the
-	// arguments the job would send.
-	it("asks for the three-dot added lines of the named files and drops a deletion-only hunk", () => {
+	// Recurrence: git applies a pathspec BEFORE rename detection, so a pure
+	// rename of one named source (probed on git: `git diff -- b.ts` after
+	// `git mv a.ts b.ts` printed `@@ -0,0 +1,6 @@`, the whole file as added)
+	// reported every existing line of it as added; and the report reading the
+	// diff the way the mutation lane does (a deletion-only hunk collapsed to the
+	// line at the deletion point). git is the process boundary: the double
+	// answers with a whole-diff `--unified=0` payload and records the arguments.
+	it("reads the whole three-dot diff, keeps only the named files and drops a deletion-only hunk", () => {
 		let seen: string[] = [];
 		const git = (args: string[]) => {
 			seen = args;
-			return diffOf("clients/a.ts", [
-				"@@ -9,3 +8,0 @@ gone",
-				"@@ -30 +29,2 @@ moved",
-			]);
+			return [
+				diffOf("clients/a.ts", [
+					"@@ -9,3 +8,0 @@ gone",
+					"@@ -30 +29,2 @@ moved",
+				]),
+				diffOf("docs/other.md", ["@@ -1 +1 @@"]),
+			].join("\n");
 		};
 		const ranges = readAddedRanges(
 			["clients/a.ts"],
 			{ base: "HEAD^1", head: "HEAD" },
 			git as never,
 		);
+		expect([...ranges.keys()]).toEqual(["clients/a.ts"]);
 		expect(ranges.get("clients/a.ts")).toEqual([[29, 30]]);
 		expect(seen).toEqual([
 			"diff",
 			"--unified=0",
 			"--diff-filter=AMR",
 			"HEAD^1...HEAD",
-			"--",
-			"clients/a.ts",
 		]);
 	});
 });
@@ -290,17 +294,21 @@ describe("formatLineRanges and renderReport", () => {
 		expect(lines).toContain("- `clients/c.ts`: no test file selected for it");
 	});
 
-	it("says so when every executable added line ran", () => {
+	// Recurrence: "Every executable added line ran" printed beside a source that
+	// was never measured, which reads as covered. The claim is scoped to the
+	// measured files and the unmeasured one stays listed.
+	it("says so when every measured executable added line ran, beside the unmeasured list", () => {
 		const lines = renderReport(
 			{
 				files: [{ file: "clients/a.ts", covered: 2, uncovered: [] }],
-				unmeasured: [],
+				unmeasured: [{ file: "clients/b.ts", reason: "no compiled twin" }],
 				covered: 2,
 				executable: 2,
 			},
 			{ tests, vitestStatus: 0 },
 		).join("\n");
-		expect(lines).toContain("Every executable added line ran.");
+		expect(lines).toContain("Every measured executable added line ran.");
+		expect(lines).toContain("- `clients/b.ts`: no compiled twin");
 		expect(lines).not.toContain("| file |");
 	});
 });
