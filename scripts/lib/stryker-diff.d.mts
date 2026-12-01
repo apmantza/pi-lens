@@ -51,6 +51,7 @@ export declare function mapRelatedTests(
 };
 export declare function parseChangedLineRanges(
 	diffText: string,
+	options?: { addedOnly?: boolean },
 ): Map<string, Array<[number, number]>>;
 export declare function mutationRangePatterns(
 	files: string[],

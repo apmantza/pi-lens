@@ -1,0 +1,143 @@
+diff --git a/clients/lsp/server.ts b/clients/lsp/server.ts
+index 239e454d8..782af965a 100644
+--- a/clients/lsp/server.ts
++++ b/clients/lsp/server.ts
+@@ -610,3 +610,2 @@ async function nearestNonExcludedFallbackRoot(
+-			for (const marker of FALLBACK_PROJECT_MARKERS) {
+-				if (await markerExists(current, marker)) return current;
+-			}
++			if (await markerExists(current, ...FALLBACK_PROJECT_MARKERS))
++				return current;
+@@ -2012,3 +2011 @@ export async function declinesProjectlessRoot(
+-		for (const marker of markers) {
+-			if (await markerExists(dir, marker)) return false;
+-		}
++		if (await markerExists(dir, ...markers)) return false;
+@@ -2069 +2066,5 @@ function markerProbeDir(dir: string, pattern: string): string {
+-async function markerExists(dir: string, pattern: string): Promise<boolean> {
++/** One marker probe's answer; `denied` is the line to log when it is read. */
++type MarkerProbe = { found: boolean; denied?: string };
++
++/** Never rejects, so a probe nobody reads settles on its own. */
++async function probeMarker(dir: string, pattern: string): Promise<MarkerProbe> {
+@@ -2073 +2074 @@ async function markerExists(dir: string, pattern: string): Promise<boolean> {
+-			return true;
++			return { found: true };
+@@ -2075,6 +2076,6 @@ async function markerExists(dir: string, pattern: string): Promise<boolean> {
+-			if (isPermissionFsError(err)) {
+-				logSessionStart(
+-					`lsp root marker skipped: permission error stat ${path.join(dir, pattern)}`,
+-				);
+-			}
+-			return false;
++			return {
++				found: false,
++				...(isPermissionFsError(err) && {
++					denied: `lsp root marker skipped: permission error stat ${path.join(dir, pattern)}`,
++				}),
++			};
+@@ -2087 +2088 @@ async function markerExists(dir: string, pattern: string): Promise<boolean> {
+-	if (!basenamePattern) return false;
++	if (!basenamePattern) return { found: false };
+@@ -2095 +2096 @@ async function markerExists(dir: string, pattern: string): Promise<boolean> {
+-		return direntsHaveMarkerGlobMatch(entries, basenamePattern);
++		return { found: direntsHaveMarkerGlobMatch(entries, basenamePattern) };
+@@ -2097,6 +2098,6 @@ async function markerExists(dir: string, pattern: string): Promise<boolean> {
+-		if (isPermissionFsError(err)) {
+-			logSessionStart(
+-				`lsp root marker skipped: permission error read ${targetDir}`,
+-			);
+-		}
+-		return false;
++		return {
++			found: false,
++			...(isPermissionFsError(err) && {
++				denied: `lsp root marker skipped: permission error read ${targetDir}`,
++			}),
++		};
+@@ -2105,0 +2107,30 @@ async function markerExists(dir: string, pattern: string): Promise<boolean> {
++/**
++ * The `patterns` present in `dir`, in list order. All probes start together and
++ * libuv's thread pool (4 by default) bounds how many run at once, so a slow
++ * filesystem is waited on fewer times than one marker at a time (#5814: 2855 ms
++ * for 130 serial stats on a stalled Windows runner). They are read in list
++ * order: a hit never waits on a later marker, and only a marker that was read
++ * logs its permission error.
++ */
++async function* markerHits(
++	dir: string,
++	patterns: readonly string[],
++): AsyncGenerator<string> {
++	const probes = patterns.map((pattern) => ({
++		pattern,
++		probe: probeMarker(dir, pattern),
++	}));
++	for (const { pattern, probe } of probes) {
++		const { found, denied } = await probe;
++		if (denied) logSessionStart(denied);
++		if (found) yield pattern;
++	}
++}
++
++async function markerExists(
++	dir: string,
++	...patterns: string[]
++): Promise<boolean> {
++	return !(await markerHits(dir, patterns).next()).done;
++}
++
+@@ -2267,10 +2298,5 @@ export function NearestRoot(
+-				if (excludePatterns) {
+-					let excluded = false;
+-					for (const pattern of excludePatterns) {
+-						if (await markerExists(currentDir, pattern)) {
+-							excluded = true;
+-							break;
+-						}
+-					}
+-					if (excluded) continue;
+-				}
++				if (
++					excludePatterns &&
++					(await markerExists(currentDir, ...excludePatterns))
++				)
++					continue;
+@@ -2280 +2306 @@ export function NearestRoot(
+-				for (const pattern of includePatterns) {
++				for await (const pattern of markerHits(currentDir, includePatterns)) {
+@@ -2282 +2307,0 @@ export function NearestRoot(
+-						(await markerExists(currentDir, pattern)) &&
+@@ -3210,16 +3235,2 @@ async function findExtensionBoundedRoot(
+-		for (const pattern of configMarkers) {
+-			try {
+-				await stat(path.join(currentDir, pattern));
+-				return currentDir;
+-			} catch {
+-				/* not found, try next marker */
+-			}
+-		}
+-		for (const pattern of TS_TOOLING_MARKERS) {
+-			try {
+-				await stat(path.join(currentDir, pattern));
+-				return currentDir;
+-			} catch {
+-				/* not found, try next marker */
+-			}
+-		}
++		if (await markerExists(currentDir, ...configMarkers, ...TS_TOOLING_MARKERS))
++			return currentDir;
+@@ -3250 +3261,2 @@ async function classifyAgentLevelMarker(
+-	for (const pattern of [
++	// The config lists overlap; a repeat would log one refusal twice.
++	const markers = new Set([
+@@ -3254,7 +3266,3 @@ async function classifyAgentLevelMarker(
+-	]) {
+-		try {
+-			await stat(path.join(agentDir, pattern));
+-			return configMarkers.includes(pattern) ? "config" : "other";
+-		} catch {
+-			/* not found, try next */
+-		}
++	]);
++	for await (const pattern of markerHits(agentDir, [...markers])) {
++		return configMarkers.includes(pattern) ? "config" : "other";

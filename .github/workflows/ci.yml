@@ -441,6 +441,61 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci-shuffle-changed-tests.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
 
+  # #5857: lists the executable lines a PR adds that no test runs, in the job
+  # summary. Advisory: it never gates (continue-on-error, a "(advisory)" name,
+  # not in any required set). It runs the tests that change or reference the
+  # PR's sources once under V8 coverage (scripts/ci-diff-coverage.mjs), so its
+  # cost is one vitest start over at most the PR's own tests plus 25 importers.
+  # The tree is GitHub's merge of the head into the base tip, so the diff base
+  # is its first parent (HEAD^1) and the added line numbers are the tree's own.
+  # The build emits source maps (tsconfig.mutation.json) so coverage of the
+  # compiled `.js` comes back as `.ts` lines. Cost: see the PR body of #5857
+  # for the measured local and CI times; the 6 min vitest budget in the script
+  # sits 2 min under the step's cap, and the step's cap 4 min under the job's.
+  diff-coverage:
+    name: Diff coverage (advisory)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 12
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: true
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Download core grammars
+        run: node scripts/download-grammars.js --core --dest grammars
+
+      # A superset of `npm run build` that also writes the `.js.map` files the
+      # coverage remap needs.
+      - name: Build with source maps
+        run: node_modules/.bin/tsc --project tsconfig.mutation.json
+
+      # A selected test that imports dist/ fails without it (see the shuffled
+      # job's Build dist step).
+      - name: Build dist
+        run: npm run build:dist
+
+      - name: Report the added lines no selected test runs
+        timeout-minutes: 8
+        env:
+          # The interleaving kit's waitFor budget scales by this (#4437); V8
+          # coverage slows every test.
+          PI_LENS_TEST_TIMEOUT_SCALE: '3'
+        run: node scripts/ci-diff-coverage.mjs --base HEAD^1 --head HEAD
+
   # #3753: the suite runs as parallel `vitest --shard=k/N` jobs, N being the
   # matrix length (`strategy.job-total`, so the count has ONE source). This job
   # id stays `test` (the matrix-shard aggregate `needs:` it, and a matrix

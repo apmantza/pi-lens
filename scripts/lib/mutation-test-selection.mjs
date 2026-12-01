@@ -20,23 +20,23 @@ import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 /**
- * The number of changed lines one test executed in one file, from an istanbul
- * `coverage-final.json` entry (vitest's v8 provider, remapped through source
- * maps, so a compiled `.js` reports its `.ts` lines -- the same coordinates as
- * the PR diff).
+ * Each executable changed line of one file, split by whether the test run
+ * executed it, from an istanbul `coverage-final.json` entry (vitest's v8
+ * provider, remapped through source maps, so a compiled `.js` reports its `.ts`
+ * lines -- the same coordinates as the PR diff).
  *
  * A line counts as executed when a statement STARTING on it ran; a line no
  * statement starts on (a continuation of a multi-line expression) takes the
  * verdict of the innermost statement spanning it, so an unexecuted function
  * body nested inside an executed `const f = () => {...}` is not credited to the
  * test. A line no statement touches (comment, type, blank) is not executable
- * and counts for nothing.
+ * and is in neither list.
  *
  * @param {{statementMap: Record<string, {start: {line: number}, end: {line: number}}>, s: Record<string, number>}} entry
  * @param {Array<[number, number]>} ranges inclusive new-side line ranges
- * @returns {number}
+ * @returns {{covered: number[], uncovered: number[]}} ascending line numbers
  */
-export function coveredChangedLines(entry, ranges) {
+export function classifyChangedLines(entry, ranges) {
 	const statements = Object.entries(entry.statementMap ?? {}).map(
 		([id, location]) => ({
 			start: location.start.line,
@@ -51,11 +51,12 @@ export function coveredChangedLines(entry, ranges) {
 			startHit.get(statement.start) || statement.hit,
 		);
 	}
-	let covered = 0;
+	const covered = [];
+	const uncovered = [];
 	for (const [first, last] of ranges) {
 		for (let line = first; line <= last; line += 1) {
 			if (startHit.has(line)) {
-				if (startHit.get(line)) covered += 1;
+				(startHit.get(line) ? covered : uncovered).push(line);
 				continue;
 			}
 			let innermost = null;
@@ -71,16 +72,59 @@ export function coveredChangedLines(entry, ranges) {
 					}
 				}
 			}
-			if (innermost?.hit) covered += 1;
+			if (innermost) (innermost.hit ? covered : uncovered).push(line);
 		}
 	}
-	return covered;
+	return { covered, uncovered };
+}
+
+/**
+ * The number of changed lines one test executed in one file.
+ *
+ * @param {Parameters<typeof classifyChangedLines>[0]} entry
+ * @param {Array<[number, number]>} ranges inclusive new-side line ranges
+ * @returns {number}
+ */
+export function coveredChangedLines(entry, ranges) {
+	return classifyChangedLines(entry, ranges).covered.length;
+}
+
+/**
+ * Each changed file's executable changed lines, split into executed and not, across
+ * a whole `coverage-final.json` keyed by absolute path and matched to the
+ * repo-relative changed files. A changed file the report does not name has no
+ * entry in the result.
+ *
+ * @param {Record<string, object>} coverage parsed coverage-final.json
+ * @param {Map<string, Array<[number, number]>>} rangesByFile repo-relative path -> changed ranges
+ * @param {string} [root]
+ * @returns {Map<string, {covered: number[], uncovered: number[]}>} by repo-relative path
+ */
+export function classifyChangedLinesInReport(
+	coverage,
+	rangesByFile,
+	root = process.cwd(),
+) {
+	const byFile = new Map();
+	for (const [file, entry] of Object.entries(coverage)) {
+		const relative = path.relative(root, file).replaceAll("\\", "/");
+		const ranges = rangesByFile.get(relative);
+		if (ranges) {
+			byFile.set(relative, classifyChangedLines(entry, ranges));
+		} else if (rangesByFile.has(relative.replace(/\.js$/, ".ts"))) {
+			// The compiled sibling of a changed `.ts` reported under its own `.js`
+			// name: no source map was applied, so its line numbers are not the
+			// diff's. Reading that as "0 changed lines executed" would drop every
+			// test, so it is a probe failure, not a coverage answer.
+			throw new Error(`coverage of ${relative} is not source-mapped`);
+		}
+	}
+	return byFile;
 }
 
 /**
  * Changed lines one test executed across the files of a whole
- * `coverage-final.json`, keyed by absolute path in the JSON and matched to the
- * repo-relative changed files.
+ * `coverage-final.json` (`classifyChangedLinesInReport`, counted).
  *
  * @param {Record<string, object>} coverage parsed coverage-final.json
  * @param {Map<string, Array<[number, number]>>} rangesByFile repo-relative path -> changed ranges
@@ -94,20 +138,16 @@ export function coveredChangedLinesInReport(
 	sourceCounts,
 ) {
 	let total = 0;
-	for (const [file, entry] of Object.entries(coverage)) {
-		const relative = path.relative(root, file).replaceAll("\\", "/");
-		const ranges = rangesByFile.get(relative);
-		if (ranges) {
-			const count = coveredChangedLines(entry, ranges);
-			total += count;
-			sourceCounts?.set(relative, (sourceCounts.get(relative) ?? 0) + count);
-		} else if (rangesByFile.has(relative.replace(/\.js$/, ".ts"))) {
-			// The compiled sibling of a changed `.ts` reported under its own `.js`
-			// name: no source map was applied, so its line numbers are not the
-			// diff's. Reading that as "0 changed lines executed" would drop every
-			// test, so it is a probe failure, not a coverage answer.
-			throw new Error(`coverage of ${relative} is not source-mapped`);
-		}
+	for (const [relative, { covered }] of classifyChangedLinesInReport(
+		coverage,
+		rangesByFile,
+		root,
+	)) {
+		total += covered.length;
+		sourceCounts?.set(
+			relative,
+			(sourceCounts.get(relative) ?? 0) + covered.length,
+		);
 	}
 	return total;
 }
@@ -129,6 +169,26 @@ const PROBE_RESULT_FILE = "result.json";
  */
 export function probeReportsDirectory(test) {
 	return `${PROBE_REPORTS_ROOT}/${sha256(test).slice(0, 12)}`;
+}
+
+/**
+ * The `--coverage.*` flags that write a `coverage-final.json` for
+ * `includeFiles` under `reportsDirectory`. One owner for both callers: the
+ * mutation lane's per-test probe and the diff-coverage report (#5857).
+ * `autoAttachSubprocess` is load-bearing; see `buildCoverageProbeArgs`.
+ *
+ * @param {string[]} includeFiles repo-relative files as vitest loads them
+ * @param {string} reportsDirectory
+ */
+export function coverageFlags(includeFiles, reportsDirectory) {
+	return [
+		"--coverage.enabled",
+		"--coverage.provider=v8",
+		"--coverage.autoAttachSubprocess=true",
+		"--coverage.reporter=json",
+		`--coverage.reportsDirectory=${reportsDirectory}`,
+		...includeFiles.map((file) => `--coverage.include=${file}`),
+	];
 }
 
 /**
@@ -161,12 +221,7 @@ export function buildCoverageProbeArgs(
 		// runtime cap needs it, and the default reporter's text carries none.
 		"--reporter=json",
 		`--outputFile=${reportsDirectory}/${PROBE_RESULT_FILE}`,
-		"--coverage.enabled",
-		"--coverage.provider=v8",
-		"--coverage.autoAttachSubprocess=true",
-		"--coverage.reporter=json",
-		`--coverage.reportsDirectory=${reportsDirectory}`,
-		...includeFiles.map((file) => `--coverage.include=${file}`),
+		...coverageFlags(includeFiles, reportsDirectory),
 	];
 }
 

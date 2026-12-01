@@ -333,12 +333,14 @@ export function collectChangedRanges({
  * file. An omitted hunk count means one line; a deletion-only hunk ("+c,0", and
  * "+0,0" at the top of a file) collapses to the single line at the deletion
  * point, because Stryker rejects an inverted or sub-line-1 mutation range during
- * options validation.
+ * options validation. `addedOnly` drops those hunks instead: the diff-coverage
+ * report (#5857) must not be handed a line the diff did not add.
  *
  * @param {string} diffText
+ * @param {{ addedOnly?: boolean }} [options]
  * @returns {Map<string, Array<[number, number]>>}
  */
-export function parseChangedLineRanges(diffText) {
+export function parseChangedLineRanges(diffText, { addedOnly = false } = {}) {
 	const ranges = new Map();
 	// git always emits the "+++ b/<path>" header before that file's hunks, so
 	// `file` is set by the time a hunk header matches.
@@ -354,6 +356,7 @@ export function parseChangedLineRanges(diffText) {
 		if (!hunk) continue;
 		const newStart = Number(hunk[1]);
 		const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+		if (addedOnly && count === 0) continue;
 		const start = Math.max(1, newStart);
 		ranges.get(file).push([start, Math.max(start, newStart + count - 1)]);
 	}
