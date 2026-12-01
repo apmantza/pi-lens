@@ -799,6 +799,27 @@ export interface CascadeWrite {
 	readonly handle: GenerationHandle;
 	/** Notes the sources that answered this write, unless its claim is stale. */
 	answer(sources: readonly string[]): void;
+	/**
+	 * #5834 r3: the claim for a re-read of the file's bytes, drawn where the
+	 * analysis re-tokens (#3506). It is fenced by writes after the re-read
+	 * only: a write before it is in the bytes the analysis read. It bumps
+	 * nothing, since a re-read is not a write.
+	 */
+	reread(): CascadeWrite;
+}
+
+function claimLatestWrite(key: string): CascadeWrite {
+	const handle = latestWrites.capture(key);
+	return {
+		handle,
+		answer(sources) {
+			handle.guardedWrite("answer-note", () => {
+				answeredWrites.delete(key);
+				if (sources.length > 0) answeredWrites.set(key, [...sources]);
+			});
+		},
+		reread: () => claimLatestWrite(key),
+	};
 }
 
 /**
@@ -826,19 +847,10 @@ export function noteCascadeWrite(
 ): CascadeWrite {
 	const key = normalizeMapKey(filePath);
 	latestWrites.bump(key);
-	const handle = latestWrites.capture(key);
 	answeredWrites.delete(key);
 	if (verdictSourceIds.length > 0)
 		answeredWrites.set(key, [...verdictSourceIds]);
-	return {
-		handle,
-		answer(sources) {
-			handle.guardedWrite("answer-note", () => {
-				answeredWrites.delete(key);
-				if (sources.length > 0) answeredWrites.set(key, [...sources]);
-			});
-		},
-	};
+	return claimLatestWrite(key);
 }
 
 /**

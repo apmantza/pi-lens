@@ -1354,6 +1354,88 @@ describe("formal/dispatch-pipeline replays", () => {
 			});
 		});
 
+		/**
+		 * #5834 r3 (verify r2 V1): the other direction of the #3559 case above.
+		 * Write A's fixer rewrites its bytes, so A re-tokens, then holds in
+		 * dispatch; write B lands bad bytes after that re-token and aborts
+		 * before it analyses. A's clean verdict read bytes older than B's, so
+		 * the blocker on record stays. Shipped defect: head 8d270129e exempted a
+		 * re-tokened run from the write claim, and A's verdict cleared the
+		 * blocker with B's bytes on disk. `retoken: false` is the plain path.
+		 */
+		it.each([{ retoken: false }, { retoken: true }])(
+			"#5834: a clean verdict read before a newer aborted write keeps the blocker (re-token: $retoken)",
+			async ({ retoken }) => {
+				const env = setupTestEnvironment("tla-retoken-abort-");
+				try {
+					writeBiomeAgreement(env.tmpDir);
+					const filePath = path.join(env.tmpDir, "a.ts");
+					const runtime = new RuntimeCoordinator();
+					runtime.projectRoot = env.tmpDir;
+					runtime.beginTurn();
+					const held = gate();
+					const hold = gate();
+					vi.mocked(dispatchLintWithResult).mockImplementation(async (fp) => {
+						const bytes = fs.readFileSync(fp as string, "utf8");
+						if (bytes.includes("A-MARK")) {
+							held.open();
+							await hold.p;
+							return clean("A") as never;
+						}
+						return blocking(fp as string, "v1") as never;
+					});
+					fs.writeFileSync(filePath, "var a = 0;\n");
+					await handleToolResult({
+						...deps(runtime, noBiome),
+						event: ev("write", filePath, "c0"),
+					} as never);
+					expect(inlineSummaries(runtime)).toEqual([
+						{ writeIndex: 1, blocker: "BLOCKER-FROM-v1" },
+					]);
+					const fixer = {
+						isSupportedFile: () => true,
+						ensureAvailable: async () => true,
+						fixFileAsync: async (fp: string) => {
+							const before = fs.readFileSync(fp, "utf8");
+							fs.writeFileSync(fp, before.replace("var ", "const "));
+							const after = fs.readFileSync(fp, "utf8");
+							return {
+								success: true,
+								changed: before !== after,
+								fixed: before !== after ? 1 : 0,
+							};
+						},
+					} as unknown as BiomeClient;
+					fs.writeFileSync(
+						filePath,
+						retoken ? "var a = 1; // A-MARK\n" : "const a = 1; // A-MARK\n",
+					);
+					const write = handleToolResult({
+						...deps(runtime, retoken ? fixer : noBiome),
+						event: ev("write", filePath, "cA"),
+					} as never);
+					await held.p;
+					fs.writeFileSync(filePath, "var a = 'BAD-B';\n");
+					const aborted = new AbortController();
+					aborted.abort();
+					await handleToolResult({
+						...deps(runtime, noBiome, { resident: false }),
+						signal: aborted.signal,
+						event: ev("write", filePath, "cB"),
+					} as never);
+					hold.open();
+					await write;
+					bootstrapGate.release();
+					expect(fs.readFileSync(filePath, "utf8")).toBe("var a = 'BAD-B';\n");
+					expect(inlineSummaries(runtime)).toEqual([
+						{ writeIndex: 1, blocker: "BLOCKER-FROM-v1" },
+					]);
+				} finally {
+					env.cleanup();
+				}
+			},
+		);
+
 		it("FixerQueue (#3506): a queued pipeline whose fixer changed nothing keeps its handler's token, so the newer edit's verdict stands", async () => {
 			const env = setupTestEnvironment("tla-fixer-keep-token-");
 			try {

@@ -1580,21 +1580,15 @@ function publishInlineVerdict(args: {
 		// Optional: a runtime double without the accessor never retires.
 		const hadOwnBlocker = runtime.hasInlineBlocker?.(filePath) ?? false;
 		// #5834: a newer write of the file (one pi aborted before it analysed,
-		// which draws no write order) outdates this run's clean verdict, so it
-		// retires nothing and the file keeps its blocker. A run that re-tokened
-		// (#3506) analysed bytes drawn after that write: the token orders it.
-		const claimCurrent = (write: () => boolean): boolean | undefined =>
-			writeOrderToken(
-				result.orderTurn ?? writeOrderTurn,
-				result.writeIndex ?? writeIndex,
-			) === writeOrderToken(writeOrderTurn, writeIndex)
-				? cascadeWrite.handle.guardedWrite(filePath, write)
-				: write();
+		// which reaches no blocker record) outdates this run's clean verdict, so
+		// it retires nothing and the file keeps its blocker. The claim was taken
+		// at this run's last read (a re-token re-reads, #3506), so only writes
+		// after the bytes it analysed detach it.
 		inlineVerdictApplied =
 			writeSession.guardedWrite(
 				filePath,
 				() =>
-					claimCurrent(() =>
+					cascadeWrite.handle.guardedWrite(filePath, () =>
 						runtime.clearInlineBlockers(
 							filePath,
 							result.writeIndex ?? writeIndex,
@@ -1838,7 +1832,7 @@ async function dispatchPipelineAnalysis(args: {
 	// #5804: the write has no verdict until a run publishes one a language
 	// server answered for, so a crash, timeout or abort leaves the file's
 	// pending cascade errors standing at turn end.
-	const cascadeWrite = noteCascadeWrite(filePath, []);
+	let cascadeWrite = noteCascadeWrite(filePath, []);
 	const pipelinePromise = runPipeline(
 		{
 			signal: deps.signal,
@@ -1902,11 +1896,16 @@ async function dispatchPipelineAnalysis(args: {
 			onFixRunLoss: (notice) =>
 				queueAgentAdvisory(notice, deps.advisoryScope ?? sessionGeneration),
 			// #3559: the re-token's turn, read when it is drawn.
-			nextWriteIndex: () => ({
-				turnIndex: runtime.turnIndex,
-				orderTurn: runtime.writeOrderTurn,
-				writeIndex: runtime.nextWriteIndex(),
-			}),
+			nextWriteIndex: () => {
+				// #5834 r3: the claim follows the token to the re-read bytes, so a
+				// write after the re-read detaches it and one before it does not.
+				cascadeWrite = cascadeWrite.reread();
+				return {
+					turnIndex: runtime.turnIndex,
+					orderTurn: runtime.writeOrderTurn,
+					writeIndex: runtime.nextWriteIndex(),
+				};
+			},
 		},
 		{
 			biomeClient: biomeClient!,
