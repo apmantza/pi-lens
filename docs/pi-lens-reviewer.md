@@ -168,9 +168,9 @@ real seam. Check that every gate the diff adds is exercised through that path.
 - Apply AGENTS.md's one mutation layer (#4005): required new-guard proof and
   demonstrated correctness gaps gate the review. Spot-check at most one of the
   fixer's hand mutations, and read the `mutate.survivors` of your own
-  `scripts/prove-diff.mjs` run: a survivor on a changed line that is neither
-  killed nor listed under Accepted residuals is a finding. There is no Stryker
-  comment or `MUTATION` line to read.
+  `scripts/prove-diff.mjs` run: evidence to weigh. A survivor blocks only as a
+  demonstrated correctness gap (`AGENTS.md` "Issue and PR design contract").
+  There is no Stryker comment or `MUTATION` line to read.
 - For every relaxed or rewritten existing assertion, mutate the behaviour the
   test is named for; a rewrite that stays green is a finding (#4390). This is
   the exception to the one-spot-check cap above.

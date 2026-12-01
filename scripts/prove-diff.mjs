@@ -32,7 +32,9 @@
  * the exit code. A run that evaluated nothing (`zero_mutants`), fewer mutants
  * than it measured (`incomplete`) or was cut short (`partial`) is not a clean
  * pass: the classification is the renderer's (#3592) and the closing line says
- * `not clean`.
+ * `not clean`. `--mutate-slack-minutes` (default 15) is a test seam for the
+ * backstop past the driver's own budget; a value too small for the driver to
+ * finish fails safe as `tool_failure` (exit 1), never as a pass.
  *
  * Exit 0: every changed test file is `failed` (or accepted, or none changed);
  * the closing line says `clean` only when every half was conclusive.
@@ -239,6 +241,12 @@ export function decideExit(report) {
 	return open ? EXIT.FINDING : EXIT.OK;
 }
 
+/** The range sample a mutate run drew, or "" when it tried every range. */
+function sampleNote(mutate) {
+	if (!mutate?.rangesSampled) return "";
+	return `sampled ${mutate.rangesEvaluated ?? "?"} of ${mutate.rangesTotal ?? "?"} ranges`;
+}
+
 /**
  * What a non-failing run did not establish, for the closing line: exit 0 says
  * `clean` only when this is empty.
@@ -250,6 +258,9 @@ export function caveatsOf(report) {
 	if (accepted.length) out.push(`${accepted.length} accepted`);
 	if (report.mutate && report.mutate.status !== "ok")
 		out.push(`mutate ${report.mutate.status}`);
+	// A sampled run tried part of the diff, so it is never a plain `clean` (#5870 F10).
+	else if (sampleNote(report.mutate))
+		out.push(`mutate ${sampleNote(report.mutate)}`);
 	return out;
 }
 
@@ -703,8 +714,10 @@ function print(report) {
 	if (mutate) {
 		// A survivor count belongs to a run that evaluated mutants.
 		const counted = mutate.status === "ok" || mutate.status === "partial";
+		// A sampled `ok` names its sample here and on the closing line (#5870 F10).
+		const sample = mutate.status === "ok" ? sampleNote(mutate) : "";
 		lines.push(
-			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}${counted ? `, ${mutate.survivors.length} survivor(s)` : ""}`,
+			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}${counted ? `, ${mutate.survivors.length} survivor(s)` : ""}${sample ? ` (${sample})` : ""}`,
 		);
 		for (const survivor of mutate.survivors.slice(0, 30))
 			lines.push(

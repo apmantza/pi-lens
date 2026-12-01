@@ -129,9 +129,10 @@ registry; other doubles only as `AGENTS.md` admits them.
   (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or `MUTATION`
   line. Use bounded hand probes locally; never run a full Stryker campaign in a
   worktree. Paste the prove-diff report's `mutate` section beside the rows, not
-  instead of them: its `survivors` are the mutants of the diff's own lines that
-  no test killed, each killed by a new test or listed under Accepted residuals.
-  A `zero_mutants`, `incomplete` or `partial` status says what it did not
+  instead of them. Its `survivors` are the mutants of the diff's own lines that
+  no test killed: evidence to weigh, which blocks only as a demonstrated
+  correctness gap (`AGENTS.md` "Issue and PR design contract"). A sampled run,
+  and a `zero_mutants`, `incomplete` or `partial` status, says what it did not
   cover, and the hand rows carry those guards.
 - For parsers, path keys, config merging and any round-trip or invariant code,
   prefer a `fast-check` property (a dev dependency; see

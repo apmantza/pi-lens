@@ -950,6 +950,31 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(result.stdout).toContain("exit 0 (not clean: mutate incomplete)");
 	});
 
+	// Recurrence (#5870 verify r2, F10): a run that sampled 1 of 22 ranges
+	// printed `mutate: ok` and `exit 0 (clean)` with no sample named, so a
+	// reader took one range for the whole diff.
+	it("F10: a sampled mutate run names its sample on the mutate line and the closing line, never a plain `clean`", () => {
+		const repo = makeRepo(
+			driver({
+				report: report([mutant("Survived", 572), mutant("Killed", 580)], {
+					rangesTotal: 22,
+					rangesEvaluated: 1,
+					rangesSampled: true,
+				}),
+			}),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(result.status).toBe(0);
+		expect(readReport(repo).mutate.status).toBe("ok");
+		expect(result.stdout).toContain(
+			"mutate: ok, score 50.00, 1 survivor(s) (sampled 1 of 22 ranges)",
+		);
+		expect(result.stdout).not.toContain("(clean)");
+		expect(result.stdout).toContain(
+			"prove-diff: exit 0 (not clean: mutate sampled 1 of 22 ranges)",
+		);
+	});
+
 	it("F4: a driver killed at the backstop is a tool failure naming the cause, even with a partial report on disk", () => {
 		// Recurrence: e2601cd2f dropped the branch as dead; a killed driver that had
 		// left a `partial` report then read `partial` and exited 0.
