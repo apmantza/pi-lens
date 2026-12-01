@@ -30,6 +30,18 @@ record is the PR-Synopsis App's record for the head (`synopsis-record.py <pr>
 <head>`) plus its PR comment. The fixer's own body sections stay readable: they
 are the author's claims. A verify round is exempt (#5319).
 
+**Blind adversarial pass (trust boundaries).** When `scripts/ci-changed-files.mjs`
+reports `trust=true`, a light read-only agent runs without the diff. It reads only
+the issue acceptance, invariant docs, and `origin/master` public signatures. It
+writes at most 8 rows (`{id, attack, expectedVulnerableIf, probeSketch}`) to
+`BLIND_ATTACKS_<pr>.json`. In step 4, probe every `BA*` row through the production
+path and quote the output in `REVIEW.md`. Before step 6 copies to
+`FINDINGS_<pr>.blind.json`, add one `FINDINGS_<pr>.json` row per id with
+`source: "blind-adversarial"`, `status: "confirmed"|"refuted"`, and `matched`
+naming `"reviewer"` if the diff pass found it too. Refuted rows block nothing;
+confirmed rows route by severity. Retire the pass if three triggered PRs in a row
+produce zero confirmed rows with `matched: []`.
+
 1. Merge state first: `gh pr view <N> --json mergeable,mergeStateStatus`, or
    `git merge-tree --write-tree origin/master HEAD` when GitHub is flaky. A
    conflicted PR is the top finding; report it immediately.
@@ -417,7 +429,7 @@ never commit it. The orchestrator's validator reads it before routing the
 round. Shape:
 
 ```json
-{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
+{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
 ```
 
 Write one entry per finding, with the same ids as the prose. `remedy: null`
@@ -426,7 +438,8 @@ remedy adds a guard, branch, state, record, or lifecycle step, rather than a
 fix to an existing line. `gateChanges` carries one row per gate file the diff
 touches (see **Self-judging gate**), and `[]` when it touches none; the
 orchestrator's `land.sh` refuses a review artifact that changes a gate file
-without a row. `source` is `reviewer` for your blind pass, or the
+without a row. `source` is `reviewer` for your blind pass, `blind-adversarial`
+for a row from `BLIND_ATTACKS_<pr>.json`, or the
 exact bot name (`greptile`, `coderabbit`, `qodo`, `sourcery`) for a row you
 added from a bot finding. The names stand for the GitHub logins
 `greptile-apps`, `coderabbitai`, `qodo-code-review` and `sourcery-ai`, in that

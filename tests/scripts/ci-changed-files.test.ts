@@ -5,7 +5,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { stripSource } from "../support/sweep-kit.js";
+import { importSpecifiers } from "../support/module-instance-scan.js";
+import {
+	assertNonEmptyScan,
+	listSourceFiles,
+	relativePosix,
+	stripSource,
+} from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 import {
 	classifyChangedFiles,
 	parseArgs,
@@ -13,6 +20,8 @@ import {
 	HOT_PATH_PATHS,
 	PR_FILES_API_CAP,
 	PR_SMOKE_PATHS,
+	TRUST_BOUNDARY_PATHS,
+	TRUST_LABEL,
 	ghPrFiles,
 	run,
 } from "../../scripts/ci-changed-files.mjs";
@@ -398,6 +407,320 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 	});
 });
 
+// #5855: `trust` decides whether a pull request triggers the blind adversarial
+// review pass. Recurrence: a diff-anchored review misses an authorization or
+// trust check the author never wrote (plegma #920). Every doubt (empty, capped,
+// unreadable, unclassified path) and the `area:security` label fail closed to
+// `trust=true`; a docs-only diff without that label stays `false`.
+describe("classifyChangedFiles: trust-boundary blind pass (#5855)", () => {
+	const root = path.resolve(import.meta.dirname, "../..");
+	const trust = (paths: string[], labels?: readonly string[]) =>
+		classifyChangedFiles(paths, labels ? { labels } : undefined).trust;
+
+	// Recurrence: a list entry the matcher cannot read, so the trust seam it
+	// names never triggers the blind pass.
+	it.each(TRUST_BOUNDARY_PATHS)(
+		"turns on for the listed trust-boundary path %s",
+		(entry) => {
+			const file = entry.endsWith("/**")
+				? `${entry.slice(0, -2)}x/y.ts`
+				: entry;
+			expect(trust([file])).toBe(true);
+			expect(trust(["docs/a.md", file])).toBe(true);
+		},
+	);
+
+	// Recurrence: a rename moving a trust-boundary file out of its path reads as
+	// its new path only; `pathsFromPrFiles` carries the old path too.
+	it("counts the old path of a rename out of a trust-boundary file", () => {
+		const paths = pathsFromPrFiles([
+			{
+				filename: "clients/moved-spawn.ts",
+				previous_filename: "clients/safe-spawn.ts",
+			},
+		]);
+		expect(trust(paths)).toBe(true);
+	});
+
+	// Recurrence: a docs-only PR or an ordinary non-trust code change paying for
+	// a blind adversarial pass (including `clients/lens-flag-registry.ts`, which
+	// registers UI/retention flags rather than trust gates).
+	it.each([
+		["docs/a.md"],
+		["README.md"],
+		[".changelog/5855-blind-pass.md"],
+		["clients/index.ts"],
+		["clients/lens-flag-registry.ts"],
+		["tests/clients/foo.test.ts"],
+		["scripts/ci-verdict.mjs"],
+		["package.json"],
+		["clients/installer-notes.ts"],
+		["clients/redact-notes.ts"],
+	])("stays off for docs-only and non-trust known path %s", (file) => {
+		expect(trust([file])).toBe(false);
+	});
+
+	// Recurrence: a security-labelled PR (e.g. dependency CVE pin #5866) whose
+	// diff touches no path in TRUST_BOUNDARY_PATHS must still trigger the pass.
+	it("turns on when labels include area:security, even on docs-only paths", () => {
+		expect(trust(["docs/a.md"], [TRUST_LABEL])).toBe(true);
+		expect(trust(["clients/index.ts"], ["enhancement", TRUST_LABEL])).toBe(
+			true,
+		);
+		expect(trust(["docs/a.md"], ["enhancement", "priority:p3"])).toBe(false);
+	});
+
+	// Recurrence: doubt must fail closed to `trust=true` (AGENTS.md shape 48).
+	it("turns on for an empty list and for a list at the API cap", () => {
+		expect(trust([])).toBe(true);
+		const capped = Array.from(
+			{ length: PR_FILES_API_CAP },
+			(_, i) => `docs/f${i}.md`,
+		);
+		expect(trust(capped)).toBe(true);
+		expect(trust(capped.slice(0, PR_FILES_API_CAP - 1))).toBe(false);
+	});
+
+	// Recurrence (principles "Gates fail closed"): a path outside the known repo
+	// layout, or with traversal/absolute/backslash segments, must never pass as
+	// non-trust.
+	it.each([
+		[""],
+		["/clients/index.ts"],
+		["clients\\index.ts"],
+		["docs/../clients/index.ts"],
+		["clients/./index.ts"],
+		["clients//index.ts"],
+		["clients/installer/../index.ts"],
+		["unknown-dir/foo.ts"],
+		["auth.ts"],
+	])("fails closed to trust=true for unclassified path %j", (file) => {
+		expect(trust([file])).toBe(true);
+	});
+
+	it("matches the area:security label case-insensitively", () => {
+		expect(trust(["docs/a.md"], ["Area:Security"])).toBe(true);
+	});
+
+	// Recurrence: a list entry with invalid grammar, a renamed/deleted seam left
+	// behind as a dead entry, or duplicate entries.
+	it.each(TRUST_BOUNDARY_PATHS)(
+		"%s uses file or dir/** grammar and exists in the tree",
+		(entry) => {
+			expect(entry).toMatch(/^[\w./-]+(?:\/\*\*)?$/);
+			const target = entry.endsWith("/**") ? entry.slice(0, -3) : entry;
+			expect(fs.existsSync(path.join(root, target)), target).toBe(true);
+			if (entry.endsWith("/**"))
+				expect(fs.statSync(path.join(root, target)).isDirectory()).toBe(true);
+		},
+	);
+
+	it("lists no TRUST_BOUNDARY_PATHS entry twice", () => {
+		expect(new Set(TRUST_BOUNDARY_PATHS).size).toBe(
+			TRUST_BOUNDARY_PATHS.length,
+		);
+	});
+
+	// Recurrence: a trust seam added to formal/coverage-map.json's
+	// adopted-root-trust family or project-trust-seam-ratchet.test.ts's
+	// SEAM_MODULES drifting off TRUST_BOUNDARY_PATHS.
+	it("covers every adopted-root-trust file and project-trust seam module", () => {
+		const coverageMap = JSON.parse(
+			fs.readFileSync(path.join(root, "formal/coverage-map.json"), "utf8"),
+		) as { map?: Record<string, string[] | string | { families?: string[] }> };
+		const adoptedTrustFiles = Object.entries(coverageMap.map ?? {})
+			.filter(([, value]) => {
+				const families = Array.isArray(value)
+					? value
+					: (value as { families?: string[] }).families;
+				return (
+					Array.isArray(families) && families.includes("adopted-root-trust")
+				);
+			})
+			.map(([file]) => file);
+		expect(adoptedTrustFiles.length).toBeGreaterThan(0);
+		for (const file of adoptedTrustFiles) {
+			expect(TRUST_BOUNDARY_PATHS, file).toContain(file);
+		}
+		const ratchetCode = stripSource(
+			fs.readFileSync(
+				path.join(root, "tests/config/project-trust-seam-ratchet.test.ts"),
+				"utf8",
+			),
+			{ strings: "keep" },
+		);
+		const seamMatches = [
+			...ratchetCode.matchAll(/module:\s*"(clients\/[^"]+\.js)"/g),
+		].map((match) => (match[1] ?? "").replace(/\.js$/, ".ts"));
+		expect(seamMatches.length).toBeGreaterThan(0);
+		for (const file of seamMatches) {
+			expect(TRUST_BOUNDARY_PATHS, file).toContain(file);
+		}
+	});
+});
+
+// #5855 F1: TRUST_BOUNDARY_PATHS is a hand-kept list for a population the
+// import graph defines. Recurrence: #5882 r1 found 23 of the 39 files that name
+// a project-trust export unlisted (runner-helpers.ts's PATH gate, #4268;
+// python-environment.ts; opaque-mutation-scan.ts, a gate #5797 added with
+// trust=false), so a diff removing the check read as trust=false. The census
+// reads comment-blanked text (strings kept), so prose never makes a file a
+// member or an exemption; it fails closed on a spelling it cannot resolve.
+const SESSION_REPOSITORY_TRUST_NAMES =
+	/\b(?:isUntrustedProjectPath|withUnadmittedRootSpawns|unadmittedSpawnRoot|inUnadmittedSpawnRoot)\b/;
+const PROJECT_TRUST_PATH_LITERAL = /["'`/]project-trust\.[cm]?[jt]s["'`]/;
+const COMPUTED_DYNAMIC_IMPORT = /\bimport\(\s*(?!["'])/;
+
+// The module is named by its directory and stem, never as one string: the
+// project-trust seam ratchet counts a whole-module string in argument position
+// as a mock site (tests/config/project-trust-seam-ratchet.test.ts).
+const resolvesTo = (
+	file: string,
+	spec: string,
+	dir: string,
+	stem: string,
+): boolean =>
+	spec.startsWith(".") &&
+	path.posix
+		.normalize(path.posix.join(path.posix.dirname(file), spec))
+		.replace(/\.[cm]?[jt]s$/, "") === path.posix.join(dir, stem);
+
+/** Why `file` (repo-relative posix) reaches a project-trust verdict; empty = not a member. */
+export function trustSeamReasons(file: string, source: string): string[] {
+	const code = stripSource(source, { strings: "keep" });
+	const specs = importSpecifiers(code);
+	const reasons: string[] = [];
+	if (specs.some((spec) => resolvesTo(file, spec, "clients", "project-trust")))
+		reasons.push("imports clients/project-trust");
+	if (PROJECT_TRUST_PATH_LITERAL.test(code))
+		reasons.push("spells project-trust.<ext> as a path literal");
+	if (
+		specs.some((spec) =>
+			resolvesTo(file, spec, "clients", "session-repository"),
+		) &&
+		SESSION_REPOSITORY_TRUST_NAMES.test(code)
+	)
+		reasons.push("reads a session-repository trust judgment");
+	// Dev harnesses under scripts/ load dist/ by a computed path throughout; the
+	// production roots do not, so an unresolved import() there is a hit.
+	if (!file.startsWith("scripts/") && COMPUTED_DYNAMIC_IMPORT.test(code))
+		reasons.push("import() of a value the census cannot resolve");
+	return reasons;
+}
+
+/**
+ * Members that are not a trust boundary, each with its reason. A row whose
+ * file is not a member, or is already listed, is stale and reds.
+ */
+const TRUST_SEAM_EXEMPT: Record<string, string> = {
+	"clients/config-core/provenance.ts":
+		"type-only import: TrustDecision aliases ProjectTrustState inside a provenance record; it reads no trust state",
+	"clients/deps/ast-grep-napi.ts":
+		"import() of the resolved ast-grep package entry (a dependency loader); no trust verdict",
+	"clients/deps/web-tree-sitter.ts":
+		"import() of the resolved web-tree-sitter package entry (a dependency loader); no trust verdict",
+	"scripts/run-astgrep-pi-lens.mjs":
+		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
+	"scripts/lib/lsp-fixture-workspace.mjs":
+		"fixture host adopting trust for its own process; its callers are pinned by tests/config/lsp-script-trust-census.test.ts",
+};
+
+describe("TRUST_BOUNDARY_PATHS census (#5855 F1)", () => {
+	const root = path.resolve(import.meta.dirname, "../..");
+	const isListed = (file: string) => classifyChangedFiles([file]).trust;
+	const members = () => {
+		const files = [
+			...["clients", "mcp", "tools", "rules", "scripts"].flatMap((dir) =>
+				listSourceFiles(path.join(root, dir), {
+					extensions: [".ts", ".mjs"],
+				}),
+			),
+			path.join(root, "index.ts"),
+		];
+		assertNonEmptyScan("trust-seam census files", files.length, 200);
+		return files
+			.map((file) => relativePosix(root, file))
+			.filter(
+				(file) =>
+					trustSeamReasons(file, fs.readFileSync(path.join(root, file), "utf8"))
+						.length > 0,
+			);
+	};
+
+	it(
+		"lists, or exempts with a reason, every source file that reaches a trust verdict",
+		() => {
+			const population = members();
+			assertNonEmptyScan("trust-seam census members", population.length, 20);
+			expect(
+				population.filter(
+					(file) => !isListed(file) && !(file in TRUST_SEAM_EXEMPT),
+				),
+				"members absent from TRUST_BOUNDARY_PATHS and from TRUST_SEAM_EXEMPT",
+			).toEqual([]);
+			expect(
+				Object.keys(TRUST_SEAM_EXEMPT).filter(
+					(file) => !population.includes(file) || isListed(file),
+				),
+				"exemption rows that name a non-member or an already-listed file",
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	// Recurrence: an enumerated gate misses the next spelling (AGENTS.md shape
+	// 48). Each plant is a form the census author did not write a row for. The
+	// import plants spell the specifier without an extension so the path-literal
+	// arm cannot satisfy them: each reds only when the import arm is neutered.
+	it.each([
+		[
+			"an alias of an export",
+			'import { getProjectTrustState as t } from "../project-trust";',
+			true,
+		],
+		[
+			"a dynamic import of the module",
+			'const m = await import("../project-trust");',
+			true,
+		],
+		["a re-export", 'export * from "../project-trust";', true],
+		[
+			"a path literal reached through another binding",
+			'const n = "project-trust.js";\nconst p = path.join(dir, "project-trust.js");',
+			true,
+		],
+		[
+			"an import() of a value reached through another binding",
+			'const p = "../project-trust.js";\nawait import(p);',
+			true,
+		],
+		[
+			"a session-repository trust judgment",
+			'import { isUntrustedProjectPath as untrusted } from "../session-repository.js";',
+			true,
+		],
+		[
+			"session-repository imported for an unrelated export",
+			'import { sessionRepositoryJudge } from "../session-repository.js";',
+			false,
+		],
+		[
+			"prose naming the module",
+			'// see project-trust.js\n/* import { x } from "../project-trust.js" */\nconst a = 1;',
+			false,
+		],
+		[
+			"an unrelated sibling module",
+			'import { x } from "../project-trusted.js";',
+			false,
+		],
+	])("reads %s as code, not prose", (_label, source, member) => {
+		expect(trustSeamReasons("clients/lsp/probe.ts", source).length > 0).toBe(
+			member,
+		);
+	});
+});
+
 // N2 (#3861): the per-line parse `ghPrFiles` wraps is the ONE place a
 // `pulls/{n}/files` body is read; a malformed `--jq` line must throw (the
 // full-suite direction) rather than read as an empty list. `exec` is the
@@ -502,9 +825,35 @@ describe("run (the CLI the changes job calls)", () => {
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
+				trust: "false",
 			});
 			expect(fs.readFileSync(files.summary, "utf8")).toMatch(
-				/^changes: code=false formal=false smoke=false hotpath=false install=false -- docs-only diff/,
+				/^changes: code=false formal=false smoke=false hotpath=false install=false trust=false -- docs-only diff/,
+			);
+		});
+	});
+
+	it("writes trust=true when --labels includes area:security on a docs-only PR", () => {
+		withOutput((files) => {
+			const code = run([...prArgs, "--labels", "enhancement, area:security"], {
+				env: {
+					GITHUB_OUTPUT: files.output,
+					GITHUB_STEP_SUMMARY: files.summary,
+				},
+				fetchFiles: () => ["docs/a.md"],
+				log: () => {},
+			});
+			expect(code).toBe(0);
+			expect(outputs(files.output)).toEqual({
+				code: "false",
+				formal: "false",
+				smoke: "false",
+				hotpath: "false",
+				install: "false",
+				trust: "true",
+			});
+			expect(fs.readFileSync(files.summary, "utf8")).toMatch(
+				/^changes: code=false formal=false smoke=false hotpath=false install=false trust=true -- docs-only diff/,
 			);
 		});
 	});
@@ -530,6 +879,7 @@ describe("run (the CLI the changes job calls)", () => {
 					smoke: "true",
 					hotpath: "true",
 					install: "true",
+					trust: "true",
 				});
 			});
 		},
@@ -553,6 +903,7 @@ describe("run (the CLI the changes job calls)", () => {
 				smoke: "true",
 				hotpath: "true",
 				install: "true",
+				trust: "true",
 			});
 		});
 	});
@@ -583,6 +934,7 @@ describe("run (the CLI the changes job calls)", () => {
 				["--event", "pull_request", "--repo", "nope", "--pr", "1"],
 				["--event", "pull_request", "--repo", "a/b", "--pr", "x1"],
 				["--event", "push", "--bogus", "1"],
+				["--event", "push", "--labels"],
 			]) {
 				expect(
 					run(args, {
@@ -603,6 +955,27 @@ describe("run (the CLI the changes job calls)", () => {
 			event: "push",
 			repo: "apmantza/pi-lens",
 			pr: "",
+			labels: [],
+		});
+	});
+
+	it("parses comma-separated --labels and ignores empty entries", () => {
+		expect(
+			parseArgs([
+				"--event",
+				"pull_request",
+				"--repo",
+				"apmantza/pi-lens",
+				"--pr",
+				"5855",
+				"--labels",
+				" area:security , , priority:p3 ",
+			]),
+		).toEqual({
+			event: "pull_request",
+			repo: "apmantza/pi-lens",
+			pr: "5855",
+			labels: ["area:security", "priority:p3"],
 		});
 	});
 });

@@ -2,12 +2,18 @@ export declare const PR_FILES_API_CAP: number;
 export declare const PR_SMOKE_PATHS: string[];
 export declare const HOT_PATH_PATHS: string[];
 export declare const INSTALL_PATHS: string[];
-export declare function classifyChangedFiles(paths: string[]): {
+export declare const TRUST_LABEL: string;
+export declare const TRUST_BOUNDARY_PATHS: string[];
+export declare function classifyChangedFiles(
+	paths: string[],
+	options?: { labels?: readonly string[] },
+): {
 	code: boolean;
 	formal: boolean;
 	smoke: boolean;
 	hotpath: boolean;
 	install: boolean;
+	trust: boolean;
 	reason: string;
 };
 export declare function pathsFromPrFiles(
@@ -26,6 +32,7 @@ export declare function parseArgs(argv: string[]): {
 	event: string;
 	repo: string | null;
 	pr: string | null;
+	labels: string[];
 };
 export declare function run(
 	argv: string[],
