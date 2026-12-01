@@ -105,8 +105,10 @@ describe.each(CALLERS)("didChange send seam via %s", (_name, caller) => {
 			"textDocument/didChange",
 			"textDocument/didSave",
 		]);
+		// #5844 F3: the frame must carry the new bytes, not only the version.
 		expect(frames[0]?.[1]).toMatchObject({
 			textDocument: { version: 1 },
+			contentChanges: [{ text: CHANGED }],
 		});
 		const record = sentContentFor(state, TEST_FILE);
 		expect(record?.hash).toBe(hashDiagnosticContent(CHANGED));
@@ -115,9 +117,14 @@ describe.each(CALLERS)("didChange send seam via %s", (_name, caller) => {
 
 	it("mirrors the sent bytes and sends no save when the touch carries none", async () => {
 		await caller(state, CHANGED, false);
-		expect(sent(state).map(([method]) => method)).toEqual([
+		const frames = sent(state);
+		expect(frames.map(([method]) => method)).toEqual([
 			"textDocument/didChange",
 		]);
+		// #5844 F3: the frame must carry the new bytes, not only the method.
+		expect(frames[0]?.[1]).toMatchObject({
+			contentChanges: [{ text: CHANGED }],
+		});
 		const record = sentContentFor(state, TEST_FILE);
 		expect(record?.hash).toBe(hashDiagnosticContent(CHANGED));
 		expect(record?.savedHash).not.toBe(hashDiagnosticContent(CHANGED));
