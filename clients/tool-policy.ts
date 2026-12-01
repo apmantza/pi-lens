@@ -1655,7 +1655,10 @@ export function getLinterPolicyForFile(
 
 	if ([".md", ".mdx"].includes(ext)) {
 		return {
-			runnerNames: ["markdownlint"],
+			// vale joins the names so a project's `.vale.ini` reads as its choice
+			// (#195 review); it stays out of the preference: it runs only when
+			// the project has that config.
+			runnerNames: ["markdownlint", "vale"],
 			preferredRunners: ["markdownlint"],
 			defaultRunner: "markdownlint",
 			defaultWhenUnconfigured: true,
@@ -1954,6 +1957,7 @@ const LINT_RUNNER_CONFIGS: ReadonlyMap<LintRunnerName, ToolConfigId> = new Map<
 	["psscriptanalyzer", "psscriptanalyzer"],
 	["mypy", "mypy"],
 	["detekt", "detekt"],
+	["vale", "vale"],
 ]);
 
 /**

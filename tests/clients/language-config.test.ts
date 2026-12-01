@@ -1,0 +1,180 @@
+/**
+ * `languages.<id>` matching and validation (#195), through the production
+ * funnel: real config files, `languagePolicyForFilePath` (the cache every
+ * policy consumer reads) and `loadLSPConfig` (the loader that reports the
+ * records).
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+import { loadLSPConfig } from "../../clients/lsp/config.js";
+import { languagePolicyForFilePath } from "../../clients/language-policy-for-file.js";
+import { resolvePiLensConfig } from "../../clients/config-resolve.js";
+import { languageConfigOf } from "../../clients/language-config.js";
+import { useLanguageConfigFixture } from "../support/language-config-fixture.js";
+
+const fx = useLanguageConfigFixture("pi-lens-language-config-");
+
+const governingKey = (file: string): string | undefined =>
+	languagePolicyForFilePath(file)?.match.policy.key;
+
+describe("languages.<id>.files — overlapping entries (#195 review F1)", () => {
+	// Recurrence: `languageConfigOf` built entries in merged key order, which
+	// is farthest tier first, so a global entry's pattern beat a nearer project
+	// entry's pattern for the same file.
+	it("lets the nearer tier's entry govern a file both tiers name", () => {
+		fx.writeGlobal({ languages: { zsh: { files: [".zshrc"] } } });
+		fx.writeProject({ languages: { bash: { files: [".zshrc"] } } });
+		expect(governingKey(fx.writeFile(".zshrc", "setopt x\n"))).toBe("bash");
+	});
+
+	it("lets a nested config's entry beat the project's for a file both name", () => {
+		fx.writeProject({ languages: { zsh: { files: [".zshrc"] } } });
+		const nested = path.join(fx.projectDir, "sub");
+		fx.writeProject({ languages: { bash: { files: [".zshrc"] } } }, nested);
+		fs.writeFileSync(path.join(nested, ".zshrc"), "setopt x\n");
+		expect(governingKey(path.join(nested, ".zshrc"))).toBe("bash");
+	});
+
+	it("still applies the farther tier's entry where no nearer entry names the file", () => {
+		fx.writeGlobal({ languages: { zsh: { files: [".zshrc"] } } });
+		fx.writeProject({ languages: { bash: { files: [".bashrc"] } } });
+		expect(governingKey(fx.writeFile(".zshrc", "setopt x\n"))).toBe("zsh");
+		expect(governingKey(fx.writeFile(".bashrc", "echo\n"))).toBe("bash");
+	});
+
+	it("keeps config order between two entries of one file", () => {
+		fx.writeProject({
+			languages: { zsh: { files: [".rc"] }, bash: { files: [".rc"] } },
+		});
+		expect(governingKey(fx.writeFile(".rc", "echo\n"))).toBe("zsh");
+	});
+});
+
+describe("languages.<id>.files — a project reached through a symlink (#195 review F4)", () => {
+	// Recurrence: the resolver records the declaring file by its real path
+	// (`/private/tmp/...` on macOS) while a caller names a file through a link
+	// (`/tmp/...`); only the realpath retry in `insideBase` matches them, and
+	// no Linux test reached it.
+	it("matches a rooted pattern for a file named through a link to the project", () => {
+		fx.writeProject({ languages: { bash: { files: ["/scripts/*"] } } });
+		fx.writeFile("scripts/run", "echo\n");
+		const link = path.join(fx.home, "linked-project");
+		fs.symlinkSync(fx.projectDir, link, "dir");
+		expect(governingKey(path.join(link, "scripts", "run"))).toBe("bash");
+	});
+});
+
+describe("languages — names that Object.prototype also has (#195 review B2)", () => {
+	// Recurrence: `field in KNOWN_FIELDS` read inherited members, so an
+	// object-valued `toString` made `languageConfigOf` throw out of every
+	// production reader of the config. A repository's `.pi-lens.json` could do
+	// that. The population is every own name of Object.prototype, at every
+	// level a user names a key.
+	const NAMES = Object.getOwnPropertyNames(Object.prototype);
+
+	const shapes: [string, (name: string) => string][] = [
+		[
+			"a field of an entry",
+			(name) =>
+				`{"languages":{"typescript":{${JSON.stringify(name)}:{"a":1}}}}`,
+		],
+		[
+			"a field of a domain",
+			(name) =>
+				`{"languages":{"typescript":{"lint":{${JSON.stringify(name)}:{"a":1}}}}}`,
+		],
+		[
+			"a language key",
+			(name) => `{"languages":{${JSON.stringify(name)}:{"lint":{"a":1}}}}`,
+		],
+	];
+
+	it("has a non-trivial population", () => {
+		expect(NAMES).toContain("toString");
+		expect(NAMES).toContain("valueOf");
+		expect(NAMES.length).toBeGreaterThan(8);
+	});
+
+	it.each(shapes)("reads %s without throwing", async (_, text) => {
+		for (const name of NAMES) {
+			fs.writeFileSync(
+				path.join(fx.projectDir, ".pi-lens.json"),
+				text(name),
+				"utf8",
+			);
+			const file = fx.writeFile("a.ts", "export {};\n");
+			expect(() => languagePolicyForFilePath(file), name).not.toThrow();
+			const resolution = resolvePiLensConfig({
+				cwd: fx.projectDir,
+				homeDir: fx.home,
+				globalDir: fx.globalDir,
+				globalConfigPath: path.join(fx.globalDir, "config.json"),
+			});
+			expect(() => languageConfigOf(resolution), name).not.toThrow();
+			await expect(
+				loadLSPConfig(fx.projectDir, fx.home),
+				name,
+			).resolves.toBeDefined();
+		}
+	});
+
+	it("reports an object-valued toString and valueOf as unknown settings", async () => {
+		fx.writeProject({
+			languages: { typescript: { toString: {}, valueOf: { a: 1 } } },
+		});
+		await loadLSPConfig(fx.projectDir, fx.home);
+		for (const name of ["toString", "valueOf"])
+			expect(
+				fx.notified.some((m) =>
+					m.includes(`languages.typescript.${name} is not a known setting`),
+				),
+				name,
+			).toBe(true);
+	});
+});
+
+describe("languages — records name the file that holds the mistake (#195 review F2)", () => {
+	// Recurrence: a dropped key has no provenance leaf, so its record carried
+	// no tier and `reportPiLensConfigRecords` routed it to both the global and
+	// the project config subsystem: one project mistake printed twice, once as
+	// `invalid global config <project file>`.
+	const resolutionAt = () =>
+		resolvePiLensConfig({
+			cwd: fx.projectDir,
+			homeDir: fx.home,
+			globalDir: fx.globalDir,
+			globalConfigPath: path.join(fx.globalDir, "config.json"),
+		});
+
+	it("attributes a dropped language key to the project file that wrote it", () => {
+		fx.writeProject({ languages: { "a/b": { lint: { enabled: false } } } });
+		const [record] = languageConfigOf(resolutionAt()).records;
+		expect(record?.tier).toBe("project");
+		expect(record?.file).toBe(path.join(fx.projectDir, ".pi-lens.json"));
+	});
+
+	it("attributes a mistake in the global file to it, beside a valid project file", () => {
+		fx.writeGlobal({ languages: { formatting: {}, "x~y": {} } });
+		fx.writeProject({ languages: { python: { lint: { enabled: false } } } });
+		const { records } = languageConfigOf(resolutionAt());
+		expect(records.length).toBeGreaterThan(0);
+		for (const record of records) {
+			expect(record.tier).toBe("global");
+			expect(path.basename(record.file)).toBe("config.json");
+		}
+	});
+
+	it("reports a project's unknown field once, as a project config notice", async () => {
+		fx.writeProject({
+			languages: { python: { formatting: { enabled: false } } },
+		});
+		await loadLSPConfig(fx.projectDir, fx.home);
+		const notices = fx.notified.filter((m) =>
+			m.includes("languages.python.formatting is not a known setting"),
+		);
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).not.toMatch(/invalid global config/i);
+	});
+});

@@ -51,6 +51,8 @@ import { getFormattersForFile } from "../../../clients/formatters.js";
 import {
 	getJstsLintPolicyForCwd,
 	getLinterPolicyForCwd,
+	LINT_RUNNER_NAMES,
+	projectLintChoice,
 } from "../../../clients/tool-policy.js";
 import { useLanguageConfigFixture } from "../../support/language-config-fixture.js";
 
@@ -682,6 +684,34 @@ describe("languages.<id>.lint — effective_config", () => {
 		expect(eslint?.reason).toBe("not-configured-for-language");
 		expect(eslint?.decidedBy?.tier).toBe("global");
 	});
+
+	// docs/languages.md "What counts as the project choosing": a lint area
+	// names the tool and the file that shows it; a format area names the tool
+	// only (#195 review F5, a stated residual).
+	it("names the project's tool and the file that shows it for a lint area, the tool only for format", async () => {
+		writeGlobal({
+			languages: {
+				typescript: {
+					lint: { tools: ["oxlint"] },
+					format: { formatter: "biome" },
+				},
+			},
+		});
+		writeFile("eslint.config.js", "export default [];\n");
+		writeFile(".prettierrc", "{}\n");
+		const file = writeFile("a.ts", "export {};\n");
+		const view = (await effectiveConfig({
+			cwd: fx.projectDir,
+			homeDir: fx.home,
+			redact: true,
+			file,
+		})) as EffectiveConfigView;
+		const yieldsTo = (view.file as EffectiveFileView).languagePolicy?.yieldsTo;
+		expect(yieldsTo?.lint?.tool).toBe("eslint");
+		expect(path.basename(yieldsTo?.lint?.file ?? "")).toBe("eslint.config.js");
+		expect(yieldsTo?.format?.tool).toBe("prettier");
+		expect(yieldsTo?.format?.file).toBeUndefined();
+	});
 });
 
 describe("languages.<id> apply — a project's own tool config (#5840)", () => {
@@ -753,6 +783,87 @@ describe("languages.<id> apply — a project's own tool config (#5840)", () => {
 		writeFile("build.gradle.kts", "spotless { kotlin { ktlint() } }\n");
 		expect(lintAt(writeFile("A.kt", "fun a() {}\n"))).toBeUndefined();
 	});
+
+	it("steps aside for a vale the project chose through .vale.ini", () => {
+		registerRunnerId("markdownlint");
+		writeGlobal({
+			languages: { markdown: { lint: { tools: ["markdownlint"] } } },
+		});
+		writeFile(".vale.ini", "StylesPath = styles\n");
+		expect(lintAt(writeFile("a.md", "# a\n"))).toBeUndefined();
+	});
+
+	// Recurrence (#195 review B8): `projectLintChoice` read a hand-kept
+	// runner-to-config map, and ktlint and vale were missing from it, so a
+	// global `unconfigured` choice overrode a project that had chosen them. The
+	// table below is the test's own: each runner with a config convention, a
+	// file the runner lints, and the config that shows the project chose it. A
+	// runner added to `LINT_RUNNER_NAMES` owes a row or a stated exemption.
+	const PROJECT_CONFIGS: Record<string, [file: string, config: string]> = {
+		eslint: ["a.ts", "eslint.config.js"],
+		oxlint: ["a.ts", ".oxlintrc.json"],
+		"biome-check-json": ["a.ts", "biome.json"],
+		"ruff-lint": ["a.py", "ruff.toml"],
+		mypy: ["a.py", "mypy.ini"],
+		stylelint: ["a.css", ".stylelintrc.json"],
+		sqlfluff: ["a.sql", ".sqlfluff"],
+		rubocop: ["a.rb", ".rubocop.yml"],
+		yamllint: ["a.yaml", ".yamllint"],
+		markdownlint: ["a.md", ".markdownlint.json"],
+		vale: ["a.md", ".vale.ini"],
+		"golangci-lint": ["a.go", ".golangci.yml"],
+		phpstan: ["a.php", "phpstan.neon"],
+		taplo: ["a.toml", "taplo.toml"],
+		shellcheck: ["a.sh", ".shellcheckrc"],
+		tflint: ["a.tf", ".tflint.hcl"],
+		psscriptanalyzer: ["a.ps1", "PSScriptAnalyzerSettings.psd1"],
+		detekt: ["A.kt", "detekt.yml"],
+		ktlint: ["A.kt", "build.gradle.kts"],
+	};
+	/** Runners whose tool has no config file or marker a project could carry. */
+	const NO_PROJECT_CONFIG = new Set([
+		"actionlint",
+		"htmlhint",
+		"hadolint",
+		"helm-lint",
+		"rust-clippy",
+		"fish-indent",
+		"terragrunt",
+		"credo",
+		"cpp-check",
+		"dart-analyze",
+		"gleam-check",
+		"prisma-validate",
+		"swiftlint",
+	]);
+
+	it("classifies every selectable linter, so a new one owes a row or an exemption", () => {
+		const classified = new Set([
+			...Object.keys(PROJECT_CONFIGS),
+			...NO_PROJECT_CONFIG,
+		]);
+		expect([...LINT_RUNNER_NAMES].filter((id) => !classified.has(id))).toEqual(
+			[],
+		);
+		expect(
+			[...classified].filter((id) => !LINT_RUNNER_NAMES.includes(id as never)),
+		).toEqual([]);
+	});
+
+	it.each(Object.entries(PROJECT_CONFIGS))(
+		"reads the project's choice of %s from its own config",
+		(runner, [file, config]) => {
+			const dir = path.join(fx.home, `choice-`);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				path.join(dir, config),
+				runner === "ktlint" ? "spotless { kotlin { ktlint() } }\n" : "x = 1\n",
+			);
+			const target = path.join(dir, file);
+			fs.writeFileSync(target, "x\n");
+			expect(projectLintChoice(target)?.tool).toBe(runner);
+		},
+	);
 
 	it("drops an apply value it does not know, with a record, and uses the default", () => {
 		writeGlobal({

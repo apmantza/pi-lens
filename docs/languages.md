@@ -184,6 +184,10 @@ and extensionless scripts.
 pi-lens checks patterns before the language, so a `files` match wins over
 the file's extension.
 
+When patterns of two entries match one file, the entry from the config file
+nearest the edited file wins (a project over `~/.pi-lens/config.json`). Two
+entries in one config file win in the order the file lists them.
+
 ## The `lsp` setting
 
 `lsp` chooses the primary language server for the language.
@@ -231,8 +235,8 @@ id. Your own `lsp.servers` entries use the id you gave them.
 - A listed linter runs even when the project's config files would pick
   another one.
 - A listed linter also runs when the file's primary language server already
-  covers it. For example, shuck covers ShellCheck, so pi-lens normally skips
-  ShellCheck for zsh files. Listing `shellcheck` turns it back on.
+  covers it. For example, the TOML language server covers taplo, so pi-lens
+  normally skips taplo for TOML files. Listing `taplo` turns it back on.
 - With `fallback`, pi-lens tries the linters in your order. If the first one
   is not installed, it tries the next.
 - If you list more than one tool and leave out `mode`, pi-lens runs them all
@@ -407,7 +411,9 @@ pi-lens looks for these files from the edited file's folder up to your
 home folder, the same way it finds them for its usual choice. Other project
 files, such as `go.mod` or `package.json` without a tool config, do not
 count. `effective_config` lists each area that stepped aside under
-`yieldsTo`, with the tool the project chose and the file that shows it.
+`yieldsTo`, with the tool the project chose. It adds the file that shows the
+choice for a `lint` or `lsp` area. A `format` area names the tool only, and so
+does a ktlint chosen through Gradle.
 
 ## Checking what applies to a file
 
