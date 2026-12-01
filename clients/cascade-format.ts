@@ -14,6 +14,10 @@ import {
 import { detectFileRole } from "./file-role.js";
 import { displayedMessage } from "./finding-identity.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import {
+	createGenerationMap,
+	type GenerationHandle,
+} from "./generation-guard.js";
 import { logLatency } from "./latency-logger.js";
 import { formatCacheAgeLabel } from "./finding-delivery-gate.js";
 import {
@@ -772,10 +776,30 @@ export function forgetCascadePendingNeighbor(
 // #5804: the sources that reached a verdict on each file's last write. A
 // note lives until that file's next write is recorded. Bounded like the
 // record: an evicted note reads as "no answer", which keeps the file's errors.
-const answeredWrites = new BoundedFifoMap<
-	string,
-	{ sources: readonly string[] }
->(MAX_PENDING_NEIGHBORS);
+const answeredWrites = new BoundedFifoMap<string, readonly string[]>(
+	MAX_PENDING_NEIGHBORS,
+);
+
+// #5834: the latest write of a file owns that file's verdict. Each write
+// bumps its file's stamp and holds a handle captured after the bump; an
+// analysis that finishes after a newer write, a session reset or an eviction
+// finds its handle stale and its verdict is dropped, with a ledger row. Both
+// drops fail closed: a kept note or blocker is re-checked by the next write.
+const latestWrites = createGenerationMap("cascade-latest-write", {
+	maxKeys: MAX_PENDING_NEIGHBORS,
+});
+
+/** The claim one write holds on its file's verdict, from {@link noteCascadeWrite}. */
+export interface CascadeWrite {
+	/**
+	 * Fences a verdict write of this write's analysis: it runs only while no
+	 * later write of the file, session reset or eviction has detached the
+	 * claim, and a drop is recorded once per subject (#1754).
+	 */
+	readonly handle: GenerationHandle;
+	/** Notes the sources that answered this write, unless its claim is stale. */
+	answer(sources: readonly string[]): void;
+}
 
 /**
  * #5804: note a write of `filePath` with the sources that reached a verdict
@@ -789,21 +813,31 @@ const answeredWrites = new BoundedFifoMap<
  * agent_settled drain (deferred format and autofix) notes none for each file
  * it rewrites (#5812 r5). A server-initiated workspace edit, the turn-end
  * warnings fix and a co-process bridge write still do not. Consumed by
- * {@link settleCascadePendingAfterWrite}. The returned publisher completes
- * only this write; a later write or session reset detaches its answer slot.
+ * {@link settleCascadePendingAfterWrite}.
+ *
+ * #5834: the returned claim belongs to this write alone. A later write of the
+ * file, a session reset or an eviction detaches it, so an older analysis that
+ * finishes late cannot restore an answer, or retire a blocker, for bytes it
+ * never read.
  */
 export function noteCascadeWrite(
 	filePath: string,
 	verdictSourceIds: readonly string[],
-): (sources: readonly string[]) => void {
+): CascadeWrite {
 	const key = normalizeMapKey(filePath);
-	const slot = { sources: [...verdictSourceIds] as readonly string[] };
+	latestWrites.bump(key);
+	const handle = latestWrites.capture(key);
 	answeredWrites.delete(key);
-	answeredWrites.set(key, slot);
-	// #5834: a later write, eviction or session reset detaches this slot.
-	// Its publisher can finish without restoring an answer for newer bytes.
-	return (sources) => {
-		slot.sources = [...sources];
+	if (verdictSourceIds.length > 0)
+		answeredWrites.set(key, [...verdictSourceIds]);
+	return {
+		handle,
+		answer(sources) {
+			handle.guardedWrite("answer-note", () => {
+				answeredWrites.delete(key);
+				if (sources.length > 0) answeredWrites.set(key, [...sources]);
+			});
+		},
 	};
 }
 
@@ -830,7 +864,7 @@ export function settleCascadePendingAfterWrite(
 	at: number,
 ): boolean {
 	const key = normalizeMapKey(filePath);
-	const covered = answeredWrites.get(key)?.sources ?? [];
+	const covered = answeredWrites.get(key) ?? [];
 	forgetCascadePendingNeighbor(filePath, undefined, covered);
 	const entry = pendingNeighbors.get(key);
 	if (!entry)
@@ -875,4 +909,5 @@ export function getCascadePendingNeighborCount(): number {
 export function resetCascadePendingNeighbors(): void {
 	pendingNeighbors.clear();
 	answeredWrites.clear();
+	latestWrites.clear();
 }

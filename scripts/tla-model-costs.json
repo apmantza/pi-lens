@@ -16,7 +16,7 @@
 		"local-5733 (formal/instance-reaper: PosixDescendantHeld, PosixDescendantConfirm and PosixDescendantCrash, TLC 1.7.4 local runs)",
 		"local-5727 (formal/blocker-pending: CarryByServer and MutCarryByServer measured by check-tla-models.mjs in a full local pool)",
 		"local-5782-r3 (formal/adopted-root-trust: ManagerAsBuilt and the three ManagerPreFix configs, TLC 1.7.4 local runs)",
-		"local-5834 (formal/cascade-delivery/late-write-answer-tlc.txt; measured TLC seconds and states)"
+		"local-5834 (formal/cascade-delivery: LateWriteAnswer and MutLateWriteAnswer, TLC 2.19 local runs)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {

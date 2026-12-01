@@ -191,16 +191,26 @@ describe("the cascade's pending neighbour-error record (#4487)", () => {
 		"keeps an error after %s detaches the answering write",
 		(replacement) => {
 			const file = "/repo/late.ts";
-			const answer = noteCascadeWrite(file, []);
+			const older = noteCascadeWrite(file, []);
 			if (replacement === "reset") resetCascadePendingNeighbors();
 			else if (replacement === "write") noteCascadeWrite(file, []);
 			else
 				for (let i = 0; i < 256; i++)
 					noteCascadeWrite(`/repo/other${i}.ts`, []);
 			recordDeliveredCascadeNeighbor(file, [error(file)], 1, 1000);
-			answer(["lsp"]);
+			older.answer(["lsp"]);
 			expect(settleCascadePendingAfterWrite(file, 2000)).toBe(false);
 			expect(paths()).toEqual([file]);
+			// The drop is observable (#1754): one ledger row names the store.
+			expect(
+				getDegradationSummary()
+					.filter((group) => group.kind === "generation-guard-stale-write")
+					.flatMap((group) => group.latestReasons.map((r) => r.subject)),
+			).toEqual([
+				expect.stringMatching(
+					/^cascade-latest-write\[.*late\.ts\]:answer-note$/,
+				),
+			]);
 		},
 	);
 
@@ -209,8 +219,8 @@ describe("the cascade's pending neighbour-error record (#4487)", () => {
 		recordDeliveredCascadeNeighbor(file, [error(file)], 1, 1000);
 		const older = noteCascadeWrite(file, []);
 		const current = noteCascadeWrite(file, []);
-		current(["lsp"]);
-		older([]);
+		current.answer(["lsp"]);
+		older.answer([]);
 		expect(settleCascadePendingAfterWrite(file, 2000)).toBe(true);
 		expect(paths()).toEqual([]);
 	});

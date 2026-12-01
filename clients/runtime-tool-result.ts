@@ -145,7 +145,7 @@ import type {
 	RuntimeCoordinator,
 } from "./runtime-coordinator.js";
 import { EXPANSION_LIMIT_LINES } from "./read-expansion.js";
-import { noteCascadeWrite } from "./cascade-format.js";
+import { type CascadeWrite, noteCascadeWrite } from "./cascade-format.js";
 import { resyncGitGuardAfterRetire, syncGitGuardRecord } from "./git-guard.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
@@ -1513,7 +1513,8 @@ function publishInlineVerdict(args: {
 	cacheManager: CacheManager;
 	filePath: string;
 	result: PipelineResult;
-	noteCascadeVerdict: (sources: readonly string[]) => void;
+	/** #5834: this analysis's write claim; a newer write of the file detaches it. */
+	cascadeWrite: CascadeWrite;
 	writeSession: LineageHandle;
 	writeIndex: number;
 	writeOrderTurn: number;
@@ -1530,7 +1531,7 @@ function publishInlineVerdict(args: {
 		cacheManager,
 		filePath,
 		result,
-		noteCascadeVerdict,
+		cascadeWrite,
 		writeSession,
 		writeIndex,
 		writeOrderTurn,
@@ -1579,22 +1580,29 @@ function publishInlineVerdict(args: {
 		// Optional: a runtime double without the accessor never retires.
 		const hadOwnBlocker = runtime.hasInlineBlocker?.(filePath) ?? false;
 		inlineVerdictApplied =
-			writeSession.guardedWrite(filePath, () =>
-				runtime.clearInlineBlockers(
-					filePath,
-					result.writeIndex ?? writeIndex,
-					result.orderTurn ?? writeOrderTurn,
-					// #4137 round 3: a run without authorship does not retire a
-					// record about the very bytes it read. The already-analysed latch
-					// is a cost rule, not the record's guard.
-					// #4484: and no run retires a record while its own observation
-					// still holds a blocker.
-					{
-						authored,
-						sha256: result.inlineBlockerFileContent?.sha256,
-						blocking: result.currentBlockerCount ?? 0,
-					},
-				),
+			writeSession.guardedWrite(
+				filePath,
+				// #5834: a newer write of the file (one pi aborted before it
+				// analysed, which draws no write order) outdates this run's clean
+				// verdict, so it retires nothing; the file keeps its blocker.
+				() =>
+					cascadeWrite.handle.guardedWrite("inline-blocker-clear", () =>
+						runtime.clearInlineBlockers(
+							filePath,
+							result.writeIndex ?? writeIndex,
+							result.orderTurn ?? writeOrderTurn,
+							// #4137 round 3: a run without authorship does not retire a
+							// record about the very bytes it read. The already-analysed
+							// latch is a cost rule, not the record's guard.
+							// #4484: and no run retires a record while its own observation
+							// still holds a blocker.
+							{
+								authored,
+								sha256: result.inlineBlockerFileContent?.sha256,
+								blocking: result.currentBlockerCount ?? 0,
+							},
+						),
+					) ?? false,
 			) ?? false;
 		// An errored run reached no observation, whatever it cleared.
 		ownBlockerRetired =
@@ -1610,7 +1618,8 @@ function publishInlineVerdict(args: {
 		// #5804: an applied run a language server answered for reports whatever
 		// error the file still holds, so it speaks for the file's pending
 		// cascade errors; a run it did not answer for speaks for none.
-		if (inlineVerdictApplied) noteCascadeVerdict(result.verdictSourceIds ?? []);
+		if (inlineVerdictApplied)
+			cascadeWrite.answer(result.verdictSourceIds ?? []);
 		// #5020: this write's clean verdict on `filePath` also speaks for the rows
 		// OTHER files' records hold against it. A chart-wide runner reports
 		// `other-b.yaml` while `deploy-a.yaml` is written, so the row sits in
@@ -1765,7 +1774,7 @@ async function dispatchPipelineAnalysis(args: {
 	| {
 			crashed: false;
 			result: PipelineResult;
-			noteCascadeVerdict: (sources: readonly string[]) => void;
+			cascadeWrite: CascadeWrite;
 	  }
 	| {
 			crashed: true;
@@ -1821,7 +1830,7 @@ async function dispatchPipelineAnalysis(args: {
 	// #5804: the write has no verdict until a run publishes one a language
 	// server answered for, so a crash, timeout or abort leaves the file's
 	// pending cascade errors standing at turn end.
-	const noteCascadeVerdict = noteCascadeWrite(filePath, []);
+	const cascadeWrite = noteCascadeWrite(filePath, []);
 	const pipelinePromise = runPipeline(
 		{
 			signal: deps.signal,
@@ -2172,7 +2181,7 @@ async function dispatchPipelineAnalysis(args: {
 		sessionGeneration.guardedWrite(filePath, () => true) === true
 	) {
 		publishInlineVerdict({
-			noteCascadeVerdict,
+			cascadeWrite,
 			runtime,
 			cacheManager: deps.cacheManager,
 			filePath,
@@ -2211,7 +2220,7 @@ async function dispatchPipelineAnalysis(args: {
 		}
 	}
 
-	return { crashed: false, result, noteCascadeVerdict };
+	return { crashed: false, result, cascadeWrite };
 }
 
 /**
@@ -4335,7 +4344,7 @@ export async function handleToolResult(
 					// authorship evidence (the claim above runs with `authored: true`).
 					if (observedDispatchOutcome) {
 						publishInlineVerdict({
-							noteCascadeVerdict: observedDispatchOutcome.noteCascadeVerdict,
+							cascadeWrite: observedDispatchOutcome.cascadeWrite,
 							runtime,
 							cacheManager,
 							filePath: observedPath,
@@ -5096,7 +5105,7 @@ export async function handleToolResult(
 	});
 
 	publishInlineVerdict({
-		noteCascadeVerdict: dispatchOutcome.noteCascadeVerdict,
+		cascadeWrite: dispatchOutcome.cascadeWrite,
 		runtime,
 		cacheManager,
 		filePath,

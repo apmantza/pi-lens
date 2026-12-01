@@ -4220,4 +4220,42 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 			forgetCascadePendingNeighbor(neighbour);
 		}
 	}, 120_000);
+	// #5834 sibling (same mechanism, the inline-blocker store): an older
+	// analysis that finishes clean after a newer write was aborted before its
+	// own analysis cleared the file's blocker, and the commit gate opened with
+	// BAD_CALL on disk.
+	it("#5834 keeps a file's blocker when an older clean verdict lands after an aborted write", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("late-abort-own", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD);
+		await s.endTurn();
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.mode = "hold";
+		let inFlight: Promise<void> | undefined;
+		const holding = new Promise<void>((resolve) => {
+			boundary.lsp.onHold = resolve;
+		});
+		try {
+			inFlight = s.writeOther(
+				NEIGHBOUR,
+				NEIGHBOUR_FIXED + "export const e = 5;\n",
+			);
+			await holding;
+			const aborted = new AbortController();
+			aborted.abort();
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD, aborted.signal);
+			boundary.lsp.mode = "answer";
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+			await settlePendingRunnerFindingsForTests();
+			await s.endTurn();
+			expect(await s.commitBlocked()).toBe(true);
+		} finally {
+			boundary.lsp.mode = "answer";
+			boundary.lsp.onHold = undefined;
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+		}
+	}, 120_000);
 });

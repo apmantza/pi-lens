@@ -1,6 +1,9 @@
 -------------------------- MODULE LateWriteAnswer --------------------------
-(* #5834: dispatch captures a write's answer slot before awaiting. A newer
-   write may reset it without dispatching (an aborted bootstrap wait). *)
+(* #5834: a write's dispatch captures its claim on the file's verdict
+   (`latestWrites`, clients/cascade-format.ts) before awaiting; a newer write
+   detaches it, also when that write never dispatches (an aborted bootstrap
+   wait). An answer is recorded against its own write, so a detached one
+   changes nothing the settle reads. *)
 EXTENDS Naturals, FiniteSets
 CONSTANT SlotOwnership
 VARIABLES current, started, completed, answers, pending, latestAnswered
@@ -29,6 +32,9 @@ Settle == /\ current > 0
 Next == Write \/ (\E w \in 1..2: Answer(w)) \/ Settle
 Spec == Init /\ [][Next]_vars
 NoLateAnswerRetires == ~pending => latestAnswered
+\* The latest write's answer, once it completes, is stored: a model whose
+\* Answer never stores passes NoLateAnswerRetires and would never retire.
+LatestAnswerStored == latestAnswered => answers[current]
 TypeOK == /\ current \in 0..2
           /\ started \subseteq 1..2
           /\ completed \subseteq started
