@@ -23,11 +23,12 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
+	PolicySkipReason,
 } from "../types.js";
-import { faultResult, faultSkip } from "../types.js";
+import { faultResult, faultSkip, skipped } from "../types.js";
 
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -271,25 +272,28 @@ export async function resolveBiomeFixKinds(
 	return resolved;
 }
 
+// Defer to ESLint/oxlint if the project has explicitly configured one — biome
+// runs as the default linter only when no alternative is present. `run()` and
+// `policySkip` (the one predicate `effective_config` asks, #5830) both end
+// here; which of the two linter-config rules should hold is #5829's decision.
+function biomePolicySkip(cwd: string): PolicySkipReason | undefined {
+	const policy = getJstsLintPolicyForCwd(cwd);
+	return !policy.hasBiomeConfig && policy.hasExplicitNonBiomeLinter
+		? "configured-non-biome-linter"
+		: undefined;
+}
+
 const biomeCheckJsonRunner: RunnerDefinition = {
 	id: "biome-check-json",
 	appliesTo: ["jsts"],
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
+	policySkip: (ctx) =>
+		biomePolicySkip(resolveToolCwd("runner", "biome", ctx.filePath, ctx).cwd),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "biome");
-		const policy = getJstsLintPolicyForCwd(cwd);
-
-		// Defer to ESLint/oxlint if the project has explicitly configured one —
-		// biome runs as the default linter only when no alternative is present.
-		if (!policy.hasBiomeConfig && policy.hasExplicitNonBiomeLinter) {
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				skipReason: "configured-non-biome-linter",
-			};
-		}
+		const policySkip = biomePolicySkip(cwd);
+		if (policySkip) return skipped(policySkip);
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "biome");
 		if (!cmd) {
