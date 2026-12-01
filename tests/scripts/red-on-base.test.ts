@@ -41,6 +41,11 @@ type Scenario = {
 	// Every test reds unless `git ls-files` lists the tree's files (a governance
 	// test that reads Git state).
 	needsGitIndex?: boolean;
+	// Every test reds and leaves `TMPDIR/leftover` behind (a change that leaks
+	// scratch), or reds only when `TMPDIR/leftover` already exists (a test that
+	// asserts an empty scratch dir).
+	leaksTmp?: boolean;
+	needsEmptyTmp?: boolean;
 };
 type Repo = ReturnType<typeof makeRepo>;
 
@@ -627,6 +632,33 @@ describe("red-on-base hygiene pins", () => {
 		expect(homeOf("test", false)).toBe(homeOf("build", false));
 		expect(homeOf("test", true)).toBe(homeOf("build", true));
 		expect(homeOf("test", false)).not.toBe(homeOf("test", true));
+		// #5884: tmp splits per side too, not only home.
+		const tmpOf = (phase: string, onBase: boolean) =>
+			log.find((e) => e.phase === phase && (e.cwd !== repo.root) === onBase)
+				?.tmp;
+		expect(tmpOf("test", false)).toBe(tmpOf("build", false));
+		expect(tmpOf("test", true)).toBe(tmpOf("build", true));
+		expect(tmpOf("test", false)).not.toBe(tmpOf("test", true));
+	});
+});
+
+describe("red-on-base per-side TMPDIR (#5884)", () => {
+	// Recurrence: red-on-base split home and data per side but shared one
+	// TMPDIR, so a change that leaked a file there reddened the base run too and
+	// the verdict read RED-ON-BASE (exit 0) for a regression the change caused.
+	it("a file HEAD leaves in its TMPDIR does not red the base run: CAUSED-BY-CHANGE, exit 1", () => {
+		const tests = file(pass("scratch is empty"));
+		const repo = makeRepo(
+			{ files: { [A]: tests }, needsEmptyTmp: true },
+			{ files: { [A]: tests }, needsEmptyTmp: true, leaksTmp: true },
+		);
+		const result = run(repo, [A, "--base", "HEAD~1"]);
+		expect(result.stdout).toContain(
+			["CAUSED-BY-CHANGE ", A, "> scratch is empty"].join(" "),
+		);
+		expect(verdictLine(result.stdout)).toBe("VERDICT: CAUSED-BY-CHANGE");
+		expect(result.status).toBe(1);
+		expectCleanedUp(repo);
 	});
 });
 
