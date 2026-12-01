@@ -2110,7 +2110,16 @@ function activateExtension(hostPi: ExtensionAPI) {
 			if (trulyMissing.length > 0) {
 				lines.push("", `❌ Missing (${trulyMissing.length}):`);
 				for (const tool of trulyMissing) {
-					lines.push(`  ✗ ${tool.name} (${tool.strategy})`);
+					// The same-session install-failure reason, when the attempt
+					// recorded one, bounded for the TUI line (#5827).
+					const reason = tool.reason
+						? ` — ${
+								tool.reason.length > 200
+									? `${tool.reason.slice(0, 197)}…`
+									: tool.reason
+							}`
+						: "";
+					lines.push(`  ✗ ${tool.name} (${tool.strategy})${reason}`);
 				}
 				lines.push(
 					"",
