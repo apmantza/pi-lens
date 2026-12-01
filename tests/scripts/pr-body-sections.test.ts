@@ -157,6 +157,12 @@ const TEMPLATE_TESTS =
 	/### Tests\n\n([^\n]+)/.exec(
 		readFileSync(".github/PULL_REQUEST_TEMPLATE.md", "utf8"),
 	)?.[1] ?? "";
+// The template's own Notes bullet, the line the scaffold writes for Notes for
+// the reviewer: the lint reads it as no content until a fixer replaces it.
+const TEMPLATE_NOTES =
+	/## Notes for the reviewer\n\n([^\n]+)/.exec(
+		readFileSync(".github/PULL_REQUEST_TEMPLATE.md", "utf8"),
+	)?.[1] ?? "";
 const TESTS_FILLED = "Control: tests/a.test.ts: no test in this fixture.";
 const OBS_FILLED = "none: the diff adds a constant and no failure path.";
 const SWEEP_MARKER =
@@ -169,10 +175,7 @@ function fillJudgement(body: string, closes: string) {
 			/^<fill: at most three sentences[^\n]*$/m,
 			`The scaffold fills the sections.\n\n${closes}`,
 		)
-		.replace(
-			/^- <fill: decisions and risks[^\n]*$/m,
-			"- The generator never decides a judgement line.",
-		)
+		.replace(TEMPLATE_NOTES, "- The generator never decides a judgement line.")
 		.replace(/^### Mutations\n\n<fill:[^\n]*\n\n/m, "")
 		.replace(SWEEP_MARKER, () => SWEEP_FILLED[at++])
 		.replace(/^<fill: name a record literal[^\n]*$/m, OBS_FILLED)
@@ -846,8 +849,25 @@ describe("docs-only defaults", () => {
 				/^<fill: at most three[^\n]*$/m,
 				"A docs change.\n\nCloses #5861",
 			)
-			.replace(/^- <fill: decisions[^\n]*$/m, "- Docs only.");
+			.replace(TEMPLATE_NOTES, "- Docs only.");
 		expect(lint(filled, files, "docs: x (#5861)").errors).toEqual([]);
+	});
+
+	// Recurrence (Greptile P2 on #5869, PRRT_kwDORt8rec69-3iW): the Notes stub
+	// was a `<fill>` bullet, which the lint counts as content, so a docs-only
+	// body with only its Summary written linted clean. The stub is the
+	// template's own bullet, which the lint reads as no content.
+	it("refuses a docs-only body whose Notes stub is left", () => {
+		const { body } = scaffold(files, { flags: ["--docs", "--fold-none"] });
+		const summaryOnly = body.replace(
+			/^<fill: at most three[^\n]*$/m,
+			"A docs change.\n\nCloses #5861",
+		);
+		expect(
+			lint(summaryOnly, files, "docs: x (#5861)").errors.join("\n"),
+		).toContain(
+			'has no content before the next heading "## Notes for the reviewer"',
+		);
 	});
 
 	// Recurrence: pr-create.sh's `--docs` pre-fill trusted the flag, so a

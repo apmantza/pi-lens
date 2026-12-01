@@ -25,10 +25,12 @@
  *   Class sweep     `none:` and its Alignment line for a `--docs` PR
  *
  * Every judgement stays a `<fill: ...>` marker that the body lint refuses
- * or `pr-create.sh` can grep for: Summary, Notes for the reviewer, each fold
- * decision, the class-sweep shape, search and verdict, the Alignment line,
- * the Observability answer for runtime code and the mutation rows. The linter
- * is the only judge. Nothing here relaxes it.
+ * or `pr-create.sh` can grep for: Summary, each fold decision, the class-sweep
+ * shape, search and verdict, the Alignment line, the Observability answer for
+ * runtime code and the mutation rows. Notes for the reviewer and Tests are the
+ * template's own paragraphs instead, because a `<fill>` line counts as content
+ * to the lint and an unchanged template line does not. The linter is the only
+ * judge. Nothing here relaxes it.
  *
  * It fails closed. An unreadable base, an empty diff, a `--docs` run over a
  * code diff, an unreadable fold file and a fold line it cannot parse each exit
@@ -364,15 +366,15 @@ function renderObservability(files) {
 		: NO_RECORD;
 }
 
-// The paragraph under `### Tests` in the template, the line the lint reads as
-// a placeholder. Read from the file the lint reads, so the two cannot drift.
-function templateTestsParagraph() {
-	const match = /^### Tests\r?\n\r?\n([^\r\n]+)/m.exec(
+// The first paragraph line under a template heading, the line the lint reads
+// as a placeholder. Read from the file the lint reads, so the two cannot drift.
+function templateParagraph(heading) {
+	const match = new RegExp(`^${heading}\\r?\\n\\r?\\n([^\\r\\n]+)`, "m").exec(
 		readFileSync(TEMPLATE_FILE, "utf8"),
 	);
 	if (!match)
 		throw new UsageError(
-			"cannot read the Tests paragraph of .github/PULL_REQUEST_TEMPLATE.md",
+			`cannot read the paragraph under "${heading}" in .github/PULL_REQUEST_TEMPLATE.md`,
 		);
 	return match[1];
 }
@@ -387,6 +389,7 @@ function templateTestsParagraph() {
  *   runNames: string[],
  *   fold: ReturnType<typeof parseFoldCandidates> | "none" | null,
  *   testsStub: string,
+ *   notesStub: string,
  *   docs: boolean,
  * }} input
  * @returns {{ body: string, notes: string[] }}
@@ -398,12 +401,13 @@ export function buildSections({
 	runNames,
 	fold,
 	testsStub,
+	notesStub,
 	docs,
 }) {
 	const notes = [];
 	const out = [
 		"## Summary\n\n<fill: at most three sentences, then Closes #N or Refs #N with what remains>",
-		"## Notes for the reviewer\n\n- <fill: decisions and risks only, at most five bullets>",
+		`## Notes for the reviewer\n\n${notesStub}`,
 		`## Change outline\n\n${renderOutline(files)}`,
 		"## Proof and checks",
 	];
@@ -543,7 +547,9 @@ export function run(argv, io = {}) {
 			runs,
 			runNames: options.tests.map((path) => path.split(/[\\/]/).pop()),
 			fold,
-			testsStub: options.docs || runs.length ? "" : templateTestsParagraph(),
+			testsStub:
+				options.docs || runs.length ? "" : templateParagraph("### Tests"),
+			notesStub: templateParagraph("## Notes for the reviewer"),
 			docs: options.docs,
 		});
 		out(body);

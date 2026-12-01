@@ -33,6 +33,7 @@ export declare function buildSections(input: {
 	runNames: string[];
 	fold: FoldCandidate[] | "none" | null;
 	testsStub: string;
+	notesStub: string;
 	docs: boolean;
 }): { body: string; notes: string[] };
 export declare function run(
