@@ -276,11 +276,64 @@ function limitsOf(meta) {
 }
 
 /**
+ * What an `ok` report must state for `clean` to mean full coverage: every
+ * judged extent field present (the driver's ok path writes them all; only
+ * `dryRunTimeout` is absent when nothing timed out), every range evaluated
+ * unless it says it sampled, and at least one test run (#5870 F12). A missing
+ * field or a shortfall is a limit: `clean` needs positive proof, not the
+ * absence of a known gap.
+ */
+const OK_REQUIRED = [
+	...Object.keys(META_FIELDS).filter(
+		(field) => META_FIELDS[field] && field !== "dryRunTimeout",
+	),
+	"rangesTotal",
+	"rangesEvaluated",
+	"testsRun",
+];
+function okCoverageGaps(meta) {
+	const gaps = [];
+	const missing = OK_REQUIRED.filter((field) => meta[field] == null);
+	if (missing.length)
+		gaps.push({
+			label: `${missing.length} coverage field(s) missing from the report`,
+			items: missing,
+		});
+	const { rangesEvaluated: done, rangesTotal: total } = meta;
+	if (
+		meta.rangesSampled !== true &&
+		done != null &&
+		total != null &&
+		!(Number.isInteger(done) && done === total)
+	)
+		gaps.push({ label: `evaluated ${done} of ${total} ranges, unsampled` });
+	if (meta.testsRun != null) {
+		if (!Array.isArray(meta.testsRun))
+			gaps.push({ label: "unrecognized testsRun value" });
+		else if (meta.testsRun.length === 0) gaps.push({ label: "no test ran" });
+	}
+	return gaps;
+}
+
+/**
  * The `mutate` section from the driver's exit status and its report.
  * `driverStatus` is the driver's exit code; null means it was killed.
  */
 export function summarizeMutation(driverStatus, report) {
 	const meta = report?.piLensMutationDiff;
+	// A meta that is not a non-empty plain object describes no run (#5870 F12).
+	if (
+		meta &&
+		(typeof meta !== "object" ||
+			Array.isArray(meta) ||
+			Object.keys(meta).length === 0)
+	)
+		return {
+			status: "tool_failure",
+			reason:
+				"the mutation report's piLensMutationDiff is not a non-empty object",
+			survivors: [],
+		};
 	if (!meta)
 		return {
 			status: "tool_failure",
@@ -323,7 +376,11 @@ export function summarizeMutation(driverStatus, report) {
 			reason: `${classified.total} mutant(s) were evaluated but the dry run measured ${meta.measuredTotalMutants}, and the report carries no partial explanation`,
 			...common,
 		};
-	return { status: "ok", ...common };
+	return {
+		status: "ok",
+		...common,
+		limits: [...common.limits, ...okCoverageGaps(meta)],
+	};
 }
 
 /** Fold the halves into the exit code. A tool failure outranks a finding. */

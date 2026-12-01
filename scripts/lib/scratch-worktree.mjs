@@ -111,8 +111,15 @@ export function reapStaleRuns(cwd, prefix, treeName, tool) {
 	for (const entry of entries) {
 		if (!entry.startsWith(prefix)) continue;
 		const dir = join(SCRATCH_DIR_ROOT, entry);
-		if (ownerAlive(dir) === false)
-			removeWorktree(cwd, join(dir, treeName), tool);
+		if (ownerAlive(dir) !== false) continue;
+		const tree = join(dir, treeName);
+		// One stale tree this run cannot take down must not end the run: leave it
+		// for a later reap, its link and the shared install intact (#5870 F13).
+		try {
+			removeWorktree(cwd, tree, tool);
+		} catch (error) {
+			console.error(`${tool}: could not reap ${tree}: ${error.message}`);
+		}
 	}
 	sweepScratchDirs(SCRATCH_DIR_ROOT, prefix);
 	try {

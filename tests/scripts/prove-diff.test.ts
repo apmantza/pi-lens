@@ -70,7 +70,8 @@ const BASE: Record<string, string> = {
 		"\tfs.writeFileSync(process.env.PROVE_ARGV_OUT, JSON.stringify(argv));",
 		"if (spec.report) {",
 		'\tfs.mkdirSync("reports/mutation", { recursive: true });',
-		"\tconst meta = { ...spec.report.piLensMutationDiff, base: arg('--base'), headSha: arg('--head-sha') };",
+		"\t// `rawMeta` writes the meta as given, so a test can hand the tool a non-object.",
+		"\tconst meta = spec.rawMeta ? spec.report.piLensMutationDiff : { ...spec.report.piLensMutationDiff, base: arg('--base'), headSha: arg('--head-sha') };",
 		'\tfs.writeFileSync("reports/mutation/mutation.json", JSON.stringify({ ...spec.report, piLensMutationDiff: meta }));',
 		"\t// Outside the tree, so a test can see the report existed before a kill.",
 		'\tif (spec.hangMs) fs.writeFileSync(process.env.PROVE_MARKER, "report written");',
@@ -563,6 +564,13 @@ describe("prove-diff closes `clean` only from conclusive states (#5870 r5)", () 
 			{ testSelection: { dropped: "2" } },
 			"mutate unrecognized testSelection value",
 		],
+		// Positive proof on `ok` (#5870 F12): a null field records nothing either.
+		[
+			{ shardCount: null },
+			"mutate 1 coverage field(s) missing from the report",
+		],
+		[{ rangesEvaluated: "1" }, "mutate evaluated 1 of 1 ranges, unsampled"],
+		[{ testsRun: "tests/a.test.ts" }, "mutate unrecognized testsRun value"],
 	])("%j closes `not clean: %s`", (meta, caveat) => {
 		expect(closing(meta)).toEqual([caveat]);
 	});
@@ -1158,6 +1166,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			rangesSampled: false,
 			zeroMutants: null,
 			partial: null,
+			// Every extent field the driver's ok path writes (stryker-diff.mjs).
+			filesSkippedOverCap: [],
+			filesUncovered: [],
+			filesNoSourceMap: [],
+			testsExcluded: [],
+			shardCount: 1,
+			testSelection: { dropped: 0, overBudget: 0 },
 			...meta,
 		},
 	});
@@ -1333,6 +1348,124 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(result.stdout).toContain(
 			"prove-diff: exit 0 (not clean: mutate partial, mutate sampled 1 of 22 ranges)",
 		);
+	});
+
+	// Recurrence (#5870 verify r4, F12): `clean` was the absence of a known gap,
+	// so a report that said nothing about its coverage closed `clean`. It now
+	// needs positive proof: an object meta, every judged extent field present,
+	// every range evaluated unless sampled, and at least one test run.
+	it.each([
+		["{}", {}],
+		["[]", []],
+		["5", 5],
+		["true", true],
+	])(
+		"P1: a %s report meta is a tool failure, exit 1, never `clean`",
+		(_, meta) => {
+			const repo = makeRepo(
+				driver({
+					rawMeta: true,
+					report: {
+						...report([mutant("Killed", 3)]),
+						piLensMutationDiff: meta,
+					},
+				}),
+			);
+			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			expect(result.status).toBe(1);
+			expect(readReport(repo).mutate.status).toBe("tool_failure");
+			expect(result.stdout).toContain("prove-diff: exit 1 (tool failure)");
+		},
+	);
+
+	it.each([
+		[
+			"P2: every extent field deleted",
+			(meta: Record<string, unknown>) => {
+				for (const field of [
+					"filesSelected",
+					"testsRun",
+					"rangesTotal",
+					"rangesEvaluated",
+					"rangesSampled",
+					"filesSkippedOverCap",
+					"filesUncovered",
+					"filesNoSourceMap",
+					"filesNoMutableLines",
+					"testsExcluded",
+					"testSelection",
+					"shardCount",
+					"incremental",
+				])
+					delete meta[field];
+			},
+			"mutate 10 coverage field(s) missing from the report",
+		],
+		[
+			"P3: 1 of 22 ranges evaluated, unsampled",
+			(meta: Record<string, unknown>) => {
+				meta.rangesEvaluated = 1;
+				meta.rangesTotal = 22;
+			},
+			"mutate evaluated 1 of 22 ranges, unsampled",
+		],
+		[
+			"P4: no test ran",
+			(meta: Record<string, unknown>) => {
+				meta.testsRun = [];
+			},
+			"mutate no test ran",
+		],
+	])("%s: an ok mutate closes `not clean`", (_, edit, caveat) => {
+		const canned = report([mutant("Killed", 3)]);
+		edit(canned.piLensMutationDiff);
+		const repo = makeRepo(driver({ report: canned }));
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(result.status).toBe(0);
+		expect(readReport(repo).mutate.status).toBe("ok");
+		expect(result.stdout).not.toContain("(clean)");
+		expect(result.stdout).toContain(
+			`prove-diff: exit 0 (not clean: ${caveat})`,
+		);
+	});
+
+	it("P2: the missing fields are named, one by one", () => {
+		const canned = report([mutant("Killed", 3)]);
+		delete (canned.piLensMutationDiff as Record<string, unknown>).shardCount;
+		const repo = makeRepo(driver({ report: canned }));
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(readReport(repo).mutate.limits).toEqual([
+			{
+				label: "1 coverage field(s) missing from the report",
+				items: ["shardCount"],
+			},
+		]);
+		expect(result.stdout).toContain(
+			"  1 coverage field(s) missing from the report: shardCount",
+		);
+	});
+
+	// Recurrence (#5870 verify r4, F13): one stale tree whose link could not be
+	// unlinked threw out of the reap, so every later run ended as a tool failure.
+	it("P5: a stale tree the reap cannot unlink is logged and skipped; the run proceeds", () => {
+		const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
+		const stale = path.join(
+			repo.tmp,
+			"pi-lens-scratch",
+			"pi-lens-prove-diff-dead",
+		);
+		fs.mkdirSync(stale, { recursive: true });
+		// A pid no live process holds: the owner is dead, so the reap takes it.
+		fs.writeFileSync(path.join(stale, "owner.pid"), "2147483646");
+		// `tree` as a file: reading `tree/node_modules` fails with ENOTDIR, the
+		// same non-ENOENT refusal as an unwritable directory, under any uid.
+		fs.writeFileSync(path.join(stale, "tree"), "");
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(result.stderr).toContain(
+			`prove-diff: could not reap ${path.join(stale, "tree")}: ENOTDIR`,
+		);
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("prove-diff: exit 0 (clean)");
 	});
 
 	it("F4: a driver killed at the backstop is a tool failure naming the cause, even with a partial report on disk", () => {
