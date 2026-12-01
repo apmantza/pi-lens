@@ -1359,6 +1359,8 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		["[]", []],
 		// Non-empty, so only the array check refuses it, not the empty one.
 		["[1]", [1]],
+		// `Object.keys("ab")` is non-empty: only the type check refuses it.
+		['"ab"', "ab"],
 		["5", 5],
 		["true", true],
 	])(
