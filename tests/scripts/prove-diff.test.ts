@@ -114,6 +114,12 @@ const T = {
 		"tests/dynamic.test.ts",
 		'import { expect, it } from "vitest";\nit("loads the added module", async () => { const m = await import("../src/added.mjs"); expect(m.added()).toBe("added"); });\n',
 	],
+	// Red on the reverted tree (no added module), skipped at HEAD (it is there):
+	// no case passed at HEAD, so HEAD controls nothing.
+	skippedAtHead: [
+		"tests/skipped.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit.skipIf(existsSync("src/added.mjs"))("runs only without the added module", () => { expect(1).toBe(2); });\n',
+	],
 	// Writes its pid, optionally signals the tool under test (PROVE_DIFF_PID is
 	// its pid: see `run`), then waits PROVE_HANG_MS. The tool's own kill is what
 	// ends it, so no harness timer or poll is needed.
@@ -687,6 +693,16 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 			reason: expect.stringContaining("HEAD control"),
 		});
 		expectCleanedUp(repo);
+	});
+
+	it("a file that ran no case at HEAD controls nothing: `red_at_head`", () => {
+		const repo = makeRepo({ tests: [T.skippedAtHead] });
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(2);
+		expect(verdicts(repo)).toEqual({ "tests/skipped.test.ts": "red_at_head" });
+		expect(readReport(repo).revert.tests[0].detail).toContain(
+			"no case executed",
+		);
 	});
 
 	it("no `failed` file means no HEAD tree is cut", () => {
