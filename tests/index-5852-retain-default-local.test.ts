@@ -284,6 +284,33 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 			await handle.dispose();
 		}
 	}, 60_000);
+
+	it("writes one row per rule when a switch changes which rule decides", async () => {
+		// Recurrence prevented: one row per session would name the first rule
+		// for the rest of the session, so a reader joining cache rows to it
+		// would credit a local endpoint's retention to the Anthropic API.
+		const cwd = path.join(fixture.root, "switch-rule", "proj");
+		fs.mkdirSync(cwd, { recursive: true });
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd,
+			startupMode: "quick",
+			modelApi: "anthropic-messages",
+			responses: [0, 1, 2].map((index) => fauxAssistantMessage(`a${index}`)),
+		});
+		try {
+			await handle.prompt("first question");
+			await handle.prompt("second question");
+			await handle.switchModel({}, OPENAI, "http://127.0.0.1:8081/v1");
+			await handle.prompt("third question");
+			const rules = (await defaultRows(handle)).map(
+				(row) => (row.metadata as { rule?: string }).rule,
+			);
+			expect(rules).toEqual(["api", "local-endpoint"]);
+		} finally {
+			await handle.dispose();
+		}
+	}, 60_000);
 });
 
 describe("#5852 isLocalEndpoint admits known local hosts only", () => {

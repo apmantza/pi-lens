@@ -93,7 +93,6 @@ export function isLocalEndpoint(baseUrl: unknown): boolean {
 	if (host.startsWith("[") && host.endsWith("]")) {
 		if (host === "[::1]") return true;
 		const first = host.slice(1, -1).split(":")[0] ?? "";
-		if (!/^[0-9a-f]{1,4}$/.test(first)) return false;
 		const value = Number.parseInt(first, 16);
 		return (value & 0xfe00) === 0xfc00 || (value & 0xffc0) === 0xfe80;
 	}
