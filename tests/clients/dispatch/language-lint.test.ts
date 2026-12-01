@@ -784,6 +784,15 @@ describe("languages.<id> apply — a project's own tool config (#5840)", () => {
 		expect(lintAt(writeFile("A.kt", "fun a() {}\n"))).toBeUndefined();
 	});
 
+	it("steps aside for a ktlint the project chose through the ktlint Gradle plugin", () => {
+		writeGlobal({ languages: { kotlin: { lint: { tools: ["detekt"] } } } });
+		writeFile(
+			"build.gradle.kts",
+			'plugins { id("org.jlleitschuh.gradle.ktlint") version "12.1.0" }\n',
+		);
+		expect(lintAt(writeFile("A.kt", "fun a() {}\n"))).toBeUndefined();
+	});
+
 	it("steps aside for a vale the project chose through .vale.ini", () => {
 		registerRunnerId("markdownlint");
 		writeGlobal({
