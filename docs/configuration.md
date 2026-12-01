@@ -564,7 +564,9 @@ and one of three states:
 
 The MCP server also compares these digests on each call. When a file is added,
 removed or edited, it resets its cached session context, so the next call starts
-from the new configuration instead of the one read at the first call.
+from the new configuration instead of the one read at the first call. A file
+that stays unreadable, such as one over 1 MiB, keeps the same digest, so editing
+it does not reset the session.
 
 It reports **sources, never values**. Environment values never appear, a custom
 server's command line is cut to the binary itself, and every path is rewritten
