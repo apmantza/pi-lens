@@ -1,11 +1,9 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import {
-	getLinterPolicyForCwd,
 	markdownlintConfigArgs,
 	optionSafeTargetArg,
 } from "../../tool-policy.js";
@@ -123,14 +121,6 @@ const markdownlintRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "markdownlint");
-		const policy = getLinterPolicyForCwd(
-			ctx.filePath,
-			cwd,
-			ctx.configuredLint?.tools,
-		);
-		if (policy && !policy.preferredRunners.includes("markdownlint")) {
-			return skipped("not-preferred");
-		}
 		const cmd = await resolveToolCommandWithInstallFallback(
 			cwd,
 			"markdownlint",

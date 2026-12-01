@@ -1,10 +1,8 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { getLinterPolicyForCwd } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -73,14 +71,6 @@ const htmlhintRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "htmlhint");
-		const policy = getLinterPolicyForCwd(
-			ctx.filePath,
-			cwd,
-			ctx.configuredLint?.tools,
-		);
-		if (policy && !policy.preferredRunners.includes("htmlhint")) {
-			return skipped("not-preferred");
-		}
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "htmlhint");
 

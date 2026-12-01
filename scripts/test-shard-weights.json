@@ -363,7 +363,6 @@
 		"tests/clients/dispatch/runners/taplo.test.ts": 0.39,
 		"tests/clients/dispatch/runners/terraform-kotlin-runners.test.ts": 0.62,
 		"tests/clients/dispatch/runners/terragrunt.test.ts": 0.59,
-		"tests/clients/dispatch/runners/tflint-policy.test.ts": 0.27,
 		"tests/clients/dispatch/runners/tree-sitter-dispatch-behavior.test.ts": 3.28,
 		"tests/clients/dispatch/runners/tree-sitter-grammar-retirement.test.ts": 0.14,
 		"tests/clients/dispatch/runners/tree-sitter-python-rule-regressions.test.ts": 0.79,

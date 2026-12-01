@@ -9,7 +9,6 @@ import {
 } from "../../package-manager.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { getLinterPolicyForCwd } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -413,14 +412,6 @@ const phpstanRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "phpstan");
-		const policy = getLinterPolicyForCwd(
-			ctx.filePath,
-			cwd,
-			ctx.configuredLint?.tools,
-		);
-		if (policy && !policy.preferredRunners.includes("phpstan")) {
-			return skipped("not-preferred");
-		}
 
 		// Only run if phpstan config present — avoids noisy defaults on unconfigured projects
 		if (!phpstanRunner.requiresConfig?.(cwd)) {
