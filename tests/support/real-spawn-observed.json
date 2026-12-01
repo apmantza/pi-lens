@@ -330,6 +330,12 @@
       "execFile:getconf via tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts:161"
     ]
   },
+  "clients/lsp/created-module-classic-ts-live.test.ts": {
+    "reason": "#5835: which creation tsserver swallows, and what forgets the miss, exist only in a real typescript-language-server over a real tsserver; the case is opt-in (PI_LENS_INTEGRATION=1) and the static census names no spawn it reaches through the production LSP service.",
+    "routes": [
+      "spawn:typescript-language-server via tests/clients/lsp/created-module-classic-ts-live.test.ts:93"
+    ]
+  },
   "clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts:105), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

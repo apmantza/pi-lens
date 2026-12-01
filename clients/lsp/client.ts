@@ -86,6 +86,10 @@ import {
 	type LspServerRole,
 } from "./server-traits.js";
 import {
+	creationsReportedMissing,
+	missingModuleNames,
+} from "./swallowed-creation.js";
+import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
@@ -93,7 +97,7 @@ import {
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedSet } from "../bounded-cache.js";
+import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
@@ -1602,6 +1606,18 @@ export interface LSPClientState {
 	 * states; absent means every new path is announced as Created.
 	 */
 	readonly createdAnnounced?: BoundedSet<string>;
+	/**
+	 * #5835: on-disk Created paths not yet answered by a project reload. A path
+	 * leaves when the server reports it missing and the reload is sent, so each
+	 * creation costs at most one; a Deleted removes it. Optional for mock states.
+	 */
+	readonly unrefreshedCreations?: BoundedSet<string>;
+	/**
+	 * #5835: per path, the module names its last received publication reports
+	 * missing. Taken at receipt, not from the debounced store, which a resend
+	 * clears and a pending timer has not filled yet. Optional for mock states.
+	 */
+	readonly reportedMissingModules?: BoundedFifoMap<string, string[]>;
 }
 
 /** #2065: bound both the path count and UTF-16 heap represented by retained
@@ -3280,6 +3296,14 @@ export function setupIncomingHandlers(
 			// nor is an empty that lands in its finding's phase; refused here, it
 			// also leaves a pending finding's debounce timer running.
 			const newDiags = normalizeLspDiagnostics(params.diagnostics || []);
+			// #5835: a module reported missing may be one the server was told of.
+			const missing = missingModuleNames(newDiags);
+			if (missing.length === 0)
+				state.reportedMissingModules?.delete(normalizedPath);
+			else {
+				state.reportedMissingModules?.set(normalizedPath, missing);
+				refreshProjectForCreations(state);
+			}
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
 				(state.unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
@@ -5440,11 +5464,84 @@ function enqueueWatchedChange(
 	type: number,
 	onDisk = true,
 ): void {
-	if (type === FILE_CREATED && onDisk)
+	if (type === FILE_CREATED && onDisk) {
 		state.createdAnnounced?.add(normalizedPath);
-	else if (type === FILE_DELETED)
+		state.unrefreshedCreations?.add(normalizedPath);
+	} else if (type === FILE_DELETED) {
 		state.createdAnnounced?.delete(normalizedPath);
+		state.unrefreshedCreations?.delete(normalizedPath);
+	}
 	state.watchQueue.enqueue(uri, type);
+}
+
+/** The command only `typescript-language-server`-shaped servers advertise. */
+const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
+
+/** #5835: paths named in one `lsp_project_refresh` row. */
+const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
+
+/**
+ * #5835: send tsserver `reloadProjects` when the server reports a module
+ * missing that this client announced as Created (`swallowed-creation.ts`).
+ * Called where a creation reaches the server, so the reload precedes the next
+ * send of an importer; and on each publication that reports a missing module,
+ * for an importer the server first diagnoses afterwards.
+ *
+ * Not awaited: tsserver answers requests in order, so a later document send is
+ * read after the reload. The server republishes nothing by itself, so the
+ * cached answers that depend on the paths are refused once it answers.
+ */
+function refreshProjectForCreations(state: LSPClientState): void {
+	const pending = state.unrefreshedCreations;
+	const reported = state.reportedMissingModules;
+	if (!pending?.size || !reported?.size || !isClientAlive(state)) return;
+	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
+	const files = creationsReportedMissing(pending, reported.values());
+	if (files.length === 0) return;
+	for (const file of files) pending.delete(file);
+	void sendProjectRefresh(state, files);
+}
+
+/** One `lsp_project_refresh` row per reload, naming the creations it answers. */
+async function sendProjectRefresh(
+	state: LSPClientState,
+	files: string[],
+): Promise<void> {
+	const startedAt = Date.now();
+	let ok = false;
+	let error: string | undefined;
+	try {
+		// No ambient abort signal: this call can run inside a touch's async
+		// context, and an aborted turn must not cancel the server's repair.
+		const response = await safeSendRequest<{ success?: boolean }>(
+			state.connection,
+			"workspace/executeCommand",
+			{
+				command: TSSERVER_REQUEST_COMMAND,
+				arguments: ["reloadProjects", {}],
+			},
+			undefined,
+			undefined,
+			{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
+		);
+		ok = response?.success === true;
+	} catch (cause) {
+		error = String(cause);
+	}
+	if (ok) noteWorkspaceFileCreated(state.serverId, state.root, files);
+	logLatency({
+		type: "phase",
+		phase: "lsp_project_refresh",
+		filePath: state.root,
+		durationMs: Date.now() - startedAt,
+		metadata: {
+			serverId: state.serverId,
+			ok,
+			fileCount: files.length,
+			files: files.slice(0, PROJECT_REFRESH_RECORD_MAX_FILES),
+			...(error !== undefined && { error }),
+		},
+	});
 }
 
 /**
@@ -7683,6 +7780,8 @@ export async function createLSPClient(options: {
 		isDestroyed: false,
 		startedAtMs: Date.now(),
 		createdAnnounced: new BoundedSet<string>(4096),
+		unrefreshedCreations: new BoundedSet<string>(4096),
+		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,
 		shutdownOptions: undefined,
@@ -7774,8 +7873,10 @@ export async function createLSPClient(options: {
 		// #4320: a creation can answer an import a cached finding reported missing.
 		// #4346: the paths go with it, so only entries whose dependency scope
 		// holds one are refused.
-		(uris) =>
-			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath)),
+		(uris) => {
+			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath));
+			refreshProjectForCreations(state);
+		},
 	);
 
 	// #4758: `initializationOptions` stays the server's own startup shape, while

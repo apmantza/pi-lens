@@ -1,0 +1,67 @@
+/**
+ * #5835: a created module whose creation the server swallowed.
+ *
+ * Classic `typescript-language-server` drops `workspace/didChangeWatchedFiles`
+ * unless it runs client-side file watching, so tsserver hears of a new file
+ * only from its own directory watcher, and that watcher skips a file that is
+ * already open (`resolutionCache.fileIsOpen`, TypeScript 5.9.3). A `didOpen`
+ * that beats the watcher, which is what pi-lens sends for a file it has just
+ * seen written, therefore leaves every importer's failed lookup cached for the
+ * server's life. Measured on the real server: a comment edit, a reopen of the
+ * importer, a close or rewrite of the module and a sibling creation do not
+ * clear it; the tsserver request `reloadProjects` does. TypeScript 7's native
+ * server resolved every one of the same cases.
+ *
+ * The reload costs seconds on a large project (6.7 s to 13.8 s on this
+ * repository), so it is never sent on a creation alone: only when the server
+ * reports a module missing whose name is a creation it was told about.
+ */
+import * as path from "node:path";
+
+/** "Cannot find module 'x'": the resolver's two codes. */
+const MODULE_NOT_FOUND_CODES = new Set(["2307", "2792"]);
+
+const SOURCE_EXTENSION = /(\.d)?\.[cm]?[jt]sx?$/i;
+
+/** The name an import of `file` ends with, without its extension. */
+function moduleStem(file: string): string {
+	return path.basename(file).replace(SOURCE_EXTENSION, "").toLowerCase();
+}
+
+/**
+ * The module names a publication's module-not-found diagnostics report: the
+ * last segment of each import specifier, so a relative import and a path alias
+ * read alike.
+ */
+export function missingModuleNames(
+	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
+): string[] {
+	const names: string[] = [];
+	for (const { code, message } of diagnostics) {
+		if (!MODULE_NOT_FOUND_CODES.has(String(code))) continue;
+		const specifier = /'([^']+)'/.exec(message)?.[1];
+		if (specifier) names.push(moduleStem(specifier));
+	}
+	return names;
+}
+
+/**
+ * The members of `creations` that `reports` name as missing. An `index` file
+ * also answers for its directory. A namesake elsewhere in the project matches
+ * too; the caller spends each creation once, so that costs one reload.
+ */
+export function creationsReportedMissing(
+	creations: Iterable<string>,
+	reports: Iterable<readonly string[]>,
+): string[] {
+	const missing = new Set<string>();
+	for (const names of reports) for (const name of names) missing.add(name);
+	if (missing.size === 0) return [];
+	return [...creations].filter((file) => {
+		const stem = moduleStem(file);
+		return (
+			missing.has(stem) ||
+			(stem === "index" && missing.has(moduleStem(path.dirname(file))))
+		);
+	});
+}

@@ -336,6 +336,17 @@ function scheduleShowMessages() {
 const STALE_MODULE_LOOKUP = process.env.FAKE_LSP_STALE_MODULE_LOOKUP === "1";
 const STALE_MODULE_EXT = process.env.FAKE_LSP_STALE_MODULE_EXT ?? ".lua";
 const failedModuleLookups = new Set();
+// #5835: with the stale lookup, classic typescript-language-server's shape
+// (measured, 5.3.0 over tsserver 5.9.3): it advertises
+// `typescript.tsserverRequest`, reports code 2307, ignores a watched-files
+// Created, republishes nothing on a reload, and only the `reloadProjects`
+// request forgets a failed lookup. "ok" answers it, "fail" answers
+// `success: false` and keeps the lookups. Off by default.
+// `FAKE_LSP_STALE_MODULE_FAILED=<path>` starts with that lookup already failed,
+// the miss a server cached before any open document reported it.
+const TSSERVER_STALE = process.env.FAKE_LSP_STALE_MODULE_TSSERVER ?? "";
+if (process.env.FAKE_LSP_STALE_MODULE_FAILED)
+	failedModuleLookups.add(process.env.FAKE_LSP_STALE_MODULE_FAILED);
 
 // #4532: a server whose module search path comes from a config file at its
 // root, as pyright's `pyrightconfig.json` `extraPaths` does (measured, pyright
@@ -388,8 +399,10 @@ function publishModuleLookups(uri) {
 			diagnostics.push({
 				severity: 1,
 				source: "fake-stale-lookup",
-				code: "missing-import",
-				message: `Cannot find module ${path.basename(match[1])}`,
+				code: TSSERVER_STALE ? 2307 : "missing-import",
+				message: TSSERVER_STALE
+					? `Cannot find module '${match[1]}' or its corresponding type declarations.`
+					: `Cannot find module ${path.basename(match[1])}`,
 				range: {
 					start: { line: 0, character: 0 },
 					end: { line: 0, character: 1 },
@@ -1211,7 +1224,9 @@ function handle(raw) {
 							// it; "cancel" answers the cancel with RequestCancelled. Off by
 							// default so the advertised list the other suites pin does not
 							// move.
-							...(HANG_PROJECT_INFO ? ["typescript.tsserverRequest"] : []),
+							...(HANG_PROJECT_INFO || TSSERVER_STALE
+								? ["typescript.tsserverRequest"]
+								: []),
 						],
 					},
 					// #3310: `FAKE_LSP_NO_DIAGNOSTIC_PROVIDER=1` advertises NO pull
@@ -1569,7 +1584,7 @@ function handle(raw) {
 					failedModuleLookups.clear();
 					created = true;
 				}
-				if (change.type !== 1) continue;
+				if (change.type !== 1 || TSSERVER_STALE) continue;
 				created = failedModuleLookups.delete(fileURLToPath(change.uri)) || created;
 			}
 			if (created) for (const uri of openDocuments.keys()) publishModuleLookups(uri);
@@ -2022,6 +2037,21 @@ function handle(raw) {
 			data.params?.arguments?.[0] === "projectInfo"
 		) {
 			hungProjectInfoId = data.id;
+			return;
+		}
+		if (
+			TSSERVER_STALE &&
+			cmd === "typescript.tsserverRequest" &&
+			data.params?.arguments?.[0] === "reloadProjects"
+		) {
+			if (process.env.FAKE_LSP_TRACE_FILE)
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					"tsserver reloadProjects\n",
+				);
+			const success = TSSERVER_STALE === "ok";
+			if (success) failedModuleLookups.clear();
+			send({ jsonrpc: "2.0", id: data.id, result: { success } });
 			return;
 		}
 		if (cmd === "fake.applyEdit" || cmd === "fake.applyEditDeferred") {

@@ -1024,6 +1024,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	// 2026-12-01 (#5835): the classic-TypeScript project reload.
+	"real-process-spawn:clients/lsp/created-module-project-refresh-5835.test.ts":
+		{
+			detector: "real-process-spawn",
+			reason:
+				"the order of the reload request against the next document send is read off the real stdio wire of the fake server; a client double would assume it",
+		},
 	"real-process-spawn:clients/lsp/did-save-notification.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2164,6 +2171,19 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the restart's spawn-gate window is between real server processes: one server's shutdown, the cache clock, and a restart that ends after the bounded tool_call hook returns expose no awaitable, so vi.waitFor joins them",
 	},
+	// 2026-12-01 (#5835): the classic-TypeScript project reload.
+	"ungoverned-wait-for:clients/lsp/created-module-classic-ts-live.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the real tsserver publication has no client event a test can await; the wait ends on the stored diagnostic, under the serialized lane",
+	},
+	// 2026-12-01 (#5835): the classic-TypeScript project reload.
+	"ungoverned-wait-for:clients/lsp/created-module-project-refresh-5835.test.ts":
+		{
+			detector: "ungoverned-wait-for",
+			reason:
+				"the refresh row is written when a real child answers; the wait ends on the row, under the serialized lane",
+		},
 	// 2026-11-22 (#5733 F1): a descendant in a language server's group is no
 	// child of the test, and only its pid file and /proc show its life.
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {

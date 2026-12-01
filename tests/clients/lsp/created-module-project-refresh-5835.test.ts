@@ -1,0 +1,283 @@
+// flake-shape: real-process-spawn — the order of the reload request against the next document send is read off the real stdio wire of the fake server
+// flake-shape: ungoverned-wait-for — the refresh row and the server's publication are real child I/O with no client event; vi.waitFor ends on the row, under the serialized lane
+/**
+ * #5835: classic typescript-language-server keeps "Cannot find module" for a
+ * module created in-session, because it ignores watched-files events and
+ * tsserver skips the creation of a file that is already open. Only
+ * `reloadProjects` forgets the lookup (measured on the real server; the live
+ * twin is `created-module-classic-ts-live.test.ts`).
+ *
+ * These cases drive the real `createLSPClient` over a real stdio wire to the
+ * fake server in that shape (`FAKE_LSP_STALE_MODULE_TSSERVER`). The reload is
+ * evidence-gated, so each row states what was reported and what was created:
+ *
+ *   reported, then created              -> one reload, before the next send
+ *   created, then first reported        -> one reload, on the publication
+ *   reported, an unrelated file created -> no reload (the module is absent)
+ *   a namesake still missing after it   -> no second reload
+ *   created, deleted, then reported     -> no reload
+ *   server without the tsserver command -> no request
+ *   reload refused                      -> `ok: false`, cached answers kept
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	createLSPClient,
+	killProcessTree,
+} from "../../../clients/lsp/client.js";
+import type { launchLSP } from "../../../clients/lsp/launch.js";
+import { workspaceFileCreatedAtFor } from "../../../clients/lsp/workspace-diagnostics-session.js";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../../clients/latency-logger.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
+
+useTrackedTempDirs("pi-lens-5835-");
+
+const MODULE_TEXT = "export const value = 1;\n";
+const importing = (specifier: string) => `import "${specifier}"\n`;
+
+describe("a created module the server still reports missing (#5835)", () => {
+	let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
+	let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
+	let dir: string;
+	let trace: string;
+
+	beforeEach(() => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		dir = setupTestEnvironment("pi-lens-5835-").tmpDir;
+		trace = path.join(dir, "server.trace");
+	});
+
+	afterEach(async () => {
+		try {
+			await client?.shutdown();
+		} catch {
+			/* ignore */
+		}
+		try {
+			if (proc) await killProcessTree(proc.process, proc.pid);
+		} catch {
+			/* ignore */
+		}
+		client = undefined;
+		proc = undefined;
+		vi.unstubAllEnvs();
+	});
+
+	const startClient = async (
+		env: Record<string, string> = { FAKE_LSP_STALE_MODULE_TSSERVER: "ok" },
+	): Promise<void> => {
+		proc = await spawnFakeLspServer({
+			cwd: dir,
+			env: {
+				...process.env,
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_STALE_MODULE_LOOKUP: "1",
+				FAKE_LSP_STALE_MODULE_EXT: ".ts",
+				FAKE_LSP_TRACE_FILE: trace,
+				...env,
+			},
+		});
+		client = await createLSPClient({
+			serverId: "fake-5835",
+			process: proc,
+			root: dir,
+		});
+	};
+
+	/** Created is read off the path's birth time. */
+	const requireBirthtime = (ctx: { skip: (note?: string) => never }) => {
+		const probe = path.join(dir, "birthtime-probe");
+		fs.writeFileSync(probe, "x");
+		if (!(fs.statSync(probe).birthtimeMs > 0)) {
+			ctx.skip("filesystem reports no birth time");
+		}
+	};
+
+	/** Send `text` for `file` and answer what the server publishes for it. */
+	const check = async (file: string, text: string): Promise<string[]> => {
+		const version = client!.diagnosticsVersion;
+		await client!.notify.open(file, text, "typescript");
+		// A server that answered nothing would read as clean.
+		expect(
+			await client!.waitForDiagnostics(file, 5_000, { minVersion: version }),
+		).toBe("answered");
+		return client!.getDiagnostics(file).map((d) => d.message);
+	};
+
+	const write = (name: string, text: string): string => {
+		const file = path.join(dir, name);
+		fs.writeFileSync(file, text);
+		return file;
+	};
+
+	const announce = (file: string) =>
+		client!.notify.announceCreated!([
+			{ filePath: file, stat: fs.statSync(file) },
+		]);
+
+	const wire = (): string[] => fs.readFileSync(trace, "utf8").split("\n");
+	const reloadsReceived = (): number =>
+		wire().filter((line) => line === "tsserver reloadProjects").length;
+
+	const refreshRows = async () => {
+		await flushLatencyLog();
+		const read = readNdjsonRows<{
+			phase?: string;
+			filePath?: string;
+			metadata?: Record<string, unknown>;
+		}>(getLatencyLogPath());
+		return read.rows.filter(
+			(row) => row.phase === "lsp_project_refresh" && row.filePath === dir,
+		);
+	};
+
+	/** The client writes the row once the server has answered the reload. */
+	const refreshRecorded = () =>
+		vi.waitFor(async () => expect(await refreshRows()).toHaveLength(1), {
+			timeout: 5_000,
+		});
+
+	/** When a creation of `file` last refused this server's cached answers. */
+	const createdAt = (file: string) =>
+		workspaceFileCreatedAtFor(
+			(serverId) => serverId === "fake-5835",
+			(root) => root === dir,
+			(creation) => creation.path === file,
+		) ?? 0;
+
+	it("reloads before the importer's next send when the module is created", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const importer = write("probe.ts", importing("./new_module"));
+		expect(await check(importer, importing("./new_module"))).toHaveLength(1);
+
+		const created = write("new_module.ts", MODULE_TEXT);
+		announce(created);
+		const after = await check(importer, `${importing("./new_module")}\n`);
+
+		expect(after).toEqual([]);
+		await refreshRecorded();
+		const lines = wire();
+		expect(lines.indexOf("tsserver reloadProjects")).toBeLessThan(
+			lines.findIndex((line) => line.startsWith("recv textDocument/didChange")),
+		);
+		expect((await refreshRows())[0]?.metadata).toEqual({
+			serverId: "fake-5835",
+			ok: true,
+			fileCount: 1,
+			files: [created],
+		});
+	});
+
+	it("reloads on the publication of an importer first diagnosed after the creation", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "early_module.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+		const importer = write("late.ts", importing("./early_module"));
+		const before = createdAt(created);
+
+		expect(await check(importer, importing("./early_module"))).toHaveLength(1);
+		await refreshRecorded();
+
+		// The reload answered: cached answers from before it are refused.
+		expect(createdAt(created)).toBeGreaterThan(before);
+		expect(await check(importer, `${importing("./early_module")}\n`)).toEqual(
+			[],
+		);
+		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("keeps reporting a module that is absent, whatever else is created", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const importer = write("orphan.ts", importing("./never_exists"));
+		expect(await check(importer, importing("./never_exists"))).toHaveLength(1);
+
+		announce(write("unrelated.ts", MODULE_TEXT));
+		const after = await check(importer, `${importing("./never_exists")}\n`);
+
+		expect(after).toHaveLength(1);
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("spends one reload on a creation, though a namesake stays missing", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const importer = write("two.ts", importing("./elsewhere/shared"));
+		expect(await check(importer, importing("./elsewhere/shared"))).toHaveLength(
+			1,
+		);
+
+		announce(write("shared.ts", MODULE_TEXT));
+		await refreshRecorded();
+		await check(importer, `${importing("./elsewhere/shared")}\n`);
+		await check(importer, `${importing("./elsewhere/shared")}\n\n`);
+
+		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("forgets a creation that was deleted before the server reported it", async (ctx) => {
+		requireBirthtime(ctx);
+		await startClient();
+		const created = write("gone.ts", MODULE_TEXT);
+		announce(created);
+		fs.rmSync(created);
+		client!.notify.watchedFileChange(created, 3);
+		const importer = write("after.ts", importing("./gone"));
+
+		expect(await check(importer, importing("./gone"))).toHaveLength(1);
+		await check(importer, `${importing("./gone")}\n`);
+
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("sends no request to a server without the tsserver command", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "plain.ts");
+		await startClient({ FAKE_LSP_STALE_MODULE_FAILED: created });
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+		const importer = write("uses_plain.ts", importing("./plain"));
+
+		await check(importer, importing("./plain"));
+		await check(importer, `${importing("./plain")}\n`);
+
+		expect(
+			wire().filter((line) => line.startsWith("recv workspace/executeCommand")),
+		).toEqual([]);
+	});
+
+	it("records a refused reload and refuses no cached answer for it", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "refused.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+		const importer = write("uses_refused.ts", importing("./refused"));
+		const before = createdAt(created);
+
+		await check(importer, importing("./refused"));
+		await refreshRecorded();
+
+		expect((await refreshRows())[0]?.metadata).toMatchObject({ ok: false });
+		expect(before).toBeGreaterThan(0);
+		expect(createdAt(created)).toBe(before);
+	});
+});
