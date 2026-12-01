@@ -1000,6 +1000,11 @@ export interface AutofixPolicy {
 	safe: boolean;
 	/** Execution/deduplication boundary for mutating tools. */
 	scope?: "file" | "dart-project";
+	/**
+	 * The file's `languages.<id>` policy chose `preferredTools` (#195), so
+	 * tool agreement needs no project config for them (#5838 r5 N1).
+	 */
+	named?: true;
 }
 
 export interface AutofixCapability {
@@ -2110,6 +2115,7 @@ export function getAutofixPolicyForFile(
 		defaultWhenUnconfigured: false,
 		gate: "config-first",
 		safe: true,
+		named: true,
 		// The dedup boundary follows the tool: dart-analyze fixes per project.
 		...(tools.includes("dart-analyze") ? { scope: "dart-project" } : {}),
 	};

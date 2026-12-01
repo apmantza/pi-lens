@@ -801,13 +801,28 @@ function nodeAgreement(tool: string, root: string): ToolAgreement | undefined {
 	);
 }
 
+/** How the caller came to ask about the tool. */
+export interface ToolAgreementOptions {
+	/**
+	 * The file's `languages.<id>` policy chose this tool (#195), so the user
+	 * elected it and the project-config check is skipped (#5838 r5 N1).
+	 * Evidence that can contradict the choice still declines: Gradle owning
+	 * ktlint, the Node lockfile pin, and a tool with no registered policy.
+	 */
+	readonly named?: boolean;
+}
+
 /** Decide whether autofix has project evidence to act on. Never infers a CLI
  * version from build-plugin metadata (#3000). */
 export function establishToolAgreement(
 	tool: string,
 	cwd: string,
+	options: ToolAgreementOptions = {},
 ): ToolAgreement {
-	const key = `${getDegradationLedgerGeneration()}\0${path.resolve(cwd)}\0${tool}`;
+	const named = options.named === true;
+	// A named answer never serves an unnamed caller in the same folder, nor
+	// the reverse; the unnamed key is the one master used.
+	const key = `${getDegradationLedgerGeneration()}\0${path.resolve(cwd)}\0${tool}${named ? "\0named" : ""}`;
 	const cached = agreementCache.get(key);
 	if (cached) return cached;
 	agreementResolutionCount += 1;
@@ -862,6 +877,7 @@ export function establishToolAgreement(
 	} else if (
 		agreement.decision === "established" &&
 		policy.bucket === "project-config" &&
+		!named &&
 		(!policy.check || !policy.check(cwd))
 	) {
 		agreement = {

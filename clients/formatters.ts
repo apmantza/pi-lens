@@ -171,6 +171,12 @@ export interface FormatterInfo {
 	 */
 	detect(cwd: string, options?: FormatterDetectOptions): Promise<boolean>;
 	/**
+	 * Set on the copy `getFormattersForFile` returns when the file's
+	 * `languages.<id>.format` chose this formatter, so `formatFile` asks tool
+	 * agreement for a named tool, which needs no project config (#5838 r5 N1).
+	 */
+	readonly named?: true;
+	/**
 	 * Optionally resolve the full command at runtime (venv, vendor/bin, bundle exec).
 	 * Return null to fall back to the static `command` field.
 	 * filePath is already resolved to an absolute path.
@@ -2017,7 +2023,7 @@ async function configuredFormatters(
 			languageKey: key,
 		},
 	});
-	return available && formatter ? [formatter] : [];
+	return available && formatter ? [{ ...formatter, named: true }] : [];
 }
 
 /**
@@ -2504,7 +2510,9 @@ async function resolveFormatterCommand(
 	| typeof FORMATTER_AGREEMENT_UNAVAILABLE
 	| FormatterRejected
 > {
-	const agreement = establishToolAgreement(formatter.name, cwd);
+	const agreement = establishToolAgreement(formatter.name, cwd, {
+		named: formatter.named === true,
+	});
 	if (agreement.decision === "decline") {
 		recordDegradationOnce({
 			kind: "formatter-agreement-unavailable",

@@ -1148,7 +1148,9 @@ export async function runAutofix(
 	// edits back.
 	for (const toolName of preferredAutofixTools) {
 		attemptedTools.push(toolName);
-		const agreement = establishToolAgreement(toolName, cwd);
+		const agreement = establishToolAgreement(toolName, cwd, {
+			named: autofixPolicy.named === true,
+		});
 		if (agreement.decision === "decline") {
 			const reason = agreement.reason;
 			dbg(`autofix: ${toolName} declined (${reason})`);
