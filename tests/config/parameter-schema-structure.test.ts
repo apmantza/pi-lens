@@ -144,7 +144,7 @@ describe("trimmed parameter schema structure (#2800 item 13)", () => {
 			["t/x-unknown/deep", { "x-unknown": { deep: { type: true } } }],
 			["t/default", { default: { type: list } }],
 			// A name-map keyword holding a non-map is walked as a plain value.
-			["t/properties/0", { properties: [alias] }],
+			["t/properties/0", { properties: [alias], patternProperties: null }],
 		] as const) {
 			expect(
 				providerHostileNodes({ name: "t", parameters }),
