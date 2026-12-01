@@ -1,4 +1,18 @@
 export type ChangedRanges = Array<[number, number]>;
+export declare function classifyChangedLines(
+	entry: {
+		statementMap?: Record<
+			string,
+			{ start: { line: number }; end: { line: number } }
+		>;
+		s?: Record<string, number>;
+	},
+	ranges: ChangedRanges,
+): { covered: number[]; uncovered: number[] };
+export declare function coverageFlags(
+	includeFiles: string[],
+	reportsDirectory: string,
+): string[];
 export declare function coveredChangedLines(
 	entry: {
 		statementMap?: Record<
@@ -9,6 +23,11 @@ export declare function coveredChangedLines(
 	},
 	ranges: ChangedRanges,
 ): number;
+export declare function classifyChangedLinesInReport(
+	coverage: Record<string, object>,
+	rangesByFile: Map<string, ChangedRanges>,
+	root?: string,
+): Map<string, { covered: number[]; uncovered: number[] }>;
 export declare function coveredChangedLinesInReport(
 	coverage: Record<string, object>,
 	rangesByFile: Map<string, ChangedRanges>,
