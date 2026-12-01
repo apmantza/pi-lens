@@ -628,13 +628,9 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 	it("a file that is red at HEAD too is `red_at_head`, with the failure it shows; exit 2", () => {
 		const repo = makeRepo({ tests: [T.failed, T.local] }, ignoreLocal);
 		withLocalFile(repo);
-		// Green in the checkout, so the red is the scratch tree's doing.
-		const inCheckout = spawnSync(
-			path.resolve("node_modules/.bin/vitest"),
-			["run", "tests/local.test.ts"],
-			{ cwd: repo.root, encoding: "utf8", env: childEnv(repo) },
-		);
-		expect(inCheckout.status).toBe(0);
+		// The file is in the checkout and ignored by Git: only the scratch tree,
+		// cut from HEAD, lacks it.
+		expect(git(repo.root, "check-ignore", ".localfile")).toBe(".localfile");
 		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
 		expect(result.status).toBe(2);
 		expect(verdicts(repo)).toEqual({
