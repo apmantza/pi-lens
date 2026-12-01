@@ -9,7 +9,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isWindowsPath } from "./path-utils.js";
+import { basenameForShape } from "./path-utils.js";
 import { BoundedLruCache } from "./bounded-cache.js";
 
 const DEFAULT_HEADER_BYTES = 4096;
@@ -116,24 +116,6 @@ function pathSegments(filePath: string): string[] {
 		.normalize(filePath)
 		.split(/[\\/]+/)
 		.filter(Boolean);
-}
-
-/**
- * Shape-aware basename: a WINDOWS-SHAPED path (drive letter or UNC prefix,
- * per `isWindowsPath`) is parsed with `path.win32.basename` regardless of the
- * running OS, mirroring the `detectFileRole` fix in `file-role.ts` (refs
- * #1152, #1150, #1161 — defect shape 2: a host-default `path` fn inside a
- * shape-committed branch follows the *host* OS, so on Linux CI a `C:\...`
- * path has no POSIX separator and the module-default `basename` returns the
- * whole string unchanged, missing exact-name lookups like `LOCKFILE_NAMES`).
- * Native same-OS paths (POSIX on Linux, win32 on Windows) are unaffected —
- * on win32 this is a no-op since `win32.basename` already equals the module
- * default there.
- */
-function basenameForShape(filePath: string): string {
-	return isWindowsPath(filePath)
-		? path.win32.basename(filePath)
-		: path.basename(filePath);
 }
 
 export function isGeneratedArtifactDirectoryName(dirName: string): boolean {

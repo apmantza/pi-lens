@@ -1258,8 +1258,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/format-service.ts": 2,
 		// 15 -> 14 (#4689 batch 7): `findUp` climbs `walkUpDirs`, so its own
 		// `path.dirname` step is the seam's.
-		"clients/formatters.ts": 14,
-		"clients/generated-artifacts.ts": 4,
+		"clients/formatters.ts": 12,
+		"clients/generated-artifacts.ts": 2,
 		"clients/generation-lock.ts": 7,
 		// 7 -> 8 (#5553): the staged-delta planner follows a literal `cd` with
 		// `path.resolve`, as bash resolves it against the directory before it.
@@ -1352,7 +1352,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/implicit-scope.ts": 8,
 		"clients/lsp/inferred-project.ts": 2,
 		"clients/lsp/jvm-runtime.ts": 19,
-		"clients/lsp/language.ts": 3,
+		"clients/lsp/language.ts": 2,
 		// 30 -> 31 (#4248): the project-local binary refusal records the
 		// resolved command basename through the existing path vocabulary.
 		// 31 -> 34 (#4532): the bare-command probe is an in-process PATH scan —
@@ -1501,7 +1501,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 40 -> 42 (#2556): `isUnderDir`'s backslash-name arm resolves its two
 		// operands with `path.resolve`, the `node:path` module on a spelled
 		// value, never the retired map-key sense.
-		"clients/path-utils.ts": 42,
+		"clients/path-utils.ts": 43,
 		"clients/php-cs-fixer-config.ts": 4,
 		// 26 -> 24 (#4689 batch 3): the changed-file set is a PathKeyedMap, so two
 		// `path.resolve` calls are gone. 24 -> 22: the postMutation gate compares

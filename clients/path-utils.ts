@@ -44,6 +44,22 @@ export function isWindowsPath(filePath: string): boolean {
 }
 
 /**
+ * The last segment of a path, read with the separators ITS OWN spelling uses
+ * (AGENTS.md shape 2): a Windows-SHAPED path (`isWindowsPath`) is parsed with
+ * `path.win32` on every host, anything else with the host's `path`. The
+ * host-default `basename` alone returns the whole of `C:\\work\\Dockerfile` on
+ * POSIX, so a basename-keyed lookup (`Dockerfile`, a lockfile, `*.min.js`)
+ * misses a path that `C:/work/Dockerfile` finds. A backslash in a non-shaped
+ * path stays a name character on POSIX, never a separator. On win32 the two
+ * arms are the same function, so native Windows answers are unchanged.
+ */
+export function basenameForShape(filePath: string): string {
+	return isWindowsPath(filePath)
+		? win32.basename(filePath)
+		: path.basename(filePath);
+}
+
+/**
  * Canonical backslash→forward-slash fold — the single sanctioned form of the
  * `p.replace(/\\/g, "/")` idiom otherwise hand-rolled across the codebase
  * (~138 sites, #1193). PURE separator normalization: it does NOT resolve,
