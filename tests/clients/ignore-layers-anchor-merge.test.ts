@@ -25,6 +25,10 @@ import {
 	getProjectIgnoreMatcher,
 	PROJECT_IGNORE_FRESHNESS_CADENCE_MS,
 } from "../../clients/file-utils.js";
+import {
+	ignoreBaseDir,
+	projectLocationFor,
+} from "../../clients/config-resolve.js";
 import { getGlobalIgnorePatterns } from "../../clients/lens-config.js";
 import {
 	loadPiLensProjectConfig,
@@ -326,6 +330,20 @@ describe("cross-file `!` in the `ignore` field (#5871)", () => {
 		expect(matcher.isIgnored(path.join(root, "gen/x.ts"))).toBe(true);
 		expect(matcher.isIgnored(path.join(root, "keep.gen.ts"))).toBe(false);
 		expect(matcher.isIgnored(path.join(root, "other.gen.ts"))).toBe(true);
+	});
+});
+
+describe("ignoreBaseDir's resolve axis per path shape", () => {
+	it("a Windows-shaped root anchors its descendant file on the win32 axis, on POSIX", () => {
+		// Host `path.resolve` on a POSIX host reads `C:\repo` as a relative
+		// name and lands the anchor under the process cwd, not `C:\repo\pkg`
+		// (#5880 r1). The assertion holds on every host after the fix; before
+		// it, only a POSIX host answers the wrong anchor.
+		const document = {
+			file: "C:\\repo\\pkg\\.pi-lens.json",
+			location: projectLocationFor("C:\\repo\\pkg\\.pi-lens.json"),
+		};
+		expect(ignoreBaseDir(document, "C:\\repo")).toBe("C:\\repo\\pkg");
 	});
 });
 

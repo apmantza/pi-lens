@@ -299,7 +299,13 @@ export function ignoreBaseDir(
 		// may be the caller's link spelling: the relative is lexical when the two
 		// spellings agree and taken on the identity axis when they do not, so a
 		// symlinked root anchors `pkg/`, never `../real/pkg/` (#5011 r8, F25).
-		return path.resolve(root, toProjectRelativePath(dir, root));
+		// A Windows-shaped input resolves on the axis its shape demands (#5880
+		// r1): host `path.resolve` on a POSIX host reads `C:\repo` as a relative
+		// name and lands the anchor under the process cwd. A POSIX-shaped input
+		// keeps the host path, its anchor on every host.
+		return (
+			isWindowsPath(root) || isWindowsPath(document.file) ? path.win32 : path
+		).resolve(root, toProjectRelativePath(dir, root));
 	}
 	// Above the root. Climb from `root` in its own spelling, so a path spelled
 	// under `root` (the form every caller matches with) relates to the base. A
