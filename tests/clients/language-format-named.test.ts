@@ -24,6 +24,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	formatFile,
 	getFormattersForFile,
 	rubocopFormatter,
@@ -145,6 +149,26 @@ describe.skipIf(process.platform === "win32")(
 			const file = fx.writeFile("a.rb", "x\n");
 			expect((await autofix(file)).autofixTools).toEqual(["rubocop:1"]);
 			expect(fs.readFileSync(file, "utf8")).toBe("x\nran\n");
+		});
+
+		// detekt's fixer passes `--config`, so it cannot run without that file.
+		// The named detekt keeps the agreement's decline and its record; left
+		// to the fixer, it fixed nothing and recorded nothing.
+		it("records the decline of a named detekt that has no config file", async () => {
+			resetDegradationLedger();
+			fx.writeProject({
+				languages: { kotlin: { autofix: { tools: ["detekt"] } } },
+			});
+			const fixed = await autofix(fx.writeFile("a.kt", "x\n"));
+			expect(fixed.autofixTools).toEqual([]);
+			expect(getDegradationSummary()).toContainEqual(
+				expect.objectContaining({
+					kind: "autofix-agreement-unavailable",
+					latestReasons: [
+						expect.objectContaining({ subject: "project:detekt" }),
+					],
+				}),
+			);
 		});
 
 		// The production order of one write at the project root: the format

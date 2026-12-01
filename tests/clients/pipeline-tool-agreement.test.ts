@@ -339,19 +339,31 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		fs.mkdirSync(unnamedFirst);
 		// Both orders in one generation: the cache must answer each identity.
 		expect(
-			establishToolAgreement("rust-clippy", namedFirst, { named: true }),
+			establishToolAgreement("rubocop", namedFirst, { named: true }),
 		).toEqual({ decision: "established" });
-		expect(establishToolAgreement("rust-clippy", namedFirst)).toMatchObject({
+		expect(establishToolAgreement("rubocop", namedFirst)).toMatchObject({
 			decision: "decline",
-			subject: "project:rust-clippy",
+			subject: "project:rubocop",
 		});
-		expect(establishToolAgreement("rust-clippy", unnamedFirst)).toMatchObject({
+		expect(establishToolAgreement("rubocop", unnamedFirst)).toMatchObject({
 			decision: "decline",
 		});
 		expect(
-			establishToolAgreement("rust-clippy", unnamedFirst, { named: true }),
+			establishToolAgreement("rubocop", unnamedFirst, { named: true }),
 		).toEqual({ decision: "established" });
 	});
+
+	// The fixer needs the evidence to run: detekt passes its config file,
+	// clippy and dart fix the Cargo or pub package. Skipping the check moved
+	// the decline into the fixer, which records nothing.
+	it.each(["detekt", "rust-clippy", "dart-analyze"])(
+		"still declines a named %s that has no config or package",
+		(tool) => {
+			expect(
+				establishToolAgreement(tool, env.tmpDir, { named: true }),
+			).toMatchObject({ decision: "decline", subject: `project:${tool}` });
+		},
+	);
 
 	it("still declines a named tool on evidence that can contradict the choice", () => {
 		// Gradle owns ktlint: the project resolves its own ktlint version.

@@ -80,6 +80,11 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 			bucket: ToolAgreementEvidenceBucket;
 			withoutEvidence: "decline";
 			check?: EvidenceCheck;
+			/**
+			 * The writer cannot run without what `check` finds, so a tool the
+			 * file's `languages.<id>` policy named keeps the check (#5838 r5).
+			 */
+			neededToRun?: true;
 		}
 	>
 > = {
@@ -129,25 +134,30 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 		withoutEvidence: "decline",
 		check: hasKtfmtConfig,
 	},
+	// clippy and dart fix the whole Cargo or pub package.
 	"rust-clippy": {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasMarker(cwd, ["Cargo.toml"]),
+		neededToRun: true,
 	},
 	"dart-analyze": {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasMarker(cwd, ["pubspec.yaml"]),
+		neededToRun: true,
 	},
 	"golangci-lint": {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasToolConfig("golangci-lint", cwd),
 	},
+	// The fixer passes the config file to `--config`.
 	detekt: {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasToolConfig("detekt", cwd),
+		neededToRun: true,
 	},
 	gofmt: {
 		bucket: "project-config",
@@ -805,9 +815,10 @@ function nodeAgreement(tool: string, root: string): ToolAgreement | undefined {
 export interface ToolAgreementOptions {
 	/**
 	 * The file's `languages.<id>` policy chose this tool (#195), so the user
-	 * elected it and the project-config check is skipped (#5838 r5 N1).
-	 * Evidence that can contradict the choice still declines: Gradle owning
-	 * ktlint, the Node lockfile pin, and a tool with no registered policy.
+	 * elected it and the project-config check is skipped (#5838 r5 N1),
+	 * unless the writer needs what it finds to run (`neededToRun`). Evidence
+	 * that can contradict the choice still declines: Gradle owning ktlint,
+	 * the Node lockfile pin, and a tool with no registered policy.
 	 */
 	readonly named?: boolean;
 }
@@ -877,7 +888,7 @@ export function establishToolAgreement(
 	} else if (
 		agreement.decision === "established" &&
 		policy.bucket === "project-config" &&
-		!named &&
+		(!named || policy.neededToRun) &&
 		(!policy.check || !policy.check(cwd))
 	) {
 		agreement = {
