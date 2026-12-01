@@ -35,9 +35,10 @@ export function isZshDialect(dialect: string): boolean {
 // `bash-lsp/bash-language-server@server-5.8.1` `server/src/util/shebang.ts`
 // (defect shape 16 — test vectors generated from the real binary, not invented):
 const SHEBANG_REGEXP = /^#!(.+)/;
-// `/path/to/env [-S] <shell>` or `/path/to/<shell>`; takes the interpreter NAME.
+// `/path/to/env [-S] <shell>` or `/path/to/<shell>`; takes the interpreter NAME
+// and the word after it (`busybox sh` names the `sh` applet).
 const SHEBANG_INTERPRETER_REGEXP =
-	/^[/](?:[^ /]+[/])*(?:env +(?:-S +)?)?([^ /]+)/;
+	/^[/](?:[^ /]+[/])*(?:env +(?:-S +)?)?([^ /]+)(?: +([^ /]+))?/;
 // The first continuous run of blank/comment lines may carry a
 // `shellcheck shell=<dialect>` directive (blanked comment lines keep the
 // region open; any code line closes it).
@@ -56,31 +57,39 @@ export interface ShellFileDialect {
 	dialect: string;
 }
 
-function parseShebang(content: string): string | null {
+/** A shebang's program: its interpreter NAME and the word after it (`busybox`, `sh`). */
+export interface ShebangInterpreter {
+	readonly name: string;
+	readonly firstArg: string | undefined;
+}
+
+function parseShebang(content: string): ShebangInterpreter | null {
 	const match = SHEBANG_REGEXP.exec(content);
 	if (!match || !match[1]) return null;
 	const interpreter = SHEBANG_INTERPRETER_REGEXP.exec(match[1].trim());
 	if (!interpreter || !interpreter[1]) return null;
-	return interpreter[1].trim();
+	return { name: interpreter[1].trim(), firstArg: interpreter[2] };
 }
 
 /** How many leading bytes a shebang-only read inspects (one line suffices). */
 const SHEBANG_SNIFF_BYTES = 256;
 
 /**
- * The interpreter NAME a file's shebang names (`python3`, `node`, `zsh`), or
- * null when the file has none, cannot be read, or is not a regular file. The same pinned parser
- * dialect resolution uses, exported so a seam classifying any interpreted
- * file (`clients/language-key.ts`) shares it rather than re-deriving it.
- * Reads at most {@link SHEBANG_SNIFF_BYTES}.
+ * The interpreter NAME a file's shebang names (`python3`, `node`, `zsh`) and
+ * the word after it, or null when the file has none, cannot be read, or is
+ * not a regular file. The same pinned parser dialect resolution uses, exported
+ * so a seam classifying any interpreted file (`clients/language-key.ts`)
+ * shares it rather than re-deriving it. Reads at most {@link SHEBANG_SNIFF_BYTES}.
  */
-export function readShebangInterpreter(filePath: string): string | null {
+export function readShebangInterpreter(
+	filePath: string,
+): ShebangInterpreter | null {
 	// Through the safe head read: a FIFO or device named like a script never
 	// blocks the process (#195 review).
 	const head = readRegularFileHead(filePath, SHEBANG_SNIFF_BYTES);
 	if (head === null) return null;
 	// Only the first line can be a shebang.
-	return parseShebang(head);
+	return parseShebang(completeTokens(head));
 }
 
 function parseShellDirective(content: string): string | null {
@@ -93,6 +102,13 @@ function parseShellDirective(content: string): string | null {
 	return null;
 }
 
+/** The head of a file: its decoded first bytes, and whether the budget filled. */
+export interface RegularFileHead {
+	readonly text: string;
+	/** True when the read filled its budget, so the file may run on past `text`. */
+	readonly filled: boolean;
+}
+
 /**
  * The first `bytes` of a REGULAR file, or null for anything else (missing,
  * unreadable, a directory, a FIFO, a device). The open is non-blocking, so a
@@ -102,7 +118,7 @@ function parseShellDirective(content: string): string | null {
 export function readRegularFileHead(
 	filePath: string,
 	bytes: number,
-): string | null {
+): RegularFileHead | null {
 	let fd: number;
 	try {
 		fd = fs.openSync(
@@ -117,13 +133,31 @@ export function readRegularFileHead(
 		if (!fs.fstatSync(fd).isFile()) return null;
 		const head = Buffer.alloc(bytes);
 		const bytesRead = fs.readSync(fd, head, 0, bytes, 0);
-		return head.subarray(0, bytesRead).toString("utf8");
+		return {
+			text: head.subarray(0, bytesRead).toString("utf8"),
+			filled: bytesRead === bytes,
+		};
 	} catch {
 		// none: a read that fails has no head to give.
 		return null;
 	} finally {
 		fs.closeSync(fd);
 	}
+}
+
+/**
+ * The head's text without its cut-off last token. A read that filled its
+ * budget may stop inside a token, and a prefix can name another program
+ * (`/node` of `/node-unknown`), so the partial token after the last line break
+ * and space is dropped. Every complete token stays, arguments included.
+ */
+function completeTokens(head: RegularFileHead): string {
+	if (!head.filled) return head.text;
+	const lineStart = head.text.lastIndexOf("\n") + 1;
+	const line = head.text.slice(lineStart);
+	return (
+		head.text.slice(0, lineStart) + line.slice(0, line.lastIndexOf(" ") + 1)
+	);
 }
 
 /**
@@ -135,13 +169,13 @@ export function readRegularFileHead(
  * coverage loss, so we lint and let the spawn disclose).
  */
 export function resolveShellFileDialect(filePath: string): ShellFileDialect {
-	const content = readRegularFileHead(filePath, DIALECT_SNIFF_BYTES);
+	const head = readRegularFileHead(filePath, DIALECT_SNIFF_BYTES);
 	// Unreadable (or not a regular file): best-effort sniffing retains the bash
 	// default instead of dropping coverage.
-	if (content === null)
-		return { shebang: null, directive: null, dialect: "bash" };
+	if (head === null) return { shebang: null, directive: null, dialect: "bash" };
+	const content = completeTokens(head);
 	const directive = parseShellDirective(content);
-	const shebang = parseShebang(content);
+	const shebang = parseShebang(content)?.name ?? null;
 	// Selection lower-cases the extension (`selectionReason`), so the
 	// extension arm matches case-insensitively too — a `.ZSH` file must not
 	// slip through to the bash fallback.

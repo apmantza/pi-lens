@@ -194,7 +194,12 @@ counts too.
 
 Any other program leaves the file without a language. So do `perl6` and
 `perl6.0`, which are Raku and not a Perl version, and a launcher that can run
-anything, such as `uv run`.
+anything, such as `uv run`. BusyBox runs many programs, so `busybox` counts
+only with its `sh` or `ash` applet: `#!/bin/busybox sh` is shell, and
+`#!/usr/bin/env -S busybox awk -f` leaves the file unplaced.
+
+pi-lens reads only the first 256 bytes of a file. A program name that reaches
+that limit with no space after it leaves the file unplaced.
 
 If you change a script's shebang during a session, pi-lens keeps the first
 placed language's document until the session restarts.

@@ -133,10 +133,14 @@ describe("resolveLanguageKey — shell dialects", () => {
 });
 
 describe("readRegularFileHead — never blocks, reads regular files only", () => {
-	it("reads the head of a regular file", () => {
-		expect(readRegularFileHead(write("x.sh", "#!/bin/zsh\necho\n"), 4)).toBe(
-			"#!/b",
+	it("reads the head of a regular file and says whether the budget filled", () => {
+		expect(readRegularFileHead(write("x.sh", "#!/bin/zsh\necho\n"), 4)).toEqual(
+			{ text: "#!/b", filled: true },
 		);
+		expect(readRegularFileHead(write("y.sh", "#!/bin/zsh\n"), 64)).toEqual({
+			text: "#!/bin/zsh\n",
+			filled: false,
+		});
 	});
 
 	it("answers null for a missing path and a directory", () => {
@@ -227,7 +231,9 @@ describe("resolveFileLanguage — shebang fallback for extensionless files", () 
 		const ids = new Set<string>(LANGUAGES.map((entry) => entry.id));
 		for (const [name, language] of INTERPRETER_LANGUAGES) {
 			expect(ids.has(language), `${name} -> ${language}`).toBe(true);
-			expect(languageForInterpreter(name)).toBe(language);
+			// BusyBox places a file only with a shell applet (#195 review G1).
+			const firstArg = name === "busybox" ? "sh" : undefined;
+			expect(languageForInterpreter(name, firstArg)).toBe(language);
 		}
 	});
 
@@ -251,5 +257,93 @@ describe("resolveFileLanguage — shebang fallback for extensionless files", () 
 		expect([...documented].sort(byCodeUnit)).toEqual(
 			[...INTERPRETER_LANGUAGES.keys()].sort(byCodeUnit),
 		);
+	});
+});
+
+describe("resolveFileLanguage — busybox places only with a shell applet (#195 review G1)", () => {
+	// BusyBox runs every applet, so `busybox awk` is awk, not a shell.
+	it.each([
+		["#!/bin/busybox sh\n", "shell"],
+		["#!/bin/busybox ash\n", "shell"],
+		["#!/usr/bin/env -S busybox awk -f\n", undefined],
+		["#!/bin/busybox\n", undefined],
+		["#!/bin/busybox1.36 awk\n", undefined],
+	])("places %j as %s", (shebang, language) => {
+		const resolved = resolveFileLanguage(write("script", `${shebang}body\n`));
+		expect(resolved?.entry.id).toBe(language);
+	});
+
+	it("keeps a busybox shell applet on the busybox dialect", () => {
+		expect(
+			resolveLanguageKey(write("bin/run", "#!/bin/busybox sh\necho\n")),
+		).toMatchObject({
+			language: "shell",
+			dialect: { dialect: "busybox", source: "shebang" },
+			candidates: ["busybox", "shell"],
+		});
+	});
+});
+
+describe("resolveLanguageKey — a versioned shell interpreter (#195 review G2)", () => {
+	it("keys a versioned shell shebang by the dialect its name strips to", () => {
+		const key = resolveLanguageKey(write("bin/deploy5", "#!/bin/zsh5\necho\n"));
+		expect(key).toMatchObject({
+			language: "shell",
+			dialect: { dialect: "zsh", source: "shebang" },
+		});
+		expect(key.candidates).toEqual(["zsh", "shell"]);
+	});
+
+	it("keeps a shellcheck directive ahead of a versioned shebang", () => {
+		const key = resolveLanguageKey(
+			write("bin/check5", "#!/bin/zsh5\n# shellcheck shell=dash\necho\n"),
+		);
+		expect(key.dialect).toEqual({ dialect: "dash", source: "directive" });
+		expect(key.candidates).toEqual(["dash", "shell"]);
+	});
+});
+
+describe("shebang and dialect reads cut at their byte budget (#195 review G3)", () => {
+	it("leaves unplaced a token the 256-byte read stops inside", () => {
+		// `#!/` + 248 a's + `/node-unknown`: the read ends at `/node`, a prefix of another name.
+		expect(
+			resolveFileLanguage(write("cut", `#!/${"a".repeat(248)}/node-unknown\n`)),
+		).toBeUndefined();
+	});
+
+	it("keeps a complete interpreter followed by arguments the read cuts", () => {
+		const resolved = resolveFileLanguage(
+			write("args", `#!/bin/sh -e ${"x".repeat(300)}\n`),
+		);
+		expect(resolved?.entry.id).toBe("shell");
+	});
+
+	it("keeps a complete interpreter whose delimiter is the last byte read", () => {
+		// `sh` ends at a space, and that space is the 256th byte.
+		const resolved = resolveFileLanguage(
+			write("edge", `#!/bin/sh${" ".repeat(247)}`),
+		);
+		expect(resolved?.entry.id).toBe("shell");
+	});
+
+	it("keeps a complete interpreter in a file shorter than the budget", () => {
+		expect(
+			resolveFileLanguage(write("eof", "#!/usr/bin/env python3"))?.entry.id,
+		).toBe("python");
+	});
+
+	it("drops a shellcheck directive the 4 KB dialect read cuts", () => {
+		const lead = "#!/bin/bash\n";
+		// Pads one comment line so the directive's `da` is the last byte the 4 KB read keeps.
+		const pad =
+			4096 - "# shellcheck shell=da".length - lead.length - "# \n".length;
+		const file = write(
+			"cut.sh",
+			`${lead}# ${"p".repeat(pad)}\n# shellcheck shell=dash\n`,
+		);
+		expect(resolveLanguageKey(file).dialect).toEqual({
+			dialect: "bash",
+			source: "shebang",
+		});
 	});
 });

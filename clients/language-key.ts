@@ -138,19 +138,34 @@ export const INTERPRETER_LANGUAGES: ReadonlyMap<string, string> = new Map([
  */
 const NOT_A_VERSION: ReadonlySet<string> = new Set(["perl6"]);
 
-/** The registry language a shebang interpreter name runs, if known. */
+/** BusyBox runs every applet; only its shell applets make a script a shell. */
+const BUSYBOX_SHELL_APPLETS: ReadonlySet<string> = new Set(["sh", "ash"]);
+
+/** A name without its trailing version digits: `python3.12` -> `python`. */
+function stripTrailingDigits(name: string): string {
+	return name.replace(/[\d.]+$/, "");
+}
+
+/**
+ * The registry language a shebang interpreter name runs, if known. `firstArg`
+ * is the word after the name: `busybox awk` runs awk, so BusyBox counts only
+ * with a shell applet (#195 review G1).
+ */
 export function languageForInterpreter(
 	interpreter: string,
+	firstArg?: string,
 ): string | undefined {
 	const name = interpreter.toLowerCase();
 	// Only the dotted version is removed here (`perl6.0` -> `perl6`): the digits
 	// of a name like `perl6` are part of it, so the bare-digit strip below
 	// would read it as `perl`.
 	if (NOT_A_VERSION.has(name.replace(/\.[\d.]+$/, ""))) return undefined;
-	return (
-		INTERPRETER_LANGUAGES.get(name) ??
-		INTERPRETER_LANGUAGES.get(name.replace(/[\d.]+$/, ""))
-	);
+	const key = INTERPRETER_LANGUAGES.has(name)
+		? name
+		: stripTrailingDigits(name);
+	if (key === "busybox" && !BUSYBOX_SHELL_APPLETS.has(firstArg ?? ""))
+		return undefined;
+	return INTERPRETER_LANGUAGES.get(key);
 }
 
 /**
@@ -165,9 +180,11 @@ export function resolveFileLanguage(
 	const byName = resolveLanguage(filePath);
 	if (byName) return { entry: byName, source: "name" };
 	if (extname(filePath) !== "") return undefined;
-	const interpreter = readShebangInterpreter(filePath);
+	const program = readShebangInterpreter(filePath);
 	const id =
-		interpreter === null ? undefined : languageForInterpreter(interpreter);
+		program === null
+			? undefined
+			: languageForInterpreter(program.name, program.firstArg);
 	const entry = id === undefined ? undefined : BY_ID.get(id);
 	return entry === undefined ? undefined : { entry, source: "shebang" };
 }
@@ -183,8 +200,16 @@ function shellDialect(filePath: string): ResolvedDialect | undefined {
 	const resolved = resolveShellFileDialect(filePath);
 	if (resolved.directive !== null)
 		return { dialect: resolved.dialect, source: "directive" };
-	if (resolved.shebang !== null)
-		return { dialect: resolved.dialect, source: "shebang" };
+	if (resolved.shebang !== null) {
+		// A versioned shell interpreter (`zsh5`) runs the dialect its name strips
+		// to (`zsh`), as `languageForInterpreter` reads it (#195 review G2). The
+		// directive above keeps its own spelling.
+		const stripped = stripTrailingDigits(resolved.shebang);
+		return {
+			dialect: DIALECT_KEYS.has(stripped) ? stripped : resolved.dialect,
+			source: "shebang",
+		};
+	}
 	const ext = extname(filePath).toLowerCase();
 	// The extension's own dialect: the resolver's bash default for an
 	// unreadable `.zsh` is not extension evidence (#195 review).
