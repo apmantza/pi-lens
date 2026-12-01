@@ -68,6 +68,8 @@ const BASE: Record<string, string> = {
 		"}",
 		"if (process.env.PROVE_ARGV_OUT)",
 		"\tfs.writeFileSync(process.env.PROVE_ARGV_OUT, JSON.stringify(argv));",
+		"if (process.env.PROVE_ENV_OUT)",
+		"\tfs.writeFileSync(process.env.PROVE_ENV_OUT, JSON.stringify([process.env.TMPDIR, process.env.HOME, process.env.PILENS_DATA_DIR]));",
 		"if (spec.report) {",
 		'\tfs.mkdirSync("reports/mutation", { recursive: true });',
 		"\t// `rawMeta` writes the meta as given, so a test can hand the tool a non-object.",
@@ -141,6 +143,34 @@ const T = {
 		"tests/data-dir.test.ts",
 		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records its data dir", () => { writeFileSync(process.env.PROVE_MARKER!, process.env.PILENS_DATA_DIR ?? ""); });\n',
 	],
+	// Reads every file Git tracks under src/, as tests that open each tracked
+	// source do, and records the list it read (#5870 S1/S2, CR SrkE).
+	lsFiles: [
+		"tests/ls-files.test.ts",
+		'import { execFileSync } from "node:child_process";\nimport { readFileSync, writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("reads every tracked source", () => { const listed = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" }).split("\\n").filter(Boolean); writeFileSync(process.env.PROVE_MARKER!, listed.join("\\n")); for (const file of listed) readFileSync(file); });\n',
+	],
+	// Records the env one run sees, and is red only where the PR's added module
+	// is absent (#5870 S4, CR SrkN).
+	envRecord: [
+		"tests/env-record.test.ts",
+		'import { appendFileSync, existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit("records its env", () => { appendFileSync(process.env.PROVE_MARKER!, `${JSON.stringify([process.env.TMPDIR, process.env.HOME, process.env.PILENS_DATA_DIR])}\\n`); expect(existsSync("src/added.mjs")).toBe(true); });\n',
+	],
+	// A case titled "x" the reverted tree fails, beside a passing case of the
+	// same title (#5870 S6, CR SrkA). `twin`: both cases exist in both runs,
+	// the failing one skipped at HEAD. `twinAtHead`: the passing one exists only
+	// at HEAD. `twinReverted`: the failing one exists only on the reverted tree.
+	twin: [
+		"tests/twin.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit.skipIf(existsSync("src/added.mjs"))("x", () => { expect(1).toBe(2); });\nit("x", () => { expect(1).toBe(1); });\n',
+	],
+	twinAtHead: [
+		"tests/twin-head.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nif (existsSync("src/added.mjs")) it("x", () => { expect(1).toBe(1); });\nit.skipIf(existsSync("src/added.mjs"))("x", () => { expect(1).toBe(2); });\n',
+	],
+	twinReverted: [
+		"tests/twin-reverted.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nif (!existsSync("src/added.mjs")) it("x", () => { expect(1).toBe(2); });\nit("x", () => { expect(1).toBe(1); });\n',
+	],
 	// Writes its pid (and its vitest's pid beside it), optionally signals the
 	// tool under test (PROVE_DIFF_PID is its pid: see `run`), then waits
 	// PROVE_HANG_MS. The tool's own kill is what ends it, so no harness timer or
@@ -150,6 +180,14 @@ const T = {
 		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("hangs", async () => { writeFileSync(process.env.PROVE_MARKER!, String(process.pid)); writeFileSync(`${process.env.PROVE_MARKER}.vitest`, String(process.ppid)); if (process.env.PROVE_SIGNAL) process.kill(Number(process.env.PROVE_DIFF_PID), process.env.PROVE_SIGNAL as NodeJS.Signals); await new Promise((resolve) => setTimeout(resolve, Number(process.env.PROVE_HANG_MS ?? 60000))); }, 130000);\n',
 	],
 } as const;
+
+// Red unless an earlier run left its marker in `dir` (an expression in the test
+// file), and leaves one: a state-persisting test (#5870 S3, CR SrkN).
+const stateTest = (name: string, dir: string) =>
+	[
+		`tests/state-${name}.test.ts`,
+		`import { existsSync, mkdirSync, writeFileSync } from "node:fs";\nimport { homedir, tmpdir } from "node:os";\nimport { join } from "node:path";\nimport { expect, it } from "vitest";\nit("finds what an earlier run left", () => { const dir = ${dir}; const marker = join(dir, "prove-state"); const seen = existsSync(marker); mkdirSync(dir, { recursive: true }); writeFileSync(marker, "left"); expect(seen).toBe(true); });\n`,
+	] as const;
 
 type Head = {
 	tests?: readonly (readonly [string, string])[];
@@ -754,6 +792,48 @@ describe("prove-diff revert half on a fixture repo", () => {
 		expectCleanedUp(repo);
 	});
 
+	it("the reverted tree's index lists the base's sources, so a test reading `git ls-files` runs as on the base (#5870 S1, S2)", () => {
+		// Recurrence (CR SrkE): an added source left the disk but stayed in the
+		// index, so this test read ENOENT on the reverted tree only, passed in the
+		// HEAD control, and closed `exit 0 (clean)` on a red no source decided.
+		const repo = makeRepo({ tests: [T.lsFiles] });
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		// It passes on a base checkout, so it proves nothing about the change.
+		expect(verdicts(repo)).toEqual({
+			"tests/ls-files.test.ts": "still_passes",
+		});
+		expect(result.status).toBe(2);
+		// No HEAD control ran, so the list is the reverted run's: the base's.
+		expect(fs.readFileSync(repo.marker, "utf8")).toBe(
+			git(repo.root, "ls-tree", "-r", "--name-only", "HEAD~1", "--", "src"),
+		);
+		expectCleanedUp(repo);
+	});
+
+	it("a build that never ran to an exit is a tool failure, not `compile_only` (#5870 S5)", () => {
+		// Recurrence (CR SrkY): `spawn npm ENOENT` read as every file
+		// `compile_only`, exit 2 (finding), and `--accept` turned it into exit 0.
+		const repo = makeRepo({ tests: [T.failed] });
+		// PATH holds the git shim and a shell, and no npm.
+		const shell = path.join(path.dirname(repo.bin), "shell");
+		fs.mkdirSync(shell);
+		fs.symlinkSync(
+			spawnSync("sh", ["-c", "command -v sh"], {
+				encoding: "utf8",
+			}).stdout.trim(),
+			path.join(shell, "sh"),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			PATH: `${repo.bin}${path.delimiter}${shell}`,
+		});
+		expect(readReport(repo).revert).toMatchObject({
+			status: "tool_failure",
+			reason: expect.stringContaining("ENOENT"),
+		});
+		expect(result.status).toBe(1);
+		expectCleanedUp(repo);
+	});
+
 	it("no changed test file is `no_tests`, exit 0, and no tree is cut", () => {
 		const repo = makeRepo({});
 		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
@@ -864,6 +944,24 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 		expectCleanedUp(repo);
 	});
 
+	it("a case title that is not unique in either run confirms nothing (#5870 S6)", () => {
+		// Recurrence (CR SrkA): the failing "x" was skipped at HEAD, a passing "x"
+		// beside it matched by title, and the file closed `exit 0 (clean)`.
+		const repo = makeRepo({
+			tests: [T.twin, T.twinAtHead, T.twinReverted],
+		});
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(verdicts(repo)).toEqual({
+			"tests/twin.test.ts": "red_at_head",
+			"tests/twin-head.test.ts": "red_at_head",
+			"tests/twin-reverted.test.ts": "red_at_head",
+		});
+		for (const row of readReport(repo).revert.tests)
+			expect(row.detail).toBe("did not pass at HEAD: x (title not unique)");
+		expect(result.status).toBe(2);
+		expectCleanedUp(repo);
+	});
+
 	// A global teardown that misbehaves only at HEAD (the added module exists
 	// there), after vitest wrote its JSON report.
 	const teardownAtHead = {
@@ -907,6 +1005,45 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 		const repo = makeRepo({ tests: [T.still] });
 		run(repo, ["--base", "HEAD~1", "--revert-only"]);
 		expect(cleanupLines(repo)).toEqual(["unlink-before-remove"]);
+	});
+});
+
+describe("prove-diff: the reverted run and the HEAD control share no state (#5870 S3, S4)", () => {
+	it("each run starts with its own empty tmp, home and data dir", () => {
+		// Recurrence (CR SrkN): each test failed on the reverted tree, left its
+		// marker in the one shared dir, passed in the HEAD control on that
+		// marker, and closed `exit 0 (clean)`; no source difference decided it.
+		const repo = makeRepo({
+			tests: [
+				stateTest("tmp", "tmpdir()"),
+				stateTest("home", "homedir()"),
+				stateTest("data", "process.env.PILENS_DATA_DIR!"),
+			],
+		});
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(verdicts(repo)).toEqual({
+			"tests/state-tmp.test.ts": "red_at_head",
+			"tests/state-home.test.ts": "red_at_head",
+			"tests/state-data.test.ts": "red_at_head",
+		});
+		expect(result.status).toBe(2);
+		expectCleanedUp(repo);
+	});
+
+	it("the HEAD control and the driver share the HEAD tree's env, none of it the reverted run's", () => {
+		const repo = makeRepo({ tests: [T.envRecord] });
+		const driverEnv = path.join(path.dirname(repo.marker), "driver-env.json");
+		run(repo, ["--base", "HEAD~1"], { PROVE_ENV_OUT: driverEnv });
+		expect(verdicts(repo)).toEqual({ "tests/env-record.test.ts": "failed" });
+		const [reverted, control] = fs
+			.readFileSync(repo.marker, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as string[]);
+		expect(JSON.parse(fs.readFileSync(driverEnv, "utf8"))).toEqual(control);
+		for (const value of control)
+			for (const dir of reverted) expect(value.startsWith(dir)).toBe(false);
+		expectCleanedUp(repo);
 	});
 });
 

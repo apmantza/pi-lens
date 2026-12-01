@@ -36,6 +36,8 @@ export function verdictOf(entry: {
 	failed: number;
 	failedNames?: string[];
 	passedNames?: string[];
+	/** Titles more than one case bears; HEAD cannot confirm them. */
+	repeatedNames?: string[];
 	firstFailure?: string;
 	detail?: string;
 };

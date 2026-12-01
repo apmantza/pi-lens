@@ -8,8 +8,8 @@
  *     [--mutate-slack-minutes N]
  *
  * Revert half (red-first). Cuts a detached tree at HEAD, restores every
- * changed path outside `tests/` from the merge base (an added path is
- * removed), builds, and runs only the changed test files. Everything under
+ * changed path outside `tests/` from the merge base, in the index as on disk
+ * (an added path leaves both), builds, and runs only the changed test files. Everything under
  * `tests/` stays at HEAD, helpers and fixtures included. Per changed test
  * file:
  *   failed        a case failed on the reverted tree, and that case passes at
@@ -25,7 +25,9 @@
  *
  * HEAD control. Each `failed` file runs once at HEAD, in the HEAD tree the
  * mutate half uses (one build, shared); with `--revert-only` that tree is cut
- * for the control alone, and only when some file is `failed`.
+ * for the control alone, and only when some file is `failed`. Each tree's
+ * children get their own empty tmp, home and data dir. A case confirms only
+ * when its title names one case in each run.
  *
  * Mutate half. Runs the HEAD tree's own `scripts/stryker-diff.mjs` over the
  * diff in that detached tree (never in place, #3180) and lists the surviving
@@ -44,9 +46,9 @@
  * Exit 2: a file is `still_passes`, `red_at_head` or `compile_only` with no
  * accepted reason.
  * Exit 1: a tool failure (bad usage, unknown base, uncommitted tracked edits,
- * a refused `git worktree add`, a build or runner that timed out, a vitest
- * exit its rows do not explain, no report); it outranks 2 because the report
- * is then incomplete. A signal exits 128 + the signal number.
+ * a refused `git worktree add`, a build or runner that timed out or never ran
+ * to an exit, a vitest exit its rows do not explain, no report); it outranks 2
+ * because the report is then incomplete. A signal exits 128 + the signal number.
  * Every exit path removes both detached trees; a SIGKILLed run is reaped by the
  * next one (scripts/lib/scratch-worktree.mjs).
  */
@@ -127,6 +129,15 @@ export function classifyChanges(rows) {
 	return { tests, sources };
 }
 
+/** Titles more than one case of a file bears, whatever each case's status. */
+function repeatedNames(cases) {
+	const seen = new Set();
+	const repeated = new Set();
+	for (const { fullName } of cases)
+		(seen.has(fullName) ? repeated : seen).add(fullName);
+	return repeated;
+}
+
 /**
  * The verdict of one test file from its vitest JSON entry. `undefined` entry
  * means vitest reported nothing for the file, which the caller refuses.
@@ -142,14 +153,17 @@ export function verdictOf(entry) {
 		.split("\n")[0];
 	// A hook that fails after cases ran is a red the change caused as much as a
 	// failed case is; only a file where no case ran proves nothing.
-	if (failed.length || (entry.status === "failed" && passed.length))
+	if (failed.length || (entry.status === "failed" && passed.length)) {
+		const repeated = repeatedNames(cases);
 		return {
 			verdict: "failed",
 			...counts,
 			failedNames: failed.map((one) => one.fullName),
 			passedNames: passed.map((one) => one.fullName),
+			...(repeated.size ? { repeatedNames: [...repeated] } : {}),
 			...(firstFailure ? { firstFailure } : {}),
 		};
+	}
 	if (entry.status === "failed")
 		return {
 			verdict: "compile_only",
@@ -435,18 +449,29 @@ export function applyControl(revert, control) {
 				atHead.verdict === "still_passes" && atHead.passed > 0;
 			// HEAD confirms per case: each case the reverted tree failed passes at
 			// HEAD. A red with no case name (a hook) needs the whole file green there.
+			// The title is the only key across the two runs, so a title more than
+			// one case bears in either run names no one case (#5870 S6).
+			const cases = entry.assertionResults ?? [];
 			const passed = new Set(
-				(entry.assertionResults ?? [])
+				cases
 					.filter((one) => one.status === "passed")
 					.map((one) => one.fullName),
 			);
-			const unconfirmed = test.failedNames.filter((name) => !passed.has(name));
+			const ambiguous = new Set([
+				...(test.repeatedNames ?? []),
+				...repeatedNames(cases),
+			]);
+			const unconfirmed = test.failedNames.filter(
+				(name) => !passed.has(name) || ambiguous.has(name),
+			);
 			if (greenAtHead && unconfirmed.length === 0) return test;
+			const label = (name) =>
+				ambiguous.has(name) ? `${name} (title not unique)` : name;
 			return {
 				...test,
 				verdict: "red_at_head",
 				detail: greenAtHead
-					? `did not pass at HEAD: ${unconfirmed.join(", ")}`
+					? `did not pass at HEAD: ${unconfirmed.map(label).join(", ")}`
 					: `red at HEAD too: ${atHead.firstFailure ?? atHead.detail ?? "no case passed"}`,
 			};
 		}),
@@ -529,20 +554,23 @@ function tail(text) {
 
 const verb = { A: "removed", M: "restored", D: "restored", T: "restored" };
 
-/** Put the tree's changed non-test paths back to the merge base. */
+/**
+ * Put the tree's changed non-test paths back to the merge base, in the index
+ * as on disk: a path the base lacks leaves both, so a test reading
+ * `git ls-files` sees the base's list (#5870 S1).
+ */
 function revertSources(tree, mergeBase, sources) {
-	for (const row of sources.filter((one) => one.status === "A"))
-		rmSync(join(tree, row.path), { force: true });
-	const restore = sources.filter((one) => one.status !== "A");
 	// Literal: a path holding `[`, `*` or `?` would match other paths as a glob.
-	for (let at = 0; at < restore.length; at += 100)
+	for (let at = 0; at < sources.length; at += 100)
 		git(
 			[
 				"--literal-pathspecs",
-				"checkout",
-				mergeBase,
+				"restore",
+				`--source=${mergeBase}`,
+				"--staged",
+				"--worktree",
 				"--",
-				...restore.slice(at, at + 100).map((one) => one.path),
+				...sources.slice(at, at + 100).map((one) => one.path),
 			],
 			tree,
 		);
@@ -645,23 +673,28 @@ export async function main(argv = process.argv.slice(2)) {
 			});
 		reapStaleRuns(cwd, PREFIX, TREE, "prove-diff");
 		runRoot = realpathSync(claimScratchDir(SCRATCH_DIR_ROOT, PREFIX));
-		const tmp = join(runRoot, "tmp");
-		const home = join(runRoot, "home");
-		mkdirSync(tmp);
-		mkdirSync(home);
-		const env = {
-			...process.env,
-			TMPDIR: tmp,
-			...scratchHomeEnv(home),
-			// The caller's project data stays out of the proof (#5870 T3).
-			PILENS_DATA_DIR: join(home, ".pilens-data"),
-			PI_LENS_TEST_MAX_WORKERS: "6",
-			PI_LENS_TEST_NO_LOCK: "1",
-		};
 		runner = createGroupRunner();
 
-		/** A detached tree at HEAD with the shared install linked in. */
-		async function withTree(body) {
+		/**
+		 * A detached tree at HEAD with the shared install linked in, and the env
+		 * its children run under: its own empty tmp, home and data dir, so the
+		 * reverted run and the HEAD control read nothing the other left
+		 * (#5870 S3, S4; red-on-base keeps one home per side the same way).
+		 */
+		async function withTree(side, body) {
+			const tmp = join(runRoot, side, "tmp");
+			const home = join(runRoot, side, "home");
+			mkdirSync(tmp, { recursive: true });
+			mkdirSync(home);
+			const env = {
+				...process.env,
+				TMPDIR: tmp,
+				...scratchHomeEnv(home),
+				// The caller's project data stays out of the proof (#5870 T3).
+				PILENS_DATA_DIR: join(home, ".pilens-data"),
+				PI_LENS_TEST_MAX_WORKERS: "6",
+				PI_LENS_TEST_NO_LOCK: "1",
+			};
 			try {
 				const form = materializeTree({
 					cwd,
@@ -683,12 +716,12 @@ export async function main(argv = process.argv.slice(2)) {
 					join(tree(), "node_modules"),
 					"dir",
 				);
-				return await body();
+				return await body(env);
 			} finally {
 				removeWorktree(cwd, tree(), "prove-diff");
 			}
 		}
-		const build = () =>
+		const build = (env) =>
 			runner.run("npm", ["run", "build"], {
 				cwd: tree(),
 				env,
@@ -697,7 +730,7 @@ export async function main(argv = process.argv.slice(2)) {
 		// Changed test files through vitest in the current tree: the entries by
 		// file, or the reason there is no verdict to read.
 		let vitestRuns = 0;
-		const runTests = async (files) => {
+		const runTests = async (files, env) => {
 			vitestRuns += 1;
 			const outputFile = join(runRoot, `vitest-${vitestRuns}.json`);
 			const ran = await runner.run(
@@ -741,7 +774,7 @@ export async function main(argv = process.argv.slice(2)) {
 		};
 
 		/** The mutation driver, in the built HEAD tree. */
-		const runDriver = async () => {
+		const runDriver = async (env) => {
 			const budget = args.budgetMinutes ?? MUTATION_BUDGET_MINUTES;
 			const ran = await runner.run(
 				process.execPath,
@@ -779,13 +812,20 @@ export async function main(argv = process.argv.slice(2)) {
 			if (tests.length === 0) {
 				report.revert = { status: "no_tests", tests: [], reverted: 0 };
 			} else {
-				report.revert = await withTree(async () => {
+				report.revert = await withTree("revert", async (env) => {
 					const reverted = revertSources(tree(), report.mergeBase, sources);
-					const built = await build();
+					const built = await build(env);
 					if (built.timedOut)
 						return {
 							status: "tool_failure",
 							reason: "the reverted build timed out",
+						};
+					// A build that never ran to an exit (a spawn error, a signal) says
+					// nothing about the reverted source (#5870 S5).
+					if (built.status === null)
+						return {
+							status: "tool_failure",
+							reason: `the reverted build did not run to an exit${built.signal ? ` (${built.signal})` : ""}: ${tail(built.output)}`,
 						};
 					const section = {
 						status: "ok",
@@ -808,7 +848,7 @@ export async function main(argv = process.argv.slice(2)) {
 								]),
 							),
 						);
-					const ran = await runTests(tests);
+					const ran = await runTests(tests, env);
 					if (ran.failure)
 						return { status: "tool_failure", reason: ran.failure };
 					return finish(
@@ -829,15 +869,16 @@ export async function main(argv = process.argv.slice(2)) {
 						.map((test) => test.file)
 				: [];
 		if (args.mutate || controlFiles.length) {
-			const atHead = await withTree(async () => {
-				const built = await build();
+			const atHead = await withTree("head", async (env) => {
+				const built = await build(env);
 				if (built.timedOut || built.status !== 0)
 					return {
 						failure: `the HEAD build ${built.timedOut ? "timed out" : `exited ${built.status}`}: ${tail(built.output)}`,
 					};
 				const out = {};
-				if (controlFiles.length) out.control = await runTests(controlFiles);
-				if (args.mutate) out.mutate = await runDriver();
+				if (controlFiles.length)
+					out.control = await runTests(controlFiles, env);
+				if (args.mutate) out.mutate = await runDriver(env);
 				return out;
 			});
 			if (controlFiles.length)
