@@ -22,6 +22,10 @@
  *   Observability   the exact no-record sentence for a diff with no runtime
  *                   file, else a stub: the generator cannot know that a
  *                   runtime diff holds no failure path
+ *   TLA+ unaffected one refused stub per coverage-map row the diff gates on
+ *                   (#5861 remainder), naming the family the lint's own error
+ *                   names; nothing for a satisfied, unmapped or unmodelled
+ *                   row, and the row's advisory on stderr instead
  *   Class sweep     `none:` and its Alignment line for a `--docs` PR
  *
  * Every judgement stays a `<fill: ...>` marker that the body lint refuses
@@ -33,9 +37,10 @@
  * judge. Nothing here relaxes it.
  *
  * It fails closed. An unreadable base, an empty diff, a `--docs` run over a
- * code diff, an unreadable fold file and a fold line it cannot parse each exit
- * 2 with a message, never a partial body that reads as complete. A line it
- * writes as a pass is a line it knows to be true; anything else is a stub.
+ * code diff, an unreadable fold file, a fold line it cannot parse and a
+ * coverage map it cannot read or classify each exit 2 with a message, never a
+ * partial body that reads as complete. A line it writes as a pass is a line it
+ * knows to be true; anything else is a stub.
  */
 
 import { readFileSync } from "node:fs";
@@ -44,6 +49,7 @@ import { fileURLToPath } from "node:url";
 import { classifyChangedFiles } from "./ci-changed-files.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { classifyTlaCoverage, loadCoverageMap } from "./lib/tla-coverage.mjs";
 
 // The visible-text budget the lint charges is 5000 characters; the outline
 // takes at most this share, then falls back to one line per directory.
@@ -307,6 +313,25 @@ function renderFold(fold) {
 		.join("\n");
 }
 
+/**
+ * The `TLA+ unaffected:` stub for one unmet coverage-map row: it names the
+ * family the lint's own error names (`list[0]`), so the fixer fills only the
+ * reason or swaps in another listed family. The stub is written so the lint's
+ * own declaration read cannot match it (the family token sits inside the
+ * `<fill:` marker, never directly after `unaffected:`), so a body holding it
+ * is refused until the fixer answers (#5861 remainder).
+ *
+ * @param {readonly string[]} families the unmet row's family list
+ */
+function renderTlaLine(families) {
+	const dirs = families.map((family) => `formal/${family}/`).join(", ");
+	const others =
+		families.length > 1
+			? ` The row gates on any of ${families.join(", ")}, so naming one suffices.`
+			: "";
+	return `TLA+ unaffected: <fill: ${families[0]} — the reason this change leaves the family's model untouched.${others} Or delete this line and change a .tla/.cfg under one of ${dirs} instead>`;
+}
+
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
 /**
@@ -391,6 +416,7 @@ function templateParagraph(heading) {
  *   testsStub: string,
  *   notesStub: string,
  *   docs: boolean,
+ *   tlaLines: string[],
  * }} input
  * @returns {{ body: string, notes: string[] }}
  */
@@ -403,6 +429,7 @@ export function buildSections({
 	testsStub,
 	notesStub,
 	docs,
+	tlaLines,
 }) {
 	const notes = [];
 	const out = [
@@ -460,6 +487,9 @@ export function buildSections({
 	out.push(`### Observability\n\n${renderObservability(files)}`);
 	out.push(`### Fold check\n\n${renderFold(fold)}`);
 	out.push(FOOTER);
+	// The declaration a fixer appends by hand today sits after the footer, so
+	// the scaffold writes its stub in the same place and the fill is one edit.
+	out.push(...tlaLines);
 	return { body: `${out.join("\n\n")}\n`, notes };
 }
 
@@ -468,6 +498,7 @@ export function buildSections({
  * @param {{
  *   git?: typeof gitExecFileSync,
  *   readFile?: (path: string) => string,
+ *   readMap?: () => unknown,
  *   cwd?: string,
  *   out?: (text: string) => void,
  *   err?: (text: string) => void,
@@ -478,6 +509,9 @@ export function run(argv, io = {}) {
 	const {
 		git = gitExecFileSync,
 		readFile = (path) => readFileSync(path, "utf8"),
+		// The checked-in map, through the same seam the lint reads it from
+		// (`loadCoverageMap`); injectable so a fixture diff can carry one.
+		readMap = () => loadCoverageMap(cwd),
 		cwd = process.cwd(),
 		out = (text) => process.stdout.write(text),
 		err = (text) => console.error(text),
@@ -508,6 +542,51 @@ export function run(argv, io = {}) {
 				throw new UsageError(
 					`--docs given but the diff is not docs only: ${verdict.reason}`,
 				);
+		}
+		// The coverage-map classification of the changed files, read the same way
+		// the lint classifies them (#5861 remainder). The paths come from the
+		// `--name-status --no-renames` list above, whose set equals the paths the
+		// lint parses off the diff headers of the same range: one path per row, a
+		// rename split into its delete and its add, a deletion's path kept.
+		let tlaRows;
+		try {
+			tlaRows = classifyTlaCoverage({
+				map: readMap(),
+				changedFiles: files.map((file) => file.path),
+			});
+		} catch (error) {
+			throw new UsageError(
+				`TLA+ coverage map unavailable: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		for (const verdict of tlaRows) {
+			// Fail closed: a row the map cannot classify is never a silent pass.
+			if (verdict.kind === "malformed")
+				throw new UsageError(
+					`the coverage map cannot classify ${verdict.matched[0]}: row ${verdict.glob} is neither "unmodelled" nor a family list`,
+				);
+			if (verdict.kind === "unknown-family")
+				throw new UsageError(
+					`the coverage map cannot classify ${verdict.matched[0]}: row ${verdict.glob} names unknown family ${verdict.unknown.join(", ")}`,
+				);
+		}
+		const tlaLines = [];
+		const tlaNotes = [];
+		for (const verdict of tlaRows) {
+			if (verdict.kind === "unmodelled" || verdict.kind === "hub-unmet") {
+				// The lint prints the same advisories as ::notice; relaying them
+				// keeps the gap visible without a round of lint fixes.
+				tlaNotes.push(...(verdict.advisories ?? []));
+			} else if (verdict.kind === "anchored-unfired") {
+				// The scaffold places no hunks, so it cannot say the change sits
+				// outside every handler; it yields a note, never an unaffected claim.
+				tlaNotes.push(
+					`${verdict.matched[0]} is an anchored coverage-map row: the lint gates it on the lifecycle hook the changed hunk lands in, and the scaffold places no hunks; run the lint, which names the family when the change owes a TLA+ unaffected: line.`,
+				);
+			} else if (verdict.kind === "gate-unmet") {
+				const line = renderTlaLine(verdict.families);
+				if (!tlaLines.includes(line)) tlaLines.push(line);
+			}
 		}
 		const added = addedLines(
 			read,
@@ -551,9 +630,11 @@ export function run(argv, io = {}) {
 				options.docs || runs.length ? "" : templateParagraph("### Tests"),
 			notesStub: templateParagraph("## Notes for the reviewer"),
 			docs: options.docs,
+			tlaLines,
 		});
 		out(body);
-		for (const note of notes) err(`pr-body-sections: ${note}`);
+		for (const note of [...tlaNotes, ...notes])
+			err(`pr-body-sections: ${note}`);
 		return 0;
 	} catch (error) {
 		if (!(error instanceof UsageError)) throw error;

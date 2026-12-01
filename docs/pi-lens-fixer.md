@@ -323,8 +323,13 @@ brief misnamed; #5254 read "turn" as a prompt).
   Write the fold file with the orchestrator's `fold-candidates.py` (not in this
   repo) as `... > <file> 2>&1`, and scaffold only when it exited 0: `--fold`
   when it lists candidates, `--fold-none` when it printed nothing. Replace
-  every `<fill: ...>` line, the Notes bullet the template left, and any
-  `TLA+ unaffected:` line the lint asks for.
+  every `<fill: ...>` line and the Notes bullet the template left. The
+  scaffold also writes the `TLA+ unaffected:` stub the coverage map owes, with
+  the family the lint's own error names: fill its reason (or name another
+  family on the row), or delete the line and change a `.tla`/`.cfg` under the
+  family instead. The script exits 2 when the map is unreadable or a row is
+  unclassifiable, and notes an anchored row (`index.ts`) it cannot place a
+  hunk in instead of claiming it unaffected.
   Read the script's stderr for a failing test file it could not place.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
