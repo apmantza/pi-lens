@@ -478,8 +478,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 	},
 	"clients/installer/index.ts": {
 		// 80: the duplicate compatibility downloader was removed; payload writes
-		// are owned by clients/installer/download.ts.
-		sites: 80,
+		// are owned by clients/installer/download.ts. 80 -> 81 (#5827): the venv
+		// rung removes the pip-less venv it refuses.
+		sites: 81,
 		cls: "install",
 		why: "tool installs, their stamps and their locks",
 	},

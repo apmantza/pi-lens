@@ -948,6 +948,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real installer subprocesses prove PEP 668 strategy selection and binary resolution across executable package-manager boundaries",
 	},
+	"real-process-spawn:clients/installer/pip-venv-no-pip-5827.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5827: the venv rung must be judged by the real installer against an executable fake python whose venv has no pip — a spawn-free double cannot prove the venv is created, probed, removed and re-probed",
+	},
 	"real-process-spawn:clients/installer/posix-group-kill.test.ts": {
 		detector: "real-process-spawn",
 		reason:

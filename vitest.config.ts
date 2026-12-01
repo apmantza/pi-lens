@@ -635,6 +635,10 @@ export const wallClockBudgetInclude = [
 	// #2557 review round 3: a real 30s deadline margin is the subject of an abort-vs-deadline precedence assertion (flake-shape admission).
 	"tests/clients/hook-await-fold-bounds.test.ts",
 	"tests/clients/installer/pip-pep668.test.ts",
+	// #5827: the real installer against executable fake python/pipx boundaries
+	// proves the venv rung's create, probe, remove and re-probe (flake-shape
+	// admission); one child per case, no wall-clock assertion.
+	"tests/clients/installer/pip-venv-no-pip-5827.test.ts",
 	"tests/clients/installer/posix-group-kill.test.ts",
 	"tests/clients/installer/verify-binary-semantics.test.ts",
 	// #3538/#3539: real children stand for the pids the reaper judges and
