@@ -1073,12 +1073,15 @@ async function fileView(
 	// unconfigured here is the one the dispatch skips.
 	const configuredLint = configuredLintForFile(resolution, absolute).lint;
 	// A runner that skips through the project's lint policy (`not-preferred`,
-	// `configured-non-biome-linter`) is not selected either, and is named with
-	// the reason its own `run()` returns (#5830). Asked with the same
-	// `configuredLint` its `run()` reads, so an explicit `lint.tools` choice
-	// holds here as it does in the dispatch.
+	// `configured-non-biome-linter`) or an opt-in left off (`not-enabled`) is
+	// not selected either, and is named with the reason its own `run()` returns
+	// (#5830). Asked with the same `configuredLint` its `run()` reads, so an
+	// explicit `lint.tools` choice holds here as it does in the dispatch, and
+	// with the session's root as `projectRoot`, which dispatch carries and the
+	// opt-in's consent is read from.
 	const policySkips = getRunnerPolicySkips(absolute, {
 		cwd: workspaceCwd,
+		projectRoot: workspaceCwd,
 		...(configuredLint !== undefined && { configuredLint }),
 	});
 	const tools: EffectiveToolDecision[] = ids.map((id) => {

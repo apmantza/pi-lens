@@ -1,6 +1,8 @@
 /**
  * #5830: `effective_config` and the runner's own `run()` answer "would this
- * runner run on this file" from the same policy gate.
+ * runner run on this file" from the same policy gate. The gates are the lint
+ * policy and the opt-in a runner leaves off by default (`trivy.enabled`,
+ * `helm.renderValidation.enabled`).
  *
  * Recurrence these cells name: `effectiveConfig` decided `selected` from the
  * dispatch plan plus `requiresConfig` alone, so a runner that skips through the
@@ -102,6 +104,8 @@ const RUNNER_MODULE: Readonly<Record<string, string>> = {
 	oxlint: "oxlint",
 	"biome-check-json": "biome-check",
 	ktlint: "ktlint",
+	"trivy-config": "trivy-config",
+	"helm-render": "helm-render",
 };
 
 async function runnerSkip(
@@ -179,6 +183,71 @@ const NESTED_CELLS = [
 	runner: string;
 	reason: string | undefined;
 })[];
+
+// The opt-in runners (`not-enabled`). Recurrence: `effective_config` read
+// `selected` for trivy-config and helm-render on every default project while
+// `run()` skipped them as `not-enabled` (#5830, #5836 review F2). The nested
+// cell names the second: helm reads its consent at the SESSION's root, never
+// at the package the file sits in, so an opt-in a package file carries does
+// not authorize the chart (helm-render.ts, Gate 1).
+const OPT_IN = {
+	trivy: JSON.stringify({ trivy: { enabled: true } }),
+	helm: JSON.stringify({ helm: { renderValidation: { enabled: true } } }),
+};
+const OPT_IN_CELLS = [
+	["trivy-config", "trivy"],
+	["helm-render", "helm"],
+] as const;
+
+describe("an opt-in runner left off is reported by the view as not enabled (#5830)", () => {
+	it.each(OPT_IN_CELLS)(
+		"%s: run() skips and effective_config reports the same reason",
+		async (name) => {
+			const fixture = { files: {}, file: "k8s/a.yaml" };
+			await withProject(fixture, async (projectDir, view) => {
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.status).toBe("skipped");
+				expect(ran.skipReason).toBe("not-enabled");
+				expect(toolOf(view, name)?.selected).toBe(false);
+				expect(toolOf(view, name)?.reason).toBe("not-enabled");
+			});
+		},
+	);
+
+	it.each(OPT_IN_CELLS)(
+		"%s: the project's opt-in keeps it selected, and run() passes the gate",
+		async (name, key) => {
+			const fixture = {
+				files: { ".pi-lens.json": OPT_IN[key] },
+				file: "k8s/a.yaml",
+			};
+			await withProject(fixture, async (projectDir, view) => {
+				// Past the gate this file is no manifest and no chart: a bare skip,
+				// before any spawn.
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.skipReason).toBeUndefined();
+				expect(toolOf(view, name)?.selected).toBe(true);
+				expect(toolOf(view, name)?.reason).toBe("selected");
+			});
+		},
+	);
+
+	it("helm-render: an opt-in only a package carries does not enable the chart", async () => {
+		const fixture = {
+			files: {
+				"packages/a/package.json": "{}",
+				"packages/a/.pi-lens.json": OPT_IN.helm,
+			},
+			file: "packages/a/templates/x.yaml",
+		};
+		await withProject(fixture, async (projectDir, view) => {
+			const ran = await runnerSkip("helm-render", projectDir, fixture);
+			expect(ran.skipReason).toBe("not-enabled");
+			expect(toolOf(view, "helm-render")?.selected).toBe(false);
+			expect(toolOf(view, "helm-render")?.reason).toBe("not-enabled");
+		});
+	});
+});
 
 describe("a policy skip is reported by the view as the runner's own (#5830)", () => {
 	it.each([

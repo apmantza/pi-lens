@@ -57,6 +57,7 @@ import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
 	DispatchContext,
+	PolicySkipReason,
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
@@ -168,25 +169,33 @@ export function parseTrivyConfigOutput(
 	return diagnostics;
 }
 
+// Single opt-in switch: trivy is opt-in across all modes. `run()` and
+// `policySkip` (the one predicate `effective_config` asks, #5830) both end here.
+function trivyConfigPolicySkip(cwd: string): PolicySkipReason | undefined {
+	return isTrivyEnabled(cwd) ? undefined : "not-enabled";
+}
+
 const trivyConfigRunner: RunnerDefinition = {
 	id: "trivy-config",
 	appliesTo: ["docker", "yaml", "terraform", "json"],
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	timeoutMs: 60_000,
 	skipTestFiles: false,
+	policySkip: (ctx) =>
+		trivyConfigPolicySkip(resolveRunnerCwd(ctx, "trivy-config")),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "trivy-config");
 
-		// Single opt-in switch — trivy is opt-in across all modes.
-		if (!isTrivyEnabled(cwd)) {
+		const policySkip = trivyConfigPolicySkip(cwd);
+		if (policySkip) {
 			// Stated, so a denied sibling's coverage notice names the opt-in
 			// rather than a failed tool (#5042).
 			return {
 				status: "skipped",
 				diagnostics: [],
 				semantic: "none",
-				skipReason: "not-enabled",
+				skipReason: policySkip,
 			};
 		}
 
