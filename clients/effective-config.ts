@@ -856,7 +856,7 @@ function overridesView(
 	if (lsp?.server === undefined || lsp.enabled === false) return undefined;
 	if (lsp.apply !== "always") return undefined;
 	const choice = projectLspChoice(absolute, parsed.language);
-	if (choice === undefined || choice.tool === lsp.server) return undefined;
+	if (choice === undefined || choice.server === lsp.server) return undefined;
 	return { lsp: choiceView(choice, homeDir, realHomeDir) };
 }
 

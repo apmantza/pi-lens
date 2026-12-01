@@ -519,6 +519,7 @@ describe("languages — effective_config", () => {
 			/pyrightconfig\.json$/,
 		);
 		expect(file.languagePolicy?.yieldsTo?.format).toBeUndefined();
+		expect(file.languagePolicy?.overrides).toBeUndefined();
 	});
 
 	it("names the nearer file's entry for a `files` pattern two files share (#5838 r4 F1)", async () => {
@@ -548,6 +549,17 @@ describe("languages — effective_config", () => {
 		expect(policy?.overrides?.lsp).toMatchObject({ tool: "deno" });
 		expect(policy?.overrides?.lsp?.file).toMatch(/deno\.json$/);
 		expect(policy?.yieldsTo).toBeUndefined();
+	});
+
+	it("lists no override when the forced server is the one the project chose", async () => {
+		fx.writeGlobal({
+			languages: { python: { lsp: { server: "python", apply: "always" } } },
+		});
+		fs.writeFileSync(path.join(fx.projectDir, "pyrightconfig.json"), "{}\n");
+		await configured();
+		const policy = (await viewOf("x.py")).languagePolicy;
+		expect(policy?.domains.lsp).toMatchObject({ server: "python" });
+		expect(policy?.overrides).toBeUndefined();
 	});
 
 	// Recurrence (#5838 r4 F4): the view probed formatter config from the

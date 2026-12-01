@@ -1868,18 +1868,25 @@ function explicitLspFor(
 /**
  * The markers that choose a language server for a language, not merely mark
  * a project (#5840). A closed list: a marker joins with the server choice it
- * makes. `deno.json` already makes the TypeScript server step aside
- * (`DenoExcludeRoot`); `pyrightconfig.json` and `[tool.pyright]` configure
- * pyright.
+ * makes, as `[marker, server id]`. `deno.json` already makes the TypeScript
+ * server step aside (`DenoExcludeRoot`); `pyrightconfig.json` and
+ * `[tool.pyright]` configure pyright, the `python` server.
  */
-const LSP_CHOICE_CONFIGS: ReadonlyMap<string, readonly ToolConfigId[]> =
-	new Map<string, readonly ToolConfigId[]>([
-		["typescript", ["deno"]],
-		["typescriptreact", ["deno"]],
-		["javascript", ["deno"]],
-		["javascriptreact", ["deno"]],
-		["python", ["pyright"]],
-	]);
+const LSP_CHOICE_CONFIGS: ReadonlyMap<
+	string,
+	readonly (readonly [ToolConfigId, string])[]
+> = new Map<string, readonly (readonly [ToolConfigId, string])[]>([
+	["typescript", [["deno", "deno"]]],
+	["typescriptreact", [["deno", "deno"]]],
+	["javascript", [["deno", "deno"]]],
+	["javascriptreact", [["deno", "deno"]]],
+	["python", [["pyright", "python"]]],
+]);
+
+/** A project's own server choice, with the server id its marker selects. */
+export interface ProjectLspChoice extends ProjectChoice {
+	readonly server: string;
+}
 
 /**
  * The server choice a project made for itself (#5840): the first marker in
@@ -1889,11 +1896,11 @@ const LSP_CHOICE_CONFIGS: ReadonlyMap<string, readonly ToolConfigId[]> =
 export function projectLspChoice(
 	filePath: string,
 	language: string,
-): ProjectChoice | undefined {
+): ProjectLspChoice | undefined {
 	const start = dirname(resolve(filePath));
-	for (const tool of LSP_CHOICE_CONFIGS.get(language) ?? []) {
+	for (const [tool, server] of LSP_CHOICE_CONFIGS.get(language) ?? []) {
 		const hit = findToolConfig(tool, start);
-		if (hit) return { tool, file: hit.file };
+		if (hit) return { tool, file: hit.file, server };
 	}
 	return undefined;
 }
