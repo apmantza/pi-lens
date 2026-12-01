@@ -65,11 +65,15 @@ const BASE: Record<string, string> = {
 		'\tconsole.error("driver ran in place or would take a second slot");',
 		"\tprocess.exit(9);",
 		"}",
+		"if (process.env.PROVE_ARGV_OUT)",
+		"\tfs.writeFileSync(process.env.PROVE_ARGV_OUT, JSON.stringify(argv));",
 		"if (spec.report) {",
 		'\tfs.mkdirSync("reports/mutation", { recursive: true });',
 		"\tconst meta = { ...spec.report.piLensMutationDiff, base: arg('--base'), headSha: arg('--head-sha') };",
 		'\tfs.writeFileSync("reports/mutation/mutation.json", JSON.stringify({ ...spec.report, piLensMutationDiff: meta }));',
 		"}",
+		"// A driver that outlives the backstop, after its results are on disk.",
+		"if (spec.hangMs) await new Promise((r) => setTimeout(r, spec.hangMs));",
 		"process.exit(spec.exit ?? 0);",
 	].join("\n"),
 	"driver.json": "{}",
@@ -97,6 +101,18 @@ const T = {
 	load: [
 		"tests/load.test.ts",
 		'import { expect, it } from "vitest";\nimport { added } from "../src/added.mjs";\nit("uses the added file", () => { expect(added()).toBe("added"); });\n',
+	],
+	// Red for a reason the change did not cause: it reads an ignored local file
+	// that the scratch tree (cut from HEAD) does not have.
+	local: [
+		"tests/local.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit("needs an ignored local file", () => { expect(existsSync(".localfile")).toBe(true); });\n',
+	],
+	// Imports the added module inside the case: red on the reverted tree because
+	// the module is absent there, green at HEAD.
+	dynamic: [
+		"tests/dynamic.test.ts",
+		'import { expect, it } from "vitest";\nit("loads the added module", async () => { const m = await import("../src/added.mjs"); expect(m.added()).toBe("added"); });\n',
 	],
 	// Writes its pid, optionally signals the tool under test (PROVE_DIFF_PID is
 	// its pid: see `run`), then waits PROVE_HANG_MS. The tool's own kill is what
@@ -267,6 +283,9 @@ describe("prove-diff verdicts from a real vitest 5.0.2 report", () => {
 			passed: 1,
 			failed: 1,
 			failedNames: ["suite fails"],
+			// F3: a case that passes on the reverted tree is named, so a reviewer
+			// can compare it with the cases the diff adds.
+			passedNames: ["suite passes"],
 		});
 	});
 
@@ -378,6 +397,52 @@ describe("prove-diff mutation summary from a real Stryker report", () => {
 	});
 });
 
+describe("prove-diff mutation summary reuses the renderer's classification", () => {
+	// Recurrence (#5870 F1): two report shapes scripts/lib/mutation-report-render.mjs
+	// calls "not a clean pass" (#3592) read `ok` here and printed `exit 0 (clean)`.
+	const real = JSON.parse(fs.readFileSync(REAL_MUTATION_REPORT, "utf8"));
+
+	it("0 total mutants with neither `zeroMutants` nor `partial` is `zero_mutants`, not `ok`", () => {
+		const unflagged = structuredClone(real);
+		unflagged.files = {};
+		unflagged.piLensMutationDiff.counts = {};
+		expect(summarizeMutation(0, unflagged)).toMatchObject({
+			status: "zero_mutants",
+			reason: expect.stringContaining("no zeroMutants explanation"),
+			survivors: [],
+		});
+	});
+
+	it("fewer mutants evaluated than the dry run measured, unsampled and unflagged, is `incomplete`", () => {
+		const short = structuredClone(real);
+		short.piLensMutationDiff.counts = { Killed: 1 };
+		short.piLensMutationDiff.measuredTotalMutants = 5;
+		expect(summarizeMutation(0, short)).toMatchObject({
+			status: "incomplete",
+			reason: expect.stringContaining("evaluated but the dry run measured 5"),
+		});
+		// A sampled run legitimately evaluates fewer: the renderer exempts it.
+		short.piLensMutationDiff.rangesSampled = true;
+		expect(summarizeMutation(0, short).status).toBe("ok");
+	});
+
+	it("a `partial` report is `partial` whatever the driver's exit status, never `ok`", () => {
+		const cut = structuredClone(real);
+		cut.piLensMutationDiff.partial = { reason: "budget", evaluated: 1 };
+		expect(summarizeMutation(0, cut).status).toBe("partial");
+	});
+
+	it("a raw report with no `counts` derives them from the mutants, as the renderer does", () => {
+		const raw = structuredClone(real);
+		delete raw.piLensMutationDiff.counts;
+		delete raw.piLensMutationDiff.measuredTotalMutants;
+		expect(summarizeMutation(0, raw)).toMatchObject({
+			status: "ok",
+			counts: { Survived: 1 },
+		});
+	});
+});
+
 describe("prove-diff exit decision", () => {
 	const test = (verdict: string, accepted?: string) => ({ verdict, accepted });
 	it("a tool failure in either half outranks a finding; survivors never change it", () => {
@@ -435,7 +500,11 @@ describe("prove-diff revert half on a fixture repo", () => {
 		expect(report.baseSha).toBe(git(repo.root, "rev-parse", "HEAD~1"));
 		expect(report.headSha).toBe(git(repo.root, "rev-parse", "HEAD"));
 		expectCleanedUp(repo);
-		expect(cleanupLines(repo)).toEqual(["unlink-before-remove"]);
+		// The revert tree, and the HEAD tree the control for a `failed` file runs in.
+		expect(cleanupLines(repo)).toEqual([
+			"unlink-before-remove",
+			"unlink-before-remove",
+		]);
 	});
 
 	it("`still_passes`: a test the reverted source still satisfies is a finding, exit 2; a helper reverted would turn the helper test `failed`", () => {
@@ -531,12 +600,99 @@ describe("prove-diff revert half on a fixture repo", () => {
 		const repo = makeRepo({});
 		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
 		expect(result.status).toBe(0);
+		// F5: nothing was proven, so the closing line must not say `clean`.
+		expect(result.stdout).toContain("exit 0 (not clean: revert no_tests)");
+		expect(result.stdout).not.toContain("(clean)");
 		expect(readReport(repo).revert).toMatchObject({
 			status: "no_tests",
 			tests: [],
 		});
 		expect(cleanupLines(repo)).toEqual([]);
 		expectCleanedUp(repo);
+	});
+});
+
+describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 F2)", () => {
+	// Recurrence: a test red for a scratch-tree reason (an ignored local file the
+	// tree cut from HEAD lacks) read `failed` and exited 0 as proof.
+	const ignoreLocal = { ".gitignore": "node_modules\nreports\n.localfile\n" };
+	const withLocalFile = (repo: Repo) =>
+		fs.writeFileSync(path.join(repo.root, ".localfile"), "present");
+
+	it("a file that is red at HEAD too is `red_at_head`, with the failure it shows; exit 2", () => {
+		const repo = makeRepo({ tests: [T.failed, T.local] }, ignoreLocal);
+		withLocalFile(repo);
+		// Green in the checkout, so the red is the scratch tree's doing.
+		const inCheckout = spawnSync(
+			path.resolve("node_modules/.bin/vitest"),
+			["run", "tests/local.test.ts"],
+			{ cwd: repo.root, encoding: "utf8", env: childEnv(repo) },
+		);
+		expect(inCheckout.status).toBe(0);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(2);
+		expect(verdicts(repo)).toEqual({
+			"tests/failed.test.ts": "failed",
+			"tests/local.test.ts": "red_at_head",
+		});
+		const row = readReport(repo).revert.tests.find(
+			(t: { file: string }) => t.file === "tests/local.test.ts",
+		);
+		expect(row.detail).toContain("expected false to be true");
+		expect(result.stdout).toContain("red_at_head");
+		expectCleanedUp(repo);
+	});
+
+	it("an accepted reason clears the exit and keeps the verdict", () => {
+		const repo = makeRepo({ tests: [T.local] }, ignoreLocal);
+		withLocalFile(repo);
+		const result = run(repo, [
+			"--base",
+			"HEAD~1",
+			"--revert-only",
+			"--accept",
+			"tests/local.test.ts=reads a file only the checkout has",
+		]);
+		expect(result.status).toBe(0);
+		expect(readReport(repo).revert.tests[0]).toMatchObject({
+			verdict: "red_at_head",
+			accepted: "reads a file only the checkout has",
+		});
+		expect(result.stdout).toContain("exit 0 (not clean: 1 accepted)");
+	});
+
+	it("a case that imports the added module is green at HEAD, so it stays `failed`, with its first failure shown", () => {
+		// An absent module is the same red-first absence as an absent export, which
+		// the control must keep as proof; the first failure line lets a reader see it.
+		const repo = makeRepo({ tests: [T.dynamic] });
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(0);
+		expect(verdicts(repo)).toEqual({ "tests/dynamic.test.ts": "failed" });
+		expect(readReport(repo).revert.tests[0].firstFailure).toMatch(/added\.mjs/);
+	});
+
+	it("a HEAD tree that does not build leaves `failed` unproven: tool failure, exit 1", () => {
+		const repo = makeRepo(
+			{ tests: [T.failed] },
+			// The reverted tree builds (no added.mjs); HEAD does not.
+			{
+				"build.mjs":
+					'import { existsSync } from "node:fs";\nprocess.exit(existsSync("src/added.mjs") ? 3 : 0);\n',
+			},
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(1);
+		expect(readReport(repo).revert).toMatchObject({
+			status: "tool_failure",
+			reason: expect.stringContaining("HEAD control"),
+		});
+		expectCleanedUp(repo);
+	});
+
+	it("no `failed` file means no HEAD tree is cut", () => {
+		const repo = makeRepo({ tests: [T.still] });
+		run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(cleanupLines(repo)).toEqual(["unlink-before-remove"]);
 	});
 });
 
@@ -662,11 +818,16 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		original: "[a, ...b]",
 		...extra,
 	});
+	const tally = (mutants: unknown[]) =>
+		(mutants as { status: string }[]).reduce<Record<string, number>>(
+			(out, one) => ({ ...out, [one.status]: (out[one.status] ?? 0) + 1 }),
+			{},
+		);
 	const report = (mutants: unknown[], meta: Record<string, unknown> = {}) => ({
 		schemaVersion: "mutation-testing-report-schema/1",
 		files: { "src/value.js": { mutants } },
 		piLensMutationDiff: {
-			counts: {},
+			counts: tally(mutants),
 			score: "50.00",
 			testsRun: ["tests/failed.test.ts"],
 			rangesTotal: 1,
@@ -690,6 +851,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		);
 		const result = run(repo, ["--base", "HEAD~1"]);
 		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("exit 0 (clean)");
 		const out = readReport(repo);
 		expect(out.mutate).toMatchObject({
 			status: "ok",
@@ -746,6 +908,98 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			reason: "no covering test",
 			survivors: [],
 		});
+		// F5: no mutant was evaluated, so there is no clean verdict and no survivor
+		// count to read as one.
+		expect(result.stdout).toContain("mutate: zero_mutants (no covering test)");
+		expect(result.stdout).not.toContain("survivor(s)");
+		expect(result.stdout).toContain("exit 0 (not clean: mutate zero_mutants)");
+	});
+
+	it("F1: a driver report of 0 mutants with no `zeroMutants` flag is `zero_mutants`, not `ok`", () => {
+		const repo = makeRepo(driver({ report: report([]) }));
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(readReport(repo).mutate.status).toBe("zero_mutants");
+		expect(result.stdout).not.toContain("mutate: ok");
+		expect(result.stdout).toContain("exit 0 (not clean: mutate zero_mutants)");
+	});
+
+	it("F1: fewer mutants evaluated than measured, no `partial` flag, is `incomplete`, not `ok`", () => {
+		const repo = makeRepo(
+			driver({
+				report: report([mutant("Killed", 3)], { measuredTotalMutants: 5 }),
+			}),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(readReport(repo).mutate).toMatchObject({
+			status: "incomplete",
+			reason: expect.stringContaining("dry run measured 5"),
+		});
+		expect(result.stdout).not.toContain("mutate: ok");
+		expect(result.stdout).toContain("exit 0 (not clean: mutate incomplete)");
+	});
+
+	it("F4: a driver killed at the backstop is a tool failure naming the cause, even with a partial report on disk", () => {
+		// Recurrence: e2601cd2f dropped the branch as dead; a killed driver that had
+		// left a `partial` report then read `partial` and exited 0.
+		const repo = makeRepo(
+			driver({
+				hangMs: 60_000,
+				exit: 1,
+				report: report([mutant("Survived", 7)], {
+					partial: { reason: "budget ran out", evaluated: 1, total: 9 },
+				}),
+			}),
+		);
+		const result = run(repo, [
+			"--base",
+			"HEAD~1",
+			"--mutate-only",
+			"--budget-minutes",
+			"0.001",
+			"--mutate-slack-minutes",
+			"0.05",
+		]);
+		expect(result.status).toBe(1);
+		expect(readReport(repo).mutate).toMatchObject({
+			status: "tool_failure",
+			reason: "the mutation driver outlived its budget and was killed",
+		});
+		expectCleanedUp(repo);
+	}, 60_000);
+
+	it("F8: --budget-minutes and --max-files reach the driver, and only when given", () => {
+		const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
+		const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+		const driverArgv = () => JSON.parse(fs.readFileSync(argvOut, "utf8"));
+		const base = git(repo.root, "rev-parse", "HEAD~1");
+		const head = git(repo.root, "rev-parse", "HEAD");
+		run(
+			repo,
+			[
+				"--base",
+				"HEAD~1",
+				"--mutate-only",
+				"--budget-minutes",
+				"7",
+				"--max-files",
+				"3",
+			],
+			{ PROVE_ARGV_OUT: argvOut },
+		);
+		expect(driverArgv()).toEqual([
+			"--base",
+			base,
+			"--head-sha",
+			head,
+			"--budget-minutes",
+			"7",
+			"--max-files",
+			"3",
+		]);
+		run(repo, ["--base", "HEAD~1", "--mutate-only"], {
+			PROVE_ARGV_OUT: argvOut,
+		});
+		expect(driverArgv()).toEqual(["--base", base, "--head-sha", head]);
 	});
 
 	it("a budget kill that left results is `partial`, keeping the survivors seen", () => {
@@ -759,6 +1013,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		);
 		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("exit 0 (not clean: mutate partial)");
 		expect(readReport(repo).mutate).toMatchObject({
 			status: "partial",
 			reason: "budget ran out",

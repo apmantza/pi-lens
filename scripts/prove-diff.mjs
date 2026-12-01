@@ -5,26 +5,39 @@
  *   node scripts/prove-diff.mjs [--base origin/master] [--json out.json]
  *     [--revert-only | --mutate-only] [--accept <test file>=<reason>]...
  *     [--budget-minutes N] [--max-files N] [--test-timeout-minutes N]
+ *     [--mutate-slack-minutes N]
  *
  * Revert half (red-first). Cuts a detached tree at HEAD, restores every
  * changed path outside `tests/` from the merge base (an added path is
  * removed), builds, and runs only the changed test files. Everything under
  * `tests/` stays at HEAD, helpers and fixtures included. Per changed test
  * file:
- *   failed        a case failed on the reverted tree: the file proves the change
+ *   failed        a case failed on the reverted tree, and the file is green at
+ *                 HEAD in the same scratch setup: the file proves the change
+ *   red_at_head   it failed on the reverted tree but is red at HEAD too, so the
+ *                 red is the scratch tree's doing: a finding
  *   compile_only  the reverted tree did not build, or the file did not load:
  *                 no case ran, so it proves nothing
  *   still_passes  every case passed on the reverted tree: a finding
  * The unit is the file. A modified file is `failed` when any case fails; the
- * report lists the passed and failed case counts beside it.
+ * report lists its passed and failed case names and the first failure.
+ *
+ * HEAD control. Each `failed` file runs once at HEAD, in the HEAD tree the
+ * mutate half uses (one build, shared); with `--revert-only` that tree is cut
+ * for the control alone, and only when some file is `failed`.
  *
  * Mutate half. Runs the HEAD tree's own `scripts/stryker-diff.mjs` over the
- * diff in a second detached tree (never in place, #3180) and lists the
- * surviving mutants under `mutate.survivors`. Survivors are advisory: they do
- * not change the exit code.
+ * diff in that detached tree (never in place, #3180) and lists the surviving
+ * mutants under `mutate.survivors`. Survivors are advisory: they do not change
+ * the exit code. A run that evaluated nothing (`zero_mutants`), fewer mutants
+ * than it measured (`incomplete`) or was cut short (`partial`) is not a clean
+ * pass: the classification is the renderer's (#3592) and the closing line says
+ * `not clean`.
  *
- * Exit 0: every changed test file is `failed` (or accepted, or none changed).
- * Exit 2: a file is `still_passes` or `compile_only` with no accepted reason.
+ * Exit 0: every changed test file is `failed` (or accepted, or none changed);
+ * the closing line says `clean` only when every half was conclusive.
+ * Exit 2: a file is `still_passes`, `red_at_head` or `compile_only` with no
+ * accepted reason.
  * Exit 1: a tool failure (bad usage, unknown base, uncommitted tracked edits,
  * a build or runner that timed out, no report); it outranks 2 because the
  * report is then incomplete. A signal exits 128 + the signal number.
@@ -43,6 +56,7 @@ import {
 import { join, relative, resolve, sep } from "node:path";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { classifyMutationReport } from "./lib/mutation-report-render.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./lib/scratch-dir.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import {
@@ -60,11 +74,12 @@ export const EXIT = { OK: 0, TOOL: 1, FINDING: 2 };
 const PREFIX = "pi-lens-prove-diff-";
 const TREE = "tree";
 const USAGE =
-	"usage: node scripts/prove-diff.mjs [--base ref] [--json file] [--revert-only|--mutate-only] [--accept <test file>=<reason>]... [--budget-minutes N] [--max-files N] [--test-timeout-minutes N]";
+	"usage: node scripts/prove-diff.mjs [--base ref] [--json file] [--revert-only|--mutate-only] [--accept <test file>=<reason>]... [--budget-minutes N] [--max-files N] [--test-timeout-minutes N] [--mutate-slack-minutes N]";
 const BUILD_TIMEOUT_MS = 20 * 60_000;
-// The driver bounds itself by its own budget; this is the backstop.
-const MUTATE_SLACK_MS = 15 * 60_000;
+// The driver bounds itself by its own budget; the slack past it is the backstop.
+const MUTATE_SLACK_MINUTES = 15;
 const SURVIVOR_STATUSES = new Set(["Survived", "NoCoverage"]);
+const PASSED_SHOWN = 10;
 
 class ToolFailure extends Error {}
 
@@ -115,6 +130,9 @@ export function verdictOf(entry) {
 	const passed = cases.filter((one) => one.status === "passed");
 	const counts = { passed: passed.length, failed: failed.length };
 	const message = (entry.message ?? "").trim().split("\n")[0];
+	const firstFailure = (failed[0]?.failureMessages?.[0] ?? entry.message ?? "")
+		.trim()
+		.split("\n")[0];
 	// A hook that fails after cases ran is a red the change caused as much as a
 	// failed case is; only a file where no case ran proves nothing.
 	if (failed.length || (entry.status === "failed" && passed.length))
@@ -122,6 +140,8 @@ export function verdictOf(entry) {
 			verdict: "failed",
 			...counts,
 			failedNames: failed.map((one) => one.fullName),
+			passedNames: passed.map((one) => one.fullName),
+			...(firstFailure ? { firstFailure } : {}),
 		};
 	if (entry.status === "failed")
 		return {
@@ -169,11 +189,13 @@ export function summarizeMutation(driverStatus, report) {
 			reason: "the driver wrote no mutation report",
 			survivors: [],
 		};
+	// The renderer's own verdict on the report (#3592), never a second one here.
+	const classified = classifyMutationReport(report);
 	const common = {
 		// The diff the driver mutated, so a reader can match the survivors to it.
 		base: meta.base ?? null,
 		headSha: meta.headSha ?? null,
-		counts: meta.counts ?? {},
+		counts: classified.counts,
 		score: meta.score ?? null,
 		rangesTotal: meta.rangesTotal ?? null,
 		rangesEvaluated: meta.rangesEvaluated ?? null,
@@ -182,7 +204,7 @@ export function summarizeMutation(driverStatus, report) {
 		survivors: survivorsOf(report),
 	};
 	// A budget kill exits non-zero but leaves real results: partial, not failure.
-	if (driverStatus !== 0 && meta.partial)
+	if (meta.partial)
 		return { status: "partial", reason: meta.partial.reason, ...common };
 	if (driverStatus !== 0)
 		return {
@@ -190,10 +212,16 @@ export function summarizeMutation(driverStatus, report) {
 			reason: meta.zeroMutants?.reason ?? `the driver exited ${driverStatus}`,
 			...common,
 		};
-	if (meta.zeroMutants)
+	if (classified.zeroMutants)
 		return {
 			status: "zero_mutants",
-			reason: meta.zeroMutants.reason,
+			reason: classified.zeroMutants.reason,
+			...common,
+		};
+	if (classified.evaluatedMismatch)
+		return {
+			status: "incomplete",
+			reason: `${classified.total} mutant(s) were evaluated but the dry run measured ${meta.measuredTotalMutants}, and the report carries no partial explanation`,
 			...common,
 		};
 	return { status: "ok", ...common };
@@ -211,6 +239,48 @@ export function decideExit(report) {
 	return open ? EXIT.FINDING : EXIT.OK;
 }
 
+/**
+ * What a non-failing run did not establish, for the closing line: exit 0 says
+ * `clean` only when this is empty.
+ */
+export function caveatsOf(report) {
+	const out = [];
+	if (report.revert?.status === "no_tests") out.push("revert no_tests");
+	const accepted = (report.revert?.tests ?? []).filter((test) => test.accepted);
+	if (accepted.length) out.push(`${accepted.length} accepted`);
+	if (report.mutate && report.mutate.status !== "ok")
+		out.push(`mutate ${report.mutate.status}`);
+	return out;
+}
+
+/**
+ * The HEAD control: a `failed` file proves the change only when the same file
+ * passes at HEAD in the same scratch setup. `control` is `{ entries }` (vitest
+ * entries by file) or `{ failure }`; a failure leaves `failed` unestablished.
+ */
+export function applyControl(revert, control) {
+	if (control.failure)
+		return {
+			...revert,
+			status: "tool_failure",
+			reason: `HEAD control: ${control.failure}`,
+		};
+	return {
+		...revert,
+		tests: revert.tests.map((test) => {
+			if (test.verdict !== "failed") return test;
+			const atHead = verdictOf(control.entries[test.file]);
+			// A file that ran no case at HEAD establishes nothing either.
+			if (atHead.verdict === "still_passes" && atHead.passed > 0) return test;
+			return {
+				...test,
+				verdict: "red_at_head",
+				detail: `red at HEAD too: ${atHead.firstFailure ?? atHead.detail ?? "no case passed"}`,
+			};
+		}),
+	};
+}
+
 function parseArgs(argv) {
 	const args = {
 		base: "origin/master",
@@ -221,6 +291,7 @@ function parseArgs(argv) {
 		budgetMinutes: undefined,
 		maxFiles: undefined,
 		testTimeoutMinutes: 30,
+		mutateSlackMinutes: MUTATE_SLACK_MINUTES,
 	};
 	const value = (index, flag) => {
 		const next = argv[index + 1];
@@ -245,6 +316,8 @@ function parseArgs(argv) {
 			args.maxFiles = positive(value(index++, arg), arg);
 		else if (arg === "--test-timeout-minutes")
 			args.testTimeoutMinutes = positive(value(index++, arg), arg);
+		else if (arg === "--mutate-slack-minutes")
+			args.mutateSlackMinutes = positive(value(index++, arg), arg);
 		else if (arg === "--accept") {
 			const text = value(index++, arg);
 			const at = text.indexOf("=");
@@ -422,6 +495,73 @@ export async function main(argv = process.argv.slice(2)) {
 				env,
 				timeoutMs: BUILD_TIMEOUT_MS,
 			});
+		// Changed test files through vitest in the current tree: the entries by
+		// file, or the reason there is no verdict to read.
+		let vitestRuns = 0;
+		const runTests = async (files) => {
+			vitestRuns += 1;
+			const outputFile = join(runRoot, `vitest-${vitestRuns}.json`);
+			const ran = await runner.run(
+				resolve(tree(), "node_modules/.bin/vitest"),
+				["run", "--reporter=json", `--outputFile=${outputFile}`, ...files],
+				{ cwd: tree(), env, timeoutMs: args.testTimeoutMinutes * 60_000 },
+			);
+			const parsed = readJson(outputFile);
+			if (!parsed)
+				return {
+					failure: ran.timedOut
+						? `vitest timed out after ${args.testTimeoutMinutes} minute(s)`
+						: `vitest wrote no report (status ${ran.status}): ${tail(ran.output)}`,
+				};
+			const byFile = new Map(
+				(parsed.testResults ?? []).map((entry) => [
+					relative(tree(), entry.name).split(sep).join("/"),
+					entry,
+				]),
+			);
+			const entries = {};
+			for (const file of files) {
+				entries[file] = byFile.get(file);
+				if (!entries[file])
+					return { failure: `vitest reported no result for ${file}` };
+			}
+			return { entries };
+		};
+
+		/** The mutation driver, in the built HEAD tree. */
+		const runDriver = async () => {
+			const budget = args.budgetMinutes ?? MUTATION_BUDGET_MINUTES;
+			const ran = await runner.run(
+				process.execPath,
+				[
+					"scripts/stryker-diff.mjs",
+					"--base",
+					report.mergeBase,
+					"--head-sha",
+					report.headSha,
+					...(args.budgetMinutes ? ["--budget-minutes", String(budget)] : []),
+					...(args.maxFiles ? ["--max-files", String(args.maxFiles)] : []),
+				],
+				{
+					cwd: tree(),
+					env,
+					timeoutMs: (budget + args.mutateSlackMinutes) * 60_000,
+				},
+			);
+			// A driver killed at the backstop is a tool failure naming the cause,
+			// whatever it left on disk: a partial report from a hung driver is not a
+			// budget stop.
+			if (ran.timedOut)
+				return {
+					status: "tool_failure",
+					reason: "the mutation driver outlived its budget and was killed",
+					survivors: [],
+				};
+			return summarizeMutation(
+				ran.status,
+				readJson(join(tree(), "reports", "mutation", "mutation.json")),
+			);
+		};
 
 		if (args.revert) {
 			if (tests.length === 0) {
@@ -442,13 +582,7 @@ export async function main(argv = process.argv.slice(2)) {
 					};
 					const finish = (results) => ({
 						...section,
-						tests: tests.map((file) => ({
-							file,
-							...results[file],
-							...(args.accept.has(file) && results[file].verdict !== "failed"
-								? { accepted: args.accept.get(file) }
-								: {}),
-						})),
+						tests: tests.map((file) => ({ file, ...results[file] })),
 					});
 					if (built.status !== 0)
 						return finish(
@@ -462,77 +596,53 @@ export async function main(argv = process.argv.slice(2)) {
 								]),
 							),
 						);
-					const outputFile = join(runRoot, "vitest.json");
-					const ran = await runner.run(
-						resolve(tree(), "node_modules/.bin/vitest"),
-						["run", "--reporter=json", `--outputFile=${outputFile}`, ...tests],
-						{
-							cwd: tree(),
-							env,
-							timeoutMs: args.testTimeoutMinutes * 60_000,
-						},
+					const ran = await runTests(tests);
+					if (ran.failure)
+						return { status: "tool_failure", reason: ran.failure };
+					return finish(
+						Object.fromEntries(
+							tests.map((file) => [file, verdictOf(ran.entries[file])]),
+						),
 					);
-					const parsed = readJson(outputFile);
-					if (!parsed)
-						return {
-							status: "tool_failure",
-							reason: ran.timedOut
-								? `vitest timed out after ${args.testTimeoutMinutes} minute(s)`
-								: `vitest wrote no report (status ${ran.status}): ${tail(ran.output)}`,
-						};
-					const byFile = new Map(
-						(parsed.testResults ?? []).map((entry) => [
-							relative(tree(), entry.name).split(sep).join("/"),
-							entry,
-						]),
-					);
-					const results = {};
-					for (const file of tests) {
-						const entry = byFile.get(file);
-						if (!entry)
-							return {
-								status: "tool_failure",
-								reason: `vitest reported no result for ${file}`,
-							};
-						results[file] = verdictOf(entry);
-					}
-					return finish(results);
 				});
 			}
 		}
 
-		if (args.mutate) {
-			report.mutate = await withTree(async () => {
-				// The driver imports compiled twins, so it needs the HEAD build first.
+		// The HEAD tree, built once: the control for every `failed` file runs in
+		// it, then the mutation driver.
+		const controlFiles =
+			report.revert?.status === "ok"
+				? report.revert.tests
+						.filter((test) => test.verdict === "failed")
+						.map((test) => test.file)
+				: [];
+		if (args.mutate || controlFiles.length) {
+			const atHead = await withTree(async () => {
 				const built = await build();
 				if (built.timedOut || built.status !== 0)
 					return {
-						status: "tool_failure",
-						reason: `the HEAD build ${built.timedOut ? "timed out" : `exited ${built.status}`}: ${tail(built.output)}`,
-						survivors: [],
+						failure: `the HEAD build ${built.timedOut ? "timed out" : `exited ${built.status}`}: ${tail(built.output)}`,
 					};
-				const budget = args.budgetMinutes ?? MUTATION_BUDGET_MINUTES;
-				const ran = await runner.run(
-					process.execPath,
-					[
-						"scripts/stryker-diff.mjs",
-						"--base",
-						report.mergeBase,
-						"--head-sha",
-						report.headSha,
-						...(args.budgetMinutes ? ["--budget-minutes", String(budget)] : []),
-						...(args.maxFiles ? ["--max-files", String(args.maxFiles)] : []),
-					],
-					{ cwd: tree(), env, timeoutMs: budget * 60_000 + MUTATE_SLACK_MS },
-				);
-				// A driver killed at the backstop is a non-zero exit: `partial` when it
-				// left results, a tool failure when it left no report.
-				return summarizeMutation(
-					ran.status,
-					readJson(join(tree(), "reports", "mutation", "mutation.json")),
-				);
+				const out = {};
+				if (controlFiles.length) out.control = await runTests(controlFiles);
+				if (args.mutate) out.mutate = await runDriver();
+				return out;
 			});
+			if (controlFiles.length)
+				report.revert = applyControl(
+					report.revert,
+					atHead.control ?? { failure: atHead.failure },
+				);
+			if (args.mutate)
+				report.mutate = atHead.mutate ?? {
+					status: "tool_failure",
+					reason: atHead.failure,
+					survivors: [],
+				};
 		}
+		for (const test of report.revert?.tests ?? [])
+			if (test.verdict !== "failed" && args.accept.has(test.file))
+				test.accepted = args.accept.get(test.file);
 
 		report.outcome = decideExit(report);
 	} catch (error) {
@@ -573,15 +683,28 @@ function print(report) {
 				? `revert: ${revert.reverted} source path(s) restored to the merge base`
 				: `revert: ${revert.status}${revert.reason ? ` (${revert.reason})` : ""}`,
 		);
-		for (const test of revert.tests ?? [])
+		for (const test of revert.tests ?? []) {
 			lines.push(
 				`  ${test.verdict.padEnd(12)} ${test.file} (${test.failed ?? 0} failed, ${test.passed ?? 0} passed)${test.accepted ? ` accepted: ${test.accepted}` : ""}${test.detail ? ` ${test.detail.split("\n")[0]}` : ""}`,
 			);
+			// A reader compares the passing cases with the ones the diff adds: a
+			// new case that passes on the reverted tree proves nothing.
+			if (test.firstFailure)
+				lines.push(`    first failure: ${test.firstFailure}`);
+			for (const name of (test.passedNames ?? []).slice(0, PASSED_SHOWN))
+				lines.push(`    passed on the reverted tree: ${name}`);
+			if ((test.passedNames ?? []).length > PASSED_SHOWN)
+				lines.push(
+					`    ... ${test.passedNames.length - PASSED_SHOWN} more passed cases in the JSON report`,
+				);
+		}
 	}
 	const mutate = report.mutate;
 	if (mutate) {
+		// A survivor count belongs to a run that evaluated mutants.
+		const counted = mutate.status === "ok" || mutate.status === "partial";
 		lines.push(
-			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}, ${mutate.survivors.length} survivor(s)`,
+			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}${counted ? `, ${mutate.survivors.length} survivor(s)` : ""}`,
 		);
 		for (const survivor of mutate.survivors.slice(0, 30))
 			lines.push(
@@ -593,8 +716,10 @@ function print(report) {
 			);
 	}
 	let kind = "finding";
-	if (report.outcome === EXIT.OK) kind = "clean";
-	else if (report.outcome === EXIT.TOOL) kind = "tool failure";
+	if (report.outcome === EXIT.OK) {
+		const caveats = caveatsOf(report);
+		kind = caveats.length ? `not clean: ${caveats.join(", ")}` : "clean";
+	} else if (report.outcome === EXIT.TOOL) kind = "tool failure";
 	lines.push(`prove-diff: exit ${report.outcome} (${kind})`);
 	console.log(lines.join("\n"));
 }

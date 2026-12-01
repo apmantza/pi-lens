@@ -41,9 +41,9 @@ are the author's claims. A verify round is exempt (#5319).
    origin/master --json <file>` on the head and compare its per-file verdicts
    with the fixer's pasted report (#5854); it reverts, rebuilds and runs the
    changed tests in its own detached tree, so a hand revert is for a head it
-   cannot run, with the reason said. A `still_passes` or unaccepted
-   `compile_only` is a finding (`AGENTS.md` covers the behaviour-preserving
-   exception). When the fixer settled before its evidence pass, run the
+   cannot run, with the reason said. A `still_passes`, `red_at_head` or
+   unaccepted `compile_only` is a finding (`AGENTS.md` covers the
+   behaviour-preserving exception). When the fixer settled before its evidence pass, run the
    mutation table yourself and say so.
 4. Attack with probes and quote the output. Probe scripts live outside the
    worktree (`<worktree>/../probes-<pr>` or the lane's `$TMPDIR`): an untracked `.mjs`
