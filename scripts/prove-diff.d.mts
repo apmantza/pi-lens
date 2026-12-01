@@ -1,0 +1,41 @@
+export const EXIT: { OK: 0; TOOL: 1; FINDING: 2 };
+export type Verdict = "failed" | "compile_only" | "still_passes";
+export type Survivor = {
+	file: string;
+	line: number | null;
+	status: string;
+	mutator: string | null;
+	original: string | null;
+	replacement: string | null;
+};
+export function isTestFile(path: string): boolean;
+export function parseNameStatus(
+	text: string,
+): { status: "A" | "M" | "D" | "T"; path: string }[];
+export function classifyChanges(rows: { status: string; path: string }[]): {
+	tests: string[];
+	sources: { status: string; path: string }[];
+};
+export function verdictOf(entry: {
+	status?: string;
+	message?: string;
+	assertionResults?: { status: string; fullName: string }[];
+}): {
+	verdict: Verdict;
+	passed: number;
+	failed: number;
+	failedNames?: string[];
+	detail?: string;
+};
+export function survivorsOf(report: {
+	files?: Record<string, { mutants?: Record<string, unknown>[] }>;
+}): Survivor[];
+export function summarizeMutation(
+	driverStatus: number | null,
+	report: Record<string, unknown> | undefined,
+): { status: string; reason?: string; survivors: Survivor[] };
+export function decideExit(report: {
+	revert?: { status: string; tests?: { verdict: string; accepted?: string }[] };
+	mutate?: { status: string };
+}): 0 | 1 | 2;
+export function main(argv?: string[]): Promise<number>;
