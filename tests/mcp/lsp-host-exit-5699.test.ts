@@ -235,7 +235,8 @@ async function observeWorkerCleanup(
 	let rowRemoved = false;
 	let firstObserved: WorkerCleanupObservation["firstObserved"] | undefined;
 	try {
-		await vi.waitFor(
+		await exited(
+			server,
 			() => {
 				if (!serverExited && !realIsPidAlive(server)) {
 					serverExited = true;
@@ -248,7 +249,7 @@ async function observeWorkerCleanup(
 				if (!serverExited || !rowRemoved)
 					throw new Error("worker cleanup is still pending");
 			},
-			{ timeout: waitMs, interval: 100 },
+			waitMs,
 		);
 	} catch {
 		firstObserved ??= "deadline";
@@ -277,12 +278,17 @@ function settleTimeoutRows(home: string): unknown[] {
 		);
 }
 
-function exited(pid: number): Promise<void> {
+function exited(
+	pid: number,
+	onPoll?: () => void,
+	timeoutMs = DEATH_WAIT_MS,
+): Promise<void> {
 	return vi.waitFor(
 		() => {
+			onPoll?.();
 			if (realIsPidAlive(pid)) throw new Error(`host ${pid} still running`);
 		},
-		{ timeout: DEATH_WAIT_MS, interval: 50 },
+		{ timeout: timeoutMs, interval: 50 },
 	);
 }
 
