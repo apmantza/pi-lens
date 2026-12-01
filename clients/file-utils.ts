@@ -33,6 +33,7 @@ import {
 	toProjectRelativePath,
 	walkUpDirs,
 } from "./path-utils.js";
+import { ignoreBaseDir } from "./config-resolve.js";
 import { STAGE_TMP_PATTERN, stagePathFor } from "./atomic-write-staging.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import {
@@ -1230,9 +1231,19 @@ function ancestorDirsBetween(rootDir: string, targetDir: string): string[] {
 	return dirs;
 }
 
+/** Parsed lines and the directory they are relative to. */
+interface AnchoredPatterns {
+	readonly baseDir: string;
+	readonly patterns: GitignorePattern[];
+}
+
+/**
+ * `rootLevels` apply to the whole tree, in gitignore order: the lines anchored
+ * at `resolvedRoot`, then each layered config file's own (#5871).
+ */
 function buildProjectIgnoreMatcher(
 	resolvedRoot: string,
-	patterns: GitignorePattern[],
+	rootLevels: readonly AnchoredPatterns[],
 ): ProjectIgnoreMatcherWithFreshness {
 	const consumedIgnoreSources = new Map<string, IgnoreSource>();
 	// `signature` lets a caller that already statted the file reuse that one
@@ -1272,7 +1283,6 @@ function buildProjectIgnoreMatcher(
 	// path+mtime cache, so this never re-reads/re-parses JSON that some other
 	// caller (or the root-config lookup above) already loaded.
 	const patternsForDir = (dir: string): GitignorePattern[] => {
-		if (dir === resolvedRoot) return patterns;
 		const cached = nestedCache.get(dir);
 		const now = Date.now();
 		// #2071: inside the cadence window this directory's rules are frozen, so
@@ -1480,7 +1490,7 @@ function buildProjectIgnoreMatcher(
 
 	return {
 		rootDir: resolvedRoot,
-		patterns,
+		patterns: rootLevels.flatMap((level) => level.patterns),
 		getConsumedIgnoreSources: () => [...consumedIgnoreSources.values()],
 		refreshConsumedIgnoreSource(filePath: string): void {
 			// The freshness sweep refreshes this baseline after invalidation.
@@ -1517,19 +1527,23 @@ function buildProjectIgnoreMatcher(
 						path.dirname(resolved),
 					);
 					for (const dir of patternDirs) {
-						const dirPatterns = patternsForDir(dir);
-						if (dirPatterns.length === 0) continue;
-						const relative = path.relative(dir, resolved);
-						const normalized = normalizeIgnorePath(relative);
-						const winner = lastMatchingPattern(
-							dirPatterns,
-							normalized,
-							isDirectory,
-							matchExpanded,
-						);
-						if (winner) {
-							ignored = !winner.negated;
-							layer = winner.layer;
+						const levels =
+							dir === resolvedRoot
+								? rootLevels
+								: [{ baseDir: dir, patterns: patternsForDir(dir) }];
+						for (const level of levels) {
+							if (level.patterns.length === 0) continue;
+							const relative = path.relative(level.baseDir, resolved);
+							const winner = lastMatchingPattern(
+								level.patterns,
+								normalizeIgnorePath(relative),
+								isDirectory,
+								matchExpanded,
+							);
+							if (winner) {
+								ignored = !winner.negated;
+								layer = winner.layer;
+							}
 						}
 					}
 					verdict = { ignored, layer };
@@ -1560,11 +1574,15 @@ export function createProjectIgnoreMatcher(
 	rootDir: string,
 	extraPatterns: string[] = [],
 	globalPatterns: string[] = [],
+	scopes: readonly {
+		readonly baseDir: string;
+		readonly patterns: readonly string[];
+	}[] = [],
 ): ProjectIgnoreMatcherWithFreshness {
 	const resolvedRoot = resolveGitIgnoreRoot(rootDir);
 	// Precedence is gitignore order: LATER patterns override earlier ones. So
-	// global (lowest) → project .gitignore → project .pi-lens.json (highest),
-	// which lets a project `!negation` re-include a globally-ignored path (#252).
+	// global (lowest) → project .gitignore → project .pi-lens.json files,
+	// outermost first (highest), which lets a project `!negation` re-include a globally-ignored path (#252).
 	// Each layer is tagged (#703) so `isIgnored` can tell a git-emulating match
 	// (`global`/`gitignore` — subject to "a tracked file is never ignored")
 	// apart from pi-lens-native intent (`pilens` — excludes regardless).
@@ -1573,7 +1591,13 @@ export function createProjectIgnoreMatcher(
 		...readGitignorePatterns(resolvedRoot, "gitignore"),
 		...parseGitignoreContent(extraPatterns.join("\n"), "pilens"),
 	];
-	return buildProjectIgnoreMatcher(resolvedRoot, patterns);
+	return buildProjectIgnoreMatcher(resolvedRoot, [
+		{ baseDir: resolvedRoot, patterns },
+		...scopes.map((scope) => ({
+			baseDir: scope.baseDir,
+			patterns: parseGitignoreContent(scope.patterns.join("\n"), "pilens"),
+		})),
+	]);
 }
 
 const projectIgnoreMatcherCache = new Map<
@@ -1591,6 +1615,8 @@ const projectIgnoreMatcherCache = new Map<
 		 * too, not just `loadPiLensProjectConfig`'s own cache. Size is free from the
 		 * stat that already produced `lensConfigMtimeMs`. */
 		lensConfigSize: number;
+		/** Every file whose `ignore` lines the matcher holds (#5871). */
+		configSources: IgnoreSource[];
 		globalConfigMtimeMs: number;
 		/** #1105 second axis for the global `~/.pi-lens/config.json`. */
 		globalConfigSize: number;
@@ -1671,7 +1697,7 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 	const gitignoreSig = gitignoreSignature(resolvedRoot);
 	const lensConfig = lensConfigInfo(resolvedRoot);
 	const globalSig = globalConfigSignature();
-	const cached = projectIgnoreMatcherCache.get(resolvedRoot);
+	let cached = projectIgnoreMatcherCache.get(resolvedRoot);
 	// A path can be discovered during the previous matcher lookup. Publish only
 	// previously unseen sources so a walk cannot replace a pre-edit baseline.
 	//
@@ -1695,7 +1721,11 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 			PROJECT_IGNORE_FRESHNESS_CADENCE_MS
 	) {
 		cached.lastIgnoreFreshnessCheckMs = Date.now();
-		if (hasIgnoreSourceDrift(cached.ignoreSources)) {
+		// #5871: a farther file's lines are merged in, and only the nearest file
+		// is in the key below. A drifted one rebuilds the matcher.
+		if (hasIgnoreSourceDrift(cached.configSources)) {
+			cached = undefined;
+		} else if (hasIgnoreSourceDrift(cached.ignoreSources)) {
 			for (const source of cached.ignoreSources) {
 				if (hasIgnoreSourceDrift([source])) {
 					const sourceIndex = cached.ignoreSources.findIndex(
@@ -1733,8 +1763,12 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 	const projectConfig = loadPiLensProjectConfig(resolvedRoot, lensConfig.info);
 	const matcher = createProjectIgnoreMatcher(
 		resolvedRoot,
-		projectConfig.ignore,
+		[],
 		getGlobalIgnorePatterns(),
+		projectConfig.ignoreScopes.map(({ document, patterns }) => ({
+			baseDir: ignoreBaseDir(document, resolvedRoot),
+			patterns,
+		})),
 	);
 	projectIgnoreMatcherCache.set(resolvedRoot, {
 		ignoreSources: [...matcher.getConsumedIgnoreSources()],
@@ -1744,6 +1778,10 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 		lensConfigPath: lensConfig.path,
 		lensConfigMtimeMs: lensConfig.mtimeMs,
 		lensConfigSize: lensConfig.size,
+		configSources: projectConfig.ignoreScopes.map(({ document }) => ({
+			path: document.file,
+			...fileFreshnessSignature(document.file),
+		})),
 		globalConfigMtimeMs: globalSig.mtimeMs,
 		globalConfigSize: globalSig.size,
 		matcher,

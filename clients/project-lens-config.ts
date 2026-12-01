@@ -186,6 +186,13 @@ interface PiLensProjectReviewGraphConfig {
 const REVIEW_GRAPH_MAX_FILES_MIN = 100;
 const REVIEW_GRAPH_MAX_FILES_MAX = 20_000;
 
+/** One config file and the `ignore` lines it declared. */
+export interface ProjectIgnoreScope {
+	/** The declaring file, without its parsed value. */
+	readonly document: Pick<ConfigDocument, "file" | "location">;
+	readonly patterns: readonly string[];
+}
+
 export interface PiLensProjectConfig {
 	tools?: Record<string, { enabled?: boolean }>;
 	startup?: {
@@ -194,6 +201,12 @@ export interface PiLensProjectConfig {
 	};
 	/** gitignore-style glob patterns added to every diagnostic scan. */
 	ignore: string[];
+	/**
+	 * `ignore` again, one entry per contributing file, outermost first (#5871):
+	 * the merged list loses which file a line came from, and a line is anchored
+	 * at its own file's directory.
+	 */
+	ignoreScopes: readonly ProjectIgnoreScope[];
 	/** Per-rule threshold overrides; missing keys mean "use hardcoded default". */
 	rules: Record<string, PiLensProjectRuleConfig>;
 	/** Whether automatic formatting is enabled after write/edit tool calls. */
@@ -230,6 +243,7 @@ export interface PiLensProjectConfig {
 
 export const EMPTY_PROJECT_CONFIG: PiLensProjectConfig = {
 	ignore: [],
+	ignoreScopes: [],
 	rules: {},
 	maxProjectFiles: undefined,
 	reviewGraph: undefined,
@@ -589,6 +603,7 @@ function parseLayeredProjectConfig(
 			note,
 			resolution.value,
 			configPath,
+			resolution.documents,
 		),
 		records: resolution.records,
 		ignored: ignoredRecords(),
@@ -1070,6 +1085,12 @@ interface ParsedConfigFile {
 
 const NO_RECORDS: readonly MigrationRecord[] = [];
 
+function ignoreLines(value: unknown): string[] {
+	return Array.isArray(value)
+		? value.filter((p): p is string => typeof p === "string")
+		: [];
+}
+
 /**
  * The shared field parsing of one project-tier config value (#5291).
  *
@@ -1085,10 +1106,13 @@ function parseProjectConfigFields(
 	note: NoteIgnored,
 	raw: unknown,
 	configPath: string,
+	documents: readonly ConfigDocument[],
 ): PiLensProjectConfig {
-	const ignore = Array.isArray(obj.ignore)
-		? obj.ignore.filter((p): p is string => typeof p === "string")
-		: [];
+	const ignore = ignoreLines(obj.ignore);
+	const ignoreScopes = documents.map(({ file, location, value }) => ({
+		document: { file, location },
+		patterns: ignoreLines((value as { ignore?: unknown } | null)?.ignore),
+	}));
 	const mutations: Record<string, unknown> = {};
 	for (const spec of PROJECT_SCOPED_LENS_FLAGS) {
 		assignFlagConfigSection(obj, mutations, spec.configKey, note);
@@ -1399,6 +1423,7 @@ function parseProjectConfigFields(
 			? { opaqueScan: { nonWriterTools: nonWriterTools as string[] } }
 			: {}),
 		ignore,
+		ignoreScopes,
 		rules,
 		...(mutations as Pick<
 			PiLensProjectConfig,
@@ -1464,12 +1489,13 @@ function parseConfigFile(configPath: string): ParsedConfigFile {
 	// documented "the parsed JSON as-is" narrows: a `__proto__` key or a
 	// 4000-deep blob no longer rides into `.raw`'s consumers (`trivy-client.ts`,
 	// the helm-render runner).
-	const resolved = resolveOnePiLensConfigDocument({
+	const document: ConfigDocument = {
 		tier: "project",
 		file: configPath,
 		location: projectLocationFor(configPath),
 		value: outcome.value,
-	});
+	};
+	const resolved = resolveOnePiLensConfigDocument(document);
 	// The records are RETURNED, not reported here (#2426 review round 3, F2):
 	// this function's result is what the caller caches, and a cache HIT must
 	// still report them every session — a call this function never makes on a
@@ -1488,7 +1514,9 @@ function parseConfigFile(configPath: string): ParsedConfigFile {
 		...(rawProject.rules !== undefined ? { rules: rawProject.rules } : {}),
 	};
 
-	const config = parseProjectConfigFields(obj, note, raw, configPath);
+	const config = parseProjectConfigFields(obj, note, raw, configPath, [
+		document,
+	]);
 	return {
 		config,
 		records: resolved.records.filter(

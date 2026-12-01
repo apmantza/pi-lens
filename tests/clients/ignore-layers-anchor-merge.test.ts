@@ -1,0 +1,379 @@
+/**
+ * A root `ignore` line is anchored at its declaring file's directory, and the
+ * `ignore` lists of layered files union (#5871).
+ *
+ * Recurrence this guards: `getProjectIgnoreMatcher` handed the loader's merged
+ * `ignore` array to the matcher anchored at the matcher root, so `/gen/**` in a
+ * folder above a repo hid `repo/gen` instead of that folder's `gen`, and with no
+ * `.git` a nearer file's `ignore` array replaced the parent's. The twin field
+ * `rules.<id>.ignorePaths` anchored at the file and unioned (#5738), so one line
+ * list meant two different file sets.
+ *
+ * Every layout writes the SAME lines to `ignore` and `rules.r.ignorePaths` and
+ * asks the production surface of each field. Both expected columns are written
+ * by hand from gitignore rules, never read back from either field.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadProjectRulePolicy } from "../../clients/dispatch/finding-policy.js";
+import { applyRulePolicy } from "../../clients/dispatch/rule-policy.js";
+import type { Diagnostic } from "../../clients/dispatch/types.js";
+import {
+	getProjectIgnoreMatcher,
+	PROJECT_IGNORE_FRESHNESS_CADENCE_MS,
+} from "../../clients/file-utils.js";
+import { getGlobalIgnorePatterns } from "../../clients/lens-config.js";
+import {
+	loadPiLensProjectConfig,
+	resetProjectLensConfigCache,
+} from "../../clients/project-lens-config.js";
+import { useConfigPath } from "../support/global-config.js";
+import { removeTempDirSync } from "./test-utils.js";
+
+const setConfigPath = useConfigPath();
+
+let tmpDir: string;
+let globalConfig: string;
+
+beforeEach(() => {
+	tmpDir = fs.realpathSync(
+		fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-ignore-layers-")),
+	);
+	globalConfig = path.join(tmpDir, "global", "config.json");
+	setConfigPath(globalConfig);
+	resetProjectLensConfigCache();
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+	resetProjectLensConfigCache();
+	removeTempDirSync(tmpDir);
+});
+
+function writeJson(file: string, value: unknown): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, JSON.stringify(value));
+}
+
+function both(lines: readonly string[]): unknown {
+	return { ignore: lines, rules: { r: { ignorePaths: lines } } };
+}
+
+interface Layout {
+	readonly name: string;
+	/** Directory holding `.git`, relative to the layout base. */
+	readonly git?: string;
+	/** Config directory (relative) to the lines written to both fields. */
+	readonly files: Readonly<Record<string, readonly string[]>>;
+	/** The config file's name; the canonical one unless stated. */
+	readonly fileName?: string;
+	readonly session: string;
+	readonly probed: readonly string[];
+	/** Of `probed`, what the `ignore` field hides. */
+	readonly ignore: readonly string[];
+	/** Of `probed`, what `ignorePaths` hides, where it differs from `ignore`. */
+	readonly ignorePaths?: readonly string[];
+}
+
+const LAYOUTS: readonly Layout[] = [
+	{
+		name: "git: file at the git root",
+		git: "a",
+		files: { a: ["/gen/**"] },
+		session: "a/b",
+		probed: ["a/gen/x.ts", "a/b/gen/x.ts"],
+		ignore: ["a/gen/x.ts"],
+	},
+	{
+		name: "git: file below the git root",
+		git: "a",
+		files: { "a/b": ["/gen/**"] },
+		session: "a",
+		probed: ["a/gen/x.ts", "a/b/gen/x.ts"],
+		ignore: ["a/b/gen/x.ts"],
+	},
+	{
+		name: "git: one file above a repo with none (probe 1)",
+		git: "work/repo",
+		files: { work: ["/gen/**"] },
+		session: "work/repo",
+		probed: ["work/repo/gen/a.ts", "work/gen/b.ts"],
+		// The matcher answers for nothing outside its root.
+		ignore: [],
+		ignorePaths: ["work/gen/b.ts"],
+	},
+	{
+		name: "git: a path-bearing line above the repo reaches into it",
+		git: "work/repo",
+		files: { work: ["repo/gen/**"] },
+		session: "work/repo",
+		probed: ["work/repo/gen/a.ts", "work/repo/src/gen/a.ts"],
+		ignore: ["work/repo/gen/a.ts"],
+	},
+	{
+		name: "git: a slashless line above the repo matches at any depth",
+		git: "work/repo",
+		files: { work: ["*.gen.ts"] },
+		session: "work/repo",
+		probed: ["work/repo/x.gen.ts", "work/repo/src/y.gen.ts"],
+		ignore: ["work/repo/x.gen.ts", "work/repo/src/y.gen.ts"],
+	},
+	{
+		name: "git: a repo with its own file does not read above (#5291)",
+		git: "work/repo",
+		files: { work: ["*.gen.ts"], "work/repo": ["other/**"] },
+		session: "work/repo",
+		probed: ["work/repo/x.gen.ts", "work/repo/other/y.ts"],
+		ignore: ["work/repo/other/y.ts"],
+		ignorePaths: ["work/repo/x.gen.ts", "work/repo/other/y.ts"],
+	},
+	{
+		name: "git: two files above a repo with none, nearest only (#5291)",
+		git: "a/b/repo",
+		files: { a: ["*.gen.ts"], "a/b": ["/repo/other/**"] },
+		session: "a/b/repo",
+		probed: ["a/b/repo/x.gen.ts", "a/b/repo/other/y.ts"],
+		ignore: ["a/b/repo/other/y.ts"],
+		ignorePaths: ["a/b/repo/x.gen.ts", "a/b/repo/other/y.ts"],
+	},
+	{
+		name: "no git: file at the session directory",
+		files: { a: ["/gen/**"] },
+		session: "a",
+		probed: ["a/gen/x.ts", "a/b/gen/x.ts"],
+		ignore: ["a/gen/x.ts"],
+	},
+	{
+		name: "no git: session below the only file (probe 1)",
+		files: { a: ["/gen/**"] },
+		session: "a/b",
+		probed: ["a/b/gen/a.ts", "a/gen/b.ts"],
+		ignore: [],
+		ignorePaths: ["a/gen/b.ts"],
+	},
+	{
+		name: "no git: session below the only file, path-bearing line",
+		files: { a: ["b/gen/**"] },
+		session: "a/b",
+		probed: ["a/b/gen/a.ts", "a/b/b/gen/a.ts"],
+		ignore: ["a/b/gen/a.ts"],
+	},
+	{
+		name: "no git: files at and above the session union (probe 2)",
+		files: { a: ["*.gen.ts"], "a/b": ["gen-b/**"] },
+		session: "a/b",
+		probed: ["a/b/x.gen.ts", "a/b/gen-b/y.ts", "a/b/src/z.ts"],
+		ignore: ["a/b/x.gen.ts", "a/b/gen-b/y.ts"],
+	},
+	{
+		name: "no git: session two levels below both files",
+		files: { a: ["/b/c/one/**"], "a/b": ["/c/two/**"] },
+		session: "a/b/c",
+		probed: ["a/b/c/one/x.ts", "a/b/c/two/x.ts", "a/b/c/three/x.ts"],
+		ignore: ["a/b/c/one/x.ts", "a/b/c/two/x.ts"],
+	},
+	{
+		name: "no git: file below the session",
+		files: { a: ["*.gen.ts"], "a/b": ["/gen-b/**"] },
+		session: "a",
+		probed: ["a/b/x.gen.ts", "a/b/gen-b/y.ts", "a/gen-b/y.ts"],
+		ignore: ["a/b/x.gen.ts", "a/b/gen-b/y.ts"],
+	},
+	{
+		name: "no git: a lone legacy pi-lens.json above the session",
+		files: { a: ["b/gen/**"] },
+		fileName: "pi-lens.json",
+		session: "a/b",
+		probed: ["a/b/gen/a.ts", "a/b/b/gen/a.ts"],
+		ignore: ["a/b/gen/a.ts"],
+	},
+];
+
+function finding(filePath: string): Diagnostic {
+	return {
+		id: `r:${filePath}`,
+		message: "r",
+		filePath,
+		severity: "warning",
+		semantic: "warning",
+		tool: "ast-grep",
+		rule: "r",
+		line: 1,
+	};
+}
+
+/** Build one layout under `base`; return what each field hides of `probed`. */
+function hidden(
+	base: string,
+	layout: Pick<Layout, "git" | "files" | "fileName" | "session" | "probed">,
+): { ignore: string[]; ignorePaths: string[] } {
+	if (layout.git !== undefined) {
+		fs.mkdirSync(path.join(base, layout.git, ".git"), { recursive: true });
+	}
+	for (const [dir, lines] of Object.entries(layout.files)) {
+		writeJson(
+			path.join(base, dir, layout.fileName ?? ".pi-lens.json"),
+			both(lines),
+		);
+	}
+	const session = path.join(base, layout.session);
+	fs.mkdirSync(session, { recursive: true });
+	const absolute = layout.probed.map((rel) => path.join(base, rel));
+	const matcher = getProjectIgnoreMatcher(session);
+	const kept = new Set(
+		applyRulePolicy(absolute.map(finding), loadProjectRulePolicy(session), {
+			root: session,
+			filePath: session,
+		}).map((d) => d.filePath),
+	);
+	return {
+		ignore: layout.probed.filter((_rel, i) =>
+			matcher.isIgnored(absolute[i] as string, false),
+		),
+		ignorePaths: layout.probed.filter(
+			(_rel, i) => !kept.has(absolute[i] as string),
+		),
+	};
+}
+
+describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
+	it.each(LAYOUTS)("$name", (layout) => {
+		expect(hidden(tmpDir, layout)).toEqual({
+			ignore: layout.ignore,
+			ignorePaths: layout.ignorePaths ?? layout.ignore,
+		});
+	});
+
+	it("both fields answer alike for any no-negation lines in a two-file chain", () => {
+		const line = fc.constantFrom(
+			"*.gen.ts",
+			"/gen/**",
+			"gen/",
+			"b/gen/**",
+			"/b/src/*.ts",
+			"src/**",
+		);
+		const lines = fc.uniqueArray(line, { maxLength: 3 });
+		let run = 0;
+		fc.assert(
+			fc.property(
+				lines,
+				lines,
+				fc.constantFrom("a", "a/b", "a/b/src"),
+				(outer, inner, session) => {
+					resetProjectLensConfigCache();
+					const result = hidden(path.join(tmpDir, `run${run++}`), {
+						files: { a: outer, "a/b": inner },
+						session,
+						// Under the deepest session: the matcher answers for its
+						// root only.
+						probed: [
+							"a/b/src/x.ts",
+							"a/b/src/y.gen.ts",
+							"a/b/src/gen/z.ts",
+							"a/b/src/b/gen/w.ts",
+						],
+					});
+					expect(result.ignore).toEqual(result.ignorePaths);
+				},
+			),
+			{ numRuns: 60 },
+		);
+	});
+});
+
+describe("cross-file `!` in the `ignore` field (#5871)", () => {
+	function matcherAt(session: string, outer: string[], inner: string[]) {
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: outer });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: inner });
+		return getProjectIgnoreMatcher(path.join(tmpDir, session));
+	}
+
+	it("a nearer file's `!` lifts a parent line", () => {
+		const matcher = matcherAt("a/b", ["*.gen.ts"], ["!keep.gen.ts"]);
+		expect(matcher.isIgnored(path.join(tmpDir, "a/b/keep.gen.ts"))).toBe(false);
+		expect(matcher.isIgnored(path.join(tmpDir, "a/b/other.gen.ts"))).toBe(true);
+	});
+
+	it("a parent file's `!` does not lift a nearer line", () => {
+		const matcher = matcherAt("a/b", ["!keep.gen.ts"], ["*.gen.ts"]);
+		expect(matcher.isIgnored(path.join(tmpDir, "a/b/keep.gen.ts"))).toBe(true);
+	});
+
+	it("a file above the repo still lifts a root .gitignore line", () => {
+		fs.mkdirSync(path.join(tmpDir, "work/repo/.git"), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, "work/repo/.gitignore"), "*.gen.ts\n");
+		writeJson(path.join(tmpDir, "work/.pi-lens.json"), {
+			ignore: ["!keep.gen.ts"],
+		});
+		const root = path.join(tmpDir, "work/repo");
+		const matcher = getProjectIgnoreMatcher(root);
+		expect(matcher.isIgnored(path.join(root, "keep.gen.ts"))).toBe(false);
+		expect(matcher.isIgnored(path.join(root, "other.gen.ts"))).toBe(true);
+	});
+
+	it("a global line stays anchored at the matcher root, below the project files", () => {
+		writeJson(globalConfig, { ignore: ["/gen/**", "*.gen.ts"] });
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), {
+			ignore: ["!keep.gen.ts"],
+		});
+		const root = path.join(tmpDir, "a/b");
+		fs.mkdirSync(root, { recursive: true });
+		const matcher = getProjectIgnoreMatcher(root);
+		expect(matcher.isIgnored(path.join(root, "gen/x.ts"))).toBe(true);
+		expect(matcher.isIgnored(path.join(root, "keep.gen.ts"))).toBe(false);
+		expect(matcher.isIgnored(path.join(root, "other.gen.ts"))).toBe(true);
+	});
+});
+
+describe("the merged `ignore` list (#5871)", () => {
+	it("the loader returns every layered file's lines, outermost first", () => {
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["one"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["two"] });
+		expect(loadPiLensProjectConfig(path.join(tmpDir, "a/b")).ignore).toEqual([
+			"one",
+			"two",
+		]);
+	});
+
+	it("a nearer non-array `ignore` or non-string member drops alone", () => {
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["one"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: "two" });
+		writeJson(path.join(tmpDir, "a/b/c/.pi-lens.json"), {
+			ignore: [3, "three"],
+		});
+		const session = path.join(tmpDir, "a/b/c");
+		expect(loadPiLensProjectConfig(session).ignore).toEqual(["one", "three"]);
+		const matcher = getProjectIgnoreMatcher(session);
+		expect(matcher.isIgnored(path.join(session, "one"))).toBe(true);
+		expect(matcher.isIgnored(path.join(session, "three"))).toBe(true);
+		expect(matcher.isIgnored(path.join(session, "two"))).toBe(false);
+	});
+
+	it("the global parser keeps the string members of an old list", () => {
+		writeJson(globalConfig, { ignore: ["one", 2, "three"] });
+		expect(getGlobalIgnorePatterns(globalConfig)).toEqual(["one", "three"]);
+		writeJson(globalConfig, { ignore: "one" });
+		expect(getGlobalIgnorePatterns(globalConfig)).toEqual([]);
+	});
+
+	it("an edit to a farther layered file reaches the cached matcher", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const outer = path.join(tmpDir, "a/.pi-lens.json");
+		writeJson(outer, { ignore: ["old.ts"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), {
+			ignore: ["near.ts"],
+		});
+		const session = path.join(tmpDir, "a/b");
+		const verdict = (name: string) =>
+			getProjectIgnoreMatcher(session).isIgnored(path.join(session, name));
+		expect(verdict("old.ts")).toBe(true);
+		writeJson(outer, { ignore: ["newer-name.ts"] });
+		vi.advanceTimersByTime(PROJECT_IGNORE_FRESHNESS_CADENCE_MS + 1);
+		expect(verdict("newer-name.ts")).toBe(true);
+		expect(verdict("near.ts")).toBe(true);
+	});
+});

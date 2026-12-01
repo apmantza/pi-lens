@@ -271,16 +271,20 @@ export interface PiLensConfigResolution {
 }
 
 /**
- * The directory `document`'s `ignorePaths` lines are anchored at, spelled as
- * `root` is spelled so a file path under `root` relates to it.
+ * The directory `document`'s `ignore` and `rules.<id>.ignorePaths` lines are
+ * anchored at, spelled as `root` is spelled so a file path under `root` relates
+ * to it.
  *
  * The declaring file's own directory, wherever the session started (#5738): a
  * file at or below `root` anchors there, and a file ABOVE `root` (a session in
  * `repo/pkg` reads `repo/.pi-lens.json`) anchors at the directory above, not at
- * `root`, as the `ignore` field anchors it. Only the workspace root's own file
- * and the global tier anchor at `root` itself.
+ * `root`, for both fields (#5871). Only the root's own file anchors at `root`
+ * itself; each caller anchors the global tier at its root without asking.
  */
-export function ignoreBaseDir(document: ConfigDocument, root: string): string {
+export function ignoreBaseDir(
+	document: Pick<ConfigDocument, "file" | "location">,
+	root: string,
+): string {
 	const pathApi =
 		isWindowsPath(root) || isWindowsPath(document.file)
 			? path.win32
