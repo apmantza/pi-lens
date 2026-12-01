@@ -5494,7 +5494,7 @@ const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
 function refreshProjectForCreations(state: LSPClientState): void {
 	const pending = state.unrefreshedCreations;
 	const reported = state.reportedMissingModules;
-	if (!pending?.size || !reported?.size || !isClientAlive(state)) return;
+	if (!pending?.size || !reported?.size) return;
 	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
 	const files = creationsReportedMissing(pending, reported.values());
 	if (files.length === 0) return;

@@ -14,9 +14,9 @@
  * Opt-in like the other live TypeScript suites: it runs only with
  * `PI_LENS_INTEGRATION=1` and a classic compiler named by
  * `PI_LENS_CLASSIC_TSC` (a `tsc` whose package still ships
- * `lib/tsserver.js`, TypeScript 6 or older; the repo's own devDependency is
- * TypeScript 7). Without either it skips and says why. CI runs the fake-server
- * twin, `created-module-project-refresh-5835.test.ts`.
+ * `lib/tsserver.js`; measured on TypeScript 5.9.3 only, and the repo's own
+ * devDependency is TypeScript 7). Without either it skips and says why. CI
+ * runs the fake-server twin, `created-module-project-refresh-5835.test.ts`.
  */
 import { createRequire } from "node:module";
 import fs from "node:fs";

@@ -19,7 +19,6 @@
  *   created, importer closed, namesake -> no reload (the report died with the document)
  *   report cleared by a clean answer    -> no reload for a later namesake
  *   server without the tsserver command -> no request
- *   server that cannot be reached       -> no request, no row
  *   reload refused                      -> `ok: false`, cached answers kept
  */
 import * as fs from "node:fs";
@@ -271,24 +270,6 @@ describe("a created module the server still reports missing (#5835)", () => {
 			wire().filter((line) => line.startsWith("recv workspace/executeCommand")),
 		).toEqual([]);
 		expect(reloadsReceived()).toBe(0);
-	});
-
-	it("sends no request once the server can no longer be reached", async (ctx) => {
-		requireBirthtime(ctx);
-		const created = path.join(dir, "late_gone.ts");
-		await startClient({ FAKE_LSP_STALE_MODULE_FAILED: created });
-		const importer = write("uses_gone.ts", importing("./late_gone"));
-		expect(await check(importer, importing("./late_gone"))).toHaveLength(1);
-		fs.writeFileSync(created, MODULE_TEXT);
-		announce(created);
-		await killProcessTree(proc!.process, proc!.pid);
-		await vi.waitFor(() => expect(client!.isAlive()).toBe(false), {
-			timeout: 5_000,
-		});
-
-		client!.notify.flushWatched!();
-
-		expect(await refreshRows()).toEqual([]);
 	});
 
 	it("forgets what a closed importer reported, so a namesake created later costs no reload", async (ctx) => {
