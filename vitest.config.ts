@@ -978,6 +978,10 @@ export const wallClockBudgetInclude = [
 	// #3684: the wrapper's advisory scope is a real `git diff` against a real
 	// fixture repo, spawned through the real CLI (flake-shape admission).
 	"tests/scripts/astgrep-self-scan.test.ts",
+	// #5860: the brief-catalog selector's CLI runs real `git diff` against a
+	// fixture repo; argv, stdout and exit code are the boundary under test
+	// (flake-shape admission).
+	"tests/scripts/brief-catalog.test.ts",
 	// #5351: the `--duplicates` and `--summary` CLIs run as real children; argv
 	// wiring and the exit code the release roll acts on are the boundary under
 	// test (flake-shape admission).

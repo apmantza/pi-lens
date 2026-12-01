@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+// Select the defect-shape catalog entries a diff bites (#5860 item 1).
+//
+//   node scripts/brief-catalog.mjs --diff <base> [--json]
+//
+// The brief generator injects only the entries a change can reach: the blocks
+// of docs/defect-shapes.md whose `<!-- trigger: {...} -->` line names path
+// globs matching the diff's changed files or a regex matching its added lines
+// (selection and fail-closed semantics in `scripts/lib/brief-catalog.mjs`).
+// The output ends with a pointer to the full catalog; it never replaces it.
+//
+// Flags and environment (probe seams, mirroring PI_LENS_AGENTS_PATH):
+//   --diff <base>     the diff's base ref (merge-base diff against HEAD);
+//                     required, and `HEAD` answers the empty diff.
+//   --json            emit one JSON payload instead of brief text.
+//   PI_LENS_CATALOG_PATH  catalog override (default docs/defect-shapes.md,
+//                     relative to the working directory).
+//   PI_LENS_AGENTS_PATH   AGENTS.md override (default AGENTS.md), shared with
+//                     tests/config/agents-governance.test.ts.
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import {
+	parseAgentsIndex,
+	parseCatalogBlocks,
+	renderCatalogBrief,
+	selectCatalogBlocks,
+} from "./lib/brief-catalog.mjs";
+
+const usage = (message) => {
+	process.stderr.write(`brief-catalog: ${message}\n`);
+	process.stderr.write(
+		"usage: node scripts/brief-catalog.mjs --diff <base> [--json]\n",
+	);
+	process.exit(2);
+};
+
+const args = process.argv.slice(2);
+let base = null;
+let json = false;
+for (let i = 0; i < args.length; i++) {
+	if (args[i] === "--diff")
+		base = args[++i] ?? usage("--diff needs a base ref");
+	else if (args[i] === "--json") json = true;
+	else if (args[i] === "--help") {
+		console.log("usage: node scripts/brief-catalog.mjs --diff <base> [--json]");
+		process.exit(0);
+	} else usage(`unknown argument ${args[i]}`);
+}
+if (!base) usage("--diff <base> is required");
+if (base.includes("...") || base.includes(".."))
+	usage("--diff takes a single base ref, not a range");
+
+const git = (gitArgs) => {
+	try {
+		return execFileSync("git", gitArgs, {
+			encoding: "utf8",
+			maxBuffer: 1 << 28,
+		});
+	} catch (error) {
+		process.stderr.write(
+			`brief-catalog: git ${gitArgs.join(" ")} failed: ${
+				error.stderr?.trim() || error.message
+			}\n`,
+		);
+		process.exit(2);
+	}
+};
+
+// The diff the trigger gate defines: changed files, and added lines without
+// their `+` (`<base>...HEAD`, the merge-base diff a PR review reads).
+const changedFiles = git([
+	"diff",
+	"--name-only",
+	"--diff-filter=ACMR",
+	`${base}...HEAD`,
+])
+	.split("\n")
+	.map((line) => line.trim())
+	.filter(Boolean);
+const addedLines = git(["diff", `${base}...HEAD`, "--unified=0"])
+	.split("\n")
+	.filter((line) => line.startsWith("+") && !line.startsWith("+++"))
+	.map((line) => line.slice(1));
+
+// The display spelling stays as given (repo-relative by default); only the
+// read resolves it against the working directory.
+const catalogSpelling =
+	process.env.PI_LENS_CATALOG_PATH ?? "docs/defect-shapes.md";
+const agentsSpelling = process.env.PI_LENS_AGENTS_PATH ?? "AGENTS.md";
+const catalogPath = path.resolve(catalogSpelling);
+const agentsPath = path.resolve(agentsSpelling);
+const catalogMarkdown = fs.readFileSync(catalogPath, "utf8");
+const agentsMarkdown = fs.readFileSync(agentsPath, "utf8");
+
+const { blocks } = parseCatalogBlocks(catalogMarkdown);
+const agentsIndex = parseAgentsIndex(agentsMarkdown);
+const selection = selectCatalogBlocks(blocks, {
+	files: changedFiles,
+	addedLines,
+});
+
+if (json) {
+	console.log(
+		JSON.stringify({
+			base,
+			changedFiles,
+			addedLineCount: addedLines.length,
+			catalogPath,
+			agentsPath,
+			catalogSpelling,
+			agentsSpelling,
+			counts: selection.counts,
+			blocks: selection.selected.map(({ block, reason }) => ({
+				condition: block.condition,
+				reason,
+				trigger: block.trigger,
+				entryNumbers: block.entryNumbers,
+				entries: block.entries,
+				triggerProblems: block.triggerProblems,
+			})),
+		}),
+	);
+} else {
+	process.stdout.write(
+		renderCatalogBrief({
+			base,
+			selection,
+			agentsIndex,
+			catalogPath: catalogSpelling,
+			changedFileCount: changedFiles.length,
+			addedLineCount: addedLines.length,
+		}),
+	);
+}
