@@ -4,6 +4,7 @@ import {
 	SPECIAL_FILENAMES,
 } from "../file-kinds.js";
 import { getLspCapableKinds } from "../language-policy.js";
+import { basenameForShape } from "../path-utils.js";
 import {
 	EXTENSION_TO_LSP_ID,
 	lspLanguageId,
@@ -95,7 +96,7 @@ export function getLanguageId(filePath: string): string | undefined {
 		return LANGUAGE_EXTENSIONS[ext];
 	}
 
-	const base = path.basename(filePath);
+	const base = basenameForShape(filePath);
 	return (
 		LANGUAGE_EXTENSIONS[base] ??
 		LANGUAGE_EXTENSIONS[base.toLowerCase()] ??

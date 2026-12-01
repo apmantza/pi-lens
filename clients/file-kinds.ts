@@ -5,9 +5,9 @@
  * Maps file extensions and paths to semantic file kinds.
  */
 
-import { basename, extname, win32 } from "node:path";
+import { extname, win32 } from "node:path";
 import * as path from "node:path";
-import { isWindowsPath } from "./path-utils.js";
+import { basenameForShape, isWindowsPath } from "./path-utils.js";
 import { findNearestDirWithMarker } from "./workspace-topology.js";
 
 // --- Types ---
@@ -323,7 +323,7 @@ export function detectFileKind(filePath: string): FileKind | undefined {
 	}
 
 	// Check special filenames first
-	const base = basename(filePath);
+	const base = basenameForShape(filePath);
 	for (const { pattern, kind } of SPECIAL_FILENAMES) {
 		if (pattern.test(base)) {
 			return kind;

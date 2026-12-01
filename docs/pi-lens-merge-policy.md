@@ -39,8 +39,12 @@ fence at 20 lines (#5003).
    `/agentic_review`), never on their own: every bot thread (Greptile and others) gets a disposition reply, `fixed in
    <sha>`, `accepted and disclosed`, or `rejected because <reason>`.
 2. **Fix rounds.** Send findings back to the PR's original author agent when
-   its worktree survives (SendMessage — cheapest context); otherwise spawn
-   `pi-lens-fixer` on the branch with the findings inlined.
+   its worktree survives and its context is small; otherwise spawn
+   `pi-lens-fixer` on the branch with the findings inlined. A resume replays
+   the agent's whole context, so above about 150k tokens a fresh light agent
+   with a diff-only brief is cheaper: five resumes on 2026-12-01 cost 208k to
+   343k tokens each, for verifies and folds a fresh Haiku does in under 100k.
+   The orchestrator's `SendMessage` guard refuses those resumes.
    **Since #2486, `SubagentStop` REAPS the stopped agent's own worktree**
    (maintainer decision, 2026-09-02, reversing the earlier "never removes
    here" rule, which left ten stale trees in one afternoon). So by default an
@@ -82,8 +86,7 @@ fence at 20 lines (#5003).
    whose merge with `origin/master` was not tested against the exact-pin
    sweeps is not green — run the sweep on the merge before merging. Apply
    AGENTS.md's one mutation layer (#4005): new-guard proof and demonstrated
-   correctness gaps gate the merge. `ci-verdict` prints no mutation line, and
-   the nightly Stryker report is not a merge input. Every bot review thread
+   correctness gaps gate the merge. `ci-verdict` prints no mutation line. Every bot review thread
    carries its disposition reply and is resolved before the merge.
 5. **Merge.** `gh pr merge <N> --merge` (merge commit, repo convention).
    If "not up to date", `gh api -X PUT .../pulls/<N>/update-branch`, wait for
@@ -659,6 +662,12 @@ operator's private notes, so a different orchestrator can run the same train.
     (`docs/pi-lens-reviewer.md` "Standing probes", #5753).
   - **Tier C — no reviewer agent:** docs, comments, rename-only, data files.
     Orchestrator read plus CI on the exact head.
+  - **Routine PRs (head branch `cloud/routine-*`):** one review pass at the
+    depth the diff's tier sets, with `pi-lens-reviewer-light` for a Tier B
+    diff. No verify round unless the review finds MEDIUM or worse; LOW
+    findings fold as trailing commits or drop. The record: on 2026-11-30 and
+    2026-12-01, six routine PRs spent about 0.5M to 1M tokens each across
+    review, fix and verify for small cleanups (#5836, #5841 to #5844).
   A prescribed-remedy fix round stays "merge on green" in every tier.
 - **Same-seam siblings batch into the open PR (2026-09-06).** When a review
   finds a sibling of the same shape on the same seam, it goes into the current

@@ -69,7 +69,8 @@ import { registerBackgroundWriteDrain } from "./background-write-drains.js";
  * #5745 r7: owned-child ledger work still in flight: a row write waiting on its
  * child's start read, and a removal chained after that write. Each starts off
  * the registry tail, so the tail's settle does not join it. A session's
- * teardown drain joins it through the drain registered below. Before that, a
+ * teardown drain joins it through the drain registered below, and the MCP
+ * worker's exit join through `held-children.ts` (#5831). Before that, a
  * row landing after the drain found the registry gone, and its
  * `instance-registry-registration-missing` ledger row re-created the removed
  * home (CI shard 5, `pi-session-teardown`).
@@ -87,13 +88,13 @@ function trackOwnedChildLedger(work: Promise<void>): Promise<void> {
 // write, and a write that settles may queue its removal. Work a later drain
 // creates after this one returned (the package-manager prime's probes, #5745
 // r10) is the runner's: it repeats passes while the pending signal is true.
-async function settleOwnedChildLedgerForTests(): Promise<string | undefined> {
+async function settleOwnedChildLedger(): Promise<string | undefined> {
 	while (ownedChildLedgerWork.size > 0) await Promise.all(ownedChildLedgerWork);
 	return undefined;
 }
 
 registerBackgroundWriteDrain(
-	settleOwnedChildLedgerForTests,
+	settleOwnedChildLedger,
 	() => ownedChildLedgerWork.size > 0,
 );
 
@@ -732,6 +733,7 @@ function endHeldGroup(pid: number, child: HeldChild, site: string): boolean {
 provideHeldChildrenLedger({
 	holds: () => heldChildren().size > 0,
 	end: endHeldChildren,
+	settleOwnedRows: settleOwnedChildLedger,
 });
 
 /** Once per session: a Linux host whose `/proc` cannot answer the question. */

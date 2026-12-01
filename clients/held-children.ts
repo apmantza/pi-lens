@@ -1,11 +1,13 @@
 /**
- * The host-exit ledger's two questions, for a module that cannot import
+ * The host-exit ledger's questions, for a module that cannot import
  * `safe-spawn.ts` (#5699).
  *
  * `safe-spawn.ts` holds every LSP child a host spawned and SIGKILLs their
  * process groups when the host exits. `instance-registry.ts` must ask it
  * whether any child is still held (a quit keeps the registry row then) and
  * whether the exit kill confirmed every death (only then the row goes).
+ * Before an explicit exit it also waits for the spawned commands' row work
+ * (#5831).
  * Importing `safe-spawn.ts` there closes a module cycle, so `safe-spawn.ts`
  * provides its answers here when it loads, and the registry reads them here.
  *
@@ -22,6 +24,11 @@ export interface HeldChildrenLedger {
 	/** SIGKILL every held child's process group now; true when each death
 	 *  is confirmed. Synchronous and spawn-free: it runs in `exit` handlers. */
 	end(): boolean;
+	/** Resolves once every spawned command's row write, and the removal
+	 *  chained after it, has landed (#5831). That work starts off the
+	 *  registry tail, so a tail join alone can return before such a removal
+	 *  is queued. It reads the providing evaluation's work only. */
+	settleOwnedRows(): Promise<unknown>;
 }
 
 export interface OwnedChildLedger {
@@ -76,4 +83,8 @@ export function holdsChildren(): boolean {
 
 export function endHeldChildren(): boolean {
 	return cell().ledger?.end() ?? true;
+}
+
+export function settleOwnedChildRows(): Promise<unknown> {
+	return cell().ledger?.settleOwnedRows() ?? Promise.resolve();
 }

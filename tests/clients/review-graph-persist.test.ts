@@ -303,6 +303,42 @@ describe("review-graph persist circuit-breaker (#260)", () => {
 		});
 	});
 
+	// Recurrence: AGENTS.md shape 83. `graphPersistMaxElements` spelled the
+	// positive-finite guard by hand beside `toPositiveFinite`; a knob value that
+	// is not a positive number must read as the default cap, not cap the graph.
+	it.each(["0", "-1", "abc", ""])(
+		"size cap: PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS=%j reads as the default cap",
+		async (value) => {
+			const env = makeEnv();
+			createTempFile(
+				env.tmpDir,
+				"a.ts",
+				"export function foo() {\n  return 1;\n}\n",
+			);
+			createTempFile(
+				env.tmpDir,
+				"b.ts",
+				'import { foo } from "./a.js";\nexport const r = foo();\n',
+			);
+			const cachePath = cachePathFor(env.tmpDir);
+			process.env.PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS = value;
+
+			await buildOrUpdateGraph(
+				env.tmpDir,
+				[path.join(env.tmpDir, "a.ts"), path.join(env.tmpDir, "b.ts")],
+				new FactStore(),
+			);
+			flushReviewGraphPersistsForTests();
+			expect(await waitForFile(cachePath)).toBe(true);
+			await waitForReviewGraphPersistsForTests();
+			const raw = JSON.parse(
+				gunzipSync(fs.readFileSync(cachePath)).toString("utf-8"),
+			);
+			expect(raw.coverage.partial).not.toBe(true);
+			expect(raw.coverage.cap).toBe(GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT);
+		},
+	);
+
 	it("size cap: persists an honestly-marked useful partial graph", async () => {
 		const env = makeEnv();
 		createTempFile(env.tmpDir, "a.test.ts", "export const fixtureOnly = 1;\n");

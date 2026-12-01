@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { dirname, resolve } from "node:path";
+import { dirname, extname, resolve } from "node:path";
 import { normalizeToml } from "./cargo-manifest.js";
 import { TOOLS } from "./installer/index.js";
 import { isJstsFactFile, TERRAGRUNT_FILENAMES } from "./file-kinds.js";
@@ -18,6 +18,7 @@ import type { ProjectConventions } from "./project-conventions.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
 import { reportPiLensConfigRecords } from "./config-resolve.js";
 import {
+	finalizeRecords,
 	type MigrationRecord,
 	migrationSubject,
 } from "./config-core/records.js";
@@ -999,6 +1000,11 @@ export interface AutofixPolicy {
 	safe: boolean;
 	/** Execution/deduplication boundary for mutating tools. */
 	scope?: "file" | "dart-project";
+	/**
+	 * The file's `languages.<id>` policy chose `preferredTools` (#195), so
+	 * tool agreement needs no project config for them (#5838 r5 N1).
+	 */
+	named?: true;
 }
 
 export interface AutofixCapability {
@@ -1655,7 +1661,10 @@ export function getLinterPolicyForFile(
 
 	if ([".md", ".mdx"].includes(ext)) {
 		return {
-			runnerNames: ["markdownlint"],
+			// vale joins the names so a project's `.vale.ini` reads as its choice
+			// (#195 review); it stays out of the preference: it runs only when
+			// the project has that config.
+			runnerNames: ["markdownlint", "vale"],
 			preferredRunners: ["markdownlint"],
 			defaultRunner: "markdownlint",
 			defaultWhenUnconfigured: true,
@@ -1954,6 +1963,7 @@ const LINT_RUNNER_CONFIGS: ReadonlyMap<LintRunnerName, ToolConfigId> = new Map<
 	["psscriptanalyzer", "psscriptanalyzer"],
 	["mypy", "mypy"],
 	["detekt", "detekt"],
+	["vale", "vale"],
 ]);
 
 /**
@@ -1982,6 +1992,26 @@ export function projectLintChoice(filePath: string): ProjectChoice | undefined {
 		if (hit) return { tool: runner, file: hit.file };
 	}
 	return undefined;
+}
+
+/**
+ * The fixer a project chose for itself (#5840): its linter's config, as
+ * {@link projectLintChoice} finds it, or for Kotlin a ktfmt setup, which no
+ * lint runner reads (#5838 r4 F10). Ranked as the default autofix policy
+ * ranks them: a ktlint config, then ktfmt, then the other linters.
+ */
+export function projectAutofixChoice(
+	filePath: string,
+): ProjectChoice | undefined {
+	const lint = projectLintChoice(filePath);
+	if (lint?.tool === "ktlint") return lint;
+	const ext = extname(filePath).toLowerCase();
+	if (
+		(ext === ".kt" || ext === ".kts") &&
+		hasKtfmtConfig(dirname(resolve(filePath)))
+	)
+		return { tool: "ktfmt" };
+	return lint;
 }
 
 /** Lint runner id -> its fixer, for autofix that follows `lint.tools`. */
@@ -2040,7 +2070,10 @@ function configuredAutofixTools(
 			...(decidedBy?.tier ? { tier: decidedBy.tier } : {}),
 		});
 	});
-	if (records.length > 0) reportPiLensConfigRecords(records);
+	// Bounded like every other config record (#5838 r4 F5): one record per
+	// listed name is unbounded.
+	if (records.length > 0)
+		reportPiLensConfigRecords(finalizeRecords(records, records.at(-1)));
 	return tools;
 }
 
@@ -2069,7 +2102,9 @@ export function getAutofixPolicyForFile(
 		chosen.from === "lint"
 			? match.match.policy.lint
 			: match.match.policy.autofix;
-	if (yieldsToProject(deciding, () => projectLintChoice(filePath))) return base;
+	const projectChoice =
+		chosen.from === "lint" ? projectLintChoice : projectAutofixChoice;
+	if (yieldsToProject(deciding, () => projectChoice(filePath))) return base;
 	const tools = configuredAutofixTools(chosen, match);
 	const toolNames = [...(base?.toolNames ?? [])];
 	for (const tool of tools) if (!toolNames.includes(tool)) toolNames.push(tool);
@@ -2080,6 +2115,7 @@ export function getAutofixPolicyForFile(
 		defaultWhenUnconfigured: false,
 		gate: "config-first",
 		safe: true,
+		named: true,
 		// The dedup boundary follows the tool: dart-analyze fixes per project.
 		...(tools.includes("dart-analyze") ? { scope: "dart-project" } : {}),
 	};

@@ -1,14 +1,12 @@
 /**
  * Renders the driver's `reports/mutation/mutation.json` (Stryker's own
  * report augmented with a `piLensMutationDiff` key -- see
- * scripts/stryker-diff.mjs's writeReport) as the markdown used for the job
- * summary and the nightly tracking-issue body (scripts/stryker-nightly.mjs,
- * #4005), and by `scripts/mutation-report.mjs` for citing a report directly
- * (#3531).
+ * scripts/stryker-diff.mjs's writeReport) as markdown, by
+ * `scripts/mutation-report.mjs` for citing a report directly (#3531, #4005).
  *
  * Pure and file-I/O-free so it is unit-testable against literal report
- * fixtures; scripts/mutation-report.mjs and the workflow step are the only
- * callers that touch the filesystem.
+ * fixtures; scripts/mutation-report.mjs is the only caller that touches the
+ * filesystem.
  */
 
 function shortSha(sha) {

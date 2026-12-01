@@ -32,7 +32,10 @@
 
 import * as os from "node:os";
 import { basename, dirname } from "node:path";
-import type { PiLensConfigResolution } from "./config-resolve.js";
+import type {
+	ConfigDocument,
+	PiLensConfigResolution,
+} from "./config-resolve.js";
 import {
 	boundedKeyLabel,
 	type MigrationRecord,
@@ -150,7 +153,11 @@ export interface LanguagePolicy {
 
 /** A resolution's validated language policies. */
 export interface LanguageConfig {
-	/** Entries in config order (the order `files` patterns are tried in). */
+	/**
+	 * Entries in the order `files` patterns are tried: the nearer config
+	 * document's entry first (a nested file over the project's over the
+	 * global one), config order within one document.
+	 */
 	readonly entries: ReadonlyMap<string, LanguagePolicy>;
 }
 
@@ -187,20 +194,56 @@ export function languagePointer(key: string, ...fields: string[]): string {
 	return [`/${LANGUAGES_NAMESPACE_KEY}/${escaped}`, ...fields].join("/");
 }
 
+/** True when `root` holds a value at every segment of a pointer. */
+function holdsPath(root: unknown, segments: readonly string[]): boolean {
+	let node = root;
+	for (const segment of segments) {
+		const fields = asRecord(node);
+		if (!fields || !Object.hasOwn(fields, segment)) return false;
+		node = fields[segment];
+	}
+	return true;
+}
+
+/**
+ * The nearest document that holds `pointer` (RFC 6901, so `~1` is `/`). A
+ * dropped key or unknown field has no provenance leaf, so this finds the
+ * file that wrote it.
+ */
+function documentHolding(
+	resolution: PiLensConfigResolution,
+	pointer: string,
+): ConfigDocument | undefined {
+	const segments = pointer
+		.split("/")
+		.slice(1)
+		.map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
+	for (let index = resolution.documents.length - 1; index >= 0; index -= 1) {
+		const document = resolution.documents[index];
+		if (document && holdsPath(document.value, segments)) return document;
+	}
+	return undefined;
+}
+
 function recordFor(
 	resolution: PiLensConfigResolution,
 	pointer: string,
 	reason: string,
 ): MigrationRecord {
 	const decidedBy: Provenance | undefined = resolution.provenance.get(pointer);
-	const file = decidedBy?.file ?? resolution.documents.at(-1)?.file ?? "";
+	// A value the merge dropped has no provenance: the document that holds it
+	// names the file and the tier, so the record reaches one subsystem.
+	const holder = decidedBy ? undefined : documentHolding(resolution, pointer);
+	const file =
+		decidedBy?.file ?? holder?.file ?? resolution.documents.at(-1)?.file ?? "";
+	const tier = decidedBy?.tier ?? holder?.tier;
 	return {
 		code: "PILENS_CFG_0005",
 		file,
 		key: pointer,
 		subject: migrationSubject(file, pointer),
 		reason,
-		...(decidedBy?.tier ? { tier: decidedBy.tier } : {}),
+		...(tier ? { tier } : {}),
 	};
 }
 
@@ -313,24 +356,12 @@ function unknownFieldRecords(
 }
 
 /** Each domain's tool-choice field: the one `apply` governs. */
-const TOOL_CHOICE_FIELD: Readonly<Record<LanguageDomain, string>> = {
+export const TOOL_CHOICE_FIELD: Readonly<Record<LanguageDomain, string>> = {
 	lsp: "server",
 	lint: "tools",
 	format: "formatter",
 	autofix: "tools",
 };
-
-/** The tier that set `pointer`, or set anything below it (a list member). */
-function tierAt(
-	resolution: PiLensConfigResolution,
-	pointer: string,
-): string | undefined {
-	const direct = resolution.provenance.get(pointer)?.tier;
-	if (direct !== undefined) return direct;
-	for (const [candidate, entry] of resolution.provenance)
-		if (candidate.startsWith(`${pointer}/`)) return entry.tier;
-	return undefined;
-}
 
 /**
  * A domain with its `apply` resolved (#5840): the declared value, else the
@@ -350,7 +381,9 @@ function withApply<T extends Record<string, unknown>>(
 	if (!parsed) return undefined;
 	const field = TOOL_CHOICE_FIELD[domain];
 	if (parsed[field] === undefined) return parsed;
-	const tier = tierAt(resolution, languagePointer(key, domain, field));
+	const tier = resolution.provenance.get(
+		languagePointer(key, domain, field),
+	)?.tier;
 	const apply: ApplyMode =
 		valid ?? (tier === "global" ? "unconfigured" : "always");
 	return { ...parsed, apply };
@@ -381,8 +414,37 @@ function filesBaseOf(
 	key: string,
 ): string | undefined {
 	const provenance = resolution.provenance.get(languagePointer(key, "files"));
-	if (provenance?.tier === "global") return os.homedir();
+	// Canonical, as the resolver records a project file (#5838 r4 F9): with
+	// `$HOME` a link, the real spelling of a file would otherwise miss it.
+	if (provenance?.tier === "global") return realpathOrResolve(os.homedir());
 	return provenance?.file === undefined ? undefined : dirname(provenance.file);
+}
+
+/**
+ * How near the document that declared an entry's `files` is (its index in the
+ * resolution's documents, which are listed lowest precedence first), and the
+ * entry's place in that document's own `languages` order: the tie-break, since
+ * the merged key order keeps a key both tiers name in its farther slot. An
+ * entry with no `files` (or no provenance) ranks lowest; it is never tried.
+ */
+function filesRankOf(
+	resolution: PiLensConfigResolution,
+	key: string,
+): { rank: number; order: number } {
+	const file = resolution.provenance.get(languagePointer(key, "files"))?.file;
+	if (file === undefined) return { rank: -1, order: 0 };
+	for (let index = resolution.documents.length - 1; index >= 0; index -= 1) {
+		const document = resolution.documents[index];
+		if (document?.file !== file) continue;
+		const section = asRecord(
+			asRecord(document.value)?.[LANGUAGES_NAMESPACE_KEY],
+		);
+		return {
+			rank: index,
+			order: section === undefined ? 0 : Object.keys(section).indexOf(key),
+		};
+	}
+	return { rank: -1, order: 0 };
 }
 
 /**
@@ -394,7 +456,7 @@ export function languageConfigOf(
 ): LanguageConfigResolution {
 	const section = asRecord(resolution.value[LANGUAGES_NAMESPACE_KEY]);
 	if (!section) return { config: undefined, records: [] };
-	const entries = new Map<string, LanguagePolicy>();
+	const ranked: { policy: LanguagePolicy; rank: number; order: number }[] = [];
 	const records: MigrationRecord[] = [];
 	for (const [key, raw] of Object.entries(section)) {
 		const parsed = parseLanguageKey(key);
@@ -445,17 +507,28 @@ export function languageConfigOf(
 		) as AutofixPolicy | undefined;
 		const modeRecord = lintModeRecord(resolution, key, lint);
 		if (modeRecord) records.push(modeRecord);
-		entries.set(key, {
-			key,
-			parsed,
-			...(files === undefined ? {} : { files }),
-			...(filesBase === undefined ? {} : { filesBase }),
-			...(lsp === undefined ? {} : { lsp }),
-			...(lint === undefined ? {} : { lint }),
-			...(format === undefined ? {} : { format }),
-			...(autofix === undefined ? {} : { autofix }),
+		ranked.push({
+			...(files === undefined
+				? { rank: -1, order: 0 }
+				: filesRankOf(resolution, key)),
+			policy: {
+				key,
+				parsed,
+				...(files === undefined ? {} : { files }),
+				...(filesBase === undefined ? {} : { filesBase }),
+				...(lsp === undefined ? {} : { lsp }),
+				...(lint === undefined ? {} : { lint }),
+				...(format === undefined ? {} : { format }),
+				...(autofix === undefined ? {} : { autofix }),
+			},
 		});
 	}
+	// Nearest document first. The merged key order is farthest first (a key
+	// both tiers name keeps its global slot), so a global entry would beat a
+	// nearer project entry for a file both name. Within one document the
+	// document's own key order decides, as docs/languages.md states.
+	ranked.sort((a, b) => b.rank - a.rank || a.order - b.order);
+	const entries = new Map(ranked.map(({ policy }) => [policy.key, policy]));
 	return {
 		config: entries.size === 0 ? undefined : { entries },
 		records,

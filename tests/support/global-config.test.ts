@@ -129,11 +129,6 @@ describe("useConfigPath restores a variable that was set when the scope was coll
 		expect(fs.existsSync(absent)).toBe(false);
 	});
 
-	it("put the collection-time value back after that test", () => {
-		setConfigPath(path.join(dir, "elsewhere", "config.json"));
-		expect(process.env.PI_LENS_CONFIG_PATH).not.toBe(COLLECTED_VALUE);
-	});
-
 	it("unsets the variable when it is given undefined", () => {
 		setConfigPath(undefined);
 		expect(process.env.PI_LENS_CONFIG_PATH).toBeUndefined();

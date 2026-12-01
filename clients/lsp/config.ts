@@ -530,22 +530,24 @@ export async function loadLSPConfig(
 	// resolution's records and the covers records report here, once, together.
 	const configProblems = newLspConfigProblems();
 	// The provenance rides the projection (non-enumerable `__provenance`) for
-	// the registry compiler, and `__languages` needs it to anchor `files`.
-	const config = lspConfigOf(
-		resolution.value,
-		configProblems,
-		resolution.provenance,
-	);
+	// the registry compiler; `__languages` needs it to anchor `files`, and the
+	// documents to rank them.
+	const config = lspConfigOf(resolution.value, configProblems, resolution);
 	// `lspConfigOf` already attached `__languages`; this pass is for the
 	// records, which need the documents for file/tier.
 	const languages = languageConfigOf(resolution);
 	if (reporting) {
+		// The language records take the bound every other config record obeys
+		// (#5838 r4 F5): one entry per unknown field or key is unbounded.
+		const languageRecords = [
+			...languages.records,
+			...languageLspRecords(resolution, languages.config, config),
+		];
 		reportPiLensConfigRecords([
 			...resolution.records,
 			...coversClaimRecords(resolution, configProblems),
 			...disabledServerRecords(resolution, configProblems),
-			...languages.records,
-			...languageLspRecords(resolution, languages.config, config),
+			...finalizeRecords(languageRecords, languageRecords.at(-1)),
 		]);
 	}
 	recordCoversUnvalidated(resolution, configProblems);
@@ -866,8 +868,9 @@ function knownDisabledServerIds(
 export function lspConfigOf(
 	value: Record<string, unknown>,
 	problems?: LspConfigProblems,
-	provenance?: ProvenanceMap,
+	resolution?: Pick<PiLensConfigResolution, "provenance" | "documents">,
 ): LSPConfig {
+	const provenance = resolution?.provenance;
 	const section = lspSectionOf(value);
 	const config: LSPConfig = {};
 	const servers = asRecord(section.servers);
@@ -898,12 +901,13 @@ export function lspConfigOf(
 	// The `languages` namespace (#195) rides the same projection, so the
 	// session registry and the `effective_config` query read it from one
 	// definition. Its records are the loader's to report (`loadLSPConfig`),
-	// not this pure projection's.
+	// not this pure projection's. The documents rank overlapping `files`
+	// entries nearest first, as the lint and format reads do (#5838 r4 F1).
 	const languages = languageConfigOf({
 		value,
 		provenance: provenance ?? new Map(),
 		records: [],
-		documents: [],
+		documents: resolution?.documents ?? [],
 		inspectedConfigSources: [],
 	}).config;
 	if (languages) {
@@ -1825,6 +1829,22 @@ function isAttachReason(reason: ServerSelectionReason): boolean {
 }
 
 /**
+ * Whether the file's language policy forces `serverId`, under the file's
+ * registered session config: it names the server and does not step aside
+ * for the project's own choice. Such a server takes the file even where its
+ * root would decline it, as `DenoExcludeRoot` does (#5838 r4 F2).
+ */
+export function lspServerForcedForFile(
+	serverId: string,
+	filePath: string,
+): boolean {
+	return (
+		explicitLspFor(getConfigForFile(filePath), filePath)?.includes(serverId) ??
+		false
+	);
+}
+
+/**
  * The servers the file's `languages.<id>.lsp` policy chooses, or undefined
  * for the default path. One lookup per call, shared by every server's gate.
  */
@@ -1848,18 +1868,25 @@ function explicitLspFor(
 /**
  * The markers that choose a language server for a language, not merely mark
  * a project (#5840). A closed list: a marker joins with the server choice it
- * makes. `deno.json` already makes the TypeScript server step aside
- * (`DenoExcludeRoot`); `pyrightconfig.json` and `[tool.pyright]` configure
- * pyright.
+ * makes, as `[marker, server id]`. `deno.json` already makes the TypeScript
+ * server step aside (`DenoExcludeRoot`); `pyrightconfig.json` and
+ * `[tool.pyright]` configure pyright, the `python` server.
  */
-const LSP_CHOICE_CONFIGS: ReadonlyMap<string, readonly ToolConfigId[]> =
-	new Map<string, readonly ToolConfigId[]>([
-		["typescript", ["deno"]],
-		["typescriptreact", ["deno"]],
-		["javascript", ["deno"]],
-		["javascriptreact", ["deno"]],
-		["python", ["pyright"]],
-	]);
+const LSP_CHOICE_CONFIGS: ReadonlyMap<
+	string,
+	readonly (readonly [ToolConfigId, string])[]
+> = new Map<string, readonly (readonly [ToolConfigId, string])[]>([
+	["typescript", [["deno", "deno"]]],
+	["typescriptreact", [["deno", "deno"]]],
+	["javascript", [["deno", "deno"]]],
+	["javascriptreact", [["deno", "deno"]]],
+	["python", [["pyright", "python"]]],
+]);
+
+/** A project's own server choice, with the server id its marker selects. */
+export interface ProjectLspChoice extends ProjectChoice {
+	readonly server: string;
+}
 
 /**
  * The server choice a project made for itself (#5840): the first marker in
@@ -1869,11 +1896,11 @@ const LSP_CHOICE_CONFIGS: ReadonlyMap<string, readonly ToolConfigId[]> =
 export function projectLspChoice(
 	filePath: string,
 	language: string,
-): ProjectChoice | undefined {
+): ProjectLspChoice | undefined {
 	const start = dirname(resolve(filePath));
-	for (const tool of LSP_CHOICE_CONFIGS.get(language) ?? []) {
+	for (const [tool, server] of LSP_CHOICE_CONFIGS.get(language) ?? []) {
 		const hit = findToolConfig(tool, start);
-		if (hit) return { tool, file: hit.file };
+		if (hit) return { tool, file: hit.file, server };
 	}
 	return undefined;
 }

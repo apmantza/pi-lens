@@ -10,14 +10,14 @@ import {
 // master pushes (#3043). The job-level reachability sweep cannot see a
 // workflow FILE whose edit no pull request executes; these cases drive the
 // file-level classifier and the evidence rule on one fixture per shape.
-const FILE = ".github/workflows/stryker-nightly.yml";
+const FILE = ".github/workflows/shuffle-census-nightly.yml";
 const wf = (on: string) =>
 	`name: x\non:\n${on}\njobs:\n  a:\n    runs-on: ubuntu-latest\n`;
 
 describe("classifyWorkflowEdit: which edits a pull request executes (#3085)", () => {
 	const notExecuting: Array<[string, string, string, boolean]> = [
 		[
-			"schedule plus workflow_dispatch (the stryker-nightly shape)",
+			"schedule plus workflow_dispatch (the shuffle-census-nightly shape)",
 			wf("  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:"),
 			"no pull_request trigger",
 			true,
@@ -49,7 +49,7 @@ describe("classifyWorkflowEdit: which edits a pull request executes (#3085)", ()
 		[
 			"pull_request paths negating the file",
 			wf(
-				"  pull_request:\n    paths:\n      - '.github/**'\n      - '!.github/workflows/stryker-nightly.yml'",
+				"  pull_request:\n    paths:\n      - '.github/**'\n      - '!.github/workflows/shuffle-census-nightly.yml'",
 			),
 			"`paths:` filter excludes",
 			false,
@@ -102,7 +102,7 @@ describe("classifyWorkflowEdit: which edits a pull request executes (#3085)", ()
 		[
 			"a paths filter naming the file (install-smoke shape)",
 			wf(
-				"  pull_request:\n    paths:\n      - '.github/workflows/stryker-nightly.yml'",
+				"  pull_request:\n    paths:\n      - '.github/workflows/shuffle-census-nightly.yml'",
 			),
 		],
 		[
@@ -116,7 +116,7 @@ describe("classifyWorkflowEdit: which edits a pull request executes (#3085)", ()
 		[
 			"an anchored push paths list aliased by pull_request (install-smoke shape)",
 			wf(
-				"  push:\n    paths: &p\n      - '.github/workflows/stryker-nightly.yml'\n  pull_request:\n    paths: *p",
+				"  push:\n    paths: &p\n      - '.github/workflows/shuffle-census-nightly.yml'\n  pull_request:\n    paths: *p",
 			),
 		],
 		[
@@ -169,20 +169,20 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		expect(errors).toHaveLength(1);
 		expect(errors[0]).toContain(FILE);
 		expect(errors[0]).toContain(
-			"gh workflow run stryker-nightly.yml --ref <branch>",
+			"gh workflow run shuffle-census-nightly.yml --ref <branch>",
 		);
 	});
 
 	it("passes a fenced command followed by its run id", () => {
 		const body =
-			"```text\n$ gh workflow run stryker-nightly.yml --ref test/x\n✓ Created workflow_dispatch event\nhttps://github.com/o/r/actions/runs/12345678901\n```";
+			"```text\n$ gh workflow run shuffle-census-nightly.yml --ref test/x\n✓ Created workflow_dispatch event\nhttps://github.com/o/r/actions/runs/12345678901\n```";
 		expect(run(body)).toEqual([]);
 	});
 
 	it("passes a `run id` line and the full workflow path", () => {
 		expect(
 			run(
-				"gh workflow run .github/workflows/stryker-nightly.yml --ref b\nrun id: 98765432101",
+				"gh workflow run .github/workflows/shuffle-census-nightly.yml --ref b\nrun id: 98765432101",
 			),
 		).toEqual([]);
 	});
@@ -190,7 +190,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	it("passes a quoted workflow name", () => {
 		expect(
 			run(
-				'gh workflow run "stryker-nightly.yml" --ref b\nhttps://github.com/o/r/actions/runs/12345678901',
+				'gh workflow run "shuffle-census-nightly.yml" --ref b\nhttps://github.com/o/r/actions/runs/12345678901',
 			),
 		).toEqual([]);
 	});
@@ -203,14 +203,14 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	// run of this repository; an edited existing file keeps the dispatch rule.
 	describe("an added file quotes a push-triggered branch run (#4756)", () => {
 		const url = "https://github.com/o/r/actions/runs/40131910781";
-		const pushRun = `Run: ${url} (stryker-nightly.yml, push trigger)`;
+		const pushRun = `Run: ${url} (shuffle-census-nightly.yml, push trigger)`;
 		it("accepts a line naming the added file with this repository's run URL", () => {
 			expect(run(pushRun)).toEqual([]);
 		});
 		it("accepts the full path and a `gh run view <id>` on one line", () => {
 			expect(
 				run(
-					".github/workflows/stryker-nightly.yml, push trigger: $ gh run view 40131910781",
+					".github/workflows/shuffle-census-nightly.yml, push trigger: $ gh run view 40131910781",
 				),
 			).toEqual([]);
 		});
@@ -228,18 +228,18 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		it("reds another repository's run URL on the name's line", () => {
 			expect(
 				run(
-					"stryker-nightly.yml https://github.com/other/repo/actions/runs/40131910781",
+					"shuffle-census-nightly.yml https://github.com/other/repo/actions/runs/40131910781",
 				),
 			).toHaveLength(1);
 		});
 		it("reds a run URL on a later line than the name", () => {
 			for (const gap of ["\n", "\nunrelated\nunrelated\n"])
 				expect(
-					run(`stryker-nightly.yml, push trigger:${gap}${url}`),
+					run(`shuffle-census-nightly.yml, push trigger:${gap}${url}`),
 				).toHaveLength(1);
 		});
 		it("scopes `gh run view` to this repository", () => {
-			const name = "stryker-nightly.yml gh run view";
+			const name = "shuffle-census-nightly.yml gh run view";
 			expect(run(`${name} -R other/repo 40131910781`)).toHaveLength(1);
 			expect(run(`${name} --repo=other/repo 40131910781`)).toHaveLength(1);
 			expect(run(`${name} -R O/R 40131910781`)).toEqual([]);
@@ -267,20 +267,24 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		});
 		it("reds a file-name token that is part of another path or name", () => {
 			for (const line of [
-				`x/stryker-nightly.yml ${url}`,
-				`my-stryker-nightly.yml ${url}`,
-				`stryker-nightly.yml.bak ${url}`,
+				`x/shuffle-census-nightly.yml ${url}`,
+				`my-shuffle-census-nightly.yml ${url}`,
+				`shuffle-census-nightly.yml.bak ${url}`,
 			])
 				expect(run(line)).toHaveLength(1);
 		});
 		it("reds prose `run id` for the bare-name form and a URL with no file name", () => {
-			expect(run("stryker-nightly.yml run id: 40131910781")).toHaveLength(1);
+			expect(
+				run("shuffle-census-nightly.yml run id: 40131910781"),
+			).toHaveLength(1);
 			expect(run(url)).toHaveLength(1);
 		});
 	});
 
 	it("reds the command with no run id", () => {
-		expect(run("gh workflow run stryker-nightly.yml --ref b")).toHaveLength(1);
+		expect(
+			run("gh workflow run shuffle-census-nightly.yml --ref b"),
+		).toHaveLength(1);
 	});
 
 	it("reds a run id with no command", () => {
@@ -292,7 +296,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	it("reds the command without --ref", () => {
 		expect(
 			run(
-				"gh workflow run stryker-nightly.yml\nhttps://github.com/o/r/actions/runs/12345678901",
+				"gh workflow run shuffle-census-nightly.yml\nhttps://github.com/o/r/actions/runs/12345678901",
 				[FILE],
 				{},
 				text,
@@ -304,7 +308,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		const filler = Array.from({ length: 12 }, () => "unrelated").join("\n");
 		expect(
 			run(
-				`gh workflow run stryker-nightly.yml --ref b\n${filler}\nhttps://github.com/o/r/actions/runs/12345678901`,
+				`gh workflow run shuffle-census-nightly.yml --ref b\n${filler}\nhttps://github.com/o/r/actions/runs/12345678901`,
 			),
 		).toHaveLength(1);
 	});
@@ -312,7 +316,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	it("reds evidence for a different workflow of the same name prefix", () => {
 		expect(
 			run(
-				"gh workflow run stryker-nightly.yml.bak --ref b\nhttps://github.com/o/r/actions/runs/12345678901",
+				"gh workflow run shuffle-census-nightly.yml.bak --ref b\nhttps://github.com/o/r/actions/runs/12345678901",
 			),
 		).toHaveLength(1);
 	});
@@ -320,7 +324,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	it("does not accept evidence hidden in an HTML comment", () => {
 		expect(
 			run(
-				"<!-- gh workflow run stryker-nightly.yml --ref b\nhttps://github.com/o/r/actions/runs/12345678901 -->",
+				"<!-- gh workflow run shuffle-census-nightly.yml --ref b\nhttps://github.com/o/r/actions/runs/12345678901 -->",
 			),
 		).toHaveLength(1);
 	});
@@ -335,7 +339,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	])("accepts evidence after a comment GitHub closes at %s", (_name, open) => {
 		expect(
 			run(
-				`${open} gh workflow run stryker-nightly.yml --ref test/x\nhttps://github.com/o/r/actions/runs/12345678901`,
+				`${open} gh workflow run shuffle-census-nightly.yml --ref test/x\nhttps://github.com/o/r/actions/runs/12345678901`,
 			),
 		).toEqual([]);
 	});
@@ -348,11 +352,11 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		const declare = (line: string) => run(line, [FILE], noDispatch);
 		expect(
 			declare(
-				"Workflow run unaffected: stryker-nightly.yml \u2014 comment-only edit.",
+				"Workflow run unaffected: shuffle-census-nightly.yml \u2014 comment-only edit.",
 			),
 		).toEqual([]);
 		expect(
-			declare("Workflow run unaffected: stryker-nightly.yml \u2014"),
+			declare("Workflow run unaffected: shuffle-census-nightly.yml \u2014"),
 		).toHaveLength(1);
 		expect(
 			declare("Workflow run unaffected: other.yml \u2014 comment-only edit."),
@@ -360,13 +364,13 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		// A longer name sharing the prefix must not declare this file unaffected.
 		expect(
 			declare(
-				"Workflow run unaffected: stryker-nightly.yml-old \u2014 comment-only edit.",
+				"Workflow run unaffected: shuffle-census-nightly.yml-old \u2014 comment-only edit.",
 			),
 		).toHaveLength(1);
 	});
 
 	const DECLARATION =
-		"Workflow run unaffected: stryker-nightly.yml \u2014 only a comment moved.";
+		"Workflow run unaffected: shuffle-census-nightly.yml \u2014 only a comment moved.";
 
 	it("rejects a declaration for a dispatchable workflow whose executable steps changed", () => {
 		const before = `${text}# old\n`;
@@ -380,7 +384,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 			'"Workflow run unaffected" line is not accepted',
 		);
 		expect(errors[0]).toContain(
-			"gh workflow run stryker-nightly.yml --ref <branch>",
+			"gh workflow run shuffle-census-nightly.yml --ref <branch>",
 		);
 	});
 
@@ -406,13 +410,15 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 	it("tells a no-dispatch workflow to declare or add the trigger", () => {
 		const errors = run("nothing", [FILE], noDispatch);
 		expect(errors[0]).toContain("no workflow_dispatch trigger");
-		expect(errors[0]).toContain("Workflow run unaffected: stryker-nightly.yml");
+		expect(errors[0]).toContain(
+			"Workflow run unaffected: shuffle-census-nightly.yml",
+		);
 	});
 
 	it("requires evidence per changed workflow, not one for all", () => {
 		const other = ".github/workflows/compat-smoke.yml";
 		const body =
-			"gh workflow run stryker-nightly.yml --ref b\nhttps://github.com/o/r/actions/runs/12345678901";
+			"gh workflow run shuffle-census-nightly.yml --ref b\nhttps://github.com/o/r/actions/runs/12345678901";
 		const errors = run(body, [FILE, other]);
 		expect(errors).toHaveLength(1);
 		expect(errors[0]).toContain(other);
@@ -423,7 +429,7 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		expect(run("x", [FILE], { [FILE]: wf("  pull_request:") })).toEqual([]);
 		expect(
 			run("x", [
-				"scripts/stryker-nightly.yml",
+				"scripts/shuffle-census-nightly.yml",
 				".github/workflows/sub/x.yml",
 				".github/workflows/README.md",
 			]),
@@ -541,7 +547,7 @@ describe("aliases in the on: block (#3085 round 2)", () => {
 	});
 	it("resolves an aliased mapping whose paths name the file", () => {
 		const text = alias(
-			"  push: &p\n    paths:\n      - '.github/workflows/stryker-nightly.yml'\n  pull_request: *p",
+			"  push: &p\n    paths:\n      - '.github/workflows/shuffle-census-nightly.yml'\n  pull_request: *p",
 		);
 		expect(classifyWorkflowEdit(text, FILE)).toEqual({ executes: true });
 	});

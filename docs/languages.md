@@ -214,6 +214,10 @@ as dotfiles.
 pi-lens checks patterns before the language, so a `files` match wins over
 the file's extension.
 
+When patterns of two entries match one file, the entry from the config file
+nearest the edited file wins (a project over `~/.pi-lens/config.json`). Two
+entries in one config file win in the order the file lists them.
+
 ## The `lsp` setting
 
 `lsp` chooses the primary language server for the language.
@@ -261,10 +265,14 @@ id. Your own `lsp.servers` entries use the id you gave them.
 - A listed linter runs even when the project's config files would pick
   another one.
 - A listed linter also runs when the file's primary language server already
-  covers it. For example, shuck covers ShellCheck, so pi-lens normally skips
-  ShellCheck for zsh files. Listing `shellcheck` turns it back on.
+  covers it. For example, the TOML language server covers taplo, so pi-lens
+  normally skips taplo for TOML files. Listing `taplo` turns it back on.
 - With `fallback`, pi-lens tries the linters in your order. If the first one
-  is not installed, it tries the next.
+  is not installed, or it fails to run, it tries the next. It stops at the
+  first listed linter that runs and reports findings, and at one that pi-lens
+  defers to the end of the turn because it is slow. The linters after a
+  stopped one do not start for that edit, even if the stopped one later fails
+  at turn end.
 - If you list more than one tool and leave out `mode`, pi-lens runs them all
   and shows a warning asking you to set `mode`.
 - A `lint` entry with only `mode` keeps the automatic choice of linters.
@@ -310,7 +318,11 @@ its first line, such as `bin/deploy`, gets no linters yet. The `lsp` and
   normally handles. For example, shfmt normally handles only `.sh` and
   `.bash`, and `format` can apply it to zsh files too.
 - pi-lens does not look for formatter config files, and does not use its own
-  default, for those files.
+  default, for those files. A named formatter such as rubocop or clang-format
+  runs without its config file. Two formatters still need theirs: `black`
+  and `oxfmt`. `biome`, `prettier`, and `oxfmt` also run only where the
+  project's `package.json` and lockfile pin them, and `ktlint` does not run
+  where Gradle runs it for the project.
 - If the formatter is not installed, pi-lens does not format those files. It
   does not switch to another formatter.
 - A `format` entry with neither field keeps the automatic choice.
@@ -331,6 +343,12 @@ writes it.
 
 - pi-lens runs each listed fixer in your order, if it can find it. It does
   not run any other fixer for those files.
+- A listed fixer runs without its config file, with these exceptions. The
+  Node fixers (`eslint`, `oxlint`, `biome`, `stylelint`, `markdownlint`) run
+  only where the project's `package.json` and lockfile pin them, and
+  `ktlint` does not run where Gradle runs it. `eslint` and `detekt` need
+  their config file, `rust-clippy` a `Cargo.toml`, and `dart-analyze` a
+  `pubspec.yaml`.
 - If you leave out `autofix` but set `lint`, autofix uses your linters'
   fixers. A linter that cannot fix, such as `mypy` or `shellcheck`, fixes
   nothing. If `lint` runs no linters, nothing fixes the file either.
@@ -431,13 +449,22 @@ What counts as the project choosing:
 | `lsp` | `deno.json` or `deno.jsonc` (TypeScript and JavaScript), or `pyrightconfig.json` or `[tool.pyright]` in `pyproject.toml` (Python) |
 | `lint` | A config for a linter pi-lens would use on that file, such as `eslint.config.js`, `.oxlintrc.json`, `biome.json`, or `[tool.ruff]` |
 | `format` | A config for a formatter pi-lens would use on that file, such as `.prettierrc`, `biome.json`, or `.clang-format` |
-| `autofix` | The same as `lint` |
+| `autofix` | The same as `lint`, or a ktfmt setup such as Spotless `ktfmt()` (Kotlin) |
 
 pi-lens looks for these files from the edited file's folder up to your
 home folder, the same way it finds them for its usual choice. Other project
 files, such as `go.mod` or `package.json` without a tool config, do not
-count. `effective_config` lists each area that stepped aside under
-`yieldsTo`, with the tool the project chose and the file that shows it.
+count. Neither does the config of a linter pi-lens does not read as a
+choice, such as `.swiftlint.yml` or `.hadolint.yaml`: a global `lint`
+choice applies in those projects. `effective_config` lists each area that
+stepped aside under `yieldsTo`, with the tool the project chose. It adds the
+file that shows the choice for a `lint` or `lsp` area. A `format` area names
+the tool only, and so do a ktlint chosen through Gradle and a ktfmt setup.
+
+An `lsp` server with `"always"` starts even where the project chose another
+server. A TypeScript server set this way in a Deno project takes the files
+that Deno would otherwise serve. `effective_config` lists the project's choice under
+`overrides`, with the file that shows it.
 
 ## Checking what applies to a file
 
@@ -454,6 +481,10 @@ answer shows which entry applied and why:
   "decidedBy": { "tier": "project", "file": "~/my-project/.pi-lens.json" }
 }
 ```
+
+`domains` lists what pi-lens applies. A deprecated `pi-lens.json` beside a
+`.pi-lens.json` is ignored for `lint`, `format` and `autofix`, so its entries
+for those do not appear. Its `lsp` setting is still read, so it does.
 
 Each server in the answer has a reason. `configured-for-language` means the
 `lsp` setting attached it. `not-configured-for-language` means the setting

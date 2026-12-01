@@ -34,6 +34,7 @@ import {
 	KIND_EXTENSIONS,
 	SPECIAL_FILENAMES,
 } from "./file-kinds.js";
+import { basenameForShape } from "./path-utils.js";
 import { compareOrdinal } from "./string-utils.js";
 
 /**
@@ -806,9 +807,9 @@ function unknownLanguageScopeMessage(token: string): string {
 	);
 }
 
+/** A path that ends in a separator names a directory, which has no file name. */
 function basenameOf(filePath: string): string {
-	const cut = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-	return cut === -1 ? filePath : filePath.slice(cut + 1);
+	return /[\\/]$/.test(filePath) ? "" : basenameForShape(filePath);
 }
 
 function extensionOf(filePath: string): string {

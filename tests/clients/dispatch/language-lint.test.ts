@@ -48,9 +48,12 @@ import {
 	type EffectiveFileView,
 } from "../../../clients/effective-config.js";
 import { getFormattersForFile } from "../../../clients/formatters.js";
+import { languagePolicyForFilePath } from "../../../clients/language-policy-for-file.js";
 import {
 	getJstsLintPolicyForCwd,
 	getLinterPolicyForCwd,
+	LINT_RUNNER_NAMES,
+	projectLintChoice,
 } from "../../../clients/tool-policy.js";
 import { useLanguageConfigFixture } from "../../support/language-config-fixture.js";
 
@@ -425,6 +428,78 @@ describe("languages.<id>.lint — dispatch", () => {
 		}
 	});
 
+	// Recurrence these two cells name: `endsLintFallbackWhenDeferred` ends a
+	// group at a deferred runner, and the policy's `mode: "fallback"` is the
+	// operator's choice for the listed linters only. A deferred member that is
+	// not listed, or one in a group that runs every member, must not end
+	// somebody else's group. No default plan holds either shape today (#5838
+	// verify V3); a plan that adds one (a semantic `all` group of linters, a
+	// fallback group beside an unlisted slow runner) would lose its later
+	// members silently.
+	it("mode fallback: a deferred runner the policy does not list does not end its group", async () => {
+		writeProject({
+			languages: {
+				typescript: { lint: { tools: ["eslint"], mode: "fallback" } },
+			},
+		});
+		writeFile("a.ts", "export {};\n");
+		observeRunnerLatency({
+			projectRoot: fx.projectDir,
+			runnerId: "tree-sitter",
+			durationMs: 60_000,
+		});
+		try {
+			const { registry, runs } = jstsRegistry();
+			const result = await dispatchForFile(
+				postWriteContext(),
+				[
+					{
+						mode: "fallback",
+						semantic: "none",
+						runnerIds: ["tree-sitter", "eslint"],
+					},
+				],
+				registry,
+			);
+			expect(result.inconclusiveSources?.collectLaterRunnerIds).toEqual([
+				"tree-sitter",
+			]);
+			expect(runs("eslint")).toBe(1);
+		} finally {
+			resetObservedRunnerLatency();
+			resetPendingRunnerFindings();
+		}
+	});
+
+	it("mode fallback: a deferred listed linter does not end a group that runs every member", async () => {
+		writeProject({
+			languages: {
+				typescript: { lint: { tools: ["eslint", "oxlint"], mode: "fallback" } },
+			},
+		});
+		writeFile("a.ts", "export {};\n");
+		observeRunnerLatency({
+			projectRoot: fx.projectDir,
+			runnerId: "eslint",
+			durationMs: 60_000,
+		});
+		try {
+			const { registry, runs } = jstsRegistry();
+			const result = await dispatchForFile(
+				postWriteContext(),
+				[{ mode: "all", semantic: "none", runnerIds: ["eslint", "oxlint"] }],
+				registry,
+			);
+			expect(result.inconclusiveSources?.collectLaterRunnerIds).toEqual([
+				"eslint",
+			]);
+			expect(runs("oxlint")).toBe(1);
+		} finally {
+			resetObservedRunnerLatency();
+			resetPendingRunnerFindings();
+		}
+	});
+
 	it("control: the plan's own fallback group keeps going past findings", async () => {
 		writeFile("a.ts", "export {};\n");
 		const { registry, runs } = jstsRegistry({ eslint: FINDINGS });
@@ -463,6 +538,75 @@ describe("languages.<id>.lint — dispatch", () => {
 			result.latencyReport?.runners.find((r) => r.runnerId === "oxlint")
 				?.skipReason,
 		).toBe("disabled-by-config");
+	});
+});
+
+/**
+ * PHP's plan shape: a language server and a syntax check (neither a selectable
+ * linter) ahead of the one listed linter, in one fallback group (#5838 r6 G1).
+ */
+const PHP_LINT_GROUPS: RunnerGroup[] = [
+	{ mode: "fallback", runnerIds: ["lsp", "php-lint", "phpstan"] },
+	{ mode: "all", runnerIds: ["tree-sitter"], filterKinds: ["php"] },
+];
+
+describe("orderLintFallback mode all", () => {
+	it("lifts a listed linter behind a non-linter into its own all group, other runners keep their order", () => {
+		expect(
+			orderLintFallback(PHP_LINT_GROUPS, { tools: ["phpstan"], mode: "all" }),
+		).toEqual([
+			{ mode: "fallback", runnerIds: ["lsp", "php-lint"] },
+			{ mode: "all", runnerIds: ["tree-sitter"], filterKinds: ["php"] },
+			{ mode: "all", runnerIds: ["phpstan"] },
+		]);
+	});
+
+	it("keeps the lifted group's filterKinds", () => {
+		expect(
+			orderLintFallback(
+				[
+					{
+						mode: "fallback",
+						runnerIds: ["lsp", "phpstan"],
+						filterKinds: ["php"],
+					},
+				],
+				{ tools: ["phpstan"], mode: "all" },
+			),
+		).toEqual([
+			{ mode: "fallback", runnerIds: ["lsp"], filterKinds: ["php"] },
+			{ mode: "all", runnerIds: ["phpstan"], filterKinds: ["php"] },
+		]);
+	});
+
+	// G1a/G1e: a plan with no listed linter behind a non-linter, and every
+	// call with no policy, comes back exactly as given.
+	it("returns the plan unchanged with no policy, with an empty list, and when no listed linter sits behind a non-linter", () => {
+		expect(orderLintFallback(PHP_LINT_GROUPS, undefined)).toEqual(
+			PHP_LINT_GROUPS,
+		);
+		expect(
+			orderLintFallback(PHP_LINT_GROUPS, { tools: [], mode: "all" }),
+		).toEqual(PHP_LINT_GROUPS);
+		expect(
+			orderLintFallback(PHP_LINT_GROUPS, { tools: ["mypy"], mode: "all" }),
+		).toEqual(PHP_LINT_GROUPS);
+		const linterFirst: RunnerGroup[] = [
+			{ mode: "fallback", runnerIds: ["phpstan", "lsp"] },
+		];
+		expect(
+			orderLintFallback(linterFirst, { tools: ["phpstan"], mode: "all" }),
+		).toEqual(linterFirst);
+	});
+
+	it("leaves a semantic group and a non-fallback group alone", () => {
+		const groups: RunnerGroup[] = [
+			{ mode: "fallback", runnerIds: ["lsp", "phpstan"], semantic: "blocking" },
+			{ mode: "all", runnerIds: ["lsp", "mypy"] },
+		];
+		expect(
+			orderLintFallback(groups, { tools: ["phpstan", "mypy"], mode: "all" }),
+		).toEqual(groups);
 	});
 });
 
@@ -682,6 +826,162 @@ describe("languages.<id>.lint — effective_config", () => {
 		expect(eslint?.reason).toBe("not-configured-for-language");
 		expect(eslint?.decidedBy?.tier).toBe("global");
 	});
+
+	// Recurrence (#5838 r4 F7): the exclusion was credited from the LSP
+	// loader's resolution, which still merges a legacy `pi-lens.json` that the
+	// dispatch drops beside a canonical `.pi-lens.json`.
+	// The second row's legacy entry names the file through `files` under
+	// another key, so the LSP loader's match is that entry, not the dispatch's.
+	it.each([
+		["the same key", { typescript: { lint: { tools: ["oxlint"] } } }],
+		[
+			"another key that names the file",
+			{ javascript: { files: ["a.ts"], lint: { tools: ["oxlint"] } } },
+		],
+	])(
+		"credits an excluded linter to the file the dispatch read, never an ignored legacy file (%s)",
+		async (_, legacy) => {
+			writeGlobal({
+				languages: { typescript: { lint: { tools: ["eslint"] } } },
+			});
+			fs.writeFileSync(
+				path.join(fx.projectDir, "pi-lens.json"),
+				JSON.stringify({ languages: legacy }),
+			);
+			writeProject({});
+			const file = writeFile("a.ts", "export {};\n");
+			const view = (await effectiveConfig({
+				cwd: fx.projectDir,
+				homeDir: fx.home,
+				redact: true,
+				file,
+			})) as EffectiveConfigView;
+			const oxlint = (view.file as EffectiveFileView).tools.find(
+				(tool) => tool.id === "oxlint",
+			);
+			expect(oxlint?.reason).toBe("not-configured-for-language");
+			expect(oxlint?.decidedBy).toMatchObject({
+				key: "/languages/typescript/lint/tools",
+				tier: "global",
+			});
+		},
+	);
+
+	// Recurrence (#5838 r6 G3): `languagePolicy.domains` read the LSP loader's
+	// wider resolution, so a legacy `pi-lens.json` shadowed by a canonical
+	// `.pi-lens.json` showed its lint, format and autofix choices as applied
+	// while dispatch took the default path for all three. The `lsp` half keeps
+	// the loader's resolution (docs/languages.md): the LSP gate still reads the
+	// legacy file. The independent witness is the dispatch-side reader
+	// (`languagePolicyForFilePath`, the one the formatter and autofix seams use).
+	describe("a legacy pi-lens.json beside a canonical .pi-lens.json (#5838 r6 G3)", () => {
+		const PYTHON = {
+			lsp: { server: "python-jedi" },
+			lint: { tools: ["mypy"], mode: "all" },
+			format: { formatter: "black" },
+			autofix: { tools: ["ruff"] },
+		};
+		const viewOf = async (file: string) =>
+			(
+				(await effectiveConfig({
+					cwd: fx.projectDir,
+					homeDir: fx.home,
+					redact: true,
+					file,
+				})) as EffectiveConfigView
+			).file as EffectiveFileView;
+		const writeLegacy = (languages: unknown) =>
+			fs.writeFileSync(
+				path.join(fx.projectDir, "pi-lens.json"),
+				JSON.stringify({ languages }),
+			);
+
+		// G3b
+		it("shows only the lsp domain as applied; lint, format and autofix take the default path", async () => {
+			writeProject({});
+			writeLegacy({ python: PYTHON });
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)).toBeUndefined();
+			const { languagePolicy } = await viewOf(file);
+			expect(languagePolicy?.key).toBe("python");
+			expect(Object.keys(languagePolicy?.domains ?? {})).toEqual(["lsp"]);
+			expect(languagePolicy?.domains.lsp).toMatchObject({
+				server: "python-jedi",
+			});
+			expect(languagePolicy?.yieldsTo?.lint).toBeUndefined();
+		});
+
+		it("shows no policy at all when the legacy entry sets only dispatch-side domains", async () => {
+			writeProject({});
+			writeLegacy({
+				python: {
+					lint: PYTHON.lint,
+					format: PYTHON.format,
+					autofix: PYTHON.autofix,
+				},
+			});
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)).toBeUndefined();
+			expect((await viewOf(file)).languagePolicy).toBeUndefined();
+		});
+
+		// G3a: the canonical file's entry is the one the dispatch reads, so
+		// every domain shows.
+		it("shows every domain when the canonical file holds the entry", async () => {
+			writeProject({ languages: { python: PYTHON } });
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)?.match.policy.key).toBe("python");
+			const { languagePolicy } = await viewOf(file);
+			expect(Object.keys(languagePolicy?.domains ?? {}).sort()).toEqual([
+				"autofix",
+				"format",
+				"lint",
+				"lsp",
+			]);
+		});
+
+		// G3c: with no canonical file the legacy one is read by every consumer.
+		it("shows every domain when only the legacy file exists", async () => {
+			writeLegacy({ python: PYTHON });
+			const file = writeFile("x.py", "print(1)\n");
+			expect(languagePolicyForFilePath(file)?.match.policy.key).toBe("python");
+			const { languagePolicy } = await viewOf(file);
+			expect(Object.keys(languagePolicy?.domains ?? {}).sort()).toEqual([
+				"autofix",
+				"format",
+				"lint",
+				"lsp",
+			]);
+		});
+	});
+
+	// docs/languages.md "What counts as the project choosing": a lint area
+	// names the tool and the file that shows it; a format area names the tool
+	// only (#195 review F5, a stated residual).
+	it("names the project's tool and the file that shows it for a lint area, the tool only for format", async () => {
+		writeGlobal({
+			languages: {
+				typescript: {
+					lint: { tools: ["oxlint"] },
+					format: { formatter: "biome" },
+				},
+			},
+		});
+		writeFile("eslint.config.js", "export default [];\n");
+		writeFile(".prettierrc", "{}\n");
+		const file = writeFile("a.ts", "export {};\n");
+		const view = (await effectiveConfig({
+			cwd: fx.projectDir,
+			homeDir: fx.home,
+			redact: true,
+			file,
+		})) as EffectiveConfigView;
+		const yieldsTo = (view.file as EffectiveFileView).languagePolicy?.yieldsTo;
+		expect(yieldsTo?.lint?.tool).toBe("eslint");
+		expect(path.basename(yieldsTo?.lint?.file ?? "")).toBe("eslint.config.js");
+		expect(yieldsTo?.format?.tool).toBe("prettier");
+		expect(yieldsTo?.format?.file).toBeUndefined();
+	});
 });
 
 describe("languages.<id> apply — a project's own tool config (#5840)", () => {
@@ -753,6 +1053,101 @@ describe("languages.<id> apply — a project's own tool config (#5840)", () => {
 		writeFile("build.gradle.kts", "spotless { kotlin { ktlint() } }\n");
 		expect(lintAt(writeFile("A.kt", "fun a() {}\n"))).toBeUndefined();
 	});
+
+	it("yields to a Gradle ktlint plugin", () => {
+		writeGlobal({ languages: { kotlin: { lint: { tools: ["detekt"] } } } });
+		writeFile(
+			"build.gradle.kts",
+			'plugins { id("org.jlleitschuh.gradle.ktlint") version "12.1.0" }\n',
+		);
+		expect(lintAt(writeFile("A.kt", "fun a() {}\n"))).toBeUndefined();
+	});
+
+	it("yields to a project vale", () => {
+		registerRunnerId("markdownlint");
+		writeGlobal({
+			languages: { markdown: { lint: { tools: ["markdownlint"] } } },
+		});
+		writeFile(".vale.ini", "StylesPath = styles\n");
+		expect(lintAt(writeFile("a.md", "# a\n"))).toBeUndefined();
+	});
+
+	// Recurrence (#195 review B8): `projectLintChoice` read a hand-kept
+	// runner-to-config map, and ktlint and vale were missing from it, so a
+	// global `unconfigured` choice overrode a project that had chosen them. The
+	// table below is the test's own: each runner with a config convention, a
+	// file the runner lints, and the config that shows the project chose it. A
+	// runner added to `LINT_RUNNER_NAMES` owes a row or a stated exemption.
+	const PROJECT_CONFIGS: Record<string, [file: string, config: string]> = {
+		eslint: ["a.ts", "eslint.config.js"],
+		oxlint: ["a.ts", ".oxlintrc.json"],
+		"biome-check-json": ["a.ts", "biome.json"],
+		"ruff-lint": ["a.py", "ruff.toml"],
+		mypy: ["a.py", "mypy.ini"],
+		stylelint: ["a.css", ".stylelintrc.json"],
+		sqlfluff: ["a.sql", ".sqlfluff"],
+		rubocop: ["a.rb", ".rubocop.yml"],
+		yamllint: ["a.yaml", ".yamllint"],
+		markdownlint: ["a.md", ".markdownlint.json"],
+		vale: ["a.md", ".vale.ini"],
+		"golangci-lint": ["a.go", ".golangci.yml"],
+		phpstan: ["a.php", "phpstan.neon"],
+		taplo: ["a.toml", "taplo.toml"],
+		shellcheck: ["a.sh", ".shellcheckrc"],
+		tflint: ["a.tf", ".tflint.hcl"],
+		psscriptanalyzer: ["a.ps1", "PSScriptAnalyzerSettings.psd1"],
+		detekt: ["A.kt", "detekt.yml"],
+		ktlint: ["A.kt", "build.gradle.kts"],
+	};
+	/**
+	 * Runners whose config pi-lens does not read as the project's choice. Some
+	 * have no config file at all; others have one pi-lens does not detect, such
+	 * as swiftlint's `.swiftlint.yml` and hadolint's `.hadolint.yaml` (#5838 r4
+	 * F3, an accepted residual named in docs/languages.md).
+	 */
+	const NO_PROJECT_CONFIG = new Set([
+		"actionlint",
+		"htmlhint",
+		"hadolint",
+		"helm-lint",
+		"rust-clippy",
+		"fish-indent",
+		"terragrunt",
+		"credo",
+		"cpp-check",
+		"dart-analyze",
+		"gleam-check",
+		"prisma-validate",
+		"swiftlint",
+	]);
+
+	it("classifies every selectable linter, so a new one owes a row or an exemption", () => {
+		const classified = new Set([
+			...Object.keys(PROJECT_CONFIGS),
+			...NO_PROJECT_CONFIG,
+		]);
+		expect([...LINT_RUNNER_NAMES].filter((id) => !classified.has(id))).toEqual(
+			[],
+		);
+		expect(
+			[...classified].filter((id) => !LINT_RUNNER_NAMES.includes(id as never)),
+		).toEqual([]);
+	});
+
+	it.each(Object.entries(PROJECT_CONFIGS))(
+		"reads the project's choice of %s from its own config",
+		(runner, [file, config]) => {
+			const dir = path.join(fx.home, `choice-`);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				path.join(dir, config),
+				runner === "ktlint" ? "spotless { kotlin { ktlint() } }\n" : "x = 1\n",
+			);
+			const target = path.join(dir, file);
+			fs.writeFileSync(target, "x\n");
+			expect(projectLintChoice(target)?.tool).toBe(runner);
+		},
+	);
 
 	it("drops an apply value it does not know, with a record, and uses the default", () => {
 		writeGlobal({

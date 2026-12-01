@@ -892,7 +892,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"process-wide: a resolved tool path is a fact about this machine, keyed by tool id",
 		resetName: "resetResolvedPathCache",
 		reason:
-			"Bare cached commands return without a spawnability check, so a PATH change between sessions must clear this positive cache.",
+			"Bare cached commands return without a spawnability check, so a PATH change between sessions must clear this positive cache. The same reset drops `installAttempts` (#5827): `/lens-tools` renders an attempt's reason, which must be this session's.",
 	},
 	{
 		id: "language-policy-for-file:languageConfigCache",
@@ -2019,7 +2019,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey:
 			"process-wide: the held-children ledger safe-spawn.ts provides at load (#5699)",
 		reason:
-			"one process singleton cell holding the provider of the held-children answers; the held LSP children it answers for belong to the process and its exit, not to a session, and the provider is a function pair, not session data",
+			"one process singleton cell holding the provider of the held-children answers; the held LSP children it answers for belong to the process and its exit, not to a session, and the providers are functions, not session data",
 	},
 	"instance-registry-lock.ts": {
 		ownerKey:

@@ -2281,9 +2281,15 @@ export function getLastEnsureResolutionSource(
 // Session-lifetime cache: once a tool path is resolved, skip the process-spawn check on subsequent calls.
 const resolvedPathCache = new BoundedLruCache<string, string>(256);
 
-/** Re-arm resolved tool paths when a new session may have changed PATH. */
+/**
+ * Re-arm resolved tool paths when a new session may have changed PATH, and drop
+ * the last install attempts: `getInstallAttempt` answers "in this session", and
+ * `/lens-tools` renders the attempt's reason, so a failure from an earlier
+ * session must not read as the current one (#5827).
+ */
 export function resetResolvedPathCache(): void {
 	resolvedPathCache.clear();
+	installAttempts.clear();
 }
 
 // --- Persistent probe cache ---
@@ -2733,7 +2739,6 @@ export function resetProbeCacheStateForTesting(): number {
 	resetResolvedPathCache();
 	ensureInFlight.clear();
 	installFailureReasons.clear();
-	installAttempts.clear();
 	lastEnsureResolutionSource.clear();
 	lastManagedInstallVersion.clear();
 	lastResolveTransient.clear();
@@ -3174,6 +3179,12 @@ export interface ToolStatus {
 	path?: string;
 	version?: string;
 	strategy: ToolDefinition["installStrategy"];
+	/**
+	 * The last same-session failed install attempt's bounded reason, when the
+	 * tool is not installed — what /lens-tools shows so a missing tool says why
+	 * (#5827).
+	 */
+	reason?: string;
 }
 
 /**
@@ -3322,6 +3333,13 @@ export async function getAllToolStatuses(
 		// 6. Not installed - will use npx fallback if npm strategy
 		if (tool.installStrategy === "npm") {
 			status.source = "npx-fallback";
+		}
+
+		// A failed install attempt in this session carries its bounded reason so
+		// /lens-tools says why the tool is missing (#5827).
+		const attempt = installAttempts.get(tool.id);
+		if (attempt?.outcome === "failed" && attempt.reason) {
+			status.reason = attempt.reason;
 		}
 
 		statuses.push(status);
@@ -6535,6 +6553,71 @@ async function installPipTool(
 			(_, index) => pythonAvailability[index],
 		);
 		const venvRoot = path.join(getGlobalPiLensDir(), "pip-tools");
+		// The venv rung's own failures, bounded (#5827): on a host whose
+		// python3 has no ensurepip (Debian/Ubuntu without python3-venv) the rung
+		// used to skip a pip-less venv silently and the aggregate failure
+		// carried only raw "No module named pip" text from the user rung. The
+		// ladder's throws lead with these so the reason is actionable.
+		// Broken reasons lead: they carry the python3-venv hint, which the
+		// 200-char /lens-tools cut must not reach past.
+		const brokenVenvErrors: string[] = [];
+		const incompleteVenvErrors: string[] = [];
+		const venvErrors = (): string[] => [
+			...brokenVenvErrors,
+			...incompleteVenvErrors,
+		];
+		// The process ran to a clean non-zero exit. A timeout, spawn error or
+		// signal sets `failure` and leaves no exit status: not a verdict.
+		const ranAndFailed = (r: {
+			status: number | null;
+			failure?: string;
+		}): boolean => r.failure === undefined && r.status !== 0;
+		// `broken`: the interpreter or the pip script answered and there is no
+		// pip (a clean non-zero exit, or no pip script at all): the venv is
+		// removed and the reason leads with the python3-venv hint, ahead of the
+		// 200-char bound. `incomplete`: the check never answered (timeout,
+		// spawn error, signal): no evidence about ensurepip, so the venv, shared
+		// by every pip tool, stays and no hint is given.
+		const venvUnavailable = async (
+			verdict: "broken" | "incomplete",
+			description: string,
+			detail: string,
+		): Promise<void> => {
+			// No path in the reason: the venv root is the documented constant
+			// `<PI_LENS_HOME>/pip-tools`, and the ledger truncates reasons at
+			// 200 chars — a path would push the candidate errors out of the
+			// managed-tool-install row.
+			const text = `${description}${detail ? ` (${detail})` : ""}`;
+			const reason = boundInstallError(
+				verdict === "broken"
+					? `pip venv unusable - install python3-venv: ${text}`
+					: `pip venv check did not complete, venv kept: ${text}`,
+				INSTALL_CANDIDATE_ERROR_LIMIT,
+			);
+			const reasons =
+				verdict === "broken" ? brokenVenvErrors : incompleteVenvErrors;
+			if (!reasons.includes(reason)) reasons.push(reason);
+			// Once per (tool, verdict) per session: an incomplete check must not
+			// hide the broken one that follows it. The log line follows the first
+			// recording only.
+			if (
+				recordDegradationOnce({
+					kind: "pip-venv-unusable",
+					subject: `${toolId}:venv:${verdict}`,
+					reason,
+				})
+			) {
+				logSessionStart(`auto-install pip ${packageName}: ${reason}`);
+			}
+			if (verdict === "incomplete") return;
+			// A venv the interpreter cannot give pip is what the next run finds
+			// and reuses; drop it so the next attempt starts from scratch.
+			try {
+				await fs.rm(venvRoot, { recursive: true, force: true });
+			} catch {
+				// best-effort: the unusable-venv record above already stands
+			}
+		};
 		for (const candidate of availablePythonCandidates) {
 			const venvBin = pipScriptsDir(venvRoot, installerPlatform());
 			let venvPip = path.join(venvBin, isWindows ? "pip.exe" : "pip");
@@ -6545,6 +6628,11 @@ async function installPipTool(
 				const error = (created.error?.message ?? created.stderr).trim();
 				if (created.status !== 0) {
 					refuse("venv", error || "python venv module unavailable");
+					await venvUnavailable(
+						ranAndFailed(created) ? "broken" : "incomplete",
+						`${candidate.command} -m venv failed`,
+						error || "python venv module unavailable",
+					);
 					continue;
 				}
 			}
@@ -6555,8 +6643,24 @@ async function installPipTool(
 				try {
 					await fs.access(venvPip);
 				} catch {
+					// #5827: the reported host — `python -m venv` exits 0 but the
+					// venv holds no pip. Name it and drop the venv rather than
+					// skipping silently.
+					await venvUnavailable("broken", "the venv has no pip", "");
 					continue;
 				}
+			}
+			// A pip script that cannot run is a venv without pip too: verify the
+			// binary before handing it the install (#5827).
+			const pipProbe = await run(venvPip, ["--version"]);
+			const pipProbeError = (pipProbe.error?.message ?? pipProbe.stderr).trim();
+			if (pipProbe.status !== 0) {
+				await venvUnavailable(
+					ranAndFailed(pipProbe) ? "broken" : "incomplete",
+					"the venv's pip does not run",
+					pipProbeError,
+				);
+				continue;
 			}
 			const result = await run(venvPip, [...verb, packageName]);
 			const error = (result.error?.message ?? result.stderr).trim();
@@ -6599,7 +6703,9 @@ async function installPipTool(
 		}
 		if (!userRefused)
 			throw new Error(
-				`pip install failed: ${candidateErrors.join(" | ") || "unknown error"}`,
+				`pip install failed: ${
+					[...venvErrors(), ...candidateErrors].join(" | ") || "unknown error"
+				}`,
 			);
 
 		const privateBase = path.join(getGlobalPiLensDir(), "pip-user");
@@ -6634,7 +6740,9 @@ async function installPipTool(
 		}
 
 		throw new Error(
-			`pip install failed: ${candidateErrors.join(" | ") || "unknown error"}`,
+			`pip install failed: ${
+				[...venvErrors(), ...candidateErrors].join(" | ") || "unknown error"
+			}`,
 		);
 	} catch (err) {
 		return recordPackageManagerInstallException(

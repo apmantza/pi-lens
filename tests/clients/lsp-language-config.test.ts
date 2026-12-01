@@ -15,15 +15,23 @@ import {
 	type EffectiveConfigView,
 	type EffectiveFileView,
 } from "../../clients/effective-config.js";
+import { getFormattersForFile } from "../../clients/formatters.js";
+import { languagePolicyForFilePath } from "../../clients/language-policy-for-file.js";
 import {
 	explainServersForFile,
 	getServersForFileWithConfig,
 	initLSPConfig,
 	loadLSPConfig,
+	primaryServerId,
 	registerLSPConfig,
+	resolveLspCwdForFile,
 	type RegisteredLSPConfig,
 } from "../../clients/lsp/config.js";
 import { lspLanguageIdForFile } from "../../clients/lsp/language-id.js";
+import {
+	LSP_ROOT_DECLINED,
+	TypeScriptServer,
+} from "../../clients/lsp/server.js";
 import { isAuxiliary } from "../../clients/lsp/server-traits.js";
 import { useLanguageConfigFixture } from "../support/language-config-fixture.js";
 
@@ -201,6 +209,47 @@ describe("languages.<id>.lsp — the configured server", () => {
 		}
 	});
 
+	// Recurrence (#5838 r4 F1): the LSP projection ranked `files` entries
+	// without the resolution's documents, so the global entry kept its farther
+	// slot and its server attached where lint and format took the project's.
+	it("lets the nearer file's `files` entry choose the server, as lint and format do", async () => {
+		fx.writeGlobal({
+			languages: { zsh: { files: ["*.rc"], lsp: { server: "shuck" } } },
+		});
+		const config = await configured({
+			languages: { bash: { files: ["*.rc"], lsp: { server: "bash" } } },
+		});
+		const rc = fx.writeFile("x.rc", "echo\n");
+		expect(attached(rc, config)).toEqual(["bash"]);
+		expect(languagePolicyForFilePath(rc)?.match.policy.key).toBe("bash");
+	});
+
+	// Recurrence (#5838 r4 F2): a policy that forced the TypeScript server in
+	// a Deno project kept deno off, and the TypeScript root still declined the
+	// file (#5720), so the file had no language server at all.
+	it("starts a TypeScript server forced with apply: always in a Deno project", async () => {
+		fx.writeGlobal({
+			languages: {
+				typescript: { lsp: { server: "typescript", apply: "always" } },
+			},
+		});
+		fs.writeFileSync(path.join(fx.projectDir, "deno.json"), "{}\n");
+		await configured();
+		await initLSPConfig(fx.projectDir);
+		expect(primaryServerId(at("a.ts"))).toBe("typescript");
+		expect(await resolveLspCwdForFile(at("a.ts"), fx.projectDir)).toBeDefined();
+	});
+
+	it("still declines the TypeScript root in a Deno project when the choice steps aside", async () => {
+		fx.writeGlobal({
+			languages: { typescript: { lsp: { server: "typescript" } } },
+		});
+		fs.writeFileSync(path.join(fx.projectDir, "deno.json"), "{}\n");
+		await configured();
+		await initLSPConfig(fx.projectDir);
+		expect(await TypeScriptServer.root(at("a.ts"))).toBe(LSP_ROOT_DECLINED);
+	});
+
 	it("opens a policy-placed file with its language's LSP id", async () => {
 		await configured({
 			languages: { zsh: { files: [".zshrc"], lsp: { server: "shuck" } } },
@@ -210,6 +259,41 @@ describe("languages.<id>.lsp — the configured server", () => {
 		expect(lspLanguageIdForFile(at(".zshrc"))).toBe("shellscript");
 		expect(lspLanguageIdForFile(at("x.py"))).toBe("python");
 		expect(lspLanguageIdForFile(at("functions/myfunc"))).toBe("plaintext");
+	});
+
+	// Recurrence (#5838 r6 G2): `lspLanguageIdForFile` tried the name or
+	// extension id first, so a `files` placement chose the server but the file
+	// still opened as `json` (comments rejected, #4636) or `typescript`;
+	// docs/languages.md promises "a `files` match wins over the file's
+	// extension". The no-placement arms pin the unchanged id (G2a).
+	it("opens a file a `files` entry placed under that language's id, not its extension's", async () => {
+		await configured({
+			languages: {
+				jsonc: { files: ["settings.json"], lint: { enabled: false } },
+				typescriptreact: { files: ["foo.ts"], lint: { enabled: false } },
+			},
+		});
+		fx.writeFile("settings.json", "{}\n");
+		fx.writeFile("other.json", "{}\n");
+		fx.writeFile("foo.ts", "export {};\n");
+		await initLSPConfig(fx.projectDir);
+		expect(lspLanguageIdForFile(at("settings.json"))).toBe("jsonc");
+		expect(lspLanguageIdForFile(at("foo.ts"))).toBe("typescriptreact");
+		// A file the patterns do not match keeps its extension's id (G2a).
+		expect(lspLanguageIdForFile(at("other.json"))).toBe("json");
+		expect(lspLanguageIdForFile(at("a.ts"))).toBe("typescript");
+	});
+
+	it("keeps every extension id when no `files` entry exists (G2a)", async () => {
+		await configured({
+			languages: { python: { lint: { enabled: false } } },
+		});
+		fx.writeFile("settings.json", "{}\n");
+		await initLSPConfig(fx.projectDir);
+		expect(lspLanguageIdForFile(at("settings.json"))).toBe("json");
+		expect(lspLanguageIdForFile(at("a.ts"))).toBe("typescript");
+		expect(lspLanguageIdForFile(at("x.py"))).toBe("python");
+		expect(lspLanguageIdForFile(at(".zshrc"))).toBe("plaintext");
 	});
 
 	it("makes the named server the runtime's primary", async () => {
@@ -487,6 +571,87 @@ describe("languages — effective_config", () => {
 			/pyrightconfig\.json$/,
 		);
 		expect(file.languagePolicy?.yieldsTo?.format).toBeUndefined();
+		expect(file.languagePolicy?.overrides).toBeUndefined();
+	});
+
+	it("names the nearer file's entry for a `files` pattern two files share (#5838 r4 F1)", async () => {
+		fx.writeGlobal({
+			languages: { zsh: { files: ["*.rc"], lsp: { server: "shuck" } } },
+		});
+		await configured({
+			languages: { bash: { files: ["*.rc"], lsp: { server: "bash" } } },
+		});
+		fx.writeFile("x.rc", "echo\n");
+		const file = await viewOf("x.rc");
+		expect(file.languagePolicy?.key).toBe("bash");
+		expect(file.servers.find((s) => s.id === "bash")?.selected).toBe(true);
+	});
+
+	// Recurrence (#5838 r4 F2): the view showed the forced server selected
+	// and nothing about the Deno project it overrides.
+	it("lists the project's own server choice that a forced server overrides", async () => {
+		fx.writeGlobal({
+			languages: {
+				typescript: { lsp: { server: "typescript", apply: "always" } },
+			},
+		});
+		fs.writeFileSync(path.join(fx.projectDir, "deno.json"), "{}\n");
+		await configured();
+		const policy = (await viewOf("a.ts")).languagePolicy;
+		expect(policy?.overrides?.lsp).toMatchObject({ tool: "deno" });
+		expect(policy?.overrides?.lsp?.file).toMatch(/deno\.json$/);
+		expect(policy?.yieldsTo).toBeUndefined();
+	});
+
+	it("lists no override when the forced server is the one the project chose", async () => {
+		fx.writeGlobal({
+			languages: { python: { lsp: { server: "python", apply: "always" } } },
+		});
+		fs.writeFileSync(path.join(fx.projectDir, "pyrightconfig.json"), "{}\n");
+		await configured();
+		const policy = (await viewOf("x.py")).languagePolicy;
+		expect(policy?.domains.lsp).toMatchObject({ server: "python" });
+		expect(policy?.overrides).toBeUndefined();
+	});
+
+	// Recurrence (#5838 r4 F4): the view probed formatter config from the
+	// workspace folder while the runtime probes from the edited file's folder,
+	// so a nested package's `.prettierrc` changed the formatter but not the view.
+	it("finds a nested package's formatter config where the runtime finds it", async () => {
+		fx.writeGlobal({
+			languages: { typescript: { format: { formatter: "biome" } } },
+		});
+		await configured();
+		fx.writeFile("pkg/.prettierrc", "{}\n");
+		const nested = fx.writeFile("pkg/a.ts", "export {};\n");
+		const runtime = await getFormattersForFile(nested, path.dirname(nested));
+		expect(runtime.map((f) => f.name)).toEqual(["prettier"]);
+		expect((await viewOf("pkg/a.ts")).languagePolicy?.yieldsTo?.format).toEqual(
+			{
+				tool: "prettier",
+			},
+		);
+	});
+
+	// Recurrence (#5838 r4 F6): the LSP decision named the domain's first
+	// provenance leaf, the global `apply`, not the project's `enabled: false`.
+	it("credits a project's lsp enabled: false to that field", async () => {
+		fx.writeGlobal({
+			languages: {
+				typescript: { lsp: { server: "typescript", apply: "always" } },
+			},
+		});
+		await configured({
+			languages: { typescript: { lsp: { enabled: false } } },
+		});
+		const ts = (await viewOf("a.ts")).servers.find(
+			(s) => s.id === "typescript",
+		);
+		expect(ts?.reason).toBe("not-configured-for-language");
+		expect(ts?.decidedBy).toMatchObject({
+			key: "/languages/typescript/lsp/enabled",
+			tier: "project",
+		});
 	});
 
 	it("credits a custom server's selection to the policy, not its definition", async () => {

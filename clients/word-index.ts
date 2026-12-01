@@ -22,7 +22,7 @@ import {
 	forEachCooperatively,
 	yieldIfOverBudget,
 } from "./cooperative-budget.js";
-import { nonNegativeIntEnv } from "./env-utils.js";
+import { nonNegativeIntEnv, toPositiveFinite } from "./env-utils.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import { isTestFileName } from "./file-role.js";
 import { resolveLanguageScope } from "./language-registry.js";
@@ -2016,9 +2016,11 @@ const DEFAULT_WORD_INDEX_MEMO_BACKSTOP_MS = 10 * 60_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 function wordIndexMemoBackstopMs(): number {
-	const raw = Number(process.env.PI_LENS_WORD_INDEX_MEMO_BACKSTOP_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
+	const backstopMs = toPositiveFinite(
+		process.env.PI_LENS_WORD_INDEX_MEMO_BACKSTOP_MS,
+	);
+	return backstopMs > 0
+		? Math.min(backstopMs, MAX_TIMER_DELAY_MS)
 		: DEFAULT_WORD_INDEX_MEMO_BACKSTOP_MS;
 }
 

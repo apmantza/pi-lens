@@ -231,6 +231,25 @@ describe("live review-graph in-memory bound (#2255)", () => {
 		expect(group?.latestReasons.some((r) => r.subject === KEY)).toBe(true);
 	});
 
+	// Recurrence: AGENTS.md shape 83. `graphMaxInMemoryBytes` spelled the
+	// positive-finite guard by hand beside `toPositiveFinite`; a knob value that
+	// is not a positive number must read as the default budget, never trim.
+	it.each(["0", "-1", "abc", ""])(
+		"reads PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES=%j as the default budget",
+		(value) => {
+			process.env.PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES = value;
+			const graph = buildGraph(60, 240);
+			const originalNodes = graph.nodes.size;
+
+			_setReviewGraphWorkspaceEntryForTests(KEY, graph);
+
+			expect(getReviewGraphWorkspaceCacheSnapshot().totalNodes).toBe(
+				originalNodes,
+			);
+			expect(findGroup("review-graph-memory-cap")).toBeUndefined();
+		},
+	);
+
 	it("leaves an in-budget graph whole and records nothing", () => {
 		process.env.PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES = String(AMPLE_BUDGET);
 		const graph = buildGraph(60, 240);

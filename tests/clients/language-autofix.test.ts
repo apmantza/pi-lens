@@ -10,8 +10,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { MAX_MIGRATION_RECORDS } from "../../clients/config-core/records.js";
+import {
+	effectiveConfig,
+	type EffectiveConfigView,
+	type EffectiveFileView,
+} from "../../clients/effective-config.js";
 import { runAutofix } from "../../clients/pipeline.js";
-import { getAutofixPolicyForFile } from "../../clients/tool-policy.js";
+import {
+	getAutofixPolicyForFile,
+	hasKtfmtConfig,
+} from "../../clients/tool-policy.js";
 import { useLanguageConfigFixture } from "../support/language-config-fixture.js";
 
 const fx = useLanguageConfigFixture("pi-lens-language-autofix-");
@@ -117,6 +126,20 @@ describe("languages.<id>.autofix — the owner", () => {
 		expect(notice).not.toContain("eslnt");
 	});
 
+	// Recurrence (#5838 r4 F5): the dropped-fixer records skipped the bound
+	// every other config record obeys, one notice per listed name.
+	it("bounds a flood of dropped-fixer warnings like every other config record", () => {
+		const tools = Array.from({ length: 100 }, (_, index) => `nofix${index}`);
+		writeProject({ languages: { typescript: { autofix: { tools } } } });
+		expect(preferred(file("a.ts", "export {};\n"))).toEqual([]);
+		expect(fx.notified.length).toBeLessThanOrEqual(MAX_MIGRATION_RECORDS);
+		expect(
+			fx.notified.some((m) =>
+				m.includes("further config notices were suppressed"),
+			),
+		).toBe(true);
+	});
+
 	it("gives dart-analyze its project-wide dedup boundary", () => {
 		writeProject({
 			languages: { dart: { autofix: { tools: ["dart-analyze"] } } },
@@ -191,5 +214,26 @@ describe("languages.<id>.autofix — a project's own tool config (#5840)", () =>
 		file("eslint.config.js", "export default [];\n");
 		const ts = file("a.ts", "export {};\n");
 		expect(preferred(ts, { hasEslintConfig: true })).toEqual(["oxlint"]);
+	});
+
+	// Recurrence (#5838 r4 F10): the autofix area asked only for a project
+	// linter config, so a Spotless ktfmt setup, which no lint runner reads,
+	// lost to a global ktlint choice.
+	it("steps a global autofix choice aside for a project that formats Kotlin with ktfmt", async () => {
+		writeGlobal({ languages: { kotlin: { autofix: { tools: ["ktlint"] } } } });
+		file("build.gradle.kts", "spotless { kotlin { ktfmt() } }\n");
+		const kt = file("A.kt", "class A\n");
+		expect(
+			preferred(kt, { hasKtfmtConfig: hasKtfmtConfig(fx.projectDir) }),
+		).toEqual(["ktfmt"]);
+		const view = (await effectiveConfig({
+			cwd: fx.projectDir,
+			homeDir: fx.home,
+			redact: true,
+			file: kt,
+		})) as EffectiveConfigView;
+		expect(
+			(view.file as EffectiveFileView).languagePolicy?.yieldsTo?.autofix,
+		).toEqual({ tool: "ktfmt" });
 	});
 });

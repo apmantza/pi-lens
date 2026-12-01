@@ -6,7 +6,7 @@ name: Shuffle census nightly (order-dependent test files)
 # 25-file chunks under the changed-files job's two seeds (202 and 424; the
 # script default, so no flag here can drift from it), diffs the files it
 # finds against scripts/shuffle-census-ratchet.json (keyed by file), and keeps
-# ONE rolling tracking issue (the title-keyed upsert stryker-nightly.yml uses).
+# ONE rolling tracking issue (a title-keyed upsert).
 # It is exploratory and gates nothing: schedule and manual only, so no PR check
 # exists.
 #

@@ -948,6 +948,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real installer subprocesses prove PEP 668 strategy selection and binary resolution across executable package-manager boundaries",
 	},
+	"real-process-spawn:clients/installer/pip-venv-no-pip-5827.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5827: the venv rung must be judged by the real installer against an executable fake python whose venv has no pip — a spawn-free double cannot prove the venv is created, probed, removed and re-probed",
+	},
 	"real-process-spawn:clients/installer/posix-group-kill.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1447,6 +1452,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
 	},
+	// 2026-12-01 (#5831): the file's MCP hosts were spawned through the harness;
+	// its exit-join case spawns one runner through safeSpawnAsync, whose row
+	// removal is chained on that child's real close.
+	"real-process-spawn:mcp/lsp-host-exit-5699.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5831: a spawned command's registry row is recorded off the tail and its removal is chained after that record on the child's real close; the worker's exit join must land that removal, which only a real child's close and start read drive",
+	},
 	// 2026-09-03: the published-manifest guard must run the real `npm pack`
 	// (prepack/postpack are npm lifecycle hooks); header on the file states why.
 	"real-process-spawn:packaging-pack-manifest.test.ts": {
@@ -1945,14 +1958,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the defect is a temporal-dead-zone crash in the driver's own top-level execution order; the #3853 lock wait/refusal and the #3856 F3 stage dispositions (heartbeat/refusal behind a live holder, the budget-signal abort, the absent and partial coverage reports, the skipped/corrupt compiled source) are only observable by spawning the real script, and no source-text or in-process substitute reproduces them",
-	},
-	// 2026-10-07 (#4038 r5): run 37601788256's publish step crashed in the
-	// script's process-entry block, which only a real `node` process runs;
-	// the in-process `main()` tests never reached it.
-	"real-process-spawn:scripts/stryker-nightly.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the defect lived in the CLI entry block (`import.meta.url === argv[1]`), which only a real node process executes",
 	},
 	// 2026-09-06 (#2586 review F1): proves the actual delimiter
 	// supply-host-provided-deps.mjs prints in its own stdout bytes; an
