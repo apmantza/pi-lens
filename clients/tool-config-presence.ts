@@ -166,6 +166,19 @@ interface ToolConfigSpec {
 	withinNearestPackage?: ToolConfigSpec;
 }
 
+const MARKDOWNLINT_CLI2_CONFIG_FILES = [
+	".markdownlint-cli2.jsonc",
+	".markdownlint-cli2.yaml",
+	".markdownlint-cli2.cjs",
+	".markdownlint-cli2.mjs",
+	".markdownlint.jsonc",
+	".markdownlint.json",
+	".markdownlint.yaml",
+	".markdownlint.yml",
+	".markdownlint.cjs",
+	".markdownlint.mjs",
+] as const;
+
 const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
 	// #5840: the markers that choose a language server, not merely mark a
 	// project. `deno.json` already makes the TypeScript server step aside for
@@ -277,21 +290,9 @@ const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
 	},
 	markdownlint: {
 		files: [
-			// markdownlint-cli2's built-in config names (keep in sync with the
-			// installed CLI's supported configuration file names).
-			".markdownlint-cli2.jsonc",
-			".markdownlint-cli2.yaml",
+			...MARKDOWNLINT_CLI2_CONFIG_FILES.slice(0, 2),
 			".markdownlint-cli2.yml",
-			".markdownlint-cli2.cjs",
-			".markdownlint-cli2.mjs",
-			".markdownlint.jsonc",
-			".markdownlint.json",
-			".markdownlint.yaml",
-			".markdownlint.yml",
-			".markdownlint.cjs",
-			".markdownlint.mjs",
-			// The legacy name, retained for existing policy behaviour even though
-			// current markdownlint-cli2 versions do not prefer it.
+			...MARKDOWNLINT_CLI2_CONFIG_FILES.slice(2),
 			".markdownlintrc",
 		],
 	},
@@ -749,6 +750,28 @@ export function* toolConfigDirs(
 		if (pathsEqual(dir, home)) return;
 		if (ceiling !== undefined && pathsEqual(dir, ceiling)) return;
 	}
+}
+
+export function findMarkdownlintCli2Config(
+	startDir: string,
+): string | undefined {
+	for (const dir of toolConfigDirs(startDir)) {
+		for (const name of MARKDOWNLINT_CLI2_CONFIG_FILES) {
+			const candidate = path.join(dir, name);
+			try {
+				fs.lstatSync(candidate);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+				return undefined;
+			}
+			try {
+				return fs.statSync(candidate).isFile() ? candidate : undefined;
+			} catch {
+				return undefined;
+			}
+		}
+	}
+	return undefined;
 }
 
 function climbForSpec(

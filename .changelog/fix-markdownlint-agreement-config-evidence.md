@@ -4,4 +4,4 @@ audience: user
 area: runners
 ---
 
-- **Markdown autofix now runs in projects that hold a markdownlint config.** A project with no `package.json`, such as a Nix or Go repository, never qualified. Agreement needed lockfile evidence for `markdownlint-cli2`. A `.markdownlint-cli2.jsonc` or similar config now establishes agreement when no package declares the tool. A declared package with no lockfile still declines. (refs #3005)
+- **Markdown autofix can use a PATH binary.** This works without a Node package. It needs a project config and a working `markdownlint-cli2` command. The PATH version can differ from CI. A declared package without lockfile evidence still declines. (refs #3005, #5851)

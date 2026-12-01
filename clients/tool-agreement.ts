@@ -4,7 +4,10 @@ import { BoundedFifoMap } from "./bounded-cache.js";
 import { load as loadYaml } from "./deps/js-yaml.js";
 import { findNearestMarkerRoot, toPosix } from "./path-utils.js";
 import { getDegradationLedgerGeneration } from "./degradation-ledger.js";
-import { hasToolConfig } from "./tool-config-presence.js";
+import {
+	findMarkdownlintCli2Config,
+	hasToolConfig,
+} from "./tool-config-presence.js";
 import {
 	hasGradleKtlintPlugin,
 	hasKtfmtConfig,
@@ -25,6 +28,7 @@ export type ToolAgreement =
 			subject: string;
 			reason: string;
 			reasonCode: ToolAgreementDeclineReason;
+			pathFallback?: true;
 	  };
 
 const NODE_PACKAGES: Record<string, string> = {
@@ -93,7 +97,7 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 	markdownlint: {
 		bucket: "node-lockfile",
 		withoutEvidence: "decline",
-		check: (cwd) => hasToolConfig("markdownlint", cwd),
+		check: (cwd) => findMarkdownlintCli2Config(cwd) !== undefined,
 	},
 	oxfmt: { bucket: "node-lockfile", withoutEvidence: "decline" },
 	oxlint: { bucket: "node-lockfile", withoutEvidence: "decline" },
@@ -835,7 +839,8 @@ export function establishToolAgreement(
 	// the reverse; the unnamed key is the one master used.
 	const key = `${getDegradationLedgerGeneration()}\0${path.resolve(cwd)}\0${tool}${named ? "\0named" : ""}`;
 	const cached = agreementCache.get(key);
-	if (cached) return cached;
+	if (cached && !(cached.decision === "decline" && cached.pathFallback))
+		return cached;
 	agreementResolutionCount += 1;
 	const policy = TOOL_AGREEMENT_POLICIES[tool];
 	if (!policy) {
@@ -878,22 +883,16 @@ export function establishToolAgreement(
 			boundaries: [".git", ".hg", ".svn"],
 		});
 		const node = root ? nodeAgreement(tool, root) : undefined;
-		// A tool that carries a config check lets a project elect it without a
-		// Node package: a non-Node project (Nix, Go, docs only) has no
-		// package.json to declare it in. This runs only when no package
-		// declaration exists. A declaration without a lockfile, or with an
-		// unreadable one, still declines inside `nodeAgreement`.
-		agreement =
-			node ??
-			(policy.check?.(cwd)
-				? { decision: "established" }
-				: {
-						decision: "decline",
-						subject: `node:${tool}`,
-						reason:
-							"the project has no package declaration and lockfile evidence for this tool",
-						reasonCode: "evidence-absent",
-					});
+		agreement = node ?? {
+			decision: "decline",
+			subject: `node:${tool}`,
+			reason:
+				"the project has no package declaration and lockfile evidence for this tool",
+			reasonCode: "evidence-absent",
+			...(tool === "markdownlint" && policy.check?.(cwd)
+				? { pathFallback: true as const }
+				: {}),
+		};
 	} else if (
 		agreement.decision === "established" &&
 		policy.bucket === "project-config" &&

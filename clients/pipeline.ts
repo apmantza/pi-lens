@@ -75,10 +75,15 @@ import {
 	logAvailabilityDecision,
 	startHostStallSampler,
 	resolveRubocopCommand,
+	resolveBoundPathToolCommand,
 	resolveToolCommand,
 	resolveToolCommandWithInstallFallback,
 } from "./dispatch/runners/utils/runner-helpers.js";
-import { findToolConfig, hasToolConfig } from "./tool-config-presence.js";
+import {
+	findMarkdownlintCli2Config,
+	findToolConfig,
+	hasToolConfig,
+} from "./tool-config-presence.js";
 import {
 	verdictRunnerIds,
 	verdictSourceIds,
@@ -104,6 +109,7 @@ import {
 import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
+import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { logLatency } from "./latency-logger.js";
 import type { PostAutofixNotice } from "./post-autofix-notice.js";
@@ -845,10 +851,35 @@ async function tryMarkdownlintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
+	pathCommand?: string,
 ): Promise<number> {
-	const cmd = await resolveToolCommandWithInstallFallback(cwd, "markdownlint");
+	const cmd =
+		pathCommand ??
+		(await resolveToolCommandWithInstallFallback(cwd, "markdownlint"));
 	if (!cmd) return 0;
 	if (writeHold) await writeHold.acquire();
+	if (pathCommand) {
+		if (getProjectTrustState() !== "trusted") {
+			recordDegradationOnce({
+				kind: "autofix-agreement-unavailable",
+				subject: "node:markdownlint",
+				reason: "the project is not trusted for markdownlint config execution",
+			});
+			return 0;
+		}
+		const agreement = establishToolAgreement("markdownlint", cwd);
+		if (agreement.decision !== "decline" || !agreement.pathFallback) {
+			recordDegradationOnce({
+				kind: "autofix-agreement-unavailable",
+				subject: "node:markdownlint",
+				reason: "the project evidence changed before markdownlint could run",
+			});
+			return 0;
+		}
+	}
+	const selectedConfig = pathCommand
+		? findMarkdownlintCli2Config(cwd)
+		: undefined;
 	// Shared config-args seam (#1247): the lint runner consumes the same
 	// builder, so the bare --fix here can never fall back to markdownlint's
 	// default all-rules-on config again (the whole-file CHANGELOG/AGENTS
@@ -862,7 +893,10 @@ async function tryMarkdownlintFix(
 		filePath,
 		cmd,
 		[
-			...markdownlintConfigArgs(cwd),
+			...(selectedConfig && path.dirname(selectedConfig) !== path.resolve(cwd)
+				? ["--config", selectedConfig]
+				: markdownlintConfigArgs(cwd)),
+			"--no-globs",
 			"--fix",
 			optionSafeTargetArg(cwd, filePath),
 		],
@@ -1151,8 +1185,33 @@ export async function runAutofix(
 		const agreement = establishToolAgreement(toolName, cwd, {
 			named: autofixPolicy.named === true,
 		});
-		if (agreement.decision === "decline") {
-			const reason = agreement.reason;
+		if (agreement.decision === "decline" && agreement.pathFallback) {
+			let reason: string | undefined;
+			if (getProjectTrustState() !== "trusted") {
+				reason = "the project is not trusted for markdownlint config execution";
+			} else if (
+				!/^[A-Za-z0-9_./-]+$/.test(optionSafeTargetArg(cwd, filePath))
+			) {
+				reason = "the markdownlint target cannot be passed as a safe glob";
+			}
+			if (reason) {
+				dbg(`autofix: ${toolName} declined (${reason})`);
+				recordDegradationOnce({
+					kind: "autofix-agreement-unavailable",
+					subject: agreement.subject,
+					reason,
+				});
+				continue;
+			}
+		}
+		const pathCommand =
+			agreement.decision === "decline" && agreement.pathFallback
+				? await resolveBoundPathToolCommand(toolName)
+				: null;
+		if (agreement.decision === "decline" && !pathCommand) {
+			const reason = agreement.pathFallback
+				? "the project config exists but no usable markdownlint command was found on PATH"
+				: agreement.reason;
 			dbg(`autofix: ${toolName} declined (${reason})`);
 			recordDegradationOnce({
 				kind: "autofix-agreement-unavailable",
@@ -1351,7 +1410,12 @@ export async function runAutofix(
 		}
 
 		if (toolName === "markdownlint") {
-			const fixed = await tryMarkdownlintFix(filePath, cwd, writeHold);
+			const fixed = await tryMarkdownlintFix(
+				filePath,
+				cwd,
+				writeHold,
+				pathCommand ?? undefined,
+			);
 			if (fixed > 0) {
 				fixedCount += fixed;
 				autofixTools.push(`markdownlint:${fixed}`);

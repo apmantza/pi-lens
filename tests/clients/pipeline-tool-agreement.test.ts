@@ -135,31 +135,47 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		expect(getDegradationSummary()).toEqual([]);
 	});
 
-	it("establishes markdownlint agreement from a project config alone", async () => {
-		// A non-Node project (Nix, Go, docs only) has no package.json to declare
-		// markdownlint-cli2 in, so lockfile evidence can never exist. Its
-		// markdownlint config file is the election evidence instead.
-		fs.writeFileSync(
-			path.join(env.tmpDir, ".markdownlint-cli2.jsonc"),
-			"{}\n",
-		);
-		const file = path.join(env.tmpDir, "README.md");
-		fs.writeFileSync(file, "# Title\n");
-		resolveToolCommandWithInstallFallback.mockResolvedValue(
-			"markdownlint-cli2",
-		);
+	it("does not grant shared markdownlint agreement from config alone", () => {
+		// The shared decision also gates LSP actions from other tools.
+		fs.writeFileSync(path.join(env.tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
 
-		const result = await runAutofix(
-			file,
-			env.tmpDir,
-			() => undefined,
-			() => {},
-			deps(),
+		expect(establishToolAgreement("markdownlint", env.tmpDir).decision).toBe(
+			"decline",
 		);
+	});
 
-		expect(result.fixedCount).toBe(1);
-		expect(detectFileChangedAfterCommand).toHaveBeenCalledOnce();
-		expect(getDegradationSummary()).toEqual([]);
+	it("does not use a managed markdownlint binary when PATH has no binary", async () => {
+		// A config must not let the managed resolver select a different version.
+		vi.stubEnv("PATH", env.tmpDir);
+		try {
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".markdownlint-cli2.jsonc"),
+				"{}\n",
+			);
+			const file = path.join(env.tmpDir, "README.md");
+			fs.writeFileSync(file, "# Title\n");
+			resolveToolCommandWithInstallFallback.mockResolvedValue(
+				"managed-markdownlint",
+			);
+
+			const result = await runAutofix(
+				file,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				deps(),
+			);
+
+			expect(result.fixedCount).toBe(0);
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ kind: "autofix-agreement-unavailable" }),
+				]),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("declines markdownlint agreement with neither a config nor a package", async () => {
@@ -183,10 +199,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 
 	it("declines markdownlint agreement when a declared package has no lockfile", async () => {
 		// The config fallback must not bypass a real version-evidence failure.
-		fs.writeFileSync(
-			path.join(env.tmpDir, ".markdownlint-cli2.jsonc"),
-			"{}\n",
-		);
+		fs.writeFileSync(path.join(env.tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
 		fs.writeFileSync(
 			path.join(env.tmpDir, "package.json"),
 			JSON.stringify({ devDependencies: { "markdownlint-cli2": "^0.23.2" } }),
