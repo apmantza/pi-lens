@@ -262,7 +262,9 @@ describe("an opt-in runner left off is reported by the view as not enabled (#583
 	it("helm-render: an opt-in only a package carries does not enable the chart", async () => {
 		const fixture = {
 			files: {
-				"packages/a/package.json": "{}",
+				// The yaml language root: dispatch's `cwd` and the runner's own
+				// resolved cwd are `packages/a`, the workspace root is not.
+				"packages/a/.yamllint": "",
 				"packages/a/.pi-lens.json": OPT_IN.helm,
 			},
 			file: "packages/a/templates/x.yaml",
