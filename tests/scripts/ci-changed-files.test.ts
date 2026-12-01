@@ -5,7 +5,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { stripSource } from "../support/sweep-kit.js";
+import { importSpecifiers } from "../support/module-instance-scan.js";
+import {
+	assertNonEmptyScan,
+	listSourceFiles,
+	relativePosix,
+	stripSource,
+} from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 import {
 	classifyChangedFiles,
 	parseArgs,
@@ -549,6 +556,158 @@ describe("classifyChangedFiles: trust-boundary blind pass (#5855)", () => {
 		for (const file of seamMatches) {
 			expect(TRUST_BOUNDARY_PATHS, file).toContain(file);
 		}
+	});
+});
+
+// #5855 F1: TRUST_BOUNDARY_PATHS is a hand-kept list for a population the
+// import graph defines. Recurrence: #5882 r1 found 23 of the 39 files that name
+// a project-trust export unlisted (runner-helpers.ts's PATH gate, #4268;
+// python-environment.ts; opaque-mutation-scan.ts, a gate #5797 added with
+// trust=false), so a diff removing the check read as trust=false. The census
+// reads comment-blanked text (strings kept), so prose never makes a file a
+// member or an exemption; it fails closed on a spelling it cannot resolve.
+const SESSION_REPOSITORY_TRUST_NAMES =
+	/\b(?:isUntrustedProjectPath|withUnadmittedRootSpawns|unadmittedSpawnRoot|inUnadmittedSpawnRoot)\b/;
+const PROJECT_TRUST_PATH_LITERAL = /["'`/]project-trust\.[cm]?[jt]s["'`]/;
+const COMPUTED_DYNAMIC_IMPORT = /\bimport\(\s*(?!["'])/;
+
+const resolvesTo = (file: string, spec: string, target: string): boolean =>
+	spec.startsWith(".") &&
+	path.posix
+		.normalize(path.posix.join(path.posix.dirname(file), spec))
+		.replace(/\.[cm]?[jt]s$/, "") === target;
+
+/** Why `file` (repo-relative posix) reaches a project-trust verdict; empty = not a member. */
+export function trustSeamReasons(file: string, source: string): string[] {
+	const code = stripSource(source, { strings: "keep" });
+	const specs = importSpecifiers(code);
+	const reasons: string[] = [];
+	if (specs.some((spec) => resolvesTo(file, spec, "clients/project-trust")))
+		reasons.push("imports clients/project-trust");
+	if (PROJECT_TRUST_PATH_LITERAL.test(code))
+		reasons.push("spells project-trust.<ext> as a path literal");
+	if (
+		specs.some((spec) =>
+			resolvesTo(file, spec, "clients/session-repository"),
+		) &&
+		SESSION_REPOSITORY_TRUST_NAMES.test(code)
+	)
+		reasons.push("reads a session-repository trust judgment");
+	// Dev harnesses under scripts/ load dist/ by a computed path throughout; the
+	// production roots do not, so an unresolved import() there is a hit.
+	if (!file.startsWith("scripts/") && COMPUTED_DYNAMIC_IMPORT.test(code))
+		reasons.push("import() of a value the census cannot resolve");
+	return reasons;
+}
+
+/**
+ * Members that are not a trust boundary, each with its reason. A row whose
+ * file is not a member, or is already listed, is stale and reds.
+ */
+const TRUST_SEAM_EXEMPT: Record<string, string> = {
+	"clients/config-core/provenance.ts":
+		"type-only import: TrustDecision aliases ProjectTrustState inside a provenance record; it reads no trust state",
+	"clients/deps/ast-grep-napi.ts":
+		"import() of the resolved ast-grep package entry (a dependency loader); no trust verdict",
+	"clients/deps/web-tree-sitter.ts":
+		"import() of the resolved web-tree-sitter package entry (a dependency loader); no trust verdict",
+	"scripts/run-astgrep-pi-lens.mjs":
+		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
+	"scripts/lib/lsp-fixture-workspace.mjs":
+		"fixture host adopting trust for its own process; its callers are pinned by tests/config/lsp-script-trust-census.test.ts",
+};
+
+describe("TRUST_BOUNDARY_PATHS census (#5855 F1)", () => {
+	const root = path.resolve(import.meta.dirname, "../..");
+	const isListed = (file: string) => classifyChangedFiles([file]).trust;
+	const members = () => {
+		const files = [
+			...["clients", "mcp", "tools", "rules", "scripts"].flatMap((dir) =>
+				listSourceFiles(path.join(root, dir), {
+					extensions: [".ts", ".mjs"],
+				}),
+			),
+			path.join(root, "index.ts"),
+		];
+		assertNonEmptyScan("trust-seam census files", files.length, 200);
+		return files
+			.map((file) => relativePosix(root, file))
+			.filter(
+				(file) =>
+					trustSeamReasons(file, fs.readFileSync(path.join(root, file), "utf8"))
+						.length > 0,
+			);
+	};
+
+	it(
+		"lists, or exempts with a reason, every source file that reaches a trust verdict",
+		() => {
+			const population = members();
+			assertNonEmptyScan("trust-seam census members", population.length, 20);
+			expect(
+				population.filter(
+					(file) => !isListed(file) && !(file in TRUST_SEAM_EXEMPT),
+				),
+				"members absent from TRUST_BOUNDARY_PATHS and from TRUST_SEAM_EXEMPT",
+			).toEqual([]);
+			expect(
+				Object.keys(TRUST_SEAM_EXEMPT).filter(
+					(file) => !population.includes(file) || isListed(file),
+				),
+				"exemption rows that name a non-member or an already-listed file",
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	// Recurrence: an enumerated gate misses the next spelling (AGENTS.md shape
+	// 48). Each plant is a form the census author did not write a row for.
+	it.each([
+		[
+			"an alias of an export",
+			'import { getProjectTrustState as t } from "../project-trust.js";',
+			true,
+		],
+		[
+			"a dynamic import of the module",
+			'const m = await import("../project-trust.js");',
+			true,
+		],
+		["a re-export", 'export * from "../project-trust.js";', true],
+		[
+			"a path literal reached through another binding",
+			'const n = "project-trust.js";\nconst p = path.join(dir, "project-trust.js");',
+			true,
+		],
+		[
+			"an import() of a value reached through another binding",
+			'const p = "../project-trust.js";\nawait import(p);',
+			true,
+		],
+		[
+			"a session-repository trust judgment",
+			'import { isUntrustedProjectPath as untrusted } from "../session-repository.js";',
+			true,
+		],
+		[
+			"session-repository imported for an unrelated export",
+			'import { sessionRepositoryJudge } from "../session-repository.js";',
+			false,
+		],
+		[
+			"prose naming the module",
+			'// see project-trust.js\n/* import { x } from "../project-trust.js" */\nconst a = 1;',
+			false,
+		],
+		[
+			"an unrelated sibling module",
+			'import { x } from "../project-trusted.js";',
+			false,
+		],
+	])("reads %s as code, not prose", (_label, source, member) => {
+		expect(trustSeamReasons("clients/lsp/probe.ts", source).length > 0).toBe(
+			member,
+		);
 	});
 });
 

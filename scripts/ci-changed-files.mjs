@@ -240,6 +240,28 @@ export const TRUST_BOUNDARY_PATHS = [
 	"mcp/worker.ts",
 	"mcp/analyze-cli.ts",
 	"mcp/cli.ts",
+	// 7. Trust-state readers: files that import clients/project-trust (or the
+	// session-repository trust judgment) and branch on it, found by the census
+	// in tests/scripts/ci-changed-files.test.ts (#5855 F1). Dropping one of
+	// these reads is a trust regression with no change to a file above.
+	"index.ts",
+	"clients/formatters.ts",
+	"clients/govulncheck-client.ts",
+	"clients/host-ports.ts",
+	"clients/opaque-mutation-scan.ts",
+	"clients/python-environment.ts",
+	"clients/sg-runner.ts",
+	"clients/tree-sitter-client.ts",
+	"clients/dispatch/runners/helm-render.ts",
+	"clients/dispatch/runners/utils/availability-policy.ts",
+	"clients/dispatch/runners/utils/candidate-probe.ts",
+	"clients/dispatch/runners/utils/runner-helpers.ts",
+	"clients/lsp/jvm-runtime.ts",
+	"clients/project-diagnostics/fresh-fetch.ts",
+	// 8. The classifier itself: a PR that narrows this list or the label arm
+	// must trigger the pass that would judge it (#5855 F2).
+	"scripts/ci-changed-files.mjs",
+	"scripts/ci-changed-files.d.mts",
 ];
 
 /**
