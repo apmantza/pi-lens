@@ -73,7 +73,7 @@ describe("intersectDiffCoverage on a real diff and a real coverage entry", () =>
 
 describe("intersectDiffCoverage on hand-built shapes", () => {
 	const root = "/repo";
-	const coverageOf = (file: string, entry: object) => ({
+	const coverageOf = (file: string, entry: Record<string, unknown>) => ({
 		[`${root}/${file}`]: entry,
 	});
 
