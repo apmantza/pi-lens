@@ -17,6 +17,7 @@ import {
 // The trigger gate moved to its one shared reader (#5860 item 1): the
 // brief-catalog selector reads the same lines, so the test carries no private
 // copy of the tag or trigger scans.
+import { parseCatalogBlocks } from "../../scripts/lib/brief-catalog.mjs";
 import {
 	blockTagProblems,
 	parseTriggerLine,
@@ -102,6 +103,27 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
+
+	// #5883 F4: the brief-catalog selector renders only the entries a block
+	// owns, so a numbered shape outside every `<important>` block would never
+	// reach a brief. Recurrence this prevents: a shape added above the first
+	// opener, or between a closer and the next opener, shipping in no block.
+	it("keeps every numbered catalog shape inside a trigger block (#5883)", () => {
+		const raw = catalogText();
+		const { blocks } = parseCatalogBlocks(raw);
+		const owned = blocks.flatMap((block) => block.entryNumbers);
+		assertNonEmptyScan("catalog shapes inside a block", owned.length, 94);
+		expect(
+			blocks
+				.filter((block) => block.outsideBlock)
+				.flatMap((b) => b.entryNumbers),
+			"numbered shapes outside every block",
+		).toEqual([]);
+		// Every numbered head the catalog carries is owned by some block.
+		expect([...owned].sort((a, b) => a - b)).toEqual(
+			[...shapeNumbers(raw)].sort((a, b) => a - b),
+		);
+	});
 
 	it("refuses a catalog block opener it cannot classify (#5753)", () => {
 		// Review 5754 F1: the scan skipped every opener that was not the anchored

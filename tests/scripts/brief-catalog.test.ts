@@ -191,6 +191,87 @@ describe("selectCatalogBlocks", () => {
 	});
 });
 
+describe("selectCatalogBlocks diff axis and gate-invalid triggers", () => {
+	const catalogWith = (trigger: string) =>
+		`<important if="x">\n<!-- trigger: ${trigger} -->\n\n1. **Only shape:** x.\n\n</important>\n`;
+	const reasonFor = (trigger: string, addedLines: string[]) =>
+		selectCatalogBlocks(parseCatalogBlocks(catalogWith(trigger)).blocks, {
+			files: [],
+			addedLines,
+		}).selected.map((row) => row.reason);
+
+	it("tests the diff regex against each added line, not the joined text (#5883 F3)", () => {
+		// Recurrence this prevents: the gate accepts an anchored regex (`^import `,
+		// `foo$`), and the selector ran it over all added lines joined by a
+		// newline with no `m` flag, so an anchor matched only the first line's
+		// start or the last line's end and silently omitted the block.
+		const anchored = '{"diff": "^import "}';
+		expect(reasonFor(anchored, ["const a = 1;", "import x from 'y';"])).toEqual(
+			["diff"],
+		);
+		expect(reasonFor('{"diff": "foo$"}', ["foo", "bar"])).toEqual(["diff"]);
+		// Never match across two added lines: `\s` must not span the newline.
+		expect(reasonFor('{"diff": "a\\\\s+b"}', ["a", "b"])).toEqual([]);
+	});
+
+	it("includes a block whose trigger parses but fails the gate, fail-closed (#5883 F5)", () => {
+		// Recurrence this prevents: a trigger the gate refuses (an unknown key)
+		// still carries a usable `diff`; trusting it would drop the block on a
+		// non-matching diff instead of including it as unhinted.
+		expect(reasonFor('{"bogus": 1, "diff": "needle"}', ["plain"])).toEqual([
+			"unhinted",
+		]);
+	});
+});
+
+describe("parseCatalogBlocks entries outside a block (#5883 F4)", () => {
+	// Recurrence this prevents: entries were assigned to blocks by position (an
+	// opener to the next opener), so a shape before the first opener was in no
+	// block and never rendered, and one between a closer and the next opener
+	// rode the previous block's trigger.
+	const catalog = `## Recurring defect shapes
+
+1. **Before any block:** floats free.
+
+<important if="first">
+<!-- trigger: {"paths": ["a/**"]} -->
+
+2. **Inside first:** owned by first.
+
+</important>
+
+3. **Between blocks:** floats free.
+
+<important if="second">
+<!-- trigger: {"paths": ["b/**"]} -->
+
+4. **Inside second:** owned by second.
+
+</important>
+`;
+	const { blocks } = parseCatalogBlocks(catalog);
+
+	it("keeps each entry with the block that encloses it", () => {
+		expect(blocks.find((b) => b.condition === "first")?.entryNumbers).toEqual([
+			2,
+		]);
+		expect(blocks.find((b) => b.condition === "second")?.entryNumbers).toEqual([
+			4,
+		]);
+	});
+
+	it("selects every entry outside a block, unhinted, whatever the diff", () => {
+		const { selected, counts } = selectCatalogBlocks(blocks, {
+			files: ["b/file.ts"],
+			addedLines: [],
+		});
+		const outside = selected.find((row) => row.reason === "unhinted");
+		expect(outside?.block.entryNumbers).toEqual([1, 3]);
+		expect(counts.unhintedEntries).toBe(2);
+		expect(counts.totalEntries).toBe(4);
+	});
+});
+
 describe("renderCatalogBrief", () => {
 	const { blocks } = parseCatalogBlocks(FIXTURE_CATALOG);
 	const { selected, counts } = selectCatalogBlocks(blocks, {
@@ -260,6 +341,9 @@ describe("brief-catalog.mjs CLI", () => {
 	let baseSha: string;
 	let clientsSha: string;
 	let docsSha: string;
+	let deleteSha: string;
+	let readdSha: string;
+	let renameSha: string;
 
 	beforeAll(() => {
 		fixtureRepo = fs.mkdtempSync(
@@ -286,6 +370,26 @@ describe("brief-catalog.mjs CLI", () => {
 		git(["add", "docs/y.md"], fixtureRepo);
 		git(["commit", "-m", "docs"], fixtureRepo);
 		docsSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
+		// Side history past HEAD (the default-head cases above read docsSha as
+		// HEAD): a trigger file deleted, re-added with unrelated content, then
+		// renamed away, so a diff can carry a deletion and a rename's old path.
+		git(["switch", "-q", "-c", "side"], fixtureRepo);
+		git(["rm", "-q", "clients/x.ts"], fixtureRepo);
+		git(["commit", "-q", "-m", "delete"], fixtureRepo);
+		deleteSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
+		fs.mkdirSync(path.join(fixtureRepo, "clients"), { recursive: true });
+		fs.writeFileSync(
+			path.join(fixtureRepo, "clients/x.ts"),
+			"// a different module entirely\nfunction other() {\n\treturn 42;\n}\n",
+		);
+		git(["add", "clients/x.ts"], fixtureRepo);
+		git(["commit", "-q", "-m", "re-add"], fixtureRepo);
+		readdSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
+		fs.mkdirSync(path.join(fixtureRepo, "lib"));
+		git(["mv", "clients/x.ts", "lib/x.ts"], fixtureRepo);
+		git(["commit", "-q", "-m", "rename"], fixtureRepo);
+		renameSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
+		git(["switch", "-q", "-"], fixtureRepo);
 	});
 
 	afterAll(() => {
@@ -351,29 +455,72 @@ describe("brief-catalog.mjs CLI", () => {
 	});
 
 	it("diffs a named --head, not only HEAD", () => {
-		// Pinned SHAs: this PR's docs-only commit, so the case survives later
-		// history (the diff stays the docs commit, 3 files).
-		const docsOnly = runCli(
-			[
-				"--diff",
-				"2befad2c3566c1e6a9c19326be6f3b5c5342e710",
-				"--head",
-				"423d5e484e90a036e51649727535fdcf33293b80",
-				"--json",
-			],
-			REPO_ROOT,
-		);
-		expect(docsOnly.status).toBe(0);
-		const payload = JSON.parse(docsOnly.stdout) as {
-			base: string;
-			head: string;
-			changedFiles: string[];
-			blocks: unknown[];
+		// Recurrence this prevents (#5883 F1): a case pinned to this PR's own
+		// unmerged commit SHAs, which a depth-1 CI checkout does not have. The
+		// fixture repo is built here, so every ref exists wherever the test runs.
+		// The fixture's HEAD is docsSha, so ignoring --head would add docs/y.md
+		// to the clients diff.
+		const json = (base: string, head: string) =>
+			JSON.parse(
+				runCli(["--diff", base, "--head", head, "--json"], fixtureRepo, {
+					...fixtureEnv(),
+				}).stdout,
+			) as {
+				head: string;
+				changedFiles: string[];
+				addedLineCount: number;
+				blocks: { reason: string }[];
+			};
+		const clients = json(baseSha, clientsSha);
+		expect(clients.head).toBe(clientsSha);
+		expect(clients.changedFiles).toEqual(["clients/x.ts"]);
+		expect(clients.blocks.map((row) => row.reason)).toContain("paths");
+		const docs = json(clientsSha, docsSha);
+		expect(docs.changedFiles).toEqual(["docs/y.md"]);
+		expect(docs.blocks.map((row) => row.reason)).not.toContain("paths");
+	});
+
+	it("reads a deleted trigger file and a rename's old path (#5883 F2)", () => {
+		// Recurrence this prevents: `--diff-filter=ACMR` plus rename detection
+		// dropped a deletion and a rename's old path, so removing the files a
+		// block guards selected nothing.
+		const reasons = (base: string, head: string) => {
+			const run = runCli(
+				["--diff", base, "--head", head, "--json"],
+				fixtureRepo,
+				fixtureEnv(),
+			);
+			expect(run.status).toBe(0);
+			const payload = JSON.parse(run.stdout) as {
+				changedFiles: string[];
+				blocks: { reason: string }[];
+			};
+			return {
+				files: payload.changedFiles,
+				reasons: payload.blocks.map((row) => row.reason),
+			};
 		};
-		expect(payload.head).toBe("423d5e484e90a036e51649727535fdcf33293b80");
-		// The docs commit matches no block: the selection is empty, not failed.
-		expect(payload.changedFiles).toHaveLength(3);
-		expect(payload.blocks).toEqual([]);
+		const deleted = reasons(docsSha, deleteSha);
+		expect(deleted.files).toEqual(["clients/x.ts"]);
+		expect(deleted.reasons).toContain("paths");
+		const renamed = reasons(readdSha, renameSha);
+		expect(renamed.files).toEqual(["clients/x.ts", "lib/x.ts"]);
+		expect(renamed.reasons).toContain("paths");
+	});
+
+	it("does not count a diff's file headers as added lines (#5883 F5)", () => {
+		// Recurrence this prevents: the `+++ b/<path>` header of every file read as
+		// an added line, so a diff regex matched a path it never added. The docs
+		// commit adds one line (`docs`) in one file.
+		const run = runCli(
+			["--diff", clientsSha, "--head", docsSha, "--json"],
+			fixtureRepo,
+			fixtureEnv(),
+		);
+		expect(run.status).toBe(0);
+		expect(
+			(JSON.parse(run.stdout) as { addedLineCount: number }).addedLineCount,
+		).toBe(1);
 	});
 
 	it("answers --json with the same counts", () => {

@@ -74,11 +74,14 @@ const git = (gitArgs) => {
 };
 
 // The diff the trigger gate defines: changed files, and added lines without
-// their `+` (`<base>...HEAD`, the merge-base diff a PR review reads).
+// their `+` (`<base>...<head>`, the merge-base diff a PR review reads).
+// Deletions and a rename's old path count: removing a file a block guards
+// bites it as much as editing it (#5883 F2), so no `--diff-filter` and no
+// rename folding.
 const changedFiles = git([
 	"diff",
 	"--name-only",
-	"--diff-filter=ACMR",
+	"--no-renames",
 	`${base}...${head}`,
 ])
 	.split("\n")

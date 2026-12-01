@@ -41,6 +41,10 @@ export function parseCatalogBlocks(catalogMarkdown) {
 	const commentLines = sourceWithoutFencedBlocks(catalogMarkdown).split("\n");
 	const shapes = parseDefectShapes(catalogMarkdown);
 	const blocks = [];
+	// Entries outside every block (before the first opener, between a closer and
+	// the next opener) belong to no trigger: they become one synthetic block
+	// with no trigger, which selection includes fail-closed (#5883 F4).
+	const outside = { entryNumbers: [], entries: [] };
 	let open = null;
 	blankedLines.forEach((line, index) => {
 		const opener = /^<important if="([^"]*)">$/.exec(line);
@@ -64,7 +68,16 @@ export function parseCatalogBlocks(catalogMarkdown) {
 			blocks.push(open);
 			return;
 		}
-		if (open && line === "</important>") open = null;
+		if (open && line === "</important>") {
+			open = null;
+			return;
+		}
+		const number = Number(/^(\d+)\. \*\*/.exec(line)?.[1] ?? 0);
+		const text = shapes.get(number);
+		if (!number || !text) return;
+		const owner = open ?? outside;
+		owner.entryNumbers.push(number);
+		owner.entries.push({ number, text });
 	});
 	// Tag problems over the whole document, attached to the block each opener
 	// belongs to (a problem at the document level — a missing closer — names
@@ -77,22 +90,17 @@ export function parseCatalogBlocks(catalogMarkdown) {
 		if (block) block.tagProblems.push(problem);
 		else blocks[blocks.length - 1]?.tagProblems.push(problem);
 	}
-	// Entries inside each block: shape heads between this opener and the next.
-	for (let index = 0; index < blocks.length; index++) {
-		const block = blocks[index];
-		const next = blocks[index + 1];
-		const start = block.openerLine;
-		const end = next ? next.openerLine : blankedLines.length;
-		for (let i = start; i < end; i++) {
-			const head = /^(\d+)\. \*\*/.exec(blankedLines[i] ?? "");
-			const number = head ? Number(head[1]) : 0;
-			const text = shapes.get(number);
-			if (head && text) {
-				block.entryNumbers.push(number);
-				block.entries.push({ number, text });
-			}
-		}
-	}
+	if (outside.entries.length > 0)
+		blocks.push({
+			...outside,
+			condition: "outside every block",
+			openerLine: 0,
+			outsideBlock: true,
+			trigger: null,
+			triggerLine: null,
+			triggerProblems: ["numbered shapes sit outside every `<important` block"],
+			tagProblems: [],
+		});
 	return { blocks, tagProblems };
 }
 
@@ -119,7 +127,7 @@ export function selectCatalogBlocks(blocks, { files, addedLines }) {
 			reason = "paths";
 		else if (
 			typeof block.trigger.diff === "string" &&
-			safeRegExp(block.trigger.diff)?.test(addedLines.join("\n"))
+			diffMatches(block.trigger.diff, addedLines)
 		)
 			reason = "diff";
 		if (reason) selected.push({ block, reason });
@@ -127,12 +135,15 @@ export function selectCatalogBlocks(blocks, { files, addedLines }) {
 	return { selected, counts: selectionCounts(blocks, selected) };
 }
 
-function safeRegExp(source) {
+/** The diff axis is per added line (the catalog's and the gate's definition). */
+function diffMatches(source, addedLines) {
+	let regex;
 	try {
-		return new RegExp(source);
+		regex = new RegExp(source);
 	} catch {
-		return null;
+		return false;
 	}
+	return addedLines.some((line) => regex.test(line));
 }
 
 /** The render counts: entries, not blocks, are what a brief carries. */

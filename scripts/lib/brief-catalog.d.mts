@@ -9,6 +9,8 @@ export interface CatalogEntry {
 export interface CatalogBlock {
 	condition: string;
 	openerLine: number;
+	/** Set on the one synthetic block holding shapes outside every block. */
+	outsideBlock?: true;
 	trigger: unknown;
 	triggerLine: string | null;
 	triggerProblems: string[];
