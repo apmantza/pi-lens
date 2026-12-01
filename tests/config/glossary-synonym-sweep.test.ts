@@ -2150,7 +2150,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lens-events.ts": 4,
 		// #3505 (b): the workspace pull binds an item by the LSP report's own
 		// `version` field (35 -> 38), a protocol name that cannot be renamed.
-		"clients/lsp/client.ts": 38,
+		// 38 -> 37 (#4907): the folded didChange send names its parameter
+		// `documentVersion` and keeps `version` only as the wire field.
+		"clients/lsp/client.ts": 37,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,

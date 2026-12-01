@@ -5671,6 +5671,48 @@ function recordDidSaveSendFailed(
 }
 
 /**
+ * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
+ * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
+ * of what was sent, then the save the entry carries. Resolves `true` only when
+ * the notification left the process; the mirror (#1669 review F7) and the save
+ * (#3545) both wait on that, so a send that never left records nothing and
+ * claims no save for bytes the server does not have.
+ */
+async function sendDocumentChange(
+	state: LSPClientState,
+	normalizedPath: string,
+	uri: string,
+	documentVersion: number,
+	content: string,
+	coalescedCount: number,
+	saved: boolean,
+	contentHash?: string,
+): Promise<boolean> {
+	const changeSent = await sendFenced(
+		state,
+		normalizedPath,
+		uri,
+		"textDocument/didChange",
+		{
+			textDocument: { uri, version: documentVersion },
+			contentChanges: buildContentChanges(state, normalizedPath, content),
+		},
+	);
+	if (changeSent)
+		recordSentContent(
+			state,
+			normalizedPath,
+			documentVersion,
+			content,
+			coalescedCount,
+			contentHash,
+		);
+	if (saved && changeSent)
+		await sendDidSave(state, normalizedPath, uri, content);
+	return changeSent;
+}
+
+/**
  * #3543: resolves `true` only when the content went on the wire. The queue
  * hands this to the touch's callers, and `touchFile` records a landed write
  * on it.
@@ -5754,28 +5796,16 @@ async function handleNotifyOpenOnce(
 				await sendDidSave(state, normalizedPath, uri, content);
 			return reopenSent;
 		}
-		const changeSent = await sendFenced(
+		return sendDocumentChange(
 			state,
 			normalizedPath,
 			uri,
-			"textDocument/didChange",
-			{
-				textDocument: { uri, version },
-				contentChanges: buildContentChanges(state, normalizedPath, content),
-			},
+			version,
+			content,
+			coalescedCount,
+			saved,
+			contentHash,
 		);
-		if (changeSent)
-			recordSentContent(
-				state,
-				normalizedPath,
-				version,
-				content,
-				coalescedCount,
-				contentHash,
-			);
-		if (saved && changeSent)
-			await sendDidSave(state, normalizedPath, uri, content);
-		return changeSent;
 	}
 
 	if (await closedAndGone(state, filePath, normalizedPath)) return false;
@@ -6202,28 +6232,16 @@ async function handleNotifyChangeOnce(
 	// Clear stale diagnostics before sending new content so waitForDiagnostics
 	// doesn't return immediately with the previous edit's results.
 	clearDiagnosticsForPath(state, normalizedPath);
-	const changeSent = await sendFenced(
+	return sendDocumentChange(
 		state,
 		normalizedPath,
 		uri,
-		"textDocument/didChange",
-		{
-			textDocument: { uri, version },
-			contentChanges: buildContentChanges(state, normalizedPath, content),
-		},
+		version,
+		content,
+		coalescedCount,
+		saved,
+		contentHash,
 	);
-	if (changeSent)
-		recordSentContent(
-			state,
-			normalizedPath,
-			version,
-			content,
-			coalescedCount,
-			contentHash,
-		);
-	if (saved && changeSent)
-		await sendDidSave(state, normalizedPath, uri, content);
-	return changeSent;
 }
 
 /**
