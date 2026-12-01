@@ -6555,12 +6555,11 @@ async function installPipTool(
 		// ladder's throws lead with these so the reason is actionable.
 		const venvErrors: string[] = [];
 		// The process ran to a clean non-zero exit. A timeout, spawn error or
-		// signal sets `failure` (or leaves `status` null): not a verdict.
+		// signal sets `failure` and leaves no exit status: not a verdict.
 		const ranAndFailed = (r: {
 			status: number | null;
 			failure?: string;
-		}): boolean =>
-			r.failure === undefined && typeof r.status === "number" && r.status !== 0;
+		}): boolean => r.failure === undefined && r.status !== 0;
 		// `broken`: the interpreter or the pip script answered and there is no
 		// pip (a clean non-zero exit, or no pip script at all): the venv is
 		// removed and the reason leads with the python3-venv hint, ahead of the

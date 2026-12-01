@@ -2029,11 +2029,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/host-ports.ts": 2,
 		// 42 -> 44 (#4530), and the new launch.ts row:
 		// starts that moved onto the spawn seam read SpawnResult.status.
-		// 44 -> 49 (#5827): the venv rung reads the pip probe and venv-create
+		// 44 -> 48 (#5827): the venv rung reads the pip probe and venv-create
 		// spawns' `status` field (including `ranAndFailed`'s parameter), and the
 		// status listing reads a ToolStatus variable's field — host fields, not
 		// a delivery tier.
-		"clients/installer/index.ts": 49,
+		"clients/installer/index.ts": 48,
 		// 9 -> 14 (#4765): refreshOpengrepRulePack reads the fetch `res.status`, the
 		// validate spawn's `status` (twice) and the refresh-state read's `status`
 		// discriminant: host fields, not a pi-lens status vocabulary. 14 -> 13

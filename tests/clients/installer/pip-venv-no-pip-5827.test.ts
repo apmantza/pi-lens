@@ -278,7 +278,7 @@ exit 1
 	// Recurrence (#5827 review r1 F1): any non-zero verdict of the pip probe,
 	// a timeout, spawn error or signal included, removed the pip-tools venv
 	// every pip tool shares, and blamed python3-venv on a healthy host.
-	it("keeps the shared venv when the pip probe is killed instead of exiting", async () => {
+	async function expectProbeKeepsVenv(pipScript: string): Promise<void> {
 		const root = scratchDir();
 		const bin = path.join(root, "bin");
 		fs.mkdirSync(bin, { recursive: true });
@@ -289,14 +289,11 @@ exit 1
 			const venvBin = path.join(home, "pip-tools", "bin");
 			fs.mkdirSync(venvBin, { recursive: true });
 			writeExecutable(path.join(venvBin, "sqlfluff"), "#!/bin/sh\nexit 0\n");
-			// The probe never answers: killed by a signal, no exit status. (The
-			// production 120 s timeout lands in the same SpawnResult.failure
-			// branch; a real timeout would make this test two minutes long.)
-			writeExecutable(path.join(venvBin, "pip"), "#!/bin/sh\nkill -9 $$\n");
+			writeExecutable(path.join(venvBin, "pip"), pipScript);
 		});
 
 		expect(result.installed).toBe(false);
-		// Another pip tool's install survives a probe that never exited.
+		// Another pip tool's install survives a probe that never answered.
 		expect(fs.existsSync(path.join(root, "pip-tools", "bin", "sqlfluff"))).toBe(
 			true,
 		);
@@ -308,6 +305,19 @@ exit 1
 		);
 		expect(row?.latestReasons?.[0]?.reason).toContain("did not complete");
 		expect(row?.latestReasons?.[0]?.reason).not.toContain("python3-venv");
+	}
+
+	// The probe never answers: killed by a signal, no exit status. (The
+	// production 120 s timeout lands in the same SpawnResult.failure branch; a
+	// real timeout would make this test two minutes long.)
+	it("keeps the shared venv when the pip probe is killed instead of exiting", async () => {
+		await expectProbeKeepsVenv("#!/bin/sh\nkill -9 $$\n");
+	});
+
+	// A spawn failure (a shebang interpreter that does not exist) is no exit
+	// status either: it must read as unanswered, not as a clean non-zero exit.
+	it("keeps the shared venv when the pip probe cannot be spawned", async () => {
+		await expectProbeKeepsVenv("#!/nonexistent/interpreter\n");
 	});
 
 	// Recurrence (#5827 review r1 F1, the create-failure removal): a
