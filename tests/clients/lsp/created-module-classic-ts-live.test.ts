@@ -155,7 +155,7 @@ describe.skipIf(SKIP_REASON !== "")(
 
 		beforeEach(() => {
 			restoreHome = pinFixtureHome("5835-live").restore;
-			proj = fs.mkdtempSync(path.join(tmp, "project-"));
+			proj = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5835-project-"));
 			const modules = path.join(proj, "node_modules");
 			fs.mkdirSync(path.join(modules, ".bin"), { recursive: true });
 			fs.mkdirSync(path.join(proj, "scripts"));

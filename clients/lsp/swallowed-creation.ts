@@ -16,7 +16,7 @@
  * repository), so it is never sent on a creation alone: only when the server
  * reports a module missing whose name is a creation it was told about.
  */
-import * as path from "node:path";
+import { basename, dirname } from "node:path";
 
 /** "Cannot find module 'x'": the resolver's two codes. */
 const MODULE_NOT_FOUND_CODES = new Set(["2307", "2792"]);
@@ -25,7 +25,7 @@ const SOURCE_EXTENSION = /(\.d)?\.[cm]?[jt]sx?$/i;
 
 /** The name an import of `file` ends with, without its extension. */
 function moduleStem(file: string): string {
-	return path.basename(file).replace(SOURCE_EXTENSION, "").toLowerCase();
+	return basename(file).replace(SOURCE_EXTENSION, "").toLowerCase();
 }
 
 /**
@@ -57,11 +57,14 @@ export function creationsReportedMissing(
 	const missing = new Set<string>();
 	for (const names of reports) for (const name of names) missing.add(name);
 	if (missing.size === 0) return [];
-	return [...creations].filter((file) => {
+	const answered: string[] = [];
+	for (const file of creations) {
 		const stem = moduleStem(file);
-		return (
+		if (
 			missing.has(stem) ||
-			(stem === "index" && missing.has(moduleStem(path.dirname(file))))
-		);
-	});
+			(stem === "index" && missing.has(moduleStem(dirname(file))))
+		)
+			answered.push(file);
+	}
+	return answered;
 }

@@ -5509,7 +5509,7 @@ async function sendProjectRefresh(
 ): Promise<void> {
 	const startedAt = Date.now();
 	let ok = false;
-	let error: string | undefined;
+	let failure: string | undefined;
 	try {
 		// No ambient abort signal: this call can run inside a touch's async
 		// context, and an aborted turn must not cancel the server's repair.
@@ -5526,7 +5526,8 @@ async function sendProjectRefresh(
 		);
 		ok = response?.success === true;
 	} catch (cause) {
-		error = String(cause);
+		// none: the failure is carried by the `lsp_project_refresh` row below.
+		failure = String(cause);
 	}
 	if (ok) noteWorkspaceFileCreated(state.serverId, state.root, files);
 	logLatency({
@@ -5539,7 +5540,7 @@ async function sendProjectRefresh(
 			ok,
 			fileCount: files.length,
 			files: files.slice(0, PROJECT_REFRESH_RECORD_MAX_FILES),
-			...(error !== undefined && { error }),
+			...(failure !== undefined && { failure }),
 		},
 	});
 }
