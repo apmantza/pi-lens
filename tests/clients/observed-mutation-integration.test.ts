@@ -3151,3 +3151,98 @@ describe("#5812 F2: a write that never dispatches voids the file's earlier answe
 		);
 	});
 });
+
+/**
+ * #5834: each site that publishes a dispatch's verdict owes the file its
+ * answer note. A neighbour's pending cascade error is retired at turn end only
+ * when the write's own run published the sources that answered it, so a site
+ * that drops the publish keeps the error and holds the commit. The classified
+ * chain's site is pinned by `tests/index-4484-unfixed-blocker-witness.test.ts`;
+ * these two are the observed path and the late publish after the inner bound.
+ */
+describe("#5834: every verdict publication site answers its own write", () => {
+	const ANSWERED = { ...PIPELINE_RESULT, verdictSourceIds: ["lsp"] };
+
+	it("retires a neighbour's pending error when the observed write's own run answers it", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5834-observed-",
+			async ({
+				env,
+				neighbour,
+				runtime,
+				cacheManager,
+				turnEnd,
+				heldErrorCount,
+			}) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockReset();
+				vi.mocked(runPipeline).mockImplementation(
+					(async () => ANSWERED) as never,
+				);
+				const event = patchEvent(neighbour, "call-5834-observed");
+				await armObservedMutation({
+					toolCallId: "call-5834-observed",
+					toolName: "patch_file",
+					targetPath: neighbour,
+					cwd: env.tmpDir,
+					sessionGeneration: runtime.sessionGeneration,
+					turnIndex: runtime.turnIndex,
+				});
+				fs.writeFileSync(neighbour, "export const n = 3;\n");
+				await handleToolResult(
+					toolResultDeps({ event, runtime, cacheManager }),
+				);
+				expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(1);
+				await turnEnd();
+				expect(heldErrorCount()).toBeUndefined();
+				ungatePipeline(vi.mocked(runPipeline));
+			},
+		);
+	});
+
+	it("retires a neighbour's pending error when the run answers after the inner bound abandoned the handler", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5834-late-",
+			async ({ neighbour, runtime, cacheManager, turnEnd, heldErrorCount }) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				let answer: () => void = () => {};
+				const entered = new Promise<void>((resolve) => {
+					vi.mocked(runPipeline).mockReset();
+					vi.mocked(runPipeline).mockImplementation((async () => {
+						resolve();
+						await new Promise<void>((release) => {
+							answer = release;
+						});
+						return ANSWERED;
+					}) as never);
+				});
+				const content = "export const n = 5;\n";
+				fs.writeFileSync(neighbour, content);
+				vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+				try {
+					const handler = handleToolResult(
+						toolResultDeps({
+							event: {
+								toolName: "write",
+								input: { path: neighbour, content },
+								content: [{ type: "text", text: "wrote" }],
+							},
+							runtime,
+							cacheManager,
+						}),
+					);
+					await entered;
+					await vi.advanceTimersByTimeAsync(10_000);
+					await handler;
+				} finally {
+					vi.useRealTimers();
+				}
+				answer();
+				await flushAsyncWork();
+				await turnEnd();
+				expect(heldErrorCount()).toBeUndefined();
+				ungatePipeline(vi.mocked(runPipeline));
+			},
+		);
+	});
+});
