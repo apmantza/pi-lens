@@ -58,6 +58,28 @@ describe("exploreInterleavings", () => {
 		expect(resetCallsPerRun).toEqual([0, 1, 1, 1, 1]);
 	});
 
+	it("checks the invariant against the baseline pass with no reset fired", async () => {
+		// Mutation-proof: if the explorer skipped the baseline pass, this would
+		// never see tapIndex === null, or would see it fire a reset.
+		let baselineSawReset = false;
+		const { run, reset } = makePath(2, () => {});
+		let sawBaseline = false;
+
+		await exploreInterleavings({
+			run,
+			reset: () => {
+				reset();
+				if (!sawBaseline) baselineSawReset = true;
+			},
+			invariant: ({ tapIndex }) => {
+				if (tapIndex === null) sawBaseline = true;
+			},
+		});
+
+		expect(sawBaseline).toBe(true);
+		expect(baselineSawReset).toBe(false);
+	});
+
 	it("propagates an invariant failure at the exact tap index that violated it", async () => {
 		const { run, reset } = makePath(3, () => {});
 
