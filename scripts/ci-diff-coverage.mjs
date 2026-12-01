@@ -264,8 +264,13 @@ export function renderReport(result, { tests, vitestStatus }) {
 	return lines;
 }
 
-/** The one git call: the head-side added lines of `files`. */
-function readAddedRanges(files, { base, head }) {
+/**
+ * The one git call: the head-side added lines of `files`.
+ *
+ * @param {string[]} files
+ * @param {{ base: string, head: string, cwd?: string }} refs
+ */
+function readAddedRanges(files, { base, head, cwd }) {
 	return parseChangedLineRanges(
 		gitExecFileSync(
 			[
@@ -276,7 +281,7 @@ function readAddedRanges(files, { base, head }) {
 				"--",
 				...files,
 			],
-			{ encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+			{ cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
 		),
 		{ addedOnly: true },
 	);
@@ -288,7 +293,7 @@ function readAddedRanges(files, { base, head }) {
  *   env?: NodeJS.ProcessEnv,
  *   cwd?: string,
  *   diff?: (range: string) => string[] | null,
- *   ranges?: (files: string[], refs: { base: string, head: string }) => Map<string, Array<[number, number]>>,
+ *   ranges?: typeof readAddedRanges,
  *   allTests?: () => string[],
  *   select?: typeof selectTargetedTests,
  *   exec?: typeof execVitest,
@@ -343,7 +348,7 @@ export function run(argv, io = {}) {
 	);
 	let rangesByFile;
 	try {
-		rangesByFile = ranges(sources, options);
+		rangesByFile = ranges(sources, { ...options, cwd });
 	} catch (error) {
 		return finish(3, "unproven", [
 			`the added lines are unreadable: ${error instanceof Error ? error.message : String(error)}`,

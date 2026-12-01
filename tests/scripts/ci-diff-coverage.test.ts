@@ -479,6 +479,62 @@ describe("run", () => {
 		);
 	});
 
+	// Recurrence: a report vitest wrote but this script cannot trust (unparseable
+	// JSON, or a `.js` entry with no source map applied) reading as a clean
+	// zero-line report; both are unproven and name their cause.
+	it("is unproven when the coverage report is unreadable or not source-mapped", () => {
+		const ran = { status: 0, output: "", timedOut: false };
+		const unreadableLines: string[] = [];
+		expect(
+			run(refs, {
+				...base,
+				exec: () => ran,
+				readCoverage: () => {
+					throw new Error("Unexpected end of JSON input");
+				},
+				log: (line) => unreadableLines.push(line),
+			}),
+		).toBe(3);
+		expect(unreadableLines.join("\n")).toContain(
+			"the coverage report is unreadable: Unexpected end of JSON input",
+		);
+		const unmappedLines: string[] = [];
+		expect(
+			run(refs, {
+				...base,
+				exec: () => ran,
+				readCoverage: () => ({
+					"/repo/clients/a.js": entryOf([{ start: 3, end: 3, hit: 1 }]),
+				}),
+				log: (line) => unmappedLines.push(line),
+			}),
+		).toBe(3);
+		expect(unmappedLines.join("\n")).toContain(
+			"coverage of clients/a.js is not source-mapped",
+		);
+	});
+
+	// Recurrence: a build that skipped the `.js` twin reading as "fully
+	// covered"; the source is named unmeasured and no vitest start is paid.
+	it("names a source whose compiled twin is missing and starts no vitest", () => {
+		let starts = 0;
+		const lines: string[] = [];
+		const code = run(refs, {
+			...base,
+			exists: (file) => file !== "clients/a.js",
+			exec: () => {
+				starts += 1;
+				return ok;
+			},
+			log: (line) => lines.push(line),
+		});
+		expect(code).toBe(0);
+		expect(starts).toBe(0);
+		expect(lines.join("\n")).toContain(
+			"`clients/a.ts`: no compiled twin to measure (was it built?)",
+		);
+	});
+
 	// Recurrence: an unreadable diff or changed-file list reading as "nothing
 	// changed".
 	it("is unproven when the changed files or the added lines are unreadable", () => {

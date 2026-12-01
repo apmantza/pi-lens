@@ -53,7 +53,7 @@ export declare function run(
 		diff?: (range: string) => string[] | null;
 		ranges?: (
 			files: string[],
-			refs: { base: string; head: string },
+			refs: { base: string; head: string; cwd?: string },
 		) => Map<string, ChangedRanges>;
 		allTests?: () => string[];
 		select?: Parameters<typeof selectCoverageTests>[2];
