@@ -26,9 +26,9 @@ function writeExecutable(file: string, source: string): void {
  * `python3 -m venv` exits 0 but the venv it creates has NO pip, and
  * `python3 -m pip` fails with "No module named pip".
  */
-function writeEnsurepiplessPython3(binDir: string): void {
+function writeEnsurepiplessPython3(binDir: string, name = "python3"): void {
 	writeExecutable(
-		path.join(binDir, "python3"),
+		path.join(binDir, name),
 		`#!/bin/sh
 if [ "$1" = "--version" ]; then
   echo "Python 3.14.4"
@@ -138,7 +138,7 @@ describe("pip venv rung on a host whose python3 has no pip (#5827)", () => {
 			(entry) => entry.kind === "pip-venv-unusable",
 		);
 		expect(row?.count).toBeGreaterThan(0);
-		expect(row?.latestReasons?.[0]?.subject).toBe("ruff:venv");
+		expect(row?.latestReasons?.[0]?.subject).toBe("ruff:venv:broken");
 		expect(row?.latestReasons?.[0]?.reason).toContain("python3-venv");
 		// /lens-tools' source of truth carries the reason for the listing.
 		const status = result.statuses.find((entry) => entry.id === "ruff");
@@ -350,5 +350,48 @@ kill -9 $$
 			true,
 		);
 		expect(result.reason).not.toContain("python3-venv");
+	});
+
+	// Recurrence (#5865 r5, CodeRabbit C1+C2): an incomplete check followed by
+	// a broken one on the next interpreter armed the once-key per tool, so the
+	// broken verdict (the one that removes the venv and names python3-venv)
+	// left no ledger row, and the aggregate led with the incomplete reason,
+	// which pushed the hint past /lens-tools' 200-char cut.
+	it("records both verdicts and leads with the broken reason when an incomplete check precedes a broken one", async () => {
+		const root = scratchDir();
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		// First interpreter: its `-m venv` is killed (incomplete, venv kept).
+		writeExecutable(
+			path.join(bin, "python3"),
+			`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.14.4"
+  exit 0
+fi
+kill -9 $$
+`,
+		);
+		// Second interpreter: Debian without python3-venv (broken, venv removed).
+		writeEnsurepiplessPython3(bin, "python");
+		writeFailingPipx(bin);
+
+		const result = await runInstaller(root, bin);
+
+		expect(result.installed).toBe(false);
+		expect(fs.existsSync(path.join(root, "pip-tools"))).toBe(false);
+		const row = result.summary.find(
+			(entry) => entry.kind === "pip-venv-unusable",
+		);
+		expect(row?.count).toBe(2);
+		expect(row?.latestReasons?.map((reason) => reason.subject).sort()).toEqual([
+			"ruff:venv:broken",
+			"ruff:venv:incomplete",
+		]);
+		const status = result.statuses.find((entry) => entry.id === "ruff");
+		expect(status?.reason?.slice(0, 200)).toContain("python3-venv");
+		expect(status?.reason?.indexOf("python3-venv")).toBeLessThan(
+			status?.reason?.indexOf("did not complete") ?? -1,
+		);
 	});
 });

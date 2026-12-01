@@ -6558,7 +6558,14 @@ async function installPipTool(
 		// used to skip a pip-less venv silently and the aggregate failure
 		// carried only raw "No module named pip" text from the user rung. The
 		// ladder's throws lead with these so the reason is actionable.
-		const venvErrors: string[] = [];
+		// Broken reasons lead: they carry the python3-venv hint, which the
+		// 200-char /lens-tools cut must not reach past.
+		const brokenVenvErrors: string[] = [];
+		const incompleteVenvErrors: string[] = [];
+		const venvErrors = (): string[] => [
+			...brokenVenvErrors,
+			...incompleteVenvErrors,
+		];
 		// The process ran to a clean non-zero exit. A timeout, spawn error or
 		// signal sets `failure` and leaves no exit status: not a verdict.
 		const ranAndFailed = (r: {
@@ -6587,12 +6594,16 @@ async function installPipTool(
 					: `pip venv check did not complete, venv kept: ${text}`,
 				INSTALL_CANDIDATE_ERROR_LIMIT,
 			);
-			if (!venvErrors.includes(reason)) venvErrors.push(reason);
-			// Once per session; the log line follows the first recording only.
+			const reasons =
+				verdict === "broken" ? brokenVenvErrors : incompleteVenvErrors;
+			if (!reasons.includes(reason)) reasons.push(reason);
+			// Once per (tool, verdict) per session: an incomplete check must not
+			// hide the broken one that follows it. The log line follows the first
+			// recording only.
 			if (
 				recordDegradationOnce({
 					kind: "pip-venv-unusable",
-					subject: `${toolId}:venv`,
+					subject: `${toolId}:venv:${verdict}`,
 					reason,
 				})
 			) {
@@ -6693,7 +6704,7 @@ async function installPipTool(
 		if (!userRefused)
 			throw new Error(
 				`pip install failed: ${
-					[...venvErrors, ...candidateErrors].join(" | ") || "unknown error"
+					[...venvErrors(), ...candidateErrors].join(" | ") || "unknown error"
 				}`,
 			);
 
@@ -6730,7 +6741,7 @@ async function installPipTool(
 
 		throw new Error(
 			`pip install failed: ${
-				[...venvErrors, ...candidateErrors].join(" | ") || "unknown error"
+				[...venvErrors(), ...candidateErrors].join(" | ") || "unknown error"
 			}`,
 		);
 	} catch (err) {
