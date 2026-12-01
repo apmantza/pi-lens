@@ -140,7 +140,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 	it.each([
 		["localhost", "http://localhost:8080/v1"],
 		["127.0.0.1", "http://127.0.0.1:8081/v1"],
-		["[::1]", "http://[::1]:8081/v1"],
+		["ipv6-loopback", "http://[::1]:8081/v1"],
 		["a 10.x address", "http://10.1.2.3:8080/v1"],
 		["a 192.168.x address", "https://192.168.1.20/v1"],
 	])(
