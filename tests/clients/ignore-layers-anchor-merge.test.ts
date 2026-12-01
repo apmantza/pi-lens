@@ -360,6 +360,26 @@ describe("the merged `ignore` list (#5871)", () => {
 		expect(getGlobalIgnorePatterns(globalConfig)).toEqual([]);
 	});
 
+	it("a farther layered file created mid-session reaches the cached matcher", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		// Only the nearer file exists when the matcher is first built, so the
+		// cached key holds the nearer file alone and the farther directory holds
+		// no signature at all — creation is the axis the edit path never exercises.
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["near.ts"] });
+		const session = path.join(tmpDir, "a/b");
+		const verdict = (name: string) =>
+			getProjectIgnoreMatcher(session).isIgnored(path.join(session, name));
+		expect(verdict("near.ts")).toBe(true);
+		expect(verdict("outer.ts")).toBe(false);
+		// The farther file appears mid-session; the next freshness check after
+		// the cadence window must see it, the same bound an edit to a farther
+		// file already has.
+		writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["outer.ts"] });
+		vi.advanceTimersByTime(PROJECT_IGNORE_FRESHNESS_CADENCE_MS + 1);
+		expect(verdict("outer.ts")).toBe(true);
+		expect(verdict("near.ts")).toBe(true);
+	});
+
 	it("an edit to a farther layered file reaches the cached matcher", () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const outer = path.join(tmpDir, "a/.pi-lens.json");

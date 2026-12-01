@@ -33,6 +33,11 @@ import {
 	toProjectRelativePath,
 	walkUpDirs,
 } from "./path-utils.js";
+import {
+	CANONICAL_PROJECT_CONFIG_FILE,
+	configSearchDirs,
+	isResolvedGlobalConfigPath,
+} from "./config-locations.js";
 import { ignoreBaseDir } from "./config-resolve.js";
 import { STAGE_TMP_PATTERN, stagePathFor } from "./atomic-write-staging.js";
 import { writeFileAtomic } from "./atomic-write.js";
@@ -1617,6 +1622,12 @@ const projectIgnoreMatcherCache = new Map<
 		lensConfigSize: number;
 		/** Every file whose `ignore` lines the matcher holds (#5871). */
 		configSources: IgnoreSource[];
+		/**
+		 * Every canonical config candidate on the layered chain, present or
+		 * absent (#5880 r1): the axis that notices a farther file CREATED after
+		 * the matcher was built, which moves no tracked file signature.
+		 */
+		chainCandidates: IgnoreSource[];
 		globalConfigMtimeMs: number;
 		/** #1105 second axis for the global `~/.pi-lens/config.json`. */
 		globalConfigSize: number;
@@ -1675,6 +1686,38 @@ function hasIgnoreSourceDrift(sources: readonly IgnoreSource[]): boolean {
 }
 
 /**
+ * The canonical config candidates the matcher's project scopes are derived
+ * from, stamped present or absent (#5880 r1).
+ *
+ * The loader's layered read (`loadPiLensProjectConfig`, startDir = the matcher
+ * root) contributes every canonical `.pi-lens.json` on
+ * `configSearchDirs(root, undefined, true)` — the same chain, including the
+ * same global-config refusal, its discovery walk probes. A file CREATED in a
+ * farther directory mid-session moves no signature the cache tracks (the
+ * nearest file, `.gitignore`, global): `configSources` holds only files that
+ * contributed at build time, and a created file is by definition not among
+ * them. Stamping the candidates' absence closes that axis the way
+ * `project-lens-config.ts`'s `dirMtimes` closes discovery drift for its own
+ * cache: the per-cadence sweep re-stats the set and a create or delete
+ * anywhere on it rebuilds the matcher, within the same cadence bound an edit
+ * to a contributing file already has. One statSync per candidate per sweep —
+ * the sweep runs at most once per cadence window per root, so the per-call
+ * hit path is unchanged.
+ */
+function lensChainCandidates(rootDir: string): IgnoreSource[] {
+	const candidates: IgnoreSource[] = [];
+	for (const dir of configSearchDirs(rootDir, undefined, true)) {
+		const candidate = path.join(dir, CANONICAL_PROJECT_CONFIG_FILE);
+		if (isResolvedGlobalConfigPath(candidate)) continue;
+		candidates.push({
+			path: candidate,
+			...fileFreshnessSignature(candidate),
+		});
+	}
+	return candidates;
+}
+
+/**
  * The project config file found by the same upward walk as the loader. Cache
  * invalidation must track the actual file found, not only a file directly under
  * the git root: nested worktrees/submodules can legitimately inherit a
@@ -1724,6 +1767,13 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 		// #5871: a farther file's lines are merged in, and only the nearest file
 		// is in the key below. A drifted one rebuilds the matcher.
 		if (hasIgnoreSourceDrift(cached.configSources)) {
+			cached = undefined;
+		} else if (hasIgnoreSourceDrift(cached.chainCandidates)) {
+			// #5880 r1: a canonical config created or deleted anywhere on the
+			// layered chain since the matcher was built. A farther file's lines
+			// are merged into the matcher only through the loader's scopes, so
+			// the whole matcher rebuilds — the negative space `configSources`
+			// cannot see, because a created file is not in it.
 			cached = undefined;
 		} else if (hasIgnoreSourceDrift(cached.ignoreSources)) {
 			for (const source of cached.ignoreSources) {
@@ -1782,6 +1832,7 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 			path: document.file,
 			...fileFreshnessSignature(document.file),
 		})),
+		chainCandidates: lensChainCandidates(resolvedRoot),
 		globalConfigMtimeMs: globalSig.mtimeMs,
 		globalConfigSize: globalSig.size,
 		matcher,
