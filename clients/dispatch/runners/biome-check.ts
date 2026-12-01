@@ -276,8 +276,11 @@ export async function resolveBiomeFixKinds(
 // runs as the default linter only when no alternative is present. `run()` and
 // `policySkip` (the one predicate `effective_config` asks, #5830) both end
 // here; which of the two linter-config rules should hold is #5829's decision.
-function biomePolicySkip(cwd: string): PolicySkipReason | undefined {
-	const policy = getJstsLintPolicyForCwd(cwd);
+function biomePolicySkip(
+	cwd: string,
+	selected: readonly string[] | undefined,
+): PolicySkipReason | undefined {
+	const policy = getJstsLintPolicyForCwd(cwd, selected);
 	return !policy.hasBiomeConfig && policy.hasExplicitNonBiomeLinter
 		? "configured-non-biome-linter"
 		: undefined;
@@ -288,11 +291,14 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 	appliesTo: ["jsts"],
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	policySkip: (ctx) =>
-		biomePolicySkip(resolveToolCwd("runner", "biome", ctx.filePath, ctx).cwd),
+		biomePolicySkip(
+			resolveToolCwd("runner", "biome", ctx.filePath, ctx).cwd,
+			ctx.configuredLint?.tools,
+		),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "biome");
-		const policySkip = biomePolicySkip(cwd);
+		const policySkip = biomePolicySkip(cwd, ctx.configuredLint?.tools);
 		if (policySkip) return skipped(policySkip);
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "biome");

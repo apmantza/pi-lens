@@ -280,6 +280,13 @@
       "spawn:opengrep via tests/clients/installer/opengrep-pack-refresh-4765.test.ts:294"
     ]
   },
+  "clients/language-format-named.test.ts": {
+    "reason": "starts real `which` and `getconf` children through `getFormattersForFile`: each case puts a real executable on PATH, and the named formatter's availability probe (`which` in clients/formatters.ts) has no seam a test can answer; the case is whether that probe runs without the project's config file (#5838 r4 F8).",
+    "routes": [
+      "spawn:which via tests/clients/language-format-named.test.ts:41",
+      "exec:getconf via tests/clients/language-format-named.test.ts:41"
+    ]
+  },
   "clients/language-profile-warmup.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/language-profile-warmup.test.ts:24), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

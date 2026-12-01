@@ -65,6 +65,7 @@ import { resetManagedToolRefreshSession } from "./installer/managed-tool-refresh
 import { resetResolvedPathCache } from "./installer/index.js";
 import { _resetPackageManagerCache } from "./package-manager.js";
 import { clearFormatterCache } from "./formatters.js";
+import { resetLanguagePolicyCache } from "./language-policy-for-file.js";
 import { isAtOrAboveHomeDir, realpathOrResolve } from "./path-utils.js";
 import { isPrintMode } from "./print-mode.js";
 import {
@@ -2303,6 +2304,10 @@ export function resetSessionScopedState(
 	// clearing the latches alone would leave the stale verdict standing in the
 	// one directory the user is working in.
 	clearFormatterCache();
+	// #195: the resolved `languages` policy map has the same contract as the
+	// formatter cache: pi's own config writes clear it mid-session, and a
+	// config edited outside pi is read from the next session.
+	resetLanguagePolicyCache();
 	// #1535: same #1266 pattern, one caller earlier — the `gh auth token` latch
 	// zizmor's spawn reads is process-lived storage whose durability contract is
 	// per SESSION, not per process. Without this, a user who runs `gh auth

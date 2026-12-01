@@ -63,6 +63,7 @@ import {
 	isRecordableProjectPath,
 } from "./file-utils.js";
 import { invalidateFormatterCacheForPath } from "./formatters.js";
+import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
 import {
 	deliveredLineEvidence,
@@ -2722,6 +2723,7 @@ export async function handleToolResult(
 	if (filePath) {
 		invalidateProjectIgnoreMatcherForPath(filePath);
 		invalidateFormatterCacheForPath(filePath);
+		invalidateLanguagePolicyCacheForPath(filePath);
 	}
 
 	// Purely diagnostic: tool_call's call-time verdict (computed on ITS OWN
@@ -4175,6 +4177,14 @@ export async function handleToolResult(
 						stateHash: preSettleStateHash ?? getFileStateHash(filePath),
 					})
 				: [];
+			// #195 review: a config file a bulk tool rewrote (ast_grep_replace)
+			// clears the formatter and language policy caches, as a named write
+			// does above; the observed branch returns before the pipeline's
+			// changedFiles loop, the other place they are cleared.
+			for (const observedPath of observedChangedPaths) {
+				invalidateFormatterCacheForPath(observedPath);
+				invalidateLanguagePolicyCacheForPath(observedPath);
+			}
 			// Analyse the files the observation actually RECORDED, not merely the
 			// path the tool named. A directory is never a pipeline target.
 			const observedDispatchPaths = observedChangedPaths
@@ -5027,6 +5037,7 @@ export async function handleToolResult(
 	for (const changedFile of result.changedFiles ?? []) {
 		const resolvedChanged = path.resolve(changedFile);
 		invalidateFormatterCacheForPath(resolvedChanged);
+		invalidateLanguagePolicyCacheForPath(resolvedChanged);
 		if (!nodeFs.existsSync(resolvedChanged)) continue;
 		recordProjectChange({
 			runtime,

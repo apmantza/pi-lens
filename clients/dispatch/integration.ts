@@ -103,6 +103,7 @@ import type {
 } from "../cascade-types.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import type { GenerationHandle } from "../generation-guard.js";
+import type { ConfiguredLint } from "../language-config.js";
 import {
 	classifyCascadeWaitTier,
 	isTierAwareCascadeEnabled,
@@ -4130,7 +4131,11 @@ export async function getAvailableRunners(
  */
 export function getRunnerPolicySkips(
 	filePath: string,
-	ctx: { cwd: string; projectRoot?: string },
+	ctx: {
+		cwd: string;
+		projectRoot?: string;
+		configuredLint?: ConfiguredLint;
+	},
 ): Map<string, PolicySkipReason> {
 	const skips = new Map<string, PolicySkipReason>();
 	const kind = detectFileKind(filePath);

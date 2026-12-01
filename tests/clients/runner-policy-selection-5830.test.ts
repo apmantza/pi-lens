@@ -238,3 +238,61 @@ describe("a policy skip is reported by the view as the runner's own (#5830)", ()
 		},
 	);
 });
+
+// An explicit `languages.<id>.lint.tools` choice (#195) and the #5830 policy
+// predicates meet in these three runners. Recurrence: #5838 merged #5830's
+// shared `*PolicySkip` helpers with #195's selection, and the merge kept the
+// helpers but dropped `ctx.configuredLint?.tools` from them, so `run()` and
+// `effective_config` answered from the detected config and ignored the
+// operator's list. Each cell names the choice and the verdict by hand.
+const lintTools = (language: string, tools: readonly string[]) => ({
+	".pi-lens.json": JSON.stringify({
+		languages: { [language]: { lint: { tools } } },
+	}),
+});
+
+describe("an explicit lint.tools choice survives the policy predicate (#195, #5830)", () => {
+	it.each([
+		// The list names the runner a detected config would skip: it must run.
+		["oxlint", "typescript", ESLINT_PROJECT, "oxlint"],
+		["biome-check-json", "typescript", ESLINT_PROJECT, "biome-check-json"],
+		["ktlint", "kotlin", KTFMT_PROJECT, "ktlint"],
+	] as const)(
+		"%s: a list naming it keeps it selected over the detected config",
+		async (name, language, base, listed) => {
+			const fixture = {
+				...base,
+				files: { ...base.files, ...lintTools(language, [listed]) },
+			};
+			await withProject(fixture, async (_projectDir, view) => {
+				expect(toolOf(view, name)?.selected).toBe(true);
+				expect(toolOf(view, name)?.reason).toBe("selected");
+			});
+		},
+	);
+
+	it.each([
+		// The list leaves the runner out where the detected config would run it:
+		// run() must skip with the policy's reason, before any spawn.
+		["oxlint", "typescript", "a.ts", ["eslint"], "not-preferred"],
+		[
+			"biome-check-json",
+			"typescript",
+			"a.ts",
+			["eslint"],
+			"configured-non-biome-linter",
+		],
+		["ktlint", "kotlin", "A.kt", ["detekt"], "not-preferred"],
+	] as const)(
+		"%s: run() skips when the list leaves it out",
+		async (name, language, file, tools, reason) => {
+			const fixture = { files: lintTools(language, tools), file };
+			await withProject(fixture, async (projectDir, view) => {
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.status).toBe("skipped");
+				expect(ran.skipReason).toBe(reason);
+				expect(toolOf(view, name)?.selected).toBe(false);
+			});
+		},
+	);
+});

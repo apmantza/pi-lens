@@ -144,7 +144,6 @@ import { establishToolAgreement } from "./tool-agreement.js";
 import { dropFindingsForMissingPaths } from "./advisory-provenance.js";
 import {
 	getAutofixPolicyForFile,
-	getPreferredAutofixTools,
 	hasKtfmtConfig,
 	hasKtlintConfig,
 	getRubocopCommand,
@@ -1108,8 +1107,10 @@ export async function runAutofix(
 		hasOxlintConfig: hasToolConfig("oxlint", cwd),
 	};
 	const autofixPolicy = getAutofixPolicyForFile(filePath, autofixContext);
+	// The policy already carries its preference; asking the owner again would
+	// resolve the same policy twice per write.
 	const preferredAutofixTools = autofixPolicy?.safe
-		? getPreferredAutofixTools(filePath, autofixContext)
+		? autofixPolicy.preferredTools
 		: [];
 
 	dbg(
@@ -1147,7 +1148,9 @@ export async function runAutofix(
 	// edits back.
 	for (const toolName of preferredAutofixTools) {
 		attemptedTools.push(toolName);
-		const agreement = establishToolAgreement(toolName, cwd);
+		const agreement = establishToolAgreement(toolName, cwd, {
+			named: autofixPolicy.named === true,
+		});
 		if (agreement.decision === "decline") {
 			const reason = agreement.reason;
 			dbg(`autofix: ${toolName} declined (${reason})`);
