@@ -514,8 +514,12 @@ describe("lsp launch", () => {
 
 		// A host with a bare `node` and no `.exe` suffix gets the shell plan, which
 		// folds the argv into one command line, so the argv is read as that line.
+		// The shell plan quotes paths that hold spaces (a Windows profile such as
+		// "C:\Users\Jane Doe"), so quotes are dropped before the comparison.
 		expect(spawned).toBeDefined();
-		const line = [spawned?.command, ...(spawned?.args ?? [])].join(" ");
+		const line = [spawned?.command, ...(spawned?.args ?? [])]
+			.join(" ")
+			.replaceAll('"', "");
 		expect(line).toContain(process.execPath);
 		const tail = jsTarget + " --stdio";
 		expect(line.slice(-tail.length)).toBe(tail);
