@@ -198,9 +198,9 @@ export function languagePointer(key: string, ...fields: string[]): string {
 function holdsPath(root: unknown, segments: readonly string[]): boolean {
 	let node = root;
 	for (const segment of segments) {
-		const record = asRecord(node);
-		if (!record || !Object.hasOwn(record, segment)) return false;
-		node = record[segment];
+		const fields = asRecord(node);
+		if (!fields || !Object.hasOwn(fields, segment)) return false;
+		node = fields[segment];
 	}
 	return true;
 }
