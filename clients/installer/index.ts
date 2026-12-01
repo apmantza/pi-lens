@@ -6556,14 +6556,14 @@ async function installPipTool(
 		const venvErrors: string[] = [];
 		const venvUnavailable = async (
 			description: string,
-			error: string,
+			detail: string,
 		): Promise<void> => {
 			// No path in the reason: the venv root is the documented constant
 			// `<PI_LENS_HOME>/pip-tools`, and the ledger truncates reasons at
 			// 200 chars — a path would push the candidate errors out of the
 			// managed-tool-install row.
 			const reason = boundInstallError(
-				`pip venv unusable: ${description}${error ? ` (${error})` : ""} — install python3-venv`,
+				`pip venv unusable: ${description}${detail ? ` (${detail})` : ""} — install python3-venv`,
 				INSTALL_CANDIDATE_ERROR_LIMIT,
 			);
 			if (!venvErrors.includes(reason)) venvErrors.push(reason);

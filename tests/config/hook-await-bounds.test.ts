@@ -2683,7 +2683,13 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// filesystem awaits. They remain outside the hook signal until #2523 AC4
 	// threads that signal through installer dependencies; the downloader itself
 	// has its 120 s request timeout.
-	"clients/installer/index.ts": 244,
+	// #5827: 244 -> 249. The pip venv rung verifies the venv's pip script with
+	// one `--version` spawn (the `run` seam, 120 s timeout), records the
+	// unusable-venv refusal at up to three call sites, and awaits one local
+	// `fs.rm` of the pip-less venv it refuses. All are on the install path,
+	// which no hook handler reaches without its own deadline; they remain
+	// outside the hook signal until #2523 AC4 threads it.
+	"clients/installer/index.ts": 249,
 	// 29 -> 56 (#4765): refreshOpengrepRulePack (the background registry-pack
 	// refresh) awaits the pack download, its temp-file write, the
 	// `opengrep --validate` spawn, a stat/read/rename of the cached file and a
