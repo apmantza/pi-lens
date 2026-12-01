@@ -506,12 +506,12 @@ export interface RunnerDefinition {
 	 */
 	requiresConfig?: (cwd: string) => boolean;
 	/**
-	 * Why the project's lint policy would make this runner skip the file, or
-	 * `undefined` when it would run. Asked with the same inputs `run()` resolves
-	 * its own cwd from, so `run()` and `effective_config` call one predicate
-	 * (#5830) and a runner that skips through the policy is never reported as
-	 * selected. A runner whose policy skip is only its `requiresConfig` gate
-	 * does not declare it.
+	 * Why the project's lint policy, or an opt-in it left off, would make this
+	 * runner skip the file, or `undefined` when it would run. Asked with the
+	 * same inputs `run()` resolves its own cwd from, so `run()` and
+	 * `effective_config` call one predicate (#5830) and a runner that skips
+	 * through the policy is never reported as selected. A runner whose skip is
+	 * only its `requiresConfig` gate does not declare it.
 	 */
 	policySkip?: (ctx: {
 		cwd: string;
@@ -577,11 +577,13 @@ export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
 /**
  * The skip reasons a runner's `policySkip` may return, and the only skip
- * reasons `effective_config` reports as a tool's `reason` (#5830).
+ * reasons `effective_config` reports as a tool's `reason` (#5830): the lint
+ * policy's (`not-preferred`, `configured-non-biome-linter`) and an opt-in the
+ * project left off (`not-enabled`).
  */
 export type PolicySkipReason = Extract<
 	RunnerSkipReason,
-	"not-preferred" | "configured-non-biome-linter"
+	"not-preferred" | "configured-non-biome-linter" | "not-enabled"
 >;
 
 /**

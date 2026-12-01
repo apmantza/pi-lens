@@ -49,7 +49,7 @@ import { incrementDegradationCount } from "../../degradation-ledger.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import {
-	isTrivyEnabled,
+	peekTrivyEnabled,
 	resolveSeverityFloor,
 	type TrivySeverity,
 } from "../../trivy-client.js";
@@ -57,10 +57,11 @@ import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
 	DispatchContext,
+	PolicySkipReason,
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
-import { faultSkip, findingsResult } from "../types.js";
+import { faultSkip, findingsResult, skipped } from "../types.js";
 /**
  * Heuristic: does this YAML look like a Kubernetes manifest (vs a CI workflow,
  * a Compose file, etc.)? A k8s object always declares a top-level `apiVersion:`
@@ -168,27 +169,32 @@ export function parseTrivyConfigOutput(
 	return diagnostics;
 }
 
+// Single opt-in switch: trivy is opt-in across all modes. `run()` and
+// `policySkip` (the one predicate `effective_config` asks, #5830) both end
+// here. The consent is read QUIETLY (#5875 F3): the report must not warn the
+// user while it answers (effective-config.ts rule 2), and dispatch still
+// reports through its own loud project load; `isTrivyEnabled` stays loud for
+// `shouldScanTrivy`'s session-scan callers and helm-render's IaC consent.
+function trivyConfigPolicySkip(cwd: string): PolicySkipReason | undefined {
+	return peekTrivyEnabled(cwd) ? undefined : "not-enabled";
+}
+
 const trivyConfigRunner: RunnerDefinition = {
 	id: "trivy-config",
 	appliesTo: ["docker", "yaml", "terraform", "json"],
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	timeoutMs: 60_000,
 	skipTestFiles: false,
+	policySkip: (ctx) =>
+		trivyConfigPolicySkip(resolveRunnerCwd(ctx, "trivy-config")),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "trivy-config");
 
-		// Single opt-in switch — trivy is opt-in across all modes.
-		if (!isTrivyEnabled(cwd)) {
-			// Stated, so a denied sibling's coverage notice names the opt-in
-			// rather than a failed tool (#5042).
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				skipReason: "not-enabled",
-			};
-		}
+		// Stated, so a denied sibling's coverage notice names the opt-in rather
+		// than a failed tool (#5042).
+		const policySkip = trivyConfigPolicySkip(cwd);
+		if (policySkip) return skipped(policySkip);
 
 		const absPath = path.resolve(cwd, ctx.filePath);
 

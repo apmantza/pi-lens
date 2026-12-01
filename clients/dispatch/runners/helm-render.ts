@@ -81,7 +81,7 @@ import {
 	normalizeMapKey,
 	toProjectRelativePath,
 } from "../../path-utils.js";
-import { loadPiLensProjectConfig } from "../../project-lens-config.js";
+import { peekPiLensProjectConfig } from "../../project-lens-config.js";
 import { projectTrustDenialReason } from "../../project-trust.js";
 import { type SpawnResult, safeSpawnAsync } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
@@ -96,9 +96,11 @@ import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
 	DispatchContext,
+	PolicySkipReason,
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
+import { skipped } from "../types.js";
 import { describeUnavailability } from "./utils/availability-policy.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
 import { skipUnlessToolRan } from "./utils/tool-failure.js";
@@ -142,13 +144,6 @@ const SKIPPED: RunnerResult = {
 };
 
 /**
- * Render validation is opt-in and left off: the user's own choice, stated so a
- * denied sibling's coverage notice names no failed tool (#5042). The other
- * `SKIPPED` returns (no chart, outside the workspace) stay bare.
- */
-const NOT_ENABLED: RunnerResult = { ...SKIPPED, skipReason: "not-enabled" };
-
-/**
  * Explicit opt-in for rendering. Rendering runs chart-authored template code,
  * so the default is OFF and only an explicit `helm.renderValidation.enabled`
  * in `.pi-lens.json` (the loader walks up, so `~/.pi-lens.json` enables it for
@@ -157,10 +152,16 @@ const NOT_ENABLED: RunnerResult = { ...SKIPPED, skipReason: "not-enabled" };
  * Pass the WORKSPACE ROOT of the chart about to render, not a process cwd: this
  * answers "did THIS project consent", and reading it from an unrelated cwd let
  * one directory's opt-in authorize another project root's chart.
+ *
+ * The read is QUIET (`peekPiLensProjectConfig`, #5875 F3): `effective_config`
+ * asks this predicate through `policySkip`, and a status query must not report
+ * a deprecation or an ignored key or consume the warn-once latch
+ * (effective-config.ts rule 2). Dispatch still reports through its own loud
+ * project load (`createDispatchContext`); nothing here owes the notice.
  */
 export function isHelmRenderEnabled(workspaceRoot: string): boolean {
 	try {
-		const config = loadPiLensProjectConfig(workspaceRoot);
+		const config = peekPiLensProjectConfig(workspaceRoot);
 		const helmConfig = (
 			config.raw as
 				| { helm?: { renderValidation?: { enabled?: unknown } } }
@@ -170,6 +171,28 @@ export function isHelmRenderEnabled(workspaceRoot: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * The project whose consent a chart needs: the session's workspace root, else
+ * the runner's own cwd. Keying consent on `cwd` alone let an opt-in in one
+ * directory authorize a DIFFERENT project root's chart.
+ */
+function helmWorkspaceRoot(ctx: { projectRoot?: string }, cwd: string): string {
+	return path.resolve(ctx.projectRoot ?? cwd);
+}
+
+/**
+ * Render validation is opt-in and left off: the user's own choice, stated as
+ * the skip reason so a denied sibling's coverage notice names no failed tool
+ * (#5042). `run()` and `policySkip` (the one predicate `effective_config`
+ * asks, #5830) both end here. The other `SKIPPED` returns (no chart, outside
+ * the workspace) stay bare.
+ */
+function helmRenderPolicySkip(
+	workspaceRoot: string,
+): PolicySkipReason | undefined {
+	return isHelmRenderEnabled(workspaceRoot) ? undefined : "not-enabled";
 }
 
 /**
@@ -1137,15 +1160,18 @@ const helmRenderRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 	timeoutMs: RENDER_TIMEOUT_MS + TRIVY_TIMEOUT_MS + 10_000,
+	policySkip: (ctx) =>
+		helmRenderPolicySkip(
+			helmWorkspaceRoot(ctx, resolveRunnerCwd(ctx, "helm-render")),
+		),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "helm-render");
-		const workspaceRoot = path.resolve(ctx.projectRoot ?? cwd);
+		const workspaceRoot = helmWorkspaceRoot(ctx, cwd);
 
-		// Gate 1 — consent, read from the project whose chart would run. Keying
-		// this on `cwd` let an opt-in in one directory authorize a DIFFERENT
-		// project root's chart.
-		if (!isHelmRenderEnabled(workspaceRoot)) return NOT_ENABLED;
+		// Gate 1 — consent, read from the project whose chart would run.
+		const policySkip = helmRenderPolicySkip(workspaceRoot);
+		if (policySkip) return skipped(policySkip);
 
 		const startDir = path.dirname(path.resolve(ctx.filePath));
 		const discovered = findNearestDirWithMarker(startDir, "chartYamlPath");

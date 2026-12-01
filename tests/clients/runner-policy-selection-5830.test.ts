@@ -1,6 +1,8 @@
 /**
  * #5830: `effective_config` and the runner's own `run()` answer "would this
- * runner run on this file" from the same policy gate.
+ * runner run on this file" from the same policy gate. The gates are the lint
+ * policy and the opt-in a runner leaves off by default (`trivy.enabled`,
+ * `helm.renderValidation.enabled`).
  *
  * Recurrence these cells name: `effectiveConfig` decided `selected` from the
  * dispatch plan plus `requiresConfig` alone, so a runner that skips through the
@@ -35,6 +37,13 @@ import {
 } from "../../clients/project-trust.js";
 import { createDispatchContext } from "../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { resetIgnoredConfigWarnCache } from "../../clients/config-warn.js";
+import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
+import {
+	resetUserNotifier,
+	wireUserNotifier,
+} from "../../clients/user-notify.js";
 import { useConfigPath } from "../support/global-config.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -102,6 +111,11 @@ const RUNNER_MODULE: Readonly<Record<string, string>> = {
 	oxlint: "oxlint",
 	"biome-check-json": "biome-check",
 	ktlint: "ktlint",
+	"trivy-config": "trivy-config",
+	"helm-render": "helm-render",
+	"golangci-lint": "golangci-lint",
+	phpstan: "phpstan",
+	detekt: "detekt",
 };
 
 async function runnerSkip(
@@ -179,6 +193,151 @@ const NESTED_CELLS = [
 	runner: string;
 	reason: string | undefined;
 })[];
+
+// The runners whose lint-policy skip was only their own `requiresConfig` gate
+// (preferred exactly when the config exists). Recurrence: each repeated the
+// policy check ahead of `requiresConfig`, so on an unconfigured project `run()`
+// named `not-preferred` where the view named `no-project-config`.
+describe("a runner that skips for want of its config reports the config, not the policy (#5830)", () => {
+	it.each([
+		["golangci-lint", "a.go"],
+		["phpstan", "a.php"],
+		["detekt", "A.kt"],
+	] as const)(
+		"%s: run() and effective_config name the missing config",
+		async (name, file) => {
+			const fixture = { files: {}, file };
+			await withProject(fixture, async (projectDir, view) => {
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.status).toBe("skipped");
+				expect(ran.skipReason).toBe("not-configured");
+				expect(toolOf(view, name)?.selected).toBe(false);
+				expect(toolOf(view, name)?.reason).toBe("no-project-config");
+			});
+		},
+	);
+});
+
+// The opt-in runners (`not-enabled`). Recurrence: `effective_config` read
+// `selected` for trivy-config and helm-render on every default project while
+// `run()` skipped them as `not-enabled` (#5830, #5836 review F2). The nested
+// cell names the second: helm reads its consent at the SESSION's root, never
+// at the package the file sits in, so an opt-in a package file carries does
+// not authorize the chart (helm-render.ts, Gate 1).
+const OPT_IN = {
+	trivy: JSON.stringify({ trivy: { enabled: true } }),
+	helm: JSON.stringify({ helm: { renderValidation: { enabled: true } } }),
+};
+const OPT_IN_CELLS = [
+	["trivy-config", "trivy"],
+	["helm-render", "helm"],
+] as const;
+
+describe("an opt-in runner left off is reported by the view as not enabled (#5830)", () => {
+	it.each(OPT_IN_CELLS)(
+		"%s: run() skips and effective_config reports the same reason",
+		async (name) => {
+			const fixture = { files: {}, file: "k8s/a.yaml" };
+			await withProject(fixture, async (projectDir, view) => {
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.status).toBe("skipped");
+				expect(ran.skipReason).toBe("not-enabled");
+				expect(toolOf(view, name)?.selected).toBe(false);
+				expect(toolOf(view, name)?.reason).toBe("not-enabled");
+			});
+		},
+	);
+
+	it.each(OPT_IN_CELLS)(
+		"%s: the project's opt-in keeps it selected, and run() passes the gate",
+		async (name, key) => {
+			const fixture = {
+				files: { ".pi-lens.json": OPT_IN[key] },
+				file: "k8s/a.yaml",
+			};
+			await withProject(fixture, async (projectDir, view) => {
+				// Past the gate this file is no manifest and no chart: a bare skip,
+				// before any spawn.
+				const ran = await runnerSkip(name, projectDir, fixture);
+				expect(ran.skipReason).toBeUndefined();
+				expect(toolOf(view, name)?.selected).toBe(true);
+				expect(toolOf(view, name)?.reason).toBe("selected");
+			});
+		},
+	);
+
+	it("helm-render: an opt-in only a package carries does not enable the chart", async () => {
+		const fixture = {
+			files: {
+				// The yaml language root: dispatch's `cwd` and the runner's own
+				// resolved cwd are `packages/a`, the workspace root is not.
+				"packages/a/.yamllint": "",
+				"packages/a/.pi-lens.json": OPT_IN.helm,
+			},
+			file: "packages/a/templates/x.yaml",
+		};
+		await withProject(fixture, async (projectDir, view) => {
+			const ran = await runnerSkip("helm-render", projectDir, fixture);
+			expect(ran.skipReason).toBe("not-enabled");
+			expect(toolOf(view, "helm-render")?.selected).toBe(false);
+			expect(toolOf(view, "helm-render")?.reason).toBe("not-enabled");
+		});
+	});
+});
+
+// #5875 F3: the view's policySkip ask must not warn. `isHelmRenderEnabled` and
+// trivy's consent read the project config, and a LOUD read reports an unknown
+// key and consumes the process-lifetime warn-once latch on a status query,
+// against effective-config.ts rule 2. The gate answers must not move: the
+// opt-in cells above pin the verdicts through the same predicates.
+describe("a status query emits no config notice, and dispatch keeps its own (#5875 F3)", () => {
+	const notices: string[] = [];
+
+	beforeEach(() => {
+		notices.length = 0;
+		wireUserNotifier(() => (message) => {
+			notices.push(message);
+		});
+		resetIgnoredConfigWarnCache();
+		resetProjectLensConfigCache();
+		resetDegradationLedger();
+	});
+
+	afterEach(() => {
+		resetUserNotifier();
+		resetIgnoredConfigWarnCache();
+		resetProjectLensConfigCache();
+		resetDegradationLedger();
+	});
+
+	// One unknown project key the gate reads must not turn into a user notice.
+	// The gates are still asked: both opt-in runners answer `not-enabled` for
+	// this file, so a silent-but-unasked view would read as green here.
+	const UNKNOWN_KEY: Fixture = {
+		files: { ".pi-lens.json": '{"bogusKey":1}' },
+		file: "k8s/a.yaml",
+	};
+
+	it("effective_config asks the opt-in gates without reporting the project's unknown key", async () => {
+		await withProject(UNKNOWN_KEY, async (_projectDir, view) => {
+			expect(toolOf(view, "trivy-config")?.reason).toBe("not-enabled");
+			expect(toolOf(view, "helm-render")?.reason).toBe("not-enabled");
+			expect(notices.filter((message) => message.includes("bogusKey"))).toEqual(
+				[],
+			);
+		});
+	});
+
+	it("run()'s dispatch context still reports the unknown key to the user", async () => {
+		await withProject(UNKNOWN_KEY, async (projectDir, _view) => {
+			await runnerSkip("trivy-config", projectDir, UNKNOWN_KEY);
+			const reported = notices.filter((message) =>
+				message.includes("bogusKey"),
+			);
+			expect(reported.length).toBeGreaterThanOrEqual(1);
+		});
+	});
+});
 
 describe("a policy skip is reported by the view as the runner's own (#5830)", () => {
 	it.each([

@@ -8,14 +8,9 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { stripAnsi } from "../../sanitize.js";
-import {
-	getAutofixCapability,
-	getLinterPolicyForCwd,
-	ruffConfigArgs,
-} from "../../tool-policy.js";
+import { getAutofixCapability, ruffConfigArgs } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -78,14 +73,6 @@ const ruffRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "ruff");
-		const policy = getLinterPolicyForCwd(
-			ctx.filePath,
-			cwd,
-			ctx.configuredLint?.tools,
-		);
-		if (policy && !policy.preferredRunners.includes("ruff-lint")) {
-			return skipped("not-preferred");
-		}
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "ruff");
 		if (!cmd) {
 			return toolAbsentSkip(cwd, { id: "ruff" });

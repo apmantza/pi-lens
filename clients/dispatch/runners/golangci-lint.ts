@@ -16,7 +16,6 @@ import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { getLinterPolicyForCwd } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -157,14 +156,6 @@ const golangciRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "golangci-lint");
-		const policy = getLinterPolicyForCwd(
-			ctx.filePath,
-			cwd,
-			ctx.configuredLint?.tools,
-		);
-		if (policy && !policy.preferredRunners.includes("golangci-lint")) {
-			return skipped("not-preferred");
-		}
 
 		// Only run if project has opted in via config file
 		if (!golangciRunner.requiresConfig?.(cwd)) {

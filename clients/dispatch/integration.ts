@@ -4124,10 +4124,10 @@ export async function getAvailableRunners(
 
 /**
  * The runners of a file's dispatch plan that skip it through the project's lint
- * policy, each with the skip reason its own `run()` returns (#5830). Each
- * runner is asked its own `policySkip`, the predicate `run()` gates on, so the
- * answer cannot drift from the run. Asks write no telemetry beyond the policy
- * lookup's own record.
+ * policy or an opt-in left off, each with the skip reason its own `run()`
+ * returns (#5830). Each runner is asked its own `policySkip`, the predicate
+ * `run()` gates on, so the answer cannot drift from the run. Asks write no
+ * telemetry beyond the policy lookup's own record.
  */
 export function getRunnerPolicySkips(
 	filePath: string,

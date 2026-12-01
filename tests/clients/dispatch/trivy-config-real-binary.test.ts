@@ -52,7 +52,8 @@ describe("trivy-config runner (integration, real trivy binary)", () => {
 		"flags the seeded world-readable S3 bucket in main.tf",
 		async () => {
 			// Real opt-in gate: `.pi-lens.json` with trivy.enabled — the runner
-			// reads this via the real (unmocked) isTrivyEnabled/loadPiLensProjectConfig.
+			// reads this via the real (unmocked) peekTrivyEnabled/peekPiLensProjectConfig
+			// (#5875 F3: the gate's consent read is quiet; the value is the same).
 			const cwd = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-trivy-config-real-"),
 			);

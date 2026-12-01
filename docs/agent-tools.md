@@ -263,7 +263,8 @@ alone.
   `disabled-by-config`, `no-project-config` (a runner that declares it needs
   project config and would skip without it), the runner's own skip reason
   (`not-preferred` or `configured-non-biome-linter`) when the project's lint
-  policy makes it skip the file, `not-registered-for-kind` or
+  policy makes it skip the file, `not-enabled` for an opt-in runner the
+  project left off (`trivy-config`, `helm-render`), `not-registered-for-kind` or
   `no-dispatch-plan`. The result holds no
   environment values and no command arguments beyond the binary, and it shows
   paths under the home folder home-relative (a path outside it stays absolute).

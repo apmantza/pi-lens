@@ -44,7 +44,11 @@
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { loadPiLensProjectConfig } from "./project-lens-config.js";
+import {
+	type PiLensProjectConfig,
+	loadPiLensProjectConfig,
+	peekPiLensProjectConfig,
+} from "./project-lens-config.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import {
 	isUnderDir,
@@ -236,15 +240,52 @@ export function trivyEvidenceFiles(
  *
  * Exported for tests and gate-before-construct callers.
  */
-export function isTrivyEnabled(cwd: string): boolean {
+/**
+ * The trivy consent one project config carries. Both readers share this one
+ * extraction (#5875 F3): the predicate was SPLIT, not the key-reading rule.
+ */
+function trivyConsentOf(config: PiLensProjectConfig): boolean {
+	const trivy = (config.raw as { trivy?: { enabled?: unknown } } | undefined)
+		?.trivy;
+	return trivy?.enabled === true;
+}
+
+/**
+ * One consent read, loud or quiet (#5875 F3): the loud reader reports the
+ * project config's notices, the quiet one withholds them; both answer the
+ * same extraction through this one failure path.
+ */
+function trivyConsent(
+	cwd: string,
+	read: (startDir: string) => PiLensProjectConfig,
+): boolean {
 	try {
-		const config = loadPiLensProjectConfig(cwd);
-		const trivy = (config.raw as { trivy?: { enabled?: unknown } } | undefined)
-			?.trivy;
-		return trivy?.enabled === true;
+		return trivyConsentOf(read(cwd));
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Loud opt-in: trivy runs only when the project sets `trivy.enabled: true` in
+ * `.pi-lens.json` (the loader walks up, so a `~/.pi-lens.json` enables it
+ * globally). Required because the first scan auto-installs the binary and
+ * pulls a 30-200 MB vuln DB — too costly to enable implicitly. Default OFF.
+ * Exported for tests and gate-before-construct callers.
+ */
+export function isTrivyEnabled(cwd: string): boolean {
+	return trivyConsent(cwd, loadPiLensProjectConfig);
+}
+
+/**
+ * The quiet read of {@link isTrivyEnabled} (#5875 F3): same value, none of the
+ * reports, and nothing taken from the warn-once latch. `policySkip` asks it —
+ * `effective_config` must answer without warning (effective-config.ts rule 2)
+ * — while `isTrivyEnabled` stays loud for `shouldScanTrivy`'s session-scan
+ * callers and helm-render's IaC consent, which authorize real work.
+ */
+export function peekTrivyEnabled(cwd: string): boolean {
+	return trivyConsent(cwd, peekPiLensProjectConfig);
 }
 
 /**
