@@ -95,7 +95,9 @@ describe.skipIf(SKIP_REASON !== "")(
 				fs.readFileSync(target, "utf8"),
 				COLLECT,
 			);
-			// A server that never answered would read as clean.
+			// A server that never answered would read as clean: `touchFile` may
+			// return undefined, and every field check below passes on undefined.
+			expect(result).toBeDefined();
 			expect(result?.skipReason).toBeUndefined();
 			expect(result?.inconclusive).toBeFalsy();
 			return (result?.diags ?? []).filter((d) => String(d.code) === "2307")

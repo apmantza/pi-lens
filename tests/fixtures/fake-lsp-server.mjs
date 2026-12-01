@@ -354,6 +354,11 @@ const TSSERVER_STALE = process.env.FAKE_LSP_STALE_MODULE_TSSERVER ?? "";
 // once. The trace file gets `module publish v<version> n=<findings>` as each
 // leaves.
 const STALE_MODULE_HOLD = process.env.FAKE_LSP_STALE_MODULE_HOLD === "1";
+// #5881 review: `FAKE_LSP_EMPTY_ECHO=1` sends, on each didChange of a document at
+// version v > 0, an EMPTY publication stamped v-1 ahead of the change's own
+// answer: the superseded clean answer a slow older analysis leaves on the wire.
+// The trace file gets `echo v<stamp>`. Off by default.
+const EMPTY_ECHO = process.env.FAKE_LSP_EMPTY_ECHO === "1";
 const heldModulePublications = [];
 function releaseHeldModulePublications(exceptUri) {
 	for (const held of heldModulePublications.splice(0)) {
@@ -1540,6 +1545,23 @@ function handle(raw) {
 				data.params?.textDocument?.version,
 			);
 			recompileCompile(data.params?.textDocument?.uri, text, 0);
+		}
+		if (EMPTY_ECHO && data.params?.textDocument?.version > 0) {
+			const stamped = data.params.textDocument.version - 1;
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: data.params.textDocument.uri,
+					version: stamped,
+					diagnostics: [],
+				},
+			});
+			if (process.env.FAKE_LSP_TRACE_FILE)
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					`echo v${stamped}\n`,
+				);
 		}
 		if (STALE_MODULE_LOOKUP)
 			publishModuleLookups(

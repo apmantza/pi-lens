@@ -36,7 +36,10 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
-import { MISSING_MODULE_NAMES_MAX } from "../../../clients/lsp/swallowed-creation.js";
+import {
+	MISSING_MODULE_NAMES_CHARS_MAX,
+	MISSING_MODULE_NAMES_MAX,
+} from "../../../clients/lsp/swallowed-creation.js";
 import { workspaceFileCreatedAtFor } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	flushLatencyLog,
@@ -362,6 +365,36 @@ describe("a created module the server still reports missing (#5835)", () => {
 		expect(reloadsReceived()).toBe(0);
 	});
 
+	it("keeps a report that a superseded clean answer does not clear", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence (#5881 review, CodeRabbit): the superseded guard covers the
+		// clear side too. A superseded EMPTY publication, the clean answer an older
+		// analysis leaves on the wire, must not delete a live report; if it did, the
+		// namesake creation below would lose its reload.
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_HOLD: "1",
+			FAKE_LSP_EMPTY_ECHO: "1",
+		});
+		const importer = write("echoed_importer.ts", importing("./utils"));
+		await client!.notify.open(importer, importing("./utils"), "typescript");
+		// The barrier releases the held version-0 answer, which is current on receipt.
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+		// The change's echo (an empty answer stamped version 0) reaches the client
+		// before the document-symbol reply, since the server answers in order. The
+		// version-1 answer stays held, so no current answer follows the echo.
+		await client!.notify.change(importer, importing("./utils"));
+		await client!.documentSymbol(importer);
+		expect(wire()).toContain("echo v0");
+
+		announce(write("utils.ts", MODULE_TEXT));
+		client!.notify.flushWatched!();
+		// The reload is written ahead of this same-document request, and no other
+		// document is opened, so the version-1 answer stays held.
+		await client!.documentSymbol(importer);
+		expect(reloadsReceived()).toBe(1);
+	});
+
 	it("tracks at most the cap of names per path and records the overflow once", async (ctx) => {
 		requireBirthtime(ctx);
 		// Recurrence (AGENTS.md shape 9): the map bounded its paths and not the
@@ -392,6 +425,23 @@ describe("a created module the server still reports missing (#5835)", () => {
 		announce(write(`${names[0]}.ts`, MODULE_TEXT));
 		await refreshRecorded();
 		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("records the overflow when every name is past the cap, so none is kept", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence (#5881 review, Greptile): the overflow record sat below the
+		// early return for a publication with no kept name, so a file whose only
+		// broken import is past the character cap recorded nothing.
+		await startClient();
+		const huge = "a".repeat(MISSING_MODULE_NAMES_CHARS_MAX + 1);
+		const importer = write("huge_import.ts", importing(`./${huge}`));
+		expect(await check(importer, importing(`./${huge}`))).toHaveLength(1);
+
+		const capRows = getDegradationSummary().filter(
+			(group) => group.kind === "lsp-missing-module-names-capped",
+		);
+		expect(capRows.map((group) => group.count)).toEqual([1]);
+		expect(capRows[0]?.latestReasons[0]?.subject).toBe("fake-5835");
 	});
 
 	it("records a refused reload and refuses no cached answer for it", async (ctx) => {

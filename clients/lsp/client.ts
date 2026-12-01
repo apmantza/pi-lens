@@ -5491,11 +5491,6 @@ function trackMissingModules(
 	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
 ): void {
 	const { names, dropped } = missingModuleNames(diagnostics);
-	if (names.length === 0) {
-		state.reportedMissingModules?.delete(normalizedPath);
-		return;
-	}
-	state.reportedMissingModules?.set(normalizedPath, names);
 	if (dropped > 0) {
 		recordDegradationOnce({
 			kind: "lsp-missing-module-names-capped",
@@ -5503,6 +5498,11 @@ function trackMissingModules(
 			reason: `dropped ${dropped} module names past the cap of ${MISSING_MODULE_NAMES_MAX} names or ${MISSING_MODULE_NAMES_CHARS_MAX} characters on one path; a creation of a dropped name does not reload the project`,
 		});
 	}
+	if (names.length === 0) {
+		state.reportedMissingModules?.delete(normalizedPath);
+		return;
+	}
+	state.reportedMissingModules?.set(normalizedPath, names);
 	refreshProjectForCreations(state);
 }
 
