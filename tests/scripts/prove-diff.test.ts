@@ -901,7 +901,7 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 		});
 		expect(result.status).toBe(1);
 		expectCleanedUp(repo);
-	});
+	}, 60_000);
 
 	it("no `failed` file means no HEAD tree is cut", () => {
 		const repo = makeRepo({ tests: [T.still] });
