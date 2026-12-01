@@ -357,38 +357,34 @@ describe.runIf(process.platform === "linux")(
 			// the removal started after the join, held the lock at process.exit,
 			// and the exit hook skipped the worker's row on its own hold.
 			const env = setupTestEnvironment("worker-exit-join-5831-");
+			cleanups.push(env.cleanup);
 			const home = path.join(env.tmpDir, "home");
 			fs.mkdirSync(home);
-			const previousHome = process.env.PI_LENS_HOME;
-			process.env.PI_LENS_HOME = home;
-			cleanups.push(() => {
-				if (previousHome === undefined) delete process.env.PI_LENS_HOME;
-				else process.env.PI_LENS_HOME = previousHome;
-				env.cleanup();
-			});
 			const { registerInstance, settleRegistryWritesBeforeExit } =
 				await import("../../clients/instance-registry.js");
 			const { queueRegistryMutation } =
 				await import("../../clients/instance-registry-tail.js");
 			const { safeSpawnAsync } = await import("../../clients/safe-spawn.js");
-			await registerInstance(env.tmpDir);
-
 			// An earlier write still landing holds the tail, so the command
 			// closes before its row is recorded.
 			let landEarlierWrite: () => void = () => {};
 			const earlierWrite = new Promise<void>((resolve) => {
 				landEarlierWrite = resolve;
 			});
-			const backlog = queueRegistryMutation(() => earlierWrite);
-			await safeSpawnAsync(process.execPath, ["-e", "0"], {
-				timeout: 30_000,
-				resourceLabel: "worker-exit-join-5831",
-			});
-			const join = settleRegistryWritesBeforeExit();
-			landEarlierWrite();
-			const settled = await join;
-			const own = registryRows(home).find((row) => row.pid === process.pid);
+			const previousHome = process.env.PI_LENS_HOME;
+			process.env.PI_LENS_HOME = home;
 			try {
+				await registerInstance(env.tmpDir);
+				const backlog = queueRegistryMutation(() => earlierWrite);
+				await safeSpawnAsync(process.execPath, ["-e", "0"], {
+					timeout: 30_000,
+					resourceLabel: "worker-exit-join-5831",
+				});
+				const join = settleRegistryWritesBeforeExit();
+				landEarlierWrite();
+				const settled = await join;
+				const own = registryRows(home).find((row) => row.pid === process.pid);
+				await backlog;
 				expect({
 					settled,
 					ownRow: own !== undefined,
@@ -396,8 +392,10 @@ describe.runIf(process.platform === "linux")(
 				}).toEqual({ settled: true, ownRow: true, commandRows: [] });
 			} finally {
 				// Before the home goes: nothing may land in it afterwards.
-				await backlog;
+				landEarlierWrite();
 				await settleRegistryWritesBeforeExit();
+				if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = previousHome;
 			}
 		}, 60_000);
 
