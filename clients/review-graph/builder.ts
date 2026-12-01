@@ -21,7 +21,11 @@ import type {
 	ReExportEntry,
 } from "../dispatch/facts/import-facts.js";
 import type { DispatchContext } from "../dispatch/types.js";
-import { lazyEnvNumber, nonNegativeIntEnv } from "../env-utils.js";
+import {
+	lazyEnvNumber,
+	nonNegativeIntEnv,
+	toPositiveFinite,
+} from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
 import { detectFileKind, KIND_EXTENSIONS } from "../file-kinds.js";
 import { detectFileRole } from "../file-role.js";
@@ -738,10 +742,10 @@ export function estimateReviewGraphStoreBytes(
 const GRAPH_MAX_IN_MEMORY_BYTES_DEFAULT = 512 * 1024 * 1024;
 
 function graphMaxInMemoryBytes(): number {
-	const raw = Number(process.env.PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES);
-	return Number.isFinite(raw) && raw > 0
-		? raw
-		: GRAPH_MAX_IN_MEMORY_BYTES_DEFAULT;
+	return (
+		toPositiveFinite(process.env.PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES) ||
+		GRAPH_MAX_IN_MEMORY_BYTES_DEFAULT
+	);
 }
 
 /**
@@ -2097,10 +2101,10 @@ export function graphPersistDebounceMs(): number {
 }
 
 function graphPersistMaxElements(): number {
-	const raw = Number(process.env.PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS);
-	return Number.isFinite(raw) && raw > 0
-		? raw
-		: GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT;
+	return (
+		toPositiveFinite(process.env.PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS) ||
+		GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT
+	);
 }
 
 interface PendingPersist {

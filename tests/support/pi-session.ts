@@ -274,6 +274,7 @@ interface FauxProviderHandle {
 interface PiAiModule {
 	fauxProvider(options?: {
 		models?: readonly Record<string, unknown>[];
+		provider?: string;
 	}): FauxProviderHandle;
 	fauxText(text: string): Record<string, unknown>;
 	fauxToolCall(
@@ -544,6 +545,14 @@ const FAUX_MODEL: Record<string, unknown> = {
 	maxTokens: 4_096,
 };
 
+/**
+ * The base URL a session's model reports unless a case sets one. pi-ai's faux
+ * provider reports `http://localhost:0`, a loopback host, which pi-lens now
+ * reads as a locally served model and retains injections for by default
+ * (#5852); a case that is not about a local model must stay remote.
+ */
+const FAUX_REMOTE_BASE_URL = "https://faux.invalid/v1";
+
 /** The second scripted model a {@link PiSession.switchModel} alternates to. */
 const FAUX_MODEL_ALT: Record<string, unknown> = { ...FAUX_MODEL, id: "faux-2" };
 
@@ -741,6 +750,16 @@ export interface PiSessionOptions {
 	 */
 	modelApi?: string;
 	/**
+	 * The session model's `baseUrl` and `provider` as `ctx.model` reports them
+	 * (#5852: pi-lens reads both to tell a locally served model), replacing the
+	 * faux provider's own. Only the labels on the model object change, as with
+	 * {@link PiSessionOptions.modelApi}. Carried by every session this handle
+	 * builds. The default `baseUrl` is a remote host, not the faux provider's
+	 * own loopback one; `null` is a model that reports none.
+	 */
+	modelBaseUrl?: string | null;
+	modelProvider?: string;
+	/**
 	 * Bind a RECORDING UI context instead of pi's no-op one. A case that asserts
 	 * what pi-lens asked the UI to show (a notification, the LSP status line)
 	 * reads it back from {@link PiSession.notifications} / `.statuses`; the
@@ -815,11 +834,15 @@ export interface PiSession {
 	/**
 	 * Switch the session to the other scripted model (`faux-1` and `faux-2`
 	 * alternate) carrying `compat`, through pi's own `AgentSession.setModel`,
-	 * which emits `model_select` to the loaded copy.
+	 * which emits `model_select` to the loaded copy. `api` and `baseUrl` label
+	 * the new model object as {@link PiSessionOptions.modelApi} and
+	 * {@link PiSessionOptions.modelBaseUrl} do; an omitted `api` or `baseUrl`
+	 * keeps the one the options set (#5852).
 	 */
 	switchModel(
 		compat: Readonly<Record<string, unknown>>,
 		api?: string,
+		baseUrl?: string | null,
 	): Promise<void>;
 	/**
 	 * Reopen this session's persisted file in a NEW session with a new provider
@@ -907,6 +930,7 @@ async function buildModelRuntime(
 	requests: PiProviderRequest[],
 	compat: Readonly<Record<string, unknown>>,
 	api: string | undefined,
+	labels: { baseUrl?: string | null; provider?: string } = {},
 ): Promise<{
 	modelRuntime: ModelRuntime;
 	model: unknown;
@@ -914,11 +938,16 @@ async function buildModelRuntime(
 		id: string,
 		compat: Readonly<Record<string, unknown>>,
 		api?: string,
+		baseUrl?: string | null,
 	): unknown;
 	script(responses: readonly PiFauxReply[]): void;
 }> {
+	// A case that reports another provider id (#5852: pi's own `llama.cpp`)
+	// gets a scripted provider registered under that id, so pi finds its key,
+	// its models and its stream under the name the model reports.
 	const faux = piAiModule().fauxProvider({
 		models: [FAUX_MODEL, FAUX_MODEL_ALT],
+		...(labels.provider ? { provider: labels.provider } : {}),
 	});
 	// Every scripted step is wrapped so the request it answered is recorded
 	// before the reply is produced: `requests.length` is then the count of
@@ -947,14 +976,18 @@ async function buildModelRuntime(
 		id: string,
 		modelCompat: Readonly<Record<string, unknown>>,
 		modelApi: string | undefined = api,
+		modelBaseUrl: string | null | undefined = labels.baseUrl,
 	): unknown => {
-		const registered = modelRuntime.getModel("faux", id);
+		const registered = modelRuntime.getModel(labels.provider ?? "faux", id);
 		if (!registered) throw new Error(`the faux provider registered no ${id}`);
-		return {
+		const model: Record<string, unknown> = {
 			...registered,
 			...(modelApi ? { api: modelApi } : {}),
+			baseUrl: modelBaseUrl ?? FAUX_REMOTE_BASE_URL,
 			compat: { ...modelCompat },
 		};
+		if (modelBaseUrl === null) delete model.baseUrl;
+		return model;
 	};
 	const model = modelFor(FAUX_MODEL.id as string, compat);
 	return { modelRuntime, model, modelFor, script };
@@ -968,6 +1001,9 @@ interface SessionArgs {
 	readonly modelCompat: Readonly<Record<string, unknown>>;
 	/** {@link PiSessionOptions.modelApi}. */
 	readonly modelApi?: string;
+	/** {@link PiSessionOptions.modelBaseUrl} and `modelProvider`. */
+	readonly modelBaseUrl?: string | null;
+	readonly modelProvider?: string;
 	/** Present only when the case asked for a recording UI context. */
 	readonly ui?: UiRecorder;
 	/** {@link PiSessionOptions.customTools}. */
@@ -990,6 +1026,7 @@ interface CreatedSession {
 		id: string,
 		compat: Readonly<Record<string, unknown>>,
 		api?: string,
+		baseUrl?: string | null,
 	): unknown;
 }
 
@@ -1013,6 +1050,12 @@ async function createSession(
 		requests,
 		args.modelCompat,
 		args.modelApi,
+		{
+			...(args.modelBaseUrl !== undefined
+				? { baseUrl: args.modelBaseUrl }
+				: {}),
+			...(args.modelProvider ? { provider: args.modelProvider } : {}),
+		},
 	);
 	script(responses);
 	const services = await withFixtureTmpdir(args.root, () =>
@@ -1203,11 +1246,11 @@ function handleFor(
 		async compact(instructions) {
 			return session.compact(instructions);
 		},
-		async switchModel(compat, api) {
+		async switchModel(compat, api, baseUrl) {
 			const next =
 				session.model?.id === FAUX_MODEL.id ? FAUX_MODEL_ALT : FAUX_MODEL;
 			await session.setModel(
-				created.modelFor(next.id as string, compat, api) as never,
+				created.modelFor(next.id as string, compat, api, baseUrl) as never,
 			);
 		},
 		async restart(replacement, responses) {
@@ -1351,6 +1394,10 @@ export async function startPiSession(
 		flags: flagMap(DEFAULT_FLAGS, options.flags),
 		modelCompat: options.modelCompat ?? DEFAULT_MODEL_COMPAT,
 		...(options.modelApi ? { modelApi: options.modelApi } : {}),
+		...(options.modelBaseUrl !== undefined
+			? { modelBaseUrl: options.modelBaseUrl }
+			: {}),
+		...(options.modelProvider ? { modelProvider: options.modelProvider } : {}),
 		...(options.captureUi ? { ui: createUiRecorder() } : {}),
 		...(options.customTools ? { customTools: options.customTools } : {}),
 		...(options.extraExtensions

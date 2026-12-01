@@ -1440,6 +1440,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
 	},
+	// 2026-12-01 (#5831): the file's MCP hosts were spawned through the harness;
+	// its exit-join case spawns one runner through safeSpawnAsync, whose row
+	// removal is chained on that child's real close.
+	"real-process-spawn:mcp/lsp-host-exit-5699.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5831: a spawned command's registry row is recorded off the tail and its removal is chained after that record on the child's real close; the worker's exit join must land that removal, which only a real child's close and start read drive",
+	},
 	// 2026-09-03: the published-manifest guard must run the real `npm pack`
 	// (prepack/postpack are npm lifecycle hooks); header on the file states why.
 	"real-process-spawn:packaging-pack-manifest.test.ts": {

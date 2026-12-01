@@ -290,7 +290,9 @@ describe("helm-render opt-in gate", () => {
 		// And the refusal is legible — not a silent skip the user reads as clean.
 		expect(result.diagnostics).toHaveLength(1);
 		expect(result.diagnostics[0].rule).toBe("render-untrusted");
-		expect(result.diagnostics[0].message).toContain("trust");
+		// The reason is the project-trust seam's own text (`projectTrustDenialReason`),
+		// not a second wording this runner keeps beside it.
+		expect(result.diagnostics[0].message).toContain("project is not trusted");
 		expect(result.semantic).not.toBe("none");
 	});
 

@@ -1,6 +1,7 @@
 /**
  * Retained context injections (#4743, `--lens-retain-injections`; on by
- * default for the `anthropic-messages` API only, #5770).
+ * default for the `anthropic-messages` API (#5770) and for a locally served
+ * model (#5852), off for every other request).
  *
  * pi rebuilds every provider request from its own transcript, and pi-lens's
  * findings ride ONE request: `context_with_system` returns an amended copy and
@@ -43,8 +44,8 @@ import type { ResolvedPiLensFlag } from "./lens-config.js";
 import { resolveLensToolName } from "./tool-config.js";
 
 /**
- * The APIs whose requests retain by default (#5770). Every other API keeps the
- * flag's own default, off. Exact strings: a label that merely resembles one of
+ * The APIs whose requests retain by default (#5770). Any other API keeps the
+ * flag's own default, off, unless the model is served locally (#5852). Exact strings: a label that merely resembles one of
  * these (`anthropic-messages-v2`) is not the API.
  */
 const RETAIN_DEFAULT_APIS: ReadonlySet<string> = new Set([
@@ -52,28 +53,108 @@ const RETAIN_DEFAULT_APIS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * pi's own local provider id (`@earendil-works/pi-coding-agent`
+ * `extensions/llama/provider.js`, `LLAMA_PROVIDER_ID`). pi marks nothing else
+ * local: a `Model` carries only `api`, `provider` and `baseUrl`, so a locally
+ * served model is told by that provider id or by its base URL's host (#5852).
+ */
+const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["llama.cpp"]);
+
+/**
+ * The first two octets of a canonical dotted IPv4 address, or undefined. `host`
+ * is a `URL` hostname, which has already rejected an octet above 255.
+ */
+function ipv4Prefix(host: string): [number, number] | undefined {
+	if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return undefined;
+	const octets = host.split(".").map(Number);
+	return [octets[0] as number, octets[1] as number];
+}
+
+/**
+ * Whether a model's `baseUrl` names a host on this machine or its own network:
+ * `localhost`, IPv4 loopback (127/8), RFC 1918 (10/8, 172.16/12, 192.168/16),
+ * IPv4 link-local (169.254/16), IPv6 loopback (`::1`), unique-local
+ * (fc00::/7) and link-local (fe80::/10). A gate (#5852): it admits that list
+ * and nothing else, so a public name, a name that merely starts with
+ * `localhost.`, an IPv4-mapped IPv6 literal, a missing or unparsable URL, and a
+ * non-HTTP scheme are all remote. `URL` canonicalises the shorthand forms
+ * (`2130706433`, `0x7f.1`, `[0:0:0:0:0:0:0:1]`) and drops userinfo, so
+ * `http://127.0.0.1@evil.example/` has the host `evil.example`.
+ */
+export function isLocalEndpoint(baseUrl: unknown): boolean {
+	if (typeof baseUrl !== "string" || !URL.canParse(baseUrl)) return false;
+	const url = new URL(baseUrl);
+	if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+	const host = url.hostname;
+	if (host === "localhost") return true;
+	if (host.startsWith("[") && host.endsWith("]")) {
+		if (host === "[::1]") return true;
+		const first = host.slice(1, -1).split(":")[0] ?? "";
+		const value = Number.parseInt(first, 16);
+		return (value & 0xfe00) === 0xfc00 || (value & 0xffc0) === 0xfe80;
+	}
+	const prefix = ipv4Prefix(host);
+	if (!prefix) return false;
+	const [a, b] = prefix;
+	return (
+		a === 127 ||
+		a === 10 ||
+		(a === 172 && b >= 16 && b <= 31) ||
+		(a === 192 && b === 168) ||
+		(a === 169 && b === 254)
+	);
+}
+
+/** The facts of `ctx.model` the default reads; every one may be absent. */
+export interface RetainModelFacts {
+	readonly api?: unknown;
+	readonly provider?: unknown;
+	readonly baseUrl?: unknown;
+}
+
+/** Which unset-default rule turned retention on for a request (#5852). */
+type RetainDefaultRule = "api" | "local-provider" | "local-endpoint";
+
+function retainDefaultRule(
+	model: RetainModelFacts | undefined,
+): RetainDefaultRule | undefined {
+	if (typeof model?.api === "string" && RETAIN_DEFAULT_APIS.has(model.api))
+		return "api";
+	if (
+		typeof model?.provider === "string" &&
+		LOCAL_PROVIDERS.has(model.provider)
+	)
+		return "local-provider";
+	if (isLocalEndpoint(model?.baseUrl)) return "local-endpoint";
+	return undefined;
+}
+
+/**
  * Whether THIS request retains, from the resolved `lens-retain-injections`
- * setting and the model's API as `ctx.model.api` reports it now (#5770).
+ * setting and the model as `ctx.model` reports it now (#5770, #5852).
  *
  * An explicit setting (the flag, or `contextInjection.retain` in either
  * direction) decides alone: only a setting that resolved to the registry
- * default, which nobody chose, falls back to the API. An API that is absent or
- * not a string is unknown and keeps today's default, off. When the API turned
- * retention on, the session's first such request writes one
- * `context_injection_retain_default` latency row, so a reader can tell a
- * default from a choice.
+ * default, which nobody chose, falls back to the model. The default is on for
+ * an `anthropic-messages` API, for pi's own llama.cpp provider, and for a base
+ * URL on this machine or its own network ({@link isLocalEndpoint}); a model
+ * with none of those, or no facts at all, keeps today's default, off. When a
+ * rule turned retention on, the session's first request it decided writes one
+ * `context_injection_retain_default` latency row naming the rule, so a reader
+ * can tell a default from a choice and which default.
  */
 export function resolveRetainInjections(
 	setting: Pick<ResolvedPiLensFlag, "value" | "source">,
-	api: unknown,
+	model: RetainModelFacts | undefined,
 	sessionId: string | undefined,
 ): boolean {
 	if (setting.source !== "default") return Boolean(setting.value);
-	if (typeof api !== "string" || !RETAIN_DEFAULT_APIS.has(api)) return false;
+	const rule = retainDefaultRule(model);
+	if (!rule) return false;
 	if (
 		claimPhaseOncePerSession(
 			"context_injection_retain_default",
-			sessionId ?? "<none>",
+			`${sessionId ?? "<none>"}:${rule}`,
 		)
 	)
 		logLatency({
@@ -81,7 +162,7 @@ export function resolveRetainInjections(
 			phase: "context_injection_retain_default",
 			filePath: "",
 			durationMs: 0,
-			metadata: { sessionId, api },
+			metadata: { sessionId, api: model?.api, rule },
 		});
 	return true;
 }
