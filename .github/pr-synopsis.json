@@ -4,8 +4,8 @@
     "gatePaths": [
       "package.json", "package-lock.json", ".github/dependabot.yml", "tsconfig.json", "tsconfig.build.json", "tsconfig.dist.json",
       ".github/workflows/**", ".github/actions/**", ".github/release.yml", ".husky/**", ".oxlintrc.json", "knip.jsonc", ".jscpd.json",
-      ".dependency-cruiser.cjs", "vitest.config.ts", "vitest.mutation.config.ts", "tsconfig.strict-indexed.json", "tsconfig.strict-optional.json",
-      "tsconfig.mutation.json", "stryker.config.mjs", "stryker.pertest.config.mjs",
+      ".dependency-cruiser.cjs", "vitest.config.ts", "tsconfig.strict-indexed.json", "tsconfig.strict-optional.json",
+      "tsconfig.mutation.json", "stryker.config.mjs",
       "tests/**/*governance*.test.ts", "tests/**/*census*.test.ts", "tests/**/*ratchet*.test.ts",
       "**/*.baseline.json", "tests/*/*-baseline.json", "scripts/*-ratchet.json", "scripts/governance-rules/baseline.json",
       "rules/ast-grep-rules/self-scan-baseline.json", "formal/coverage-map.json", "formal/switch-pins.json"

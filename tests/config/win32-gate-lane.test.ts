@@ -164,7 +164,7 @@ describe("win32 gate lane governance (#2536)", () => {
 	);
 
 	// #3278 made this the SECOND admission: two tests/-tree walks blew vitest's
-	// 5 s default in the nightly Stryker job. Same 60 s budget and the same
+	// 5 s default under Stryker. Same 60 s budget and the same
 	// reason as the sibling: walk time, not wall-clock waiting.
 	it("keeps every explicit Windows admission live and reasoned (#3277)", () => {
 		const population = libraryLaneFiles();

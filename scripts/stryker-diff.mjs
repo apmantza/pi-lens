@@ -308,8 +308,7 @@ function writeRunConfig(testFiles, { reuse = false, command: override } = {}) {
  * Writes the one canonical `reports/mutation/mutation.json` this run
  * produces, whether or not Stryker itself ran. `piLensMutationDiff` is a
  * non-standard top-level key alongside Stryker's own (schemaVersion, files,
- * …); it carries everything `scripts/mutation-report.mjs` and the nightly
- * tracking-issue body (scripts/stryker-nightly.mjs) need, most importantly `zeroMutants`, which is set on every path
+ * …); it carries everything `scripts/mutation-report.mjs` needs, most importantly `zeroMutants`, which is set on every path
  * that evaluates no mutants so a 0-mutant run can never be rendered as a
  * clean pass, and `partial`, set when a budget kill produced SOME results
  * (round 2 S2) but not all of them.

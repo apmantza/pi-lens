@@ -117,9 +117,8 @@ registry; other doubles only as `AGENTS.md` admits them.
   one row per direction, and quote the compile-valid red. The new test is the
   only red under at least one mutation. These rows are the whole PR mutation
   layer (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or
-  `MUTATION` line, and no survivor triage. The nightly Stryker report on master
-  is exploratory and is not read here. Use bounded hand probes locally; never
-  run a full Stryker campaign in a worktree.
+  `MUTATION` line, and no survivor triage. Use bounded hand probes locally;
+  never run a full Stryker campaign in a worktree.
 - For parsers, path keys, config merging and any round-trip or invariant code,
   prefer a `fast-check` property (a dev dependency; see
   `tests/clients/dispatch/rule-policy-merge-properties.test.ts`) over
@@ -137,11 +136,6 @@ registry; other doubles only as `AGENTS.md` admits them.
   call and a value reached through another binding. Quote each result. A
   plant that stays green is fixed. A stated residual names an admitted
   form that is too broad, never an unread spelling (AGENTS.md shape 69).
-- The manual per-test campaign (`stryker-pertest.yml`, #4365) lists tests that
-  cover mutated code but kill no mutant. It is a triage input, not a verdict:
-  a candidate that guards another seam or a named recurrence stays, and a
-  deletion it proposes lands only with the covering test named and the
-  reviewer's agreement test by test.
 - Every record the `Observability` section names is asserted by a test under
   `tests/` (any collected test, not only a file this PR touches) and quoted in
   the body (#2642, #2647, #2649, #2654). The body lint refuses a named record

@@ -129,17 +129,17 @@ describe("#3920 item 3: a required job's runtime against its cap", () => {
 	// could not block.
 	it("marks a schedule-only nightly row advisory, exactly as the verdict scores it", async () => {
 		const caps = await readJobTimeCaps(ROOT);
-		const name = "Build combined nightly report";
+		const name = "Confirm members and report";
 		const entry = caps.find((candidate) => candidate.pattern.test(name));
 		expect(entry, `no cap entry for ${name}`).toBeDefined();
 		const checkRun = {
 			name,
 			workflow_event: "schedule",
 			started_at: "2026-10-20T07:00:00Z",
-			completed_at: "2026-10-20T08:25:30Z", // 5130 s of a 5400 s cap = 95%
+			completed_at: "2026-10-20T07:42:45Z", // 2565 s of a 2700 s cap = 95%
 		};
 		const lines = runtimeCapLines({ checkRuns: [checkRun], caps });
-		expect(lines[0]).toContain(`${name} 5130s of 5400s (95%)`);
+		expect(lines[0]).toContain(`${name} 2565s of 2700s (95%)`);
 		expect(lines[0]).toContain("(advisory)");
 		expect(lines[0]).not.toContain("(gating)");
 		// The verdict's own answer for the same payload, so the two cannot drift
@@ -175,27 +175,24 @@ describe("#3920 item 3: a required job's runtime against its cap", () => {
 	it("keeps a schedule-only name gating when branch protection requires it", () => {
 		const caps = [
 			{
-				file: "stryker-nightly.yml",
-				jobId: "publish",
-				name: "Build combined nightly report",
-				capMinutes: 90,
-				pattern: checkNamePattern(
-					"Build combined nightly report",
-					escapeRegExp,
-				),
+				file: "shuffle-census-nightly.yml",
+				jobId: "confirm-report",
+				name: "Confirm members and report",
+				capMinutes: 45,
+				pattern: checkNamePattern("Confirm members and report", escapeRegExp),
 			},
 		];
 		const lines = runtimeCapLines({
 			checkRuns: [
 				{
-					name: "Build combined nightly report",
+					name: "Confirm members and report",
 					workflow_event: "schedule",
 					started_at: "2026-10-20T07:00:00Z",
 					completed_at: "2026-10-20T08:25:30Z",
 				},
 			],
 			caps,
-			requiredChecks: ["Build combined nightly report"],
+			requiredChecks: ["Confirm members and report"],
 		});
 		expect(lines[0]).toContain("(gating)");
 	});
