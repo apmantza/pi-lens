@@ -425,6 +425,7 @@ const retainedInputs = fc
 			"loose",
 		),
 		collision: fc.boolean(),
+		nearMiss: fc.boolean(),
 	})
 	.map(
 		({
@@ -434,6 +435,7 @@ const retainedInputs = fc
 			keepMode,
 			anywhereMode,
 			collision,
+			nearMiss,
 		}) => {
 			const prior: RetainedFinding[] = priorList.map((f) => ({ ...f }));
 			const observed: RetainedFinding[] = observedList.map((f) => ({ ...f }));
@@ -449,6 +451,21 @@ const retainedInputs = fc
 				};
 				prior.push({ ...template }, { ...template });
 				observed.push({ ...template });
+			}
+			if (nearMiss) {
+				// A prior and an observation that share a FOLDED identity but
+				// differ in raw text (`err B:2` vs `err B:3`): the digit fold
+				// matches them by place, while only a `matchesAnywhere` that
+				// accepts the raw text may match them at ANY_POSITION. Without
+				// this plant the generator rarely draws a pair the accepts
+				// gate refuses, and dropping the gate survived (#5879 F1).
+				prior.push({ tool: "helm", rule: "r1", message: "err B:2", line: 1 });
+				observed.push({
+					tool: "helm",
+					rule: "r1",
+					message: "err B:3",
+					line: 1,
+				});
 			}
 			const options = {
 				positionOf: (
@@ -909,14 +926,14 @@ describe("path-key properties (#5858)", () => {
 	);
 
 	it(
-		"P37 pathsEqual accepts spelling variants of one existing path and refuses a case variant of a missing one",
+		"P37 pathsEqual accepts spelling variants of one path and refuses a case variant of a missing mixed-case one on linux",
 		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
-						fc.constantFrom(...existingTargets()),
-						fc.boolean(),
-						(target, uppercase) => {
+			fc.assert(
+				fc.property(
+					fc.constantFrom(...existingTargets()),
+					fc.boolean(),
+					(target, uppercase) => {
+						withPlatform("linux", () => {
 							const variant = respecial(target, "\\", true);
 							expect(pathsEqual(variant, target)).toBe(true);
 							// Symmetry, and agreement with the keys it is defined on.
@@ -924,19 +941,27 @@ describe("path-key properties (#5858)", () => {
 							expect(pathsEqual(variant, target)).toBe(
 								normalizeMapKey(variant) === normalizeMapKey(target),
 							);
-							// A case variant of an EXISTING path names a different
-							// file on a case-sensitive fs; on a case-insensitive host
-							// it keys back to the same file. Assert only the string
-							// difference: host-portable.
-							const cased = uppercase
-								? target.toUpperCase()
-								: target.toLowerCase();
-							expect(cased).not.toBe(target);
-						},
-					),
-					{ seed: SEED, numRuns: FS_NUM_RUNS },
-				);
-			});
+						});
+						// Case arm. Preconditions: the basename is MISSING from disk (no
+						// filesystem answers for its casing, so a case-insensitive host
+						// cannot fold it) and MIXES case (the variant is a different
+						// string for every mkdtemp root, never by luck of its suffix).
+						// On the linux arm pathsEqual compares spelled case, so the
+						// variant of a missing spelling is refused; win32's fold is
+						// pinned by the win32-arm key properties.
+						const missing = path.join(path.dirname(target), "Missing-Case.TS");
+						expect(fs.existsSync(missing)).toBe(false);
+						const cased = uppercase
+							? missing.toUpperCase()
+							: missing.toLowerCase();
+						expect(cased).not.toBe(missing);
+						expect(
+							withPlatform("linux", () => pathsEqual(cased, missing)),
+						).toBe(false);
+					},
+				),
+				{ seed: SEED, numRuns: FS_NUM_RUNS },
+			);
 		},
 		PROPERTY_TIMEOUT_MS,
 	);
@@ -1438,7 +1463,7 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 	);
 
 	it(
-		"P31 a kept observed entry shares its predecessor's folded identity at an answerable position",
+		"P31 a kept observed entry shares its predecessor's folded identity, at its line or by an ANY_POSITION prior matchesAnywhere accepts",
 		() => {
 			fc.assert(
 				fc.property(retainedInputs, ({ prior, observed, options }) => {
@@ -1446,16 +1471,29 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 					const observedSet = new Set(observed);
 					for (const k of kept) {
 						if (!observedSet.has(k)) continue;
-						const predecessor = prior.find(
-							(p) =>
-								foldedFindingIdentity(p) === foldedFindingIdentity(k) &&
-								(options.positionOf(p) === k.line ||
-									options.positionOf(p) === ANY_POSITION),
+						const sameIdentity = prior.filter(
+							(p) => foldedFindingIdentity(p) === foldedFindingIdentity(k),
 						);
-						expect(predecessor).toBeDefined();
-						if (predecessor && options.matchesAnywhere) {
-							expect(options.matchesAnywhere(predecessor, k)).toBe(true);
-						}
+						// Only a NUMERIC position matches by place (an undefined
+						// position matches nothing, even an observed finding with
+						// no line).
+						const atLine = sameIdentity.some((p) => {
+							const at = options.positionOf(p);
+							return typeof at === "number" && at === k.line;
+						});
+						if (atLine) continue;
+						// Otherwise an ANY_POSITION prior took it, and only that arm
+						// consults matchesAnywhere (an absent hook accepts). A prior
+						// matched by place may legitimately differ in raw message:
+						// the digit fold equates them, so matchesAnywhere is not a
+						// property of every kept entry.
+						const anywhere = sameIdentity.filter(
+							(p) => options.positionOf(p) === ANY_POSITION,
+						);
+						expect(anywhere.length).toBeGreaterThan(0);
+						expect(
+							anywhere.some((p) => options.matchesAnywhere?.(p, k) ?? true),
+						).toBe(true);
 					}
 				}),
 				{ seed: SEED, numRuns: NUM_RUNS },
