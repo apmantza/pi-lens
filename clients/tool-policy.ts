@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { dirname, resolve } from "node:path";
+import { dirname, extname, resolve } from "node:path";
 import { normalizeToml } from "./cargo-manifest.js";
 import { TOOLS } from "./installer/index.js";
 import { isJstsFactFile, TERRAGRUNT_FILENAMES } from "./file-kinds.js";
@@ -2000,7 +2000,7 @@ export function projectAutofixChoice(
 ): ProjectChoice | undefined {
 	const lint = projectLintChoice(filePath);
 	if (lint?.tool === "ktlint") return lint;
-	const ext = path.extname(filePath).toLowerCase();
+	const ext = extname(filePath).toLowerCase();
 	if (
 		(ext === ".kt" || ext === ".kts") &&
 		hasKtfmtConfig(dirname(resolve(filePath)))

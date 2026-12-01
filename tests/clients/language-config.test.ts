@@ -105,6 +105,7 @@ describe("languages.<id>.files — a project reached through a symlink (#195 rev
 					"zsh",
 				);
 			} finally {
+				vi.unstubAllEnvs();
 				fs.unlinkSync(alias);
 			}
 		},

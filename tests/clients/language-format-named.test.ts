@@ -16,7 +16,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFormattersForFile } from "../../clients/formatters.js";
 import { useLanguageConfigFixture } from "../support/language-config-fixture.js";
 
@@ -24,6 +24,12 @@ const fx = useLanguageConfigFixture("pi-lens-language-format-named-");
 
 const names = async (file: string): Promise<string[]> =>
 	(await getFormattersForFile(file, fx.projectDir)).map((f) => f.name);
+
+// The fixture also unstubs; this file's own teardown keeps the PATH stub
+// visibly paired (tests/config/test-env-restore-sweep.test.ts).
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 /** A real executable `tool` on PATH. */
 function plantOnPath(tool: string): void {

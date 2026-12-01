@@ -31,6 +31,7 @@
 
 import * as os from "node:os";
 import * as path from "node:path";
+import { dirname } from "node:path";
 import {
 	compareKeys,
 	type Provenance,
@@ -826,7 +827,7 @@ function yieldsView(
 		),
 		lint: yieldsToProject(policy.lint, lint),
 		format: yieldsToProject(policy.format, () =>
-			projectFormatterChoice(absolute, path.dirname(absolute)),
+			projectFormatterChoice(absolute, dirname(absolute)),
 		),
 		autofix:
 			autofixFrom === "lint"
