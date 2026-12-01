@@ -36,7 +36,7 @@
  * switch already on — a malicious chart repo would authorize execution of its
  * own templates just by containing the config that says so. Consent from the
  * repo is therefore necessary but not sufficient: the render also requires
- * PROJECT TRUST from the host (`getProjectTrustState()`), the same gate that
+ * PROJECT TRUST from the host (`projectTrustDenialReason()`), the same gate that
  * governs LSP spawns and tool installs. In untrusted mode the runner refuses to
  * spawn and says trust is the reason, rather than skipping silently.
  *
@@ -82,10 +82,7 @@ import {
 	toProjectRelativePath,
 } from "../../path-utils.js";
 import { loadPiLensProjectConfig } from "../../project-lens-config.js";
-import {
-	getProjectTrustState,
-	projectTrustDenialReason,
-} from "../../project-trust.js";
+import { projectTrustDenialReason } from "../../project-trust.js";
 import { type SpawnResult, safeSpawnAsync } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -1161,7 +1158,8 @@ const helmRenderRunner: RunnerDefinition = {
 		// authorize execution of its own templates simply by shipping the switch.
 		// Trust is the host's answer, not the repo's, so it cannot be forged by
 		// content. Same gate as LSP spawns and tool installs.
-		if (getProjectTrustState() === "untrusted") {
+		const trustDenial = projectTrustDenialReason();
+		if (trustDenial !== undefined) {
 			// Not a silent skip: the user asked for this pass, and "no findings"
 			// must not be how they learn it never ran (defect shape 10).
 			logRenderPass(ctx.filePath, chartRoot, Date.now(), {
@@ -1171,7 +1169,7 @@ const helmRenderRunner: RunnerDefinition = {
 				coverageGap(
 					chartRoot,
 					"render-untrusted",
-					`Helm rendered-manifest validation did not run: ${projectTrustDenialReason() ?? "project trust denied"}. Rendering executes this chart's own templates, so it needs host trust in addition to the \`helm.renderValidation.enabled\` switch — and that switch is a tracked file a cloned repository can set for itself.`,
+					`Helm rendered-manifest validation did not run: ${trustDenial}. Rendering executes this chart's own templates, so it needs host trust in addition to the \`helm.renderValidation.enabled\` switch — and that switch is a tracked file a cloned repository can set for itself.`,
 				),
 			]);
 		}
