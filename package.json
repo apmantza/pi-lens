@@ -209,6 +209,7 @@
 		"@stryker-mutator/core": {
 			"minimatch": "$minimatch"
 		},
+		"cross-spawn": "^7.1.2",
 		"qs": "^6.15.4",
 		"undici": "^8.12.2"
 	}
