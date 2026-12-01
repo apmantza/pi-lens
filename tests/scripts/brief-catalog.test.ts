@@ -14,7 +14,7 @@ import {
 	renderCatalogBrief,
 	selectCatalogBlocks,
 } from "../../scripts/lib/brief-catalog.mjs";
-import { gitFixtureEnv } from "../support/git-fixture-env.js";
+import { gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -249,13 +249,12 @@ describe("brief-catalog.mjs CLI", () => {
 			},
 		);
 
-	/** One real git child for the fixture repo's own history. */
-	const git = (args: string[], cwd: string) =>
-		spawnSync("git", args, {
-			cwd,
-			env: gitFixtureEnv(cwd),
-			encoding: "utf8",
-		});
+	/**
+	 * One real git child for the fixture repo's own history, routed through
+	 * the fixture env the git-fixture governance sweep requires.
+	 */
+	const git = (args: string[], cwd: string): string =>
+		String(gitExecFileSync(args, { cwd, encoding: "utf8" }));
 
 	let fixtureRepo: string;
 	let baseSha: string;
@@ -264,35 +263,34 @@ describe("brief-catalog.mjs CLI", () => {
 
 	beforeAll(() => {
 		fixtureRepo = fs.mkdtempSync(
-			path.join(os.tmpdir(), "brief-catalog-fixture-"),
+			path.join(os.tmpdir(), "pi-lens-brief-catalog-fixture-"),
 		);
 		for (const args of [
 			["init", "-q"],
-			["config", "user.email", "fixture@example.com"],
-			["config", "user.name", "Fixture"],
+			["config", "user.email", "t@t.t"],
+			["config", "user.name", "t"],
+			["commit", "--allow-empty", "-m", "base"],
 		])
-			expect(git(args, fixtureRepo).status).toBe(0);
-		expect(
-			git(["commit", "--allow-empty", "-m", "base"], fixtureRepo).status,
-		).toBe(0);
-		baseSha = git(["rev-parse", "HEAD"], fixtureRepo).stdout.trim();
+			git(args, fixtureRepo);
+		baseSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
 		fs.mkdirSync(path.join(fixtureRepo, "clients"));
 		fs.writeFileSync(
 			path.join(fixtureRepo, "clients/x.ts"),
 			"export const x = 1;\n",
 		);
-		expect(git(["add", "clients/x.ts"], fixtureRepo).status).toBe(0);
-		expect(git(["commit", "-m", "clients"], fixtureRepo).status).toBe(0);
-		clientsSha = git(["rev-parse", "HEAD"], fixtureRepo).stdout.trim();
+		git(["add", "clients/x.ts"], fixtureRepo);
+		git(["commit", "-m", "clients"], fixtureRepo);
+		clientsSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
 		fs.mkdirSync(path.join(fixtureRepo, "docs"));
 		fs.writeFileSync(path.join(fixtureRepo, "docs/y.md"), "docs\n");
-		expect(git(["add", "docs/y.md"], fixtureRepo).status).toBe(0);
-		expect(git(["commit", "-m", "docs"], fixtureRepo).status).toBe(0);
-		docsSha = git(["rev-parse", "HEAD"], fixtureRepo).stdout.trim();
+		git(["add", "docs/y.md"], fixtureRepo);
+		git(["commit", "-m", "docs"], fixtureRepo);
+		docsSha = git(["rev-parse", "HEAD"], fixtureRepo).trim();
 	});
 
 	afterAll(() => {
 		fs.rmSync(fixtureRepo, { recursive: true, force: true });
+		if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
 	});
 
 	const fixtureEnv = () => ({
@@ -303,7 +301,7 @@ describe("brief-catalog.mjs CLI", () => {
 	let fixtureDir: string | undefined;
 	function writeFixture(name: string, content: string): string {
 		fixtureDir ??= fs.mkdtempSync(
-			path.join(os.tmpdir(), "brief-catalog-fixture-docs-"),
+			path.join(os.tmpdir(), "pi-lens-brief-catalog-fixture-docs-"),
 		);
 		const file = path.join(fixtureDir, `${name}.md`);
 		fs.writeFileSync(file, content);

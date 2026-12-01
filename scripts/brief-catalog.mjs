@@ -19,7 +19,7 @@
 //                     relative to the working directory).
 //   PI_LENS_AGENTS_PATH   AGENTS.md override (default AGENTS.md), shared with
 //                     tests/config/agents-governance.test.ts.
-import { execFileSync } from "node:child_process";
+import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -59,7 +59,7 @@ if (base.includes("...") || base.includes(".."))
 
 const git = (gitArgs) => {
 	try {
-		return execFileSync("git", gitArgs, {
+		return gitExecFileSync(gitArgs, {
 			encoding: "utf8",
 			maxBuffer: 1 << 28,
 		});
@@ -79,7 +79,7 @@ const changedFiles = git([
 	"diff",
 	"--name-only",
 	"--diff-filter=ACMR",
-	`${base}...HEAD`,
+	`${base}...${head}`,
 ])
 	.split("\n")
 	.map((line) => line.trim())
