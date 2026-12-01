@@ -834,7 +834,10 @@ export interface PiSession {
 	/**
 	 * Switch the session to the other scripted model (`faux-1` and `faux-2`
 	 * alternate) carrying `compat`, through pi's own `AgentSession.setModel`,
-	 * which emits `model_select` to the loaded copy.
+	 * which emits `model_select` to the loaded copy. `api` and `baseUrl` label
+	 * the new model object as {@link PiSessionOptions.modelApi} and
+	 * {@link PiSessionOptions.modelBaseUrl} do; an omitted `api` or `baseUrl`
+	 * keeps the one the options set (#5852).
 	 */
 	switchModel(
 		compat: Readonly<Record<string, unknown>>,

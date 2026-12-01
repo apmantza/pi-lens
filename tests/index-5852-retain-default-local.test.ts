@@ -285,6 +285,33 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 		}
 	}, 60_000);
 
+	it("stops retaining after a mid-session switch from a local to a remote endpoint", async () => {
+		// The mirror of the switch above (#5853 review F2): a retention default
+		// that stayed on after the model moved away would pass the other cell.
+		const handle = await start("switch-away-from-local", {
+			baseUrl: "http://127.0.0.1:8081/v1",
+			prompts: 5,
+		});
+		try {
+			await handle.prompt("first question");
+			seedFinding(handle.cwd, MARKER);
+			await handle.prompt("second question");
+			// Control: on the local endpoint the finding is retained into the next request.
+			await handle.prompt("third question");
+			expect(count(handle.requests[2])).toBe(1);
+
+			await handle.switchModel({}, OPENAI, "https://api.example.com/v1");
+			const later = "RETAIN_DEFAULT_5852_AFTER_SWITCH_AWAY";
+			seedFinding(handle.cwd, later);
+			await handle.prompt("fourth question");
+			await handle.prompt("fifth question");
+			expect(count(handle.requests[3], later)).toBe(1);
+			expect(count(handle.requests[4], later)).toBe(0);
+		} finally {
+			await handle.dispose();
+		}
+	}, 60_000);
+
 	it("writes one row per rule when a switch changes which rule decides", async () => {
 		// Recurrence prevented: one row per session would name the first rule
 		// for the rest of the session, so a reader joining cache rows to it
@@ -359,6 +386,12 @@ describe("#5852 isLocalEndpoint admits known local hosts only", () => {
 		"http://172.32.0.1/",
 		"http://192.169.0.1/",
 		"http://169.253.1.1/",
+		// Each range has a refused neighbour that differs only in its first octet,
+		// so dropping the first-octet test admits it. Recurrence (#5853 review F1):
+		// widening 172.16/12, 192.168/16 or 169.254/16 passed the suite silently.
+		"http://8.16.0.1/",
+		"http://8.168.0.1/",
+		"http://8.254.0.1/",
 		"http://11.0.0.1/",
 		"http://100.64.0.1/", // CGNAT: not a listed form
 		"http://0.0.0.0/", // not a listed form
@@ -370,5 +403,15 @@ describe("#5852 isLocalEndpoint admits known local hosts only", () => {
 		"http://[fb00::1]/",
 	])("refuses %j", (url) => {
 		expect(isLocalEndpoint(url)).toBe(false);
+	});
+
+	// Recurrence (#5853 review F1): `URL.canParse` coerces its argument, so an
+	// object whose string form is a loopback URL passes without the `typeof`
+	// check, and a Symbol makes `canParse` throw into the context hook.
+	it.each([
+		["a URL object for a loopback address", new URL("http://127.0.0.1/")],
+		["a symbol", Symbol("url")],
+	])("refuses %s, which is not a string", (_name, baseUrl) => {
+		expect(isLocalEndpoint(baseUrl)).toBe(false);
 	});
 });
