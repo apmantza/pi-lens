@@ -133,7 +133,7 @@ describe("project scan reads an upper-case extension as its lower-case twin", ()
 		fs.writeFileSync(path.join(tmp, "UP.PY"), body);
 
 		const snapshot = await scanProjectDiagnostics({ cwd: tmp, tier: "all" });
-		const rulesByFile = (name: string): string[] =>
+		const rulesByFile = (name: string): (string | undefined)[] =>
 			snapshot.diagnostics
 				.filter((d) => path.basename(d.filePath) === name)
 				.map((d) => d.rule)
