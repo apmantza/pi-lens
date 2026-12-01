@@ -2002,7 +2002,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// status field while disclosing a fully path-excluded query set.
 		"clients/dispatch/runners/tree-sitter.ts": 15,
 		// 10 -> 9 (#4130 r2): the shared classifier replaces a status test.
-		"clients/dispatch/runners/trivy-config.ts": 8,
+		"clients/dispatch/runners/trivy-config.ts": 7,
 		"clients/dispatch/runners/utils/availability-policy.ts": 5,
 		"clients/dispatch/runners/utils/candidate-probe.ts": 1,
 		// #5594: the `status` of the `RunnerResult` `markUnanchored` withholds a
