@@ -1702,7 +1702,7 @@ function hasIgnoreSourceDrift(sources: readonly IgnoreSource[]): boolean {
  * anywhere on it rebuilds the matcher, within the same cadence bound an edit
  * to a contributing file already has. One statSync per candidate per sweep —
  * the sweep runs at most once per cadence window per root, so the per-call
- * hit path is unchanged.
+ * hit cost is unchanged.
  */
 function lensChainCandidates(rootDir: string): IgnoreSource[] {
 	const candidates: IgnoreSource[] = [];

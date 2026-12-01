@@ -1119,7 +1119,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// basename onto each walked dir, the same host module.
 		"clients/config-locations.ts": 28,
 		// 8 -> 11 (#5871): `ignoreBaseDir` moved here from rule-policy.ts.
-		"clients/config-resolve.ts": 11,
+		// 11 -> 12 (#5880 r1): the descendant anchor resolver names `path` a
+		// second time (`? path.win32 : path`), one axis per shape.
+		"clients/config-resolve.ts": 12,
 		"clients/dead-code-client.ts": 5,
 		"clients/dead-code-logger.ts": 3,
 		"clients/debug-handles.ts": 2,
@@ -1258,7 +1260,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (`path.join(dir, entry.name)` for the stat) and joins candidates
 		// with `path.posix.join`.
 		// 69 -> 70 (#5871): the per-scope `path.relative(level.baseDir, resolved)`.
-		"clients/file-utils.ts": 70,
+		// 70 -> 72 (#5880 r1): `lensChainCandidates` joins each chain candidate
+		// (`path.join`) and carries it under the `path` key of its stamp.
+		"clients/file-utils.ts": 72,
 		"clients/fix-worklog.ts": 3,
 		// 3 -> 2, 16 -> 15 (#4689): the formatter is handed `realpathOrResolve`,
 		// not a `path.resolve` of the spelling it was given. 2 -> 3 (#4675 F2):
