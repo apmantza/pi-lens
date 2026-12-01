@@ -160,9 +160,8 @@ real seam. Check that every gate the diff adds is exercised through that path.
   `origin/master` and the head.
 - Apply AGENTS.md's one mutation layer (#4005): required new-guard proof and
   demonstrated correctness gaps gate the review. Spot-check at most one of the
-  fixer's hand mutations. There is no per-PR Stryker comment or `MUTATION`
-  line to read; the nightly Stryker report on master is exploratory and is not
-  a review input.
+  fixer's hand mutations. There is no Stryker comment or `MUTATION` line to
+  read.
 - For every relaxed or rewritten existing assertion, mutate the behaviour the
   test is named for; a rewrite that stays green is a finding (#4390). This is
   the exception to the one-spot-check cap above.

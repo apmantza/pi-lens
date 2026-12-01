@@ -121,8 +121,6 @@ const CELLS: Record<string, Cell> = {
 	"rollup-changelog.mjs": {},
 	"smoke-tools.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
-	"stryker-nightly.mjs": {},
-	"stryker-pertest.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
 	"test-history-rollup.mjs": {},
 	"update-contributors.mjs": {},

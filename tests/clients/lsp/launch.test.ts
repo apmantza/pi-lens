@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withPlatform } from "../../support/platform-stub.js";
 import {
 	removeTempDirSync,
 	setupTestEnvironment,
@@ -478,4 +479,45 @@ describe("lsp launch", () => {
 			expect(result.pid).toBe(5678);
 		},
 	);
+
+	// Recurrence (#4171): the last Stryker nightly mutated `args: [jsPath,
+	// ...args]` in `bypassPs1OnWindows` (clients/lsp/launch.ts) to `[]` and no test
+	// killed it. The only argv assertion above is win32-only, so every other
+	// host launched the server with an empty argv unobserved. `launch.ts` reads
+	// the platform once at import, so the module is imported under a win32 stub.
+	it("hands the entry script and the caller's args to node when a .ps1 is bypassed (#4171)", async () => {
+		vi.useFakeTimers();
+		const dir = setupTestEnvironment("pi-lens-ps1-").tmpDir;
+		const ps1 = path.join(dir, "bin", "test.ps1");
+		const jsTarget = path.join(dir, "pkg", "bin", "cli.js");
+		fs.mkdirSync(path.dirname(ps1), { recursive: true });
+		fs.mkdirSync(path.dirname(jsTarget), { recursive: true });
+		fs.writeFileSync(jsTarget, "console.log('hello')");
+		fs.writeFileSync(ps1, `"$basedir/../pkg/bin/cli.js" "$@"`);
+
+		let spawned: { command: string; args: string[] } | undefined;
+		vi.doMock("node:child_process", () => ({
+			spawnSync: vi.fn(emptyRegistryRead),
+			execFileSync: vi.fn(() => ""),
+			spawn: vi.fn((command: string, args: string[]) => {
+				spawned = { command, args };
+				return new MockChildProcess(9012);
+			}),
+		}));
+
+		await withPlatform("win32", async () => {
+			const { launchLSP } = await import("../../../clients/lsp/launch.js");
+			const launchPromise = launchLSP(ps1, ["--stdio"], { cwd: dir });
+			await vi.advanceTimersByTimeAsync(600);
+			await launchPromise;
+		});
+
+		// A host with a bare `node` and no `.exe` suffix gets the shell plan, which
+		// folds the argv into one command line, so the argv is read as that line.
+		expect(spawned).toBeDefined();
+		const line = [spawned?.command, ...(spawned?.args ?? [])].join(" ");
+		expect(line).toContain(process.execPath);
+		const tail = jsTarget + " --stdio";
+		expect(line.slice(-tail.length)).toBe(tail);
+	});
 });

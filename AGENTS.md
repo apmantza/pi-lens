@@ -121,9 +121,8 @@ The principles govern building, testing, and closes-versus-refs. pi-lens adds:
   assertion, has bounded compile-valid hand-mutation proof under the
   engineering principles (rows: `docs/pi-lens-fixer.md` "Evidence"), and a
   missing proof or a demonstrated correctness gap blocks merge. There is no
-  per-PR Stryker job, comment, or `MUTATION` line to read; the nightly Stryker
-  run on master (`.github/workflows/stryker-nightly.yml`) is an exploratory
-  report, never a merge input or a duty of a fixer or reviewer.
+  Stryker job, comment, or `MUTATION` line to read; the nightly Stryker
+  report was retired.
 - A declared behaviour-preserving refactor proves itself with an old-versus-new
   probe table through the built seam plus a shared-seam mutation that reds a
   caller-side witness; a passing pre-fix run is expected there.
