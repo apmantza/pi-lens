@@ -635,6 +635,10 @@ export const wallClockBudgetInclude = [
 	// #2557 review round 3: a real 30s deadline margin is the subject of an abort-vs-deadline precedence assertion (flake-shape admission).
 	"tests/clients/hook-await-fold-bounds.test.ts",
 	"tests/clients/installer/pip-pep668.test.ts",
+	// #5827: the real installer against executable fake python/pipx boundaries
+	// proves the venv rung's create, probe, remove and re-probe (flake-shape
+	// admission); one child per case, no wall-clock assertion.
+	"tests/clients/installer/pip-venv-no-pip-5827.test.ts",
 	"tests/clients/installer/posix-group-kill.test.ts",
 	"tests/clients/installer/verify-binary-semantics.test.ts",
 	// #3538/#3539: real children stand for the pids the reaper judges and
@@ -795,6 +799,9 @@ export const wallClockBudgetInclude = [
 	// backtracking against a long non-matching path; the test measures the real
 	// synchronous matcher cost and belongs in the quiet serialized phase.
 	"tests/clients/read-guard-glob-nonbacktracking.test.ts",
+	// #195 review: one real `mkfifo` proves the head read never blocks on a
+	// named pipe (flake-shape admission).
+	"tests/clients/read-regular-file-head-fifo.test.ts",
 	// #4638: the fix passes are measured through the real ruff binary (flake-shape admission).
 	"tests/clients/ruff-target-version-real.test.ts",
 	// #4780 R3 review: the reload-timer case asserts a negative (a cancelled timer

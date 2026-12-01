@@ -130,6 +130,38 @@ function splitPairs(): Map<string, string[]> {
 	return found;
 }
 
+/**
+ * Every (consumer, extension) pair whose answer changes when the extension is
+ * spelled in upper case. The registry reads an extension case-folded
+ * (`A.TS` is TypeScript), so a consumer that compares it raw answers
+ * differently for `A.PY` than for `a.py`.
+ *
+ * Recurrence guarded: `cors-wildcard` and `no-commented-credentials` spelled
+ * their non-TypeScript tail as an un-flagged `/\.(py|go)$/`, so an upper-case
+ * Python or Go file was checked by the TypeScript half of the same rule and
+ * not by the tail (measured on master 5fef67182; the walkers and scanners
+ * that answer without a registered consumer are in
+ * `tests/clients/extension-case-fold.test.ts`).
+ */
+function caseFoldSplits(): Map<string, string> {
+	const found = new Map<string, string>();
+	for (const consumer of CONSUMERS) {
+		for (const entry of LANGUAGES) {
+			for (const ext of entry.extensions) {
+				const lower = consumer.answers(`/repo/src/a${ext}`);
+				const upper = consumer.answers(`/repo/src/a${ext.toUpperCase()}`);
+				if (lower !== upper) {
+					found.set(
+						`${consumer.name}|${ext}`,
+						`${ext}=${lower} ${ext.toUpperCase()}=${upper}`,
+					);
+				}
+			}
+		}
+	}
+	return found;
+}
+
 describe("a registered consumer answers one way per language (shape 42)", () => {
 	it("reads at least five providers and thirteen rules, each consumer named once", () => {
 		expect(listProviders().length).toBeGreaterThanOrEqual(5);
@@ -142,6 +174,12 @@ describe("a registered consumer answers one way per language (shape 42)", () => 
 			.filter(([pair]) => EXEMPT[pair] === undefined)
 			.map(([pair, detail]) => `${pair}: ${detail.join(" ")}`);
 		expect(unexplained).toEqual([]);
+	});
+
+	it("answers an upper-case extension as it answers the lower-case one", () => {
+		expect(
+			[...caseFoldSplits()].map(([pair, detail]) => `${pair}: ${detail}`),
+		).toEqual([]);
 	});
 
 	it("keeps no exemption the code has stopped needing", () => {

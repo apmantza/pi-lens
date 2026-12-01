@@ -134,8 +134,9 @@ function parseKtlintOutput(
 function ktlintPolicySkip(
 	filePath: string,
 	cwd: string,
+	selected: readonly string[] | undefined,
 ): PolicySkipReason | undefined {
-	const policy = getLinterPolicyForCwd(filePath, cwd);
+	const policy = getLinterPolicyForCwd(filePath, cwd, selected);
 	return policy && !policy.preferredRunners.includes("ktlint")
 		? "not-preferred"
 		: undefined;
@@ -150,11 +151,16 @@ const ktlintRunner: RunnerDefinition = {
 		ktlintPolicySkip(
 			ctx.filePath,
 			resolveToolCwd("runner", "ktlint", ctx.filePath, ctx).cwd,
+			ctx.configuredLint?.tools,
 		),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "ktlint");
-		const policySkip = ktlintPolicySkip(ctx.filePath, cwd);
+		const policySkip = ktlintPolicySkip(
+			ctx.filePath,
+			cwd,
+			ctx.configuredLint?.tools,
+		);
 		if (policySkip) return skipped(policySkip);
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "ktlint");

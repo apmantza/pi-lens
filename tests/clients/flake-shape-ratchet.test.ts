@@ -948,6 +948,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real installer subprocesses prove PEP 668 strategy selection and binary resolution across executable package-manager boundaries",
 	},
+	"real-process-spawn:clients/installer/pip-venv-no-pip-5827.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5827: the venv rung must be judged by the real installer against an executable fake python whose venv has no pip — a spawn-free double cannot prove the venv is created, probed, removed and re-probed",
+	},
 	"real-process-spawn:clients/installer/posix-group-kill.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1236,6 +1241,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the sibling snapshot writer must be a second real process: the stage sweep keys on its pid, and a second module instance here shares ours",
+	},
+	// #195 review: only a real named pipe shows the head read opens without
+	// blocking; node has no mkfifo, so the test starts one.
+	"real-process-spawn:clients/read-regular-file-head-fifo.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a FIFO with no writer is the defect; a mocked fs cannot show that the open does not block",
 	},
 	// 2026-10-20 (#4638): ruff's own config discovery and target-gated fixes are the
 	// behaviour under test, so the case runs the real binary and its outcome

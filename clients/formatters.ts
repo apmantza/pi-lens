@@ -14,6 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { basename, extname } from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
 import { createGenerationSource } from "./generation-guard.js";
 import {
@@ -74,6 +75,18 @@ import {
 } from "./project-trust.js";
 import { getToolPath } from "./installer/index.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
+import { reportPiLensConfigRecords } from "./config-resolve.js";
+import { migrationSubject } from "./config-core/records.js";
+import {
+	configuredFormatterOf,
+	languagePointer,
+	type ProjectChoice,
+	yieldsToProject,
+} from "./language-config.js";
+import {
+	type FilePolicyResolution,
+	languagePolicyForFilePath,
+} from "./language-policy-for-file.js";
 import {
 	getFormatterPolicyForFile,
 	getSmartDefaultFormatterName,
@@ -138,14 +151,31 @@ export type ResolvedFormatterCommand =
  */
 export type FormatterSelectionOutcome = "hit" | "miss";
 
+/** How a formatter's {@link FormatterInfo.detect} is asked. */
+export interface FormatterDetectOptions {
+	/** The operator named this formatter: skip the project-config check. */
+	readonly named?: boolean;
+}
+
 export interface FormatterInfo {
 	name: string;
 	command: string[]; // Command with $FILE placeholder — used as fallback
 	extensions: string[];
 	/** Basenames (lowercase) this formatter applies to regardless of extension. */
 	filenames?: readonly string[];
-	/** Detect if this formatter should be used for a project */
-	detect(cwd: string): Promise<boolean>;
+	/**
+	 * Detect if this formatter should be used for a project. With `named`, the
+	 * operator named this formatter (`languages.<id>.format`), so a check for
+	 * the project's own config file is skipped and only whether it can run is
+	 * asked (#5838 r4 F8).
+	 */
+	detect(cwd: string, options?: FormatterDetectOptions): Promise<boolean>;
+	/**
+	 * Set on the copy `getFormattersForFile` returns when the file's
+	 * `languages.<id>.format` chose this formatter, so `formatFile` asks tool
+	 * agreement for a named tool, which needs no project config (#5838 r5 N1).
+	 */
+	readonly named?: true;
 	/**
 	 * Optionally resolve the full command at runtime (venv, vendor/bin, bundle exec).
 	 * Return null to fall back to the static `command` field.
@@ -386,13 +416,14 @@ interface CandidateOutcome {
 async function detectCandidate(
 	formatter: FormatterInfo,
 	cwd: string,
+	options?: FormatterDetectOptions,
 ): Promise<{ detected: boolean; error?: unknown; outcome: CandidateOutcome }> {
 	const probed = new Set<string>();
 	let detected = false;
 	let error: unknown;
 	try {
 		detected = await probedCommandsStorage.run(probed, () =>
-			formatter.detect(cwd),
+			formatter.detect(cwd, options),
 		);
 	} catch (err) {
 		// A `detect()` that threw still probed whatever it probed first, and those
@@ -755,11 +786,12 @@ function managedToolDetect(
 	configDetect?: (cwd: string) => boolean | Promise<boolean>,
 	nativeDetect?: (cwd: string) => boolean | Promise<boolean>,
 ): NonNullable<FormatterInfo["detect"]> {
-	return async (cwd) => {
+	return async (cwd, options) => {
 		const available =
 			(nativeDetect && (await nativeDetect(cwd))) ||
 			Boolean(await getToolPath(toolId));
-		return available && (configDetect ? await configDetect(cwd) : true);
+		if (!available || options?.named || !configDetect) return available;
+		return configDetect(cwd);
 	};
 }
 
@@ -839,6 +871,29 @@ function hasExplicitFormatterConfig(
 	return (
 		EXPLICIT_FORMATTER_CONFIG_CHECKS.get(formatterName)?.(cwd, ext) ?? false
 	);
+}
+
+/**
+ * The formatter a project configured for itself (#5840): the first of the
+ * file's candidate formatters with explicit project config, the same check
+ * default selection prefers. Undefined when the project configured none.
+ */
+export function projectFormatterChoice(
+	filePath: string,
+	cwd: string,
+): ProjectChoice | undefined {
+	const ext = extname(filePath).toLowerCase();
+	const base = basename(filePath).toLowerCase();
+	const formatterPolicy = getFormatterPolicyForFile(filePath);
+	const chosen = ALL_FORMATTERS.find(
+		(formatter) =>
+			(formatter.extensions.includes(ext) ||
+				formatter.filenames?.includes(base)) &&
+			(!formatterPolicy?.formatterNames?.length ||
+				formatterPolicy.formatterNames.includes(formatter.name)) &&
+			hasExplicitFormatterConfig(formatter.name, cwd, ext),
+	);
+	return chosen ? { tool: chosen.name } : undefined;
 }
 
 // Exported for the "every registered formatter is selectable" coverage guard
@@ -1298,9 +1353,9 @@ export const ocamlformatFormatter: FormatterInfo = {
 	name: "ocamlformat",
 	command: ["ocamlformat", "-i", "$FILE"],
 	extensions: [".ml", ".mli"],
-	async detect(cwd: string) {
+	async detect(cwd: string, options?: FormatterDetectOptions) {
 		const hasBinary = (await which("ocamlformat")) !== null;
-		if (!hasBinary) return false;
+		if (!hasBinary || options?.named) return hasBinary;
 		const configs = [".ocamlformat"];
 		const found = await findUp(configs, cwd);
 		return found.length > 0;
@@ -1311,9 +1366,9 @@ export const clangFormatFormatter: FormatterInfo = {
 	name: "clang-format",
 	command: ["clang-format", "-i", "$FILE"],
 	extensions: [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".ino"],
-	async detect(cwd: string) {
+	async detect(cwd: string, options?: FormatterDetectOptions) {
 		const hasBinary = (await which("clang-format")) !== null;
-		if (!hasBinary) return false;
+		if (!hasBinary || options?.named) return hasBinary;
 		const configs = [".clang-format", "_clang-format"];
 		const found = await findUp(configs, cwd);
 		return found.length > 0;
@@ -1394,8 +1449,8 @@ export const rubocopFormatter: FormatterInfo = {
 			return ["bundle", "exec", "rubocop", "-a", "--no-color", filePath];
 		return null;
 	},
-	async detect(cwd: string) {
-		if (!hasToolConfig("rubocop", cwd)) return false;
+	async detect(cwd: string, options?: FormatterDetectOptions) {
+		if (!options?.named && !hasToolConfig("rubocop", cwd)) return false;
 		// Never installed unasked: `gem install` writes the user's gem root
 		// (#5410 D9). An absent rubocop is "not installed".
 		return (await which("rubocop")) !== null;
@@ -1415,8 +1470,8 @@ export const standardrbFormatter: FormatterInfo = {
 			return ["bundle", "exec", "standardrb", "--fix", filePath];
 		return null;
 	},
-	async detect(cwd: string) {
-		if (!hasToolConfig("standardrb", cwd)) return false;
+	async detect(cwd: string, options?: FormatterDetectOptions) {
+		if (!options?.named && !hasToolConfig("standardrb", cwd)) return false;
 		return (await which("standardrb")) !== null;
 	},
 };
@@ -1425,11 +1480,11 @@ export const gleamFormatter: FormatterInfo = {
 	name: "gleam",
 	command: ["gleam", "format", "$FILE"],
 	extensions: [".gleam"],
-	async detect(cwd: string) {
+	async detect(cwd: string, options?: FormatterDetectOptions) {
 		// Present if gleam.toml exists (any Gleam project)
-		const found = await findUp(["gleam.toml"], cwd);
-		if (found.length > 0) return (await which("gleam")) !== null;
-		return false;
+		if (!options?.named && (await findUp(["gleam.toml"], cwd)).length === 0)
+			return false;
+		return (await which("gleam")) !== null;
 	},
 };
 
@@ -1934,10 +1989,111 @@ async function getFormatterConfigSignature(
 
 // --- Public API ---
 
+/**
+ * `languages.<id>.format` (#195): exactly the named formatter if available,
+ * whatever its extensions; detection and the smart default are bypassed. An
+ * unknown name or `enabled: false` formats nothing. Kept out of the
+ * cwd:extension detection cache, which cannot see dialects or `files`
+ * patterns; the PATH probes keep their own latches.
+ */
+async function configuredFormatters(
+	filePath: string,
+	cwd: string,
+	policy: FilePolicyResolution,
+	name: string | null,
+): Promise<FormatterInfo[]> {
+	const key = policy.match.policy.key;
+	const formatter =
+		name === null ? undefined : ALL_FORMATTERS.find((f) => f.name === name);
+	if (name !== null && formatter === undefined)
+		reportUnknownFormatter(policy, key);
+	const available =
+		formatter !== undefined && (await formatterAvailable(formatter, cwd));
+	logLatency({
+		type: "phase",
+		phase: "formatter_selected",
+		filePath,
+		durationMs: 0,
+		metadata: {
+			formatter: available ? (formatter?.name ?? null) : null,
+			reason: configuredFormatterReason(name, available),
+			outcome: "miss" satisfies FormatterSelectionOutcome,
+			cached: false,
+			cwd,
+			languageKey: key,
+		},
+	});
+	return available && formatter ? [{ ...formatter, named: true }] : [];
+}
+
+/**
+ * Whether a configured formatter can run: auto-installed, or detected as
+ * named, which skips the project-config check (#5838 r4 F8). The caller's
+ * one `await` covers the detection, so this seam adds none of its own to the
+ * hook path (`hook-await-bounds` pins the module's count).
+ */
+function formatterAvailable(
+	formatter: FormatterInfo,
+	cwd: string,
+): Promise<boolean> {
+	if (shouldAutoInstallTool(formatter.name)) return Promise.resolve(true);
+	// A detection that threw is not this formatter being available.
+	return detectCandidate(formatter, cwd, { named: true }).then(
+		(candidate) => candidate.detected && !("error" in candidate),
+	);
+}
+
+/** The `formatter_selected` reason for a configured-language decision. */
+function configuredFormatterReason(
+	name: string | null,
+	available: boolean,
+): string {
+	if (name === null) return "disabled-for-language";
+	return available ? "configured-for-language" : "configured-unavailable";
+}
+
+/**
+ * The `PILENS_CFG_0005` record for a `format.formatter` that names no known
+ * formatter, located by pointer and never quoting the value.
+ */
+function reportUnknownFormatter(
+	policy: FilePolicyResolution,
+	key: string,
+): void {
+	const pointer = languagePointer(key, "format", "formatter");
+	const decidedBy = policy.resolution.provenance.get(pointer);
+	const file =
+		decidedBy?.file ?? policy.resolution.documents.at(-1)?.file ?? "";
+	reportPiLensConfigRecords([
+		{
+			code: "PILENS_CFG_0005",
+			file,
+			key: pointer,
+			subject: migrationSubject(file, pointer),
+			reason: `languages.${key}.format.formatter names an id that is not a known formatter; that language is not formatted`,
+			...(decidedBy?.tier ? { tier: decidedBy.tier } : {}),
+		},
+	]);
+}
+
 export async function getFormattersForFile(
 	filePath: string,
 	cwd: string,
 ): Promise<FormatterInfo[]> {
+	// The opt-in `languages.<id>.format` policy (#195), ahead of the cache: a
+	// file it governs never reads or writes the extension-keyed detection cache.
+	const policy = languagePolicyForFilePath(filePath);
+	const configured = configuredFormatterOf(policy?.match.policy);
+	if (
+		policy &&
+		configured !== undefined &&
+		// #5840: an `unconfigured` choice steps aside for a formatter the
+		// project configured itself; the file takes the default path below.
+		!yieldsToProject(policy.match.policy.format, () =>
+			projectFormatterChoice(filePath, cwd),
+		)
+	)
+		return configuredFormatters(filePath, cwd, policy, configured);
 	const ext = path.extname(filePath).toLowerCase();
 	const base = path.basename(filePath).toLowerCase();
 	// Filename-keyed formatters (e.g. terragrunt.hcl) can share an extension
@@ -2354,7 +2510,9 @@ async function resolveFormatterCommand(
 	| typeof FORMATTER_AGREEMENT_UNAVAILABLE
 	| FormatterRejected
 > {
-	const agreement = establishToolAgreement(formatter.name, cwd);
+	const agreement = establishToolAgreement(formatter.name, cwd, {
+		named: formatter.named === true,
+	});
 	if (agreement.decision === "decline") {
 		recordDegradationOnce({
 			kind: "formatter-agreement-unavailable",

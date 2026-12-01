@@ -75,6 +75,39 @@ function parseShellDirective(content: string): string | null {
 }
 
 /**
+ * The first `bytes` of a REGULAR file, or null for anything else (missing,
+ * unreadable, a directory, a FIFO, a device). The open is non-blocking, so a
+ * named pipe with no writer returns at once instead of hanging the process
+ * in `openSync`, and the `fstat` check refuses it before any read.
+ */
+export function readRegularFileHead(
+	filePath: string,
+	bytes: number,
+): string | null {
+	let fd: number;
+	try {
+		fd = fs.openSync(
+			filePath,
+			fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
+		);
+	} catch {
+		// none: a path that cannot be opened has no head to read.
+		return null;
+	}
+	try {
+		if (!fs.fstatSync(fd).isFile()) return null;
+		const head = Buffer.alloc(bytes);
+		const bytesRead = fs.readSync(fd, head, 0, bytes, 0);
+		return head.subarray(0, bytesRead).toString("utf8");
+	} catch {
+		// none: a read that fails has no head to give.
+		return null;
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+/**
  * Resolve a shell file's dialect: `shellcheck shell=` directive, then
  * shebang, then a file extension that carries one (upstream's `parseUri`
  * maps only `.zsh` to a name), defaulting to bash. Resolved against the
@@ -83,20 +116,11 @@ function parseShellDirective(content: string): string | null {
  * coverage loss, so we lint and let the spawn disclose).
  */
 export function resolveShellFileDialect(filePath: string): ShellFileDialect {
-	let content: string;
-	try {
-		const fd = fs.openSync(filePath, "r");
-		try {
-			const head = Buffer.alloc(DIALECT_SNIFF_BYTES);
-			const bytesRead = fs.readSync(fd, head, 0, DIALECT_SNIFF_BYTES, 0);
-			content = head.subarray(0, bytesRead).toString("utf8");
-		} finally {
-			fs.closeSync(fd);
-		}
-	} catch {
-		// none: best-effort sniffing retains the bash default instead of dropping coverage.
+	const content = readRegularFileHead(filePath, DIALECT_SNIFF_BYTES);
+	// Unreadable (or not a regular file): best-effort sniffing retains the bash
+	// default instead of dropping coverage.
+	if (content === null)
 		return { shebang: null, directive: null, dialect: "bash" };
-	}
 	const directive = parseShellDirective(content);
 	const shebang = parseShebang(content);
 	// Selection lower-cases the extension (`selectionReason`), so the

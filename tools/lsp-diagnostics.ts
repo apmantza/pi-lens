@@ -516,7 +516,10 @@ async function collectFiles(
 			if (entry.isDirectory()) {
 				if (!isExcludedDirName(entry.name) && !isIgnored(full, true))
 					await walk(full);
-			} else if (entry.isFile() && extensions.includes(path.extname(full))) {
+			} else if (
+				entry.isFile() &&
+				extensions.includes(path.extname(full).toLowerCase())
+			) {
 				if (isIgnored(full, false)) continue;
 				files.push(full);
 			}

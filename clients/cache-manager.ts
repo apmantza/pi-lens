@@ -27,7 +27,7 @@ import { isJstsFactFile } from "./file-kinds.js";
 // Non-JS/TS source extensions jscpd can re-scan; the JS/TS family answers
 // through the registry seam (`isJstsFactFile`) (#5446).
 const JSCPD_RESCAN_OTHER_EXTENSIONS =
-	/\.(py|go|rs|rb|java|cs|php|cpp|c|h|hpp|swift|kt)$/;
+	/\.(py|go|rs|rb|java|cs|php|cpp|c|h|hpp|swift|kt)$/i;
 
 // --- Types ---
 

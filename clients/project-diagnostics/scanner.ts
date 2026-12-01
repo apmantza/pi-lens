@@ -297,7 +297,7 @@ async function scanFileMajorRules(
 				break;
 			}
 			if (isTestFile(filePath)) continue;
-			const ext = path.extname(filePath);
+			const ext = path.extname(filePath).toLowerCase();
 			// A grammar is not a consumer: only a language this project has
 			// ENABLED rules for can turn this file's bytes into a finding.
 			const grammarId = TREE_SITTER_EXT_TO_LANG[ext];

@@ -47,7 +47,7 @@ export const MAX_STARTUP_SCAN_ENTRIES = 50_000;
 
 // #5446: the JS/TS family answers through the registry seam
 // (`isJstsFactFile`, file-kinds.ts); only the non-TS tail is spelled here.
-const NON_JSTS_SOURCE_FILE_PATTERN = /\.(py|go|rs|rb)$/;
+const NON_JSTS_SOURCE_FILE_PATTERN = /\.(py|go|rs|rb)$/i;
 
 export interface StartupScanContext {
 	cwd: string;
