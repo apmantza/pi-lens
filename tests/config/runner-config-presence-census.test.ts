@@ -542,6 +542,11 @@ describe("runner skip-gate detector: fails closed on every form it does not admi
 				label: "free name `require`",
 			},
 			{
+				name: "a destructuring assignment, which declares nothing",
+				body: '({ require } = o);\nrequire("../types.js");',
+				label: "free name `require`",
+			},
+			{
 				name: 'a computed member key `module["require"]`',
 				body: 'module["require"]("../types.js").skipped(pick());',
 				label: "free name `module`",
