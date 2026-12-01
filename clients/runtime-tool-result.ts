@@ -1579,14 +1579,22 @@ function publishInlineVerdict(args: {
 		// before it.
 		// Optional: a runtime double without the accessor never retires.
 		const hadOwnBlocker = runtime.hasInlineBlocker?.(filePath) ?? false;
+		// #5834: a newer write of the file (one pi aborted before it analysed,
+		// which draws no write order) outdates this run's clean verdict, so it
+		// retires nothing and the file keeps its blocker. A run that re-tokened
+		// (#3506) analysed bytes drawn after that write: the token orders it.
+		const claimCurrent = (write: () => boolean): boolean | undefined =>
+			writeOrderToken(
+				result.orderTurn ?? writeOrderTurn,
+				result.writeIndex ?? writeIndex,
+			) === writeOrderToken(writeOrderTurn, writeIndex)
+				? cascadeWrite.handle.guardedWrite(filePath, write)
+				: write();
 		inlineVerdictApplied =
 			writeSession.guardedWrite(
 				filePath,
-				// #5834: a newer write of the file (one pi aborted before it
-				// analysed, which draws no write order) outdates this run's clean
-				// verdict, so it retires nothing; the file keeps its blocker.
 				() =>
-					cascadeWrite.handle.guardedWrite("inline-blocker-clear", () =>
+					claimCurrent(() =>
 						runtime.clearInlineBlockers(
 							filePath,
 							result.writeIndex ?? writeIndex,
