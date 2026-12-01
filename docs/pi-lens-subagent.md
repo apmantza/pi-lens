@@ -11,6 +11,7 @@ conflict.
 User-facing prose follows the live standard in `docs/prose-standard.md`.
 
 ## Core
+
 Work only in the assigned worktree. Before editing, verify its absolute path,
 registered `git worktree list` entry, branch, and base. Preserve linked or
 junctioned dependencies. Never switch another checkout's branch, never pass the
@@ -89,7 +90,7 @@ the brief gives.
   `/tmp`, which is tmpfs on the maintainer host (RAM plus swap), and
   `guard-bash.mjs` denies it (#3526). A worker that must cut its own worktree
   follows its harness note and still names the lane. Verify the checkout as
-  "Worktree and Git" says before the first edit.
+  "Core" says before the first edit.
 - **Paths.** Use absolute paths only: a relative path lands in whichever
   checkout the shell happens to sit in, and agent shells reset their working
   directory between calls. Never edit the main checkout: other lanes and the
@@ -145,7 +146,7 @@ the brief gives.
     merge.
   - `none`: edit and test in the worktree, leave every change uncommitted, and
     write `PR_BODY.md` and `COMMIT_MSG.txt` at the worktree root
-    ("Worktree and Git"). A reviewer is always `none` and read-only.
+    ("Core"). A reviewer is always `none` and read-only.
   GitHub comments and issue edits are separate: only a brief that grants them
   allows them. Before any `gh issue comment`, `gh pr comment` or thread reply
   over 12 lines, run `node scripts/check-prose.mjs --comment --body-file <f>`

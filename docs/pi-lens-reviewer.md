@@ -10,6 +10,7 @@ summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane mechanics";
 a brief supplies only `lane=<name>`, scope, and the grant.
 
 ## Core
+
 - Break the PR before it merges. A finding a probe proves outranks ten you can
   only argue. Reproduce claimed behaviour through the production entry point.
 - Keep the branch read-only and report only proven findings. Never repair,

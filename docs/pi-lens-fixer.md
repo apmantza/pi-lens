@@ -9,6 +9,7 @@ grants, summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane
 mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
 
 ## Core
+
 - Trace the production entry point and reproduce the defect through it
   (principles §1, "Premise first"). Name no seam before the reproduction; the
   red reproduction is your feedback loop, built before any theory of the fix.
@@ -31,6 +32,7 @@ mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
   umbrella (#3178). Every hunk serves a finding or an acceptance box. Orphans
   your change created come out; dead code you only noticed goes to the
   follow-up section.
+
 Re-climb the minimalism ladder on what you built. Challenge anything
 unnecessary or unverified with a probe, delete what can go, and simplify what
 remains: prefer deleting over simplifying, simplifying over optimizing, and
