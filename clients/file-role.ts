@@ -6,9 +6,9 @@
  * files, no logic-density checks on re-export barrels).
  */
 
-import { basename, dirname, win32 } from "node:path";
+import { dirname, win32 } from "node:path";
 import { isGeneratedOrArtifact } from "./generated-artifacts.js";
-import { isWindowsPath, toPosix } from "./path-utils.js";
+import { basenameForShape, isWindowsPath, toPosix } from "./path-utils.js";
 
 // --- Types ---
 
@@ -80,8 +80,7 @@ function testFileNameMatches(rawBase: string, base: string): boolean {
 
 /** Filename-only classification for consumers with their own directory policy. */
 export function isTestFileName(filePath: string): boolean {
-	const windowsShaped = isWindowsPath(filePath);
-	const rawBase = windowsShaped ? win32.basename(filePath) : basename(filePath);
+	const rawBase = basenameForShape(filePath);
 	return testFileNameMatches(rawBase, rawBase.toLowerCase());
 }
 
@@ -102,7 +101,7 @@ export function isTestFileName(filePath: string): boolean {
  */
 export function detectFileRole(filePath: string, content?: string): FileRole {
 	const windowsShaped = isWindowsPath(filePath);
-	const rawBase = windowsShaped ? win32.basename(filePath) : basename(filePath);
+	const rawBase = basenameForShape(filePath);
 	const base = rawBase.toLowerCase();
 	const dir = toPosix(
 		windowsShaped ? win32.dirname(filePath) : dirname(filePath),

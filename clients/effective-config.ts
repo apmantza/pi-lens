@@ -59,7 +59,11 @@ import {
 	configuredLintForFile,
 	isUnconfiguredLinter,
 } from "./dispatch/language-lint.js";
-import { getAvailableRunners } from "./dispatch/integration.js";
+import {
+	getAvailableRunners,
+	getRunnerPolicySkips,
+} from "./dispatch/integration.js";
+import type { PolicySkipReason } from "./dispatch/types.js";
 import { detectFileKind } from "./file-kinds.js";
 import { getGlobalPiLensDir } from "./file-utils.js";
 import { type LanguageEntry, resolveLanguage } from "./language-registry.js";
@@ -182,6 +186,7 @@ type ToolSelectionReason =
 	/** A linter the file's `languages.<id>.lint` policy does not list (#195). */
 	| "not-configured-for-language"
 	| "no-project-config"
+	| PolicySkipReason
 	| "not-registered-for-kind"
 	| "no-dispatch-plan";
 
@@ -721,12 +726,14 @@ function toolReason(
 	selected: boolean,
 	disabled: boolean,
 	lacksConfig: boolean,
+	policySkip: PolicySkipReason | undefined,
 	kind: ReturnType<typeof detectFileKind>,
 	unconfigured = false,
 ): ToolSelectionReason {
 	if (disabled) return "disabled-by-config";
 	if (unconfigured) return "not-configured-for-language";
 	if (selected && lacksConfig) return "no-project-config";
+	if (selected && policySkip) return policySkip;
 	if (selected) return "selected";
 	return kind === undefined ? "no-dispatch-plan" : "not-registered-for-kind";
 }
@@ -995,17 +1002,33 @@ async function fileView(
 	// (`configuredLintForFile` over this query's resolution), so a linter named
 	// unconfigured here is the one the dispatch skips.
 	const configuredLint = configuredLintForFile(resolution, absolute).lint;
+	// A runner that skips through the project's lint policy (`not-preferred`,
+	// `configured-non-biome-linter`) is not selected either, and is named with
+	// the reason its own `run()` returns (#5830). Asked with the same
+	// `configuredLint` its `run()` reads, so an explicit `lint.tools` choice
+	// holds here as it does in the dispatch.
+	const policySkips = getRunnerPolicySkips(absolute, {
+		cwd: workspaceCwd,
+		...(configuredLint !== undefined && { configuredLint }),
+	});
 	const tools: EffectiveToolDecision[] = ids.map((id) => {
 		const denied = disabledRunners.has(id);
 		const unconfigured = isUnconfiguredLinter(configuredLint, id);
 		const lacksConfig = available.has(id) && !wouldRun.has(id);
+		const policySkip = policySkips.get(id);
 		return {
 			id,
-			selected: available.has(id) && !denied && !unconfigured && !lacksConfig,
+			selected:
+				available.has(id) &&
+				!denied &&
+				!unconfigured &&
+				!lacksConfig &&
+				policySkip === undefined,
 			reason: toolReason(
 				available.has(id),
 				denied,
 				lacksConfig,
+				policySkip,
 				kind,
 				unconfigured,
 			),

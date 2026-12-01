@@ -68,6 +68,38 @@ describe("formatterConfigSignature warm-cache cost (#1603)", () => {
 		expect(readdirMock).not.toHaveBeenCalled();
 	});
 
+	// Recurrence (shape 2, #4907 consolidator): the invalidation read a
+	// backslash anywhere in a path as a Windows separator, so a POSIX file named
+	// `sub\stylua.toml` dropped the warm selection as if it were the config.
+	// lane: Unit tests (Linux); on win32 a backslash is a separator for every path.
+	it.skipIf(process.platform === "win32")(
+		"keeps the warm selection when a POSIX file name merely contains a backslash and a config name",
+		async () => {
+			const filePath = path.join(tmpDir, "index.zzznotarealext");
+			await getFormattersForFile(filePath, tmpDir);
+			readdirMock.mockClear();
+
+			invalidateFormatterCacheForPath(path.join(tmpDir, "sub\\stylua.toml"));
+			await getFormattersForFile(filePath, tmpDir);
+			expect(readdirMock).not.toHaveBeenCalled();
+
+			// Positive control through the same seam: a real config path drops it.
+			invalidateFormatterCacheForPath(path.join(tmpDir, "stylua.toml"));
+			await getFormattersForFile(filePath, tmpDir);
+			expect(readdirMock).toHaveBeenCalled();
+		},
+	);
+
+	it("drops the warm selection for a Windows-shaped config path on any host", async () => {
+		const filePath = path.join(tmpDir, "index.zzznotarealext");
+		await getFormattersForFile(filePath, tmpDir);
+		readdirMock.mockClear();
+
+		invalidateFormatterCacheForPath("C:\\proj\\stylua.toml");
+		await getFormattersForFile(filePath, tmpDir);
+		expect(readdirMock).toHaveBeenCalled();
+	});
+
 	it("shares the cold signature walk across concurrent cwd lookups", async () => {
 		const firstFile = path.join(tmpDir, "README.md");
 		const secondFile = path.join(tmpDir, "index.ts");

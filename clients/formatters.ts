@@ -18,6 +18,7 @@ import { basename, extname } from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
 import { createGenerationSource } from "./generation-guard.js";
 import {
+	basenameForShape,
 	normalizeMapKey,
 	realpathOrResolve,
 	walkUpDirs,
@@ -2341,9 +2342,7 @@ const formatterConfigBasenames = new Set(
 
 /** Invalidate selection when the write-result seam reports a config path. */
 export function invalidateFormatterCacheForPath(filePath: string): void {
-	const basename = filePath.includes("\\")
-		? path.win32.basename(filePath)
-		: path.basename(filePath);
+	const basename = basenameForShape(filePath);
 	if (!formatterConfigBasenames.has(basename.toLowerCase())) return;
 	clearFormatterCache();
 }
