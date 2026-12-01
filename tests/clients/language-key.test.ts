@@ -301,6 +301,15 @@ describe("resolveLanguageKey — a versioned shell interpreter (#195 review G2)"
 		expect(key.dialect).toEqual({ dialect: "dash", source: "directive" });
 		expect(key.candidates).toEqual(["dash", "shell"]);
 	});
+
+	it("keeps a shebang that strips to no shell dialect under its own spelling", () => {
+		// `python3` strips to `python`, which is no dialect key, so the `.sh` file
+		// keeps the shebang's spelling (the false arm of the G2 strip).
+		const key = resolveLanguageKey(
+			write("bin/tool.sh", "#!/usr/bin/env python3\necho\n"),
+		);
+		expect(key.dialect).toEqual({ dialect: "python3", source: "shebang" });
+	});
 });
 
 describe("shebang and dialect reads cut at their byte budget (#195 review G3)", () => {
@@ -331,6 +340,21 @@ describe("shebang and dialect reads cut at their byte budget (#195 review G3)", 
 			resolveFileLanguage(write("eof", "#!/usr/bin/env python3"))?.entry.id,
 		).toBe("python");
 	});
+
+	it.each([
+		["#!/usr/bin/env python3\n", "python"],
+		["#!/bin/bash\n", "shell"],
+	])(
+		"keeps the shebang when the cut lands on a later no-space line: %j",
+		(shebang, language) => {
+			// The read ends inside the `z` run. The last line has no space, so its
+			// cut token is empty, and the shebang line must stay. With a line start
+			// of 0, the text is cut at the last space of the whole head. Here that
+			// space sits in the shebang or does not exist, so the interpreter is lost.
+			const file = write("long", `${shebang}${"z".repeat(300)}\n`);
+			expect(resolveFileLanguage(file)?.entry.id).toBe(language);
+		},
+	);
 
 	it("drops a shellcheck directive the 4 KB dialect read cuts", () => {
 		const lead = "#!/bin/bash\n";
