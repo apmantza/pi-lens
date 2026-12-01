@@ -16,13 +16,20 @@
  * `--numstat -z`, `-U0`) with the byte shape git prints for them.
  */
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { lintLocalPrBody } from "../../scripts/check-pr-body.mjs";
+import { loadCoverageMap } from "../../scripts/lib/tla-coverage.mjs";
 import {
 	parseChangedList,
 	renderOutline,
 	run,
 } from "../../scripts/pr-body-sections.mjs";
+
+// The classification runs against the real checked-in map, so the fixtures
+// exercise the map's own rows: clients/installer/index.ts is mapped to
+// file-locks, clients/safe-spawn.ts is unmodelled, index.ts is anchored.
+const REAL_MAP = loadCoverageMap(resolve(import.meta.dirname, "../.."));
 
 interface Fixture {
 	path: string;
@@ -72,13 +79,19 @@ function scaffold(
 	{
 		flags = [] as string[],
 		reads = {} as Record<string, string>,
-	}: { flags?: string[]; reads?: Record<string, string> } = {},
+		readMap = (): unknown => REAL_MAP,
+	}: {
+		flags?: string[];
+		reads?: Record<string, string>;
+		readMap?: () => unknown;
+	} = {},
 ) {
 	let body = "";
 	const errors: string[] = [];
 	const code = run(["--base", "origin/master", ...flags], {
 		git: fakeGit(files),
 		cwd: ROOT,
+		readMap,
 		readFile: (path: string) => {
 			if (!(path in reads)) throw new Error(`no such file: ${path}`);
 			return reads[path];
@@ -170,16 +183,24 @@ const SWEEP_MARKER =
 
 function fillJudgement(body: string, closes: string) {
 	let at = 0;
-	return body
-		.replace(
-			/^<fill: at most three sentences[^\n]*$/m,
-			`The scaffold fills the sections.\n\n${closes}`,
-		)
-		.replace(TEMPLATE_NOTES, "- The generator never decides a judgement line.")
-		.replace(/^### Mutations\n\n<fill:[^\n]*\n\n/m, "")
-		.replace(SWEEP_MARKER, () => SWEEP_FILLED[at++])
-		.replace(/^<fill: name a record literal[^\n]*$/m, OBS_FILLED)
-		.replace(TEMPLATE_TESTS, TESTS_FILLED);
+	return (
+		body
+			.replace(
+				/^<fill: at most three sentences[^\n]*$/m,
+				`The scaffold fills the sections.\n\n${closes}`,
+			)
+			.replace(
+				TEMPLATE_NOTES,
+				"- The generator never decides a judgement line.",
+			)
+			.replace(/^### Mutations\n\n<fill:[^\n]*\n\n/m, "")
+			.replace(SWEEP_MARKER, () => SWEEP_FILLED[at++])
+			.replace(/^<fill: name a record literal[^\n]*$/m, OBS_FILLED)
+			.replace(TEMPLATE_TESTS, TESTS_FILLED)
+			// The scaffold's TLA+ stub, filled the way a fixer fills it: whole-line
+			// replacement with the reason, never a copied marker fragment.
+			.replace(/^TLA\+ unaffected: <fill: file-locks[^\n]*$/m, TLA_LINE)
+	);
 }
 
 // The file list of #5865 (fix(installer): verify the venv's pip before use),
@@ -235,9 +256,9 @@ const RED_5865 = vitestJson([
 	},
 ]);
 
-// What a fixer adds by hand besides the scaffold: the TLA+ declaration the
-// coverage map owes for `clients/installer/index.ts`. It is not a scaffolded
-// section (the lint names the family it wants).
+// The TLA+ declaration the coverage map owes for `clients/installer/index.ts`,
+// in its filled form: the scaffold writes the stub naming file-locks, and the
+// fixer replaces it with this line (#5861 remainder).
 const TLA_LINE =
 	"TLA+ unaffected: file-locks — the change sits in the pip strategy ladder, not the install-lock path the family models.";
 
@@ -246,13 +267,17 @@ describe("a scaffolded body for a real recent PR (#5865) passes the body lint", 
 	const flags = ["--tests", "red.json", "--fold-none"];
 
 	// Recurrence: the issue's acceptance. Summary, Notes, the sweep and the
-	// residuals are judgement; the TLA+ line is hand-written because the lint
-	// names the family it owes. Every other section is the generator's.
+	// residuals are judgement; the TLA+ stub the scaffold writes is filled with
+	// its reason. Every other section is the generator's.
 	it("with only the judgement sections filled by hand", () => {
 		const { code, body, errors } = scaffold(PR_5865, { flags, reads });
 		expect(code).toBe(0);
-		expect(errors).toEqual([]);
-		const filled = `${fillJudgement(body, "Closes #5827")}\n${TLA_LINE}\n`;
+		// index.ts is the anchored row: the scaffold places no hunks, so it
+		// yields this note instead of a line, and the lint does the placement.
+		expect(errors).toEqual([
+			expect.stringContaining("index.ts is an anchored coverage-map row"),
+		]);
+		const filled = fillJudgement(body, "Closes #5827");
 		expect(lint(filled, PR_5865, TITLE_5865).errors).toEqual([]);
 	});
 
@@ -347,6 +372,7 @@ describe("Change outline", () => {
 		run(["--base", "origin/master", "--docs"], {
 			git,
 			cwd: ROOT,
+			readMap: (): unknown => ({ families: [], map: {} }),
 			out: () => {},
 			err: () => {},
 		});
@@ -561,6 +587,7 @@ describe("Tests transcript", () => {
 		run(["--base", "origin/master", "--tests", "green.json"], {
 			git,
 			cwd: ROOT,
+			readMap: (): unknown => ({ families: [], map: {} }),
 			readFile: () => JSON.stringify({ testResults: [] }),
 			out: () => {},
 			err: (text: string) => errors.push(text),
@@ -902,6 +929,160 @@ describe("class sweep and Alignment stubs", () => {
 				lint(open, files, "fix: x (#5861)").errors.length,
 				line,
 			).toBeGreaterThan(0);
+		}
+	});
+});
+
+describe("TLA+ unaffected line", () => {
+	// The real checked-in coverage map decides these: clients/installer/index.ts
+	// is mapped to file-locks (one family, so an unmet row gates),
+	// clients/safe-spawn.ts is unmodelled, index.ts is the anchored row the lint
+	// gates on hunk placement, and formal/file-locks/ holds the family's models.
+	const mapped: Fixture[] = [
+		{ path: "clients/installer/index.ts", lines: ["export const x = 1;"] },
+	];
+
+	// Recurrence (#5861 remainder): a fixer hand-wrote the unaffected line and
+	// could name a family the diff never gates on. An unmapped diff owes none.
+	it("writes no TLA+ line for a diff the map leaves unmapped", () => {
+		const files: Fixture[] = [
+			{ path: "docs/pi-lens-fixer.md", lines: ["text"] },
+			{ path: "scripts/some-tool.mjs", lines: ["if (x) y();"] },
+		];
+		const { code, body, errors } = scaffold(files, { flags: ["--fold-none"] });
+		expect(code).toBe(0);
+		expect(body).toContain("## Change outline");
+		expect(body).not.toContain("TLA+ unaffected");
+		expect(errors.join("\n")).not.toContain("TLA+");
+	});
+
+	it("writes the refused stub naming the family for a mapped file", () => {
+		const { body, errors } = scaffold(mapped, { flags: ["--fold-none"] });
+		expect(body).toMatch(/^TLA\+ unaffected: <fill: file-locks/m);
+		expect(errors).toEqual([]);
+		// The stub is no answer: the lint still demands the line until it is
+		// filled, and its error names the family the scaffold named.
+		expect(lint(body, mapped, "fix: x (#5827)").errors.join("\n")).toContain(
+			"is modelled by formal/file-locks/",
+		);
+	});
+
+	it("passes the lint once the stub's reason is filled", () => {
+		const { body } = scaffold(mapped, { flags: ["--fold-none"] });
+		const filled = fillJudgement(body, "Closes #5827").replace(
+			/^TLA\+ unaffected: <fill: file-locks[^\n]*$/m,
+			TLA_LINE,
+		);
+		expect(filled).toContain(TLA_LINE);
+		expect(lint(filled, mapped, "fix: x (#5827)").errors).toEqual([]);
+	});
+
+	it("writes one stub in a mixed diff, only for the mapped file", () => {
+		const files: Fixture[] = [
+			...mapped,
+			{ path: "docs/pi-lens-fixer.md", lines: ["text"] },
+		];
+		const { body } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body.match(/^TLA\+ unaffected: <fill: file-locks/gm)).toHaveLength(
+			1,
+		);
+	});
+
+	// Two rows with the same family list (read-guard.ts and its branch twin)
+	// owe one declaration, not two identical lines.
+	it("writes one stub when two unmet rows name the same families", () => {
+		const files: Fixture[] = [
+			{ path: "clients/read-guard.ts", lines: ["x"] },
+			{ path: "clients/read-guard-branch.ts", lines: ["x"] },
+		];
+		const { body } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body.match(/^TLA\+ unaffected: <fill: read-guard/gm)).toHaveLength(
+			1,
+		);
+	});
+
+	// The lint's error names list[0]; the stub names the same family, and a
+	// two-family row says any listed family satisfies the gate.
+	it("names each unmet row's own family", () => {
+		const files: Fixture[] = [
+			...mapped,
+			{ path: "clients/read-guard.ts", lines: ["x"] },
+		];
+		const { body } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body).toMatch(/^TLA\+ unaffected: <fill: file-locks[^\n]*$/m);
+		expect(body).toMatch(/^TLA\+ unaffected: <fill: read-guard[^\n]*$/m);
+		expect(body).toContain("read-guard, session-lifecycle");
+	});
+
+	it("writes no line when the diff also moves the family's model", () => {
+		const files: Fixture[] = [
+			...mapped,
+			{ path: "formal/file-locks/Locks.cfg", lines: ["x"] },
+		];
+		const { body } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body).not.toContain("TLA+ unaffected");
+		expect(
+			lint(fillJudgement(body, "Closes #5827"), files, "fix: x (#5827)").errors,
+		).toEqual([]);
+	});
+
+	// The lint prints the same advisory as a ::notice; the scaffold relays it
+	// so the fixer sees the gap without a round of lint fixes.
+	it("notes an unmodelled row instead of writing a line", () => {
+		const files: Fixture[] = [{ path: "clients/safe-spawn.ts", lines: ["x"] }];
+		const { body, errors } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body).not.toContain("TLA+ unaffected");
+		expect(errors.join("\n")).toContain(
+			"TLA+ unmodelled: clients/safe-spawn.ts",
+		);
+	});
+
+	// Fail closed: the anchored row's gate depends on the lifecycle hook the
+	// changed hunk lands in, which the scaffold cannot place. It never claims
+	// unaffected; it says what it yields and leaves the judgement to the lint.
+	it("notes the anchored row instead of claiming unaffected", () => {
+		const files: Fixture[] = [
+			{ path: "index.ts", lines: ["export const x = 1;"] },
+		];
+		const { body, errors } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body).not.toContain("TLA+ unaffected");
+		expect(errors.join("\n")).toContain("anchored coverage-map row");
+		// The lint does place hunks: with no hook fired, the filled body passes.
+		expect(
+			lint(fillJudgement(body, "Closes #5861"), files, "fix: x (#5861)").errors,
+		).toEqual([]);
+	});
+
+	// Fail closed: an unreadable map must never read as a clean classification.
+	it("exits 2 when the coverage map cannot be read", () => {
+		const { code, body, errors } = scaffold(mapped, {
+			flags: ["--fold-none"],
+			readMap: () => {
+				throw new Error("cannot read formal/coverage-map.json: ENOENT");
+			},
+		});
+		expect(code).toBe(2);
+		expect(body).toBe("");
+		expect(errors.join("\n")).toContain("TLA+ coverage map unavailable");
+	});
+
+	// Fail closed: a row the map cannot classify never yields a silent pass.
+	it("exits 2 for a map row it cannot classify", () => {
+		const cases: [unknown, string][] = [
+			["bogus", 'is neither "unmodelled" nor a family list'],
+			[["ghost"], "unknown family ghost"],
+		];
+		for (const [row, message] of cases) {
+			const { code, body, errors } = scaffold(mapped, {
+				flags: ["--fold-none"],
+				readMap: () => ({
+					families: ["file-locks"],
+					map: { "clients/installer/index.ts": row },
+				}),
+			});
+			expect(code, message).toBe(2);
+			expect(body, message).toBe("");
+			expect(errors.join("\n"), message).toContain(message);
 		}
 	});
 });
