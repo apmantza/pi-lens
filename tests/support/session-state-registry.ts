@@ -892,7 +892,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"process-wide: a resolved tool path is a fact about this machine, keyed by tool id",
 		resetName: "resetResolvedPathCache",
 		reason:
-			"Bare cached commands return without a spawnability check, so a PATH change between sessions must clear this positive cache.",
+			"Bare cached commands return without a spawnability check, so a PATH change between sessions must clear this positive cache. The same reset drops `installAttempts` (#5827): `/lens-tools` renders an attempt's reason, which must be this session's.",
 	},
 	{
 		id: "language-profile:topology-derived-cache",

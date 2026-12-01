@@ -2281,9 +2281,15 @@ export function getLastEnsureResolutionSource(
 // Session-lifetime cache: once a tool path is resolved, skip the process-spawn check on subsequent calls.
 const resolvedPathCache = new BoundedLruCache<string, string>(256);
 
-/** Re-arm resolved tool paths when a new session may have changed PATH. */
+/**
+ * Re-arm resolved tool paths when a new session may have changed PATH, and drop
+ * the last install attempts: `getInstallAttempt` answers "in this session", and
+ * `/lens-tools` renders the attempt's reason, so a failure from an earlier
+ * session must not read as the current one (#5827).
+ */
 export function resetResolvedPathCache(): void {
 	resolvedPathCache.clear();
+	installAttempts.clear();
 }
 
 // --- Persistent probe cache ---
@@ -2733,7 +2739,6 @@ export function resetProbeCacheStateForTesting(): number {
 	resetResolvedPathCache();
 	ensureInFlight.clear();
 	installFailureReasons.clear();
-	installAttempts.clear();
 	lastEnsureResolutionSource.clear();
 	lastManagedInstallVersion.clear();
 	lastResolveTransient.clear();
