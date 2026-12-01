@@ -16,6 +16,7 @@ export declare function parseArgs(argv: string[]): {
 	base: string;
 	tests: string[];
 	fold: string | null;
+	foldNone: boolean;
 	docs: boolean;
 };
 export declare function parseChangedList(
@@ -27,10 +28,11 @@ export declare function summarizeRun(json: unknown, root: string): RunSummary;
 export declare function parseFoldCandidates(text: string): FoldCandidate[];
 export declare function buildSections(input: {
 	files: ChangedFile[];
-	addedRuntimeLines: string;
+	added: Map<string, string>;
 	runs: RunSummary[];
 	runNames: string[];
-	fold: FoldCandidate[] | null;
+	fold: FoldCandidate[] | "none" | null;
+	testsStub: string;
 	docs: boolean;
 }): { body: string; notes: string[] };
 export declare function run(

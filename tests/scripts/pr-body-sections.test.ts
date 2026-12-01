@@ -15,6 +15,7 @@
  * The fake answers the three reads the script makes (`--name-status -z`,
  * `--numstat -z`, `-U0`) with the byte shape git prints for them.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { lintLocalPrBody } from "../../scripts/check-pr-body.mjs";
 import {
@@ -116,7 +117,12 @@ function lint(body: string, files: Fixture[], title: string) {
 }
 
 const vitestJson = (
-	runs: { file: string; titles: string[]; passed?: number }[],
+	runs: {
+		file: string;
+		titles: string[];
+		passed?: number;
+		other?: string[];
+	}[],
 ) =>
 	JSON.stringify({
 		testResults: runs.map((entry) => ({
@@ -127,6 +133,10 @@ const vitestJson = (
 				...Array.from({ length: entry.passed ?? 0 }, (_, i) => ({
 					title: `passing ${i}`,
 					status: "passed",
+				})),
+				...(entry.other ?? []).map((status, i) => ({
+					title: `${status} ${i}`,
+					status,
 				})),
 			],
 		})),
@@ -141,6 +151,14 @@ const SWEEP_FILLED = [
 	"Verdict: stays distributed, because folding onto one seam would relocate its callers.",
 	"Alignment: Closed vocabularies",
 ];
+// The template's own Tests paragraph: the line the body lint reads as no
+// content, which is what the scaffold writes when no run was given.
+const TEMPLATE_TESTS =
+	/### Tests\n\n([^\n]+)/.exec(
+		readFileSync(".github/PULL_REQUEST_TEMPLATE.md", "utf8"),
+	)?.[1] ?? "";
+const TESTS_FILLED = "Control: tests/a.test.ts: no test in this fixture.";
+const OBS_FILLED = "none: the diff adds a constant and no failure path.";
 const SWEEP_MARKER =
 	/^(?:Alignment: )?<fill: (?:the defect shape|the command that lists|what the sweep decided|family names)[^\n]*$/gm;
 
@@ -156,7 +174,9 @@ function fillJudgement(body: string, closes: string) {
 			"- The generator never decides a judgement line.",
 		)
 		.replace(/^### Mutations\n\n<fill:[^\n]*\n\n/m, "")
-		.replace(SWEEP_MARKER, () => SWEEP_FILLED[at++]);
+		.replace(SWEEP_MARKER, () => SWEEP_FILLED[at++])
+		.replace(/^<fill: name a record literal[^\n]*$/m, OBS_FILLED)
+		.replace(TEMPLATE_TESTS, TESTS_FILLED);
 }
 
 // The file list of #5865 (fix(installer): verify the venv's pip before use),
@@ -211,7 +231,6 @@ const RED_5865 = vitestJson([
 		passed: 1,
 	},
 ]);
-const NO_CANDIDATES = "";
 
 // What a fixer adds by hand besides the scaffold: the TLA+ declaration the
 // coverage map owes for `clients/installer/index.ts`. It is not a scaffolded
@@ -220,8 +239,8 @@ const TLA_LINE =
 	"TLA+ unaffected: file-locks — the change sits in the pip strategy ladder, not the install-lock path the family models.";
 
 describe("a scaffolded body for a real recent PR (#5865) passes the body lint", () => {
-	const reads = { "red.json": RED_5865, "fold.txt": NO_CANDIDATES };
-	const flags = ["--tests", "red.json", "--fold", "fold.txt"];
+	const reads = { "red.json": RED_5865 };
+	const flags = ["--tests", "red.json", "--fold-none"];
 
 	// Recurrence: the issue's acceptance. Summary, Notes, the sweep and the
 	// residuals are judgement; the TLA+ line is hand-written because the lint
@@ -250,7 +269,7 @@ describe("a scaffolded body for a real recent PR (#5865) passes the body lint", 
 	// body that quotes no red for the two new test files.
 	it("owes the red-first transcript when --tests is not given", () => {
 		const { body } = scaffold(PR_5865, {
-			flags: ["--fold", "fold.txt"],
+			flags: ["--fold-none"],
 			reads,
 		});
 		const errors = lint(
@@ -447,11 +466,105 @@ describe("Tests transcript", () => {
 		);
 	});
 
-	// Recurrence: a Tests section that claims no run at all reads as content to
-	// the lint, so the marker names the flag the fixer must pass.
-	it("leaves a marker when no run file is given", () => {
+	// Recurrence (review of #5869 F4): the `<fill: ...>` marker in Tests counted
+	// as content, so a body that never ran its tests linted clean. The stub is
+	// the template's own paragraph, which the lint reads as no content.
+	it("writes the template paragraph, which the lint refuses, when no run file is given", () => {
 		const { body } = scaffold([testFile]);
-		expect(body).toContain("--reporter=json --outputFile=<file>");
+		expect(body).toContain(`### Tests\n\n${TEMPLATE_TESTS}\n`);
+		const errors = lint(
+			fillJudgement(body, "Closes #5861").replace(TESTS_FILLED, TEMPLATE_TESTS),
+			[testFile],
+			"fix: x (#5861)",
+		).errors.join("\n");
+		expect(errors).toContain('"## Tests"');
+	});
+
+	// Recurrence (review of #5869 F4): an unfilled Mutations stub linted clean
+	// even when the diff added a guard; the lint's row 2 names it. The stub is
+	// only safe because that row refuses it.
+	it("leaves a Mutations stub that the lint refuses once the diff adds a guard", () => {
+		const files: Fixture[] = [
+			{ path: "clients/some-module.ts", lines: ["if (ready) start();"] },
+		];
+		const { body } = scaffold(files, { flags: ["--fold-none"] });
+		expect(body).toContain("### Mutations\n\n<fill:");
+		const filled = fillJudgement(body, "Closes #5861").replace(
+			"### Class sweep",
+			"### Mutations\n\n<fill: one row>\n\n### Class sweep",
+		);
+		expect(lint(filled, files, "fix: x (#5861)").errors.join("\n")).toContain(
+			"needs a Mutation section naming that file",
+		);
+	});
+
+	// Recurrence (review of #5869 F5): skipped and todo tests were not counted,
+	// so a run that skipped the new tests printed as a clean "N passed".
+	it("counts skipped and todo tests in the run line", () => {
+		const { body } = scaffold([testFile], {
+			flags: ["--tests", "red.json"],
+			reads: {
+				"red.json": vitestJson([
+					{
+						file: testFile.path,
+						titles: ["does the thing"],
+						passed: 2,
+						other: ["skipped", "pending", "todo", "todo"],
+					},
+				]),
+			},
+		});
+		expect(body).toContain(
+			"red.json: 1 failed, 2 passed, 2 skipped, 2 todo in 1 file.",
+		);
+	});
+
+	// Recurrence (CodeRabbit on #5869): a title holding a line break and a fence
+	// line broke the red-first fence open, with text outside it.
+	it("collapses a title's line breaks, so one title stays one fence line", () => {
+		const { body } = scaffold([testFile], {
+			flags: ["--tests", "red.json"],
+			reads: {
+				"red.json": vitestJson([
+					{ file: testFile.path, titles: ["first\n```\nsecond\r\nthird"] },
+				]),
+			},
+		});
+		const fence = /```text\n([\s\S]*?)\n```\n/.exec(body)?.[1] ?? "";
+		expect(fence.split("\n")).toEqual([
+			`❯ ${testFile.path} (1 test | 1 failed)`,
+			"× first ``` second third",
+		]);
+	});
+
+	// Recurrence (CodeRabbit on #5869): a content line `++ b/x` of a test file
+	// prints as `+++ b/x`, which the reader took for the next file's header and
+	// credited the file's later declarations to that name.
+	it("reads a content line that looks like a file header as content", () => {
+		const git = ((args: string[]) => {
+			if (args.includes("-U0"))
+				return [
+					`diff --git a/${testFile.path} b/${testFile.path}`,
+					`--- a/${testFile.path}`,
+					`+++ b/${testFile.path}`,
+					"@@ -3,0 +4,2 @@",
+					"+++ b/tests/other.test.ts",
+					'+it("declares", () => {});',
+					"",
+				].join("\n");
+			return fakeGit([testFile])(args);
+		}) as never;
+		const errors: string[] = [];
+		run(["--base", "origin/master", "--tests", "green.json"], {
+			git,
+			cwd: ROOT,
+			readFile: () => JSON.stringify({ testResults: [] }),
+			out: () => {},
+			err: (text: string) => errors.push(text),
+		});
+		expect(errors.join("\n")).toContain(
+			`add test declarations and have no failing run in --tests: ${testFile.path}.`,
+		);
 	});
 
 	it("refuses a file that is not a vitest report", () => {
@@ -519,14 +632,20 @@ describe("Fold check", () => {
 		"#5076 issue same-group pr-body-check",
 		"  #5833 pr same-file scripts/check-pr-body.mjs",
 	].join("\n");
+	const foldErrors = (body: string) =>
+		lint(
+			fillJudgement(body, "Closes #5076\n\nCloses #5833"),
+			files,
+			"docs: x (#5861)",
+		).errors.join("\n");
 
-	it("writes one undecided line per candidate, with its relation", () => {
+	it("writes one undecided line per candidate, with its relation inside the marker", () => {
 		const { body } = scaffold(files, {
 			flags: ["--docs", "--fold", "fold.txt"],
 			reads: { "fold.txt": candidates },
 		});
 		expect(body).toContain(
-			"#5076 <fill: decision and reason> (issue same-group pr-body-check)\n#5833 <fill: decision and reason> (pr same-file scripts/check-pr-body.mjs)",
+			"#5076 <fill: decision and reason (issue same-group pr-body-check)>\n#5833 <fill: decision and reason (pr same-file scripts/check-pr-body.mjs)>",
 		);
 	});
 
@@ -537,30 +656,54 @@ describe("Fold check", () => {
 			flags: ["--docs", "--fold", "fold.txt"],
 			reads: { "fold.txt": candidates },
 		});
-		const open = fillJudgement(body, "Closes #5076\n\nCloses #5833");
-		const errors = lint(open, files, "docs: x (#5861)").errors.join("\n");
-		expect(errors).toContain('"## Fold check" must decide each candidate');
-		const decided = open
-			.replace(
-				"<fill: decision and reason> (issue",
-				"folded: the same seam (issue",
-			)
-			.replace(
-				"<fill: decision and reason> (pr",
-				"not folded: a different file (pr",
-			);
-		expect(
-			lint(decided, files, "docs: x (#5861)").errors.join("\n"),
-		).not.toContain("Fold check");
+		expect(foldErrors(body)).toContain(
+			'"## Fold check" must decide each candidate',
+		);
+		const decided = body
+			.replace(/^#5076 <fill:[^\n]*$/m, "#5076 folded: the same seam")
+			.replace(/^#5833 <fill:[^\n]*$/m, "#5833 not folded: a different file");
+		expect(foldErrors(decided)).not.toContain("Fold check");
 	});
 
-	it("says none for an empty candidate file, and the lint accepts it", () => {
+	// Recurrence (review of #5869 F3): the relation words sat outside the marker,
+	// so replacing only the marker with `not folded` left `(issue same-group x)`
+	// for the lint to count as the reason. A decision word alone must not pass.
+	it("refuses a decision word with no reason of the fixer's own", () => {
 		const { body } = scaffold(files, {
 			flags: ["--docs", "--fold", "fold.txt"],
-			reads: { "fold.txt": "\n" },
+			reads: { "fold.txt": candidates },
 		});
+		const bare = body
+			.replace(/<fill:[^\n]*>/, "not folded")
+			.replace(/<fill:[^\n]*>/, "not folded");
+		expect(foldErrors(bare)).toContain(
+			'"## Fold check" must decide each candidate',
+		);
+	});
+
+	// Recurrence (review of #5869 F2): fold-candidates prints nothing on zero
+	// candidates AND nothing on stdout when its gh read fails, so an empty file
+	// told the generator nothing. It must not read as a search that found none.
+	it("leaves a refused stub for an empty candidate file, never none", () => {
+		for (const text of ["", "\n", "  \n\n"]) {
+			const { code, body } = scaffold(files, {
+				flags: ["--docs", "--fold", "fold.txt"],
+				reads: { "fold.txt": text },
+			});
+			expect(code).toBe(0);
+			expect(body).not.toContain("none: fold-candidates");
+			expect(body).toContain(
+				"### Fold check\n\n<fill: the fold search did not run",
+			);
+			expect(foldErrors(body)).toContain('"## Fold check"');
+		}
+	});
+
+	// An explicit flag is the only way to claim the search ran and found none.
+	it("says none only for --fold-none, and the lint accepts it", () => {
+		const { body } = scaffold(files, { flags: ["--docs", "--fold-none"] });
 		expect(body).toContain(
-			"none: fold-candidates listed no candidate for this change.",
+			"### Fold check\n\nnone: fold-candidates ran and listed no candidate for this change.",
 		);
 		expect(
 			lint(fillJudgement(body, "Closes #5861"), files, "docs: x (#5861)")
@@ -568,18 +711,36 @@ describe("Fold check", () => {
 		).toEqual([]);
 	});
 
-	// Recurrence: "none" is a claim the search ran. Without a candidate file the
-	// script has no such claim to make, so the lint refuses the marker.
-	it("leaves a refused marker when no candidate file is given", () => {
+	it("exits 2 when --fold and --fold-none are both given", () => {
+		const { code, body, errors } = scaffold(files, {
+			flags: ["--docs", "--fold", "fold.txt", "--fold-none"],
+			reads: { "fold.txt": candidates },
+		});
+		expect(code).toBe(2);
+		expect(body).toBe("");
+		expect(errors.join("\n")).toContain("--fold and --fold-none");
+	});
+
+	// Recurrence: a missing --fold file was a raw ENOENT stack, not an exit 2.
+	it("exits 2 with a message for a candidate file it cannot read", () => {
+		const { code, body, errors } = scaffold(files, {
+			flags: ["--docs", "--fold", "missing.txt"],
+		});
+		expect(code).toBe(2);
+		expect(body).toBe("");
+		expect(errors.join("\n")).toContain(
+			"cannot read the --fold file missing.txt",
+		);
+	});
+
+	// Recurrence: without any fold flag the script has no claim to make, so the
+	// lint refuses the marker.
+	it("leaves a refused marker when no fold flag is given", () => {
 		const { body } = scaffold(files, { flags: ["--docs"] });
-		expect(body).toContain("pass the fold-candidates output file as --fold");
-		expect(
-			lint(
-				fillJudgement(body, "Closes #5861"),
-				files,
-				"docs: x (#5861)",
-			).errors.join("\n"),
-		).toContain('"## Fold check"');
+		expect(body).toContain(
+			"### Fold check\n\n<fill: the fold search did not run",
+		);
+		expect(foldErrors(body)).toContain('"## Fold check"');
 	});
 
 	// Fail closed: a line the parser cannot read is never silently dropped.
@@ -597,101 +758,68 @@ describe("Fold check", () => {
 });
 
 describe("Observability", () => {
+	const SENTENCE = "### Observability\n\nNo new failure path; no record added.";
 	const runtimeLine = (line: string): Fixture[] => [
 		{ path: "clients/some-module.ts", lines: [line] },
 	];
 
-	it("writes the no-record sentence for an added line with no failure token", () => {
-		const files = runtimeLine("export const limit = 3;");
-		const { body } = scaffold(files);
-		expect(body).toContain(
-			"### Observability\n\nNo new failure path; no record added.",
-		);
-	});
-
-	// Recurrence: the scaffold must never assert "no failure path" for a diff
-	// the lint reads as one. Each token the lint counts withholds the sentence,
-	// and the lint itself still refuses the sentence on that diff, which pins
-	// that the withholding is needed and not only cautious.
+	// Recurrence (review of #5869 F1): the sentence was written when no added
+	// line held one of eight tokens, and a swallow in another spelling got it
+	// (`.then(() => undefined, ...)`, `.on("error", () => {})`, `??`,
+	// `allSettled`), with the lint passing it. The generator knows nothing about
+	// a runtime diff, so every runtime diff gets the stub, whatever its lines say.
 	it.each([
-		["catch", "try { run(); } catch {}"],
-		["throw", "throw new Error('x');"],
-		["return null", "return null;"],
-		["recordDegradationOnce", "recordDegradationOnce({ kind: 'k' });"],
-	])("withholds the sentence for %s", (_token, line) => {
-		const files = runtimeLine(line);
-		const { body } = scaffold(files);
+		["a swallowing then", "p.then(() => undefined, () => undefined);"],
+		["an empty error listener", 'child.on("error", () => {});'],
+		["a nullish default", 'const name = cfg.name ?? "";'],
+		["allSettled", "await Promise.allSettled(jobs);"],
+		["a plain constant", "export const limit = 3;"],
+		["a catch", "try { run(); } catch {}"],
+		["a throw", "throw new Error('x');"],
+		["a branch", "if (ready) start();"],
+	])("writes the stub for a runtime diff holding %s", (_name, line) => {
+		const { body } = scaffold(runtimeLine(line));
 		expect(body).not.toContain("No new failure path; no record added.");
 		expect(body).toContain("### Observability\n\n<fill: name a record literal");
-		const forced = body.replace(
-			/<fill: name a record literal[^\n]*/,
-			"No new failure path; no record added.",
-		);
+	});
+
+	it("is refused until the fixer answers", () => {
+		const files = runtimeLine("export const limit = 3;");
+		const { body } = scaffold(files);
 		expect(
 			lint(
-				fillJudgement(forced, "Closes #5861"),
+				fillJudgement(body, "Closes #5861").replace(OBS_FILLED, "<fill: x>"),
 				files,
 				"fix: x (#5861)",
 			).errors.join("\n"),
 		).toContain("Observability");
 	});
 
-	it.each([
-		["if", "if (ready) start();"],
-		["else", "} else {"],
-		["switch", "switch (kind) {"],
-		["case", "case 3:"],
-	])(
-		"withholds the sentence for a seam decision branch (%s)",
-		(_name, line) => {
-			const { body } = scaffold(runtimeLine(line));
-			expect(body).toContain("<fill: name a record literal");
-		},
-	);
-
-	// Recurrence: a path git quotes (a double quote or backslash survives
-	// `core.quotePath=false`) never matches its diff header. A runtime file
-	// whose added lines were not read is unknown, and unknown never reads as
-	// "no failure path".
-	it("withholds the sentence when a runtime file's added lines were not read", () => {
-		const git = ((args: string[]) => {
-			if (args.includes("-U0"))
-				return 'diff --git "a/clients/q\\"x.ts" "b/clients/q\\"x.ts"\n+++ "b/clients/q\\"x.ts"\n+throw new Error("x");\n';
-			return fakeGit([{ path: 'clients/q"x.ts' }])(args);
-		}) as never;
-		let body = "";
-		run(["--base", "origin/master"], {
-			git,
-			cwd: ROOT,
-			out: (text: string) => {
-				body += text;
-			},
-			err: () => {},
-		});
+	// Recurrence: a path git quotes never matches its diff header; the stub
+	// holds for any runtime path, read or not.
+	it("writes the stub for a runtime path git quotes", () => {
+		const { body } = scaffold([{ path: 'clients/q"x.ts' }]);
 		expect(body).toContain("<fill: name a record literal");
 	});
 
-	// Recurrence: the lint reads the added lines of a runtime file, and a
-	// deleted file adds none. Its absent diff entry must not read as "unread".
+	// Recurrence: a deleted file adds no line, so no failure path.
 	it("writes the sentence when the only runtime file is deleted", () => {
 		const { body } = scaffold([
 			{ path: "clients/old-module.ts", status: "D", lines: ["x"] },
 			{ path: "scripts/some-tool.mjs", lines: ["x"] },
 		]);
-		expect(body).toContain(
-			"### Observability\n\nNo new failure path; no record added.",
-		);
+		expect(body).toContain(SENTENCE);
 	});
 
-	// Recurrence: the exact sentence is the template's answer for a diff with no
-	// runtime file, whatever else the diff holds.
-	it("writes the sentence for a diff with no runtime file", () => {
-		const { body } = scaffold([
-			{ path: "scripts/some-tool.mjs", lines: ["if (x) y();"] },
-		]);
-		expect(body).toContain(
-			"### Observability\n\nNo new failure path; no record added.",
-		);
+	// The exact sentence is the template's answer for a diff with no runtime
+	// file, whatever else the diff holds.
+	it.each([
+		["a script", { path: "scripts/some-tool.mjs", lines: ["if (x) y();"] }],
+		["a test", { path: "tests/a.test.ts", lines: ["throw new Error('x');"] }],
+		["a doc", { path: "docs/pi-lens-fixer.md", lines: ["text"] }],
+		["a declaration file", { path: "clients/some-module.d.ts", lines: ["x"] }],
+	])("writes the sentence for a diff holding only %s", (_name, file) => {
+		expect(scaffold([file as Fixture]).body).toContain(SENTENCE);
 	});
 });
 
@@ -703,8 +831,7 @@ describe("docs-only defaults", () => {
 
 	it("fills Tests, Class sweep, Alignment and Observability", () => {
 		const { code, body } = scaffold(files, {
-			flags: ["--docs", "--fold", "fold.txt"],
-			reads: { "fold.txt": "" },
+			flags: ["--docs", "--fold-none"],
 		});
 		expect(code).toBe(0);
 		expect(body).toContain(
@@ -729,7 +856,7 @@ describe("docs-only defaults", () => {
 	it("refuses --docs over a diff that holds code", () => {
 		const { code, body, errors } = scaffold(
 			[...files, { path: "clients/some-module.ts" }],
-			{ flags: ["--docs", "--fold", "fold.txt"], reads: { "fold.txt": "" } },
+			{ flags: ["--docs", "--fold-none"] },
 		);
 		expect(code).toBe(2);
 		expect(body).toBe("");
@@ -745,8 +872,7 @@ describe("class sweep and Alignment stubs", () => {
 	it("are refused one by one until filled", () => {
 		const files: Fixture[] = [{ path: "clients/some-module.ts" }];
 		const { body } = scaffold(files, {
-			flags: ["--fold", "fold.txt"],
-			reads: { "fold.txt": "" },
+			flags: ["--fold-none"],
 		});
 		const base = fillJudgement(body, "Closes #5861");
 		expect(lint(base, files, "fix: x (#5861)").errors).toEqual([]);

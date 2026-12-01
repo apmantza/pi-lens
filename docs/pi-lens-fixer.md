@@ -321,15 +321,23 @@ brief misnamed; #5254 read "turn" as a prompt).
 
 ## Handoff
 
-- Scaffold the body first, after the commit (it diffs `<base>...HEAD`):
+- Scaffold the body after the final commit (it diffs `<base>...HEAD`, so a
+  worker with grant `none` has nothing to diff: it writes `PR_BODY.md` by hand
+  from the template, and the orchestrator may scaffold after committing):
   `node scripts/pr-body-sections.mjs --base origin/master --tests <vitest-json>
-  --fold <fold-candidates-output> > PR_BODY.md`, with `--docs` for a docs-only
+  (--fold <file> | --fold-none) > PR_BODY.md`, with `--docs` for a docs-only
   diff. Run the red-first tests with `--reporter=json --outputFile=<file>`.
-  It writes the outline, the test fences, the fold lines and the Observability
-  sentence. You replace every `<fill: ...>` line: Summary, Notes, each fold
-  decision, the sweep lines, Alignment, the mutation rows, residuals, and any
-  `TLA+ unaffected:` line the lint asks for. It never loosens the lint; read its
-  stderr for a failing test file it could not place.
+  Write the fold file as `fold-candidates.py ... > <file> 2>&1` and scaffold
+  only when it exited 0: pass the file as `--fold` when it lists candidates,
+  `--fold-none` when it printed nothing. An empty `--fold` file writes a stub,
+  never `none`. The script writes the outline, the test fences, the fold lines
+  and, for a diff with no runtime file, the Observability sentence. You replace
+  every `<fill: ...>` line: Summary, Notes, each fold decision, the sweep
+  lines, Alignment, the Observability answer for runtime code, the mutation
+  rows, residuals, and any `TLA+ unaffected:` line the lint asks for; with no
+  `--tests` the Tests section holds the template's paragraph, which the lint
+  refuses. It never loosens the lint; read its stderr for a failing test file
+  it could not place.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
   closing keyword, which GitHub ignores in a title, and with counted sentences

@@ -3,7 +3,7 @@
  * scripts/pr-body-sections.mjs (#5861)
  *
  *   node scripts/pr-body-sections.mjs --base <ref> [--tests <vitest-json>]...
- *     [--fold <fold-candidates-output-file>] [--docs]
+ *     [--fold <fold-candidates-output-file> | --fold-none] [--docs]
  *
  * Prints a PR body skeleton in the shape of `.github/PULL_REQUEST_TEMPLATE.md`
  * with every mechanical section filled from what git and the run files know:
@@ -11,24 +11,34 @@
  *   Change outline  the changed-file list of `<ref>...HEAD`, the range
  *                   `check-pr-body.mjs --lint-local` judges
  *   Tests           one red-first fence per failing test file of each
- *                   `vitest --reporter=json` file, and a count line per file
- *   Fold check      one line per candidate of the `--fold` file, or `none:`
- *   Observability   the exact no-record sentence when the added runtime lines
- *                   hold no failure or decision token, else a stub
+ *                   `vitest --reporter=json` file, and a count line per file;
+ *                   the template's own paragraph, which the lint refuses,
+ *                   when no run was given
+ *   Fold check      one line per candidate of the `--fold` file; `none:` only
+ *                   for `--fold-none`, the fixer's statement that the search
+ *                   ran clean (fold-candidates prints nothing for zero
+ *                   candidates, and nothing on stdout when a `gh` read failed,
+ *                   so an empty file proves nothing); a stub otherwise
+ *   Observability   the exact no-record sentence for a diff with no runtime
+ *                   file, else a stub: the generator cannot know that a
+ *                   runtime diff holds no failure path
  *   Class sweep     `none:` and its Alignment line for a `--docs` PR
  *
  * Every judgement stays a `<fill: ...>` marker that the body lint refuses
  * or `pr-create.sh` can grep for: Summary, Notes for the reviewer, each fold
- * decision, the class-sweep shape, search and verdict, the Alignment line and
- * the mutation rows. The linter is the only judge. Nothing here relaxes it.
+ * decision, the class-sweep shape, search and verdict, the Alignment line,
+ * the Observability answer for runtime code and the mutation rows. The linter
+ * is the only judge. Nothing here relaxes it.
  *
  * It fails closed. An unreadable base, an empty diff, a `--docs` run over a
- * code diff and a fold line it cannot parse each exit 2 with a message, never
- * a partial body that reads as complete.
+ * code diff, an unreadable fold file and a fold line it cannot parse each exit
+ * 2 with a message, never a partial body that reads as complete. A line it
+ * writes as a pass is a line it knows to be true; anything else is a stub.
  */
 
 import { readFileSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { classifyChangedFiles } from "./ci-changed-files.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
@@ -50,12 +60,12 @@ const FOOTER =
 // (`isRuntimeObservabilityPath` in check-pr-body.mjs).
 const RUNTIME_PATH =
 	/^(?:index\.ts|(?:clients|tools|mcp)\/(?!.*(?:__tests__\/|\.test\.[^/]+$|\.d\.m?ts$)).+)$/;
-// A superset of the tokens the lint counts as a failure path (`catch`,
-// `recordDegradationOnce`, `throw`, `return null`) and as a seam decision
-// branch (`if (`, `else`, `switch (`, `case`). It reads raw added lines, so a
-// comment or string that holds one withholds the sentence: the safe direction.
-const FAILURE_OR_BRANCH =
-	/\b(?:catch|throw|return\s+null|recordDegradation\w*|if|else|switch|case)\b/;
+// The template the lint reads its placeholder lines from.
+const TEMPLATE_FILE = resolve(
+	dirname(fileURLToPath(import.meta.url)),
+	"..",
+	".github/PULL_REQUEST_TEMPLATE.md",
+);
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 // The lint's row 1 owes a transcript for a new `it(` or `test(` line. This
 // reads the added lines raw, a superset, so only the note may over-report.
@@ -65,14 +75,24 @@ class UsageError extends Error {}
 
 /**
  * @param {string[]} argv
- * @returns {{ base: string, tests: string[], fold: string | null, docs: boolean }}
+ * @returns {{ base: string, tests: string[], fold: string | null, foldNone: boolean, docs: boolean }}
  */
 export function parseArgs(argv) {
-	const options = { base: "", tests: [], fold: null, docs: false };
+	const options = {
+		base: "",
+		tests: [],
+		fold: null,
+		foldNone: false,
+		docs: false,
+	};
 	for (let i = 0; i < argv.length; i += 1) {
 		const flag = argv[i];
 		if (flag === "--docs") {
 			options.docs = true;
+			continue;
+		}
+		if (flag === "--fold-none") {
+			options.foldNone = true;
 			continue;
 		}
 		if (flag !== "--base" && flag !== "--tests" && flag !== "--fold")
@@ -87,8 +107,10 @@ export function parseArgs(argv) {
 	}
 	if (!options.base)
 		throw new UsageError(
-			"usage: pr-body-sections.mjs --base <ref> [--tests <vitest-json>]... [--fold <file>] [--docs]",
+			"usage: pr-body-sections.mjs --base <ref> [--tests <vitest-json>]... [--fold <file> | --fold-none] [--docs]",
 		);
+	if (options.fold && options.foldNone)
+		throw new UsageError("--fold and --fold-none exclude each other");
 	// A leading dash would reach git as an option, not a revision.
 	if (options.base.startsWith("-"))
 		throw new UsageError(`--base is not a revision: ${options.base}`);
@@ -167,10 +189,13 @@ export function renderOutline(files) {
 	return `- ${files.length} files in too many directories to list (${counts(files)})`;
 }
 
-const clip = (text) =>
-	text.length > TITLE_MAX_CHARS
+// One title is one fence line: a line break would end the fence early.
+const clip = (raw) => {
+	const text = raw.replace(/\s+/g, " ").trim();
+	return text.length > TITLE_MAX_CHARS
 		? `${text.slice(0, TITLE_MAX_CHARS - 1)}…`
 		: text;
+};
 
 /**
  * @param {unknown} json one parsed `vitest --reporter=json` file
@@ -184,6 +209,8 @@ export function summarizeRun(json, root) {
 	const failing = [];
 	let failed = 0;
 	let passed = 0;
+	let skipped = 0;
+	let todo = 0;
 	for (const result of results) {
 		const titles = [];
 		for (const assertion of result.assertionResults ?? []) {
@@ -191,6 +218,8 @@ export function summarizeRun(json, root) {
 				failed += 1;
 				titles.push(clip(String(assertion.title)));
 			} else if (assertion.status === "passed") passed += 1;
+			else if (assertion.status === "todo") todo += 1;
+			else skipped += 1;
 		}
 		// A file that failed to load has no assertion; it still names a failure.
 		const unloaded = result.status === "failed" && titles.length === 0;
@@ -207,7 +236,8 @@ export function summarizeRun(json, root) {
 	}
 	const files = results.length;
 	return {
-		summary: `${failed} failed, ${passed} passed in ${files} file${files === 1 ? "" : "s"}`,
+		// A skipped or todo test ran nothing: it is named, never read as a pass.
+		summary: `${failed} failed, ${passed} passed${skipped ? `, ${skipped} skipped` : ""}${todo ? `, ${todo} todo` : ""} in ${files} file${files === 1 ? "" : "s"}`,
 		failing,
 	};
 }
@@ -257,22 +287,31 @@ export function parseFoldCandidates(text) {
 	return candidates;
 }
 
-// The decision stays a marker with no decision word, so an unfilled line is
-// refused by the body lint and by `pr-create.sh`'s fold gate alike.
-function renderFold(candidates) {
-	if (candidates === null)
-		return "<fill: pass the fold-candidates output file as --fold, then decide each candidate>";
-	if (!candidates.length)
-		return "none: fold-candidates listed no candidate for this change.";
-	return candidates
+// The decision and the relation both stay inside one marker with no decision
+// word, so an unfilled line is refused by the body lint and by `pr-create.sh`'s
+// fold gate alike, and a bare `not folded` has no generated words left to
+// count as its reason. `none:` is written only for `--fold-none`: an empty
+// candidate file is also what a failed `gh` read leaves on stdout.
+function renderFold(fold) {
+	if (fold === "none")
+		return "none: fold-candidates ran and listed no candidate for this change.";
+	if (!fold?.length)
+		return "<fill: the fold search did not run (no --fold output, or an empty file); run fold-candidates.py with 2>&1, then pass its output as --fold, or --fold-none after an rc 0 run that printed nothing>";
+	return fold
 		.map(
 			({ number, relation }) =>
-				`#${number} <fill: decision and reason> (${relation})`,
+				`#${number} <fill: decision and reason (${relation})>`,
 		)
 		.join("\n");
 }
 
-/** The added lines per path of `git diff -U0` over the named paths. */
+const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+/**
+ * The added lines per path of `git diff -U0` over the named paths. A hunk
+ * header says how many lines follow it, so a content line that prints as
+ * `+++ b/x` is read as content and never as the next file's header.
+ */
 function addedLines(read, range, paths) {
 	const added = new Map();
 	if (!paths.length) return added;
@@ -288,30 +327,54 @@ function addedLines(read, range, paths) {
 		...paths,
 	]);
 	let current = null;
+	let oldLeft = 0;
+	let newLeft = 0;
 	for (const line of diff.split("\n")) {
-		if (line.startsWith("+++ ")) {
-			current = line.startsWith("+++ b/") ? line.slice(6) : null;
-			if (current) added.set(current, "");
-		} else if (current && line.startsWith("+"))
-			added.set(current, `${added.get(current)}${line.slice(1)}\n`);
+		if (oldLeft > 0 && line.startsWith("-")) oldLeft -= 1;
+		else if (newLeft > 0 && line.startsWith("+")) {
+			newLeft -= 1;
+			if (current)
+				added.set(current, `${added.get(current)}${line.slice(1)}\n`);
+		} else if (!line.startsWith("\\")) {
+			oldLeft = 0;
+			newLeft = 0;
+			const hunk = HUNK_HEADER.exec(line);
+			if (hunk) {
+				oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+				newLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+			} else if (line.startsWith("+++ ")) {
+				current = line.startsWith("+++ b/") ? line.slice(6) : null;
+				if (current) added.set(current, "");
+			}
+		}
 	}
 	return added;
 }
 
-// A runtime file whose added lines were not read (a quoted path, an empty add)
-// is unknown, and unknown withholds the sentence.
-function renderObservability(files, added) {
-	const runtime = files.filter(
+// The sentence says no line of the diff is a failure path. The generator knows
+// that of a diff with no runtime file and of nothing else: a swallow has more
+// spellings than any list holds (`.then(() => undefined, ...)`, an empty
+// `.on("error", ...)`, `??`, `allSettled`), so a runtime diff gets the stub.
+function renderObservability(files) {
+	const runtime = files.some(
 		({ path, status }) => status !== "deleted" && RUNTIME_PATH.test(path),
 	);
-	const known = runtime.every(({ path }) => added.has(path));
-	if (
-		runtime.length === 0 ||
-		(known &&
-			!runtime.some(({ path }) => FAILURE_OR_BRANCH.test(added.get(path))))
-	)
-		return NO_RECORD;
-	return '<fill: name a record literal this diff adds, "covered by existing record <kind> at <file>:<line>", or "none: <reason>">';
+	return runtime
+		? '<fill: name a record literal this diff adds, "covered by existing record <kind> at <file>:<line>", or "none: <reason>">'
+		: NO_RECORD;
+}
+
+// The paragraph under `### Tests` in the template, the line the lint reads as
+// a placeholder. Read from the file the lint reads, so the two cannot drift.
+function templateTestsParagraph() {
+	const match = /^### Tests\r?\n\r?\n([^\r\n]+)/m.exec(
+		readFileSync(TEMPLATE_FILE, "utf8"),
+	);
+	if (!match)
+		throw new UsageError(
+			"cannot read the Tests paragraph of .github/PULL_REQUEST_TEMPLATE.md",
+		);
+	return match[1];
 }
 
 /**
@@ -322,12 +385,21 @@ function renderObservability(files, added) {
  *   added: Map<string, string>,
  *   runs: ReturnType<typeof summarizeRun>[],
  *   runNames: string[],
- *   fold: ReturnType<typeof parseFoldCandidates> | null,
+ *   fold: ReturnType<typeof parseFoldCandidates> | "none" | null,
+ *   testsStub: string,
  *   docs: boolean,
  * }} input
  * @returns {{ body: string, notes: string[] }}
  */
-export function buildSections({ files, added, runs, runNames, fold, docs }) {
+export function buildSections({
+	files,
+	added,
+	runs,
+	runNames,
+	fold,
+	testsStub,
+	docs,
+}) {
 	const notes = [];
 	const out = [
 		"## Summary\n\n<fill: at most three sentences, then Closes #N or Refs #N with what remains>",
@@ -341,9 +413,9 @@ export function buildSections({ files, added, runs, runNames, fold, docs }) {
 			`Docs only: ${files.length} file${files.length === 1 ? "" : "s"} changed, no test file among them.`,
 		);
 	} else if (!runs.length) {
-		tests.push(
-			"<fill: run the tests with --reporter=json --outputFile=<file> and pass the file as --tests>",
-		);
+		// The template's own paragraph: the lint reads it as no content, which a
+		// `<fill: ...>` marker is not (it counts as the section's one line).
+		tests.push(testsStub);
 	} else {
 		const failing = runs.flatMap((run) => run.failing);
 		const { fences, omitted } = renderTranscripts(failing);
@@ -381,7 +453,7 @@ export function buildSections({ files, added, runs, runNames, fold, docs }) {
 					"Alignment: <fill: family names from docs/alignment-families.md, or none: and a reason of 12 or more characters>",
 				].join("\n\n"),
 	);
-	out.push(`### Observability\n\n${renderObservability(files, added)}`);
+	out.push(`### Observability\n\n${renderObservability(files)}`);
 	out.push(`### Fold check\n\n${renderFold(fold)}`);
 	out.push(FOOTER);
 	return { body: `${out.join("\n\n")}\n`, notes };
@@ -438,9 +510,7 @@ export function run(argv, io = {}) {
 			range,
 			files
 				.filter(
-					(file) =>
-						file.status !== "deleted" &&
-						(RUNTIME_PATH.test(file.path) || TEST_FILE.test(file.path)),
+					(file) => file.status !== "deleted" && TEST_FILE.test(file.path),
 				)
 				.map((file) => file.path),
 		);
@@ -455,15 +525,25 @@ export function run(argv, io = {}) {
 			}
 			return summarizeRun(json, cwd);
 		});
-		const fold = options.fold
-			? parseFoldCandidates(readFile(options.fold))
-			: null;
+		let fold = options.foldNone ? "none" : null;
+		if (options.fold) {
+			let text;
+			try {
+				text = readFile(options.fold);
+			} catch (error) {
+				throw new UsageError(
+					`cannot read the --fold file ${options.fold}: ${error instanceof Error ? error.message : error}`,
+				);
+			}
+			fold = parseFoldCandidates(text);
+		}
 		const { body, notes } = buildSections({
 			files,
 			added,
 			runs,
 			runNames: options.tests.map((path) => path.split(/[\\/]/).pop()),
 			fold,
+			testsStub: options.docs || runs.length ? "" : templateTestsParagraph(),
 			docs: options.docs,
 		});
 		out(body);
