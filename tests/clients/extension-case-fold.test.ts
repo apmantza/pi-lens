@@ -141,4 +141,29 @@ describe("an upper-case source extension is the same language as its lower-case 
 		expect(lower?.runner).toBe("pytest");
 		expect(upper?.runner).toBe("pytest");
 	});
+
+	// Recurrence: CodeRabbit on #5868 (PRRT_kwDORt8rec6988LZ). Rust keeps its
+	// inline tests in the source, so the same-directory candidate probed the
+	// pattern's `.rs` spelling: `lib.RS` looked for `lib.rs`, found nothing
+	// alone, and returned the lower-case twin when one sat beside it.
+	it("finds an upper-case Rust source as its own inline test", () => {
+		createTempFile(env.tmpDir, "src/lib.RS", "fn main() {}\n");
+		const found = new TestRunnerClient().findTestFile(
+			path.join(env.tmpDir, "src", "lib.RS"),
+			env.tmpDir,
+			"cargo",
+		);
+		expect(found && path.basename(found.testFile)).toBe("lib.RS");
+	});
+
+	it("does not pick the lower-case Rust twin of an upper-case source", () => {
+		createTempFile(env.tmpDir, "src/lib.RS", "fn main() {}\n");
+		createTempFile(env.tmpDir, "src/lib.rs", "fn main() {}\n");
+		const found = new TestRunnerClient().findTestFile(
+			path.join(env.tmpDir, "src", "lib.RS"),
+			env.tmpDir,
+			"cargo",
+		);
+		expect(found && path.basename(found.testFile)).toBe("lib.RS");
+	});
 });

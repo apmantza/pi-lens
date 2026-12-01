@@ -1631,8 +1631,15 @@ export class TestRunnerClient {
 			} else {
 				// Exact pattern match (jest/vitest style)
 				const testFilename = basename + testExt;
+				// A testExt equal to the pattern's own ext (Rust: the tests live in
+				// the source) names the source itself, so the same-directory probe
+				// spells it as the file does (`lib.RS`, never the `lib.rs` twin).
+				const sameDirFilename =
+					testExt === patterns.ext
+						? path.basename(sourceFilePath)
+						: testFilename;
 				const searchPaths = [
-					path.join(dir, testFilename), // same directory
+					path.join(dir, sameDirFilename), // same directory
 					path.join(dir, "__tests__", testFilename), // __tests__ subdirectory
 					...(relDir
 						? [
