@@ -757,6 +757,35 @@ describe("languages.<id>.lint — effective_config", () => {
 		expect(eslint?.decidedBy?.tier).toBe("global");
 	});
 
+	// Recurrence (#5838 r4 F7): the exclusion was credited from the LSP
+	// loader's resolution, which still merges a legacy `pi-lens.json` that the
+	// dispatch drops beside a canonical `.pi-lens.json`.
+	it("credits an excluded linter to the file the dispatch read, never an ignored legacy file", async () => {
+		writeGlobal({ languages: { typescript: { lint: { tools: ["eslint"] } } } });
+		fs.writeFileSync(
+			path.join(fx.projectDir, "pi-lens.json"),
+			JSON.stringify({
+				languages: { typescript: { lint: { tools: ["oxlint"] } } },
+			}),
+		);
+		writeProject({});
+		const file = writeFile("a.ts", "export {};\n");
+		const view = (await effectiveConfig({
+			cwd: fx.projectDir,
+			homeDir: fx.home,
+			redact: true,
+			file,
+		})) as EffectiveConfigView;
+		const oxlint = (view.file as EffectiveFileView).tools.find(
+			(tool) => tool.id === "oxlint",
+		);
+		expect(oxlint?.reason).toBe("not-configured-for-language");
+		expect(oxlint?.decidedBy).toMatchObject({
+			key: "/languages/typescript/lint/tools",
+			tier: "global",
+		});
+	});
+
 	// docs/languages.md "What counts as the project choosing": a lint area
 	// names the tool and the file that shows it; a format area names the tool
 	// only (#195 review F5, a stated residual).
@@ -901,7 +930,12 @@ describe("languages.<id> apply — a project's own tool config (#5840)", () => {
 		detekt: ["A.kt", "detekt.yml"],
 		ktlint: ["A.kt", "build.gradle.kts"],
 	};
-	/** Runners whose tool has no config file or marker a project could carry. */
+	/**
+	 * Runners whose config pi-lens does not read as the project's choice. Some
+	 * have no config file at all; others have one pi-lens does not detect, such
+	 * as swiftlint's `.swiftlint.yml` and hadolint's `.hadolint.yaml` (#5838 r4
+	 * F3, an accepted residual named in docs/languages.md).
+	 */
 	const NO_PROJECT_CONFIG = new Set([
 		"actionlint",
 		"htmlhint",

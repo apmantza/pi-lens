@@ -18,6 +18,7 @@ import type { ProjectConventions } from "./project-conventions.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
 import { reportPiLensConfigRecords } from "./config-resolve.js";
 import {
+	finalizeRecords,
 	type MigrationRecord,
 	migrationSubject,
 } from "./config-core/records.js";
@@ -1988,6 +1989,26 @@ export function projectLintChoice(filePath: string): ProjectChoice | undefined {
 	return undefined;
 }
 
+/**
+ * The fixer a project chose for itself (#5840): its linter's config, as
+ * {@link projectLintChoice} finds it, or for Kotlin a ktfmt setup, which no
+ * lint runner reads (#5838 r4 F10). Ranked as the default autofix policy
+ * ranks them: a ktlint config, then ktfmt, then the other linters.
+ */
+export function projectAutofixChoice(
+	filePath: string,
+): ProjectChoice | undefined {
+	const lint = projectLintChoice(filePath);
+	if (lint?.tool === "ktlint") return lint;
+	const ext = path.extname(filePath).toLowerCase();
+	if (
+		(ext === ".kt" || ext === ".kts") &&
+		hasKtfmtConfig(dirname(resolve(filePath)))
+	)
+		return { tool: "ktfmt" };
+	return lint;
+}
+
 /** Lint runner id -> its fixer, for autofix that follows `lint.tools`. */
 const LINT_RUNNER_FIXERS: ReadonlyMap<string, AutofixToolName> = new Map([
 	["eslint", "eslint"],
@@ -2044,7 +2065,10 @@ function configuredAutofixTools(
 			...(decidedBy?.tier ? { tier: decidedBy.tier } : {}),
 		});
 	});
-	if (records.length > 0) reportPiLensConfigRecords(records);
+	// Bounded like every other config record (#5838 r4 F5): one record per
+	// listed name is unbounded.
+	if (records.length > 0)
+		reportPiLensConfigRecords(finalizeRecords(records, records.at(-1)));
 	return tools;
 }
 
@@ -2073,7 +2097,9 @@ export function getAutofixPolicyForFile(
 		chosen.from === "lint"
 			? match.match.policy.lint
 			: match.match.policy.autofix;
-	if (yieldsToProject(deciding, () => projectLintChoice(filePath))) return base;
+	const projectChoice =
+		chosen.from === "lint" ? projectLintChoice : projectAutofixChoice;
+	if (yieldsToProject(deciding, () => projectChoice(filePath))) return base;
 	const tools = configuredAutofixTools(chosen, match);
 	const toolNames = [...(base?.toolNames ?? [])];
 	for (const tool of tools) if (!toolNames.includes(tool)) toolNames.push(tool);

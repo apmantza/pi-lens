@@ -151,14 +151,25 @@ export type ResolvedFormatterCommand =
  */
 export type FormatterSelectionOutcome = "hit" | "miss";
 
+/** How a formatter's {@link FormatterInfo.detect} is asked. */
+export interface FormatterDetectOptions {
+	/** The operator named this formatter: skip the project-config check. */
+	readonly named?: boolean;
+}
+
 export interface FormatterInfo {
 	name: string;
 	command: string[]; // Command with $FILE placeholder — used as fallback
 	extensions: string[];
 	/** Basenames (lowercase) this formatter applies to regardless of extension. */
 	filenames?: readonly string[];
-	/** Detect if this formatter should be used for a project */
-	detect(cwd: string): Promise<boolean>;
+	/**
+	 * Detect if this formatter should be used for a project. With `named`, the
+	 * operator named this formatter (`languages.<id>.format`), so a check for
+	 * the project's own config file is skipped and only whether it can run is
+	 * asked (#5838 r4 F8).
+	 */
+	detect(cwd: string, options?: FormatterDetectOptions): Promise<boolean>;
 	/**
 	 * Optionally resolve the full command at runtime (venv, vendor/bin, bundle exec).
 	 * Return null to fall back to the static `command` field.
@@ -399,13 +410,14 @@ interface CandidateOutcome {
 async function detectCandidate(
 	formatter: FormatterInfo,
 	cwd: string,
+	options?: FormatterDetectOptions,
 ): Promise<{ detected: boolean; error?: unknown; outcome: CandidateOutcome }> {
 	const probed = new Set<string>();
 	let detected = false;
 	let error: unknown;
 	try {
 		detected = await probedCommandsStorage.run(probed, () =>
-			formatter.detect(cwd),
+			formatter.detect(cwd, options),
 		);
 	} catch (err) {
 		// A `detect()` that threw still probed whatever it probed first, and those
@@ -768,11 +780,12 @@ function managedToolDetect(
 	configDetect?: (cwd: string) => boolean | Promise<boolean>,
 	nativeDetect?: (cwd: string) => boolean | Promise<boolean>,
 ): NonNullable<FormatterInfo["detect"]> {
-	return async (cwd) => {
+	return async (cwd, options) => {
 		const available =
 			(nativeDetect && (await nativeDetect(cwd))) ||
 			Boolean(await getToolPath(toolId));
-		return available && (configDetect ? await configDetect(cwd) : true);
+		if (!available || options?.named || !configDetect) return available;
+		return configDetect(cwd);
 	};
 }
 
@@ -1334,9 +1347,9 @@ export const ocamlformatFormatter: FormatterInfo = {
 	name: "ocamlformat",
 	command: ["ocamlformat", "-i", "$FILE"],
 	extensions: [".ml", ".mli"],
-	async detect(cwd: string) {
+	async detect(cwd: string, options?: FormatterDetectOptions) {
 		const hasBinary = (await which("ocamlformat")) !== null;
-		if (!hasBinary) return false;
+		if (!hasBinary || options?.named) return hasBinary;
 		const configs = [".ocamlformat"];
 		const found = await findUp(configs, cwd);
 		return found.length > 0;
@@ -1347,9 +1360,9 @@ export const clangFormatFormatter: FormatterInfo = {
 	name: "clang-format",
 	command: ["clang-format", "-i", "$FILE"],
 	extensions: [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".ino"],
-	async detect(cwd: string) {
+	async detect(cwd: string, options?: FormatterDetectOptions) {
 		const hasBinary = (await which("clang-format")) !== null;
-		if (!hasBinary) return false;
+		if (!hasBinary || options?.named) return hasBinary;
 		const configs = [".clang-format", "_clang-format"];
 		const found = await findUp(configs, cwd);
 		return found.length > 0;
@@ -1430,8 +1443,8 @@ export const rubocopFormatter: FormatterInfo = {
 			return ["bundle", "exec", "rubocop", "-a", "--no-color", filePath];
 		return null;
 	},
-	async detect(cwd: string) {
-		if (!hasToolConfig("rubocop", cwd)) return false;
+	async detect(cwd: string, options?: FormatterDetectOptions) {
+		if (!options?.named && !hasToolConfig("rubocop", cwd)) return false;
 		// Never installed unasked: `gem install` writes the user's gem root
 		// (#5410 D9). An absent rubocop is "not installed".
 		return (await which("rubocop")) !== null;
@@ -1451,8 +1464,8 @@ export const standardrbFormatter: FormatterInfo = {
 			return ["bundle", "exec", "standardrb", "--fix", filePath];
 		return null;
 	},
-	async detect(cwd: string) {
-		if (!hasToolConfig("standardrb", cwd)) return false;
+	async detect(cwd: string, options?: FormatterDetectOptions) {
+		if (!options?.named && !hasToolConfig("standardrb", cwd)) return false;
 		return (await which("standardrb")) !== null;
 	},
 };
@@ -1461,11 +1474,11 @@ export const gleamFormatter: FormatterInfo = {
 	name: "gleam",
 	command: ["gleam", "format", "$FILE"],
 	extensions: [".gleam"],
-	async detect(cwd: string) {
+	async detect(cwd: string, options?: FormatterDetectOptions) {
 		// Present if gleam.toml exists (any Gleam project)
-		const found = await findUp(["gleam.toml"], cwd);
-		if (found.length > 0) return (await which("gleam")) !== null;
-		return false;
+		if (!options?.named && (await findUp(["gleam.toml"], cwd)).length === 0)
+			return false;
+		return (await which("gleam")) !== null;
 	},
 };
 
@@ -2008,9 +2021,10 @@ async function configuredFormatters(
 }
 
 /**
- * Whether a configured formatter can run: auto-installed, or detected. The
- * caller's one `await` covers the detection, so this seam adds none of its
- * own to the hook path (`hook-await-bounds` pins the module's count).
+ * Whether a configured formatter can run: auto-installed, or detected as
+ * named, which skips the project-config check (#5838 r4 F8). The caller's
+ * one `await` covers the detection, so this seam adds none of its own to the
+ * hook path (`hook-await-bounds` pins the module's count).
  */
 function formatterAvailable(
 	formatter: FormatterInfo,
@@ -2018,7 +2032,7 @@ function formatterAvailable(
 ): Promise<boolean> {
 	if (shouldAutoInstallTool(formatter.name)) return Promise.resolve(true);
 	// A detection that threw is not this formatter being available.
-	return detectCandidate(formatter, cwd).then(
+	return detectCandidate(formatter, cwd, { named: true }).then(
 		(candidate) => candidate.detected && !("error" in candidate),
 	);
 }

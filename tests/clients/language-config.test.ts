@@ -7,7 +7,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { MAX_MIGRATION_RECORDS } from "../../clients/config-core/records.js";
 import { loadLSPConfig } from "../../clients/lsp/config.js";
 import { languagePolicyForFilePath } from "../../clients/language-policy-for-file.js";
 import { resolvePiLensConfig } from "../../clients/config-resolve.js";
@@ -83,6 +84,31 @@ describe("languages.<id>.files — a project reached through a symlink (#195 rev
 		fs.symlinkSync(fx.projectDir, link, "dir");
 		expect(governingKey(path.join(link, "scripts", "run"))).toBe("bash");
 	});
+
+	// Recurrence (#5838 r4 F9): a global pattern's base was `$HOME` as
+	// spelled, so with `$HOME` a link the real spelling of a file (what
+	// `process.cwd()` reports) matched no rooted global pattern.
+	it.skipIf(process.platform === "win32")(
+		"matches a global pattern for a file spelled by its real path when $HOME is a link",
+		() => {
+			// Beside the temp home, not inside it: a link inside would make the
+			// alias spelling a path under the real home.
+			const alias = `${fx.home}-link`;
+			fs.symlinkSync(fx.home, alias, "dir");
+			try {
+				vi.stubEnv("HOME", alias);
+				fx.writeGlobal({ languages: { zsh: { files: ["proj/fns/*"] } } });
+				fx.writeFile("fns/prompt", "echo\n");
+				const real = path.join(fs.realpathSync(fx.projectDir), "fns", "prompt");
+				expect(governingKey(real)).toBe("zsh");
+				expect(governingKey(path.join(alias, "proj", "fns", "prompt"))).toBe(
+					"zsh",
+				);
+			} finally {
+				fs.unlinkSync(alias);
+			}
+		},
+	);
 });
 
 describe("languages — names that Object.prototype also has (#195 review B2)", () => {
@@ -195,5 +221,21 @@ describe("languages — records name the file that holds the mistake (#195 revie
 		);
 		expect(notices).toHaveLength(1);
 		expect(notices[0]).not.toMatch(/invalid global config/i);
+	});
+
+	// Recurrence (#5838 r4 F5): the language records skipped the bound every
+	// other config record obeys, so 100 unknown fields printed 100 notices.
+	it("bounds a flood of language warnings like every other config record", async () => {
+		const body = Object.fromEntries(
+			Array.from({ length: 100 }, (_, index) => [`bogus${index}`, 1]),
+		);
+		fx.writeProject({ languages: { python: body } });
+		await loadLSPConfig(fx.projectDir, fx.home);
+		expect(fx.notified.length).toBeLessThanOrEqual(MAX_MIGRATION_RECORDS);
+		expect(
+			fx.notified.some((m) =>
+				m.includes("further config notices were suppressed"),
+			),
+		).toBe(true);
 	});
 });

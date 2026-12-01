@@ -288,7 +288,9 @@ yet. The `lsp` and
   normally handles. For example, shfmt normally handles only `.sh` and
   `.bash`, and `format` can apply it to zsh files too.
 - pi-lens does not look for formatter config files, and does not use its own
-  default, for those files.
+  default, for those files. A named formatter such as rubocop or clang-format
+  runs without its config file. Two formatters still need theirs: `black`
+  and `oxfmt`.
 - If the formatter is not installed, pi-lens does not format those files. It
   does not switch to another formatter.
 - A `format` entry with neither field keeps the automatic choice.
@@ -409,15 +411,22 @@ What counts as the project choosing:
 | `lsp` | `deno.json` or `deno.jsonc` (TypeScript and JavaScript), or `pyrightconfig.json` or `[tool.pyright]` in `pyproject.toml` (Python) |
 | `lint` | A config for a linter pi-lens would use on that file, such as `eslint.config.js`, `.oxlintrc.json`, `biome.json`, or `[tool.ruff]` |
 | `format` | A config for a formatter pi-lens would use on that file, such as `.prettierrc`, `biome.json`, or `.clang-format` |
-| `autofix` | The same as `lint` |
+| `autofix` | The same as `lint`, or a ktfmt setup such as Spotless `ktfmt()` (Kotlin) |
 
 pi-lens looks for these files from the edited file's folder up to your
 home folder, the same way it finds them for its usual choice. Other project
 files, such as `go.mod` or `package.json` without a tool config, do not
-count. `effective_config` lists each area that stepped aside under
-`yieldsTo`, with the tool the project chose. It adds the file that shows the
-choice for a `lint` or `lsp` area. A `format` area names the tool only, and so
-does a ktlint chosen through Gradle.
+count. Neither does the config of a linter pi-lens does not read as a
+choice, such as `.swiftlint.yml` or `.hadolint.yaml`: a global `lint`
+choice applies in those projects. `effective_config` lists each area that
+stepped aside under `yieldsTo`, with the tool the project chose. It adds the
+file that shows the choice for a `lint` or `lsp` area. A `format` area names
+the tool only, and so do a ktlint chosen through Gradle and a ktfmt setup.
+
+An `lsp` server with `"always"` starts even where the project chose another
+server. A TypeScript server set this way in a Deno project takes the files
+that Deno would otherwise serve. `effective_config` lists the project's choice under
+`overrides`, with the file that shows it.
 
 ## Checking what applies to a file
 

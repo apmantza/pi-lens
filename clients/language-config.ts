@@ -356,7 +356,7 @@ function unknownFieldRecords(
 }
 
 /** Each domain's tool-choice field: the one `apply` governs. */
-const TOOL_CHOICE_FIELD: Readonly<Record<LanguageDomain, string>> = {
+export const TOOL_CHOICE_FIELD: Readonly<Record<LanguageDomain, string>> = {
 	lsp: "server",
 	lint: "tools",
 	format: "formatter",
@@ -414,7 +414,9 @@ function filesBaseOf(
 	key: string,
 ): string | undefined {
 	const provenance = resolution.provenance.get(languagePointer(key, "files"));
-	if (provenance?.tier === "global") return os.homedir();
+	// Canonical, as the resolver records a project file (#5838 r4 F9): with
+	// `$HOME` a link, the real spelling of a file would otherwise miss it.
+	if (provenance?.tier === "global") return realpathOrResolve(os.homedir());
 	return provenance?.file === undefined ? undefined : dirname(provenance.file);
 }
 
