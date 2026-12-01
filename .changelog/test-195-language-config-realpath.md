@@ -3,4 +3,4 @@ section: Fixed
 audience: internal
 ---
 
-- `tests/clients/language-config.test.ts` compares the dropped-key record's file by its real path, so the test passes on macOS, where the temp directory sits under the `/tmp` -> `/private/tmp` link. (refs #195)
+- `tests/clients/language-config.test.ts` and `tests/clients/language-profile.test.ts` compare the paths the resolvers record by their real path, so they pass under a symlinked temp directory, as on macOS (`/tmp` -> `/private/tmp`). (refs #195)
