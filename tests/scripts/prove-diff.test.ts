@@ -1357,6 +1357,8 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	it.each([
 		["{}", {}],
 		["[]", []],
+		// Non-empty, so only the array check refuses it, not the empty one.
+		["[1]", [1]],
 		["5", 5],
 		["true", true],
 	])(
