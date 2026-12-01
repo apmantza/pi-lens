@@ -205,11 +205,13 @@ describe.skipIf(SKIP_REASON !== "")(
 			expect(await missing(file("seed"))).toBe(0);
 			const importer = write("sync-roster.test", importing("sync-roster"));
 			expect(await missing(importer)).toBe(1);
+			// The miss is on the client before the module exists, so the wait
+			// cannot race the server's republication after the creation.
+			await published(importer);
 
 			// pi's write path: the module is synced as soon as it is on disk.
 			const created = write("sync-roster", MODULE);
 			expect(await missing(created)).toBe(0);
-			await published(importer);
 
 			expect(await missing(importer)).toBe(0);
 			expect(await refreshedFiles()).toEqual([normalizeMapKey(created)]);
