@@ -9,9 +9,16 @@
  * (#5408 aligned only the `requiresConfig` half; oxlint, biome-check-json and
  * ktlint were left).
  *
- * Every double-free: real config files on disk, the real runners' `run()`,
- * the real `effectiveConfig`. A skip returns before any spawn, so no process
- * boundary is faked.
+ * The monorepo cells name a second recurrence: each runner resolves the
+ * directory its policy asks from the file (oxlint's `packageDir`, biome's and
+ * ktlint's `resolveToolCwd`), and the view's predicate must resolve it the
+ * same way. Asking at the workspace root instead flips the verdict in a
+ * nested package, so the nested cells below red under that drift.
+ *
+ * Every double-free: real config files on disk, the real runners' `run()`
+ * over the production `createDispatchContext` (whose `cwd` is the language
+ * root, not the workspace), the real `effectiveConfig`. A skip returns before
+ * any spawn, so no process boundary is faked.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -26,7 +33,8 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
-import { makeRunnerCtx } from "../support/runner-ctx.js";
+import { createDispatchContext } from "../../clients/dispatch/dispatcher.js";
+import { FactStore } from "../../clients/dispatch/fact-store.js";
 import { useConfigPath } from "../support/global-config.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -50,7 +58,6 @@ interface Fixture {
 	/** Project files, relative to the project directory. */
 	readonly files: Readonly<Record<string, string>>;
 	readonly file: string;
-	readonly kind: string;
 }
 
 async function withProject<T>(
@@ -110,22 +117,90 @@ async function runnerSkip(
 		};
 	};
 	return mod.default.run(
-		makeRunnerCtx(path.join(projectDir, fixture.file), projectDir, {
-			kind: fixture.kind,
-		} as never) as never,
+		createDispatchContext(
+			path.join(projectDir, fixture.file),
+			projectDir,
+			{ getFlag: () => undefined } as never,
+			new FactStore(),
+		) as never,
 	);
 }
 
 const ESLINT_PROJECT: Fixture = {
 	files: { "eslint.config.js": "export default [];\n" },
 	file: "a.ts",
-	kind: "jsts",
 };
 const KTFMT_PROJECT: Fixture = {
 	files: { "build.gradle.kts": 'plugins { id("com.ktfmt.gradle") }\n' },
 	file: "A.kt",
-	kind: "kotlin",
 };
+
+// Nested layouts: the file sits in a package whose policy differs from the
+// workspace root's. Expected verdicts are stated by hand from the lint policy
+// (a package-level config decides for that package), never read off run().
+const NESTED = "packages/a/src/x.ts";
+const PKG = { "packages/a/package.json": "{}" } as const;
+const ESLINT = "export default [];\n";
+const NESTED_CELLS = [
+	{
+		name: "root oxlint, package eslint",
+		files: {
+			".oxlintrc.json": "{}",
+			...PKG,
+			"packages/a/eslint.config.js": ESLINT,
+		},
+		file: NESTED,
+		runner: "oxlint",
+		reason: "not-preferred",
+	},
+	{
+		name: "root eslint, package oxlint (eslint wins, inherited)",
+		files: {
+			"eslint.config.js": ESLINT,
+			...PKG,
+			"packages/a/.oxlintrc.json": "{}",
+		},
+		file: NESTED,
+		runner: "oxlint",
+		reason: "not-preferred",
+	},
+	{
+		name: "root eslint, package biome",
+		files: {
+			"eslint.config.js": ESLINT,
+			...PKG,
+			"packages/a/biome.json": "{}",
+		},
+		file: NESTED,
+		runner: "biome-check-json",
+		reason: undefined,
+	},
+	{
+		name: "root biome, package eslint (biome config inherited)",
+		files: {
+			"biome.json": "{}",
+			...PKG,
+			"packages/a/eslint.config.js": ESLINT,
+		},
+		file: NESTED,
+		runner: "biome-check-json",
+		reason: undefined,
+	},
+	{
+		name: "root plain, nested ktfmt module",
+		files: {
+			"settings.gradle.kts": "",
+			"mod/build.gradle.kts": 'plugins { id("com.ktfmt.gradle") }\n',
+		},
+		file: "mod/src/A.kt",
+		runner: "ktlint",
+		reason: "not-preferred",
+	},
+] as const satisfies readonly (Fixture & {
+	name: string;
+	runner: string;
+	reason: string | undefined;
+})[];
 
 describe("a policy skip is reported by the view as the runner's own (#5830)", () => {
 	it.each([
@@ -147,9 +222,9 @@ describe("a policy skip is reported by the view as the runner's own (#5830)", ()
 	);
 
 	it.each([
-		["oxlint", { files: {}, file: "a.ts", kind: "jsts" }],
-		["biome-check-json", { files: {}, file: "a.ts", kind: "jsts" }],
-		["ktlint", { files: {}, file: "A.kt", kind: "kotlin" }],
+		["oxlint", { files: {}, file: "a.ts" }],
+		["biome-check-json", { files: {}, file: "a.ts" }],
+		["ktlint", { files: {}, file: "A.kt" }],
 	] as const)(
 		"%s stays selected when the policy prefers it",
 		async (name, fixture) => {
@@ -165,4 +240,23 @@ describe("a policy skip is reported by the view as the runner's own (#5830)", ()
 			expect(toolOf(view, "eslint")?.selected).toBe(true);
 		});
 	});
+
+	it.each(NESTED_CELLS.map((cell) => [cell.name, cell] as const))(
+		"nested package, %s: the view asks the package dispatch asks",
+		async (_name, cell) => {
+			await withProject(cell, async (projectDir, view) => {
+				const entry = toolOf(view, cell.runner);
+				if (cell.reason === undefined) {
+					expect(entry?.selected).toBe(true);
+					expect(entry?.reason).toBe("selected");
+					return;
+				}
+				const ran = await runnerSkip(cell.runner, projectDir, cell);
+				expect(ran.status).toBe("skipped");
+				expect(ran.skipReason).toBe(cell.reason);
+				expect(entry?.selected).toBe(false);
+				expect(entry?.reason).toBe(cell.reason);
+			});
+		},
+	);
 });
