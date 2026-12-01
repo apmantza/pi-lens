@@ -19,7 +19,7 @@ const scenario = JSON.parse(readFileSync(join(cwd, "scenario.json"), "utf8"));
 const probe = (entry) =>
 	appendFileSync(
 		process.env.PROBE_LOG,
-		`${JSON.stringify({ cwd, pid: process.pid, home: process.env.PI_LENS_HOME, tmp: process.env.TMPDIR, ...entry })}\n`,
+		`${JSON.stringify({ cwd, pid: process.pid, home: process.env.PI_LENS_HOME, data: process.env.PILENS_DATA_DIR, tmp: process.env.TMPDIR, ...entry })}\n`,
 	);
 
 if (args.includes("--build")) {

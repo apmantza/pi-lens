@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	caveatsOf,
 	classifyChanges,
 	decideExit,
 	isTestFile,
@@ -71,6 +72,8 @@ const BASE: Record<string, string> = {
 		'\tfs.mkdirSync("reports/mutation", { recursive: true });',
 		"\tconst meta = { ...spec.report.piLensMutationDiff, base: arg('--base'), headSha: arg('--head-sha') };",
 		'\tfs.writeFileSync("reports/mutation/mutation.json", JSON.stringify({ ...spec.report, piLensMutationDiff: meta }));',
+		"\t// Outside the tree, so a test can see the report existed before a kill.",
+		'\tif (spec.hangMs) fs.writeFileSync(process.env.PROVE_MARKER, "report written");',
 		"}",
 		"// A driver that outlives the backstop, after its results are on disk.",
 		"if (spec.hangMs) await new Promise((r) => setTimeout(r, spec.hangMs));",
@@ -119,6 +122,23 @@ const T = {
 	skippedAtHead: [
 		"tests/skipped.test.ts",
 		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit.skipIf(existsSync("src/added.mjs"))("runs only without the added module", () => { expect(1).toBe(2); });\n',
+	],
+	// Red on the reverted tree only if the revert really restored the source the
+	// PR deletes (#5870 R4: a `restored` row with no file behind it).
+	gone: [
+		"tests/gone.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit("sees the deleted source gone", () => { expect(existsSync("src/gone.mjs")).toBe(false); });\n',
+	],
+	// The skipped case of `skippedAtHead`, beside a case that passes everywhere:
+	// HEAD passes a case, but never the one the reverted tree failed.
+	skippedBesidePass: [
+		"tests/skipped.test.ts",
+		'import { existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit.skipIf(existsSync("src/added.mjs"))("runs only without the added module", () => { expect(1).toBe(2); });\nit("passes everywhere", () => { expect(1).toBe(1); });\n',
+	],
+	// Records the data directory the proof child sees.
+	dataDir: [
+		"tests/data-dir.test.ts",
+		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records its data dir", () => { writeFileSync(process.env.PROVE_MARKER!, process.env.PILENS_DATA_DIR ?? ""); });\n',
 	],
 	// Writes its pid, optionally signals the tool under test (PROVE_DIFF_PID is
 	// its pid: see `run`), then waits PROVE_HANG_MS. The tool's own kill is what
@@ -477,11 +497,109 @@ describe("prove-diff exit decision", () => {
 	});
 });
 
+describe("prove-diff closes `clean` only from conclusive states (#5870 r5)", () => {
+	// Recurrence: three review rounds each found one more driver field (the range
+	// sample, the file cap, the test cap) that a per-field caveat had not named,
+	// so the closing line said `clean` over work the run skipped.
+	const real = JSON.parse(fs.readFileSync(REAL_MUTATION_REPORT, "utf8"));
+	const closing = (meta: Record<string, unknown>, status = 0) => {
+		const report = structuredClone(real);
+		Object.assign(report.piLensMutationDiff, meta);
+		return caveatsOf({ mutate: summarizeMutation(status, report) });
+	};
+	const selection = real.piLensMutationDiff.testSelection;
+
+	it("a real driver report names only fields it knows, all conclusive: `clean`", () => {
+		expect(closing({})).toEqual([]);
+		// The conclusive value of every extent field, spelled out.
+		expect(
+			closing({
+				filesSkippedOverCap: [],
+				filesUncovered: [],
+				filesNoSourceMap: [],
+				testsExcluded: [],
+				rangesSampled: false,
+				shardCount: 1,
+				dryRunTimeout: null,
+				testSelection: { ...selection, dropped: 0, overBudget: 0 },
+			}),
+		).toEqual([]);
+	});
+
+	it.each([
+		[
+			{ filesSkippedOverCap: ["a.ts", "b.ts"] },
+			"mutate 2 file(s) over the file cap",
+		],
+		[{ filesUncovered: ["a.ts"] }, "mutate 1 file(s) with no covering test"],
+		[{ filesNoSourceMap: ["a.ts"] }, "mutate 1 file(s) with no source map"],
+		[
+			{ testsExcluded: [{ file: "tests/a.test.ts", reason: "spawns" }] },
+			"mutate 1 test file(s) excluded",
+		],
+		[
+			{ testSelection: { ...selection, dropped: 2 } },
+			"mutate 2 test(s) dropped by the test cap",
+		],
+		[
+			{ testSelection: { ...selection, overBudget: 3 } },
+			"mutate 3 test(s) dropped by the runtime cap",
+		],
+		[{ shardIndex: 1, shardCount: 2 }, "mutate shard 2 of 2"],
+		[
+			{ rangesSampled: true, rangesEvaluated: 1, rangesTotal: 22 },
+			"mutate sampled 1 of 22 ranges",
+		],
+		[{ dryRunTimeout: { minutes: 5 } }, "mutate the dry run timed out"],
+		// Fail closed: a field or a value this reader does not know is a limit.
+		[{ futureCap: 3 }, "mutate unrecognized report field futureCap"],
+		[{ constructor: 3 }, "mutate unrecognized report field constructor"],
+		[{ rangesSampled: "yes" }, "mutate unrecognized rangesSampled value"],
+		[
+			{ filesSkippedOverCap: "a.ts" },
+			"mutate unrecognized filesSkippedOverCap value",
+		],
+		[
+			{ testSelection: { dropped: "2" } },
+			"mutate unrecognized testSelection value",
+		],
+	])("%j closes `not clean: %s`", (meta, caveat) => {
+		expect(closing(meta)).toEqual([caveat]);
+	});
+
+	it("a limit is named beside a non-ok status too", () => {
+		expect(
+			closing(
+				{
+					partial: { reason: "budget", evaluated: 1 },
+					rangesSampled: true,
+					rangesEvaluated: 1,
+					rangesTotal: 22,
+				},
+				1,
+			),
+		).toEqual(["mutate partial", "mutate sampled 1 of 22 ranges"]);
+	});
+
+	it("a revert status other than `ok` is never `clean`, whatever its name", () => {
+		expect(caveatsOf({ revert: { status: "ok", tests: [] } })).toEqual([]);
+		expect(caveatsOf({ revert: { status: "no_tests", tests: [] } })).toEqual([
+			"revert no_tests",
+		]);
+		expect(caveatsOf({ revert: { status: "skipped", tests: [] } })).toEqual([
+			"revert skipped",
+		]);
+	});
+});
+
 // -- the CLI, on fixture repos -------------------------------------------------
 
 describe("prove-diff revert half on a fixture repo", () => {
 	it("`failed`: a new test red on the reverted source exits 0; sources are restored or removed, helpers stay", () => {
-		const repo = makeRepo({ tests: [T.failed], drop: ["src/gone.mjs"] });
+		const repo = makeRepo({
+			tests: [T.failed, T.gone],
+			drop: ["src/gone.mjs"],
+		});
 		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("prove-diff: exit 0 (clean)");
@@ -494,6 +612,12 @@ describe("prove-diff revert half on a fixture repo", () => {
 				failed: 1,
 				passed: 1,
 				failedNames: ["returns the new value"],
+			}),
+			// The deleted source is back in the reverted tree, not only reported so.
+			expect.objectContaining({
+				file: "tests/gone.test.ts",
+				verdict: "failed",
+				failedNames: ["sees the deleted source gone"],
 			}),
 		]);
 		expect(report.revert.reverts).toEqual(
@@ -602,6 +726,25 @@ describe("prove-diff revert half on a fixture repo", () => {
 		expectCleanedUp(repo);
 	});
 
+	it("a changed path is restored literally, never as a pathspec glob (#5870 R5)", () => {
+		// Recurrence: `[t]ests/support/helper.mjs` reached `git checkout` as a glob,
+		// matched tests/support/helper.mjs too, and reverted a helper that stays
+		// at HEAD, so a test the diff never proved read `failed`.
+		const glob = "[t]ests/support/helper.mjs";
+		const repo = makeRepo(
+			{ tests: [T.helper], extra: { [glob]: "head\n" } },
+			{ [glob]: "base\n" },
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(readReport(repo).revert.reverts).toContainEqual({
+			path: glob,
+			action: "restored",
+		});
+		expect(verdicts(repo)).toEqual({ "tests/helper.test.ts": "still_passes" });
+		expect(result.status).toBe(2);
+		expectCleanedUp(repo);
+	});
+
 	it("no changed test file is `no_tests`, exit 0, and no tree is cut", () => {
 		const repo = makeRepo({});
 		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
@@ -701,6 +844,56 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 		);
 	});
 
+	it("HEAD confirms per case: an unrelated case passing at HEAD does not confirm a skipped one (#5870 R3)", () => {
+		const repo = makeRepo({ tests: [T.skippedBesidePass] });
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(verdicts(repo)).toEqual({ "tests/skipped.test.ts": "red_at_head" });
+		expect(readReport(repo).revert.tests[0].detail).toContain(
+			"runs only without the added module",
+		);
+		expect(result.status).toBe(2);
+		expectCleanedUp(repo);
+	});
+
+	// A global teardown that misbehaves only at HEAD (the added module exists
+	// there), after vitest wrote its JSON report.
+	const teardownAtHead = {
+		"vitest.config.mjs":
+			'export default { test: { globalSetup: ["./teardown.mjs"] } };\n',
+		"teardown.mjs":
+			'import { existsSync } from "node:fs";\nexport default () => async () => {\n\tif (!existsSync("src/added.mjs")) return;\n\tif (process.env.PROVE_TEARDOWN === "throw") throw new Error("teardown threw at HEAD");\n\tif (process.env.PROVE_TEARDOWN === "hang") await new Promise(() => setInterval(() => {}, 1000));\n};\n',
+	};
+
+	it("a HEAD control that wrote its report and then timed out is a tool failure, not a green control (#5870 R1)", () => {
+		const repo = makeRepo({ tests: [T.failed] }, teardownAtHead);
+		const result = run(
+			repo,
+			["--base", "HEAD~1", "--revert-only", "--test-timeout-minutes", "0.1"],
+			{ PROVE_TEARDOWN: "hang" },
+		);
+		expect(readReport(repo).revert).toMatchObject({
+			status: "tool_failure",
+			reason: expect.stringContaining("HEAD control: vitest timed out"),
+		});
+		expect(result.status).toBe(1);
+		expectCleanedUp(repo);
+	}, 60_000);
+
+	it("a HEAD control whose rows all passed but whose vitest exited 1 is a tool failure (#5870 R2)", () => {
+		const repo = makeRepo({ tests: [T.failed] }, teardownAtHead);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			PROVE_TEARDOWN: "throw",
+		});
+		expect(readReport(repo).revert).toMatchObject({
+			status: "tool_failure",
+			reason: expect.stringContaining(
+				"HEAD control: vitest exited 1 with no failing file",
+			),
+		});
+		expect(result.status).toBe(1);
+		expectCleanedUp(repo);
+	});
+
 	it("no `failed` file means no HEAD tree is cut", () => {
 		const repo = makeRepo({ tests: [T.still] });
 		run(repo, ["--base", "HEAD~1", "--revert-only"]);
@@ -720,6 +913,50 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 		expect(dirty.stderr).toContain("commit them first");
 		expect(fs.existsSync(repo.out)).toBe(false);
 		expectCleanedUp(repo);
+	});
+
+	it("a refused `git worktree add` is a tool failure: the archive tree has no merge-base history (#5870 T1)", () => {
+		const repo = makeRepo({ tests: [T.failed] });
+		// A file where Git keeps its linked worktrees: every `worktree add` fails.
+		fs.writeFileSync(path.join(repo.root, ".git", "worktrees"), "");
+		const result = run(repo, ["--base", "HEAD~1"]);
+		expect(result.stderr).toContain(
+			"prove-diff: git worktree add was refused; the proof needs a linked worktree",
+		);
+		expect(result.status).toBe(1);
+		expect(scratch(repo)).toEqual([]);
+	});
+
+	it("an ambient PILENS_DATA_DIR never reaches a proof child (#5870 T3)", () => {
+		const repo = makeRepo({ tests: [T.dataDir] });
+		const ambient = path.join(path.dirname(repo.marker), "ambient-data");
+		run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			PILENS_DATA_DIR: ambient,
+		});
+		const seen = fs.readFileSync(repo.marker, "utf8");
+		expect(seen).not.toBe(ambient);
+		expect(seen).toContain("pi-lens-prove-diff-");
+		expect(fs.existsSync(ambient)).toBe(false);
+	});
+
+	it("a minute value past Node's longest timer is refused at parse (#5870 T8)", () => {
+		const repo = makeRepo({ tests: [T.failed] });
+		const testTimeout = run(repo, ["--test-timeout-minutes", "36000"]);
+		expect(testTimeout.stderr).toContain(
+			"prove-diff: --test-timeout-minutes must be at most 35791 minutes",
+		);
+		expect(testTimeout.status).toBe(1);
+		const mutate = run(repo, [
+			"--budget-minutes",
+			"35000",
+			"--mutate-slack-minutes",
+			"1000",
+		]);
+		expect(mutate.stderr).toContain(
+			"prove-diff: --budget-minutes plus --mutate-slack-minutes must be at most 35791 minutes",
+		);
+		expect(mutate.status).toBe(1);
+		expect(cleanupLines(repo)).toEqual([]);
 	});
 
 	it("a file vitest reports nothing for is exit 1, and the cut tree is still removed", () => {
@@ -788,6 +1025,81 @@ describe("prove-diff interruption and timeout", () => {
 		},
 		60_000,
 	);
+
+	it("SIGINT while waiting for the shared slot ends the wait: no tree, no build (#5870 T4)", async () => {
+		// Recurrence: the runner swallowed the signal while the slot was busy, so
+		// the tool kept waiting and then built a tree nobody wanted.
+		const repo = makeRepo({ tests: [T.failed] });
+		fs.mkdirSync(repo.ambientHome, { recursive: true });
+		// The exclusive suite lock, held by this live test process.
+		fs.writeFileSync(
+			path.join(repo.ambientHome, "test-suite.lock"),
+			JSON.stringify({
+				pid: process.pid,
+				startedIso: new Date().toISOString(),
+			}),
+		);
+		const child = spawn(
+			process.execPath,
+			[CLI, "--base", "HEAD~1", "--revert-only"],
+			{ cwd: repo.root, env: childEnv(repo) },
+		);
+		cleanups.push(() => child.kill("SIGKILL"));
+		let stderr = "";
+		await new Promise<void>((waiting) => {
+			child.stderr.on("data", (chunk) => {
+				stderr += chunk;
+				if (stderr.includes("waiting for a shared test-suite slot")) waiting();
+			});
+		});
+		child.kill("SIGINT");
+		// Ends on the exit, or on a real-clock deadline far past any slot poll.
+		const ended = await new Promise<string>((settle) => {
+			const deadline = setTimeout(() => settle("still running"), 15_000);
+			child.once("exit", (status, signal) => {
+				clearTimeout(deadline);
+				settle(`exit ${status ?? signal}`);
+			});
+		});
+		expect(ended).toMatch(/^exit (130|SIGINT)$/);
+		expect(cleanupLines(repo)).toEqual([]);
+		expect(worktrees(repo)).toBe(1);
+		expect(scratch(repo)).toEqual([]);
+	}, 60_000);
+
+	it("an interrupted build's SIGTERM-proof grandchild is killed before the tool exits (#5870 T6)", () => {
+		// The build forks a grandchild that ignores SIGTERM and holds no pipe of
+		// the tool's, then interrupts the tool. The group leader dies on SIGTERM;
+		// only the SIGKILL escalation ends the grandchild.
+		const repo = makeRepo(
+			{ tests: [T.failed] },
+			{
+				"build.mjs": [
+					'import { spawn } from "node:child_process";',
+					'import { existsSync, readFileSync } from "node:fs";',
+					"if (process.env.PROVE_BUILD_ORPHAN) {",
+					'\tspawn("sh", ["-c", \'trap "" TERM; echo $$ > "$PROVE_MARKER"; exec sleep 60\'], { stdio: "ignore" });',
+					"\tconst wait = setInterval(() => {",
+					'\t\tif (!existsSync(process.env.PROVE_MARKER) || !readFileSync(process.env.PROVE_MARKER, "utf8").trim()) return;',
+					"\t\tclearInterval(wait);",
+					'\t\tprocess.kill(Number(process.env.PROVE_DIFF_PID), "SIGINT");',
+					"\t\tsetInterval(() => {}, 1000);",
+					"\t}, 20);",
+					"}",
+				].join("\n"),
+			},
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			PROVE_BUILD_ORPHAN: "1",
+		});
+		const orphan = hangPid(repo);
+		cleanups.push(() => {
+			if (alive(orphan)) process.kill(orphan, "SIGKILL");
+		});
+		expect(result.status).toBe(130);
+		expect(alive(orphan)).toBe(false);
+		expectCleanedUp(repo);
+	}, 60_000);
 
 	it("a SIGKILLed run leaves a tree the next run reaps, unlinking first", () => {
 		const repo = makeRepo({ tests: [T.hang] });
@@ -975,6 +1287,55 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		);
 	});
 
+	it("M1: a changed file the file cap skipped is named, kept in the JSON, and never `clean` (#5870)", () => {
+		const repo = makeRepo(
+			driver({
+				report: report([mutant("Killed", 3)], {
+					filesSkippedOverCap: ["src/big.ts"],
+				}),
+			}),
+		);
+		const result = run(repo, [
+			"--base",
+			"HEAD~1",
+			"--mutate-only",
+			"--max-files",
+			"1",
+		]);
+		expect(result.status).toBe(0);
+		expect(readReport(repo).mutate).toMatchObject({
+			status: "ok",
+			limits: [{ label: "1 file(s) over the file cap", items: ["src/big.ts"] }],
+		});
+		expect(result.stdout).toContain(
+			"  1 file(s) over the file cap: src/big.ts",
+		);
+		expect(result.stdout).toContain(
+			"prove-diff: exit 0 (not clean: mutate 1 file(s) over the file cap)",
+		);
+	});
+
+	it("M3: a partial run that sampled names its sample on the mutate line too (#5870)", () => {
+		const repo = makeRepo(
+			driver({
+				exit: 1,
+				report: report([mutant("Survived", 7)], {
+					partial: { reason: "budget ran out", evaluated: 1, total: 9 },
+					rangesTotal: 22,
+					rangesEvaluated: 1,
+					rangesSampled: true,
+				}),
+			}),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(result.stdout).toContain(
+			"mutate: partial (budget ran out), score 50.00, 1 survivor(s) (sampled 1 of 22 ranges)",
+		);
+		expect(result.stdout).toContain(
+			"prove-diff: exit 0 (not clean: mutate partial, mutate sampled 1 of 22 ranges)",
+		);
+	});
+
 	it("F4: a driver killed at the backstop is a tool failure naming the cause, even with a partial report on disk", () => {
 		// Recurrence: e2601cd2f dropped the branch as dead; a killed driver that had
 		// left a `partial` report then read `partial` and exited 0.
@@ -997,6 +1358,8 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			"0.05",
 		]);
 		expect(result.status).toBe(1);
+		// The partial report was on disk before the backstop fired (#5870 M4).
+		expect(fs.readFileSync(repo.marker, "utf8")).toBe("report written");
 		expect(readReport(repo).mutate).toMatchObject({
 			status: "tool_failure",
 			reason: "the mutation driver outlived its budget and was killed",
@@ -1078,4 +1441,49 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(readReport(silent).mutate.status).toBe("tool_failure");
 		expectCleanedUp(silent);
 	});
+});
+
+describe("scratch-worktree removal never lets Git see the install link (#5870 T7)", () => {
+	// Recurrence (#3173): a forced remove over a still-present node_modules link
+	// can follow it into the shared install. An unlink that fails for any reason
+	// but a missing link must stop the removal before Git runs.
+	it.skipIf(process.getuid?.() === 0)(
+		"an unlink refused with EACCES is thrown, and Git never runs over the link",
+		() => {
+			const repo = makeRepo({});
+			const tree = path.join(path.dirname(repo.marker), "tree");
+			git(repo.root, "worktree", "add", "--detach", tree, "HEAD");
+			fs.symlinkSync(
+				path.resolve("node_modules"),
+				path.join(tree, "node_modules"),
+			);
+			fs.chmodSync(tree, 0o555);
+			// Before the fixture's own cleanup, which cannot delete a read-only tree.
+			cleanups.unshift(() => {
+				fs.chmodSync(tree, 0o755);
+				fs.rmSync(path.join(tree, "node_modules"), { force: true });
+				git(repo.root, "worktree", "remove", "--force", tree);
+			});
+			const lib = path.resolve("scripts/lib/scratch-worktree.mjs");
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"-e",
+					`import { removeWorktree } from ${JSON.stringify(lib)};\ntry { removeWorktree(${JSON.stringify(repo.root)}, ${JSON.stringify(tree)}, "probe"); } catch (error) { console.error("threw " + error.code + " " + error.path); process.exit(3); }`,
+				],
+				{ cwd: repo.root, encoding: "utf8", env: childEnv(repo) },
+			);
+			expect(result.stderr).toContain(
+				`threw EACCES ${path.join(tree, "node_modules")}`,
+			);
+			expect(result.stderr).not.toContain(
+				"node_modules still present at remove",
+			);
+			expect(result.status).toBe(3);
+			expect(fs.existsSync(path.resolve("node_modules/.bin/vitest"))).toBe(
+				true,
+			);
+		},
+	);
 });

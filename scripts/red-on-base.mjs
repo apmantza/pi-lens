@@ -183,6 +183,26 @@ export async function main(argv = process.argv.slice(2)) {
 	}
 	const { files, base, repeat, testCommand } = args;
 
+	// #3853: the whole red-on-base run (every comparison and repeat run, plus
+	// the two builds) takes ONE shared test-suite slot. Several agents may run
+	// targeted suites concurrently, but none may overlap a full-suite run. The
+	// slot is acquired once here, not per spawn, so there is no recursive
+	// acquisition; `PI_LENS_TEST_NO_LOCK=1` (the same bypass with-test-lock
+	// honors) skips it when the caller already holds one. The wait comes before
+	// anything needs cleaning up and before the runner owns SIGINT, so a signal
+	// while the slot is busy ends the tool at once (#5870 T4).
+	let lock = null;
+	if (process.env.PI_LENS_TEST_NO_LOCK !== "1") {
+		try {
+			lock = await acquireSharedSlot({
+				log: (message) => console.error(`red-on-base: ${message}`),
+			});
+		} catch (error) {
+			console.error(`red-on-base: ${error.message}`);
+			return EXIT.INCONCLUSIVE;
+		}
+	}
+
 	reapStaleRuns(cwd, RUN_PREFIX, "base", "red-on-base");
 	const runRoot = realpathSync(claimScratchDir(SCRATCH_DIR_ROOT, RUN_PREFIX));
 	const worktree = join(runRoot, "base");
@@ -196,6 +216,8 @@ export async function main(argv = process.argv.slice(2)) {
 		...process.env,
 		TMPDIR: tmp,
 		...scratchHomeEnv(homes[side]),
+		// The caller's project data stays out of both sides (#5870 T3).
+		PILENS_DATA_DIR: join(homes[side], ".pilens-data"),
 		PI_LENS_TEST_MAX_WORKERS: "6",
 	});
 
@@ -239,19 +261,7 @@ export async function main(argv = process.argv.slice(2)) {
 		};
 	}
 
-	// #3853: the whole red-on-base run (every comparison and repeat run, plus
-	// the two builds) takes ONE shared test-suite slot. Several agents may run
-	// targeted suites concurrently, but none may overlap a full-suite run. The
-	// slot is acquired once here, not per spawn, so there is no recursive
-	// acquisition; `PI_LENS_TEST_NO_LOCK=1` (the same bypass with-test-lock
-	// honors) skips it when the caller already holds one.
-	let lock = null;
 	try {
-		if (process.env.PI_LENS_TEST_NO_LOCK !== "1") {
-			lock = await acquireSharedSlot({
-				log: (message) => console.error(`red-on-base: ${message}`),
-			});
-		}
 		console.log(`HEAD ${headSha}`);
 		console.log(`BASE ${base} ${baseSha}`);
 

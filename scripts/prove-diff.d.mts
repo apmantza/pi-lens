@@ -12,6 +12,8 @@ export type Survivor = {
 	original: string | null;
 	replacement: string | null;
 };
+/** What a mutate run left out: a sample, a cap, an unrecognized field. */
+export type Limit = { label: string; items?: string[] };
 export function isTestFile(path: string): boolean;
 export function parseNameStatus(
 	text: string,
@@ -43,10 +45,15 @@ export function survivorsOf(report: {
 export function summarizeMutation(
 	driverStatus: number | null,
 	report: Record<string, unknown> | undefined,
-): { status: string; reason?: string; survivors: Survivor[] };
+): {
+	status: string;
+	reason?: string;
+	limits?: Limit[];
+	survivors: Survivor[];
+};
 export function caveatsOf(report: {
 	revert?: { status: string; tests?: { accepted?: string }[] };
-	mutate?: { status: string };
+	mutate?: { status: string; limits?: Limit[] };
 }): string[];
 export function applyControl<
 	Revert extends { tests: { file: string; verdict: string }[] },

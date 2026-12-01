@@ -31,8 +31,10 @@ export function removeWorktree(cwd, worktree, tool) {
 	const nodeModules = join(worktree, "node_modules");
 	try {
 		if (lstatSync(nodeModules).isSymbolicLink()) unlinkSync(nodeModules);
-	} catch {
-		// no link (never created, or already gone)
+	} catch (error) {
+		// No link (never created, or already gone) is the one case to pass: any
+		// other failure leaves the link in place, so Git must not run (#5870 T7).
+		if (error?.code !== "ENOENT") throw error;
 	}
 	let linked = false;
 	try {
@@ -137,9 +139,12 @@ export function createGroupRunner() {
 			// already gone
 		}
 	};
+	// The SIGKILL timer keeps the tool alive: a group member that outlives its
+	// leader's SIGTERM would otherwise outlive the tool too (#5870 T6). Only an
+	// ended run pays the 3 s.
 	const end = (child) => {
 		signalGroup(child, "SIGTERM");
-		setTimeout(() => signalGroup(child, "SIGKILL"), 3000).unref();
+		setTimeout(() => signalGroup(child, "SIGKILL"), 3000);
 	};
 	const onSignal = (signal) => {
 		if (interrupted) return;

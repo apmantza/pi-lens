@@ -12,8 +12,9 @@
  * removed), builds, and runs only the changed test files. Everything under
  * `tests/` stays at HEAD, helpers and fixtures included. Per changed test
  * file:
- *   failed        a case failed on the reverted tree, and the file is green at
- *                 HEAD in the same scratch setup: the file proves the change
+ *   failed        a case failed on the reverted tree, and that case passes at
+ *                 HEAD in the same scratch setup, with the file green there:
+ *                 the file proves the change
  *   red_at_head   it failed on the reverted tree but is red at HEAD too, so the
  *                 red is the scratch tree's doing: a finding
  *   compile_only  the reverted tree did not build, or the file did not load:
@@ -32,7 +33,9 @@
  * the exit code. A run that evaluated nothing (`zero_mutants`), fewer mutants
  * than it measured (`incomplete`) or was cut short (`partial`) is not a clean
  * pass: the classification is the renderer's (#3592) and the closing line says
- * `not clean`. `--mutate-slack-minutes` (default 15) is a test seam for the
+ * `not clean`. So is a run with a limit (`mutate.limits`): a range sample, a
+ * file or test cap, a file with no covering test, or a report field this tool
+ * does not know. `--mutate-slack-minutes` (default 15) is a test seam for the
  * backstop past the driver's own budget; a value too small for the driver to
  * finish fails safe as `tool_failure` (exit 1), never as a pass.
  *
@@ -41,8 +44,9 @@
  * Exit 2: a file is `still_passes`, `red_at_head` or `compile_only` with no
  * accepted reason.
  * Exit 1: a tool failure (bad usage, unknown base, uncommitted tracked edits,
- * a build or runner that timed out, no report); it outranks 2 because the
- * report is then incomplete. A signal exits 128 + the signal number.
+ * a refused `git worktree add`, a build or runner that timed out, a vitest
+ * exit its rows do not explain, no report); it outranks 2 because the report
+ * is then incomplete. A signal exits 128 + the signal number.
  * Every exit path removes both detached trees; a SIGKILLed run is reaped by the
  * next one (scripts/lib/scratch-worktree.mjs).
  */
@@ -82,6 +86,7 @@ const BUILD_TIMEOUT_MS = 20 * 60_000;
 const MUTATE_SLACK_MINUTES = 15;
 const SURVIVOR_STATUSES = new Set(["Survived", "NoCoverage"]);
 const PASSED_SHOWN = 10;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 class ToolFailure extends Error {}
 
@@ -179,6 +184,97 @@ export function survivorsOf(report) {
 	);
 }
 
+/** A list field: complete when empty, else a limit naming its members. */
+const listed = (label) => (value) => {
+	if (!Array.isArray(value)) return undefined;
+	if (value.length === 0) return null;
+	const items = value.map((one) =>
+		typeof one === "string" ? one : String(one?.file ?? JSON.stringify(one)),
+	);
+	return { label: `${value.length} ${label}`, items };
+};
+
+/**
+ * Every field the driver's report meta carries, by what it says about how much
+ * of the diff the run covered. `null`: descriptive, never a limit. A judge
+ * returns `null` when the run covered everything on its axis, a limit when it
+ * did not, and `undefined` for a value it does not recognize. A field this
+ * table does not name, and a value its judge does not recognize, is a limit
+ * too: a reader that cannot tell what a field means cannot call the run
+ * complete (#5870: three rounds each found one more field a per-field caveat
+ * had missed). An absent or null field is an axis the driver did not record.
+ */
+const META_FIELDS = {
+	generatedAt: null,
+	base: null,
+	headSha: null,
+	budgetMinutes: null,
+	maxFiles: null,
+	totalMaxFiles: null,
+	maxRanges: null,
+	measuredTotalMutants: null,
+	filesSelected: null,
+	testsRun: null,
+	counts: null,
+	score: null,
+	rangesTotal: null,
+	rangesEvaluated: null,
+	shardIndex: null,
+	// The status already says the run is short (`partial`, `zero_mutants`).
+	partial: null,
+	zeroMutants: null,
+	// Reused results belong to the same code: the driver keys reuse on content.
+	incremental: null,
+	// Changed lines that compile to no code: nothing there to mutate.
+	filesNoMutableLines: null,
+	rangesSampled: (sampled, meta) => {
+		if (sampled === false) return null;
+		if (sampled !== true) return undefined;
+		return {
+			label: `sampled ${meta.rangesEvaluated ?? "?"} of ${meta.rangesTotal ?? "?"} ranges`,
+		};
+	},
+	filesSkippedOverCap: listed("file(s) over the file cap"),
+	filesUncovered: listed("file(s) with no covering test"),
+	filesNoSourceMap: listed("file(s) with no source map"),
+	testsExcluded: listed("test file(s) excluded"),
+	testSelection: (selection) => {
+		const dropped = selection?.dropped;
+		const overBudget = selection?.overBudget ?? 0;
+		if (!Number.isInteger(dropped) || !Number.isInteger(overBudget))
+			return undefined;
+		const labels = [];
+		if (dropped > 0) labels.push(`${dropped} test(s) dropped by the test cap`);
+		if (overBudget > 0)
+			labels.push(`${overBudget} test(s) dropped by the runtime cap`);
+		return labels.length ? labels.map((label) => ({ label })) : null;
+	},
+	shardCount: (count, meta) => {
+		if (count === 1) return null;
+		if (!Number.isInteger(count) || count < 1) return undefined;
+		return { label: `shard ${(meta.shardIndex ?? 0) + 1} of ${count}` };
+	},
+	dryRunTimeout: () => ({ label: "the dry run timed out" }),
+};
+
+/** What the run left out, from every field of the report meta. */
+function limitsOf(meta) {
+	const limits = [];
+	for (const [field, value] of Object.entries(meta)) {
+		if (!Object.hasOwn(META_FIELDS, field)) {
+			limits.push({ label: `unrecognized report field ${field}` });
+			continue;
+		}
+		const judge = META_FIELDS[field];
+		if (!judge || value === null || value === undefined) continue;
+		const limit = judge(value, meta);
+		if (limit === undefined)
+			limits.push({ label: `unrecognized ${field} value` });
+		else if (limit) limits.push(...[limit].flat());
+	}
+	return limits;
+}
+
 /**
  * The `mutate` section from the driver's exit status and its report.
  * `driverStatus` is the driver's exit code; null means it was killed.
@@ -203,6 +299,7 @@ export function summarizeMutation(driverStatus, report) {
 		rangesEvaluated: meta.rangesEvaluated ?? null,
 		rangesSampled: meta.rangesSampled ?? false,
 		testsRun: (meta.testsRun ?? []).length,
+		limits: limitsOf(meta),
 		survivors: survivorsOf(report),
 	};
 	// A budget kill exits non-zero but leaves real results: partial, not failure.
@@ -241,26 +338,21 @@ export function decideExit(report) {
 	return open ? EXIT.FINDING : EXIT.OK;
 }
 
-/** The range sample a mutate run drew, or "" when it tried every range. */
-function sampleNote(mutate) {
-	if (!mutate?.rangesSampled) return "";
-	return `sampled ${mutate.rangesEvaluated ?? "?"} of ${mutate.rangesTotal ?? "?"} ranges`;
-}
-
 /**
  * What a non-failing run did not establish, for the closing line: exit 0 says
- * `clean` only when this is empty.
+ * `clean` only when this is empty. It admits two conclusive states per half
+ * and names everything else: a half that did not run (its flag excluded it),
+ * or a revert half `ok` with no accepted file and a mutate half `ok` with no
+ * limit. Any other status, known or not, is a caveat (gates fail closed).
  */
 export function caveatsOf(report) {
 	const out = [];
-	if (report.revert?.status === "no_tests") out.push("revert no_tests");
-	const accepted = (report.revert?.tests ?? []).filter((test) => test.accepted);
+	const { revert, mutate } = report;
+	if (revert && revert.status !== "ok") out.push(`revert ${revert.status}`);
+	const accepted = (revert?.tests ?? []).filter((test) => test.accepted);
 	if (accepted.length) out.push(`${accepted.length} accepted`);
-	if (report.mutate && report.mutate.status !== "ok")
-		out.push(`mutate ${report.mutate.status}`);
-	// A sampled run tried part of the diff, so it is never a plain `clean` (#5870 F10).
-	else if (sampleNote(report.mutate))
-		out.push(`mutate ${sampleNote(report.mutate)}`);
+	if (mutate && mutate.status !== "ok") out.push(`mutate ${mutate.status}`);
+	for (const limit of mutate?.limits ?? []) out.push(`mutate ${limit.label}`);
 	return out;
 }
 
@@ -280,13 +372,25 @@ export function applyControl(revert, control) {
 		...revert,
 		tests: revert.tests.map((test) => {
 			if (test.verdict !== "failed") return test;
-			const atHead = verdictOf(control.entries[test.file]);
-			// A file that ran no case at HEAD establishes nothing either.
-			if (atHead.verdict === "still_passes" && atHead.passed > 0) return test;
+			const entry = control.entries[test.file];
+			const atHead = verdictOf(entry);
+			const greenAtHead =
+				atHead.verdict === "still_passes" && atHead.passed > 0;
+			// HEAD confirms per case: each case the reverted tree failed passes at
+			// HEAD. A red with no case name (a hook) needs the whole file green there.
+			const passed = new Set(
+				(entry.assertionResults ?? [])
+					.filter((one) => one.status === "passed")
+					.map((one) => one.fullName),
+			);
+			const unconfirmed = test.failedNames.filter((name) => !passed.has(name));
+			if (greenAtHead && unconfirmed.length === 0) return test;
 			return {
 				...test,
 				verdict: "red_at_head",
-				detail: `red at HEAD too: ${atHead.firstFailure ?? atHead.detail ?? "no case passed"}`,
+				detail: greenAtHead
+					? `did not pass at HEAD: ${unconfirmed.join(", ")}`
+					: `red at HEAD too: ${atHead.firstFailure ?? atHead.detail ?? "no case passed"}`,
 			};
 		}),
 	};
@@ -340,6 +444,19 @@ function parseArgs(argv) {
 			args.accept.set(text.slice(0, at), reason);
 		} else throw new ToolFailure(`unknown argument ${arg}`);
 	}
+	// A longer delay makes Node fire the timer at once, killing the child it
+	// bounds (#5870 T8).
+	const timerLimit = (minutes, flags) => {
+		if (minutes * 60_000 > MAX_TIMER_MS)
+			throw new ToolFailure(
+				`${flags} must be at most ${Math.floor(MAX_TIMER_MS / 60_000)} minutes, the longest timer Node keeps`,
+			);
+	};
+	timerLimit(args.testTimeoutMinutes, "--test-timeout-minutes");
+	timerLimit(
+		(args.budgetMinutes ?? MUTATION_BUDGET_MINUTES) + args.mutateSlackMinutes,
+		"--budget-minutes plus --mutate-slack-minutes",
+	);
 	if (!args.revert && !args.mutate)
 		throw new ToolFailure("--revert-only and --mutate-only exclude each other");
 	return args;
@@ -360,9 +477,11 @@ function revertSources(tree, mergeBase, sources) {
 	for (const row of sources.filter((one) => one.status === "A"))
 		rmSync(join(tree, row.path), { force: true });
 	const restore = sources.filter((one) => one.status !== "A");
+	// Literal: a path holding `[`, `*` or `?` would match other paths as a glob.
 	for (let at = 0; at < restore.length; at += 100)
 		git(
 			[
+				"--literal-pathspecs",
 				"checkout",
 				mergeBase,
 				"--",
@@ -429,7 +548,9 @@ export async function main(argv = process.argv.slice(2)) {
 			throw new ToolFailure(`${args.base} and HEAD share no merge base`);
 		}
 		// The trees are cut from HEAD: a tracked edit would be proven by nothing.
-		if (git(["diff", "--name-only", "HEAD"], cwd).trim() !== "")
+		// Every later step names the recorded sha, never HEAD, so all of them
+		// read one commit (#5870 R6).
+		if (git(["diff", "--name-only", report.headSha], cwd).trim() !== "")
 			throw new ToolFailure(
 				"tracked files differ from HEAD; commit them first, the proof covers HEAD",
 			);
@@ -447,7 +568,7 @@ export async function main(argv = process.argv.slice(2)) {
 						"-z",
 						"--no-renames",
 						report.mergeBase,
-						"HEAD",
+						report.headSha,
 					],
 					cwd,
 				),
@@ -457,6 +578,14 @@ export async function main(argv = process.argv.slice(2)) {
 			if (!tests.includes(file))
 				throw new ToolFailure(`--accept ${file}: not a changed test file`);
 
+		// #3853: one shared test-suite slot for the whole run, so the driver below
+		// is told not to take a second one. The wait comes before anything needs
+		// cleaning up and before the runner owns SIGINT, so a signal while the
+		// slot is busy ends the tool at once (#5870 T4).
+		if (process.env.PI_LENS_TEST_NO_LOCK !== "1")
+			lock = await acquireSharedSlot({
+				log: (message) => console.error(`prove-diff: ${message}`),
+			});
 		reapStaleRuns(cwd, PREFIX, TREE, "prove-diff");
 		runRoot = realpathSync(claimScratchDir(SCRATCH_DIR_ROOT, PREFIX));
 		const tmp = join(runRoot, "tmp");
@@ -467,21 +596,17 @@ export async function main(argv = process.argv.slice(2)) {
 			...process.env,
 			TMPDIR: tmp,
 			...scratchHomeEnv(home),
+			// The caller's project data stays out of the proof (#5870 T3).
+			PILENS_DATA_DIR: join(home, ".pilens-data"),
 			PI_LENS_TEST_MAX_WORKERS: "6",
+			PI_LENS_TEST_NO_LOCK: "1",
 		};
 		runner = createGroupRunner();
-		// #3853: one shared test-suite slot for the whole run, so the driver below
-		// is told not to take a second one.
-		if (process.env.PI_LENS_TEST_NO_LOCK !== "1")
-			lock = await acquireSharedSlot({
-				log: (message) => console.error(`prove-diff: ${message}`),
-			});
-		env.PI_LENS_TEST_NO_LOCK = "1";
 
 		/** A detached tree at HEAD with the shared install linked in. */
 		async function withTree(body) {
 			try {
-				materializeTree({
+				const form = materializeTree({
 					cwd,
 					worktree: tree(),
 					sha: report.headSha,
@@ -490,6 +615,12 @@ export async function main(argv = process.argv.slice(2)) {
 					tool: "prove-diff",
 					label: "HEAD tree",
 				});
+				// Both halves read the merge base from the tree's history, and an
+				// archive tree has none (#5870 T1).
+				if (form !== "worktree")
+					throw new ToolFailure(
+						"git worktree add was refused; the proof needs a linked worktree, whose history holds the merge base",
+					);
 				symlinkSync(
 					resolve(cwd, "node_modules"),
 					join(tree(), "node_modules"),
@@ -517,12 +648,15 @@ export async function main(argv = process.argv.slice(2)) {
 				["run", "--reporter=json", `--outputFile=${outputFile}`, ...files],
 				{ cwd: tree(), env, timeoutMs: args.testTimeoutMinutes * 60_000 },
 			);
+			// A report written before the kill is still no verdict (#5870 R1).
+			if (ran.timedOut)
+				return {
+					failure: `vitest timed out after ${args.testTimeoutMinutes} minute(s)`,
+				};
 			const parsed = readJson(outputFile);
 			if (!parsed)
 				return {
-					failure: ran.timedOut
-						? `vitest timed out after ${args.testTimeoutMinutes} minute(s)`
-						: `vitest wrote no report (status ${ran.status}): ${tail(ran.output)}`,
+					failure: `vitest wrote no report (status ${ran.status}): ${tail(ran.output)}`,
 				};
 			const byFile = new Map(
 				(parsed.testResults ?? []).map((entry) => [
@@ -536,6 +670,16 @@ export async function main(argv = process.argv.slice(2)) {
 				if (!entries[file])
 					return { failure: `vitest reported no result for ${file}` };
 			}
+			// Vitest exits 1 when a file is red and 0 when none is. Any other pair,
+			// such as a teardown that threw after every row passed, leaves the rows
+			// unproven (#5870 R2; red-on-base's `broken` is the same rule).
+			const red = files.some(
+				(file) => verdictOf(entries[file]).verdict !== "still_passes",
+			);
+			if (ran.status !== (red ? 1 : 0))
+				return {
+					failure: `vitest exited ${ran.status ?? ran.signal} with ${red ? "a" : "no"} failing file: ${tail(ran.output)}`,
+				};
 			return { entries };
 		};
 
@@ -714,11 +858,17 @@ function print(report) {
 	if (mutate) {
 		// A survivor count belongs to a run that evaluated mutants.
 		const counted = mutate.status === "ok" || mutate.status === "partial";
-		// A sampled `ok` names its sample here and on the closing line (#5870 F10).
-		const sample = mutate.status === "ok" ? sampleNote(mutate) : "";
+		// What the run left out, here and on the closing line (#5870 F10, M1-M3).
+		const limits = mutate.limits ?? [];
+		const scope = limits.length
+			? ` (${limits.map((limit) => limit.label).join("; ")})`
+			: "";
 		lines.push(
-			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}${counted ? `, ${mutate.survivors.length} survivor(s)` : ""}${sample ? ` (${sample})` : ""}`,
+			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}${counted ? `, ${mutate.survivors.length} survivor(s)` : ""}${scope}`,
 		);
+		for (const limit of limits)
+			if (limit.items)
+				lines.push(`  ${limit.label}: ${limit.items.join(", ")}`);
 		for (const survivor of mutate.survivors.slice(0, 30))
 			lines.push(
 				`  ${survivor.status} ${survivor.file}:${survivor.line} ${survivor.mutator ?? ""} ${survivor.original ?? ""} -> ${survivor.replacement ?? ""}`,
