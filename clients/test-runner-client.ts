@@ -1094,7 +1094,8 @@ export class TestRunnerClient {
 
 		// Priority 5: Check if pytest is available globally (Python files only)
 		const isPythonSource =
-			typeof sourceFilePath === "string" && sourceFilePath.endsWith(".py");
+			typeof sourceFilePath === "string" &&
+			sourceFilePath.toLowerCase().endsWith(".py");
 		if (!isPythonSource) return null;
 
 		// #5410 D2: `resolveExec` runs this answer when the project has no
@@ -1551,7 +1552,9 @@ export class TestRunnerClient {
 		const ext = path.extname(sourceFilePath);
 		const basename = path.basename(sourceFilePath, ext);
 		const dir = path.dirname(sourceFilePath);
-		const patterns = SOURCE_TO_TEST_PATTERNS.find((p) => p.ext === ext);
+		const patterns = SOURCE_TO_TEST_PATTERNS.find(
+			(p) => p.ext === ext.toLowerCase(),
+		);
 		if (!patterns) return null;
 
 		const detected = runnerOverride
