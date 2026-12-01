@@ -143,7 +143,10 @@ export function languageForInterpreter(
 	interpreter: string,
 ): string | undefined {
 	const name = interpreter.toLowerCase();
-	if (NOT_A_VERSION.has(name)) return undefined;
+	// Only the dotted version is removed here (`perl6.0` -> `perl6`): the digits
+	// of a name like `perl6` are part of it, so the bare-digit strip below
+	// would read it as `perl`.
+	if (NOT_A_VERSION.has(name.replace(/\.[\d.]+$/, ""))) return undefined;
 	return (
 		INTERPRETER_LANGUAGES.get(name) ??
 		INTERPRETER_LANGUAGES.get(name.replace(/[\d.]+$/, ""))

@@ -134,6 +134,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"the pre-check must agree with madge's own `--extensions` list (`MADGE_EXTENSIONS`, lowercase); admitting `INDEX.TS` would spend an availability probe on a run madge cannot answer (not probed against a real madge in the 2026-12-01 run)",
 	"clients/formatters.ts::hasExplicitFormatterConfig(tool, cwd, path.extname(filePath))":
 		"the extension reaches only `EXPLICIT_FORMATTER_CONFIG_CHECKS`, whose one extension-sensitive check is oxfmt's `.svelte`, and `tool` here is biome, prettier, ruff or shfmt",
+	'clients/language-key.ts::if (extname(filePath) !== "") return undefined;':
+		"tests only whether an extension exists, which case cannot change: the shebang fallback reads only an extensionless file",
 	"clients/log-cleanup.ts::const ext = path.extname(logFile);":
 		"a log file pi-lens wrote under its own lowercase name, spliced back into its rotated backup name; not a user source file",
 	"clients/pipeline.ts::: path.extname(filePath) || path.basename(filePath);":

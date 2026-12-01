@@ -26,8 +26,6 @@ export function lspLanguageIdForFile(filePath: string): string {
 			: LANGUAGES.find(
 					(language) => language.id === match.policy.parsed.language,
 				);
-	if (match?.via === "files" && entry) return lspLanguageId(entry);
-	const byName = getLanguageId(filePath);
-	if (byName) return byName;
-	return entry ? lspLanguageId(entry) : "plaintext";
+	if (entry) return lspLanguageId(entry);
+	return getLanguageId(filePath) ?? "plaintext";
 }

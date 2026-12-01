@@ -80,7 +80,7 @@ export function readShebangInterpreter(filePath: string): string | null {
 	const head = readRegularFileHead(filePath, SHEBANG_SNIFF_BYTES);
 	if (head === null) return null;
 	// Only the first line can be a shebang.
-	return parseShebang(head.split("\n", 1)[0] ?? "");
+	return parseShebang(head);
 }
 
 function parseShellDirective(content: string): string | null {

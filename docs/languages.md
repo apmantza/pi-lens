@@ -192,9 +192,12 @@ counts too.
 | `elixir`, `swift`, `groovy`, `julia` | that language |
 | `Rscript` | `r` |
 
-Any other program leaves the file without a language. So do `perl6`, which
-is Raku and not a Perl version, and a launcher that can run anything, such
-as `uv run`.
+Any other program leaves the file without a language. So do `perl6` and
+`perl6.0`, which are Raku and not a Perl version, and a launcher that can run
+anything, such as `uv run`.
+
+If you change a script's shebang during a session, pi-lens keeps the first
+placed language's document until the session restarts.
 
 ### `files` patterns
 
@@ -228,7 +231,9 @@ entries in one config file win in the order the file lists them.
 | `enabled` | `false` means no language server for those files. |
 
 - The server you name attaches to those files, whatever their extensions. Its
-  diagnostics decide whether pi-lens reports the file as clean.
+  diagnostics decide whether pi-lens reports the file as clean. For a script
+  that only its first line places, such as `bin/deploy`, the server attaches,
+  but its diagnostics do not yet decide the clean verdict.
 - Other language servers do not attach to those files.
 - Scanners such as `typos` and `opengrep` are not language servers. They keep
   their own rules, and you cannot name them here.

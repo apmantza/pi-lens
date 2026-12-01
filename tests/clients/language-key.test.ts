@@ -214,8 +214,13 @@ describe("resolveFileLanguage — shebang fallback for extensionless files", () 
 		expect(languageForInterpreter("lua5.4")).toBe("lua");
 		expect(languageForInterpreter("Rscript")).toBe("r");
 		expect(languageForInterpreter("awk")).toBeUndefined();
-		// Raku, not a Perl version (#195 review).
+		// Raku, not a Perl version (#195 review). The dotted form strips to
+		// `perl` unless the name is checked before its version is removed.
 		expect(languageForInterpreter("perl6")).toBeUndefined();
+		expect(languageForInterpreter("perl6.0")).toBeUndefined();
+		expect(
+			resolveFileLanguage(write("raku", "#!/usr/bin/env perl6.0\n")),
+		).toBeUndefined();
 	});
 
 	it("maps every interpreter onto a registry language", () => {
@@ -241,8 +246,10 @@ describe("resolveFileLanguage — shebang fallback for extensionless files", () 
 			for (const name of first.matchAll(/`([^`]+)`/g))
 				documented.add(name[1]?.toLowerCase() ?? "");
 		}
-		expect([...documented].sort()).toEqual(
-			[...INTERPRETER_LANGUAGES.keys()].sort(),
+		const byCodeUnit = (a: string, b: string): number =>
+			a < b ? -1 : a > b ? 1 : 0;
+		expect([...documented].sort(byCodeUnit)).toEqual(
+			[...INTERPRETER_LANGUAGES.keys()].sort(byCodeUnit),
 		);
 	});
 });
