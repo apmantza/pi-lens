@@ -23,6 +23,16 @@
  *   more names than the cap             -> names past it untracked, one record
  *   server without the tsserver command -> no request
  *   reload refused                      -> `ok: false`, cached answers kept
+ *
+ * The first-open reload (a never-opened importer that predates a creation) is
+ * evidence-gated too, by the importer's mtime against the creation's birth:
+ *
+ *   importer predates the creation      -> reload before its didOpen (open or silent)
+ *   importer edited after the creation  -> none before didOpen (publication reload)
+ *   importer not on disk                -> none (no mtime, no evidence)
+ *   the created file itself             -> none (not an importer predating itself)
+ *   second importer of a spent creation -> none (one reload per creation)
+ *   creation announced mid-open         -> reload (live state read after the stat)
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -137,6 +147,21 @@ describe("a created module the server still reports missing (#5835)", () => {
 		]);
 
 	const wire = (): string[] => fs.readFileSync(trace, "utf8").split("\n");
+	/** The server received `reloadProjects` before it received `name`'s didOpen. */
+	const reloadedBeforeOpen = (name: string): boolean => {
+		const lines = wire();
+		const reload = lines.indexOf("tsserver reloadProjects");
+		const open = lines.findIndex(
+			(line) =>
+				line.startsWith("recv textDocument/didOpen") && line.includes(name),
+		);
+		return reload !== -1 && open !== -1 && reload < open;
+	};
+	/** The importer's mtime is moved `ms` after the module's birth. */
+	const touchAfterBirth = (importer: string, module: string, ms: number) => {
+		const when = new Date(fs.statSync(module).birthtimeMs + ms);
+		fs.utimesSync(importer, when, when);
+	};
 	const reloadsReceived = (): number =>
 		wire().filter((line) => line === "tsserver reloadProjects").length;
 
@@ -204,6 +229,9 @@ describe("a created module the server still reports missing (#5835)", () => {
 		// open is a Changed and no flush follows its publication: only the
 		// publication can send the reload (a Created flush after it would).
 		const importer = write("late.ts", importing("./early_module"));
+		// Written after the module: its mtime is past the creation's birth (the
+		// ticks of two writes in one batch can tie).
+		touchAfterBirth(importer, created, 5_000);
 		announce(importer);
 		client!.notify.flushWatched!();
 		const before = createdAt(created);
@@ -255,10 +283,12 @@ describe("a created module the server still reports missing (#5835)", () => {
 		client!.notify.flushWatched!();
 
 		const version = client!.diagnosticsVersion;
+		// Not `preserveDiagnostics` (fourth argument): the fifth is `silent`.
 		await client!.notify.open(
 			importer,
 			importing("./new_mod"),
 			"typescript",
+			false,
 			true,
 		);
 		expect(
@@ -305,6 +335,217 @@ describe("a created module the server still reports missing (#5835)", () => {
 			wire().filter((line) => line.startsWith("recv workspace/executeCommand")),
 		).toEqual([]);
 		expect(reloadsReceived()).toBe(0);
+	});
+
+	/**
+	 * Importers on disk first, then the module is created and opened by pi-lens
+	 * while the server's lookup of it has already failed.
+	 */
+	const createAfter = async (
+		importers: Record<string, string>,
+		env: Record<string, string> = {},
+	) => {
+		const files = Object.entries(importers).map(([name, text]) =>
+			write(name, text),
+		);
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			...env,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+		return { files, created };
+	};
+
+	/** A round trip: the server has recorded every request sent before it. */
+	const barrier = () =>
+		check(write("barrier.ts", "export {};\n"), "export {};\n");
+
+	it("does not reload before didOpen for an importer edited after the creation; the publication reload repairs it", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence (#5898 review F1): the first-open reload fired on a stem match
+		// alone, so an importer edited to import the module after it was created
+		// paid a 6.7 to 13.8 s reload tsserver did not need.
+		const { files, created } = await createAfter({
+			"edited_after.ts": importing("./new_mod"),
+		});
+		touchAfterBirth(files[0]!, created, 5_000);
+
+		expect(await check(files[0]!, importing("./new_mod"))).toHaveLength(1);
+		await refreshRecorded();
+
+		expect(reloadedBeforeOpen("edited_after.ts")).toBe(false);
+		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("does not reload before a silent first open of an importer edited after the creation", async (ctx) => {
+		requireBirthtime(ctx);
+		const { files, created } = await createAfter({
+			"silent_edited_after.ts": importing("./new_mod"),
+		});
+		touchAfterBirth(files[0]!, created, 5_000);
+
+		const version = client!.diagnosticsVersion;
+		await client!.notify.open(
+			files[0]!,
+			importing("./new_mod"),
+			"typescript",
+			false,
+			true,
+		);
+		expect(
+			await client!.waitForDiagnostics(files[0]!, 5_000, {
+				minVersion: version,
+			}),
+		).toBe("answered");
+
+		expect(client!.getDiagnostics(files[0]!)).toHaveLength(1);
+		expect(reloadedBeforeOpen("silent_edited_after.ts")).toBe(false);
+	});
+
+	it("does not reload before didOpen for an importer that is not on disk", async (ctx) => {
+		requireBirthtime(ctx);
+		// An importer with no mtime is no evidence of a lookup tsserver could have
+		// cached: the unknown case reads as "no reload", not as "predates".
+		await createAfter({});
+		const ghost = path.join(dir, "ghost_importer.ts");
+
+		expect(await check(ghost, importing("./new_mod"))).toHaveLength(1);
+
+		expect(reloadedBeforeOpen("ghost_importer.ts")).toBe(false);
+	});
+
+	it("does not reload before the first open of the created module itself", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence: a new `index.ts` that re-exports `./sub/index` names the stem
+		// of its own creation; it is not an importer predating itself.
+		const created = path.join(dir, "index.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		const text = 'export * from "./sub/index";\n';
+		fs.writeFileSync(created, text);
+		await client!.notify.open(created, text, "typescript");
+		await barrier();
+
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("spends one reload on a creation across two never-opened importers", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence: without the spent creation leaving the pending map, each
+		// further importer of the same creation sends another reload.
+		const { files } = await createAfter({
+			"first_importer.ts": importing("./new_mod"),
+			"second_importer.ts": importing("./new_mod"),
+		});
+
+		expect(await check(files[0]!, importing("./new_mod"))).toEqual([]);
+		expect(await check(files[1]!, importing("./new_mod"))).toEqual([]);
+
+		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("reloads before didOpen for a creation told by watchedFileChange, born at its announcement", async (ctx) => {
+		requireBirthtime(ctx);
+		// The caller has no stat, so the creation's birth is the instant it is
+		// told; an importer on disk before that predates it.
+		const importer = write("told_importer.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		client!.notify.watchedFileChange(created, 1);
+
+		expect(await check(importer, importing("./new_mod"))).toEqual([]);
+
+		expect(reloadedBeforeOpen("told_importer.ts")).toBe(true);
+	});
+
+	it("reads the birth of an announced creation off the file, not off the announcement", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence: a creation found late (an external one) would read as born
+		// at its announcement, and any importer edited in between would reload.
+		const importer = write("late_announce.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer, created, 5_000);
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_600_000 });
+		try {
+			// Detached, but it queues the creation before its first await.
+			announce(created);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		expect(await check(importer, importing("./new_mod"))).toHaveLength(1);
+
+		expect(reloadedBeforeOpen("late_announce.ts")).toBe(false);
+	});
+
+	it("reads the birth of a module pi-lens first opens off the file, not off the open", async (ctx) => {
+		requireBirthtime(ctx);
+		const importer = write("late_open.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer, created, 5_000);
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_600_000 });
+		try {
+			await client!.notify.open(created, MODULE_TEXT, "typescript");
+		} finally {
+			vi.useRealTimers();
+		}
+		client!.notify.flushWatched!();
+
+		expect(await check(importer, importing("./new_mod"))).toHaveLength(1);
+
+		expect(reloadedBeforeOpen("late_open.ts")).toBe(false);
+	});
+
+	it("reloads for a creation announced while the importer's first open awaits its stat", async (ctx) => {
+		requireBirthtime(ctx);
+		// Recurrence (#5898 review F3/C1, CodeRabbit PRRT_kwDORt8rec6-lo9J): the
+		// pending-creation flag was read before the stat, so a creation announced
+		// during it left the importer's first answer stale.
+		const importer = write("racing_importer.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+
+		const version = client!.diagnosticsVersion;
+		const opening = client!.notify.open(
+			importer,
+			importing("./new_mod"),
+			"typescript",
+		);
+		for (let tick = 0; tick < 3; tick++) await Promise.resolve();
+		announce(created);
+		await opening;
+		expect(
+			await client!.waitForDiagnostics(importer, 5_000, {
+				minVersion: version,
+			}),
+		).toBe("answered");
+
+		expect(client!.getDiagnostics(importer)).toEqual([]);
+		expect(reloadedBeforeOpen("racing_importer.ts")).toBe(true);
 	});
 
 	it("keeps reporting a module that is absent, whatever else is created", async (ctx) => {

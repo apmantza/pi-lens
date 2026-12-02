@@ -12,6 +12,7 @@
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { isDeclarationFile } from "./generated-artifacts.js";
+import { importSpecifiers } from "./import-specifiers.js";
 import { createSubsystemLogger } from "./extension-log.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -580,27 +581,11 @@ export class DependencyChecker {
 	 */
 	extractImports(filePath: string): Set<string> {
 		const content = fs.readFileSync(filePath, "utf-8");
-		const imports = new Set<string>();
-
-		// Match import statements: import ... from '...'
-		const importPattern =
-			/(?:import|export)\s+(?:.*?\s+from\s+)?['"]([^'"]+)['"]/g;
-		const requirePattern = /require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-
-		let match;
-		while ((match = importPattern.exec(content)) !== null) {
-			if (match[1].startsWith(".")) {
-				imports.add(match[1]);
-			}
-		}
-
-		while ((match = requirePattern.exec(content)) !== null) {
-			if (match[1].startsWith(".")) {
-				imports.add(match[1]);
-			}
-		}
-
-		return imports;
+		return new Set(
+			importSpecifiers(content).filter((specifier) =>
+				specifier.startsWith("."),
+			),
+		);
 	}
 
 	/**

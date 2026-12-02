@@ -276,5 +276,18 @@ describe.skipIf(SKIP_REASON !== "")(
 			expect(await missing(importer)).toBe(0);
 			expect(await refreshedFiles()).toEqual([normalizeMapKey(created)]);
 		}, 120_000);
+
+		it("never-opened importer edited after the module was created: first answer has no 2307 and no project reload", async () => {
+			// Recurrence (#5898 review F1): measured on TypeScript 5.9.3, this importer
+			// resolves the module on its first open without a reload, so the
+			// first-open reload (6.7 to 13.8 s on a large project) is not owed.
+			const importer = write("sync-roster.test", "export const n = 1;\n");
+			expect(await missing(file("seed"))).toBe(0);
+			expect(await missing(write("sync-roster", MODULE))).toBe(0);
+			fs.writeFileSync(importer, importing("sync-roster"));
+
+			expect(await missing(importer)).toBe(0);
+			expect(await refreshedFiles()).toEqual([]);
+		}, 120_000);
 	},
 );

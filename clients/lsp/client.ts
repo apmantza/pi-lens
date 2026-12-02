@@ -10,6 +10,7 @@
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -32,6 +33,7 @@ import {
 	StreamMessageWriter,
 } from "../deps/vscode-jsonrpc.js";
 import { logExtension } from "../extension-log.js";
+import { freshnessFromMtime } from "../freshness.js";
 import { recordLspChild, removeLspChild } from "../instance-registry.js";
 import {
 	noteWorkspaceFileCreated,
@@ -5535,32 +5537,56 @@ function refreshProjectForCreations(state: LSPClientState): void {
 }
 
 /**
+ * #5835: whether a first open could owe a project reload: a creation is
+ * pending and the server can be asked. Read live (after the stat await a
+ * creation may have been announced), and before it only to spare a silent open
+ * its stat.
+ */
+function mayRefreshForFirstOpen(state: LSPClientState): boolean {
+	return (
+		Boolean(state.unrefreshedCreations?.size) &&
+		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)
+	);
+}
+
+/**
  * #5835: before a never-opened document's first `didOpen`, reload the project
- * when the document predates an unrefreshed creation it imports. Because
- * pi-lens never opened this importer, `reportedMissingModules` holds nothing
- * for it, yet tsserver may have cached a failed lookup from its configured
- * project; sending `reloadProjects` ahead of `didOpen` makes the first answer
- * clean instead of one stale TS2307.
+ * when the document may already have failed the lookup of a pending creation:
+ * it imports the creation's stem and its mtime is not newer than the
+ * creation's birth, so tsserver could have loaded these bytes from its
+ * configured project before the module existed. `reportedMissingModules`
+ * holds nothing for a document pi-lens never opened, so the reload is sent
+ * ahead of `didOpen` to make the first answer clean instead of one stale
+ * TS2307. A document edited after the creation (or not on disk) has no such
+ * lookup: the publication reload covers it if the server still reports a miss.
+ * The creation is spent (one reload each), and the document's own creation is
+ * not an importer predating itself.
  */
 function refreshProjectForFirstOpen(
 	state: LSPClientState,
 	normalizedPath: string,
 	content: string,
-	importerBirth: number | undefined,
+	importerMtimeMs: number,
 ): void {
 	const pending = state.unrefreshedCreations;
-	if (!pending?.size) return;
-	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
-	const candidates: string[] = [];
+	if (!pending) return;
+	const predated: string[] = [];
 	for (const [file, createdBirth] of pending) {
 		if (file === normalizedPath) continue;
-		if (importerBirth !== undefined && importerBirth >= createdBirth) continue;
-		candidates.push(file);
+		const { verdict } = freshnessFromMtime({
+			mtimeMs: importerMtimeMs,
+			referenceMs: createdBirth,
+			// Both come from one filesystem (or the announcement clock, which the
+			// coarse mtime never leads): no skew to forgive, and the default
+			// 50 ms would read an importer written in the same batch as the
+			// module as one that predates it.
+			toleranceMs: 0,
+		});
+		if (verdict === "fresh") predated.push(file);
 	}
-	if (candidates.length === 0) return;
-	const names = importedModuleNames(content);
-	if (names.length === 0) return;
-	const files = creationsReportedMissing(candidates, [names]);
+	const files = creationsReportedMissing(predated, [
+		importedModuleNames(content),
+	]);
 	if (files.length === 0) return;
 	for (const file of files) pending.delete(file);
 	void sendProjectRefresh(state, files);
@@ -5992,10 +6018,6 @@ async function handleNotifyOpenOnce(
 	// Skipped in silent mode — cascade reads a file for diagnostics,
 	// not reporting a real filesystem change. Avoids N project-wide
 	// rechecks on push-diagnostics LSPs (TypeScript, Python) per CR-1.
-	const mayRefreshFirstOpen = Boolean(
-		state.unrefreshedCreations?.size &&
-		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND),
-	);
 	// Async stat (was a synchronous existsSync on the document-open path — a
 	// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
 	// #4320: a file that exists is Created when it is new to this server and
@@ -6003,8 +6025,8 @@ async function handleNotifyOpenOnce(
 	// The old existence-only rule reported every file pi had just written as
 	// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
 	// hears Created.
-	let info: BirthStat | undefined;
-	if (!silent || mayRefreshFirstOpen) {
+	let info: Stats | undefined;
+	if (!silent || mayRefreshForFirstOpen(state)) {
 		try {
 			info = await stat(filePath);
 		} catch {
@@ -6052,13 +6074,9 @@ async function handleNotifyOpenOnce(
 
 	if (!isClientAlive(state)) return false;
 
-	if (mayRefreshFirstOpen) {
-		refreshProjectForFirstOpen(
-			state,
-			normalizedPath,
-			content,
-			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
-		);
+	// Live state, after the stat: a creation announced during it counts.
+	if (info && mayRefreshForFirstOpen(state)) {
+		refreshProjectForFirstOpen(state, normalizedPath, content, info.mtimeMs);
 	}
 
 	const openSent = await sendFenced(
