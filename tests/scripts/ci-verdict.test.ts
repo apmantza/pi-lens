@@ -1617,6 +1617,9 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 		// #5857: lists the added lines no selected test runs; continue-on-error,
 		// so only the suffix marks it advisory.
 		"Diff coverage (advisory)",
+		// #5854: runs red-first and diff-scoped mutation per PR; continue-on-error,
+		// so only the suffix marks it advisory.
+		"Prove diff (advisory)",
 		// #4363: the head-against-base latency lane. It is not a required check
 		// and keeps a truthful run conclusion, so only the suffix marks it advisory.
 		"Hot-path latency (advisory)",
