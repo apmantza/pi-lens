@@ -48,6 +48,33 @@ describe("importSpecifiers: keywords that are not import forms (#5898)", () => {
 			importSpecifiers('const m = "Cannot import"; import "./a";'),
 		).toEqual(["./a"]);
 	});
+
+	// Recurrence: the same class with single quotes (a single-quote string must
+	// close as a whole, or the import after it is read from the wrong quote).
+	it("does not let a single-quoted string ending in from hide the import after it", () => {
+		expect(importSpecifiers("const label = 'from'; import \"./a\";")).toEqual([
+			"./a",
+		]);
+	});
+
+	// The header's rule: a string with no closing quote ends at its line, so an
+	// unclosed quote on one line never hides the import on the next.
+	it("ends an unclosed string at its line, so the next line's import is read", () => {
+		expect(importSpecifiers('const s = \'unclosed;\nimport "./a";')).toEqual([
+			"./a",
+		]);
+	});
+
+	// Known residual, pinned so a change shows: an apostrophe in a comment with no
+	// closing quote on its line hides an import after it on that line.
+	it("hides a same-line import after an unclosed apostrophe in a comment (residual)", () => {
+		expect(importSpecifiers('// don\'t; import "./a";')).toEqual([]);
+	});
+
+	// Same residual with a double quote left open: the rest of the line is inside it.
+	it("hides a same-line import after an unclosed double quote (residual)", () => {
+		expect(importSpecifiers("const s = \"x; import './a';")).toEqual([]);
+	});
 });
 
 describe("importSpecifiers: the admitted forms still yield (control)", () => {
@@ -71,6 +98,25 @@ describe("importSpecifiers: the admitted forms still yield (control)", () => {
 			"./epsilon",
 			"./jsdoc",
 			"./zeta.d.ts",
+		]);
+	});
+
+	// Whitespace and quote variants the regex admits; each is a form the header
+	// lists, and each survived the prove-diff mutate sweep until pinned here.
+	it("reads the no-space, single-quote, spaced-paren and spaced-reference variants", () => {
+		const source = [
+			'export*from"./g2";',
+			'const d3 = await import(  "./d3");',
+			"import './s1';",
+			'///<reference path="./z2.d.ts" />',
+			'///  <reference  path = "./z3.d.ts" />',
+		].join("\n");
+		expect(importSpecifiers(source)).toEqual([
+			"./g2",
+			"./d3",
+			"./s1",
+			"./z2.d.ts",
+			"./z3.d.ts",
 		]);
 	});
 });
