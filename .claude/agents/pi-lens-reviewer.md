@@ -15,6 +15,7 @@ covers:
 
 - `## Procedure`: before starting the review steps (merge state, diff read, probes, `FINDINGS_<pr>.json`, CI read, cleanup).
 - `## Compliance pass`: when screening the merge-base diff at step 2.
+- `## Test smells in added lines`: when the diff adds or edits test files.
 - `## Verification`: when checking the fixer's tests, mocks, sweeps, fold check, or detection lesson.
 - `## Standing probes`: when choosing diff-triggered probes before step 4.
 - `## Verification rounds`: when the brief is a `VERIFY` round.
