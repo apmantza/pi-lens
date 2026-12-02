@@ -217,6 +217,96 @@ describe("a created module the server still reports missing (#5835)", () => {
 		expect(reloadsReceived()).toBe(1);
 	});
 
+	it("reloads before didOpen so a never-opened importer predating the creation gets a clean first answer", async (ctx) => {
+		requireBirthtime(ctx);
+		const importer = write("preexisting.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+
+		expect(await check(importer, importing("./new_mod"))).toEqual([]);
+		await refreshRecorded();
+		const lines = wire();
+		expect(lines.indexOf("tsserver reloadProjects")).toBeLessThan(
+			lines.findIndex(
+				(line) =>
+					line.startsWith("recv textDocument/didOpen") &&
+					line.includes("preexisting.ts"),
+			),
+		);
+		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("reloads before didOpen on a silent first open of a never-opened importer predating the creation", async (ctx) => {
+		requireBirthtime(ctx);
+		const importer = write("silent_preexisting.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+
+		const version = client!.diagnosticsVersion;
+		await client!.notify.open(
+			importer,
+			importing("./new_mod"),
+			"typescript",
+			true,
+		);
+		expect(
+			await client!.waitForDiagnostics(importer, 5_000, {
+				minVersion: version,
+			}),
+		).toBe("answered");
+		expect(client!.getDiagnostics(importer)).toEqual([]);
+		await refreshRecorded();
+		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("does not reload before didOpen when a never-opened importer does not import the created module", async (ctx) => {
+		requireBirthtime(ctx);
+		const importer = write("unrelated_preexisting.ts", importing("./absent"));
+		const created = path.join(dir, "other_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+
+		expect(await check(importer, importing("./absent"))).toHaveLength(1);
+		expect(reloadsReceived()).toBe(0);
+	});
+
+	it("does not reload before didOpen when the server does not advertise the tsserver command", async (ctx) => {
+		requireBirthtime(ctx);
+		const importer = write("no_cmd_preexisting.ts", importing("./new_mod"));
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+			FAKE_LSP_STALE_MODULE_NO_COMMAND: "1",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		await client!.notify.open(created, MODULE_TEXT, "typescript");
+		client!.notify.flushWatched!();
+
+		expect(await check(importer, importing("./new_mod"))).toHaveLength(1);
+		expect(
+			wire().filter((line) => line.startsWith("recv workspace/executeCommand")),
+		).toEqual([]);
+		expect(reloadsReceived()).toBe(0);
+	});
+
 	it("keeps reporting a module that is absent, whatever else is created", async (ctx) => {
 		requireBirthtime(ctx);
 		await startClient();

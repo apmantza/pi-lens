@@ -90,6 +90,7 @@ import {
 } from "./server-traits.js";
 import {
 	creationsReportedMissing,
+	importedModuleNames,
 	MISSING_MODULE_NAMES_CHARS_MAX,
 	MISSING_MODULE_NAMES_MAX,
 	missingModuleNames,
@@ -1612,11 +1613,12 @@ export interface LSPClientState {
 	 */
 	readonly createdAnnounced?: BoundedSet<string>;
 	/**
-	 * #5835: on-disk Created paths not yet answered by a project reload. A path
-	 * leaves when the server reports it missing and the reload is sent, so each
-	 * creation costs at most one; a Deleted removes it. Optional for mock states.
+	 * #5835: on-disk Created paths not yet answered by a project reload, mapped
+	 * to their birth time (ms, or announcement time when unknown). A path leaves
+	 * when a reload is sent for it, so each creation costs at most one; a
+	 * Deleted removes it. Optional for mock states.
 	 */
-	readonly unrefreshedCreations?: BoundedSet<string>;
+	readonly unrefreshedCreations?: BoundedFifoMap<string, number>;
 	/**
 	 * #5835: per path, the module names its last received publication reports
 	 * missing. Taken at receipt, not from the debounced store, which a resend
@@ -5466,10 +5468,11 @@ function enqueueWatchedChange(
 	uri: string,
 	type: number,
 	onDisk = true,
+	birthMs?: number,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
 		state.createdAnnounced?.add(normalizedPath);
-		state.unrefreshedCreations?.add(normalizedPath);
+		state.unrefreshedCreations?.set(normalizedPath, birthMs ?? Date.now());
 	} else if (type === FILE_DELETED) {
 		state.createdAnnounced?.delete(normalizedPath);
 		state.unrefreshedCreations?.delete(normalizedPath);
@@ -5525,7 +5528,39 @@ function refreshProjectForCreations(state: LSPClientState): void {
 	const reported = state.reportedMissingModules;
 	if (!pending?.size || !reported?.size) return;
 	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
-	const files = creationsReportedMissing(pending, reported.values());
+	const files = creationsReportedMissing(pending.keys(), reported.values());
+	if (files.length === 0) return;
+	for (const file of files) pending.delete(file);
+	void sendProjectRefresh(state, files);
+}
+
+/**
+ * #5835: before a never-opened document's first `didOpen`, reload the project
+ * when the document predates an unrefreshed creation it imports. Because
+ * pi-lens never opened this importer, `reportedMissingModules` holds nothing
+ * for it, yet tsserver may have cached a failed lookup from its configured
+ * project; sending `reloadProjects` ahead of `didOpen` makes the first answer
+ * clean instead of one stale TS2307.
+ */
+function refreshProjectForFirstOpen(
+	state: LSPClientState,
+	normalizedPath: string,
+	content: string,
+	importerBirth: number | undefined,
+): void {
+	const pending = state.unrefreshedCreations;
+	if (!pending?.size) return;
+	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
+	const candidates: string[] = [];
+	for (const [file, createdBirth] of pending) {
+		if (file === normalizedPath) continue;
+		if (importerBirth !== undefined && importerBirth >= createdBirth) continue;
+		candidates.push(file);
+	}
+	if (candidates.length === 0) return;
+	const names = importedModuleNames(content);
+	if (names.length === 0) return;
+	const files = creationsReportedMissing(candidates, [names]);
 	if (files.length === 0) return;
 	for (const file of files) pending.delete(file);
 	void sendProjectRefresh(state, files);
@@ -5611,7 +5646,14 @@ async function handleAnnounceCreated(
 		const uri =
 			state.openDocumentUris?.get(normalizedPath) ??
 			pathToFileURL(filePath).href;
-		enqueueWatchedChange(state, normalizedPath, uri, FILE_CREATED);
+		enqueueWatchedChange(
+			state,
+			normalizedPath,
+			uri,
+			FILE_CREATED,
+			true,
+			pathBirthtimeMs(info, normalizedPath),
+		);
 		// The filters come from the predicate that derives
 		// operationSupport.didCreateFiles (isFileOperationRegistrationOptions),
 		// so a match implies the capability, as for didRenameFiles.
@@ -5950,24 +5992,30 @@ async function handleNotifyOpenOnce(
 	// Skipped in silent mode — cascade reads a file for diagnostics,
 	// not reporting a real filesystem change. Avoids N project-wide
 	// rechecks on push-diagnostics LSPs (TypeScript, Python) per CR-1.
-	if (!silent) {
-		// Async stat (was a synchronous existsSync on the document-open path — a
-		// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
-		// #4320: a file that exists is Created when it is new to this server and
-		// not yet announced to it (`watchedTypeForExisting`), Changed otherwise.
-		// The old existence-only rule reported every file pi had just written as
-		// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
-		// hears Created.
-		let watchedType = FILE_CREATED;
-		let onDisk = false;
-		let info: BirthStat | undefined;
+	const mayRefreshFirstOpen = Boolean(
+		state.unrefreshedCreations?.size &&
+		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND),
+	);
+	// Async stat (was a synchronous existsSync on the document-open path — a
+	// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
+	// #4320: a file that exists is Created when it is new to this server and
+	// not yet announced to it (`watchedTypeForExisting`), Changed otherwise.
+	// The old existence-only rule reported every file pi had just written as
+	// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
+	// hears Created.
+	let info: BirthStat | undefined;
+	if (!silent || mayRefreshFirstOpen) {
 		try {
 			info = await stat(filePath);
-			onDisk = true;
-			watchedType = watchedTypeForExisting(state, normalizedPath, info);
 		} catch {
 			// absent: Created
 		}
+	}
+	if (!silent) {
+		const onDisk = info !== undefined;
+		const watchedType = info
+			? watchedTypeForExisting(state, normalizedPath, info)
+			: FILE_CREATED;
 		if (
 			info &&
 			watchedType === FILE_CREATED &&
@@ -5988,7 +6036,14 @@ async function handleNotifyOpenOnce(
 		// re-analyze the project once per burst rather than once per file. didOpen
 		// (below) still carries this file's content immediately, so the open
 		// document is analyzed without waiting on the batched watcher notify.
-		enqueueWatchedChange(state, normalizedPath, uri, watchedType, onDisk);
+		enqueueWatchedChange(
+			state,
+			normalizedPath,
+			uri,
+			watchedType,
+			onDisk,
+			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
+		);
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.
 		if (state.holdsOwnNoticeEcho)
@@ -5996,6 +6051,15 @@ async function handleNotifyOpenOnce(
 	}
 
 	if (!isClientAlive(state)) return false;
+
+	if (mayRefreshFirstOpen) {
+		refreshProjectForFirstOpen(
+			state,
+			normalizedPath,
+			content,
+			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
+		);
+	}
 
 	const openSent = await sendFenced(
 		state,
@@ -7812,7 +7876,7 @@ export async function createLSPClient(options: {
 		isDestroyed: false,
 		startedAtMs: Date.now(),
 		createdAnnounced: new BoundedSet<string>(4096),
-		unrefreshedCreations: new BoundedSet<string>(4096),
+		unrefreshedCreations: new BoundedFifoMap<string, number>(4096),
 		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,

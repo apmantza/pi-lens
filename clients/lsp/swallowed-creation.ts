@@ -71,6 +71,34 @@ export function missingModuleNames(
 }
 
 /**
+ * Module specifiers a TS/JS source file imports, re-exports, requires, or
+ * references (`/// <reference path="..." />`, JSDoc `@import`). Linear-time:
+ * no nested quantifiers.
+ */
+const IMPORT_SPECIFIER =
+	/\b(?:from|import|require)\s*(?:\(\s*)?['"]([^'"\r\n]+)['"]|\/\/\/\s*<reference\s+path\s*=\s*['"]([^'"\r\n]+)['"]/g;
+
+/**
+ * The distinct module stems `content` imports, in source order. Used before a
+ * never-opened importer's first `didOpen` so a creation it already predates
+ * triggers `reloadProjects` ahead of `didOpen` instead of returning one stale
+ * TS2307 first.
+ */
+export function importedModuleNames(content: string): string[] {
+	const names: string[] = [];
+	const seen = new Set<string>();
+	for (const match of content.matchAll(IMPORT_SPECIFIER)) {
+		const specifier = match[1] ?? match[2];
+		if (!specifier) continue;
+		const name = moduleStem(specifier);
+		if (!name || seen.has(name)) continue;
+		seen.add(name);
+		names.push(name);
+	}
+	return names;
+}
+
+/**
  * The members of `creations` that `reports` name as missing. An `index` file
  * also answers for its directory. A namesake elsewhere in the project matches
  * too; the caller spends each creation once, so that costs one reload.

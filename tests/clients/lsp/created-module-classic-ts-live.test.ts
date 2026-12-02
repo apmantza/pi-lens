@@ -254,5 +254,27 @@ describe.skipIf(SKIP_REASON !== "")(
 			expect(await missing(importer)).toBe(1);
 			expect(await refreshedFiles()).toEqual([]);
 		}, 120_000);
+
+		it("never-opened importer existing before module creation and sync: first answer has no 2307", async () => {
+			const importer = write("sync-roster.test", importing("sync-roster"));
+			expect(await missing(file("seed"))).toBe(0);
+
+			const created = write("sync-roster", MODULE);
+			expect(await missing(created)).toBe(0);
+
+			expect(await missing(importer)).toBe(0);
+			expect(await refreshedFiles()).toEqual([normalizeMapKey(created)]);
+		}, 120_000);
+
+		it("never-opened importer existing before module creation behind pi-lens: first answer has no 2307", async () => {
+			const importer = write("sync-roster.test", importing("sync-roster"));
+			expect(await missing(file("seed"))).toBe(0);
+
+			const created = write("sync-roster", MODULE);
+			getLSPService().announceCreatedFiles([], [created]);
+
+			expect(await missing(importer)).toBe(0);
+			expect(await refreshedFiles()).toEqual([normalizeMapKey(created)]);
+		}, 120_000);
 	},
 );

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	creationsReportedMissing,
+	importedModuleNames,
 	MISSING_MODULE_NAMES_CHARS_MAX,
 	MISSING_MODULE_NAMES_MAX,
 	missingModuleNames,
@@ -95,5 +96,39 @@ describe("missingModuleNames bounds (#5835)", () => {
 		expect(
 			missingModuleNames([notFound(`./${huge}`), notFound("./ok")]),
 		).toEqual({ names: ["ok"], dropped: 1 });
+	});
+});
+
+describe("importedModuleNames (#5835)", () => {
+	it("extracts stems from static, side-effect, re-export, dynamic, require, JSDoc and triple-slash forms", () => {
+		const source = [
+			'import { a } from "./alpha.ts";',
+			'import "./beta.js";',
+			'export { c } from "../lib/gamma.mts";',
+			'export * from "@app/delta";',
+			'const e = await import("./epsilon.tsx");',
+			'const f = require("./zeta");',
+			'/** @import { Eta } from "./eta.d.ts" */',
+			'/// <reference path="./theta.d.ts" />',
+		].join("\n");
+		expect(importedModuleNames(source)).toEqual([
+			"alpha",
+			"beta",
+			"gamma",
+			"delta",
+			"epsilon",
+			"zeta",
+			"eta",
+			"theta",
+		]);
+	});
+
+	it("deduplicates repeated stems and returns empty for files with no imports", () => {
+		expect(
+			importedModuleNames(
+				'import { a } from "./same.ts";\nimport { b } from "../x/Same.js";\n',
+			),
+		).toEqual(["same"]);
+		expect(importedModuleNames("export const x = 1;\n")).toEqual([]);
 	});
 });
