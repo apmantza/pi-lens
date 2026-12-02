@@ -15,6 +15,12 @@ describe("importSpecifiers: keywords that are not import forms (#5898)", () => {
 		expect(importSpecifiers('Array.from("./b")')).toEqual([]);
 	});
 
+	// The paren rule alone: a bare `from(...)` call (a local `from`, such as
+	// RxJS's) has no member dot, so only the `from` form decides it.
+	it('does not read a bare from("...") call as an import', () => {
+		expect(importSpecifiers('const s = from("./b");')).toEqual([]);
+	});
+
 	it("reads the real import beside an Array.from call, not the call", () => {
 		expect(
 			importSpecifiers('const a = Array.from("./b");\nimport "./c";'),
