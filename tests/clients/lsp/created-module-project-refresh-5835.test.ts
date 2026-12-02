@@ -364,22 +364,26 @@ describe("a created module the server still reports missing (#5835)", () => {
 	const barrier = () =>
 		check(write("barrier.ts", "export {};\n"), "export {};\n");
 
-	it("does not reload before didOpen for an importer edited after the creation; the publication reload repairs it", async (ctx) => {
-		requireBirthtime(ctx);
-		// Recurrence (#5898 review F1): the first-open reload fired on a stem match
-		// alone, so an importer edited to import the module after it was created
-		// paid a 6.7 to 13.8 s reload tsserver did not need.
-		const { files, created } = await createAfter({
-			"edited_after.ts": importing("./new_mod"),
-		});
-		touchAfterBirth(files[0]!, created, 5_000);
+	// Recurrence (#5898 review F1): the first-open reload fired on a stem match
+	// alone, so an importer edited to import the module after it was created
+	// paid a 6.7 to 13.8 s reload tsserver did not need. 20 ms is an importer
+	// written in the same batch as the module, which no tolerance may forgive.
+	it.for([20, 5_000])(
+		"does not reload before didOpen for an importer edited %i ms after the creation; the publication reload repairs it",
+		async (ms, ctx) => {
+			requireBirthtime(ctx);
+			const { files, created } = await createAfter({
+				"edited_after.ts": importing("./new_mod"),
+			});
+			touchAfterBirth(files[0]!, created, ms);
 
-		expect(await check(files[0]!, importing("./new_mod"))).toHaveLength(1);
-		await refreshRecorded();
+			expect(await check(files[0]!, importing("./new_mod"))).toHaveLength(1);
+			await refreshRecorded();
 
-		expect(reloadedBeforeOpen("edited_after.ts")).toBe(false);
-		expect(reloadsReceived()).toBe(1);
-	});
+			expect(reloadedBeforeOpen("edited_after.ts")).toBe(false);
+			expect(reloadsReceived()).toBe(1);
+		},
+	);
 
 	it("does not reload before a silent first open of an importer edited after the creation", async (ctx) => {
 		requireBirthtime(ctx);

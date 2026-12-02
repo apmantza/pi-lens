@@ -87,12 +87,7 @@ export function missingModuleNames(
  * TS2307 first.
  */
 export function importedModuleNames(content: string): string[] {
-	const names = new Set<string>();
-	for (const specifier of importSpecifiers(content)) {
-		const name = moduleStem(specifier);
-		if (name) names.add(name);
-	}
-	return [...names];
+	return [...new Set(importSpecifiers(content).map(moduleStem))];
 }
 
 /**
