@@ -411,17 +411,16 @@ A global line is relative to the project root: the git root, else the session di
 member that is not a string, or a value that is not a list, is dropped with `PILENS_CFG_0005`,
 and the other files' lines still apply.
 
-Which project files supply lines:
+Which project files supply lines (for both `ignore` and `rules.<id>.ignorePaths`, #5291, #5871):
 
 - every `.pi-lens.json` below the project root, for the files under it;
 - inside a git repository, the repository root's file. A repository with none inherits the
   nearest one above it, and only that one;
 - with no `.git`, every `.pi-lens.json` from the session directory up to `$HOME`.
 
-So `ignore` and `ignorePaths` can still differ in these cases. `ignorePaths` reads every file up
-to `$HOME`, while a repository's `ignore` stops as listed above (#5291). A global `ignorePaths`
-entry is relative to the session directory. And `ignorePaths` never lets one file's `!` lift
-another file's entry.
+So `ignore` and `ignorePaths` read the same project file set and differ only in two places: a
+global `ignorePaths` entry is relative to the session directory, and `ignorePaths` never lets one
+file's `!` lift another file's entry.
 
 **Changed from earlier releases.** A line in a file above the project root used to be relative to
 the project root. With no `.git`, the nearest file that set `ignore` used to replace the farther
