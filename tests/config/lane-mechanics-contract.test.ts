@@ -388,3 +388,88 @@ describe("flaky-test rules (#5806)", () => {
 		expect(text).not.toContain("3/p consecutive clean runs");
 	});
 });
+
+// Recurrence: #5860 (median context at first test was ~80k tokens because
+// wrappers loaded full role contracts up front). These pins hold the
+// Core-first wrapper read order, keep every later contract section triggered
+// from its wrapper, and keep pre-first-edit/probe refusals inside `## Core`.
+describe("Core-first role contract wrappers (#5860)", () => {
+	const wrapper = (name: string): string =>
+		fs.readFileSync(path.join(REPO_ROOT, ".claude/agents", name), "utf8");
+	const agents = (): string =>
+		flat(
+			blankMarkdown(
+				fs.readFileSync(
+					process.env.PI_LENS_AGENTS_PATH ?? path.join(REPO_ROOT, "AGENTS.md"),
+					"utf8",
+				),
+			),
+		);
+	const h2Headings = (text: string): string[] =>
+		[...blankMarkdown(text).matchAll(/^## (.+?)\s*$/gm)].map((m) => m[1]);
+	const coreBody = (text: string): string => {
+		const blanked = blankMarkdown(text);
+		const start = blanked.search(/^## Core\s*$/m);
+		if (start < 0) return "";
+		const next = blanked.slice(start + 1).search(/^## /m);
+		return flat(text.slice(start, next < 0 ? text.length : start + 1 + next));
+	};
+
+	it.each(["pi-lens-fixer.md", "pi-lens-reviewer.md"])(
+		"loads %s Core-first with a named trigger for every later section",
+		(name) => {
+			const wrap = wrapper(name);
+			const flatWrap = flat(blankMarkdown(wrap));
+			expect(flatWrap).toContain("`docs/pi-lens-subagent.md` in full");
+			expect(flatWrap).toContain(`\`## Core\` section of \`docs/${name}\``);
+			expect(flatWrap).not.toContain(`and \`docs/${name}\` in full`);
+
+			const headings = h2Headings(doc(name));
+			expect(headings[0]).toBe("Core");
+			const later = headings.slice(1);
+			expect(later.length).toBeGreaterThan(0);
+
+			const triggered = [
+				...blankMarkdown(wrap).matchAll(/^- `## (.+?)`: /gm),
+			].map((m) => m[1]);
+			expect(triggered).toEqual(later);
+
+			const contractHead = flat(
+				blankMarkdown(doc(name)).split(/^## Core\s*$/m)[0],
+			);
+			expect(contractHead).toContain("`## Core` of this contract");
+		},
+	);
+
+	it("keeps investigator and subagent read-in-full in the investigator wrapper", () => {
+		const wrap = flat(blankMarkdown(wrapper("pi-lens-investigator.md")));
+		expect(wrap).toContain(
+			"`docs/pi-lens-subagent.md` and `docs/pi-lens-investigator.md` in full",
+		);
+		expect(h2Headings(doc("pi-lens-investigator.md"))).not.toContain("Core");
+	});
+
+	it("points AGENTS.md and pi-lens-subagent.md read orders at Core-first for fixer and reviewer", () => {
+		expect(agents()).toMatch(
+			/Delegated work: read `docs\/pi-lens-subagent\.md` in full.*`## Core` first.*for fixer and reviewer/,
+		);
+		const subHead = flat(
+			blankMarkdown(doc("pi-lens-subagent.md")).split(/^## Core\s*$/m)[0],
+		);
+		expect(subHead).toMatch(/`## Core` first.*for fixer and reviewer/);
+	});
+
+	it("keeps pre-first-edit and pre-first-probe refusals inside each ## Core", () => {
+		const subCore = coreBody(doc("pi-lens-subagent.md"));
+		expect(subCore).toContain("shared session scratchpad");
+		expect(subCore).toContain("#3850");
+		expect(subCore).toMatch(/never `pkill`, or a `pgrep -f` match/);
+
+		const fixerCore = coreBody(doc("pi-lens-fixer.md"));
+		expect(fixerCore).toContain("unconfirmed seam stops and reports it");
+
+		const reviewerCore = coreBody(doc("pi-lens-reviewer.md"));
+		expect(reviewerCore).toContain("**Blind pass.**");
+		expect(reviewerCore).toContain("#5319");
+	});
+});
