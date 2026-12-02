@@ -15,6 +15,14 @@
  * escapes cooks to `skipReason`. It reads the AST, never raw text, so a
  * comment naming a reason is not a hit.
  *
+ * Every name or string it compares goes through {@link decodedName} or
+ * {@link stringValue}: an escaped identifier (`skip\u0052eason`) and a quoted
+ * specifier name (`import { "skipped" as s }`) compare by the value the runtime
+ * reads, and a spelling neither can decode is unresolved. Modifiers are read
+ * from the `type` token, never from text. A declaration binds a name (A4) only
+ * outside `declare`, without a `type` modifier, outside a body-less signature's
+ * parameters, and on the binding side of a pattern (never a default value).
+ *
  * Nodes judged: every reference to a name the module does not declare; every
  * module specifier; every token or cooked string whose value is `skipReason`,
  * and the `skipped` helper's binding; every computed name.
@@ -55,8 +63,8 @@
  *   `skipReason` key that no literal spells.
  * - A12: a static member chain reaches the Function constructor
  *   (`x.constructor.constructor("...")`) without naming it.
- * - Declarations are collected without scopes: a binding named `require`
- *   anywhere admits a bare `require` reference elsewhere in the module.
+ * - Declarations are collected without scopes: a runtime binding named
+ *   `require` anywhere admits a bare `require` reference elsewhere in the module.
  */
 import { Lang, parse } from "@ast-grep/napi";
 
@@ -153,14 +161,27 @@ const WRAPPERS = new Set<string>([
 	"non_null_expression",
 ]);
 
-/** Pattern kinds a declared name can sit under. */
-const PATTERNS = new Set<string>([
-	"object_pattern",
-	"array_pattern",
-	"pair_pattern",
-	"rest_pattern",
-	"assignment_pattern",
-	"object_assignment_pattern",
+/**
+ * Pattern kinds a declared name can sit under, with the one field that holds
+ * the binding side; `undefined` where every child is binding side.
+ */
+const PATTERNS = new Map<string, string | undefined>([
+	["object_pattern", undefined],
+	["array_pattern", undefined],
+	["rest_pattern", undefined],
+	["pair_pattern", "value"],
+	["assignment_pattern", "left"],
+	["object_assignment_pattern", "left"],
+]);
+
+/** Owners whose `formal_parameters` bind at run time; a signature's bind nothing. */
+const BODIED_FUNCTIONS = new Set<string>([
+	"arrow_function",
+	"function_declaration",
+	"function_expression",
+	"generator_function",
+	"generator_function_declaration",
+	"method_definition",
 ]);
 
 /** The expression under `as const`, `satisfies` and parentheses. */
@@ -176,16 +197,19 @@ function unwrap(node: SgNode): SgNode {
 	return current;
 }
 
-/** The value one escape sequence stands for (ECMAScript string semantics). */
-function cookEscape(sequence: string): string {
+/**
+ * The value one escape sequence stands for (ECMAScript string semantics);
+ * undefined for a code point past U+10FFFF, which only a tagged template
+ * admits and which has no cooked value.
+ */
+function cookEscape(sequence: string): string | undefined {
 	const body = sequence.slice(1);
 	const hex = /^x([0-9a-f]{2})$|^u([0-9a-f]{4})$|^u\{([0-9a-f]+)\}$/i.exec(
 		body,
 	);
 	if (hex) {
-		return String.fromCodePoint(
-			Number.parseInt(hex[1] ?? hex[2] ?? hex[3] ?? "0", 16),
-		);
+		const codePoint = Number.parseInt(hex[1] ?? hex[2] ?? hex[3] ?? "", 16);
+		return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : undefined;
 	}
 	const named: Readonly<Record<string, string>> = {
 		n: "\n",
@@ -211,8 +235,11 @@ function cooked(node: SgNode): { value: string; literal: boolean } {
 	for (const child of node.children()) {
 		const kind = child.kind();
 		if (kind === "string_fragment") value += child.text();
-		else if (kind === "escape_sequence") value += cookEscape(child.text());
-		else if (kind === "template_substitution") {
+		else if (kind === "escape_sequence") {
+			const cookedEscape = cookEscape(child.text());
+			if (cookedEscape === undefined) literal = false;
+			value += cookedEscape ?? "\0";
+		} else if (kind === "template_substitution") {
 			value += "\0";
 			literal = false;
 		}
@@ -221,7 +248,9 @@ function cooked(node: SgNode): { value: string; literal: boolean } {
 }
 
 /** The value of a string, or of a template without substitutions, under wrappers. */
-function stringValue(rawNode: SgNode | null | undefined): string | undefined {
+export function stringValue(
+	rawNode: SgNode | null | undefined,
+): string | undefined {
 	if (!rawNode) return undefined;
 	const node = unwrap(rawNode);
 	const kind = node.kind();
@@ -234,6 +263,40 @@ const isLiteral = (node: SgNode | null | undefined): boolean =>
 	stringValue(node) !== undefined ||
 	(node !== null && node !== undefined && unwrap(node).kind() === "number");
 
+/**
+ * The name a node spells as the runtime reads it: a string's cooked value
+ * (`import { "skipped" as s }`), an identifier with its `\u` escapes decoded
+ * (`skip\u0052eason`). Undefined when the scan cannot decode it: any other
+ * backslash, or a code point past U+10FFFF.
+ */
+export function decodedName(
+	node: SgNode | null | undefined,
+): string | undefined {
+	if (!node) return undefined;
+	const kind = node.kind();
+	if (kind === "string" || kind === "template_string") return stringValue(node);
+	let decodable = true;
+	const name = node
+		.text()
+		.replace(/\\u\{[0-9a-f]+\}|\\u[0-9a-f]{4}|\\/gi, (sequence) => {
+			const value = sequence === "\\" ? undefined : cookEscape(sequence);
+			if (value === undefined) decodable = false;
+			return value ?? "";
+		});
+	return decodable ? name : undefined;
+}
+
+/**
+ * Whether an import or export statement, or one specifier, carries the `type`
+ * modifier: the keyword token, never a binding named `type`
+ * (`import type from "m"` binds a runtime default).
+ */
+export function hasTypeModifier(node: SgNode): boolean {
+	return node
+		.children()
+		.some((child) => !child.isNamed() && child.kind() === "type");
+}
+
 const fieldIs = (parent: SgNode, field: string, node: SgNode): boolean =>
 	parent.field(field)?.id() === node.id();
 
@@ -242,6 +305,9 @@ function patternDeclares(node: SgNode): boolean {
 	let current = node;
 	let parent = current.parent();
 	while (parent && PATTERNS.has(String(parent.kind()))) {
+		// A default value or a key reads a name; only the binding side declares.
+		const bindingField = PATTERNS.get(String(parent.kind()));
+		if (bindingField && !fieldIs(parent, bindingField, current)) return false;
 		current = parent;
 		parent = current.parent();
 	}
@@ -261,17 +327,16 @@ function patternDeclares(node: SgNode): boolean {
 	}
 }
 
-/** Whether an identifier is the name a declaration binds. */
+/**
+ * Whether an identifier is the name a declaration spells. That it binds a
+ * runtime value is {@link bindsRuntime}'s question.
+ */
 function isBinding(node: SgNode): boolean {
 	const parent = node.parent();
 	if (!parent) return false;
 	switch (parent.kind()) {
 		case "variable_declarator":
-			// `declare const require: ...` describes a global; it binds nothing.
-			return (
-				fieldIs(parent, "name", node) &&
-				!node.inside({ rule: { kind: "ambient_declaration" } })
-			);
+			return fieldIs(parent, "name", node);
 		case "function_declaration":
 		case "function_expression":
 		case "generator_function_declaration":
@@ -295,7 +360,30 @@ function isBinding(node: SgNode): boolean {
 	}
 }
 
-/** Every name the module declares, scope-blind. */
+/**
+ * Whether a declaration binds a value at run time. It binds nothing under
+ * `declare` (`declare class Function {}`), under a `type` modifier
+ * (`import { type T as eval }`), or as a parameter of a signature with no body
+ * (`type F = (eval: string) => void`).
+ */
+function bindsRuntime(node: SgNode): boolean {
+	if (node.inside({ rule: { kind: "ambient_declaration" } })) return false;
+	for (let up = node.parent(); up; up = up.parent()) {
+		const kind = up.kind();
+		if (kind === "formal_parameters") {
+			return BODIED_FUNCTIONS.has(String(up.parent()?.kind()));
+		}
+		if (
+			(kind === "import_statement" || kind === "import_specifier") &&
+			hasTypeModifier(up)
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** Every name the module binds at run time, scope-blind. */
 function declaredNames(root: SgNode): Set<string> {
 	const names = new Set<string>();
 	for (const node of root.findAll({
@@ -307,9 +395,75 @@ function declaredNames(root: SgNode): Set<string> {
 			],
 		},
 	})) {
-		if (isBinding(node)) names.add(node.text());
+		const name = decodedName(node);
+		if (name !== undefined && isBinding(node) && bindsRuntime(node)) {
+			names.add(name);
+		}
 	}
 	return names;
+}
+
+/** The label of a name the scan cannot decode. */
+const UNDECODABLE = "a name the scan cannot decode";
+
+/**
+ * Every reach to the host a module makes that no listed form admits (A6-A8):
+ * a free name outside {@link GLOBALS}, an `Object` or `process` member outside
+ * {@link GLOBAL_MEMBERS}, `import.meta` other than `.url`. One label per form.
+ * Both runner censuses judge the host through this one walk.
+ */
+export function hostReach(root: SgNode): Set<string> {
+	const labels = new Set<string>();
+	const declared = declaredNames(root);
+	for (const node of root.findAll({
+		rule: {
+			any: [
+				{ kind: "identifier" },
+				{ kind: "shorthand_property_identifier" },
+				{ kind: "meta_property" },
+			],
+		},
+	})) {
+		if (node.kind() === "meta_property") {
+			const parent = node.parent();
+			const isUrl =
+				parent?.kind() === "member_expression" &&
+				fieldIs(parent, "object", node) &&
+				decodedName(parent.field("property")) === "url";
+			if (!isUrl) labels.add("`import.meta` other than `import.meta.url`");
+			continue;
+		}
+		if (isNotReference(node) || isBinding(node)) continue;
+		const name = decodedName(node);
+		if (name === undefined) {
+			labels.add(UNDECODABLE);
+			continue;
+		}
+		if (declared.has(name) || GLOBALS.has(name)) continue;
+		const members = Object.hasOwn(GLOBAL_MEMBERS, name)
+			? GLOBAL_MEMBERS[name]
+			: undefined;
+		if (!members) {
+			labels.add(`free name \`${name}\``);
+			continue;
+		}
+		const parent = node.parent();
+		const property = parent?.field("property");
+		const isMember =
+			node.kind() === "identifier" &&
+			parent?.kind() === "member_expression" &&
+			fieldIs(parent, "object", node) &&
+			property?.kind() === "property_identifier";
+		const member = decodedName(property);
+		if (!isMember) {
+			labels.add(`\`${name}\` used other than by a member`);
+		} else if (member === undefined) {
+			labels.add(UNDECODABLE);
+		} else if (!members.has(member)) {
+			labels.add(`\`${name}.${member}\``);
+		}
+	}
+	return labels;
 }
 
 /** Whether an identifier is a name that reads no value. */
@@ -361,7 +515,8 @@ export function skipGateScan(source: string): SkipGateScan {
 	const reasons = new Set<string>();
 	const unresolved = new Set<string>();
 	const root = parse(Lang.TypeScript, source).root();
-	const declared = declaredNames(root);
+	// A6-A8: free names, global members, `import.meta`.
+	for (const label of hostReach(root)) unresolved.add(label);
 
 	/** A9 for one specifier, static or `import()`. */
 	const judgeSpecifier = (specifier: string): void => {
@@ -378,7 +533,7 @@ export function skipGateScan(source: string): SkipGateScan {
 		},
 	})) {
 		const isImport = statement.kind() === "import_statement";
-		if (/^(?:import|export)\s+type\b/.test(statement.text())) continue;
+		if (hasTypeModifier(statement)) continue;
 		const sourceNode = statement.field("source");
 		if (!sourceNode) {
 			if (isImport) unresolved.add("`import = require`");
@@ -411,10 +566,15 @@ export function skipGateScan(source: string): SkipGateScan {
 				any: [{ kind: "import_specifier" }, { kind: "export_specifier" }],
 			},
 		})) {
-			const name = spec.field("name")?.text();
-			const alias = spec.field("alias")?.text();
+			const aliasNode = spec.field("alias");
+			const name = decodedName(spec.field("name"));
+			const alias = aliasNode ? decodedName(aliasNode) : null;
+			if (name === undefined || alias === undefined) {
+				unresolved.add(UNDECODABLE);
+				continue;
+			}
 			if (name !== "skipped" && alias !== "skipped") continue;
-			if (fromTypes && isImport && name === "skipped" && !alias) {
+			if (fromTypes && isImport && name === "skipped" && alias === null) {
 				importsSkipped = true;
 			} else if (!isImport) {
 				unresolved.add("`skipped` re-exported");
@@ -433,9 +593,7 @@ export function skipGateScan(source: string): SkipGateScan {
 			parent?.kind() === "pair" &&
 			fieldIs(parent, "key", node) &&
 			parent.parent()?.kind() === "object" &&
-			(node.kind() === "property_identifier"
-				? node.text() === "skipReason"
-				: stringValue(node) === "skipReason");
+			decodedName(node) === "skipReason";
 		if (!isKey || !parent) {
 			unresolved.add("`skipReason` named outside an object-literal key");
 		} else if (!isLiteral(parent.field("value"))) {
@@ -443,18 +601,21 @@ export function skipGateScan(source: string): SkipGateScan {
 		}
 	};
 
-	/** A2/A4/A6/A7 for one name reference. */
-	const judgeReference = (node: SgNode): void => {
-		if (isNotReference(node)) return;
-		const name = node.text();
-		if (name === "skipReason") {
+	/** A2/A3/A5 for one name, by its decoded spelling. */
+	const judgeName = (node: SgNode): void => {
+		const kind = node.kind();
+		const isReference =
+			kind === "identifier" || kind === "shorthand_property_identifier";
+		if (isReference && isNotReference(node)) return;
+		const name = decodedName(node);
+		if (name === undefined) {
+			unresolved.add(UNDECODABLE);
+		} else if (name === "skipReason") {
 			judgeSkipReasonName(node);
-			return;
-		}
-		if (name === "skipped" && importsSkipped) {
+		} else if (name === "skipped" && importsSkipped && isReference) {
 			const parent = node.parent();
 			const isCallee =
-				node.kind() === "identifier" &&
+				kind === "identifier" &&
 				parent?.kind() === "call_expression" &&
 				fieldIs(parent, "function", node);
 			if (!isCallee || !parent) {
@@ -464,25 +625,6 @@ export function skipGateScan(source: string): SkipGateScan {
 			) {
 				unresolved.add("`skipped(...)` with a reason that is not a literal");
 			}
-			return;
-		}
-		if (isBinding(node) || declared.has(name) || GLOBALS.has(name)) return;
-		const members = GLOBAL_MEMBERS[name];
-		if (!members) {
-			unresolved.add(`free name \`${name}\``);
-			return;
-		}
-		const parent = node.parent();
-		const property = parent?.field("property");
-		const isMember =
-			node.kind() === "identifier" &&
-			parent?.kind() === "member_expression" &&
-			fieldIs(parent, "object", node) &&
-			property?.kind() === "property_identifier";
-		if (!isMember || !property) {
-			unresolved.add(`\`${name}\` used other than by a member`);
-		} else if (!members.has(property.text())) {
-			unresolved.add(`\`${name}.${property.text()}\``);
 		}
 	};
 
@@ -491,28 +633,24 @@ export function skipGateScan(source: string): SkipGateScan {
 			any: [
 				{ kind: "identifier" },
 				{ kind: "shorthand_property_identifier" },
-				{ kind: "property_identifier", regex: "^skipReason$" },
-				{
-					kind: "shorthand_property_identifier_pattern",
-					regex: "^skipReason$",
-				},
+				{ kind: "property_identifier" },
+				{ kind: "shorthand_property_identifier_pattern" },
 				{ kind: "string" },
 				{ kind: "template_string" },
 				{ kind: "call_expression" },
-				{ kind: "meta_property" },
 				{ kind: "computed_property_name" },
 				{ kind: "subscript_expression" },
 			],
 		},
 	})) {
 		const kind = node.kind();
-		if (kind === "identifier" || kind === "shorthand_property_identifier") {
-			judgeReference(node);
-		} else if (
+		if (
+			kind === "identifier" ||
+			kind === "shorthand_property_identifier" ||
 			kind === "property_identifier" ||
 			kind === "shorthand_property_identifier_pattern"
 		) {
-			judgeSkipReasonName(node);
+			judgeName(node);
 		} else if (kind === "string" || kind === "template_string") {
 			const { value, literal } = cooked(node);
 			if (literal && Object.hasOwn(GATE_PREDICATE, value)) reasons.add(value);
@@ -529,13 +667,6 @@ export function skipGateScan(source: string): SkipGateScan {
 			} else {
 				judgeSpecifier(specifier);
 			}
-		} else if (kind === "meta_property") {
-			const parent = node.parent();
-			const isUrl =
-				parent?.kind() === "member_expression" &&
-				fieldIs(parent, "object", node) &&
-				parent.field("property")?.text() === "url";
-			if (!isUrl) unresolved.add("`import.meta` other than `import.meta.url`");
 		} else if (kind === "computed_property_name") {
 			if (!isLiteral(node.child(1))) unresolved.add("a computed key");
 		} else if (kind === "subscript_expression") {

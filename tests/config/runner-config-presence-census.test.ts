@@ -208,6 +208,26 @@ describe("runner config-read detector: plants it was not designed around", () =>
 		expect(flagged("const r = process.mainModule?.require;")).toBe(true);
 	});
 
+	// #5888 F4: the config-read scan kept its own enumerated host check, a
+	// text regex for `import type` and raw quote stripping, so each of these
+	// returned no reason while the skip-gate scan refused the same form.
+	it.each([
+		['module.require("node:fs");'],
+		['eval("x");'],
+		['new Function("return 1")();'],
+		['import type from "node:fs";'],
+		['import { readFileContent } from "./ut\\x69ls.js";'],
+		['import { type as t } from "../../path-utils.js";'],
+	])("flags a reach the skip-gate scan refuses: %s", (source) => {
+		expect(flagged(source)).toBe(true);
+	});
+
+	it("reads an imported name by its decoded value (#5888 F4)", () => {
+		expect(
+			flagged('import { "pathsEqual" as same } from "../../path-utils.js";'),
+		).toBe(false);
+	});
+
 	it("admits the config-args and target builders and refuses the retired finders", () => {
 		// Recurrence: #5408 slice 2 moved every policy-owned finder onto the seam.
 		// The builders stay in tool-policy and only build argv; a finder name
@@ -481,12 +501,16 @@ describe("runner skip-gate detector: fails closed on every form it does not admi
 				'type R = Extract<RunnerSkipReason, "configured-non-biome-linter">;',
 			),
 		).toEqual(["policySkip"]);
-		expect(gated(helper + 'return skipped("not-\\x65nabled");')).toEqual([
-			"policySkip",
-		]);
-		expect(gated('const r = "not-\\u{63}onfigured";')).toEqual([
-			"requiresConfig",
-		]);
+		// #5888 CR2: `requiredPredicates` also says policySkip for an unresolved
+		// form, so the escape is asserted on the scan itself.
+		expect(scan(helper + 'return skipped("not-\\x65nabled");')).toEqual({
+			reasons: ["not-enabled"],
+			unresolved: [],
+		});
+		expect(scan('const r = "not-configure\\u{64}";')).toEqual({
+			reasons: ["not-configured"],
+			unresolved: [],
+		});
 	});
 
 	// Recurrence: the enumerating scanner passed each spelling a review planted
@@ -756,6 +780,93 @@ describe("runner skip-gate detector: fails closed on every form it does not admi
 				body: "o[k](pick());",
 				label: "a computed member in `call_expression.function`",
 			},
+			// #5888 r1: each spelling compiled, ran and returned a policy skip
+			// while the scan read raw text, a default value or a type-only name.
+			{
+				name: "a default import named `type` (#5888 F1)",
+				body: 'import type from "node:module";',
+				label: "import of unadmitted module `node:module`",
+			},
+			{
+				name: "a default named `type` beside named imports (#5888 F1)",
+				body: 'import type, { createRequire } from "node:module";',
+				label: "import of unadmitted module `node:module`",
+			},
+			{
+				name: "`skipped` under a quoted specifier name (#5888 F2)",
+				body: 'import { "skipped" as s } from "../types.js";',
+				label: "`skipped` imported under another name or from another module",
+			},
+			{
+				name: "`skipped` under an escaped specifier name (#5888 F2)",
+				body: 'import { skippe\\u0064 as s } from "../types.js";',
+				label: "`skipped` imported under another name or from another module",
+			},
+			{
+				name: "`skipped` re-exported under a quoted name (#5888 F2)",
+				body: 'export { "skipped" } from "../types.js";',
+				label: "`skipped` re-exported",
+			},
+			{
+				name: "skipReason written through an escaped member (#5888 CR9)",
+				body: "o.skip\\u0052eason = pick();",
+				label: "`skipReason` named outside an object-literal key",
+			},
+			{
+				name: "skipReason under an escaped bare key (#5888 F2)",
+				body: "return { skip\\u{52}eason: pick() };",
+				label: "`skipReason` set to a value that is not a literal",
+			},
+			{
+				name: "an escaped free name (#5888 F2)",
+				body: 'ev\\u0061l("pick()");',
+				label: "free name `eval`",
+			},
+			{
+				name: "a name no escape decodes",
+				body: 'ev\\u{110000}l("pick()");',
+				label: "a name the scan cannot decode",
+			},
+			{
+				name: "a global shadowed by a type-only specifier (#5888 F3)",
+				body: 'import { type RunnerResult as eval } from "../types.js";\neval("pick()");',
+				label: "free name `eval`",
+			},
+			{
+				name: "a global shadowed by a type-only namespace (#5888 F3)",
+				body: 'import type * as globalThis from "node:path";\nglobalThis.require("../types.js");',
+				label: "free name `globalThis`",
+			},
+			{
+				name: "a global shadowed by an ambient class (#5888 F3)",
+				body: 'declare class Function {}\nnew Function("return 1")();',
+				label: "free name `Function`",
+			},
+			{
+				name: "a global shadowed by a function type's parameter",
+				body: 'type F = (eval: string) => void;\neval("pick()");',
+				label: "free name `eval`",
+			},
+			{
+				name: "a global shadowed by a method signature's parameter",
+				body: 'interface I {\n\tm(require: string): void;\n}\nrequire("../types.js");',
+				label: "free name `require`",
+			},
+			{
+				name: "a global as an array pattern's default (#5888 CR4)",
+				body: 'const [fn = eval] = [undefined];\nfn("pick()");',
+				label: "free name `eval`",
+			},
+			{
+				name: "a global as a shorthand pattern's default (#5888 CR4)",
+				body: 'const { a = require } = o;\na("../types.js");',
+				label: "free name `require`",
+			},
+			{
+				name: "an inherited Object.prototype name (#5888 CR8)",
+				body: "toString.call(null);",
+				label: "free name `toString`",
+			},
 		];
 
 	it.each(REFUSED)("refuses $name", ({ body, label }) => {
@@ -823,6 +934,26 @@ describe("runner skip-gate detector: fails closed on every form it does not admi
 		{
 			name: "A11 an object spread",
 			body: "return { ...base(ctx), diagnostics: [] };",
+			predicates: [],
+		},
+		{
+			name: "A4 a bodied function's parameters bind; their defaults read",
+			body: "function g(p = run(), { q } = ctx) {\n\treturn p ?? q;\n}",
+			predicates: [],
+		},
+		{
+			name: "A9 type-only imports load nothing, from any module",
+			body: 'import type { SgNode } from "@ast-grep/napi";\nimport { type Lang, run } from "./fixture.js";\nlet s: SgNode;\nrun();',
+			predicates: [],
+		},
+		{
+			name: "escaped spellings compare by their decoded value (#5888 F2)",
+			body: 'process.\\u0065nv.HOME;\nreturn { skip\\u{52}eason: "not-installed" };',
+			predicates: [],
+		},
+		{
+			name: "a tagged template escape past U+10FFFF (#5888 CR3)",
+			body: "f`\\u{110000}`;",
 			predicates: [],
 		},
 		{
