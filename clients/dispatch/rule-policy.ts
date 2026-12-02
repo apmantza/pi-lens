@@ -19,7 +19,6 @@
  * and the napi tag (`no-eval` / `no-eval-js`). Sharing the normalization keeps
  * the three surfaces from drifting.
  */
-import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import { normalizeRuleId } from "./rule-id-normalize.js";
 import { resolveSessionConfigRoot } from "../analysis-root.js";
@@ -201,15 +200,12 @@ function ignorePathsDocuments(
 	documents: readonly ConfigDocument[],
 	root: string,
 ): readonly ConfigDocument[] {
+	// The walk ends at the git root, or at the `$HOME` ceiling with no `.git`:
+	// every document then sits at or below its last directory, so the
+	// partition below keeps them all.
 	const projectDirs = configSearchDirs(root, undefined, true);
-	const lastDir = projectDirs[projectDirs.length - 1];
-	const gitRoot =
-		lastDir !== undefined && fs.existsSync(nodePath.join(lastDir, ".git"))
-			? lastDir
-			: undefined;
-	if (gitRoot === undefined) {
-		return documents;
-	}
+	const gitRoot = projectDirs[projectDirs.length - 1];
+	if (gitRoot === undefined) return documents;
 	const globalDocs: ConfigDocument[] = [];
 	const aboveDocs: ConfigDocument[] = [];
 	const insideDocs: ConfigDocument[] = [];

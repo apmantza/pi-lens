@@ -298,7 +298,9 @@ describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
 		});
 	});
 
-	it("both fields answer alike for any no-negation lines in a two-file chain", () => {
+	// Recurrence: the property ran with no `.git`, so the git-root ceiling
+	// (`ignore` stopped at the repo, `ignorePaths` read to `$HOME`) never split.
+	it("both fields answer alike for any no-negation lines in a two-file chain, with or without a repo", () => {
 		const line = fc.constantFrom(
 			"*.gen.ts",
 			"/gen/**",
@@ -314,10 +316,12 @@ describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
 				lines,
 				lines,
 				fc.constantFrom("a", "a/b", "a/b/src"),
-				(outer, inner, session) => {
+				fc.constantFrom(undefined, "a", "a/b"),
+				(outer, inner, session, git) => {
 					resetProjectLensConfigCache();
 					const result = hidden(path.join(tmpDir, `run${run++}`), {
 						files: { a: outer, "a/b": inner },
+						git,
 						session,
 						// Under the deepest session: the matcher answers for its
 						// root only.
@@ -399,6 +403,27 @@ describe("git-root ceiling agreement between `ignore` and `ignorePaths` (#5871)"
 			},
 		);
 		expect(kept.map((d) => d.filePath)).toEqual([target]);
+	});
+
+	// Recurrence: counting an LSP-scoped legacy `pi-lsp.json` at the git root as
+	// the repo's own project config would drop the outer file's `ignorePaths`
+	// while `ignore` keeps its lines, the split #5871 closes.
+	it("a legacy pi-lsp.json at the git root does not count as repo config", () => {
+		const repo = path.join(tmpDir, "work", "repo");
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		writeJson(path.join(tmpDir, "work", ".pi-lens.json"), both(["*.gen.ts"]));
+		writeJson(path.join(repo, "pi-lsp.json"), { servers: {} });
+
+		const target = path.join(repo, "x.gen.ts");
+		const kept = applyRulePolicy(
+			[finding(target)],
+			loadProjectRulePolicy(repo),
+			{ root: repo, filePath: repo },
+		);
+		expect({
+			ignore: getProjectIgnoreMatcher(repo).isIgnored(target, false),
+			ignorePaths: kept.length === 0,
+		}).toEqual({ ignore: true, ignorePaths: true });
 	});
 
 	it("a repo with its own config still applies global ignorePaths while dropping outer files", () => {

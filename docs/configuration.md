@@ -418,9 +418,9 @@ Which project files supply lines (for both `ignore` and `rules.<id>.ignorePaths`
   nearest one above it, and only that one;
 - with no `.git`, every `.pi-lens.json` from the session directory up to `$HOME`.
 
-So `ignore` and `ignorePaths` read the same project file set and differ only in two places: a
-global `ignorePaths` entry is relative to the session directory, and `ignorePaths` never lets one
-file's `!` lift another file's entry.
+So for canonical `.pi-lens.json` files, `ignore` and `ignorePaths` read the same project file set
+and differ only in two places: a global `ignorePaths` entry is relative to the session directory,
+and `ignorePaths` never lets one file's `!` lift another file's entry.
 
 **Changed from earlier releases.** A line in a file above the project root used to be relative to
 the project root. With no `.git`, the nearest file that set `ignore` used to replace the farther
