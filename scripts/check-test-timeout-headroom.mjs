@@ -13,8 +13,11 @@
  * argument), because a run that measured nothing is never a pass (shape 11).
  * With `--fail-on-new` a test over the ratio that is NOT in the baseline exits
  * 1, and so does a baseline row whose test the reports no longer carry (a
- * stale row excuses a test that may come back under the same name). The CI step runs the default so the signal is the annotation, not a red
- * merge box; a fixer running it locally passes `--fail-on-new`.
+ * stale row excuses a test that may come back under the same name). A report
+ * file that failed to load has no assertions and judges no row; it is counted
+ * in a line, and the red is the test run's own. The CI step runs the default so
+ * the signal is the annotation, not a red merge box; a fixer running it
+ * locally passes `--fail-on-new`.
  *
  * The committed baseline holds today's offenders, generated with
  * `--write-baseline`; its rows print as `known` and stay quiet. An offender
@@ -287,6 +290,13 @@ export function runCli(argv, { log = console.log } = {}) {
 				annotation(
 					"test-timeout-headroom",
 					`${counts.floored} tests are over the ratio against the floor of their file because their cap did not resolve`,
+				),
+			);
+		if (counts.unloaded > 0)
+			log(
+				annotation(
+					"test-timeout-headroom",
+					`${counts.unloaded} report file(s) failed to load; their baseline rows were not judged`,
 				),
 			);
 		if (counts.undated > 0)

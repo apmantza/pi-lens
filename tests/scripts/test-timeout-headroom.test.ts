@@ -76,7 +76,12 @@ function writeJson(rel: string, text: string): string {
 }
 
 /** Write a one-file Vitest JSON report and return its path. */
-function report(rel: string, file: string, assertions: Assertion[]): string {
+function report(
+	rel: string,
+	file: string,
+	assertions: Assertion[],
+	fileStatus?: string,
+): string {
 	const path = at(rel);
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(
@@ -85,6 +90,7 @@ function report(rel: string, file: string, assertions: Assertion[]): string {
 			testResults: [
 				{
 					name: at(file),
+					...(fileStatus ? { status: fileStatus } : {}),
 					assertionResults: assertions.map((a) => ({
 						title: a.title,
 						ancestorTitles: a.ancestors ?? [],
@@ -882,6 +888,49 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 				(line) => line.startsWith("NEW  "),
 			),
 		).toHaveLength(1);
+	});
+
+	describe("a baseline file the report carries with no assertions", () => {
+		const file = "tests/near/timeout-near.test.ts";
+		const baselineFile = () =>
+			writeJson(
+				"baseline/empty-file.json",
+				JSON.stringify({
+					schema: 1,
+					entries: [
+						{
+							file,
+							test: "only test > runs at the timeout",
+							capStatus: "resolved",
+							capMs: 30_000,
+							durationMs: 29_600,
+						},
+					],
+				}),
+			);
+
+		it("calls its rows stale when the file ran and holds no tests", () => {
+			const reportFile = report("reports/emptied.json", file, [], "passed");
+			const args = ["--report", reportFile, "--baseline", baselineFile()];
+			expect(
+				run(args).lines.filter((line) => line.startsWith("stale  ")),
+			).toEqual([`stale  ${file} > only test > runs at the timeout`]);
+			expect(run(args).code).toBe(0);
+			expect(run([...args, "--fail-on-new"]).code).toBe(1);
+		});
+
+		it("judges nothing and says so when the file failed to load", () => {
+			const reportFile = report("reports/unloaded.json", file, [], "failed");
+			const args = ["--report", reportFile, "--baseline", baselineFile()];
+			const { code, lines } = run([...args, "--fail-on-new"]);
+			expect(lines.filter((line) => line.startsWith("stale  "))).toHaveLength(
+				0,
+			);
+			expect(
+				lines.some((line) => line.includes("1 report file(s) failed to load")),
+			).toBe(true);
+			expect(code).toBe(0);
+		});
 	});
 
 	it("names a baseline row whose test the reports no longer carry", () => {
