@@ -14,6 +14,7 @@ describe("importSpecifiers: the forms a parse reads (#5898)", () => {
 	it("reads static, type, side-effect, re-export, dynamic, require, JSDoc and reference forms", () => {
 		const source = [
 			'import { a } from "./alpha";',
+			'import { c } from /* R1-C2 */ "./commented";',
 			'import type { T } from "./type-only";',
 			'import "./beta";',
 			'export * from "../gamma";',
@@ -30,6 +31,7 @@ describe("importSpecifiers: the forms a parse reads (#5898)", () => {
 		].join("\n");
 		expect(importSpecifiers(source, "importer.ts")).toEqual([
 			"./alpha",
+			"./commented",
 			"./type-only",
 			"./beta",
 			"../gamma",
