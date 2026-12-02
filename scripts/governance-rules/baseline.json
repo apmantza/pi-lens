@@ -72,26 +72,6 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
-			"signature": "turn-count-wait::tests/clients/observed-mutation-integration.test.ts::8aa8e95ed635#0",
-			"head": "for (let i = 0; i < 200 && gated.contexts.length < 2; i++)",
-			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
-		},
-		{
-			"signature": "turn-count-wait::tests/clients/observed-mutation-integration.test.ts::8aa8e95ed635#1",
-			"head": "for (let i = 0; i < 200 && gated.contexts.length < 2; i++)",
-			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
-		},
-		{
-			"signature": "turn-count-wait::tests/clients/observed-mutation-integration.test.ts::aa2b56e59328#0",
-			"head": "for (let i = 0; i < 200 && gated.contexts.length < 1; i++)",
-			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
-		},
-		{
-			"signature": "turn-count-wait::tests/clients/observed-mutation-integration.test.ts::aa2b56e59328#1",
-			"head": "for (let i = 0; i < 200 && gated.contexts.length < 1; i++)",
-			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
-		},
-		{
 			"signature": "turn-count-wait::tests/clients/observed-mutation-net.test.ts::c04f8878580f#0",
 			"head": "for (",
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
