@@ -113,6 +113,38 @@ describe("languages.<id>.files — a project reached through a symlink (#195 rev
 	);
 });
 
+describe("languages.<id>.files — a bare name's backslash is folded to a separator before matching", () => {
+	// Recurrence it prevents: `files` matching read the path through a private
+	// `normalizedPath` (a bare `replaceAll("\\", "/")`) beside `toPosix`, the
+	// one sanctioned fold in `clients/path-utils.ts`. The cell drives that former
+	// site (the bare-name basename) through the policy funnel, so the fold lives
+	// only in `toPosix`. A POSIX name may carry a backslash; on win32 it is a real
+	// separator. The base-relative site needed no fold at all: `relativeInside`
+	// returns a forward-slashed path, so that call was deleted, not routed.
+	// lane: ubuntu Unit tests (a backslash cannot name a file on win32)
+	it.skipIf(process.platform === "win32")(
+		"matches a bare name against the segment after a backslash",
+		() => {
+			fx.writeProject({ languages: { zsh: { files: [".zshrc"] } } });
+			expect(governingKey(fx.writeFile("dir\\.zshrc", "setopt x\n"))).toBe(
+				"zsh",
+			);
+		},
+	);
+
+	// Recurrence it prevents: the base-relative match carried no fold of its own
+	// once the redundant `normalizedPath(rel)` went (the path comes forward-slashed
+	// from `relativeInside`), so a `relativeInside` that stopped folding would
+	// silently stop a rooted `files` pattern matching a backslash-named path.
+	it.skipIf(process.platform === "win32")(
+		"matches a rooted pattern against a base-relative path with a backslash",
+		() => {
+			fx.writeProject({ languages: { bash: { files: ["/sub/*.rc"] } } });
+			expect(governingKey(fx.writeFile("sub\\a.rc", "echo\n"))).toBe("bash");
+		},
+	);
+});
+
 describe("languages — names that Object.prototype also has (#195 review B2)", () => {
 	// Recurrence: `field in KNOWN_FIELDS` read inherited members, so an
 	// object-valued `toString` made `languageConfigOf` throw out of every

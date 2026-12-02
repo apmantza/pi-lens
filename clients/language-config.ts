@@ -43,7 +43,7 @@ import {
 } from "./config-core/records.js";
 import type { Provenance } from "./config-core/provenance.js";
 import { minimatch } from "./deps/minimatch.js";
-import { realpathOrResolve, relativeInside } from "./path-utils.js";
+import { realpathOrResolve, relativeInside, toPosix } from "./path-utils.js";
 import {
 	type ParsedLanguageKey,
 	parseLanguageKey,
@@ -537,10 +537,6 @@ export function languageConfigOf(
 
 const PATTERN_OPTIONS = { dot: true, nocomment: true, nonegate: true };
 
-function normalizedPath(filePath: string): string {
-	return filePath.replaceAll("\\", "/");
-}
-
 /**
  * True when one `files` pattern matches the file. A bare name matches the
  * file name anywhere; a pattern with a `/` matches the path relative to
@@ -553,19 +549,12 @@ export function languageFilePatternMatches(
 ): boolean {
 	if (pattern.length === 0) return false;
 	if (!pattern.includes("/"))
-		return minimatch(
-			basename(normalizedPath(filePath)),
-			pattern,
-			PATTERN_OPTIONS,
-		);
+		return minimatch(basename(toPosix(filePath)), pattern, PATTERN_OPTIONS);
 	if (base === undefined) return false;
 	const rel = insideBase(base, filePath);
 	if (rel === undefined) return false;
-	return minimatch(
-		normalizedPath(rel),
-		pattern.replace(/^\/+/, ""),
-		PATTERN_OPTIONS,
-	);
+	// `rel` is already forward-slashed: `insideBase` reads it from `relativeInside`.
+	return minimatch(rel, pattern.replace(/^\/+/, ""), PATTERN_OPTIONS);
 }
 
 /**
