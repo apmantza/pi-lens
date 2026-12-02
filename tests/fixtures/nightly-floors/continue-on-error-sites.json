@@ -21,7 +21,7 @@
 		},
 		".github/workflows/ci.yml#prove-diff": {
 			"status": "no-floor",
-			"reason": "A pull request that changes no test file or no mutable source legitimately proves zero tests or zero mutants, so a count floor would red a docs-only or config-only PR. scripts/prove-diff.mjs prints explicit 'revert: no_tests' and 'mutate: no_sources' lines for those cases, exits 1 on tool failure and 2 on an unaccepted finding, and closes with 'not clean' when any coverage limit applies; tests/scripts/prove-diff.test.ts drives each exit and caveat, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
+			"reason": "A pull request that changes no test file or no mutable source legitimately proves zero tests or zero mutants, so a count floor would red a docs-only or config-only PR. scripts/prove-diff.mjs prints explicit 'revert: no_tests' and 'mutate: zero_mutants' lines for those cases, exits 1 on tool failure and 2 on an unaccepted finding, and closes with 'not clean' when any coverage limit applies; tests/scripts/prove-diff.test.ts drives each exit and caveat, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
 		},
 		".github/workflows/ci.yml#test#Test timeout headroom": {
 			"status": "no-floor",
