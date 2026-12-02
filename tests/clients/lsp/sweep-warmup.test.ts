@@ -31,6 +31,8 @@ import {
 	onTestFinished,
 	vi,
 } from "vitest";
+import { MAX_TIMER_DELAY_MS } from "../../../clients/env-utils.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { makeClientNotifyDouble } from "../../support/lsp-client-notify-double.js";
@@ -1154,5 +1156,206 @@ describe("LSP sweep releases the caller's abort listeners (shape 4)", () => {
 
 		expect(sweep.signal.aborted).toBe(true);
 		expect(getEventListeners(sweep.signal, "abort")).toHaveLength(0);
+	});
+});
+
+/**
+ * #4907: the LSP service's env-tunable waits never arm a timer past Node's
+ * ceiling. Node arms a delay above 2^31-1 ms (24.8 days) as 1 ms, so an operator
+ * who wrote 30 days (`2592000000`) into one of these knobs got a deadline that
+ * expired at once: a 30-day `PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS` rejected
+ * every rename notify after 2 ms and classed it timed out, a 30-day
+ * `PI_LENS_LSP_WORKSPACE_PER_FILE_MS` abandoned every swept file. These readers
+ * keep their own parse (a `Number(raw)` positive read, a floored integer, a
+ * zero that means "no pause"); only the delay handed to a timer is clamped.
+ * Each case sets ONE knob to 30 days, drives the production path that consumes
+ * it through a fake client, and reads the delay the host's `setTimeout` (or the
+ * client's own wait argument) was handed. The idle windows are pinned in
+ * `tests/clients/env-idle-timer-ceiling.test.ts`.
+ */
+describe("an LSP wait knob set to thirty days is armed at the timer ceiling (#4907)", () => {
+	const THIRTY_DAYS = "2592000000";
+	let tmp: string;
+	beforeEach(async () => {
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-ceiling-"));
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+		removeTempDirSync(tmp);
+	});
+
+	/**
+	 * Every delay the host's `setTimeout` was handed while `run` ran. `onDelay`
+	 * sees each one as it is armed, so a case can end a wait it knows is long.
+	 */
+	async function delaysArmedBy(
+		run: () => Promise<unknown>,
+		onDelay?: (ms: number) => void,
+	): Promise<number[]> {
+		const real = globalThis.setTimeout;
+		const delays: number[] = [];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			delays.push(Number(ms));
+			onDelay?.(Number(ms));
+			return real(handler, ms);
+		}) as unknown as typeof setTimeout);
+		try {
+			await run();
+			return delays;
+		} finally {
+			spy.mockRestore();
+		}
+	}
+
+	function expectClamped(delays: readonly number[]): void {
+		expect(delays).toContain(MAX_TIMER_DELAY_MS);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(MAX_TIMER_DELAY_MS);
+	}
+
+	async function newService() {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		return new LSPService();
+	}
+
+	it("PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS bounds a rename notify at the ceiling, not 2 ms", async () => {
+		// The budget is a module-level constant, so the knob is set before the import.
+		vi.stubEnv("PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS", THIRTY_DAYS);
+		getServersForFileWithConfig.mockReturnValue([]);
+		const oldPath = path.join(tmp, "old.ts");
+		const newPath = path.join(tmp, "new.ts");
+		fs.writeFileSync(oldPath, "export const value = 1;\n");
+		const { client } = makeFakeClient(tmp);
+		const service = await newService();
+		(
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients.set("typescript:" + normalizeMapKey(tmp), {
+			...client,
+			isDocumentOpen: () => false,
+			getDocumentUri: () => undefined,
+			closeDocument: vi.fn(async () => undefined),
+			getOperationSupport: () => ({
+				willRenameFiles: true,
+				didRenameFiles: true,
+			}),
+			willRenameFiles: vi.fn(async () => null),
+			didRenameFiles: vi.fn(async () => undefined),
+		});
+
+		const delays = await delaysArmedBy(() =>
+			service.renameFile(oldPath, newPath, { cwd: tmp, apply: true }),
+		);
+
+		expectClamped(delays);
+	});
+
+	it("PI_LENS_LSP_NOTIFY_BUDGET_MS bounds the notify write at the ceiling", async () => {
+		vi.stubEnv("PI_LENS_LSP_NOTIFY_BUDGET_MS", THIRTY_DAYS);
+		const filePath = path.join(tmp, "a.ts");
+		fs.writeFileSync(filePath, "const z = 1;\n");
+		const tsServer = makeTsServer(tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? [tsServer] : [],
+		);
+		createLSPClient.mockResolvedValue(makeFakeClient(tmp).client);
+		const service = await newService();
+
+		const delays = await delaysArmedBy(() =>
+			service.touchFile(filePath, "const z = 1;\n", {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "test_timer_ceiling",
+			}),
+		);
+
+		expectClamped(delays);
+	});
+
+	it("PI_LENS_LSP_WORKSPACE_PER_FILE_MS bounds each swept file at the ceiling", async () => {
+		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PER_FILE_MS", THIRTY_DAYS);
+		fs.writeFileSync(path.join(tmp, "a.ts"), "const z = 1;\n");
+		const tsServer = makeTsServer(tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? [tsServer] : [],
+		);
+		createLSPClient.mockResolvedValue(makeFakeClient(tmp).client);
+		const service = await newService();
+
+		const delays = await delaysArmedBy(() =>
+			service.runWorkspaceDiagnostics(tmp),
+		);
+
+		expectClamped(delays);
+	});
+
+	it("PI_LENS_LSP_WORKSPACE_PULL_MS hands the client a pull budget at the ceiling", async () => {
+		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "1");
+		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL_MS", THIRTY_DAYS);
+		fs.writeFileSync(path.join(tmp, "a.ts"), "const z = 1;\n");
+		const tsServer = makeTsServer(tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? [tsServer] : [],
+		);
+		const pullBudgets: number[] = [];
+		createLSPClient.mockResolvedValue({
+			...makeFakeClient(tmp).client,
+			getWorkspaceDiagnosticsSupport: () => ({
+				advertised: true,
+				mode: "pull" as const,
+				diagnosticProviderKind: "workspace",
+				workspaceDiagnostics: true,
+			}),
+			requestWorkspaceDiagnostics: vi.fn(async (ms: number) => {
+				pullBudgets.push(ms);
+				return [];
+			}),
+		});
+		const service = await newService();
+
+		await service.runWorkspaceDiagnostics(tmp);
+
+		expect(pullBudgets).toEqual([MAX_TIMER_DELAY_MS]);
+	});
+
+	it("PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS paces the warm-up retry at the ceiling", async () => {
+		vi.stubEnv("PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS", THIRTY_DAYS);
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "50");
+		const filePath = path.join(tmp, "a.md");
+		fs.writeFileSync(filePath, "# hi\n");
+		const server = makeServer("workspace-indexer-generic", ".md", tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".md") ? [server] : [],
+		);
+		createLSPClient.mockResolvedValue(
+			makeControlledClient("workspace-indexer-generic", tmp, ["timeout"])
+				.client,
+		);
+		const service = await newService();
+		const abort = new AbortController();
+
+		// Both warm-up attempts time out inside 50 ms; the retry then arms its
+		// pause. Abort on that arm so a clamped 24-day wait does not hold the test.
+		const delays = await delaysArmedBy(
+			() =>
+				service.ensureWarmForSweep(filePath, {
+					timeoutMs: 500,
+					signal: abort.signal,
+				}),
+			(ms) => {
+				if (ms >= 2_000_000_000) abort.abort();
+			},
+		);
+
+		expectClamped(delays);
 	});
 });

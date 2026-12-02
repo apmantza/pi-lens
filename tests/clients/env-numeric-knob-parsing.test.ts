@@ -164,6 +164,22 @@ describe("#5419 numeric knobs read blank as unset and 0 as a value", () => {
 	});
 });
 
+// #4907: `refreshTimeoutMs` is the managed-tool refresh spawn's timer budget, and
+// Node arms a delay above 2^31-1 ms (24.8 days) as 1 ms, so a 30-day
+// `PI_LENS_INSTALL_TIMEOUT_MS` killed every refresh the moment it started. The
+// parse above is unchanged (zero stays a value); only the delay is clamped.
+describe("#4907 the refresh timeout is a timer budget and stops at Node's ceiling", () => {
+	it.each([
+		["thirty days", "2592000000", 2_147_483_647],
+		["the ceiling itself", "2147483647", 2_147_483_647],
+		["an hour", "3600000", 3_600_000],
+		["zero, still a value", "0", 0],
+	])("reads %s as the contract says", (_label, raw, expected) => {
+		setKnob("PI_LENS_INSTALL_TIMEOUT_MS", raw);
+		expect(refreshTimeoutMs()).toBe(expected);
+	});
+});
+
 describe("#5419 the touch, settle and early-unblock constants read the same contract", () => {
 	// Module-load constants: each row re-imports the built module under the
 	// row's environment. The five knobs share the row's raw value.

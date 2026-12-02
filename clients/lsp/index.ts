@@ -53,7 +53,7 @@ import { sampleProcessTreeCpuPercent } from "../resource-sampler.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 import { bounded, untilAborted, withDeadline } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
-import { nonNegativeIntEnv } from "../env-utils.js";
+import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { abortDeferredLspWork } from "../deferred-lsp-work.js";
@@ -369,12 +369,16 @@ const SCOPED_DEPENDENCY_TOUCH_MAX = 32;
 // the budget as already expired and settles without ever really attempting
 // the notify — a negative override would silently disable rename propagation
 // instead of merely shortening its budget.
-const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
-	50,
-	Number.parseInt(
-		process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
-		10,
-	) || 1500,
+// #4907: capped at the timer ceiling, which Node arms any longer delay as 1 ms.
+const RENAME_NOTIFY_TIMEOUT_MS = Math.min(
+	MAX_TIMER_DELAY_MS,
+	Math.max(
+		50,
+		Number.parseInt(
+			process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
+			10,
+		) || 1500,
+	),
 );
 
 // #1621: bound a single rename-propagation notify call and classify how it
@@ -467,7 +471,9 @@ function warmupRetryBackoffMs(): number {
 		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS ?? "",
 		10,
 	);
-	return Number.isFinite(raw) && raw >= 0 ? raw : 500;
+	return Number.isFinite(raw) && raw >= 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 500;
 }
 
 /**
@@ -1092,7 +1098,9 @@ const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set([
 // "no fresh diagnostics" instead of hanging the edit, for ALL callers.
 function notifyWriteBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 2000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 2000;
 }
 
 // #2239: the SAME effective per-server wait floor `getClientForFile` uses to
@@ -1136,7 +1144,9 @@ const NOTIFY_WEDGED_CAP_MS = 60_000;
 
 function notifyWedgedCapMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : NOTIFY_WEDGED_CAP_MS;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: NOTIFY_WEDGED_CAP_MS;
 }
 
 // #2358: how long the CPU-liveness discriminator watches the server between
@@ -1183,7 +1193,9 @@ export type NotifyStallDemotionReason =
 // yet bounded so a hung server still falls back to the per-file path.
 function workspacePullBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PULL_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 30_000;
 }
 
 // Hard cap on the workspace-diagnostics walk. Even though this is an explicit,
@@ -9487,7 +9499,9 @@ export class LSPService {
 		// returns to the loop (and its abort check). Env-tunable.
 		const perFileMs = (() => {
 			const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PER_FILE_MS);
-			return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+			return Number.isFinite(raw) && raw > 0
+				? Math.min(raw, MAX_TIMER_DELAY_MS)
+				: 15_000;
 		})();
 		const results: LSPWorkspaceDiagnosticResult[] = [];
 		let completed = 0;
