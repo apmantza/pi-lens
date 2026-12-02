@@ -43,6 +43,7 @@ import {
 	PROJECT_CONFIG_BASENAMES,
 	isResolvedGlobalConfigPath,
 } from "./config-locations.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { FRESHNESS_CADENCE_MS } from "./freshness-cadence.js";
 import { MTIME_DRIFT_TOLERANCE_MS, freshnessFromMtime } from "./freshness.js";
 import { logLatency } from "./latency-logger.js";
@@ -122,13 +123,11 @@ const TOPOLOGY_MAX_WALK_ENTRIES = 512;
 const TOPOLOGY_IDLE_EVICT_MS_DEFAULT = 20 * 60_000;
 
 function topologyIdleEvictMs(): number {
-	const value = Number.parseInt(
-		process.env.PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS",
+		TOPOLOGY_IDLE_EVICT_MS_DEFAULT,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(value) && value > 0
-		? value
-		: TOPOLOGY_IDLE_EVICT_MS_DEFAULT;
 }
 
 function deleteDirMarker(key: string): void {

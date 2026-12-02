@@ -12,11 +12,14 @@
  * index's memo backstop had already learned this and clamps; its seven siblings
  * did not.
  *
+ * The ninth idle window, the workspace topology's marker and walk caches,
+ * spelled the same guard and the first sweep missed it.
+ *
  * Each timer cell drives a production arm point (the read guard's
  * `recordWritten`, the reverse-deps cache seed, the project snapshot's
  * authoritative cache, the review-graph workspace cache, the MCP warm word
- * index lease, the LSP registry's idle-window readers) and reads the delay the
- * host's `setTimeout` was handed. The contract per raw value: unset, zero,
+ * index lease, the topology marker cache, the LSP registry's idle-window
+ * readers) and reads the delay the host's `setTimeout` was handed. The contract per raw value: unset, zero,
  * negative and non-numeric values are the default; a positive integer is read as
  * written (the parser reads the leading integer, so `12ms` is 12, the
  * documented `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS` behaviour); a value above the
@@ -50,6 +53,10 @@ import {
 import type { ProjectSnapshot } from "../../clients/project-snapshot.js";
 import { createReadGuard } from "../../clients/read-guard.js";
 import { _setReviewGraphWorkspaceEntryForTests } from "../../clients/review-graph/builder.js";
+import {
+	getDirectoryMarkers,
+	resetWorkspaceTopology,
+} from "../../clients/workspace-topology.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 /** Node's largest timer delay; anything above it is armed as 1 ms. */
@@ -63,6 +70,7 @@ afterEach(() => {
 	clearReverseDepsIndexCache();
 	_resetWarmWordIndexCacheForTests();
 	_resetProjectSnapshotParseCacheForTests();
+	resetWorkspaceTopology();
 });
 
 /**
@@ -205,6 +213,19 @@ const TIMER_MEMBERS: readonly TimerMember[] = [
 				if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 				else process.env.PILENS_DATA_DIR = previousDataDir;
 				env.cleanup();
+			}
+		},
+	},
+	{
+		site: "clients/workspace-topology.ts topologyIdleEvictMs",
+		env: "PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS",
+		defaultMs: TWENTY_MINUTES,
+		arm: () => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-idle-topo-"));
+			try {
+				getDirectoryMarkers(dir);
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
 			}
 		},
 	},
