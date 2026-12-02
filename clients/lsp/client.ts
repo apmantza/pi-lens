@@ -5331,8 +5331,12 @@ export async function clientWaitForDiagnostics(
 			outcome.status !== "found" &&
 			Date.now() - startedAt < retryBudgetMs
 		) {
+			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
 			await new Promise((resolve) =>
-				setTimeout(resolve, PULL_DIAGNOSTICS_RETRY_INTERVAL_MS),
+				setTimeout(
+					resolve,
+					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
+				),
 			);
 			outcome = await clientRequestPullDiagnostics(
 				state,

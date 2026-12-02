@@ -483,6 +483,38 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		expect(pulls).toHaveLength(3);
 		expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
 	});
+
+	// Recurrence: #4907 round 4 (F12 of the round 3 verify). The pull-retry pause
+	// slept its whole interval, so a thirty-day knob armed 2147483647 ms inside a
+	// 300 ms wait, and the wait sat on that ref'd timer for 24.8 days. Its sibling
+	// in `pullDiagnosticsWhenReady` sleeps `min(interval, remaining)`. Fake timers
+	// keep an arm at the ceiling pending (they fire only a delay past it, as 1 ms),
+	// so the armed delays and the settle are the observable.
+	it("the pull-retry pause at thirty days never outlives a 300 ms wait", async () => {
+		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", THIRTY_DAYS);
+		vi.resetModules();
+		const client = await import("../../clients/lsp/client.js");
+		// The unknown server takes the default 250 ms retry budget, inside the wait.
+		const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
+		let settled = false;
+		vi.useFakeTimers();
+		const armed = vi.spyOn(globalThis, "setTimeout");
+		try {
+			void client
+				.clientWaitForDiagnostics(state, PULL_FILE, 300, { pullOnly: true })
+				.then(() => {
+					settled = true;
+				});
+			await vi.advanceTimersByTimeAsync(300 + 50);
+			expect(
+				Math.max(0, ...armed.mock.calls.map(([, ms]) => Number(ms ?? 0))),
+			).toBeLessThanOrEqual(300);
+			expect(settled).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 const PULL_FILE = "/project/src/app.ts";
@@ -601,18 +633,8 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 			return client.handleNotifyChange(state, PULL_FILE, "content 1");
 		},
 	],
-	[
-		// The pause between the retries of a pull that answered clean. The wait
-		// is left open on that pause; `armedDelays` clears it.
-		"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
-		async (client, armedPast) => {
-			const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
-			void client.clientWaitForDiagnostics(state, PULL_FILE, 1_000, {
-				pullOnly: true,
-			});
-			await armedPast(1_000);
-		},
-	],
+	// PI_LENS_LSP_PULL_RETRY_INTERVAL_MS is not here: its pause is bounded by the
+	// retry budget, not the ceiling, and the test below asserts that bound.
 	[
 		// The per-request bound is `min(PULL_REQUEST_TIMEOUT_MS, budget)`, so the
 		// caller's budget is past the ceiling and the knob decides.
