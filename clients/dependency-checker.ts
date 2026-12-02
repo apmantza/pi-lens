@@ -600,7 +600,7 @@ export class DependencyChecker {
 		// change its graph, so it never asks for a recheck (#5898 r6).
 		if (
 			!(MADGE_EXTENSIONS as readonly string[]).includes(
-				path.extname(filePath).slice(1).toLowerCase(),
+				path.extname(filePath).toLowerCase().slice(1),
 			)
 		) {
 			return false;

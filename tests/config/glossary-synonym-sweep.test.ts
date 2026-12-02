@@ -1138,7 +1138,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `path.dirname(target)` instead of passing `projectRoot` through — one
 		// more `path` use, same sense (a path operation).
 		// 28 -> 29 (#5446): the root gate reads the extension with `path.extname`.
-		"clients/dependency-checker.ts": 29,
+		// 29 -> 30 (#5898): `importsChanged` reads the extension with
+		// `path.extname`, a path operation like the rest.
+		"clients/dependency-checker.ts": 30,
 		"clients/diagnostic-dispositions.ts": 10,
 		"clients/diagnostic-logger.ts": 3,
 		"clients/diagnostics-publish.ts": 6,
