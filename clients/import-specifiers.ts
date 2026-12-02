@@ -10,13 +10,19 @@
  *
  * Forms: `from "x"` (static import, re-export), `import "x"`, `import("x")`,
  * `require("x")`, JSDoc `@import { T } from "x"` (its `from`), and
- * `/// <reference path="x" />`. Linear time: no nested quantifiers. A
- * specifier hidden behind a comment between its keyword and its quote, or
- * built from a template literal, is not seen (the LSP caller falls back to the
- * publication reload).
+ * `/// <reference path="x" />`. `from` takes its quote directly; only `import`
+ * and `require` take `(`. A keyword reached as a member (`.from`, `.import`,
+ * `.require`) is not a form, and a string literal is skipped whole, so a
+ * keyword inside one never is (`"from"; import "./a"` yields `./a`). Linear
+ * time: no nested quantifiers, and a string with no closing quote ends at its
+ * line. A specifier hidden behind a comment between its keyword and its quote,
+ * or built from a template literal, is not seen (the LSP caller falls back to
+ * the publication reload). An apostrophe in a comment with no closing quote on
+ * its line hides the imports after it on that line.
  */
+// String literals match whole and are dropped, so a keyword inside one is never a form.
 const IMPORT_SPECIFIER =
-	/\b(?:from|import|require)\s*(?:\(\s*)?['"]([^'"\r\n]+)['"]|\/\/\/\s*<reference\s+path\s*=\s*['"]([^'"\r\n]+)['"]/g;
+	/"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|(?<!\.)\b(?:from\s*|(?:import|require)\s*(?:\(\s*)?)['"]([^'"\r\n]+)['"]|\/\/\/\s*<reference\s+path\s*=\s*['"]([^'"\r\n]+)['"]/g;
 
 /** The distinct specifiers `content` names, in source order. */
 export function importSpecifiers(content: string): string[] {
