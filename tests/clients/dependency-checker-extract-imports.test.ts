@@ -129,6 +129,12 @@ describe("DependencyChecker.importsChanged reads a parse (#5898)", () => {
 				add: ' import "./a";\n',
 			},
 			{
+				name: "JSX text apostrophe, same line, JavaScript grammar",
+				file: "a.jsx",
+				seed: "const e = <p>don't</p>;",
+				add: ' import "./a";\n',
+			},
+			{
 				name: "regex literal holding a quote, same line",
 				file: "a.ts",
 				seed: '/"/.test(x);',
@@ -139,6 +145,12 @@ describe("DependencyChecker.importsChanged reads a parse (#5898)", () => {
 				file: "a.ts",
 				seed: "const t = `it's`;",
 				add: ' import "./a";\n',
+			},
+			{
+				name: "uppercase extension",
+				file: "A.TS",
+				seed: "const a = 1;\n",
+				add: 'import "./b";\n',
 			},
 			{
 				name: "doc comment quoting a reference directive",
@@ -184,27 +196,44 @@ describe("DependencyChecker.importsChanged reads a parse (#5898)", () => {
 	// Recurrence: verify r5 V5-1. A keyword before an import (`const `, `class `,
 	// ...) makes the grammar read the next `import` as an identifier outside any
 	// ERROR node, so the import hid with no "cannot tell" mark. Each row caches
-	// an import-free file, then edits in a junk prefix before a real export-from:
+	// an import-free file, then edits in a junk prefix before a real import or export-from:
 	// the reader must say changed, never the unchanged set.
 	it.each([
-		{ file: "a.ts", junk: "const", via: "identifier" },
-		{ file: "a.ts", junk: "enum", via: "identifier" },
-		{ file: "a.ts", junk: "var", via: "identifier" },
-		{ file: "a.ts", junk: "class", via: "type_identifier" },
-		{ file: "a.ts", junk: "interface", via: "type_identifier" },
-		{ file: "a.ts", junk: "abstract class", via: "type_identifier" },
-		{ file: "a.tsx", junk: "class", via: "type_identifier" },
-		{ file: "a.js", junk: "new", via: "identifier, JavaScript grammar" },
+		{ file: "a.ts", junk: "const", keyword: "import", via: "identifier" },
+		{ file: "a.ts", junk: "const", keyword: "export", via: "identifier" },
+		{ file: "a.ts", junk: "enum", keyword: "export", via: "identifier" },
+		{ file: "a.ts", junk: "var", keyword: "export", via: "identifier" },
+		{ file: "a.ts", junk: "class", keyword: "import", via: "type_identifier" },
+		{ file: "a.ts", junk: "class", keyword: "export", via: "type_identifier" },
+		{
+			file: "a.ts",
+			junk: "interface",
+			keyword: "import",
+			via: "type_identifier",
+		},
+		{
+			file: "a.ts",
+			junk: "abstract class",
+			keyword: "export",
+			via: "type_identifier",
+		},
+		{ file: "a.tsx", junk: "class", keyword: "import", via: "type_identifier" },
+		{
+			file: "a.js",
+			junk: "new",
+			keyword: "export",
+			via: "identifier, JavaScript grammar",
+		},
 	])(
-		"reports changed when $junk before an import makes it an identifier ($file, $via)",
-		({ file, junk }) => {
+		"reports changed when $junk before $keyword makes it an identifier ($file, $via)",
+		({ file, junk, keyword }) => {
 			const { tmpDir } = setupTestEnvironment("pi-lens-extract-imports-");
 			const target = path.join(tmpDir, file);
 			const dc = new DependencyChecker();
 			write(target, "const seed = 1;\n");
 			expect(dc.importsChanged(target)).toBe(true);
 
-			write(target, `${junk}\nexport { a } from "./a";\n`);
+			write(target, `${junk}\n${keyword} { a } from "./a";\n`);
 			expect(dc.importsChanged(target)).toBe(true);
 		},
 	);

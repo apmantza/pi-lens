@@ -17,9 +17,9 @@
  * template, regex, comment or JSX is never code, so it never hides or forges
  * an import.
  *
- * `undefined` means "could not tell", never "imports nothing": the path's
- * extension names no JS/TS grammar, the addon does not load or the parse
- * throws (recorded once per session), or the parse could not place an
+ * `undefined` means "could not tell", never "imports nothing": the language
+ * registry names no JS/TS grammar for the path, the addon does not load or the
+ * parse throws (recorded once per session), or the parse could not place an
  * `import`, `export` or `from` keyword (a half-typed import, or an unclosed
  * string, regex or call around one), read one as an identifier (a keyword
  * such as `const` or `class` left dangling before it) or split TypeScript's
@@ -33,18 +33,19 @@ import {
 	type NapiConfig,
 	type SgNode,
 } from "./deps/ast-grep-napi.js";
+import { resolveLanguage } from "./language-registry.js";
 
 type Grammar = "TypeScript" | "Tsx" | "JavaScript";
 
-const GRAMMAR_BY_EXTENSION: Readonly<Record<string, Grammar>> = {
-	ts: "TypeScript",
-	mts: "TypeScript",
-	cts: "TypeScript",
+/**
+ * The napi grammar for each registry grammar the reader parses; any other
+ * (`vue`, `html`, `json`, ...) is `undefined`, so a path of another language
+ * is "could not tell". The registry owns which extension is which language.
+ */
+const NAPI_GRAMMAR: Readonly<Record<string, Grammar>> = {
+	typescript: "TypeScript",
 	tsx: "Tsx",
-	js: "JavaScript",
-	mjs: "JavaScript",
-	cjs: "JavaScript",
-	jsx: "JavaScript",
+	javascript: "JavaScript",
 };
 
 /** The two rule sets, by whether the grammar has TypeScript's node kinds. */
@@ -116,8 +117,7 @@ const REFERENCE_PATH = /^\/\/\/\s*<reference\s+path\s*=\s*["']([^"'\r\n]+)["']/;
 const JSDOC_IMPORT = /@import\b[^"'@]*?\bfrom\s*["']([^"'\r\n]+)["']/g;
 
 function grammarFor(filePath: string): Grammar | undefined {
-	const dot = filePath.lastIndexOf(".");
-	return GRAMMAR_BY_EXTENSION[filePath.slice(dot + 1).toLowerCase()];
+	return NAPI_GRAMMAR[resolveLanguage(filePath)?.grammar ?? ""];
 }
 
 function recordParserUnavailable(): void {
@@ -139,7 +139,8 @@ function addFromComment(found: Set<string>, text: string): void {
 
 /**
  * The distinct specifiers `content` names, in source order, parsed with the
- * grammar `filePath`'s extension names; `undefined` when it cannot tell.
+ * grammar the language registry names for `filePath`; `undefined` when it
+ * cannot tell.
  */
 export function importSpecifiers(
 	content: string,

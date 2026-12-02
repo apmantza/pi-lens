@@ -67,10 +67,52 @@ describe("importSpecifiers: the forms a parse reads (#5898)", () => {
 	});
 });
 
+// Recurrence: verify r5 V5-4. The grammar comes from the language registry
+// (V5-2), and a row dropped from the napi map, or an extension the registry
+// stopped resolving, would answer "could not tell" for a whole family.
+describe("importSpecifiers: the registry picks the grammar (#5898)", () => {
+	it.each([
+		"a.ts",
+		"a.mts",
+		"a.cts",
+		"a.d.ts",
+		"A.TS",
+		"a.tsx",
+		"A.TSX",
+		"a.js",
+		"a.mjs",
+		"a.cjs",
+		"a.jsx",
+		"A.JS",
+		".eslintrc.js",
+	])("reads %s", (file) => {
+		expect(importSpecifiers('import "./a";\n', file)).toEqual(["./a"]);
+	});
+
+	// The JavaScript grammar's `export_statement` has its own `source` field.
+	it("reads an export-from and an import in a JavaScript file", () => {
+		expect(
+			importSpecifiers(
+				'export * from "./a";\nexport { b } from "./b";\nimport c from "./c";\n',
+				"index.js",
+			),
+		).toEqual(["./a", "./b", "./c"]);
+	});
+
+	it("answers undefined for a language the registry names but the reader does not parse", () => {
+		for (const file of ["a.vue", "a.html", "a.json", "a.py"]) {
+			expect(importSpecifiers('import "./a";\n', file), file).toBeUndefined();
+		}
+	});
+});
+
 describe("importSpecifiers: could not tell (#5898)", () => {
 	it("answers undefined for a path whose extension names no JS/TS grammar", () => {
 		expect(importSpecifiers('import "./a";\n', "page.vue")).toBeUndefined();
 		expect(importSpecifiers('import "./a";\n', "Makefile")).toBeUndefined();
+		// No registry language at all, or one with no grammar.
+		expect(importSpecifiers('import "./a";\n', "notes.zzz")).toBeUndefined();
+		expect(importSpecifiers('import "./a";\n', "LICENSE")).toBeUndefined();
 	});
 
 	// Recurrence: a half-typed import, or an unclosed string, regex or call,
@@ -84,6 +126,7 @@ describe("importSpecifiers: could not tell (#5898)", () => {
 			'const r = /abc\nimport "./a";\n',
 			'foo(1, 2\nimport "./a";\n',
 			'class A {\n  m( {\n}\nimport "./a";\n',
+			"export { a,\n",
 		]) {
 			expect(importSpecifiers(source, "importer.ts"), source).toBeUndefined();
 		}
@@ -95,6 +138,17 @@ describe("importSpecifiers: could not tell (#5898)", () => {
 		expect(
 			importSpecifiers('export import Q = require("./q");\n', "importer.ts"),
 		).toBeUndefined();
+	});
+
+	// Recurrence: the identifier mark must match the keyword whole; an
+	// unanchored match marks every file naming `importer` or `exportName`.
+	it("reads a file whose identifiers merely contain import or export", () => {
+		expect(
+			importSpecifiers(
+				'const importer = 1;\nconst exportName = importer;\nimport "./a";\n',
+				"importer.ts",
+			),
+		).toEqual(["./a"]);
 	});
 
 	it("still reads a file whose only parse error is not an import", () => {
