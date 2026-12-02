@@ -206,15 +206,21 @@ export async function main(argv = process.argv.slice(2)) {
 	reapStaleRuns(cwd, RUN_PREFIX, "base", "red-on-base");
 	const runRoot = realpathSync(claimScratchDir(SCRATCH_DIR_ROOT, RUN_PREFIX));
 	const worktree = join(runRoot, "base");
-	const tmp = join(runRoot, "tmp");
+	// Each side gets its own empty tmp and home: a file HEAD leaves in its tmp
+	// must not red the base run, or a regression reads as RED-ON-BASE (#5884).
+	const tmps = {
+		head: join(runRoot, "head-tmp"),
+		base: join(runRoot, "base-tmp"),
+	};
 	const homes = {
 		head: join(runRoot, "head-home"),
 		base: join(runRoot, "base-home"),
 	};
-	for (const dir of [tmp, ...Object.values(homes)]) mkdirSync(dir);
+	for (const dir of [...Object.values(tmps), ...Object.values(homes)])
+		mkdirSync(dir);
 	const envFor = (side) => ({
 		...process.env,
-		TMPDIR: tmp,
+		TMPDIR: tmps[side],
 		...scratchHomeEnv(homes[side]),
 		// The caller's project data stays out of both sides (#5870 T3).
 		PILENS_DATA_DIR: join(homes[side], ".pilens-data"),
