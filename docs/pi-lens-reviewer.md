@@ -168,7 +168,7 @@ before any gate is considered.
 | Smell | Mechanical form | Not this if |
 | --- | --- | --- |
 | T1 no assertion | A `test(`/`it(` callback with no `expect(...)` and no named `assert*` or `expect*` helper call | The callback delegates to a named assertion helper (`assertOutcome(result)` or `expectProbeKeepsVenv()`); the check sees the helper call and stays out |
-| T2 tautology on own setup | The test assigns a value the literal `true` and then asserts `expect(same).toBe(true)` on it | The asserted value comes from production code under test — the test never assigns the literal, so the assertion checks real behaviour |
+| T2 tautology on own setup | The test declares a value as the literal `true` and then asserts `expect(same).toBe(true)` on it | The asserted value comes from production code under test — the test never assigns the literal, so the assertion checks real behaviour |
 | T3 asserting only on a mock | The only assertions target the mock's own state (`mock.calls.length`, `toHaveBeenCalled`) | A real effect is asserted too (output, state, a file). The pi-mock removal program owns this population, so the diff check leaves the row out |
 | T4 expected value from the implementation | The expected literal is computed with the same formula the code under test uses | The expectation derives from the spec or an independent calculation the reviewer can check without reading the implementation |
 | T5 passes on base | The new case is already green before the fix | The behaviour is new: no base test covers it, so the green must come from the code, not from the case. This is the prove-diff `still_passes` verdict (#5854); the diff check does not re-derive it |
@@ -176,7 +176,7 @@ before any gate is considered.
 
 T3 and T5 stay out of the mechanical check for the reasons their rows state;
 T4 stays a reviewer judgement row because no mechanical rule can see how an
-expected value was derived. T2 may misclassify a literal overwritten by a
+expected value was derived. T2 sees declarations only (`const`/`let x = true`), not a later `x = true` assignment, which async-flag tests use legitimately; it may misclassify a literal overwritten by a
 production result; T6 does not fully understand modifier chains. These remain
 reviewer judgements; disabled T1/T6 findings are audit evidence only.
 

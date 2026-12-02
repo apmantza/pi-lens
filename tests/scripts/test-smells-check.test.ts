@@ -146,17 +146,52 @@ describe("T1 no assertion", () => {
 	});
 });
 
+describe("--base=<ref> argument form (N2)", () => {
+	it("accepts --base=<sha> and scans the same diff as --base <sha>", () => {
+		writeFileSync(
+			path.join(root, "tests", "smell.test.ts"),
+			`${HEADER}test("no assertion", () => {
+	computeAnswer();
+});
+`,
+		);
+		git(["add", "tests/smell.test.ts"]);
+		git(["commit", "-q", "-m", "plant"]);
+		const out = execFileSync(
+			process.execPath,
+			[CHECK_SCRIPT, `--base=${baseSha}`, "--audit-disabled"],
+			{ cwd: root, encoding: "utf8", timeout: 120_000 },
+		).toString();
+		expect(out).toContain("tests/smell.test.ts:3 test-no-assertion");
+	});
+});
+
 describe("T2 tautology on the test's own setup", () => {
 	it("reds on toBe(true) asserted on a value the test set to true", () => {
 		const out = plantAndRun(
 			`${HEADER}test("own setup", () => {
-	let flag = false;
-	flag = true;
+	const flag = true;
 	expect(flag).toBe(true);
 });
 `,
 		);
 		expect(out).toContain("tests/smell.test.ts:3 test-tautology-own-setup");
+	});
+
+	it("not this if: an async flag is set true by the code under test (N1)", () => {
+		const out = plantAndRun(
+			`${HEADER}test("async flag", async () => {
+	let settled = false;
+	delay().then(() => {
+		settled = true;
+	});
+	await tick();
+	expect(settled).toBe(true);
+});
+`,
+		);
+		expect(out).not.toContain("test-tautology-own-setup");
+		expect(out).toContain("no smell hits on added test lines");
 	});
 
 	it("not this if: the asserted value comes from production code", () => {

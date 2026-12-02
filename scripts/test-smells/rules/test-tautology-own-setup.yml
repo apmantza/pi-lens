@@ -4,8 +4,11 @@
 #
 # "Not this if" (docs/pi-lens-reviewer.md "Test smells in added lines"): the
 # asserted value comes from production code under test. The rule fires only
-# on a literal-true assignment or declaration in the same test body, so an
-# `expect(ok).toBe(true)` on a production value stays out.
+# on a literal-true declaration in the same test body, so an
+# `expect(ok).toBe(true)` on a production value stays out. A bare
+# `$X = true` assignment arm is left out: all 43 tree-wide hits of it were
+# async-flag tests (`let settled = false; ... settled = true` set by the code
+# under test), none a tautology (#5890 N1).
 id: test-tautology-own-setup
 language: TypeScript
 severity: warning
@@ -24,7 +27,6 @@ rule:
         - pattern: it($T, $CB, $O)
     - has:
         any:
-          - pattern: $X = true
           - pattern: const $X = true
           - pattern: let $X = true
         stopBy: end

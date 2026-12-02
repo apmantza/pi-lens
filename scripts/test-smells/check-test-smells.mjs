@@ -210,7 +210,8 @@ function main() {
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === "--audit-disabled") auditDisabled = true;
 		else if (args[i] === "--base") base = args[++i];
-		else if (args[i].startsWith("--base=")) base = args[i].slice(9);
+		else if (args[i].startsWith("--base="))
+			base = args[i].slice("--base=".length);
 		else {
 			process.stderr.write(`[test-smells] unknown argument: ${args[i]}\n`);
 			process.exit(2);
