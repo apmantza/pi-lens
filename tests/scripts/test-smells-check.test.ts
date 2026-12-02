@@ -170,6 +170,35 @@ describe("parseAddedLines", () => {
 			1, 5,
 		]);
 	});
+
+	// V4-1 (#5890 verify r4): deleting `inHunk = false` in the `diff --git`
+	// branch kept every test green. Without it, the second file's `+++ b/`
+	// header counts as hunk content, and that file's added lines disappear.
+	it("leaves the hunk at diff --git, so the next file's headers are not content", () => {
+		const diff = [
+			"diff --git a/tests/a.test.ts b/tests/a.test.ts",
+			"index 0000000..1111111 100644",
+			"--- a/tests/a.test.ts",
+			"+++ b/tests/a.test.ts",
+			"@@ -1 +1,2 @@",
+			"-old",
+			"+new one",
+			"+new two",
+			"diff --git a/tests/b.test.ts b/tests/b.test.ts",
+			"index 2222222..3333333 100644",
+			"--- a/tests/b.test.ts",
+			"+++ b/tests/b.test.ts",
+			"@@ -3,2 +5,2 @@",
+			" context",
+			"+added in b",
+		].join("\n");
+		expect(parseAddedLines(diff)).toEqual(
+			new Map([
+				["tests/a.test.ts", new Set([1, 2])],
+				["tests/b.test.ts", new Set([6])],
+			]),
+		);
+	});
 });
 
 describe("T1 no assertion", () => {
