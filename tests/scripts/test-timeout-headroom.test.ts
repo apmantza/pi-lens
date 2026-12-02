@@ -76,7 +76,12 @@ function writeJson(rel: string, text: string): string {
 }
 
 /** Write a one-file Vitest JSON report and return its path. */
-function report(rel: string, file: string, assertions: Assertion[]): string {
+function report(
+	rel: string,
+	file: string,
+	assertions: Assertion[],
+	fileStatus?: string,
+): string {
 	const path = at(rel);
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(
@@ -85,6 +90,7 @@ function report(rel: string, file: string, assertions: Assertion[]): string {
 			testResults: [
 				{
 					name: at(file),
+					...(fileStatus ? { status: fileStatus } : {}),
 					assertionResults: assertions.map((a) => ({
 						title: a.title,
 						ancestorTitles: a.ancestors ?? [],
@@ -884,6 +890,100 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 		).toHaveLength(1);
 	});
 
+	describe("a baseline file the report carries with no assertions", () => {
+		const file = "tests/near/timeout-near.test.ts";
+		const baselineFile = () =>
+			writeJson(
+				"baseline/empty-file.json",
+				JSON.stringify({
+					schema: 1,
+					entries: [
+						{
+							file,
+							test: "only test > runs at the timeout",
+							capStatus: "resolved",
+							capMs: 30_000,
+							durationMs: 29_600,
+						},
+					],
+				}),
+			);
+
+		it("calls its rows stale when the file ran and holds no tests", () => {
+			const reportFile = report("reports/emptied.json", file, [], "passed");
+			const args = ["--report", reportFile, "--baseline", baselineFile()];
+			expect(
+				run(args).lines.filter((line) => line.startsWith("stale  ")),
+			).toEqual([`stale  ${file} > only test > runs at the timeout`]);
+			expect(run(args).code).toBe(0);
+			expect(run([...args, "--fail-on-new"]).code).toBe(1);
+		});
+
+		// Captured from real `vitest --reporter=json` (2026-12-02): an emptied
+		// file, a describe holding no tests and an import throw all report
+		// status "failed" with assertionResults [] -- not "passed".
+		it("fails closed under --fail-on-new on real vitest json", () => {
+			for (const name of [
+				"emptied-file",
+				"describe-with-no-tests",
+				"import-throw",
+			]) {
+				const reportFile = report(
+					`reports/real-${name}.json`,
+					file,
+					[],
+					"failed",
+				);
+				const args = ["--report", reportFile, "--baseline", baselineFile()];
+				const strict = run([...args, "--fail-on-new"]);
+				expect(
+					strict.lines.filter((line) => line.startsWith("stale  ")),
+				).toHaveLength(0);
+				expect(
+					strict.lines.some((line) =>
+						line.includes("1 report file(s) failed to load"),
+					),
+					name,
+				).toBe(true);
+				expect(strict.code, name).toBe(1);
+				// Advisory mode keeps the warning line and exit 0.
+				const advisory = run(args);
+				expect(
+					advisory.lines.some((line) =>
+						line.includes("1 report file(s) failed to load"),
+					),
+					name,
+				).toBe(true);
+				expect(advisory.code, name).toBe(0);
+			}
+		});
+
+		it("still calls a vanished row stale when a failed file ran assertions", () => {
+			// Real vitest json: one test passed, one failed; the baseline row's
+			// test is gone. The file ran, so the row is stale and the gate is red.
+			const reportFile = report(
+				"reports/failed-with-assertions.json",
+				file,
+				[
+					{ title: "a", duration: 2.3, status: "passed" },
+					{ title: "b", duration: 8.6, status: "failed" },
+				],
+				"failed",
+			);
+			const { code, lines } = run([
+				"--report",
+				reportFile,
+				"--baseline",
+				baselineFile(),
+				"--fail-on-new",
+			]);
+			expect(lines.filter((line) => line.startsWith("stale  "))).toEqual([
+				`stale  ${file} > only test > runs at the timeout`,
+			]);
+			expect(code).toBe(1);
+		});
+	});
+
 	it("names a baseline row whose test the reports no longer carry", () => {
 		// The planted row: same file, a test no scan produces. The committed
 		// ledger's own rows are the ones the check normally reports against.
@@ -939,6 +1039,12 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 		expect(
 			lines.some((line) => line.includes("name no test these reports carried")),
 		).toBe(true);
+		// Recurrence (#4907 oracle check, 2026-12-02): the stale row was only
+		// printed, so a local `--fail-on-new` run exited 0 with it in the ledger.
+		// Advisory mode still exits 0.
+		const staleArgs = ["--report", reportFile, "--baseline", baselineFile];
+		expect(run(staleArgs).code).toBe(0);
+		expect(run([...staleArgs, "--fail-on-new"]).code).toBe(1);
 		// A shard that never ran the file calls nothing stale.
 		const elsewhere = report(
 			"reports/elsewhere.json",
@@ -950,6 +1056,10 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 				(line) => line.startsWith("stale  "),
 			),
 		).toHaveLength(0);
+		expect(
+			run(["--report", elsewhere, "--baseline", baselineFile, "--fail-on-new"])
+				.code,
+		).toBe(0);
 		expectPlantedStaleRow({
 			baseline: "scripts/test-timeout-headroom-baseline.json",
 			rowKey: planted,
