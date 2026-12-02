@@ -12,7 +12,8 @@
  * could not (a missing or malformed report, an unreadable baseline, a bad
  * argument), because a run that measured nothing is never a pass (shape 11).
  * With `--fail-on-new` a test over the ratio that is NOT in the baseline exits
- * 1. The CI step runs the default so the signal is the annotation, not a red
+ * 1, and so does a baseline row whose test the reports no longer carry (a
+ * stale row excuses a test that may come back under the same name). The CI step runs the default so the signal is the annotation, not a red
  * merge box; a fixer running it locally passes `--fail-on-new`.
  *
  * The committed baseline holds today's offenders, generated with
@@ -295,7 +296,7 @@ export function runCli(argv, { log = console.log } = {}) {
 					`${counts.undated} ran assertions carried no duration and could not be judged`,
 				),
 			);
-		return options.failOnNew && added.length > 0 ? 1 : 0;
+		return options.failOnNew && (added.length > 0 || stale.length > 0) ? 1 : 0;
 	} catch (error) {
 		if (!(error instanceof TimeoutHeadroomError)) throw error;
 		return unmeasurable(log, error.message);

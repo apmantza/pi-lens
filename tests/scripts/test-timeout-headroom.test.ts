@@ -939,6 +939,12 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 		expect(
 			lines.some((line) => line.includes("name no test these reports carried")),
 		).toBe(true);
+		// Recurrence (#4907 oracle check, 2026-12-02): the stale row was only
+		// printed, so a local `--fail-on-new` run exited 0 with it in the ledger.
+		// Advisory mode still exits 0.
+		const staleArgs = ["--report", reportFile, "--baseline", baselineFile];
+		expect(run(staleArgs).code).toBe(0);
+		expect(run([...staleArgs, "--fail-on-new"]).code).toBe(1);
 		// A shard that never ran the file calls nothing stale.
 		const elsewhere = report(
 			"reports/elsewhere.json",
@@ -950,6 +956,10 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 				(line) => line.startsWith("stale  "),
 			),
 		).toHaveLength(0);
+		expect(
+			run(["--report", elsewhere, "--baseline", baselineFile, "--fail-on-new"])
+				.code,
+		).toBe(0);
 		expectPlantedStaleRow({
 			baseline: "scripts/test-timeout-headroom-baseline.json",
 			rowKey: planted,

@@ -545,7 +545,7 @@ without gating the merge;
 from the shard artifacts with that scale and `--write-baseline`. A baseline row
 whose test no longer exists is printed as `stale` (only for files the reports
 carried, so a partial shard never calls a row stale) and pruned by the same
-`--write-baseline`.
+`--write-baseline`; with `--fail-on-new` a stale row blocks like a new offender.
 
 CI jobs, required contexts, the Windows leg, caches, smoke paths, shard weights
 and the pre-push base-range logic are in [docs/ci.md](docs/ci.md). Two rules
