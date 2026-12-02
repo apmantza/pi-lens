@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CascadeRun } from "../../clients/cascade-types.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -36,6 +36,39 @@ describe("deferred cascade settle (#450)", () => {
 		);
 		const drained = runtime.consumeCascadeRuns();
 		expect(drained).toHaveLength(1);
+	});
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms. The
+	// settle wait is `PI_LENS_CASCADE_SETTLE_WAIT_MS` at turn end and
+	// `PI_LENS_QUIET_WINDOW_WAIT_MS` in the quiet window, so a 30-day value made
+	// every carried-over compute read "timed out" after 1 ms.
+	it("arms a thirty-day settle wait at the timer ceiling, not 1 ms", async () => {
+		const runtime = new RuntimeCoordinator();
+		runtime.appendCascadePromise(
+			Promise.resolve(run("a.ts")),
+			runtime.captureSessionGeneration(),
+			"edit.ts",
+		);
+		const real = globalThis.setTimeout;
+		const armed: Array<{ ms: number; timer: ReturnType<typeof setTimeout> }> =
+			[];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			const timer = real(handler, ms);
+			armed.push({ ms: Number(ms), timer });
+			return timer;
+		}) as unknown as typeof setTimeout);
+		try {
+			await runtime.settleCascadeRuns(2_592_000_000);
+		} finally {
+			spy.mockRestore();
+			for (const { timer } of armed) clearTimeout(timer);
+		}
+
+		const delays = armed.map(({ ms }) => ms);
+		expect(delays).toContain(2_147_483_647);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
 	});
 	it("appends fulfilled runs and reports settled count", async () => {
 		const runtime = new RuntimeCoordinator();

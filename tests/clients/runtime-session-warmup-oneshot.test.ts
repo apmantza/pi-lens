@@ -254,6 +254,37 @@ describe("quick-mode warmup one-shot retention (#1154)", () => {
 		}
 	});
 
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day PI_LENS_WARMUP_DELAY_MS ran the cold-start warmup at once, on the
+	// startup path the delay exists to keep it off.
+	it("arms a thirty-day warmup delay at the timer ceiling, not 1 ms", async () => {
+		const env = setupTestEnvironment("pi-lens-warmup-oneshot-ceiling-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		process.env.PI_LENS_WARMUP_DELAY_MS = "2592000000";
+		process.argv = prevArgv.filter((a) => a !== "--print" && a !== "-p");
+		const delays: number[] = [];
+		const realSetTimeout = globalThis.setTimeout;
+		const setTimeoutSpy = vi
+			.spyOn(globalThis, "setTimeout")
+			.mockImplementation(((fn: () => void, ms?: number) => {
+				delays.push(Number(ms));
+				// A delay past a day is the warmup's own: record it and arm nothing,
+				// so a clamp that fails to hold fires no warmup mid-test.
+				if (Number(ms) > 86_400_000) return { unref: () => undefined };
+				return realSetTimeout(fn, ms);
+			}) as unknown as typeof setTimeout);
+		try {
+			const cwd = makeWarmableProject(env);
+			await handleSessionStart(makeDeps(cwd));
+
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		} finally {
+			setTimeoutSpy.mockRestore();
+			env.cleanup();
+		}
+	});
+
 	it("still warms in an interactive (non-print) quick-mode first session — characterization", async () => {
 		const env = setupTestEnvironment("pi-lens-warmup-oneshot-interactive-");
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");

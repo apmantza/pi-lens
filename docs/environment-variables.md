@@ -26,11 +26,14 @@ milliseconds: zero, a negative, a non-numeric value or one above
 A valid value above `2147483647` (about 24.8 days, Node's largest timer delay)
 is clamped to it, because Node arms a longer delay as 1 ms.
 
-The wait budgets `PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS`,
-`PI_LENS_LSP_NOTIFY_BUDGET_MS`, `PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS`,
-`PI_LENS_LSP_WORKSPACE_PULL_MS`, `PI_LENS_LSP_WORKSPACE_PER_FILE_MS`,
-`PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS` and `PI_LENS_INSTALL_TIMEOUT_MS` keep their
-own parse and clamp to the same ceiling for the same reason.
+Every other `PI_LENS_*` millisecond knob whose value reaches a timer (a wait,
+timeout, grace, delay, debounce or sample window, for example
+`PI_LENS_LSP_INIT_TIMEOUT_MS`, `PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS`,
+`PI_LENS_LSP_WARMUP_TIMEOUT_MS`, `PI_LENS_WARMUP_DELAY_MS`,
+`PI_LENS_CASCADE_SETTLE_WAIT_MS` and `PI_LENS_INSTALL_TIMEOUT_MS`) keeps its own
+parse and clamps to the same ceiling for the same reason. The knobs compared
+with a clock instead of armed (`PI_LENS_INSTALL_LOCK_TIMEOUT_MS`, the `*_TTL_MS`
+and `*_INTERVAL_MS` throttles) take any value.
 
 Boolean-style variables are compared literally against `"1"` or `"0"` — only the
 exact string flips the switch.

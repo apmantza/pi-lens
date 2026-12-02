@@ -637,5 +637,46 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(result).toBeDefined();
 			expect(result?.inconclusive).toBe(true);
 		});
+
+		// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+		// 30-day PI_LENS_TSSERVER_SYNC_GRACE_MS raced the sync confirm against the
+		// push at once and the head start the grace exists to give was gone. The
+		// reader keeps its parse (zero is a value); only the delay is clamped.
+		it("a thirty-day grace is armed at the timer ceiling, not 1 ms", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "2592000000";
+			const client = makeClient({
+				executeCommand: makeSyncResponse({}),
+				waitForDiagnostics: vi.fn(() => new Promise(() => {})),
+			});
+			createLSPClient.mockResolvedValue(client);
+			getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			// Record each armed delay; arm a short real timer in place of a long one
+			// so the race resolves and the case does not hold a 24-day wait.
+			const real = globalThis.setTimeout;
+			const delays: number[] = [];
+			const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: () => void,
+				ms?: number,
+			) => {
+				delays.push(Number(ms));
+				return real(handler, Number(ms) >= 2_000_000_000 ? 5 : ms);
+			}) as unknown as typeof setTimeout);
+			try {
+				await service.touchFile(FILE, "const x = 1;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+					maxDiagnosticsWaitMs: 5000,
+					source: "test-4907-grace-ceiling",
+				});
+			} finally {
+				spy.mockRestore();
+			}
+
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		});
 	});
 });

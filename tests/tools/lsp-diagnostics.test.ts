@@ -576,6 +576,40 @@ describe("lsp_diagnostics tool", () => {
 		},
 	);
 
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day PI_LENS_LSP_BATCH_FILE_MS gave every file a deadline that expired at
+	// once and worded `File check exceeded 2592000000ms.` At the ceiling the
+	// deadline outlives the abort below, which then releases the in-flight file.
+	it("holds a thirty-day per-file deadline past 100 ms: the abort releases the file", async () => {
+		vi.stubEnv("PI_LENS_LSP_BATCH_FILE_MS", "2592000000");
+		const tool = createLspDiagnosticsTool();
+		const controller = new AbortController();
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-diag-deadline-ceiling-"),
+		);
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "const value = 1;\n");
+		(mocked.service as any).touchFile = vi.fn(() => {
+			setTimeout(() => controller.abort(), 100);
+			return new Promise(() => {});
+		});
+		try {
+			const result = (await tool.execute(
+				"diag-deadline-ceiling",
+				{ paths: [file], concurrency: 1, waitMs: 1 },
+				controller.signal,
+				null,
+				{ cwd: process.cwd() },
+			)) as any;
+			expect(result.details?.outcomes?.[0]?.reason).toBe(
+				"Batch aborted before this file completed.",
+			);
+		} finally {
+			vi.unstubAllEnvs();
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("bounds an in-flight file and the whole batch on abort (#837)", async () => {
 		const previous = process.env.PI_LENS_LSP_BATCH_FILE_MS;
 		// #5645: far past the test's own 5 s budget, so only the abort can release

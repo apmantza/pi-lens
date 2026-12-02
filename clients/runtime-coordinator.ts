@@ -59,6 +59,7 @@ import {
 import { WriteOrderingGuard, writeOrderToken } from "./write-ordering-guard.js";
 import { retireWidgetCitedRows } from "./widget-state.js";
 import { getProcessSingleton } from "./process-singletons.js";
+import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import {
 	canWriteAnalysisRoot,
@@ -1870,8 +1871,10 @@ export class RuntimeCoordinator {
 				return entry;
 			});
 
+			// Capped at the timer ceiling: both callers pass an env-read wait, and
+			// Node arms a longer delay as 1 ms (#4907).
 			const timeout = new Promise<void>((resolve) => {
-				setTimeout(resolve, maxWaitMs).unref?.();
+				setTimeout(resolve, Math.min(maxWaitMs, MAX_TIMER_DELAY_MS)).unref?.();
 			});
 			await Promise.race([
 				Promise.allSettled(tracked.map((t) => t.promise)),

@@ -1360,4 +1360,57 @@ describe("an LSP wait knob set to thirty days is armed at the timer ceiling (#49
 
 		expectClamped(delays);
 	});
+
+	it("PI_LENS_LSP_WARMUP_TIMEOUT_MS bounds a warm-up attempt at the ceiling", async () => {
+		vi.stubEnv("PI_LENS_LSP_WARMUP_TIMEOUT_MS", THIRTY_DAYS);
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "50");
+		vi.stubEnv("PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS", "0");
+		const filePath = path.join(tmp, "a.md");
+		fs.writeFileSync(filePath, "# hi\n");
+		const server = makeServer("workspace-indexer-generic", ".md", tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".md") ? [server] : [],
+		);
+		createLSPClient.mockResolvedValue(
+			makeControlledClient("workspace-indexer-generic", tmp, ["timeout"])
+				.client,
+		);
+		const service = await newService();
+
+		// No `timeoutMs` option: the attempt's deadline is the env-read default.
+		const delays = await delaysArmedBy(() =>
+			service.ensureWarmForSweep(filePath, {}),
+		);
+
+		expectClamped(delays);
+	});
+
+	it("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS hands the client a wait at the ceiling", async () => {
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", THIRTY_DAYS);
+		const filePath = path.join(tmp, "a.ts");
+		fs.writeFileSync(filePath, "const z = 1;\n");
+		const tsServer = makeTsServer(tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? [tsServer] : [],
+		);
+		const waits: number[] = [];
+		createLSPClient.mockResolvedValue({
+			...makeFakeClient(tmp).client,
+			waitForDiagnostics: vi.fn(async (_file: string, ms: number) => {
+				waits.push(ms);
+				return "answered" as const;
+			}),
+		});
+		const service = await newService();
+
+		await service.touchFile(filePath, "const z = 1;\n", {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test_timer_ceiling_wait",
+		});
+
+		expect(waits.length).toBeGreaterThan(0);
+		expect(Math.max(...waits)).toBe(MAX_TIMER_DELAY_MS);
+	});
 });

@@ -45,6 +45,7 @@
  */
 
 import pidusage from "pidusage";
+import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
@@ -525,9 +526,13 @@ export async function sampleProcessTreeCpuPercent(
 		cpuPercent: number;
 		measured: boolean;
 	} | null>((resolve) => {
-		const timer = setTimeout(() => {
-			void readOnce().then(resolve);
-		}, windowMs);
+		// Capped at the timer ceiling: Node arms a longer delay as 1 ms (#4907).
+		const timer = setTimeout(
+			() => {
+				void readOnce().then(resolve);
+			},
+			Math.min(windowMs, MAX_TIMER_DELAY_MS),
+		);
 		timer.unref?.();
 	});
 	if (first === null && second === null) {

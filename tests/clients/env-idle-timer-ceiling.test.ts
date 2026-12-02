@@ -51,6 +51,7 @@ import {
 	saveProjectSnapshot,
 } from "../../clients/project-snapshot.js";
 import type { ProjectSnapshot } from "../../clients/project-snapshot.js";
+import { createDebounceScheduler } from "../../clients/persist-debounce.js";
 import { createReadGuard } from "../../clients/read-guard.js";
 import { _setReviewGraphWorkspaceEntryForTests } from "../../clients/review-graph/builder.js";
 import {
@@ -360,4 +361,30 @@ describe("the count knobs share the parse and take no ceiling", () => {
 			}
 		},
 	);
+});
+
+describe("the persist debounce never arms a timer past Node's ceiling (#4907)", () => {
+	// The shared sink under `PI_LENS_WORD_INDEX_PERSIST_DEBOUNCE_MS` and
+	// `PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS`: a 30-day debounce fired its write 1 ms
+	// after the edit, one write per edit and no coalescing. Each reader keeps its
+	// own parse (zero writes at once); the sink clamps the delay.
+	it("a thirty-day debounce is armed at the ceiling, and zero still writes at once", () => {
+		const written: string[] = [];
+		const scheduler = createDebounceScheduler<string>({
+			write: (key) => written.push(key),
+			debounceMs: () => 2_592_000_000,
+		});
+		const delays = delaysArmedBy(() => scheduler.schedule("k", "payload"));
+		expect(delays).toContain(NODE_TIMER_CEILING_MS);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(NODE_TIMER_CEILING_MS);
+		expect(written).toEqual([]);
+
+		const immediate = createDebounceScheduler<string>({
+			write: (key) => written.push(key),
+			debounceMs: () => 0,
+		});
+		immediate.schedule("z", "payload");
+		expect(written).toEqual(["z"]);
+		scheduler.flushAll();
+	});
 });

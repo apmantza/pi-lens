@@ -335,8 +335,10 @@ const NOTIFY_BACKPRESSURE_BROKEN_AFTER = 3;
 // getClientForFile as maxWaitMs 0, its no-timeout branch, so a server that never
 // initializes would block the navigation call without a bound. runtime-tool-call.ts
 // reads the same knob with the same `|| 1500`.
-export const NAV_CLIENT_WAIT_TIMEOUT_MS =
-	nonNegativeIntEnv("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", 1500) || 1500;
+export const NAV_CLIENT_WAIT_TIMEOUT_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", 1500) || 1500,
+	MAX_TIMER_DELAY_MS,
+);
 /**
  * #4532 gap 9: the touch debounce's ONLY remaining job is to switch the skip
  * off (`0` disables it). It no longer bounds how long an entry stays useful,
@@ -456,7 +458,9 @@ function warmupTimeoutMs(): number {
 		process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS ?? "",
 		10,
 	);
-	return Number.isFinite(raw) && raw > 0 ? raw : 20_000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 20_000;
 }
 
 // #744: short pause between the first warm-up round trip and the single retry
@@ -487,7 +491,7 @@ function readEnvDiagnosticsWaitMs(): number | undefined {
 	if (raw === undefined) return undefined;
 	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-	return parsed;
+	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
 
 /**
@@ -503,7 +507,7 @@ function readTsserverSyncGraceMs(): number {
 	if (raw === undefined) return 300;
 	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed < 0) return 300;
-	return parsed;
+	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
@@ -511,15 +515,15 @@ export const DIAGNOSTICS_SEMANTIC_SETTLE_THRESHOLD_MS = nonNegativeIntEnv(
 	"PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_THRESHOLD_MS",
 	250,
 );
-export const DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS = nonNegativeIntEnv(
-	"PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS",
-	400,
+export const DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS", 400),
+	MAX_TIMER_DELAY_MS,
 );
 // Once the fastest client has diagnostics, remaining clients get this window before
 // we proceed with whatever results are ready. 0 disables early-unblock.
-export const EARLY_UNBLOCK_GRACE_MS = nonNegativeIntEnv(
-	"PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS",
-	400,
+export const EARLY_UNBLOCK_GRACE_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS", 400),
+	MAX_TIMER_DELAY_MS,
 );
 
 type OutstandingAuxNotifyWrite = {

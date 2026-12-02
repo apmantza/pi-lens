@@ -25,6 +25,7 @@ import {
 	retryIntervalMs,
 } from "../../clients/installer/managed-tool-refresh.js";
 import { driftCheckIntervalMs } from "../../clients/lsp/document-drift.js";
+import { getFullScanWallClockMs } from "../../clients/lsp/workspace-sweep-hold.js";
 import {
 	_resetModuleReportConfigForTests,
 	getLspBudgetMs,
@@ -34,7 +35,12 @@ import {
 	graphCheckpointMinIntervalMs,
 	graphPersistDebounceMs,
 } from "../../clients/review-graph/builder.js";
+import {
+	_resetRunnerTimeoutFloorCacheForTests,
+	getRunnerTimeoutFloorMs,
+} from "../../clients/runtime-config.js";
 import { scheduleManagedToolRefresh } from "../../clients/runtime-session.js";
+import { getEffectiveLspIdleResetMs } from "../../clients/runtime-turn.js";
 import { wordIndexPersistDebounceMs } from "../../clients/word-index.js";
 
 const saved = new Map<string, string | undefined>();
@@ -268,6 +274,162 @@ describe("#5419 the tool-refresh delay reads the same contract", () => {
 			expect(setTimeoutSpy.mock.calls.at(-1)?.[1]).toBe(
 				expectedFor(raw, 30_000),
 			);
+		},
+	);
+});
+
+/**
+ * #4907 round 2: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so
+ * a knob that an operator sets to "30 days" fired at once wherever its value
+ * reached a timer. Each reader below keeps the parse the cells above pin; only
+ * the delay it hands a timer stops at the ceiling.
+ */
+const THIRTY_DAYS = "2592000000";
+const TIMER_CEILING = 2_147_483_647;
+
+describe("#4907 a wait knob set to thirty days stops at Node's timer ceiling", () => {
+	it("PI_LENS_TOOL_REFRESH_DELAY_MS arms the refresh timer at the ceiling", () => {
+		setKnob("PI_LENS_TOOL_REFRESH_DELAY_MS", THIRTY_DAYS);
+		const setTimeoutSpy = vi
+			.spyOn(globalThis, "setTimeout")
+			.mockImplementation((() => ({
+				unref: () => undefined,
+			})) as unknown as typeof setTimeout);
+		scheduleManagedToolRefresh(() => undefined, false);
+		expect(setTimeoutSpy.mock.calls.at(-1)?.[1]).toBe(TIMER_CEILING);
+	});
+
+	it("the LSP wait constants stop at the ceiling", async () => {
+		setKnob("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS", THIRTY_DAYS);
+		vi.resetModules();
+		const lsp =
+			(await import("../../clients/lsp/index.js")) as unknown as Record<
+				string,
+				number
+			>;
+		expect(lsp.NAV_CLIENT_WAIT_TIMEOUT_MS).toBe(TIMER_CEILING);
+		expect(lsp.DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS).toBe(TIMER_CEILING);
+		expect(lsp.EARLY_UNBLOCK_GRACE_MS).toBe(TIMER_CEILING);
+	});
+
+	it("the tool-call touch budgets stop at the ceiling", async () => {
+		setKnob("PI_LENS_TOOLCALL_NAV_TOUCH_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_TOOLCALL_TOUCH_MS", THIRTY_DAYS);
+		vi.resetModules();
+		const toolCall =
+			(await import("../../clients/runtime-tool-call.js")) as unknown as Record<
+				string,
+				number
+			>;
+		expect(toolCall.LSP_TOOLCALL_NAV_TOUCH_BUDGET_MS).toBe(TIMER_CEILING);
+		expect(toolCall.LSP_TOOLCALL_TOUCH_BUDGET_MS).toBe(TIMER_CEILING);
+	});
+
+	it("the module-report LSP budget stops at the ceiling", () => {
+		setKnob("PI_LENS_MODULE_REPORT_LSP_BUDGET_MS", THIRTY_DAYS);
+		_resetModuleReportConfigForTests();
+		expect(getLspBudgetMs()).toBe(TIMER_CEILING);
+		_resetModuleReportConfigForTests();
+	});
+
+	it("the runner timeout floor stops at the ceiling", () => {
+		setKnob("PI_LENS_RUNNER_TIMEOUT_FLOOR_MS", THIRTY_DAYS);
+		_resetRunnerTimeoutFloorCacheForTests();
+		expect(getRunnerTimeoutFloorMs()).toBe(TIMER_CEILING);
+		_resetRunnerTimeoutFloorCacheForTests();
+	});
+
+	it("the full-scan wall clock and the idle reset it floors stop at the ceiling", () => {
+		setKnob("PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS", THIRTY_DAYS);
+		// The idle-reset delay is the sweep's wall clock plus a safety margin, so
+		// a clamped wall clock alone still sums past the ceiling.
+		expect(getFullScanWallClockMs()).toBe(TIMER_CEILING);
+		expect(getEffectiveLspIdleResetMs()).toBe(TIMER_CEILING);
+	});
+});
+
+/**
+ * #4907 round 2: the LSP client's ten wait budgets (`clients/lsp/client.ts`) were
+ * read by a hand copy of the positive-integer parse with no ceiling (AGENTS.md
+ * shape 83: a rule re-derived beside its owner). They now read through
+ * `positiveIntEnv`. The table is the old copy's contract, written out by hand:
+ * unset, blank, zero, negative and non-numeric are the default; a leading integer
+ * is read as written; a value past a safe integer is still a value (the old copy
+ * accepted it) and now stops at the ceiling with every other large one; a digit
+ * string so long that it parses to Infinity is the default.
+ */
+describe("#4907 the LSP client's wait budgets read the positive-integer contract with the ceiling", () => {
+	const BUDGETS: ReadonlyArray<
+		readonly [env: string, key: string, defaultMs: number]
+	> = [
+		["PI_LENS_LSP_INIT_TIMEOUT_MS", "INITIALIZE_TIMEOUT_MS", 15_000],
+		["PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS", "NAV_REQUEST_TIMEOUT_MS", 10_000],
+		["PI_LENS_LSP_DIAGNOSTICS_WAIT_MS", "DIAGNOSTICS_WAIT_TIMEOUT_MS", 10_000],
+		[
+			"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
+			"PULL_DIAGNOSTICS_RETRY_INTERVAL_MS",
+			250,
+		],
+		["PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS", "PULL_REQUEST_TIMEOUT_MS", 10_000],
+		["PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS", "SHUTDOWN_REQUEST_TIMEOUT_MS", 1000],
+		["PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS", "EXIT_NOTIFY_TIMEOUT_MS", 1000],
+		["PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS", "LIVENESS_PING_TIMEOUT_MS", 300],
+		[
+			"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
+			"EXECUTE_COMMAND_TIMEOUT_MS",
+			30_000,
+		],
+		[
+			"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
+			"PROBE_COMMAND_TIMEOUT_MS",
+			2_500,
+		],
+	];
+
+	/** `expected`: a number, or `"default"` for the budget's own default. */
+	const ROWS: ReadonlyArray<
+		readonly [
+			label: string,
+			raw: string | undefined,
+			expected: number | "default",
+		]
+	> = [
+		["unset", undefined, "default"],
+		["blank", "", "default"],
+		["whitespace", "   ", "default"],
+		["zero", "0", "default"],
+		["negative", "-1", "default"],
+		["non-numeric", "abc", "default"],
+		["a fraction", "1.5", 1],
+		["a leading integer", "12ms", 12],
+		["seven", "7", 7],
+		["thirty days", THIRTY_DAYS, TIMER_CEILING],
+		["the ceiling itself", "2147483647", TIMER_CEILING],
+		["a value past a safe integer", "99999999999999999999", TIMER_CEILING],
+		[
+			"a negative value past a safe integer",
+			"-99999999999999999999",
+			"default",
+		],
+		["a digit string that parses to Infinity", "9".repeat(400), "default"],
+	];
+
+	it.each(ROWS)(
+		"reads %s as the contract says",
+		async (_label, raw, expected) => {
+			for (const [env] of BUDGETS) setKnob(env, raw);
+			vi.resetModules();
+			const client = await import("../../clients/lsp/client.js");
+			for (const [, key, defaultMs] of BUDGETS) {
+				expect(
+					client._lspClientWaitBudgetsForTests[
+						key as keyof typeof client._lspClientWaitBudgetsForTests
+					],
+					key,
+				).toBe(expected === "default" ? defaultMs : expected);
+			}
 		},
 	);
 });

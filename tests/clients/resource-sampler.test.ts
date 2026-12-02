@@ -602,6 +602,28 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 		}
 	});
 
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS made the second read land at
+	// once and the "window" no window: a busy server read flat and was torn down.
+	it("POSIX: a thirty-day window is armed at the timer ceiling, not 1 ms", async () => {
+		setPlatform("linux");
+		pidusageMock
+			.mockResolvedValueOnce({ "111": { cpu: 0, memory: 4096 } })
+			.mockResolvedValueOnce({ "111": { cpu: 95, memory: 4096 } });
+		vi.useFakeTimers();
+		try {
+			const spy = vi.spyOn(globalThis, "setTimeout");
+			const verdict = sampleProcessTreeCpuPercent(111, 2_592_000_000, 10);
+			await vi.runAllTimersAsync();
+			await verdict;
+			const delays = spy.mock.calls.map((call) => Number(call[1]));
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("POSIX: a process burning across the window is busy on the window read alone", async () => {
 		setPlatform("linux");
 		// The mirror case, and the one that keeps the fix honest: the baseline

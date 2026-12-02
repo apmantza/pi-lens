@@ -178,6 +178,28 @@ describe("resyncLspFile — bounded pre-dispatch LSP sync", () => {
 		expect(getDegradationSummary()).toEqual([]);
 	});
 
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day PI_LENS_LSP_SYNC_BUDGET_MS abandoned every sync 1 ms in and recorded
+	// a wedged server that was only slow. At the ceiling the budget outlives the
+	// Escape below, which is then the only thing that releases the sync.
+	it("holds a thirty-day budget past 100 ms: only Escape releases the sync", async () => {
+		mockService(() => new Promise(() => {}));
+		const controller = new AbortController();
+		setAmbientAbortSignal(controller.signal);
+		process.env.PI_LENS_LSP_SYNC_BUDGET_MS = "2592000000";
+		const pending = resyncLspFile(
+			"/proj/a.ts",
+			"content",
+			true,
+			false,
+			getFlag,
+			dbg,
+		);
+		setTimeout(() => controller.abort(), 100);
+		await pending;
+		expect(getDegradationSummary()).toEqual([]);
+	});
+
 	it("returns immediately when the turn is already aborted, without touching", async () => {
 		const controller = new AbortController();
 		controller.abort();

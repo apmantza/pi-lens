@@ -18,6 +18,8 @@
  * scheduler only owns "when", never "how".
  */
 
+import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
+
 export interface DebounceScheduler<T> {
 	/** Replace the pending payload for `key` and (re)schedule its flush. */
 	schedule(key: string, payload: T): void;
@@ -66,7 +68,9 @@ export function createDebounceScheduler<T>(args: {
 
 	function schedule(key: string, payload: T): void {
 		pending.set(key, payload);
-		const debounce = debounceMs();
+		// Capped at the timer ceiling: both callers read an env knob, and Node
+		// arms a longer delay as 1 ms (#4907).
+		const debounce = Math.min(debounceMs(), MAX_TIMER_DELAY_MS);
 		const existing = timers.get(key);
 		if (existing) clearTimeout(existing);
 		if (debounce === 0) {
