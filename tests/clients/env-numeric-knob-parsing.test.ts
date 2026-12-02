@@ -434,15 +434,16 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 	// Recurrence: #4907 round 3 (Greptile tP5N). With the pull budget and the
 	// caller's wait both at the ceiling, a server with named sources raced its
 	// fan-out against `budget + 25` ms, which Node fires after 1 ms: the race
-	// read "unavailable" while every request was still running, and the
-	// readiness loop sent a second fan-out on top of the first.
+	// read "unavailable" while every request was still running, and a server
+	// with a pull-retry budget sent a second fan-out on top of the first.
 	it("a named-source pull race at the ceiling keeps waiting for its requests", async () => {
 		setKnob("PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS", THIRTY_DAYS);
 		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "1");
 		vi.resetModules();
 		const client = await import("../../clients/lsp/client.js");
 		const { spawnAbortScope } = await import("../../clients/safe-spawn.js");
-		const state = pullClientState("typescript");
+		// An unknown server id takes the default strategy: a 250 ms retry budget.
+		const state = pullClientState("fake-unknown");
 		await registerTwoPullSources(client, state);
 		const sendRequest = vi.fn(
 			(_method: string, _params: unknown) => new Promise<never>(() => {}),
