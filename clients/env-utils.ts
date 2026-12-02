@@ -84,6 +84,37 @@ export function nonNegativeIntEnv(name: string, fallback: number): number {
 }
 
 /**
+ * Node's largest timer delay (2^31-1 ms, about 24.8 days). A `setTimeout` or
+ * `setInterval` delay above it is armed as 1 ms with a `TimeoutOverflowWarning`,
+ * so an operator who writes "30 days" into an idle window gets an eviction one
+ * millisecond after every use. A delay read from the environment is clamped to
+ * it ({@link positiveIntEnv}'s `max`).
+ */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * The ONE read of a positive-integer `PI_LENS_*` knob that is parsed as a
+ * leading integer: `12ms` is 12, which `docs/environment-variables.md` states
+ * for `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS`. An unset, blank, zero, negative,
+ * non-numeric or unsafe-integer value is the default. A value above `max` is
+ * `max`: a timer knob passes {@link MAX_TIMER_DELAY_MS}, a count knob passes
+ * nothing.
+ *
+ * Reads `process.env` on each call. A caller that stores the result keeps it
+ * for its own lifetime.
+ */
+export function positiveIntEnv(
+	name: string,
+	fallback: number,
+	max: number = Number.MAX_SAFE_INTEGER,
+): number {
+	const parsed = Number.parseInt(process.env[name] ?? "", 10);
+	return Number.isSafeInteger(parsed) && parsed > 0
+		? Math.min(parsed, max)
+		: fallback;
+}
+
+/**
  * Factory for the lazy-memoized "positive-finite-number env override, else a
  * default" getter pattern repeated across `startup-scan.ts` (#699, #758) and
  * originally documented as house style in `runtime-config.ts` / `slow-fs.ts` /

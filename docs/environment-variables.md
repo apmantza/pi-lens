@@ -14,6 +14,14 @@ The variables read on each use (`PI_LENS_CASCADE_SETTLE_WAIT_MS`, `PI_LENS_LSP_D
 unless a warmup fails) also apply a value a host sets on `process.env`
 after start.
 
+The idle-window variables (`PI_LENS_LSP_IDLE_EVICT_MS`, `PI_LENS_TS_IDLE_EVICT_MS`,
+`PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS`, `PI_LENS_WORD_INDEX_IDLE_EVICT_MS`,
+`PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS`, `PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS`,
+`PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS` and `PI_LENS_READ_GUARD_IDLE_EVICT_MS`) read a
+positive integer of milliseconds: zero, a negative or a non-numeric value is the
+default, and a value above `2147483647` (about 24.8 days, Node's largest timer
+delay) is clamped to it, because Node arms a longer delay as 1 ms.
+
 Boolean-style variables are compared literally against `"1"` or `"0"` — only the
 exact string flips the switch.
 

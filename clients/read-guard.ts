@@ -17,6 +17,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { createFileTime, type FileTime } from "./file-time.js";
 import { hashContentBytes, hashFileBytes } from "./content-stamp.js";
 import { normalizeEphemeralMapKey, normalizeFilePath } from "./path-utils.js";
@@ -1065,13 +1066,11 @@ export class ReadGuard {
 	}
 
 	private idleEvictMs(): number {
-		const value = Number.parseInt(
-			process.env.PI_LENS_READ_GUARD_IDLE_EVICT_MS ?? "",
-			10,
+		return positiveIntEnv(
+			"PI_LENS_READ_GUARD_IDLE_EVICT_MS",
+			READ_GUARD_IDLE_EVICT_MS_DEFAULT,
+			MAX_TIMER_DELAY_MS,
 		);
-		return Number.isSafeInteger(value) && value > 0
-			? value
-			: READ_GUARD_IDLE_EVICT_MS_DEFAULT;
 	}
 
 	private clearFileTimer(filePath: string): void {

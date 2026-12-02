@@ -23,7 +23,9 @@ import type {
 import type { DispatchContext } from "../dispatch/types.js";
 import {
 	lazyEnvNumber,
+	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
+	positiveIntEnv,
 	toPositiveFinite,
 } from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
@@ -305,13 +307,11 @@ function workspaceCacheEpoch(key: string): number {
 }
 
 function reviewGraphIdleEvictMs(): number {
-	const value = Number.parseInt(
-		process.env.PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS",
+		REVIEW_GRAPH_IDLE_EVICT_MS_DEFAULT,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(value) && value > 0
-		? value
-		: REVIEW_GRAPH_IDLE_EVICT_MS_DEFAULT;
 }
 
 function clearWorkspaceGraphTimer(entry: {
