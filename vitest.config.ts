@@ -664,6 +664,11 @@ export const wallClockBudgetInclude = [
 	// first is SIGKILLed), each through a real initialize handshake, then a
 	// first-diagnostics wait on the replacement — the #1022/#2332 shape.
 	"tests/clients/lsp/crash-respawn-debounce-wire.test.ts",
+	// #5835: the live rows over a real classic TypeScript server (opt-in,
+	// PI_LENS_INTEGRATION=1) and their fake-server twin; each case waits on a
+	// real child's handshake and diagnostics rounds.
+	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
+	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
 	// #3405: its last describe spawns two real fake-server children through
 	// `spawnFakeLspServer` and waits on a real initialize handshake before
 	// asserting which notifications reached the server — the same #1022/#2332

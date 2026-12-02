@@ -514,6 +514,17 @@ function buildConfigSchema(): ConfigSchemaNode {
 		[STABILITY_TIER_KEY]: "stable",
 	};
 
+	// #5871: gitignore lines. Not an append key: the matcher matches through
+	// `ignoreScopes` (#5880 r1), which keeps each line's declaring file and
+	// anchor, so no consumer needs the merged list; a nearer `!` lifting a
+	// farther line is the per-file order `ignoreScopes` preserves, not a union
+	// of denials.
+	properties.ignore = {
+		type: "array",
+		items: { type: "string", [STABILITY_TIER_KEY]: "stable" },
+		[STABILITY_TIER_KEY]: "stable",
+	};
+
 	// #5793: the one typed key is a list of tool names. Not a denial: the list
 	// only ever ADMITS a name, so it is not `array-union`, and the consumer
 	// reads the global and project documents apart (trust differs per tier).

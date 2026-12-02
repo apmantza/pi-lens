@@ -1,7 +1,8 @@
 # Fixer contract
 
 Read first: the engineering principles (`docs/engineering-principles.md`), then
-`AGENTS.md`, then `docs/pi-lens-subagent.md`, then this contract. Then read the
+`AGENTS.md`, then `docs/pi-lens-subagent.md` in full, then `## Core` of this
+contract (read later sections in full when the task reaches them). Then read the
 issue with its comments (`gh issue view <N> --comments`): its acceptance
 criteria are the contract. Rules the principles or `AGENTS.md` already state
 are not repeated here. Lane mechanics (checkout, `TMPDIR`, push forms, Git
@@ -32,6 +33,8 @@ mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
   umbrella (#3178). Every hunk serves a finding or an acceptance box. Orphans
   your change created come out; dead code you only noticed goes to the
   follow-up section.
+- Seams are named in the brief before the round. A fixer that needs an
+  unconfirmed seam stops and reports it as a finding, not as a test.
 
 Re-climb the minimalism ladder on what you built. Challenge anything
 unnecessary or unverified with a probe, delete what can go, and simplify what
@@ -95,8 +98,6 @@ registry; other doubles only as `AGENTS.md` admits them.
   map owner is the lane that adds a `formal/<family>/`: it adds the family and
   its map row in the same PR, and `validateCoverageMap` reds the Unit tests lane
   otherwise.
-- Seams are named in the brief before the round. A fixer that needs an
-  unconfirmed seam stops and reports it as a finding, not as a test.
 
 ## Scope
 

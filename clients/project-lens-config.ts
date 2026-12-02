@@ -186,14 +186,35 @@ interface PiLensProjectReviewGraphConfig {
 const REVIEW_GRAPH_MAX_FILES_MIN = 100;
 const REVIEW_GRAPH_MAX_FILES_MAX = 20_000;
 
+/** One config file and the `ignore` lines it declared. */
+export interface ProjectIgnoreScope {
+	/** The declaring file, without its parsed value. */
+	readonly document: Pick<ConfigDocument, "file" | "location">;
+	readonly patterns: readonly string[];
+}
+
 export interface PiLensProjectConfig {
 	tools?: Record<string, { enabled?: boolean }>;
 	startup?: {
 		mode?: "quick" | "full" | "minimal";
 		scans?: { enabled?: boolean };
 	};
-	/** gitignore-style glob patterns added to every diagnostic scan. */
+	/**
+	 * `ignore` lines, as the read shape supplies them: the per-directory nested
+	 * layer (`loadPiLensConfigInDir`, the matcher's `patternsForDir`) reads one
+	 * file's lines through it, and a layered project read holds the nearest
+	 * file's list. The matcher matches through
+	 * {@link PiLensProjectConfig.ignoreScopes}, which keeps each line's
+	 * declaring file and anchor (#5871); the merged list had no consumer
+	 * (#5880 r1).
+	 */
 	ignore: string[];
+	/**
+	 * `ignore` again, one entry per contributing file, outermost first (#5871):
+	 * the merged list loses which file a line came from, and a line is anchored
+	 * at its own file's directory.
+	 */
+	ignoreScopes: readonly ProjectIgnoreScope[];
 	/** Per-rule threshold overrides; missing keys mean "use hardcoded default". */
 	rules: Record<string, PiLensProjectRuleConfig>;
 	/** Whether automatic formatting is enabled after write/edit tool calls. */
@@ -230,6 +251,7 @@ export interface PiLensProjectConfig {
 
 export const EMPTY_PROJECT_CONFIG: PiLensProjectConfig = {
 	ignore: [],
+	ignoreScopes: [],
 	rules: {},
 	maxProjectFiles: undefined,
 	reviewGraph: undefined,
@@ -298,6 +320,13 @@ interface DiscoveryCacheEntry {
 	 * the value is no longer one file's, and the load takes the layered read.
 	 */
 	canonicalSources: readonly FileStamp[];
+	/**
+	 * Every canonical candidate on the layered chain, present or absent
+	 * (`-1` stamps), innermost first, as this walk stat'd it (#5880 r4). A cache
+	 * derived from this entry's read stamps this list, never a later walk: a
+	 * walk taken after the read stamps a file the read never saw.
+	 */
+	chain: readonly FileStamp[];
 	/**
 	 * The legacy documents the walk could not read. The fill never reports them
 	 * itself: a quiet read (`peekPiLensProjectConfig`) may be the one that fills
@@ -403,6 +432,27 @@ export function loadPiLensProjectConfig(
 	startDir: string,
 	preloadedInfo?: PiLensProjectConfigFileInfo,
 ): PiLensProjectConfig {
+	return readProjectConfig(startDir, preloadedInfo, true).config;
+}
+
+/** One project config read and the candidate chain its discovery stat'd. */
+export interface ProjectConfigRead {
+	readonly config: PiLensProjectConfig;
+	/**
+	 * Every canonical candidate on the layered chain, present or absent, from
+	 * the discovery entry `config` was read through (#5880 r4). A cache derived
+	 * from `config` stamps this list: the entry can be up to one freshness
+	 * cadence old, so a walk taken after the read could stamp as seen a file
+	 * the read never saw.
+	 */
+	readonly chain: readonly FileStamp[];
+}
+
+/** {@link loadPiLensProjectConfig}, with the chain the read was built from. */
+export function loadPiLensProjectConfigWithChain(
+	startDir: string,
+	preloadedInfo?: PiLensProjectConfigFileInfo,
+): ProjectConfigRead {
 	return readProjectConfig(startDir, preloadedInfo, true);
 }
 
@@ -416,14 +466,14 @@ export function loadPiLensProjectConfig(
  * the fill records the read failures instead of reporting them.
  */
 export function peekPiLensProjectConfig(startDir: string): PiLensProjectConfig {
-	return readProjectConfig(startDir, undefined, false);
+	return readProjectConfig(startDir, undefined, false).config;
 }
 
 function readProjectConfig(
 	startDir: string,
 	preloadedInfo: PiLensProjectConfigFileInfo | undefined,
 	report: boolean,
-): PiLensProjectConfig {
+): ProjectConfigRead {
 	// ONE discovery per load (#2426 review round 5, F-C). The legacy-document
 	// enumeration below and the config-file lookup are two READS of the same
 	// cache entry, and resolving that entry twice — the default argument once,
@@ -439,7 +489,10 @@ function readProjectConfig(
 	// (#2426). A single canonical file that IS the nearest file layers against
 	// nothing, so it keeps the byte-identical single-file read below.
 	if (layeredReadApplies(entry)) {
-		return loadLayeredProjectConfig(entry, path.resolve(startDir), report);
+		return {
+			config: loadLayeredProjectConfig(entry, path.resolve(startDir), report),
+			chain: entry.chain,
+		};
 	}
 	// #2426 review round 4, F4. The half-migrated notices — a legacy
 	// `pi-lens.json` sitting BESIDE or ABOVE the canonical `.pi-lens.json` this
@@ -466,8 +519,12 @@ function readProjectConfig(
 			),
 		);
 	}
-	if (!configInfo) return EMPTY_PROJECT_CONFIG;
-	return loadCachedConfigFile(configInfo, report);
+	return {
+		config: configInfo
+			? loadCachedConfigFile(configInfo, report)
+			: EMPTY_PROJECT_CONFIG,
+		chain: entry.chain,
+	};
 }
 
 /**
@@ -589,6 +646,7 @@ function parseLayeredProjectConfig(
 			note,
 			resolution.value,
 			configPath,
+			resolution.documents,
 		),
 		records: resolution.records,
 		ignored: ignoredRecords(),
@@ -795,6 +853,7 @@ function discoverPiLensProjectConfig(startDir: string): DiscoveryCacheEntry {
 	const legacyDocuments: ConfigDocument[] = [];
 	const legacySources: FileStamp[] = [];
 	const canonicalSources: FileStamp[] = [];
+	const chain: FileStamp[] = [];
 	const readFailures: ConfigReadFailure[] = [];
 	let info: PiLensProjectConfigFileInfo | undefined;
 	// #2426: ceiling-bounded, same rule and same shared primitive as the LSP
@@ -825,6 +884,11 @@ function discoverPiLensProjectConfig(startDir: string): DiscoveryCacheEntry {
 			!isResolvedGlobalConfigPath(canonicalCandidate)
 		) {
 			const canonicalStat = safeFileStat(canonicalCandidate);
+			chain.push({
+				path: canonicalCandidate,
+				mtimeMs: canonicalStat?.mtimeMs ?? -1,
+				size: canonicalStat?.size ?? -1,
+			});
 			if (canonicalStat?.isFile()) {
 				canonicalSources.push({
 					path: canonicalCandidate,
@@ -889,6 +953,7 @@ function discoverPiLensProjectConfig(startDir: string): DiscoveryCacheEntry {
 		legacyRecords: legacyDeprecationRecords(legacyDocuments),
 		legacySources,
 		canonicalSources,
+		chain,
 		readFailures,
 		checkedAtMs: Date.now(),
 	};
@@ -1070,6 +1135,12 @@ interface ParsedConfigFile {
 
 const NO_RECORDS: readonly MigrationRecord[] = [];
 
+function ignoreLines(value: unknown): string[] {
+	return Array.isArray(value)
+		? value.filter((p): p is string => typeof p === "string")
+		: [];
+}
+
 /**
  * The shared field parsing of one project-tier config value (#5291).
  *
@@ -1085,10 +1156,13 @@ function parseProjectConfigFields(
 	note: NoteIgnored,
 	raw: unknown,
 	configPath: string,
+	documents: readonly ConfigDocument[],
 ): PiLensProjectConfig {
-	const ignore = Array.isArray(obj.ignore)
-		? obj.ignore.filter((p): p is string => typeof p === "string")
-		: [];
+	const ignore = ignoreLines(obj.ignore);
+	const ignoreScopes = documents.map(({ file, location, value }) => ({
+		document: { file, location },
+		patterns: ignoreLines((value as { ignore?: unknown } | null)?.ignore),
+	}));
 	const mutations: Record<string, unknown> = {};
 	for (const spec of PROJECT_SCOPED_LENS_FLAGS) {
 		assignFlagConfigSection(obj, mutations, spec.configKey, note);
@@ -1399,6 +1473,7 @@ function parseProjectConfigFields(
 			? { opaqueScan: { nonWriterTools: nonWriterTools as string[] } }
 			: {}),
 		ignore,
+		ignoreScopes,
 		rules,
 		...(mutations as Pick<
 			PiLensProjectConfig,
@@ -1464,12 +1539,13 @@ function parseConfigFile(configPath: string): ParsedConfigFile {
 	// documented "the parsed JSON as-is" narrows: a `__proto__` key or a
 	// 4000-deep blob no longer rides into `.raw`'s consumers (`trivy-client.ts`,
 	// the helm-render runner).
-	const resolved = resolveOnePiLensConfigDocument({
+	const document: ConfigDocument = {
 		tier: "project",
 		file: configPath,
 		location: projectLocationFor(configPath),
 		value: outcome.value,
-	});
+	};
+	const resolved = resolveOnePiLensConfigDocument(document);
 	// The records are RETURNED, not reported here (#2426 review round 3, F2):
 	// this function's result is what the caller caches, and a cache HIT must
 	// still report them every session — a call this function never makes on a
@@ -1488,7 +1564,9 @@ function parseConfigFile(configPath: string): ParsedConfigFile {
 		...(rawProject.rules !== undefined ? { rules: rawProject.rules } : {}),
 	};
 
-	const config = parseProjectConfigFields(obj, note, raw, configPath);
+	const config = parseProjectConfigFields(obj, note, raw, configPath, [
+		document,
+	]);
 	return {
 		config,
 		records: resolved.records.filter(

@@ -132,7 +132,7 @@ describe("createProjectIgnoreMatcher with project config", () => {
 		fs.mkdirSync(path.join(childRoot, "second"));
 		fs.writeFileSync(
 			path.join(tmpDir, ".pi-lens.json"),
-			JSON.stringify({ ignore: ["first/**"] }),
+			JSON.stringify({ ignore: ["nested-repo/first/**"] }),
 		);
 
 		const before = getProjectIgnoreMatcher(childRoot);
@@ -146,7 +146,7 @@ describe("createProjectIgnoreMatcher with project config", () => {
 		await new Promise((r) => setTimeout(r, 20));
 		fs.writeFileSync(
 			path.join(tmpDir, ".pi-lens.json"),
-			JSON.stringify({ ignore: ["second/**"] }),
+			JSON.stringify({ ignore: ["nested-repo/second/**"] }),
 		);
 
 		const after = getProjectIgnoreMatcher(childRoot);

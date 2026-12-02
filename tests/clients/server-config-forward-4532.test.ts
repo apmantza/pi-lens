@@ -756,4 +756,42 @@ describe("the look's record", () => {
 			else process.env.PI_LENS_TEST_MODE = saved;
 		}
 	});
+
+	// Recurrence it prevents: the row's path from the root was folded by a bare
+	// inline `replaceAll("\\", "/")` beside `toPosix`, the one sanctioned fold in
+	// `clients/path-utils.ts`. A POSIX directory may carry a backslash (it is a
+	// separator only on win32, where the case above already covers it), and the
+	// row names it as the separator the other rows use.
+	// lane: ubuntu Unit tests (a backslash cannot name a directory on win32)
+	it.skipIf(process.platform === "win32")(
+		"names a manifest below a backslash-named directory with a forward slash",
+		async () => {
+			const saved = process.env.PI_LENS_TEST_MODE;
+			process.env.PI_LENS_TEST_MODE = "0";
+			try {
+				fs.mkdirSync(path.join(tmp, "crates\\foo"), { recursive: true });
+				await lookAfter(() =>
+					fs.writeFileSync(path.join(tmp, "crates\\foo", "Cargo.toml"), "\n"),
+				);
+				await flushLatencyLog();
+				const { rows: all, skipped } = readNdjsonRows<{
+					phase?: string;
+					filePath?: string;
+					metadata?: { configs?: string[] };
+				}>(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				const rows = all.filter(
+					(row) =>
+						row.phase === "lsp_out_of_band_change" && row.filePath === tmp,
+				);
+				expect(rows).toHaveLength(1);
+				expect(rows[0].metadata?.configs).toEqual([
+					"created:crates/foo/Cargo.toml",
+				]);
+			} finally {
+				if (saved === undefined) delete process.env.PI_LENS_TEST_MODE;
+				else process.env.PI_LENS_TEST_MODE = saved;
+			}
+		},
+	);
 });

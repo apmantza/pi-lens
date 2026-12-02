@@ -33,13 +33,19 @@ import {
 	toProjectRelativePath,
 	walkUpDirs,
 } from "./path-utils.js";
+import {
+	CANONICAL_PROJECT_CONFIG_FILE,
+	configSearchDirs,
+	isResolvedGlobalConfigPath,
+} from "./config-locations.js";
+import { ignoreBaseDir } from "./config-resolve.js";
 import { STAGE_TMP_PATTERN, stagePathFor } from "./atomic-write-staging.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import {
 	findPiLensConfigInDir,
 	findPiLensProjectConfig,
 	loadPiLensConfigInDir,
-	loadPiLensProjectConfig,
+	loadPiLensProjectConfigWithChain,
 } from "./project-lens-config.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import {
@@ -1230,9 +1236,19 @@ function ancestorDirsBetween(rootDir: string, targetDir: string): string[] {
 	return dirs;
 }
 
+/** Parsed lines and the directory they are relative to. */
+interface AnchoredPatterns {
+	readonly baseDir: string;
+	readonly patterns: GitignorePattern[];
+}
+
+/**
+ * `rootLevels` apply to the whole tree, in gitignore order: the lines anchored
+ * at `resolvedRoot`, then each layered config file's own (#5871).
+ */
 function buildProjectIgnoreMatcher(
 	resolvedRoot: string,
-	patterns: GitignorePattern[],
+	rootLevels: readonly AnchoredPatterns[],
 ): ProjectIgnoreMatcherWithFreshness {
 	const consumedIgnoreSources = new Map<string, IgnoreSource>();
 	// `signature` lets a caller that already statted the file reuse that one
@@ -1272,7 +1288,6 @@ function buildProjectIgnoreMatcher(
 	// path+mtime cache, so this never re-reads/re-parses JSON that some other
 	// caller (or the root-config lookup above) already loaded.
 	const patternsForDir = (dir: string): GitignorePattern[] => {
-		if (dir === resolvedRoot) return patterns;
 		const cached = nestedCache.get(dir);
 		const now = Date.now();
 		// #2071: inside the cadence window this directory's rules are frozen, so
@@ -1480,7 +1495,7 @@ function buildProjectIgnoreMatcher(
 
 	return {
 		rootDir: resolvedRoot,
-		patterns,
+		patterns: rootLevels.flatMap((level) => level.patterns),
 		getConsumedIgnoreSources: () => [...consumedIgnoreSources.values()],
 		refreshConsumedIgnoreSource(filePath: string): void {
 			// The freshness sweep refreshes this baseline after invalidation.
@@ -1517,19 +1532,23 @@ function buildProjectIgnoreMatcher(
 						path.dirname(resolved),
 					);
 					for (const dir of patternDirs) {
-						const dirPatterns = patternsForDir(dir);
-						if (dirPatterns.length === 0) continue;
-						const relative = path.relative(dir, resolved);
-						const normalized = normalizeIgnorePath(relative);
-						const winner = lastMatchingPattern(
-							dirPatterns,
-							normalized,
-							isDirectory,
-							matchExpanded,
-						);
-						if (winner) {
-							ignored = !winner.negated;
-							layer = winner.layer;
+						const levels =
+							dir === resolvedRoot
+								? rootLevels
+								: [{ baseDir: dir, patterns: patternsForDir(dir) }];
+						for (const level of levels) {
+							if (level.patterns.length === 0) continue;
+							const relative = path.relative(level.baseDir, resolved);
+							const winner = lastMatchingPattern(
+								level.patterns,
+								normalizeIgnorePath(relative),
+								isDirectory,
+								matchExpanded,
+							);
+							if (winner) {
+								ignored = !winner.negated;
+								layer = winner.layer;
+							}
 						}
 					}
 					verdict = { ignored, layer };
@@ -1560,11 +1579,15 @@ export function createProjectIgnoreMatcher(
 	rootDir: string,
 	extraPatterns: string[] = [],
 	globalPatterns: string[] = [],
+	scopes: readonly {
+		readonly baseDir: string;
+		readonly patterns: readonly string[];
+	}[] = [],
 ): ProjectIgnoreMatcherWithFreshness {
 	const resolvedRoot = resolveGitIgnoreRoot(rootDir);
 	// Precedence is gitignore order: LATER patterns override earlier ones. So
-	// global (lowest) → project .gitignore → project .pi-lens.json (highest),
-	// which lets a project `!negation` re-include a globally-ignored path (#252).
+	// global (lowest) → project .gitignore → project .pi-lens.json files,
+	// outermost first (highest), which lets a project `!negation` re-include a globally-ignored path (#252).
 	// Each layer is tagged (#703) so `isIgnored` can tell a git-emulating match
 	// (`global`/`gitignore` — subject to "a tracked file is never ignored")
 	// apart from pi-lens-native intent (`pilens` — excludes regardless).
@@ -1573,7 +1596,13 @@ export function createProjectIgnoreMatcher(
 		...readGitignorePatterns(resolvedRoot, "gitignore"),
 		...parseGitignoreContent(extraPatterns.join("\n"), "pilens"),
 	];
-	return buildProjectIgnoreMatcher(resolvedRoot, patterns);
+	return buildProjectIgnoreMatcher(resolvedRoot, [
+		{ baseDir: resolvedRoot, patterns },
+		...scopes.map((scope) => ({
+			baseDir: scope.baseDir,
+			patterns: parseGitignoreContent(scope.patterns.join("\n"), "pilens"),
+		})),
+	]);
 }
 
 const projectIgnoreMatcherCache = new Map<
@@ -1591,6 +1620,16 @@ const projectIgnoreMatcherCache = new Map<
 		 * too, not just `loadPiLensProjectConfig`'s own cache. Size is free from the
 		 * stat that already produced `lensConfigMtimeMs`. */
 		lensConfigSize: number;
+		/** Every file whose `ignore` lines the matcher holds (#5871). */
+		configSources: IgnoreSource[];
+		/**
+		 * Every canonical config candidate on the layered chain, present or
+		 * absent (#5880 r1), in walk order (#5880 r2): the axis that notices a
+		 * farther file CREATED, or the chain's `.git` boundary moved, after the
+		 * matcher was built, which moves no tracked file signature. Taken from
+		 * the discovery the build read through (#5880 r4).
+		 */
+		chainCandidates: readonly IgnoreSource[];
 		globalConfigMtimeMs: number;
 		/** #1105 second axis for the global `~/.pi-lens/config.json`. */
 		globalConfigSize: number;
@@ -1649,6 +1688,69 @@ function hasIgnoreSourceDrift(sources: readonly IgnoreSource[]): boolean {
 }
 
 /**
+ * The canonical config candidates the matcher's project scopes are derived
+ * from, stamped present or absent (#5880 r1), walked now: the sweep's side of
+ * the comparison. The build stamps the same list from the discovery it read
+ * through (`loadPiLensProjectConfigWithChain`, #5880 r4), so both walk
+ * `configSearchDirs(root, undefined, true)` and stat each candidate whatever
+ * its type, or an unchanged chain would read as drift every window.
+ *
+ * The loader's layered read (`loadPiLensProjectConfig`, startDir = the matcher
+ * root) contributes every canonical `.pi-lens.json` on
+ * `configSearchDirs(root, undefined, true)` — the same chain, including the
+ * same global-config refusal, its discovery walk probes. A file CREATED in a
+ * farther directory mid-session moves no signature the cache tracks (the
+ * nearest file, `.gitignore`, global): `configSources` holds only files that
+ * contributed at build time, and a created file is by definition not among
+ * them. Stamping the candidates' absence closes that axis the way
+ * `project-lens-config.ts`'s `dirMtimes` closes discovery drift for its own
+ * cache: the per-cadence sweep re-stats the set and a create or delete
+ * anywhere on it rebuilds the matcher, within the same cadence bound an edit
+ * to a contributing file already has. One statSync per candidate per sweep —
+ * the sweep runs at most once per cadence window per root, so the per-call
+ * hit cost is unchanged.
+ */
+function lensChainCandidates(rootDir: string): IgnoreSource[] {
+	const candidates: IgnoreSource[] = [];
+	for (const dir of configSearchDirs(rootDir, undefined, true)) {
+		const candidate = path.join(dir, CANONICAL_PROJECT_CONFIG_FILE);
+		if (isResolvedGlobalConfigPath(candidate)) continue;
+		candidates.push({
+			path: candidate,
+			...fileFreshnessSignature(candidate),
+		});
+	}
+	return candidates;
+}
+
+/**
+ * Whether the layered chain differs from the one stamped at fill time (#5880
+ * r2): a fresh walk, compared as a list of paths and then by signature.
+ * Re-statting only the stamped paths cannot see the chain's boundary move — a
+ * `.git` created in a chain directory shortens it, one removed lengthens it —
+ * because no stamped member changes. One `existsSync` per directory plus one
+ * stat per candidate, once per cadence window per root.
+ */
+function ignoreChainDrifted(
+	stamped: readonly IgnoreSource[],
+	rootDir: string,
+): boolean {
+	const fresh = lensChainCandidates(rootDir);
+	return (
+		fresh.length !== stamped.length ||
+		fresh.some((candidate, index) => {
+			const was = stamped[index];
+			return (
+				was === undefined ||
+				candidate.path !== was.path ||
+				candidate.mtimeMs !== was.mtimeMs ||
+				candidate.size !== was.size
+			);
+		})
+	);
+}
+
+/**
  * The project config file found by the same upward walk as the loader. Cache
  * invalidation must track the actual file found, not only a file directly under
  * the git root: nested worktrees/submodules can legitimately inherit a
@@ -1671,7 +1773,7 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 	const gitignoreSig = gitignoreSignature(resolvedRoot);
 	const lensConfig = lensConfigInfo(resolvedRoot);
 	const globalSig = globalConfigSignature();
-	const cached = projectIgnoreMatcherCache.get(resolvedRoot);
+	let cached = projectIgnoreMatcherCache.get(resolvedRoot);
 	// A path can be discovered during the previous matcher lookup. Publish only
 	// previously unseen sources so a walk cannot replace a pre-edit baseline.
 	//
@@ -1695,7 +1797,19 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 			PROJECT_IGNORE_FRESHNESS_CADENCE_MS
 	) {
 		cached.lastIgnoreFreshnessCheckMs = Date.now();
-		if (hasIgnoreSourceDrift(cached.ignoreSources)) {
+		// #5871: a farther file's lines are merged in, and only the nearest file
+		// is in the key below. A drifted one rebuilds the matcher.
+		if (hasIgnoreSourceDrift(cached.configSources)) {
+			cached = undefined;
+		} else if (ignoreChainDrifted(cached.chainCandidates, resolvedRoot)) {
+			// #5880 r1/r2: a canonical config created or deleted anywhere on the
+			// layered chain, or a `.git` boundary created or removed that moves
+			// where the chain ends, since the matcher was built. A farther file's
+			// lines are merged into the matcher only through the loader's scopes,
+			// so the whole matcher rebuilds — the negative space `configSources`
+			// cannot see, because a created file is not in it.
+			cached = undefined;
+		} else if (hasIgnoreSourceDrift(cached.ignoreSources)) {
 			for (const source of cached.ignoreSources) {
 				if (hasIgnoreSourceDrift([source])) {
 					const sourceIndex = cached.ignoreSources.findIndex(
@@ -1730,11 +1844,23 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 	// (size is free from the same stat). The project loader is itself
 	// size:mtimeMs-cached; the global loader re-parses, but only here on miss
 	// (when some tracked signature changed).
-	const projectConfig = loadPiLensProjectConfig(resolvedRoot, lensConfig.info);
+	// #5880 r4: the chain is stamped from the discovery the read used, never a
+	// walk taken now. That discovery can be up to one cadence old, so a file
+	// created above its tracked directories since then is absent from the
+	// value; a fresh walk would stamp it as seen, and no sweep would ever
+	// rebuild. Stamped as absent, the next sweep's fresh walk sees it.
+	const { config: projectConfig, chain } = loadPiLensProjectConfigWithChain(
+		resolvedRoot,
+		lensConfig.info,
+	);
 	const matcher = createProjectIgnoreMatcher(
 		resolvedRoot,
-		projectConfig.ignore,
+		[],
 		getGlobalIgnorePatterns(),
+		projectConfig.ignoreScopes.map(({ document, patterns }) => ({
+			baseDir: ignoreBaseDir(document, resolvedRoot),
+			patterns,
+		})),
 	);
 	projectIgnoreMatcherCache.set(resolvedRoot, {
 		ignoreSources: [...matcher.getConsumedIgnoreSources()],
@@ -1744,6 +1870,11 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 		lensConfigPath: lensConfig.path,
 		lensConfigMtimeMs: lensConfig.mtimeMs,
 		lensConfigSize: lensConfig.size,
+		configSources: projectConfig.ignoreScopes.map(({ document }) => ({
+			path: document.file,
+			...fileFreshnessSignature(document.file),
+		})),
+		chainCandidates: chain,
 		globalConfigMtimeMs: globalSig.mtimeMs,
 		globalConfigSize: globalSig.size,
 		matcher,

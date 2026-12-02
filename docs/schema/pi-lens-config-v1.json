@@ -499,6 +499,8 @@
       "x-stability": "stable"
     },
     "ignore": {
+      "type": "array",
+      "items": { "type": "string", "x-stability": "stable" },
       "x-stability": "stable"
     },
     "dispatch": {

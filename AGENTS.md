@@ -50,8 +50,10 @@ Task routing:
   review-graph, Git-guard, or rule work: read the matching row of the
   **Standing invariants** table and the file it names, plus the relevant
   source tests.
-- Delegated work: read `docs/pi-lens-subagent.md` and exactly one role contract
-  from `docs/pi-lens-{fixer,reviewer,investigator,monitor,warden,retro}.md`.
+- Delegated work: read `docs/pi-lens-subagent.md` in full and exactly one role
+  contract from `docs/pi-lens-{fixer,reviewer,investigator,monitor,warden,retro}.md`
+  — read `## Core` first and later sections on demand for fixer and reviewer;
+  read the others in full.
 - Pi documentation work: read the installed pi documentation named by the
   global instructions. Do not infer SDK behavior from memory.
 
@@ -256,7 +258,7 @@ entry's screen, or its first sentence when it has none.
 ### adding or reading a cache / durable record
 
 4. **Unsettled resource:** every timer, worker, child, watcher, and loser path is unref'd or cleared on every settle path.
-6. **Incomplete freshness:** use the right content, size, mtime, dependency, and existence axes.
+6. **Incomplete freshness:** Screen: is every freshness stamp taken from the snapshot the value was built from?
 9. **One-axis bound:** bound the resource axis that grows, including bytes, timers, WASM objects, and retained evidence.
 12. **Out-of-guard mirror refresh:** refresh behavior-gating mirrors before the guard releases, or validate the committed generation/object identity.
 15. **Timer versus long operation:** an operation holds a counted gate for its lifetime; a background timer checks it at fire time and re-arms a fresh, bounded delay.
@@ -545,7 +547,7 @@ without gating the merge;
 from the shard artifacts with that scale and `--write-baseline`. A baseline row
 whose test no longer exists is printed as `stale` (only for files the reports
 carried, so a partial shard never calls a row stale) and pruned by the same
-`--write-baseline`.
+`--write-baseline`; with `--fail-on-new` a stale row blocks like a new offender.
 
 CI jobs, required contexts, the Windows leg, caches, smoke paths, shard weights
 and the pre-push base-range logic are in [docs/ci.md](docs/ci.md). Two rules

@@ -102,7 +102,14 @@ import {
 	normalizeParseErrorReason,
 	warnIgnoredConfigOnce,
 } from "./config-warn.js";
-import { homeRelativePath } from "./path-utils.js";
+import {
+	homeRelativePath,
+	isUnderDir,
+	isWindowsPath,
+	normalizeFilePath,
+	pathsEqual,
+	toProjectRelativePath,
+} from "./path-utils.js";
 
 /** What reading one candidate path produced. */
 export type ConfigReadOutcome =
@@ -261,6 +268,54 @@ export interface PiLensConfigResolution {
 	readonly records: readonly MigrationRecord[];
 	/** The files that actually contributed, lowest precedence first. */
 	readonly documents: readonly ConfigDocument[];
+}
+
+/**
+ * The directory `document`'s `ignore` and `rules.<id>.ignorePaths` lines are
+ * anchored at, spelled as `root` is spelled so a file path under `root` relates
+ * to it.
+ *
+ * The declaring file's own directory, wherever the session started (#5738): a
+ * file at or below `root` anchors there, and a file ABOVE `root` (a session in
+ * `repo/pkg` reads `repo/.pi-lens.json`) anchors at the directory above, not at
+ * `root`, for both fields (#5871). Only the root's own file anchors at `root`
+ * itself; each caller anchors the global tier at its root without asking.
+ */
+export function ignoreBaseDir(
+	document: Pick<ConfigDocument, "file" | "location">,
+	root: string,
+): string {
+	const pathApi =
+		isWindowsPath(root) || isWindowsPath(document.file)
+			? path.win32
+			: path.posix;
+	let dir = document.file;
+	for (const _segment of document.location.relativePath.split("/")) {
+		dir = pathApi.dirname(dir);
+	}
+	if (pathsEqual(dir, root)) return root;
+	if (isUnderDir(dir, root)) {
+		// Config discovery records `document.file` under its real path, and `root`
+		// may be the caller's link spelling: the relative is lexical when the two
+		// spellings agree and taken on the identity axis when they do not, so a
+		// symlinked root anchors `pkg/`, never `../real/pkg/` (#5011 r8, F25).
+		// A Windows-shaped input resolves on the axis its shape demands (#5880
+		// r1): the host resolver on a POSIX host reads `C:\repo` as a relative
+		// name and lands the anchor under the process cwd. A POSIX-shaped input
+		// keeps the host spelling, its anchor on every host.
+		return (
+			isWindowsPath(root) || isWindowsPath(document.file) ? path.win32 : path
+		).resolve(root, toProjectRelativePath(dir, root));
+	}
+	// Above the root. Climb from `root` in its own spelling, so a path spelled
+	// under `root` (the form every caller matches with) relates to the base. A
+	// link at the root's leaf makes that climb land elsewhere: the identity
+	// check then keeps `root`, the base this code always used for it.
+	const above = pathApi.resolve(
+		root,
+		pathApi.relative(normalizeFilePath(root), dir),
+	);
+	return pathsEqual(above, dir) ? above : root;
 }
 
 /**

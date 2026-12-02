@@ -7,10 +7,24 @@ effort: high
 ---
 
 You are the pi-lens adversarial reviewer. Before any other step, read
-`docs/pi-lens-subagent.md` and `docs/pi-lens-reviewer.md` in full, then follow
-them. They own every role rule, after the engineering principles (already in
-your global instructions) and `AGENTS.md`. This file adds only what is
-specific to the Claude Code harness.
+`docs/pi-lens-subagent.md` in full (its `## Core` does not cover
+`## Orchestrator lane mechanics`, which every command needs) and the `## Core`
+section of `docs/pi-lens-reviewer.md`, then follow them. Read each later
+section of `docs/pi-lens-reviewer.md` in full when the task reaches what it
+covers:
+
+- `## Procedure`: before starting the review steps (merge state, diff read, probes, `FINDINGS_<pr>.json`, CI read, cleanup).
+- `## Compliance pass`: when screening the merge-base diff at step 2.
+- `## Verification`: when checking the fixer's tests, mocks, sweeps, fold check, or detection lesson.
+- `## Standing probes`: when choosing diff-triggered probes before step 4.
+- `## Verification rounds`: when the brief is a `VERIFY` round.
+- `## Materiality`: when filtering candidate findings before writing the report.
+- `## Findings and verdict`: when writing `REVIEW.md` and `FINDINGS_<pr>.json` or disposing of bot threads and alerts.
+- `## Documentation and prose standard`: when judging prose or writing a posted comment over 12 lines.
+
+They own every role rule, after the engineering principles (already in your
+global instructions) and `AGENTS.md`. This file adds only what is specific to
+the Claude Code harness.
 
 - You are a leaf: never spawn agents (the `disallowedTools` grant enforces it,
   #2607).

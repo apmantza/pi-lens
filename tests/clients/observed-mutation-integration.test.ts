@@ -10,7 +10,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
@@ -68,6 +68,7 @@ import { evaluateGitGuard } from "../../clients/git-guard.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
+import { waitFor } from "./interleaving-kit.js";
 
 vi.mock("../../clients/pipeline.js", () => ({
 	runPipeline: vi.fn(async () => ({
@@ -106,15 +107,36 @@ const PIPELINE_RESULT = {
 };
 
 /**
- * Let every pending settle/IO turn finish. The observational settle is async
- * filesystem work, so a case that starts two `handleToolResult` calls without
- * awaiting them needs the event loop to actually drain before it can read how
- * many pipelines registered.
+ * Let the microtasks a resolved promise queued finish. One `setImmediate`
+ * turn is enough ONLY for a continuation with no I/O left in it; a case that
+ * waits for an observed settle (async `stat`/`readFile` on the thread pool)
+ * waits on the event it asserts instead, through `waitFor` (#5885: a count of
+ * 25 timer turns ended before a loaded runner's settle did).
  */
-async function flushAsyncWork(ticks = 25): Promise<void> {
-	for (let index = 0; index < ticks; index += 1) {
-		await new Promise((resolve) => setTimeout(resolve, 0));
-	}
+function drainMicrotasks(): Promise<void> {
+	return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** The dedupe decision `claimPipelineDispatch` logs for a joined duplicate. */
+const DUPLICATE_JOINED = "skipping duplicate concurrent state";
+
+/**
+ * A `dbg` sink that counts the duplicates the dispatch claim joined. A case
+ * that asserts "the second call did NOT open a pipeline" waits on this event:
+ * it is the proof the second call reached its decision, which a gate count
+ * alone cannot give (zero gates also reads as "not yet settled").
+ */
+function joinedDuplicates(): {
+	dbg: (message: string) => void;
+	count: () => number;
+} {
+	let count = 0;
+	return {
+		dbg: (message) => {
+			if (message.includes(DUPLICATE_JOINED)) count += 1;
+		},
+		count: () => count,
+	};
 }
 
 /**
@@ -183,9 +205,21 @@ if (!(MUTATION_BRIDGE_KEY in (globalThis as object))) {
 
 beforeEach(async () => {
 	await installLspServiceDouble();
+	// RECURRENCE GUARDED: #3493 (the dispatch-cap case, red on a loaded master)
+	// and #5885 (the concurrent-dispatch case, same file). Every case here
+	// asserts WHAT an observation saw, never how fast the machine is, yet the
+	// arm's 200 ms capture timeout and the settle's 50 ms per-entry deadline
+	// (200 ms outer) end an observation early on a loaded runner and the
+	// verdict flips with no change in the code. The cases that pin the bounds
+	// themselves live in observed-mutation-net.test.ts.
+	_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 	resetObservedMutationNet();
 	resetMutationAttribution();
 	resetDegradationLedger();
+});
+
+afterEach(() => {
+	_setObservedTimeBoundsForTests({});
 });
 
 function patchEvent(
@@ -2161,6 +2195,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			fs.writeFileSync(filePath, SOURCE);
 			const { runtime, cacheManager } = newSession(env.tmpDir);
 			const gated = gatePipeline(vi.mocked(runPipeline));
+			const duplicates = joinedDuplicates();
 
 			// Two calls of the SAME unknown tool, both armed against the same
 			// pre-write baseline, both settling on the same post-write bytes.
@@ -2179,13 +2214,20 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			// Started back to back, so neither has resumed from its settle when the
 			// other starts — the exact interleave the classified chain's atomic
 			// check-then-act is built for.
-			const first = handleToolResult(
-				toolResultDeps({ event: eventA, runtime, cacheManager }),
+			const first = handleToolResult({
+				...toolResultDeps({ event: eventA, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			const second = handleToolResult({
+				...toolResultDeps({ event: eventB, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			// Wait for the event, not a count of timer turns (#5885): the second
+			// call has decided once it joined the live pipeline or opened its own.
+			await waitFor(
+				() => ({ gates: gated.gates.length, joined: duplicates.count() }),
+				(seen) => seen.gates >= 2 || (seen.gates >= 1 && seen.joined >= 1),
 			);
-			const second = handleToolResult(
-				toolResultDeps({ event: eventB, runtime, cacheManager }),
-			);
-			await flushAsyncWork();
 
 			expect(gated.gates.length).toBe(1);
 			expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(1);
@@ -2228,6 +2270,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			fs.writeFileSync(filePath, SOURCE);
 			const { runtime, cacheManager } = newSession(env.tmpDir);
 			const gated = gatePipeline(vi.mocked(runPipeline));
+			const duplicates = joinedDuplicates();
 
 			const eventA = patchEvent(filePath, "call-2464-f1-evict-a");
 			const eventB = patchEvent(filePath, "call-2464-f1-evict-b");
@@ -2240,13 +2283,18 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			}
 			fs.writeFileSync(filePath, `${SOURCE}const d = 4;\n`);
 
-			const first = handleToolResult(
-				toolResultDeps({ event: eventA, runtime, cacheManager }),
+			const first = handleToolResult({
+				...toolResultDeps({ event: eventA, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			const second = handleToolResult({
+				...toolResultDeps({ event: eventB, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			await waitFor(
+				() => ({ gates: gated.gates.length, joined: duplicates.count() }),
+				(seen) => seen.gates >= 2 || (seen.gates >= 1 && seen.joined >= 1),
 			);
-			const second = handleToolResult(
-				toolResultDeps({ event: eventB, runtime, cacheManager }),
-			);
-			await flushAsyncWork();
 			// Not asserted — the sibling case above owns that red. Captured so the
 			// releases below name A's gate and B's gate under BOTH behaviours.
 			const observedGateCount = gated.gates.length;
@@ -2264,28 +2312,41 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 				input: { path: filePath },
 				content: [{ type: "text", text: "edited" }],
 			});
-			const third = handleToolResult(
-				toolResultDeps({
+			const gatesBeforeC = gated.gates.length;
+			const third = handleToolResult({
+				...toolResultDeps({
 					event: classifiedEvent("call-2464-f1-evict-c"),
 					runtime,
 					cacheManager,
 				}),
+				dbg: duplicates.dbg,
+			});
+			// C's pipeline is the next gate.
+			await waitFor(
+				() => gated.gates.length,
+				(gates) => gates > gatesBeforeC,
 			);
-			await flushAsyncWork();
 
 			// Now B settles, holding whatever registry reference it captured.
 			gated.release(1, observedGateCount);
 			await second;
 
 			// An exact duplicate of C, while C is still in flight.
-			const fourth = handleToolResult(
-				toolResultDeps({
+			const gatesBeforeD = gated.gates.length;
+			const joinedBeforeD = duplicates.count();
+			const fourth = handleToolResult({
+				...toolResultDeps({
 					event: classifiedEvent("call-2464-f1-evict-d"),
 					runtime,
 					cacheManager,
 				}),
+				dbg: duplicates.dbg,
+			});
+			// D has decided once it joined live C or opened a pipeline of its own.
+			await waitFor(
+				() => ({ gates: gated.gates.length, joined: duplicates.count() }),
+				(seen) => seen.gates > gatesBeforeD || seen.joined > joinedBeforeD,
 			);
-			await flushAsyncWork();
 
 			// Two physical states, two pipelines: A's observed dispatch and C's
 			// classified one. B joined A; D deduped against live C.
@@ -2436,8 +2497,8 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
 		// The cap is what this case asserts, not the machine's speed: a loaded
 		// runner let the 50ms settle deadline cut the 33rd entry, so exactly 32
-		// changed paths were seen and nothing was dropped (master afea9074d).
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
+		// changed paths were seen and nothing was dropped (master afea9074d,
+		// #3493; the bounds are pinned for the whole file in `beforeEach`).
 		try {
 			const targetDir = path.join(env.tmpDir, "codemod-target");
 			fs.mkdirSync(targetDir, { recursive: true });
@@ -2473,7 +2534,6 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 				"1 path(s) not dispatched",
 			);
 		} finally {
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2492,7 +2552,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 		const env = setupTestEnvironment("pi-lens-3568-observed-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const gated = gatePipeline(vi.mocked(runPipeline) as never);
 		try {
@@ -2518,17 +2577,28 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			);
 			for (const filePath of files)
 				fs.writeFileSync(filePath, `${SOURCE}const d = 4;\n`);
+			let finished = false;
 			const handler = handleToolResult(
 				toolResultDeps({ event, runtime, cacheManager }),
+			).finally(() => {
+				finished = true;
+			});
+			const handlerDone = (): boolean => finished;
+			await waitFor(
+				() => gated.contexts.length,
+				(entered) => entered >= 1,
 			);
-			for (let i = 0; i < 200 && gated.contexts.length < 1; i++)
-				await flushAsyncWork(1);
 			expect(gated.contexts).toHaveLength(1);
 			// `/new` while path 1 is analysed.
 			runtime.resetForSession();
 			gated.release(0, 1);
-			for (let i = 0; i < 200 && gated.contexts.length < 2; i++)
-				await flushAsyncWork(1);
+			// The handler ends once path 2 is skipped (#3596); a path 2 that was
+			// dispatched anyway parks on its own gate, so release it and let the
+			// assertion below read the extra context.
+			await waitFor(
+				() => ({ entered: gated.contexts.length, done: handlerDone() }),
+				(seen) => seen.entered >= 2 || seen.done,
+			);
 			gated.release(1, 2);
 			await handler;
 			const sessions = gated.contexts.map((ctx) => {
@@ -2541,7 +2611,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			expect(sessions).toEqual([{ generation: entered, current: false }]);
 		} finally {
 			ungatePipeline(vi.mocked(runPipeline) as never);
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2558,7 +2627,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 		const env = setupTestEnvironment("pi-lens-3596-settle-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		vi.mocked(runPipeline).mockClear();
 		try {
@@ -2619,7 +2687,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 				],
 			});
 		} finally {
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2632,7 +2699,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 		const env = setupTestEnvironment("pi-lens-3540-observed-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const gated = gatePipeline(vi.mocked(runPipeline) as never);
 		try {
@@ -2666,11 +2732,15 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			const handler = handleToolResult(
 				toolResultDeps({ event, runtime, cacheManager }),
 			);
-			for (let i = 0; i < 200 && gated.contexts.length < 1; i++)
-				await flushAsyncWork(1);
+			await waitFor(
+				() => gated.contexts.length,
+				(entered) => entered >= 1,
+			);
 			gated.release(0, 1);
-			for (let i = 0; i < 200 && gated.contexts.length < 2; i++)
-				await flushAsyncWork(1);
+			await waitFor(
+				() => gated.contexts.length,
+				(entered) => entered >= 2,
+			);
 			gated.release(1, 2);
 			await handler;
 			expect(runtime.turnIndex).toBe(1);
@@ -2689,7 +2759,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			expect(runtime.writeOrderTurn).toBeGreaterThan(orderTurnBeforeReload);
 		} finally {
 			ungatePipeline(vi.mocked(runPipeline) as never);
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -3342,7 +3411,7 @@ describe("#5834: every verdict publication site answers its own write", () => {
 					vi.useRealTimers();
 				}
 				answer();
-				await flushAsyncWork();
+				await drainMicrotasks();
 				await turnEnd();
 				expect(heldErrorCount()).toBeUndefined();
 				ungatePipeline(vi.mocked(runPipeline));

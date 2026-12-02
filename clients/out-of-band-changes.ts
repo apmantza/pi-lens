@@ -70,6 +70,7 @@ import {
 	normalizeMapKey,
 	realpathOrResolve,
 	rootsOverlap,
+	toPosix,
 } from "./path-utils.js";
 import {
 	BELOW_ROOT_CONFIG_FILE_NAMES,
@@ -1026,7 +1027,7 @@ async function lookOnce(
 			// directory.
 			configs: configChanges.map(
 				(change) =>
-					`${CHANGE_TYPE[change.type as 1 | 2 | 3]}:${relative(root, change.filePath).replaceAll("\\", "/")}`,
+					`${CHANGE_TYPE[change.type as 1 | 2 | 3]}:${toPosix(relative(root, change.filePath))}`,
 			),
 		},
 	});

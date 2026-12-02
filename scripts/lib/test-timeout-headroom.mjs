@@ -825,10 +825,21 @@ export function parseTestReport(value, { source = "<report>" } = {}) {
 	// deleted, and the two look the same from the judged rows alone.
 	const reported = new Map();
 	let undated = 0;
+	let unloaded = 0;
 	for (const result of value.testResults) {
 		if (!result || typeof result !== "object") continue;
 		const file = normalizeTestFile(String(result.name ?? ""));
-		for (const assertion of result.assertionResults ?? []) {
+		const assertions = result.assertionResults ?? [];
+		// A file that failed to load has no assertions either, but it never ran:
+		// its rows are neither stale nor judged, and the count is printed. A file
+		// that ran and carries none (every test deleted) is recorded, so its rows
+		// go stale.
+		if (assertions.length === 0 && result.status === "failed") {
+			unloaded += 1;
+			continue;
+		}
+		if (!reported.has(file)) reported.set(file, new Set());
+		for (const assertion of assertions) {
 			if (!assertion || typeof assertion !== "object") continue;
 			const chain = Array.isArray(assertion.ancestorTitles)
 				? assertion.ancestorTitles.map(String)
@@ -851,7 +862,7 @@ export function parseTestReport(value, { source = "<report>" } = {}) {
 			});
 		}
 	}
-	return { rows, undated, reported };
+	return { rows, undated, unloaded, reported };
 }
 
 /**
@@ -911,11 +922,13 @@ export function assessReports({
 	const byReason = {};
 	let tests = 0;
 	let undated = 0;
+	let unloaded = 0;
 	let unresolved = 0;
 	for (const { value, source } of reportValues) {
 		const parsed = parseTestReport(value, { source });
 		tests += parsed.rows.length;
 		undated += parsed.undated;
+		unloaded += parsed.unloaded;
 		for (const [file, labels] of parsed.reported) {
 			const into = reported.get(file) ?? new Set();
 			for (const label of labels) into.add(label);
@@ -962,6 +975,7 @@ export function assessReports({
 		counts: {
 			tests,
 			undated,
+			unloaded,
 			emitted: rows.length,
 			floored,
 			unresolved,
