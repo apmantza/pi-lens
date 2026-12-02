@@ -577,15 +577,14 @@ export class DependencyChecker {
 	}
 
 	/**
-	 * Extract imports from a TypeScript/JavaScript file
+	 * The relative specifiers a TS/JS file imports, or `undefined` when the
+	 * parse cannot tell (see `importSpecifiers`).
 	 */
-	extractImports(filePath: string): Set<string> {
+	extractImports(filePath: string): Set<string> | undefined {
 		const content = fs.readFileSync(filePath, "utf-8");
-		const relative = new Set<string>();
-		for (const specifier of importSpecifiers(content)) {
-			if (specifier.startsWith(".")) relative.add(specifier);
-		}
-		return relative;
+		const specifiers = importSpecifiers(content, filePath);
+		if (specifiers === undefined) return undefined;
+		return new Set(specifiers.filter((s) => s.startsWith(".")));
 	}
 
 	/**
@@ -614,6 +613,13 @@ export class DependencyChecker {
 
 		// Compare actual imports
 		const newImports = this.extractImports(normalized);
+		if (newImports === undefined) {
+			// Could not tell: report changed so madge rechecks, and drop the entry
+			// so the next readable parse compares against nothing, not the set
+			// cached before the file stopped parsing.
+			this.importCache.delete(normalized);
+			return true;
+		}
 		const hasChanged = !cached || !this.setsEqual(cached.imports, newImports);
 
 		// Update cache

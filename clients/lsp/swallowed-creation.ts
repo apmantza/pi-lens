@@ -81,13 +81,18 @@ export function missingModuleNames(
 }
 
 /**
- * The distinct module stems `content` imports, in source order. Used before a
- * never-opened importer's first `didOpen` so a creation it already predates
- * triggers `reloadProjects` ahead of `didOpen` instead of returning one stale
- * TS2307 first.
+ * The distinct module stems `content` imports, in source order, or
+ * `undefined` when the parse cannot tell. Used before a never-opened
+ * importer's first `didOpen` so a creation it already predates triggers
+ * `reloadProjects` ahead of `didOpen` instead of returning one stale TS2307
+ * first.
  */
-export function importedModuleNames(content: string): string[] {
-	return [...new Set(importSpecifiers(content).map(moduleStem))];
+export function importedModuleNames(
+	content: string,
+	filePath: string,
+): string[] | undefined {
+	const specifiers = importSpecifiers(content, filePath);
+	return specifiers && [...new Set(specifiers.map(moduleStem))];
 }
 
 /**

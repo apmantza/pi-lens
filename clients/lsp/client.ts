@@ -5584,9 +5584,11 @@ function refreshProjectForFirstOpen(
 		});
 		if (verdict === "fresh") predated.push(file);
 	}
-	const files = creationsReportedMissing(predated, [
-		importedModuleNames(content),
-	]);
+	// Could not tell what it imports: no speculative reload; the publication
+	// reload repairs a stale answer.
+	const imported = importedModuleNames(content, normalizedPath);
+	if (!imported) return;
+	const files = creationsReportedMissing(predated, [imported]);
 	if (files.length === 0) return;
 	for (const file of files) pending.delete(file);
 	void sendProjectRefresh(state, files);

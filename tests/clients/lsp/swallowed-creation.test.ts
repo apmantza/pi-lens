@@ -111,7 +111,7 @@ describe("importedModuleNames (#5835)", () => {
 			'/** @import { Eta } from "./eta.d.ts" */',
 			'/// <reference path="./theta.d.ts" />',
 		].join("\n");
-		expect(importedModuleNames(source)).toEqual([
+		expect(importedModuleNames(source, "importer.ts")).toEqual([
 			"alpha",
 			"beta",
 			"gamma",
@@ -127,8 +127,20 @@ describe("importedModuleNames (#5835)", () => {
 		expect(
 			importedModuleNames(
 				'import { a } from "./same.ts";\nimport { b } from "../x/Same.js";\n',
+				"importer.ts",
 			),
 		).toEqual(["same"]);
-		expect(importedModuleNames("export const x = 1;\n")).toEqual([]);
+		expect(importedModuleNames("export const x = 1;\n", "importer.ts")).toEqual(
+			[],
+		);
+	});
+
+	// Recurrence: an empty list here would read as "imports nothing"; the
+	// first-open path must see that it cannot tell and leave the reload to the
+	// publication.
+	it("answers undefined when the importer's imports cannot be told", () => {
+		expect(
+			importedModuleNames('import { a, from "./new_mod";\n', "importer.ts"),
+		).toBeUndefined();
 	});
 });
