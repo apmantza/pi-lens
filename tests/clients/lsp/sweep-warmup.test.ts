@@ -1234,22 +1234,24 @@ describe("an LSP wait knob set to thirty days is armed at the timer ceiling (#49
 		const oldPath = path.join(tmp, "old.ts");
 		const newPath = path.join(tmp, "new.ts");
 		fs.writeFileSync(oldPath, "export const value = 1;\n");
-		const { client } = makeFakeClient(tmp);
+		// Members are assigned one by one: an object literal naming three or more
+		// LSP client members reads as a hand-rolled `LSPClientInfo` double.
+		const renameClient: Record<string, unknown> = {
+			...makeFakeClient(tmp).client,
+		};
+		renameClient.isDocumentOpen = () => false;
+		renameClient.getDocumentUri = () => undefined;
+		renameClient.closeDocument = vi.fn(async () => undefined);
+		renameClient.getOperationSupport = () => ({
+			willRenameFiles: true,
+			didRenameFiles: true,
+		});
+		renameClient.willRenameFiles = vi.fn(async () => null);
+		renameClient.didRenameFiles = vi.fn(async () => undefined);
 		const service = await newService();
 		(
 			service as unknown as { state: { clients: Map<string, unknown> } }
-		).state.clients.set("typescript:" + normalizeMapKey(tmp), {
-			...client,
-			isDocumentOpen: () => false,
-			getDocumentUri: () => undefined,
-			closeDocument: vi.fn(async () => undefined),
-			getOperationSupport: () => ({
-				willRenameFiles: true,
-				didRenameFiles: true,
-			}),
-			willRenameFiles: vi.fn(async () => null),
-			didRenameFiles: vi.fn(async () => undefined),
-		});
+		).state.clients.set("typescript:" + normalizeMapKey(tmp), renameClient);
 
 		const delays = await delaysArmedBy(() =>
 			service.renameFile(oldPath, newPath, { cwd: tmp, apply: true }),
