@@ -57,7 +57,10 @@ const {
 		cwd: string | undefined;
 		timeout: number | undefined;
 	}> = [];
-	const probeMode: Record<string, "ok" | "timeout" | "reject"> = {};
+	const probeMode: Record<
+		string,
+		"ok" | "timeout" | "reject" | "no-globs-missing"
+	> = {};
 	// When set, a version probe waits on it: the probe is in flight until released.
 	const probeGate: { current?: Promise<void> } = {};
 	// A gate per probe, taken in spawn order: the first probe waits on the first
@@ -129,7 +132,9 @@ const {
 						error: null,
 						status: 2,
 						stdout:
-							'markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n- --no-globs      ignores the "globs" property\n',
+							mode === "no-globs-missing"
+								? "markdownlint-cli2 v0.19.0 (markdownlint v0.38.0)\n"
+								: 'markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n- --no-globs      ignores the "globs" property\n',
 						stderr: "",
 					};
 				}
@@ -328,6 +333,14 @@ describe("one availability ladder per binary (#5410)", () => {
 			expect(callsFor(second).map((call) => call.args)).toEqual([
 				["--help"],
 				["--no-globs", "--fix", "README.md"],
+			]);
+		});
+
+		it("declines a PATH CLI2 that does not offer --no-globs", async () => {
+			probeMode["markdownlint-cli2"] = "no-globs-missing";
+			await autofix(file, root);
+			expect(callsFor(executable).map((call) => call.args)).toEqual([
+				["--help"],
 			]);
 		});
 
