@@ -922,14 +922,14 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 		// Captured from real `vitest --reporter=json` (2026-12-02): an emptied
 		// file, a describe holding no tests and an import throw all report
 		// status "failed" with assertionResults [] -- not "passed".
-		for (const name of [
-			"emptied file",
-			"describe with no tests",
-			"import throw",
-		]) {
-			it(`fails closed under --fail-on-new on real vitest json: ${name}`, () => {
+		it("fails closed under --fail-on-new on real vitest json", () => {
+			for (const name of [
+				"emptied-file",
+				"describe-with-no-tests",
+				"import-throw",
+			]) {
 				const reportFile = report(
-					`reports/real-${name.replaceAll(" ", "-")}.json`,
+					`reports/real-${name}.json`,
 					file,
 					[],
 					"failed",
@@ -943,18 +943,20 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 					strict.lines.some((line) =>
 						line.includes("1 report file(s) failed to load"),
 					),
+					name,
 				).toBe(true);
-				expect(strict.code).toBe(1);
+				expect(strict.code, name).toBe(1);
 				// Advisory mode keeps the warning line and exit 0.
 				const advisory = run(args);
 				expect(
 					advisory.lines.some((line) =>
 						line.includes("1 report file(s) failed to load"),
 					),
+					name,
 				).toBe(true);
-				expect(advisory.code).toBe(0);
-			});
-		}
+				expect(advisory.code, name).toBe(0);
+			}
+		});
 
 		it("still calls a vanished row stale when a failed file ran assertions", () => {
 			// Real vitest json: one test passed, one failed; the baseline row's
