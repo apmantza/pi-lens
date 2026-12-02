@@ -120,6 +120,56 @@ describe("parseAddedLines", () => {
 		].join("\n");
 		expect(parseAddedLines(diff).get("tests/a.test.ts")?.size).toBe(0);
 	});
+
+	it("treats an added line that prints as '+++ ...' as content, not a header", () => {
+		const diff = [
+			"diff --git a/tests/a.test.ts b/tests/a.test.ts",
+			"--- a/tests/a.test.ts",
+			"+++ b/tests/a.test.ts",
+			"@@ -0,0 +1,3 @@",
+			"+first",
+			"+++ counter;",
+			"+third",
+		].join("\n");
+		const added = parseAddedLines(diff);
+		expect([...added.keys()]).toEqual(["tests/a.test.ts"]);
+		expect([...(added.get("tests/a.test.ts") ?? [])]).toEqual([1, 2, 3]);
+	});
+
+	it("keeps '++ b/x' and '++ /dev/null' content lines under the current file", () => {
+		const diff = [
+			"diff --git a/tests/a.test.ts b/tests/a.test.ts",
+			"--- a/tests/a.test.ts",
+			"+++ b/tests/a.test.ts",
+			"@@ -0,0 +1,2 @@",
+			"+++ b/tests/other.test.ts",
+			"+++ /dev/null",
+			"@@ -9 +10 @@",
+			"+after",
+		].join("\n");
+		const added = parseAddedLines(diff);
+		expect([...added.keys()]).toEqual(["tests/a.test.ts"]);
+		expect([...(added.get("tests/a.test.ts") ?? [])]).toEqual([1, 2, 10]);
+	});
+
+	it("does not move the position on a '\\ No newline' marker", () => {
+		const diff = [
+			"diff --git a/tests/a.test.ts b/tests/a.test.ts",
+			"--- a/tests/a.test.ts",
+			"+++ b/tests/a.test.ts",
+			"@@ -1 +1 @@",
+			"-old",
+			"\\ No newline at end of file",
+			"+new",
+			"\\ No newline at end of file",
+			"@@ -5 +5 @@",
+			"+later",
+			"",
+		].join("\n");
+		expect([...(parseAddedLines(diff).get("tests/a.test.ts") ?? [])]).toEqual([
+			1, 5,
+		]);
+	});
 });
 
 describe("T1 no assertion", () => {

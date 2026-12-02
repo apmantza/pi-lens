@@ -53,8 +53,24 @@ export function parseAddedLines(diffText) {
 	const added = new Map();
 	let current = null;
 	let position = 0;
+	let inHunk = false;
 	for (const line of diffText.split("\n")) {
-		if (line.startsWith("+++ ")) {
+		if (line.startsWith("diff --git ")) {
+			inHunk = false;
+			current = null;
+		} else if (line.startsWith("@@")) {
+			inHunk = true;
+			const match = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+			if (match) position = Number(match[1]) - 1;
+		} else if (inHunk) {
+			// Inside a hunk every `+` line is content, `++ counter;` included.
+			if (line.startsWith("+")) {
+				position += 1;
+				if (current !== null) added.get(current).add(position);
+			} else if (line.startsWith(" ")) {
+				position += 1;
+			}
+		} else if (line.startsWith("+++ ")) {
 			let target = line.slice(4).trim();
 			// Git spells the new side `b/<path>`; the scan and the added-line
 			// filter must both use the repo-relative spelling.
@@ -65,16 +81,6 @@ export function parseAddedLines(diffText) {
 			}
 			current = target;
 			if (!added.has(target)) added.set(target, new Set());
-		} else if (line.startsWith("@@")) {
-			const match = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-			if (match && current !== null) position = Number(match[1]) - 1;
-		} else if (current !== null) {
-			if (line.startsWith("+")) {
-				position += 1;
-				added.get(current).add(position);
-			} else if (!line.startsWith("-")) {
-				position += 1;
-			}
 		}
 	}
 	return added;
