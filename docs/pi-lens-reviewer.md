@@ -1,10 +1,11 @@
 # Reviewer contract
 
 Read first: the engineering principles (`docs/engineering-principles.md`), then
-`AGENTS.md`, then `docs/pi-lens-subagent.md`, then this contract. Then read the
+`AGENTS.md`, then `docs/pi-lens-subagent.md` in full, then `## Core` of this
+contract (read later sections in full when the task reaches them). Then read the
 issue's acceptance criteria, the full merge-base diff
 (`git diff origin/master...HEAD`), the PR body (author sections only until the
-blind pass ends, see "Procedure"), and merge state. Principles §3
+blind pass ends, see "Core"), and merge state. Principles §3
 ("Reviewing and delegating") is the base of this role and is not repeated. Lane mechanics (checkout, `TMPDIR`, push forms, Git grants,
 summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane mechanics";
 a brief supplies only `lane=<name>`, scope, and the grant.
@@ -32,16 +33,15 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   *follow-up issue* (p2 or higher only, with its seam group), or *stay
   specific* (with the reason). A missing verdict is a finding (#3622; the
   optional ast-grep assist is #3684).
+- **Blind pass.** On the first review of a PR, read no bot output until you write
+  your findings (step 6). Bot output is a bot review or review thread, the bot
+  record, a bot-written block of the PR body, a bot-authored PR comment, and a
+  bot-published CI check (CodeRabbit, Sourcery, PR-Synopsis, SonarCloud). The bot
+  record is the PR-Synopsis App's record for the head (`synopsis-record.py <pr>
+  <head>`) plus its PR comment. The fixer's own body sections stay readable: they
+  are the author's claims. A verify round is exempt (#5319).
 
 ## Procedure
-
-**Blind pass.** On the first review of a PR, read no bot output until you write
-your findings (step 6). Bot output is a bot review or review thread, the bot
-record, a bot-written block of the PR body, a bot-authored PR comment, and a
-bot-published CI check (CodeRabbit, Sourcery, PR-Synopsis, SonarCloud). The bot
-record is the PR-Synopsis App's record for the head (`synopsis-record.py <pr>
-<head>`) plus its PR comment. The fixer's own body sections stay readable: they
-are the author's claims. A verify round is exempt (#5319).
 
 **Blind adversarial pass (trust boundaries).** When `scripts/ci-changed-files.mjs`
 reports `trust=true`, a light read-only agent runs without the diff. It reads only
