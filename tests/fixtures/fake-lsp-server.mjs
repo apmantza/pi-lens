@@ -336,6 +336,38 @@ function scheduleShowMessages() {
 const STALE_MODULE_LOOKUP = process.env.FAKE_LSP_STALE_MODULE_LOOKUP === "1";
 const STALE_MODULE_EXT = process.env.FAKE_LSP_STALE_MODULE_EXT ?? ".lua";
 const failedModuleLookups = new Set();
+// #5835: with the stale lookup, classic typescript-language-server's shape
+// (measured, 5.3.0 over tsserver 5.9.3): it advertises
+// `typescript.tsserverRequest`, reports code 2307, ignores a watched-files
+// Created, republishes nothing on a reload, and only the `reloadProjects`
+// request forgets a failed lookup. "ok" answers it, "fail" answers
+// `success: false` and keeps the lookups. Off by default.
+// `FAKE_LSP_STALE_MODULE_NO_COMMAND=1` keeps the 2307 but does not advertise the
+// command: a server that reports the miss and cannot be asked to reload.
+// `FAKE_LSP_STALE_MODULE_FAILED=<path>` starts with that lookup already failed,
+// the miss a server cached before any open document reported it.
+const TSSERVER_STALE = process.env.FAKE_LSP_STALE_MODULE_TSSERVER ?? "";
+// `FAKE_LSP_STALE_MODULE_HOLD=1` models a slow analysis of an older document
+// version: a publication that carries module-not-found findings is stamped with
+// the document version it was computed for and held until the next didOpen of a
+// different document, which it precedes on the wire; a clean one goes out at
+// once. The trace file gets `module publish v<version> n=<findings>` as each
+// leaves.
+const STALE_MODULE_HOLD = process.env.FAKE_LSP_STALE_MODULE_HOLD === "1";
+// #5881 review: `FAKE_LSP_EMPTY_ECHO=1` sends, on each didChange of a document at
+// version v > 0, an EMPTY publication stamped v-1 ahead of the change's own
+// answer: the superseded clean answer a slow older analysis leaves on the wire.
+// The trace file gets `echo v<stamp>`. Off by default.
+const EMPTY_ECHO = process.env.FAKE_LSP_EMPTY_ECHO === "1";
+const heldModulePublications = [];
+function releaseHeldModulePublications(exceptUri) {
+	for (const held of heldModulePublications.splice(0)) {
+		if (held.uri === exceptUri) heldModulePublications.push(held);
+		else held.publish();
+	}
+}
+if (process.env.FAKE_LSP_STALE_MODULE_FAILED)
+	failedModuleLookups.add(process.env.FAKE_LSP_STALE_MODULE_FAILED);
 
 // #4532: a server whose module search path comes from a config file at its
 // root, as pyright's `pyrightconfig.json` `extraPaths` does (measured, pyright
@@ -371,7 +403,7 @@ function resolvesFromConfig(target) {
 	);
 }
 
-function publishModuleLookups(uri) {
+function publishModuleLookups(uri, version) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
 	const diagnostics = [];
@@ -388,8 +420,10 @@ function publishModuleLookups(uri) {
 			diagnostics.push({
 				severity: 1,
 				source: "fake-stale-lookup",
-				code: "missing-import",
-				message: `Cannot find module ${path.basename(match[1])}`,
+				code: TSSERVER_STALE ? 2307 : "missing-import",
+				message: TSSERVER_STALE
+					? `Cannot find module '${match[1]}' or its corresponding type declarations.`
+					: `Cannot find module ${path.basename(match[1])}`,
 				range: {
 					start: { line: 0, character: 0 },
 					end: { line: 0, character: 1 },
@@ -397,11 +431,27 @@ function publishModuleLookups(uri) {
 			});
 		}
 	}
-	send({
-		jsonrpc: "2.0",
-		method: "textDocument/publishDiagnostics",
-		params: { uri, diagnostics },
-	});
+	const publish = () => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				diagnostics,
+				...(STALE_MODULE_HOLD && version !== undefined
+					? { version }
+					: {}),
+			},
+		});
+		if (STALE_MODULE_HOLD && process.env.FAKE_LSP_TRACE_FILE)
+			fs.appendFileSync(
+				process.env.FAKE_LSP_TRACE_FILE,
+				`module publish v${version} n=${diagnostics.length}\n`,
+			);
+	};
+	if (STALE_MODULE_HOLD && diagnostics.length > 0)
+		heldModulePublications.push({ uri, publish });
+	else publish();
 }
 
 // #4476/#4507: a checker whose view of a CLOSED file is what it read first, as
@@ -1211,7 +1261,10 @@ function handle(raw) {
 							// it; "cancel" answers the cancel with RequestCancelled. Off by
 							// default so the advertised list the other suites pin does not
 							// move.
-							...(HANG_PROJECT_INFO ? ["typescript.tsserverRequest"] : []),
+							...(HANG_PROJECT_INFO ||
+							(TSSERVER_STALE && !process.env.FAKE_LSP_STALE_MODULE_NO_COMMAND)
+								? ["typescript.tsserverRequest"]
+								: []),
 						],
 					},
 					// #3310: `FAKE_LSP_NO_DIAGNOSTIC_PROVIDER=1` advertises NO pull
@@ -1421,7 +1474,13 @@ function handle(raw) {
 				RECOMPILE_CLEARS_MS,
 			);
 		}
-		if (STALE_MODULE_LOOKUP) publishModuleLookups(data.params?.textDocument?.uri);
+		if (STALE_MODULE_LOOKUP) {
+			releaseHeldModulePublications(data.params?.textDocument?.uri);
+			publishModuleLookups(
+				data.params?.textDocument?.uri,
+				data.params?.textDocument?.version,
+			);
+		}
 		if (CLOSED_FILE_CACHE)
 			checkEveryOpenDocument(data.params?.textDocument?.uri);
 		if (process.env.FAKE_LSP_PUSH_DIAGNOSTIC === "1") {
@@ -1487,7 +1546,28 @@ function handle(raw) {
 			);
 			recompileCompile(data.params?.textDocument?.uri, text, 0);
 		}
-		if (STALE_MODULE_LOOKUP) publishModuleLookups(data.params?.textDocument?.uri);
+		if (EMPTY_ECHO && data.params?.textDocument?.version > 0) {
+			const stamped = data.params.textDocument.version - 1;
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: data.params.textDocument.uri,
+					version: stamped,
+					diagnostics: [],
+				},
+			});
+			if (process.env.FAKE_LSP_TRACE_FILE)
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					`echo v${stamped}\n`,
+				);
+		}
+		if (STALE_MODULE_LOOKUP)
+			publishModuleLookups(
+				data.params?.textDocument?.uri,
+				data.params?.textDocument?.version,
+			);
 		if (CLOSED_FILE_CACHE)
 			checkEveryOpenDocument(data.params?.textDocument?.uri);
 		// #4493 r2: a scanner that re-parses on every change (ast-grep's live
@@ -1569,7 +1649,7 @@ function handle(raw) {
 					failedModuleLookups.clear();
 					created = true;
 				}
-				if (change.type !== 1) continue;
+				if (change.type !== 1 || TSSERVER_STALE) continue;
 				created = failedModuleLookups.delete(fileURLToPath(change.uri)) || created;
 			}
 			if (created) for (const uri of openDocuments.keys()) publishModuleLookups(uri);
@@ -2022,6 +2102,21 @@ function handle(raw) {
 			data.params?.arguments?.[0] === "projectInfo"
 		) {
 			hungProjectInfoId = data.id;
+			return;
+		}
+		if (
+			TSSERVER_STALE &&
+			cmd === "typescript.tsserverRequest" &&
+			data.params?.arguments?.[0] === "reloadProjects"
+		) {
+			if (process.env.FAKE_LSP_TRACE_FILE)
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					"tsserver reloadProjects\n",
+				);
+			const success = TSSERVER_STALE === "ok";
+			if (success) failedModuleLookups.clear();
+			send({ jsonrpc: "2.0", id: data.id, result: { success } });
 			return;
 		}
 		if (cmd === "fake.applyEdit" || cmd === "fake.applyEditDeferred") {

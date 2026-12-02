@@ -78,13 +78,22 @@ import {
 	type TextDocumentSyncKind,
 } from "./sync-kind.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
-import { probeTsserverProjectIdentity } from "./tsserver-sync.js";
+import {
+	probeTsserverProjectIdentity,
+	TSSERVER_REQUEST_COMMAND,
+} from "./tsserver-sync.js";
 import { getStrategy } from "./wait-policy/index.js";
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
 	type LspServerRole,
 } from "./server-traits.js";
+import {
+	creationsReportedMissing,
+	MISSING_MODULE_NAMES_CHARS_MAX,
+	MISSING_MODULE_NAMES_MAX,
+	missingModuleNames,
+} from "./swallowed-creation.js";
 import {
 	FILE_CHANGED,
 	FILE_CREATED,
@@ -93,7 +102,7 @@ import {
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedSet } from "../bounded-cache.js";
+import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
@@ -1602,6 +1611,18 @@ export interface LSPClientState {
 	 * states; absent means every new path is announced as Created.
 	 */
 	readonly createdAnnounced?: BoundedSet<string>;
+	/**
+	 * #5835: on-disk Created paths not yet answered by a project reload. A path
+	 * leaves when the server reports it missing and the reload is sent, so each
+	 * creation costs at most one; a Deleted removes it. Optional for mock states.
+	 */
+	readonly unrefreshedCreations?: BoundedSet<string>;
+	/**
+	 * #5835: per path, the module names its last received publication reports
+	 * missing. Taken at receipt, not from the debounced store, which a resend
+	 * clears and a pending timer has not filled yet. Optional for mock states.
+	 */
+	readonly reportedMissingModules?: BoundedFifoMap<string, string[]>;
 }
 
 /** #2065: bound both the path count and UTF-16 heap represented by retained
@@ -3280,6 +3301,40 @@ export function setupIncomingHandlers(
 			// nor is an empty that lands in its finding's phase; refused here, it
 			// also leaves a pending finding's debounce timer running.
 			const newDiags = normalizeLspDiagnostics(params.diagnostics || []);
+			// Late/superseded-push guard: if the server stamped this push with a
+			// version and that version already lags the latest didChange we sent,
+			// this is analysis for an edit that's since been overtaken — caching it
+			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
+			// of which consult isVersionStale — that check only gates the *wait*
+			// helper below) serve stale results as current until the next genuinely
+			// fresh push overwrites them. Drop it before it reaches the cache instead.
+			// Checked at write time (not at notification-receipt time) so a push that
+			// arrives fresh but whose debounce timer fires after a later didChange is
+			// still caught. Version-less servers (docVersion undefined) are
+			// unaffected — that's an intentional, separate tradeoff (see
+			// isVersionStale below), not something this guard touches.
+			//
+			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
+			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
+			// version stamp to compare against in this codebase's current handling,
+			// so nothing analogous is applied there. The other gap this note used to
+			// record — `diagnosticsVersion` being a single global counter, so an
+			// unrelated path's fresh push satisfied a wait for THIS path — is closed by
+			// #1531: every bump also stamps `diagnosticsVersionsByPath`, and both the
+			// `minVersion` freshness gate and the auxiliary answered/silent evidence
+			// check read that per-path stamp.
+			const isSupersededPush = (): boolean => {
+				if (docVersion === undefined) return false;
+				const currentVersion = state.documentVersions.get(normalizedPath);
+				return currentVersion !== undefined && docVersion < currentVersion;
+			};
+
+			// #5835: a module reported missing may be one the server was told of.
+			// Tracked at receipt, for a CURRENT answer only: a superseded one
+			// describes an edit the importer has already replaced, and restoring its
+			// names would send a project reload (seconds) for an import that is gone.
+			if (!isSupersededPush())
+				trackMissingModules(state, normalizedPath, newDiags);
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
 				(state.unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
@@ -3450,34 +3505,6 @@ export function setupIncomingHandlers(
 					contentHash:
 						sent && sent.version === docVersion ? sent.hash : undefined,
 				});
-			};
-
-			// Late/superseded-push guard: if the server stamped this push with a
-			// version and that version already lags the latest didChange we sent,
-			// this is analysis for an edit that's since been overtaken — caching it
-			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
-			// of which consult isVersionStale — that check only gates the *wait*
-			// helper below) serve stale results as current until the next genuinely
-			// fresh push overwrites them. Drop it before it reaches the cache instead.
-			// Checked at write time (not at notification-receipt time) so a push that
-			// arrives fresh but whose debounce timer fires after a later didChange is
-			// still caught. Version-less servers (docVersion undefined) are
-			// unaffected — that's an intentional, separate tradeoff (see
-			// isVersionStale below), not something this guard touches.
-			//
-			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
-			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
-			// version stamp to compare against in this codebase's current handling,
-			// so nothing analogous is applied there. The other gap this note used to
-			// record — `diagnosticsVersion` being a single global counter, so an
-			// unrelated path's fresh push satisfied a wait for THIS path — is closed by
-			// #1531: every bump also stamps `diagnosticsVersionsByPath`, and both the
-			// `minVersion` freshness gate and the auxiliary answered/silent evidence
-			// check read that per-path stamp.
-			const isSupersededPush = (): boolean => {
-				if (docVersion === undefined) return false;
-				const currentVersion = state.documentVersions.get(normalizedPath);
-				return currentVersion !== undefined && docVersion < currentVersion;
 			};
 
 			// #4763: HOLD an empty publish that precedes `semgrep/rulesRefreshed`.
@@ -5440,11 +5467,111 @@ function enqueueWatchedChange(
 	type: number,
 	onDisk = true,
 ): void {
-	if (type === FILE_CREATED && onDisk)
+	if (type === FILE_CREATED && onDisk) {
 		state.createdAnnounced?.add(normalizedPath);
-	else if (type === FILE_DELETED)
+		state.unrefreshedCreations?.add(normalizedPath);
+	} else if (type === FILE_DELETED) {
 		state.createdAnnounced?.delete(normalizedPath);
+		state.unrefreshedCreations?.delete(normalizedPath);
+		state.reportedMissingModules?.delete(normalizedPath);
+	}
 	state.watchQueue.enqueue(uri, type);
+}
+
+/**
+ * #5835: remember which modules a current publication reports missing for
+ * `normalizedPath` (a clean answer forgets them), then reload for a creation
+ * those names answer. Names past `MISSING_MODULE_NAMES_MAX` are not kept: a
+ * creation of one of them reloads nothing, and the first path that overflows
+ * records it once per server.
+ */
+function trackMissingModules(
+	state: LSPClientState,
+	normalizedPath: string,
+	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
+): void {
+	const { names, dropped } = missingModuleNames(diagnostics);
+	if (dropped > 0) {
+		recordDegradationOnce({
+			kind: "lsp-missing-module-names-capped",
+			subject: state.serverId,
+			reason: `dropped ${dropped} module names past the cap of ${MISSING_MODULE_NAMES_MAX} names or ${MISSING_MODULE_NAMES_CHARS_MAX} characters on one path; a creation of a dropped name does not reload the project`,
+		});
+	}
+	if (names.length === 0) {
+		state.reportedMissingModules?.delete(normalizedPath);
+		return;
+	}
+	state.reportedMissingModules?.set(normalizedPath, names);
+	refreshProjectForCreations(state);
+}
+
+/** #5835: paths named in one `lsp_project_refresh` row. */
+const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
+
+/**
+ * #5835: send tsserver `reloadProjects` when the server reports a module
+ * missing that this client announced as Created (`swallowed-creation.ts`).
+ * Called where a creation reaches the server, so the reload precedes the next
+ * send of an importer; and on each publication that reports a missing module,
+ * for an importer the server first diagnoses afterwards.
+ *
+ * Not awaited: tsserver answers requests in order, so a later document send is
+ * read after the reload. The server republishes nothing by itself, so the
+ * cached answers that depend on the paths are refused once it answers.
+ */
+function refreshProjectForCreations(state: LSPClientState): void {
+	const pending = state.unrefreshedCreations;
+	const reported = state.reportedMissingModules;
+	if (!pending?.size || !reported?.size) return;
+	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
+	const files = creationsReportedMissing(pending, reported.values());
+	if (files.length === 0) return;
+	for (const file of files) pending.delete(file);
+	void sendProjectRefresh(state, files);
+}
+
+/** One `lsp_project_refresh` row per reload, naming the creations it answers. */
+async function sendProjectRefresh(
+	state: LSPClientState,
+	files: string[],
+): Promise<void> {
+	const startedAt = Date.now();
+	let ok = false;
+	let failure: string | undefined;
+	try {
+		// No ambient abort signal: this call can run inside a touch's async
+		// context, and an aborted turn must not cancel the server's repair.
+		const response = await safeSendRequest<{ success?: boolean }>(
+			state.connection,
+			"workspace/executeCommand",
+			{
+				command: TSSERVER_REQUEST_COMMAND,
+				arguments: ["reloadProjects", {}],
+			},
+			undefined,
+			undefined,
+			{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
+		);
+		ok = response?.success === true;
+	} catch (cause) {
+		// none: the failure is carried by the `lsp_project_refresh` row below.
+		failure = String(cause);
+	}
+	if (ok) noteWorkspaceFileCreated(state.serverId, state.root, files);
+	logLatency({
+		type: "phase",
+		phase: "lsp_project_refresh",
+		filePath: state.root,
+		durationMs: Date.now() - startedAt,
+		metadata: {
+			serverId: state.serverId,
+			ok,
+			fileCount: files.length,
+			files: files.slice(0, PROJECT_REFRESH_RECORD_MAX_FILES),
+			...(failure !== undefined && { failure }),
+		},
+	});
 }
 
 /**
@@ -6414,6 +6541,8 @@ async function closeDocumentOnce(
 	retainFindings = false,
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
+	// #5835: a closed document's last report is no evidence a creation is missed.
+	state.reportedMissingModules?.delete(normalizedPath);
 	if (!state.openDocuments.has(normalizedPath)) {
 		// Not open here, but still closed for this client: see closedAndGone.
 		state.closedDocuments?.add(normalizedPath);
@@ -7683,6 +7812,8 @@ export async function createLSPClient(options: {
 		isDestroyed: false,
 		startedAtMs: Date.now(),
 		createdAnnounced: new BoundedSet<string>(4096),
+		unrefreshedCreations: new BoundedSet<string>(4096),
+		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,
 		shutdownOptions: undefined,
@@ -7774,8 +7905,10 @@ export async function createLSPClient(options: {
 		// #4320: a creation can answer an import a cached finding reported missing.
 		// #4346: the paths go with it, so only entries whose dependency scope
 		// holds one are refused.
-		(uris) =>
-			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath)),
+		(uris) => {
+			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath));
+			refreshProjectForCreations(state);
+		},
 	);
 
 	// #4758: `initializationOptions` stays the server's own startup shape, while

@@ -77,7 +77,8 @@ export interface TsserverSyncCapableService {
 // Constants
 // ---------------------------------------------------------------------------
 
-const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
+/** The command only `typescript-language-server`-shaped servers advertise. */
+export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
 
 export interface TsserverProjectIdentityCommandChannel {
 	executeCommand?: (
