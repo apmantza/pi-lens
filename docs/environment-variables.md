@@ -17,10 +17,20 @@ after start.
 The idle-window variables (`PI_LENS_LSP_IDLE_EVICT_MS`, `PI_LENS_TS_IDLE_EVICT_MS`,
 `PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS`, `PI_LENS_WORD_INDEX_IDLE_EVICT_MS`,
 `PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS`, `PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS`,
-`PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS` and `PI_LENS_READ_GUARD_IDLE_EVICT_MS`) read a
-positive integer of milliseconds: zero, a negative or a non-numeric value is the
-default, and a value above `2147483647` (about 24.8 days, Node's largest timer
-delay) is clamped to it, because Node arms a longer delay as 1 ms.
+`PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS`, `PI_LENS_READ_GUARD_IDLE_EVICT_MS` and
+`PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS`) read a positive integer of
+milliseconds: zero, a negative, a non-numeric value or one above
+`9007199254740991` (the largest safe integer) is the default. For
+`PI_LENS_LSP_IDLE_EVICT_MS` an invalid or zero value reads
+`PI_LENS_TS_IDLE_EVICT_MS` first and the default only when that is invalid too.
+A valid value above `2147483647` (about 24.8 days, Node's largest timer delay)
+is clamped to it, because Node arms a longer delay as 1 ms.
+
+The wait budgets `PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS`,
+`PI_LENS_LSP_NOTIFY_BUDGET_MS`, `PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS`,
+`PI_LENS_LSP_WORKSPACE_PULL_MS`, `PI_LENS_LSP_WORKSPACE_PER_FILE_MS`,
+`PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS` and `PI_LENS_INSTALL_TIMEOUT_MS` keep their
+own parse and clamp to the same ceiling for the same reason.
 
 Boolean-style variables are compared literally against `"1"` or `"0"` — only the
 exact string flips the switch.
