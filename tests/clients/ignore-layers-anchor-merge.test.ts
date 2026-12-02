@@ -462,6 +462,122 @@ describe("the merged `ignore` list (#5871)", () => {
 		expect(getProjectIgnoreMatcher(session)).toBe(first);
 	});
 
+	// Recurrence (#5880 r4, Greptile PRRT_kwDORt8rec6-Wto4): a build read the
+	// loader's cached discovery, up to one cadence old, but stamped the chain
+	// from a walk taken after the read. A canonical file created above the
+	// discovery's tracked directories in that gap was stamped as seen without
+	// being read, so no sweep ever rebuilt: the matcher never served its lines
+	// while the loader did. Each cell builds the matcher on a lagging discovery
+	// and asks again two cadence windows later, the bound once the chain is
+	// stamped from the read; the loader's own scopes are the oracle.
+	describe("a build on a lagging discovery (#5880 r4)", () => {
+		const C = PROJECT_IGNORE_FRESHNESS_CADENCE_MS;
+		const verdictIn =
+			(session: string) =>
+			(name: string): boolean =>
+				getProjectIgnoreMatcher(session).isIgnored(path.join(session, name));
+		const loaderScopes = (session: string) =>
+			loadPiLensProjectConfig(session).ignoreScopes.map((s) => s.patterns);
+
+		// A foreign load refreshes the discovery one window after the matcher was
+		// built, so the matcher's sweep falls due 200 ms after `create` runs,
+		// while the discovery it rebuilds on still predates the created file.
+		function createDuringStagger(session: string, create: () => void): void {
+			vi.advanceTimersByTime(C);
+			loadPiLensProjectConfig(session);
+			vi.advanceTimersByTime(100);
+			create();
+			vi.advanceTimersByTime(100);
+			getProjectIgnoreMatcher(session);
+			vi.advanceTimersByTime(C + 1);
+		}
+
+		it("a sweep rebuild after a foreign load serves the created file (cell A)", () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["in.ts"] });
+			const session = path.join(tmpDir, "a/b");
+			const verdict = verdictIn(session);
+			expect(verdict("out.ts")).toBe(false);
+			createDuringStagger(session, () =>
+				writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] }),
+			);
+			expect(verdict("out.ts")).toBe(true);
+			expect(loaderScopes(session)).toEqual([["out.ts"], ["in.ts"]]);
+		});
+
+		it("a first build on a discovery older than the created file serves it (cell E)", () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["in.ts"] });
+			const session = path.join(tmpDir, "a/b");
+			const verdict = verdictIn(session);
+			loadPiLensProjectConfig(session);
+			vi.advanceTimersByTime(10);
+			writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] });
+			vi.advanceTimersByTime(10);
+			verdict("out.ts");
+			vi.advanceTimersByTime(C + 1);
+			expect(verdict("out.ts")).toBe(true);
+			expect(loaderScopes(session)).toEqual([["out.ts"], ["in.ts"]]);
+		});
+
+		it("a rebuild for an edited nearest file, with no sweep due, serves the created file (cell M)", () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			const nearest = path.join(tmpDir, "a/b/.pi-lens.json");
+			writeJson(nearest, { ignore: ["in.ts"] });
+			const session = path.join(tmpDir, "a/b");
+			const verdict = verdictIn(session);
+			expect(verdict("out.ts")).toBe(false);
+			vi.advanceTimersByTime(100);
+			writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] });
+			vi.advanceTimersByTime(100);
+			// An in-place edit moves the nearest file's key but no directory mtime.
+			writeJson(nearest, { ignore: ["in.ts", "y.ts"] });
+			vi.advanceTimersByTime(100);
+			expect(verdict("y.ts")).toBe(true);
+			vi.advanceTimersByTime(C + 1);
+			expect(verdict("out.ts")).toBe(true);
+			expect(loaderScopes(session)).toEqual([["out.ts"], ["in.ts", "y.ts"]]);
+		});
+
+		it("a file created above a layered chain's outermost file is served (cell L)", () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			writeJson(path.join(tmpDir, "c/a/b/.pi-lens.json"), {
+				ignore: ["in.ts"],
+			});
+			writeJson(path.join(tmpDir, "c/a/.pi-lens.json"), { ignore: ["mid.ts"] });
+			const session = path.join(tmpDir, "c/a/b");
+			const verdict = verdictIn(session);
+			expect(verdict("top.ts")).toBe(false);
+			createDuringStagger(session, () =>
+				writeJson(path.join(tmpDir, "c/.pi-lens.json"), { ignore: ["top.ts"] }),
+			);
+			expect(verdict("top.ts")).toBe(true);
+			expect(verdict("mid.ts")).toBe(true);
+			expect(loaderScopes(session)).toEqual([
+				["top.ts"],
+				["mid.ts"],
+				["in.ts"],
+			]);
+		});
+
+		it("a canonical file created above a legacy nearest file replaces its lines (cell F)", () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			writeJson(path.join(tmpDir, "a/b/pi-lens.json"), {
+				ignore: ["legacy.ts"],
+			});
+			const session = path.join(tmpDir, "a/b");
+			const verdict = verdictIn(session);
+			expect(verdict("legacy.ts")).toBe(true);
+			createDuringStagger(session, () =>
+				writeJson(path.join(tmpDir, "a/.pi-lens.json"), { ignore: ["out.ts"] }),
+			);
+			// #5740: once a canonical file is in the chain, the legacy one loses.
+			expect(verdict("out.ts")).toBe(true);
+			expect(verdict("legacy.ts")).toBe(false);
+			expect(loaderScopes(session)).toEqual([["out.ts"]]);
+		});
+	});
+
 	it("an edit to a farther layered file reaches the cached matcher", () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const outer = path.join(tmpDir, "a/.pi-lens.json");

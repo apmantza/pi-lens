@@ -45,7 +45,7 @@ import {
 	findPiLensConfigInDir,
 	findPiLensProjectConfig,
 	loadPiLensConfigInDir,
-	loadPiLensProjectConfig,
+	loadPiLensProjectConfigWithChain,
 } from "./project-lens-config.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import {
@@ -1626,9 +1626,10 @@ const projectIgnoreMatcherCache = new Map<
 		 * Every canonical config candidate on the layered chain, present or
 		 * absent (#5880 r1), in walk order (#5880 r2): the axis that notices a
 		 * farther file CREATED, or the chain's `.git` boundary moved, after the
-		 * matcher was built, which moves no tracked file signature.
+		 * matcher was built, which moves no tracked file signature. Taken from
+		 * the discovery the build read through (#5880 r4).
 		 */
-		chainCandidates: IgnoreSource[];
+		chainCandidates: readonly IgnoreSource[];
 		globalConfigMtimeMs: number;
 		/** #1105 second axis for the global `~/.pi-lens/config.json`. */
 		globalConfigSize: number;
@@ -1688,7 +1689,11 @@ function hasIgnoreSourceDrift(sources: readonly IgnoreSource[]): boolean {
 
 /**
  * The canonical config candidates the matcher's project scopes are derived
- * from, stamped present or absent (#5880 r1).
+ * from, stamped present or absent (#5880 r1), walked now: the sweep's side of
+ * the comparison. The build stamps the same list from the discovery it read
+ * through (`loadPiLensProjectConfigWithChain`, #5880 r4), so both walk
+ * `configSearchDirs(root, undefined, true)` and stat each candidate whatever
+ * its type, or an unchanged chain would read as drift every window.
  *
  * The loader's layered read (`loadPiLensProjectConfig`, startDir = the matcher
  * root) contributes every canonical `.pi-lens.json` on
@@ -1839,7 +1844,15 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 	// (size is free from the same stat). The project loader is itself
 	// size:mtimeMs-cached; the global loader re-parses, but only here on miss
 	// (when some tracked signature changed).
-	const projectConfig = loadPiLensProjectConfig(resolvedRoot, lensConfig.info);
+	// #5880 r4: the chain is stamped from the discovery the read used, never a
+	// walk taken now. That discovery can be up to one cadence old, so a file
+	// created above its tracked directories since then is absent from the
+	// value; a fresh walk would stamp it as seen, and no sweep would ever
+	// rebuild. Stamped as absent, the next sweep's fresh walk sees it.
+	const { config: projectConfig, chain } = loadPiLensProjectConfigWithChain(
+		resolvedRoot,
+		lensConfig.info,
+	);
 	const matcher = createProjectIgnoreMatcher(
 		resolvedRoot,
 		[],
@@ -1861,7 +1874,7 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
 			path: document.file,
 			...fileFreshnessSignature(document.file),
 		})),
-		chainCandidates: lensChainCandidates(resolvedRoot),
+		chainCandidates: chain,
 		globalConfigMtimeMs: globalSig.mtimeMs,
 		globalConfigSize: globalSig.size,
 		matcher,

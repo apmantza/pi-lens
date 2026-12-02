@@ -256,7 +256,7 @@ entry's screen, or its first sentence when it has none.
 ### adding or reading a cache / durable record
 
 4. **Unsettled resource:** every timer, worker, child, watcher, and loser path is unref'd or cleared on every settle path.
-6. **Incomplete freshness:** use the right content, size, mtime, dependency, and existence axes.
+6. **Incomplete freshness:** Screen: is every freshness stamp taken from the snapshot the value was built from?
 9. **One-axis bound:** bound the resource axis that grows, including bytes, timers, WASM objects, and retained evidence.
 12. **Out-of-guard mirror refresh:** refresh behavior-gating mirrors before the guard releases, or validate the committed generation/object identity.
 15. **Timer versus long operation:** an operation holds a counted gate for its lifetime; a background timer checks it at fire time and re-arms a fresh, bounded delay.

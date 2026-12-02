@@ -321,6 +321,13 @@ interface DiscoveryCacheEntry {
 	 */
 	canonicalSources: readonly FileStamp[];
 	/**
+	 * Every canonical candidate on the layered chain, present or absent
+	 * (`-1` stamps), innermost first, as this walk stat'd it (#5880 r4). A cache
+	 * derived from this entry's read stamps this list, never a later walk: a
+	 * walk taken after the read stamps a file the read never saw.
+	 */
+	chain: readonly FileStamp[];
+	/**
 	 * The legacy documents the walk could not read. The fill never reports them
 	 * itself: a quiet read (`peekPiLensProjectConfig`) may be the one that fills
 	 * the entry, and a failure it consumed would never reach the session's loader.
@@ -425,6 +432,27 @@ export function loadPiLensProjectConfig(
 	startDir: string,
 	preloadedInfo?: PiLensProjectConfigFileInfo,
 ): PiLensProjectConfig {
+	return readProjectConfig(startDir, preloadedInfo, true).config;
+}
+
+/** One project config read and the candidate chain its discovery stat'd. */
+export interface ProjectConfigRead {
+	readonly config: PiLensProjectConfig;
+	/**
+	 * Every canonical candidate on the layered chain, present or absent, from
+	 * the discovery entry `config` was read through (#5880 r4). A cache derived
+	 * from `config` stamps this list: the entry can be up to one freshness
+	 * cadence old, so a walk taken after the read could stamp as seen a file
+	 * the read never saw.
+	 */
+	readonly chain: readonly FileStamp[];
+}
+
+/** {@link loadPiLensProjectConfig}, with the chain the read was built from. */
+export function loadPiLensProjectConfigWithChain(
+	startDir: string,
+	preloadedInfo?: PiLensProjectConfigFileInfo,
+): ProjectConfigRead {
 	return readProjectConfig(startDir, preloadedInfo, true);
 }
 
@@ -438,14 +466,14 @@ export function loadPiLensProjectConfig(
  * the fill records the read failures instead of reporting them.
  */
 export function peekPiLensProjectConfig(startDir: string): PiLensProjectConfig {
-	return readProjectConfig(startDir, undefined, false);
+	return readProjectConfig(startDir, undefined, false).config;
 }
 
 function readProjectConfig(
 	startDir: string,
 	preloadedInfo: PiLensProjectConfigFileInfo | undefined,
 	report: boolean,
-): PiLensProjectConfig {
+): ProjectConfigRead {
 	// ONE discovery per load (#2426 review round 5, F-C). The legacy-document
 	// enumeration below and the config-file lookup are two READS of the same
 	// cache entry, and resolving that entry twice — the default argument once,
@@ -461,7 +489,10 @@ function readProjectConfig(
 	// (#2426). A single canonical file that IS the nearest file layers against
 	// nothing, so it keeps the byte-identical single-file read below.
 	if (layeredReadApplies(entry)) {
-		return loadLayeredProjectConfig(entry, path.resolve(startDir), report);
+		return {
+			config: loadLayeredProjectConfig(entry, path.resolve(startDir), report),
+			chain: entry.chain,
+		};
 	}
 	// #2426 review round 4, F4. The half-migrated notices — a legacy
 	// `pi-lens.json` sitting BESIDE or ABOVE the canonical `.pi-lens.json` this
@@ -488,8 +519,12 @@ function readProjectConfig(
 			),
 		);
 	}
-	if (!configInfo) return EMPTY_PROJECT_CONFIG;
-	return loadCachedConfigFile(configInfo, report);
+	return {
+		config: configInfo
+			? loadCachedConfigFile(configInfo, report)
+			: EMPTY_PROJECT_CONFIG,
+		chain: entry.chain,
+	};
 }
 
 /**
@@ -818,6 +853,7 @@ function discoverPiLensProjectConfig(startDir: string): DiscoveryCacheEntry {
 	const legacyDocuments: ConfigDocument[] = [];
 	const legacySources: FileStamp[] = [];
 	const canonicalSources: FileStamp[] = [];
+	const chain: FileStamp[] = [];
 	const readFailures: ConfigReadFailure[] = [];
 	let info: PiLensProjectConfigFileInfo | undefined;
 	// #2426: ceiling-bounded, same rule and same shared primitive as the LSP
@@ -848,6 +884,11 @@ function discoverPiLensProjectConfig(startDir: string): DiscoveryCacheEntry {
 			!isResolvedGlobalConfigPath(canonicalCandidate)
 		) {
 			const canonicalStat = safeFileStat(canonicalCandidate);
+			chain.push({
+				path: canonicalCandidate,
+				mtimeMs: canonicalStat?.mtimeMs ?? -1,
+				size: canonicalStat?.size ?? -1,
+			});
 			if (canonicalStat?.isFile()) {
 				canonicalSources.push({
 					path: canonicalCandidate,
@@ -912,6 +953,7 @@ function discoverPiLensProjectConfig(startDir: string): DiscoveryCacheEntry {
 		legacyRecords: legacyDeprecationRecords(legacyDocuments),
 		legacySources,
 		canonicalSources,
+		chain,
 		readFailures,
 		checkedAtMs: Date.now(),
 	};
