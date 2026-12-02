@@ -75,13 +75,18 @@ describe("deferred cascade settle (#450)", () => {
 	// the timer stayed pending for the whole wait: 1 ms before the ceiling clamp,
 	// up to 24.8 days after it, one per settle.
 	it.each([
-		["the cascades settle first", Promise.resolve(run("a.ts")), 0],
-		["the wait runs out", new Promise<CascadeRun>(() => {}), 1],
+		["the cascades settle first", 0],
+		["the wait runs out", 1],
 	] as const)(
 		"leaves no settle timer pending when %s",
-		async (_label, cascade, timedOut) => {
+		async (_label, timedOut) => {
 			vi.useFakeTimers();
 			try {
+				// A cascade that never settles leaves only the settle timer to end the wait.
+				const cascade =
+					timedOut === 1
+						? new Promise<CascadeRun>(() => {})
+						: Promise.resolve(run("a.ts"));
 				const runtime = new RuntimeCoordinator();
 				runtime.appendCascadePromise(
 					cascade,

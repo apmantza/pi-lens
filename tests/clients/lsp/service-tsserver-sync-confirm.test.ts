@@ -691,9 +691,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const executeCommand = vi.fn();
 			const client = makeClient({
 				executeCommand,
-				waitForDiagnostics: vi.fn(
-					() => new Promise((resolve) => setTimeout(resolve, 5)),
-				),
+				waitForDiagnostics: vi.fn().mockResolvedValue(undefined),
 			});
 			createLSPClient.mockResolvedValue(client);
 			getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);

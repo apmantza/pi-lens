@@ -425,7 +425,7 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 			setKnob(knob, THIRTY_DAYS);
 			vi.resetModules();
 			const client = await import("../../clients/lsp/client.js");
-			const delays = await armedDelays((armed) => drive(client, armed));
+			const delays = await armedDelays((armedPast) => drive(client, armedPast));
 			expect(delays).toContain(TIMER_CEILING);
 			expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
 		},
@@ -445,25 +445,38 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		// An unknown server id takes the default strategy: a 250 ms retry budget.
 		const state = pullClientState("fake-unknown");
 		await registerTwoPullSources(client, state);
+		// Every pull stays open until the test ends; the race alone can end it.
+		const held: Array<(answer: unknown) => void> = [];
 		const sendRequest = vi.fn(
-			(_method: string, _params: unknown) => new Promise<never>(() => {}),
+			(_method: string, _params: unknown) =>
+				new Promise<unknown>((resolve) => {
+					held.push(resolve);
+				}),
 		);
 		state.connection.sendRequest =
 			sendRequest as unknown as typeof state.connection.sendRequest;
 		const abort = new AbortController();
 		let settledWait: Promise<unknown> | undefined;
-		const delays = await armedDelays(async () => {
-			settledWait = spawnAbortScope.run(abort.signal, () =>
-				client.clientWaitForDiagnostics(state, PULL_FILE, TIMER_CEILING, {
-					pullOnly: true,
-				}),
-			);
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		});
+		// Fake timers arm a delay past the ceiling as 1 ms, as Node does.
+		vi.useFakeTimers();
+		let delays: number[];
+		try {
+			delays = await armedDelays(async () => {
+				settledWait = spawnAbortScope.run(abort.signal, () =>
+					client.clientWaitForDiagnostics(state, PULL_FILE, TIMER_CEILING, {
+						pullOnly: true,
+					}),
+				);
+				await vi.advanceTimersByTimeAsync(50);
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 		const pulls = sendRequest.mock.calls.filter(
 			([method]) => method === "textDocument/diagnostic",
 		);
 		abort.abort();
+		for (const resolve of held) resolve(CLEAN_PULL);
 		await settledWait;
 
 		// One fan-out (the bare request and the two named sources), still open.
@@ -476,7 +489,9 @@ const PULL_FILE = "/project/src/app.ts";
 const PULL_KEY = normalizeMapKey(PULL_FILE);
 
 type ClientModule = typeof import("../../clients/lsp/client.js");
-type Drive = (client: ClientModule, armed: number[]) => Promise<unknown>;
+/** Resolves once a delay longer than `ms` has been armed. */
+type ArmedPast = (ms: number) => Promise<void>;
+type Drive = (client: ClientModule, armedPast: ArmedPast) => Promise<unknown>;
 
 /**
  * Run `drive` with `setTimeout` observed: every delay armed during it is
@@ -484,11 +499,12 @@ type Drive = (client: ClientModule, armed: number[]) => Promise<unknown>;
  * `drive` is cleared, so a wait the test leaves open holds nothing.
  */
 async function armedDelays(
-	drive: (armed: number[]) => Promise<unknown>,
+	drive: (armedPast: ArmedPast) => Promise<unknown>,
 ): Promise<number[]> {
 	const real = globalThis.setTimeout;
 	const armed: number[] = [];
 	const timers: Array<ReturnType<typeof setTimeout>> = [];
+	const waiters: Array<{ ms: number; resolve: () => void }> = [];
 	const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
 		handler: () => void,
 		ms?: number,
@@ -496,10 +512,16 @@ async function armedDelays(
 		const timer = real(handler, ms);
 		armed.push(Number(ms));
 		timers.push(timer);
+		for (const waiter of waiters) if (Number(ms) > waiter.ms) waiter.resolve();
 		return timer;
 	}) as unknown as typeof setTimeout);
+	const armedPast: ArmedPast = (ms) =>
+		new Promise<void>((resolve) => {
+			if (armed.some((delay) => delay > ms)) resolve();
+			else waiters.push({ ms, resolve });
+		});
 	try {
-		await drive(armed);
+		await drive(armedPast);
 	} finally {
 		spy.mockRestore();
 		for (const timer of timers) clearTimeout(timer);
@@ -583,14 +605,12 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 		// The pause between the retries of a pull that answered clean. The wait
 		// is left open on that pause; `armedDelays` clears it.
 		"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
-		async (client, armed) => {
+		async (client, armedPast) => {
 			const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
 			void client.clientWaitForDiagnostics(state, PULL_FILE, 1_000, {
 				pullOnly: true,
 			});
-			await vi.waitFor(() =>
-				expect(Math.max(0, ...armed)).toBeGreaterThan(1_000),
-			);
+			await armedPast(1_000);
 		},
 	],
 	[
