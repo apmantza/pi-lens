@@ -581,11 +581,11 @@ export class DependencyChecker {
 	 */
 	extractImports(filePath: string): Set<string> {
 		const content = fs.readFileSync(filePath, "utf-8");
-		return new Set(
-			importSpecifiers(content).filter((specifier) =>
-				specifier.startsWith("."),
-			),
-		);
+		const relative = new Set<string>();
+		for (const specifier of importSpecifiers(content)) {
+			if (specifier.startsWith(".")) relative.add(specifier);
+		}
+		return relative;
 	}
 
 	/**
