@@ -78,19 +78,49 @@ const git = (gitArgs) => {
 // Deletions and a rename's old path count: removing a file a block guards
 // bites it as much as editing it (#5883 F2), so no `--diff-filter` and no
 // rename folding.
+//
+// Both reads state the porcelain they depend on (#5860): `-z` returns paths
+// raw, NUL-separated (git quotes a non-ASCII path otherwise, and a path may
+// hold any byte but NUL, so no trimming). The patch read passes `--no-color`,
+// which keeps a host's `color.diff=always` from putting an escape byte before
+// every added line, and `--no-ext-diff`, which keeps a `diff.external` driver
+// from replacing the patch text with its own output.
 const changedFiles = git([
 	"diff",
 	"--name-only",
 	"--no-renames",
+	"-z",
 	`${base}...${head}`,
 ])
-	.split("\n")
-	.map((line) => line.trim())
+	.split("\0")
 	.filter(Boolean);
-const addedLines = git(["diff", `${base}...${head}`, "--unified=0"])
-	.split("\n")
-	.filter((line) => line.startsWith("+") && !line.startsWith("+++"))
-	.map((line) => line.slice(1));
+
+/**
+ * The added lines of a `--unified=0` patch, without their `+`. A line is added
+ * only inside a hunk: a `diff --git` line opens a file header (its `---`/`+++`
+ * lines are not content), `@@` opens the hunk, and every `+` line in a hunk is
+ * content, `+++counter;` included. Content lines start with `+`, `-`, space or
+ * `\`, so `diff --git ` and `@@` cannot be content and need no hunk counts.
+ */
+function addedPatchLines(patch) {
+	const added = [];
+	let inHunk = false;
+	for (const line of patch.split("\n")) {
+		if (line.startsWith("diff --git ")) inHunk = false;
+		else if (line.startsWith("@@")) inHunk = true;
+		else if (inHunk && line.startsWith("+")) added.push(line.slice(1));
+	}
+	return added;
+}
+const addedLines = addedPatchLines(
+	git([
+		"diff",
+		"--no-color",
+		"--no-ext-diff",
+		"--unified=0",
+		`${base}...${head}`,
+	]),
+);
 
 // The display spelling stays as given (repo-relative by default); only the
 // read resolves it against the working directory.
