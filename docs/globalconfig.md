@@ -284,6 +284,8 @@ Array of gitignore-style glob patterns. Any path matching is excluded from every
 
 In a monorepo, `ignore` **layers** across nested `.pi-lens.json` files the same way nested `.gitignore`s do: a `.pi-lens.json` inside a package directory (e.g. `packages/a/.pi-lens.json`) contributes its own `ignore` patterns for files under that package, in addition to the repo-root config's patterns — each anchored relative to its own directory, and a nested package's patterns winning over the root's for files inside that package. A package-local config's `ignore` patterns never affect files outside its own directory.
 
+A config file above the project root works the same way: its lines are relative to its own directory, and every file that applies adds its lines. See [which files supply `ignore` lines](configuration.md#ignore--gitignore-lines-from-every-layer).
+
 Note: `maxProjectFiles` (below) is discovered differently — via an upward walk from whatever directory a subsystem is invoked with — so it can resolve to a package-local override even where `ignore` does not, if the two configs disagree. See `clients/project-lens-config.ts` for the discovery details.
 
 ### `rules`

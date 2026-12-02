@@ -397,6 +397,37 @@ working tree before and after every call to a tool it does not recognize (pi's
 - **Edits apply next session.** The global list is read once per session; a
   project list is read per call.
 
+### `ignore` — gitignore lines from every layer
+
+`ignore` is a list of gitignore lines. A nearer file does not replace it: the lines of every
+file that applies are joined, outermost first, and the last matching line wins, so a nearer
+file's `!` can lift a farther file's line. The global file's lines come first, then the root
+`.gitignore`, then the project files. A `.gitignore` below the root comes after the files above it.
+
+Each line is relative to the directory of the file that declares it, as in
+`rules.<id>.ignorePaths`: `/gen/**` in `work/.pi-lens.json` names `work/gen`, never
+`work/repo/gen`, and a slashless line such as `*.gen.ts` matches at any depth below the file.
+A global line is relative to the project root: the git root, else the session directory. A
+member that is not a string, or a value that is not a list, is dropped with `PILENS_CFG_0005`,
+and the other files' lines still apply.
+
+Which project files supply lines:
+
+- every `.pi-lens.json` below the project root, for the files under it;
+- inside a git repository, the repository root's file. A repository with none inherits the
+  nearest one above it, and only that one;
+- with no `.git`, every `.pi-lens.json` from the session directory up to `$HOME`.
+
+So `ignore` and `ignorePaths` can still differ in these cases. `ignorePaths` reads every file up
+to `$HOME`, while a repository's `ignore` stops as listed above (#5291). A global `ignorePaths`
+entry is relative to the session directory. And `ignorePaths` never lets one file's `!` lift
+another file's entry.
+
+**Changed from earlier releases.** A line in a file above the project root used to be relative to
+the project root. With no `.git`, the nearest file that set `ignore` used to replace the farther
+lists. To keep an old line's meaning, move it to a file in the project root, or spell it from its
+own folder (`repo/gen/**`).
+
 ### `rules.<id>` — read from each file's own config
 
 `rules.<id>.threshold`, `disable`, `select`, and `ignorePaths` are resolved for
@@ -459,8 +490,9 @@ directory, so `/gen/**` in `repo/.pi-lens.json` skips `repo/gen` whether you sta
 The files are a union: a path is carved out when any file's entries carve it out. A nearer file
 adds carve-outs and never lifts one, so a `!` entry re-includes only against the entries of its
 own file, and a project `!` cannot clear a carve-out the global config declared. Unlike the
-`ignore` field, `ignorePaths` has no cross-file lift: a nearer file's `!` can lift a path that a
-parent file's `ignore` line hid, but never a path that a parent file's `ignorePaths` entry carves out.
+[`ignore` field](#ignore--gitignore-lines-from-every-layer), `ignorePaths` has no cross-file lift:
+a nearer file's `!` can lift a path that a parent file's `ignore` line hid, but never a path that a
+parent file's `ignorePaths` entry carves out.
 
 ## Legacy locations (still read; being removed)
 

@@ -974,13 +974,17 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"index.ts": 23,
 	},
 	ignore: {
-		"clients/file-utils.ts": 2,
+		"clients/config-schema.ts": 1,
+		// 2 -> 1 (#5871): the matcher takes the loader's per-file scopes, not the
+		// merged `ignore` list.
+		"clients/file-utils.ts": 1,
 		// 0 -> 2 (#4117): jscpd's own config key, read (`config.ignore`) and typed
 		// (`{ ignore?: unknown }`) to merge the project's list with the worktree
 		// exclusion; the name is jscpd's, not one this tree coined.
 		"clients/jscpd-client.ts": 2,
 		"clients/lens-config.ts": 9,
-		"clients/project-lens-config.ts": 6,
+		// 6 -> 7 (#5871): the `ignore` key's own parse beside `ignoreScopes`.
+		"clients/project-lens-config.ts": 7,
 	},
 	log: {
 		"clients/actionable-warnings-logger.ts": 1,
@@ -1114,7 +1118,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 27 -> 28 (#5740): `holdsCanonicalProjectConfig` joins the canonical
 		// basename onto each walked dir, the same host module.
 		"clients/config-locations.ts": 28,
-		"clients/config-resolve.ts": 8,
+		// 8 -> 11 (#5871): `ignoreBaseDir` moved here from rule-policy.ts.
+		// 11 -> 12 (#5880 r1): the descendant anchor resolver names `path` a
+		// second time (`? path.win32 : path`), one axis per shape.
+		"clients/config-resolve.ts": 12,
 		"clients/dead-code-client.ts": 5,
 		"clients/dead-code-logger.ts": 3,
 		"clients/debug-handles.ts": 2,
@@ -1252,7 +1259,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 68 -> 69 (#5707 r2): the decode also follows directory links
 		// (`path.join(dir, entry.name)` for the stat) and joins candidates
 		// with `path.posix.join`.
-		"clients/file-utils.ts": 69,
+		// 69 -> 70 (#5871): the per-scope `path.relative(level.baseDir, resolved)`.
+		// 70 -> 72 (#5880 r1): `lensChainCandidates` joins each chain candidate
+		// (`path.join`) and carries it under the `path` key of its stamp.
+		// 72 -> 74 (#5880 r2): `ignoreChainDrifted` reads the `path` key of a
+		// fresh candidate and of its stamp, to compare the chain as a list.
+		"clients/file-utils.ts": 74,
 		"clients/fix-worklog.ts": 3,
 		// 3 -> 2, 16 -> 15 (#4689): the formatter is handed `realpathOrResolve`,
 		// not a `path.resolve` of the spelling it was given. 2 -> 3 (#4675 F2):
@@ -1534,7 +1546,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `node:path` host module, not a delivery lane.
 		// 25 -> 27 (#5740): `loadPiLensConfigInDir` reads the marker's `path` and
 		// takes its `path.basename` to tell a legacy name from the canonical one.
-		"clients/project-lens-config.ts": 27,
+		// 27 -> 28 (#5880 r4): the discovery walk stamps each chain candidate,
+		// present or absent, under the `path` key the matcher's stamp reads.
+		"clients/project-lens-config.ts": 28,
 		"clients/project-report.ts": 5,
 		"clients/project-snapshot.ts": 15,
 		// 18 -> 22 (#3871 r2, r3): ambient-environment containment uses four
