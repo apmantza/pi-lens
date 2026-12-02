@@ -681,5 +681,59 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(delays).toContain(2_147_483_647);
 			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
 		});
+
+		// Recurrence: #4907 round 3, the race-timer sibling of `settleCascadeRuns`.
+		// When the push won inside the grace, the racer's grace timer stayed
+		// pending, holding the touch's closure for the whole grace: 1 ms with a
+		// 30-day value before the ceiling clamp, 24.8 days after it.
+		it("a push that wins inside the grace leaves no grace timer pending", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "2592000000";
+			const executeCommand = vi.fn();
+			const client = makeClient({
+				executeCommand,
+				waitForDiagnostics: vi.fn(
+					() => new Promise((resolve) => setTimeout(resolve, 5)),
+				),
+			});
+			createLSPClient.mockResolvedValue(client);
+			getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			const real = globalThis.setTimeout;
+			const realClear = globalThis.clearTimeout;
+			const graceTimers: Array<ReturnType<typeof setTimeout>> = [];
+			const cleared = new Set<unknown>();
+			const armSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: () => void,
+				ms?: number,
+			) => {
+				const timer = real(handler, ms);
+				if (ms === 2_147_483_647) graceTimers.push(timer);
+				return timer;
+			}) as unknown as typeof setTimeout);
+			const clearSpy = vi
+				.spyOn(globalThis, "clearTimeout")
+				.mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+					cleared.add(timer);
+					realClear(timer);
+				}) as unknown as typeof clearTimeout);
+			try {
+				await service.touchFile(FILE, "const x = 1;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+					maxDiagnosticsWaitMs: 5000,
+					source: "test-4907-grace-cleared",
+				});
+			} finally {
+				armSpy.mockRestore();
+				clearSpy.mockRestore();
+				for (const timer of graceTimers) clearTimeout(timer);
+			}
+
+			expect(executeCommand).not.toHaveBeenCalled();
+			expect(graceTimers).toHaveLength(1);
+			expect(cleared.has(graceTimers[0])).toBe(true);
+		});
 	});
 });

@@ -93,6 +93,19 @@ export function nonNegativeIntEnv(name: string, fallback: number): number {
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
+ * The delay to hand a timer: `ms` capped at {@link MAX_TIMER_DELAY_MS}. A read
+ * clamp bounds a knob, but a delay computed from it (a budget plus a margin, a
+ * hold age minus the time already held) can still pass the ceiling, so the cap
+ * goes where the computed delay is armed. A deadline compared with
+ * `Date.now()` keeps its own value: the capped timer fires early and the
+ * caller re-checks the deadline. A negative, zero or NaN delay is returned
+ * unchanged.
+ */
+export function timerDelay(ms: number): number {
+	return Math.min(ms, MAX_TIMER_DELAY_MS);
+}
+
+/**
  * The ONE read of a positive-integer `PI_LENS_*` knob that is parsed as a
  * leading integer: `12ms` is 12, which `docs/environment-variables.md` states
  * for `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS`. An unset, blank, zero, negative,

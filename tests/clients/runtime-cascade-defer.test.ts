@@ -70,6 +70,34 @@ describe("deferred cascade settle (#450)", () => {
 		expect(delays).toContain(2_147_483_647);
 		expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
 	});
+	// Recurrence: #4907 round 3 (Greptile tP5q, CodeRabbit). The settle wait
+	// raced the cascades against a timer it never cleared. When the cascades won,
+	// the timer stayed pending for the whole wait: 1 ms before the ceiling clamp,
+	// up to 24.8 days after it, one per settle.
+	it.each([
+		["the cascades settle first", Promise.resolve(run("a.ts")), 0],
+		["the wait runs out", new Promise<CascadeRun>(() => {}), 1],
+	] as const)(
+		"leaves no settle timer pending when %s",
+		async (_label, cascade, timedOut) => {
+			vi.useFakeTimers();
+			try {
+				const runtime = new RuntimeCoordinator();
+				runtime.appendCascadePromise(
+					cascade,
+					runtime.captureSessionGeneration(),
+					"edit.ts",
+				);
+				const before = vi.getTimerCount();
+				const settling = runtime.settleCascadeRuns(2_592_000_000);
+				await vi.advanceTimersByTimeAsync(timedOut === 1 ? 2_147_483_647 : 0);
+				await expect(settling).resolves.toMatchObject({ timedOut });
+				expect(vi.getTimerCount()).toBe(before);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
 	it("appends fulfilled runs and reports settled count", async () => {
 		const runtime = new RuntimeCoordinator();
 		runtime.appendCascadePromise(

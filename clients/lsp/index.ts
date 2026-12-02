@@ -6132,12 +6132,18 @@ export class LSPService {
 					// (push already answered, sync unavailable/failed, push won while
 					// in flight) so the race is then decided by the push wait's own
 					// budget — exactly today's behavior.
+					// Cleared once the race settles: when the push wins inside the
+					// grace, the timer would otherwise hold this closure (and the
+					// clients it reads) for the whole grace, up to 24.8 days at the
+					// ceiling (#4907). The racer then never resumes, which is what it
+					// would have decided anyway (push already answered).
+					let graceTimer: ReturnType<typeof setTimeout> | undefined;
 					const syncRacer = (async (): Promise<
 						import("./client.js").LSPDiagnostic[]
 					> => {
 						await new Promise<void>((resolve) => {
-							const timer = setTimeout(resolve, graceMs);
-							timer.unref?.();
+							graceTimer = setTimeout(resolve, graceMs);
+							graceTimer.unref?.();
 						});
 						// Push already answered (settled, or published diagnostics that
 						// its wait is about to settle on) — nothing to confirm, no sync
@@ -6167,12 +6173,16 @@ export class LSPService {
 							return new Promise<never>(() => {});
 						}
 					})();
-					const raceOutcome = await Promise.race([
-						pushWait.then((): undefined => undefined),
-						syncRacer,
-					]);
-					if (raceOutcome !== undefined) {
-						tsserverSyncConfirmed = raceOutcome;
+					try {
+						const raceOutcome = await Promise.race([
+							pushWait.then((): undefined => undefined),
+							syncRacer,
+						]);
+						if (raceOutcome !== undefined) {
+							tsserverSyncConfirmed = raceOutcome;
+						}
+					} finally {
+						clearTimeout(graceTimer);
 					}
 				} else {
 					await pushWait;

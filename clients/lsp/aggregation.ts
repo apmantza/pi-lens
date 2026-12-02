@@ -6,6 +6,7 @@
  * only fires the grace window when a client actually returned diagnostics.
  */
 
+import { timerDelay } from "../env-utils.js";
 import { isAuxiliary, type LspServerRole } from "./server-traits.js";
 
 /**
@@ -112,12 +113,14 @@ export async function raceToCompletion<T>(
 	let auxGraceStarted = false;
 
 	return new Promise((resolve) => {
+		// #4907: a caller's deadline can be a clamped knob plus a margin (the pull
+		// race's backstop), and Node arms a delay above the ceiling as 1 ms.
 		const timeout = setTimeout(() => {
 			completed = true;
 			if (graceTimer) clearTimeout(graceTimer);
 			if (auxGraceTimer) clearTimeout(auxGraceTimer);
 			resolve(results.filter((r): r is T => r !== undefined));
-		}, options.timeoutMs);
+		}, timerDelay(options.timeoutMs));
 
 		const finalize = () => {
 			if (completed) return;

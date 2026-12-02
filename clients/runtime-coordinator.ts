@@ -59,7 +59,7 @@ import {
 import { WriteOrderingGuard, writeOrderToken } from "./write-ordering-guard.js";
 import { retireWidgetCitedRows } from "./widget-state.js";
 import { getProcessSingleton } from "./process-singletons.js";
-import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
+import { timerDelay } from "./env-utils.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import {
 	canWriteAnalysisRoot,
@@ -1854,6 +1854,10 @@ export class RuntimeCoordinator {
 			this._turnEndCascadeSettleStarts.set(settleToken, Date.now());
 		}
 
+		// The losing timer is cleared on every exit: when the cascades settle
+		// first it would otherwise stay pending for the whole wait, up to 24.8
+		// days with the ceiling (#4907).
+		let settleTimer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			// Track per-promise settlement so promises still in flight at the cap can be
 			// carried over. A settled entry records its run; an unsettled one is re-parked.
@@ -1874,7 +1878,8 @@ export class RuntimeCoordinator {
 			// Capped at the timer ceiling: both callers pass an env-read wait, and
 			// Node arms a longer delay as 1 ms (#4907).
 			const timeout = new Promise<void>((resolve) => {
-				setTimeout(resolve, Math.min(maxWaitMs, MAX_TIMER_DELAY_MS)).unref?.();
+				settleTimer = setTimeout(resolve, timerDelay(maxWaitMs));
+				settleTimer.unref?.();
 			});
 			await Promise.race([
 				Promise.allSettled(tracked.map((t) => t.promise)),
@@ -1902,6 +1907,7 @@ export class RuntimeCoordinator {
 			}
 			return { settled, timedOut };
 		} finally {
+			clearTimeout(settleTimer);
 			if (settleToken !== undefined) {
 				this._turnEndCascadeSettleStarts.delete(settleToken);
 			}

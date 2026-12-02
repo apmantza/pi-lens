@@ -164,4 +164,39 @@ describe("liveness probe — capability gated (#1969)", () => {
 		expect(alive).toBe(true);
 		expect(unsupportedGroup()).toBeUndefined();
 	}, 15_000);
+
+	// Recurrence: #4907 rounds 2-3. `PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS` is the
+	// ping's default wait and `createLSPClient` its only exported caller. A
+	// reader without the ceiling arms 2592000000, which Node fires after 1 ms,
+	// so every ping read a live server as dead.
+	it("a thirty-day ping wait with no argument is armed at the timer ceiling", async () => {
+		const saved = process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS;
+		process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS = "2592000000";
+		try {
+			vi.resetModules();
+			client = await startClient();
+			const real = globalThis.setTimeout;
+			const delays: number[] = [];
+			const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: () => void,
+				ms?: number,
+			) => {
+				delays.push(Number(ms));
+				return real(handler, ms);
+			}) as unknown as typeof setTimeout);
+			let alive: boolean | undefined;
+			try {
+				alive = await client.pingLiveness?.();
+			} finally {
+				spy.mockRestore();
+			}
+			expect(alive).toBe(true);
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		} finally {
+			if (saved === undefined)
+				delete process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS;
+			else process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS = saved;
+		}
+	}, 15_000);
 });

@@ -16,8 +16,6 @@
  * could not disable touch debounce, and `"abc"` made the tool-refresh and
  * warmup timers 1 ms.
  */
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cascadeSettleWaitMs } from "../../clients/cascade-budget.js";
 import {
@@ -44,7 +42,9 @@ import {
 import { scheduleManagedToolRefresh } from "../../clients/runtime-session.js";
 import { getEffectiveLspIdleResetMs } from "../../clients/runtime-turn.js";
 import { wordIndexPersistDebounceMs } from "../../clients/word-index.js";
-import { matchingCloseIndex, stripSource } from "../support/sweep-kit.js";
+import type { LSPClientState } from "../../clients/lsp/client.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
+import { createMockState } from "./lsp/mock-client-state.js";
 
 const saved = new Map<string, string | undefined>();
 
@@ -366,9 +366,9 @@ describe("#4907 a wait knob set to thirty days stops at Node's timer ceiling", (
  * zero, negative and non-numeric are the default; a leading integer is read as
  * written; a value past a safe integer is still a value (the old copy accepted
  * it) and now stops at the ceiling with every other large one; a digit string
- * so long that it parses to Infinity is the default. The census below it holds
- * the other nine to the same call shape, so a reader that drops the ceiling
- * (or reads the variable by hand again) reds.
+ * so long that it parses to Infinity is the default. The other nine are read
+ * through the exported caller that arms each one, so a reader that drops the
+ * ceiling reds on the delay it arms.
  */
 describe("#4907 the LSP client's wait budgets read the positive-integer contract with the ceiling", () => {
 	const ROWS: ReadonlyArray<
@@ -410,50 +410,222 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		},
 	);
 
-	// Recurrence: AGENTS.md shape 83. The ten budgets were read by a local
-	// `positiveIntFromEnv` with no ceiling; a new budget added beside them by
-	// copying that shape (or by `Number.parseInt(process.env...)`) would arm a
-	// 30-day value as 1 ms again. Code, not prose: comments are blanked, strings
-	// kept (the variable names are the evidence).
-	it("every wait budget in client.ts reads through positiveIntEnv with the ceiling", () => {
-		const raw = fs.readFileSync(
-			path.join(process.cwd(), "clients", "lsp", "client.ts"),
-			"utf8",
+	// Recurrence: AGENTS.md shape 83 and #4907 round 3. The ten budgets were
+	// read by a local `positiveIntFromEnv` with no ceiling, and round 2 proved
+	// the nine unexported ones by a source census a quoted call could satisfy.
+	// Each one is the default argument, or the bare delay, of an exported
+	// caller, so the proof is that caller's real arm: a reader that drops the
+	// ceiling arms 2592000000, which Node fires after 1 ms. The liveness ping's
+	// only exported caller is `createLSPClient`; its row is in
+	// `tests/clients/lsp/liveness-probe-capability-gate.test.ts`, which already
+	// runs a real server.
+	it.each(CLIENT_WAITS)(
+		"%s arms its exported caller's timer at the ceiling",
+		async (knob, drive) => {
+			setKnob(knob, THIRTY_DAYS);
+			vi.resetModules();
+			const client = await import("../../clients/lsp/client.js");
+			const delays = await armedDelays((armed) => drive(client, armed));
+			expect(delays).toContain(TIMER_CEILING);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
+		},
+	);
+
+	// Recurrence: #4907 round 3 (Greptile tP5N). With the pull budget and the
+	// caller's wait both at the ceiling, a server with named sources raced its
+	// fan-out against `budget + 25` ms, which Node fires after 1 ms: the race
+	// read "unavailable" while every request was still running, and the
+	// readiness loop sent a second fan-out on top of the first.
+	it("a named-source pull race at the ceiling keeps waiting for its requests", async () => {
+		setKnob("PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "1");
+		vi.resetModules();
+		const client = await import("../../clients/lsp/client.js");
+		const { spawnAbortScope } = await import("../../clients/safe-spawn.js");
+		const state = pullClientState("typescript");
+		await registerTwoPullSources(client, state);
+		const sendRequest = vi.fn(
+			(_method: string, _params: unknown) => new Promise<never>(() => {}),
 		);
-		const code = stripSource(raw, { strings: "keep" });
-		const calls: string[] = [];
-		for (const match of code.matchAll(/\bpositiveIntEnv\(/g)) {
-			const open = (match.index ?? 0) + match[0].length - 1;
-			const close = matchingCloseIndex(code, open, "(", ")", {
-				quoteAware: true,
-			});
-			calls.push(
-				code
-					.slice(open + 1, close)
-					.replace(/\s+/g, " ")
-					.trim(),
+		state.connection.sendRequest =
+			sendRequest as unknown as typeof state.connection.sendRequest;
+		const abort = new AbortController();
+		let settledWait: Promise<unknown> | undefined;
+		const delays = await armedDelays(async () => {
+			settledWait = spawnAbortScope.run(abort.signal, () =>
+				client.clientWaitForDiagnostics(state, PULL_FILE, TIMER_CEILING, {
+					pullOnly: true,
+				}),
 			);
-		}
-		expect(calls.map((call) => call.split(",")[0])).toEqual(
-			[
-				"PI_LENS_LSP_INIT_TIMEOUT_MS",
-				"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
-				"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
-				"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
-				"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
-				"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
-				"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
-				"PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS",
-				"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
-				"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
-			].map((name) => JSON.stringify(name)),
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		});
+		const pulls = sendRequest.mock.calls.filter(
+			([method]) => method === "textDocument/diagnostic",
 		);
-		for (const call of calls) {
-			expect(call, call).toMatch(
-				/^"PI_LENS_LSP_[A-Z_]+", [0-9_]+, MAX_TIMER_DELAY_MS, "max",?$/,
-			);
-		}
-		// No second parse of the budgets: the retired copy's name must not return.
-		expect(code).not.toMatch(/\bpositiveIntFromEnv\b/);
+		abort.abort();
+		await settledWait;
+
+		// One fan-out (the bare request and the two named sources), still open.
+		expect(pulls).toHaveLength(3);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
 	});
 });
+
+const PULL_FILE = "/project/src/app.ts";
+const PULL_KEY = normalizeMapKey(PULL_FILE);
+
+type ClientModule = typeof import("../../clients/lsp/client.js");
+type Drive = (client: ClientModule, armed: number[]) => Promise<unknown>;
+
+/**
+ * Run `drive` with `setTimeout` observed: every delay armed during it is
+ * recorded, the timer is armed for real, and every timer still pending after
+ * `drive` is cleared, so a wait the test leaves open holds nothing.
+ */
+async function armedDelays(
+	drive: (armed: number[]) => Promise<unknown>,
+): Promise<number[]> {
+	const real = globalThis.setTimeout;
+	const armed: number[] = [];
+	const timers: Array<ReturnType<typeof setTimeout>> = [];
+	const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+		handler: () => void,
+		ms?: number,
+	) => {
+		const timer = real(handler, ms);
+		armed.push(Number(ms));
+		timers.push(timer);
+		return timer;
+	}) as unknown as typeof setTimeout);
+	try {
+		await drive(armed);
+	} finally {
+		spy.mockRestore();
+		for (const timer of timers) clearTimeout(timer);
+	}
+	return armed;
+}
+
+/** A pull-mode client double: the connection is the only fake. */
+function pullClientState(serverId: string): LSPClientState {
+	const state = createMockState({
+		serverId,
+		root: "/project",
+		workspaceDiagnosticsSupport: {
+			advertised: true,
+			mode: "pull",
+			workspaceDiagnostics: false,
+			diagnosticProviderKind: "dynamic",
+		},
+		staticDiagnosticsMode: "push-only",
+	});
+	state.openDocuments.add(PULL_KEY);
+	return state;
+}
+
+/** Register two named diagnostic sources through the real capability handler. */
+async function registerTwoPullSources(
+	client: ClientModule,
+	state: LSPClientState,
+): Promise<void> {
+	client.setupIncomingHandlers(state, undefined);
+	const onRequest = state.connection.onRequest as unknown as {
+		mock: { calls: Array<[string, (params: unknown) => unknown]> };
+	};
+	const register = onRequest.mock.calls.find(
+		([method]) => method === "client/registerCapability",
+	)?.[1];
+	if (!register) throw new Error("client/registerCapability not installed");
+	await register({
+		registrations: ["syntax", "semantic"].map((identifier) => ({
+			id: `${identifier}-1`,
+			method: "textDocument/diagnostic",
+			registerOptions: { identifier },
+		})),
+	});
+}
+
+/** A connection whose every request answers at once with `result`. */
+function answering(state: LSPClientState, result: unknown): LSPClientState {
+	state.connection.sendRequest = vi.fn(
+		async () => result,
+	) as unknown as typeof state.connection.sendRequest;
+	return state;
+}
+
+const CLEAN_PULL = { kind: "full", items: [] };
+
+/** Each unexported wait budget and the exported caller that arms it. */
+const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
+	[
+		"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
+		(client) =>
+			client.navRequest(
+				answering(createMockState(), null),
+				"textDocument/hover",
+				{},
+			),
+	],
+	[
+		// The `reply-first` fence a version-less server (yaml) gets on a change.
+		"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
+		(client) => {
+			const state = answering(createMockState({ serverId: "yaml" }), []);
+			state.operationSupport.documentSymbol = true;
+			state.openDocuments.add(PULL_KEY);
+			state.openDocumentUris?.set(PULL_KEY, `file://${PULL_FILE}`);
+			state.documentVersions.set(PULL_KEY, 0);
+			return client.handleNotifyChange(state, PULL_FILE, "content 1");
+		},
+	],
+	[
+		// The pause between the retries of a pull that answered clean. The wait
+		// is left open on that pause; `armedDelays` clears it.
+		"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
+		async (client, armed) => {
+			const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
+			void client.clientWaitForDiagnostics(state, PULL_FILE, 1_000, {
+				pullOnly: true,
+			});
+			await vi.waitFor(() =>
+				expect(Math.max(0, ...armed)).toBeGreaterThan(1_000),
+			);
+		},
+	],
+	[
+		// The per-request bound is `min(PULL_REQUEST_TIMEOUT_MS, budget)`, so the
+		// caller's budget is past the ceiling and the knob decides.
+		"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
+		(client) =>
+			client.clientWaitForDiagnostics(
+				answering(pullClientState("typescript"), CLEAN_PULL),
+				PULL_FILE,
+				Number.MAX_SAFE_INTEGER,
+				{ pullOnly: true },
+			),
+	],
+	[
+		"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
+		(client) => client.clientShutdown(answering(createMockState(), null)),
+	],
+	[
+		"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
+		(client) => client.clientShutdown(answering(createMockState(), null)),
+	],
+	[
+		"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
+		(client) => {
+			const state = answering(createMockState(), null);
+			state.advertisedCommands.add("pi.lens.probe");
+			return client.runServerCommand(state, "pi.lens.probe", []);
+		},
+	],
+	[
+		"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
+		(client) => {
+			const state = answering(createMockState(), null);
+			state.advertisedCommands.add("pi.lens.probe");
+			return client.runReadOnlyServerCommand(state, "pi.lens.probe", []);
+		},
+	],
+];
