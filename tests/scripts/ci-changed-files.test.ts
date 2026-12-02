@@ -619,6 +619,8 @@ const TRUST_SEAM_EXEMPT: Record<string, string> = {
 		"import() of the resolved ast-grep package entry (a dependency loader); no trust verdict",
 	"clients/deps/web-tree-sitter.ts":
 		"import() of the resolved web-tree-sitter package entry (a dependency loader); no trust verdict",
+	"scripts/test-smells/check-test-smells.mjs":
+		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
 	"scripts/run-astgrep-pi-lens.mjs":
 		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
 	"scripts/lib/lsp-fixture-workspace.mjs":

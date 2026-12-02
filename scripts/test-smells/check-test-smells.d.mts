@@ -23,4 +23,6 @@ export interface SmellCheckOutcome {
 export function runSmellCheck(options: {
 	cwd: string;
 	base: string;
+	/** Include disabled rules for precision audits. */
+	auditDisabled?: boolean;
 }): SmellCheckOutcome;

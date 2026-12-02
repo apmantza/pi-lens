@@ -6,17 +6,17 @@
 // gates. Findings exit 0 like a clean run; only usage errors exit 2.
 //
 // Usage:
-//   node scripts/test-smells/check-test-smells.mjs [--base <ref>]
+//   node scripts/test-smells/check-test-smells.mjs [--base <ref>] [--audit-disabled]
 //
 // `<base>` defaults to `origin/master`. The check diffs
 // `git merge-base <base> HEAD` against the worktree with `git diff -U0`
 // over `tests/`, scans the changed test files with the ast-grep rules in
-// this directory, and keeps only hits whose rule range starts on an added
+// this directory, and keeps hits whose test range overlaps an added
 // line. T3 (mock-only assertions) and T5 (passes on base) stay out: the
 // pi-mock removal program and the prove-diff `still_passes` verdict own
 // them (#5854); T4 is a reviewer judgement row (no mechanical rule can
 // see how an expected value was derived).
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainModule } from "../lib/is-main-module.mjs";
@@ -39,7 +39,7 @@ function resolveAstGrep() {
 		if (existsSync(candidate)) return candidate;
 	}
 	throw new Error(
-		`[test-smells] ast-grep binary not found under ${binDir}; run the check from the pi-lens checkout`,
+		`ast-grep binary not found under ${binDir}; run the check from the pi-lens checkout`,
 	);
 }
 
@@ -99,10 +99,10 @@ const TEST_FILE_EXTENSIONS = new Set([
  * `{ base, findings: null, error }` so an unavailable scan is reported as
  * such, never as clean (AGENTS shape 10).
  */
-export function runSmellCheck({ cwd, base }) {
+export function runSmellCheck({ cwd, base, auditDisabled = false }) {
 	if (!existsSync(path.join(cwd, "tests")))
 		throw new Error(
-			`[test-smells] no tests/ directory at ${cwd}; run the check from the pi-lens checkout`,
+			`no tests/ directory at ${cwd}; run the check from the pi-lens checkout`,
 		);
 	let mergeBase;
 	try {
@@ -113,10 +113,13 @@ export function runSmellCheck({ cwd, base }) {
 	} catch {
 		mergeBase = base;
 	}
-	const diff = gitExecFileSync(["diff", "-U0", mergeBase, "--", "tests/"], {
-		cwd,
-		encoding: "utf8",
-	});
+	const diff = gitExecFileSync(
+		["-c", "core.quotePath=false", "diff", "-U0", mergeBase, "--", "tests/"],
+		{
+			cwd,
+			encoding: "utf8",
+		},
+	);
 	const addedByFile = parseAddedLines(diff);
 	const testFiles = [...addedByFile.keys()].filter((file) => {
 		const dot = file.lastIndexOf(".");
@@ -125,13 +128,37 @@ export function runSmellCheck({ cwd, base }) {
 	if (testFiles.length === 0) {
 		return { base: mergeBase, findings: [], diffFiles: 0 };
 	}
-	const bin = resolveAstGrep();
+	let bin;
+	try {
+		// ast-grep silently omits unreadable inputs (CR3); disclose them before
+		// trusting its empty array. No persistent scan-coverage state is needed.
+		for (const file of testFiles) readFileSync(path.join(cwd, file));
+		bin = resolveAstGrep();
+	} catch (error) {
+		return {
+			base: mergeBase,
+			findings: null,
+			error: String(error).slice(0, 500),
+		};
+	}
 	const result = safeSpawn(
 		bin,
-		["scan", "-c", SGCONFIG, "--json=compact", ...testFiles],
+		[
+			"scan",
+			"-c",
+			SGCONFIG,
+			"--json=compact",
+			...(auditDisabled ? ["--warning"] : []),
+			...testFiles,
+		],
 		{ cwd, timeout: 120_000 },
 	);
-	if (result.error) throw result.error;
+	if (result.error)
+		return {
+			base: mergeBase,
+			findings: null,
+			error: String(result.error).slice(0, 500),
+		};
 	const stdout = (result.stdout ?? "").trim();
 	if (!stdout) {
 		// A clean scan prints a literal `[]` (same guard as
@@ -156,8 +183,15 @@ export function runSmellCheck({ cwd, base }) {
 	const findings = [];
 	for (const hit of raw) {
 		const added = addedByFile.get(hit.file);
-		const line = (hit.range?.start?.line ?? -1) + 1;
-		if (!added || line <= 0 || !added.has(line)) continue;
+		const start = (hit.range?.start?.line ?? -1) + 1;
+		const end = (hit.range?.end?.line ?? -1) + 1;
+		// CR4: a new assertion can sit under an unchanged test header. Any
+		// overlapping addition admits the test; unrelated edits within an old
+		// smelly test may therefore re-report it (advisory trade-off).
+		const line = [...(added ?? [])].find(
+			(line) => line >= start && line <= end,
+		);
+		if (line === undefined) continue;
 		findings.push({
 			file: hit.file,
 			line,
@@ -172,8 +206,10 @@ export function runSmellCheck({ cwd, base }) {
 function main() {
 	const args = process.argv.slice(2);
 	let base = "origin/master";
+	let auditDisabled = false;
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--base") base = args[++i];
+		if (args[i] === "--audit-disabled") auditDisabled = true;
+		else if (args[i] === "--base") base = args[++i];
 		else if (args[i].startsWith("--base=")) base = args[i].slice(9);
 		else {
 			process.stderr.write(`[test-smells] unknown argument: ${args[i]}\n`);
@@ -182,13 +218,17 @@ function main() {
 	}
 	let outcome;
 	try {
-		outcome = runSmellCheck({ cwd: process.cwd(), base });
+		outcome = runSmellCheck({ cwd: process.cwd(), base, auditDisabled });
 	} catch (error) {
 		process.stderr.write(
 			`[test-smells] ${error instanceof Error ? error.message : String(error)}\n`,
 		);
 		process.exit(2);
 	}
+	if (!auditDisabled)
+		process.stdout.write(
+			"[test-smells] T1/T6 disabled: sample precision below 80%; --audit-disabled includes them for evaluation.\n",
+		);
 	if (outcome.findings === null) {
 		// Advisory: a scan that could not run is reported as unavailable,
 		// never as clean, but it still does not gate.

@@ -9,11 +9,13 @@
 // scripts/test-smells/check-test-smells.mjs`) against the base commit, so
 // the rule YAML, the diff scoping and the added-line filter all run for
 // real. The spawned children are admitted through
-// tests/support/real-spawn-observed.json (promotion queue), not a
-// flake-shape baseline row.
+// the static flake-shape census, its reasoned admission and the
+// wall-clock lane; the observed promotion queue must not duplicate it.
 import { execFileSync } from "node:child_process";
 import {
 	appendFileSync,
+	cpSync,
+	symlinkSync,
 	mkdtempSync,
 	mkdirSync,
 	rmSync,
@@ -22,7 +24,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
 import { parseAddedLines } from "../../scripts/test-smells/check-test-smells.mjs";
 
@@ -51,18 +53,27 @@ function git(args: string[]): string {
 
 /** Commit the planted content as the only change since the base, then run
  * the real check CLI against the base commit from the fixture repo. */
-function plantAndRun(content: string): string {
-	writeFileSync(path.join(root, "tests", "smell.test.ts"), content);
-	git(["add", "tests/smell.test.ts"]);
+function plantAndRun(
+	content: string,
+	name = "smell.test.ts",
+	script = CHECK_SCRIPT,
+	auditDisabled = true,
+): string {
+	writeFileSync(path.join(root, "tests", name), content);
+	git(["add", `tests/${name}`]);
 	git(["commit", "-q", "-m", "plant"]);
-	return execFileSync(process.execPath, [CHECK_SCRIPT, "--base", baseSha], {
-		cwd: root,
-		encoding: "utf8",
-		timeout: 120_000,
-	}).toString();
+	return execFileSync(
+		process.execPath,
+		[script, "--base", baseSha, ...(auditDisabled ? ["--audit-disabled"] : [])],
+		{
+			cwd: root,
+			encoding: "utf8",
+			timeout: 120_000,
+		},
+	).toString();
 }
 
-beforeAll(() => {
+beforeEach(() => {
 	root = mkdtempSync(path.join(tmpdir(), "pi-lens-smell-fixture-"));
 	mkdirSync(path.join(root, "tests"));
 	git(["init", "-q", "-b", "main"]);
@@ -74,7 +85,7 @@ beforeAll(() => {
 	baseSha = git(["rev-parse", "HEAD"]);
 }, 60_000);
 
-afterAll(() => {
+afterEach(() => {
 	if (root) rmSync(root, { recursive: true, force: true });
 }, 60_000);
 
@@ -213,9 +224,150 @@ describe("diff scoping", () => {
 		git(["commit", "-q", "-m", "touch"]);
 		const out = execFileSync(
 			process.execPath,
-			[CHECK_SCRIPT, "--base", baseWithSmell],
+			[CHECK_SCRIPT, "--base", baseWithSmell, "--audit-disabled"],
 			{ cwd: root, encoding: "utf8", timeout: 120_000 },
 		).toString();
 		expect(out).toContain("no smell hits on added test lines");
 	});
+});
+
+// Recurrences F1, F3/CR1 and CR4: drive the real diff and YAML rules.
+describe("review regression plants", () => {
+	it("scans a git-quoted non-ASCII filename", () => {
+		expect(
+			plantAndRun('test("unicode", () => { run(); });', "smörgås.test.ts"),
+		).toContain("test-no-assertion");
+	});
+	it("reports a smoke assertion added inside an existing test", () => {
+		writeFileSync(
+			path.join(root, "tests", "existing.test.ts"),
+			'test("existing", () => {\n const x = run();\n});\n',
+		);
+		git(["add", "."]);
+		git(["commit", "-qm", "existing"]);
+		baseSha = git(["rev-parse", "HEAD"]);
+		expect(
+			plantAndRun(
+				'test("existing", () => {\n const x = run();\n expect(x).toBeDefined();\n});\n',
+				"existing.test.ts",
+			),
+		).toContain("test-smoke-only-assertion");
+	});
+	it("excludes substantive assertions with a message", () => {
+		expect(
+			plantAndRun(
+				'test("message", () => { expect(x).toBeDefined(); expect(x, "reason").toBe(42); });',
+			),
+		).not.toContain("test-smoke-only-assertion");
+	});
+	it("recognizes soft assertions and member expect calls", () => {
+		const out = plantAndRun(
+			'test("soft", () => { expect.soft(x).toBe(42); });\n' +
+				'test("soft message", () => { expect.soft(x, "reason").toBe(42); });\n' +
+				'test("member", () => { probe.expect(x).toBe(42); });\n' +
+				'test("member message", () => { probe.expect(x, "reason").toBe(42); });\n' +
+				'test("smoke soft", () => { expect(x).toBeDefined(); expect.soft(x).toBe(42); });\n' +
+				'test("smoke soft message", () => { expect(x).toBeDefined(); expect.soft(x, "reason").toBe(42); });\n' +
+				'test("smoke member", () => { expect(x).toBeDefined(); probe.expect(x).toBe(42); });\n' +
+				'test("smoke member message", () => { expect(x).toBeDefined(); probe.expect(x, "reason").toBe(42); });',
+		);
+		expect(out).toContain("no smell hits on added test lines");
+	});
+	it("recognizes expect-prefixed assertion helpers", () => {
+		expect(
+			plantAndRun('test("helper", () => { expectProbeKeepsVenv(); });'),
+		).toContain("no smell hits on added test lines");
+	});
+	it.skipIf(process.platform === "win32")(
+		"reports an unreadable diff-named file as unavailable",
+		() => {
+			symlinkSync("absent-target", path.join(root, "tests", "broken.test.ts"));
+			git(["add", "tests/broken.test.ts"]);
+			const out = plantAndRun(CLEAN_FILE);
+			expect(out).toContain("scan failed (no result; not gating)");
+			expect(out).not.toContain("no smell hits");
+		},
+	);
+});
+
+// F2: copy the unchanged CLI, keeping its real imports, and substitute only
+// its executable boundary. Never touch the linked dependency installation.
+describe("scan failure CLI", () => {
+	for (const mode of [
+		"empty stdout",
+		"invalid JSON",
+		"missing binary",
+		"spawn failure",
+	]) {
+		it.skipIf(mode === "spawn failure" && process.platform === "win32")(
+			`reports ${mode} as unavailable with exit zero`,
+			() => {
+				const scripts = path.join(root, "scripts");
+				const dir = path.join(scripts, "test-smells");
+				mkdirSync(dir, { recursive: true });
+				cpSync(CHECK_SCRIPT, path.join(dir, "check-test-smells.mjs"));
+				symlinkSync(
+					path.join(path.dirname(CHECK_SCRIPT), "..", "lib"),
+					path.join(scripts, "lib"),
+					"junction",
+				);
+				symlinkSync(
+					path.resolve(path.dirname(CHECK_SCRIPT), "../../clients"),
+					path.join(root, "clients"),
+					"junction",
+				);
+				const bins = path.join(root, "node_modules", ".bin");
+				mkdirSync(bins, { recursive: true });
+				if (mode !== "missing binary") {
+					const code =
+						mode === "invalid JSON" ? 'process.stdout.write("invalid");' : "";
+					if (process.platform === "win32") {
+						writeFileSync(
+							path.join(bins, "ast-grep.cmd"),
+							`@echo off\r\n"${process.execPath}" -e ${JSON.stringify(code)}\r\n`,
+						);
+					} else {
+						writeFileSync(
+							path.join(bins, "ast-grep"),
+							mode === "spawn failure"
+								? "#!/no/such/interpreter\n"
+								: `#!${process.execPath}\n${code}\n`,
+							{ mode: 0o755 },
+						);
+					}
+				}
+				const out = plantAndRun(
+					CLEAN_FILE,
+					"smell.test.ts",
+					path.join(dir, "check-test-smells.mjs"),
+				);
+				expect(out).toContain("scan failed (no result; not gating)");
+				expect(out).not.toContain("no smell hits");
+				expect(out).toContain(
+					mode === "empty stdout"
+						? "ast-grep produced no output"
+						: mode === "invalid JSON"
+							? "failed to parse ast-grep JSON"
+							: mode === "missing binary"
+								? "ast-grep binary not found"
+								: process.platform === "win32"
+									? "ast-grep produced no output"
+									: "ENOENT",
+				);
+			},
+		);
+	}
+});
+
+// F1: below-bar rules ship disabled; the audit flag runs their retained probes.
+it("disables T1 and T6 in the default CLI", () => {
+	const out = plantAndRun(
+		'test("no assertion", () => { run(); });\ntest("smoke", () => { expect(run()).toBeDefined(); });',
+		"smell.test.ts",
+		CHECK_SCRIPT,
+		false,
+	);
+	expect(out).not.toContain("test-no-assertion");
+	expect(out).not.toContain("test-smoke-only-assertion");
+	expect(out).toContain("T1/T6 disabled");
 });

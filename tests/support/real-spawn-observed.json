@@ -2130,11 +2130,5 @@
     "routes": [
       "spawn:node via tests/mcp/harness.ts:98"
     ]
-  },
-  "scripts/test-smells-check.test.ts": {
-    "reason": "Runs the real check CLI (node scripts/test-smells/check-test-smells.mjs) against a throwaway git repo per case, so the ast-grep rule YAML, the merge-base diff and the added-line filter all run for real; a mock cannot stand in for git diff output or the ast-grep child. Real children admitted via the observed ledger, not a flake-shape baseline row.",
-    "routes": [
-      "execFileSync:git via tests/support/git-fixture-env.ts:118"
-    ]
   }
 }

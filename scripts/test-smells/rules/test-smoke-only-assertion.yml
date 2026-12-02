@@ -13,7 +13,7 @@
 # are smoke forms.
 id: test-smoke-only-assertion
 language: TypeScript
-severity: warning
+severity: off # F1: below 80% actionable precision on the 397-file sample.
 files:
   - "tests/**"
 message: >-
@@ -41,6 +41,11 @@ rule:
                 - pattern: expect($P).$Q()
                 - pattern: expect($P).$Q($R)
                 - pattern: expect($P).$Q($R, $S)
+                - pattern: expect($A1, $B1).$C1($$$D1)
+                - pattern: expect.soft($A2).$B2($$$C2)
+                - pattern: expect.soft($A3, $B3).$C3($$$D3)
+                - pattern: $O4.expect($A4).$B4($$$C4)
+                - pattern: $O5.expect($A5, $B5).$C5($$$D5)
             - not:
                 any:
                   - pattern: expect($U).toBeDefined()
