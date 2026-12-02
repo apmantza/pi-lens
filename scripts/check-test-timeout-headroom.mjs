@@ -13,9 +13,11 @@
  * argument), because a run that measured nothing is never a pass (shape 11).
  * With `--fail-on-new` a test over the ratio that is NOT in the baseline exits
  * 1, and so does a baseline row whose test the reports no longer carry (a
- * stale row excuses a test that may come back under the same name). A report
- * file that failed to load has no assertions and judges no row; it is counted
- * in a line, and the red is the test run's own. The CI step runs the default so
+ * stale row excuses a test that may come back under the same name), and so
+ * does a report file that failed to load (an emptied file, a describe with no
+ * tests or an import throw: vitest reports all three as status failed with no
+ * assertions): its rows are unjudged, so the gate fails closed. Advisory mode
+ * counts it in a line and exits 0. The CI step runs the default so
  * the signal is the annotation, not a red merge box; a fixer running it
  * locally passes `--fail-on-new`.
  *
@@ -306,7 +308,10 @@ export function runCli(argv, { log = console.log } = {}) {
 					`${counts.undated} ran assertions carried no duration and could not be judged`,
 				),
 			);
-		return options.failOnNew && (added.length > 0 || stale.length > 0) ? 1 : 0;
+		return options.failOnNew &&
+			(added.length > 0 || stale.length > 0 || counts.unloaded > 0)
+			? 1
+			: 0;
 	} catch (error) {
 		if (!(error instanceof TimeoutHeadroomError)) throw error;
 		return unmeasurable(log, error.message);

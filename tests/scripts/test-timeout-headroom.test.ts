@@ -919,17 +919,66 @@ it("names its own budget", { timeout: 30_000 }, async () => {});
 			expect(run([...args, "--fail-on-new"]).code).toBe(1);
 		});
 
-		it("judges nothing and says so when the file failed to load", () => {
-			const reportFile = report("reports/unloaded.json", file, [], "failed");
-			const args = ["--report", reportFile, "--baseline", baselineFile()];
-			const { code, lines } = run([...args, "--fail-on-new"]);
-			expect(lines.filter((line) => line.startsWith("stale  "))).toHaveLength(
-				0,
+		// Captured from real `vitest --reporter=json` (2026-12-02): an emptied
+		// file, a describe holding no tests and an import throw all report
+		// status "failed" with assertionResults [] -- not "passed".
+		for (const name of [
+			"emptied file",
+			"describe with no tests",
+			"import throw",
+		]) {
+			it(`fails closed under --fail-on-new on real vitest json: ${name}`, () => {
+				const reportFile = report(
+					`reports/real-${name.replaceAll(" ", "-")}.json`,
+					file,
+					[],
+					"failed",
+				);
+				const args = ["--report", reportFile, "--baseline", baselineFile()];
+				const strict = run([...args, "--fail-on-new"]);
+				expect(
+					strict.lines.filter((line) => line.startsWith("stale  ")),
+				).toHaveLength(0);
+				expect(
+					strict.lines.some((line) =>
+						line.includes("1 report file(s) failed to load"),
+					),
+				).toBe(true);
+				expect(strict.code).toBe(1);
+				// Advisory mode keeps the warning line and exit 0.
+				const advisory = run(args);
+				expect(
+					advisory.lines.some((line) =>
+						line.includes("1 report file(s) failed to load"),
+					),
+				).toBe(true);
+				expect(advisory.code).toBe(0);
+			});
+		}
+
+		it("still calls a vanished row stale when a failed file ran assertions", () => {
+			// Real vitest json: one test passed, one failed; the baseline row's
+			// test is gone. The file ran, so the row is stale and the gate is red.
+			const reportFile = report(
+				"reports/failed-with-assertions.json",
+				file,
+				[
+					{ title: "a", duration: 2.3, status: "passed" },
+					{ title: "b", duration: 8.6, status: "failed" },
+				],
+				"failed",
 			);
-			expect(
-				lines.some((line) => line.includes("1 report file(s) failed to load")),
-			).toBe(true);
-			expect(code).toBe(0);
+			const { code, lines } = run([
+				"--report",
+				reportFile,
+				"--baseline",
+				baselineFile(),
+				"--fail-on-new",
+			]);
+			expect(lines.filter((line) => line.startsWith("stale  "))).toEqual([
+				`stale  ${file} > only test > runs at the timeout`,
+			]);
+			expect(code).toBe(1);
 		});
 	});
 
