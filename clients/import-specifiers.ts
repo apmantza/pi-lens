@@ -21,9 +21,11 @@
  * extension names no JS/TS grammar, the addon does not load or the parse
  * throws (recorded once per session), or the parse could not place an
  * `import`, `export` or `from` keyword (a half-typed import, or an unclosed
- * string, regex or call around one) or split TypeScript's
+ * string, regex or call around one), read one as an identifier (a keyword
+ * such as `const` or `class` left dangling before it) or split TypeScript's
  * `export import X = require("x")`. On the tracked tree that mark is never
- * set, and TypeScript's parser finds no specifier this reader misses.
+ * set. One shape stays unmarked: a dangling `foo.` before an import reads it
+ * as a member name, so the import hides until the line is repaired.
  */
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
@@ -87,6 +89,12 @@ function rules(typescript: boolean): {
 			rule: {
 				any: [
 					{ kind: "ERROR", has: { regex: "^(?:import|export|from)$" } },
+					// A keyword left dangling before an import (`const \nimport ...`)
+					// recovers the import as an identifier outside any ERROR (#5898 r6).
+					// `type_identifier` is not a JavaScript node kind.
+					...["identifier", ...(typescript ? ["type_identifier"] : [])].map(
+						(kind) => ({ kind, regex: "^(?:import|export)$" }),
+					),
 					...(typescript
 						? [
 								{

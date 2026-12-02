@@ -596,6 +596,15 @@ export class DependencyChecker {
 	 * Check if imports have changed for a file
 	 */
 	importsChanged(filePath: string): boolean {
+		// madge reads only `MADGE_EXTENSIONS`: an edit to any other file cannot
+		// change its graph, so it never asks for a recheck (#5898 r6).
+		if (
+			!(MADGE_EXTENSIONS as readonly string[]).includes(
+				path.extname(filePath).slice(1).toLowerCase(),
+			)
+		) {
+			return false;
+		}
 		const normalized = path.resolve(filePath);
 
 		if (!fs.existsSync(normalized)) {

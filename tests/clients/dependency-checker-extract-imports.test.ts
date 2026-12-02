@@ -180,4 +180,48 @@ describe("DependencyChecker.importsChanged reads a parse (#5898)", () => {
 		write(target, 'import "./a";\n');
 		expect(dc.importsChanged(target)).toBe(true);
 	});
+
+	// Recurrence: verify r5 V5-1. A keyword before an import (`const `, `class `,
+	// ...) makes the grammar read the next `import` as an identifier outside any
+	// ERROR node, so the import hid with no "cannot tell" mark. Each row caches
+	// an import-free file, then edits in a junk prefix before a real export-from:
+	// the reader must say changed, never the unchanged set.
+	it.each([
+		{ file: "a.ts", junk: "const", via: "identifier" },
+		{ file: "a.ts", junk: "enum", via: "identifier" },
+		{ file: "a.ts", junk: "var", via: "identifier" },
+		{ file: "a.ts", junk: "class", via: "type_identifier" },
+		{ file: "a.ts", junk: "interface", via: "type_identifier" },
+		{ file: "a.ts", junk: "abstract class", via: "type_identifier" },
+		{ file: "a.tsx", junk: "class", via: "type_identifier" },
+		{ file: "a.js", junk: "new", via: "identifier, JavaScript grammar" },
+	])(
+		"reports changed when $junk before an import makes it an identifier ($file, $via)",
+		({ file, junk }) => {
+			const { tmpDir } = setupTestEnvironment("pi-lens-extract-imports-");
+			const target = path.join(tmpDir, file);
+			const dc = new DependencyChecker();
+			write(target, "const seed = 1;\n");
+			expect(dc.importsChanged(target)).toBe(true);
+
+			write(target, `${junk}\nexport { a } from "./a";\n`);
+			expect(dc.importsChanged(target)).toBe(true);
+		},
+	);
+
+	// Recurrence: verify r5 V5-3. madge reads only MADGE_EXTENSIONS, yet a file
+	// the reader cannot tell (.py, .vue, extensionless) read as changed on every
+	// edit, and under --lens-turn-end-madge each one spawned madge.
+	it.each(["a.py", "a.vue", "a.svelte", "a.json", "a.md", "a.mts", "Makefile"])(
+		"never reports changed for %s, which madge does not read",
+		(file) => {
+			const { tmpDir } = setupTestEnvironment("pi-lens-extract-imports-");
+			const target = path.join(tmpDir, file);
+			const dc = new DependencyChecker();
+			write(target, 'import "./a";\n');
+			expect(dc.importsChanged(target)).toBe(false);
+			write(target, 'import "./b";\n');
+			expect(dc.importsChanged(target)).toBe(false);
+		},
+	);
 });
