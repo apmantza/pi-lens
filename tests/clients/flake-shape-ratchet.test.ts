@@ -1989,6 +1989,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"observes the script's real stdout bytes (newline- vs. space-delimited); no in-process double is faithful",
 	},
+	// #5856: each case runs the real check CLI (node + git + ast-grep
+	// children) over a throwaway git repo, so the rule YAML, the merge-base
+	// diff and the added-line filter all run for real; a stub cannot stand
+	// in for git diff output.
+	"real-process-spawn:scripts/test-smells-check.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"each case runs the real check CLI (node + git + ast-grep children) over a throwaway repo, so the rule YAML, the merge-base diff and the added-line filter all run for real",
+	},
 	// 2026-09-08 (#2628): the warm's install-log home resolution is the
 	// subject — a child whose env is fully pinned decides where the record
 	// lands, and its own `os.homedir()` fallback is unobservable in-process.

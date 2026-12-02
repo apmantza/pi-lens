@@ -152,6 +152,34 @@ stays a reviewer judgement row; the lint never decides what a model means. Confi
 this pass on the rest — a quoted mutation-table red is not a red-first
 transcript, and a body that names the right file is still yours to judge.
 
+## Test smells in added lines
+
+A new or changed test that only proves the harness ran is a smell. Judge
+each added test against the table; a row fires on the mechanical form and
+stays out when its counter-example holds. The mechanical rows (T1, T2, T6)
+are also checked by `scripts/test-smells/check-test-smells.mjs`, advisory
+only: it reports hits on lines the diff adds against the merge base and
+never gates (#5856). T1 and T6 ship disabled after the 397-file review sample
+failed the 80% actionable-precision bar; `--audit-disabled` includes them for
+evaluation. The check admits direct `test`/`it` declarations only; `it.each`/
+`test.each` and other declaration aliases remain reviewer work. Its precision on a sample of merged PRs is measured
+before any gate is considered.
+
+| Smell | Mechanical form | Not this if |
+| --- | --- | --- |
+| T1 no assertion | A `test(`/`it(` callback with no `expect(...)` and no named `assert*` or `expect*` helper call | The callback delegates to a named assertion helper (`assertOutcome(result)` or `expectProbeKeepsVenv()`); the check sees the helper call and stays out |
+| T2 tautology on own setup | The test declares a value as the literal `true` and then asserts `expect(same).toBe(true)` on it | The asserted value comes from production code under test — the test never assigns the literal, so the assertion checks real behaviour |
+| T3 asserting only on a mock | The only assertions target the mock's own state (`mock.calls.length`, `toHaveBeenCalled`) | A real effect is asserted too (output, state, a file). The pi-mock removal program owns this population, so the diff check leaves the row out |
+| T4 expected value from the implementation | The expected literal is computed with the same formula the code under test uses | The expectation derives from the spec or an independent calculation the reviewer can check without reading the implementation |
+| T5 passes on base | The new case is already green before the fix | The behaviour is new: no base test covers it, so the green must come from the code, not from the case. This is the prove-diff `still_passes` verdict (#5854); the diff check does not re-derive it |
+| T6 smoke only | Every assertion is `toBeDefined()`, `not.toThrow()` or `length > 0` | The test makes at least one substantive assertion (`toBe(42)`, an `toEqual` on an expected value); the check fires only when all assertions are smoke forms |
+
+T3 and T5 stay out of the mechanical check for the reasons their rows state;
+T4 stays a reviewer judgement row because no mechanical rule can see how an
+expected value was derived. T2 sees declarations only (`const`/`let x = true`), not a later `x = true` assignment, which async-flag tests use legitimately; it may misclassify a literal overwritten by a
+production result; T6 does not fully understand modifier chains. These remain
+reviewer judgements; disabled T1/T6 findings are audit evidence only.
+
 ## Verification
 
 For each new or changed `vi.mock` or hand-built double of a `clients/` module,
