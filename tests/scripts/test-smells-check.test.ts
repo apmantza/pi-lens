@@ -1,3 +1,7 @@
+// flake-shape: real-process-spawn — each case commits a planted test file to
+// a throwaway git repo and runs the real check CLI (node + git + ast-grep
+// children), so the rule YAML, the merge-base diff and the added-line filter
+// all run for real; no in-process double can stand in for git diff output.
 // #5856: the diff-scoped, advisory test-smell check.
 //
 // Real children: each case commits a planted or admitted test file to a
@@ -47,7 +51,7 @@ function git(args: string[]): string {
 
 /** Commit the planted content as the only change since the base, then run
  * the real check CLI against the base commit from the fixture repo. */
-function runCheck(content: string): string {
+function plantAndRun(content: string): string {
 	writeFileSync(path.join(root, "tests", "smell.test.ts"), content);
 	git(["add", "tests/smell.test.ts"]);
 	git(["commit", "-q", "-m", "plant"]);
@@ -62,8 +66,8 @@ beforeAll(() => {
 	root = mkdtempSync(path.join(tmpdir(), "pi-lens-smell-fixture-"));
 	mkdirSync(path.join(root, "tests"));
 	git(["init", "-q", "-b", "main"]);
-	git(["config", "user.name", "smell-fixture"]);
-	git(["config", "user.email", "smell-fixture@example.invalid"]);
+	git(["config", "user.name", "fixture"]);
+	git(["config", "user.email", "test@example.com"]);
 	writeFileSync(path.join(root, "tests", "clean.test.ts"), CLEAN_FILE);
 	git(["add", "tests/clean.test.ts"]);
 	git(["commit", "-q", "-m", "base"]);
@@ -109,7 +113,7 @@ describe("parseAddedLines", () => {
 
 describe("T1 no assertion", () => {
 	it("reds on a planted test with no assertion", () => {
-		const out = runCheck(
+		const out = plantAndRun(
 			`${HEADER}test("no assertion", () => {
 	const value = computeAnswer();
 });
@@ -120,7 +124,7 @@ describe("T1 no assertion", () => {
 	});
 
 	it("not this if: the callback delegates to a named assert helper", () => {
-		const out = runCheck(
+		const out = plantAndRun(
 			`${HEADER}test("delegates to helper", () => {
 	assertOutcome(computeAnswer());
 });
@@ -133,7 +137,7 @@ describe("T1 no assertion", () => {
 
 describe("T2 tautology on the test's own setup", () => {
 	it("reds on toBe(true) asserted on a value the test set to true", () => {
-		const out = runCheck(
+		const out = plantAndRun(
 			`${HEADER}test("own setup", () => {
 	let flag = false;
 	flag = true;
@@ -145,7 +149,7 @@ describe("T2 tautology on the test's own setup", () => {
 	});
 
 	it("not this if: the asserted value comes from production code", () => {
-		const out = runCheck(
+		const out = plantAndRun(
 			`${HEADER}test("production value", () => {
 	const ok = runThing();
 	expect(ok).toBe(true);
@@ -159,7 +163,7 @@ describe("T2 tautology on the test's own setup", () => {
 
 describe("T6 smoke-only assertions", () => {
 	it("reds on a test whose only assertion is a smoke form", () => {
-		const out = runCheck(
+		const out = plantAndRun(
 			`${HEADER}test("smoke only", () => {
 	const x = makeThing();
 	expect(x).toBeDefined();
@@ -170,7 +174,7 @@ describe("T6 smoke-only assertions", () => {
 	});
 
 	it("not this if: the test makes one substantive assertion too", () => {
-		const out = runCheck(
+		const out = plantAndRun(
 			`${HEADER}test("smoke plus real", () => {
 	const x = makeThing();
 	expect(x).toBeDefined();
@@ -185,7 +189,7 @@ describe("T6 smoke-only assertions", () => {
 
 describe("diff scoping", () => {
 	it("reports nothing when the diff adds only a clean test", () => {
-		const out = runCheck(CLEAN_FILE);
+		const out = plantAndRun(CLEAN_FILE);
 		expect(out).toContain("no smell hits on added test lines");
 	});
 

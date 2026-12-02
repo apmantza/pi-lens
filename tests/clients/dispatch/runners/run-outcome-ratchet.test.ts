@@ -1796,6 +1796,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/check-pr-body.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:6]",
+	"scripts/test-smells/check-test-smells.mjs":
+		"safeSpawn reads error, and empty or unparseable ast-grep output returns a failed outcome (findings: null) the CLI records as scan-failed, so a failed child is never read as a clean scan; #1737 [open-sites:1]",
 	"scripts/check-tla-models.mjs":
 		"spawn reads close,error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/ci-changed-files.mjs":
