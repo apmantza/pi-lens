@@ -345,7 +345,6 @@
 		"clients/lsp/workspace-diagnostics-sweep-preopen-chunk.test.ts": 2,
 		"clients/module-report-revision-drift.test.ts": 1,
 		"clients/module-report.test.ts": 1,
-		"clients/observed-mutation-integration.test.ts": 1,
 		"clients/observed-mutation-net.test.ts": 1,
 		"clients/package-manager-availability-latch.test.ts": 2,
 		"clients/persistence-worker-exit.test.ts": 1,
