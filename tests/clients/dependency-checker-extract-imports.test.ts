@@ -149,7 +149,7 @@ describe("DependencyChecker.importsChanged reads a parse (#5898)", () => {
 		];
 
 	it.each(rows)(
-		"reports an import added after a $name",
+		"reports an import added after: $name",
 		({ file, seed, add }) => {
 			const { tmpDir } = setupTestEnvironment("pi-lens-extract-imports-");
 			const target = path.join(tmpDir, file);

@@ -13,8 +13,9 @@
  * callee is the `import` keyword (`import("x")`, also as a type) or the bare
  * identifier `require`, never a member such as `Array.from` or `obj.require`;
  * `/// <reference path="x" />` at the start of a comment; JSDoc
- * `@import … from "x"` in a doc comment. Text in a string, template, regex,
- * comment or JSX is never code, so it never hides or forges an import.
+ * `@import … from "x"` in a `///` or `/**` comment. Text in a string,
+ * template, regex, comment or JSX is never code, so it never hides or forges
+ * an import.
  *
  * `undefined` means "could not tell", never "imports nothing": the path's
  * extension names no JS/TS grammar, the addon does not load or the parse
@@ -123,7 +124,6 @@ function recordParserUnavailable(): void {
 function addFromComment(found: Set<string>, text: string): void {
 	const reference = REFERENCE_PATH.exec(text);
 	if (reference?.[1]) found.add(reference[1]);
-	if (!text.startsWith("/**")) return;
 	for (const match of text.matchAll(JSDOC_IMPORT)) {
 		if (match[1]) found.add(match[1]);
 	}
@@ -159,7 +159,7 @@ export function importSpecifiers(
 	for (const node of nodes) {
 		const text = node.text();
 		if (node.kind() === "comment") addFromComment(found, text);
-		else if (text.length > 2) found.add(text.slice(1, -1));
+		else found.add(text.slice(1, -1));
 	}
 	return [...found];
 }
