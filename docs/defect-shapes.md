@@ -114,11 +114,10 @@ fixes its members says so instead of quoting a before and after.
 6. **Incomplete freshness:** use the right content, size, mtime, dependency,
    and existence axes. Missing finding paths are not current findings. A
    stamp taken from a newer snapshot than the value marks unread state as
-   seen: #5880 r4 built the ignore matcher from the loader's cached discovery,
-   up to one cadence old, but stamped its config chain from a walk taken
-   after the read, so a file created in that gap was never rebuilt in (r2 F5
-   had missed the same chain's `.git` boundary axis). Screen: is every
-   freshness stamp taken from the snapshot the value was built from?
+   seen, and no later check rebuilds it: a cache built through another cache
+   stamps what that cache read, never a fresh look taken after the read.
+   Screen: is every freshness stamp taken from the snapshot the value was
+   built from?
    Enforced by `tests/clients/freshness-sweep.test.ts` (partial: mtime
    comparisons must go through the kernel comparator; an mtime cache-key
    equality without a size or hash sibling is not scanned).

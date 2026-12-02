@@ -1546,7 +1546,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `node:path` host module, not a delivery lane.
 		// 25 -> 27 (#5740): `loadPiLensConfigInDir` reads the marker's `path` and
 		// takes its `path.basename` to tell a legacy name from the canonical one.
-		"clients/project-lens-config.ts": 27,
+		// 27 -> 28 (#5880 r4): the discovery walk stamps each chain candidate,
+		// present or absent, under the `path` key the matcher's stamp reads.
+		"clients/project-lens-config.ts": 28,
 		"clients/project-report.ts": 5,
 		"clients/project-snapshot.ts": 15,
 		// 18 -> 22 (#3871 r2, r3): ambient-environment containment uses four
