@@ -462,6 +462,19 @@ describe("the merged `ignore` list (#5871)", () => {
 		expect(getProjectIgnoreMatcher(session)).toBe(first);
 	});
 
+	// Recurrence (#5880 r4): the build's chain stamp comes from the loader's
+	// discovery, which returns it from a single-file branch and a layered one.
+	// A stamp that differs from the sweep's fresh walk on an unchanged chain
+	// rebuilds every window; the test above covers the layered branch.
+	it("an unchanged single-file chain keeps the same matcher across the cadence window", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		writeJson(path.join(tmpDir, "a/b/.pi-lens.json"), { ignore: ["in.ts"] });
+		const session = path.join(tmpDir, "a/b");
+		const first = getProjectIgnoreMatcher(session);
+		vi.advanceTimersByTime(PROJECT_IGNORE_FRESHNESS_CADENCE_MS + 1);
+		expect(getProjectIgnoreMatcher(session)).toBe(first);
+	});
+
 	// Recurrence (#5880 r4, Greptile PRRT_kwDORt8rec6-Wto4): a build read the
 	// loader's cached discovery, up to one cadence old, but stamped the chain
 	// from a walk taken after the read. A canonical file created above the
