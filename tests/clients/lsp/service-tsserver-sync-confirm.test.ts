@@ -36,6 +36,7 @@ import {
 	vi,
 } from "vitest";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { gatedPromise } from "../../support/fault-injection.js";
 
 // --- Module-level mocks set up BEFORE any imports of the tested module ---
 
@@ -644,9 +645,10 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		// reader keeps its parse (zero is a value); only the delay is clamped.
 		it("a thirty-day grace is armed at the timer ceiling, not 1 ms", async () => {
 			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "2592000000";
+			const pushWait = gatedPromise<undefined>();
 			const client = makeClient({
 				executeCommand: makeSyncResponse({}),
-				waitForDiagnostics: vi.fn(() => new Promise(() => {})),
+				waitForDiagnostics: vi.fn(() => pushWait.promise),
 			});
 			createLSPClient.mockResolvedValue(client);
 			getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
@@ -673,6 +675,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				});
 			} finally {
 				spy.mockRestore();
+				pushWait.resolve(undefined);
 			}
 
 			expect(delays).toContain(2_147_483_647);

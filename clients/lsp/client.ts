@@ -1073,23 +1073,6 @@ const PROBE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"max",
 );
 
-/**
- * The ten env-read waits above as read at module load: the one place a test
- * observes them, since only `INITIALIZE_TIMEOUT_MS` is exported.
- */
-export const _lspClientWaitBudgetsForTests = {
-	INITIALIZE_TIMEOUT_MS,
-	NAV_REQUEST_TIMEOUT_MS,
-	DIAGNOSTICS_WAIT_TIMEOUT_MS,
-	PULL_DIAGNOSTICS_RETRY_INTERVAL_MS,
-	PULL_REQUEST_TIMEOUT_MS,
-	SHUTDOWN_REQUEST_TIMEOUT_MS,
-	EXIT_NOTIFY_TIMEOUT_MS,
-	LIVENESS_PING_TIMEOUT_MS,
-	EXECUTE_COMMAND_TIMEOUT_MS,
-	PROBE_COMMAND_TIMEOUT_MS,
-} as const;
-
 const LSP_CRASH_CODES = new Set([
 	"ERR_STREAM_DESTROYED",
 	"ERR_STREAM_WRITE_AFTER_END",

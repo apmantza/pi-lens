@@ -16,6 +16,8 @@
  * could not disable touch debounce, and `"abc"` made the tool-refresh and
  * warmup timers 1 ms.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cascadeSettleWaitMs } from "../../clients/cascade-budget.js";
 import {
@@ -42,6 +44,7 @@ import {
 import { scheduleManagedToolRefresh } from "../../clients/runtime-session.js";
 import { getEffectiveLspIdleResetMs } from "../../clients/runtime-turn.js";
 import { wordIndexPersistDebounceMs } from "../../clients/word-index.js";
+import { matchingCloseIndex, stripSource } from "../support/sweep-kit.js";
 
 const saved = new Map<string, string | undefined>();
 
@@ -354,41 +357,20 @@ describe("#4907 a wait knob set to thirty days stops at Node's timer ceiling", (
  * #4907 round 2: the LSP client's ten wait budgets (`clients/lsp/client.ts`) were
  * read by a hand copy of the positive-integer parse with no ceiling (AGENTS.md
  * shape 83: a rule re-derived beside its owner). They now read through
- * `positiveIntEnv`. The table is the old copy's contract, written out by hand:
- * unset, blank, zero, negative and non-numeric are the default; a leading integer
- * is read as written; a value past a safe integer is still a value (the old copy
- * accepted it) and now stops at the ceiling with every other large one; a digit
- * string so long that it parses to Infinity is the default.
+ * `positiveIntEnv`.
+ *
+ * Only `INITIALIZE_TIMEOUT_MS` is exported, and exporting the other nine would
+ * add a name every `vi.mock("client.js")` factory omits (29 rows of the
+ * vi-mock export baseline). So the first table reads that one budget through a
+ * fresh import, as the old copy's contract written out by hand: unset, blank,
+ * zero, negative and non-numeric are the default; a leading integer is read as
+ * written; a value past a safe integer is still a value (the old copy accepted
+ * it) and now stops at the ceiling with every other large one; a digit string
+ * so long that it parses to Infinity is the default. The census below it holds
+ * the other nine to the same call shape, so a reader that drops the ceiling
+ * (or reads the variable by hand again) reds.
  */
 describe("#4907 the LSP client's wait budgets read the positive-integer contract with the ceiling", () => {
-	const BUDGETS: ReadonlyArray<
-		readonly [env: string, key: string, defaultMs: number]
-	> = [
-		["PI_LENS_LSP_INIT_TIMEOUT_MS", "INITIALIZE_TIMEOUT_MS", 15_000],
-		["PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS", "NAV_REQUEST_TIMEOUT_MS", 10_000],
-		["PI_LENS_LSP_DIAGNOSTICS_WAIT_MS", "DIAGNOSTICS_WAIT_TIMEOUT_MS", 10_000],
-		[
-			"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
-			"PULL_DIAGNOSTICS_RETRY_INTERVAL_MS",
-			250,
-		],
-		["PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS", "PULL_REQUEST_TIMEOUT_MS", 10_000],
-		["PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS", "SHUTDOWN_REQUEST_TIMEOUT_MS", 1000],
-		["PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS", "EXIT_NOTIFY_TIMEOUT_MS", 1000],
-		["PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS", "LIVENESS_PING_TIMEOUT_MS", 300],
-		[
-			"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
-			"EXECUTE_COMMAND_TIMEOUT_MS",
-			30_000,
-		],
-		[
-			"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
-			"PROBE_COMMAND_TIMEOUT_MS",
-			2_500,
-		],
-	];
-
-	/** `expected`: a number, or `"default"` for the budget's own default. */
 	const ROWS: ReadonlyArray<
 		readonly [
 			label: string,
@@ -417,19 +399,61 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 	];
 
 	it.each(ROWS)(
-		"reads %s as the contract says",
+		"PI_LENS_LSP_INIT_TIMEOUT_MS reads %s as the contract says",
 		async (_label, raw, expected) => {
-			for (const [env] of BUDGETS) setKnob(env, raw);
+			setKnob("PI_LENS_LSP_INIT_TIMEOUT_MS", raw);
 			vi.resetModules();
 			const client = await import("../../clients/lsp/client.js");
-			for (const [, key, defaultMs] of BUDGETS) {
-				expect(
-					client._lspClientWaitBudgetsForTests[
-						key as keyof typeof client._lspClientWaitBudgetsForTests
-					],
-					key,
-				).toBe(expected === "default" ? defaultMs : expected);
-			}
+			expect(client.INITIALIZE_TIMEOUT_MS).toBe(
+				expected === "default" ? 15_000 : expected,
+			);
 		},
 	);
+
+	// Recurrence: AGENTS.md shape 83. The ten budgets were read by a local
+	// `positiveIntFromEnv` with no ceiling; a new budget added beside them by
+	// copying that shape (or by `Number.parseInt(process.env...)`) would arm a
+	// 30-day value as 1 ms again. Code, not prose: comments are blanked, strings
+	// kept (the variable names are the evidence).
+	it("every wait budget in client.ts reads through positiveIntEnv with the ceiling", () => {
+		const raw = fs.readFileSync(
+			path.join(process.cwd(), "clients", "lsp", "client.ts"),
+			"utf8",
+		);
+		const code = stripSource(raw, { strings: "keep" });
+		const calls: string[] = [];
+		for (const match of code.matchAll(/\bpositiveIntEnv\(/g)) {
+			const open = (match.index ?? 0) + match[0].length - 1;
+			const close = matchingCloseIndex(code, open, "(", ")", {
+				quoteAware: true,
+			});
+			calls.push(
+				code
+					.slice(open + 1, close)
+					.replace(/\s+/g, " ")
+					.trim(),
+			);
+		}
+		expect(calls.map((call) => call.split(",")[0])).toEqual(
+			[
+				"PI_LENS_LSP_INIT_TIMEOUT_MS",
+				"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
+				"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
+				"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
+				"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
+				"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
+				"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
+				"PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS",
+				"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
+				"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
+			].map((name) => JSON.stringify(name)),
+		);
+		for (const call of calls) {
+			expect(call, call).toMatch(
+				/^"PI_LENS_LSP_[A-Z_]+", [0-9_]+, MAX_TIMER_DELAY_MS, "max",?$/,
+			);
+		}
+		// No second parse of the budgets: the retired copy's name must not return.
+		expect(code).not.toMatch(/\bpositiveIntFromEnv\b/);
+	});
 });

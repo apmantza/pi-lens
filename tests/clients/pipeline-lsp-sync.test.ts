@@ -180,24 +180,46 @@ describe("resyncLspFile — bounded pre-dispatch LSP sync", () => {
 
 	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
 	// 30-day PI_LENS_LSP_SYNC_BUDGET_MS abandoned every sync 1 ms in and recorded
-	// a wedged server that was only slow. At the ceiling the budget outlives the
-	// Escape below, which is then the only thing that releases the sync.
-	it("holds a thirty-day budget past 100 ms: only Escape releases the sync", async () => {
-		mockService(() => new Promise(() => {}));
+	// a wedged server that was only slow. The delay the budget arms is the case:
+	// Escape releases the wedged touch at once, so no wall-clock wait is needed.
+	it("arms a thirty-day budget at the timer ceiling, not 1 ms", async () => {
+		const gate = gatedPromise<unknown>();
+		const touched = gatedPromise<void>();
+		mockService(() => {
+			touched.resolve();
+			return gate.promise;
+		});
 		const controller = new AbortController();
 		setAmbientAbortSignal(controller.signal);
 		process.env.PI_LENS_LSP_SYNC_BUDGET_MS = "2592000000";
-		const pending = resyncLspFile(
-			"/proj/a.ts",
-			"content",
-			true,
-			false,
-			getFlag,
-			dbg,
-		);
-		setTimeout(() => controller.abort(), 100);
-		await pending;
-		expect(getDegradationSummary()).toEqual([]);
+		const real = globalThis.setTimeout;
+		const delays: number[] = [];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			delays.push(Number(ms));
+			return real(handler, ms);
+		}) as unknown as typeof setTimeout);
+		try {
+			const pending = resyncLspFile(
+				"/proj/a.ts",
+				"content",
+				true,
+				false,
+				getFlag,
+				dbg,
+			);
+			// The wedged touch is in flight, so the budget timer is armed.
+			await touched.promise;
+			controller.abort();
+			await pending;
+		} finally {
+			spy.mockRestore();
+			gate.resolve(null);
+		}
+		expect(delays).toContain(2_147_483_647);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
 	});
 
 	it("returns immediately when the turn is already aborted, without touching", async () => {

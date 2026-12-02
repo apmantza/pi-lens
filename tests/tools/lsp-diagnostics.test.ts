@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { gatedPromise } from "../support/fault-injection.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 
@@ -578,9 +579,9 @@ describe("lsp_diagnostics tool", () => {
 
 	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
 	// 30-day PI_LENS_LSP_BATCH_FILE_MS gave every file a deadline that expired at
-	// once and worded `File check exceeded 2592000000ms.` At the ceiling the
-	// deadline outlives the abort below, which then releases the in-flight file.
-	it("holds a thirty-day per-file deadline past 100 ms: the abort releases the file", async () => {
+	// once and worded `File check exceeded 2592000000ms.` The delay the deadline
+	// arms is the case; the abort releases the in-flight file at once.
+	it("arms a thirty-day per-file deadline at the timer ceiling, not 1 ms", async () => {
 		vi.stubEnv("PI_LENS_LSP_BATCH_FILE_MS", "2592000000");
 		const tool = createLspDiagnosticsTool();
 		const controller = new AbortController();
@@ -589,22 +590,33 @@ describe("lsp_diagnostics tool", () => {
 		);
 		const file = path.join(tmpDir, "a.ts");
 		fs.writeFileSync(file, "const value = 1;\n");
+		const gate = gatedPromise<unknown>();
 		(mocked.service as any).touchFile = vi.fn(() => {
-			setTimeout(() => controller.abort(), 100);
-			return new Promise(() => {});
+			queueMicrotask(() => controller.abort());
+			return gate.promise;
 		});
+		const real = globalThis.setTimeout;
+		const delays: number[] = [];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			delays.push(Number(ms));
+			return real(handler, ms);
+		}) as unknown as typeof setTimeout);
 		try {
-			const result = (await tool.execute(
+			await tool.execute(
 				"diag-deadline-ceiling",
 				{ paths: [file], concurrency: 1, waitMs: 1 },
 				controller.signal,
 				null,
 				{ cwd: process.cwd() },
-			)) as any;
-			expect(result.details?.outcomes?.[0]?.reason).toBe(
-				"Batch aborted before this file completed.",
 			);
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
 		} finally {
+			spy.mockRestore();
+			gate.resolve(undefined);
 			vi.unstubAllEnvs();
 			removeTempDirSync(tmpDir);
 		}
