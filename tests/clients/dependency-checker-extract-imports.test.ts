@@ -165,8 +165,8 @@ describe("DependencyChecker.importsChanged reads a parse (#5898)", () => {
 
 	// Recurrence: a half-typed import leaves the keyword in an ERROR node, and a
 	// recovered set would drop the import; the reader cannot tell, so madge
-	// rechecks, and the set cached before the file broke is dropped so the
-	// repairing edit is compared against nothing.
+	// rechecks, and the repairing edit is never compared with the set cached
+	// before the file broke.
 	it("reports changed while the import cannot be told, and again on the repair", () => {
 		const { tmpDir } = setupTestEnvironment("pi-lens-extract-imports-");
 		const target = path.join(tmpDir, "a.ts");

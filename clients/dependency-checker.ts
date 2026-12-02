@@ -211,7 +211,8 @@ export type MadgeBatchStats = {
 // --- Graph Cache ---
 
 interface FileImports {
-	imports: Set<string>;
+	/** `undefined` when the parse could not tell (see `importSpecifiers`). */
+	imports: Set<string> | undefined;
 	timestamp: number;
 	/**
 	 * File byte size at cache time (#1105). The mtime fast-path below is a stale
@@ -584,7 +585,11 @@ export class DependencyChecker {
 		const content = fs.readFileSync(filePath, "utf-8");
 		const specifiers = importSpecifiers(content, filePath);
 		if (specifiers === undefined) return undefined;
-		return new Set(specifiers.filter((s) => s.startsWith(".")));
+		const relative = new Set<string>();
+		for (const specifier of specifiers) {
+			if (specifier.startsWith(".")) relative.add(specifier);
+		}
+		return relative;
 	}
 
 	/**
@@ -611,15 +616,10 @@ export class DependencyChecker {
 			return false;
 		}
 
-		// Compare actual imports
+		// Compare actual imports. A set the parse could not tell is cached as
+		// `undefined` and equals nothing, so madge rechecks now and again on the
+		// next readable parse, never against the set from before the file broke.
 		const newImports = this.extractImports(normalized);
-		if (newImports === undefined) {
-			// Could not tell: report changed so madge rechecks, and drop the entry
-			// so the next readable parse compares against nothing, not the set
-			// cached before the file stopped parsing.
-			this.importCache.delete(normalized);
-			return true;
-		}
 		const hasChanged = !cached || !this.setsEqual(cached.imports, newImports);
 
 		// Update cache
@@ -632,9 +632,10 @@ export class DependencyChecker {
 	}
 
 	/**
-	 * Check if two sets have the same elements
+	 * Check if two sets have the same elements; an unknown set equals nothing.
 	 */
-	private setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
+	private setsEqual<T>(a: Set<T> | undefined, b: Set<T> | undefined): boolean {
+		if (a === undefined || b === undefined) return false;
 		if (a.size !== b.size) return false;
 		for (const item of a) {
 			if (!b.has(item)) return false;

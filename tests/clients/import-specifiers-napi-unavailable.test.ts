@@ -60,6 +60,7 @@ describe("importSpecifiers without a working parser (#5898)", () => {
 			fs.writeFileSync(file, 'import "./a";\n');
 			const dc = new DependencyChecker();
 			expect(dc.importsChanged(file)).toBe(true);
+			fs.writeFileSync(file, 'import "./a";\nexport {};\n');
 			expect(dc.importsChanged(file)).toBe(true);
 
 			const group = getDegradationSummary().find(

@@ -746,6 +746,7 @@
 		"clients/hook-await-fold-bounds.test.ts::clients/opaque-mutation-scan": 1,
 		"clients/hook-await-fold-bounds.test.ts::clients/ruff-client": 1,
 		"clients/hook-budget-slice-2.test.ts::clients/formatters-lazy": 1,
+		"clients/import-specifiers-napi-unavailable.test.ts::clients/deps/ast-grep-napi": 1,
 		"clients/inlane-cascade-finding-policy.test.ts::clients/cascade-logger": 1,
 		"clients/inlane-cascade-finding-policy.test.ts::clients/latency-logger": 1,
 		"clients/inlane-cascade-finding-policy.test.ts::clients/review-graph/service": 1,
