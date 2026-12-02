@@ -23,6 +23,10 @@ import {
 	holdFileMutationQueue,
 	setHostFileMutationQueueLoader,
 } from "../../clients/file-mutation-queue.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { plantGateConfig } from "../support/gate-config-fixtures.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -170,6 +174,7 @@ const FIXER_BRANCHES = [
 
 describe("each autofix branch enters pi's queue between its resolver and its writer (#3506 r1 F5)", () => {
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		fixer.gates = {
 			resolving: gate(),
 			resolved: gate(),
@@ -179,6 +184,7 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 		setHostFileMutationQueueLoader(async () => ({ withFileMutationQueue }));
 	});
 	afterEach(() => {
+		resetProjectTrust();
 		setHostFileMutationQueueLoader(undefined);
 	});
 
@@ -240,6 +246,48 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				expect(fs.readFileSync(filePath, "utf8")).toBe(
 					"a\nresolving\nwriting\n",
 				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// #5851: one trust rule for every target writer. Clippy and Dart run
+	// package-wide and wait for a maintainer decision.
+	it.each(
+		FIXER_BRANCHES.filter(
+			(tool) => tool !== "rust-clippy" && tool !== "dart-analyze",
+		),
+	)(
+		"%s: does not write when trust is lost while the tool resolves",
+		async (tool) => {
+			fixer.tool = tool;
+			const env = setupTestEnvironment("pi-lens-autofix-trust-");
+			try {
+				fs.writeFileSync(path.join(env.tmpDir, "detekt.yml"), "");
+				plantGateConfig("eslint", env.tmpDir);
+				const filePath = path.join(env.tmpDir, "a.src");
+				fs.writeFileSync(filePath, "a\n");
+				let wrote = false;
+				void fixer.gates.writing.p.then(() => {
+					wrote = true;
+					fixer.gates.written.open();
+				});
+				void fixer.gates.resolving.p.then(() => {
+					setProjectTrustState("untrusted");
+					fixer.gates.resolved.open();
+				});
+
+				const result = await runAutofix(
+					filePath,
+					env.tmpDir,
+					() => false,
+					() => {},
+					{ ...clients, fixedThisTurn: new Set<string>() } as never,
+				);
+
+				expect(wrote).toBe(false);
+				expect(result.autofixTools).toEqual([]);
 			} finally {
 				env.cleanup();
 			}

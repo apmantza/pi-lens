@@ -7,6 +7,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { runAutofix } from "../../clients/pipeline.js";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	_getAgreementResolutionCountForTests,
 	establishToolAgreement,
 	NODE_LOCKFILE_MAX_BYTES,
@@ -37,6 +41,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		env = setupTestEnvironment("pi-lens-tool-agreement-");
 		resetDegradationLedger();
 		resolveToolCommandWithInstallFallback.mockReset();
@@ -44,7 +49,10 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		detectFileChangedAfterCommand.mockReset();
 		detectFileChangedAfterCommand.mockResolvedValue(1);
 	});
-	afterEach(() => env.cleanup());
+	afterEach(() => {
+		resetProjectTrust();
+		env.cleanup();
+	});
 
 	function deps() {
 		return {
@@ -82,6 +90,53 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		expect(detectFileChangedAfterCommand).toHaveBeenCalledOnce();
 		expect(getDegradationSummary()).toEqual([]);
 	});
+
+	it.each(["before resolution", "after the hold"])(
+		"declines stylelint autofix when trust is lost %s",
+		async (when) => {
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package.json"),
+				JSON.stringify({ devDependencies: { stylelint: "^16.0.0" } }),
+			);
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package-lock.json"),
+				JSON.stringify({
+					lockfileVersion: 3,
+					packages: { "": {}, "node_modules/stylelint": { version: "16.4.0" } },
+				}),
+			);
+			fs.writeFileSync(path.join(env.tmpDir, ".stylelintrc.json"), "{}\n");
+			const file = path.join(env.tmpDir, "style.css");
+			fs.writeFileSync(file, "a { color: red; }\n");
+			let acquired = false;
+			if (when === "before resolution") setProjectTrustState("untrusted");
+
+			await runAutofix(
+				file,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				deps(),
+				undefined,
+				{
+					acquire: async () => {
+						acquired = true;
+						setProjectTrustState("untrusted");
+					},
+					enter: async () => {},
+					release: () => {},
+				},
+			);
+
+			expect(acquired).toBe(when === "after the hold");
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ kind: "autofix-agreement-unavailable" }),
+				]),
+			);
+		},
+	);
 
 	it("establishes markdownlint agreement with markdownlint-cli2 before writing", async () => {
 		// Regression for TA-003: the pipeline tool id is markdownlint, but the

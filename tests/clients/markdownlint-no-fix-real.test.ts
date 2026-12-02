@@ -293,6 +293,39 @@ describe.skipIf(!hasCli2)(
 			expect(fs.existsSync(marker)).toBe(false);
 		});
 
+		it("does not load project config on the lockfile route without trust", async () => {
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+			setProjectTrustState("untrusted");
+
+			await autofix();
+
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("rechecks trust after the file hold on the lockfile route", async () => {
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+
+			let acquired = false;
+			await autofix(filePath, cwd, () => {
+				acquired = true;
+				fs.rmSync(marker, { force: true });
+				setProjectTrustState("untrusted");
+			});
+
+			expect(acquired).toBe(true);
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
 		it("does not load the host config during the PATH probe", async () => {
 			dropNodeDeclaration();
 			const host = path.join(cwd, "probe-host");

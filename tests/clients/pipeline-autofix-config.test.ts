@@ -3,6 +3,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePackagePath } from "../../clients/package-root.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 
 // The autofix path must consume the SAME config-args seam as the lint runner
 // (#1247). Mock the two seams it touches — tool resolution and the
@@ -45,6 +49,7 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 	let tmpDir: string;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-autofix-md-"));
 		// Keep the fixture aligned with the resolver's real package identity.
 		fs.writeFileSync(
@@ -66,6 +71,7 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 	});
 
 	afterEach(() => {
+		resetProjectTrust();
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	});
 
