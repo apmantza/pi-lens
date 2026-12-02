@@ -1,0 +1,49 @@
+# Test smell T6: every assertion in the test is a smoke form
+# (toBeDefined, not.toThrow, length > 0).
+#
+# The outer rule fires when the body holds at least one smoke assertion AND
+# no assertion with a matcher outside the smoke set. Each entry of the
+# exclusion uses its own metavariable: metavariables unify across the whole
+# rule, so reusing a name across the generic matcher and the excluded smoke
+# forms would make a real assertion fail to exclude.
+#
+# "Not this if" (docs/pi-lens-reviewer.md "Test smells in added lines"): the
+# test makes at least one substantive assertion, e.g. `toBe(42)` or an
+# `toEqual` on an expected value; the rule fires only when ALL assertions
+# are smoke forms.
+id: test-smoke-only-assertion
+language: TypeScript
+severity: warning
+files:
+  - "tests/**"
+message: >-
+  Test smell T6: every assertion in this test is a smoke form (toBeDefined,
+  not.toThrow, length > 0); assert on a concrete value instead.
+rule:
+  all:
+    - any:
+        - pattern: test($T, $CB)
+        - pattern: test($T, $CB, $O)
+        - pattern: it($T, $CB)
+        - pattern: it($T, $CB, $O)
+    - has:
+        any:
+          - pattern: expect($A).toBeDefined()
+          - pattern: expect($A).not.toThrow()
+          - pattern: expect($A).not.toThrowError()
+          - pattern: expect($A.length).toBeGreaterThan(0)
+          - pattern: expect($A.length).toBeGreaterThanOrEqual(1)
+        stopBy: end
+    - not:
+        has:
+          all:
+            - any:
+                - pattern: expect($P).$Q()
+                - pattern: expect($P).$Q($R)
+                - pattern: expect($P).$Q($R, $S)
+            - not:
+                any:
+                  - pattern: expect($U).toBeDefined()
+                  - pattern: expect($V.length).toBeGreaterThan(0)
+                  - pattern: expect($W.length).toBeGreaterThanOrEqual(1)
+          stopBy: end

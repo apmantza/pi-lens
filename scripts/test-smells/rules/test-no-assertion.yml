@@ -1,0 +1,33 @@
+# Test smell T1: a test that asserts nothing.
+#
+# "Not this if" (docs/pi-lens-reviewer.md "Test smells in added lines"): the
+# callback delegates to a named assertion helper. The rule stays out when the
+# body contains any `expect(...)` call or any `assert*` call; a helper named
+# anything else is the rule's blind spot and a reviewer judgement, not a hit.
+id: test-no-assertion
+language: TypeScript
+severity: warning
+files:
+  - "tests/**"
+message: >-
+  Test smell T1: this test has no expect(...) and no named assert helper
+  call, so it proves the harness ran, not the behaviour.
+rule:
+  all:
+    - any:
+        - pattern: test($T, $CB)
+        - pattern: test($T, $CB, $O)
+        - pattern: it($T, $CB)
+        - pattern: it($T, $CB, $O)
+    - not:
+        has:
+          any:
+            - pattern: expect($A)
+            - pattern: expect($A, $B)
+            - all:
+                - kind: call_expression
+                - has:
+                    field: function
+                    kind: identifier
+                    regex: '^assert'
+          stopBy: end

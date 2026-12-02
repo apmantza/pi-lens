@@ -1,0 +1,33 @@
+# Test smell T2: asserting toBe(true) on a value the test itself set to the
+# literal true. The metavariable $X unifies across the two `has` clauses, so
+# both the assignment and the assertion must name the same binding.
+#
+# "Not this if" (docs/pi-lens-reviewer.md "Test smells in added lines"): the
+# asserted value comes from production code under test. The rule fires only
+# on a literal-true assignment or declaration in the same test body, so an
+# `expect(ok).toBe(true)` on a production value stays out.
+id: test-tautology-own-setup
+language: TypeScript
+severity: warning
+files:
+  - "tests/**"
+message: >-
+  Test smell T2: the test asserts toBe(true) on a value it assigned the
+  literal true to itself, so the assertion is true before the code under
+  test runs.
+rule:
+  all:
+    - any:
+        - pattern: test($T, $CB)
+        - pattern: test($T, $CB, $O)
+        - pattern: it($T, $CB)
+        - pattern: it($T, $CB, $O)
+    - has:
+        any:
+          - pattern: $X = true
+          - pattern: const $X = true
+          - pattern: let $X = true
+        stopBy: end
+    - has:
+        pattern: expect($X).toBe(true)
+        stopBy: end
