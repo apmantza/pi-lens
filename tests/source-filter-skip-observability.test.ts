@@ -1,35 +1,56 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { LatencyEntry } from "../clients/latency-logger.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../clients/latency-logger.js";
 
 // #1107 observability-first slice: the source walk silently drops real files
 // whose NAMES match generated-artifact heuristics (e.g. a real `src/gen.ts`)
 // with no visibility anywhere. This test file exercises the new per-walk skip
-// counters on `SourceCollectionResult` and the one-line rollup log emitted
+// counters on `SourceCollectionResult` and the one-line rollup row written
 // through the existing `logLatency` channel when nonzero.
 //
-// `logLatency` no-ops in test mode (`isTestMode()`), so the log-line
-// assertions mock the module — same pattern as
-// `tests/clients/cache-observability.test.ts`.
-const latencyEntries = vi.hoisted(() => [] as LatencyEntry[]);
-vi.mock("../clients/latency-logger.js", async (importOriginal) => ({
-	...(await importOriginal()),
-	logLatency: (entry: LatencyEntry) => latencyEntries.push(entry),
-}));
+// `logLatency` writes nothing in test mode (`isTestMode()`), so the cases turn
+// test mode off and read the row back from the real latency.log sink, the way
+// `tests/index-3190-inline-blocker-deleted-path-witness.test.ts` does: a
+// `vi.mock` of `clients/latency-logger` would stand in for the sink the
+// row has to reach (flake-shape detector 6, `PROCESS_BOUNDARY_MODULES`).
+beforeEach(() => {
+	vi.stubEnv("PI_LENS_TEST_MODE", "0");
+});
+
+/**
+ * The rollup rows the real sink holds for `dir`'s walk, flushed first with no
+ * other await before the read. Each case walks its own mkdtemp directory, so
+ * the directory name picks its rows out of the worker-wide log.
+ */
+async function skipSummaries(dir: string) {
+	await flushLatencyLog();
+	const read = readNdjsonRows(getLatencyLogPath());
+	// A line the reader could not parse could be the row under test.
+	expect(read.skipped).toBe(0);
+	return read.rows.filter(
+		(row) =>
+			row.phase === "source_walk_skip_summary" &&
+			String(row.filePath).includes(path.basename(dir)),
+	) as Array<{ metadata: Record<string, unknown> }>;
+}
 
 import {
 	collectSourceFilesWithBudget,
 	collectSourceFilesWithBudgetAsync,
 } from "../clients/source-filter.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
+import { readNdjsonRows } from "./support/ndjson-rows.js";
 
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
 	while (cleanups.length > 0) cleanups.pop()?.();
-	latencyEntries.length = 0;
+	vi.unstubAllEnvs();
 });
 
 function mkTempDir(): string {
@@ -80,7 +101,7 @@ function createMixedSkipTree(): string {
 }
 
 describe("source walk skip observability (#1107)", () => {
-	it("sync walk: counts generated-name and artifact-probe skips separately and surfaces them on the result", () => {
+	it("sync walk: counts generated-name and artifact-probe skips separately and surfaces them on the result", async () => {
 		const dir = createMixedSkipTree();
 		const result = collectSourceFilesWithBudget(dir);
 
@@ -92,17 +113,16 @@ describe("source walk skip observability (#1107)", () => {
 		expect(result.generatedDirSkips).toBe(0);
 		expect(result.generatedNameOverrides).toBe(0);
 
-		const summary = latencyEntries.find(
-			(e) => e.phase === "source_walk_skip_summary",
-		);
-		expect(summary).toBeDefined();
-		expect(summary?.metadata).toEqual({
-			generatedOrArtifactSkips: 1,
-			buildArtifactSkips: 1,
-			generatedDirSkips: 0,
-			generatedNameOverrides: 0,
-			generatedNameOnlySkips: 0,
-		});
+		const rows = await skipSummaries(dir);
+		expect(rows.map((row) => row.metadata)).toEqual([
+			{
+				generatedOrArtifactSkips: 1,
+				buildArtifactSkips: 1,
+				generatedDirSkips: 0,
+				generatedNameOverrides: 0,
+				generatedNameOnlySkips: 0,
+			},
+		]);
 	});
 
 	it("async walk: agrees with the sync walk on skip counts and result fields", async () => {
@@ -115,13 +135,10 @@ describe("source walk skip observability (#1107)", () => {
 		expect(result.generatedOrArtifactSkips).toBe(1);
 		expect(result.buildArtifactSkips).toBe(1);
 
-		const summary = latencyEntries.find(
-			(e) => e.phase === "source_walk_skip_summary",
-		);
-		expect(summary).toBeDefined();
+		expect(await skipSummaries(dir)).toHaveLength(1);
 	});
 
-	it("emits no log line and reports zero counters when a walk has no name/artifact-probe skips", () => {
+	it("emits no log line and reports zero counters when a walk has no name/artifact-probe skips", async () => {
 		const dir = mkTempDir();
 		fs.writeFileSync(
 			path.join(dir, "alpha.ts"),
@@ -137,9 +154,7 @@ describe("source walk skip observability (#1107)", () => {
 		expect(result.files.length).toBe(2);
 		expect(result.generatedOrArtifactSkips).toBe(0);
 		expect(result.buildArtifactSkips).toBe(0);
-		expect(
-			latencyEntries.some((e) => e.phase === "source_walk_skip_summary"),
-		).toBe(false);
+		expect(await skipSummaries(dir)).toEqual([]);
 	});
 
 	it("emits no log line on a zero-skip async walk either", async () => {
@@ -153,9 +168,7 @@ describe("source walk skip observability (#1107)", () => {
 
 		expect(result.generatedOrArtifactSkips).toBe(0);
 		expect(result.buildArtifactSkips).toBe(0);
-		expect(
-			latencyEntries.some((e) => e.phase === "source_walk_skip_summary"),
-		).toBe(false);
+		expect(await skipSummaries(dir)).toEqual([]);
 	});
 });
 
@@ -192,7 +205,7 @@ describe("directory-level generated-artifact skip counting (#1107 phase 2)", () 
 		return dir;
 	}
 
-	it("sync walk: one generated/ directory with three files inside counts as 1 dir skip, 0 file skips", () => {
+	it("sync walk: one generated/ directory with three files inside counts as 1 dir skip, 0 file skips", async () => {
 		const dir = createDirSkipTree();
 		const result = collectSourceFilesWithBudget(dir);
 
@@ -201,17 +214,16 @@ describe("directory-level generated-artifact skip counting (#1107 phase 2)", () 
 		expect(result.generatedOrArtifactSkips).toBe(0);
 		expect(result.buildArtifactSkips).toBe(0);
 
-		const summary = latencyEntries.find(
-			(e) => e.phase === "source_walk_skip_summary",
-		);
-		expect(summary).toBeDefined();
-		expect(summary?.metadata).toEqual({
-			generatedOrArtifactSkips: 0,
-			buildArtifactSkips: 0,
-			generatedDirSkips: 1,
-			generatedNameOverrides: 0,
-			generatedNameOnlySkips: 0,
-		});
+		const rows = await skipSummaries(dir);
+		expect(rows.map((row) => row.metadata)).toEqual([
+			{
+				generatedOrArtifactSkips: 0,
+				buildArtifactSkips: 0,
+				generatedDirSkips: 1,
+				generatedNameOverrides: 0,
+				generatedNameOnlySkips: 0,
+			},
+		]);
 	});
 
 	it("async walk: agrees with the sync walk on the directory skip count", async () => {
