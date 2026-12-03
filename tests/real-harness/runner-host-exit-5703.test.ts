@@ -72,11 +72,21 @@ async function waitGone(pid: number): Promise<void> {
 	throw new Error(`runner child ${pid} remained alive`);
 }
 
-/** The pid of the host whose `instances.json` entry holds the runner's row. */
+/**
+ * The pid of the host whose `instances.json` entry holds the runner's row.
+ * Undefined while the row is absent, including before the host has written
+ * `instances.json` at all: the callers poll this probe for that landing, and a
+ * thrown ENOENT aborted the first poll instead of letting it wait (#4909).
+ */
 function rowOwner(home: string, child: number): number | undefined {
-	const file = JSON.parse(
-		fs.readFileSync(path.join(home, "instances.json"), "utf8"),
-	) as {
+	let raw: string;
+	try {
+		raw = fs.readFileSync(path.join(home, "instances.json"), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	const file = JSON.parse(raw) as {
 		instances: Array<{
 			pid: number;
 			lspChildren?: Array<{ pid: number; serverId?: string }>;
