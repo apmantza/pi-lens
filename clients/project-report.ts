@@ -36,7 +36,11 @@
 
 import * as path from "node:path";
 import type { FactStore } from "./dispatch/fact-store.js";
-import { resolveModuleReportPreset } from "./module-report.js";
+import {
+	focusScore,
+	normalizeFocus,
+	resolveModuleReportPreset,
+} from "./module-report.js";
 import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
 import {
@@ -226,30 +230,6 @@ function suggestedNext(displayPath: string): {
 	path: string;
 } {
 	return { tool: "module_report", path: displayPath };
-}
-
-// --- focus re-ranking (module_report's normalizeFocus/focusScore pattern) ----
-// Duplicated rather than imported: module-report.ts doesn't export these, and
-// the two token sets are scored slightly differently downstream (whole
-// section rankings here vs per-symbol/per-callback there), so a shared export
-// would be a false abstraction for two call sites.
-
-function normalizeFocus(focus: string | undefined): string[] {
-	return (focus ?? "")
-		.toLowerCase()
-		.split(/[^a-z0-9_.]+/)
-		.map((part) => part.trim())
-		.filter((part) => part.length >= 3)
-		.slice(0, 8);
-}
-
-function focusScore(text: string, terms: string[]): number {
-	if (terms.length === 0) return 0;
-	const haystack = text.toLowerCase();
-	return terms.reduce(
-		(score, term) => score + (haystack.includes(term) ? 6 : 0),
-		0,
-	);
 }
 
 // --- file-level fan-in/fan-out over internal "imports" edges -----------------
