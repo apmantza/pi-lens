@@ -238,6 +238,12 @@ export class OpengrepClient extends SecurityScanClient<OpengrepResult> {
 						metadata: { status: run.status },
 					});
 				}
+				const canonical = (file: string) =>
+					realpathOrResolve(path.resolve(cwd, file));
+				const incomplete = new Set(report.partial?.paths.map(canonical));
+				const covered = report.scanned
+					.map(canonical)
+					.filter((file) => !incomplete.has(file));
 				// #2154: the one opengrep site that parsed a scan of this root.
 				return {
 					success: true,
@@ -247,19 +253,17 @@ export class OpengrepClient extends SecurityScanClient<OpengrepResult> {
 					// analysed-and-found-nothing state (#2970) — but it carries no
 					// FILE-level authority, which `analyzedFiles: []` below is what
 					// says.
-					analyzed: !report.partial || report.scanned.length > 0,
+					analyzed: !report.partial || covered.length > 0,
 					// #2962: the set is ALWAYS carried, empty included. "This producer
 					// declared its coverage and it was zero files" and "this producer
 					// declares no coverage at all" are different facts; dropping the
 					// empty array collapses them into the second, and the second is
 					// what hands a zero-file scan whole-root retirement authority
 					// downstream (`runnerRetirementDecision`, tools/lens-diagnostics.ts).
-					analyzedFiles: report.scanned.map((file) =>
-						realpathOrResolve(path.resolve(cwd, file)),
-					),
+					analyzedFiles: covered,
 					...(report.partial ? { partial: true } : {}),
 					...(report.partial ? { summary: report.partial.reason } : {}),
-					...(report.partial && report.scanned.length === 0
+					...(report.partial && covered.length === 0
 						? { reason: "partial-no-paths" as const }
 						: {}),
 					// The cached pack is loaded from a path, so Opengrep prefixes its rule
@@ -339,7 +343,7 @@ function readOpengrepReport(raw: string):
 	| { verdict: "refused"; reason: string }
 	| {
 			verdict: "usable";
-			partial?: { reason: string };
+			partial?: { reason: string; paths: string[] };
 			findings: OpengrepFinding[];
 			scanned: string[];
 	  } {
@@ -355,16 +359,23 @@ function readOpengrepReport(raw: string):
 	if (!Array.isArray(report.results) && !Array.isArray(report.errors))
 		return { verdict: "refused", reason: "unparseable opengrep report" };
 	const errors = (Array.isArray(report.errors) ? report.errors : []).map(
-		(error): { level?: string; message: string } => {
+		(error): { level?: string; message: string; path?: string } => {
 			if (typeof error === "string") return { message: error };
 			if (!error || typeof error !== "object")
 				return { message: "unrecognised opengrep error entry" };
-			const entry = error as { level?: unknown; message?: unknown };
+			const entry = error as {
+				level?: unknown;
+				message?: unknown;
+				path?: unknown;
+			};
 			const level = typeof entry.level === "string" ? entry.level : undefined;
 			const message =
 				typeof entry.message === "string" ? entry.message : undefined;
 			return {
 				...(level ? { level } : {}),
+				...(typeof entry.path === "string" && entry.path
+					? { path: entry.path }
+					: {}),
 				message: message ?? level ?? "unrecognised opengrep error entry",
 			};
 		},
@@ -376,9 +387,51 @@ function readOpengrepReport(raw: string):
 				(file): file is string => typeof file === "string",
 			)
 		: [];
+	const display = (value: string) =>
+		value.replace(/[\p{Cc}\u2028\u2029]/gu, " ");
+	const byPath = new Map<string, number>();
+	const pathless = errors.filter((error) => !error.path);
+	for (const { path } of errors) {
+		if (path) byPath.set(path, (byPath.get(path) ?? 0) + 1);
+	}
+	const files = [...byPath].sort(([a], [b]) => a.localeCompare(b));
+	const message = display(
+		pathless[0]?.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "",
+	).trim();
+	const lead = `${errors.length} Opengrep ${errors.length === 1 ? "warning" : "warnings"}`;
+	let summary =
+		errors.length === 1 ? message : `${lead}${message ? `: ${message}` : ""}`;
+	if (files.length) {
+		const prefix = `${lead} across ${files.length} ${files.length === 1 ? "file" : "files"}${pathless.length ? `, ${pathless.length} without a path` : ""}: `;
+		const tail = message ? `; ${message.slice(0, 40)}` : "";
+		const detail: string[] = [];
+		const omitted = (shown: number) =>
+			shown < files.length ? `+${files.length - shown} more` : "";
+		const render = (items: string[]) =>
+			prefix +
+			[...items, omitted(items.length)].filter(Boolean).join(", ") +
+			tail;
+		for (const [file, count] of files.slice(0, 3)) {
+			const name = display(file);
+			const label = `${name.length > 60 ? `…${name.slice(-59)}` : name} (${count})`;
+			if (render([...detail, label]).length > LEDGER_FIELD_MAX) break;
+			detail.push(label);
+		}
+		summary = render(detail);
+	}
 	return {
 		verdict: "usable",
-		...(errors[0] ? { partial: { reason: errors[0].message } } : {}),
+		...(errors.length
+			? {
+					partial: {
+						paths: [...byPath.keys()],
+						reason: (summary || "Opengrep reported a warning").slice(
+							0,
+							LEDGER_FIELD_MAX,
+						),
+					},
+				}
+			: {}),
 		findings: parseOpengrepReport(parsed),
 		scanned,
 	};

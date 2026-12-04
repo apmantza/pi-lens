@@ -100,6 +100,74 @@ describe("opengrep report outcomes (#2943)", () => {
 			expected: usable(true),
 		},
 		{
+			name: "multiple partial parse errors keep findings and list affected files",
+			exitCode: 0,
+			report: report([
+				{
+					level: "warn",
+					type: ["PartialParsing", []],
+					path: "scripts/a.sh",
+					message: "large source snippet\n".repeat(500),
+				},
+				{
+					level: "warn",
+					type: ["PartialParsing", []],
+					path: "scripts/a.sh",
+					message: "another issue",
+				},
+				{
+					level: "warn",
+					type: ["PartialParsing", []],
+					path: "scripts/b.sh",
+					message: "syntax issue",
+				},
+			]),
+			expected: usable(
+				true,
+				"3 Opengrep warnings across 2 files: scripts/a.sh (2), scripts/b.sh (1)",
+			),
+		},
+		{
+			name: "partial file findings survive without file retirement authority",
+			exitCode: 0,
+			report: JSON.stringify({
+				results: [finding],
+				errors: [{ level: "warn", path: "src/a.js", message: "syntax" }],
+				paths: { scanned: ["src/a.js"] },
+			}),
+			expected: {
+				...usable(true, "1 Opengrep warning across 1 file: src/a.js (1)"),
+				coverageCount: 0,
+				reason: "partial-no-paths",
+			},
+		},
+		{
+			name: "mixed path and scan-wide warnings stay distinct",
+			exitCode: 0,
+			report: report([
+				{ level: "warn", path: "scripts/a\u2028.sh", message: "syntax" },
+				{ level: "warn", message: "memory pressure\rmore details" },
+			]),
+			expected: usable(
+				true,
+				"2 Opengrep warnings across 1 file, 1 without a path: scripts/a .sh (1); memory pressure",
+			),
+		},
+		{
+			name: "long warning paths keep the omitted file count",
+			exitCode: 0,
+			report: report(
+				["a", "b", "c", "d"].map((c) => ({
+					level: "warn",
+					path: `${c.repeat(80)}.js`,
+				})),
+			),
+			expected: usable(
+				true,
+				`4 Opengrep warnings across 4 files: …${"a".repeat(56)}.js (1), …${"b".repeat(56)}.js (1), +2 more`,
+			),
+		},
+		{
 			name: "warn Out-of-memory",
 			exitCode: 0,
 			report: report([
