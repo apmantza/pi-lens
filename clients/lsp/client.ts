@@ -1238,6 +1238,18 @@ export interface LSPClientState {
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
 	readonly pullFailureHistory: LSPPullFailure[];
 	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
+	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
+	 *  push phase) currently pending on this client. A wait registers its handle
+	 *  when it arms and removes it in its own `finish` on every settle path, so
+	 *  the set only ever holds LIVE waits. `disposeClientConnection` — the one
+	 *  convergence point every permanent-death path (crash, kill, teardown)
+	 *  funnels through — settles each of them `"cancelled"` at once: after
+	 *  `removeAllListeners()` a pending wait has no exit left but its own
+	 *  (clamped, up to 24.8-day) deadline, whose referenced timer kept a
+	 *  one-shot process alive and hung the touch's awaiters for the budget.
+	 *  Plain Set, same hot-path exemption as `diagnosticPublicationCounts`:
+	 *  it is written at wait-arm/settle time only, never on the receive path. */
+	readonly pendingPushWaits: Set<() => void>;
 	/** Receive sequence and didOpen epoch used only for bounded TypeScript
 	 * diagnostic-publication telemetry. Plain Maps keyed by the already
 	 * normalized document path: every access site passes `normalizedPath`, and
@@ -1759,6 +1771,18 @@ function isClientAlive(state: LSPClientState): boolean {
 	);
 }
 
+/** #5895 r7: settle every pending push wait this client still holds. Called
+ *  from `disposeClientConnection` — the ONE place every permanent-death path
+ *  (connection error/close, process exit, teardown's finally) converges, per
+ *  its own comment — so a crash with no shutdown call settles the waits too.
+ *  A settled wait removed its handle in `finish`, so a repeat call is a no-op;
+ *  a Set tolerates its own visited entries being deleted mid-iteration, and
+ *  each cancel finishes only its own wait. */
+function cancelPendingPushWaits(state: LSPClientState): void {
+	if (state.pendingPushWaits.size === 0) return;
+	for (const cancel of state.pendingPushWaits) cancel();
+}
+
 function disposeClientConnection(state: LSPClientState): void {
 	if (state.connectionDisposed) return;
 	state.connectionDisposed = true;
@@ -1774,6 +1798,11 @@ function disposeClientConnection(state: LSPClientState): void {
 	} catch {
 		// ignore
 	}
+	// #5895 r7: a wait left pending here has no exit left but its own clamped
+	// deadline — the listeners below it are about to go — so it settles
+	// "cancelled" now, at once, instead of holding the touch's awaiters (and a
+	// referenced timer) for up to the whole 24.8-day budget.
+	cancelPendingPushWaits(state);
 	// #5487: a pull gated on quiescence must not wait out its budget on a dead
 	// server; it re-reads `isClientAlive` on this event.
 	state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
@@ -5427,6 +5456,7 @@ export async function clientWaitForDiagnostics(
 				state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 				clearTimeout(timeout);
 				cancelSignal?.removeEventListener("abort", onAborted);
+				state.pendingPushWaits.delete(shutdownCancel);
 				resolve(outcome);
 			};
 
@@ -5439,6 +5469,16 @@ export async function clientWaitForDiagnostics(
 			const onAborted = (): void => {
 				finish("cancelled");
 			};
+
+			// #5895 r7: the shutdown/kill/crash teardown reaches this wait through
+			// `disposeClientConnection`'s `pendingPushWaits` walk (state-table row
+			// 5). Same cancel shape as the race signal above: the deadline, the
+			// debounce and both listeners clear, the wait settles "cancelled" —
+			// never a timeout, no budget-exhaustion record.
+			const shutdownCancel = (): void => {
+				finish("cancelled");
+			};
+			state.pendingPushWaits.add(shutdownCancel);
 
 			const onDiagnostics = (fp: string) => {
 				if (normalizeMapKey(fp) !== normalizedPath) return;
@@ -7883,6 +7923,7 @@ export async function createLSPClient(options: {
 		documentPullDiagnosticTimestamps: new Map(),
 		pullFailureHistory: [],
 		pendingDiagnostics: new Map(),
+		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,
