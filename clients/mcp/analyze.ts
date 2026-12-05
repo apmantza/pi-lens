@@ -21,6 +21,7 @@ import {
 	dispatchLintWithResult,
 } from "../dispatch/integration.js";
 import { emitBounded } from "../bounded-telemetry.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { FactStore } from "../dispatch/fact-store.js";
 import {
 	type CoverageVerdict,
@@ -84,20 +85,16 @@ interface WarmWordIndexEntry {
 
 const warmWordIndexes = new PathKeyedMap<WarmWordIndexEntry>(normalizeMapKey);
 
-function positiveEnv(name: string, fallback: number): number {
-	const parsed = Number.parseInt(process.env[name] ?? "", 10);
-	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 function idleEvictMs(): number {
-	return positiveEnv(
+	return positiveIntEnv(
 		"PI_LENS_WORD_INDEX_IDLE_EVICT_MS",
 		DEFAULT_WORD_INDEX_IDLE_EVICT_MS,
+		MAX_TIMER_DELAY_MS,
 	);
 }
 
 function maxWarmRoots(): number {
-	return positiveEnv(
+	return positiveIntEnv(
 		"PI_LENS_WORD_INDEX_MAX_WARM_ROOTS",
 		DEFAULT_WORD_INDEX_MAX_WARM_ROOTS,
 	);

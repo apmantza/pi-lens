@@ -219,6 +219,7 @@ import {
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import { bounded } from "./deadline-utils.js";
+import { timerDelay } from "./env-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 
 import {
@@ -924,9 +925,14 @@ function getShortenedLspIdleResetMs(): number {
  *  exported so tests assert against the REAL computed value instead of a
  *  hand-derived literal that can silently drift from this function. */
 export function getEffectiveLspIdleResetMs(): number {
-	return isSubagentSession() || shouldShortenLspIdleTimeout()
-		? getShortenedLspIdleResetMs()
-		: getBaseLspIdleResetMs();
+	// Capped at the timer ceiling: the delay is the sweep's wall clock plus a
+	// margin, so even a clamped wall clock sums past it, and Node arms a longer
+	// delay as 1 ms (#4907).
+	return timerDelay(
+		isSubagentSession() || shouldShortenLspIdleTimeout()
+			? getShortenedLspIdleResetMs()
+			: getBaseLspIdleResetMs(),
+	);
 }
 
 export function cancelLSPIdleReset(): void {

@@ -28,6 +28,7 @@ import {
 } from "./degradation-ledger.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { withDeadline } from "./deadline-utils.js";
+import { positiveIntEnv } from "./env-utils.js";
 import { loadWebTreeSitter } from "./deps/web-tree-sitter.js";
 import { transientRetryDelayMs } from "./dispatch/runners/utils/availability-policy.js";
 import { getProjectIgnoreMatcher, isExcludedDirName } from "./file-utils.js";
@@ -677,23 +678,17 @@ export class TreeSitterClient {
 	/** Raw and batch cache keys represented by each bounded entry (#3834). */
 	private queryBatchInputs = new Map<string, Set<string>>();
 	private queryCacheCap(): number {
-		const value = Number.parseInt(
-			process.env.PI_LENS_TREE_SITTER_QUERY_CACHE_CAP ?? "",
-			10,
+		return positiveIntEnv(
+			"PI_LENS_TREE_SITTER_QUERY_CACHE_CAP",
+			TreeSitterClient.QUERY_CACHE_MAX_ENTRIES,
 		);
-		return Number.isSafeInteger(value) && value > 0
-			? value
-			: TreeSitterClient.QUERY_CACHE_MAX_ENTRIES;
 	}
 
 	private queryBatchCacheCap(): number {
-		const value = Number.parseInt(
-			process.env.PI_LENS_TREE_SITTER_QUERY_BATCH_CACHE_CAP ?? "",
-			10,
+		return positiveIntEnv(
+			"PI_LENS_TREE_SITTER_QUERY_BATCH_CACHE_CAP",
+			TreeSitterClient.QUERY_BATCH_CACHE_MAX_ENTRIES,
 		);
-		return Number.isSafeInteger(value) && value > 0
-			? value
-			: TreeSitterClient.QUERY_BATCH_CACHE_MAX_ENTRIES;
 	}
 
 	// biome-ignore lint/suspicious/noExplicitAny: compiled query objects

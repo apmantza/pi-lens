@@ -53,7 +53,7 @@ import { sampleProcessTreeCpuPercent } from "../resource-sampler.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 import { bounded, untilAborted, withDeadline } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
-import { nonNegativeIntEnv } from "../env-utils.js";
+import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { abortDeferredLspWork } from "../deferred-lsp-work.js";
@@ -335,8 +335,10 @@ const NOTIFY_BACKPRESSURE_BROKEN_AFTER = 3;
 // getClientForFile as maxWaitMs 0, its no-timeout branch, so a server that never
 // initializes would block the navigation call without a bound. runtime-tool-call.ts
 // reads the same knob with the same `|| 1500`.
-export const NAV_CLIENT_WAIT_TIMEOUT_MS =
-	nonNegativeIntEnv("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", 1500) || 1500;
+export const NAV_CLIENT_WAIT_TIMEOUT_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", 1500) || 1500,
+	MAX_TIMER_DELAY_MS,
+);
 /**
  * #4532 gap 9: the touch debounce's ONLY remaining job is to switch the skip
  * off (`0` disables it). It no longer bounds how long an entry stays useful,
@@ -369,12 +371,16 @@ const SCOPED_DEPENDENCY_TOUCH_MAX = 32;
 // the budget as already expired and settles without ever really attempting
 // the notify — a negative override would silently disable rename propagation
 // instead of merely shortening its budget.
-const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
-	50,
-	Number.parseInt(
-		process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
-		10,
-	) || 1500,
+// #4907: capped at the timer ceiling, which Node arms any longer delay as 1 ms.
+const RENAME_NOTIFY_TIMEOUT_MS = Math.min(
+	MAX_TIMER_DELAY_MS,
+	Math.max(
+		50,
+		Number.parseInt(
+			process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
+			10,
+		) || 1500,
+	),
 );
 
 // #1621: bound a single rename-propagation notify call and classify how it
@@ -452,7 +458,9 @@ function warmupTimeoutMs(): number {
 		process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS ?? "",
 		10,
 	);
-	return Number.isFinite(raw) && raw > 0 ? raw : 20_000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 20_000;
 }
 
 // #744: short pause between the first warm-up round trip and the single retry
@@ -467,7 +475,9 @@ function warmupRetryBackoffMs(): number {
 		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS ?? "",
 		10,
 	);
-	return Number.isFinite(raw) && raw >= 0 ? raw : 500;
+	return Number.isFinite(raw) && raw >= 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 500;
 }
 
 /**
@@ -481,7 +491,7 @@ function readEnvDiagnosticsWaitMs(): number | undefined {
 	if (raw === undefined) return undefined;
 	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-	return parsed;
+	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
 
 /**
@@ -497,7 +507,7 @@ function readTsserverSyncGraceMs(): number {
 	if (raw === undefined) return 300;
 	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed < 0) return 300;
-	return parsed;
+	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
@@ -505,15 +515,15 @@ export const DIAGNOSTICS_SEMANTIC_SETTLE_THRESHOLD_MS = nonNegativeIntEnv(
 	"PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_THRESHOLD_MS",
 	250,
 );
-export const DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS = nonNegativeIntEnv(
-	"PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS",
-	400,
+export const DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS", 400),
+	MAX_TIMER_DELAY_MS,
 );
 // Once the fastest client has diagnostics, remaining clients get this window before
 // we proceed with whatever results are ready. 0 disables early-unblock.
-export const EARLY_UNBLOCK_GRACE_MS = nonNegativeIntEnv(
-	"PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS",
-	400,
+export const EARLY_UNBLOCK_GRACE_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS", 400),
+	MAX_TIMER_DELAY_MS,
 );
 
 type OutstandingAuxNotifyWrite = {
@@ -1092,7 +1102,9 @@ const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set([
 // "no fresh diagnostics" instead of hanging the edit, for ALL callers.
 function notifyWriteBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 2000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 2000;
 }
 
 // #2239: the SAME effective per-server wait floor `getClientForFile` uses to
@@ -1136,7 +1148,9 @@ const NOTIFY_WEDGED_CAP_MS = 60_000;
 
 function notifyWedgedCapMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : NOTIFY_WEDGED_CAP_MS;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: NOTIFY_WEDGED_CAP_MS;
 }
 
 // #2358: how long the CPU-liveness discriminator watches the server between
@@ -1183,7 +1197,9 @@ export type NotifyStallDemotionReason =
 // yet bounded so a hung server still falls back to the per-file path.
 function workspacePullBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PULL_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 30_000;
 }
 
 // Hard cap on the workspace-diagnostics walk. Even though this is an explicit,
@@ -1305,7 +1321,7 @@ export class LSPService {
 	 */
 	private readonly firstContactWaits = new Map<
 		string,
-		Promise<"answered" | "silent" | "errored">
+		Promise<"answered" | "silent" | "errored" | "unmeasured">
 	>();
 	/** Session-scoped adaptive demotion for budget-hitting auxiliaries. */
 	private readonly auxWaitPressureStreak = new Map<string, number>();
@@ -5636,6 +5652,19 @@ export class LSPService {
 				// no silent-clean gate to restore it. An auxiliary is left out: its
 				// lapse is a named coverage gap (#1549), never the touch's timeout.
 				const expiredWaitServerIds = new Set<string>();
+				// #5895 r9: the primaries among them whose wait ended without a
+				// lapse: the client died ("client-died"), or (r10) a shared
+				// first-contact probe ended unmeasured. Unanswered like a lapse,
+				// silent-on-clean included (a dead server's silence answers nothing),
+				// but nothing timed out: they write no timeout record. A death has its
+				// own (`lsp_server_unexpected_exit`, the #1969 close entry, or the
+				// `lsp_client_shutdown` row of a teardown we asked for).
+				const unlapsedWaitServerIds = new Set<string>();
+				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
+				// probe ended without measuring the server's silence (a death, a
+				// race loser's cancel, a caller abort, or a value the probe does not
+				// know). Neither latch path may read that as "no diagnostics".
+				const firstContactUnmeasuredServerIds = new Set<string>();
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
@@ -5668,6 +5697,36 @@ export class LSPService {
 							)
 						: perServerDeclaredTimeouts[entryIndex];
 				});
+				// #5895 r6: when the #707 sync racer can win this touch's race, its
+				// signal cancels the losing push wait. Before the ceiling clamp an
+				// over-ceiling wait budget armed as 1 ms and died at once; clamped, an
+				// uncleared loser holds a referenced deadline timer (and its listeners)
+				// for up to 24.8 days. When the sync confirm fails the racer parks and
+				// the push wait decides on its own budget — the signal is never armed
+				// there, and it is aborted only once the race has settled, so an
+				// already-settled wait takes it as a no-op. The race is exclusive to
+				// the single-server primary-scope touch (`tsserverSyncEligible`'s
+				// gate), so every entry the lambda maps here IS the raced primary.
+				const syncRaceCancel = tsserverSyncEligible
+					? new AbortController()
+					: undefined;
+				const syncRaceSignalOptions = syncRaceCancel && {
+					cancelSignal: syncRaceCancel.signal,
+				};
+				// R8's aux-grace race has the same loser shape (#5895 r6): an aux cut
+				// off at the grace keeps its own clamped deadline timer armed. Each
+				// auxiliary gets its own cancel handle, aborted only when the grace
+				// decides cut_off (a settled wait takes it as a no-op).
+				const auxRaceCancels = hasTouchAuxiliaries
+					? new Map<number, AbortController>()
+					: undefined;
+				if (auxRaceCancels) {
+					for (let auxIndex = 0; auxIndex < spawned.length; auxIndex++) {
+						if (isAuxiliary(spawned[auxIndex]!.info)) {
+							auxRaceCancels.set(auxIndex, new AbortController());
+						}
+					}
+				}
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						hasTouchAuxiliaries &&
@@ -5701,6 +5760,12 @@ export class LSPService {
 					// honest (`cut_off` means our grace won, `silent` means the server's own
 					// budget lapsed with nothing published).
 					const baseline = diagnosticBaselines.get(entry.client);
+					const waitCancelSignal =
+						syncRaceSignalOptions?.cancelSignal ??
+						auxRaceCancels?.get(entryIndex)?.signal;
+					const waitCancelOptions = waitCancelSignal && {
+						cancelSignal: waitCancelSignal,
+					};
 					const pullOnly =
 						classifyServerWaitTier(
 							entry.client.serverId,
@@ -5729,24 +5794,47 @@ export class LSPService {
 									minVersion: baseline,
 									...(pullOnly && { pullOnly: true }),
 									...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
+									...waitCancelOptions,
 								})
 							: pullOnly
 								? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 										pullOnly: true,
 										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
+										...waitCancelOptions,
 									})
 								: isWarmupTouch
 									? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 											pullSettleSource: "pull-warmup",
+											...waitCancelOptions,
 										})
-									: entry.client.waitForDiagnostics(filePath, serverTimeout)
+									: waitCancelOptions
+										? entry.client.waitForDiagnostics(
+												filePath,
+												serverTimeout,
+												waitCancelOptions,
+											)
+										: // No signal: the historical two-argument call shape.
+											entry.client.waitForDiagnostics(filePath, serverTimeout)
 						).then((outcome) => {
+							// #5895 r9: fail closed. Only an answer and a race loser's
+							// "cancelled" (another answer won) skip the mark; a void from a
+							// client that reports no outcome keeps the elapsed-time verdict
+							// below. "client-died" and any value not listed here read as
+							// unanswered; only a lapse can be a silent-on-clean answer.
+							const unanswered =
+								outcome !== undefined &&
+								outcome !== "answered" &&
+								outcome !== "cancelled";
 							if (
-								outcome === "deadline-expired" &&
+								unanswered &&
 								!isAuxiliary(entry.info) &&
-								!isSilentOnCleanServer(entry)
+								(outcome !== "deadline-expired" ||
+									!isSilentOnCleanServer(entry))
 							) {
 								expiredWaitServerIds.add(entry.info.id);
+								if (outcome === "client-died") {
+									unlapsedWaitServerIds.add(entry.info.id);
+								}
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
 								const block = entry.client.readinessBlock?.();
@@ -5768,8 +5856,19 @@ export class LSPService {
 
 					let shared = this.firstContactWaits.get(entry.info.id);
 					if (!shared) {
+						// #5895 r10 (CodeRabbit AKf0K): fail closed. Only an answer or a
+						// lapse measured the server's first-contact silence (a void from
+						// a client that reports no outcome keeps the evidence read). Any
+						// other end measured nothing: read as "completed", a death before
+						// the first publish latched the server unsupported, which took it
+						// out of the verdict and let an empty merge erase its findings.
 						const probe = waitForDiagnostics().then(
-							() => "completed" as const,
+							(outcome) =>
+								outcome === undefined ||
+								outcome === "answered" ||
+								outcome === "deadline-expired"
+									? ("completed" as const)
+									: ("unmeasured" as const),
 							() => "errored" as const,
 						);
 						// The shutdown race sits INSIDE the deadline, so a shutdown
@@ -5787,6 +5886,7 @@ export class LSPService {
 								if (outcome === "errored" || outcome === "shutdown") {
 									return "errored" as const;
 								}
+								if (outcome === "unmeasured") return outcome;
 								if (answeredForThisTouch(entry)) return "answered" as const;
 								this.latchDiagnosticsUnsupported(entry.info.id);
 								return "silent" as const;
@@ -5811,6 +5911,14 @@ export class LSPService {
 							firstContactCutOffServerIds.add(entry.info.id);
 						} else if (outcome === "errored") {
 							firstContactErroredServerIds.add(entry.info.id);
+						} else if (outcome === "unmeasured") {
+							firstContactUnmeasuredServerIds.add(entry.info.id);
+							// Every touch sharing the probe reads it as the touch that
+							// started it does: unanswered, and no timeout to record.
+							if (!isAuxiliary(entry.info)) {
+								expiredWaitServerIds.add(entry.info.id);
+								unlapsedWaitServerIds.add(entry.info.id);
+							}
 						}
 						return undefined;
 					});
@@ -5844,6 +5952,8 @@ export class LSPService {
 													spawned[i].client.root ?? filePath,
 												),
 												root: spawned[i].client.root ?? filePath,
+												// #5895 r6: the grace-cut cancel for this aux's loser wait.
+												cancel: auxRaceCancels?.get(i),
 											}
 										: null,
 								)
@@ -5857,6 +5967,7 @@ export class LSPService {
 										client: (typeof spawned)[number]["client"];
 										baseline: number | undefined;
 										budgetMs: number;
+										cancel: AbortController | undefined;
 										demoted: boolean;
 									} => x !== null,
 								);
@@ -5911,6 +6022,10 @@ export class LSPService {
 											timeout,
 										]);
 										if (timer) clearTimeout(timer);
+										// #5895 r6: when the grace cut this aux off, its own wait is
+										// the race's loser — cancelled like the #707 sync loser. A
+										// settled wait takes the abort as a no-op.
+										if (!raced) aux.cancel?.abort();
 										// #1458 S1: `waitForDiagnostics` RESOLVES on its own timeout
 										// (client.ts) — it never rejects, and a silent scanner that
 										// published nothing looks identical, promise-wise, to one
@@ -6116,12 +6231,18 @@ export class LSPService {
 					// (push already answered, sync unavailable/failed, push won while
 					// in flight) so the race is then decided by the push wait's own
 					// budget — exactly today's behavior.
+					// Cleared once the race settles: when the push wins inside the
+					// grace, the timer would otherwise hold this closure (and the
+					// clients it reads) for the whole grace, up to 24.8 days at the
+					// ceiling (#4907). The racer then never resumes, which is what it
+					// would have decided anyway (push already answered).
+					let graceTimer: ReturnType<typeof setTimeout> | undefined;
 					const syncRacer = (async (): Promise<
 						import("./client.js").LSPDiagnostic[]
 					> => {
 						await new Promise<void>((resolve) => {
-							const timer = setTimeout(resolve, graceMs);
-							timer.unref?.();
+							graceTimer = setTimeout(resolve, graceMs);
+							graceTimer.unref?.();
 						});
 						// Push already answered (settled, or published diagnostics that
 						// its wait is about to settle on) — nothing to confirm, no sync
@@ -6151,12 +6272,23 @@ export class LSPService {
 							return new Promise<never>(() => {});
 						}
 					})();
-					const raceOutcome = await Promise.race([
-						pushWait.then((): undefined => undefined),
-						syncRacer,
-					]);
-					if (raceOutcome !== undefined) {
-						tsserverSyncConfirmed = raceOutcome;
+					try {
+						const raceOutcome = await Promise.race([
+							pushWait.then((): undefined => undefined),
+							syncRacer,
+						]);
+						if (raceOutcome !== undefined) {
+							tsserverSyncConfirmed = raceOutcome;
+						}
+					} finally {
+						clearTimeout(graceTimer);
+						// #5895 r6: the loser wait is cancelled here, not on the sync-win
+						// branch, because every other race outcome already settled it:
+						// a push win IS the push wait settling, and a failed sync parks
+						// the racer on a never-resolving promise so the race only ends
+						// when the push wait ends. The wait's own listener removal makes
+						// the abort a no-op on a settled wait.
+						syncRaceCancel?.abort();
 					}
 				} else {
 					await pushWait;
@@ -6170,6 +6302,7 @@ export class LSPService {
 							!this.state.diagnosticsUnsupported.has(entry.info.id) &&
 							!firstContactCutOffServerIds.has(entry.info.id) &&
 							!firstContactErroredServerIds.has(entry.info.id) &&
+							!firstContactUnmeasuredServerIds.has(entry.info.id) &&
 							entry.client.getWorkspaceDiagnosticsSupport().mode !== "pull",
 					)
 					.map((entry) => entry.info.id);
@@ -6327,6 +6460,14 @@ export class LSPService {
 					firstContactErroredServerIds.size > 0 ||
 					expiredWaitServerIds.size > 0
 				) {
+					// #5895 r9: something lapsed besides a dead client's wait. Only
+					// then are the timeout records below true.
+					const lapsed =
+						waitedMs + 20 >= timeoutMs ||
+						firstContactErroredServerIds.size > 0 ||
+						[...expiredWaitServerIds].some(
+							(serverId) => !unlapsedWaitServerIds.has(serverId),
+						);
 					// Within ~20 ms of the configured budget we treat it as a timeout;
 					// the LSP didn't beat the cap. Diagnostics that arrive late still
 					// land in the client's cache and surface on the next edit.
@@ -6391,9 +6532,11 @@ export class LSPService {
 					// #5097: a wait the caller's Esc ended is no budget that lapsed. The
 					// verdict above stays what it is (no answer, so inconclusive), and
 					// the budget rows below are for lapses only: written for an abort
-					// they would charge the server a timeout it never had.
-					if (getAmbientAbortSignal()?.aborted !== true) {
+					// they would charge the server a timeout it never had. #5895 r9: the
+					// same holds for a wait its client's death ended.
+					if (getAmbientAbortSignal()?.aborted !== true && lapsed) {
 						for (const entry of unanswered) {
+							if (unlapsedWaitServerIds.has(entry.info.id)) continue;
 							incrementDegradationCount({
 								kind: "lsp-diagnostics-timeout",
 								// `info.id` is the authoritative server identity carried by
@@ -6857,6 +7000,11 @@ export class LSPService {
 			if (
 				diagnosticsTimedOut &&
 				tsserverSyncEligible &&
+				// #5895 r11 (Greptile ALH-f): after the caller's abort no new wait
+				// starts on this touch. The sync request runs on its own budget (30 s,
+				// or the clamped ceiling) with no abort signal, so an Escape bought
+				// a second wait. A death still asks: the dead client refuses at once.
+				getAmbientAbortSignal()?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
 				collected.length === 0
@@ -9487,7 +9635,9 @@ export class LSPService {
 		// returns to the loop (and its abort check). Env-tunable.
 		const perFileMs = (() => {
 			const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PER_FILE_MS);
-			return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+			return Number.isFinite(raw) && raw > 0
+				? Math.min(raw, MAX_TIMER_DELAY_MS)
+				: 15_000;
 		})();
 		const results: LSPWorkspaceDiagnosticResult[] = [];
 		let completed = 0;

@@ -25,6 +25,7 @@ import {
 	retryIntervalMs,
 } from "../../clients/installer/managed-tool-refresh.js";
 import { driftCheckIntervalMs } from "../../clients/lsp/document-drift.js";
+import { getFullScanWallClockMs } from "../../clients/lsp/workspace-sweep-hold.js";
 import {
 	_resetModuleReportConfigForTests,
 	getLspBudgetMs,
@@ -34,8 +35,17 @@ import {
 	graphCheckpointMinIntervalMs,
 	graphPersistDebounceMs,
 } from "../../clients/review-graph/builder.js";
+import {
+	_resetRunnerTimeoutFloorCacheForTests,
+	getRunnerTimeoutFloorMs,
+} from "../../clients/runtime-config.js";
 import { scheduleManagedToolRefresh } from "../../clients/runtime-session.js";
+import { getEffectiveLspIdleResetMs } from "../../clients/runtime-turn.js";
 import { wordIndexPersistDebounceMs } from "../../clients/word-index.js";
+import type { LSPClientState } from "../../clients/lsp/client.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
+import { waitFor } from "./interleaving-kit.js";
+import { createMockState } from "./lsp/mock-client-state.js";
 
 const saved = new Map<string, string | undefined>();
 
@@ -164,6 +174,22 @@ describe("#5419 numeric knobs read blank as unset and 0 as a value", () => {
 	});
 });
 
+// #4907: `refreshTimeoutMs` is the managed-tool refresh spawn's timer budget, and
+// Node arms a delay above 2^31-1 ms (24.8 days) as 1 ms, so a 30-day
+// `PI_LENS_INSTALL_TIMEOUT_MS` killed every refresh the moment it started. The
+// parse above is unchanged (zero stays a value); only the delay is clamped.
+describe("#4907 the refresh timeout is a timer budget and stops at Node's ceiling", () => {
+	it.each([
+		["thirty days", "2592000000", 2_147_483_647],
+		["the ceiling itself", "2147483647", 2_147_483_647],
+		["an hour", "3600000", 3_600_000],
+		["zero, still a value", "0", 0],
+	])("reads %s as the contract says", (_label, raw, expected) => {
+		setKnob("PI_LENS_INSTALL_TIMEOUT_MS", raw);
+		expect(refreshTimeoutMs()).toBe(expected);
+	});
+});
+
 describe("#5419 the touch, settle and early-unblock constants read the same contract", () => {
 	// Module-load constants: each row re-imports the built module under the
 	// row's environment. The five knobs share the row's raw value.
@@ -255,3 +281,449 @@ describe("#5419 the tool-refresh delay reads the same contract", () => {
 		},
 	);
 });
+
+/**
+ * #4907 round 2: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so
+ * a knob that an operator sets to "30 days" fired at once wherever its value
+ * reached a timer. Each reader below keeps the parse the cells above pin; only
+ * the delay it hands a timer stops at the ceiling.
+ */
+const THIRTY_DAYS = "2592000000";
+const TIMER_CEILING = 2_147_483_647;
+
+describe("#4907 a wait knob set to thirty days stops at Node's timer ceiling", () => {
+	it("PI_LENS_TOOL_REFRESH_DELAY_MS arms the refresh timer at the ceiling", () => {
+		setKnob("PI_LENS_TOOL_REFRESH_DELAY_MS", THIRTY_DAYS);
+		const setTimeoutSpy = vi
+			.spyOn(globalThis, "setTimeout")
+			.mockImplementation((() => ({
+				unref: () => undefined,
+			})) as unknown as typeof setTimeout);
+		scheduleManagedToolRefresh(() => undefined, false);
+		expect(setTimeoutSpy.mock.calls.at(-1)?.[1]).toBe(TIMER_CEILING);
+	});
+
+	it("the LSP wait constants stop at the ceiling", async () => {
+		setKnob("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS", THIRTY_DAYS);
+		vi.resetModules();
+		const lsp =
+			(await import("../../clients/lsp/index.js")) as unknown as Record<
+				string,
+				number
+			>;
+		expect(lsp.NAV_CLIENT_WAIT_TIMEOUT_MS).toBe(TIMER_CEILING);
+		expect(lsp.DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS).toBe(TIMER_CEILING);
+		expect(lsp.EARLY_UNBLOCK_GRACE_MS).toBe(TIMER_CEILING);
+	});
+
+	it("the tool-call touch budgets stop at the ceiling", async () => {
+		setKnob("PI_LENS_TOOLCALL_NAV_TOUCH_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_TOOLCALL_TOUCH_MS", THIRTY_DAYS);
+		vi.resetModules();
+		const toolCall =
+			(await import("../../clients/runtime-tool-call.js")) as unknown as Record<
+				string,
+				number
+			>;
+		expect(toolCall.LSP_TOOLCALL_NAV_TOUCH_BUDGET_MS).toBe(TIMER_CEILING);
+		expect(toolCall.LSP_TOOLCALL_TOUCH_BUDGET_MS).toBe(TIMER_CEILING);
+	});
+
+	it("the module-report LSP budget stops at the ceiling", () => {
+		setKnob("PI_LENS_MODULE_REPORT_LSP_BUDGET_MS", THIRTY_DAYS);
+		_resetModuleReportConfigForTests();
+		expect(getLspBudgetMs()).toBe(TIMER_CEILING);
+		_resetModuleReportConfigForTests();
+	});
+
+	it("the runner timeout floor stops at the ceiling", () => {
+		setKnob("PI_LENS_RUNNER_TIMEOUT_FLOOR_MS", THIRTY_DAYS);
+		_resetRunnerTimeoutFloorCacheForTests();
+		expect(getRunnerTimeoutFloorMs()).toBe(TIMER_CEILING);
+		_resetRunnerTimeoutFloorCacheForTests();
+	});
+
+	it("the full-scan wall clock and the idle reset it floors stop at the ceiling", () => {
+		setKnob("PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS", THIRTY_DAYS);
+		// The idle-reset delay is the sweep's wall clock plus a safety margin, so
+		// a clamped wall clock alone still sums past the ceiling.
+		expect(getFullScanWallClockMs()).toBe(TIMER_CEILING);
+		expect(getEffectiveLspIdleResetMs()).toBe(TIMER_CEILING);
+	});
+});
+
+/**
+ * #4907 round 2: the LSP client's ten wait budgets (`clients/lsp/client.ts`) were
+ * read by a hand copy of the positive-integer parse with no ceiling (AGENTS.md
+ * shape 83: a rule re-derived beside its owner). They now read through
+ * `positiveIntEnv`.
+ *
+ * Only `INITIALIZE_TIMEOUT_MS` is exported, and exporting the other nine would
+ * add a name every `vi.mock("client.js")` factory omits (29 rows of the
+ * vi-mock export baseline). So the first table reads that one budget through a
+ * fresh import, as the old copy's contract written out by hand: unset, blank,
+ * zero, negative and non-numeric are the default; a leading integer is read as
+ * written; a value past a safe integer is still a value (the old copy accepted
+ * it) and now stops at the ceiling with every other large one; a digit string
+ * so long that it parses to Infinity is the default. The other nine are read
+ * through the exported caller that arms each one, so a reader that drops the
+ * ceiling reds on the delay it arms.
+ */
+describe("#4907 the LSP client's wait budgets read the positive-integer contract with the ceiling", () => {
+	const ROWS: ReadonlyArray<
+		readonly [
+			label: string,
+			raw: string | undefined,
+			expected: number | "default",
+		]
+	> = [
+		["unset", undefined, "default"],
+		["blank", "", "default"],
+		["whitespace", "   ", "default"],
+		["zero", "0", "default"],
+		["negative", "-1", "default"],
+		["non-numeric", "abc", "default"],
+		["a fraction", "1.5", 1],
+		["a leading integer", "12ms", 12],
+		["seven", "7", 7],
+		["thirty days", THIRTY_DAYS, TIMER_CEILING],
+		["the ceiling itself", "2147483647", TIMER_CEILING],
+		["a value past a safe integer", "99999999999999999999", TIMER_CEILING],
+		[
+			"a negative value past a safe integer",
+			"-99999999999999999999",
+			"default",
+		],
+		["a digit string that parses to Infinity", "9".repeat(400), "default"],
+	];
+
+	it.each(ROWS)(
+		"PI_LENS_LSP_INIT_TIMEOUT_MS reads %s as the contract says",
+		async (_label, raw, expected) => {
+			setKnob("PI_LENS_LSP_INIT_TIMEOUT_MS", raw);
+			vi.resetModules();
+			const client = await import("../../clients/lsp/client.js");
+			expect(client.INITIALIZE_TIMEOUT_MS).toBe(
+				expected === "default" ? 15_000 : expected,
+			);
+		},
+	);
+
+	// Recurrence: AGENTS.md shape 83 and #4907 round 3. The ten budgets were
+	// read by a local `positiveIntFromEnv` with no ceiling, and round 2 proved
+	// the nine unexported ones by a source census a quoted call could satisfy.
+	// Each one is the default argument, or the bare delay, of an exported
+	// caller, so the proof is that caller's real arm: a reader that drops the
+	// ceiling arms 2592000000, which Node fires after 1 ms. The liveness ping's
+	// only exported caller is `createLSPClient`; its row is in
+	// `tests/clients/lsp/liveness-probe-capability-gate.test.ts`, which already
+	// runs a real server.
+	it.each(CLIENT_WAITS)(
+		"%s arms its exported caller's timer at the ceiling",
+		async (knob, drive) => {
+			setKnob(knob, THIRTY_DAYS);
+			vi.resetModules();
+			const client = await import("../../clients/lsp/client.js");
+			const delays = await armedDelays((armedPast) => drive(client, armedPast));
+			expect(delays).toContain(TIMER_CEILING);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
+		},
+	);
+
+	// Recurrence: #4907 round 3 (Greptile tP5N). With the pull budget and the
+	// caller's wait both at the ceiling, a server with named sources raced its
+	// fan-out against `budget + 25` ms, which Node fires after 1 ms: the race
+	// read "unavailable" while every request was still running, and a server
+	// with a pull-retry budget sent a second fan-out on top of the first.
+	it("a named-source pull race at the ceiling keeps waiting for its requests", async () => {
+		setKnob("PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS", THIRTY_DAYS);
+		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "1");
+		vi.resetModules();
+		const client = await import("../../clients/lsp/client.js");
+		const { spawnAbortScope } = await import("../../clients/safe-spawn.js");
+		// An unknown server id takes the default strategy: a 250 ms retry budget.
+		const state = pullClientState("fake-unknown");
+		await registerTwoPullSources(client, state);
+		// Every pull stays open until the test ends; the race alone can end it.
+		const held: Array<(answer: unknown) => void> = [];
+		const sendRequest = vi.fn(
+			(_method: string, _params: unknown) =>
+				new Promise<unknown>((resolve) => {
+					held.push(resolve);
+				}),
+		);
+		state.connection.sendRequest =
+			sendRequest as unknown as typeof state.connection.sendRequest;
+		const abort = new AbortController();
+		let settledWait: Promise<unknown> | undefined;
+		// Real timers. The deadline arm is the ceiling itself and the retry
+		// interval is 1 ms, so the fan-out needs no clock advance, and a spy
+		// created while fake timers are active saves the fake as its "original" —
+		// a later `vi.restoreAllMocks()` re-applied it over the real timer after
+		// the clock was gone, and every timer the rows below armed through the
+		// stale global never fired (the two clientShutdown rows hung on the kill
+		// escalation's 1500 ms timer). The recorded delays are the same
+		// observable either way: what production asked the clock to arm.
+		const pulls = () =>
+			sendRequest.mock.calls.filter(
+				([method]) => method === "textDocument/diagnostic",
+			);
+		let delays: number[];
+		try {
+			delays = await armedDelays(async () => {
+				settledWait = spawnAbortScope.run(abort.signal, () =>
+					client.clientWaitForDiagnostics(state, PULL_FILE, TIMER_CEILING, {
+						pullOnly: true,
+					}),
+				);
+				// The first fan-out (the bare request and the two named sources)
+				// goes out in the first ticks; the second waits for the 250 ms
+				// retry budget, past this window. The poll is the sanctioned
+				// interleaving-kit primitive: bounded, scale-aware, and it names
+				// its caller on exhaustion.
+				await waitFor(
+					() => pulls().length,
+					(n) => n >= 3,
+					{ timeoutMs: 2000 },
+				);
+			});
+		} finally {
+			abort.abort();
+			for (const resolve of held) resolve(CLEAN_PULL);
+		}
+		await settledWait;
+
+		// One fan-out (the bare request and the two named sources), still open.
+		expect(pulls()).toHaveLength(3);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
+	});
+
+	// Recurrence: #4907 round 4 (F12 of the round 3 verify). The pull-retry pause
+	// slept its whole interval, so a thirty-day knob armed 2147483647 ms inside a
+	// 300 ms wait, and the wait sat on that ref'd timer for 24.8 days. Its sibling
+	// in `pullDiagnosticsWhenReady` sleeps `min(interval, remaining)`. Driven from
+	// the fake clock (the same shape the G6 fold gave the event-loop keep-alive
+	// case), with manual global swaps instead of a vi.spyOn: a spy created while
+	// the fake clock is active saves it as its restore target, and a later
+	// `vi.restoreAllMocks()` re-applies it as a dead clock (the r7 G7 shape).
+	// The connection answers at once, so only the retry pause needs the clock:
+	// advancing 300 ms fires the pause and the budget check ends the loop — a
+	// pause armed past the 300 ms budget never fires, the wait never settles,
+	// and this test times out, which is the same red the real-clock run showed.
+	it("the pull-retry pause at thirty days never outlives a 300 ms wait", async () => {
+		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", THIRTY_DAYS);
+		vi.resetModules();
+		const client = await import("../../clients/lsp/client.js");
+		// The unknown server takes the default 250 ms retry budget, inside the wait.
+		const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
+		const realSetTimeout = globalThis.setTimeout;
+		const realClearTimeout = globalThis.clearTimeout;
+		const delays: number[] = [];
+		const timers: Array<Parameters<typeof fakeClearTimeout>[0]> = [];
+		const cleared = new Set<unknown>();
+		vi.useFakeTimers();
+		const fakeSetTimeout = globalThis.setTimeout;
+		const fakeClearTimeout = globalThis.clearTimeout;
+		globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+			const timer = fakeSetTimeout(handler, ms);
+			delays.push(Number(ms));
+			timers.push(timer);
+			return timer;
+		}) as unknown as typeof setTimeout;
+		globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+			if (timer) cleared.add(timer);
+			return fakeClearTimeout(timer);
+		}) as unknown as typeof clearTimeout;
+		let settled = false;
+		try {
+			const wait = client
+				.clientWaitForDiagnostics(state, PULL_FILE, 300, {
+					pullOnly: true,
+				})
+				.then(() => {
+					settled = true;
+				});
+			await vi.advanceTimersByTimeAsync(300);
+			await wait;
+		} finally {
+			for (const timer of timers) {
+				if (!cleared.has(timer)) fakeClearTimeout(timer);
+			}
+			globalThis.setTimeout = realSetTimeout;
+			globalThis.clearTimeout = realClearTimeout;
+			vi.useRealTimers();
+		}
+		expect(settled).toBe(true);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(300);
+	});
+});
+
+const PULL_FILE = "/project/src/app.ts";
+const PULL_KEY = normalizeMapKey(PULL_FILE);
+
+type ClientModule = typeof import("../../clients/lsp/client.js");
+/** Resolves once a delay longer than `ms` has been armed. */
+type ArmedPast = (ms: number) => Promise<void>;
+type Drive = (client: ClientModule, armedPast: ArmedPast) => Promise<unknown>;
+
+/**
+ * Run `drive` with `setTimeout` observed: every delay armed during it is
+ * recorded, the timer is armed for real, and every timer still pending after
+ * `drive` is cleared, so a wait the test leaves open holds nothing.
+ */
+async function armedDelays(
+	drive: (armedPast: ArmedPast) => Promise<unknown>,
+): Promise<number[]> {
+	const real = globalThis.setTimeout;
+	const armed: number[] = [];
+	const timers: Array<ReturnType<typeof setTimeout>> = [];
+	const waiters: Array<{ ms: number; resolve: () => void }> = [];
+	const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+		handler: () => void,
+		ms?: number,
+	) => {
+		const timer = real(handler, ms);
+		armed.push(Number(ms));
+		timers.push(timer);
+		for (const waiter of waiters) if (Number(ms) > waiter.ms) waiter.resolve();
+		return timer;
+	}) as unknown as typeof setTimeout);
+	const armedPast: ArmedPast = (ms) =>
+		new Promise<void>((resolve) => {
+			if (armed.some((delay) => delay > ms)) resolve();
+			else waiters.push({ ms, resolve });
+		});
+	try {
+		await drive(armedPast);
+	} finally {
+		spy.mockRestore();
+		for (const timer of timers) clearTimeout(timer);
+	}
+	return armed;
+}
+
+/** A pull-mode client double: the connection is the only fake. */
+function pullClientState(serverId: string): LSPClientState {
+	const state = createMockState({
+		serverId,
+		root: "/project",
+		workspaceDiagnosticsSupport: {
+			advertised: true,
+			mode: "pull",
+			workspaceDiagnostics: false,
+			diagnosticProviderKind: "dynamic",
+		},
+		staticDiagnosticsMode: "push-only",
+	});
+	state.openDocuments.add(PULL_KEY);
+	return state;
+}
+
+/** Register two named diagnostic sources through the real capability handler. */
+async function registerTwoPullSources(
+	client: ClientModule,
+	state: LSPClientState,
+): Promise<void> {
+	client.setupIncomingHandlers(state, undefined);
+	const onRequest = state.connection.onRequest as unknown as {
+		mock: { calls: Array<[string, (params: unknown) => unknown]> };
+	};
+	const register = onRequest.mock.calls.find(
+		([method]) => method === "client/registerCapability",
+	)?.[1];
+	if (!register) throw new Error("client/registerCapability not installed");
+	await register({
+		registrations: ["syntax", "semantic"].map((identifier) => ({
+			id: `${identifier}-1`,
+			method: "textDocument/diagnostic",
+			registerOptions: { identifier },
+		})),
+	});
+}
+
+/** A connection whose every request answers at once with `result`. */
+function answering(state: LSPClientState, result: unknown): LSPClientState {
+	state.connection.sendRequest = vi.fn(
+		async () => result,
+	) as unknown as typeof state.connection.sendRequest;
+	return state;
+}
+
+const CLEAN_PULL = { kind: "full", items: [] };
+
+/**
+ * #5895 r11 (Greptile ALH-g, AGENTS.md shape 50): a state whose child already
+ * exited. The handshake still runs and arms both shutdown budgets, and
+ * `killProcessTree` returns on the observed exit, so the mock's invented pid
+ * (12345) reaches no kill: on Windows it was a real `taskkill /F /T /PID 12345`.
+ */
+function exitedChildState(): LSPClientState {
+	const state = createMockState();
+	Object.assign(state.lspProcess.process, { exitCode: 0 });
+	return state;
+}
+
+/** Each unexported wait budget and the exported caller that arms it. */
+const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
+	[
+		"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
+		(client) =>
+			client.navRequest(
+				answering(createMockState(), null),
+				"textDocument/hover",
+				{},
+			),
+	],
+	[
+		// The `reply-first` fence a version-less server (yaml) gets on a change.
+		"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
+		(client) => {
+			const state = answering(createMockState({ serverId: "yaml" }), []);
+			state.operationSupport.documentSymbol = true;
+			state.openDocuments.add(PULL_KEY);
+			state.openDocumentUris?.set(PULL_KEY, `file://${PULL_FILE}`);
+			state.documentVersions.set(PULL_KEY, 0);
+			return client.handleNotifyChange(state, PULL_FILE, "content 1");
+		},
+	],
+	// PI_LENS_LSP_PULL_RETRY_INTERVAL_MS is not here: its pause is bounded by the
+	// retry budget, not the ceiling, and the test below asserts that bound.
+	[
+		// The per-request bound is `min(PULL_REQUEST_TIMEOUT_MS, budget)`, so the
+		// caller's budget is past the ceiling and the knob decides.
+		"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
+		(client) =>
+			client.clientWaitForDiagnostics(
+				answering(pullClientState("typescript"), CLEAN_PULL),
+				PULL_FILE,
+				Number.MAX_SAFE_INTEGER,
+				{ pullOnly: true },
+			),
+	],
+	[
+		"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
+		(client) => client.clientShutdown(answering(exitedChildState(), null)),
+	],
+	[
+		"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
+		(client) => client.clientShutdown(answering(exitedChildState(), null)),
+	],
+	[
+		"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
+		(client) => {
+			const state = answering(createMockState(), null);
+			state.advertisedCommands.add("pi.lens.probe");
+			return client.runServerCommand(state, "pi.lens.probe", []);
+		},
+	],
+	[
+		"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
+		(client) => {
+			const state = answering(createMockState(), null);
+			state.advertisedCommands.add("pi.lens.probe");
+			return client.runReadOnlyServerCommand(state, "pi.lens.probe", []);
+		},
+	],
+];

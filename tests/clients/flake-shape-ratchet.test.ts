@@ -2158,6 +2158,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the transport double hands back a client that stands in for a running language server; which ids start, and whether an untrusted project may, is decided by the real acquisition",
 	},
+	// 2026-12-05 (#5895 r6): the same process-boundary client double
+	// (createLSPClient) two more cases drive, over the REAL
+	// `clientWaitForDiagnostics` push phase: the #707 sync-confirm race's
+	// loser-wait cancel and the R8 aux-grace race's grace-cut cancel.
+	"service-double:clients/lsp/service-tsserver-sync-confirm.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"a language-server client is a spawned process; the #707 sync-confirm race and the R8 aux-grace race are driven by what the client's wait resolves and when its sync commands answer, which the cases script while the push phase runs the real clientWaitForDiagnostics over a real state",
+		},
 	// 2026-10-23 (#4785 F4): see the in-process-mock entry for this file.
 	"service-double:clients/lsp/silent-clean-auxiliary.test.ts::LSPClientInfo": {
 		detector: "service-double",

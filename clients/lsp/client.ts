@@ -15,7 +15,12 @@ import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import { emitBounded } from "../bounded-telemetry.js";
-import { untilAborted, withDeadline } from "../deadline-utils.js";
+import {
+	combineAbortSignals,
+	untilAborted,
+	withDeadline,
+} from "../deadline-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { minimatch } from "../deps/minimatch.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import {
@@ -527,8 +532,22 @@ export interface LSPClientInfo {
 			 *  apart — tagging the source keeps them distinguishable instead of
 			 *  reading as duplicates. Defaults to "pull". */
 			pullSettleSource?: "pull" | "pull-warmup";
+			/** #5895 r6: cancels the PUSH wait from outside (the #707 touchFile
+			 *  sync-confirm race aborts its loser): the deadline timer, any
+			 *  debounce timer and both emitter listeners are cleared and the wait
+			 *  settles "cancelled" — not a timeout, no budget-exhaustion record.
+			 *  Read on the push phase only; a pull-only wait ignores it. */
+			cancelSignal?: AbortSignal;
 		},
-	): Promise<void | "answered" | "deadline-expired">;
+		/** #5895 r9: "cancelled" means another answer won the race (the caller
+		 *  aborted the loser); "client-died" means nobody can answer (the client
+		 *  crashed, was killed or shut down, mid-wait or before the arm). They
+		 *  are different verdicts: a consumer reads "client-died" as an
+		 *  unanswered wait, like "deadline-expired", and any value it does not
+		 *  know as unanswered too. #5895 r10: "aborted" means the caller's
+		 *  ambient abort signal (the turn's Escape, a tool call's cancel) fired
+		 *  mid-wait; nobody answered, so it reads as unanswered as well. */
+	): Promise<void | PushWaitOutcome>;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
 	 *  version-bearing publish set it). */
@@ -850,9 +869,15 @@ interface DocumentNotifyQueue {
 
 // --- Constants ---
 
-export const INITIALIZE_TIMEOUT_MS = positiveIntFromEnv(
+// #4907: the ten env-read waits below (this one to PROBE_COMMAND_TIMEOUT_MS) read
+// through `positiveIntEnv` with the timer ceiling, because Node arms a delay
+// above 2^31-1 ms as 1 ms. `"max"` keeps what this file's own copy of the parse
+// did with a value past a safe integer: it is a value, so it is the ceiling.
+export const INITIALIZE_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_INIT_TIMEOUT_MS",
 	15_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 ); // 15s — npx downloads are handled by ensureTool, not here
 
 /**
@@ -947,17 +972,23 @@ export const CLIENT_CAPABILITIES = {
 		},
 	},
 } as const;
-const NAV_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const NAV_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 ); // 10s — per-request ceiling; prevents heavy servers (vue, svelte) from hanging
-const DIAGNOSTICS_WAIT_TIMEOUT_MS = positiveIntFromEnv(
+const DIAGNOSTICS_WAIT_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
-const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntFromEnv(
+const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntEnv(
 	"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
 	250,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // Per-request ceiling for pull diagnostics (textDocument/diagnostic), mirroring
 // NAV_REQUEST_TIMEOUT_MS. safeSendRequest only settles on a reply or a *destroyed*
@@ -965,9 +996,11 @@ const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntFromEnv(
 // replies) would await forever — hanging clientWaitForDiagnostics and, upstream,
 // the diagnostics flush. On timeout the request is treated as `unavailable`, which
 // (per #240) is NOT read as clean and falls through to the bounded push backstop.
-const PULL_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const PULL_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1773: the smallest budget this codebase treats as usable — dispatching
 // BELOW it is not a real attempt. The old clamp (`Math.max(1, ...)`) let an
@@ -985,9 +1018,11 @@ const PULL_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
 // is strict `<`), so the name reads literally: this is the floor value that
 // still gets a real attempt.
 const PULL_MIN_USABLE_BUDGET_MS = 5;
-const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
 	1000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1620: the `exit` NOTIFICATION needs its own ceiling, for the same reason the
 // `shutdown` REQUEST has one. A notification write on a pipe that is not
@@ -996,9 +1031,11 @@ const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
 // teardown precisely when that stdin has already been PROVEN wedged, so the
 // unbounded await was the whole mechanism of the leak. Kept equal to the request
 // budget: a healthy server still gets a brief graceful window before the kill.
-const EXIT_NOTIFY_TIMEOUT_MS = positiveIntFromEnv(
+const EXIT_NOTIFY_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
 	1000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1277: cheap liveness round-trip for the silent-clean gates (`index.ts`).
 // Those gates convert a diagnostics-wait timeout into a confirmed-clean
@@ -1008,9 +1045,11 @@ const EXIT_NOTIFY_TIMEOUT_MS = positiveIntFromEnv(
 // short relative to NAV_REQUEST_TIMEOUT_MS: it only needs to prove the
 // connection round-trips SOMETHING before the touch reports clean, not
 // complete a real navigation request.
-const LIVENESS_PING_TIMEOUT_MS = positiveIntFromEnv(
+const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS",
 	300,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // Distinctive, unlikely-to-collide query string — the response content is
 // never inspected, only whether one arrived before the timeout.
@@ -1039,16 +1078,20 @@ const REFRESH_REPULL_CONCURRENCY = 4;
 // refactor / organize-imports), so this must not truncate valid work — it only
 // stops a hung server from blocking the caller forever. On timeout the command
 // may still be applying server-side; we surface that rather than pretend it ran.
-const EXECUTE_COMMAND_TIMEOUT_MS = positiveIntFromEnv(
+const EXECUTE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
 	30_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1412 H1: short ceiling for the read-only tsserver project-identity probe.
 // This is a telemetry sample, not a mutation — it must never hold the door
 // open for anything close to EXECUTE_COMMAND_TIMEOUT_MS.
-const PROBE_COMMAND_TIMEOUT_MS = positiveIntFromEnv(
+const PROBE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
 	2_500,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 
 const LSP_CRASH_CODES = new Set([
@@ -1210,6 +1253,18 @@ export interface LSPClientState {
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
 	readonly pullFailureHistory: LSPPullFailure[];
 	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
+	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
+	 *  push phase) currently pending on this client. A wait registers its handle
+	 *  when it arms and removes it in its own `finish` on every settle path, so
+	 *  the set only ever holds LIVE waits. `disposeClientConnection` — the one
+	 *  convergence point every permanent-death path (crash, kill, teardown)
+	 *  funnels through — settles each of them `"client-died"` at once: after
+	 *  `removeAllListeners()` a pending wait has no exit left but its own
+	 *  (clamped, up to 24.8-day) deadline, whose referenced timer kept a
+	 *  one-shot process alive and hung the touch's awaiters for the budget.
+	 *  Plain Set, same hot-path exemption as `diagnosticPublicationCounts`:
+	 *  it is written at wait-arm/settle time only, never on the receive path. */
+	readonly pendingPushWaits: Set<() => void>;
 	/** Receive sequence and didOpen epoch used only for bounded TypeScript
 	 * diagnostic-publication telemetry. Plain Maps keyed by the already
 	 * normalized document path: every access site passes `normalizedPath`, and
@@ -1740,6 +1795,18 @@ function isClientAlive(state: LSPClientState): boolean {
 	);
 }
 
+/** #5895 r7: settle every pending push wait this client still holds. Called
+ *  from `disposeClientConnection` — the ONE place every permanent-death path
+ *  (connection error/close, process exit, teardown's finally) converges, per
+ *  its own comment — so a crash with no shutdown call settles the waits too.
+ *  A settled wait removed its handle in `finish`, so a repeat call is a no-op;
+ *  a Set tolerates its own visited entries being deleted mid-iteration, and
+ *  each cancel finishes only its own wait. */
+function cancelPendingPushWaits(state: LSPClientState): void {
+	if (state.pendingPushWaits.size === 0) return;
+	for (const cancel of state.pendingPushWaits) cancel();
+}
+
 function disposeClientConnection(state: LSPClientState): void {
 	if (state.connectionDisposed) return;
 	state.connectionDisposed = true;
@@ -1755,6 +1822,11 @@ function disposeClientConnection(state: LSPClientState): void {
 	} catch {
 		// ignore
 	}
+	// #5895 r7: a wait left pending here has no exit left but its own clamped
+	// deadline — the listeners below it are about to go — so it settles
+	// "client-died" now, at once, instead of holding the touch's awaiters (and
+	// a referenced timer) for up to the whole 24.8-day budget.
+	cancelPendingPushWaits(state);
 	// #5487: a pull gated on quiescence must not wait out its budget on a dead
 	// server; it re-reads `isClientAlive` on this event.
 	state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
@@ -5228,6 +5300,18 @@ function noteReadinessGate(state: LSPClientState): void {
 	);
 }
 
+/** Why a `clientWaitForDiagnostics` call ended. #5895 r9: "cancelled" is a
+ *  race loser (another answer won); "client-died" is a wait nobody can answer
+ *  any more, which a consumer reads as unanswered. #5895 r10: "aborted" is
+ *  the caller's own abort (the turn's Escape or a tool call's cancel), also
+ *  unanswered. */
+export type PushWaitOutcome =
+	| "answered"
+	| "deadline-expired"
+	| "cancelled"
+	| "client-died"
+	| "aborted";
+
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
 	filePath: string,
@@ -5236,8 +5320,10 @@ export async function clientWaitForDiagnostics(
 		minVersion?: number;
 		pullOnly?: boolean;
 		pullSettleSource?: "pull" | "pull-warmup";
+		/** See the client interface's `cancelSignal` (#5895 r6). */
+		cancelSignal?: AbortSignal;
 	} = {},
-): Promise<"answered" | "deadline-expired"> {
+): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
@@ -5318,8 +5404,12 @@ export async function clientWaitForDiagnostics(
 			outcome.status !== "found" &&
 			Date.now() - startedAt < retryBudgetMs
 		) {
+			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
 			await new Promise((resolve) =>
-				setTimeout(resolve, PULL_DIAGNOSTICS_RETRY_INTERVAL_MS),
+				setTimeout(
+					resolve,
+					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
+				),
 			);
 			outcome = await clientRequestPullDiagnostics(
 				state,
@@ -5386,21 +5476,63 @@ export async function clientWaitForDiagnostics(
 		(state.pushDiagnostics.has(normalizedPath) ||
 			state.documentPullDiagnostics.has(normalizedPath));
 
-	return new Promise<"answered" | "deadline-expired">((resolve) => {
+	return new Promise<PushWaitOutcome>((resolve) => {
+		// #5895 r8: die-then-arm. The r7 cancel walk runs from
+		// `disposeClientConnection`, which is latched by then — a wait armed
+		// after the client died would otherwise have no exit left but its own
+		// clamped deadline (up to 24.8 days). Settle "client-died" at once,
+		// before any listener, timer or `pendingPushWaits` registration.
+		if (!isClientAlive(state)) {
+			resolve("client-died");
+			return;
+		}
 		let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 		/** A settle came due while a later receipt was pending: the early
 		 * return above, or the quiet window below. */
 		let settleDeferred = storedAnswerSettles();
+		// #5895 r10 (CodeRabbit AKf0J): the caller's own abort (the turn's
+		// Escape, a tool call's cancel), the signal the pull phase above already
+		// honours, ends the wait beside the race's cancel. Without it an Escape
+		// left this wait on its deadline: up to 24.8 days at the clamped ceiling.
+		const callerSignal = getAmbientAbortSignal();
+		const cancelSignal = combineAbortSignals(
+			options.cancelSignal,
+			callerSignal,
+		);
 
-		const finish = (
-			outcome: "answered" | "deadline-expired" = "answered",
-		): void => {
+		const finish = (outcome: PushWaitOutcome = "answered"): void => {
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 			clearTimeout(timeout);
+			cancelSignal?.removeEventListener("abort", onAborted);
+			state.pendingPushWaits.delete(shutdownCancel);
 			resolve(outcome);
 		};
+
+		// #5895 r6: the #707 touchFile sync confirm that won the race aborts
+		// this losing wait (its deadline timer could otherwise sit referenced
+		// for the whole clamped budget, up to 24.8 days). The abort is a cancel,
+		// not a timeout: no budget-exhaustion record, no stale-answer marking.
+		// When the sync confirm fails the racer parks and this wait decides on
+		// its own budget — the signal is never armed there.
+		// A caller abort is "aborted", never the race loser's "cancelled":
+		// nobody answered this caller, so the touch reads it as unanswered.
+		const onAborted = (): void => {
+			finish(callerSignal?.aborted === true ? "aborted" : "cancelled");
+		};
+
+		// #5895 r7: the shutdown/kill/crash teardown reaches this wait through
+		// `disposeClientConnection`'s `pendingPushWaits` walk (state-table row
+		// 5). Same cleanup as the race signal above: the deadline, the debounce
+		// and both listeners clear. The outcome differs (#5895 r9): nobody
+		// answered, so the wait settles "client-died", which the touch reads
+		// as unanswered — never "cancelled", which a race loser settles and
+		// the touch reads as harmless.
+		const shutdownCancel = (): void => {
+			finish("client-died");
+		};
+		state.pendingPushWaits.add(shutdownCancel);
 
 		const onDiagnostics = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
@@ -5445,6 +5577,11 @@ export async function clientWaitForDiagnostics(
 			() => finish(answerStored() ? "answered" : "deadline-expired"),
 			timeoutMs,
 		);
+
+		if (cancelSignal) {
+			if (cancelSignal.aborted) onAborted();
+			else cancelSignal.addEventListener("abort", onAborted, { once: true });
+		}
 	});
 }
 
@@ -6882,6 +7019,13 @@ async function clientShutdownOnce(
 	// #271: drop any pending watched-files batch + its timer (a dying client's
 	// queued FS changes are moot, and the timer must not outlive the connection).
 	state.watchQueue?.cancel();
+	// #5895 r9 (CodeRabbit AHBi-): settle the pending push waits at the dead
+	// transition, not only in the `finally` below: the graceful handshake
+	// awaits two knob-bounded writes first (up to 24.8 days each at the
+	// ceiling), and a wait left pending through them holds the touch for that
+	// long. `disposeClientConnection` in the `finally` walks the set again for
+	// the crash paths; here it is already empty.
+	cancelPendingPushWaits(state);
 	// #5487: wake a wait held on this server's readiness before the listeners
 	// go (it re-reads `isClientAlive`, now false), or a touch outlives the
 	// shutdown by its whole budget.
@@ -7324,6 +7468,12 @@ async function clientPingLiveness(
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
+	// #5895 r11: an aborted caller learns nothing about liveness, on either
+	// branch below. The probe branch already answered false after its send
+	// settled; the probe-less one answered from process state, so a touch the
+	// caller's Escape cut short certified a silent-on-clean server's silence
+	// as clean.
+	if (signal?.aborted) return false;
 	const probe = chooseLivenessProbe(state);
 	if (probe === undefined) {
 		// #1969: no advertised method to probe with, so this answer comes from
@@ -7983,6 +8133,7 @@ export async function createLSPClient(options: {
 		documentPullDiagnosticTimestamps: new Map(),
 		pullFailureHistory: [],
 		pendingDiagnostics: new Map(),
+		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,
@@ -9111,14 +9262,6 @@ function isStreamError(err: unknown): boolean {
 }
 
 // Using shared path utilities from path-utils.ts
-
-function positiveIntFromEnv(name: string, fallback: number): number {
-	const raw = process.env[name];
-	if (!raw) return fallback;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-	return parsed;
-}
 
 function detectWorkspaceDiagnosticsSupport(
 	initResult: unknown,

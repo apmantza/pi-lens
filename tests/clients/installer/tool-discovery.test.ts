@@ -564,6 +564,38 @@ describe("managed npm executable paths", () => {
 		});
 	});
 
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day `PI_LENS_INSTALL_TIMEOUT_MS` killed every package-manager install
+	// the moment it started. The reader keeps its `Number(raw) || default` parse
+	// and clamps the budget it hands the spawn's timer.
+	it("hands the package-manager install a timeout at the timer ceiling when the knob is thirty days", async () => {
+		process.env.PI_LENS_TEST_PLATFORM = "win32";
+		process.env.PI_LENS_TEST_MODE = "1";
+		process.env.PI_LENS_TEST_NPM_SCRIPT = "install";
+		const restoreEnv = withEnv({ PI_LENS_INSTALL_TIMEOUT_MS: "2592000000" });
+		try {
+			await withEmptyPath(async () => {
+				const expected = path.join(
+					TEST_HOME,
+					".pi-lens",
+					"tools",
+					"node_modules",
+					".bin",
+					"stylelint.cmd",
+				);
+				fakeAccess(expected);
+				mockFsStat.mockResolvedValue({ mtimeMs: 1 });
+				await ensureTool("stylelint", { forceReinstall: true });
+				const installTimeouts = spawnCalls
+					.filter(({ cmd }) => cmd === process.execPath)
+					.map(({ timeout }) => timeout);
+				expect([...new Set(installTimeouts)]).toEqual([2_147_483_647]);
+			});
+		} finally {
+			restoreEnv();
+		}
+	});
+
 	it("passes the Vue verification budget through npm install", async () => {
 		process.env.PI_LENS_TEST_PLATFORM = "win32";
 		process.env.PI_LENS_TEST_MODE = "1";

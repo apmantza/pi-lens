@@ -6,6 +6,7 @@
  */
 
 import { getDiagnosticLogger, type LogContext } from "../diagnostic-logger.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import type { FileKind } from "../file-kinds.js";
 import { detectFileKind } from "../file-kinds.js";
 import {
@@ -916,13 +917,11 @@ const REVERSE_DEPS_MAX_WARM_ROOTS = 8;
 const REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT = 20 * 60_000;
 
 function reverseDepsIdleEvictMs(): number {
-	const value = Number.parseInt(
-		process.env.PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS",
+		REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(value) && value > 0
-		? value
-		: REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT;
 }
 
 function deleteReverseDepsEntry(key: string): void {

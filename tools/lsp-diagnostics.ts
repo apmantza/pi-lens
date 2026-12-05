@@ -38,7 +38,7 @@ import {
 	recordPythonCompileVerdictDrop,
 	type PythonTargetVersion,
 } from "../clients/python-environment.js";
-import { toPositiveFinite } from "../clients/env-utils.js";
+import { MAX_TIMER_DELAY_MS, toPositiveFinite } from "../clients/env-utils.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
 import {
 	combineAbortSignals,
@@ -384,9 +384,10 @@ export function renderBatchOutcomeLines(
 }
 
 function batchFileDeadlineMs(): number {
-	return (
+	return Math.min(
 		toPositiveFinite(process.env.PI_LENS_LSP_BATCH_FILE_MS) ||
-		DEFAULT_BATCH_FILE_DEADLINE_MS
+			DEFAULT_BATCH_FILE_DEADLINE_MS,
+		MAX_TIMER_DELAY_MS,
 	);
 }
 
