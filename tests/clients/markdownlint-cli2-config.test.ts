@@ -9,6 +9,7 @@ import {
 import {
 	findMarkdownlintCli2Config,
 	markdownlintCli2AllowsNoGlobs,
+	markdownlintCli2DeclineReason,
 } from "../../clients/tool-config-presence.js";
 
 describe("markdownlint-cli2 config helpers (F4)", () => {
@@ -125,6 +126,21 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 			fs.writeFileSync(cfg, " ".repeat(1024 * 1024 + 2) + "{}");
 			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
 		});
+
+		// Recurrence: #5891 r4 (Greptile P1). The parser was chosen by a
+		// fallback, so a JavaScript rules file reached the JSON parser. A name
+		// outside the parser allowlist now declines with its own reason, even
+		// when its bytes would parse.
+		it.each([".markdownlintrc", ".markdownlint.toml"])(
+			"declines %s, outside the parser allowlist, with its own reason",
+			(name) => {
+				const cfg = path.join(tmpDir, name);
+				fs.writeFileSync(cfg, "{}\n");
+				expect(markdownlintCli2DeclineReason(cfg)).toBe(
+					"the markdownlint rules config format is not recognised",
+				);
+			},
+		);
 	});
 
 	describe("findMarkdownlintCli2Config", () => {

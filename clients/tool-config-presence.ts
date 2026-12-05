@@ -762,22 +762,42 @@ export function* toolConfigDirs(
 	}
 }
 
-/** One admission verdict over a rules config: the parsed object on success,
- *  or the reason a distinct decline names itself with (F13). */
+/** One admission verdict over a rules config: the parsed object on success
+ *  (`undefined` for an executable file, which nothing parses), or the reason
+ *  a distinct decline names itself with (F13). */
 type MarkdownlintRulesAdmission =
-	| { ok: true; parsed: object }
+	| { ok: true; parsed: object | undefined }
 	| { ok: false; reason: string };
+
+/**
+ * The parser each rules-config extension is read with (#5891 r4). The
+ * parser comes from this allowlist alone: an extension it does not name
+ * declines, so no JavaScript file ever reaches a JSON or YAML parser as a
+ * fallback. `executable` is JavaScript markdownlint-cli2 loads itself.
+ */
+const MARKDOWNLINT_RULES_PARSERS: ReadonlyMap<
+	string,
+	((content: string) => unknown) | "executable"
+> = new Map<string, ((content: string) => unknown) | "executable">([
+	[".json", (content) => parseJsonc<unknown>(content)],
+	[".jsonc", (content) => parseJsonc<unknown>(content)],
+	[".yaml", (content) => loadYaml(content)],
+	[".yml", (content) => loadYaml(content)],
+	[".cjs", "executable"],
+	[".mjs", "executable"],
+]);
 
 /**
  * Read and parse the markdownlint-cli2 or plain rules config the autofix
  * surface is about to admit. `ok: false` is a decline: the caller emits the
  * `autofix-agreement-unavailable` record with the admission's own reason, so
  * the admission point never passes an unreadable file on its name alone
- * (AFCMD) and every decline cause names itself (F13).
+ * (AFCMD) and every decline cause names itself (F13). The 1 MiB cap applies
+ * to an executable file too.
  */
 function readMarkdownlintRulesConfig(
 	configPath: string,
-	name: string,
+	parse: ((content: string) => unknown) | "executable",
 ): MarkdownlintRulesAdmission {
 	try {
 		if (fs.statSync(configPath).size > 1024 * 1024) {
@@ -786,11 +806,8 @@ function readMarkdownlintRulesConfig(
 				reason: "the markdownlint rules config exceeds the 1 MiB admission cap",
 			};
 		}
-		const content = fs.readFileSync(configPath, "utf8");
-		const parsed: unknown =
-			name.endsWith(".yaml") || name.endsWith(".yml")
-				? loadYaml(content)
-				: parseJsonc<unknown>(content);
+		if (parse === "executable") return { ok: true, parsed: undefined };
+		const parsed = parse(fs.readFileSync(configPath, "utf8"));
 		if (
 			parsed === null ||
 			typeof parsed !== "object" ||
@@ -818,22 +835,28 @@ function readMarkdownlintRulesConfig(
 /**
  * Why the autofix admission declines a markdownlint rules config, or
  * `undefined` when it admits. Each cause names itself (F13): the
- * executable-config rule, the >1 MiB cap, an unparseable file, and the globs
- * rule — a read error keeps the more specific `failed to read` text the
- * helper records.
+ * unrecognised format, the executable-config rule, the >1 MiB cap, an
+ * unparseable file, and the globs rule — a read error keeps the more
+ * specific `failed to read` text the helper records.
  */
 export function markdownlintCli2DeclineReason(
 	configPath: string,
 ): string | undefined {
 	const name = path.basename(configPath);
 	const cli2 = name.startsWith(".markdownlint-cli2.");
-	if (cli2 && (name.endsWith(".cjs") || name.endsWith(".mjs"))) {
+	const parse = MARKDOWNLINT_RULES_PARSERS.get(path.extname(name));
+	if (parse === undefined) {
+		return "the markdownlint rules config format is not recognised";
+	}
+	if (cli2 && parse === "executable") {
 		return "the markdownlint-cli2 executable config (.cjs/.mjs) cannot be evaluated safely";
 	}
-	const read = readMarkdownlintRulesConfig(configPath, name);
+	const read = readMarkdownlintRulesConfig(configPath, parse);
 	if (!read.ok) return read.reason;
-	// A plain `.markdownlint.*` rules file carries no globs of its own; being
-	// parseable is the whole admission (AFCMD).
+	// A plain `.markdownlint.*` rules file carries no globs of its own: being
+	// parseable is the whole admission (AFCMD). An executable one is admitted
+	// unparsed, because the trust gate upstream already decided this project's
+	// code may run (#5891 r4).
 	if (!cli2) return undefined;
 	const globs = (read.parsed as Record<string, unknown>).globs;
 	if (

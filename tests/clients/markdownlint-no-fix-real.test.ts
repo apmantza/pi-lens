@@ -438,6 +438,26 @@ describe.skipIf(!hasCli2)(
 			expect(fs.readFileSync(filePath, "utf-8")).toBe(FIXED);
 		});
 
+		// Recurrence: #5891 r4 (Greptile P1). A trusted project whose only rules
+		// file is a `module.exports` `.markdownlint.cjs` lost the autofix master
+		// runs, because the admission sent it through the JSON parser. MD012 off
+		// in the file proves CLI2 loaded it: MD009 is fixed, the blank lines stay.
+		it("autofix applies a module.exports .markdownlint.cjs in a trusted project", async () => {
+			fs.rmSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				"module.exports = { MD012: false };\n",
+			);
+			fs.writeFileSync(filePath, "# Title\n\ntext   \n\n\n\nmore\n");
+
+			const result = await autofix();
+
+			expect(result.autofixTools).toContain("markdownlint:1");
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(
+				"# Title\n\ntext\n\n\n\nmore\n",
+			);
+		});
+
 		// Recurrence: a lint path that re-implemented config resolution (stdin,
 		// a temp copy) lost a parent directory's config and a nested one. The
 		// API must report exactly the lines the CLI reports for the same tree.

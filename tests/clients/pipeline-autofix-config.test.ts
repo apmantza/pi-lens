@@ -305,6 +305,69 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 		]);
 	});
 
+	// Recurrence: #5891 r4 (Greptile P1). The admission sent a plain executable
+	// rules file through the JSON parser, so a trusted project whose only rules
+	// file is `module.exports = {…}` lost the autofix master runs for it. The
+	// trust gate upstream already decided this project's code may run.
+	it.each([
+		[".markdownlint.cjs", "module.exports = { MD013: false };\n"],
+		[".markdownlint.mjs", "export default { MD013: false };\n"],
+	])(
+		"runs --fix in a trusted project whose only rules file is %s",
+		async (name, body) => {
+			resetDegradationLedger();
+			fs.writeFileSync(path.join(tmpDir, name), body);
+			const file = path.join(tmpDir, "doc.md");
+			fs.writeFileSync(file, "# Title\n");
+
+			await runAutofix(
+				file,
+				tmpDir,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			const calls = vi
+				.mocked(detectFileChangedAfterCommand)
+				.mock.calls.filter(([, , args]) => args.includes("--fix"));
+			expect(calls.length).toBeGreaterThan(0);
+			expect(calls[0][2]).not.toContain("--config");
+			expect(declineReasons()).toEqual([]);
+		},
+	);
+
+	it("declines an executable plain rules file over the 1 MiB cap, with the cap reason", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint.cjs"),
+			`module.exports = { x: "${"a".repeat(1024 * 1024)}" };\n`,
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint rules config exceeds the 1 MiB admission cap",
+		]);
+	});
+
 	it("declines on the lockfile route when the plain rules file is unparseable, with its record (AFCMD)", async () => {
 		resetDegradationLedger();
 		fs.writeFileSync(path.join(tmpDir, ".markdownlint.json"), "{ not json\n");
