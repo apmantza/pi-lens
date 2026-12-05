@@ -1417,6 +1417,7 @@ describe("global pi-lens config", () => {
 			expect(projectScoped).toEqual([
 				"no-autoformat",
 				"no-autofix",
+				"lens-package-wide-autofix",
 				"lens-actionable-warning-autofix",
 				"no-knip",
 				"no-jscpd",

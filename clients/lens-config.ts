@@ -173,6 +173,11 @@ export interface PiLensGlobalConfig {
 		 * `autofix.enabled` overrides this in either direction (#792).
 		 */
 		enabled?: boolean;
+		/**
+		 * Opt-in (#5851): allow package-wide autofixers (rust-clippy,
+		 * dart-analyze) in a trusted project. Defaults false.
+		 */
+		packageWide?: boolean;
 	};
 	actionableWarnings?: {
 		/** Write turn-delta fixable warning reports and inject a short advisory. */

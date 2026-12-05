@@ -132,6 +132,15 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		scope: "project",
 	},
 	{
+		name: "lens-package-wide-autofix",
+		description:
+			"Opt-in (#5851): allow package-wide autofixers (rust-clippy, dart-analyze) in a trusted project. Default off; without it they report diagnostics only. Also via autofix.packageWide=true in .pi-lens.json.",
+		configKey: "autofix.packageWide",
+		negated: false,
+		default: false,
+		scope: "project",
+	},
+	{
 		name: "no-tests",
 		description:
 			"Disable test runner on write. Also via tests.enabled=false in ~/.pi-lens/config.json.",

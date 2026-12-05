@@ -222,7 +222,7 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				const run = runAutofix(
 					filePath,
 					env.tmpDir,
-					() => false,
+					(name) => name === "lens-package-wide-autofix",
 					() => {},
 					{ ...clients, fixedThisTurn: new Set<string>() } as never,
 					undefined,
@@ -252,13 +252,9 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 		},
 	);
 
-	// #5851: one trust rule for every target writer. Clippy and Dart run
-	// package-wide and wait for a maintainer decision.
-	it.each(
-		FIXER_BRANCHES.filter(
-			(tool) => tool !== "rust-clippy" && tool !== "dart-analyze",
-		),
-	)(
+	// #5851: one trust rule for every autofix writer, including package-wide
+	// writers (rust-clippy, dart-analyze) when opted in.
+	it.each(FIXER_BRANCHES)(
 		"%s: does not write when trust is lost while the tool resolves",
 		async (tool) => {
 			fixer.tool = tool;
@@ -281,7 +277,7 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				const result = await runAutofix(
 					filePath,
 					env.tmpDir,
-					() => false,
+					(name) => name === "lens-package-wide-autofix",
 					() => {},
 					{ ...clients, fixedThisTurn: new Set<string>() } as never,
 				);

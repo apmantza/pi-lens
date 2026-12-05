@@ -48,6 +48,8 @@ import { getAmbientAbortSignal } from "./safe-spawn.js";
 import { recordMutationOutcome } from "./mutation-bridge.js";
 import { noteCascadeWrite } from "./cascade-format.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import { normalizeMapKey } from "./path-utils.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
 	type LineageHandle,
@@ -647,6 +649,17 @@ export async function handleAgentEnd({
 			);
 			restoring = result.restoring;
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
+			const baseCwd = ctxCwd ?? runtime.projectRoot;
+			const targetKey = normalizeMapKey(filePath);
+			const otherFixed = result.changedFiles
+				.filter((changed) => normalizeMapKey(changed) !== targetKey)
+				.map((changed) => toRunnerDisplayPath(baseCwd, changed));
+			if (otherFixed.length > 0) {
+				const toolList = tools.length > 0 ? tools.join(", ") : "autofix";
+				const text = `Deferred autofix (${toolList}) for ${toRunnerDisplayPath(baseCwd, filePath)} also modified: ${otherFixed.join(", ")}. Re-read before editing.`;
+				queueAgentAdvisory(text, advisoryScope ?? session);
+				notify(`pi-lens: ${text}`, "info");
+			}
 			for (const changed of result.changedFiles) {
 				const changedPath = path.resolve(changed);
 				deferredAutofixChanged.add(changedPath);

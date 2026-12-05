@@ -732,7 +732,10 @@ async function tryEslintFix(
 	);
 }
 
-/** #5851: package-wide fixers wait for a maintainer decision on target-only writes. */
+/**
+ * #5851: package-wide fixers run only in a trusted project that explicitly opts
+ * in via `autofix.packageWide=true` (`--lens-package-wide-autofix`, default off).
+ */
 const PACKAGE_WIDE_AUTOFIX_TOOLS = new Set(["rust-clippy", "dart-analyze"]);
 
 class AutofixTrustRefused extends Error {}
@@ -760,7 +763,7 @@ function refuseUntrustedAutofix(toolName: string): boolean {
 	if (getProjectTrustState() === "trusted") return false;
 	recordDegradationOnce({
 		kind: "autofix-agreement-unavailable",
-		subject: `node:${toolName}`,
+		subject: `autofix:${toolName}`,
 		reason: `the project is not trusted for ${toolName} config execution`,
 	});
 	return true;
@@ -1236,9 +1239,17 @@ export async function runAutofix(
 	// edits back.
 	for (const toolName of preferredAutofixTools) {
 		attemptedTools.push(toolName);
-		const packageWide = PACKAGE_WIDE_AUTOFIX_TOOLS.has(toolName);
-		if (!packageWide && refuseUntrustedAutofix(toolName)) continue;
-		const hold = packageWide ? writeHold : trustGatedHold(toolName, writeHold);
+		if (refuseUntrustedAutofix(toolName)) continue;
+		if (
+			PACKAGE_WIDE_AUTOFIX_TOOLS.has(toolName) &&
+			!getFlag("lens-package-wide-autofix", filePath)
+		) {
+			dbg(
+				`autofix: ${toolName} skipped (requires autofix.packageWide=true in .pi-lens.json)`,
+			);
+			continue;
+		}
+		const hold = trustGatedHold(toolName, writeHold);
 		try {
 			const agreement = establishToolAgreement(toolName, cwd, {
 				named: autofixPolicy.named === true,
@@ -3050,7 +3061,13 @@ async function analysePipeline(
 	if (fixedCount > 0) {
 		const detail =
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
-		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`;
+		const targetKey = normalizeMapKey(filePath);
+		const otherFixed = autofixChangedFiles
+			.filter((f) => normalizeMapKey(f) !== targetKey)
+			.map((f) => toRunnerDisplayPath(cwd, f));
+		const sideEffect =
+			otherFixed.length > 0 ? ` — also modified: ${otherFixed.join(", ")}` : "";
+		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`;
 	}
 	if (formatFailures.length > 0) {
 		const details = formatFailures.slice(0, 3).join("; ");
