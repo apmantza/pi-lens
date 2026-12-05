@@ -177,7 +177,6 @@ async function inProcessClient(
 	root: string,
 	capabilities: Record<string, unknown> = { textDocumentSync: 1 },
 ) {
-	const rpc = await import("../../../clients/deps/vscode-jsonrpc.js");
 	const actual = await vi.importActual<
 		typeof import("../../../clients/lsp/client.js")
 	>("../../../clients/lsp/client.js");
@@ -194,23 +193,49 @@ async function inProcessClient(
 		kill: () => true,
 		unref: () => {},
 	});
-	const server = rpc.createMessageConnection(
-		new rpc.StreamMessageReader(toServer),
-		new rpc.StreamMessageWriter(toClient),
-	);
-	server.onRequest("initialize", () => ({ capabilities }));
-	server.onRequest(() => null);
-	// The document version the client last sent, so a publication answers it.
+	// The server side of the wire, framed by hand (`Content-Length` headers,
+	// as the fake-lsp-server fixture does): it answers `initialize` with
+	// `capabilities` and every other request with null, and remembers the
+	// document version each notification carried, so a publication answers
+	// the content the client last sent.
+	const send = (message: Record<string, unknown>): void => {
+		const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+		toClient.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+	};
 	const versions = new Map<string, number>();
-	server.onNotification((_method: string, params?: object | unknown[]) => {
-		const doc = (
-			params as { textDocument?: { uri?: string; version?: number } }
-		)?.textDocument;
-		if (doc?.uri && typeof doc.version === "number") {
-			versions.set(doc.uri, doc.version);
+	let pending = Buffer.alloc(0);
+	toServer.on("data", (chunk: Buffer) => {
+		pending = Buffer.concat([pending, chunk]);
+		for (;;) {
+			const headerEnd = pending.indexOf("\r\n\r\n");
+			if (headerEnd < 0) return;
+			const length = Number(
+				/Content-Length: (\d+)/i.exec(
+					pending.subarray(0, headerEnd).toString(),
+				)?.[1],
+			);
+			const bodyStart = headerEnd + 4;
+			if (pending.length < bodyStart + length) return;
+			const message = JSON.parse(
+				pending.subarray(bodyStart, bodyStart + length).toString(),
+			) as {
+				id?: number | string;
+				method?: string;
+				params?: { textDocument?: { uri?: string; version?: number } };
+			};
+			pending = pending.subarray(bodyStart + length);
+			const doc = message.params?.textDocument;
+			if (doc?.uri && typeof doc.version === "number") {
+				versions.set(doc.uri, doc.version);
+			}
+			if (message.id !== undefined && message.method !== undefined) {
+				send({
+					id: message.id,
+					result: message.method === "initialize" ? { capabilities } : null,
+				});
+			}
 		}
 	});
-	server.listen();
 	const client = await actual.createLSPClient({
 		serverId,
 		process: {
@@ -231,18 +256,18 @@ async function inProcessClient(
 		toClient.end();
 		child.emit("close", 1, null);
 	};
-	onTestFinished(() => {
-		crash();
-		server.dispose();
-	});
+	onTestFinished(crash);
 	return {
 		client,
-		publish: (filePath: string, diagnostics: unknown[]) => {
+		publish: (filePath: string, diagnostics: unknown[]): void => {
 			const uri = pathToFileURL(filePath).href;
-			return server.sendNotification("textDocument/publishDiagnostics", {
-				uri,
-				diagnostics,
-				...(versions.has(uri) && { version: versions.get(uri) }),
+			send({
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					diagnostics,
+					...(versions.has(uri) && { version: versions.get(uri) }),
+				},
 			});
 		},
 		crash,
@@ -881,7 +906,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					async (_command: string, args: unknown[]) => {
 						if (publishedAt < 0) {
 							publishedAt = Date.now();
-							void wire.publish(file, []);
+							wire.publish(file, []);
 						}
 						await new Promise((resolve) => setTimeout(resolve, 60));
 						const sub = (args as [string])[0];
@@ -934,7 +959,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				expect(survivors.map(([, ms]) => ms)).not.toContain(CEILING);
 				// And no live listener either: a later publication arms the store's
 				// quiet window only, never a debounce of a wait that is gone.
-				void wire.publish(file, []);
+				wire.publish(file, []);
 				await vi.advanceTimersByTimeAsync(200);
 				expect(afterPublish).toHaveLength(3);
 			} finally {
@@ -1085,7 +1110,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				const before = [...armed.values()].filter(
 					(ms) => ms === AUX_DEBOUNCE,
 				).length;
-				void auxWire.publish(file, []);
+				auxWire.publish(file, []);
 				await vi.advanceTimersByTimeAsync(AUX_DEBOUNCE * 4);
 				const after = [...armed.values()].filter(
 					(ms) => ms === AUX_DEBOUNCE,
@@ -1203,7 +1228,7 @@ describe("#5895 r9: a primary whose client dies is an unanswered primary", () =>
 					touches++;
 					if (touches === 1) {
 						const wait = target.waitForDiagnostics(...args);
-						void wire.publish(file, [FINDING]);
+						wire.publish(file, [FINDING]);
 						return wait;
 					}
 					if (when === "before-arm") wire.crash();
