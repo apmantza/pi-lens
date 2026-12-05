@@ -285,6 +285,11 @@ const ADMITTED_SITES: Readonly<
 		release: "paired",
 		reason: "the one race of a promise against a caller's abort signal",
 	},
+	"clients/lsp/client.ts#clientWaitForDiagnostics addEventListener": {
+		release: "paired",
+		reason:
+			"#5895 r6: the touchFile races' cancel signal for the losing push wait; finish() removes the listener on every settle (answered, deadline, cancelled)",
+	},
 	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort": {
 		release: "none",
 		reason:
