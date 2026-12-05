@@ -135,6 +135,13 @@ is blocking when `semantic === "blocking"`, else it falls back to severity):
 - **Advisory** — informational (🟡 warnings, 📜 license notes, style/hygiene).
   Address when relevant; they do not gate completion.
 
+**Warnings as errors (`--lens-warnings-as-errors`).** When the user turns this
+on (`warningsAsErrors.enabled` in `~/.pi-lens/config.json`), a warning on a
+line your write changed is a 🔴 blocker, and the STOP block says why beneath its
+banner. Fix it before you consider the work complete; the commit guard gates on
+it like any other blocker. Warnings on lines you did not change, info and hint
+findings, and findings marked `false-positive` or `suppress` stay advisory.
+
 **Commit/push guard (`--lens-guard`).** When the `lens-guard` flag is on, pi-lens
 intercepts `git commit` / `git push` (`clients/git-guard.ts`) and **blocks** it while
 unresolved blockers exist, with:
@@ -347,6 +354,7 @@ behaves around you:
 | `format.mode` | `deferred` (default) vs `immediate` auto-format timing. |
 | `format.enabled` / `autofix.enabled` / `actionableWarnings.autoFix.enabled` | Disable specific mutation paths (per-project, closest-wins) without disabling diagnostics. |
 | `--lens-guard` | Enables the commit/push blocker (§4). |
+| `--lens-warnings-as-errors` | A warning on a line your write changed blocks like an error (§4). |
 
 Disabling context injection is the right move when you want pi-lens's LSP/format/tools
 but not the context cost — you then **pull** findings with `lens_diagnostics` instead

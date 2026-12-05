@@ -291,6 +291,11 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		scope: "global",
 	},
 	globalOptInFlag(
+		"lens-warnings-as-errors",
+		"Opt-in: treat a warning on a line this write changed as a blocker, like a compiler's -Werror, so it stops the turn and gates lens-guard until fixed. Warnings on other lines, info and hints stay advisory. Default off. Also via warningsAsErrors.enabled=true in ~/.pi-lens/config.json.",
+		"warningsAsErrors.enabled",
+	),
+	globalOptInFlag(
 		"lens-compact-tool-line",
 		"Opt-in (#1327): collapse a pi-lens tool's call+result rows into ONE theme-aware line (status glyph + name + summary) instead of two. Preserves expand-to-view-full-output. Default off. Also via ui.compactToolLine=true in ~/.pi-lens/config.json.",
 		"ui.compactToolLine",

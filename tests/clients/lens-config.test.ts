@@ -609,6 +609,44 @@ describe("global pi-lens config", () => {
 		).toBe(false);
 	});
 
+	it("parses warningsAsErrors.enabled from config.json and resolves lens-warnings-as-errors, user level only", () => {
+		const home = makeTempHome();
+		expect(
+			resolvePiLensFlag(
+				"lens-warnings-as-errors",
+				false,
+				loadPiLensGlobalConfig(path.join(home, "nope.json")),
+			),
+		).toBe(false);
+		const configPath = writeConfig(
+			home,
+			JSON.stringify({ warningsAsErrors: { enabled: true } }),
+		);
+		expect(loadPiLensGlobalConfig(configPath)).toEqual({
+			warningsAsErrors: { enabled: true },
+		});
+		expect(
+			resolvePiLensFlagWithSource(
+				"lens-warnings-as-errors",
+				false,
+				loadPiLensGlobalConfig(configPath),
+			),
+		).toEqual({ value: true, source: "global" });
+		// The CLI flag turns it on whatever the config says.
+		expect(
+			resolvePiLensFlag("lens-warnings-as-errors", true, {
+				warningsAsErrors: { enabled: false },
+			}),
+		).toBe(true);
+		// A project `.pi-lens.json` cannot opt a user into blocking warnings.
+		expect(
+			resolvePiLensFlag("lens-warnings-as-errors", false, {}, {
+				...EMPTY_PROJECT_CONFIG,
+				warningsAsErrors: { enabled: true },
+			} as typeof EMPTY_PROJECT_CONFIG),
+		).toBe(false);
+	});
+
 	it("parses a positive dispatch.runnerTimeoutFloorMs", () => {
 		const home = makeTempHome();
 		const configPath = writeConfig(

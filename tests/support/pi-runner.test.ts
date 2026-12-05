@@ -66,6 +66,7 @@ const DECLARED_FLAGS = [
 	"lens-actionable-warning-actions",
 	"lens-actionable-warning-autofix",
 	"lens-actionable-warning-all",
+	"lens-warnings-as-errors",
 	"lens-compact-tool-line",
 	"lens-compact-lsp-status",
 	"lens-hide-lsp-status",

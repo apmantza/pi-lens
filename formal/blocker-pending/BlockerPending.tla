@@ -55,7 +55,7 @@ Switches:
    reach no verdict (a timeout, a server error, an unanswered wait). Its
    findings are absent and it shows nothing gone;
  - Unused: finding "u" is an unused value. It blocks only while the delta
-   calls it new (dispatcher.ts `promoteDeltaUnusedToBlockers`); held back as
+   calls it new (dispatcher.ts `promoteDeltaFindingsToBlockers`); held back as
    already seen it is still observed, as a warning.
 
 The round-2 fix switches (#4484 round 2, each pinned TRUE). A recorded

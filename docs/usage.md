@@ -107,6 +107,7 @@ pi --no-autofix          # Skip auto-fix (Biome, Ruff, ESLint, stylelint, sqlflu
 pi --no-tests            # Skip test runner
 pi --no-delta            # Disable delta mode (show all diagnostics, not just new ones)
 pi --lens-guard          # Block git commit/push when unresolved blockers exist (experimental)
+pi --lens-warnings-as-errors # Treat a warning on a line the write changed as a blocker (-Werror for the agent's own edits)
 pi --lens-checkout-guard # Decline git commands that rewrite the working tree while another live pi-lens session shares this dirty checkout (experimental)
 pi --no-opengrep         # Disable the Opengrep security scanner (default-on auxiliary LSP)
 pi --no-ast-grep         # Disable the ast-grep auxiliary LSP server (default-on)
