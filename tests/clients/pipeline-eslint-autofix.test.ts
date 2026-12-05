@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 // Mock only the spawn surface — runAutofix's eslint path is pure spawn +
@@ -25,6 +29,7 @@ describe("runAutofix — eslint single-spawn --fix (#453)", () => {
 	let filePath: string;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		safeSpawnAsync.mockReset();
 		env = setupTestEnvironment("pi-lens-eslint-autofix-");
 		// eslint is config-first: only selected when a config is present.
@@ -44,7 +49,10 @@ describe("runAutofix — eslint single-spawn --fix (#453)", () => {
 		fs.writeFileSync(filePath, "const x = 1\nconsole.log(x)\n");
 	});
 
-	afterEach(() => env.cleanup());
+	afterEach(() => {
+		resetProjectTrust();
+		env.cleanup();
+	});
 
 	function deps() {
 		return {

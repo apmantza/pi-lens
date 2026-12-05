@@ -57,7 +57,10 @@ const {
 		cwd: string | undefined;
 		timeout: number | undefined;
 	}> = [];
-	const probeMode: Record<string, "ok" | "timeout" | "reject"> = {};
+	const probeMode: Record<
+		string,
+		"ok" | "timeout" | "reject" | "no-globs-missing"
+	> = {};
 	// When set, a version probe waits on it: the probe is in flight until released.
 	const probeGate: { current?: Promise<void> } = {};
 	// A gate per probe, taken in spawn order: the first probe waits on the first
@@ -92,13 +95,17 @@ const {
 				};
 			}
 			const isProbe =
+				args[0] === "--help" ||
 				args.includes("--version") ||
+				(args[0] === "--no-globs" && args[1] === "-") ||
 				args.includes("-version") ||
 				(args[0] === "version" && args[1] === "--short");
 			if (isProbe) {
 				for (const signal of probeSignals.splice(0)) signal();
 				await (probeGates.shift() ?? probeGate.current);
-				const tool = path.basename(String(cmd)).replace(/\.(exe|bat)$/, "");
+				// Windows plants markdownlint-cli2.cmd (#5891 r1 AFCMG): strip it
+				// like .exe/.bat so the mock selects the mode this test set.
+				const tool = path.basename(String(cmd)).replace(/\.(exe|bat|cmd)$/, "");
 				// helm 4 has no --version flag, an old JVM has no --version and the
 				// spotbugs launcher rejects it: each answers only its own spelling, so a registry row
 				// with the wrong versionArgs reads as a rejected binary (#4453).
@@ -121,6 +128,17 @@ const {
 				}
 				if (mode === "reject") {
 					return { error: null, status: 2, stdout: "", stderr: "bad flag" };
+				}
+				if (args[0] === "--help") {
+					return {
+						error: null,
+						status: 2,
+						stdout:
+							mode === "no-globs-missing"
+								? "markdownlint-cli2 v0.19.0 (markdownlint v0.38.0)\n"
+								: 'markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n- --no-globs      ignores the "globs" property\n',
+						stderr: "",
+					};
 				}
 				return { error: null, status: 0, stdout: "1.0.0\n", stderr: "" };
 			}
@@ -170,7 +188,9 @@ function plantTool(
 	fs.mkdirSync(bin, { recursive: true });
 	const file = path.join(
 		bin,
-		process.platform === "win32" ? `${tool}${WINDOWS_EXT[tool]}` : tool,
+		process.platform === "win32"
+			? `${tool}${WINDOWS_EXT[tool] ?? ".cmd"}`
+			: tool,
 	);
 	fs.writeFileSync(file, "#!/bin/sh\n");
 	fs.chmodSync(file, 0o755);
@@ -224,7 +244,7 @@ describe("one availability ladder per binary (#5410)", () => {
 		vi.restoreAllMocks();
 	});
 
-	const autofix = (file: string, cwd: string) =>
+	const autofix = (file: string, cwd: string, acquire?: () => void) =>
 		runAutofix(
 			file,
 			cwd,
@@ -235,6 +255,14 @@ describe("one availability ladder per binary (#5410)", () => {
 				biomeClient: {} as never,
 				fixedThisTurn: new Set(),
 			},
+			undefined,
+			acquire
+				? {
+						acquire: async () => acquire(),
+						enter: async () => {},
+						release: () => {},
+					}
+				: undefined,
 		);
 
 	async function dispatch(
@@ -255,6 +283,127 @@ describe("one availability ladder per binary (#5410)", () => {
 			registry,
 		);
 	}
+
+	describe("markdownlint PATH autofix", () => {
+		let root: string;
+		let executable: string;
+		let config: string;
+		let file: string;
+
+		beforeEach(() => {
+			root = workspace.tmpDir;
+			executable = plantTool(pathEnv.tmpDir, "markdownlint-cli2", ".");
+			config = path.join(root, ".markdownlint-cli2.jsonc");
+			file = path.join(root, "README.md");
+			fs.writeFileSync(config, "{}\n");
+			fs.writeFileSync(file, "# Title\n");
+		});
+
+		function declarePackage(): void {
+			fs.writeFileSync(
+				path.join(root, "package.json"),
+				JSON.stringify({ devDependencies: { "markdownlint-cli2": "^0.23.2" } }),
+			);
+		}
+
+		const callsFor = (command: string) =>
+			spawnCalls.filter((call) => call.cmd === command);
+		const fixesFor = (command: string) =>
+			callsFor(command).filter((call) => call.args.includes("--fix"));
+
+		it.each(["absolute", "relative"])(
+			"binds the CLI2 command on %s PATH",
+			async (spelling) => {
+				plantTool(root, "markdownlint-cli2", path.join("node_modules", ".bin"));
+				if (spelling === "relative") {
+					vi.stubEnv("PATH", path.relative(root, pathEnv.tmpDir));
+				}
+				await autofix(file, root);
+				expect(callsFor(executable).map((call) => call.args)).toEqual([
+					["--help"],
+					["--no-globs", "--fix", "README.md"],
+				]);
+			},
+		);
+
+		it("resolves a relative PATH entry against the project cwd, not process.cwd() (F5)", async () => {
+			const projectBinTool = plantTool(
+				root,
+				"markdownlint-cli2",
+				"project-bin",
+			);
+			vi.stubEnv("PATH", "./project-bin");
+			await autofix(file, root);
+			expect(callsFor(projectBinTool).map((call) => call.args)).toEqual([
+				["--help"],
+				["--no-globs", "--fix", "README.md"],
+			]);
+		});
+
+		it("probes the new CLI2 command after PATH changes", async () => {
+			const second = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "second");
+			await autofix(file, root);
+			vi.stubEnv("PATH", path.dirname(second));
+			await autofix(file, root);
+			expect(fixesFor(executable)).toHaveLength(1);
+			expect(callsFor(second).map((call) => call.args)).toEqual([
+				["--help"],
+				["--no-globs", "--fix", "README.md"],
+			]);
+		});
+
+		it("declines a PATH CLI2 that does not offer --no-globs", async () => {
+			probeMode["markdownlint-cli2"] = "no-globs-missing";
+			await autofix(file, root);
+			expect(callsFor(executable).map((call) => call.args)).toEqual([
+				["--help"],
+			]);
+		});
+
+		it("rechecks agreement after the file hold", async () => {
+			await autofix(file, root, declarePackage);
+			expect(callsFor(executable).map((call) => call.args)).toEqual([
+				["--help"],
+			]);
+		});
+
+		it.each(["package declaration", "config removal"])(
+			"rechecks agreement before the next fix after %s",
+			async (change) => {
+				await autofix(file, root);
+				if (change === "package declaration") declarePackage();
+				else fs.unlinkSync(config);
+				await autofix(file, root);
+				expect(fixesFor(executable)).toHaveLength(1);
+			},
+		);
+
+		// #5891 r4 (CodeRabbit AKWZe): discovery now finds the name, so the
+		// command is probed, but the admission declines a file CLI2 never reads
+		// on this route as on the lockfile route.
+		it("declines PATH autofix on a .markdownlint-cli2.yml, which CLI2 never reads", async () => {
+			fs.unlinkSync(config);
+			fs.writeFileSync(path.join(root, ".markdownlint-cli2.yml"), "{}\n");
+			await autofix(file, root);
+			expect(fixesFor(executable)).toEqual([]);
+		});
+
+		it.each(["absent", ".markdownlintrc", "directory", "no lockfile"])(
+			"declines PATH autofix with unusable project evidence: %s",
+			async (evidence) => {
+				if (evidence === "no lockfile") {
+					declarePackage();
+				} else {
+					fs.unlinkSync(config);
+					if (evidence === "directory") fs.mkdirSync(config);
+					else if (evidence !== "absent")
+						fs.writeFileSync(path.join(root, evidence), "{}\n");
+				}
+				await autofix(file, root);
+				expect(callsFor(executable)).toEqual([]);
+			},
+		);
+	});
 
 	// Recurrence: the lint runner and the autofix lane each held a checker for
 	// golangci-lint, so one cwd paid two probes.

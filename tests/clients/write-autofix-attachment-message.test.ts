@@ -19,13 +19,17 @@
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { extractWrittenPathsFromCommand } from "../../clients/bash-file-access.js";
 import { getProjectChangeLogPath } from "../../clients/project-changes.js";
 import type { ProjectChangeEntry } from "../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
@@ -146,6 +150,11 @@ function changeLogEntries(cwd: string): ProjectChangeEntry[] {
 }
 
 describe("#1590 post-autofix instruction has one author", () => {
+	// The real `runPipeline` runs in this file, so the autofix trust gate
+	// (#5851) must see a trusted project or every writer declines.
+	beforeEach(() => {
+		setProjectTrustState("trusted");
+	});
 	beforeEach(async () => {
 		logLatency.mockClear();
 		await installLspServiceDouble({
@@ -169,6 +178,10 @@ describe("#1590 post-autofix instruction has one author", () => {
 			verdict: CHECKED_BY_FIXTURE,
 			hasBlockers: false,
 		} as never);
+	});
+
+	afterEach(() => {
+		resetProjectTrust();
 	});
 
 	it("a size-capped write says re-read once and never claims an attachment", async () => {

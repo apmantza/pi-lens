@@ -26,6 +26,10 @@ import {
 import type { BiomeClient } from "../../clients/biome-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
@@ -428,6 +432,16 @@ const WRITTEN = [
 	"const c = 3;",
 	"const d = 4;",
 ].join("\n");
+
+// Several describes here drive the real `runPipeline` / autofix path, so the
+// trust gate (#5851) must see a trusted project.
+beforeEach(() => {
+	setProjectTrustState("trusted");
+});
+
+afterEach(() => {
+	resetProjectTrust();
+});
 
 beforeEach(async () => {
 	resetDegradationLedger();

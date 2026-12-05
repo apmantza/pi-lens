@@ -22,6 +22,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import {
 	type PipelineContext,
@@ -100,6 +104,7 @@ describe("pipeline changed-file discriminator keys by path identity (#4689)", ()
 	let skipReason: string | undefined;
 
 	beforeEach(async () => {
+		setProjectTrustState("trusted");
 		// `{ rootMarker: false }`: the Rust root comes from the `Cargo.toml`
 		// below, not from a `.git` the shared fixture would plant.
 		const env = setupTestEnvironment("pi-lens-pipeline-identity-4689-", {
@@ -132,6 +137,7 @@ describe("pipeline changed-file discriminator keys by path identity (#4689)", ()
 	});
 
 	afterEach(() => {
+		resetProjectTrust();
 		fake.clippy = undefined;
 		cleanup();
 	});
@@ -176,7 +182,9 @@ describe("pipeline changed-file discriminator keys by path identity (#4689)", ()
 			filePath,
 			cwd: tmpDir,
 			toolName: "write",
-			getFlag: (name: string) => immediateFormat && name === "immediate-format",
+			getFlag: (name: string) =>
+				name === "lens-package-wide-autofix" ||
+				(immediateFormat && name === "immediate-format"),
 			dbg: () => {},
 		};
 	}
@@ -239,6 +247,7 @@ describe("deferred autofix drain keys the package scope by identity (#4689)", ()
 	const DART_FIXED = "void main() { final x = 1; }\n";
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		const env = setupTestEnvironment("pi-lens-agent-end-identity-4689-", {
 			rootMarker: false,
 		});
@@ -263,6 +272,7 @@ describe("deferred autofix drain keys the package scope by identity (#4689)", ()
 	});
 
 	afterEach(() => {
+		resetProjectTrust();
 		fake.dartFix = undefined;
 		fake.dartFixRuns = 0;
 		resetBusPublish();
@@ -297,7 +307,8 @@ describe("deferred autofix drain keys the package scope by identity (#4689)", ()
 
 		await handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name) => name === "no-lsp",
+			getFlag: (name) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify: vi.fn(),
 			dbg: () => {},
 			runtime,

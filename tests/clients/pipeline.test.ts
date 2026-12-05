@@ -14,6 +14,10 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import {
 	NO_ANALYZER_REASON,
@@ -110,6 +114,7 @@ describe("Pipeline", () => {
 	let mockLSPService: ReturnType<typeof makeLspServiceDouble>;
 
 	beforeEach(async () => {
+		setProjectTrustState("trusted");
 		resetDegradationLedger();
 		const env = setupTestEnvironment();
 		tmpDir = env.tmpDir;
@@ -137,6 +142,10 @@ describe("Pipeline", () => {
 		const { resetFormatService } =
 			await import("../../clients/format-service.js");
 		resetFormatService();
+	});
+
+	afterEach(() => {
+		resetProjectTrust();
 	});
 
 	function createMockDeps(overrides?: Partial<PipelineDeps>): PipelineDeps {
@@ -221,7 +230,9 @@ describe("Pipeline", () => {
 
 		const targetBefore = fs.readFileSync(filePath, "utf-8");
 		const result = await runPipeline(
-			createMockContext(filePath),
+			createMockContext(filePath, {
+				getFlag: (name) => name === "lens-package-wide-autofix",
+			}),
 			createMockDeps({ getFormatService: () => ({}) as any }),
 		);
 

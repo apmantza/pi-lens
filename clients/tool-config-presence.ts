@@ -40,9 +40,19 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { hasTomlTable, normalizeToml } from "./cargo-manifest.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import { readJsonCache } from "./json-cache-read.js";
-import { pathsEqual, realpathOrResolve, walkUpDirs } from "./path-utils.js";
+import {
+	findNearestMarkerRoot,
+	isAtOrAboveHomeDir,
+	pathsEqual,
+	realpathOrResolve,
+	walkUpDirs,
+} from "./path-utils.js";
+import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
+import { parseJsonc } from "./review-graph/tsconfig-paths.js";
+import { load as loadYaml } from "./deps/js-yaml.js";
 
 export type ToolConfigId =
 	| "detekt"
@@ -166,6 +176,32 @@ interface ToolConfigSpec {
 	withinNearestPackage?: ToolConfigSpec;
 }
 
+/**
+ * The two config families markdownlint-cli2 loads separately from one
+ * directory, each in its own precedence order: the first name present in a
+ * family is that family's effective file (#5891 r4). Presence counts
+ * `.markdownlint-cli2.yml`, so discovery finds it too, last: CLI2 (0.23.3
+ * through 0.24.2) never reads it, and the admission declines it on both
+ * routes rather than run CLI2 with no project config at all.
+ */
+const MARKDOWNLINT_CONFIG_FAMILIES = [
+	[
+		".markdownlint-cli2.jsonc",
+		".markdownlint-cli2.yaml",
+		".markdownlint-cli2.cjs",
+		".markdownlint-cli2.mjs",
+		".markdownlint-cli2.yml",
+	],
+	[
+		".markdownlint.jsonc",
+		".markdownlint.json",
+		".markdownlint.yaml",
+		".markdownlint.yml",
+		".markdownlint.cjs",
+		".markdownlint.mjs",
+	],
+] as const;
+
 const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
 	// #5840: the markers that choose a language server, not merely mark a
 	// project. `deno.json` already makes the TypeScript server step aside for
@@ -276,24 +312,7 @@ const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
 		jsonFields: [{ file: "package.json", field: "stylelint" }],
 	},
 	markdownlint: {
-		files: [
-			// markdownlint-cli2's built-in config names (keep in sync with the
-			// installed CLI's supported configuration file names).
-			".markdownlint-cli2.jsonc",
-			".markdownlint-cli2.yaml",
-			".markdownlint-cli2.yml",
-			".markdownlint-cli2.cjs",
-			".markdownlint-cli2.mjs",
-			".markdownlint.jsonc",
-			".markdownlint.json",
-			".markdownlint.yaml",
-			".markdownlint.yml",
-			".markdownlint.cjs",
-			".markdownlint.mjs",
-			// The legacy name, retained for existing policy behaviour even though
-			// current markdownlint-cli2 versions do not prefer it.
-			".markdownlintrc",
-		],
+		files: [...MARKDOWNLINT_CONFIG_FAMILIES.flat(), ".markdownlintrc"],
 	},
 	"golangci-lint": {
 		files: [
@@ -749,6 +768,189 @@ export function* toolConfigDirs(
 		if (pathsEqual(dir, home)) return;
 		if (ceiling !== undefined && pathsEqual(dir, ceiling)) return;
 	}
+}
+
+/** One admission verdict over a rules config: the parsed object on success
+ *  (`undefined` for an executable file, which nothing parses), or the reason
+ *  a distinct decline names itself with (F13). */
+type MarkdownlintRulesAdmission =
+	| { ok: true; parsed: object | undefined }
+	| { ok: false; reason: string };
+
+/**
+ * The parser each rules-config extension is read with (#5891 r4). The
+ * parser comes from this allowlist alone: an extension it does not name
+ * declines, so no JavaScript file ever reaches a JSON or YAML parser as a
+ * fallback. `executable` is JavaScript markdownlint-cli2 loads itself.
+ */
+const MARKDOWNLINT_RULES_PARSERS: ReadonlyMap<
+	string,
+	((content: string) => unknown) | "executable"
+> = new Map<string, ((content: string) => unknown) | "executable">([
+	[".json", (content) => parseJsonc<unknown>(content)],
+	[".jsonc", (content) => parseJsonc<unknown>(content)],
+	[".yaml", (content) => loadYaml(content)],
+	[".yml", (content) => loadYaml(content)],
+	[".cjs", "executable"],
+	[".mjs", "executable"],
+]);
+
+/**
+ * Read and parse the markdownlint-cli2 or plain rules config the autofix
+ * surface is about to admit. `ok: false` is a decline: the caller emits the
+ * `autofix-agreement-unavailable` record with the admission's own reason, so
+ * the admission point never passes an unreadable file on its name alone
+ * (AFCMD) and every decline cause names itself (F13): a filesystem error
+ * keeps the read reason, and a file that reads but does not parse gets the
+ * parse reason (#5891 r4). The 1 MiB cap applies to an executable file too.
+ */
+function readMarkdownlintRulesConfig(
+	configPath: string,
+	parse: ((content: string) => unknown) | "executable",
+): MarkdownlintRulesAdmission {
+	const unparseable = "the markdownlint rules config cannot be parsed";
+	let stage: "read" | "parse" = "read";
+	let parsed: unknown;
+	try {
+		if (fs.statSync(configPath).size > 1024 * 1024) {
+			return {
+				ok: false,
+				reason: "the markdownlint rules config exceeds the 1 MiB admission cap",
+			};
+		}
+		if (parse === "executable") return { ok: true, parsed: undefined };
+		const content = fs.readFileSync(configPath, "utf8");
+		stage = "parse";
+		parsed = parse(content);
+	} catch (err) {
+		const reason =
+			stage === "parse"
+				? unparseable
+				: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`;
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason,
+		});
+		return { ok: false, reason };
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: unparseable,
+		});
+		return { ok: false, reason: unparseable };
+	}
+	return { ok: true, parsed };
+}
+
+/**
+ * Why the autofix admission declines a markdownlint rules config, or
+ * `undefined` when it admits. Each cause names itself (F13): the
+ * unrecognised format, the executable-config rule, the >1 MiB cap, an
+ * unparseable file, and the globs rule — a read error keeps the more
+ * specific `failed to read` text the helper records.
+ */
+export function markdownlintCli2DeclineReason(
+	configPath: string,
+): string | undefined {
+	const name = path.basename(configPath);
+	if (name === ".markdownlint-cli2.yml") {
+		return "markdownlint-cli2 does not read .markdownlint-cli2.yml";
+	}
+	const cli2 = name.startsWith(".markdownlint-cli2.");
+	const parse = MARKDOWNLINT_RULES_PARSERS.get(
+		path.extname(name).toLowerCase(),
+	);
+	if (parse === undefined) {
+		return "the markdownlint rules config format is not recognised";
+	}
+	if (cli2 && parse === "executable") {
+		return "the markdownlint-cli2 executable config (.cjs/.mjs) cannot be evaluated safely";
+	}
+	const read = readMarkdownlintRulesConfig(configPath, parse);
+	if (!read.ok) return read.reason;
+	// A plain `.markdownlint.*` rules file carries no globs of its own: being
+	// parseable is the whole admission (AFCMD). An executable one is admitted
+	// unparsed, because the trust gate upstream already decided this project's
+	// code may run (#5891 r4).
+	if (!cli2) return undefined;
+	const globs = (read.parsed as Record<string, unknown>).globs;
+	if (
+		globs === undefined ||
+		(Array.isArray(globs) &&
+			globs.every(
+				(glob: unknown) =>
+					typeof glob === "string" &&
+					!glob.startsWith("!") &&
+					!glob.startsWith("#"),
+			))
+	) {
+		return undefined;
+	}
+	return "the markdownlint config cannot be used without its globs";
+}
+
+export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
+	return markdownlintCli2DeclineReason(configPath) === undefined;
+}
+
+/** What markdownlint config discovery found at the project base. */
+export type MarkdownlintConfigDiscovery =
+	| { files: string[] }
+	| { unusable: string };
+
+/**
+ * The effective file of each markdownlint config family at the project base,
+ * cli2 options first: every file the autofix admission must validate, since
+ * markdownlint-cli2 loads both families (#5891 r4). `undefined` only when
+ * neither family has a name present. An effective name that is not a regular
+ * file, or whose stat throws, is `unusable`, recorded with its reason: it is
+ * never read as "no config", which would let the lockfile route run `--fix`
+ * with nothing admitted (#5891 r5).
+ */
+export function findMarkdownlintConfigFiles(
+	startDir: string,
+): MarkdownlintConfigDiscovery | undefined {
+	// CLI2 applies base ignores from its working directory. A nested rules
+	// file must not move that base away from the project root.
+	const base =
+		findNearestMarkerRoot(startDir, PROJECT_ROOT_MARKERS) ??
+		realpathOrResolve(startDir);
+	if (isAtOrAboveHomeDir(base)) return undefined;
+	const recordUnusable = (reason: string): MarkdownlintConfigDiscovery => {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason,
+		});
+		return { unusable: reason };
+	};
+	const files: string[] = [];
+	for (const family of MARKDOWNLINT_CONFIG_FAMILIES) {
+		for (const name of family) {
+			const candidate = path.join(base, name);
+			let stat: fs.Stats | undefined;
+			try {
+				if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) continue;
+				stat = fs.statSync(candidate, { throwIfNoEntry: false });
+			} catch (err) {
+				const unusable = recordUnusable(
+					`failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+				);
+				return unusable;
+			}
+			if (!stat?.isFile()) {
+				return recordUnusable(
+					`the markdownlint config ${name} is not a regular file`,
+				);
+			}
+			files.push(candidate);
+			break;
+		}
+	}
+	return files.length > 0 ? { files } : undefined;
 }
 
 function climbForSpec(

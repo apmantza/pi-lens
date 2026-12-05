@@ -29,7 +29,12 @@ import {
 	isUnderDir,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	realpathOrResolve,
 } from "../../../path-utils.js";
+import {
+	isUntrustedProjectPath,
+	recordProjectCommandRefusal,
+} from "../../../session-repository.js";
 import {
 	ensureTool,
 	findManagedToolBinary,
@@ -63,6 +68,8 @@ import {
 import {
 	safeSpawnAsync,
 	resolveWindowsCommandForEnvironment,
+	resolveSearchPathCommand,
+	trustScopedEnvironment,
 } from "../../../safe-spawn.js";
 import { probeToolAsync } from "../../../tool-probe.js";
 import { compareOrdinal } from "../../../string-utils.js";
@@ -830,6 +837,11 @@ export interface AvailabilityCheckerOptions {
 	 * answer would pass a binary the caller then cannot find.
 	 */
 	pathOnly?: boolean;
+	/** Use the same absolute PATH command for the probe and the write. */
+	boundPath?: boolean;
+	acceptProbeResult?: (
+		result: Awaited<ReturnType<typeof safeSpawnAsync>>,
+	) => boolean;
 	/**
 	 * Rung order after the project (#5492 r2). `managed-first` (the default,
 	 * every runner): managed installs, then PATH. `path-first` (formatters): the
@@ -1305,7 +1317,12 @@ export function createAvailabilityChecker(
 
 	const pathFirst = options.order === "path-first";
 	const allowProjectLocal = options.allowProjectLocal !== false;
-	const pathRung = (): VenvResolution => ({ path: command, rung: "path" });
+	const pathRung = (cwd?: string): VenvResolution => ({
+		path: options.boundPath
+			? (findBoundPathCommand(command, cwd) ?? command)
+			: command,
+		rung: "path",
+	});
 	// The project rung at exactly `cwd`, the same lookup `createVenvFinder` makes.
 	const projectRung = (cwd: string) =>
 		findLocalBinAt(command, cwd, {
@@ -1314,7 +1331,7 @@ export function createAvailabilityChecker(
 			binDirWindowsExt: options.projectBinDirWindowsExt,
 		});
 	const findCommand = options.pathOnly
-		? async (): Promise<VenvResolution> => pathRung()
+		? async (cwd: string): Promise<VenvResolution> => pathRung(cwd)
 		: pathFirst
 			? async (cwd: string): Promise<VenvResolution> => {
 					const project = allowProjectLocal
@@ -1646,7 +1663,10 @@ export function createAvailabilityChecker(
 					result.failure,
 				);
 
-				if (!result.error && result.status === 0) {
+				if (
+					!result.error &&
+					(options.acceptProbeResult?.(result) ?? result.status === 0)
+				) {
 					note({
 						available: true,
 						command: cmd,
@@ -2060,6 +2080,7 @@ const toolBinaryCheckers = new Map<string, AvailabilityChecker>();
 type ToolBinaryOrder =
 	| NonNullable<AvailabilityCheckerOptions["order"]>
 	| "path-only"
+	| "bound-path"
 	| "biome-installed";
 
 /**
@@ -2076,10 +2097,11 @@ function toolBinaryChecker(
 	if (existing) return existing;
 	const spec = getToolCommandSpec(toolId);
 	if (!spec) return null;
+	const markdownlintHelp = order === "bound-path" && toolId === "markdownlint";
 	const checker = createAvailabilityChecker(
 		spec.command,
 		spec.windowsExt ?? "",
-		spec.versionArgs ?? ["--version"],
+		markdownlintHelp ? ["--help"] : (spec.versionArgs ?? ["--version"]),
 		{
 			projectBinDirs: [...VENV_BIN_DIRS, ...NODE_MODULES_BIN_DIRS],
 			projectBinDirWindowsExt: PROJECT_BIN_DIR_WINDOWS_EXT,
@@ -2115,9 +2137,16 @@ function toolBinaryChecker(
 							);
 						},
 					}
-				: order === "path-only"
-					? { pathOnly: true }
+				: order === "path-only" || order === "bound-path"
+					? { pathOnly: true, boundPath: order === "bound-path" }
 					: { order }),
+			// CLI2 exits with status 2 before it reads config when it prints help.
+			...(markdownlintHelp && {
+				acceptProbeResult: ({ status, stdout }) =>
+					status === 2 &&
+					/^markdownlint-cli2 v\d+\.\d+\.\d+\b/m.test(stdout) &&
+					/^\s*- --no-globs\s/m.test(stdout),
+			}),
 		},
 	);
 	toolBinaryCheckers.set(key, checker);
@@ -2168,6 +2197,44 @@ export async function toolOnPath(toolId: string): Promise<boolean | undefined> {
 	if (getProjectTrustGeneration() !== trustGeneration) return undefined;
 	if (onPath) return true;
 	return checker.getOutcome() === "transient" ? undefined : false;
+}
+
+function findBoundPathCommand(
+	command: string,
+	cwd = process.cwd(),
+): string | undefined {
+	const env = trustScopedEnvironment(process.env, cwd);
+	const candidate =
+		process.platform === "win32"
+			? resolveWindowsCommandForEnvironment(command, cwd, env)?.resolvedPath
+			: resolveSearchPathCommand(command, env.PATH, cwd);
+	if (!candidate) return undefined;
+	if (isUntrustedProjectPath(candidate)) {
+		recordProjectCommandRefusal(candidate);
+		return undefined;
+	}
+	return realpathOrResolve(candidate);
+}
+
+export async function resolveBoundPathToolCommand(
+	toolId: string,
+	cwd = process.cwd(),
+): Promise<string | null> {
+	const spec = getToolCommandSpec(toolId);
+	const command = spec && findBoundPathCommand(spec.command, cwd);
+	if (!command) return null;
+	if (isUnderDir(command, getGlobalPiLensDir())) return null;
+	const checker = toolBinaryChecker(toolId, "bound-path");
+	if (!checker) return null;
+	const cached = checker.getCommand(cwd);
+	if (cached && cached !== command) checker.reset();
+	const trustGeneration = getProjectTrustGeneration();
+	if (!(await checker.isAvailableAsync(cwd))) return null;
+	if (getProjectTrustGeneration() !== trustGeneration) return null;
+	const current = findBoundPathCommand(spec.command, cwd);
+	return current && current === command && checker.getCommand(cwd) === command
+		? command
+		: null;
 }
 
 /** What a ladder that never probed (or an id with no spec) reports. */
