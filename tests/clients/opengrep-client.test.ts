@@ -27,12 +27,33 @@ describe("opengrep report outcomes (#2943)", () => {
 		JSON.stringify({ results, errors: [], paths: { scanned: ["src/a.js"] } });
 	const report = (errors: unknown[], results: unknown[] = [finding]) =>
 		JSON.stringify({ results, errors, paths: { scanned: ["src/a.js"] } });
+	const reportScanning = (scanned: string[], errors: unknown[]) =>
+		JSON.stringify({ results: [finding], errors, paths: { scanned } });
+	const touch = (root: string, ...files: string[]) => {
+		for (const file of files) {
+			const target = path.join(root, file);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, "");
+		}
+	};
+	// A scan-wide warning keeps no file's retirement authority: the partial
+	// run is `analyzed: false` with an empty declared set, whatever else it
+	// scanned (#5906 F4).
+	const noAuthority = (summary: string): Expected => ({
+		...usable(true, summary),
+		analyzed: false,
+		coverageCount: 0,
+		reason: "partial-no-paths",
+	});
 
 	type Expected = {
 		success: boolean;
 		reason?: string;
 		summary?: string;
 		partial?: true;
+		// The coverage verdict itself, pinned so a guard swap (back to
+		// `report.scanned.length > 0`) cannot pass silently (#5906 F3).
+		analyzed?: boolean;
 		findingCount: number;
 		coverageCount: number;
 		recordKind: "none" | "partial" | "refused";
@@ -44,6 +65,11 @@ describe("opengrep report outcomes (#2943)", () => {
 		report?: string | "directory";
 		error?: Error;
 		symlinkRoot?: boolean;
+		// Fixture files the report names, created under the scan root.
+		setup?: (root: string) => void;
+		// The exact `analyzedFiles` the scan keeps, when the row's claim is
+		// WHICH files retain retirement authority and not only how many.
+		covered?: (root: string) => string[];
 		expected: Expected;
 	};
 	const refused = (reason: string, recordReason?: string): Expected => ({
@@ -63,6 +89,7 @@ describe("opengrep report outcomes (#2943)", () => {
 	): Expected => ({
 		success: true,
 		reason: undefined,
+		analyzed: true,
 		...(partial ? { partial: true as const, summary: partialReason } : {}),
 		...(!partial ? { partial: undefined } : {}),
 		findingCount: 1,
@@ -97,7 +124,93 @@ describe("opengrep report outcomes (#2943)", () => {
 			report: report([
 				{ level: "warn", type: "PartialParsing", message: "invalid UTF-8" },
 			]),
-			expected: usable(true),
+			// No path names what was skipped, so the run proves no file (#5906 F4).
+			expected: noAuthority("invalid UTF-8"),
+		},
+		{
+			name: "multiple partial parse errors keep findings and list affected files",
+			exitCode: 0,
+			report: report([
+				{
+					level: "warn",
+					type: ["PartialParsing", []],
+					path: "scripts/a.sh",
+					message: "large source snippet\n".repeat(500),
+				},
+				{
+					level: "warn",
+					type: ["PartialParsing", []],
+					path: "scripts/a.sh",
+					message: "another issue",
+				},
+				{
+					level: "warn",
+					type: ["PartialParsing", []],
+					path: "scripts/b.sh",
+					message: "syntax issue",
+				},
+			]),
+			expected: usable(
+				true,
+				"3 Opengrep warnings across 2 files: scripts/a.sh (2), scripts/b.sh (1)",
+			),
+		},
+		{
+			name: "partial file findings survive without file retirement authority",
+			exitCode: 0,
+			report: JSON.stringify({
+				results: [finding],
+				errors: [{ level: "warn", path: "src/a.js", message: "syntax" }],
+				paths: { scanned: ["src/a.js"] },
+			}),
+			expected: {
+				...usable(true, "1 Opengrep warning across 1 file: src/a.js (1)"),
+				// The one scanned path is the warned path, so nothing was
+				// analysed (#5906 F3): the run is partial with no coverage.
+				analyzed: false,
+				coverageCount: 0,
+				reason: "partial-no-paths",
+			},
+		},
+		{
+			// #5906 F6: the warning summary order is locale-independent — a
+			// code-unit comparison, so an ICU locale that ranks `ä` beside `a`
+			// cannot reorder the rendered files.
+			name: "warned paths list in code-unit order",
+			exitCode: 0,
+			report: report([
+				{ level: "warn", path: "ä.js", message: "syntax" },
+				{ level: "warn", path: "z.js", message: "syntax" },
+			]),
+			expected: usable(
+				true,
+				"2 Opengrep warnings across 2 files: z.js (1), ä.js (1)",
+			),
+		},
+		{
+			name: "mixed path and scan-wide warnings stay distinct",
+			exitCode: 0,
+			report: report([
+				{ level: "warn", path: "scripts/a\u2028.sh", message: "syntax" },
+				{ level: "warn", message: "memory pressure\rmore details" },
+			]),
+			expected: noAuthority(
+				"2 Opengrep warnings across 1 file, 1 without a path: scripts/a .sh (1); memory pressure",
+			),
+		},
+		{
+			name: "long warning paths keep the omitted file count",
+			exitCode: 0,
+			report: report(
+				["a", "b", "c", "d"].map((c) => ({
+					level: "warn",
+					path: `${c.repeat(80)}.js`,
+				})),
+			),
+			expected: usable(
+				true,
+				`4 Opengrep warnings across 4 files: …${"a".repeat(56)}.js (1), …${"b".repeat(56)}.js (1), +2 more`,
+			),
 		},
 		{
 			name: "warn Out-of-memory",
@@ -106,9 +219,8 @@ describe("opengrep report outcomes (#2943)", () => {
 				{ level: "warn", type: "Out-of-memory", message: "memory pressure" },
 			]),
 			expected: {
-				...usable(true),
+				...noAuthority("memory pressure"),
 				recordReason: "memory pressure",
-				summary: "memory pressure",
 			},
 		},
 		{
@@ -118,6 +230,127 @@ describe("opengrep report outcomes (#2943)", () => {
 				{ level: "error", type: "SemgrepError", message: "config failed" },
 			]),
 			expected: refused("refused", "config failed"),
+		},
+		{
+			// #5906 F2: a warned path spelled through a directory link and `..`
+			// names what the kernel opens (`sub/target.js`), not the lexical
+			// collapse (`target.js`), so it retires the same entry `paths.scanned`
+			// lists. Both spellings reach one key through `realpathOrResolve`.
+			name: "warned path spelled through a link and dot-dot retires the scanned entry",
+			exitCode: 0,
+			report: reportScanning(
+				["sub/target.js", "src/a.js"],
+				[{ level: "warn", path: "link/../target.js", message: "syntax" }],
+			),
+			setup: (root) => {
+				touch(root, "sub/target.js", "src/a.js", "sub/deep/.keep");
+				fs.symlinkSync(path.join(root, "sub/deep"), path.join(root, "link"));
+			},
+			covered: (root) => [path.join(fs.realpathSync(root), "src/a.js")],
+			expected: {
+				...usable(
+					true,
+					"1 Opengrep warning across 1 file: link/../target.js (1)",
+				),
+				coverageCount: 1,
+			},
+		},
+		{
+			// #5906 F2: opengrep run on Windows reports `src\a.js`; the scanned
+			// list spells the same file `src/a.js`. A backslash spelling retires it.
+			name: "warned path with backslash separators retires the scanned entry",
+			exitCode: 0,
+			report: reportScanning(
+				["src/a.js", "src/b.js"],
+				[{ level: "warn", path: "src\\a.js", message: "syntax" }],
+			),
+			setup: (root) => touch(root, "src/a.js", "src/b.js"),
+			covered: (root) => [path.join(fs.realpathSync(root), "src/b.js")],
+			expected: {
+				...usable(true, "1 Opengrep warning across 1 file: src\\a.js (1)"),
+				coverageCount: 1,
+			},
+		},
+		{
+			// #5906 F4: a warning that names its file only in `spans[].file`
+			// retires that file, not the whole run.
+			name: "warning naming its file only in spans retires that file",
+			exitCode: 0,
+			report: reportScanning(
+				["src/a.js", "src/b.js"],
+				[
+					{
+						level: "warn",
+						type: ["PartialParsing", []],
+						spans: [{ file: "src/a.js" }],
+						message: "syntax",
+					},
+				],
+			),
+			setup: (root) => touch(root, "src/a.js", "src/b.js"),
+			covered: (root) => [path.join(fs.realpathSync(root), "src/b.js")],
+			expected: {
+				...usable(true, "1 Opengrep warning across 1 file: src/a.js (1)"),
+				coverageCount: 1,
+			},
+		},
+		{
+			// #5906 F4: semgrep-shaped warnings carry the file in `path` AND in
+			// `spans[].file`; the one warning counts the one file once.
+			name: "warning naming its file in path and spans counts the file once",
+			exitCode: 0,
+			report: reportScanning(
+				["src/a.js", "src/b.js"],
+				[
+					{
+						level: "warn",
+						path: "src/a.js",
+						spans: [{ file: "src/a.js" }],
+						message: "syntax",
+					},
+				],
+			),
+			setup: (root) => touch(root, "src/a.js", "src/b.js"),
+			covered: (root) => [path.join(fs.realpathSync(root), "src/b.js")],
+			expected: {
+				...usable(true, "1 Opengrep warning across 1 file: src/a.js (1)"),
+				coverageCount: 1,
+			},
+		},
+		{
+			// #5906 F4: a warning no `path` and no `spans[].file` locates is a
+			// scan-wide shape the client does not recognise, so the run is
+			// partial and retires nothing, even with other files scanned.
+			name: "pathless warning leaves no file retirement authority",
+			exitCode: 0,
+			report: reportScanning(
+				["src/a.js", "src/b.js"],
+				[{ level: "warn", type: "Out-of-memory", message: "memory pressure" }],
+			),
+			setup: (root) => touch(root, "src/a.js", "src/b.js"),
+			covered: () => [],
+			expected: {
+				...noAuthority("memory pressure"),
+				recordReason: "memory pressure",
+			},
+		},
+		{
+			// #5906 F4: `spans` that carry no usable `file` locate nothing.
+			name: "warning with unrecognised spans leaves no file retirement authority",
+			exitCode: 0,
+			report: reportScanning(
+				["src/a.js", "src/b.js"],
+				[
+					{
+						level: "warn",
+						spans: [null, { file: 3 }, { file: "" }, "src/a.js"],
+						message: "syntax",
+					},
+				],
+			),
+			setup: (root) => touch(root, "src/a.js", "src/b.js"),
+			covered: () => [],
+			expected: noAuthority("syntax"),
 		},
 		{
 			name: "warn then error",
@@ -225,6 +458,7 @@ describe("opengrep report outcomes (#2943)", () => {
 				success: true,
 				reason: undefined,
 				partial: undefined,
+				analyzed: false,
 				summary: "no report produced",
 				findingCount: 0,
 				coverageCount: 0,
@@ -256,6 +490,7 @@ describe("opengrep report outcomes (#2943)", () => {
 			);
 			const scanRoot = row.symlinkRoot ? `${root}-link` : root;
 			if (row.symlinkRoot) fs.symlinkSync(root, scanRoot, "dir");
+			row.setup?.(root);
 			vi.spyOn(safeSpawn, "safeSpawnAsync").mockImplementationOnce(
 				async (_command, args: string[], options) => {
 					// The target is the relative `.` (#5500) and the spawn cwd the real root.
@@ -286,6 +521,7 @@ describe("opengrep report outcomes (#2943)", () => {
 					reason: result.reason,
 					summary: result.summary,
 					partial: result.partial,
+					analyzed: result.analyzed,
 					findingCount: result.findings.length,
 					coverageCount: result.analyzedFiles?.length ?? 0,
 					recordKind:
@@ -297,12 +533,45 @@ describe("opengrep report outcomes (#2943)", () => {
 					recordReason: records[0]?.latestReasons[0]?.reason,
 				};
 				expect(actual).toEqual(row.expected);
+				if (row.covered)
+					expect(result.analyzedFiles).toEqual(row.covered(root));
 			} finally {
 				fs.rmSync(root, { recursive: true, force: true });
 				if (row.symlinkRoot) fs.rmSync(scanRoot, { force: true });
 			}
 		},
 	);
+
+	it("an absolute warned path retires its scanned entry", async () => {
+		// #5906 F2: an absolute warned path is its own spelling, not a suffix of
+		// the root; joined to the root it would miss the file and leave it
+		// covered.
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-p5906-abs-"));
+		touch(root, "src/a.js", "src/b.js");
+		const warned = path.join(fs.realpathSync(root), "src/a.js");
+		vi.spyOn(safeSpawn, "safeSpawnAsync").mockImplementationOnce(
+			async (_command, args: string[]) => {
+				fs.writeFileSync(
+					args[args.indexOf("--json-output") + 1],
+					reportScanning(
+						["src/a.js", "src/b.js"],
+						[{ level: "warn", path: warned, message: "syntax" }],
+					),
+				);
+				return { status: 0, stdout: "", stderr: "" };
+			},
+		);
+		try {
+			const client = new OpengrepClient();
+			client.ensureAvailable = vi.fn().mockResolvedValue(true);
+			const result = await client.scan(root);
+			expect(result.analyzedFiles).toEqual([
+				path.join(fs.realpathSync(root), "src/b.js"),
+			]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
 });
 
 /**
