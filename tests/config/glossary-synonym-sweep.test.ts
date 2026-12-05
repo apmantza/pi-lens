@@ -1469,10 +1469,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
 		"clients/opaque-mutation-scan.ts": 12,
-		// 6 -> 17 (#5906): the partial-coverage read of `report.errors` and
-		// `report.partial.paths` counts the report's own path fields and the
-		// canonical-comparison locals, not the path-key namespace.
-		"clients/opengrep-client.ts": 17,
+		// 6 -> 8 (#5906): the report-reading code's own path fields and the
+		// canonical-key helper's `path.isAbsolute`, not the path-key
+		// namespace. Round 1 held 17; the warned-path entry now carries one
+		// `paths` list (its `path` plus each `spans[].file`), so the lone
+		// `path` reads are gone.
+		"clients/opengrep-client.ts": 8,
 		"clients/opengrep-config.ts": 3,
 		// New (#4765): the cached pack path and the CLI id-prefix strip.
 		"clients/opengrep-rule-pack.ts": 3,

@@ -59,7 +59,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { stripPackRuleIdPrefix } from "./opengrep-rule-pack.js";
 import { getScratchTreeDirNames } from "./scratch-tree-policy.js";
 import { LEDGER_FIELD_MAX } from "./ledger-bounds.js";
-import { realpathOrResolve } from "./path-utils.js";
+import { realpathOrResolve, toPosix } from "./path-utils.js";
 import type { ReportScanFailure, ReportScanOutcome } from "./report-scan.js";
 import { runReportScan } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
@@ -238,16 +238,32 @@ export class OpengrepClient extends SecurityScanClient<OpengrepResult> {
 						metadata: { status: run.status },
 					});
 				}
-				const canonical = (file: string) =>
-					realpathOrResolve(path.resolve(cwd, file));
+				// One key for `paths.scanned` and the warned paths (#5906 F2): the
+				// spelling the report gives, joined to the root WITHOUT a lexical
+				// `..` fold, so `link/../f.js` reaches the kernel as spelled and names
+				// the file the OS opens. A backslash spelling (a report written on
+				// Windows) is one file with its slash form: folding it can only retire
+				// more, never keep a warned file covered.
+				const canonical = (file: string) => {
+					const spelled = toPosix(file);
+					return realpathOrResolve(
+						path.isAbsolute(spelled) ? spelled : `${cwd}/${spelled}`,
+					);
+				};
 				const incomplete = new Set(report.partial?.paths.map(canonical));
-				const covered = report.scanned
-					.map(canonical)
-					.filter((file) => !incomplete.has(file));
+				// A warning that locates no file (#5906 F4) is a shape the client
+				// cannot attribute, so the whole run is partial and no scanned file
+				// keeps retirement authority.
+				const covered = report.partial?.unlocated
+					? []
+					: report.scanned
+							.map(canonical)
+							.filter((file) => !incomplete.has(file));
 				// #2154: the one opengrep site that parsed a scan of this root.
 				return {
 					success: true,
-					// A warning-level partial report with no scanned paths proves that
+					// A warning-level partial report with no covered paths (none scanned,
+					// every one warned, or a warning that locates no file) proves that
 					// the producer went cold. A complete empty report still proves a
 					// genuine scan, so it is still "analysed" for the render layer's
 					// analysed-and-found-nothing state (#2970) — but it carries no
@@ -343,7 +359,7 @@ function readOpengrepReport(raw: string):
 	| { verdict: "refused"; reason: string }
 	| {
 			verdict: "usable";
-			partial?: { reason: string; paths: string[] };
+			partial?: { reason: string; paths: string[]; unlocated: boolean };
 			findings: OpengrepFinding[];
 			scanned: string[];
 	  } {
@@ -359,23 +375,38 @@ function readOpengrepReport(raw: string):
 	if (!Array.isArray(report.results) && !Array.isArray(report.errors))
 		return { verdict: "refused", reason: "unparseable opengrep report" };
 	const errors = (Array.isArray(report.errors) ? report.errors : []).map(
-		(error): { level?: string; message: string; path?: string } => {
-			if (typeof error === "string") return { message: error };
+		(error): { level?: string; message: string; paths: string[] } => {
+			if (typeof error === "string") return { message: error, paths: [] };
 			if (!error || typeof error !== "object")
-				return { message: "unrecognised opengrep error entry" };
+				return { message: "unrecognised opengrep error entry", paths: [] };
 			const entry = error as {
 				level?: unknown;
 				message?: unknown;
 				path?: unknown;
+				spans?: unknown;
 			};
 			const level = typeof entry.level === "string" ? entry.level : undefined;
 			const message =
 				typeof entry.message === "string" ? entry.message : undefined;
+			// The files a warning names: its own `path` plus every `spans[].file`
+			// (semgrep-shaped errors may carry the file only in a span). Anything
+			// that is not a non-empty string locates nothing.
+			const spanFiles = (Array.isArray(entry.spans) ? entry.spans : []).map(
+				(span: unknown) =>
+					span && typeof span === "object"
+						? (span as { file?: unknown }).file
+						: undefined,
+			);
+			const paths = [
+				...new Set(
+					[entry.path, ...spanFiles].flatMap((file) =>
+						typeof file === "string" && file !== "" ? [file] : [],
+					),
+				),
+			];
 			return {
 				...(level ? { level } : {}),
-				...(typeof entry.path === "string" && entry.path
-					? { path: entry.path }
-					: {}),
+				paths,
 				message: message ?? level ?? "unrecognised opengrep error entry",
 			};
 		},
@@ -390,9 +421,9 @@ function readOpengrepReport(raw: string):
 	const display = (value: string) =>
 		value.replace(/[\p{Cc}\u2028\u2029]/gu, " ");
 	const byPath = new Map<string, number>();
-	const pathless = errors.filter((entry) => !entry.path);
-	for (const { path } of errors) {
-		if (path) byPath.set(path, (byPath.get(path) ?? 0) + 1);
+	const pathless = errors.filter((entry) => entry.paths.length === 0);
+	for (const { paths } of errors) {
+		for (const file of paths) byPath.set(file, (byPath.get(file) ?? 0) + 1);
 	}
 	const files = [...byPath].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 	const message = display(
@@ -425,6 +456,7 @@ function readOpengrepReport(raw: string):
 			? {
 					partial: {
 						paths: [...byPath.keys()],
+						unlocated: pathless.length > 0,
 						reason: (summary || "Opengrep reported a warning").slice(
 							0,
 							LEDGER_FIELD_MAX,
