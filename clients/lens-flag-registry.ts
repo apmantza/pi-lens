@@ -52,7 +52,8 @@ export interface LensFlagSpec {
 	/**
 	 * Escape hatch for a flag whose config key is not a plain boolean
 	 * (`format.mode`, and `tools.lazy`'s `"auto"`). Returns undefined when the
-	 * key is absent. The global loader parses such a key itself.
+	 * key is absent. The global loader parses such a key itself. A flag with
+	 * no global tier (`lens-package-wide-autofix`) always returns undefined.
 	 */
 	readGlobal?: (config: Record<string, unknown>) => boolean | undefined;
 }
@@ -139,6 +140,9 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		negated: false,
 		default: false,
 		scope: "project",
+		// Consent is the project's own (#5851): only the CLI flag or the
+		// project's `.pi-lens.json` opts in, never the global config.
+		readGlobal: () => undefined,
 	},
 	{
 		name: "no-tests",

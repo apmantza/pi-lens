@@ -344,6 +344,47 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 		).toBe(true);
 	});
 
+	// Recurrence: #5891 r4 (CodeRabbit AKWZV). The flag resolver fell through
+	// to the global config, so a user-wide `autofix.packageWide` let Clippy or
+	// Dart rewrite siblings in a trusted project that never opted in (#5851:
+	// consent is the project's own). The getFlag below is index.ts's.
+	it.each(["rust-clippy", "dart-analyze"] as const)(
+		"%s: a global autofix.packageWide is not project consent; .pi-lens.json is",
+		async (tool) => {
+			setProjectTrustState("trusted");
+			const file = setupProject(tool);
+			const globalConfig = { autofix: { packageWide: true } } as never;
+			const getFlag = (name: string, editedFilePath?: string) =>
+				resolvePiLensFlag(
+					name,
+					false,
+					globalConfig,
+					loadPiLensProjectConfig(tmpDir),
+					editedFilePath,
+					tmpDir,
+				);
+			const fixerSpawns = () =>
+				safeSpawnAsync.mock.calls.filter(
+					([cmd, args]) =>
+						Array.isArray(args) &&
+						((cmd === "cargo" && args.includes("--fix")) ||
+							(cmd === "dart" && args.includes("--apply"))),
+				).length;
+
+			await runAutofix(file, tmpDir, getFlag, () => {}, deps());
+			expect(fixerSpawns()).toBe(0);
+
+			// Control: the project's own opt-in reaches the same fixer.
+			fs.writeFileSync(
+				path.join(tmpDir, ".pi-lens.json"),
+				JSON.stringify({ autofix: { packageWide: true } }),
+			);
+			resetProjectLensConfigCache();
+			await runAutofix(file, tmpDir, getFlag, () => {}, deps());
+			expect(fixerSpawns()).toBe(1);
+		},
+	);
+
 	it("names modified non-target files in inline and deferred output when opted in", async () => {
 		const realRoot = fs.realpathSync(tmpDir);
 		setProjectTrustState("trusted");
