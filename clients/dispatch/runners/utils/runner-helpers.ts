@@ -1317,9 +1317,9 @@ export function createAvailabilityChecker(
 
 	const pathFirst = options.order === "path-first";
 	const allowProjectLocal = options.allowProjectLocal !== false;
-	const pathRung = (): VenvResolution => ({
+	const pathRung = (cwd?: string): VenvResolution => ({
 		path: options.boundPath
-			? (findBoundPathCommand(command) ?? command)
+			? (findBoundPathCommand(command, cwd) ?? command)
 			: command,
 		rung: "path",
 	});
@@ -1331,7 +1331,7 @@ export function createAvailabilityChecker(
 			binDirWindowsExt: options.projectBinDirWindowsExt,
 		});
 	const findCommand = options.pathOnly
-		? async (): Promise<VenvResolution> => pathRung()
+		? async (cwd: string): Promise<VenvResolution> => pathRung(cwd)
 		: pathFirst
 			? async (cwd: string): Promise<VenvResolution> => {
 					const project = allowProjectLocal
@@ -2199,8 +2199,10 @@ export async function toolOnPath(toolId: string): Promise<boolean | undefined> {
 	return checker.getOutcome() === "transient" ? undefined : false;
 }
 
-function findBoundPathCommand(command: string): string | undefined {
-	const cwd = process.cwd();
+function findBoundPathCommand(
+	command: string,
+	cwd = process.cwd(),
+): string | undefined {
 	const env = trustScopedEnvironment(process.env, cwd);
 	const candidate =
 		process.platform === "win32"
@@ -2216,23 +2218,21 @@ function findBoundPathCommand(command: string): string | undefined {
 
 export async function resolveBoundPathToolCommand(
 	toolId: string,
+	cwd = process.cwd(),
 ): Promise<string | null> {
 	const spec = getToolCommandSpec(toolId);
-	const command = spec && findBoundPathCommand(spec.command);
+	const command = spec && findBoundPathCommand(spec.command, cwd);
 	if (!command) return null;
 	if (isUnderDir(command, getGlobalPiLensDir())) return null;
 	const checker = toolBinaryChecker(toolId, "bound-path");
 	if (!checker) return null;
-	const commandDir = path.dirname(command);
-	const cached = checker.getCommand(commandDir);
+	const cached = checker.getCommand(cwd);
 	if (cached && cached !== command) checker.reset();
 	const trustGeneration = getProjectTrustGeneration();
-	if (!(await checker.isAvailableAsync(commandDir))) return null;
+	if (!(await checker.isAvailableAsync(cwd))) return null;
 	if (getProjectTrustGeneration() !== trustGeneration) return null;
-	const current = findBoundPathCommand(spec.command);
-	return current &&
-		current === command &&
-		checker.getCommand(commandDir) === command
+	const current = findBoundPathCommand(spec.command, cwd);
+	return current && current === command && checker.getCommand(cwd) === command
 		? command
 		: null;
 }

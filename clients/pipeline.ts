@@ -907,9 +907,7 @@ async function tryMarkdownlintFix(
 			return 0;
 		}
 	}
-	const selectedConfig = pathCommand
-		? findMarkdownlintCli2Config(cwd)
-		: undefined;
+	const selectedConfig = findMarkdownlintCli2Config(cwd);
 	if (pathCommand && !selectedConfig) {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
@@ -929,9 +927,8 @@ async function tryMarkdownlintFix(
 	const fixCwd = selectedConfig ? path.dirname(selectedConfig) : cwd;
 	const targetArg = optionSafeTargetArg(fixCwd, filePath);
 	if (
-		pathCommand &&
-		(!/^[A-Za-z0-9_./-]+$/.test(targetArg) ||
-			targetArg.split("/").includes(".."))
+		!/^[A-Za-z0-9_./-]+$/.test(targetArg) ||
+		targetArg.split("/").includes("..")
 	) {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
@@ -953,7 +950,8 @@ async function tryMarkdownlintFix(
 		filePath,
 		cmd,
 		[
-			...(pathCommand ? ["--no-globs"] : markdownlintConfigArgs(cwd)),
+			"--no-globs",
+			...(pathCommand ? [] : markdownlintConfigArgs(cwd)),
 			"--fix",
 			targetArg,
 		],
@@ -1271,7 +1269,7 @@ export async function runAutofix(
 			}
 			const pathCommand =
 				agreement.decision === "decline" && agreement.pathFallback
-					? await resolveBoundPathToolCommand(toolName)
+					? await resolveBoundPathToolCommand(toolName, cwd)
 					: null;
 			if (agreement.decision === "decline" && !pathCommand) {
 				const reason = agreement.pathFallback

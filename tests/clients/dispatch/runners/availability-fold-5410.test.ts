@@ -314,7 +314,7 @@ describe("one availability ladder per binary (#5410)", () => {
 			async (spelling) => {
 				plantTool(root, "markdownlint-cli2", path.join("node_modules", ".bin"));
 				if (spelling === "relative") {
-					vi.stubEnv("PATH", path.relative(process.cwd(), pathEnv.tmpDir));
+					vi.stubEnv("PATH", path.relative(root, pathEnv.tmpDir));
 				}
 				await autofix(file, root);
 				expect(callsFor(executable).map((call) => call.args)).toEqual([
@@ -323,6 +323,20 @@ describe("one availability ladder per binary (#5410)", () => {
 				]);
 			},
 		);
+
+		it("resolves a relative PATH entry against the project cwd, not process.cwd() (F5)", async () => {
+			const projectBinTool = plantTool(
+				root,
+				"markdownlint-cli2",
+				"project-bin",
+			);
+			vi.stubEnv("PATH", "./project-bin");
+			await autofix(file, root);
+			expect(callsFor(projectBinTool).map((call) => call.args)).toEqual([
+				["--help"],
+				["--no-globs", "--fix", "README.md"],
+			]);
+		});
 
 		it("probes the new CLI2 command after PATH changes", async () => {
 			const second = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "second");

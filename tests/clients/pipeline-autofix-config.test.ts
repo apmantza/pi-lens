@@ -165,4 +165,75 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 		const args = calls[0][2];
 		expect(args).not.toContain("--config");
 	});
+
+	it("passes --no-globs on the lockfile route when a cli2 config defines positive globs (F2)", async () => {
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint-cli2.jsonc"),
+			'{ "globs": ["*.md"] }\n',
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		const calls = vi
+			.mocked(detectFileChangedAfterCommand)
+			.mock.calls.filter(([, , args]) => args.includes("--fix"));
+		expect(calls.length).toBeGreaterThan(0);
+		const args = calls[0][2];
+		expect(args).toContain("--no-globs");
+		expect(args.indexOf("--no-globs")).toBeLessThan(args.indexOf("--fix"));
+	});
+
+	it("declines on the lockfile route when a cli2 config defines negative globs (F2)", async () => {
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint-cli2.jsonc"),
+			'{ "globs": ["!doc.md"] }\n',
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+	});
+
+	it("declines on the lockfile route when the target filename contains glob metacharacters (F2)", async () => {
+		const file = path.join(tmpDir, "[R]EADME.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+	});
 });

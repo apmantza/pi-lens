@@ -1,0 +1,128 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	findMarkdownlintCli2Config,
+	markdownlintCli2AllowsNoGlobs,
+} from "../../clients/tool-config-presence.js";
+
+describe("markdownlint-cli2 config helpers (F4)", () => {
+	let tmpDir: string;
+
+	beforeEach(() => {
+		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-md-cli2-cfg-"));
+	});
+
+	afterEach(() => {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	describe("markdownlintCli2AllowsNoGlobs", () => {
+		it("allows non-cli2 config filenames", () => {
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.writeFileSync(cfg, '{"default": true}\n');
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(true);
+		});
+
+		it.each([".markdownlint-cli2.cjs", ".markdownlint-cli2.mjs"])(
+			"rejects executable %s configs",
+			(name) => {
+				const cfg = path.join(tmpDir, name);
+				fs.writeFileSync(cfg, "module.exports = {};\n");
+				expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+			},
+		);
+
+		it("allows JSONC with comments and no globs field", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
+			fs.writeFileSync(cfg, '// comment\n{ "config": { "MD013": false } }\n');
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(true);
+		});
+
+		it("allows JSONC with only positive globs", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
+			fs.writeFileSync(cfg, '{ "globs": ["**/*.md", "docs/*.md"] }\n');
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(true);
+		});
+
+		it.each(["!README.md", "#README.md"])(
+			"rejects JSONC with negative glob %s",
+			(negGlob) => {
+				const cfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
+				fs.writeFileSync(cfg, JSON.stringify({ globs: ["**/*.md", negGlob] }));
+				expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+			},
+		);
+
+		it("rejects JSONC with non-string or non-array globs or non-object root", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
+			fs.writeFileSync(cfg, '{ "globs": [123] }\n');
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+
+			fs.writeFileSync(cfg, '{ "globs": "*.md" }\n');
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+
+			fs.writeFileSync(cfg, "[]\n");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+
+			fs.writeFileSync(cfg, "null\n");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+		});
+
+		it("handles YAML configs with positive and negative globs", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.yaml");
+			fs.writeFileSync(cfg, "globs:\n  - '**/*.md'\n");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(true);
+
+			fs.writeFileSync(cfg, "globs:\n  - '**/*.md'\n  - '!CHANGELOG.md'\n");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+
+			fs.writeFileSync(cfg, "globs:\n  - '#ignored.md'\n");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+		});
+
+		it("rejects configs larger than 1 MiB or unreadable", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
+			fs.writeFileSync(cfg, " ".repeat(1024 * 1024 + 2) + "{}");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+
+			expect(
+				markdownlintCli2AllowsNoGlobs(
+					path.join(tmpDir, ".markdownlint-cli2.jsonc.missing"),
+				),
+			).toBe(false);
+		});
+	});
+
+	describe("findMarkdownlintCli2Config", () => {
+		it("finds a cli2 config at the project root even when called from a nested directory", () => {
+			fs.mkdirSync(path.join(tmpDir, ".git"));
+			const rootCfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
+			fs.writeFileSync(rootCfg, "{}\n");
+			const nested = path.join(tmpDir, "docs", "sub");
+			fs.mkdirSync(nested, { recursive: true });
+			fs.writeFileSync(
+				path.join(nested, ".markdownlint-cli2.yaml"),
+				"config: {}\n",
+			);
+
+			expect(findMarkdownlintCli2Config(nested)).toBe(fs.realpathSync(rootCfg));
+		});
+
+		it("ignores a nested cli2 config when the project root has none", () => {
+			fs.mkdirSync(path.join(tmpDir, ".git"));
+			const nested = path.join(tmpDir, "docs");
+			fs.mkdirSync(nested, { recursive: true });
+			fs.writeFileSync(path.join(nested, ".markdownlint-cli2.jsonc"), "{}\n");
+
+			expect(findMarkdownlintCli2Config(nested)).toBeUndefined();
+		});
+
+		it("returns undefined when the config path is a directory or absent", () => {
+			fs.mkdirSync(path.join(tmpDir, ".git"));
+			fs.mkdirSync(path.join(tmpDir, ".markdownlint-cli2.jsonc"));
+			expect(findMarkdownlintCli2Config(tmpDir)).toBeUndefined();
+		});
+	});
+});
