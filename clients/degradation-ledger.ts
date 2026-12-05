@@ -1332,7 +1332,8 @@ export type DegradationKind =
 	 * TypeScript `reloadProjects` request failed twice (initial attempt plus one
 	 * retry) on a live client, so the creation's retry budget is spent and no
 	 * further reload will be sent for it. Subject is the created file's
-	 * normalized path, ONCE per creation per session.
+	 * normalized path, ONCE per file path per session (`recordDegradationOnce`
+	 * keys on kind and subject).
 	 */
 	| "lsp-project-refresh-retries-exhausted"
 	/**

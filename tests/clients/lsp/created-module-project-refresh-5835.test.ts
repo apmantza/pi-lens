@@ -924,7 +924,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 		expect(secondReload).toBeGreaterThan(importer2Open);
 	});
 
-	it("caps retries at two per creation and records budget exhaustion once per creation per session", async (ctx) => {
+	it("caps retries at two per creation and records budget exhaustion once per file path per session", async (ctx) => {
 		requireBirthtime(ctx);
 		const created = path.join(dir, "always_fails.ts");
 		await startClient({
@@ -958,7 +958,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 		expect(exhausted.map((group) => group.count)).toEqual([1]);
 		expect(exhausted[0]?.latestReasons[0]?.subject).toBe(created);
 
-		// Re-announcing and exhausting retries again still produces ONE record per creation per session.
+		// Re-announcing and exhausting retries again still produces ONE record per file path per session.
 		client!.notify.watchedFileChange(created, 1);
 		client!.notify.flushWatched!();
 		await check(importer, `${importing("./always_fails")}\n\n\n`);
@@ -1080,5 +1080,145 @@ describe("a created module the server still reports missing (#5835)", () => {
 		await check(importer, `${importing("./deleted_mid_flight")}\n`);
 		await check(write("barrier.ts", "export {};\n"), "export {};\n");
 		expect(reloadsReceived()).toBe(1);
+	});
+
+	it("drops a stale older failure when a newer creation was also taken so the newer retry restores its birth", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "concurrent_recreate.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "1,2",
+		});
+		const importer1 = write("importer1.ts", importing("./concurrent_recreate"));
+		const importer2 = write("importer2.ts", importing("./concurrent_recreate"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer1, created, -10_000);
+		touchAfterBirth(importer2, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// R1 takes birth b1 and is held in-flight.
+		await check(importer1, importing("./concurrent_recreate"));
+		await reloadCountReached(1);
+
+		// Re-announce with a newer birth b2 (at least 20ms after b1) while R1 is in-flight.
+		await waitForCondition(() => {
+			if (Date.now() <= fs.statSync(created).birthtimeMs + 20) {
+				throw new Error("clock has not advanced past creation birth");
+			}
+		});
+		client!.notify.watchedFileChange(created, 1);
+
+		// R2 takes birth b2 and is also held in-flight; pending is now empty.
+		await check(importer2, importing("./concurrent_recreate"));
+		await reloadCountReached(2);
+
+		// R1 fails first (stale), then R2 fails (latest -> must restore b2, not be blocked by stale b1).
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(1);
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(2);
+
+		// importer3 has mtime between b1 and b2 (b1 + 5ms): must get a first-open reload BEFORE didOpen.
+		const importer3 = write("importer3.ts", importing("./concurrent_recreate"));
+		touchAfterBirth(importer3, created, 5);
+		await check(importer3, importing("./concurrent_recreate"));
+		await refreshRecorded(3);
+
+		const lines = wire();
+		const reloadIndices = lines.flatMap((line, i) =>
+			line === "tsserver reloadProjects" ? [i] : [],
+		);
+		const importer3Open = lines.findIndex(
+			(line) =>
+				line.startsWith("recv textDocument/didOpen") &&
+				line.includes("importer3.ts"),
+		);
+		expect(reloadIndices[2]).toBeLessThan(importer3Open);
+		expect(reloadsReceived()).toBe(3);
+	});
+
+	it("does not restore a stale older failure after a newer taken creation succeeds (V9-1)", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "concurrent_ok.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "false-first",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "1,2",
+		});
+		const importer1 = write("importer1.ts", importing("./concurrent_ok"));
+		const importer2 = write("importer2.ts", importing("./concurrent_ok"));
+		const importer3 = write("importer3.ts", importing("./concurrent_ok"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer1, created, -10_000);
+		touchAfterBirth(importer2, created, -10_000);
+		touchAfterBirth(importer3, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// R1 (b1) held; re-announce b2; R2 (b2) taken and held.
+		await check(importer1, importing("./concurrent_ok"));
+		await reloadCountReached(1);
+		await waitForCondition(() => {
+			if (Date.now() <= fs.statSync(created).birthtimeMs + 10) {
+				throw new Error("clock has not advanced past creation birth");
+			}
+		});
+		client!.notify.watchedFileChange(created, 1);
+		await check(importer2, importing("./concurrent_ok"));
+		await reloadCountReached(2);
+
+		// R1 fails (stale), R2 succeeds.
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(1);
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(2);
+
+		// Opening importer3 must NOT trigger a spurious 3rd reload.
+		await check(importer3, importing("./concurrent_ok"));
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+		expect(reloadsReceived()).toBe(2);
+	});
+
+	it("does not record exhaustion when a superseded attempt-2 reload fails", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "stale_exhaust.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "2,3",
+		});
+		const importer1 = write("importer1.ts", importing("./stale_exhaust"));
+		const importer2 = write("importer2.ts", importing("./stale_exhaust"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer1, created, -10_000);
+		touchAfterBirth(importer2, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// Attempt 1 of b1 fails immediately -> restored (b1, 1); attempt 2 of b1 is sent and held (#2).
+		await check(importer1, importing("./stale_exhaust"));
+		if (reloadsReceived() < 2) {
+			await check(importer1, `${importing("./stale_exhaust")}\n`);
+		}
+		await reloadCountReached(2);
+
+		// Re-announce b2 while attempt 2 of b1 is in-flight, and take b2 -> held (#3).
+		client!.notify.watchedFileChange(created, 1);
+		await check(importer2, importing("./stale_exhaust"));
+		await reloadCountReached(3);
+
+		// Release attempt 2 of b1 (fails): it is stale and must NOT record exhaustion.
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(2);
+		const exhausted = getDegradationSummary().filter(
+			(group) => group.kind === "lsp-project-refresh-retries-exhausted",
+		);
+		expect(exhausted).toEqual([]);
+
+		// Release attempt 1 of b2 so the client shuts down cleanly.
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(3);
 	});
 });

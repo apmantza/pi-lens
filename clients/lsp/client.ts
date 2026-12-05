@@ -105,7 +105,7 @@ import {
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
@@ -1607,20 +1607,26 @@ export interface LSPClientState {
 	 */
 	watchQueue: WatchedFilesQueue;
 	/**
-	 * #4320: paths this client has sent Created for while they existed on disk.
-	 * The server has heard of them, so a later announcement is Changed. A
-	 * Deleted removes the path. Bounded: an evicted path may be announced as
-	 * Created once more, which a server treats as a refresh. Optional for mock
-	 * states; absent means every new path is announced as Created.
+	 * #4320/#5835: paths this client has sent Created for while they existed on
+	 * disk, mapped to the monotonic creation id of the latest announcement. The
+	 * server has heard of them, so a later announcement is Changed. A Deleted
+	 * removes the path. Keeping the latest id after an entry leaves
+	 * `unrefreshedCreations` lets a failed reload reject a stale restore or
+	 * exhaustion record when a newer creation already superseded it. Bounded: an
+	 * evicted path may be announced as Created once more, which a server treats
+	 * as a refresh. Optional for mock states; absent means every new path is
+	 * announced as Created.
 	 */
-	readonly createdAnnounced?: BoundedSet<string>;
+	readonly createdAnnounced?: BoundedFifoMap<string, number>;
+	/** #5835: monotonic per-client counter assigning each Created announcement an identity. */
+	nextCreationId?: number;
 	/**
 	 * #5835: on-disk Created paths not yet answered by a project reload, mapped
-	 * to their birth time (ms, or announcement time when unknown) and reload
-	 * attempt count. A selector takes the entry when sending a reload; a failed
-	 * reload restores it with the original birth while attempts remain (max 2),
-	 * unless the client died, the file was deleted, or a newer creation arrived.
-	 * Optional for mock states.
+	 * to their creation id, birth time (ms, or announcement time when unknown),
+	 * and reload attempt count. A selector takes the entry when sending a reload;
+	 * a failed reload restores it with the original id and birth while attempts
+	 * remain (max 2), only when that id is still the file's latest in
+	 * `createdAnnounced` and the client is alive. Optional for mock states.
 	 */
 	readonly unrefreshedCreations?: BoundedFifoMap<string, UnrefreshedCreation>;
 	/**
@@ -5475,8 +5481,11 @@ function enqueueWatchedChange(
 	birthMs?: number,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
-		state.createdAnnounced?.add(normalizedPath);
+		const id = (state.nextCreationId ?? 0) + 1;
+		state.nextCreationId = id;
+		state.createdAnnounced?.set(normalizedPath, id);
 		state.unrefreshedCreations?.set(normalizedPath, {
+			id,
 			birthMs: birthMs ?? Date.now(),
 			attempts: 0,
 		});
@@ -5524,6 +5533,7 @@ const PROJECT_REFRESH_MAX_ATTEMPTS = 2;
 
 /** #5835: one pending creation awaiting a successful project reload. */
 interface UnrefreshedCreation {
+	readonly id: number;
 	readonly birthMs: number;
 	/** Reload attempts already sent for this creation (0 = none, 1 = one failed). */
 	readonly attempts: number;
@@ -5531,6 +5541,7 @@ interface UnrefreshedCreation {
 
 interface TakenCreation {
 	readonly file: string;
+	readonly id: number;
 	readonly birthMs: number;
 	readonly attempts: number;
 }
@@ -5547,6 +5558,7 @@ function takeAndSendProjectRefresh(
 		pending.delete(file);
 		taken.push({
 			file,
+			id: entry.id,
 			birthMs: entry.birthMs,
 			attempts: entry.attempts + 1,
 		});
@@ -5665,13 +5677,13 @@ async function sendProjectRefresh(
 		noteWorkspaceFileCreated(state.serverId, state.root, files);
 	} else if (isClientAlive(state)) {
 		const pending = state.unrefreshedCreations;
-		for (const { file, birthMs, attempts } of taken) {
-			// A newer creation announced while this reload was in flight wins.
-			if (pending?.has(file)) continue;
-			// Do not resurrect a file deleted while the reload was in flight.
-			if (state.createdAnnounced && !state.createdAnnounced.has(file)) continue;
+		for (const { file, id, birthMs, attempts } of taken) {
+			// Drop a stale failure if the file was deleted or superseded by a newer creation.
+			if (state.createdAnnounced && state.createdAnnounced.get(file) !== id) {
+				continue;
+			}
 			if (attempts < PROJECT_REFRESH_MAX_ATTEMPTS) {
-				pending?.set(file, { birthMs, attempts });
+				pending?.set(file, { id, birthMs, attempts });
 			} else {
 				recordDegradationOnce({
 					kind: "lsp-project-refresh-retries-exhausted",
@@ -7954,7 +7966,8 @@ export async function createLSPClient(options: {
 		isConnected: true,
 		isDestroyed: false,
 		startedAtMs: Date.now(),
-		createdAnnounced: new BoundedSet<string>(4096),
+		createdAnnounced: new BoundedFifoMap<string, number>(4096),
+		nextCreationId: 0,
 		unrefreshedCreations: new BoundedFifoMap<string, UnrefreshedCreation>(4096),
 		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
