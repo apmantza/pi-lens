@@ -1126,6 +1126,7 @@
 			"`autoformat: deferred until agent_end for ${filePath}`": 1,
 			"\"mutation_ownership_unproven\"": 1,
 			"\"deferred_to_agent_end\"": 1,
+			"\"trust_refused\"": 1,
 			"`autofix: deferred until agent_end for ${filePath}`": 1,
 			"\":\"": 1,
 			"\"dispatch_lint\"": 2,

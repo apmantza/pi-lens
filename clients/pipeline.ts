@@ -1527,7 +1527,9 @@ export async function runAutofix(
 		attemptedTools,
 		changedFiles: [...changedFiles],
 		needsContentRefresh,
-		skipReason: trustRefused && fixedCount === 0 ? "trust_refused" : undefined,
+		...(trustRefused && fixedCount === 0
+			? { skipReason: "trust_refused" as const }
+			: {}),
 		restoring:
 			restorings.length > 0
 				? Promise.all(restorings).then((losses) => ({
