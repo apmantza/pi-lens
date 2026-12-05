@@ -387,15 +387,86 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 		);
 
 		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
-		expect(getDegradationSummary()).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					kind: "autofix-agreement-unavailable",
-					latestReasons: expect.arrayContaining([
-						expect.objectContaining({ subject: "node:markdownlint" }),
-					]),
-				}),
-			]),
-		);
+		// #5891 r4 (CodeRabbit AKWZc): a file that reads but does not parse
+		// names the parse cause, not the read failure it was reported as.
+		expect(declineReasons()).toEqual([
+			"the markdownlint rules config cannot be parsed",
+		]);
 	});
+
+	function fixDoc(file: string) {
+		return runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+	}
+
+	// Recurrence: #5891 r4 (CodeRabbit AKWZf). CLI2 loads its options file and
+	// its plain rules file separately, but admission checked only the first
+	// file found, so an empty options file let an oversized rules file through.
+	it("checks the plain rules file too when a cli2 options file exists", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(path.join(tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint.json"),
+			`{"x": "${"a".repeat(1024 * 1024)}"}\n`,
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await fixDoc(file);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint rules config exceeds the 1 MiB admission cap",
+		]);
+	});
+
+	// Recurrence: #5891 r4 (CodeRabbit AKWZe). Presence counted
+	// `.markdownlint-cli2.yml` but discovery skipped it, so the lockfile route
+	// ran --fix with no admission of that file while the PATH route declined.
+	it("admits a .markdownlint-cli2.yml through the same checks", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint-cli2.yml"),
+			"globs:\n  - '!doc.md'\n",
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await fixDoc(file);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint config cannot be used without its globs",
+		]);
+	});
+
+	// Recurrence: #5891 r4 (CodeRabbit AKWZO). On POSIX `docs\README.md` is
+	// one file name; the target builder turned the backslash into a separator,
+	// so --fix named the nested `docs/README.md` instead.
+	it.skipIf(process.platform === "win32")(
+		"declines a POSIX target whose name holds a backslash",
+		async () => {
+			resetDegradationLedger();
+			fs.mkdirSync(path.join(tmpDir, "docs"));
+			fs.writeFileSync(path.join(tmpDir, "docs", "README.md"), "# Nested\n");
+			const file = path.join(tmpDir, "docs\\README.md");
+			fs.writeFileSync(file, "# Title\n");
+
+			await fixDoc(file);
+
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(declineReasons()).toEqual([
+				"the markdownlint target cannot be passed as a safe glob",
+			]);
+		},
+	);
 });

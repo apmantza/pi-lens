@@ -5,7 +5,7 @@ import { load as loadYaml } from "./deps/js-yaml.js";
 import { findNearestMarkerRoot, toPosix } from "./path-utils.js";
 import { getDegradationLedgerGeneration } from "./degradation-ledger.js";
 import {
-	findMarkdownlintCli2Config,
+	findMarkdownlintConfigFiles,
 	hasToolConfig,
 } from "./tool-config-presence.js";
 import {
@@ -97,7 +97,7 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 	markdownlint: {
 		bucket: "node-lockfile",
 		withoutEvidence: "decline",
-		check: (cwd) => findMarkdownlintCli2Config(cwd) !== undefined,
+		check: (cwd) => findMarkdownlintConfigFiles(cwd) !== undefined,
 	},
 	oxfmt: { bucket: "node-lockfile", withoutEvidence: "decline" },
 	oxlint: { bucket: "node-lockfile", withoutEvidence: "decline" },

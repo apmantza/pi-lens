@@ -7,7 +7,7 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import {
-	findMarkdownlintCli2Config,
+	findMarkdownlintConfigFiles,
 	markdownlintCli2AllowsNoGlobs,
 	markdownlintCli2DeclineReason,
 } from "../../clients/tool-config-presence.js";
@@ -143,7 +143,7 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 		);
 	});
 
-	describe("findMarkdownlintCli2Config", () => {
+	describe("findMarkdownlintConfigFiles", () => {
 		it("finds a cli2 config at the project root even when called from a nested directory", () => {
 			fs.mkdirSync(path.join(tmpDir, ".git"));
 			const rootCfg = path.join(tmpDir, ".markdownlint-cli2.jsonc");
@@ -155,7 +155,9 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 				"config: {}\n",
 			);
 
-			expect(findMarkdownlintCli2Config(nested)).toBe(fs.realpathSync(rootCfg));
+			expect(findMarkdownlintConfigFiles(nested)).toEqual([
+				fs.realpathSync(rootCfg),
+			]);
 		});
 
 		it("ignores a nested cli2 config when the project root has none", () => {
@@ -164,13 +166,33 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 			fs.mkdirSync(nested, { recursive: true });
 			fs.writeFileSync(path.join(nested, ".markdownlint-cli2.jsonc"), "{}\n");
 
-			expect(findMarkdownlintCli2Config(nested)).toBeUndefined();
+			expect(findMarkdownlintConfigFiles(nested)).toBeUndefined();
 		});
 
 		it("returns undefined when the config path is a directory or absent", () => {
 			fs.mkdirSync(path.join(tmpDir, ".git"));
 			fs.mkdirSync(path.join(tmpDir, ".markdownlint-cli2.jsonc"));
-			expect(findMarkdownlintCli2Config(tmpDir)).toBeUndefined();
+			expect(findMarkdownlintConfigFiles(tmpDir)).toBeUndefined();
+		});
+
+		// Recurrence: #5891 r4 (CodeRabbit AKWZf). The finder returned only the
+		// first name across both families, so a cli2 options file hid the plain
+		// rules file CLI2 also loads, and that file skipped admission.
+		it("returns the effective file of each family, by CLI2's precedence", () => {
+			fs.mkdirSync(path.join(tmpDir, ".git"));
+			for (const name of [
+				".markdownlint-cli2.yaml",
+				".markdownlint-cli2.yml",
+				".markdownlint.json",
+				".markdownlint.yaml",
+			]) {
+				fs.writeFileSync(path.join(tmpDir, name), "{}\n");
+			}
+			const root = fs.realpathSync(tmpDir);
+			expect(findMarkdownlintConfigFiles(tmpDir)).toEqual([
+				path.join(root, ".markdownlint-cli2.yaml"),
+				path.join(root, ".markdownlint.json"),
+			]);
 		});
 	});
 });

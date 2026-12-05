@@ -176,17 +176,28 @@ interface ToolConfigSpec {
 	withinNearestPackage?: ToolConfigSpec;
 }
 
-const MARKDOWNLINT_CLI2_CONFIG_FILES = [
-	".markdownlint-cli2.jsonc",
-	".markdownlint-cli2.yaml",
-	".markdownlint-cli2.cjs",
-	".markdownlint-cli2.mjs",
-	".markdownlint.jsonc",
-	".markdownlint.json",
-	".markdownlint.yaml",
-	".markdownlint.yml",
-	".markdownlint.cjs",
-	".markdownlint.mjs",
+/**
+ * The two config families markdownlint-cli2 loads separately from one
+ * directory, each in its own precedence order: the first name present in a
+ * family is that family's effective file (#5891 r4). `.markdownlint-cli2.yml`
+ * is admitted like the other names (presence already counted it).
+ */
+const MARKDOWNLINT_CONFIG_FAMILIES = [
+	[
+		".markdownlint-cli2.jsonc",
+		".markdownlint-cli2.yaml",
+		".markdownlint-cli2.yml",
+		".markdownlint-cli2.cjs",
+		".markdownlint-cli2.mjs",
+	],
+	[
+		".markdownlint.jsonc",
+		".markdownlint.json",
+		".markdownlint.yaml",
+		".markdownlint.yml",
+		".markdownlint.cjs",
+		".markdownlint.mjs",
+	],
 ] as const;
 
 const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
@@ -299,12 +310,7 @@ const TOOL_CONFIG_SPECS: Readonly<Record<ToolConfigId, ToolConfigSpec>> = {
 		jsonFields: [{ file: "package.json", field: "stylelint" }],
 	},
 	markdownlint: {
-		files: [
-			...MARKDOWNLINT_CLI2_CONFIG_FILES.slice(0, 2),
-			".markdownlint-cli2.yml",
-			...MARKDOWNLINT_CLI2_CONFIG_FILES.slice(2),
-			".markdownlintrc",
-		],
+		files: [...MARKDOWNLINT_CONFIG_FAMILIES.flat(), ".markdownlintrc"],
 	},
 	"golangci-lint": {
 		files: [
@@ -792,13 +798,23 @@ const MARKDOWNLINT_RULES_PARSERS: ReadonlyMap<
  * surface is about to admit. `ok: false` is a decline: the caller emits the
  * `autofix-agreement-unavailable` record with the admission's own reason, so
  * the admission point never passes an unreadable file on its name alone
- * (AFCMD) and every decline cause names itself (F13). The 1 MiB cap applies
- * to an executable file too.
+ * (AFCMD) and every decline cause names itself (F13): a filesystem error
+ * keeps the read reason, and a file that reads but does not parse gets the
+ * parse reason (#5891 r4). The 1 MiB cap applies to an executable file too.
  */
 function readMarkdownlintRulesConfig(
 	configPath: string,
 	parse: ((content: string) => unknown) | "executable",
 ): MarkdownlintRulesAdmission {
+	const decline = (reason: string): MarkdownlintRulesAdmission => {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason,
+		});
+		return { ok: false, reason };
+	};
+	let content: string;
 	try {
 		if (fs.statSync(configPath).size > 1024 * 1024) {
 			return {
@@ -807,29 +823,22 @@ function readMarkdownlintRulesConfig(
 			};
 		}
 		if (parse === "executable") return { ok: true, parsed: undefined };
-		const parsed = parse(fs.readFileSync(configPath, "utf8"));
-		if (
-			parsed === null ||
-			typeof parsed !== "object" ||
-			Array.isArray(parsed)
-		) {
-			return {
-				ok: false,
-				reason: "the markdownlint rules config cannot be parsed",
-			};
-		}
-		return { ok: true, parsed };
+		content = fs.readFileSync(configPath, "utf8");
 	} catch (err) {
-		recordDegradationOnce({
-			kind: "autofix-agreement-unavailable",
-			subject: "node:markdownlint",
-			reason: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
-		});
-		return {
-			ok: false,
-			reason: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
-		};
+		return decline(
+			`failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+		);
 	}
+	let parsed: unknown;
+	try {
+		parsed = parse(content);
+	} catch {
+		parsed = undefined;
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		return decline("the markdownlint rules config cannot be parsed");
+	}
+	return { ok: true, parsed };
 }
 
 /**
@@ -844,7 +853,9 @@ export function markdownlintCli2DeclineReason(
 ): string | undefined {
 	const name = path.basename(configPath);
 	const cli2 = name.startsWith(".markdownlint-cli2.");
-	const parse = MARKDOWNLINT_RULES_PARSERS.get(path.extname(name));
+	const parse = MARKDOWNLINT_RULES_PARSERS.get(
+		path.extname(name).toLowerCase(),
+	);
 	if (parse === undefined) {
 		return "the markdownlint rules config format is not recognised";
 	}
@@ -878,31 +889,42 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 	return markdownlintCli2DeclineReason(configPath) === undefined;
 }
 
-export function findMarkdownlintCli2Config(
+/**
+ * The effective file of each markdownlint config family at the project base,
+ * cli2 options first: every file the autofix admission must validate, since
+ * markdownlint-cli2 loads both families (#5891 r4). `undefined` when neither
+ * family has one, or when an effective name is not a regular file.
+ */
+export function findMarkdownlintConfigFiles(
 	startDir: string,
-): string | undefined {
+): string[] | undefined {
 	// CLI2 applies base ignores from its working directory. A nested rules
 	// file must not move that base away from the project root.
 	const base =
 		findNearestMarkerRoot(startDir, PROJECT_ROOT_MARKERS) ??
 		realpathOrResolve(startDir);
 	if (isAtOrAboveHomeDir(base)) return undefined;
-	for (const name of MARKDOWNLINT_CLI2_CONFIG_FILES) {
-		const candidate = path.join(base, name);
-		try {
-			if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) continue;
-			const stat = fs.statSync(candidate, { throwIfNoEntry: false });
-			return stat?.isFile() ? candidate : undefined;
-		} catch (err) {
-			recordDegradationOnce({
-				kind: "autofix-agreement-unavailable",
-				subject: "node:markdownlint",
-				reason: `failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
-			});
-			return undefined;
+	const found: string[] = [];
+	for (const family of MARKDOWNLINT_CONFIG_FAMILIES) {
+		for (const name of family) {
+			const candidate = path.join(base, name);
+			try {
+				if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) continue;
+				const stat = fs.statSync(candidate, { throwIfNoEntry: false });
+				if (!stat?.isFile()) return undefined;
+				found.push(candidate);
+				break;
+			} catch (err) {
+				recordDegradationOnce({
+					kind: "autofix-agreement-unavailable",
+					subject: "node:markdownlint",
+					reason: `failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+				});
+				return undefined;
+			}
 		}
 	}
-	return undefined;
+	return found.length > 0 ? found : undefined;
 }
 
 function climbForSpec(

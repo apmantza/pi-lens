@@ -80,7 +80,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 } from "./dispatch/runners/utils/runner-helpers.js";
 import {
-	findMarkdownlintCli2Config,
+	findMarkdownlintConfigFiles,
 	markdownlintCli2DeclineReason,
 	findToolConfig,
 	hasToolConfig,
@@ -907,8 +907,8 @@ async function tryMarkdownlintFix(
 			return 0;
 		}
 	}
-	const selectedConfig = findMarkdownlintCli2Config(cwd);
-	if (pathCommand && !selectedConfig) {
+	const selectedConfigs = findMarkdownlintConfigFiles(cwd);
+	if (pathCommand && !selectedConfigs) {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
 			subject: "node:markdownlint",
@@ -916,7 +916,9 @@ async function tryMarkdownlintFix(
 		});
 		return 0;
 	}
-	if (selectedConfig) {
+	// CLI2 loads both config families, so each effective file is admitted on
+	// its own; one family never hides the other's checks (#5891 r4).
+	for (const selectedConfig of selectedConfigs ?? []) {
 		const decline = markdownlintCli2DeclineReason(selectedConfig);
 		if (decline !== undefined) {
 			// Each decline cause names itself (F13): size cap, executable
@@ -929,9 +931,14 @@ async function tryMarkdownlintFix(
 			return 0;
 		}
 	}
-	const fixCwd = selectedConfig ? path.dirname(selectedConfig) : cwd;
+	// Both families sit at the one project base.
+	const firstConfig = selectedConfigs?.[0];
+	const fixCwd = firstConfig ? path.dirname(firstConfig) : cwd;
 	const targetArg = optionSafeTargetArg(fixCwd, filePath);
 	if (
+		// On POSIX a backslash is a filename character, which the target
+		// builder would turn into a separator and so name another file.
+		(path.sep === "/" && path.relative(fixCwd, filePath).includes("\\")) ||
 		!/^[A-Za-z0-9_./-]+$/.test(targetArg) ||
 		targetArg.split("/").includes("..")
 	) {

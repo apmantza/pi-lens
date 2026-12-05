@@ -1523,7 +1523,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// through `normalizeMapKey`, two more.
 		// 22 -> 23 (#5258): the unconfirmed line names an unknown-kind file by
 		// its extension, a filesystem path operation.
-		"clients/pipeline.ts": 24,
+		// 24 -> 26 (#5891 r4): the markdownlint target guard reads `path.sep`
+		// and `path.relative` to refuse a POSIX backslash, path operations.
+		"clients/pipeline.ts": 26,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
 		"clients/probe-home-state.ts": 12,
 		"clients/project-changes.ts": 5,
@@ -1697,7 +1699,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a path operation).
 		"clients/tool-agreement.ts": 10,
 		// New in #5408: the config-presence seam's path joins and walks.
-		"clients/tool-config-presence.ts": 12,
+		// 12 -> 13 (#5891 r4): the rules parser is chosen by `path.extname`.
+		"clients/tool-config-presence.ts": 13,
 		// 13 -> 12 (#4689 item 6): the file is resolved by `realpathOrResolve`.
 		// 12 -> 10 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/tool-cwd.ts": 10,
