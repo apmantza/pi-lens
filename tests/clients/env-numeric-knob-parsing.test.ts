@@ -653,6 +653,18 @@ function answering(state: LSPClientState, result: unknown): LSPClientState {
 
 const CLEAN_PULL = { kind: "full", items: [] };
 
+/**
+ * #5895 r11 (Greptile ALH-g, AGENTS.md shape 50): a state whose child already
+ * exited. The handshake still runs and arms both shutdown budgets, and
+ * `killProcessTree` returns on the observed exit, so the mock's invented pid
+ * (12345) reaches no kill: on Windows it was a real `taskkill /F /T /PID 12345`.
+ */
+function exitedChildState(): LSPClientState {
+	const state = createMockState();
+	Object.assign(state.lspProcess.process, { exitCode: 0 });
+	return state;
+}
+
 /** Each unexported wait budget and the exported caller that arms it. */
 const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 	[
@@ -692,11 +704,11 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 	],
 	[
 		"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
-		(client) => client.clientShutdown(answering(createMockState(), null)),
+		(client) => client.clientShutdown(answering(exitedChildState(), null)),
 	],
 	[
 		"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
-		(client) => client.clientShutdown(answering(createMockState(), null)),
+		(client) => client.clientShutdown(answering(exitedChildState(), null)),
 	],
 	[
 		"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",

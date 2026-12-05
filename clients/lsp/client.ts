@@ -7313,6 +7313,12 @@ async function clientPingLiveness(
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
+	// #5895 r11: an aborted caller learns nothing about liveness, on either
+	// branch below. The probe branch already answered false after its send
+	// settled; the probe-less one answered from process state, so a touch the
+	// caller's Escape cut short certified a silent-on-clean server's silence
+	// as clean.
+	if (signal?.aborted) return false;
 	const probe = chooseLivenessProbe(state);
 	if (probe === undefined) {
 		// #1969: no advertised method to probe with, so this answer comes from

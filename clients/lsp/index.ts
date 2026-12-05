@@ -7000,6 +7000,11 @@ export class LSPService {
 			if (
 				diagnosticsTimedOut &&
 				tsserverSyncEligible &&
+				// #5895 r11 (Greptile ALH-f): after the caller's abort no new wait
+				// starts on this touch. The sync request runs on its own budget (30 s,
+				// or the clamped ceiling) with no abort signal, so an Escape bought
+				// a second wait. A death still asks: the dead client refuses at once.
+				getAmbientAbortSignal()?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
 				collected.length === 0

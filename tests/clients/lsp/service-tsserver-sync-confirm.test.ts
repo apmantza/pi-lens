@@ -204,6 +204,8 @@ async function inProcessClient(
 		toClient.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
 	};
 	const versions = new Map<string, number>();
+	/** Every request method the server received, in order. */
+	const requests: string[] = [];
 	let pending = Buffer.alloc(0);
 	toServer.on("data", (chunk: Buffer) => {
 		pending = Buffer.concat([pending, chunk]);
@@ -230,6 +232,7 @@ async function inProcessClient(
 				versions.set(doc.uri, doc.version);
 			}
 			if (message.id !== undefined && message.method !== undefined) {
+				requests.push(message.method);
 				send({
 					id: message.id,
 					result: message.method === "initialize" ? { capabilities } : null,
@@ -283,6 +286,7 @@ async function inProcessClient(
 		},
 		crash,
 		emitter,
+		requests,
 		/** Whether the client has sent this file's content (open or change). */
 		sent: (filePath: string): boolean =>
 			versions.has(pathToFileURL(filePath).href),
@@ -1668,5 +1672,182 @@ describe("#5895 r10: a caller abort ends the push wait", () => {
 		// Both of the wait's listeners left the client's emitter.
 		expect(wire.emitter.listenerCount("diagnostics")).toBe(0);
 		expect(wire.emitter.listenerCount("pending-receipt-dropped")).toBe(0);
+	});
+});
+
+describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", () => {
+	const ROOT = "/repo-5895-r11";
+	const FINDING = {
+		severity: 1,
+		message: "Type 'number' is not assignable to type 'string'.",
+		range: { start: { line: 0, character: 6 }, end: { line: 0, character: 7 } },
+	};
+	const EXECUTE = "workspace/executeCommand";
+
+	beforeEach(async () => {
+		vi.resetModules();
+		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "2592000000");
+		// The racing confirm never fires inside these cases: only the
+		// end-of-wait fallback can send the sync request.
+		vi.stubEnv("PI_LENS_TSSERVER_SYNC_GRACE_MS", "600000");
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	/** A classic TypeScript primary-only touch (the #707 sync-eligible path):
+	 * touch 1 is answered with a finding; touch 2's wait ends by `end`. */
+	async function touchTypeScript(end: "abort" | "death") {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("typescript", root, {
+			textDocumentSync: 1,
+			executeCommandProvider: { commands: ["typescript.tsserverRequest"] },
+		});
+		const controller = new AbortController();
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		const executed: unknown[] = [];
+		let touches = 0;
+		const client = new Proxy(wire.client, {
+			get(target, property, receiver) {
+				if (property === "executeCommand") {
+					return async (...args: Parameters<typeof target.executeCommand>) => {
+						const result = await target.executeCommand(...args);
+						executed.push(result);
+						return result;
+					};
+				}
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					touches++;
+					const wait = target.waitForDiagnostics(...args).then((outcome) => {
+						outcomes.push(outcome);
+						return outcome;
+					});
+					if (touches === 1) wire.publish(file, [FINDING]);
+					else if (end === "abort") controller.abort();
+					else wire.crash();
+					return wait;
+				};
+			},
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const service = new LSPService();
+		const touch = (content: string) =>
+			service.touchFile(file, content, {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5895-r11-sync-fallback",
+			});
+		expect((await touch("const x: string = 1;\n"))?.confirmation).toBe(
+			"confirmed",
+		);
+		const second = await spawnAbortScope.run(controller.signal, () =>
+			touch("const x: string = 2;\n"),
+		);
+		return {
+			second,
+			outcomes,
+			executed,
+			requests: wire.requests,
+			kept: service.getLastKnownDiagnostics(file)?.map((d) => d.message),
+		};
+	}
+
+	// Greptile ALH-f, invariant 3: after the caller's Escape no new wait of
+	// any kind starts on the touch. The fallback's sync request runs on
+	// `runServerCommand`'s own budget (30 s, or the ceiling) with no abort
+	// signal, so before r11 an Escape bought a second wait.
+	it("an Escape starts no sync request", async () => {
+		const { second, outcomes, executed, requests, kept } =
+			await touchTypeScript("abort");
+		expect(outcomes).toEqual(["answered", "aborted"]);
+		expect(executed).toEqual([]);
+		expect(requests).not.toContain(EXECUTE);
+		expect(second?.confirmation).toBeUndefined();
+		expect(second?.inconclusive).toBe(true);
+		expect(kept).toEqual([FINDING.message]);
+	});
+
+	// State-table row 3, pinned as it stands: after a death the fallback
+	// still asks (its two sync requests), the dead client refuses each at
+	// once with no request on the wire, and the touch stays unanswered with
+	// its finding kept.
+	it("after a death the fallback asks the dead client, which refuses at once", async () => {
+		const { second, outcomes, executed, requests, kept } =
+			await touchTypeScript("death");
+		expect(outcomes).toEqual(["answered", "client-died"]);
+		// The semantic and the syntactic request, both refused.
+		const refused = { executed: false, reason: "lsp client not alive" };
+		expect(executed).toEqual([refused, refused]);
+		expect(requests).not.toContain(EXECUTE);
+		expect(second?.confirmation).toBeUndefined();
+		expect(second?.inconclusive).toBe(true);
+		expect(kept).toEqual([FINDING.message]);
+	});
+
+	// The other gate after the wait (invariant 3's census): a silent-on-clean
+	// server's silence is its clean answer only when it ran through its
+	// budget. One cut short by an Escape answered nothing, and a server with
+	// no request method to ping with reads alive from process state alone.
+	it("an Escape never certifies a silent-on-clean server's silence as clean", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "notes.md");
+		const wire = await inProcessClient("marksman", root);
+		const controller = new AbortController();
+		let touches = 0;
+		const client = new Proxy(wire.client, {
+			get(target, property, receiver) {
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					touches++;
+					const wait = target.waitForDiagnostics(...args);
+					if (touches === 1) wire.publish(file, [FINDING]);
+					else controller.abort();
+					return wait;
+				};
+			},
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("marksman", [".md"]),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const service = new LSPService();
+		const touch = (content: string) =>
+			service.touchFile(file, content, {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5895-r11-silent-clean",
+			});
+		expect((await touch("[a](missing.md)\n"))?.confirmation).toBe("confirmed");
+		const second = await spawnAbortScope.run(controller.signal, () =>
+			touch("[b](missing.md)\n"),
+		);
+		expect(second?.confirmation).toBeUndefined();
+		expect(second?.inconclusive).toBe(true);
+		expect(
+			service.getLastKnownDiagnostics(file)?.map((d) => d.message),
+		).toEqual([FINDING.message]);
 	});
 });
