@@ -2,6 +2,11 @@ import { posix as posixPath } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import {
+	focusScore,
+	moduleReport,
+	normalizeFocus,
+} from "../../clients/module-report.js";
+import {
 	_resetProjectReportBuildGuardForTests,
 	_toDisplayPathForTests,
 	projectReport,
@@ -482,5 +487,120 @@ describe("toDisplayPath delegates to the shape-aware toProjectRelativePath (#119
 		// The delegated, shape-aware implementation under test correctly
 		// relativizes the SAME input regardless of host OS.
 		expect(_toDisplayPathForTests(input, root)).toBe("src/x.ts");
+	});
+});
+
+// Recurrence this guards: module_report and project_report each carried a
+// byte-identical private normalizeFocus/focusScore pair (clients/project-report.ts
+// kept a copy "rather than imported"), so a fix to one reader's term rules
+// (length floor, separator class, term cap) reached only one tool. Both now
+// read the one pair exported by clients/module-report.ts; every row below is
+// driven through BOTH former callers and must hold for both.
+//
+// Each row: a focus string and whether the seam must accept a term from it.
+// Filler terms carry an underscore so a random tmp-dir suffix cannot match.
+const FILLER_7 = "zz_a zz_b zz_c zz_d zz_e zz_f zz_g";
+// `pathOnly` rows hold a "." the module_report haystack (symbol name, kind,
+// signature, flags) never carries, so only the pure reader and project_report
+// (which scores file paths) are driven by them.
+const ROWS: Array<{
+	focus: string | undefined;
+	accepted: boolean;
+	pathOnly?: true;
+}> = [
+	{ focus: "payments charge", accepted: true },
+	{ focus: "PAYMENTS", accepted: true }, // uppercase is case-folded
+	{ focus: "payments/", accepted: true }, // trailing slash is a separator
+	{ focus: "[payments]*", accepted: true }, // bracket and glob characters split
+	{ focus: "s_c", accepted: true }, // "_" stays inside a term
+	{ focus: "e.ts", accepted: true, pathOnly: true }, // "." stays inside a term
+	{ focus: "pa", accepted: false }, // under the 3-character floor
+	{ focus: "", accepted: false },
+	{ focus: "/", accepted: false },
+	{ focus: "*", accepted: false },
+	{ focus: undefined, accepted: false },
+	{ focus: `${FILLER_7} payments`, accepted: true }, // 8th term is kept
+	{ focus: `${FILLER_7} zz_h payments`, accepted: false }, // 9th term is dropped
+];
+
+describe("focus hint seam — module_report and project_report share one reader", () => {
+	it("normalizeFocus and focusScore read each row as the rows declare", () => {
+		for (const row of ROWS) {
+			const terms = normalizeFocus(row.focus);
+			expect(
+				focusScore("clients/payments_core.ts", terms) > 0,
+				`focus ${JSON.stringify(row.focus)}`,
+			).toBe(row.accepted);
+		}
+		expect(focusScore("anything", [])).toBe(0);
+		expect(focusScore("Payments", ["payments", "pay"])).toBe(12);
+	});
+
+	it("module_report marks a recommended read as matching the focus only for accepted rows", async () => {
+		const env = makeEnv("pi-lens-focusseam-mod-");
+		const file = createTempFile(
+			env.tmpDir,
+			"payments_core.ts",
+			[
+				"export function payments_core() { return 1; }",
+				"export function other_one() { return 2; }",
+			].join("\n"),
+		);
+		for (const row of ROWS.filter((r) => !r.pathOnly)) {
+			const report = await moduleReport(file, env.tmpDir, {
+				focus: row.focus,
+			});
+			expect(report.available).toBe(true);
+			const matched = report.recommendedReads.filter((r) =>
+				r.reason.includes("matches focus"),
+			);
+			expect(
+				matched.map((r) => r.symbol),
+				`focus ${JSON.stringify(row.focus)}`,
+			).toEqual(row.accepted ? ["payments_core"] : []);
+		}
+	});
+
+	it("project_report promotes the focused hub over the larger one only for accepted rows", async () => {
+		const env = makeEnv("pi-lens-focusseam-proj-");
+		createTempFile(
+			env.tmpDir,
+			"clients/payments_core.ts",
+			"export function chargeCard() { return 1; }\n",
+		);
+		for (let i = 1; i <= 2; i += 1) {
+			createTempFile(
+				env.tmpDir,
+				`clients/pay-user${i}.ts`,
+				[
+					"import { chargeCard } from './payments_core';",
+					`export function run${i}() { return chargeCard(); }`,
+				].join("\n"),
+			);
+		}
+		createTempFile(
+			env.tmpDir,
+			"clients/widgets.ts",
+			"export function renderWidget() { return 1; }\n",
+		);
+		for (let i = 1; i <= 5; i += 1) {
+			createTempFile(
+				env.tmpDir,
+				`clients/widgets-user${i}.ts`,
+				[
+					"import { renderWidget } from './widgets';",
+					`export function run${i}() { return renderWidget(); }`,
+				].join("\n"),
+			);
+		}
+		await warmGraph(env.tmpDir);
+		for (const row of ROWS) {
+			const report = await projectReport(env.tmpDir, { focus: row.focus });
+			expect(report.available).toBe(true);
+			expect(
+				report.hubs![0].file,
+				`focus ${JSON.stringify(row.focus)}`,
+			).toContain(row.accepted ? "payments_core" : "widgets");
+		}
 	});
 });
