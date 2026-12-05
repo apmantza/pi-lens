@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDispatchAvailabilityState } from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
-import { resolveBoundPathToolCommand } from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
 import { runAutofix } from "../../../../clients/pipeline.js";
 import {
 	resetProjectTrust,
@@ -11,8 +10,8 @@ import {
 } from "../../../../clients/project-trust.js";
 
 // #5851 Maintainer Decision 1 constraint 4: native Windows .cmd shim test
-// exercising resolveBoundPathToolCommand and real shim execution on the
-// Windows CI lane so probe and write bind the exact same .cmd command.
+// driving runAutofix's bound-path resolution and real shim execution on the
+// Windows CI lane, so probe and write bind the exact same .cmd command.
 // The real children (cmd.exe, powershell.exe via the shim) are admitted by
 // the #5100 run-time ledger (real-spawn-observed.json): the static census
 // names no spawn literal here — production safe-spawn starts them — and the
@@ -78,8 +77,17 @@ describe.runIf(process.platform === "win32")(
 			return fs.realpathSync(shimPath);
 		}
 
+		// Recurrence: #5891 r4 (CodeRabbit AKWZl, AKWZo). A standalone resolver
+		// call supplied the `--help` row, and an unchanged PATH let a bare-name
+		// write reach the same shim, so the case passed with the binding gone.
+		// Every row now comes from runAutofix, and a decoy shim goes first on
+		// PATH once the command is bound: only the bound write still reaches
+		// `primary`.
 		it("binds and executes the same .cmd shim for probe and write", async () => {
-			const shimPath = plantCmdShim(binDir, "primary");
+			const decoyDir = path.join(tmpDir, "decoy");
+			fs.mkdirSync(decoyDir, { recursive: true });
+			plantCmdShim(binDir, "primary");
+			plantCmdShim(decoyDir, "decoy");
 			fs.writeFileSync(
 				path.join(projectDir, ".markdownlint-cli2.jsonc"),
 				"{}\n",
@@ -90,12 +98,7 @@ describe.runIf(process.platform === "win32")(
 			const basePath = process.env.PATH ?? process.env.Path ?? "";
 			vi.stubEnv("PATH", `${binDir};${basePath}`);
 			vi.stubEnv("Path", `${binDir};${basePath}`);
-
-			const bound = await resolveBoundPathToolCommand(
-				"markdownlint",
-				projectDir,
-			);
-			expect(bound?.toLowerCase()).toBe(shimPath.toLowerCase());
+			let acquired = false;
 
 			const result = await runAutofix(
 				target,
@@ -107,8 +110,21 @@ describe.runIf(process.platform === "win32")(
 					ruffClient: { isPythonFile: () => false } as never,
 					fixedThisTurn: new Set<string>(),
 				},
+				undefined,
+				{
+					// The command is bound by now; a fresh PATH lookup would find
+					// the decoy first.
+					acquire: async () => {
+						acquired = true;
+						vi.stubEnv("PATH", `${decoyDir};${binDir};${basePath}`);
+						vi.stubEnv("Path", `${decoyDir};${binDir};${basePath}`);
+					},
+					enter: async () => {},
+					release: () => {},
+				},
 			);
 
+			expect(acquired).toBe(true);
 			expect(result.fixedCount).toBe(1);
 			expect(fs.readFileSync(target, "utf8")).toBe("# Fixed by primary\n");
 
@@ -117,13 +133,18 @@ describe.runIf(process.platform === "win32")(
 				.trim()
 				.split("\n")
 				.map((line) => JSON.parse(line) as { label: string; args: string[] });
-			expect(rows.length).toBeGreaterThanOrEqual(2);
-			expect(rows.every((row) => row.label === "primary")).toBe(true);
-			expect(rows.some((row) => row.args.includes("--help"))).toBe(true);
+			expect(rows.map((row) => row.label)).not.toContain("decoy");
+			expect(
+				rows.some(
+					(row) => row.label === "primary" && row.args.includes("--help"),
+				),
+			).toBe(true);
 			expect(
 				rows.some(
 					(row) =>
-						row.args.includes("--no-globs") && row.args.includes("--fix"),
+						row.label === "primary" &&
+						row.args.includes("--no-globs") &&
+						row.args.includes("--fix"),
 				),
 			).toBe(true);
 		});

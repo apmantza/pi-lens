@@ -260,17 +260,24 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 			fixer.tool = tool;
 			const env = setupTestEnvironment("pi-lens-autofix-trust-");
 			try {
+				// #5891 r4 (CodeRabbit AKWZg): clippy and dart return before their
+				// resolver without a package root, so these rows never reached
+				// the trust check they claim to prove.
+				fs.writeFileSync(path.join(env.tmpDir, "Cargo.toml"), "");
+				fs.writeFileSync(path.join(env.tmpDir, "pubspec.yaml"), "");
 				fs.writeFileSync(path.join(env.tmpDir, "detekt.yml"), "");
 				plantGateConfig("eslint", env.tmpDir);
 				const filePath = path.join(env.tmpDir, "a.src");
 				fs.writeFileSync(filePath, "a\n");
 				let wrote = false;
+				let trustFlipped = false;
 				void fixer.gates.writing.p.then(() => {
 					wrote = true;
 					fixer.gates.written.open();
 				});
 				void fixer.gates.resolving.p.then(() => {
 					setProjectTrustState("untrusted");
+					trustFlipped = true;
 					fixer.gates.resolved.open();
 				});
 
@@ -284,6 +291,15 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 
 				expect(wrote).toBe(false);
 				expect(result.autofixTools).toEqual([]);
+				// #5891 r4 (CodeRabbit AKWZi): an early return also writes
+				// nothing, so the row must reach its resolver and be refused for
+				// trust. eslint's availability latch drops the verdict it wrote
+				// under the older trust generation (#4530) and returns before the
+				// hold, so its refusal carries no skip reason (accepted residual).
+				expect(trustFlipped).toBe(true);
+				expect(result.skipReason).toBe(
+					tool === "eslint" ? undefined : "trust_refused",
+				);
 			} finally {
 				env.cleanup();
 			}
