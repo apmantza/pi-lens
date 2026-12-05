@@ -13,6 +13,10 @@ import {
 // #5851 Maintainer Decision 1 constraint 4: native Windows .cmd shim test
 // exercising resolveBoundPathToolCommand and real shim execution on the
 // Windows CI lane so probe and write bind the exact same .cmd command.
+// The real children (cmd.exe, powershell.exe via the shim) are admitted by
+// the #5100 run-time ledger (real-spawn-observed.json): the static census
+// names no spawn literal here — production safe-spawn starts them — and the
+// shim execution is the subject, so removing the spawns would test nothing.
 // lane: windows-vitest
 describe.runIf(process.platform === "win32")(
 	"Windows .cmd shim binding for bound-path autofix (#5851)",
