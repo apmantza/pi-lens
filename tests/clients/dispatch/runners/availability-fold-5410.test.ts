@@ -352,6 +352,23 @@ describe("one availability ladder per binary (#5410)", () => {
 			]);
 		});
 
+		// Recurrence: #5891 r6 (Greptile AMtkW). A failed probe cleared the
+		// checker's command, so the PATH-change check had nothing to compare and
+		// the old binary's refusal held for the new one.
+		it("probes the new CLI2 command after PATH changes past a failed probe", async () => {
+			const second = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "second");
+			probeMode["markdownlint-cli2"] = "no-globs-missing";
+			await autofix(file, root);
+			delete probeMode["markdownlint-cli2"];
+			vi.stubEnv("PATH", path.dirname(second));
+			await autofix(file, root);
+			expect(fixesFor(executable)).toEqual([]);
+			expect(callsFor(second).map((call) => call.args)).toEqual([
+				["--help"],
+				["--no-globs", "--fix", "README.md"],
+			]);
+		});
+
 		it("declines a PATH CLI2 that does not offer --no-globs", async () => {
 			probeMode["markdownlint-cli2"] = "no-globs-missing";
 			await autofix(file, root);

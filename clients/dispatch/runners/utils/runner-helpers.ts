@@ -1257,6 +1257,7 @@ export function resetDispatchAvailabilityState(): void {
 	availabilityGeneration.bump();
 	checkerProbeFlights.clear();
 	cwdProbeFlights.clear();
+	boundPathProbedCommands.clear();
 }
 
 /** What the last probe for a cwd decided, for messaging and telemetry (#1467). */
@@ -2216,6 +2217,14 @@ function findBoundPathCommand(
 	return realpathOrResolve(candidate);
 }
 
+/**
+ * The PATH command each bound-path verdict was reached for, per tool and cwd.
+ * The checker clears its command on a failed probe, so it alone cannot tell
+ * that PATH now names another binary: the old refusal would hold for the new
+ * one (#5891 r6). One entry per tool and project cwd.
+ */
+const boundPathProbedCommands = new Map<string, string>();
+
 export async function resolveBoundPathToolCommand(
 	toolId: string,
 	cwd = process.cwd(),
@@ -2226,8 +2235,10 @@ export async function resolveBoundPathToolCommand(
 	if (isUnderDir(command, getGlobalPiLensDir())) return null;
 	const checker = toolBinaryChecker(toolId, "bound-path");
 	if (!checker) return null;
-	const cached = checker.getCommand(cwd);
-	if (cached && cached !== command) checker.reset();
+	const probedKey = `${toolId}\0${normalizeMapKey(path.resolve(cwd))}`;
+	const probed = boundPathProbedCommands.get(probedKey);
+	if (probed !== undefined && probed !== command) checker.reset();
+	boundPathProbedCommands.set(probedKey, command);
 	const trustGeneration = getProjectTrustGeneration();
 	if (!(await checker.isAvailableAsync(cwd))) return null;
 	if (getProjectTrustGeneration() !== trustGeneration) return null;
