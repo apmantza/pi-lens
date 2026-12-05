@@ -103,7 +103,9 @@ const {
 			if (isProbe) {
 				for (const signal of probeSignals.splice(0)) signal();
 				await (probeGates.shift() ?? probeGate.current);
-				const tool = path.basename(String(cmd)).replace(/\.(exe|bat)$/, "");
+				// Windows plants markdownlint-cli2.cmd (#5891 r1 AFCMG): strip it
+				// like .exe/.bat so the mock selects the mode this test set.
+				const tool = path.basename(String(cmd)).replace(/\.(exe|bat|cmd)$/, "");
 				// helm 4 has no --version flag, an old JVM has no --version and the
 				// spotbugs launcher rejects it: each answers only its own spelling, so a registry row
 				// with the wrong versionArgs reads as a rejected binary (#4453).

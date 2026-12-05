@@ -277,15 +277,22 @@ describe.skipIf(!hasCli2)(
 			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
 		});
 
-		it("does not load a project config without trust", async () => {
+		it("does not load a project config without trust, with a trusted control (AFCMK)", async () => {
 			dropNodeDeclaration();
 			const marker = path.join(cwd, "loaded.txt");
 			fs.writeFileSync(
 				path.join(cwd, ".markdownlint.cjs"),
 				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
 			);
-			setProjectTrustState("unknown");
+			// Control: the same fixture under trusted state reaches config
+			// execution, so the unknown-trust run's marker-absent assertion
+			// proves the trust gate, not an unreachable fallback.
+			setProjectTrustState("trusted");
+			await autofix();
+			expect(fs.existsSync(marker)).toBe(true);
 
+			fs.rmSync(marker, { force: true });
+			setProjectTrustState("unknown");
 			await autofix();
 
 			expect(fs.existsSync(marker)).toBe(false);
