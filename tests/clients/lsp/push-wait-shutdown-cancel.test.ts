@@ -14,15 +14,17 @@
  * `clientShutdown` fast teardown over `createMockState`; the JSON-RPC connection
  * and child process are the only doubles (the same shape
  * `shutdown-wedged-connection.test.ts` uses for pid 0). The wait must settle
- * `"cancelled"` — the existing teardown outcome, never a timeout, no
- * budget-exhaustion record — and its deadline must be off the clock when the
- * teardown returns.
+ * `"client-died"` — never a timeout, no budget-exhaustion record, and never
+ * the race loser's `"cancelled"`, which the touch reads as answered elsewhere
+ * (#5895 r9) — and its deadline must be off the clock when the teardown
+ * returns.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	clientShutdown,
 	clientWaitForDiagnostics,
 	type LSPClientState,
+	type PushWaitOutcome,
 } from "../../../clients/lsp/client.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -51,9 +53,10 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
-	it("clientShutdown mid-wait settles the wait cancelled and clears its clamped deadline", async () => {
+	it("clientShutdown mid-wait settles the wait client-died and clears its clamped deadline", async () => {
 		const state = killableState();
 		// Manual global swaps, never a vi.spyOn created under the fake clock: a
 		// spy's restore target would be the fake clock, and a later
@@ -77,7 +80,7 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			if (timer) cleared.add(timer);
 			return fakeClearTimeout(timer);
 		}) as unknown as typeof clearTimeout;
-		let outcome: "answered" | "deadline-expired" | "cancelled" | undefined;
+		let outcome: PushWaitOutcome | undefined;
 		try {
 			const wait = clientWaitForDiagnostics(state, FILE, CEILING).then((o) => {
 				outcome = o;
@@ -98,8 +101,8 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			// The wait settled the teardown outcome, not a timeout — at once,
 			// without the deadline ever firing. Await the recorded promise first:
 			// the settle resolves on a microtask after the teardown returns.
-			await expect(wait).resolves.toBe("cancelled");
-			expect(outcome).toBe("cancelled");
+			await expect(wait).resolves.toBe("client-died");
+			expect(outcome).toBe("client-died");
 			expect(cleared.has(ceilingTimers[0]![0])).toBe(true);
 			const liveCeiling = [...armed.entries()].filter(
 				([timer, ms]) => ms === CEILING && !cleared.has(timer),
@@ -122,7 +125,7 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 	// exit left but its own clamped deadline: up to 24.8 days holding the
 	// touch's awaiters and a referenced timer, the G8 loser shape on the
 	// reverse interleave.
-	it("a wait armed after the client died settles cancelled at once", async () => {
+	it("a wait armed after the client died settles client-died at once", async () => {
 		const state = killableState();
 		// Same manual-swap discipline as the mid-wait case above (G7).
 		const realSetTimeout = globalThis.setTimeout;
@@ -144,8 +147,8 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			await clientShutdown(state, { fast: true });
 			// Arm on the dead client.
 			const wait = clientWaitForDiagnostics(state, FILE, CEILING);
-			// The wait settles at once — cancelled, never its own deadline.
-			await expect(wait).resolves.toBe("cancelled");
+			// The wait settles at once — client-died, never its own deadline.
+			await expect(wait).resolves.toBe("client-died");
 			// Nothing registered: no cancel handle, no listener, no deadline.
 			expect(state.pendingPushWaits.size).toBe(0);
 			expect(state.diagnosticEmitter.eventNames()).toEqual([]);
@@ -159,6 +162,58 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			globalThis.setTimeout = realSetTimeout;
 			globalThis.clearTimeout = realClearTimeout;
 			vi.useRealTimers();
+		}
+	});
+
+	// #5895 r9 (CodeRabbit PRRT_kwDORt8rec7AHBi-): the graceful teardown awaits
+	// the `shutdown` request and the `exit` notification before its `finally`
+	// reaches `disposeClientConnection`, each bounded by its own knob. With both
+	// knobs and the wait's budget at thirty days (clamped to the ceiling), a
+	// wait cancelled only in the `finally` stayed pending, holding the touch,
+	// for as long as the server let the handshake hang: up to 24.8 days per
+	// write. The fast-teardown cases above skip the handshake, so they could not
+	// see it.
+	it("a graceful shutdown settles the wait before its handshake awaits", async () => {
+		vi.stubEnv("PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS", "2592000000");
+		vi.stubEnv("PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS", "2592000000");
+		vi.resetModules();
+		const client = await import("../../../clients/lsp/client.js");
+		const state = killableState();
+		// The server takes the `shutdown` request and does not answer it yet.
+		let answerShutdown: (reply: unknown) => void = () => {};
+		const sendRequest = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					answerShutdown = resolve;
+				}),
+		);
+		state.connection.sendRequest =
+			sendRequest as unknown as typeof state.connection.sendRequest;
+		let outcome: PushWaitOutcome | undefined;
+		const wait = client
+			.clientWaitForDiagnostics(state, FILE, CEILING)
+			.then((settled) => {
+				outcome = settled;
+				return settled;
+			});
+		let shutdownDone = false;
+		const shutdown = client.clientShutdown(state).then(() => {
+			shutdownDone = true;
+		});
+		try {
+			for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+			// The handshake is still waiting on the server...
+			expect(sendRequest).toHaveBeenCalledWith("shutdown", {});
+			expect(shutdownDone).toBe(false);
+			// ...and the wait already settled: the client is dead.
+			expect(outcome).toBe("client-died");
+			expect(state.pendingPushWaits.size).toBe(0);
+			expect(state.diagnosticEmitter.eventNames()).toEqual([]);
+		} finally {
+			// The server answers; the handshake and its `finally` run to the end.
+			answerShutdown(null);
+			await shutdown;
+			await wait;
 		}
 	});
 });

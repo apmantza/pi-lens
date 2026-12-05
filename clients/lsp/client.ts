@@ -532,7 +532,13 @@ export interface LSPClientInfo {
 			 *  Read on the push phase only; a pull-only wait ignores it. */
 			cancelSignal?: AbortSignal;
 		},
-	): Promise<void | "answered" | "deadline-expired" | "cancelled">;
+		/** #5895 r9: "cancelled" means another answer won the race (the caller
+		 *  aborted the loser); "client-died" means nobody can answer (the client
+		 *  crashed, was killed or shut down, mid-wait or before the arm). They
+		 *  are different verdicts: a consumer reads "client-died" as an
+		 *  unanswered wait, like "deadline-expired", and any value it does not
+		 *  know as unanswered too. */
+	): Promise<void | PushWaitOutcome>;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
 	 *  version-bearing publish set it). */
@@ -1243,7 +1249,7 @@ export interface LSPClientState {
 	 *  when it arms and removes it in its own `finish` on every settle path, so
 	 *  the set only ever holds LIVE waits. `disposeClientConnection` — the one
 	 *  convergence point every permanent-death path (crash, kill, teardown)
-	 *  funnels through — settles each of them `"cancelled"` at once: after
+	 *  funnels through — settles each of them `"client-died"` at once: after
 	 *  `removeAllListeners()` a pending wait has no exit left but its own
 	 *  (clamped, up to 24.8-day) deadline, whose referenced timer kept a
 	 *  one-shot process alive and hung the touch's awaiters for the budget.
@@ -1800,8 +1806,8 @@ function disposeClientConnection(state: LSPClientState): void {
 	}
 	// #5895 r7: a wait left pending here has no exit left but its own clamped
 	// deadline — the listeners below it are about to go — so it settles
-	// "cancelled" now, at once, instead of holding the touch's awaiters (and a
-	// referenced timer) for up to the whole 24.8-day budget.
+	// "client-died" now, at once, instead of holding the touch's awaiters (and
+	// a referenced timer) for up to the whole 24.8-day budget.
 	cancelPendingPushWaits(state);
 	// #5487: a pull gated on quiescence must not wait out its budget on a dead
 	// server; it re-reads `isClientAlive` on this event.
@@ -5276,6 +5282,15 @@ function noteReadinessGate(state: LSPClientState): void {
 	);
 }
 
+/** Why a `clientWaitForDiagnostics` call ended. #5895 r9: "cancelled" is a
+ *  race loser (another answer won); "client-died" is a wait nobody can answer
+ *  any more, which a consumer reads as unanswered. */
+export type PushWaitOutcome =
+	| "answered"
+	| "deadline-expired"
+	| "cancelled"
+	| "client-died";
+
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
 	filePath: string,
@@ -5287,7 +5302,7 @@ export async function clientWaitForDiagnostics(
 		/** See the client interface's `cancelSignal` (#5895 r6). */
 		cancelSignal?: AbortSignal;
 	} = {},
-): Promise<"answered" | "deadline-expired" | "cancelled"> {
+): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
@@ -5440,105 +5455,103 @@ export async function clientWaitForDiagnostics(
 		(state.pushDiagnostics.has(normalizedPath) ||
 			state.documentPullDiagnostics.has(normalizedPath));
 
-	return new Promise<"answered" | "deadline-expired" | "cancelled">(
-		(resolve) => {
-			// #5895 r8: die-then-arm. The r7 cancel walk runs from
-			// `disposeClientConnection`, which is latched by then — a wait armed
-			// after the client died would otherwise have no exit left but its own
-			// clamped deadline (up to 24.8 days). Settle "cancelled" at once,
-			// before any listener, timer or `pendingPushWaits` registration.
-			if (!isClientAlive(state)) {
-				resolve("cancelled");
-				return;
-			}
-			let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-			/** A settle came due while a later receipt was pending: the early
-			 * return above, or the quiet window below. */
-			let settleDeferred = storedAnswerSettles();
-			const cancelSignal = options.cancelSignal;
+	return new Promise<PushWaitOutcome>((resolve) => {
+		// #5895 r8: die-then-arm. The r7 cancel walk runs from
+		// `disposeClientConnection`, which is latched by then — a wait armed
+		// after the client died would otherwise have no exit left but its own
+		// clamped deadline (up to 24.8 days). Settle "client-died" at once,
+		// before any listener, timer or `pendingPushWaits` registration.
+		if (!isClientAlive(state)) {
+			resolve("client-died");
+			return;
+		}
+		let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+		/** A settle came due while a later receipt was pending: the early
+		 * return above, or the quiet window below. */
+		let settleDeferred = storedAnswerSettles();
+		const cancelSignal = options.cancelSignal;
 
-			const finish = (
-				outcome: "answered" | "deadline-expired" | "cancelled" = "answered",
-			): void => {
-				if (debounceTimer) clearTimeout(debounceTimer);
-				state.diagnosticEmitter.off("diagnostics", onDiagnostics);
-				state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
-				clearTimeout(timeout);
-				cancelSignal?.removeEventListener("abort", onAborted);
-				state.pendingPushWaits.delete(shutdownCancel);
-				resolve(outcome);
-			};
+		const finish = (outcome: PushWaitOutcome = "answered"): void => {
+			if (debounceTimer) clearTimeout(debounceTimer);
+			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
+			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+			clearTimeout(timeout);
+			cancelSignal?.removeEventListener("abort", onAborted);
+			state.pendingPushWaits.delete(shutdownCancel);
+			resolve(outcome);
+		};
 
-			// #5895 r6: the #707 touchFile sync confirm that won the race aborts
-			// this losing wait (its deadline timer could otherwise sit referenced
-			// for the whole clamped budget, up to 24.8 days). The abort is a cancel,
-			// not a timeout: no budget-exhaustion record, no stale-answer marking.
-			// When the sync confirm fails the racer parks and this wait decides on
-			// its own budget — the signal is never armed there.
-			const onAborted = (): void => {
-				finish("cancelled");
-			};
+		// #5895 r6: the #707 touchFile sync confirm that won the race aborts
+		// this losing wait (its deadline timer could otherwise sit referenced
+		// for the whole clamped budget, up to 24.8 days). The abort is a cancel,
+		// not a timeout: no budget-exhaustion record, no stale-answer marking.
+		// When the sync confirm fails the racer parks and this wait decides on
+		// its own budget — the signal is never armed there.
+		const onAborted = (): void => {
+			finish("cancelled");
+		};
 
-			// #5895 r7: the shutdown/kill/crash teardown reaches this wait through
-			// `disposeClientConnection`'s `pendingPushWaits` walk (state-table row
-			// 5). Same cancel shape as the race signal above: the deadline, the
-			// debounce and both listeners clear, the wait settles "cancelled" —
-			// never a timeout, no budget-exhaustion record.
-			const shutdownCancel = (): void => {
-				finish("cancelled");
-			};
-			state.pendingPushWaits.add(shutdownCancel);
+		// #5895 r7: the shutdown/kill/crash teardown reaches this wait through
+		// `disposeClientConnection`'s `pendingPushWaits` walk (state-table row
+		// 5). Same cleanup as the race signal above: the deadline, the debounce
+		// and both listeners clear. The outcome differs (#5895 r9): nobody
+		// answered, so the wait settles "client-died", which the touch reads
+		// as unanswered — never "cancelled", which a race loser settles and
+		// the touch reads as harmless.
+		const shutdownCancel = (): void => {
+			finish("client-died");
+		};
+		state.pendingPushWaits.add(shutdownCancel);
 
-			const onDiagnostics = (fp: string) => {
-				if (normalizeMapKey(fp) !== normalizedPath) return;
-				if (!hasFreshDiagnostics() || isVersionStale()) return;
-				if (debounceTimer) clearTimeout(debounceTimer);
+		const onDiagnostics = (fp: string) => {
+			if (normalizeMapKey(fp) !== normalizedPath) return;
+			if (!hasFreshDiagnostics() || isVersionStale()) return;
+			if (debounceTimer) clearTimeout(debounceTimer);
 
-				// Adaptive debounce: use time since last push to compute remaining
-				// wait instead of always waiting the full debounce window.
-				const strategy = getStrategy(state.serverId, state.launchVariant);
-				const hit = state.pushDiagnosticTimestamps.get(normalizedPath);
-				const timeSincePush = hit ? Date.now() - hit : Infinity;
-				const remaining = Math.max(0, strategy.debounceMs - timeSincePush);
+			// Adaptive debounce: use time since last push to compute remaining
+			// wait instead of always waiting the full debounce window.
+			const strategy = getStrategy(state.serverId, state.launchVariant);
+			const hit = state.pushDiagnosticTimestamps.get(normalizedPath);
+			const timeSincePush = hit ? Date.now() - hit : Infinity;
+			const remaining = Math.max(0, strategy.debounceMs - timeSincePush);
 
-				debounceTimer = setTimeout(() => {
-					debounceTimer = undefined;
-					// #4782: a later receipt is pending; its store re-arms this window.
-					if (laterReceiptPending()) {
-						settleDeferred = true;
-						return;
-					}
-					// A clear inside the window removed the store this window was
-					// armed for: keep waiting for the next one, or the deadline.
-					if (!answerStored()) return;
-					finish();
-				}, remaining);
-			};
+			debounceTimer = setTimeout(() => {
+				debounceTimer = undefined;
+				// #4782: a later receipt is pending; its store re-arms this window.
+				if (laterReceiptPending()) {
+					settleDeferred = true;
+					return;
+				}
+				// A clear inside the window removed the store this window was
+				// armed for: keep waiting for the next one, or the deadline.
+				if (!answerStored()) return;
+				finish();
+			}, remaining);
+		};
 
-			// #4782: the pending receipt this wait deferred to was dropped unstored
-			// (superseded, or refused from a rule-less scanner), so the wait decides
-			// as it would have without that receipt: on the stored answer, if a clear
-			// has not removed it since (#4785 F4). A wait still inside its quiet
-			// window keeps it.
-			const onReceiptDropped = (fp: string) => {
-				if (normalizeMapKey(fp) !== normalizedPath) return;
-				if (settleDeferred && answerStored()) finish();
-			};
+		// #4782: the pending receipt this wait deferred to was dropped unstored
+		// (superseded, or refused from a rule-less scanner), so the wait decides
+		// as it would have without that receipt: on the stored answer, if a clear
+		// has not removed it since (#4785 F4). A wait still inside its quiet
+		// window keeps it.
+		const onReceiptDropped = (fp: string) => {
+			if (normalizeMapKey(fp) !== normalizedPath) return;
+			if (settleDeferred && answerStored()) finish();
+		};
 
-			state.diagnosticEmitter.on("diagnostics", onDiagnostics);
-			state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+		state.diagnosticEmitter.on("diagnostics", onDiagnostics);
+		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 
-			const timeout = setTimeout(
-				() => finish(answerStored() ? "answered" : "deadline-expired"),
-				timeoutMs,
-			);
+		const timeout = setTimeout(
+			() => finish(answerStored() ? "answered" : "deadline-expired"),
+			timeoutMs,
+		);
 
-			if (cancelSignal) {
-				if (cancelSignal.aborted) onAborted();
-				else cancelSignal.addEventListener("abort", onAborted, { once: true });
-			}
-		},
-	);
+		if (cancelSignal) {
+			if (cancelSignal.aborted) onAborted();
+			else cancelSignal.addEventListener("abort", onAborted, { once: true });
+		}
+	});
 }
 
 /**
@@ -6832,6 +6845,13 @@ async function clientShutdownOnce(
 	// #271: drop any pending watched-files batch + its timer (a dying client's
 	// queued FS changes are moot, and the timer must not outlive the connection).
 	state.watchQueue?.cancel();
+	// #5895 r9 (CodeRabbit AHBi-): settle the pending push waits at the dead
+	// transition, not only in the `finally` below: the graceful handshake
+	// awaits two knob-bounded writes first (up to 24.8 days each at the
+	// ceiling), and a wait left pending through them holds the touch for that
+	// long. `disposeClientConnection` in the `finally` walks the set again for
+	// the crash paths; here it is already empty.
+	cancelPendingPushWaits(state);
 	// #5487: wake a wait held on this server's readiness before the listeners
 	// go (it re-reads `isClientAlive`, now false), or a touch outlives the
 	// shutdown by its whole budget.

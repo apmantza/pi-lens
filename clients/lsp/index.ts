@@ -5652,6 +5652,13 @@ export class LSPService {
 				// no silent-clean gate to restore it. An auxiliary is left out: its
 				// lapse is a named coverage gap (#1549), never the touch's timeout.
 				const expiredWaitServerIds = new Set<string>();
+				// #5895 r9: the primaries among them whose wait ended because the
+				// client died ("client-died"). Unanswered like a lapse, silent-on-clean
+				// included (a dead server's silence answers nothing), but nothing
+				// timed out: they write no timeout record. The death has its own
+				// (`lsp_server_unexpected_exit`, the #1969 close entry, or the
+				// `lsp_client_shutdown` row of a teardown we asked for).
+				const diedWaitServerIds = new Set<string>();
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
@@ -5803,12 +5810,25 @@ export class LSPService {
 										: // No signal: the historical two-argument call shape.
 											entry.client.waitForDiagnostics(filePath, serverTimeout)
 						).then((outcome) => {
+							// #5895 r9: fail closed. Only an answer and a race loser's
+							// "cancelled" (another answer won) skip the mark; a void from a
+							// client that reports no outcome keeps the elapsed-time verdict
+							// below. "client-died" and any value not listed here read as
+							// unanswered; only a lapse can be a silent-on-clean answer.
+							const unanswered =
+								outcome !== undefined &&
+								outcome !== "answered" &&
+								outcome !== "cancelled";
 							if (
-								outcome === "deadline-expired" &&
+								unanswered &&
 								!isAuxiliary(entry.info) &&
-								!isSilentOnCleanServer(entry)
+								(outcome !== "deadline-expired" ||
+									!isSilentOnCleanServer(entry))
 							) {
 								expiredWaitServerIds.add(entry.info.id);
+								if (outcome === "client-died") {
+									diedWaitServerIds.add(entry.info.id);
+								}
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
 								const block = entry.client.readinessBlock?.();
@@ -6413,6 +6433,14 @@ export class LSPService {
 					firstContactErroredServerIds.size > 0 ||
 					expiredWaitServerIds.size > 0
 				) {
+					// #5895 r9: something lapsed besides a dead client's wait. Only
+					// then are the timeout records below true.
+					const lapsed =
+						waitedMs + 20 >= timeoutMs ||
+						firstContactErroredServerIds.size > 0 ||
+						[...expiredWaitServerIds].some(
+							(serverId) => !diedWaitServerIds.has(serverId),
+						);
 					// Within ~20 ms of the configured budget we treat it as a timeout;
 					// the LSP didn't beat the cap. Diagnostics that arrive late still
 					// land in the client's cache and surface on the next edit.
@@ -6477,9 +6505,11 @@ export class LSPService {
 					// #5097: a wait the caller's Esc ended is no budget that lapsed. The
 					// verdict above stays what it is (no answer, so inconclusive), and
 					// the budget rows below are for lapses only: written for an abort
-					// they would charge the server a timeout it never had.
-					if (getAmbientAbortSignal()?.aborted !== true) {
+					// they would charge the server a timeout it never had. #5895 r9: the
+					// same holds for a wait its client's death ended.
+					if (getAmbientAbortSignal()?.aborted !== true && lapsed) {
 						for (const entry of unanswered) {
+							if (diedWaitServerIds.has(entry.info.id)) continue;
 							incrementDegradationCount({
 								kind: "lsp-diagnostics-timeout",
 								// `info.id` is the authoritative server identity carried by

@@ -40,6 +40,7 @@ import {
 	onTestFinished,
 	vi,
 } from "vitest";
+import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 
@@ -160,6 +161,94 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 	};
 }
 
+/**
+ * #5895 r9 (CodeRabbit AHBjG, AHBjC): the REAL client `createLSPClient`
+ * returns, over an in-process language server on two pipes. Everything from
+ * the client's methods down to the JSON-RPC reader is production code; only
+ * the child process is substituted: no spawn, pid 0 (owned by nobody, so a
+ * kill never reaches a real signal), and the case switches the instance
+ * registry off by its own kill-switch. `publish` sends a real
+ * `textDocument/publishDiagnostics` notification; `crash` is a server death
+ * as the client sees one (the process exits, the stream closes), so the
+ * client's own `exit` and `onClose` handlers run.
+ */
+async function inProcessClient(
+	serverId: string,
+	root: string,
+	capabilities: Record<string, unknown> = { textDocumentSync: 1 },
+) {
+	const rpc = await import("../../../clients/deps/vscode-jsonrpc.js");
+	const actual = await vi.importActual<
+		typeof import("../../../clients/lsp/client.js")
+	>("../../../clients/lsp/client.js");
+	const { EventEmitter } = await import("node:events");
+	const { PassThrough } = await import("node:stream");
+	const { pathToFileURL } = await import("node:url");
+	const toServer = new PassThrough();
+	const toClient = new PassThrough();
+	const child = Object.assign(new EventEmitter(), {
+		pid: 0,
+		killed: false,
+		exitCode: null as number | null,
+		signalCode: null,
+		kill: () => true,
+		unref: () => {},
+	});
+	const server = rpc.createMessageConnection(
+		new rpc.StreamMessageReader(toServer),
+		new rpc.StreamMessageWriter(toClient),
+	);
+	server.onRequest("initialize", () => ({ capabilities }));
+	server.onRequest(() => null);
+	// The document version the client last sent, so a publication answers it.
+	const versions = new Map<string, number>();
+	server.onNotification((_method: string, params?: object | unknown[]) => {
+		const doc = (
+			params as { textDocument?: { uri?: string; version?: number } }
+		)?.textDocument;
+		if (doc?.uri && typeof doc.version === "number") {
+			versions.set(doc.uri, doc.version);
+		}
+	});
+	server.listen();
+	const client = await actual.createLSPClient({
+		serverId,
+		process: {
+			process: child as never,
+			stdin: toServer,
+			stdout: toClient,
+			stderr: new PassThrough(),
+			pid: 0,
+			command: "in-process",
+			args: [],
+		},
+		root,
+	});
+	const crash = (): void => {
+		if (child.exitCode !== null) return;
+		child.exitCode = 1;
+		child.emit("exit", 1, null);
+		toClient.end();
+		child.emit("close", 1, null);
+	};
+	onTestFinished(() => {
+		crash();
+		server.dispose();
+	});
+	return {
+		client,
+		publish: (filePath: string, diagnostics: unknown[]) => {
+			const uri = pathToFileURL(filePath).href;
+			return server.sendNotification("textDocument/publishDiagnostics", {
+				uri,
+				diagnostics,
+				...(versions.has(uri) && { version: versions.get(uri) }),
+			});
+		},
+		crash,
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -182,6 +271,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
 		delete process.env.PI_LENS_AUX_GRACE_MS;
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	it("clean TS file: sync returns empty body → confirmed clean, inconclusive=false", async () => {
@@ -702,38 +792,41 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		// clamp a 30-day PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS armed as 1 ms and
 		// died at once; clamped, the loser held a referenced 24.8-day timer that
 		// kept a one-shot process alive after touchFile returned. The wait
-		// settles "cancelled" — not a timeout, no budget-exhaustion record. The
-		// push phase here is the REAL `clientWaitForDiagnostics` over
-		// `createMockState`; only the JSON-RPC layer is a double.
+		// settles "cancelled" — not a timeout, no budget-exhaustion record.
+		// #5895 r9 (CodeRabbit AHBjG, AHBjC, AHBjS): the push wait is the REAL
+		// client's `waitForDiagnostics` method (`inProcessClient`), so the
+		// cancel signal must survive its forwarding; a real publication lands
+		// while the sync request is in flight, so the wait's debounce timer is
+		// pending when the sync reply wins; and that reply carries a finding the
+		// push never published, so the touch must return the sync answer.
 		it("a sync-confirm win cancels the losing push wait's timer and listeners", async () => {
 			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "20";
 			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "2592000000";
-			const { clientWaitForDiagnostics } =
-				await import("../../../clients/lsp/client.js");
-			const { createMockState } = await import("./mock-client-state.js");
-			const state = createMockState();
-			let pushOutcome:
-				| "answered"
-				| "deadline-expired"
-				| "cancelled"
-				| undefined;
+			vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+			const path = await import("node:path");
+			const root = path.resolve("/repo-5895-r9");
+			const file = path.join(root, "main.ts");
+			const wire = await inProcessClient("typescript", root);
+			const SYNC_ONLY = {
+				message: "Cannot find name 'syncOnly'.",
+				category: "error",
+				code: 2304,
+				startLocation: { line: 1, offset: 1 },
+				endLocation: { line: 1, offset: 9 },
+			};
+			let pushOutcome: PushWaitOutcome | void = undefined;
+			// Its implementation is installed under the fake clock below.
+			const executeCommand = vi.fn();
 			const client = makeClient({
-				// A real client always answers with a number, so the touch takes the
-				// baseline-finite wait branch — the common production shape.
-				getDiagnosticsVersionForPath: () => 0,
-				executeCommand: makeSyncResponse({}), // empty bodies → clean confirm
+				executeCommand,
+				// The real client's per-path stamp: the touch's wait baseline.
+				getDiagnosticsVersionForPath: (filePath: string) =>
+					wire.client.getDiagnosticsVersionForPath(filePath),
 				waitForDiagnostics: vi.fn(
 					async (
-						filePath: string,
-						timeoutMs: number,
-						options?: { cancelSignal?: AbortSignal },
+						...args: Parameters<typeof wire.client.waitForDiagnostics>
 					) => {
-						const outcome = await clientWaitForDiagnostics(
-							state,
-							filePath,
-							timeoutMs,
-							options,
-						);
+						const outcome = await wire.client.waitForDiagnostics(...args);
 						pushOutcome = outcome;
 						return outcome;
 					},
@@ -757,19 +850,51 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const fakeSetTimeout = globalThis.setTimeout;
 			const fakeClearTimeout = globalThis.clearTimeout;
 			const CEILING = 2_147_483_647;
+			const DEBOUNCE = 50; // the typescript strategy's quiet window
 			const armed = new Map<unknown, number>();
+			const fired = new Set<unknown>();
 			const cleared = new Set<unknown>();
-			globalThis.setTimeout = ((handler: () => void, ms?: number) => {
-				const timer = fakeSetTimeout(handler, ms);
-				armed.set(timer, Number(ms));
-				return timer;
-			}) as unknown as typeof setTimeout;
-			globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
-				if (timer) cleared.add(timer);
-				return fakeClearTimeout(timer);
-			}) as unknown as typeof clearTimeout;
+			let publishedAt = -1;
+			/** Debounce-length timers armed after the publication, in order. */
+			const afterPublish: unknown[] = [];
 			try {
-				const touch = service.touchFile(FILE, "const x = 1;\n", {
+				globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+					const timer = fakeSetTimeout(() => {
+						fired.add(timer);
+						handler();
+					}, ms);
+					armed.set(timer, Number(ms));
+					if (publishedAt >= 0 && Number(ms) === DEBOUNCE) {
+						afterPublish.push(timer);
+					}
+					return timer;
+				}) as unknown as typeof setTimeout;
+				globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+					if (timer) cleared.add(timer);
+					return fakeClearTimeout(timer);
+				}) as unknown as typeof clearTimeout;
+				// The sync request goes out at the grace; the server publishes for
+				// the file while it computes the reply, which takes 60 ms: long
+				// enough for the publication to clear its quiet window and arm the
+				// wait's debounce, short enough to win before that debounce fires.
+				executeCommand.mockImplementation(
+					async (_command: string, args: unknown[]) => {
+						if (publishedAt < 0) {
+							publishedAt = Date.now();
+							void wire.publish(file, []);
+						}
+						await new Promise((resolve) => setTimeout(resolve, 60));
+						const sub = (args as [string])[0];
+						return {
+							executed: true,
+							result: {
+								success: true,
+								body: sub === "semanticDiagnosticsSync" ? [SYNC_ONLY] : [],
+							},
+						};
+					},
+				);
+				const touch = service.touchFile(file, "syncOnly;\n", {
 					clientScope: "primary",
 					diagnostics: "document",
 					collectDiagnostics: true,
@@ -777,16 +902,23 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					// is the per-server wait budget, clamped to 2_147_483_647 ms.
 					source: "test-5895-r6-push-cancel",
 				});
-				// The grace elapses, the sync confirm answers clean, the race
-				// settles on the sync result and touchFile returns.
 				await vi.advanceTimersByTimeAsync(100);
 				const result = await touch;
 
-				// The sync confirm still decides the touch (a clean confirm).
-				expect(result).toBeDefined();
+				// The sync confirm decides the touch: its finding, which the push
+				// never published, is the result.
 				expect(result?.inconclusive).toBeFalsy();
+				expect(result?.diags.map((d) => d.message)).toEqual([
+					SYNC_ONLY.message,
+				]);
 				// The losing push wait settled cancelled — not a timeout.
 				expect(pushOutcome).toBe("cancelled");
+				// The publication armed the store's quiet window, then the wait's
+				// own debounce; the cancel cleared that debounce before it fired.
+				expect(afterPublish).toHaveLength(2);
+				const debounce = afterPublish[1];
+				expect(fired.has(debounce)).toBe(false);
+				expect(cleared.has(debounce)).toBe(true);
 				// The push wait's (ceiling-clamped) deadline timer was armed once,
 				// and touchFile left it cleared. The one survivor this touch may
 				// keep is the registry's own unref'd idle-eviction timer — a
@@ -800,8 +932,11 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					([timer]) => !cleared.has(timer),
 				);
 				expect(survivors.map(([, ms]) => ms)).not.toContain(CEILING);
-				// And no live listener either: the wait detached both of its own.
-				expect(state.diagnosticEmitter.eventNames()).toEqual([]);
+				// And no live listener either: a later publication arms the store's
+				// quiet window only, never a debounce of a wait that is gone.
+				void wire.publish(file, []);
+				await vi.advanceTimersByTimeAsync(200);
+				expect(afterPublish).toHaveLength(3);
 			} finally {
 				for (const timer of armed.keys())
 					fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
@@ -819,20 +954,22 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		// once; clamped, a warm aux (its per-server budget is its declared
 		// wait) held a referenced deadline timer for up to 24.8 days after the
 		// touch returned. The loser wait settles "cancelled" — not a timeout.
-		// The aux push phase here is the REAL `clientWaitForDiagnostics` over
-		// `createMockState`; only the JSON-RPC layer is a double.
+		// #5895 r9 (CodeRabbit AHBjG, AHBjY): the aux wait is the REAL client's
+		// `waitForDiagnostics` method (`inProcessClient`), and the cancel must
+		// come from the grace, not from the primary's answer: the wait is still
+		// pending 1 ms before the cutoff.
 		it("an aux cut off by the grace leaves its push wait cancelled and cleared", async () => {
 			process.env.PI_LENS_AUX_GRACE_MS = "50";
 			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "2592000000";
-			const { clientWaitForDiagnostics } =
-				await import("../../../clients/lsp/client.js");
-			const { createMockState } = await import("./mock-client-state.js");
-			const auxState = createMockState();
-			let auxPushOutcome:
-				| "answered"
-				| "deadline-expired"
-				| "cancelled"
-				| undefined;
+			vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+			const path = await import("node:path");
+			const { getStrategy } =
+				await import("../../../clients/lsp/wait-policy/strategies.js");
+			const root = path.resolve("/repo-5895-r9");
+			const file = path.join(root, "main.ts");
+			const auxWire = await inProcessClient("opengrep-aux", root);
+			const AUX_DEBOUNCE = getStrategy("opengrep-aux").debounceMs;
+			let auxPushOutcome: PushWaitOutcome | void = undefined;
 			const MAKE_DIAG = {
 				severity: 1 as const,
 				message: "primary finding",
@@ -850,23 +987,17 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				},
 			});
 			const auxClient = makeClient({
-				getDiagnosticsVersionForPath: () => 0,
+				getDiagnosticsVersionForPath: (filePath: string) =>
+					auxWire.client.getDiagnosticsVersionForPath(filePath),
 				notify: {
 					open: vi.fn().mockResolvedValue(undefined),
 					announceCreated: vi.fn(),
 				},
 				waitForDiagnostics: vi.fn(
 					async (
-						filePath: string,
-						timeoutMs: number,
-						options?: { cancelSignal?: AbortSignal },
+						...args: Parameters<typeof auxWire.client.waitForDiagnostics>
 					) => {
-						const outcome = await clientWaitForDiagnostics(
-							auxState,
-							filePath,
-							timeoutMs,
-							options,
-						);
+						const outcome = await auxWire.client.waitForDiagnostics(...args);
 						auxPushOutcome = outcome;
 						return outcome;
 					},
@@ -899,45 +1030,67 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const CEILING = 2_147_483_647;
 			const armed = new Map<unknown, number>();
 			const cleared = new Set<unknown>();
+			let touchStarted = false;
+			let graceArmedAt: number | undefined;
 			try {
 				globalThis.setTimeout = ((handler: () => void, ms?: number) => {
 					const timer = fakeSetTimeout(handler, ms);
 					armed.set(timer, Number(ms));
+					if (touchStarted && Number(ms) === 50) graceArmedAt ??= Date.now();
 					return timer;
 				}) as unknown as typeof setTimeout;
 				globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
 					if (timer) cleared.add(timer);
 					return fakeClearTimeout(timer);
 				}) as unknown as typeof clearTimeout;
-				await service.getClientsForFile(FILE);
+				await service.getClientsForFile(file);
 				createLSPClient.mockReset();
 				await vi.advanceTimersByTimeAsync(10);
 
-				const touch = service.touchFile(FILE, "const x = 1;\n", {
+				touchStarted = true;
+				const touch = service.touchFile(file, "const x = 1;\n", {
 					clientScope: "with-auxiliary",
 					auxiliaryServerIds: ["opengrep-aux"],
 					collectDiagnostics: true,
 					diagnostics: "document",
 					source: "test-5895-r6-aux-cancel",
 				});
-				// The primary answers at once; the grace (50 ms) then cuts the aux.
-				await vi.advanceTimersByTimeAsync(120);
-				await touch;
-
-				// The losing aux wait settled cancelled — not a timeout.
-				expect(auxPushOutcome).toBe("cancelled");
-				// The aux's (ceiling-clamped) deadline timer was armed and left
-				// cleared; no live listener survives on the aux state either.
+				// The primary answers at once; its settle arms the 50 ms grace.
+				for (let step = 0; step < 100 && graceArmedAt === undefined; step++) {
+					await vi.advanceTimersByTimeAsync(1);
+				}
+				expect(graceArmedAt).toBeDefined();
+				// The primary has answered and the aux deadline is armed, yet the
+				// aux wait is still pending 1 ms before the cutoff.
 				const ceilingTimers = [...armed.entries()].filter(
 					([, ms]) => ms === CEILING,
 				);
 				expect(ceilingTimers).toHaveLength(1);
+				await vi.advanceTimersByTimeAsync(graceArmedAt! + 49 - Date.now());
+				expect(auxPushOutcome).toBeUndefined();
+				// Past the cutoff the grace cancels it.
+				await vi.advanceTimersByTimeAsync(70);
+				await touch;
+
+				// The losing aux wait settled cancelled — not a timeout.
+				expect(auxPushOutcome).toBe("cancelled");
+				// The aux's (ceiling-clamped) deadline timer was left cleared.
 				expect(cleared.has(ceilingTimers[0]![0])).toBe(true);
 				const survivors = [...armed.entries()].filter(
 					([timer]) => !cleared.has(timer),
 				);
 				expect(survivors.map(([, ms]) => ms)).not.toContain(CEILING);
-				expect(auxState.diagnosticEmitter.eventNames()).toEqual([]);
+				// No live listener survives on the aux client either: a later
+				// publication arms the store's quiet window and nothing else.
+				const before = [...armed.values()].filter(
+					(ms) => ms === AUX_DEBOUNCE,
+				).length;
+				void auxWire.publish(file, []);
+				await vi.advanceTimersByTimeAsync(AUX_DEBOUNCE * 4);
+				const after = [...armed.values()].filter(
+					(ms) => ms === AUX_DEBOUNCE,
+				).length;
+				expect(after - before).toBe(1);
 			} finally {
 				for (const timer of armed.keys())
 					fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
@@ -998,5 +1151,169 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(graceTimers).toHaveLength(1);
 			expect(cleared.has(graceTimers[0])).toBe(true);
 		});
+	});
+});
+
+// #5895 r9 (Greptile PRRT_kwDORt8rec7AG94w, state-table rows 5 and 6): a
+// primary whose client dies while the touch waits on it never answered. Round
+// 7 settled that wait "cancelled", the race loser's value, and the touch read
+// it as harmless: an empty result came back `confirmation: "confirmed"` and
+// erased the findings the last touch stored. Before #5895 the same crash ran
+// the wait to its deadline ("deadline-expired"): inconclusive, findings kept.
+// The client, its wait and its death handlers are the real ones
+// (`inProcessClient`); the touch is the service's real touchFile.
+describe("#5895 r9: a primary whose client dies is an unanswered primary", () => {
+	const ROOT = "/repo-5895-r9";
+	const FINDING = {
+		severity: 1,
+		message: "Type 'number' is not assignable to type 'string'.",
+		range: { start: { line: 0, character: 6 }, end: { line: 0, character: 7 } },
+	};
+
+	beforeEach(async () => {
+		vi.resetModules();
+		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	/** Touch 1 stores a finding; touch 2's client dies `when` its wait arms. */
+	async function touchThroughDeath(when: "mid-wait" | "before-arm") {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("typescript", root);
+		let touches = 0;
+		// The real method, called with exactly what touchFile passes; the
+		// server publishes the finding on touch 1 and dies on touch 2.
+		const client = new Proxy(wire.client, {
+			get(target, property, receiver) {
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					touches++;
+					if (touches === 1) {
+						const wait = target.waitForDiagnostics(...args);
+						void wire.publish(file, [FINDING]);
+						return wait;
+					}
+					if (when === "before-arm") wire.crash();
+					const wait = target.waitForDiagnostics(...args);
+					wire.crash();
+					return wait;
+				};
+			},
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const { getRecentLoggedPhases } =
+			await import("../../../clients/latency-logger.js");
+		const service = new LSPService();
+		const touch = (content: string) =>
+			service.touchFile(file, content, {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5895-r9-death",
+			});
+		const first = await touch("const x: string = 1;\n");
+		// The prior answer: confirmed, with its finding stored.
+		expect(first?.confirmation).toBe("confirmed");
+		expect(service.getLastKnownDiagnostics(file)).toHaveLength(1);
+		const second = await touch("const x: string = 2;\n");
+		return {
+			second,
+			kept: service.getLastKnownDiagnostics(file),
+			timeoutRecords: getDegradationSummary().filter(
+				(group) => group.kind === "lsp-diagnostics-timeout",
+			),
+			timeoutRows: getRecentLoggedPhases().filter(
+				(row) => row.phase === "lsp_diagnostics_timeout",
+			),
+		};
+	}
+
+	it("a crash mid-wait keeps the prior finding and never confirms clean", async () => {
+		const { second, kept, timeoutRecords, timeoutRows } =
+			await touchThroughDeath("mid-wait");
+		expect(second?.confirmation).toBeUndefined();
+		expect(second?.inconclusive).toBe(true);
+		expect(kept?.map((d) => d.message)).toEqual([FINDING.message]);
+		// Nothing timed out: the death writes no timeout record.
+		expect(timeoutRecords).toEqual([]);
+		expect(timeoutRows).toEqual([]);
+	});
+
+	it("a wait armed on a client that already died is unanswered too", async () => {
+		const { second, kept, timeoutRecords, timeoutRows } =
+			await touchThroughDeath("before-arm");
+		expect(second?.confirmation).toBeUndefined();
+		expect(second?.inconclusive).toBe(true);
+		expect(kept?.map((d) => d.message)).toEqual([FINDING.message]);
+		expect(timeoutRecords).toEqual([]);
+		expect(timeoutRows).toEqual([]);
+	});
+
+	// The other half of "nothing timed out": a death beside a real lapse. The
+	// lapsed server owns the timeout record; the dead one, unanswered all the
+	// same, writes none.
+	it("a lapse beside a death charges the timeout to the lapsed server only", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("typescript", root);
+		const dying = new Proxy(wire.client, {
+			get(target, property, receiver) {
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					const wait = target.waitForDiagnostics(...args);
+					wire.crash();
+					return wait;
+				};
+			},
+		});
+		const lapsing = makeClient({
+			serverId: "lapsing-lang",
+			waitForDiagnostics: vi.fn().mockResolvedValue("deadline-expired"),
+		});
+		createLSPClient.mockImplementation(async (options: { serverId: string }) =>
+			options.serverId === "typescript" ? dying : lapsing,
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("typescript"),
+			makeServer("lapsing-lang"),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const service = new LSPService();
+		const result = await service.touchFile(file, "const x = 1;\n", {
+			clientScope: "all",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5895-r9-death-beside-lapse",
+		});
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(
+			expect.arrayContaining(["typescript", "lapsing-lang"]),
+		);
+		const charged = getDegradationSummary()
+			.filter((group) => group.kind === "lsp-diagnostics-timeout")
+			.flatMap((group) => group.latestReasons.map((entry) => entry.subject));
+		expect(charged).toEqual(["lapsing-lang"]);
 	});
 });
