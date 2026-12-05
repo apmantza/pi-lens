@@ -823,7 +823,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// this loader during the compatibility projection; the identifier is the
 		// public setting name, not a second ignore policy.
 		"clients/project-lens-config.ts": 7,
-		"clients/project-report.ts": 10,
+		"clients/project-report.ts": 9,
 		"clients/project-snapshot.ts": 3,
 		"clients/python-provenance.ts": 4,
 		"clients/read-guard-logger.ts": 3,

@@ -1028,7 +1028,11 @@ export function renderModuleReportPreset(
 			})
 		: JSON.stringify(projected);
 }
-function normalizeFocus(focus: string | undefined): string[] {
+/**
+ * The one focus-hint reader for module_report and project_report: lowercase,
+ * split on anything but [a-z0-9_.], keep terms of 3+ characters, cap at 8.
+ */
+export function normalizeFocus(focus: string | undefined): string[] {
 	return (focus ?? "")
 		.toLowerCase()
 		.split(/[^a-z0-9_.]+/)
@@ -1037,7 +1041,8 @@ function normalizeFocus(focus: string | undefined): string[] {
 		.slice(0, 8);
 }
 
-function focusScore(text: string, terms: string[]): number {
+/** 6 per focus term the case-folded text contains; 0 when there are no terms. */
+export function focusScore(text: string, terms: string[]): number {
 	if (terms.length === 0) return 0;
 	const haystack = text.toLowerCase();
 	return terms.reduce(
