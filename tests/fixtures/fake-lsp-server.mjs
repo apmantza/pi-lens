@@ -347,6 +347,14 @@ const failedModuleLookups = new Set();
 // `FAKE_LSP_STALE_MODULE_FAILED=<path>` starts with that lookup already failed,
 // the miss a server cached before any open document reported it.
 const TSSERVER_STALE = process.env.FAKE_LSP_STALE_MODULE_TSSERVER ?? "";
+const HOLD_RELOAD_INDICES = new Set(
+	(process.env.FAKE_LSP_STALE_MODULE_HOLD_RELOAD ?? "")
+		.split(",")
+		.map((s) => Number(s.trim()))
+		.filter((n) => n > 0),
+);
+let reloadProjectsCount = 0;
+const heldReloadResponses = [];
 // `FAKE_LSP_STALE_MODULE_HOLD=1` models a slow analysis of an older document
 // version: a publication that carries module-not-found findings is stamped with
 // the document version it was computed for and held until the next didOpen of a
@@ -1265,6 +1273,7 @@ function handle(raw) {
 							(TSSERVER_STALE && !process.env.FAKE_LSP_STALE_MODULE_NO_COMMAND)
 								? ["typescript.tsserverRequest"]
 								: []),
+							...(HOLD_RELOAD_INDICES.size > 0 ? ["fake.releaseHeldReload"] : []),
 						],
 					},
 					// #3310: `FAKE_LSP_NO_DIAGNOSTIC_PROVIDER=1` advertises NO pull
@@ -2109,14 +2118,51 @@ function handle(raw) {
 			cmd === "typescript.tsserverRequest" &&
 			data.params?.arguments?.[0] === "reloadProjects"
 		) {
+			reloadProjectsCount++;
 			if (process.env.FAKE_LSP_TRACE_FILE)
 				fs.appendFileSync(
 					process.env.FAKE_LSP_TRACE_FILE,
 					"tsserver reloadProjects\n",
 				);
-			const success = TSSERVER_STALE === "ok";
-			if (success) failedModuleLookups.clear();
-			send({ jsonrpc: "2.0", id: data.id, result: { success } });
+			const thisReloadIndex = reloadProjectsCount;
+			const reply = () => {
+				if (
+					TSSERVER_STALE === "reject" ||
+					(TSSERVER_STALE === "reject-first" && thisReloadIndex === 1)
+				) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						error: { code: -32603, message: "transient reloadProjects error" },
+					});
+					return;
+				}
+				const success =
+					TSSERVER_STALE === "ok" ||
+					((TSSERVER_STALE === "reject-first" ||
+						TSSERVER_STALE === "false-first") &&
+						thisReloadIndex > 1);
+				if (success) failedModuleLookups.clear();
+				send({ jsonrpc: "2.0", id: data.id, result: { success } });
+			};
+			if (HOLD_RELOAD_INDICES.has(thisReloadIndex)) {
+				heldReloadResponses.push(reply);
+				return;
+			}
+			reply();
+			return;
+		}
+		if (cmd === "fake.releaseHeldReload") {
+			const fn = heldReloadResponses.shift() ?? null;
+			const released = fn !== null;
+			if (fn) {
+				fn();
+			}
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				result: { ran: cmd, released },
+			});
 			return;
 		}
 		if (cmd === "fake.applyEdit" || cmd === "fake.applyEditDeferred") {
