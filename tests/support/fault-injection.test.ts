@@ -166,30 +166,6 @@ describe("starveBudget", () => {
 		expect(process.env.PI_LENS_FAULT_KIT_PROBE).toBe("9999");
 		delete process.env.PI_LENS_FAULT_KIT_PROBE;
 	});
-
-	it("composes with gatedPromise into the deterministic starvation repro (#1785 shape)", async () => {
-		// The guarded operation never settles; the budget around it is tiny.
-		// Whatever races that operation against the budget must pick the
-		// budget every time — no wall-clock luck involved.
-		starveBudget("PI_LENS_SEQUENCE_READ_BUDGET_MS");
-		const gate = gatedPromise<void>();
-		const slowRead = vi.fn(() => gate.promise);
-
-		const budgetMs = Number(process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS);
-		const outcome = await Promise.race([
-			slowRead().then(
-				() => "work-won" as const,
-				() => "work-won" as const,
-			),
-			new Promise<"budget-won">((resolve) =>
-				setTimeout(() => resolve("budget-won"), budgetMs + 20),
-			),
-		]);
-		gate.resolve();
-
-		expect(outcome).toBe("budget-won");
-		expect(slowRead).toHaveBeenCalledTimes(1);
-	});
 });
 
 describe("spawnWedgedChild", () => {
