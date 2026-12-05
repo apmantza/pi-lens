@@ -684,7 +684,10 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		'cwd is `pubspecDir` = findNearestContaining(dirname(realpathOrResolve(filePath)), ["pubspec.yaml"]): `dart fix --apply` must run at the root of the package the file lives in (#4689 item 6)',
 	],
 	[
-		"clients/pipeline.ts#runAutofix:f63ee33e~f63ee33e",
+		// #5851 r2: the takeover's autofix-loop try/catch reindented the
+		// tryEslintFix call site, so the site id moved from f63ee33e. Same site,
+		// same reason.
+		"clients/pipeline.ts#runAutofix:a0876b51~a0876b51",
 		"runAutofix forwards its own `cwd` parameter into tryEslintFix",
 	],
 	[

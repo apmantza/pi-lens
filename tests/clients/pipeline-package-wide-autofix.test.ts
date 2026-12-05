@@ -182,6 +182,110 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 		},
 	);
 
+	it("returns a trust_refused skip reason when a mid-hold trust loss refuses every writer", async () => {
+		setProjectTrustState("trusted");
+		const file = setupProject("rust-clippy");
+
+		const result = await runAutofix(
+			file,
+			tmpDir,
+			(name) => name === "lens-package-wide-autofix",
+			() => {},
+			deps(),
+			undefined,
+			{
+				acquire: async () => {
+					setProjectTrustState("untrusted");
+				},
+				enter: async () => {},
+				release: () => {},
+			},
+		);
+
+		expect(result.fixedCount).toBe(0);
+		expect(result.skipReason).toBe("trust_refused");
+	});
+
+	it("leaves skipReason unset when a writer fixed before the trust refusal", async () => {
+		setProjectTrustState("trusted");
+		fs.writeFileSync(
+			path.join(tmpDir, "Cargo.toml"),
+			'[package]\nname = "demo"\nversion = "0.1.0"\n',
+		);
+		fs.writeFileSync(path.join(tmpDir, "clippy.toml"), "");
+		// A project language policy can name two fixers, so a partial success is
+		// reachable: rust-clippy fixes, then eslint's hold flips trust mid-run.
+		fs.writeFileSync(
+			path.join(tmpDir, ".pi-lens.json"),
+			JSON.stringify({
+				autofix: { packageWide: true },
+				languages: {
+					typescript: { autofix: { tools: ["rust-clippy", "eslint"] } },
+				},
+			}),
+		);
+		resetProjectLensConfigCache();
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "const x = 1\n");
+		// eslint's agreement needs a package declaration with lockfile evidence,
+		// and its resolver needs the binary the lockfile pins, so the second
+		// hold is reached and its acquire can flip trust mid-run.
+		fs.writeFileSync(path.join(tmpDir, ".eslintrc.json"), "{}\n");
+		fs.writeFileSync(
+			path.join(tmpDir, "package.json"),
+			JSON.stringify({ devDependencies: { eslint: "^10.5.0" } }),
+		);
+		fs.writeFileSync(
+			path.join(tmpDir, "package-lock.json"),
+			JSON.stringify({
+				lockfileVersion: 3,
+				packages: { "": {}, "node_modules/eslint": { version: "10.5.0" } },
+			}),
+		);
+		fs.mkdirSync(path.join(tmpDir, "node_modules", ".bin"), {
+			recursive: true,
+		});
+		const eslintBin = path.join(tmpDir, "node_modules", ".bin", "eslint");
+		fs.writeFileSync(eslintBin, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(eslintBin, 0o755);
+
+		safeSpawnAsync.mockImplementation(async (cmd: string, args: string[]) => {
+			if (cmd === "git") {
+				return { stdout: "", stderr: "", status: 128 };
+			}
+			if (cmd === "cargo" && Array.isArray(args) && args.includes("--fix")) {
+				fs.writeFileSync(file, "fn fixed() {}\n");
+				return { error: null, stdout: "", stderr: "", status: 0 };
+			}
+			return { error: null, stdout: "ok", stderr: "", status: 0 };
+		});
+
+		let holdsTaken = 0;
+		const result = await runAutofix(
+			file,
+			tmpDir,
+			(name) => name === "lens-package-wide-autofix",
+			() => {},
+			deps(),
+			undefined,
+			{
+				acquire: async () => {
+					holdsTaken += 1;
+					if (holdsTaken >= 2) setProjectTrustState("untrusted");
+				},
+				enter: async () => {},
+				release: () => {},
+			},
+		);
+
+		expect(holdsTaken).toBeGreaterThanOrEqual(2);
+		expect(result.fixedCount).toBeGreaterThan(0);
+		expect(
+			result.autofixTools.some((label) => label.startsWith("rust-clippy")),
+		).toBe(true);
+		expect(result.skipReason).toBeUndefined();
+	});
+
 	it("uses autofix:<tool> subject for untrusted non-Node linters (F6)", async () => {
 		setProjectTrustState("untrusted");
 		const file = path.join(tmpDir, "app.py");

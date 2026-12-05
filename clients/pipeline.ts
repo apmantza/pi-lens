@@ -1153,6 +1153,9 @@ export async function runAutofix(
 	const attemptedTools: string[] = [];
 	const changedFiles = new Set<string>();
 	const restorings: Promise<FixRunLoss>[] = [];
+	// #5851 r2: a writer refused by a mid-hold trust loss is an attempt, not a
+	// skip; the phase record carries a reason only when nothing was fixed.
+	let trustRefused = false;
 	const markTargetChanged = () => changedFiles.add(path.resolve(filePath));
 	let needsContentRefresh = false;
 
@@ -1507,6 +1510,7 @@ export async function runAutofix(
 		} catch (err) {
 			// none: refuseUntrustedAutofix already recorded autofix-agreement-unavailable before throwing AutofixTrustRefused
 			if (!(err instanceof AutofixTrustRefused)) throw err;
+			trustRefused = true;
 			dbg(`autofix: ${toolName} declined (project trust changed)`);
 		}
 	}
@@ -1523,6 +1527,7 @@ export async function runAutofix(
 		attemptedTools,
 		changedFiles: [...changedFiles],
 		needsContentRefresh,
+		skipReason: trustRefused && fixedCount === 0 ? "trust_refused" : undefined,
 		restoring:
 			restorings.length > 0
 				? Promise.all(restorings).then((losses) => ({
