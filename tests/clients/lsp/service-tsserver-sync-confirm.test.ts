@@ -173,10 +173,14 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		getServersForFileWithConfig.mockReset();
 		createLSPClient.mockReset();
 		delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
+		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
+		delete process.env.PI_LENS_AUX_GRACE_MS;
 	});
 
 	afterEach(() => {
 		delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
+		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
+		delete process.env.PI_LENS_AUX_GRACE_MS;
 		vi.restoreAllMocks();
 	});
 

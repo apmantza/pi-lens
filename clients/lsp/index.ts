@@ -5705,15 +5705,15 @@ export class LSPService {
 				// auxiliary gets its own cancel handle, aborted only when the grace
 				// decides cut_off (a settled wait takes it as a no-op).
 				const auxRaceCancels = hasTouchAuxiliaries
-					? new Map<number, AbortController>(
-							spawned
-								.map(
-									(entry, index) => [index, isAuxiliary(entry.info)] as const,
-								)
-								.filter(([, auxiliary]) => auxiliary)
-								.map(([index]) => [index, new AbortController()] as const),
-						)
+					? new Map<number, AbortController>()
 					: undefined;
+				if (auxRaceCancels) {
+					for (let auxIndex = 0; auxIndex < spawned.length; auxIndex++) {
+						if (isAuxiliary(spawned[auxIndex]!.info)) {
+							auxRaceCancels.set(auxIndex, new AbortController());
+						}
+					}
+				}
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						hasTouchAuxiliaries &&
