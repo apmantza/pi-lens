@@ -471,4 +471,49 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 			]);
 		},
 	);
+
+	// Recurrence: #5891 r5 (CodeRabbit ALcJU). A directory at the plain
+	// family's name erased the cli2 options file already selected, so the
+	// lockfile route read "no config" and ran --fix with nothing admitted.
+	it("declines when a config name is a directory, keeping the selected config", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint-cli2.cjs"),
+			"module.exports = {};\n",
+		);
+		fs.mkdirSync(path.join(tmpDir, ".markdownlint.json"));
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await fixDoc(file);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint config .markdownlint.json is not a regular file",
+		]);
+	});
+
+	// Same recurrence: a stat that throws (here a symlink loop) is a discovery
+	// failure, not an absent config.
+	it.skipIf(process.platform === "win32")(
+		"declines when a config name cannot be stat'ed",
+		async () => {
+			resetDegradationLedger();
+			fs.symlinkSync(
+				".markdownlint.yaml",
+				path.join(tmpDir, ".markdownlint.yaml"),
+			);
+			const file = path.join(tmpDir, "doc.md");
+			fs.writeFileSync(file, "# Title\n");
+
+			await fixDoc(file);
+
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(declineReasons()).toEqual([
+				expect.stringMatching(
+					/^failed to stat markdownlint-cli2 config: ELOOP/,
+				),
+			]);
+		},
+	);
 });

@@ -896,42 +896,60 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 	return markdownlintCli2DeclineReason(configPath) === undefined;
 }
 
+/** What markdownlint config discovery found at the project base. */
+export type MarkdownlintConfigDiscovery =
+	| { files: string[] }
+	| { unusable: string };
+
 /**
  * The effective file of each markdownlint config family at the project base,
  * cli2 options first: every file the autofix admission must validate, since
- * markdownlint-cli2 loads both families (#5891 r4). `undefined` when neither
- * family has one, or when an effective name is not a regular file.
+ * markdownlint-cli2 loads both families (#5891 r4). `undefined` only when
+ * neither family has a name present. An effective name that is not a regular
+ * file, or whose stat throws, is `unusable`, recorded with its reason: it is
+ * never read as "no config", which would let the lockfile route run `--fix`
+ * with nothing admitted (#5891 r5).
  */
 export function findMarkdownlintConfigFiles(
 	startDir: string,
-): string[] | undefined {
+): MarkdownlintConfigDiscovery | undefined {
 	// CLI2 applies base ignores from its working directory. A nested rules
 	// file must not move that base away from the project root.
 	const base =
 		findNearestMarkerRoot(startDir, PROJECT_ROOT_MARKERS) ??
 		realpathOrResolve(startDir);
 	if (isAtOrAboveHomeDir(base)) return undefined;
-	const found: string[] = [];
+	const recordUnusable = (reason: string): MarkdownlintConfigDiscovery => {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason,
+		});
+		return { unusable: reason };
+	};
+	const files: string[] = [];
 	for (const family of MARKDOWNLINT_CONFIG_FAMILIES) {
 		for (const name of family) {
 			const candidate = path.join(base, name);
+			let stat: fs.Stats | undefined;
 			try {
 				if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) continue;
-				const stat = fs.statSync(candidate, { throwIfNoEntry: false });
-				if (!stat?.isFile()) return undefined;
-				found.push(candidate);
-				break;
+				stat = fs.statSync(candidate, { throwIfNoEntry: false });
 			} catch (err) {
-				recordDegradationOnce({
-					kind: "autofix-agreement-unavailable",
-					subject: "node:markdownlint",
-					reason: `failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
-				});
-				return undefined;
+				return recordUnusable(
+					`failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+				);
 			}
+			if (!stat?.isFile()) {
+				return recordUnusable(
+					`the markdownlint config ${name} is not a regular file`,
+				);
+			}
+			files.push(candidate);
+			break;
 		}
 	}
-	return found.length > 0 ? found : undefined;
+	return files.length > 0 ? { files } : undefined;
 }
 
 function climbForSpec(

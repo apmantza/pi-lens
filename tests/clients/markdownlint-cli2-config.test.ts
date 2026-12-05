@@ -131,6 +131,17 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 		// fallback, so a JavaScript rules file reached the JSON parser. A name
 		// outside the parser allowlist now declines with its own reason, even
 		// when its bytes would parse.
+		// #5891 r5 (verifier F14): YAML-only bytes pin each YAML name to the
+		// YAML parser; JSONC would reject them.
+		it.each([".markdownlint.yaml", ".markdownlint.yml"])(
+			"admits %s through the YAML parser",
+			(name) => {
+				const cfg = path.join(tmpDir, name);
+				fs.writeFileSync(cfg, "MD013: false\n");
+				expect(markdownlintCli2DeclineReason(cfg)).toBeUndefined();
+			},
+		);
+
 		it.each([".markdownlintrc", ".markdownlint.toml"])(
 			"declines %s, outside the parser allowlist, with its own reason",
 			(name) => {
@@ -155,9 +166,9 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 				"config: {}\n",
 			);
 
-			expect(findMarkdownlintConfigFiles(nested)).toEqual([
-				fs.realpathSync(rootCfg),
-			]);
+			expect(findMarkdownlintConfigFiles(nested)).toEqual({
+				files: [fs.realpathSync(rootCfg)],
+			});
 		});
 
 		it("ignores a nested cli2 config when the project root has none", () => {
@@ -169,10 +180,21 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 			expect(findMarkdownlintConfigFiles(nested)).toBeUndefined();
 		});
 
-		it("returns undefined when the config path is a directory or absent", () => {
+		it("returns undefined when no config name is present", () => {
 			fs.mkdirSync(path.join(tmpDir, ".git"));
-			fs.mkdirSync(path.join(tmpDir, ".markdownlint-cli2.jsonc"));
 			expect(findMarkdownlintConfigFiles(tmpDir)).toBeUndefined();
+		});
+
+		// Recurrence: #5891 r5 (CodeRabbit ALcJU). A directory at a later
+		// family's name returned undefined, which callers read as no config.
+		it("reports a directory at a config name as unusable, not absent", () => {
+			fs.mkdirSync(path.join(tmpDir, ".git"));
+			fs.writeFileSync(path.join(tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
+			fs.mkdirSync(path.join(tmpDir, ".markdownlint.json"));
+			expect(findMarkdownlintConfigFiles(tmpDir)).toEqual({
+				unusable:
+					"the markdownlint config .markdownlint.json is not a regular file",
+			});
 		});
 
 		// Recurrence: #5891 r4 (CodeRabbit AKWZf). The finder returned only the
@@ -189,10 +211,12 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 				fs.writeFileSync(path.join(tmpDir, name), "{}\n");
 			}
 			const root = fs.realpathSync(tmpDir);
-			expect(findMarkdownlintConfigFiles(tmpDir)).toEqual([
-				path.join(root, ".markdownlint-cli2.yaml"),
-				path.join(root, ".markdownlint.json"),
-			]);
+			expect(findMarkdownlintConfigFiles(tmpDir)).toEqual({
+				files: [
+					path.join(root, ".markdownlint-cli2.yaml"),
+					path.join(root, ".markdownlint.json"),
+				],
+			});
 		});
 	});
 });

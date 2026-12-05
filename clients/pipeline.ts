@@ -907,7 +907,11 @@ async function tryMarkdownlintFix(
 			return 0;
 		}
 	}
-	const selectedConfigs = findMarkdownlintConfigFiles(cwd);
+	const discovery = findMarkdownlintConfigFiles(cwd);
+	// An unusable config name is a decline on both routes, never "no config"
+	// (#5891 r5); discovery recorded its reason.
+	if (discovery && "unusable" in discovery) return 0;
+	const selectedConfigs = discovery?.files;
 	if (pathCommand && !selectedConfigs) {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",

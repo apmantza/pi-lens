@@ -97,7 +97,11 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 	markdownlint: {
 		bucket: "node-lockfile",
 		withoutEvidence: "decline",
-		check: (cwd) => findMarkdownlintConfigFiles(cwd) !== undefined,
+		// An unusable config name is no evidence: discovery recorded why.
+		check: (cwd) => {
+			const discovery = findMarkdownlintConfigFiles(cwd);
+			return discovery !== undefined && "files" in discovery;
+		},
 	},
 	oxfmt: { bucket: "node-lockfile", withoutEvidence: "decline" },
 	oxlint: { bucket: "node-lockfile", withoutEvidence: "decline" },
