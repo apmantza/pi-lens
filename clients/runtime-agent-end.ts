@@ -514,7 +514,7 @@ export async function handleAgentEnd({
 	/**
 	 * The drain's one notice seam (#3915, #5891 r4). A notice that throws (the
 	 * renderer, the advisory queue, or the host `notify`) leaves one record per
-	 * drained file and never reaches the drain's failure path: a finished fix
+	 * notice and drained file and never reaches the drain's failure path: a finished fix
 	 * keeps its write records and is never requeued as `autofix-failed`.
 	 */
 	const deliverDrainNotice = (
@@ -534,7 +534,9 @@ export async function handleAgentEnd({
 			const message = err instanceof Error ? err.message : String(err);
 			recordDegradationOnce({
 				kind: "fix-run-loss-notice-failed",
-				subject: filePath,
+				// One record per notice and file: a failed sibling notice must
+				// not dedupe away the same file's later loss notice (#5891 r5).
+				subject: `${what}:${filePath}`,
 				reason: `the deferred autofix ${what} notice failed: ${message}`,
 			});
 		}

@@ -881,6 +881,66 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		);
 	});
 
+	// Recurrence: #5891 r5 (CodeRabbit ALcJN). Both drain notices recorded
+	// under one (kind, drained file) key, so a loss notice that failed after
+	// the sibling notice had failed for the same file left no record.
+	it("records each failed drain notice for one file, sibling and loss", async () => {
+		const aRs = path.join(srcDir, "a.rs");
+		const bRs = path.join(srcDir, "b.rs");
+		const started = gate();
+		const proceed = gate();
+		fake.clippy = async () => {
+			started.open();
+			await proceed.p;
+			fs.writeFileSync(bRs, TOOL_FIXED);
+			return 0;
+		};
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmpDir;
+		runtime.deferMutation(mainRs, tmpDir, "edit", tmpDir, "autofix");
+
+		const drain = handleAgentEnd({
+			ctxCwd: tmpDir,
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
+			notify: () => {
+				throw new Error("notify exploded");
+			},
+			dbg: () => {},
+			runtime,
+			cacheManager: { addModifiedRange: vi.fn() } as never,
+			biomeClient: {} as never,
+			ruffClient: {} as never,
+			getFormatService: () =>
+				({
+					recordRead: () => {},
+					formatFile: async (filePath: string) => ({
+						filePath,
+						formatters: [],
+						anyChanged: false,
+						allSucceeded: true,
+					}),
+				}) as never,
+		});
+		await started.p;
+		const edit = agentEdit(aRs, "let AGENT = 1;");
+		edit.write();
+		fs.writeFileSync(aRs, TOOL_FIXED);
+		await edit.deliver();
+		proceed.open();
+		const summary = await drain;
+		await restoreSettled();
+
+		expect(summary?.failed).toEqual([]);
+		const group = getDegradationSummary().find(
+			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
+		);
+		expect(group?.latestReasons.map((entry) => entry.reason).sort()).toEqual([
+			"the deferred autofix loss notice failed: notify exploded",
+			"the deferred autofix sibling-change notice failed: notify exploded",
+		]);
+	});
+
 	// Recurrence: #3915 verify round 2 (F6). The case above never fires the
 	// bound, so the post-bound path where a throwing notify was swallowed with
 	// no record was proven only by probe. This variant holds a.rs past the bound.
