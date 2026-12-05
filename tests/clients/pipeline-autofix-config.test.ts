@@ -2,6 +2,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import { resolvePackagePath } from "../../clients/package-root.js";
 import {
 	resetProjectTrust,
@@ -235,5 +239,36 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 		);
 
 		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+	});
+
+	it("declines on the lockfile route when the plain rules file is unparseable, with its record (AFCMD)", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(path.join(tmpDir, ".markdownlint.json"), "{ not json\n");
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(getDegradationSummary()).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "autofix-agreement-unavailable",
+					latestReasons: expect.arrayContaining([
+						expect.objectContaining({ subject: "node:markdownlint" }),
+					]),
+				}),
+			]),
+		);
 	});
 });

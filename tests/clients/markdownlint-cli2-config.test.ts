@@ -3,6 +3,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	findMarkdownlintCli2Config,
 	markdownlintCli2AllowsNoGlobs,
 } from "../../clients/tool-config-presence.js";
@@ -92,6 +96,34 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 					path.join(tmpDir, ".markdownlint-cli2.jsonc.missing"),
 				),
 			).toBe(false);
+		});
+
+		it("rejects an unparseable plain rules file with its degradation record (AFCMD)", () => {
+			resetDegradationLedger();
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.writeFileSync(cfg, "{ not json\n");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						kind: "autofix-agreement-unavailable",
+						latestReasons: expect.arrayContaining([
+							expect.objectContaining({
+								subject: "node:markdownlint",
+							}),
+						]),
+					}),
+				]),
+			);
+		});
+
+		it("allows a plain rules file that parses and applies the 1 MiB cap to it", () => {
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.writeFileSync(cfg, '{ "default": true, "line_length": 80 }\n');
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(true);
+
+			fs.writeFileSync(cfg, " ".repeat(1024 * 1024 + 2) + "{}");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
 		});
 	});
 

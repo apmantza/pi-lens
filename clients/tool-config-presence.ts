@@ -762,37 +762,56 @@ export function* toolConfigDirs(
 	}
 }
 
-export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
-	const name = path.basename(configPath);
-	if (!name.startsWith(".markdownlint-cli2.")) return true;
-	if (name.endsWith(".cjs") || name.endsWith(".mjs")) return false;
+/**
+ * Read and parse the markdownlint-cli2 or plain rules config the autofix
+ * surface is about to admit. `undefined` is a decline: the caller already
+ * emits the `autofix-agreement-unavailable` record this helper writes, so the
+ * admission point never passes an unreadable file on its name alone (AFCMD).
+ */
+function readMarkdownlintRulesConfig(
+	configPath: string,
+	name: string,
+): object | undefined {
 	try {
-		if (fs.statSync(configPath).size > 1024 * 1024) return false;
+		if (fs.statSync(configPath).size > 1024 * 1024) return undefined;
 		const content = fs.readFileSync(configPath, "utf8");
-		const parsed: unknown = name.endsWith(".yaml")
-			? loadYaml(content)
-			: parseJsonc<unknown>(content);
+		const parsed: unknown =
+			name.endsWith(".yaml") || name.endsWith(".yml")
+				? loadYaml(content)
+				: parseJsonc<unknown>(content);
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
-			return false;
-		const globs = (parsed as Record<string, unknown>).globs;
-		return (
-			globs === undefined ||
-			(Array.isArray(globs) &&
-				globs.every(
-					(glob: unknown) =>
-						typeof glob === "string" &&
-						!glob.startsWith("!") &&
-						!glob.startsWith("#"),
-				))
-		);
+			return undefined;
+		return parsed;
 	} catch (err) {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
 			subject: "node:markdownlint",
 			reason: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
 		});
-		return false;
+		return undefined;
 	}
+}
+
+export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
+	const name = path.basename(configPath);
+	const cli2 = name.startsWith(".markdownlint-cli2.");
+	if (cli2 && (name.endsWith(".cjs") || name.endsWith(".mjs"))) return false;
+	const parsed = readMarkdownlintRulesConfig(configPath, name);
+	if (!parsed) return false;
+	// A plain `.markdownlint.*` rules file carries no globs of its own; being
+	// parseable is the whole admission (AFCMD).
+	if (!cli2) return true;
+	const globs = (parsed as Record<string, unknown>).globs;
+	return (
+		globs === undefined ||
+		(Array.isArray(globs) &&
+			globs.every(
+				(glob: unknown) =>
+					typeof glob === "string" &&
+					!glob.startsWith("!") &&
+					!glob.startsWith("#"),
+			))
+	);
 }
 
 export function findMarkdownlintCli2Config(
