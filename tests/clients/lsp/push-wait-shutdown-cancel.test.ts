@@ -210,7 +210,9 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			expect(state.pendingPushWaits.size).toBe(0);
 			expect(state.diagnosticEmitter.eventNames()).toEqual([]);
 		} finally {
-			// The server answers; the handshake and its `finally` run to the end.
+			// The server answers and exits; the handshake and its `finally` run to
+			// the end (an exited child needs no kill wait).
+			(state.lspProcess.process as { exitCode: number | null }).exitCode = 0;
 			answerShutdown(null);
 			await shutdown;
 			await wait;
