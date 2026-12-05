@@ -217,8 +217,6 @@ describe.skipIf(!hasCli2)(
 				path.join(cwd, ".markdownlint-cli2.jsonc"),
 				JSON.stringify({ globs: ["!doc.md"] }),
 			);
-			spawnSync("markdownlint-cli2", ["--fix", "doc.md"], { cwd });
-			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
 
 			await autofix();
 

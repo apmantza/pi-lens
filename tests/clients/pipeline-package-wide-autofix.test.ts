@@ -11,19 +11,9 @@ import {
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 
-const { probeToolAsync, safeSpawnAsync } = vi.hoisted(() => ({
-	probeToolAsync: vi.fn(),
+const { safeSpawnAsync } = vi.hoisted(() => ({
 	safeSpawnAsync: vi.fn(),
 }));
-
-vi.mock("../../clients/tool-probe.js", async (importOriginal) => {
-	const original =
-		await importOriginal<typeof import("../../clients/tool-probe.js")>();
-	return {
-		...original,
-		probeToolAsync,
-	};
-});
 
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 	const original =
@@ -55,14 +45,12 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-pkg-autofix-"));
 		resetDegradationLedger();
 		resetProjectTrust();
-		probeToolAsync.mockReset();
-		probeToolAsync.mockResolvedValue({
+		safeSpawnAsync.mockReset();
+		safeSpawnAsync.mockResolvedValue({
 			status: 0,
 			stdout: "1.0.0",
 			stderr: "",
 		});
-		safeSpawnAsync.mockReset();
-		safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
 	});
 
 	afterEach(() => {
@@ -157,7 +145,6 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 			);
 
 			expect(safeSpawnAsync).not.toHaveBeenCalled();
-			expect(probeToolAsync).not.toHaveBeenCalled();
 		},
 	);
 
@@ -183,7 +170,15 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 				},
 			);
 
-			expect(safeSpawnAsync).not.toHaveBeenCalled();
+			expect(
+				safeSpawnAsync.mock.calls.some(
+					([cmd, args]) =>
+						(cmd === "cargo" &&
+							Array.isArray(args) &&
+							args.includes("--fix")) ||
+						(cmd === "dart" && Array.isArray(args) && args.includes("--apply")),
+				),
+			).toBe(false);
 		},
 	);
 

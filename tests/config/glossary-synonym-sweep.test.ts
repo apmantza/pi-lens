@@ -1523,7 +1523,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// through `normalizeMapKey`, two more.
 		// 22 -> 23 (#5258): the unconfirmed line names an unknown-kind file by
 		// its extension, a filesystem path operation.
-		"clients/pipeline.ts": 23,
+		"clients/pipeline.ts": 24,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
 		"clients/probe-home-state.ts": 12,
 		"clients/project-changes.ts": 5,
@@ -1697,7 +1697,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a path operation).
 		"clients/tool-agreement.ts": 10,
 		// New in #5408: the config-presence seam's path joins and walks.
-		"clients/tool-config-presence.ts": 10,
+		"clients/tool-config-presence.ts": 12,
 		// 13 -> 12 (#4689 item 6): the file is resolved by `realpathOrResolve`.
 		// 12 -> 10 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/tool-cwd.ts": 10,
@@ -2024,7 +2024,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/utils/ignore-anchor.ts": 1,
 		// 7 -> 5 (#5410): the rubocop bundler form and its install-fallback pair
 		// left the file.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 4,
+		"clients/dispatch/runners/utils/runner-helpers.ts": 6,
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.

@@ -4,4 +4,4 @@ audience: user
 area: runners
 ---
 
-- **Markdown autofix can use a PATH binary.** This works without a Node package. It needs a project config and a working `markdownlint-cli2` command. The PATH version can differ from CI. A declared package without lockfile evidence still declines. Target-file autofix writers now need host project trust before tool resolution and after the file hold. Clippy and Dart autofix do not change yet. (refs #3005, #5851)
+- **Every linter autofix now requires host project trust.** Project config and PATH binaries run only in a trusted project, markdownlint autofix enforces target-only writes on both lockfile and PATH routes, and package-wide fixers (Clippy, Dart) require an explicit `autofix.packageWide` opt-in in `.pi-lens.json` and name any non-target modified files. (refs #3005, #5851)

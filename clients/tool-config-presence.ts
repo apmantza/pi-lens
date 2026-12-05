@@ -40,6 +40,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { hasTomlTable, normalizeToml } from "./cargo-manifest.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import { readJsonCache } from "./json-cache-read.js";
 import {
@@ -784,7 +785,12 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 						!glob.startsWith("#"),
 				))
 		);
-	} catch {
+	} catch (err) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+		});
 		return false;
 	}
 }
@@ -801,14 +807,15 @@ export function findMarkdownlintCli2Config(
 	for (const name of MARKDOWNLINT_CLI2_CONFIG_FILES) {
 		const candidate = path.join(base, name);
 		try {
-			fs.lstatSync(candidate);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-			return undefined;
-		}
-		try {
-			return fs.statSync(candidate).isFile() ? candidate : undefined;
-		} catch {
+			if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) continue;
+			const stat = fs.statSync(candidate, { throwIfNoEntry: false });
+			return stat?.isFile() ? candidate : undefined;
+		} catch (err) {
+			recordDegradationOnce({
+				kind: "autofix-agreement-unavailable",
+				subject: "node:markdownlint",
+				reason: `failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+			});
 			return undefined;
 		}
 	}

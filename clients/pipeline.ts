@@ -1504,8 +1504,9 @@ export async function runAutofix(
 					needsContentRefresh = true;
 				}
 			}
-		} catch (error) {
-			if (!(error instanceof AutofixTrustRefused)) throw error;
+		} catch (err) {
+			// none: refuseUntrustedAutofix already recorded autofix-agreement-unavailable before throwing AutofixTrustRefused
+			if (!(err instanceof AutofixTrustRefused)) throw err;
 			dbg(`autofix: ${toolName} declined (project trust changed)`);
 		}
 	}
@@ -3060,9 +3061,9 @@ async function analysePipeline(
 		const detail =
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
 		const targetKey = normalizeMapKey(filePath);
-		const otherFixed = autofixChangedFiles
-			.filter((f) => normalizeMapKey(f) !== targetKey)
-			.map((f) => toRunnerDisplayPath(cwd, f));
+		const otherFixed = autofixChangedFiles.flatMap((f) =>
+			normalizeMapKey(f) !== targetKey ? [toRunnerDisplayPath(cwd, f)] : [],
+		);
 		const sideEffect =
 			otherFixed.length > 0 ? ` — also modified: ${otherFixed.join(", ")}` : "";
 		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`;

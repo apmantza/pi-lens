@@ -651,9 +651,11 @@ export async function handleAgentEnd({
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
 			const baseCwd = ctxCwd ?? runtime.projectRoot;
 			const targetKey = normalizeMapKey(filePath);
-			const otherFixed = result.changedFiles
-				.filter((changed) => normalizeMapKey(changed) !== targetKey)
-				.map((changed) => toRunnerDisplayPath(baseCwd, changed));
+			const otherFixed = result.changedFiles.flatMap((changed) =>
+				normalizeMapKey(changed) !== targetKey
+					? [toRunnerDisplayPath(baseCwd, changed)]
+					: [],
+			);
 			if (otherFixed.length > 0) {
 				const toolList = tools.length > 0 ? tools.join(", ") : "autofix";
 				const text = `Deferred autofix (${toolList}) for ${toRunnerDisplayPath(baseCwd, filePath)} also modified: ${otherFixed.join(", ")}. Re-read before editing.`;
