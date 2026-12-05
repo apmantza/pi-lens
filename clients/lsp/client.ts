@@ -5442,6 +5442,15 @@ export async function clientWaitForDiagnostics(
 
 	return new Promise<"answered" | "deadline-expired" | "cancelled">(
 		(resolve) => {
+			// #5895 r8: die-then-arm. The r7 cancel walk runs from
+			// `disposeClientConnection`, which is latched by then — a wait armed
+			// after the client died would otherwise have no exit left but its own
+			// clamped deadline (up to 24.8 days). Settle "cancelled" at once,
+			// before any listener, timer or `pendingPushWaits` registration.
+			if (!isClientAlive(state)) {
+				resolve("cancelled");
+				return;
+			}
 			let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 			/** A settle came due while a later receipt was pending: the early
 			 * return above, or the quiet window below. */

@@ -890,25 +890,29 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const realSetTimeout = globalThis.setTimeout;
 			const realClearTimeout = globalThis.clearTimeout;
 			vi.useFakeTimers();
-			await service.getClientsForFile(FILE);
-			createLSPClient.mockReset();
-			await vi.advanceTimersByTimeAsync(10);
-
+			// #5895 r8 (G11): the `try` starts immediately after the clock swap, so
+			// the `finally` below covers the WHOLE fake-clock window — warm-up and
+			// the first advance included — and a throw in the setup cannot leak the
+			// fake clock into the next case.
 			const fakeSetTimeout = globalThis.setTimeout;
 			const fakeClearTimeout = globalThis.clearTimeout;
 			const CEILING = 2_147_483_647;
 			const armed = new Map<unknown, number>();
 			const cleared = new Set<unknown>();
-			globalThis.setTimeout = ((handler: () => void, ms?: number) => {
-				const timer = fakeSetTimeout(handler, ms);
-				armed.set(timer, Number(ms));
-				return timer;
-			}) as unknown as typeof setTimeout;
-			globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
-				if (timer) cleared.add(timer);
-				return fakeClearTimeout(timer);
-			}) as unknown as typeof clearTimeout;
 			try {
+				globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+					const timer = fakeSetTimeout(handler, ms);
+					armed.set(timer, Number(ms));
+					return timer;
+				}) as unknown as typeof setTimeout;
+				globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+					if (timer) cleared.add(timer);
+					return fakeClearTimeout(timer);
+				}) as unknown as typeof clearTimeout;
+				await service.getClientsForFile(FILE);
+				createLSPClient.mockReset();
+				await vi.advanceTimersByTimeAsync(10);
+
 				const touch = service.touchFile(FILE, "const x = 1;\n", {
 					clientScope: "with-auxiliary",
 					auxiliaryServerIds: ["opengrep-aux"],

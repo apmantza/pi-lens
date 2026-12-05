@@ -115,4 +115,50 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			vi.useRealTimers();
 		}
 	});
+
+	// #5895 r8 (state-table row 5, the reverse interleave): a push wait armed
+	// AFTER the client died. `disposeClientConnection` is latched, so the r7
+	// cancel walk never runs again — before the arm-time guard the wait had no
+	// exit left but its own clamped deadline: up to 24.8 days holding the
+	// touch's awaiters and a referenced timer, the G8 loser shape on the
+	// reverse interleave.
+	it("a wait armed after the client died settles cancelled at once", async () => {
+		const state = killableState();
+		// Same manual-swap discipline as the mid-wait case above (G7).
+		const realSetTimeout = globalThis.setTimeout;
+		const realClearTimeout = globalThis.clearTimeout;
+		const armed = new Map<unknown, number>();
+		vi.useFakeTimers();
+		const fakeSetTimeout = globalThis.setTimeout;
+		const fakeClearTimeout = globalThis.clearTimeout;
+		globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+			const timer = fakeSetTimeout(handler, ms);
+			armed.set(timer, Number(ms));
+			return timer;
+		}) as unknown as typeof setTimeout;
+		globalThis.clearTimeout =
+			fakeClearTimeout as unknown as typeof clearTimeout;
+		try {
+			// Die first: the fast teardown runs to completion, disposing the
+			// connection so the r7 cancel walk is latched off.
+			await clientShutdown(state, { fast: true });
+			// Arm on the dead client.
+			const wait = clientWaitForDiagnostics(state, FILE, CEILING);
+			// The wait settles at once — cancelled, never its own deadline.
+			await expect(wait).resolves.toBe("cancelled");
+			// Nothing registered: no cancel handle, no listener, no deadline.
+			expect(state.pendingPushWaits.size).toBe(0);
+			expect(state.diagnosticEmitter.eventNames()).toEqual([]);
+			expect([...armed.values()].filter((ms) => ms === CEILING)).toHaveLength(
+				0,
+			);
+		} finally {
+			for (const timer of armed.keys()) {
+				fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
+			}
+			globalThis.setTimeout = realSetTimeout;
+			globalThis.clearTimeout = realClearTimeout;
+			vi.useRealTimers();
+		}
+	});
 });
