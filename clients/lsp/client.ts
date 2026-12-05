@@ -525,8 +525,14 @@ export interface LSPClientInfo {
 			 *  apart — tagging the source keeps them distinguishable instead of
 			 *  reading as duplicates. Defaults to "pull". */
 			pullSettleSource?: "pull" | "pull-warmup";
+			/** #5895 r6: cancels the PUSH wait from outside (the #707 touchFile
+			 *  sync-confirm race aborts its loser): the deadline timer, any
+			 *  debounce timer and both emitter listeners are cleared and the wait
+			 *  settles "cancelled" — not a timeout, no budget-exhaustion record.
+			 *  Read on the push phase only; a pull-only wait ignores it. */
+			cancelSignal?: AbortSignal;
 		},
-	): Promise<void | "answered" | "deadline-expired">;
+	): Promise<void | "answered" | "deadline-expired" | "cancelled">;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
 	 *  version-bearing publish set it). */
@@ -5249,8 +5255,10 @@ export async function clientWaitForDiagnostics(
 		minVersion?: number;
 		pullOnly?: boolean;
 		pullSettleSource?: "pull" | "pull-warmup";
+		/** See the client interface's `cancelSignal` (#5895 r6). */
+		cancelSignal?: AbortSignal;
 	} = {},
-): Promise<"answered" | "deadline-expired"> {
+): Promise<"answered" | "deadline-expired" | "cancelled"> {
 	const normalizedPath = normalizeMapKey(filePath);
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
@@ -5403,66 +5411,85 @@ export async function clientWaitForDiagnostics(
 		(state.pushDiagnostics.has(normalizedPath) ||
 			state.documentPullDiagnostics.has(normalizedPath));
 
-	return new Promise<"answered" | "deadline-expired">((resolve) => {
-		let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-		/** A settle came due while a later receipt was pending: the early
-		 * return above, or the quiet window below. */
-		let settleDeferred = storedAnswerSettles();
+	return new Promise<"answered" | "deadline-expired" | "cancelled">(
+		(resolve) => {
+			let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+			/** A settle came due while a later receipt was pending: the early
+			 * return above, or the quiet window below. */
+			let settleDeferred = storedAnswerSettles();
+			const cancelSignal = options.cancelSignal;
 
-		const finish = (
-			outcome: "answered" | "deadline-expired" = "answered",
-		): void => {
-			if (debounceTimer) clearTimeout(debounceTimer);
-			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
-			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
-			clearTimeout(timeout);
-			resolve(outcome);
-		};
+			const finish = (
+				outcome: "answered" | "deadline-expired" | "cancelled" = "answered",
+			): void => {
+				if (debounceTimer) clearTimeout(debounceTimer);
+				state.diagnosticEmitter.off("diagnostics", onDiagnostics);
+				state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+				clearTimeout(timeout);
+				cancelSignal?.removeEventListener("abort", onAborted);
+				resolve(outcome);
+			};
 
-		const onDiagnostics = (fp: string) => {
-			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (!hasFreshDiagnostics() || isVersionStale()) return;
-			if (debounceTimer) clearTimeout(debounceTimer);
+			// #5895 r6: the #707 touchFile sync confirm that won the race aborts
+			// this losing wait (its deadline timer could otherwise sit referenced
+			// for the whole clamped budget, up to 24.8 days). The abort is a cancel,
+			// not a timeout: no budget-exhaustion record, no stale-answer marking.
+			// When the sync confirm fails the racer parks and this wait decides on
+			// its own budget — the signal is never armed there.
+			const onAborted = (): void => {
+				finish("cancelled");
+			};
 
-			// Adaptive debounce: use time since last push to compute remaining
-			// wait instead of always waiting the full debounce window.
-			const strategy = getStrategy(state.serverId, state.launchVariant);
-			const hit = state.pushDiagnosticTimestamps.get(normalizedPath);
-			const timeSincePush = hit ? Date.now() - hit : Infinity;
-			const remaining = Math.max(0, strategy.debounceMs - timeSincePush);
+			const onDiagnostics = (fp: string) => {
+				if (normalizeMapKey(fp) !== normalizedPath) return;
+				if (!hasFreshDiagnostics() || isVersionStale()) return;
+				if (debounceTimer) clearTimeout(debounceTimer);
 
-			debounceTimer = setTimeout(() => {
-				debounceTimer = undefined;
-				// #4782: a later receipt is pending; its store re-arms this window.
-				if (laterReceiptPending()) {
-					settleDeferred = true;
-					return;
-				}
-				// A clear inside the window removed the store this window was
-				// armed for: keep waiting for the next one, or the deadline.
-				if (!answerStored()) return;
-				finish();
-			}, remaining);
-		};
+				// Adaptive debounce: use time since last push to compute remaining
+				// wait instead of always waiting the full debounce window.
+				const strategy = getStrategy(state.serverId, state.launchVariant);
+				const hit = state.pushDiagnosticTimestamps.get(normalizedPath);
+				const timeSincePush = hit ? Date.now() - hit : Infinity;
+				const remaining = Math.max(0, strategy.debounceMs - timeSincePush);
 
-		// #4782: the pending receipt this wait deferred to was dropped unstored
-		// (superseded, or refused from a rule-less scanner), so the wait decides
-		// as it would have without that receipt: on the stored answer, if a clear
-		// has not removed it since (#4785 F4). A wait still inside its quiet
-		// window keeps it.
-		const onReceiptDropped = (fp: string) => {
-			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (settleDeferred && answerStored()) finish();
-		};
+				debounceTimer = setTimeout(() => {
+					debounceTimer = undefined;
+					// #4782: a later receipt is pending; its store re-arms this window.
+					if (laterReceiptPending()) {
+						settleDeferred = true;
+						return;
+					}
+					// A clear inside the window removed the store this window was
+					// armed for: keep waiting for the next one, or the deadline.
+					if (!answerStored()) return;
+					finish();
+				}, remaining);
+			};
 
-		state.diagnosticEmitter.on("diagnostics", onDiagnostics);
-		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+			// #4782: the pending receipt this wait deferred to was dropped unstored
+			// (superseded, or refused from a rule-less scanner), so the wait decides
+			// as it would have without that receipt: on the stored answer, if a clear
+			// has not removed it since (#4785 F4). A wait still inside its quiet
+			// window keeps it.
+			const onReceiptDropped = (fp: string) => {
+				if (normalizeMapKey(fp) !== normalizedPath) return;
+				if (settleDeferred && answerStored()) finish();
+			};
 
-		const timeout = setTimeout(
-			() => finish(answerStored() ? "answered" : "deadline-expired"),
-			timeoutMs,
-		);
-	});
+			state.diagnosticEmitter.on("diagnostics", onDiagnostics);
+			state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+
+			const timeout = setTimeout(
+				() => finish(answerStored() ? "answered" : "deadline-expired"),
+				timeoutMs,
+			);
+
+			if (cancelSignal) {
+				if (cancelSignal.aborted) onAborted();
+				else cancelSignal.addEventListener("abort", onAborted, { once: true });
+			}
+		},
+	);
 }
 
 /**

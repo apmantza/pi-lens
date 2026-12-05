@@ -26,6 +26,11 @@
  *   d. dirty-file sync winner — findings surfaced, not discarded
  */
 
+// flake-shape: service-double — a language-server client is a spawned
+// process; the #707 sync-confirm race and the R8 aux-grace race are driven by
+// what the client's wait resolves and when its sync commands answer, which
+// the cases script while the push phase runs the real clientWaitForDiagnostics
+// over a real state (#5895 r6).
 import {
 	afterEach,
 	beforeEach,
@@ -43,7 +48,12 @@ import { gatedPromise } from "../../support/fault-injection.js";
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
 
-vi.mock("../../../clients/lsp/client.js", () => ({
+// Whole-module mock spread (#5895 r6): the racing push-cancel case needs the
+// REAL `clientWaitForDiagnostics` (over `createMockState`) behind the mocked
+// `createLSPClient`, so the service's real touchFile race drives the real
+// push phase — deadline timer, debounce and emitter listeners included.
+vi.mock("../../../clients/lsp/client.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../../clients/lsp/client.js")>()),
 	createLSPClient,
 }));
 
@@ -680,6 +690,249 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 
 			expect(delays).toContain(2_147_483_647);
 			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		});
+
+		// #5895 r6 (CodeRabbit on 3610562da): when the sync confirm WINS the
+		// race, the losing push wait must not keep its deadline timer, its
+		// debounce timer or its two emitter listeners armed. Before the ceiling
+		// clamp a 30-day PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS armed as 1 ms and
+		// died at once; clamped, the loser held a referenced 24.8-day timer that
+		// kept a one-shot process alive after touchFile returned. The wait
+		// settles "cancelled" — not a timeout, no budget-exhaustion record. The
+		// push phase here is the REAL `clientWaitForDiagnostics` over
+		// `createMockState`; only the JSON-RPC layer is a double.
+		it("a sync-confirm win cancels the losing push wait's timer and listeners", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "20";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "2592000000";
+			const { clientWaitForDiagnostics } =
+				await import("../../../clients/lsp/client.js");
+			const { createMockState } = await import("./mock-client-state.js");
+			const state = createMockState();
+			let pushOutcome:
+				| "answered"
+				| "deadline-expired"
+				| "cancelled"
+				| undefined;
+			const client = makeClient({
+				// A real client always answers with a number, so the touch takes the
+				// baseline-finite wait branch — the common production shape.
+				getDiagnosticsVersionForPath: () => 0,
+				executeCommand: makeSyncResponse({}), // empty bodies → clean confirm
+				waitForDiagnostics: vi.fn(
+					async (
+						filePath: string,
+						timeoutMs: number,
+						options?: { cancelSignal?: AbortSignal },
+					) => {
+						const outcome = await clientWaitForDiagnostics(
+							state,
+							filePath,
+							timeoutMs,
+							options,
+						);
+						pushOutcome = outcome;
+						return outcome;
+					},
+				),
+			});
+			createLSPClient.mockResolvedValue(client);
+			getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+
+			vi.useFakeTimers();
+			const fakeSetTimeout = globalThis.setTimeout;
+			const fakeClearTimeout = globalThis.clearTimeout;
+			const CEILING = 2_147_483_647;
+			const armed = new Map<unknown, number>();
+			const cleared = new Set<unknown>();
+			const armSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: () => void,
+				ms?: number,
+			) => {
+				const timer = fakeSetTimeout(handler, ms);
+				armed.set(timer, Number(ms));
+				return timer;
+			}) as unknown as typeof setTimeout);
+			const clearSpy = vi
+				.spyOn(globalThis, "clearTimeout")
+				.mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+					if (timer) cleared.add(timer);
+					return fakeClearTimeout(timer);
+				}) as unknown as typeof clearTimeout);
+			try {
+				const touch = service.touchFile(FILE, "const x = 1;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+					// no maxDiagnosticsWaitMs/maxClientWaitMs: the 30-day env budget
+					// is the per-server wait budget, clamped to 2_147_483_647 ms.
+					source: "test-5895-r6-push-cancel",
+				});
+				// The grace elapses, the sync confirm answers clean, the race
+				// settles on the sync result and touchFile returns.
+				await vi.advanceTimersByTimeAsync(100);
+				const result = await touch;
+
+				// The sync confirm still decides the touch (a clean confirm).
+				expect(result).toBeDefined();
+				expect(result?.inconclusive).toBeFalsy();
+				// The losing push wait settled cancelled — not a timeout.
+				expect(pushOutcome).toBe("cancelled");
+				// The push wait's (ceiling-clamped) deadline timer was armed once,
+				// and touchFile left it cleared. The one survivor this touch may
+				// keep is the registry's own unref'd idle-eviction timer — a
+				// resident-server lifecycle timer, not a race loser.
+				const ceilingTimers = [...armed.entries()].filter(
+					([, ms]) => ms === CEILING,
+				);
+				expect(ceilingTimers).toHaveLength(1);
+				expect(cleared.has(ceilingTimers[0]![0])).toBe(true);
+				const survivors = [...armed.entries()].filter(
+					([timer]) => !cleared.has(timer),
+				);
+				expect(survivors.map(([, ms]) => ms)).not.toContain(CEILING);
+				// And no live listener either: the wait detached both of its own.
+				expect(state.diagnosticEmitter.eventNames()).toEqual([]);
+			} finally {
+				armSpy.mockRestore();
+				clearSpy.mockRestore();
+				vi.useRealTimers();
+				for (const timer of armed.keys())
+					fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
+			}
+		});
+
+		// #5895 r6 (CodeRabbit on 3610562da, class sweep): the R8 aux-grace
+		// race has the same loser shape as the #707 sync race. When the grace
+		// CUTS an auxiliary off (raced === false, outcome "cut_off"), that
+		// aux's own `waitForDiagnostics` is the race's loser. Before the
+		// ceiling clamp an over-ceiling wait budget armed as 1 ms and died at
+		// once; clamped, a warm aux (its per-server budget is its declared
+		// wait) held a referenced deadline timer for up to 24.8 days after the
+		// touch returned. The loser wait settles "cancelled" — not a timeout.
+		// The aux push phase here is the REAL `clientWaitForDiagnostics` over
+		// `createMockState`; only the JSON-RPC layer is a double.
+		it("an aux cut off by the grace leaves its push wait cancelled and cleared", async () => {
+			process.env.PI_LENS_AUX_GRACE_MS = "50";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "2592000000";
+			const { clientWaitForDiagnostics } =
+				await import("../../../clients/lsp/client.js");
+			const { createMockState } = await import("./mock-client-state.js");
+			const auxState = createMockState();
+			let auxPushOutcome:
+				| "answered"
+				| "deadline-expired"
+				| "cancelled"
+				| undefined;
+			const MAKE_DIAG = {
+				severity: 1 as const,
+				message: "primary finding",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			};
+			const primaryClient = makeClient({
+				waitForDiagnostics: vi.fn().mockResolvedValue(undefined),
+				getDiagnostics: vi.fn(() => [MAKE_DIAG]),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+			});
+			const auxClient = makeClient({
+				getDiagnosticsVersionForPath: () => 0,
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+				waitForDiagnostics: vi.fn(
+					async (
+						filePath: string,
+						timeoutMs: number,
+						options?: { cancelSignal?: AbortSignal },
+					) => {
+						const outcome = await clientWaitForDiagnostics(
+							auxState,
+							filePath,
+							timeoutMs,
+							options,
+						);
+						auxPushOutcome = outcome;
+						return outcome;
+					},
+				),
+			});
+			createLSPClient
+				.mockResolvedValueOnce(primaryClient)
+				.mockResolvedValueOnce(auxClient);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("opengrep-aux", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			// Warm both into the cache so the touch INHERITS them: a warm aux's
+			// per-server budget is its declared (ceiling-clamped) wait, so the
+			// 50 ms grace cut is what abandons the deadline.
+			vi.useFakeTimers();
+			await service.getClientsForFile(FILE);
+			createLSPClient.mockReset();
+			await vi.advanceTimersByTimeAsync(10);
+
+			const fakeSetTimeout = globalThis.setTimeout;
+			const fakeClearTimeout = globalThis.clearTimeout;
+			const CEILING = 2_147_483_647;
+			const armed = new Map<unknown, number>();
+			const cleared = new Set<unknown>();
+			const armSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: () => void,
+				ms?: number,
+			) => {
+				const timer = fakeSetTimeout(handler, ms);
+				armed.set(timer, Number(ms));
+				return timer;
+			}) as unknown as typeof setTimeout);
+			const clearSpy = vi
+				.spyOn(globalThis, "clearTimeout")
+				.mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+					if (timer) cleared.add(timer);
+					return fakeClearTimeout(timer);
+				}) as unknown as typeof clearTimeout);
+			try {
+				const touch = service.touchFile(FILE, "const x = 1;\n", {
+					clientScope: "with-auxiliary",
+					auxiliaryServerIds: ["opengrep-aux"],
+					collectDiagnostics: true,
+					diagnostics: "document",
+					source: "test-5895-r6-aux-cancel",
+				});
+				// The primary answers at once; the grace (50 ms) then cuts the aux.
+				await vi.advanceTimersByTimeAsync(120);
+				await touch;
+
+				// The losing aux wait settled cancelled — not a timeout.
+				expect(auxPushOutcome).toBe("cancelled");
+				// The aux's (ceiling-clamped) deadline timer was armed and left
+				// cleared; no live listener survives on the aux state either.
+				const ceilingTimers = [...armed.entries()].filter(
+					([, ms]) => ms === CEILING,
+				);
+				expect(ceilingTimers).toHaveLength(1);
+				expect(cleared.has(ceilingTimers[0]![0])).toBe(true);
+				const survivors = [...armed.entries()].filter(
+					([timer]) => !cleared.has(timer),
+				);
+				expect(survivors.map(([, ms]) => ms)).not.toContain(CEILING);
+				expect(auxState.diagnosticEmitter.eventNames()).toEqual([]);
+			} finally {
+				armSpy.mockRestore();
+				clearSpy.mockRestore();
+				vi.useRealTimers();
+				for (const timer of armed.keys())
+					fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
+			}
 		});
 
 		// Recurrence: #4907 round 3, the race-timer sibling of `settleCascadeRuns`.

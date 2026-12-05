@@ -1340,7 +1340,7 @@
 		"clients/lsp/service-scanner-coverage-gap.test.ts::LSPClientInfo": 4,
 		"clients/lsp/service-shutdown-concurrency.test.ts::LSPClientInfo": 1,
 		"clients/lsp/service-touch-collect.test.ts::LSPClientInfo": 9,
-		"clients/lsp/service-tsserver-sync-confirm.test.ts::LSPClientInfo": 6,
+		"clients/lsp/service-tsserver-sync-confirm.test.ts::LSPClientInfo": 9,
 		"clients/lsp/shutdown-wedged-connection.test.ts::LSPClientInfo": 1,
 		"clients/lsp/silent-clean-auxiliary.test.ts::LSPClientInfo": 3,
 		"clients/lsp/silent-clean-confirm.test.ts::LSPClientInfo": 2,

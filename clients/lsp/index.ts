@@ -5684,6 +5684,36 @@ export class LSPService {
 							)
 						: perServerDeclaredTimeouts[entryIndex];
 				});
+				// #5895 r6: when the #707 sync racer can win this touch's race, its
+				// signal cancels the losing push wait. Before the ceiling clamp an
+				// over-ceiling wait budget armed as 1 ms and died at once; clamped, an
+				// uncleared loser holds a referenced deadline timer (and its listeners)
+				// for up to 24.8 days. When the sync confirm fails the racer parks and
+				// the push wait decides on its own budget — the signal is never armed
+				// there, and it is aborted only once the race has settled, so an
+				// already-settled wait takes it as a no-op. The race is exclusive to
+				// the single-server primary-scope touch (`tsserverSyncEligible`'s
+				// gate), so every entry the lambda maps here IS the raced primary.
+				const syncRaceCancel = tsserverSyncEligible
+					? new AbortController()
+					: undefined;
+				const syncRaceSignalOptions = syncRaceCancel && {
+					cancelSignal: syncRaceCancel.signal,
+				};
+				// R8's aux-grace race has the same loser shape (#5895 r6): an aux cut
+				// off at the grace keeps its own clamped deadline timer armed. Each
+				// auxiliary gets its own cancel handle, aborted only when the grace
+				// decides cut_off (a settled wait takes it as a no-op).
+				const auxRaceCancels = hasTouchAuxiliaries
+					? new Map<number, AbortController>(
+							spawned
+								.map(
+									(entry, index) => [index, isAuxiliary(entry.info)] as const,
+								)
+								.filter(([, auxiliary]) => auxiliary)
+								.map(([index]) => [index, new AbortController()] as const),
+						)
+					: undefined;
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						hasTouchAuxiliaries &&
@@ -5717,6 +5747,12 @@ export class LSPService {
 					// honest (`cut_off` means our grace won, `silent` means the server's own
 					// budget lapsed with nothing published).
 					const baseline = diagnosticBaselines.get(entry.client);
+					const waitCancelSignal =
+						syncRaceSignalOptions?.cancelSignal ??
+						auxRaceCancels?.get(entryIndex)?.signal;
+					const waitCancelOptions = waitCancelSignal && {
+						cancelSignal: waitCancelSignal,
+					};
 					const pullOnly =
 						classifyServerWaitTier(
 							entry.client.serverId,
@@ -5745,17 +5781,27 @@ export class LSPService {
 									minVersion: baseline,
 									...(pullOnly && { pullOnly: true }),
 									...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
+									...waitCancelOptions,
 								})
 							: pullOnly
 								? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 										pullOnly: true,
 										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
+										...waitCancelOptions,
 									})
 								: isWarmupTouch
 									? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 											pullSettleSource: "pull-warmup",
+											...waitCancelOptions,
 										})
-									: entry.client.waitForDiagnostics(filePath, serverTimeout)
+									: waitCancelOptions
+										? entry.client.waitForDiagnostics(
+												filePath,
+												serverTimeout,
+												waitCancelOptions,
+											)
+										: // No signal: the historical two-argument call shape.
+											entry.client.waitForDiagnostics(filePath, serverTimeout)
 						).then((outcome) => {
 							if (
 								outcome === "deadline-expired" &&
@@ -5860,6 +5906,8 @@ export class LSPService {
 													spawned[i].client.root ?? filePath,
 												),
 												root: spawned[i].client.root ?? filePath,
+												// #5895 r6: the grace-cut cancel for this aux's loser wait.
+												cancel: auxRaceCancels?.get(i),
 											}
 										: null,
 								)
@@ -5873,6 +5921,7 @@ export class LSPService {
 										client: (typeof spawned)[number]["client"];
 										baseline: number | undefined;
 										budgetMs: number;
+										cancel: AbortController | undefined;
 										demoted: boolean;
 									} => x !== null,
 								);
@@ -5927,6 +5976,10 @@ export class LSPService {
 											timeout,
 										]);
 										if (timer) clearTimeout(timer);
+										// #5895 r6: when the grace cut this aux off, its own wait is
+										// the race's loser — cancelled like the #707 sync loser. A
+										// settled wait takes the abort as a no-op.
+										if (!raced) aux.cancel?.abort();
 										// #1458 S1: `waitForDiagnostics` RESOLVES on its own timeout
 										// (client.ts) — it never rejects, and a silent scanner that
 										// published nothing looks identical, promise-wise, to one
@@ -6183,6 +6236,13 @@ export class LSPService {
 						}
 					} finally {
 						clearTimeout(graceTimer);
+						// #5895 r6: the loser wait is cancelled here, not on the sync-win
+						// branch, because every other race outcome already settled it:
+						// a push win IS the push wait settling, and a failed sync parks
+						// the racer on a never-resolving promise so the race only ends
+						// when the push wait ends. The wait's own listener removal makes
+						// the abort a no-op on a settled wait.
+						syncRaceCancel?.abort();
 					}
 				} else {
 					await pushWait;
