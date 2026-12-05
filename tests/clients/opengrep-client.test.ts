@@ -295,6 +295,29 @@ describe("opengrep report outcomes (#2943)", () => {
 			},
 		},
 		{
+			// #5906 F4: semgrep-shaped warnings carry the file in `path` AND in
+			// `spans[].file`; the one warning counts the one file once.
+			name: "warning naming its file in path and spans counts the file once",
+			exitCode: 0,
+			report: reportScanning(
+				["src/a.js", "src/b.js"],
+				[
+					{
+						level: "warn",
+						path: "src/a.js",
+						spans: [{ file: "src/a.js" }],
+						message: "syntax",
+					},
+				],
+			),
+			setup: (root) => touch(root, "src/a.js", "src/b.js"),
+			covered: (root) => [path.join(fs.realpathSync(root), "src/b.js")],
+			expected: {
+				...usable(true, "1 Opengrep warning across 1 file: src/a.js (1)"),
+				coverageCount: 1,
+			},
+		},
+		{
 			// #5906 F4: a warning no `path` and no `spans[].file` locates is a
 			// scan-wide shape the client does not recognise, so the run is
 			// partial and retires nothing, even with other files scanned.
@@ -518,6 +541,37 @@ describe("opengrep report outcomes (#2943)", () => {
 			}
 		},
 	);
+
+	it("an absolute warned path retires its scanned entry", async () => {
+		// #5906 F2: an absolute warned path is its own spelling, not a suffix of
+		// the root; joined to the root it would miss the file and leave it
+		// covered.
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-p5906-abs-"));
+		touch(root, "src/a.js", "src/b.js");
+		const warned = path.join(fs.realpathSync(root), "src/a.js");
+		vi.spyOn(safeSpawn, "safeSpawnAsync").mockImplementationOnce(
+			async (_command, args: string[]) => {
+				fs.writeFileSync(
+					args[args.indexOf("--json-output") + 1],
+					reportScanning(
+						["src/a.js", "src/b.js"],
+						[{ level: "warn", path: warned, message: "syntax" }],
+					),
+				);
+				return { status: 0, stdout: "", stderr: "" };
+			},
+		);
+		try {
+			const client = new OpengrepClient();
+			client.ensureAvailable = vi.fn().mockResolvedValue(true);
+			const result = await client.scan(root);
+			expect(result.analyzedFiles).toEqual([
+				path.join(fs.realpathSync(root), "src/b.js"),
+			]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
 });
 
 /**
