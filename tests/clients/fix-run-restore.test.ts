@@ -827,6 +827,60 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		expect(group?.latestReasons.at(-1)?.reason).toContain("notify exploded");
 	});
 
+	// Recurrence: #5891 r4 (Greptile P1). The deferred sibling-file notice ran
+	// before the drain recorded its writes, so a host `notify` that threw there
+	// skipped the write record of every changed file and requeued the finished
+	// fix as `autofix-failed`. The notice now shares the loss notice's seam.
+	it("records the fixer's sibling write and fails nothing when the sibling notice's notify throws", async () => {
+		const bRs = path.join(srcDir, "b.rs");
+		fake.clippy = async () => {
+			fs.writeFileSync(bRs, TOOL_FIXED);
+			return 0;
+		};
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmpDir;
+		runtime.deferMutation(mainRs, tmpDir, "edit", tmpDir, "autofix");
+		const addModifiedRange = vi.fn();
+
+		const summary = await handleAgentEnd({
+			ctxCwd: tmpDir,
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
+			notify: () => {
+				throw new Error("notify exploded");
+			},
+			dbg: () => {},
+			runtime,
+			cacheManager: { addModifiedRange } as never,
+			biomeClient: {} as never,
+			ruffClient: {} as never,
+			getFormatService: () =>
+				({
+					recordRead: () => {},
+					formatFile: async (filePath: string) => ({
+						filePath,
+						formatters: [],
+						anyChanged: false,
+						allSucceeded: true,
+					}),
+				}) as never,
+		});
+		await restoreSettled();
+
+		expect(fs.readFileSync(bRs, "utf-8")).toBe(TOOL_FIXED);
+		expect(summary?.failed).toEqual([]);
+		expect(addModifiedRange.mock.calls.map(([file]) => file)).toContain(bRs);
+		expect(
+			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
+		).toContain("b.rs");
+		const group = getDegradationSummary().find(
+			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
+		);
+		expect(group?.latestReasons.at(-1)?.reason).toBe(
+			"the deferred autofix sibling-change notice failed: notify exploded",
+		);
+	});
+
 	// Recurrence: #3915 verify round 2 (F6). The case above never fires the
 	// bound, so the post-bound path where a throwing notify was swallowed with
 	// no record was proven only by probe. This variant holds a.rs past the bound.
