@@ -936,9 +936,10 @@ export function findMarkdownlintConfigFiles(
 				if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) continue;
 				stat = fs.statSync(candidate, { throwIfNoEntry: false });
 			} catch (err) {
-				return recordUnusable(
+				const unusable = recordUnusable(
 					`failed to stat markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
 				);
+				return unusable;
 			}
 			if (!stat?.isFile()) {
 				return recordUnusable(
