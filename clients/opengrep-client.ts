@@ -392,10 +392,7 @@ function readOpengrepReport(raw: string):
 			// (semgrep-shaped errors may carry the file only in a span). Anything
 			// that is not a non-empty string locates nothing.
 			const spanFiles = (Array.isArray(entry.spans) ? entry.spans : []).map(
-				(span: unknown) =>
-					span && typeof span === "object"
-						? (span as { file?: unknown }).file
-						: undefined,
+				(span: { file?: unknown } | null) => span?.file,
 			);
 			const paths = [
 				...new Set(
