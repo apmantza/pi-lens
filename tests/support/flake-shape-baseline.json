@@ -389,7 +389,7 @@
 		"mcp/stale-json-advisory.smoke.test.ts": 2,
 		"mcp/turn-end-route.smoke.test.ts": 1,
 		"monorepo/size-cliff.test.ts": 1,
-		"real-harness/runner-host-exit-5703.test.ts": 3,
+		"real-harness/runner-host-exit-5703.test.ts": 4,
 		"scripts/suite-lock-shared-slots.test.ts": 1,
 		"scripts/suite-lock.test.ts": 1,
 		"scripts/with-memory-watch.test.ts": 10,

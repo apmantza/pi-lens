@@ -63,6 +63,26 @@ async function startRunner(
 	throw new Error("timed out waiting for safeSpawnAsync runner pid");
 }
 
+/**
+ * The runner fixture writes the pid file and then the owner file in two
+ * separate writes, and the OS may deschedule the child between them; the
+ * scheduler supplied exactly that gap in one loaded run (1 of 8, review r1).
+ * The owner read therefore waits for the file the way the ledger-row poll
+ * waits, tolerating only ENOENT: any other read error still throws.
+ */
+async function waitOwnerTag(ownerFile: string): Promise<string> {
+	const deadline = Date.now() + REAP_WAIT_MS;
+	while (Date.now() < deadline) {
+		try {
+			return fs.readFileSync(ownerFile, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		await new Promise<void>((resolve) => setTimeout(resolve, 50));
+	}
+	throw new Error("timed out waiting for runner owner file");
+}
+
 async function waitGone(pid: number): Promise<void> {
 	const deadline = Date.now() + REAP_WAIT_MS;
 	while (Date.now() < deadline) {
@@ -129,7 +149,7 @@ describe.runIf(process.platform === "linux")(
 				},
 				async (pi) => {
 					const runner = await startRunner(pi, pidFile);
-					const ownerTag = fs.readFileSync(ownerFile, "utf8");
+					const ownerTag = await waitOwnerTag(ownerFile);
 					expect(ownerTag).toMatch(/^\d+:\d+@[0-9a-f-]{36}$/);
 					let host: number | undefined;
 					const ledgerDeadline = Date.now() + REAP_WAIT_MS;
