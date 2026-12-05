@@ -43,6 +43,7 @@ import {
 import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
+import { waitFor } from "../interleaving-kit.js";
 
 // --- Module-level mocks set up BEFORE any imports of the tested module ---
 
@@ -1490,10 +1491,25 @@ describe("#5895 r10: a custom primary that dies on first contact", () => {
 		];
 		let spawned = 0;
 		let replacementWaits = 0;
+		/** Touch B's capability reads on the replacement, once it sent b.ts. */
+		let readsAfterSend = 0;
 		const clients = generations.map(
 			(wire, index) =>
 				new Proxy(wire.client, {
 					get(target, property, receiver) {
+						// Touch B reads the replacement's diagnostics support twice
+						// after it sends b.ts: for its capability snapshot, then in
+						// the first-contact check, in the same synchronous step that
+						// joins touch A's probe. The server dies right after that
+						// step; `replacementWaits` below proves B joined.
+						if (
+							index === 1 &&
+							property === "getWorkspaceDiagnosticsSupport" &&
+							wire.sent(files[1]!) &&
+							++readsAfterSend === 2
+						) {
+							queueMicrotask(() => wire.crash());
+						}
 						if (property !== "waitForDiagnostics") {
 							return Reflect.get(target, property, receiver);
 						}
@@ -1526,13 +1542,6 @@ describe("#5895 r10: a custom primary that dies on first contact", () => {
 			});
 		const kept = (file: string) =>
 			service.getLastKnownDiagnostics(file)?.map((d) => d.message);
-		/** Event-loop turns until `ready` holds; no clock involved. */
-		const turnsUntil = async (ready: () => boolean) => {
-			for (let turn = 0; turn < 500 && !ready(); turn++) {
-				await new Promise((resolve) => setImmediate(resolve));
-			}
-			expect(ready()).toBe(true);
-		};
 
 		for (const file of files) {
 			expect((await touch(file, "let x = 1;\n"))?.confirmation).toBe(
@@ -1542,17 +1551,14 @@ describe("#5895 r10: a custom primary that dies on first contact", () => {
 		offset += 61_000;
 		generations[0].crash();
 
-		// Touch A spawns the replacement and starts its first-contact probe...
+		// Touch A spawns the replacement and starts its first-contact probe;
+		// touch B joins that probe, and the server dies (the proxy above).
 		const first = touch(files[0], "let x = 2;\n");
-		await turnsUntil(() => replacementWaits === 1);
-		// ...touch B sends its content and joins that probe; then the server dies.
-		const second = touch(files[1], "let x = 2;\n");
-		await turnsUntil(() => generations[1].sent(files[1]));
-		for (let turn = 0; turn < 50; turn++) {
-			await new Promise((resolve) => setImmediate(resolve));
-		}
-		generations[1].crash();
-		const results = await Promise.all([first, second]);
+		await waitFor(
+			() => replacementWaits,
+			(waits) => waits === 1,
+		);
+		const results = await Promise.all([first, touch(files[1], "let x = 2;\n")]);
 
 		// B never armed a wait of its own: it read A's probe.
 		expect(replacementWaits).toBe(1);
