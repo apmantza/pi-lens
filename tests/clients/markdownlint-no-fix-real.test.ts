@@ -360,10 +360,16 @@ describe.skipIf(!hasCli2)(
 				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
 			);
 
+			// The hold must be taken: if the PATH command never resolves, the
+			// fix declines earlier and this assertion would pass vacuously
+			// (AFCMK/F12).
+			let acquired = false;
 			await autofix(filePath, cwd, () => {
+				acquired = true;
 				setProjectTrustState("untrusted");
 			});
 
+			expect(acquired).toBe(true);
 			expect(fs.existsSync(marker)).toBe(false);
 		});
 
