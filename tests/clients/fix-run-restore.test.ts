@@ -21,6 +21,10 @@ import * as path from "node:path";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import * as latencyLogger from "../../clients/latency-logger.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import {
@@ -175,6 +179,15 @@ beforeEach(async () => {
 	await installLspServiceDouble(null);
 });
 
+// This file drives the real `runPipeline` / `handleToolResult` from several
+// describes, so the autofix trust gate (#5851) must see a trusted project.
+beforeEach(() => {
+	setProjectTrustState("trusted");
+});
+afterEach(() => {
+	resetProjectTrust();
+});
+
 describe("whole-package fixer restores agent edits (#3598)", () => {
 	let tmpDir: string;
 	let cleanup: () => void;
@@ -272,7 +285,9 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			filePath,
 			cwd: tmpDir,
 			toolName: "write",
-			getFlag: () => false,
+			// #5851: the package-wide writers these cells fake (rust-clippy,
+			// dart-analyze) also need the explicit opt-in when trusted.
+			getFlag: (name) => name === "lens-package-wide-autofix",
 			dbg: () => {},
 			onFixRunLoss: (notice) => notices.push(notice),
 		};
@@ -359,7 +374,10 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 					// A write runs the immediate autofix, which would start a second
 					// fake clippy inside this delivery.
 					getFlag: (flag: string) =>
-						kind === "write" && !opts.autofix && flag === "no-autofix",
+						(kind === "write" && !opts.autofix && flag === "no-autofix") ||
+						// #5851: an autofix-carrying write opts the package-wide
+						// writers in, the way the host wiring resolves the project flag.
+						(opts.autofix === true && flag === "lens-package-wide-autofix"),
 					dbg: () => {},
 					runtime,
 					cacheManager: new CacheManager(false),
@@ -649,7 +667,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify,
 			dbg: () => {},
 			runtime,
@@ -715,7 +734,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify: () => {},
 			dbg: () => {},
 			runtime,
@@ -768,7 +788,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify: () => {
 				throw new Error("notify exploded");
 			},
@@ -836,7 +857,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			const fromByte = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
 			const drain = handleAgentEnd({
 				ctxCwd: tmpDir,
-				getFlag: (name: string) => name === "no-lsp",
+				getFlag: (name: string) =>
+					name === "no-lsp" || name === "lens-package-wide-autofix",
 				notify: () => {
 					throw new Error("notify exploded");
 				},
@@ -951,7 +973,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify,
 			dbg: () => {},
 			runtime,
@@ -2366,7 +2389,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			let settled = false;
 			const drain = handleAgentEnd({
 				ctxCwd: tmpDir,
-				getFlag: (name: string) => name === "no-lsp",
+				getFlag: (name: string) =>
+					name === "no-lsp" || name === "lens-package-wide-autofix",
 				notify: vi.fn(),
 				dbg: () => {},
 				runtime,
@@ -2449,7 +2473,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 				const drain = handleAgentEnd({
 					signal: controller.signal,
 					ctxCwd: tmpDir,
-					getFlag: (name) => name === "no-lsp",
+					getFlag: (name) =>
+						name === "no-lsp" || name === "lens-package-wide-autofix",
 					notify,
 					dbg: () => {},
 					runtime,
