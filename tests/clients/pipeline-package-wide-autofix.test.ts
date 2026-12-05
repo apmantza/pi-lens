@@ -469,4 +469,88 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 			),
 		).toBe(true);
 	});
+
+	// Recurrence: #5891 r6 (Greptile AMtka). Both sibling lists named every
+	// changed path, so one package-wide fix over a large package put thousands
+	// of names in one message. They now share the post-autofix notice's cap.
+	it("caps the modified-file list on the inline and deferred routes", async () => {
+		const realRoot = fs.realpathSync(tmpDir);
+		setProjectTrustState("trusted");
+		fs.writeFileSync(path.join(realRoot, "pubspec.yaml"), "name: demo\n");
+		const target = path.join(realRoot, "main.dart");
+		fs.writeFileSync(target, "void main() {}\n");
+		const siblings = Array.from({ length: 11 }, (_, i) =>
+			path.join(realRoot, `sib${i}.dart`),
+		);
+		for (const sibling of siblings) fs.writeFileSync(sibling, "int x = 0;\n");
+
+		let pass = 0;
+		safeSpawnAsync.mockImplementation(async (cmd: string, args: string[]) => {
+			if (cmd === "git" && args[0] === "ls-files") {
+				return { stdout: "", stderr: "not a git repo", status: 128 };
+			}
+			if (cmd === "dart" && args[0] === "fix") {
+				pass += 1;
+				for (const sibling of siblings)
+					fs.writeFileSync(sibling, `int x = ${pass};\n`);
+				return { stdout: "", stderr: "", status: 0 };
+			}
+			return { stdout: "", stderr: "", status: 0 };
+		});
+		const listed = (text: string) => (text.match(/sib\d+\.dart/g) ?? []).length;
+
+		const inlineResult = await runPipeline(
+			{
+				filePath: target,
+				toolName: "write",
+				cwd: realRoot,
+				projectRoot: realRoot,
+				autofixMode: "immediate",
+				getFlag: (name) =>
+					name === "lens-package-wide-autofix" ||
+					name === "no-lsp" ||
+					name === "no-autoformat",
+				dbg: () => {},
+			},
+			{
+				biomeClient: { isSupportedFile: () => false } as never,
+				ruffClient: { isPythonFile: () => false } as never,
+				fixedThisTurn: new Set<string>(),
+				getFormatService: () => {
+					throw new Error("no format");
+				},
+			},
+		);
+		const inlineLine =
+			inlineResult.output
+				.split("\n")
+				.find((line) => line.includes("also modified")) ?? "";
+		expect(listed(inlineLine)).toBe(8);
+		expect(inlineLine).toContain("... and 3 more");
+
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = realRoot;
+		runtime.deferMutation(target, realRoot, "edit", realRoot, "autofix");
+		const notify = vi.fn();
+		await handleAgentEnd({
+			ctxCwd: realRoot,
+			getFlag: (name) =>
+				name === "lens-package-wide-autofix" || name === "no-lsp",
+			notify,
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			biomeClient: { isSupportedFile: () => false } as never,
+			ruffClient: { isPythonFile: () => false } as never,
+			getFormatService: () => {
+				throw new Error("no format");
+			},
+			advisoryScope: runtime.captureSessionGeneration(),
+		});
+		const deferred = notify.mock.calls
+			.map(([msg]) => String(msg))
+			.find((msg) => msg.includes("also modified"));
+		expect(listed(deferred ?? "")).toBe(8);
+		expect(deferred).toContain("... and 3 more");
+	});
 });

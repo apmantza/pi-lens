@@ -113,7 +113,10 @@ import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { logLatency } from "./latency-logger.js";
-import type { PostAutofixNotice } from "./post-autofix-notice.js";
+import {
+	boundModifiedFiles,
+	type PostAutofixNotice,
+} from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
 import { publishFilesTouched } from "./bus-publish.js";
 import {
@@ -3088,7 +3091,9 @@ async function analysePipeline(
 			normalizeMapKey(f) !== targetKey ? [toRunnerDisplayPath(cwd, f)] : [],
 		);
 		const sideEffect =
-			otherFixed.length > 0 ? ` — also modified: ${otherFixed.join(", ")}` : "";
+			otherFixed.length > 0
+				? ` — also modified: ${boundModifiedFiles(otherFixed).join(", ")}`
+				: "";
 		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`;
 	}
 	if (formatFailures.length > 0) {

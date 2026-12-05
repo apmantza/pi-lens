@@ -50,6 +50,7 @@ import { noteCascadeWrite } from "./cascade-format.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { normalizeMapKey } from "./path-utils.js";
+import { boundModifiedFiles } from "./post-autofix-notice.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
 	type LineageHandle,
@@ -717,7 +718,7 @@ export async function handleAgentEnd({
 				);
 				if (otherFixed.length === 0) return undefined;
 				const toolList = tools.length > 0 ? tools.join(", ") : "autofix";
-				return `Deferred autofix (${toolList}) for ${toRunnerDisplayPath(baseCwd, filePath)} also modified: ${otherFixed.join(", ")}. Re-read before editing.`;
+				return `Deferred autofix (${toolList}) for ${toRunnerDisplayPath(baseCwd, filePath)} also modified: ${boundModifiedFiles(otherFixed).join(", ")}. Re-read before editing.`;
 			});
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
