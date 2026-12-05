@@ -1954,4 +1954,68 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 		expect(touched?.confirmation).toBeUndefined();
 		expect(touched?.inconclusive).toBe(true);
 	});
+
+	// The budget rows (the #5097 gate in touchFile) decide with `lapsed` and the
+	// abort state. The r12 handback named that gate as the same defect shape left
+	// behind: it read the ambient slot after the tool_result hook cleared it, so
+	// an aborted wait was charged a timeout it never had. A lone aborted server
+	// never reaches the rows (its wait settles "aborted", not "deadline-expired"),
+	// so a second server whose wait genuinely lapsed makes `lapsed` true.
+	it("an aborted touch whose ambient slot is cleared writes no timeout record", async () => {
+		const path = await import("node:path");
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "fresh.md");
+		const wire = await inProcessClient("marksman", root);
+		const controller = new AbortController();
+		const aborting = new Proxy(wire.client, {
+			get(target, property, receiver) {
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					const wait = target.waitForDiagnostics(...args);
+					controller.abort();
+					// The tool_result hook's `finally`: the slot is cleared before the
+					// budget rows run.
+					setAmbientAbortSignal(undefined);
+					return wait;
+				};
+			},
+		});
+		const lapsing = makeClient({
+			serverId: "lapsing-md",
+			waitForDiagnostics: vi.fn().mockResolvedValue("deadline-expired"),
+		});
+		createLSPClient.mockImplementation(async (options: { serverId: string }) =>
+			options.serverId === "marksman" ? aborting : lapsing,
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("marksman", [".md"]),
+			makeServer("lapsing-md", [".md"]),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const service = new LSPService();
+		setAmbientAbortSignal(controller.signal);
+		let touched: Awaited<ReturnType<typeof service.touchFile>>;
+		try {
+			touched = await service.touchFile(file, "[a](missing.md)\n", {
+				clientScope: "all",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5895-r12b-budget-row",
+			});
+		} finally {
+			setAmbientAbortSignal(undefined);
+		}
+		expect(touched?.inconclusive).toBe(true);
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "lsp-diagnostics-timeout",
+			),
+		).toEqual([]);
+	});
 });

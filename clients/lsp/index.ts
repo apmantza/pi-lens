@@ -6539,7 +6539,7 @@ export class LSPService {
 					// the budget rows below are for lapses only: written for an abort
 					// they would charge the server a timeout it never had. #5895 r9: the
 					// same holds for a wait its client's death ended.
-					if (getAmbientAbortSignal()?.aborted !== true && lapsed) {
+					if (touchAbortSignal?.aborted !== true && lapsed) {
 						for (const entry of unanswered) {
 							if (unlapsedWaitServerIds.has(entry.info.id)) continue;
 							incrementDegradationCount({
