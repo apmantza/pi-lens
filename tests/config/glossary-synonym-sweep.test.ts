@@ -797,7 +797,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// before a command and are clean after it, another
 		// `Array.prototype.filter` call.
 		"clients/opaque-mutation-scan.ts": 2,
-		"clients/opengrep-client.ts": 2,
+		// 2 -> 5 (#5906): the partial-coverage path set gains two more
+		// `Array.prototype.filter` calls (the covered-path exclusion and the
+		// pathless-warning split), not a delivery filter.
+		"clients/opengrep-client.ts": 5,
 		// 1 (#5009): the venv interpreter candidates are filtered to directories
 		// and symlinks BEFORE the cap, an `Array.prototype.filter` call, not a
 		// delivery filter.
@@ -1466,7 +1469,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
 		"clients/opaque-mutation-scan.ts": 12,
-		"clients/opengrep-client.ts": 6,
+		// 6 -> 17 (#5906): the partial-coverage read of `report.errors` and
+		// `report.partial.paths` counts the report's own path fields and the
+		// canonical-comparison locals, not the path-key namespace.
+		"clients/opengrep-client.ts": 17,
 		"clients/opengrep-config.ts": 3,
 		// New (#4765): the cached pack path and the CLI id-prefix strip.
 		"clients/opengrep-rule-pack.ts": 3,

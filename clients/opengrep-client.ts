@@ -390,11 +390,11 @@ function readOpengrepReport(raw: string):
 	const display = (value: string) =>
 		value.replace(/[\p{Cc}\u2028\u2029]/gu, " ");
 	const byPath = new Map<string, number>();
-	const pathless = errors.filter((error) => !error.path);
+	const pathless = errors.filter((entry) => !entry.path);
 	for (const { path } of errors) {
 		if (path) byPath.set(path, (byPath.get(path) ?? 0) + 1);
 	}
-	const files = [...byPath].sort(([a], [b]) => a.localeCompare(b));
+	const files = [...byPath].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 	const message = display(
 		pathless[0]?.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "",
 	).trim();

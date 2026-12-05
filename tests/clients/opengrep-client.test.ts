@@ -33,6 +33,9 @@ describe("opengrep report outcomes (#2943)", () => {
 		reason?: string;
 		summary?: string;
 		partial?: true;
+		// The coverage verdict itself, pinned so a guard swap (back to
+		// `report.scanned.length > 0`) cannot pass silently (#5906 F3).
+		analyzed?: boolean;
 		findingCount: number;
 		coverageCount: number;
 		recordKind: "none" | "partial" | "refused";
@@ -63,6 +66,7 @@ describe("opengrep report outcomes (#2943)", () => {
 	): Expected => ({
 		success: true,
 		reason: undefined,
+		analyzed: true,
 		...(partial ? { partial: true as const, summary: partialReason } : {}),
 		...(!partial ? { partial: undefined } : {}),
 		findingCount: 1,
@@ -137,9 +141,27 @@ describe("opengrep report outcomes (#2943)", () => {
 			}),
 			expected: {
 				...usable(true, "1 Opengrep warning across 1 file: src/a.js (1)"),
+				// The one scanned path is the warned path, so nothing was
+				// analysed (#5906 F3): the run is partial with no coverage.
+				analyzed: false,
 				coverageCount: 0,
 				reason: "partial-no-paths",
 			},
+		},
+		{
+			// #5906 F6: the warning summary order is locale-independent — a
+			// code-unit comparison, so an ICU locale that ranks `ä` beside `a`
+			// cannot reorder the rendered files.
+			name: "warned paths list in code-unit order",
+			exitCode: 0,
+			report: report([
+				{ level: "warn", path: "ä.js", message: "syntax" },
+				{ level: "warn", path: "z.js", message: "syntax" },
+			]),
+			expected: usable(
+				true,
+				"2 Opengrep warnings across 2 files: z.js (1), ä.js (1)",
+			),
 		},
 		{
 			name: "mixed path and scan-wide warnings stay distinct",
@@ -293,6 +315,7 @@ describe("opengrep report outcomes (#2943)", () => {
 				success: true,
 				reason: undefined,
 				partial: undefined,
+				analyzed: false,
 				summary: "no report produced",
 				findingCount: 0,
 				coverageCount: 0,
@@ -354,6 +377,7 @@ describe("opengrep report outcomes (#2943)", () => {
 					reason: result.reason,
 					summary: result.summary,
 					partial: result.partial,
+					analyzed: result.analyzed,
 					findingCount: result.findings.length,
 					coverageCount: result.analyzedFiles?.length ?? 0,
 					recordKind:
