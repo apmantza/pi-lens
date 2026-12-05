@@ -4518,6 +4518,11 @@ export class LSPService {
 			);
 		}
 		const startedAt = Date.now();
+		// #5895 r12 (CodeRabbit AMXYW): the caller's abort as this touch received
+		// it, read once. The tool_result hook clears the ambient slot in its
+		// `finally` once an Escape resolves, so a read at a gate after the push
+		// wait can see undefined for a caller that did abort.
+		const touchAbortSignal = getAmbientAbortSignal();
 		// #3480: the whole-content fingerprint (a sha256 past 96 chars), computed
 		// at most once per touch however many servers it checks and marks.
 		let fingerprintMemo: string | undefined;
@@ -6654,7 +6659,7 @@ export class LSPService {
 										(
 											entry.client.pingLiveness?.(
 												undefined,
-												getAmbientAbortSignal(),
+												touchAbortSignal,
 											) ?? Promise.resolve(true)
 										).catch(() => false),
 									),
@@ -6809,7 +6814,7 @@ export class LSPService {
 											return (
 												(await entry.client.pingLiveness?.(
 													undefined,
-													getAmbientAbortSignal(),
+													touchAbortSignal,
 												)) ?? false
 											);
 										} catch (livenessError) {
@@ -7004,7 +7009,9 @@ export class LSPService {
 				// starts on this touch. The sync request runs on its own budget (30 s,
 				// or the clamped ceiling) with no abort signal, so an Escape bought
 				// a second wait. A death still asks: the dead client refuses at once.
-				getAmbientAbortSignal()?.aborted !== true &&
+				// r12: the touch's own captured signal, never the ambient slot, which
+				// the tool_result hook clears once the Escape resolves.
+				touchAbortSignal?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
 				collected.length === 0
@@ -7119,10 +7126,8 @@ export class LSPService {
 						// responding before its silence is trusted as a clean confirm; a
 						// server that doesn't answer in time leaves the touch inconclusive.
 						const alive = await (
-							spawned[0].client.pingLiveness?.(
-								undefined,
-								getAmbientAbortSignal(),
-							) ?? Promise.resolve(true)
+							spawned[0].client.pingLiveness?.(undefined, touchAbortSignal) ??
+							Promise.resolve(true)
 						).catch(() => false);
 						if (alive) {
 							diagnosticsTimedOut = false;

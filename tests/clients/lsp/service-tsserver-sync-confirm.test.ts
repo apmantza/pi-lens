@@ -1705,7 +1705,9 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 
 	/** A classic TypeScript primary-only touch (the #707 sync-eligible path):
 	 * touch 1 is answered with a finding; touch 2's wait ends by `end`. */
-	async function touchTypeScript(end: "abort" | "death") {
+	async function touchTypeScript(
+		end: "abort" | "abort-slot-cleared" | "death",
+	) {
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
 		const file = path.join(root, "main.ts");
@@ -1737,7 +1739,12 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 					});
 					if (touches === 1) wire.publish(file, [FINDING]);
 					else if (end === "abort") controller.abort();
-					else wire.crash();
+					else if (end === "abort-slot-cleared") {
+						controller.abort();
+						// The tool_result hook's `finally`: the Escape resolved and the
+						// ambient slot is cleared before the touch reaches its gates.
+						setAmbientAbortSignal(undefined);
+					} else wire.crash();
 					return wait;
 				};
 			},
@@ -1745,7 +1752,8 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 		createLSPClient.mockResolvedValue(client);
 		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const { spawnAbortScope, setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
 		const service = new LSPService();
 		const touch = (content: string) =>
 			service.touchFile(file, content, {
@@ -1757,9 +1765,19 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 		expect((await touch("const x: string = 1;\n"))?.confirmation).toBe(
 			"confirmed",
 		);
-		const second = await spawnAbortScope.run(controller.signal, () =>
-			touch("const x: string = 2;\n"),
-		);
+		let second: Awaited<ReturnType<typeof touch>>;
+		if (end === "abort-slot-cleared") {
+			setAmbientAbortSignal(controller.signal);
+			try {
+				second = await touch("const x: string = 2;\n");
+			} finally {
+				setAmbientAbortSignal(undefined);
+			}
+		} else {
+			second = await spawnAbortScope.run(controller.signal, () =>
+				touch("const x: string = 2;\n"),
+			);
+		}
 		return {
 			second,
 			outcomes,
@@ -1776,6 +1794,21 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 	it("an Escape starts no sync request", async () => {
 		const { second, outcomes, executed, requests, kept } =
 			await touchTypeScript("abort");
+		expect(outcomes).toEqual(["answered", "aborted"]);
+		expect(executed).toEqual([]);
+		expect(requests).not.toContain(EXECUTE);
+		expect(second?.confirmation).toBeUndefined();
+		expect(second?.inconclusive).toBe(true);
+		expect(kept).toEqual([FINDING.message]);
+	});
+
+	// CodeRabbit AMXYW (r12): the tool_result hook clears the ambient slot in
+	// its `finally` once the Escape resolves, so a gate that read the slot
+	// after the push wait saw undefined for a caller that did abort and bought
+	// the fallback's second wait. The touch's own captured signal decides.
+	it("an Escape starts no sync request after the ambient slot is cleared", async () => {
+		const { second, outcomes, executed, requests, kept } =
+			await touchTypeScript("abort-slot-cleared");
 		expect(outcomes).toEqual(["answered", "aborted"]);
 		expect(executed).toEqual([]);
 		expect(requests).not.toContain(EXECUTE);
@@ -1805,7 +1838,7 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 	// server's silence is its clean answer only when it ran through its
 	// budget. One cut short by an Escape answered nothing, and a server with
 	// no request method to ping with reads alive from process state alone.
-	it("an Escape never certifies a silent-on-clean server's silence as clean", async () => {
+	async function touchSilentClean(clearSlot: boolean) {
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
 		const file = path.join(root, "notes.md");
@@ -1821,7 +1854,11 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 					touches++;
 					const wait = target.waitForDiagnostics(...args);
 					if (touches === 1) wire.publish(file, [FINDING]);
-					else controller.abort();
+					else {
+						controller.abort();
+						// CodeRabbit AMXYW: the hook clears the slot once Escape resolves.
+						if (clearSlot) setAmbientAbortSignal(undefined);
+					}
 					return wait;
 				};
 			},
@@ -1831,7 +1868,8 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 			makeServer("marksman", [".md"]),
 		]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const { spawnAbortScope, setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
 		const service = new LSPService();
 		const touch = (content: string) =>
 			service.touchFile(file, content, {
@@ -1841,13 +1879,79 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 				source: "test-5895-r11-silent-clean",
 			});
 		expect((await touch("[a](missing.md)\n"))?.confirmation).toBe("confirmed");
-		const second = await spawnAbortScope.run(controller.signal, () =>
-			touch("[b](missing.md)\n"),
-		);
+		let second: Awaited<ReturnType<typeof touch>>;
+		if (clearSlot) {
+			setAmbientAbortSignal(controller.signal);
+			try {
+				second = await touch("[b](missing.md)\n");
+			} finally {
+				setAmbientAbortSignal(undefined);
+			}
+		} else {
+			second = await spawnAbortScope.run(controller.signal, () =>
+				touch("[b](missing.md)\n"),
+			);
+		}
 		expect(second?.confirmation).toBeUndefined();
 		expect(second?.inconclusive).toBe(true);
 		expect(
 			service.getLastKnownDiagnostics(file)?.map((d) => d.message),
 		).toEqual([FINDING.message]);
+	}
+
+	it("an Escape never certifies a silent-on-clean server's silence as clean", async () => {
+		await touchSilentClean(false);
+	});
+
+	// CodeRabbit AMXYW (r12): the same gate with the ambient slot already
+	// cleared by the tool_result hook's `finally` when the ping runs.
+	it("a cleared ambient slot still never certifies the silence as clean", async () => {
+		await touchSilentClean(true);
+	});
+
+	// The aggregate gate (`clientScope: "all"`) pings the primary that has
+	// stored nothing for the path, so the first touch is the aborted one. Its
+	// ping read the cleared slot the same way (CodeRabbit AMXYW, r12).
+	it("a cleared ambient slot never certifies an all-scope silence as clean", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "fresh.md");
+		const wire = await inProcessClient("marksman", root);
+		const controller = new AbortController();
+		const client = new Proxy(wire.client, {
+			get(target, property, receiver) {
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					const wait = target.waitForDiagnostics(...args);
+					controller.abort();
+					setAmbientAbortSignal(undefined);
+					return wait;
+				};
+			},
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("marksman", [".md"]),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const service = new LSPService();
+		setAmbientAbortSignal(controller.signal);
+		let touched: Awaited<ReturnType<typeof service.touchFile>>;
+		try {
+			touched = await service.touchFile(file, "[a](missing.md)\n", {
+				clientScope: "all",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5895-r12-all-scope",
+			});
+		} finally {
+			setAmbientAbortSignal(undefined);
+		}
+		expect(touched?.confirmation).toBeUndefined();
+		expect(touched?.inconclusive).toBe(true);
 	});
 });
