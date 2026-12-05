@@ -744,26 +744,30 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
 
+			// Manual global swaps, never a vi.spyOn created under the fake clock:
+			// a spy's restore target would be the fake clock, and the file's
+			// `afterEach` `vi.restoreAllMocks()` would re-apply that dead clock over
+			// the real one for every later case in this file (the r7 G7 finding —
+			// CI's `Changed tests shuffled` red on 8ef39a97d, seeds 202/424). The
+			// swaps restore the real clock BEFORE `vi.useRealTimers()`, in the
+			// order the round-5 state table prescribes.
+			const realSetTimeout = globalThis.setTimeout;
+			const realClearTimeout = globalThis.clearTimeout;
 			vi.useFakeTimers();
 			const fakeSetTimeout = globalThis.setTimeout;
 			const fakeClearTimeout = globalThis.clearTimeout;
 			const CEILING = 2_147_483_647;
 			const armed = new Map<unknown, number>();
 			const cleared = new Set<unknown>();
-			const armSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-				handler: () => void,
-				ms?: number,
-			) => {
+			globalThis.setTimeout = ((handler: () => void, ms?: number) => {
 				const timer = fakeSetTimeout(handler, ms);
 				armed.set(timer, Number(ms));
 				return timer;
-			}) as unknown as typeof setTimeout);
-			const clearSpy = vi
-				.spyOn(globalThis, "clearTimeout")
-				.mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
-					if (timer) cleared.add(timer);
-					return fakeClearTimeout(timer);
-				}) as unknown as typeof clearTimeout);
+			}) as unknown as typeof setTimeout;
+			globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+				if (timer) cleared.add(timer);
+				return fakeClearTimeout(timer);
+			}) as unknown as typeof clearTimeout;
 			try {
 				const touch = service.touchFile(FILE, "const x = 1;\n", {
 					clientScope: "primary",
@@ -799,11 +803,11 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				// And no live listener either: the wait detached both of its own.
 				expect(state.diagnosticEmitter.eventNames()).toEqual([]);
 			} finally {
-				armSpy.mockRestore();
-				clearSpy.mockRestore();
-				vi.useRealTimers();
 				for (const timer of armed.keys())
 					fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
+				globalThis.setTimeout = realSetTimeout;
+				globalThis.clearTimeout = realClearTimeout;
+				vi.useRealTimers();
 			}
 		});
 
@@ -880,6 +884,11 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			// Warm both into the cache so the touch INHERITS them: a warm aux's
 			// per-server budget is its declared (ceiling-clamped) wait, so the
 			// 50 ms grace cut is what abandons the deadline.
+			// Same manual-swap discipline as the sync-win case above (G7): the real
+			// clock is captured BEFORE `vi.useFakeTimers()` — under it, that read
+			// would already be the fake — and restored before `useRealTimers()`.
+			const realSetTimeout = globalThis.setTimeout;
+			const realClearTimeout = globalThis.clearTimeout;
 			vi.useFakeTimers();
 			await service.getClientsForFile(FILE);
 			createLSPClient.mockReset();
@@ -890,20 +899,15 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const CEILING = 2_147_483_647;
 			const armed = new Map<unknown, number>();
 			const cleared = new Set<unknown>();
-			const armSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-				handler: () => void,
-				ms?: number,
-			) => {
+			globalThis.setTimeout = ((handler: () => void, ms?: number) => {
 				const timer = fakeSetTimeout(handler, ms);
 				armed.set(timer, Number(ms));
 				return timer;
-			}) as unknown as typeof setTimeout);
-			const clearSpy = vi
-				.spyOn(globalThis, "clearTimeout")
-				.mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
-					if (timer) cleared.add(timer);
-					return fakeClearTimeout(timer);
-				}) as unknown as typeof clearTimeout);
+			}) as unknown as typeof setTimeout;
+			globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+				if (timer) cleared.add(timer);
+				return fakeClearTimeout(timer);
+			}) as unknown as typeof clearTimeout;
 			try {
 				const touch = service.touchFile(FILE, "const x = 1;\n", {
 					clientScope: "with-auxiliary",
@@ -931,11 +935,11 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				expect(survivors.map(([, ms]) => ms)).not.toContain(CEILING);
 				expect(auxState.diagnosticEmitter.eventNames()).toEqual([]);
 			} finally {
-				armSpy.mockRestore();
-				clearSpy.mockRestore();
-				vi.useRealTimers();
 				for (const timer of armed.keys())
 					fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
+				globalThis.setTimeout = realSetTimeout;
+				globalThis.clearTimeout = realClearTimeout;
+				vi.useRealTimers();
 			}
 		});
 

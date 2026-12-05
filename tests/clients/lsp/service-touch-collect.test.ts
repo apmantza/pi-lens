@@ -500,7 +500,7 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 		});
 	});
 
-	it("gives each server its own caller-cap-bounded deadline on the .all. scope, not a shared flat number (#573)", async () => {
+	it("gives each server its own caller-cap-bounded deadline on the 'all' scope, not a shared flat number (#573)", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
 
