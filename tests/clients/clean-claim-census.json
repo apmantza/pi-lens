@@ -982,7 +982,7 @@
 			"`🔴 Still unfixed: ${count} blocker${count === 1 ? \"\" : \"s\"} reported earlier${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(unconfirmedBlockerNote(blockers, display))}`": 1,
 			"` ${note}`": 1,
 			"`\\u26a0 ${count} blocking finding${count === 1 ? \"\" : \"s\"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`": 1,
-			"` — also modified: ${otherFixed.join(\", \")}`": 1,
+			"` — also modified: ${boundModifiedFiles(otherFixed).join(\", \")}`": 1,
 			"`\\n\\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`": 1
 		},
 		"neutral": {

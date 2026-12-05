@@ -2221,9 +2221,12 @@ function findBoundPathCommand(
  * The PATH command each bound-path verdict was reached for, per tool and cwd.
  * The checker clears its command on a failed probe, so it alone cannot tell
  * that PATH now names another binary: the old refusal would hold for the new
- * one (#5891 r6). One entry per tool and project cwd.
+ * one (#5891 r6). Keyed by cwd like the checker's own cache; the value names
+ * the tool too, and only markdownlint resolves a bound PATH command today.
  */
-const boundPathProbedCommands = new Map<string, string>();
+const boundPathProbedCommands = new PathKeyedMap<string>(
+	normalizeEphemeralMapKey,
+);
 
 export async function resolveBoundPathToolCommand(
 	toolId: string,
@@ -2235,10 +2238,10 @@ export async function resolveBoundPathToolCommand(
 	if (isUnderDir(command, getGlobalPiLensDir())) return null;
 	const checker = toolBinaryChecker(toolId, "bound-path");
 	if (!checker) return null;
-	const probedKey = `${toolId}\0${normalizeMapKey(path.resolve(cwd))}`;
-	const probed = boundPathProbedCommands.get(probedKey);
-	if (probed !== undefined && probed !== command) checker.reset();
-	boundPathProbedCommands.set(probedKey, command);
+	const probedFor = `${toolId}\0${command}`;
+	const probed = boundPathProbedCommands.get(cwd);
+	if (probed !== undefined && probed !== probedFor) checker.reset();
+	boundPathProbedCommands.set(cwd, probedFor);
 	const trustGeneration = getProjectTrustGeneration();
 	if (!(await checker.isAvailableAsync(cwd))) return null;
 	if (getProjectTrustGeneration() !== trustGeneration) return null;

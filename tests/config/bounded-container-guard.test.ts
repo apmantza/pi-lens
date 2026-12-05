@@ -62,6 +62,9 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// #5410: one resolver checker per registry tool id.
 	"clients/dispatch/runners/utils/runner-helpers.ts#resolveVendorToolCommand:b63e705b":
 		"keys are tool ids with a TOOL_COMMAND_SPECS entry (finite, ~20; an id without a spec stores nothing); values are checkers whose per-cwd latches the session generation clears",
+	// #5891 r6: the PATH command each bound-path verdict was reached for.
+	"clients/dispatch/runners/utils/runner-helpers.ts#findBoundPathCommand:d32f6452":
+		"keys are the project cwds a bound-path resolve ran in (only markdownlint's PATH autofix resolves one), one value each, overwritten per resolve; resetDispatchAvailabilityState clears it at session_start",
 	// #5413: the collect-later run in flight per (project, runner).
 	"clients/dispatch/collect-later-tier.ts#observeRunnerLatency:d31792ad":
 		"keys are (project root, runner id) pairs with a collect-later run in flight: runner ids are the dispatch registry's closed vocabulary and roots are the session's own; chain deletes the key when the flight's last run settles, and resetObservedRunnerLatency clears it at session_start",

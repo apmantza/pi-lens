@@ -1525,7 +1525,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// its extension, a filesystem path operation.
 		// 24 -> 26 (#5891 r4): the markdownlint target guard reads `path.sep`
 		// and `path.relative` to refuse a POSIX backslash, path operations.
-		"clients/pipeline.ts": 26,
+		// 26 -> 25 (#5891 r6): the markdownlint run takes its cwd from
+		// `markdownlintConfigBase`, so the `path.dirname` of the config is gone.
+		"clients/pipeline.ts": 25,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
 		"clients/probe-home-state.ts": 12,
 		"clients/project-changes.ts": 5,
