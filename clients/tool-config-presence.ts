@@ -808,15 +808,9 @@ function readMarkdownlintRulesConfig(
 	configPath: string,
 	parse: ((content: string) => unknown) | "executable",
 ): MarkdownlintRulesAdmission {
-	const decline = (reason: string): MarkdownlintRulesAdmission => {
-		recordDegradationOnce({
-			kind: "autofix-agreement-unavailable",
-			subject: "node:markdownlint",
-			reason,
-		});
-		return { ok: false, reason };
-	};
-	let content: string;
+	const unparseable = "the markdownlint rules config cannot be parsed";
+	let stage: "read" | "parse" = "read";
+	let parsed: unknown;
 	try {
 		if (fs.statSync(configPath).size > 1024 * 1024) {
 			return {
@@ -825,20 +819,28 @@ function readMarkdownlintRulesConfig(
 			};
 		}
 		if (parse === "executable") return { ok: true, parsed: undefined };
-		content = fs.readFileSync(configPath, "utf8");
-	} catch (err) {
-		return decline(
-			`failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
-		);
-	}
-	let parsed: unknown;
-	try {
+		const content = fs.readFileSync(configPath, "utf8");
+		stage = "parse";
 		parsed = parse(content);
-	} catch {
-		parsed = undefined;
+	} catch (err) {
+		const reason =
+			stage === "parse"
+				? unparseable
+				: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`;
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason,
+		});
+		return { ok: false, reason };
 	}
 	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-		return decline("the markdownlint rules config cannot be parsed");
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: unparseable,
+		});
+		return { ok: false, reason: unparseable };
 	}
 	return { ok: true, parsed };
 }
