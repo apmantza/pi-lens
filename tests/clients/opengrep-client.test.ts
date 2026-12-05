@@ -98,6 +98,10 @@ describe("opengrep report outcomes (#2943)", () => {
 		...(partial ? { recordReason: partialReason } : {}),
 	});
 
+	// A warned file whose name carries a GitHub token shape that `redactSecrets`
+	// recognises (`ghp_` plus 20 or more alphanumerics).
+	const tokenFile = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXabcdefghij12.js";
+
 	const outcomeRows: Row[] = [
 		{
 			name: "clean findings",
@@ -268,6 +272,27 @@ describe("opengrep report outcomes (#2943)", () => {
 			covered: (root) => [path.join(fs.realpathSync(root), "src/b.js")],
 			expected: {
 				...usable(true, "1 Opengrep warning across 1 file: src\\a.js (1)"),
+				coverageCount: 1,
+			},
+		},
+		{
+			// #5906: the warned label reaches `partial.reason` and the
+			// degradation record, so it is redacted before the display cut. The
+			// coverage key is still the raw spelling: the token-named file retires
+			// its scanned entry and only `src/b.js` stays covered.
+			name: "warned path naming a token redacts the label and retires the scanned entry",
+			exitCode: 0,
+			report: reportScanning(
+				[tokenFile, "src/b.js"],
+				[{ level: "warn", path: tokenFile, message: "syntax" }],
+			),
+			setup: (root) => touch(root, tokenFile, "src/b.js"),
+			covered: (root) => [path.join(fs.realpathSync(root), "src/b.js")],
+			expected: {
+				...usable(
+					true,
+					"1 Opengrep warning across 1 file: [REDACTED:github-token].js (1)",
+				),
 				coverageCount: 1,
 			},
 		},

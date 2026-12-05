@@ -59,6 +59,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { stripPackRuleIdPrefix } from "./opengrep-rule-pack.js";
 import { getScratchTreeDirNames } from "./scratch-tree-policy.js";
 import { LEDGER_FIELD_MAX } from "./ledger-bounds.js";
+import { redactSecrets } from "./redact/secrets.js";
 import { realpathOrResolve, toPosix } from "./path-utils.js";
 import type { ReportScanFailure, ReportScanOutcome } from "./report-scan.js";
 import { runReportScan } from "./report-scan.js";
@@ -440,7 +441,10 @@ function readOpengrepReport(raw: string):
 			[...items, omitted(items.length)].filter(Boolean).join(", ") +
 			tail;
 		for (const [file, count] of files.slice(0, 3)) {
-			const name = display(file);
+			// The label reaches `partial.reason` and the degradation record, so the
+			// shared redactor runs before the truncation below (#5906).
+			// Coverage keys on the raw `file` (`byPath`, `paths`), never on this label.
+			const name = display(redactSecrets(file));
 			const label = `${name.length > 60 ? `…${name.slice(-59)}` : name} (${count})`;
 			if (render([...detail, label]).length > LEDGER_FIELD_MAX) break;
 			detail.push(label);
