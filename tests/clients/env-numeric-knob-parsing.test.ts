@@ -44,6 +44,7 @@ import { getEffectiveLspIdleResetMs } from "../../clients/runtime-turn.js";
 import { wordIndexPersistDebounceMs } from "../../clients/word-index.js";
 import type { LSPClientState } from "../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
+import { waitFor } from "./interleaving-kit.js";
 import { createMockState } from "./lsp/mock-client-state.js";
 
 const saved = new Map<string, string | undefined>();
@@ -457,8 +458,18 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 			sendRequest as unknown as typeof state.connection.sendRequest;
 		const abort = new AbortController();
 		let settledWait: Promise<unknown> | undefined;
-		// Fake timers arm a delay past the ceiling as 1 ms, as Node does.
-		vi.useFakeTimers();
+		// Real timers. The deadline arm is the ceiling itself and the retry
+		// interval is 1 ms, so the fan-out needs no clock advance, and a spy
+		// created while fake timers are active saves the fake as its "original" —
+		// a later `vi.restoreAllMocks()` re-applied it over the real timer after
+		// the clock was gone, and every timer the rows below armed through the
+		// stale global never fired (the two clientShutdown rows hung on the kill
+		// escalation's 1500 ms timer). The recorded delays are the same
+		// observable either way: what production asked the clock to arm.
+		const pulls = () =>
+			sendRequest.mock.calls.filter(
+				([method]) => method === "textDocument/diagnostic",
+			);
 		let delays: number[];
 		try {
 			delays = await armedDelays(async () => {
@@ -467,29 +478,38 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 						pullOnly: true,
 					}),
 				);
-				await vi.advanceTimersByTimeAsync(50);
+				// The first fan-out (the bare request and the two named sources)
+				// goes out in the first ticks; the second waits for the 250 ms
+				// retry budget, past this window. The poll is the sanctioned
+				// interleaving-kit primitive: bounded, scale-aware, and it names
+				// its caller on exhaustion.
+				await waitFor(
+					() => pulls().length,
+					(n) => n >= 3,
+					{ timeoutMs: 2000 },
+				);
 			});
 		} finally {
-			vi.useRealTimers();
+			abort.abort();
+			for (const resolve of held) resolve(CLEAN_PULL);
 		}
-		const pulls = sendRequest.mock.calls.filter(
-			([method]) => method === "textDocument/diagnostic",
-		);
-		abort.abort();
-		for (const resolve of held) resolve(CLEAN_PULL);
 		await settledWait;
 
 		// One fan-out (the bare request and the two named sources), still open.
-		expect(pulls).toHaveLength(3);
+		expect(pulls()).toHaveLength(3);
 		expect(Math.max(...delays)).toBeLessThanOrEqual(TIMER_CEILING);
 	});
 
 	// Recurrence: #4907 round 4 (F12 of the round 3 verify). The pull-retry pause
 	// slept its whole interval, so a thirty-day knob armed 2147483647 ms inside a
 	// 300 ms wait, and the wait sat on that ref'd timer for 24.8 days. Its sibling
-	// in `pullDiagnosticsWhenReady` sleeps `min(interval, remaining)`. Fake timers
-	// keep an arm at the ceiling pending (they fire only a delay past it, as 1 ms),
-	// so the armed delays and the settle are the observable.
+	// in `pullDiagnosticsWhenReady` sleeps `min(interval, remaining)`. Real
+	// timers, same reason as the race above (a spy created under fake timers is
+	// re-applied as a dead clock by a later `vi.restoreAllMocks()`): every arm is
+	// at most the budget and fires in real time, so the drive resolving within
+	// the test's own timeout carries the settle the fake-clock `settled` flag
+	// and `vi.getTimerCount() === 0` used to carry — a pause armed past the
+	// budget never fires, the wait never settles, and this test times out.
 	it("the pull-retry pause at thirty days never outlives a 300 ms wait", async () => {
 		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", THIRTY_DAYS);
 		vi.resetModules();
@@ -497,23 +517,14 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		// The unknown server takes the default 250 ms retry budget, inside the wait.
 		const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
 		let settled = false;
-		vi.useFakeTimers();
-		const armed = vi.spyOn(globalThis, "setTimeout");
-		try {
-			void client
-				.clientWaitForDiagnostics(state, PULL_FILE, 300, { pullOnly: true })
-				.then(() => {
-					settled = true;
-				});
-			await vi.advanceTimersByTimeAsync(300 + 50);
-			expect(
-				Math.max(0, ...armed.mock.calls.map(([, ms]) => Number(ms ?? 0))),
-			).toBeLessThanOrEqual(300);
-			expect(settled).toBe(true);
-			expect(vi.getTimerCount()).toBe(0);
-		} finally {
-			vi.useRealTimers();
-		}
+		const delays = await armedDelays(async () => {
+			await client.clientWaitForDiagnostics(state, PULL_FILE, 300, {
+				pullOnly: true,
+			});
+			settled = true;
+		});
+		expect(settled).toBe(true);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(300);
 	});
 });
 
