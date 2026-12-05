@@ -12,6 +12,10 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -69,10 +73,12 @@ describe("a fixer that rewrites then exits nonzero is recorded as changed (#5417
 	let env: ReturnType<typeof setupTestEnvironment>;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		safeSpawnAsync.mockReset();
 		env = setupTestEnvironment("pi-lens-autofix-exit-5417-");
 	});
 	afterEach(() => {
+		resetProjectTrust();
 		vi.unstubAllEnvs();
 		env.cleanup();
 	});
@@ -223,7 +229,7 @@ describe("a fixer that rewrites then exits nonzero is recorded as changed (#5417
 		const result = await runAutofix(
 			filePath,
 			env.tmpDir,
-			() => undefined,
+			(name) => name === "lens-package-wide-autofix",
 			() => {},
 			deps() as never,
 		);

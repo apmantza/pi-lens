@@ -18,6 +18,10 @@ import * as path from "node:path";
 // pi's real per-file queue, the one its `edit`/`write` tools run under.
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
@@ -337,6 +341,7 @@ function postExitResyncSubjects(): string[] {
 }
 
 beforeEach(() => {
+	setProjectTrustState("trusted");
 	_setServersForFileForTests(lsp.getServersForFileWithConfig);
 	logLatency.mockClear();
 	setHostFileMutationQueueLoader(async () => ({ withFileMutationQueue }));
@@ -368,6 +373,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	resetProjectTrust();
 	vi.useRealTimers();
 	setHostFileMutationQueueLoader(undefined);
 	env.cleanup();

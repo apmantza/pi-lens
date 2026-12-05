@@ -20,6 +20,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import { sweepInlineBlockerFreshness } from "../../clients/blocker-freshness.js";
 import type { FormatService } from "../../clients/format-service.js";
@@ -196,6 +200,7 @@ function widgetRows(filePath: string) {
 
 describe("formal/store-freshness replays", () => {
 	beforeEach(async () => {
+		setProjectTrustState("trusted");
 		clearWidgetState();
 		await installLspServiceDouble({
 			resyncGitChangedFiles: vi.fn().mockResolvedValue(undefined),
@@ -210,6 +215,7 @@ describe("formal/store-freshness replays", () => {
 		vi.setSystemTime(T_READ);
 	});
 	afterEach(() => {
+		resetProjectTrust();
 		vi.useRealTimers();
 		clearWidgetState();
 	});
