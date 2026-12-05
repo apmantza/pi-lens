@@ -1150,7 +1150,6 @@
 			"\"node:markdownlint\"": 4,
 			"\"the project evidence changed before markdownlint could run\"": 1,
 			"\"the project config changed before markdownlint could run\"": 1,
-			"\"the markdownlint config cannot be used without its globs\"": 1,
 			"\"/\"": 1,
 			"\"..\"": 1,
 			"\"the markdownlint target cannot be passed as a safe glob\"": 2,

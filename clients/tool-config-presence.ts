@@ -762,47 +762,81 @@ export function* toolConfigDirs(
 	}
 }
 
+/** One admission verdict over a rules config: the parsed object on success,
+ *  or the reason a distinct decline names itself with (F13). */
+type MarkdownlintRulesAdmission =
+	| { ok: true; parsed: object }
+	| { ok: false; reason: string };
+
 /**
  * Read and parse the markdownlint-cli2 or plain rules config the autofix
- * surface is about to admit. `undefined` is a decline: the caller already
- * emits the `autofix-agreement-unavailable` record this helper writes, so the
- * admission point never passes an unreadable file on its name alone (AFCMD).
+ * surface is about to admit. `ok: false` is a decline: the caller emits the
+ * `autofix-agreement-unavailable` record with the admission's own reason, so
+ * the admission point never passes an unreadable file on its name alone
+ * (AFCMD) and every decline cause names itself (F13).
  */
 function readMarkdownlintRulesConfig(
 	configPath: string,
 	name: string,
-): object | undefined {
+): MarkdownlintRulesAdmission {
 	try {
-		if (fs.statSync(configPath).size > 1024 * 1024) return undefined;
+		if (fs.statSync(configPath).size > 1024 * 1024) {
+			return {
+				ok: false,
+				reason: "the markdownlint rules config exceeds the 1 MiB admission cap",
+			};
+		}
 		const content = fs.readFileSync(configPath, "utf8");
 		const parsed: unknown =
 			name.endsWith(".yaml") || name.endsWith(".yml")
 				? loadYaml(content)
 				: parseJsonc<unknown>(content);
-		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
-			return undefined;
-		return parsed;
+		if (
+			parsed === null ||
+			typeof parsed !== "object" ||
+			Array.isArray(parsed)
+		) {
+			return {
+				ok: false,
+				reason: "the markdownlint rules config cannot be parsed",
+			};
+		}
+		return { ok: true, parsed };
 	} catch (err) {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
 			subject: "node:markdownlint",
 			reason: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
 		});
-		return undefined;
+		return {
+			ok: false,
+			reason: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`,
+		};
 	}
 }
 
-export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
+/**
+ * Why the autofix admission declines a markdownlint rules config, or
+ * `undefined` when it admits. Each cause names itself (F13): the
+ * executable-config rule, the >1 MiB cap, an unparseable file, and the globs
+ * rule — a read error keeps the more specific `failed to read` text the
+ * helper records.
+ */
+export function markdownlintCli2DeclineReason(
+	configPath: string,
+): string | undefined {
 	const name = path.basename(configPath);
 	const cli2 = name.startsWith(".markdownlint-cli2.");
-	if (cli2 && (name.endsWith(".cjs") || name.endsWith(".mjs"))) return false;
-	const parsed = readMarkdownlintRulesConfig(configPath, name);
-	if (!parsed) return false;
+	if (cli2 && (name.endsWith(".cjs") || name.endsWith(".mjs"))) {
+		return "the markdownlint-cli2 executable config (.cjs/.mjs) cannot be evaluated safely";
+	}
+	const read = readMarkdownlintRulesConfig(configPath, name);
+	if (!read.ok) return read.reason;
 	// A plain `.markdownlint.*` rules file carries no globs of its own; being
 	// parseable is the whole admission (AFCMD).
-	if (!cli2) return true;
-	const globs = (parsed as Record<string, unknown>).globs;
-	return (
+	if (!cli2) return undefined;
+	const globs = (read.parsed as Record<string, unknown>).globs;
+	if (
 		globs === undefined ||
 		(Array.isArray(globs) &&
 			globs.every(
@@ -811,7 +845,14 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 					!glob.startsWith("!") &&
 					!glob.startsWith("#"),
 			))
-	);
+	) {
+		return undefined;
+	}
+	return "the markdownlint config cannot be used without its globs";
+}
+
+export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
+	return markdownlintCli2DeclineReason(configPath) === undefined;
 }
 
 export function findMarkdownlintCli2Config(

@@ -241,6 +241,70 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
 	});
 
+	function declineReasons(): string[] {
+		const out: string[] = [];
+		for (const entry of getDegradationSummary()) {
+			for (const r of entry.latestReasons) {
+				if (r.subject === "node:markdownlint") out.push(r.reason);
+			}
+		}
+		return out;
+	}
+
+	it("declines when the rules file exceeds the 1 MiB cap, with its own reason (F13)", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint.json"),
+			`{"x": "${"a".repeat(1024 * 1024)}"}\n`,
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint rules config exceeds the 1 MiB admission cap",
+		]);
+	});
+
+	it("declines an executable cli2 config with its own reason (F13)", async () => {
+		resetDegradationLedger();
+		fs.writeFileSync(
+			path.join(tmpDir, ".markdownlint-cli2.cjs"),
+			"module.exports = {};\n",
+		);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint-cli2 executable config (.cjs/.mjs) cannot be evaluated safely",
+		]);
+	});
+
 	it("declines on the lockfile route when the plain rules file is unparseable, with its record (AFCMD)", async () => {
 		resetDegradationLedger();
 		fs.writeFileSync(path.join(tmpDir, ".markdownlint.json"), "{ not json\n");

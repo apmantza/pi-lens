@@ -81,7 +81,7 @@ import {
 } from "./dispatch/runners/utils/runner-helpers.js";
 import {
 	findMarkdownlintCli2Config,
-	markdownlintCli2AllowsNoGlobs,
+	markdownlintCli2DeclineReason,
 	findToolConfig,
 	hasToolConfig,
 } from "./tool-config-presence.js";
@@ -916,13 +916,18 @@ async function tryMarkdownlintFix(
 		});
 		return 0;
 	}
-	if (selectedConfig && !markdownlintCli2AllowsNoGlobs(selectedConfig)) {
-		recordDegradationOnce({
-			kind: "autofix-agreement-unavailable",
-			subject: "node:markdownlint",
-			reason: "the markdownlint config cannot be used without its globs",
-		});
-		return 0;
+	if (selectedConfig) {
+		const decline = markdownlintCli2DeclineReason(selectedConfig);
+		if (decline !== undefined) {
+			// Each decline cause names itself (F13): size cap, executable
+			// config, unparseable file, globs rule — not one shared reason.
+			recordDegradationOnce({
+				kind: "autofix-agreement-unavailable",
+				subject: "node:markdownlint",
+				reason: decline,
+			});
+			return 0;
+		}
 	}
 	const fixCwd = selectedConfig ? path.dirname(selectedConfig) : cwd;
 	const targetArg = optionSafeTargetArg(fixCwd, filePath);
