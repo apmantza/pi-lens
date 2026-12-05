@@ -14,7 +14,11 @@ import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import { emitBounded } from "../bounded-telemetry.js";
-import { untilAborted, withDeadline } from "../deadline-utils.js";
+import {
+	combineAbortSignals,
+	untilAborted,
+	withDeadline,
+} from "../deadline-utils.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { minimatch } from "../deps/minimatch.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
@@ -537,7 +541,9 @@ export interface LSPClientInfo {
 		 *  crashed, was killed or shut down, mid-wait or before the arm). They
 		 *  are different verdicts: a consumer reads "client-died" as an
 		 *  unanswered wait, like "deadline-expired", and any value it does not
-		 *  know as unanswered too. */
+		 *  know as unanswered too. #5895 r10: "aborted" means the caller's
+		 *  ambient abort signal (the turn's Escape, a tool call's cancel) fired
+		 *  mid-wait; nobody answered, so it reads as unanswered as well. */
 	): Promise<void | PushWaitOutcome>;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
@@ -5284,12 +5290,15 @@ function noteReadinessGate(state: LSPClientState): void {
 
 /** Why a `clientWaitForDiagnostics` call ended. #5895 r9: "cancelled" is a
  *  race loser (another answer won); "client-died" is a wait nobody can answer
- *  any more, which a consumer reads as unanswered. */
+ *  any more, which a consumer reads as unanswered. #5895 r10: "aborted" is
+ *  the caller's own abort (the turn's Escape or a tool call's cancel), also
+ *  unanswered. */
 export type PushWaitOutcome =
 	| "answered"
 	| "deadline-expired"
 	| "cancelled"
-	| "client-died";
+	| "client-died"
+	| "aborted";
 
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
@@ -5469,7 +5478,15 @@ export async function clientWaitForDiagnostics(
 		/** A settle came due while a later receipt was pending: the early
 		 * return above, or the quiet window below. */
 		let settleDeferred = storedAnswerSettles();
-		const cancelSignal = options.cancelSignal;
+		// #5895 r10 (CodeRabbit AKf0J): the caller's own abort (the turn's
+		// Escape, a tool call's cancel), the signal the pull phase above already
+		// honours, ends the wait beside the race's cancel. Without it an Escape
+		// left this wait on its deadline: up to 24.8 days at the clamped ceiling.
+		const callerSignal = getAmbientAbortSignal();
+		const cancelSignal = combineAbortSignals(
+			options.cancelSignal,
+			callerSignal,
+		);
 
 		const finish = (outcome: PushWaitOutcome = "answered"): void => {
 			if (debounceTimer) clearTimeout(debounceTimer);
@@ -5487,8 +5504,10 @@ export async function clientWaitForDiagnostics(
 		// not a timeout: no budget-exhaustion record, no stale-answer marking.
 		// When the sync confirm fails the racer parks and this wait decides on
 		// its own budget — the signal is never armed there.
+		// A caller abort is "aborted", never the race loser's "cancelled":
+		// nobody answered this caller, so the touch reads it as unanswered.
 		const onAborted = (): void => {
-			finish("cancelled");
+			finish(callerSignal?.aborted === true ? "aborted" : "cancelled");
 		};
 
 		// #5895 r7: the shutdown/kill/crash teardown reaches this wait through

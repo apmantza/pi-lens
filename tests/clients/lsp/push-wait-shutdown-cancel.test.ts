@@ -219,3 +219,77 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 		}
 	});
 });
+
+// #5895 r10 (CodeRabbit AKf0J): the caller's abort is the wait's other exit.
+// A tool call publishes its signal through `spawnAbortScope` (#5097) and a
+// turn through `setAmbientAbortSignal`; the pull phase already honoured it,
+// the push wait did not, so an Escape left a touch on its clamped deadline
+// (up to 24.8 days). It settles "aborted", never the race loser's
+// "cancelled", with its deadline and both listeners gone.
+describe("#5895 r10: a caller abort settles the push wait", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it("an abort mid-wait settles aborted and clears its deadline and listeners", async () => {
+		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const state = killableState();
+		const controller = new AbortController();
+		// Same manual-swap discipline as the r7 cases above (G7).
+		const realSetTimeout = globalThis.setTimeout;
+		const realClearTimeout = globalThis.clearTimeout;
+		const armed = new Map<unknown, number>();
+		const cleared = new Set<unknown>();
+		vi.useFakeTimers();
+		const fakeSetTimeout = globalThis.setTimeout;
+		const fakeClearTimeout = globalThis.clearTimeout;
+		globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+			const timer = fakeSetTimeout(handler, ms);
+			armed.set(timer, Number(ms));
+			return timer;
+		}) as unknown as typeof setTimeout;
+		globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+			if (timer) cleared.add(timer);
+			return fakeClearTimeout(timer);
+		}) as unknown as typeof clearTimeout;
+		try {
+			const wait = spawnAbortScope.run(controller.signal, () =>
+				clientWaitForDiagnostics(state, FILE, CEILING),
+			);
+			const ceilingTimers = [...armed.entries()].filter(
+				([, ms]) => ms === CEILING,
+			);
+			expect(ceilingTimers).toHaveLength(1);
+			expect(state.diagnosticEmitter.eventNames()).toEqual([
+				"diagnostics",
+				"pending-receipt-dropped",
+			]);
+			controller.abort();
+			await expect(wait).resolves.toBe("aborted");
+			expect(cleared.has(ceilingTimers[0]![0])).toBe(true);
+			expect(state.diagnosticEmitter.eventNames()).toEqual([]);
+			expect(state.pendingPushWaits.size).toBe(0);
+		} finally {
+			for (const timer of armed.keys()) {
+				fakeClearTimeout(timer as Parameters<typeof fakeClearTimeout>[0]);
+			}
+			globalThis.setTimeout = realSetTimeout;
+			globalThis.clearTimeout = realClearTimeout;
+			vi.useRealTimers();
+		}
+	});
+
+	it("a wait armed after the caller aborted settles aborted at once", async () => {
+		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const state = killableState();
+		const controller = new AbortController();
+		controller.abort();
+		const outcome = await spawnAbortScope.run(controller.signal, () =>
+			clientWaitForDiagnostics(state, FILE, CEILING),
+		);
+		expect(outcome).toBe("aborted");
+		expect(state.diagnosticEmitter.eventNames()).toEqual([]);
+		expect(state.pendingPushWaits.size).toBe(0);
+	});
+});

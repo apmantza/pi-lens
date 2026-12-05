@@ -288,7 +288,7 @@ const ADMITTED_SITES: Readonly<
 	"clients/lsp/client.ts#clientWaitForDiagnostics addEventListener": {
 		release: "paired",
 		reason:
-			"#5895 r6: the touchFile races' cancel signal for the losing push wait; finish() removes the listener on every settle (answered, deadline, cancelled)",
+			"#5895 r6: the touchFile races' cancel signal for the losing push wait, combined (r10) with the caller's ambient abort; finish() removes the listener on every settle (answered, deadline, cancelled, aborted, client-died)",
 	},
 	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort": {
 		release: "none",

@@ -1321,7 +1321,7 @@ export class LSPService {
 	 */
 	private readonly firstContactWaits = new Map<
 		string,
-		Promise<"answered" | "silent" | "errored">
+		Promise<"answered" | "silent" | "errored" | "unmeasured">
 	>();
 	/** Session-scoped adaptive demotion for budget-hitting auxiliaries. */
 	private readonly auxWaitPressureStreak = new Map<string, number>();
@@ -5652,13 +5652,19 @@ export class LSPService {
 				// no silent-clean gate to restore it. An auxiliary is left out: its
 				// lapse is a named coverage gap (#1549), never the touch's timeout.
 				const expiredWaitServerIds = new Set<string>();
-				// #5895 r9: the primaries among them whose wait ended because the
-				// client died ("client-died"). Unanswered like a lapse, silent-on-clean
-				// included (a dead server's silence answers nothing), but nothing
-				// timed out: they write no timeout record. The death has its own
-				// (`lsp_server_unexpected_exit`, the #1969 close entry, or the
+				// #5895 r9: the primaries among them whose wait ended without a
+				// lapse: the client died ("client-died"), or (r10) a shared
+				// first-contact probe ended unmeasured. Unanswered like a lapse,
+				// silent-on-clean included (a dead server's silence answers nothing),
+				// but nothing timed out: they write no timeout record. A death has its
+				// own (`lsp_server_unexpected_exit`, the #1969 close entry, or the
 				// `lsp_client_shutdown` row of a teardown we asked for).
-				const diedWaitServerIds = new Set<string>();
+				const unlapsedWaitServerIds = new Set<string>();
+				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
+				// probe ended without measuring the server's silence (a death, a
+				// race loser's cancel, a caller abort, or a value the probe does not
+				// know). Neither latch path may read that as "no diagnostics".
+				const firstContactUnmeasuredServerIds = new Set<string>();
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
@@ -5827,7 +5833,7 @@ export class LSPService {
 							) {
 								expiredWaitServerIds.add(entry.info.id);
 								if (outcome === "client-died") {
-									diedWaitServerIds.add(entry.info.id);
+									unlapsedWaitServerIds.add(entry.info.id);
 								}
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
@@ -5850,8 +5856,19 @@ export class LSPService {
 
 					let shared = this.firstContactWaits.get(entry.info.id);
 					if (!shared) {
+						// #5895 r10 (CodeRabbit AKf0K): fail closed. Only an answer or a
+						// lapse measured the server's first-contact silence (a void from
+						// a client that reports no outcome keeps the evidence read). Any
+						// other end measured nothing: read as "completed", a death before
+						// the first publish latched the server unsupported, which took it
+						// out of the verdict and let an empty merge erase its findings.
 						const probe = waitForDiagnostics().then(
-							() => "completed" as const,
+							(outcome) =>
+								outcome === undefined ||
+								outcome === "answered" ||
+								outcome === "deadline-expired"
+									? ("completed" as const)
+									: ("unmeasured" as const),
 							() => "errored" as const,
 						);
 						// The shutdown race sits INSIDE the deadline, so a shutdown
@@ -5869,6 +5886,7 @@ export class LSPService {
 								if (outcome === "errored" || outcome === "shutdown") {
 									return "errored" as const;
 								}
+								if (outcome === "unmeasured") return outcome;
 								if (answeredForThisTouch(entry)) return "answered" as const;
 								this.latchDiagnosticsUnsupported(entry.info.id);
 								return "silent" as const;
@@ -5893,6 +5911,14 @@ export class LSPService {
 							firstContactCutOffServerIds.add(entry.info.id);
 						} else if (outcome === "errored") {
 							firstContactErroredServerIds.add(entry.info.id);
+						} else if (outcome === "unmeasured") {
+							firstContactUnmeasuredServerIds.add(entry.info.id);
+							// Every touch sharing the probe reads it as the touch that
+							// started it does: unanswered, and no timeout to record.
+							if (!isAuxiliary(entry.info)) {
+								expiredWaitServerIds.add(entry.info.id);
+								unlapsedWaitServerIds.add(entry.info.id);
+							}
 						}
 						return undefined;
 					});
@@ -6276,6 +6302,7 @@ export class LSPService {
 							!this.state.diagnosticsUnsupported.has(entry.info.id) &&
 							!firstContactCutOffServerIds.has(entry.info.id) &&
 							!firstContactErroredServerIds.has(entry.info.id) &&
+							!firstContactUnmeasuredServerIds.has(entry.info.id) &&
 							entry.client.getWorkspaceDiagnosticsSupport().mode !== "pull",
 					)
 					.map((entry) => entry.info.id);
@@ -6439,7 +6466,7 @@ export class LSPService {
 						waitedMs + 20 >= timeoutMs ||
 						firstContactErroredServerIds.size > 0 ||
 						[...expiredWaitServerIds].some(
-							(serverId) => !diedWaitServerIds.has(serverId),
+							(serverId) => !unlapsedWaitServerIds.has(serverId),
 						);
 					// Within ~20 ms of the configured budget we treat it as a timeout;
 					// the LSP didn't beat the cap. Diagnostics that arrive late still
@@ -6509,7 +6536,7 @@ export class LSPService {
 					// same holds for a wait its client's death ended.
 					if (getAmbientAbortSignal()?.aborted !== true && lapsed) {
 						for (const entry of unanswered) {
-							if (diedWaitServerIds.has(entry.info.id)) continue;
+							if (unlapsedWaitServerIds.has(entry.info.id)) continue;
 							incrementDegradationCount({
 								kind: "lsp-diagnostics-timeout",
 								// `info.id` is the authoritative server identity carried by
