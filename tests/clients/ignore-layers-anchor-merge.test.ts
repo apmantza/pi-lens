@@ -132,7 +132,6 @@ const LAYOUTS: readonly Layout[] = [
 		session: "work/repo",
 		probed: ["work/repo/x.gen.ts", "work/repo/other/y.ts"],
 		ignore: ["work/repo/other/y.ts"],
-		ignorePaths: ["work/repo/x.gen.ts", "work/repo/other/y.ts"],
 	},
 	{
 		name: "git: two files above a repo with none, nearest only (#5291)",
@@ -141,7 +140,55 @@ const LAYOUTS: readonly Layout[] = [
 		session: "a/b/repo",
 		probed: ["a/b/repo/x.gen.ts", "a/b/repo/other/y.ts"],
 		ignore: ["a/b/repo/other/y.ts"],
-		ignorePaths: ["a/b/repo/x.gen.ts", "a/b/repo/other/y.ts"],
+	},
+	{
+		name: "git: a repo with its own file and a nested package file does not read above (#5871)",
+		git: "work/repo",
+		files: {
+			work: ["*.gen.ts"],
+			"work/repo": ["root-out/**"],
+			"work/repo/pkg": ["pkg-out/**"],
+		},
+		session: "work/repo",
+		probed: [
+			"work/repo/root-out/r.ts",
+			"work/repo/pkg/x.gen.ts",
+			"work/repo/pkg/root-out/a.ts",
+			"work/repo/pkg/pkg-out/b.ts",
+		],
+		ignore: ["work/repo/root-out/r.ts", "work/repo/pkg/pkg-out/b.ts"],
+	},
+	{
+		name: "git: session in a nested package with repo root config does not read above (#5871)",
+		git: "work/repo",
+		files: {
+			work: ["*.gen.ts"],
+			"work/repo": ["*.root.ts"],
+			"work/repo/pkg": ["pkg-out/**"],
+		},
+		session: "work/repo/pkg",
+		probed: [
+			"work/repo/pkg/x.gen.ts",
+			"work/repo/pkg/y.root.ts",
+			"work/repo/pkg/pkg-out/b.ts",
+		],
+		ignore: ["work/repo/pkg/y.root.ts", "work/repo/pkg/pkg-out/b.ts"],
+	},
+	{
+		name: "git: a repo with no root file but a nested package file inherits nearest outer only (#5871)",
+		git: "a/b/repo",
+		files: {
+			a: ["*.outer.ts"],
+			"a/b": ["*.near.ts"],
+			"a/b/repo/pkg": ["pkg-out/**"],
+		},
+		session: "a/b/repo",
+		probed: [
+			"a/b/repo/pkg/x.outer.ts",
+			"a/b/repo/pkg/y.near.ts",
+			"a/b/repo/pkg/pkg-out/z.ts",
+		],
+		ignore: ["a/b/repo/pkg/y.near.ts", "a/b/repo/pkg/pkg-out/z.ts"],
 	},
 	{
 		name: "no git: file at the session directory",
@@ -251,7 +298,9 @@ describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
 		});
 	});
 
-	it("both fields answer alike for any no-negation lines in a two-file chain", () => {
+	// Recurrence: the property ran with no `.git`, so the git-root ceiling
+	// (`ignore` stopped at the repo, `ignorePaths` read to `$HOME`) never split.
+	it("both fields answer alike for any no-negation lines in a two-file chain, with or without a repo", () => {
 		const line = fc.constantFrom(
 			"*.gen.ts",
 			"/gen/**",
@@ -267,10 +316,12 @@ describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
 				lines,
 				lines,
 				fc.constantFrom("a", "a/b", "a/b/src"),
-				(outer, inner, session) => {
+				fc.constantFrom(undefined, "a", "a/b"),
+				(outer, inner, session, git) => {
 					resetProjectLensConfigCache();
 					const result = hidden(path.join(tmpDir, `run${run++}`), {
 						files: { a: outer, "a/b": inner },
+						git,
 						session,
 						// Under the deepest session: the matcher answers for its
 						// root only.
@@ -330,6 +381,78 @@ describe("cross-file `!` in the `ignore` field (#5871)", () => {
 		expect(matcher.isIgnored(path.join(root, "gen/x.ts"))).toBe(true);
 		expect(matcher.isIgnored(path.join(root, "keep.gen.ts"))).toBe(false);
 		expect(matcher.isIgnored(path.join(root, "other.gen.ts"))).toBe(true);
+	});
+});
+
+describe("git-root ceiling agreement between `ignore` and `ignorePaths` (#5871)", () => {
+	it("a repo config that sets no ignorePaths still drops an outer file's ignorePaths", () => {
+		const repo = path.join(tmpDir, "work", "repo");
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		writeJson(path.join(tmpDir, "work", ".pi-lens.json"), both(["*.gen.ts"]));
+		// Repo has its own config, with no `ignore` and no `rules`.
+		writeJson(path.join(repo, ".pi-lens.json"), { autofix: { enabled: true } });
+
+		const target = path.join(repo, "x.gen.ts");
+		expect(getProjectIgnoreMatcher(repo).isIgnored(target, false)).toBe(false);
+		const kept = applyRulePolicy(
+			[finding(target)],
+			loadProjectRulePolicy(repo),
+			{
+				root: repo,
+				filePath: repo,
+			},
+		);
+		expect(kept.map((d) => d.filePath)).toEqual([target]);
+	});
+
+	// Recurrence: counting an LSP-scoped legacy `pi-lsp.json` at the git root as
+	// the repo's own project config would drop the outer file's `ignorePaths`
+	// while `ignore` keeps its lines, the split #5871 closes.
+	it("a legacy pi-lsp.json at the git root does not count as repo config", () => {
+		const repo = path.join(tmpDir, "work", "repo");
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		writeJson(path.join(tmpDir, "work", ".pi-lens.json"), both(["*.gen.ts"]));
+		writeJson(path.join(repo, "pi-lsp.json"), { servers: {} });
+
+		const target = path.join(repo, "x.gen.ts");
+		const kept = applyRulePolicy(
+			[finding(target)],
+			loadProjectRulePolicy(repo),
+			{ root: repo, filePath: repo },
+		);
+		expect({
+			ignore: getProjectIgnoreMatcher(repo).isIgnored(target, false),
+			ignorePaths: kept.length === 0,
+		}).toEqual({ ignore: true, ignorePaths: true });
+	});
+
+	it("a repo with its own config still applies global ignorePaths while dropping outer files", () => {
+		const repo = path.join(tmpDir, "work", "repo");
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		writeJson(globalConfig, both(["*.global.ts"]));
+		writeJson(path.join(tmpDir, "work", ".pi-lens.json"), both(["*.outer.ts"]));
+		writeJson(path.join(repo, ".pi-lens.json"), both(["*.repo.ts"]));
+
+		const probed = [
+			path.join(repo, "a.global.ts"),
+			path.join(repo, "b.outer.ts"),
+			path.join(repo, "c.repo.ts"),
+		];
+		const matcher = getProjectIgnoreMatcher(repo);
+		expect(probed.filter((p) => matcher.isIgnored(p, false))).toEqual([
+			path.join(repo, "a.global.ts"),
+			path.join(repo, "c.repo.ts"),
+		]);
+		const kept = new Set(
+			applyRulePolicy(probed.map(finding), loadProjectRulePolicy(repo), {
+				root: repo,
+				filePath: repo,
+			}).map((d) => d.filePath),
+		);
+		expect(probed.filter((p) => !kept.has(p))).toEqual([
+			path.join(repo, "a.global.ts"),
+			path.join(repo, "c.repo.ts"),
+		]);
 	});
 });
 

@@ -500,6 +500,52 @@ jobs:
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
         run: node scripts/ci-diff-coverage.mjs --base HEAD^1 --head HEAD
 
+  # #5854: runs red-first verification and diff-scoped mutation over every pull
+  # request (scripts/prove-diff.mjs). Advisory at first: not in branch
+  # protection, named "(advisory)" (ci-verdict reads the suffix), and
+  # continue-on-error so PRs with legitimate non-failing reverts (refactors,
+  # test-only PRs, or tests importing new symbols) stay visible without gating
+  # merges. The tree is GitHub's merge of the head into the base tip, so HEAD^1
+  # is the diff base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
+  # MUTATE_SLACK_MINUTES (15) = 75 min driver backstop; step cap 85 min leaves
+  # 10 min for the revert and HEAD builds/tests, and job cap 90 min stays 30 min
+  # above MUTATION_BUDGET_MINUTES (at least 20 min, pinned in
+  # tests/config/prove-diff-workflow.test.ts).
+  prove-diff:
+    name: Prove diff (advisory)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 90
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: true
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Build
+        run: npm run build
+
+      - name: Prove diff (red-first and diff mutation)
+        timeout-minutes: 85
+        env:
+          # The interleaving kit's waitFor budget scales by this (#4437).
+          PI_LENS_TEST_TIMEOUT_SCALE: '3'
+        run: |
+          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
+          node scripts/prove-diff.mjs --base HEAD^1
+
   # #3753: the suite runs as parallel `vitest --shard=k/N` jobs, N being the
   # matrix length (`strategy.job-total`, so the count has ONE source). This job
   # id stays `test` (the matrix-shard aggregate `needs:` it, and a matrix

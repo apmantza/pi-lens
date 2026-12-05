@@ -128,6 +128,7 @@ const CELLS: Record<string, Cell> = {
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
 	"test-history-rollup.mjs": {},
+	"test-smells/check-test-smells.mjs": {},
 	"update-contributors.mjs": {},
 	"upsert-tracking-issue.mjs": {},
 };

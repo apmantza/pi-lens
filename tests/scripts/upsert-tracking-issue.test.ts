@@ -25,7 +25,28 @@ function run(args: string[], existing: unknown[] = []) {
 	};
 }
 
+/** The value a `gh` argv carries after `flag`, or undefined when it has no such flag. */
+function flagValue(call: string[] | undefined, flag: string) {
+	const index = call?.indexOf(flag) ?? -1;
+	return index < 0 ? undefined : call?.[index + 1];
+}
+
 describe("upsert-tracking-issue.mjs", () => {
+	// Recurrence prevented: the CLI maps `--title` and `--label` to the issue
+	// lookup and to `gh issue create`. The fake `gh` answers the list call
+	// whatever it was asked, so a swapped or dropped `--label` still created,
+	// edited and closed "the" issue and no case below saw it: a nightly alert
+	// would search and file under the wrong label (scripts/upsert-tracking-issue.mjs).
+	it("sends the CLI's title and label to the lookup and to the create argv", () => {
+		const created = run(["--title", "tracker", "--label", "area:tests"]);
+		const list = created.calls.find((a) => a[1] === "list");
+		const create = created.calls.find((a) => a[1] === "create");
+		expect(flagValue(list, "--label")).toBe("area:tests");
+		expect(flagValue(list, "--search")).toBe("tracker in:title");
+		expect(flagValue(create, "--title")).toBe("tracker");
+		expect(flagValue(create, "--label")).toBe("area:tests");
+	});
+
 	it("creates, updates with a recurrence comment, and closes through one argv seam", () => {
 		const created = run(["--title", "tracker", "--label", "area:tests"]);
 		expect(created.calls.some((a) => a[1] === "create")).toBe(true);

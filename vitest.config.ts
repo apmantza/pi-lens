@@ -1158,6 +1158,11 @@ export const wallClockBudgetInclude = [
 	// #2586 review F1: proves the ACTUAL stdout bytes supply-host-provided-deps.mjs
 	// prints (real child process, flake-shape admission).
 	"tests/scripts/supply-host-provided-deps.test.ts",
+	// #5856: each case commits a planted test file to a throwaway git repo and
+	// runs the real check CLI (node + ast-grep children), so the rule YAML,
+	// the merge-base diff and the added-line filter all run for real (flake
+	// shape admission).
+	"tests/scripts/test-smells-check.test.ts",
 	// #5311: the CLI's advisory exit code is the CI step's own contract, so one
 	// witness spawns the committed script and reads the process status; runCli's
 	// return value cannot show what the step sees (flake-shape admission).

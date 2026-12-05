@@ -3,7 +3,9 @@
 Read first: the engineering principles (`docs/engineering-principles.md`; skip
 it when your harness's global instructions already carry the verbatim copy),
 then `AGENTS.md`, then this contract, then exactly one role contract from
-`docs/pi-lens-{fixer,reviewer,investigator,monitor,warden,retro}.md`. This file
+`docs/pi-lens-{fixer,reviewer,investigator,monitor,warden,retro}.md` (`## Core`
+first and later sections in full on demand for fixer and reviewer; the others
+in full). This file
 holds the pi-lens rules every role shares, for every runner and model. The
 principles apply throughout and are not restated; project files win on
 conflict.
@@ -18,6 +20,11 @@ junctioned dependencies. Never switch another checkout's branch, never pass the
 main checkout's path as `repoRoot` or `cwd` to a probe that writes or deletes
 (#2704), and never use `git stash`. Save a patch before temporarily reverting
 uncommitted work.
+
+A lane never writes files to the shared session scratchpad: lanes spawned from
+one session share it and overwrite each other's fixed names (#3850). Probe
+scripts, PR bodies, and TLC logs go under `$TMPDIR` (its value is in
+"Orchestrator lane mechanics") or `<worktree>/../probes-<lane>`.
 
 The Bash-hook rules in `AGENTS.md` "Contributing" bind every runner, hooked or
 not. Hooks always run. A hook or CI red is unrelated only when
@@ -59,12 +66,14 @@ Never park a turn behind a background command. When a run cannot finish in the
 foreground, push with the targeted and governance suites green and say that
 the full suite was delegated to CI.
 
-## Worktree and Git
+Stop only the processes you started, by the PIDs you recorded: never `pkill`,
+or a `pgrep -f` match, on a name another lane also runs. One worker killed
+another lane's `lane:check` and one reviewer killed another lane's ast-grep
+that way (2026-11-02). Never unlink, replace or re-point the linked
+`node_modules` to get past a guard; report the refusal in the hand-back. The
+orchestrator owns private installs (2026-11-02, #5199).
 
-A lane never writes files to the shared session scratchpad: lanes spawned from
-one session share it and overwrite each other's fixed names (#3850). Probe
-scripts, PR bodies, and TLC logs go under `$TMPDIR` (its value is in
-"Orchestrator lane mechanics") or `<worktree>/../probes-<lane>`.
+## Worktree and Git
 
 When updating a lane from the moving base, master is merged in, never rebased.
 Force-pushes are not a recovery path: use a normal push, and require
@@ -240,13 +249,6 @@ before moving on; the plegma daemon's cgroup holds every worker's children
 (the 2026-09-19 OOM). Never run a full in-place Stryker run in a shared or
 long-lived worktree (#3180); reproduce with `--dryRunOnly`, never under a kill
 timeout.
-
-Stop only the processes you started, by the PIDs you recorded: never `pkill`,
-or a `pgrep -f` match, on a name another lane also runs. One worker killed
-another lane's `lane:check` and one reviewer killed another lane's ast-grep
-that way (2026-11-02). Never unlink, replace or re-point the linked
-`node_modules` to get past a guard; report the refusal in the hand-back. The
-orchestrator owns private installs (2026-11-02, #5199).
 
 A test that copies scripts into a temp root resolves their imports from that
 root upward. Under a `TMPDIR` inside the worktree it finds the worktree's
