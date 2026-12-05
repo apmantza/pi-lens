@@ -179,16 +179,18 @@ interface ToolConfigSpec {
 /**
  * The two config families markdownlint-cli2 loads separately from one
  * directory, each in its own precedence order: the first name present in a
- * family is that family's effective file (#5891 r4). `.markdownlint-cli2.yml`
- * is admitted like the other names (presence already counted it).
+ * family is that family's effective file (#5891 r4). Presence counts
+ * `.markdownlint-cli2.yml`, so discovery finds it too, last: CLI2 (0.23.3
+ * through 0.24.2) never reads it, and the admission declines it on both
+ * routes rather than run CLI2 with no project config at all.
  */
 const MARKDOWNLINT_CONFIG_FAMILIES = [
 	[
 		".markdownlint-cli2.jsonc",
 		".markdownlint-cli2.yaml",
-		".markdownlint-cli2.yml",
 		".markdownlint-cli2.cjs",
 		".markdownlint-cli2.mjs",
+		".markdownlint-cli2.yml",
 	],
 	[
 		".markdownlint.jsonc",
@@ -852,6 +854,9 @@ export function markdownlintCli2DeclineReason(
 	configPath: string,
 ): string | undefined {
 	const name = path.basename(configPath);
+	if (name === ".markdownlint-cli2.yml") {
+		return "markdownlint-cli2 does not read .markdownlint-cli2.yml";
+	}
 	const cli2 = name.startsWith(".markdownlint-cli2.");
 	const parse = MARKDOWNLINT_RULES_PARSERS.get(
 		path.extname(name).toLowerCase(),

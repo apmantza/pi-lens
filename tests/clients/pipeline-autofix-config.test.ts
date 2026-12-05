@@ -432,11 +432,13 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 	// Recurrence: #5891 r4 (CodeRabbit AKWZe). Presence counted
 	// `.markdownlint-cli2.yml` but discovery skipped it, so the lockfile route
 	// ran --fix with no admission of that file while the PATH route declined.
-	it("admits a .markdownlint-cli2.yml through the same checks", async () => {
+	// CLI2 (0.23.3 through 0.24.2) never reads that name, so --fix would run
+	// with no project config: both routes now decline it.
+	it("declines a .markdownlint-cli2.yml on the lockfile route too", async () => {
 		resetDegradationLedger();
 		fs.writeFileSync(
 			path.join(tmpDir, ".markdownlint-cli2.yml"),
-			"globs:\n  - '!doc.md'\n",
+			"config:\n  MD013: false\n",
 		);
 		const file = path.join(tmpDir, "doc.md");
 		fs.writeFileSync(file, "# Title\n");
@@ -445,7 +447,7 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 
 		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
 		expect(declineReasons()).toEqual([
-			"the markdownlint config cannot be used without its globs",
+			"markdownlint-cli2 does not read .markdownlint-cli2.yml",
 		]);
 	});
 

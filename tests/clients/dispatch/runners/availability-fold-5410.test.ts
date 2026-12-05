@@ -378,13 +378,17 @@ describe("one availability ladder per binary (#5410)", () => {
 			},
 		);
 
-		it.each([
-			"absent",
-			".markdownlintrc",
-			".markdownlint-cli2.yml",
-			"directory",
-			"no lockfile",
-		])(
+		// #5891 r4 (CodeRabbit AKWZe): discovery now finds the name, so the
+		// command is probed, but the admission declines a file CLI2 never reads
+		// on this route as on the lockfile route.
+		it("declines PATH autofix on a .markdownlint-cli2.yml, which CLI2 never reads", async () => {
+			fs.unlinkSync(config);
+			fs.writeFileSync(path.join(root, ".markdownlint-cli2.yml"), "{}\n");
+			await autofix(file, root);
+			expect(fixesFor(executable)).toEqual([]);
+		});
+
+		it.each(["absent", ".markdownlintrc", "directory", "no lockfile"])(
 			"declines PATH autofix with unusable project evidence: %s",
 			async (evidence) => {
 				if (evidence === "no lockfile") {
