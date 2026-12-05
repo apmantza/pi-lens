@@ -115,6 +115,12 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 	it("hands --fix the project-relative target so the project's ignores can match it", async () => {
 		const project = path.join(tmpDir, ".claude/worktrees/lane1");
 		fs.mkdirSync(project, { recursive: true });
+		// A worktree lane checks out the project's own package.json and
+		// lockfile: the lane is its own project root, so autofix checks and
+		// runs from it (#5891 r6).
+		for (const name of ["package.json", "package-lock.json"]) {
+			fs.copyFileSync(path.join(tmpDir, name), path.join(project, name));
+		}
 		fs.writeFileSync(
 			path.join(project, ".markdownlint-cli2.jsonc"),
 			'{ "ignores": ["**/.claude/**"] }\n',
@@ -516,4 +522,59 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 			]);
 		},
 	);
+
+	// Same recurrence (AMtns): discovery never checks a home-level base, so
+	// --fix must not run from it (or from a cwd under it) unchecked.
+	it("declines when the project base is the home directory", async () => {
+		resetDegradationLedger();
+		vi.stubEnv("HOME", tmpDir);
+		vi.stubEnv("USERPROFILE", tmpDir);
+		const file = path.join(tmpDir, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		try {
+			await fixDoc(file);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+
+		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+		expect(declineReasons()).toEqual([
+			"the markdownlint project base is at or above the home directory",
+		]);
+	});
+
+	// Recurrence: #5891 r6 (CodeRabbit AMtns). Discovery checked the project
+	// base, but with no config there --fix ran from the nested session cwd,
+	// where CLI2 took that directory's unchecked options file as its
+	// top-level one (here negative globs, which --no-globs drops).
+	it("runs --fix from the base discovery checked, not a nested session cwd", async () => {
+		const docs = path.join(tmpDir, "docs");
+		fs.mkdirSync(docs);
+		fs.writeFileSync(
+			path.join(docs, ".markdownlint-cli2.jsonc"),
+			'{ "globs": ["!doc.md"] }\n',
+		);
+		const file = path.join(docs, "doc.md");
+		fs.writeFileSync(file, "# Title\n");
+
+		await runAutofix(
+			file,
+			docs,
+			() => false,
+			() => {},
+			{
+				biomeClient: {} as never,
+				ruffClient: {} as never,
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		const fixes = vi
+			.mocked(detectFileChangedAfterCommand)
+			.mock.calls.filter(([, , args]) => args.includes("--fix"));
+		expect(fixes.map(([, , args, cwd]) => [args.at(-1), cwd])).toEqual([
+			["docs/doc.md", fs.realpathSync(tmpDir)],
+		]);
+	});
 });

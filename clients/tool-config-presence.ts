@@ -896,6 +896,20 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 	return markdownlintCli2DeclineReason(configPath) === undefined;
 }
 
+/**
+ * The one directory markdownlint autofix checks and runs from: the nearest
+ * project root above `startDir`. CLI2 takes its top-level options (globs,
+ * ignores) from its working directory, so a nested session cwd must not move
+ * that base: the run would load a top-level file discovery never checked
+ * (#5891 r6). Nested config files still load, as nested ones.
+ */
+export function markdownlintConfigBase(startDir: string): string {
+	return (
+		findNearestMarkerRoot(startDir, PROJECT_ROOT_MARKERS) ??
+		realpathOrResolve(startDir)
+	);
+}
+
 /** What markdownlint config discovery found at the project base. */
 export type MarkdownlintConfigDiscovery =
 	| { files: string[] }
@@ -913,12 +927,7 @@ export type MarkdownlintConfigDiscovery =
 export function findMarkdownlintConfigFiles(
 	startDir: string,
 ): MarkdownlintConfigDiscovery | undefined {
-	// CLI2 applies base ignores from its working directory. A nested rules
-	// file must not move that base away from the project root.
-	const base =
-		findNearestMarkerRoot(startDir, PROJECT_ROOT_MARKERS) ??
-		realpathOrResolve(startDir);
-	if (isAtOrAboveHomeDir(base)) return undefined;
+	const base = markdownlintConfigBase(startDir);
 	const recordUnusable = (reason: string): MarkdownlintConfigDiscovery => {
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
@@ -927,6 +936,14 @@ export function findMarkdownlintConfigFiles(
 		});
 		return { unusable: reason };
 	};
+	// A home-level config is the user's, never this project's evidence, and
+	// --fix runs from this base, so it is not checked and never run (#5891 r6).
+	if (isAtOrAboveHomeDir(base)) {
+		const unusable = recordUnusable(
+			"the markdownlint project base is at or above the home directory",
+		);
+		return unusable;
+	}
 	const files: string[] = [];
 	for (const family of MARKDOWNLINT_CONFIG_FAMILIES) {
 		for (const name of family) {

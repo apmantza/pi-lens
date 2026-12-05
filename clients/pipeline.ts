@@ -82,6 +82,7 @@ import {
 import {
 	findMarkdownlintConfigFiles,
 	markdownlintCli2DeclineReason,
+	markdownlintConfigBase,
 	findToolConfig,
 	hasToolConfig,
 } from "./tool-config-presence.js";
@@ -938,9 +939,9 @@ async function tryMarkdownlintFix(
 			return 0;
 		}
 	}
-	// Both families sit at the one project base.
-	const firstConfig = selectedConfigs?.[0];
-	const fixCwd = firstConfig ? path.dirname(firstConfig) : cwd;
+	// The run uses the base discovery checked, with or without a config there:
+	// CLI2's top-level options come from its cwd (#5891 r6).
+	const fixCwd = markdownlintConfigBase(cwd);
 	const targetArg = optionSafeTargetArg(fixCwd, filePath);
 	if (
 		// On POSIX a backslash is a filename character, which the target
