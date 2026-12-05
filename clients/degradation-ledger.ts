@@ -1328,6 +1328,14 @@ export type DegradationKind =
 	 */
 	| "lsp-probe-finding-policy"
 	/**
+	 * `lsp-project-refresh-retries-exhausted`: #5835: a created module's classic
+	 * TypeScript `reloadProjects` request failed twice (initial attempt plus one
+	 * retry) on a live client, so the creation's retry budget is spent and no
+	 * further reload will be sent for it. Subject is the created file's
+	 * normalized path, ONCE per creation per session.
+	 */
+	| "lsp-project-refresh-retries-exhausted"
+	/**
 	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every
 	 * pull timeout emits a detailed `lsp_pull_diagnostic_timeout` latency.log

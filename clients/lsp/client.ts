@@ -1616,11 +1616,13 @@ export interface LSPClientState {
 	readonly createdAnnounced?: BoundedSet<string>;
 	/**
 	 * #5835: on-disk Created paths not yet answered by a project reload, mapped
-	 * to their birth time (ms, or announcement time when unknown). A path leaves
-	 * when a reload is sent for it, so each creation costs at most one; a
-	 * Deleted removes it. Optional for mock states.
+	 * to their birth time (ms, or announcement time when unknown) and reload
+	 * attempt count. A selector takes the entry when sending a reload; a failed
+	 * reload restores it with the original birth while attempts remain (max 2),
+	 * unless the client died, the file was deleted, or a newer creation arrived.
+	 * Optional for mock states.
 	 */
-	readonly unrefreshedCreations?: BoundedFifoMap<string, number>;
+	readonly unrefreshedCreations?: BoundedFifoMap<string, UnrefreshedCreation>;
 	/**
 	 * #5835: per path, the module names its last received publication reports
 	 * missing. Taken at receipt, not from the debounced store, which a resend
@@ -5474,7 +5476,10 @@ function enqueueWatchedChange(
 ): void {
 	if (type === FILE_CREATED && onDisk) {
 		state.createdAnnounced?.add(normalizedPath);
-		state.unrefreshedCreations?.set(normalizedPath, birthMs ?? Date.now());
+		state.unrefreshedCreations?.set(normalizedPath, {
+			birthMs: birthMs ?? Date.now(),
+			attempts: 0,
+		});
 	} else if (type === FILE_DELETED) {
 		state.createdAnnounced?.delete(normalizedPath);
 		state.unrefreshedCreations?.delete(normalizedPath);
@@ -5514,6 +5519,42 @@ function trackMissingModules(
 /** #5835: paths named in one `lsp_project_refresh` row. */
 const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
 
+/** #5835: maximum project reload attempts per creation (initial + one retry). */
+const PROJECT_REFRESH_MAX_ATTEMPTS = 2;
+
+/** #5835: one pending creation awaiting a successful project reload. */
+interface UnrefreshedCreation {
+	readonly birthMs: number;
+	/** Reload attempts already sent for this creation (0 = none, 1 = one failed). */
+	readonly attempts: number;
+}
+
+interface TakenCreation {
+	readonly file: string;
+	readonly birthMs: number;
+	readonly attempts: number;
+}
+
+function takeAndSendProjectRefresh(
+	state: LSPClientState,
+	pending: BoundedFifoMap<string, UnrefreshedCreation>,
+	files: readonly string[],
+): void {
+	const taken: TakenCreation[] = [];
+	for (const file of files) {
+		const entry = pending.get(file);
+		if (!entry) continue;
+		pending.delete(file);
+		taken.push({
+			file,
+			birthMs: entry.birthMs,
+			attempts: entry.attempts + 1,
+		});
+	}
+	if (taken.length === 0) return;
+	void sendProjectRefresh(state, taken);
+}
+
 /**
  * #5835: send tsserver `reloadProjects` when the server reports a module
  * missing that this client announced as Created (`swallowed-creation.ts`).
@@ -5532,8 +5573,7 @@ function refreshProjectForCreations(state: LSPClientState): void {
 	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
 	const files = creationsReportedMissing(pending.keys(), reported.values());
 	if (files.length === 0) return;
-	for (const file of files) pending.delete(file);
-	void sendProjectRefresh(state, files);
+	takeAndSendProjectRefresh(state, pending, files);
 }
 
 /**
@@ -5559,8 +5599,8 @@ function mayRefreshForFirstOpen(state: LSPClientState): boolean {
  * ahead of `didOpen` to make the first answer clean instead of one stale
  * TS2307. A document edited after the creation (or not on disk) has no such
  * lookup: the publication reload covers it if the server still reports a miss.
- * The creation is spent (one reload each), and the document's own creation is
- * not an importer predating itself.
+ * A failed reload restores the creation for one retry (max 2 attempts total),
+ * and the document's own creation is not an importer predating itself.
  */
 function refreshProjectForFirstOpen(
 	state: LSPClientState,
@@ -5571,11 +5611,11 @@ function refreshProjectForFirstOpen(
 	const pending = state.unrefreshedCreations;
 	if (!pending) return;
 	const predated: string[] = [];
-	for (const [file, createdBirth] of pending) {
+	for (const [file, entry] of pending) {
 		if (file === normalizedPath) continue;
 		const { verdict } = freshnessFromMtime({
 			mtimeMs: importerMtimeMs,
-			referenceMs: createdBirth,
+			referenceMs: entry.birthMs,
 			// Both come from one filesystem (or the announcement clock, which the
 			// coarse mtime never leads): no skew to forgive, and the default
 			// 50 ms would read an importer written in the same batch as the
@@ -5590,15 +5630,15 @@ function refreshProjectForFirstOpen(
 	if (!imported) return;
 	const files = creationsReportedMissing(predated, [imported]);
 	if (files.length === 0) return;
-	for (const file of files) pending.delete(file);
-	void sendProjectRefresh(state, files);
+	takeAndSendProjectRefresh(state, pending, files);
 }
 
 /** One `lsp_project_refresh` row per reload, naming the creations it answers. */
 async function sendProjectRefresh(
 	state: LSPClientState,
-	files: string[],
+	taken: readonly TakenCreation[],
 ): Promise<void> {
+	const files = taken.map((entry) => entry.file);
 	const startedAt = Date.now();
 	let ok = false;
 	let failure: string | undefined;
@@ -5621,7 +5661,26 @@ async function sendProjectRefresh(
 		// none: the failure is carried by the `lsp_project_refresh` row below.
 		failure = String(cause);
 	}
-	if (ok) noteWorkspaceFileCreated(state.serverId, state.root, files);
+	if (ok) {
+		noteWorkspaceFileCreated(state.serverId, state.root, files);
+	} else if (isClientAlive(state)) {
+		const pending = state.unrefreshedCreations;
+		for (const { file, birthMs, attempts } of taken) {
+			// A newer creation announced while this reload was in flight wins.
+			if (pending?.has(file)) continue;
+			// Do not resurrect a file deleted while the reload was in flight.
+			if (state.createdAnnounced && !state.createdAnnounced.has(file)) continue;
+			if (attempts < PROJECT_REFRESH_MAX_ATTEMPTS) {
+				pending?.set(file, { birthMs, attempts });
+			} else {
+				recordDegradationOnce({
+					kind: "lsp-project-refresh-retries-exhausted",
+					subject: file,
+					reason: `project reload failed ${attempts} times on ${state.serverId}; creation retry budget spent${failure ? ` (${failure})` : ""}`,
+				});
+			}
+		}
+	}
 	logLatency({
 		type: "phase",
 		phase: "lsp_project_refresh",
@@ -7896,7 +7955,7 @@ export async function createLSPClient(options: {
 		isDestroyed: false,
 		startedAtMs: Date.now(),
 		createdAnnounced: new BoundedSet<string>(4096),
-		unrefreshedCreations: new BoundedFifoMap<string, number>(4096),
+		unrefreshedCreations: new BoundedFifoMap<string, UnrefreshedCreation>(4096),
 		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,

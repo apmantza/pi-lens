@@ -178,10 +178,14 @@ describe("a created module the server still reports missing (#5835)", () => {
 	};
 
 	/** The client writes the row once the server has answered the reload. */
-	const refreshRecorded = () =>
-		vi.waitFor(async () => expect(await refreshRows()).toHaveLength(1), {
-			timeout: 5_000,
-		});
+	const waitForCondition = (checkFn: () => Promise<void> | void) =>
+		vi.waitFor(checkFn, { timeout: 3_000 });
+	const refreshRecorded = (count = 1) =>
+		waitForCondition(async () =>
+			expect(await refreshRows()).toHaveLength(count),
+		);
+	const reloadCountReached = (count: number) =>
+		waitForCondition(() => expect(reloadsReceived()).toBe(count));
 
 	/** When a creation of `file` last refused this server's cached answers. */
 	const createdAt = (file: string) =>
@@ -793,10 +797,288 @@ describe("a created module the server still reports missing (#5835)", () => {
 		const before = createdAt(created);
 
 		await check(importer, importing("./refused"));
-		await refreshRecorded();
+		await refreshRecorded(2);
 
-		expect((await refreshRows())[0]?.metadata).toMatchObject({ ok: false });
+		expect((await refreshRows()).map((row) => row.metadata?.ok)).toEqual([
+			false,
+			false,
+		]);
 		expect(before).toBeGreaterThan(0);
 		expect(createdAt(created)).toBe(before);
+	});
+
+	it("retries after a rejected first-open reload and clears TS2307 (B7-C2)", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "reject-first",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		const importer = write("importer.ts", importing("./new_mod"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// First open sends reload #1 (rejects), restores pending(b, 1);
+		// publication or follow-up edit sends reload #2 (succeeds) and clears TS2307.
+		await check(importer, importing("./new_mod"));
+		if ((await refreshRows()).length < 2) {
+			await check(importer, `${importing("./new_mod")}\n`);
+		}
+		await refreshRecorded(2);
+		expect(await check(importer, `${importing("./new_mod")}\n\n`)).toEqual([]);
+		expect(reloadsReceived()).toBe(2);
+		const rows = await refreshRows();
+		expect(rows.map((r) => r.metadata?.ok)).toEqual([false, true]);
+	});
+
+	it("retries after a success:false first-open reload and clears TS2307 (B7-C2)", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "false-first",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		const importer = write("importer.ts", importing("./new_mod"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		await check(importer, importing("./new_mod"));
+		if ((await refreshRows()).length < 2) {
+			await check(importer, `${importing("./new_mod")}\n`);
+		}
+		await refreshRecorded(2);
+		expect(await check(importer, `${importing("./new_mod")}\n\n`)).toEqual([]);
+		expect(reloadsReceived()).toBe(2);
+		const rows = await refreshRows();
+		expect(rows.map((r) => r.metadata?.ok)).toEqual([false, true]);
+	});
+
+	it("retries after a rejected publication reload and clears TS2307 (B7-C2)", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "reject-first",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		const importer = write("importer.ts", importing("./new_mod"));
+		touchAfterBirth(importer, created, 5_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// Importer is newer than creation, so publication (not first-open) fires reload #1 (rejects).
+		expect(await check(importer, importing("./new_mod"))).toHaveLength(1);
+		expect(reloadedBeforeOpen("importer.ts")).toBe(false);
+		if ((await refreshRows()).length < 2) {
+			await check(importer, `${importing("./new_mod")}\n`);
+		}
+		await refreshRecorded(2);
+		expect(await check(importer, `${importing("./new_mod")}\n\n`)).toEqual([]);
+		expect(reloadsReceived()).toBe(2);
+		const rows = await refreshRows();
+		expect(rows.map((r) => r.metadata?.ok)).toEqual([false, true]);
+	});
+
+	it("preserves original birth on restore so a newer importer does not trigger first-open reload", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "new_mod.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "false-first",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "1",
+		});
+		const importer1 = write("importer1.ts", importing("./new_mod"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer1, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// Open importer1 -> reload #1 is sent and held; wait so Date.now() moves past birth + 10ms.
+		await check(importer1, importing("./new_mod"));
+		await reloadCountReached(1);
+		await waitForCondition(() => {
+			if (Date.now() <= fs.statSync(created).birthtimeMs + 10) {
+				throw new Error("clock has not advanced past creation birth");
+			}
+		});
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(1);
+
+		// importer2's mtime is 5ms after original birth (newer than birth, older than Date.now()).
+		// Because restore keeps the original birth, first-open must NOT fire for importer2.
+		const importer2 = write("importer2.ts", importing("./new_mod"));
+		touchAfterBirth(importer2, created, 5);
+		await check(importer2, importing("./new_mod"));
+		await refreshRecorded(2);
+		const lines = wire();
+		const secondReload = lines.lastIndexOf("tsserver reloadProjects");
+		const importer2Open = lines.findIndex(
+			(line) =>
+				line.startsWith("recv textDocument/didOpen") &&
+				line.includes("importer2.ts"),
+		);
+		expect(secondReload).toBeGreaterThan(importer2Open);
+	});
+
+	it("caps retries at two per creation and records budget exhaustion once per creation per session", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "always_fails.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		const importer = write("importer.ts", importing("./always_fails"));
+		touchAfterBirth(importer, created, 5_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// Attempt 1 fails -> restored; attempt 2 fails -> budget spent, one degradation record.
+		await check(importer, importing("./always_fails"));
+		if ((await refreshRows()).length < 2) {
+			await check(importer, `${importing("./always_fails")}\n`);
+		}
+		await refreshRecorded(2);
+
+		// Attempt 3 must NOT happen (neither publication nor a pre-existing second importer).
+		await check(importer, `${importing("./always_fails")}\n\n`);
+		const importer2 = write("importer2.ts", importing("./always_fails"));
+		touchAfterBirth(importer2, created, -10_000);
+		await check(importer2, importing("./always_fails"));
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+		expect(reloadsReceived()).toBe(2);
+
+		const exhausted = getDegradationSummary().filter(
+			(group) => group.kind === "lsp-project-refresh-retries-exhausted",
+		);
+		expect(exhausted.map((group) => group.count)).toEqual([1]);
+		expect(exhausted[0]?.latestReasons[0]?.subject).toBe(created);
+
+		// Re-announcing and exhausting retries again still produces ONE record per creation per session.
+		client!.notify.watchedFileChange(created, 1);
+		client!.notify.flushWatched!();
+		await check(importer, `${importing("./always_fails")}\n\n\n`);
+		if ((await refreshRows()).length < 4) {
+			await check(importer, `${importing("./always_fails")}\n\n\n\n`);
+		}
+		await refreshRecorded(4);
+		const exhaustedAfter = getDegradationSummary().filter(
+			(group) => group.kind === "lsp-project-refresh-retries-exhausted",
+		);
+		expect(exhaustedAfter.map((group) => group.count)).toEqual([1]);
+	});
+
+	it("does not overwrite a newer creation announced while an older reload is in flight", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "recreated.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "1",
+		});
+		const importer1 = write("importer1.ts", importing("./recreated"));
+		fs.writeFileSync(created, MODULE_TEXT);
+		touchAfterBirth(importer1, created, -10_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// Reload #1 is in-flight and held.
+		await check(importer1, importing("./recreated"));
+		await reloadCountReached(1);
+
+		// Re-announce the file with a newer birth while reload #1 is still outstanding.
+		await waitForCondition(() => {
+			if (Date.now() <= fs.statSync(created).birthtimeMs + 10) {
+				throw new Error("clock has not advanced past creation birth");
+			}
+		});
+		client!.notify.watchedFileChange(created, 1);
+		// Release reload #1 (fails); it must NOT overwrite the newer pending entry.
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(1);
+
+		// importer2's mtime is after original birth but before the re-announcement:
+		// first-open fires for the newer entry (reload #2) and its own retry budget allows reload #3.
+		const importer2 = write("importer2.ts", importing("./recreated"));
+		touchAfterBirth(importer2, created, 5);
+		await check(importer2, importing("./recreated"));
+		if ((await refreshRows()).length < 3) {
+			await check(importer2, `${importing("./recreated")}\n`);
+		}
+		await refreshRecorded(3);
+		const lines = wire();
+		const reloadIndices = lines.flatMap((line, i) =>
+			line === "tsserver reloadProjects" ? [i] : [],
+		);
+		const importer2Open = lines.findIndex(
+			(line) =>
+				line.startsWith("recv textDocument/didOpen") &&
+				line.includes("importer2.ts"),
+		);
+		expect(reloadIndices[1]).toBeLessThan(importer2Open);
+		expect(reloadsReceived()).toBe(3);
+	});
+
+	it("does not restore or record budget exhaustion when the client dies before reload settles", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "dead_client.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "2",
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		const importer = write("importer.ts", importing("./dead_client"));
+		touchAfterBirth(importer, created, 5_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		// Attempt 1 fails -> restored.
+		await check(importer, importing("./dead_client"));
+		await refreshRecorded(1);
+		// Attempt 2 is sent and held in-flight.
+		await check(importer, `${importing("./dead_client")}\n`);
+		await reloadCountReached(2);
+
+		// Shut down client while attempt 2 is in-flight; sendProjectRefresh settles on a dead client.
+		await client!.shutdown();
+		await refreshRecorded(2);
+		const exhausted = getDegradationSummary().filter(
+			(group) => group.kind === "lsp-project-refresh-retries-exhausted",
+		);
+		expect(exhausted).toEqual([]);
+	});
+
+	it("does not resurrect a file deleted while its reload is in flight", async (ctx) => {
+		requireBirthtime(ctx);
+		const created = path.join(dir, "deleted_mid_flight.ts");
+		await startClient({
+			FAKE_LSP_STALE_MODULE_TSSERVER: "fail",
+			FAKE_LSP_STALE_MODULE_FAILED: created,
+			FAKE_LSP_STALE_MODULE_HOLD_RELOAD: "1",
+		});
+		fs.writeFileSync(created, MODULE_TEXT);
+		const importer = write("importer.ts", importing("./deleted_mid_flight"));
+		touchAfterBirth(importer, created, 5_000);
+		announce(created);
+		client!.notify.flushWatched!();
+
+		await check(importer, importing("./deleted_mid_flight"));
+		await reloadCountReached(1);
+
+		// Delete the file while reload #1 is outstanding, then release reload #1 (fails).
+		client!.notify.watchedFileChange(created, 3);
+		client!.notify.flushWatched!();
+		await client!.executeCommand("fake.releaseHeldReload");
+		await refreshRecorded(1);
+
+		// A later TS2307 publication must NOT retry for the deleted creation.
+		await check(importer, `${importing("./deleted_mid_flight")}\n`);
+		await check(write("barrier.ts", "export {};\n"), "export {};\n");
+		expect(reloadsReceived()).toBe(1);
 	});
 });
