@@ -352,6 +352,143 @@ describe("instance-registry", () => {
 		expect(instances[0].lspChildCount).toBe(0);
 	});
 
+	// Recurrence this prevents: one `null` in `instances` (a hand edit, a peer
+	// host or an older release wrote the file) made `isOwnEntry` throw inside
+	// every registry mutation, the sync shutdown removal and the `process` exit
+	// hook, so the file never healed and a clean exit ended with code 1. The
+	// reader admits only an object with a positive integer pid (shape 53 totality
+	// of the exit hook, shape 57 released-writer input shapes).
+	describe("an entry that is not an entry (instances.json read seam)", () => {
+		const foreign = {
+			pid: 424_242,
+			startedAt: "2026-01-01T00:00:00.000Z",
+			projectRoot: "/some/project",
+			lspChildren: [],
+			lspChildCount: 0,
+			rssBytes: 0,
+			heartbeatAt: "2026-01-01T00:00:00.000Z",
+		};
+		function writeInstances(instances: unknown[]): void {
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(registryFilePath(), JSON.stringify({ instances }));
+		}
+		function instancesOnDisk(): unknown[] {
+			return JSON.parse(fs.readFileSync(registryFilePath(), "utf-8")).instances;
+		}
+
+		it.each([
+			["null", null],
+			["a number", 5],
+			["a string", "x"],
+			["an array", []],
+			["an object with no pid", { projectRoot: "/x" }],
+			["a pid that is a string", { ...foreign, pid: "7" }],
+			["a pid below one", { ...foreign, pid: 0 }],
+			["a fractional pid", { ...foreign, pid: 1.5 }],
+		])(
+			"every consumer reads past %s and keeps the valid entry",
+			async (_label, bad) => {
+				writeInstances([bad, foreign]);
+				const mod = await import("../../clients/instance-registry.js");
+				const { getDegradationSummary } =
+					await import("../../clients/degradation-ledger.js");
+
+				const read = await mod.readInstanceRegistry();
+				expect(read.map((entry) => entry.pid)).toEqual([424_242]);
+				const recorded = getDegradationSummary().find(
+					(group) => group.kind === "instance-registry-corrupt",
+				);
+				expect(recorded?.latestReasons.map((row) => row.reason)).toEqual([
+					expect.stringContaining("invalid entry"),
+				]);
+				expect(recorded?.count).toBe(1);
+
+				await expect(mod.getResourceFootprint()).resolves.toBeDefined();
+				await expect(mod.registerInstance("/proj")).resolves.toBeUndefined();
+				await expect(mod.updateHeartbeat()).resolves.toBeUndefined();
+				await expect(
+					mod.recordLspChild({ pid: 99_999, serverId: "x", command: "y" }),
+				).resolves.toBeUndefined();
+				await expect(mod.removeLspChild(99_999)).resolves.toBeUndefined();
+				expect(() => mod.deregisterInstance()).not.toThrow();
+
+				// The bad row is gone from disk once a writer ran.
+				for (const row of instancesOnDisk()) {
+					expect(Number.isInteger((row as { pid?: unknown } | null)?.pid)).toBe(
+						true,
+					);
+				}
+			},
+		);
+
+		it("the sync shutdown removal drops this process's entry beside a null row", async () => {
+			const mod = await import("../../clients/instance-registry.js");
+			await mod.registerInstance("/proj");
+			writeInstances([null, ...instancesOnDisk()]);
+
+			expect(() => mod.deregisterInstance()).not.toThrow();
+
+			expect(instancesOnDisk()).toEqual([]);
+		});
+
+		it("the dead-instance prune reads past a null row", async () => {
+			writeInstances([null, foreign]);
+			const mod = await import("../../clients/instance-registry.js");
+
+			await expect(mod.pruneDeadInstances([{ pid: 424_242 }])).resolves.toBe(
+				"pruned",
+			);
+
+			expect(instancesOnDisk()).toEqual([]);
+		});
+
+		it("rebuilds a child list that is missing, not an array or holds bad rows", async () => {
+			const child = {
+				pid: 31_337,
+				serverId: "ast-grep",
+				command: "ast-grep",
+				spawnedAt: "2026-01-01T00:00:00.000Z",
+			};
+			writeInstances([
+				{ ...foreign, pid: 11, lspChildren: undefined, lspChildCount: "many" },
+				{ ...foreign, pid: 12, lspChildren: 7 },
+				{
+					...foreign,
+					pid: 13,
+					lspChildren: [null, child, { pid: "x" }],
+					lspChildCount: 3,
+				},
+			]);
+			const mod = await import("../../clients/instance-registry.js");
+
+			const read = await mod.readInstanceRegistry();
+
+			expect(
+				read.map((entry) => [
+					entry.pid,
+					entry.lspChildren,
+					entry.lspChildCount,
+				]),
+			).toEqual([
+				[11, [], 0],
+				[12, [], 0],
+				[13, [child], 1],
+			]);
+		});
+
+		it("reads a well-formed registry without a record or a change", async () => {
+			writeInstances([foreign]);
+			const mod = await import("../../clients/instance-registry.js");
+			const { getDegradationSummary } =
+				await import("../../clients/degradation-ledger.js");
+
+			expect(await mod.readInstanceRegistry()).toEqual([foreign]);
+			expect(getDegradationSummary()).not.toContainEqual(
+				expect.objectContaining({ kind: "instance-registry-corrupt" }),
+			);
+		});
+	});
+
 	describe("#1724 — recordLspChild/removeLspChild share one mutation seam", () => {
 		it("a forced shutdown's removeLspChild is not lost to a concurrent recordLspChild for a different pid", async () => {
 			// Reproduces the dogfood gap: a forced LSP shutdown's deregistration

@@ -285,19 +285,61 @@ function recordCorruptRegistryRead(reasonCode: string): void {
 	recordDegradationOnce({
 		kind: "instance-registry-corrupt",
 		subject: "instances.json",
-		reason: `read failed (${reasonCode}); treating as empty`,
+		reason: `read failed (${reasonCode}); the unreadable part is treated as empty`,
 	});
+}
+
+function isPositiveInt(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isRow<T extends object = Record<string, unknown>>(
+	value: unknown,
+): value is T {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * One entry as it sits on disk, or undefined when it is not an entry.
+ *
+ * The file is a trust boundary: another host, an older release or a hand edit
+ * wrote it, and every consumer below reads `entry.pid` or
+ * `entry.lspChildren` without a guard. One `null` entry made every mutation
+ * throw and, with the exit hook, turned a clean exit into code 1. The form
+ * admitted is an object with a positive integer `pid`; its child list is
+ * rebuilt from the rows that are objects with one (an entry written before the
+ * list existed reads as empty), and the count is derived from it, never read.
+ * Every other field keeps the reader it already had (`getInstanceRoots`,
+ * `readRootHolders`).
+ */
+function admitEntry(raw: unknown): InstanceEntry | undefined {
+	if (!isRow<InstanceEntry>(raw) || !isPositiveInt(raw.pid)) return undefined;
+	const listed: unknown = raw.lspChildren;
+	const lspChildren = (Array.isArray(listed) ? listed : []).flatMap(
+		(child: unknown) =>
+			isRow<LspChildEntry>(child) && isPositiveInt(child.pid) ? [child] : [],
+	);
+	return { ...raw, lspChildren, lspChildCount: lspChildren.length };
+}
+
+/** The registry file's text as the entries a consumer may read. */
+function parseRegistryText(text: string): RegistryFile {
+	const parsed: unknown = JSON.parse(text);
+	const listed = isRow(parsed) ? parsed.instances : undefined;
+	if (!Array.isArray(listed)) {
+		recordCorruptRegistryRead("invalid shape");
+		return { instances: [] };
+	}
+	const instances = listed.flatMap((raw) => admitEntry(raw) ?? []);
+	if (instances.length !== listed.length) {
+		recordCorruptRegistryRead("invalid entry");
+	}
+	return { instances };
 }
 
 function readRegistrySync(target = registryPath()): RegistryFile {
 	try {
-		const raw = fs.readFileSync(target, "utf-8");
-		const parsed = JSON.parse(raw);
-		if (parsed && Array.isArray(parsed.instances)) {
-			return parsed as RegistryFile;
-		}
-		recordCorruptRegistryRead("invalid shape");
-		return { instances: [] };
+		return parseRegistryText(fs.readFileSync(target, "utf-8"));
 	} catch (err) {
 		// Missing file, corrupt JSON, or a read error — treat as empty, never
 		// throw. Missing (ENOENT) is a clean start and stays silent; anything
@@ -310,13 +352,9 @@ function readRegistrySync(target = registryPath()): RegistryFile {
 
 async function readRegistryAsync(): Promise<RegistryFile> {
 	try {
-		const raw = await fs.promises.readFile(registryPath(), "utf-8");
-		const parsed = JSON.parse(raw);
-		if (parsed && Array.isArray(parsed.instances)) {
-			return parsed as RegistryFile;
-		}
-		recordCorruptRegistryRead("invalid shape");
-		return { instances: [] };
+		return parseRegistryText(
+			await fs.promises.readFile(registryPath(), "utf-8"),
+		);
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException | undefined)?.code;
 		if (code !== "ENOENT") recordCorruptRegistryRead(code ?? "invalid");
