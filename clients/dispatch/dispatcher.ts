@@ -624,9 +624,10 @@ function isUnusedValueDiagnostic(d: Diagnostic): boolean {
  * raises: a `warning`-severity finding in the advisory tier. Info and hint
  * findings stay advisory, and a `silent` or `fixed` one is no advisory at all.
  * A runner fault is a warning too (`faultResult`), but the seam below never
- * raises a fault, so a broken tool never blocks.
+ * raises a fault, so a broken tool never blocks. The pre-edit capture seeds
+ * the same warnings (`capturePreEditLinterFindings`).
  */
-function isPromotableWarning(d: Diagnostic): boolean {
+export function isPromotableWarning(d: Diagnostic): boolean {
 	return d.severity === "warning" && d.semantic === "warning";
 }
 
@@ -2067,6 +2068,22 @@ export async function dispatchForFile(
 	// baseline remains the unfiltered `dedupedDiagnostics`, so editing a
 	// project's policy/suppressions never resets or corrupts the user-authored
 	// delta baseline — the filtering is re-derived on read for both sides.
+	// `--lens-warnings-as-errors` (`warningsAsErrors.enabled`, user level).
+	const warningsAsErrorsOn = ctx.pi.getFlag("lens-warnings-as-errors") === true;
+	const warningsAsErrors = warningsAsErrorsOn
+		? editedLineWarningScope(ctx)
+		: undefined;
+	// #5910 review (AU5ww): the warnings this dispatch may promote below, so
+	// the output filter reads a mark made from their STOP row. One the delta
+	// calls new is promoted on the edited lines, and one it holds back on any
+	// line (`heldBackPromoted`).
+	const seenBefore = warningsAsErrorsOn
+		? new Set(previousBaseline?.map((d) => findingKey(d)))
+		: undefined;
+	const mayPromote = (d: Diagnostic): boolean =>
+		seenBefore !== undefined &&
+		isPromotableWarning(d) &&
+		(seenBefore.has(findingKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
 		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
 		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
@@ -2079,16 +2096,28 @@ export async function dispatchForFile(
 		// the agent already marked. The block shows blockers only, so only a
 		// blocker takes those spellings; any other finding keeps its own
 		// identity, or a tool-less weak mark would hide it at any line (#5711
-		// review r1 F1).
+		// review r1 F1). A warning this dispatch may promote takes them too,
+		// matched as a blocker is: only by the strict anchor of its own line.
 		const { disposed: disposition } = applyFindingPolicyByOwner(overlap, {
 			cwd: rulePolicyRoot,
 			filePath: ctx.filePath,
 			content: fileContent,
 			policyMap: undefined,
-			identities: (d) =>
-				d.semantic === "blocking"
-					? inlineBlockerIdentities(d)
-					: [{ tool: d.tool, ...(d.rule !== undefined && { rule: d.rule }) }],
+			identities: (d) => {
+				if (d.semantic === "blocking") return inlineBlockerIdentities(d);
+				const own = {
+					tool: d.tool,
+					...(d.rule !== undefined && { rule: d.rule }),
+				};
+				if (!mayPromote(d)) return [own];
+				return [
+					own,
+					...inlineBlockerIdentities(d).map((identity) => ({
+						...identity,
+						asBlocker: true as const,
+					})),
+				];
+			},
 		});
 		return applyRulePolicy(disposition, rulePolicy, {
 			root: rulePolicyRoot,
@@ -2116,11 +2145,6 @@ export async function dispatchForFile(
 	// both gone.
 	let heldBackBlockers: Diagnostic[] = [];
 	let heldBackPromoted: Diagnostic[] = [];
-	// `--lens-warnings-as-errors` (`warningsAsErrors.enabled`, user level).
-	const warningsAsErrorsOn = ctx.pi.getFlag("lens-warnings-as-errors") === true;
-	const warningsAsErrors = warningsAsErrorsOn
-		? editedLineWarningScope(ctx)
-		: undefined;
 	if (ctx.deltaMode && previousBaseline) {
 		// Silencing a rule is not fixing it. The stored baseline is deliberately
 		// unfiltered (below), so compare against a fully-filtered view of it

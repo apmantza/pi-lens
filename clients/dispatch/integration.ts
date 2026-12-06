@@ -26,6 +26,7 @@ import {
 	dispatchForFile,
 	formatLatencyReport,
 	getLatencyReports,
+	isPromotableWarning,
 	type RunnerLatency,
 	RunnerRegistry,
 	type RunnerResultSink,
@@ -3669,7 +3670,14 @@ export async function capturePreEditLinterFindings(
 			if (!now?.equals(run.before))
 				return { outcome: "discarded", reason: "bytes-changed" };
 		}
-		const seed = seedFromCapture(result.blockers, content, spanless);
+		const seed = seedFromCapture(
+			result.blockers,
+			content,
+			spanless,
+			pi.getFlag("lens-warnings-as-errors") === true
+				? result.warnings.flatMap((d) => (isPromotableWarning(d) ? [d] : []))
+				: [],
+		);
 		sessionFacts.setBoundedSessionFact(seedKey, seed);
 		return {
 			outcome: "seeded",

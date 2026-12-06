@@ -197,6 +197,8 @@ describe("warnings as errors at the dispatch seam", () => {
 		expect(result.heldBackPromoted?.map((d) => d.semantic)).toEqual([
 			"blocking",
 		]);
+		// The record and the commit gate through the real pipeline:
+		// tests/index-4484-unfixed-blocker-witness.test.ts, "#5910 witness".
 	});
 
 	it("never promotes info or hint findings, nor a runner fault, on an edited line", async () => {
@@ -384,5 +386,165 @@ describe("warnings as errors and a stored false-positive mark", () => {
 		});
 		expect(result.diagnostics).toEqual([]);
 		expect(result.hasBlockers).toBe(false);
+	});
+
+	// #5910 review (AU5ww): the STOP block renders `L<n>: <message>` with no
+	// tool or rule, so a mark made from it carries neither. Recurrence: the
+	// output filter took that spelling only for a finding already blocking,
+	// and a warning is promoted after the filter, so every dispatch promoted
+	// and reported the marked warning again.
+	const MARKED_CONTENT = [
+		"a",
+		"b",
+		"c",
+		"let x = 1;",
+		"e",
+		"let y = 2;",
+		"g",
+		...Array.from({ length: 33 }, (_, i) => `// filler ${i}`),
+		"let z = 3;",
+		"",
+	].join("\n");
+
+	async function markFromStopRow(fileAbs: string, finding: Diagnostic) {
+		const markTool = createLensDiagnosticMarkTool(() => projectRoot);
+		const markResult = await markTool.execute(
+			"call-stop-row",
+			{
+				disposition: "false-positive",
+				reason: "test",
+				path: fileAbs,
+				line: finding.line,
+				message: finding.message,
+			},
+			undefined,
+			() => {},
+			{ cwd: projectRoot },
+		);
+		expect(markResult.isError).not.toBe(true);
+		_resetStateCacheForTests();
+	}
+
+	function sameMessageAt(fileAbs: string, line: number): Diagnostic {
+		return warning(line, {
+			id: `reporter-same-${line}`,
+			filePath: fileAbs,
+			message: "Prefer const",
+		});
+	}
+
+	it("honours a mark made from a STOP row on the warning it promotes, and only at that line", async () => {
+		const fileAbs = path.join(projectRoot, "t.ts");
+		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		const marked = sameMessageAt(fileAbs, 4);
+		const sibling = sameMessageAt(fileAbs, 6);
+		const first = await dispatchOnce([marked, sibling], {
+			baseline: [],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		});
+		expect(first.blockers.map((d) => `${d.rule}@${d.line}`)).toEqual([
+			"prefer-const@4",
+			"prefer-const@6",
+		]);
+
+		await markFromStopRow(fileAbs, marked);
+		const result = await dispatchOnce([marked, sibling], {
+			baseline: [],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		});
+		// The marked row is gone; the same message on another edited line is not.
+		expect(result.blockers.map((d) => `${d.rule}@${d.line}`)).toEqual([
+			"prefer-const@6",
+		]);
+	});
+
+	it("honours a STOP-row mark on a recorded warning the delta holds back", async () => {
+		// The turn-end re-serve of a recorded blocker renders it the same way.
+		const fileAbs = path.join(projectRoot, "t.ts");
+		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		const old = sameMessageAt(fileAbs, 41);
+		await markFromStopRow(fileAbs, old);
+		const result = await dispatchOnce([old], {
+			baseline: [old],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		});
+		expect(result.heldBackPromoted ?? []).toEqual([]);
+	});
+
+	it("keeps a tool-less mark off an edited-line finding the dispatch never promotes", async () => {
+		// An info finding is never promoted, nor is a warning with the toggle
+		// off: no STOP row shows either.
+		const fileAbs = path.join(projectRoot, "t.ts");
+		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		const info = { ...sameMessageAt(fileAbs, 4), severity: "info" as const };
+		await markFromStopRow(fileAbs, info);
+		const options = {
+			baseline: [],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		};
+		const infoResult = await dispatchOnce([info], options);
+		expect(infoResult.diagnostics.map((d) => d.line)).toEqual([4]);
+		const off = await dispatchOnce([sameMessageAt(fileAbs, 4)], {
+			...options,
+			flagsOn: [],
+		});
+		expect(off.diagnostics.map((d) => d.line)).toEqual([4]);
+	});
+
+	it("never lets a tool-less deferral hide a warning it promotes", async () => {
+		// A deferral is anchored without the line, so the STOP-row spelling of it
+		// would hide every warning with that message (#1625 F1): it matches as a
+		// blocker's does, by the strict anchor alone.
+		const fileAbs = path.join(projectRoot, "t.ts");
+		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		const markTool = createLensDiagnosticMarkTool(() => projectRoot);
+		const marked = sameMessageAt(fileAbs, 4);
+		const markResult = await markTool.execute(
+			"call-defer",
+			{
+				disposition: "defer",
+				path: fileAbs,
+				line: 4,
+				message: marked.message,
+			},
+			undefined,
+			() => {},
+			{ cwd: projectRoot },
+		);
+		expect(markResult.isError).not.toBe(true);
+		_resetStateCacheForTests();
+		const result = await dispatchOnce([marked, sameMessageAt(fileAbs, 6)], {
+			baseline: [],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		});
+		expect(result.blockers.map((d) => d.line)).toEqual([4, 6]);
+	});
+
+	it("keeps a tool-less mark off a warning the dispatch leaves advisory", async () => {
+		// Line 41 is outside the edit and new to the delta: no STOP row shows
+		// it, so only a mark with its own identity hides it (#5711 review r1 F1).
+		const fileAbs = path.join(projectRoot, "t.ts");
+		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		const advisory = sameMessageAt(fileAbs, 41);
+		await markFromStopRow(fileAbs, advisory);
+		const result = await dispatchOnce([advisory], {
+			baseline: [],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		});
+		expect(result.diagnostics.map((d) => `${d.semantic}@${d.line}`)).toEqual([
+			"warning@41",
+		]);
 	});
 });

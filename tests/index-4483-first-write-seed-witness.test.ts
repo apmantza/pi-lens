@@ -93,6 +93,26 @@ const boundary = vi.hoisted(() => {
 						message: "Unexpected BAD_SH token",
 					},
 				];
+			// #5910: a warning-level finding, which `--lens-warnings-as-errors`
+			// promotes on an edited line.
+			if (l.includes("WARN_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "Double quote to prevent globbing and word splitting.",
+					},
+				];
+			if (l.includes("INFO_SH"))
+				return [
+					{
+						...at,
+						level: "info",
+						code: 2016,
+						message: "Expressions don't expand in single quotes.",
+					},
+				];
 			if (l.includes("$VAR") && !assigned)
 				return [
 					{
@@ -937,6 +957,86 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		expect(out).toMatch(/Still unfixed: 1 blocker reported earlier \(L2\b/);
 		expect(await s.commitBlocked()).toBe(true);
 		await s.edit("BAD_SH", "echo a");
+		await s.end();
+	});
+});
+
+/**
+ * #5910 review: under `--lens-warnings-as-errors` a linter warning on the
+ * edited line of a file's first write is judged as #4483 judges a linter
+ * error there. The capture reads the bytes before the edit with the same
+ * toggle, so the seed holds the warning that line already had.
+ */
+describe("#5910 witness: a first write's pre-existing linter warning", () => {
+	const WARNINGS_AS_ERRORS = { warningsAsErrors: { enabled: true } };
+
+	// The edit's span covers the warning's line, whose text it left as it was:
+	// a host edit names every line of its new text.
+	it("keeps a warning a line in the edit's span had before the first edit advisory", async () => {
+		const s = await openSession(
+			"w1",
+			"scripts/w1.sh",
+			"#!/bin/sh\necho a\necho c WARN_SH\necho INFO_SH\n",
+			WARNINGS_AS_ERRORS,
+		);
+		const out = await s.edit(
+			"echo a\necho c WARN_SH",
+			"echo b\necho c WARN_SH",
+		);
+		expect(out).not.toContain("🔴 STOP");
+		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L3 SC2086\)/);
+		expect(await s.commitBlocked()).toBe(false);
+		// The warning is seeded; the info finding, never promoted, is not.
+		const [capture] = await rows(s.target, "pre_edit_capture");
+		expect(capture?.metadata).toMatchObject({ seeded: 1 });
+		await s.end();
+	});
+
+	it("seeds no warning while the toggle is off", async () => {
+		const s = await openSession(
+			"w4",
+			"scripts/w4.sh",
+			"#!/bin/sh\necho a\necho c WARN_SH\n",
+		);
+		const out = await s.edit(
+			"echo a\necho c WARN_SH",
+			"echo b\necho c WARN_SH",
+		);
+		expect(out).not.toContain("🔴 STOP");
+		const [capture] = await rows(s.target, "pre_edit_capture");
+		expect(capture?.result).toBe("seeded");
+		expect(capture?.metadata).toMatchObject({ seeded: 0 });
+		await s.end();
+	});
+
+	// #4483 judges a rewritten line as the agent's, so the seed cannot excuse
+	// a warning on it: its text is not the text the capture read.
+	it("blocks a warning on a line the first edit rewrote", async () => {
+		const s = await openSession(
+			"w3",
+			"scripts/w3.sh",
+			"#!/bin/sh\necho a WARN_SH\n",
+			WARNINGS_AS_ERRORS,
+		);
+		const out = await s.edit("echo a WARN_SH", "echo b WARN_SH");
+		expect(out).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.edit("echo b WARN_SH", "echo b");
+		await s.end();
+	});
+
+	it("blocks a warning the first edit introduced on the edited line", async () => {
+		const s = await openSession(
+			"w2",
+			"scripts/w2.sh",
+			"#!/bin/sh\necho a\n",
+			WARNINGS_AS_ERRORS,
+		);
+		const out = await s.edit("echo a", "echo a WARN_SH");
+		expect(out).toContain("🔴 STOP");
+		expect(out).toContain("Double quote to prevent globbing");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.edit("echo a WARN_SH", "echo a");
 		await s.end();
 	});
 });

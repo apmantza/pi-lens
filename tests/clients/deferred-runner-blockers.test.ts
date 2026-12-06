@@ -33,6 +33,7 @@ import {
 	type GenerationHandle,
 } from "../../clients/generation-guard.js";
 import type { Diagnostic, RunnerResult } from "../../clients/dispatch/types.js";
+import { WARNINGS_AS_ERRORS_PROMOTION_NOTE } from "../../clients/dispatch/utils/format-utils.js";
 import {
 	evaluateGitGuard,
 	syncGitGuardRecord,
@@ -568,6 +569,128 @@ describe("deferred blocker recording (#3814)", () => {
 			);
 			expect(retired).toBe(0);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
+	// recorded as a blocker. When its runner goes collect-later on a later
+	// write, the settled re-check reports the same warning at its own advisory
+	// tier. Recurrence: the retire counted only blocking rows as observed, so
+	// the still-reported warning retired and the commit gate opened.
+	it("keeps a recorded promoted warning that its settled run still reports as a warning", async () => {
+		const env = setupTestEnvironment("pi-lens-5910-settle-warning-");
+		try {
+			const filePath = path.join(env.tmpDir, "app.ts");
+			fs.writeFileSync(filePath, "let alpha = 1;\nlet beta = 2;\n");
+			const bytes = fs.readFileSync(filePath);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const advisory = (line: number, name: string): Diagnostic => ({
+				id: `${RUNNER_ID}:prefer-const:${line}`,
+				message: `'${name}' is never reassigned. Use 'const' instead.`,
+				filePath,
+				line,
+				severity: "warning",
+				semantic: "warning",
+				tool: RUNNER_ID,
+				rule: "prefer-const",
+			});
+			const promoted = (line: number, name: string): Diagnostic => ({
+				...advisory(line, name),
+				severity: "error",
+				semantic: "blocking",
+				promotionNote: WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+			});
+			const pending = (diagnostics: Diagnostic[], markedAtMs: number) => ({
+				filePath,
+				cwd: env.tmpDir,
+				projectRoot: env.tmpDir,
+				runnerId: RUNNER_ID,
+				markedAtMs,
+				result: {
+					status: "succeeded" as const,
+					diagnostics,
+					semantic: "warning" as const,
+				},
+			});
+			const recordedRows = [promoted(1, "alpha"), promoted(2, "beta")];
+			expect(
+				recordDeferredRunnerBlockers(
+					runtime,
+					pending(recordedRows, 1_000),
+					recordedRows,
+					bytes,
+				),
+			).toBe(2);
+			const before = runtime.getInlineBlockerDiagnostics(filePath);
+
+			// The settled re-check of the same bytes: `alpha` is still reported,
+			// at its advisory tier; `beta` is gone.
+			const settled = [advisory(1, "alpha")];
+			const retired = retireSettledRunnerBlockers(
+				runtime,
+				pending(settled, 2_000),
+				{ kept: settled },
+			);
+			expect(retired).toBe(1);
+			// The recorded row itself stays, promotion note and all.
+			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
+				before?.[0],
+			]);
+			expect(
+				runtime.getInlineBlockerDiagnostics(filePath)?.[0]?.promotionNote,
+			).toBe(WARNINGS_AS_ERRORS_PROMOTION_NOTE);
+			expect(
+				evaluateGitGuard(runtime, new CacheManager(false), env.tmpDir).block,
+			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #5910 review (AU5wx): only a record the promotion stamped is kept by an
+	// advisory copy; a recorded error its runner now reports as a warning is
+	// not the same verdict, and retires.
+	it("retires a recorded blocker with no promotion note that its settled run reports only as a warning", () => {
+		const env = setupTestEnvironment("pi-lens-5910-settle-unpromoted-");
+		try {
+			const filePath = path.join(env.tmpDir, "app.ts");
+			fs.writeFileSync(filePath, "alpha();\n");
+			const bytes = fs.readFileSync(filePath);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const pending = (diagnostics: Diagnostic[], markedAtMs: number) => ({
+				filePath,
+				cwd: env.tmpDir,
+				projectRoot: env.tmpDir,
+				runnerId: RUNNER_ID,
+				markedAtMs,
+				result: {
+					status: "succeeded" as const,
+					diagnostics,
+					semantic: "blocking" as const,
+				},
+			});
+			const recorded = [blocking(filePath)];
+			expect(
+				recordDeferredRunnerBlockers(
+					runtime,
+					pending(recorded, 1_000),
+					recorded,
+					bytes,
+				),
+			).toBe(1);
+			const settled: Diagnostic[] = [
+				{ ...blocking(filePath), severity: "warning", semantic: "warning" },
+			];
+			expect(
+				retireSettledRunnerBlockers(runtime, pending(settled, 2_000), {
+					kept: settled,
+				}),
+			).toBe(1);
+			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}

@@ -58,8 +58,9 @@ const boundary = vi.hoisted(() => {
 	 *  `.sh` touch; `runs` counts shellcheck's CLI scans. */
 	const sh = { silent: false, runs: 0 };
 	const lsp = {
-		/** The fake language server: error 2304 on each `BAD_CALL` line, and
-		 *  warning 6133 on each `unusedVar` line (round 2, row 16). */
+		/** The fake language server: error 2304 on each `BAD_CALL` line,
+		 *  warning 6133 on each `unusedVar` line (round 2, row 16), and
+		 *  warning 7027 on each `WARN_ME` line (#5910). */
 		diagnose: (content: string): unknown[] =>
 			content.split("\n").flatMap((line, i, lines): unknown[] => {
 				const range = {
@@ -132,7 +133,7 @@ const boundary = vi.hoisted(() => {
 				if (line.includes("BAD_CALL"))
 					return [
 						{
-							severity: 1,
+							severity: lsp.badCallSeverity,
 							message: "Cannot find name 'BAD_CALL'.",
 							code: lsp.code,
 							source: "ts",
@@ -146,6 +147,18 @@ const boundary = vi.hoisted(() => {
 							severity: 1,
 							message: "Cannot find name 'BAD_OTHER'.",
 							code: 2304,
+							source: "ts",
+							serverId: "typescript",
+							range,
+						},
+					];
+				// #5910: a plain warning, which `--lens-warnings-as-errors` promotes.
+				if (line.includes("WARN_ME"))
+					return [
+						{
+							severity: 2,
+							message: "Unreachable code detected.",
+							code: 7027,
 							source: "ts",
 							serverId: "typescript",
 							range,
@@ -165,6 +178,9 @@ const boundary = vi.hoisted(() => {
 				return [];
 			}),
 		enabled: false,
+		/** #5910: the LSP severity of the `BAD_CALL` error; 2 reports it as a
+		 *  warning, as a server whose rule config changed would. */
+		badCallSeverity: 1,
 		touches: 0,
 		/**
 		 * Review r2 (F3): the `code` the server reports for `BAD_CALL`. The
@@ -551,6 +567,7 @@ beforeEach(async () => {
 	process.env.PI_LENS_TEST_MODE = "0";
 	boundary.lsp.enabled = false;
 	boundary.lsp.touches = 0;
+	boundary.lsp.badCallSeverity = 1;
 	boundary.lsp.mode = "answer";
 	boundary.lsp.code = 2304;
 	boundary.lsp.auxGap = undefined;
@@ -4257,5 +4274,151 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 			for (const release of boundary.lsp.held.splice(0)) release();
 			await inFlight;
 		}
+	}, 120_000);
+});
+
+/**
+ * #5910: a warning `--lens-warnings-as-errors` promoted on the write that
+ * introduced it is a recorded blocker. A later write that leaves it in place
+ * keeps it pending, whatever tier that write's own scope gives the warning.
+ */
+describe("#5910 witness: a promoted warning stays pending until it is fixed", () => {
+	const W1 = "const a = 1;\nWARN_ME();\nconst b = 2;\n";
+	const W2_OTHER_LINE = "const a = 1;\nWARN_ME();\nconst b = 3;\n";
+	const W2_INSERT_ABOVE =
+		"const z = 0;\nconst a = 1;\nWARN_ME();\nconst b = 2;\n";
+	const WARNINGS_AS_ERRORS = { warningsAsErrors: { enabled: true } };
+
+	// Review AU5w6: the retention case asserts the pipeline's record and the
+	// commit gate, not only the dispatcher's `heldBackPromoted`.
+	it("keeps the record when the delta holds the warning back on an edit to another line", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-held",
+			"src/wae-held.ts",
+			V_FIXED,
+			WARNINGS_AS_ERRORS,
+		);
+		const w1 = await s.edit(W1, [2]);
+		expect(w1).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+		expect(w1).toContain("Unreachable code detected.");
+		expect(await s.commitBlocked()).toBe(true);
+		const w2 = await s.edit(W2_OTHER_LINE, [3]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("2");
+		expect(await s.commitBlocked()).toBe(true);
+		expect(s.widgetBlocking()).toBe(1);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Review AU5w6: a later write that names no lines (a shell rewrite the
+	// parser cannot credit) promotes nothing and still keeps the record.
+	it("keeps the record across a later write that names no lines", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-opaque",
+			"src/wae-opaque.ts",
+			V_FIXED,
+			WARNINGS_AS_ERRORS,
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const w2 = await s.bash(W2_OTHER_LINE, "python3 rewrite.py");
+		expect(w2).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		expect(s.widgetBlocking()).toBe(1);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Review AU5wz, route 1: under --no-delta nothing is held back, and the
+	// edit leaves the warning outside its lines, so this write's own scope
+	// keeps it advisory. Recurrence: the carry read only blockers, so the
+	// record retired and the gate opened on an unfixed warning.
+	it("keeps the record under --no-delta when a write edits another line", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-nodelta", "src/wae-nodelta.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const w2 = await s.edit(W2_OTHER_LINE, [3]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("2");
+		expect(await s.commitBlocked()).toBe(true);
+		// One finding, one tier: the record's blocker, not also its advisory copy.
+		expect(s.widgetBlocking()).toBe(1);
+		expect(
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
+		).toBe(0);
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Review AU5wz, route 2: a line inserted above moves the warning, so its
+	// place-bound key is new to the delta, and it is not on the edited line.
+	it("keeps the record at the warning's new line when a line is inserted above it", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-moved",
+			"src/wae-moved.ts",
+			V_FIXED,
+			WARNINGS_AS_ERRORS,
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		const w2 = await s.edit(W2_INSERT_ABOVE, [1]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("3");
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Only a row the promotion stamped is kept by its advisory copy: an error
+	// its server now reports as a warning is not the recorded verdict.
+	it("releases a recorded error that a later run reports only as a warning", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-error", "src/wae-error.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(V1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.badCallSeverity = 2;
+		await s.edit(V2_OTHER_LINE, [3]);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("releases the record once the user turns the toggle off", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-off",
+			"src/wae-off.ts",
+			V_FIXED,
+			{ delta: { enabled: false } },
+			{ "lens-warnings-as-errors": true },
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		s.setFlag("lens-warnings-as-errors", false);
+		await s.edit(W2_OTHER_LINE, [3]);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("still releases the record when the write removes the warning", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-fixed", "src/wae-fixed.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.edit(V_FIXED, [2]);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
 	}, 120_000);
 });
