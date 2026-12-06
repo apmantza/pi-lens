@@ -5397,10 +5397,6 @@ export async function clientWaitForDiagnostics(
 		// only a wait none of them ended lapsed. Every one of them was
 		// "deadline-expired", so a death while the server loaded was charged a
 		// timeout.
-		const pullStopped = (): boolean =>
-			!isClientAlive(state) ||
-			callerSignal?.aborted === true ||
-			options.cancelSignal?.aborted === true;
 		const unansweredPullOutcome = (): PushWaitOutcome =>
 			!isClientAlive(state)
 				? "client-died"
@@ -5441,13 +5437,14 @@ export async function clientWaitForDiagnostics(
 		// Retry within budget to catch incremental servers whose first pull is
 		// empty while analysis is still running (rust-analyzer). A `clean` seen at
 		// any point is a valid affirmative answer for this touch. #5911 r2: a
-		// retry nobody can use stops: the caller left, the race was decided, or
-		// the client died (whose pulls answer "unavailable" at once). A sleep
-		// already running ends on its own, within one retry interval.
+		// caller that left stops the retries (a sleep already running ends on
+		// its own, within one retry interval). A death or a race cancel runs to
+		// the retry budget, which sends nothing to a dead client and is settled
+		// by the push wait's arm.
 		while (
 			outcome.status !== "found" &&
 			Date.now() - startedAt < retryBudgetMs &&
-			!pullStopped()
+			!callerSignal?.aborted
 		) {
 			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
 			await new Promise((resolve) =>

@@ -2482,8 +2482,10 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// Row P6 (round 2, FINDINGS_5914 F4, CodeRabbit VcXC). An Escape the hook
 	// cleared from the slot: the pull still goes out (it reads the slot), its
 	// answer is no report, and the retry loop slept and asked again to its
-	// retry budget although the caller had gone.
+	// retry budget although the caller had gone. A 1 ms retry interval lets
+	// the 250 ms retry budget send more than one retry.
 	it("an Escape stops the pull retry loop and settles the wait aborted", async () => {
+		vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "1");
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
 		const file = path.join(root, "main.ts");
