@@ -13,10 +13,20 @@
  * server resolved every one of the same cases.
  *
  * The reload costs seconds on a large project (6.7 s to 13.8 s on this
- * repository), so it is never sent on a creation alone: only when the server
- * reports a module missing whose name is a creation it was told about.
+ * repository), so it is never sent on a creation alone. It needs evidence of
+ * a stale lookup, of one of two kinds:
+ *
+ * - the server reports a module missing whose name is a creation it was told
+ *   about (the publication reload); or
+ * - a never-opened importer is about to get its first `didOpen`, it imports a
+ *   creation's stem, and its mtime is not newer than that creation's birth
+ *   (the first-open reload, #5835): the importer's text, as the project loaded
+ *   it, may already have failed that lookup. An importer edited after the
+ *   creation, or one not on disk, has no such lookup and waits for the
+ *   publication reload. Each creation spends at most one reload.
  */
 import { basename, dirname } from "node:path";
+import { importSpecifiers } from "../import-specifiers.js";
 
 /** "Cannot find module 'x'": the resolver's two codes. */
 const MODULE_NOT_FOUND_CODES = new Set(["2307", "2792"]);
@@ -68,6 +78,21 @@ export function missingModuleNames(
 		chars += name.length;
 	}
 	return { names: kept, dropped: seen.size - kept.length };
+}
+
+/**
+ * The distinct module stems `content` imports, in source order, or
+ * `undefined` when the parse cannot tell. Used before a never-opened
+ * importer's first `didOpen` so a creation it already predates triggers
+ * `reloadProjects` ahead of `didOpen` instead of returning one stale TS2307
+ * first.
+ */
+export function importedModuleNames(
+	content: string,
+	filePath: string,
+): string[] | undefined {
+	const specifiers = importSpecifiers(content, filePath);
+	return specifiers && [...new Set(specifiers.map(moduleStem))];
 }
 
 /**

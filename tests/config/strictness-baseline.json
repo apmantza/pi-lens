@@ -6,7 +6,7 @@
 		"vitest.config.ts": "The test runner's config: it never ships (package.json `files` holds only dist/ and named scripts), and the spike measures production code."
 	},
 	"tsconfig.strict-indexed.json": {
-		"clients": 396,
+		"clients": 392,
 		"clients/config-core": 18,
 		"clients/dispatch": 27,
 		"clients/dispatch/rules": 12,

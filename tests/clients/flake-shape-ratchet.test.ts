@@ -381,6 +381,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"getServerById reads only the built-in catalog, so the auxiliary fake the config lookup adds is answered there too; the restart then keeps it, and every server is still a real child process",
 	},
+	// 2026-12-02 (#5898): the import reader's fail-closed answer when the same
+	// addon does not load or its parse throws; same boundary, same seam.
+	"in-process-mock:clients/import-specifiers-napi-unavailable.test.ts::clients/deps/ast-grep-napi":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the native addon's load is the host boundary; its sync loader is the only seam to make it fail",
+		},
 	// 2026-11-07 (#5379): the language-server client is the boundary; the subject
 	// is the drift and heartbeat producers above it, read back through the real
 	// logger and performance report.

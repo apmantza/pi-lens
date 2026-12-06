@@ -800,7 +800,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// before a command and are clean after it, another
 		// `Array.prototype.filter` call.
 		"clients/opaque-mutation-scan.ts": 2,
-		"clients/opengrep-client.ts": 2,
+		// 2 -> 5 (#5906): the partial-coverage path set gains two more
+		// `Array.prototype.filter` calls (the covered-path exclusion and the
+		// pathless-warning split), not a delivery filter.
+		"clients/opengrep-client.ts": 5,
 		// 1 (#5009): the venv interpreter candidates are filtered to directories
 		// and symlinks BEFORE the cap, an `Array.prototype.filter` call, not a
 		// delivery filter.
@@ -1141,7 +1144,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `path.dirname(target)` instead of passing `projectRoot` through — one
 		// more `path` use, same sense (a path operation).
 		// 28 -> 29 (#5446): the root gate reads the extension with `path.extname`.
-		"clients/dependency-checker.ts": 29,
+		// 29 -> 30 (#5898): `importsChanged` reads the extension with
+		// `path.extname`, a path operation like the rest.
+		"clients/dependency-checker.ts": 30,
 		"clients/diagnostic-dispositions.ts": 10,
 		"clients/diagnostic-logger.ts": 3,
 		"clients/diagnostics-publish.ts": 6,
@@ -1471,7 +1476,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
 		"clients/opaque-mutation-scan.ts": 12,
-		"clients/opengrep-client.ts": 6,
+		// 6 -> 8 (#5906): the report-reading code's own path fields and the
+		// canonical-key helper's `path.isAbsolute`, not the path-key
+		// namespace. Round 1 held 17; the warned-path entry now carries one
+		// `paths` list (its `path` plus each `spans[].file`), so the lone
+		// `path` reads are gone.
+		"clients/opengrep-client.ts": 8,
 		"clients/opengrep-config.ts": 3,
 		// New (#4765): the cached pack path and the CLI id-prefix strip.
 		"clients/opengrep-rule-pack.ts": 3,
