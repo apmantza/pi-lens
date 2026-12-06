@@ -11,7 +11,7 @@
  *
  *   - PRODUCER (`clients/lsp/index.ts`'s aux-grace wait): after the outcomes
  *     are decided, every auxiliary with no publication evidence for this
- *     content (`cut_off` or `silent`, minus #1493's published-this-content
+ *     content (`cut_off`, `silent` or `died`, minus #1493's published-this-content
  *     exemption) marks its (filePath, serverId) pair here. DEFERRED servers
  *     are never marked — they never received the content, so their cache
  *     still describes the PREVIOUS revision (#1459).

@@ -241,7 +241,9 @@ describe("one request sender owns cancel and release (#5097)", () => {
 	// Recurrence (#5654 review F2): nothing pinned that an aborted pull never reads
 	// clean. Returning `clean` from the abort branch (cancel and tracking kept)
 	// passed every case: the touch would have been CONFIRMED on a request nobody
-	// answered. The wait lapses, and lapsing is the only thing it may report.
+	// answered. The wait reports no answer: since #5911 r2 it says why
+	// ("aborted", as the push phase does), which every consumer reads as
+	// unanswered.
 	it("an aborted wait lapses and never answers, however fast the abort lands", async () => {
 		await withHangingServer("textDocument/diagnostic", async (ctx) => {
 			const abort = new AbortController();
@@ -251,14 +253,14 @@ describe("one request sender owns cancel and release (#5097)", () => {
 			);
 			await ctx.received("textDocument/diagnostic");
 			abort.abort();
-			await expect(wait).resolves.toBe("deadline-expired");
+			await expect(wait).resolves.toBe("aborted");
 			expect(Date.now() - startedAt).toBeLessThan(2500);
-			// Begun under a scope that is already aborted: lapsed at once too.
+			// Begun under a scope that is already aborted: at once too.
 			await expect(
 				spawnAbortScope.run(abort.signal, () =>
 					ctx.client.waitForDiagnostics(ctx.file, 5000),
 				),
-			).resolves.toBe("deadline-expired");
+			).resolves.toBe("aborted");
 		});
 	}, 15_000);
 
@@ -956,7 +958,8 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 			// Once the call has parked on the server's loading notice.
 			setImmediate(() => esc.abort());
 			const startedAt = Date.now();
-			await expect(wait).resolves.toBe("deadline-expired");
+			// #5911 r2: an unanswered end that names the Esc, never a lapse.
+			await expect(wait).resolves.toBe("aborted");
 			expect(Date.now() - startedAt).toBeLessThan(2000);
 		} finally {
 			await client.shutdown().catch(() => {});
