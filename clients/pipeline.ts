@@ -79,10 +79,17 @@ import {
 	logAvailabilityDecision,
 	startHostStallSampler,
 	resolveRubocopCommand,
+	resolveBoundPathToolCommand,
 	resolveToolCommand,
 	resolveToolCommandWithInstallFallback,
 } from "./dispatch/runners/utils/runner-helpers.js";
-import { findToolConfig, hasToolConfig } from "./tool-config-presence.js";
+import {
+	findMarkdownlintConfigFiles,
+	markdownlintCli2DeclineReason,
+	markdownlintConfigBase,
+	findToolConfig,
+	hasToolConfig,
+} from "./tool-config-presence.js";
 import {
 	verdictRunnerIds,
 	verdictSourceIds,
@@ -109,9 +116,14 @@ import {
 import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
+import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
+import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
-import type { PostAutofixNotice } from "./post-autofix-notice.js";
+import {
+	boundModifiedFiles,
+	type PostAutofixNotice,
+} from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
 import { publishFilesTouched } from "./bus-publish.js";
 import {
@@ -173,7 +185,9 @@ const AUTOFIX_CHANGED_FILE_SCAN_LIMIT = 5000;
  */
 function lspSyncBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_SYNC_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 3000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 3000;
 }
 
 type FileSnapshot = Map<string, { mtimeMs: number; size: number }>;
@@ -730,6 +744,43 @@ async function tryEslintFix(
 	);
 }
 
+/**
+ * #5851: package-wide fixers run only in a trusted project that explicitly opts
+ * in via `autofix.packageWide=true` (`--lens-package-wide-autofix`, default off).
+ */
+const PACKAGE_WIDE_AUTOFIX_TOOLS = new Set(["rust-clippy", "dart-analyze"]);
+
+class AutofixTrustRefused extends Error {}
+
+/**
+ * #5851: one trust rule for every target writer. The writer takes the hold
+ * after command resolution, so the check after `acquire` sees a trust change
+ * that happened while the tool resolved. The pipeline still owns `release`.
+ */
+function trustGatedHold(
+	toolName: string,
+	inner: FileMutationHold | undefined,
+): FileMutationHold {
+	return {
+		async acquire() {
+			await inner?.acquire();
+			if (refuseUntrustedAutofix(toolName)) throw new AutofixTrustRefused();
+		},
+		enter: (writer) => inner?.enter(writer) ?? Promise.resolve(),
+		release: () => inner?.release(),
+	};
+}
+
+function refuseUntrustedAutofix(toolName: string): boolean {
+	if (getProjectTrustState() === "trusted") return false;
+	recordDegradationOnce({
+		kind: "autofix-agreement-unavailable",
+		subject: `autofix:${toolName}`,
+		reason: `the project is not trusted for ${toolName} config execution`,
+	});
+	return true;
+}
+
 async function tryStylelintFix(
 	filePath: string,
 	cwd: string,
@@ -850,10 +901,70 @@ async function tryMarkdownlintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
+	pathCommand?: string,
 ): Promise<number> {
-	const cmd = await resolveToolCommandWithInstallFallback(cwd, "markdownlint");
+	const cmd =
+		pathCommand ??
+		(await resolveToolCommandWithInstallFallback(cwd, "markdownlint"));
 	if (!cmd) return 0;
 	if (writeHold) await writeHold.acquire();
+	if (pathCommand) {
+		const agreement = establishToolAgreement("markdownlint", cwd);
+		if (agreement.decision !== "decline" || !agreement.pathFallback) {
+			recordDegradationOnce({
+				kind: "autofix-agreement-unavailable",
+				subject: "node:markdownlint",
+				reason: "the project evidence changed before markdownlint could run",
+			});
+			return 0;
+		}
+	}
+	const discovery = findMarkdownlintConfigFiles(cwd);
+	// An unusable config name is a decline on both routes, never "no config"
+	// (#5891 r5); discovery recorded its reason.
+	if (discovery && "unusable" in discovery) return 0;
+	const selectedConfigs = discovery?.files;
+	if (pathCommand && !selectedConfigs) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: "the project config changed before markdownlint could run",
+		});
+		return 0;
+	}
+	// CLI2 loads both config families, so each effective file is admitted on
+	// its own; one family never hides the other's checks (#5891 r4).
+	for (const selectedConfig of selectedConfigs ?? []) {
+		const decline = markdownlintCli2DeclineReason(selectedConfig);
+		if (decline !== undefined) {
+			// Each decline cause names itself (F13): size cap, executable
+			// config, unparseable file, globs rule — not one shared reason.
+			recordDegradationOnce({
+				kind: "autofix-agreement-unavailable",
+				subject: "node:markdownlint",
+				reason: decline,
+			});
+			return 0;
+		}
+	}
+	// The run uses the base discovery checked, with or without a config there:
+	// CLI2's top-level options come from its cwd (#5891 r6).
+	const fixCwd = markdownlintConfigBase(cwd);
+	const targetArg = optionSafeTargetArg(fixCwd, filePath);
+	if (
+		// On POSIX a backslash is a filename character, which the target
+		// builder would turn into a separator and so name another file.
+		(path.sep === "/" && path.relative(fixCwd, filePath).includes("\\")) ||
+		!/^[A-Za-z0-9_./-]+$/.test(targetArg) ||
+		targetArg.split("/").includes("..")
+	) {
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: "the markdownlint target cannot be passed as a safe glob",
+		});
+		return 0;
+	}
 	// Shared config-args seam (#1247): the lint runner consumes the same
 	// builder, so the bare --fix here can never fall back to markdownlint's
 	// default all-rules-on config again (the whole-file CHANGELOG/AGENTS
@@ -867,11 +978,12 @@ async function tryMarkdownlintFix(
 		filePath,
 		cmd,
 		[
-			...markdownlintConfigArgs(cwd),
+			"--no-globs",
+			...(pathCommand ? [] : markdownlintConfigArgs(cwd)),
 			"--fix",
-			optionSafeTargetArg(cwd, filePath),
+			targetArg,
 		],
-		cwd,
+		fixCwd,
 	);
 }
 
@@ -1069,6 +1181,9 @@ export async function runAutofix(
 	const attemptedTools: string[] = [];
 	const changedFiles = new Set<string>();
 	const restorings: Promise<FixRunLoss>[] = [];
+	// #5851 r2: a writer refused by a mid-hold trust loss is an attempt, not a
+	// skip; the phase record carries a reason only when nothing was fixed.
+	let trustRefused = false;
 	const markTargetChanged = () => changedFiles.add(path.resolve(filePath));
 	let needsContentRefresh = false;
 
@@ -1153,231 +1268,278 @@ export async function runAutofix(
 	// edits back.
 	for (const toolName of preferredAutofixTools) {
 		attemptedTools.push(toolName);
-		const agreement = establishToolAgreement(toolName, cwd, {
-			named: autofixPolicy.named === true,
-		});
-		if (agreement.decision === "decline") {
-			const reason = agreement.reason;
-			dbg(`autofix: ${toolName} declined (${reason})`);
-			recordDegradationOnce({
-				kind: "autofix-agreement-unavailable",
-				subject: agreement.subject,
-				reason,
-			});
-			continue;
-		}
-
-		if (toolName === "ruff") {
-			const ruffResolution = ruffClient.isPythonFile(filePath)
-				? await ruffClient.resolveCommandForFile(filePath, cwd)
-				: undefined;
-			if (!ruffResolution || ruffResolution.command === null) {
-				dbg(`autofix: ruff unavailable for ${filePath}`);
-				continue;
-			}
-			if (writeHold) await writeHold.acquire();
-			const result = await ruffClient.fixFileAsync(
-				filePath,
-				cwd,
-				ruffResolution.command,
+		if (refuseUntrustedAutofix(toolName)) continue;
+		if (
+			PACKAGE_WIDE_AUTOFIX_TOOLS.has(toolName) &&
+			!getFlag("lens-package-wide-autofix", filePath)
+		) {
+			dbg(
+				`autofix: ${toolName} skipped (requires autofix.packageWide=true in .pi-lens.json)`,
 			);
-			if (result.success && result.fixed > 0) {
-				fixedCount += result.fixed;
-				autofixTools.push(`ruff:${result.fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: ruff fixed ${result.fixed} issue(s) in ${filePath}`);
-				needsContentRefresh = true;
-			}
 			continue;
 		}
-
-		if (toolName === "biome") {
-			const biomeReady = biomeClient.isSupportedFile(filePath)
-				? await biomeClient.ensureAvailable()
-				: false;
-			if (!biomeReady) {
-				dbg(`autofix: biome unavailable or unsupported for ${filePath}`);
+		const hold = trustGatedHold(toolName, writeHold);
+		try {
+			const agreement = establishToolAgreement(toolName, cwd, {
+				named: autofixPolicy.named === true,
+			});
+			if (
+				agreement.decision === "decline" &&
+				agreement.pathFallback &&
+				!/^[A-Za-z0-9_./-]+$/.test(optionSafeTargetArg(cwd, filePath))
+			) {
+				const refusal =
+					"the markdownlint target cannot be passed as a safe glob";
+				dbg(`autofix: ${toolName} declined (${refusal})`);
+				recordDegradationOnce({
+					kind: "autofix-agreement-unavailable",
+					subject: agreement.subject,
+					reason: refusal,
+				});
 				continue;
 			}
-			if (writeHold) await writeHold.acquire();
-			const result = await biomeClient.fixFileAsync(filePath, cwd);
-			if (result.success && result.fixed > 0) {
-				fixedCount += result.fixed;
-				autofixTools.push(`biome:${result.fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: biome fixed ${result.fixed} issue(s) in ${filePath}`);
-				needsContentRefresh = true;
+			const pathCommand =
+				agreement.decision === "decline" && agreement.pathFallback
+					? await resolveBoundPathToolCommand(toolName, cwd)
+					: null;
+			if (agreement.decision === "decline" && !pathCommand) {
+				const reason = agreement.pathFallback
+					? "the project config exists but no usable markdownlint command was found on PATH"
+					: agreement.reason;
+				dbg(`autofix: ${toolName} declined (${reason})`);
+				recordDegradationOnce({
+					kind: "autofix-agreement-unavailable",
+					subject: agreement.subject,
+					reason,
+				});
+				continue;
 			}
-			continue;
-		}
 
-		if (toolName === "eslint") {
-			const eslintFixed = await tryEslintFix(filePath, cwd, writeHold);
-			if (eslintFixed > 0) {
-				fixedCount += eslintFixed;
-				autofixTools.push(`eslint:${eslintFixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: eslint fixed ${eslintFixed} issue(s) in ${filePath}`);
-				needsContentRefresh = true;
-			}
-			continue;
-		}
-
-		if (toolName === "stylelint") {
-			const stylelintFixed = await tryStylelintFix(filePath, cwd, writeHold);
-			if (stylelintFixed > 0) {
-				fixedCount += stylelintFixed;
-				autofixTools.push(`stylelint:${stylelintFixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(
-					`autofix: stylelint fixed ${stylelintFixed} issue(s) in ${filePath}`,
+			if (toolName === "ruff") {
+				const ruffResolution = ruffClient.isPythonFile(filePath)
+					? await ruffClient.resolveCommandForFile(filePath, cwd)
+					: undefined;
+				if (!ruffResolution || ruffResolution.command === null) {
+					dbg(`autofix: ruff unavailable for ${filePath}`);
+					continue;
+				}
+				if (hold) await hold.acquire();
+				const result = await ruffClient.fixFileAsync(
+					filePath,
+					cwd,
+					ruffResolution.command,
 				);
-				needsContentRefresh = true;
+				if (result.success && result.fixed > 0) {
+					fixedCount += result.fixed;
+					autofixTools.push(`ruff:${result.fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: ruff fixed ${result.fixed} issue(s) in ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
 			}
-			continue;
-		}
 
-		if (toolName === "sqlfluff") {
-			const sqlfluffFixed = await trySqlfluffFix(filePath, cwd, writeHold);
-			if (sqlfluffFixed > 0) {
-				fixedCount += sqlfluffFixed;
-				autofixTools.push(`sqlfluff:${sqlfluffFixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: sqlfluff fixed ${sqlfluffFixed} issue(s) in ${filePath}`);
-				needsContentRefresh = true;
+			if (toolName === "biome") {
+				const biomeReady = biomeClient.isSupportedFile(filePath)
+					? await biomeClient.ensureAvailable()
+					: false;
+				if (!biomeReady) {
+					dbg(`autofix: biome unavailable or unsupported for ${filePath}`);
+					continue;
+				}
+				if (hold) await hold.acquire();
+				const result = await biomeClient.fixFileAsync(filePath, cwd);
+				if (result.success && result.fixed > 0) {
+					fixedCount += result.fixed;
+					autofixTools.push(`biome:${result.fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: biome fixed ${result.fixed} issue(s) in ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
 			}
-			continue;
-		}
 
-		if (toolName === "rubocop") {
-			const rubocopFixed = await tryRubocopFix(filePath, cwd, writeHold);
-			if (rubocopFixed > 0) {
-				fixedCount += rubocopFixed;
-				autofixTools.push(`rubocop:${rubocopFixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: rubocop fixed ${rubocopFixed} issue(s) in ${filePath}`);
-				needsContentRefresh = true;
+			if (toolName === "eslint") {
+				const eslintFixed = await tryEslintFix(filePath, cwd, hold);
+				if (eslintFixed > 0) {
+					fixedCount += eslintFixed;
+					autofixTools.push(`eslint:${eslintFixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: eslint fixed ${eslintFixed} issue(s) in ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
 			}
-			continue;
-		}
 
-		if (toolName === "ktlint") {
-			const ktlintFixed = await tryKtlintFix(filePath, cwd, writeHold);
-			if (ktlintFixed > 0) {
-				fixedCount += ktlintFixed;
-				autofixTools.push(`ktlint:${ktlintFixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: ktlint fixed ${ktlintFixed} issue(s) in ${filePath}`);
-				needsContentRefresh = true;
+			if (toolName === "stylelint") {
+				const stylelintFixed = await tryStylelintFix(filePath, cwd, hold);
+				if (stylelintFixed > 0) {
+					fixedCount += stylelintFixed;
+					autofixTools.push(`stylelint:${stylelintFixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(
+						`autofix: stylelint fixed ${stylelintFixed} issue(s) in ${filePath}`,
+					);
+					needsContentRefresh = true;
+				}
+				continue;
 			}
-			continue;
-		}
 
-		if (toolName === "rust-clippy") {
-			const clippy = await tryRustClippyFix(filePath, writeHold);
-			const clippyChangedFiles = clippy.changedFiles;
-			if (clippy.restoring) restorings.push(displayLoss(cwd, clippy.restoring));
-			if (clippyChangedFiles.length > 0) {
-				fixedCount += clippyChangedFiles.length;
-				autofixTools.push(`rust-clippy:${clippyChangedFiles.length}`);
-				fixedThisTurn.add(filePath);
-				for (const changedFile of clippyChangedFiles)
-					changedFiles.add(changedFile);
-				dbg(
-					`autofix: rust-clippy changed ${clippyChangedFiles.length} file(s) from ${filePath}`,
+			if (toolName === "sqlfluff") {
+				const sqlfluffFixed = await trySqlfluffFix(filePath, cwd, hold);
+				if (sqlfluffFixed > 0) {
+					fixedCount += sqlfluffFixed;
+					autofixTools.push(`sqlfluff:${sqlfluffFixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(
+						`autofix: sqlfluff fixed ${sqlfluffFixed} issue(s) in ${filePath}`,
+					);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "rubocop") {
+				const rubocopFixed = await tryRubocopFix(filePath, cwd, hold);
+				if (rubocopFixed > 0) {
+					fixedCount += rubocopFixed;
+					autofixTools.push(`rubocop:${rubocopFixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: rubocop fixed ${rubocopFixed} issue(s) in ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "ktlint") {
+				const ktlintFixed = await tryKtlintFix(filePath, cwd, hold);
+				if (ktlintFixed > 0) {
+					fixedCount += ktlintFixed;
+					autofixTools.push(`ktlint:${ktlintFixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: ktlint fixed ${ktlintFixed} issue(s) in ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "rust-clippy") {
+				const clippy = await tryRustClippyFix(filePath, hold);
+				const clippyChangedFiles = clippy.changedFiles;
+				if (clippy.restoring)
+					restorings.push(displayLoss(cwd, clippy.restoring));
+				if (clippyChangedFiles.length > 0) {
+					fixedCount += clippyChangedFiles.length;
+					autofixTools.push(`rust-clippy:${clippyChangedFiles.length}`);
+					fixedThisTurn.add(filePath);
+					for (const changedFile of clippyChangedFiles)
+						changedFiles.add(changedFile);
+					dbg(
+						`autofix: rust-clippy changed ${clippyChangedFiles.length} file(s) from ${filePath}`,
+					);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "dart-analyze") {
+				const dart = await tryDartFix(filePath, hold);
+				const dartChangedFiles = dart.changedFiles;
+				if (dart.restoring) restorings.push(displayLoss(cwd, dart.restoring));
+				if (dartChangedFiles.length > 0) {
+					fixedCount += dartChangedFiles.length;
+					autofixTools.push(`dart-analyze:${dartChangedFiles.length}`);
+					fixedThisTurn.add(filePath);
+					for (const changedFile of dartChangedFiles)
+						changedFiles.add(changedFile);
+					dbg(
+						`autofix: dart fix changed ${dartChangedFiles.length} file(s) from ${filePath}`,
+					);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "golangci-lint") {
+				const fixed = await tryGolangciLintFix(filePath, cwd, hold);
+				if (fixed > 0) {
+					fixedCount += fixed;
+					autofixTools.push(`golangci-lint:${fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: golangci-lint fixed ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "detekt") {
+				const fixed = await tryDetektFix(filePath, cwd, hold);
+				if (fixed > 0) {
+					fixedCount += fixed;
+					autofixTools.push(`detekt:${fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: detekt --auto-correct fixed ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "ktfmt") {
+				const fixed = await tryKtfmtFix(filePath, cwd, hold);
+				if (fixed > 0) {
+					fixedCount += fixed;
+					autofixTools.push(`ktfmt:${fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: ktfmt formatted ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
+			}
+
+			if (toolName === "markdownlint") {
+				const fixed = await tryMarkdownlintFix(
+					filePath,
+					cwd,
+					hold,
+					pathCommand ?? undefined,
 				);
-				needsContentRefresh = true;
+				if (fixed > 0) {
+					fixedCount += fixed;
+					autofixTools.push(`markdownlint:${fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: markdownlint --fix fixed ${filePath}`);
+					needsContentRefresh = true;
+				}
+				continue;
 			}
-			continue;
-		}
 
-		if (toolName === "dart-analyze") {
-			const dart = await tryDartFix(filePath, writeHold);
-			const dartChangedFiles = dart.changedFiles;
-			if (dart.restoring) restorings.push(displayLoss(cwd, dart.restoring));
-			if (dartChangedFiles.length > 0) {
-				fixedCount += dartChangedFiles.length;
-				autofixTools.push(`dart-analyze:${dartChangedFiles.length}`);
-				fixedThisTurn.add(filePath);
-				for (const changedFile of dartChangedFiles)
-					changedFiles.add(changedFile);
-				dbg(
-					`autofix: dart fix changed ${dartChangedFiles.length} file(s) from ${filePath}`,
-				);
-				needsContentRefresh = true;
+			if (toolName === "oxlint") {
+				const fixed = await tryOxlintFix(filePath, cwd, hold);
+				if (fixed > 0) {
+					fixedCount += fixed;
+					autofixTools.push(`oxlint:${fixed}`);
+					fixedThisTurn.add(filePath);
+					markTargetChanged();
+					dbg(`autofix: oxlint --fix fixed ${filePath}`);
+					needsContentRefresh = true;
+				}
 			}
-			continue;
-		}
-
-		if (toolName === "golangci-lint") {
-			const fixed = await tryGolangciLintFix(filePath, cwd, writeHold);
-			if (fixed > 0) {
-				fixedCount += fixed;
-				autofixTools.push(`golangci-lint:${fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: golangci-lint fixed ${filePath}`);
-				needsContentRefresh = true;
-			}
-			continue;
-		}
-
-		if (toolName === "detekt") {
-			const fixed = await tryDetektFix(filePath, cwd, writeHold);
-			if (fixed > 0) {
-				fixedCount += fixed;
-				autofixTools.push(`detekt:${fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: detekt --auto-correct fixed ${filePath}`);
-				needsContentRefresh = true;
-			}
-			continue;
-		}
-
-		if (toolName === "ktfmt") {
-			const fixed = await tryKtfmtFix(filePath, cwd, writeHold);
-			if (fixed > 0) {
-				fixedCount += fixed;
-				autofixTools.push(`ktfmt:${fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: ktfmt formatted ${filePath}`);
-				needsContentRefresh = true;
-			}
-			continue;
-		}
-
-		if (toolName === "markdownlint") {
-			const fixed = await tryMarkdownlintFix(filePath, cwd, writeHold);
-			if (fixed > 0) {
-				fixedCount += fixed;
-				autofixTools.push(`markdownlint:${fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: markdownlint --fix fixed ${filePath}`);
-				needsContentRefresh = true;
-			}
-			continue;
-		}
-
-		if (toolName === "oxlint") {
-			const fixed = await tryOxlintFix(filePath, cwd, writeHold);
-			if (fixed > 0) {
-				fixedCount += fixed;
-				autofixTools.push(`oxlint:${fixed}`);
-				fixedThisTurn.add(filePath);
-				markTargetChanged();
-				dbg(`autofix: oxlint --fix fixed ${filePath}`);
-				needsContentRefresh = true;
-			}
+		} catch (err) {
+			// none: refuseUntrustedAutofix already recorded autofix-agreement-unavailable before throwing AutofixTrustRefused
+			if (!(err instanceof AutofixTrustRefused)) throw err;
+			trustRefused = true;
+			dbg(`autofix: ${toolName} declined (project trust changed)`);
 		}
 	}
 
@@ -1393,6 +1555,9 @@ export async function runAutofix(
 		attemptedTools,
 		changedFiles: [...changedFiles],
 		needsContentRefresh,
+		...(trustRefused && fixedCount === 0
+			? { skipReason: "trust_refused" as const }
+			: {}),
 		restoring:
 			restorings.length > 0
 				? Promise.all(restorings).then((losses) => ({
@@ -2980,7 +3145,15 @@ async function analysePipeline(
 	if (fixedCount > 0) {
 		const detail =
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
-		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`;
+		const targetKey = normalizeMapKey(filePath);
+		const otherFixed = autofixChangedFiles.flatMap((f) =>
+			normalizeMapKey(f) !== targetKey ? [toRunnerDisplayPath(cwd, f)] : [],
+		);
+		const sideEffect =
+			otherFixed.length > 0
+				? ` — also modified: ${boundModifiedFiles(otherFixed).join(", ")}`
+				: "";
+		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`;
 	}
 	if (formatFailures.length > 0) {
 		const details = formatFailures.slice(0, 3).join("; ");

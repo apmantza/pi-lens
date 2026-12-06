@@ -346,7 +346,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// a derived answer.
 		// 22 -> 17 (#5595 r2): the flight's seven `noteDecision(cache, ...)` calls
 		// go through one `note`, and its two command writes ride the verdict.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 17,
+		// 17 -> 23 (#5891 r7): the same entry records the PATH binary its flight
+		// probed (`probedPath`) and resets itself when PATH names another; the
+		// cwd-keyed memo that held this outside the checker is gone.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 23,
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
@@ -797,7 +800,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// before a command and are clean after it, another
 		// `Array.prototype.filter` call.
 		"clients/opaque-mutation-scan.ts": 2,
-		"clients/opengrep-client.ts": 2,
+		// 2 -> 5 (#5906): the partial-coverage path set gains two more
+		// `Array.prototype.filter` calls (the covered-path exclusion and the
+		// pathless-warning split), not a delivery filter.
+		"clients/opengrep-client.ts": 5,
 		// 1 (#5009): the venv interpreter candidates are filtered to directories
 		// and symlinks BEFORE the cap, an `Array.prototype.filter` call, not a
 		// delivery filter.
@@ -1221,7 +1227,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 20 -> 24 (#5410 r2): the biome presence rung joins the managed `.bin`
 		// directory and its `biome.cmd`/`biome` candidates (`path.join` x4), the
 		// same path-operation sense as the joins BiomeClient dropped.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 24,
+		// 24 -> 26 (#5891 r7): the bound PATH rung's `{ path, rung }` value and
+		// the entry's PATH-change check read `.path` of the same VenvResolution.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 26,
 		// 7 -> 3 (#4689 item 6): `findValeConfig` delegates to
 		// `findLocalToolConfig`, dropping its hand-rolled `path` loop.
 		"clients/dispatch/runners/vale.ts": 3,
@@ -1468,7 +1476,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
 		"clients/opaque-mutation-scan.ts": 12,
-		"clients/opengrep-client.ts": 6,
+		// 6 -> 8 (#5906): the report-reading code's own path fields and the
+		// canonical-key helper's `path.isAbsolute`, not the path-key
+		// namespace. Round 1 held 17; the warned-path entry now carries one
+		// `paths` list (its `path` plus each `spans[].file`), so the lone
+		// `path` reads are gone.
+		"clients/opengrep-client.ts": 8,
 		"clients/opengrep-config.ts": 3,
 		// New (#4765): the cached pack path and the CLI id-prefix strip.
 		"clients/opengrep-rule-pack.ts": 3,
@@ -1525,7 +1538,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// through `normalizeMapKey`, two more.
 		// 22 -> 23 (#5258): the unconfirmed line names an unknown-kind file by
 		// its extension, a filesystem path operation.
-		"clients/pipeline.ts": 23,
+		// 24 -> 26 (#5891 r4): the markdownlint target guard reads `path.sep`
+		// and `path.relative` to refuse a POSIX backslash, path operations.
+		// 26 -> 25 (#5891 r6): the markdownlint run takes its cwd from
+		// `markdownlintConfigBase`, so the `path.dirname` of the config is gone.
+		"clients/pipeline.ts": 25,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
 		"clients/probe-home-state.ts": 12,
 		"clients/project-changes.ts": 5,
@@ -1699,7 +1716,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a path operation).
 		"clients/tool-agreement.ts": 10,
 		// New in #5408: the config-presence seam's path joins and walks.
-		"clients/tool-config-presence.ts": 10,
+		// 12 -> 13 (#5891 r4): the rules parser is chosen by `path.extname`.
+		"clients/tool-config-presence.ts": 13,
 		// 13 -> 12 (#4689 item 6): the file is resolved by `realpathOrResolve`.
 		// 12 -> 10 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/tool-cwd.ts": 10,
@@ -2026,7 +2044,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/utils/ignore-anchor.ts": 1,
 		// 7 -> 5 (#5410): the rubocop bundler form and its install-fallback pair
 		// left the file.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 4,
+		"clients/dispatch/runners/utils/runner-helpers.ts": 6,
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.

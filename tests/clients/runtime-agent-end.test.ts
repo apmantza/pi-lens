@@ -1,5 +1,25 @@
 import * as fs from "node:fs";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+
+beforeEach(() => {
+	setProjectTrustState("trusted");
+});
+
+afterEach(() => {
+	resetProjectTrust();
+});
 import * as path from "node:path";
 import type { ActionableWarningsReport } from "../../clients/actionable-warnings.js";
 import { CacheManager } from "../../clients/cache-manager.js";

@@ -22,7 +22,11 @@ import {
 	forEachCooperatively,
 	yieldIfOverBudget,
 } from "./cooperative-budget.js";
-import { nonNegativeIntEnv, toPositiveFinite } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	toPositiveFinite,
+} from "./env-utils.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import { isTestFileName } from "./file-role.js";
 import { resolveLanguageScope } from "./language-registry.js";
@@ -2013,7 +2017,6 @@ export function recordPersistedWordIndexWireBytes(
 // 0 and anything non-numeric or negative mean "use the default": a backstop
 // that fires immediately is the memo switched off, which is not what 0 asks.
 const DEFAULT_WORD_INDEX_MEMO_BACKSTOP_MS = 10 * 60_000;
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 function wordIndexMemoBackstopMs(): number {
 	const backstopMs = toPositiveFinite(

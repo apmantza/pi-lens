@@ -23,11 +23,27 @@
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-	getDegradationSummary,
-	resetDegradationLedger,
-} from "../../../clients/degradation-ledger.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+
+// The degradation ledger's state is module state, not a process singleton, so
+// after a case calls `vi.resetModules()` the statically imported copy is a
+// stale sibling of the one the next `startClient()` writes to: its
+// `unsupportedGroup()` read `undefined` while the record sat in the fresh
+// copy. Every reader and resetter below resolves the ledger through the live
+// registry — the same module instance the client under test imported — so the
+// reset cannot split the writer from the reader.
+function degradationLedger(): Promise<
+	typeof import("../../../clients/degradation-ledger.js")
+> {
+	return import("../../../clients/degradation-ledger.js");
+}
+
+async function unsupportedGroup() {
+	const { getDegradationSummary } = await degradationLedger();
+	return getDegradationSummary().find(
+		(group) => group.kind === "lsp-liveness-probe-unsupported",
+	);
+}
 
 type Client = Awaited<
 	ReturnType<typeof import("../../../clients/lsp/client.js").createLSPClient>
@@ -46,16 +62,11 @@ async function startClient(env: NodeJS.ProcessEnv = {}): Promise<Client> {
 	});
 }
 
-function unsupportedGroup() {
-	return getDegradationSummary().find(
-		(group) => group.kind === "lsp-liveness-probe-unsupported",
-	);
-}
-
 describe("liveness probe — capability gated (#1969)", () => {
 	let client: Client | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
+		const { resetDegradationLedger } = await degradationLedger();
 		resetDegradationLedger();
 	});
 
@@ -68,6 +79,7 @@ describe("liveness probe — capability gated (#1969)", () => {
 			}
 			client = undefined;
 		}
+		const { resetDegradationLedger } = await degradationLedger();
 		resetDegradationLedger();
 	});
 
@@ -91,7 +103,7 @@ describe("liveness probe — capability gated (#1969)", () => {
 
 		// The weaker verdict is recorded rather than passed off as the strong
 		// one. Deleting that ledger write reds this.
-		const group = unsupportedGroup();
+		const group = await unsupportedGroup();
 		expect(group?.count).toBe(1);
 		expect(group?.latestReasons.at(-1)?.subject).toBe("fake");
 	}, 15_000);
@@ -108,7 +120,7 @@ describe("liveness probe — capability gated (#1969)", () => {
 			"workspace/symbol",
 		);
 		expect(alive).toBe(true);
-		expect(unsupportedGroup()).toBeUndefined();
+		expect(await unsupportedGroup()).toBeUndefined();
 	}, 15_000);
 
 	// #1969 review F3: rung 2's own mutation guard. Without this the rung was
@@ -135,7 +147,7 @@ describe("liveness probe — capability gated (#1969)", () => {
 		// falls through to hover, which this catches.
 		expect(methods).not.toContain("textDocument/hover");
 		expect(alive).toBe(true);
-		expect(unsupportedGroup()).toBeUndefined();
+		expect(await unsupportedGroup()).toBeUndefined();
 	}, 15_000);
 
 	// The ast-grep rung: no symbol provider of either kind, but hoverProvider
@@ -162,6 +174,41 @@ describe("liveness probe — capability gated (#1969)", () => {
 		expect(methods).toContain("textDocument/hover");
 		expect(methods).not.toContain("workspace/symbol");
 		expect(alive).toBe(true);
-		expect(unsupportedGroup()).toBeUndefined();
+		expect(await unsupportedGroup()).toBeUndefined();
+	}, 15_000);
+
+	// Recurrence: #4907 rounds 2-3. `PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS` is the
+	// ping's default wait and `createLSPClient` its only exported caller. A
+	// reader without the ceiling arms 2592000000, which Node fires after 1 ms,
+	// so every ping read a live server as dead.
+	it("a thirty-day ping wait with no argument is armed at the timer ceiling", async () => {
+		const saved = process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS;
+		process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS = "2592000000";
+		try {
+			vi.resetModules();
+			client = await startClient();
+			const real = globalThis.setTimeout;
+			const delays: number[] = [];
+			const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: () => void,
+				ms?: number,
+			) => {
+				delays.push(Number(ms));
+				return real(handler, ms);
+			}) as unknown as typeof setTimeout);
+			let alive: boolean | undefined;
+			try {
+				alive = await client.pingLiveness?.();
+			} finally {
+				spy.mockRestore();
+			}
+			expect(alive).toBe(true);
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		} finally {
+			if (saved === undefined)
+				delete process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS;
+			else process.env.PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS = saved;
+		}
 	}, 15_000);
 });

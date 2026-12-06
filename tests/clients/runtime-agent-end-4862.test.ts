@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
@@ -56,6 +60,7 @@ describe("deferred autofix scope (#4862)", () => {
 	let runtime: RuntimeCoordinator;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		const fixture = setupTestEnvironment("pi-lens-agent-end-4862-");
 		// Match formatters-format-file.test.ts: macOS /var may alias /private/var.
 		env = { ...fixture, tmpDir: fs.realpathSync(fixture.tmpDir) };
@@ -69,6 +74,7 @@ describe("deferred autofix scope (#4862)", () => {
 	});
 
 	afterEach(async () => {
+		resetProjectTrust();
 		await flushLatencyLog();
 		resetSessionScopedState(env.tmpDir);
 		resetDegradationLedger();
@@ -85,7 +91,8 @@ describe("deferred autofix scope (#4862)", () => {
 	function drain(biomeClient: BiomeClient) {
 		return handleAgentEnd({
 			ctxCwd: env.tmpDir,
-			getFlag: (name) => name === "no-lsp",
+			getFlag: (name) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify: vi.fn(),
 			dbg: () => {},
 			runtime,

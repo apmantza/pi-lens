@@ -48,6 +48,7 @@ const DECLARED_FLAGS = [
 	"no-autoformat",
 	"immediate-format",
 	"no-autofix",
+	"lens-package-wide-autofix",
 	"no-tests",
 	"no-delta",
 	"lens-guard",

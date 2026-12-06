@@ -41,6 +41,12 @@ vi.mock("../../clients/extension-log.js", async (importOriginal) => {
 
 const tmpDirs: string[] = [];
 const setConfigPath = useConfigPath();
+
+/** Flags whose consent is the project's own: no global config tier (#5851). */
+const PROJECT_ONLY_FLAGS = ["lens-package-wide-autofix"];
+const GLOBAL_TIER_FLAGS = LENS_FLAGS.filter(
+	(spec) => !PROJECT_ONLY_FLAGS.includes(spec.name),
+);
 let previousAgentDir: string | undefined;
 let previousHome: string | undefined;
 let previousUserProfile: string | undefined;
@@ -1248,13 +1254,27 @@ describe("global pi-lens config", () => {
 	// over EVERY entry rather than a hand-picked subset. A new flag with no
 	// config wiring fails here the moment it lands.
 	describe("flag registry coverage (#166)", () => {
-		it.each(LENS_FLAGS.map((spec) => [spec.name, spec] as const))(
+		it.each(GLOBAL_TIER_FLAGS.map((spec) => [spec.name, spec] as const))(
 			"%s is settable from config.json and reports source=global",
 			(_name, spec) => {
 				const config = configFor(spec.configKey, enablingConfigValue(spec));
 				expect(resolvePiLensFlagWithSource(spec.name, false, config)).toEqual({
 					value: true,
 					source: "global",
+				});
+			},
+		);
+
+		// #5851 (#5891 r4, CodeRabbit AKWZV): package-wide autofix consent is the
+		// project's own, so a global config.json value must not decide it.
+		it.each(PROJECT_ONLY_FLAGS)(
+			"%s ignores config.json and keeps its default",
+			(name) => {
+				const spec = LENS_FLAGS.find((flag) => flag.name === name)!;
+				const config = configFor(spec.configKey, enablingConfigValue(spec));
+				expect(resolvePiLensFlagWithSource(name, false, config)).toEqual({
+					value: spec.default,
+					source: "default",
 				});
 			},
 		);
@@ -1350,7 +1370,7 @@ describe("global pi-lens config", () => {
 				expect(
 					resolvePiLensFlag(spec.name, false, config),
 					`flag: ${spec.name}`,
-				).toBe(true);
+				).toBe(!PROJECT_ONLY_FLAGS.includes(spec.name));
 			}
 		});
 
@@ -1455,6 +1475,7 @@ describe("global pi-lens config", () => {
 			expect(projectScoped).toEqual([
 				"no-autoformat",
 				"no-autofix",
+				"lens-package-wide-autofix",
 				"lens-actionable-warning-autofix",
 				"no-knip",
 				"no-jscpd",

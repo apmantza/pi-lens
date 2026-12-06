@@ -15,6 +15,10 @@ import * as path from "node:path";
 // pi host adapter hands the same export to pi-lens' writers (index.ts).
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import type { CacheManager } from "../../clients/cache-manager.js";
 import { FormatService } from "../../clients/format-service.js";
@@ -360,6 +364,7 @@ const ev = (toolName: string, filePath: string, id: string) => ({
 
 describe("formal/dispatch-pipeline replays", () => {
 	beforeEach(async () => {
+		setProjectTrustState("trusted");
 		clearWidgetState();
 		await installLspServiceDouble({
 			resyncGitChangedFiles: vi.fn().mockResolvedValue(undefined),
@@ -370,6 +375,10 @@ describe("formal/dispatch-pipeline replays", () => {
 			getAllDiagnostics: async () => new Map(),
 		});
 		vi.mocked(dispatchLintWithResult).mockReset();
+	});
+
+	afterEach(() => {
+		resetProjectTrust();
 	});
 
 	// ── #3507: the inline-blocker record (InlineParallel) ──────────────────────

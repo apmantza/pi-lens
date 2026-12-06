@@ -48,6 +48,9 @@ import { getAmbientAbortSignal } from "./safe-spawn.js";
 import { recordMutationOutcome } from "./mutation-bridge.js";
 import { noteCascadeWrite } from "./cascade-format.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import { normalizeMapKey } from "./path-utils.js";
+import { boundModifiedFiles } from "./post-autofix-notice.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
 	type LineageHandle,
@@ -509,6 +512,36 @@ export async function handleAgentEnd({
 		kind: "autofix";
 	}> = [];
 	const deferredAutofixChanged = new Set<string>();
+	/**
+	 * The drain's one notice seam (#3915, #5891 r4). A notice that throws (the
+	 * renderer, the advisory queue, or the host `notify`) leaves one record per
+	 * notice and drained file and never reaches the drain's failure path: a finished fix
+	 * keeps its write records and is never requeued as `autofix-failed`.
+	 */
+	const deliverDrainNotice = (
+		filePath: string,
+		what: "loss" | "sibling-change",
+		level: "info" | "warning",
+		render: () => string | undefined,
+	): void => {
+		try {
+			// Keep the captured session: a late advisory must not reach the
+			// session that replaced this drain.
+			const text = render();
+			if (text === undefined) return;
+			queueAgentAdvisory(text, advisoryScope ?? session);
+			notify(`pi-lens: ${text}`, level);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			recordDegradationOnce({
+				kind: "fix-run-loss-notice-failed",
+				// One record per notice and file: a failed sibling notice must
+				// not dedupe away the same file's later loss notice (#5891 r5).
+				subject: `${what}:${filePath}`,
+				reason: `the deferred autofix ${what} notice failed: ${message}`,
+			});
+		}
+	};
 	// A formatter that outlives the hook budget owns a later disk write. The
 	// terminal format event waits for these contained continuations, so a
 	// listener never treats pre-late-write bytes as settled (#4213).
@@ -673,6 +706,20 @@ export async function handleAgentEnd({
 					dbg,
 				});
 			}
+			// After the write records, and contained: the notice never decides
+			// whether a finished fix counts as failed.
+			deliverDrainNotice(filePath, "sibling-change", "info", () => {
+				const baseCwd = ctxCwd ?? runtime.projectRoot;
+				const targetKey = normalizeMapKey(filePath);
+				const otherFixed = result.changedFiles.flatMap((changed) =>
+					normalizeMapKey(changed) !== targetKey
+						? [toRunnerDisplayPath(baseCwd, changed)]
+						: [],
+				);
+				if (otherFixed.length === 0) return undefined;
+				const toolList = tools.length > 0 ? tools.join(", ") : "autofix";
+				return `Deferred autofix (${toolList}) for ${toRunnerDisplayPath(baseCwd, filePath)} also modified: ${boundModifiedFiles(otherFixed).join(", ")}. Re-read before editing.`;
+			});
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			summary.failed.push({ filePath, errors: [message] });
@@ -697,22 +744,11 @@ export async function handleAgentEnd({
 			await bounded(
 				restoring.then((loss) => {
 					if (loss.lost.length > 0 || loss.possiblyLost.length > 0) {
-						try {
-							// Keep the captured session: a late advisory must not reach
-							// the session that replaced this drain.
-							const text = renderFixRunLoss(loss);
-							queueAgentAdvisory(text, advisoryScope ?? session);
-							notify(`pi-lens: ${text}`, "warning");
-						} catch (err) {
-							// #3915: `bounded()` boxes this rejection and swallows it once
-							// its deadline fired, so the loss notice failure is recorded.
-							const message = err instanceof Error ? err.message : String(err);
-							recordDegradationOnce({
-								kind: "fix-run-loss-notice-failed",
-								subject: filePath,
-								reason: `the deferred autofix loss notice failed: ${message}`,
-							});
-						}
+						// #3915: `bounded()` boxes a rejection and swallows it once its
+						// deadline fired, so the seam records the notice failure.
+						deliverDrainNotice(filePath, "loss", "warning", () =>
+							renderFixRunLoss(loss),
+						);
 					}
 				}),
 				{

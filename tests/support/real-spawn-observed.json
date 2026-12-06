@@ -118,6 +118,13 @@
       "spawnSync:ast-grep via tests/clients/dispatch/runners/ast-grep-rule-tests.test.ts:207"
     ]
   },
+  "clients/dispatch/runners/bound-path-windows-shim.test.ts": {
+    "reason": "the subject is the Windows shell itself: the .cmd shim must bind (probe) and execute (write) the exact same command, and the kernel's cmd.exe shim invocation — plus the powershell route cmd.exe reaches node through — is the only evidence of how Windows parses the shim's argument line; a mocked child_process would compare the resolver with itself. Windows-only cells (describe.runIf(win32)); evidence: Windows CI job 145671667671 (run 47519253249), #5891 F11.",
+    "routes": [
+      "spawn:cmd.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103",
+      "spawn:powershell.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103"
+    ]
+  },
   "clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts": {
     "reason": "starts real `yamllint`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts:258), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

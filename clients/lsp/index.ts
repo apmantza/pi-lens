@@ -53,7 +53,7 @@ import { sampleProcessTreeCpuPercent } from "../resource-sampler.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 import { bounded, untilAborted, withDeadline } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
-import { nonNegativeIntEnv } from "../env-utils.js";
+import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { abortDeferredLspWork } from "../deferred-lsp-work.js";
@@ -335,8 +335,10 @@ const NOTIFY_BACKPRESSURE_BROKEN_AFTER = 3;
 // getClientForFile as maxWaitMs 0, its no-timeout branch, so a server that never
 // initializes would block the navigation call without a bound. runtime-tool-call.ts
 // reads the same knob with the same `|| 1500`.
-export const NAV_CLIENT_WAIT_TIMEOUT_MS =
-	nonNegativeIntEnv("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", 1500) || 1500;
+export const NAV_CLIENT_WAIT_TIMEOUT_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_NAV_CLIENT_WAIT_MS", 1500) || 1500,
+	MAX_TIMER_DELAY_MS,
+);
 /**
  * #4532 gap 9: the touch debounce's ONLY remaining job is to switch the skip
  * off (`0` disables it). It no longer bounds how long an entry stays useful,
@@ -369,12 +371,16 @@ const SCOPED_DEPENDENCY_TOUCH_MAX = 32;
 // the budget as already expired and settles without ever really attempting
 // the notify — a negative override would silently disable rename propagation
 // instead of merely shortening its budget.
-const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
-	50,
-	Number.parseInt(
-		process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
-		10,
-	) || 1500,
+// #4907: capped at the timer ceiling, which Node arms any longer delay as 1 ms.
+const RENAME_NOTIFY_TIMEOUT_MS = Math.min(
+	MAX_TIMER_DELAY_MS,
+	Math.max(
+		50,
+		Number.parseInt(
+			process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
+			10,
+		) || 1500,
+	),
 );
 
 // #1621: bound a single rename-propagation notify call and classify how it
@@ -452,7 +458,9 @@ function warmupTimeoutMs(): number {
 		process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS ?? "",
 		10,
 	);
-	return Number.isFinite(raw) && raw > 0 ? raw : 20_000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 20_000;
 }
 
 // #744: short pause between the first warm-up round trip and the single retry
@@ -467,7 +475,9 @@ function warmupRetryBackoffMs(): number {
 		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS ?? "",
 		10,
 	);
-	return Number.isFinite(raw) && raw >= 0 ? raw : 500;
+	return Number.isFinite(raw) && raw >= 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 500;
 }
 
 /**
@@ -481,7 +491,7 @@ function readEnvDiagnosticsWaitMs(): number | undefined {
 	if (raw === undefined) return undefined;
 	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-	return parsed;
+	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
 
 /**
@@ -497,7 +507,7 @@ function readTsserverSyncGraceMs(): number {
 	if (raw === undefined) return 300;
 	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed < 0) return 300;
-	return parsed;
+	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
@@ -505,15 +515,15 @@ export const DIAGNOSTICS_SEMANTIC_SETTLE_THRESHOLD_MS = nonNegativeIntEnv(
 	"PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_THRESHOLD_MS",
 	250,
 );
-export const DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS = nonNegativeIntEnv(
-	"PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS",
-	400,
+export const DIAGNOSTICS_SEMANTIC_SETTLE_WAIT_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_DIAGNOSTICS_SEMANTIC_SETTLE_MS", 400),
+	MAX_TIMER_DELAY_MS,
 );
 // Once the fastest client has diagnostics, remaining clients get this window before
 // we proceed with whatever results are ready. 0 disables early-unblock.
-export const EARLY_UNBLOCK_GRACE_MS = nonNegativeIntEnv(
-	"PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS",
-	400,
+export const EARLY_UNBLOCK_GRACE_MS = Math.min(
+	nonNegativeIntEnv("PI_LENS_LSP_EARLY_UNBLOCK_GRACE_MS", 400),
+	MAX_TIMER_DELAY_MS,
 );
 
 type OutstandingAuxNotifyWrite = {
@@ -1092,7 +1102,9 @@ const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set([
 // "no fresh diagnostics" instead of hanging the edit, for ALL callers.
 function notifyWriteBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 2000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 2000;
 }
 
 // #2239: the SAME effective per-server wait floor `getClientForFile` uses to
@@ -1136,7 +1148,9 @@ const NOTIFY_WEDGED_CAP_MS = 60_000;
 
 function notifyWedgedCapMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : NOTIFY_WEDGED_CAP_MS;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: NOTIFY_WEDGED_CAP_MS;
 }
 
 // #2358: how long the CPU-liveness discriminator watches the server between
@@ -1183,7 +1197,9 @@ export type NotifyStallDemotionReason =
 // yet bounded so a hung server still falls back to the per-file path.
 function workspacePullBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PULL_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 30_000;
 }
 
 // Hard cap on the workspace-diagnostics walk. Even though this is an explicit,
@@ -6116,12 +6132,18 @@ export class LSPService {
 					// (push already answered, sync unavailable/failed, push won while
 					// in flight) so the race is then decided by the push wait's own
 					// budget — exactly today's behavior.
+					// Cleared once the race settles: when the push wins inside the
+					// grace, the timer would otherwise hold this closure (and the
+					// clients it reads) for the whole grace, up to 24.8 days at the
+					// ceiling (#4907). The racer then never resumes, which is what it
+					// would have decided anyway (push already answered).
+					let graceTimer: ReturnType<typeof setTimeout> | undefined;
 					const syncRacer = (async (): Promise<
 						import("./client.js").LSPDiagnostic[]
 					> => {
 						await new Promise<void>((resolve) => {
-							const timer = setTimeout(resolve, graceMs);
-							timer.unref?.();
+							graceTimer = setTimeout(resolve, graceMs);
+							graceTimer.unref?.();
 						});
 						// Push already answered (settled, or published diagnostics that
 						// its wait is about to settle on) — nothing to confirm, no sync
@@ -6151,12 +6173,16 @@ export class LSPService {
 							return new Promise<never>(() => {});
 						}
 					})();
-					const raceOutcome = await Promise.race([
-						pushWait.then((): undefined => undefined),
-						syncRacer,
-					]);
-					if (raceOutcome !== undefined) {
-						tsserverSyncConfirmed = raceOutcome;
+					try {
+						const raceOutcome = await Promise.race([
+							pushWait.then((): undefined => undefined),
+							syncRacer,
+						]);
+						if (raceOutcome !== undefined) {
+							tsserverSyncConfirmed = raceOutcome;
+						}
+					} finally {
+						clearTimeout(graceTimer);
 					}
 				} else {
 					await pushWait;
@@ -9487,7 +9513,9 @@ export class LSPService {
 		// returns to the loop (and its abort check). Env-tunable.
 		const perFileMs = (() => {
 			const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PER_FILE_MS);
-			return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+			return Number.isFinite(raw) && raw > 0
+				? Math.min(raw, MAX_TIMER_DELAY_MS)
+				: 15_000;
 		})();
 		const results: LSPWorkspaceDiagnosticResult[] = [];
 		let completed = 0;

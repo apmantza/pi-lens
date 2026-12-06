@@ -52,7 +52,11 @@ import { hashContentBytes } from "../content-stamp.js";
 import { bounded } from "../deadline-utils.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
-import { isTestMode, nonNegativeIntEnv } from "../env-utils.js";
+import {
+	isTestMode,
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+} from "../env-utils.js";
 import {
 	pmBinary,
 	resolveNodePackageManager,
@@ -121,7 +125,10 @@ export function maxPerSession(): number {
 }
 
 export function refreshTimeoutMs(): number {
-	return nonNegativeIntEnv("PI_LENS_INSTALL_TIMEOUT_MS", DEFAULT_TIMEOUT_MS);
+	return Math.min(
+		nonNegativeIntEnv("PI_LENS_INSTALL_TIMEOUT_MS", DEFAULT_TIMEOUT_MS),
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // --- Persisted state ---

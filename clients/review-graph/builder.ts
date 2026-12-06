@@ -23,7 +23,10 @@ import type {
 import type { DispatchContext } from "../dispatch/types.js";
 import {
 	lazyEnvNumber,
+	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
+	positiveIntEnv,
+	timerDelay,
 	toPositiveFinite,
 } from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
@@ -305,13 +308,11 @@ function workspaceCacheEpoch(key: string): number {
 }
 
 function reviewGraphIdleEvictMs(): number {
-	const value = Number.parseInt(
-		process.env.PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS",
+		REVIEW_GRAPH_IDLE_EVICT_MS_DEFAULT,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(value) && value > 0
-		? value
-		: REVIEW_GRAPH_IDLE_EVICT_MS_DEFAULT;
 }
 
 function clearWorkspaceGraphTimer(entry: {
@@ -3076,7 +3077,9 @@ function persistGraph(
 		writePending(key);
 		return persistReason;
 	}
-	const timer = setTimeout(() => writePending(key), debounce);
+	// #4907: the debounce is an env knob, and Node arms a delay above the
+	// ceiling as 1 ms.
+	const timer = setTimeout(() => writePending(key), timerDelay(debounce));
 	// Don't keep the event loop alive solely for a cache write.
 	if (typeof timer.unref === "function") timer.unref();
 	_persistTimers.set(key, timer);

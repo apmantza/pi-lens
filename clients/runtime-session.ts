@@ -7,7 +7,7 @@ import { rotateMessageEndAttribution } from "./message-end-attribution.js";
 import type { CacheManager } from "./cache-manager.js";
 import { createDeadline, yieldIfOverBudget } from "./cooperative-budget.js";
 import { bounded, withBudget } from "./deadline-utils.js";
-import { nonNegativeIntEnv } from "./env-utils.js";
+import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
 import type { DeadCodeResult } from "./dead-code-client.js";
 import { deadCodeIssueCount } from "./dead-code-client.js";
 import { logDeadCodeScan } from "./dead-code-logger.js";
@@ -1159,9 +1159,12 @@ export function scheduleManagedToolRefresh(
 	dbg: SessionStartDeps["dbg"],
 	rulePack: boolean,
 ): void {
-	const delayMs = nonNegativeIntEnv(
-		"PI_LENS_TOOL_REFRESH_DELAY_MS",
-		MANAGED_TOOL_REFRESH_DELAY_MS,
+	const delayMs = Math.min(
+		nonNegativeIntEnv(
+			"PI_LENS_TOOL_REFRESH_DELAY_MS",
+			MANAGED_TOOL_REFRESH_DELAY_MS,
+		),
+		MAX_TIMER_DELAY_MS,
 	);
 	const timer = setTimeout(
 		() => {
@@ -2638,7 +2641,11 @@ export async function handleSessionStart(
 		!processGlobals.__piLensWarmupScheduled
 	) {
 		processGlobals.__piLensWarmupScheduled = true;
-		const warmupDelayMs = nonNegativeIntEnv("PI_LENS_WARMUP_DELAY_MS", 2000);
+		// Capped at the timer ceiling: Node arms a longer delay as 1 ms (#4907).
+		const warmupDelayMs = Math.min(
+			nonNegativeIntEnv("PI_LENS_WARMUP_DELAY_MS", 2000),
+			MAX_TIMER_DELAY_MS,
+		);
 		const warmupCwd = deps.ctxCwd ?? process.cwd();
 		const warmupDbg = deps.dbg;
 		// #1154: `.unref()` the warmup timer so — even for a warmup that IS

@@ -9,6 +9,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import {
 	HOST_STALL_COOLDOWN_MS,
@@ -45,6 +49,7 @@ describe("eslint autofix availability latch (#1494)", () => {
 	let filePath: string;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		safeSpawnAsync.mockReset();
 		logLatencySpy.mockReset();
 		env = setupTestEnvironment("pi-lens-eslint-latch-");
@@ -68,6 +73,7 @@ describe("eslint autofix availability latch (#1494)", () => {
 	});
 
 	afterEach(() => {
+		resetProjectTrust();
 		vi.useRealTimers();
 		env.cleanup();
 	});

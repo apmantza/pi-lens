@@ -14,6 +14,29 @@ The variables read on each use (`PI_LENS_CASCADE_SETTLE_WAIT_MS`, `PI_LENS_LSP_D
 unless a warmup fails) also apply a value a host sets on `process.env`
 after start.
 
+The idle-window variables (`PI_LENS_LSP_IDLE_EVICT_MS`, `PI_LENS_TS_IDLE_EVICT_MS`,
+`PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS`, `PI_LENS_WORD_INDEX_IDLE_EVICT_MS`,
+`PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS`, `PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS`,
+`PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS`, `PI_LENS_READ_GUARD_IDLE_EVICT_MS` and
+`PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS`) read a positive integer of
+milliseconds: zero, a negative, a non-numeric value or one above
+`9007199254740991` (the largest safe integer) is the default. For
+`PI_LENS_LSP_IDLE_EVICT_MS` an invalid or zero value reads
+`PI_LENS_TS_IDLE_EVICT_MS` first and the default only when that is invalid too.
+A valid value above `2147483647` (about 24.8 days, Node's largest timer delay)
+is clamped to it, because Node arms a longer delay as 1 ms.
+
+Every other `PI_LENS_*` millisecond knob whose value reaches a timer (a wait,
+timeout, grace, delay, debounce or sample window, for example
+`PI_LENS_LSP_INIT_TIMEOUT_MS`, `PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS`,
+`PI_LENS_LSP_WARMUP_TIMEOUT_MS`, `PI_LENS_WARMUP_DELAY_MS`,
+`PI_LENS_CASCADE_SETTLE_WAIT_MS` and `PI_LENS_INSTALL_TIMEOUT_MS`) keeps its own
+parse and clamps to the same ceiling for the same reason. A delay computed
+from one of them (a wait plus a margin, such as the pull race's backstop or the
+event-loop keep-alive) is capped again where its timer is armed. The knobs compared
+with a clock instead of armed (`PI_LENS_INSTALL_LOCK_TIMEOUT_MS`, the `*_TTL_MS`
+and `*_INTERVAL_MS` throttles) take any value.
+
 Boolean-style variables are compared literally against `"1"` or `"0"` — only the
 exact string flips the switch.
 

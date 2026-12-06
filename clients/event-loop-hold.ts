@@ -51,6 +51,7 @@
  * for it. The hold is scoped to one call's try/finally, not to a session.
  */
 
+import { timerDelay } from "./env-utils.js";
 import {
 	claimPhaseOncePerSession,
 	logLatency,
@@ -137,7 +138,11 @@ function armForNextDeadline(current: EventLoopHoldState): void {
 	const delayMs = soonest - Date.now();
 	// NOT `unref()`'d — referencing the loop is this timer's entire job. It is
 	// also the failsafe: when it fires, whatever is stale is over either way.
-	current.timer = setTimeout(() => reapStaleHolds(), delayMs);
+	// #4907: the max age is the sweep's wall clock plus a margin, so a clamped
+	// wall clock still sums past Node's ceiling and the keep-alive fired every
+	// millisecond. Only the armed delay is capped: a timer that fires before the
+	// deadline finds no stale hold and re-arms for what is left.
+	current.timer = setTimeout(() => reapStaleHolds(), timerDelay(delayMs));
 }
 
 function disarmIfIdle(current: EventLoopHoldState): void {
