@@ -804,6 +804,12 @@ type AvailabilityCache = {
 	 * its version check, with the evidence; unset for any other verdict.
 	 */
 	rejectedOutput?: string | undefined;
+	/**
+	 * The PATH binary the current flight of a bound PATH-only checker probed.
+	 * A failed probe clears `command`, so without this the entry could not tell
+	 * that PATH now names another binary (#5891 r6, r7).
+	 */
+	probedPath?: string | undefined;
 };
 
 /** Longest probe output kept for a rejected binary, chars from the end. */
@@ -837,7 +843,11 @@ export interface AvailabilityCheckerOptions {
 	 * answer would pass a binary the caller then cannot find.
 	 */
 	pathOnly?: boolean;
-	/** Use the same absolute PATH command for the probe and the write. */
+	/**
+	 * Probe and hand out the absolute file PATH names in the probe's cwd, never
+	 * the bare name, so a caller that spawns it from another cwd runs the
+	 * binary the probe verified (#5891 r7).
+	 */
 	boundPath?: boolean;
 	acceptProbeResult?: (
 		result: Awaited<ReturnType<typeof safeSpawnAsync>>,
@@ -1257,7 +1267,6 @@ export function resetDispatchAvailabilityState(): void {
 	availabilityGeneration.bump();
 	checkerProbeFlights.clear();
 	cwdProbeFlights.clear();
-	boundPathProbedCommands.clear();
 }
 
 /** What the last probe for a cwd decided, for messaging and telemetry (#1467). */
@@ -1318,12 +1327,14 @@ export function createAvailabilityChecker(
 
 	const pathFirst = options.order === "path-first";
 	const allowProjectLocal = options.allowProjectLocal !== false;
-	const pathRung = (cwd?: string): VenvResolution => ({
-		path: options.boundPath
-			? (findBoundPathCommand(command, cwd) ?? command)
-			: command,
-		rung: "path",
-	});
+	const pathRung = (): VenvResolution => ({ path: command, rung: "path" });
+	// Every ladder order reaches the PATH rung through this one bind, so the
+	// probe, the cached command and the caller's spawn name one file.
+	const bindRung = (resolution: VenvResolution, cwd: string): VenvResolution =>
+		options.boundPath && resolution.rung === "path"
+			? { path: findBoundPathCommand(command, cwd) ?? command, rung: "path" }
+			: resolution;
+	const keepsProbedPath = options.boundPath === true && options.pathOnly;
 	// The project rung at exactly `cwd`, the same lookup `createVenvFinder` makes.
 	const projectRung = (cwd: string) =>
 		findLocalBinAt(command, cwd, {
@@ -1332,7 +1343,7 @@ export function createAvailabilityChecker(
 			binDirWindowsExt: options.projectBinDirWindowsExt,
 		});
 	const findCommand = options.pathOnly
-		? async (cwd: string): Promise<VenvResolution> => pathRung(cwd)
+		? async (): Promise<VenvResolution> => pathRung()
 		: pathFirst
 			? async (cwd: string): Promise<VenvResolution> => {
 					const project = allowProjectLocal
@@ -1477,6 +1488,19 @@ export function createAvailabilityChecker(
 		ensureCurrentGeneration();
 		const resolvedCwd = cwd || process.cwd();
 		const cache = getCache(resolvedCwd);
+		const key = path.resolve(resolvedCwd);
+		// A bound PATH verdict, a refusal included, holds only for the binary its
+		// flight probed: once PATH names another, this entry is probed again, and
+		// a flight still out for the old binary stops publishing (#5891 r6, r7).
+		if (
+			cache.probedPath !== undefined &&
+			cache.probedPath !== bindRung(pathRung(), resolvedCwd).path
+		) {
+			cache.latch.reset();
+			cache.command = null;
+			cache.probedPath = undefined;
+			inFlightByCwd.delete(key);
+		}
 		// A durable "this machine does not have the tool" stays cached; a
 		// transient probe failure only holds until its cooldown expires, so an
 		// installed tool cannot be disabled for the life of the process by one
@@ -1499,7 +1523,6 @@ export function createAvailabilityChecker(
 			cache.command = null;
 		}
 
-		const key = path.resolve(resolvedCwd);
 		const trustGeneration = getProjectTrustGeneration();
 		const existing = inFlightByCwd.get(key);
 		if (existing?.trustGeneration === trustGeneration) return existing.promise;
@@ -1589,7 +1612,7 @@ export function createAvailabilityChecker(
 			// `durationMs` would instead charge the probe budget for work that
 			// budget does not govern, so the two spans are reported side by side.
 			const resolveStartedAt = Date.now();
-			let resolution = await findCommand(resolvedCwd);
+			let resolution = bindRung(await findCommand(resolvedCwd), resolvedCwd);
 			let resolveMs = Date.now() - resolveStartedAt;
 			// A rung whose probe says it is broken for good (missing or
 			// non-installable: a stale venv interpreter, a PATH tool whose
@@ -1601,6 +1624,9 @@ export function createAvailabilityChecker(
 			// one verdict and one row.
 			for (;;) {
 				const cmd = resolution.path;
+				// What this flight probes, not what its caller saw before the awaits
+				// above: PATH may have changed in between (#5891 r7, AS-wY).
+				if (keepsProbedPath) cache.probedPath = cmd;
 				// #1995: a command cooling down after a RUNTIME timeout (lint or
 				// autofix lane blew its real budget) must not re-probe on every
 				// edit - the positive verdict is effectively cooled. Consult-only:
@@ -1694,7 +1720,7 @@ export function createAvailabilityChecker(
 					const next = await nextRung(resolution.rung, resolvedCwd);
 					resolveMs += Date.now() - fallStartedAt;
 					if (next) {
-						resolution = next;
+						resolution = bindRung(next, resolvedCwd);
 						continue;
 					}
 				}
@@ -2140,7 +2166,9 @@ function toolBinaryChecker(
 					}
 				: order === "path-only" || order === "bound-path"
 					? { pathOnly: true, boundPath: order === "bound-path" }
-					: { order }),
+					: // markdownlint's autofix spawns from the config base, not the
+						// probe's cwd, so its PATH rung is bound too (#5891 r7).
+						{ order, boundPath: toolId === "markdownlint" }),
 			// CLI2 exits with status 2 before it reads config when it prints help.
 			...(markdownlintHelp && {
 				acceptProbeResult: ({ status, stdout }) =>
@@ -2217,17 +2245,6 @@ function findBoundPathCommand(
 	return realpathOrResolve(candidate);
 }
 
-/**
- * The PATH command each bound-path verdict was reached for, per tool and cwd.
- * The checker clears its command on a failed probe, so it alone cannot tell
- * that PATH now names another binary: the old refusal would hold for the new
- * one (#5891 r6). Keyed by cwd like the checker's own cache; the value names
- * the tool too, and only markdownlint resolves a bound PATH command today.
- */
-const boundPathProbedCommands = new PathKeyedMap<string>(
-	normalizeEphemeralMapKey,
-);
-
 export async function resolveBoundPathToolCommand(
 	toolId: string,
 	cwd = process.cwd(),
@@ -2238,10 +2255,6 @@ export async function resolveBoundPathToolCommand(
 	if (isUnderDir(command, getGlobalPiLensDir())) return null;
 	const checker = toolBinaryChecker(toolId, "bound-path");
 	if (!checker) return null;
-	const probedFor = `${toolId}\0${command}`;
-	const probed = boundPathProbedCommands.get(cwd);
-	if (probed !== undefined && probed !== probedFor) checker.reset();
-	boundPathProbedCommands.set(cwd, probedFor);
 	const trustGeneration = getProjectTrustGeneration();
 	if (!(await checker.isAvailableAsync(cwd))) return null;
 	if (getProjectTrustGeneration() !== trustGeneration) return null;

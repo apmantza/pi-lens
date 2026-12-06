@@ -1429,11 +1429,11 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "runner-helpers:correctedAvailabilityByCwd",
 		module: "dispatch/runners/utils/runner-helpers.ts",
 		state:
-			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallInFlightByCwd, boundPathProbedCommands",
+			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallInFlightByCwd",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
-			"correctedAvailabilityByCwd is the once-per-correction memo that withholds a repeat compensating row from the session that already logged one, keyed by cwd and tool id with no session in the key; the install-attempt and in-flight maps in this entry are cwd-keyed machine facts (#4972 review F3), and so is boundPathProbedCommands, the PATH command each bound-path verdict was reached for (#5891 r6)",
+			"correctedAvailabilityByCwd is the once-per-correction memo that withholds a repeat compensating row from the session that already logged one, keyed by cwd and tool id with no session in the key; the install-attempt and in-flight maps in this entry are cwd-keyed machine facts (#4972 review F3)",
 		resetName: "resetDispatchAvailabilityState",
 		reason:
 			"#1615: the once-per-correction memo that suppresses repeat compensating rows is a per-session claim, so a new session must be able to log its own correction.",
@@ -2570,9 +2570,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5410: 7 -> 8, then 8 -> 7 when `uncorrectedEmissionsByCwd` went with the
 	// compensating-row branch it fed. `toolBinaryCheckers`, one resolver checker per registry
 	// tool id; its per-cwd latches clear at the same generation bump.
-	// #5891 r6: 7 -> 8, `boundPathProbedCommands`, the PATH command each
-	// bound-path verdict was reached for, per cwd (registered above).
-	"dispatch/runners/utils/runner-helpers.ts": 8,
+	"dispatch/runners/utils/runner-helpers.ts": 7,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
 	"disposition-publish.ts": 0,
 	"ephemeral-root.ts": 1,

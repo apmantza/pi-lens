@@ -43,6 +43,7 @@ vi.mock("../../clients/file-utils.js", async (importOriginal) => {
 
 import { detectFileChangedAfterCommand } from "../../clients/file-utils.js";
 import { runAutofix } from "../../clients/pipeline.js";
+import { pinFixtureHome } from "./test-utils.js";
 
 const markdownlintCoreJson = resolvePackagePath(
 	import.meta.url,
@@ -525,22 +526,50 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 
 	// Same recurrence (AMtns): discovery never checks a home-level base, so
 	// --fix must not run from it (or from a cwd under it) unchecked.
+	// The home lives outside the fixture root teardown deletes (#5891 r7,
+	// Greptile AS8VY: AGENTS.md's pinFixtureHome rule).
 	it("declines when the project base is the home directory", async () => {
 		resetDegradationLedger();
-		vi.stubEnv("HOME", tmpDir);
-		vi.stubEnv("USERPROFILE", tmpDir);
-		const file = path.join(tmpDir, "doc.md");
+		const { home, restore } = pinFixtureHome("md-home-base");
+		for (const name of ["package.json", "package-lock.json"]) {
+			fs.copyFileSync(path.join(tmpDir, name), path.join(home, name));
+		}
+		const file = path.join(home, "doc.md");
 		fs.writeFileSync(file, "# Title\n");
 
 		try {
-			await fixDoc(file);
+			await runAutofix(
+				file,
+				home,
+				() => false,
+				() => {},
+				{
+					biomeClient: {} as never,
+					ruffClient: {} as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
 		} finally {
-			vi.unstubAllEnvs();
+			restore();
 		}
 
 		expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
-		expect(declineReasons()).toEqual([
-			"the markdownlint project base is at or above the home directory",
+		// F15: the decline is the agreement kind, not only its reason text.
+		expect(
+			getDegradationSummary().filter((group) =>
+				group.latestReasons.some((r) => r.subject === "node:markdownlint"),
+			),
+		).toEqual([
+			expect.objectContaining({
+				kind: "autofix-agreement-unavailable",
+				latestReasons: [
+					{
+						subject: "node:markdownlint",
+						reason:
+							"the markdownlint project base is at or above the home directory",
+					},
+				],
+			}),
 		]);
 	});
 

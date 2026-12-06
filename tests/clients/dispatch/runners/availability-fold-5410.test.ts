@@ -80,11 +80,19 @@ const {
 			});
 			const fs = await import("node:fs");
 			const path = await import("node:path");
+			// A relative PATH entry resolves under the child's cwd, as the kernel
+			// resolves it (#5891 r7).
 			const onDisk = path.isAbsolute(cmd)
 				? fs.existsSync(cmd)
 				: (process.env.PATH ?? "")
 						.split(path.delimiter)
-						.some((dir) => dir && fs.existsSync(path.join(dir, cmd)));
+						.some(
+							(dir) =>
+								dir &&
+								fs.existsSync(
+									path.resolve(opts.cwd ?? process.cwd(), dir, cmd),
+								),
+						);
 			if (!onDisk) {
 				return {
 					error: new Error(`spawn ${cmd} ENOENT`),
@@ -284,6 +292,67 @@ describe("one availability ladder per binary (#5410)", () => {
 		);
 	}
 
+	// Recurrence: #5891 r7 (Greptile AS8VN, CodeRabbit AS-wc). The lockfile
+	// route probed the bare PATH name in the session cwd, then r6 ran --fix
+	// from the config base, where a relative PATH entry names another binary.
+	it("runs the lockfile route's --fix with the binary its probe verified", async () => {
+		const root = workspace.tmpDir;
+		fs.writeFileSync(
+			path.join(root, "package.json"),
+			JSON.stringify({ devDependencies: { "markdownlint-cli2": "^0.23.2" } }),
+		);
+		fs.writeFileSync(
+			path.join(root, "package-lock.json"),
+			JSON.stringify({
+				lockfileVersion: 3,
+				packages: {
+					"": {},
+					"node_modules/markdownlint-cli2": { version: "0.23.2" },
+				},
+			}),
+		);
+		const docs = path.join(root, "docs");
+		const probed = fs.realpathSync(plantTool(docs, "markdownlint-cli2", "bin"));
+		plantTool(root, "markdownlint-cli2", "bin");
+		const file = path.join(docs, "README.md");
+		fs.writeFileSync(file, "# Title\n");
+		vi.stubEnv("PATH", path.join(".", "bin"));
+
+		await autofix(file, docs);
+
+		const cli2 = spawnCalls.filter((call) =>
+			path.basename(call.cmd).startsWith("markdownlint-cli2"),
+		);
+		expect(cli2.map((call) => [call.cmd, call.args.at(-1), call.cwd])).toEqual([
+			[probed, "-", fs.realpathSync(docs)],
+			[probed, "docs/README.md", fs.realpathSync(root)],
+		]);
+	});
+
+	// #5891 r7: the bound managed-first ladder keeps the PATH-change check off
+	// its project and managed verdicts, or every lint would probe again.
+	it("probes a project CLI2 once on the bound managed-first ladder", async () => {
+		const root = workspace.tmpDir;
+		const project = plantTool(
+			root,
+			"markdownlint-cli2",
+			path.join("node_modules", ".bin"),
+		);
+		plantTool(pathEnv.tmpDir, "markdownlint-cli2", ".");
+		const first = await resolveToolCommandWithInstallFallback(
+			root,
+			"markdownlint",
+		);
+		const second = await resolveToolCommandWithInstallFallback(
+			root,
+			"markdownlint",
+		);
+		expect([first, second]).toEqual([project, project]);
+		expect(
+			spawnCalls.filter((call) => call.cmd === project && call.args[1] === "-"),
+		).toHaveLength(1);
+	});
+
 	describe("markdownlint PATH autofix", () => {
 		let root: string;
 		let executable: string;
@@ -365,6 +434,33 @@ describe("one availability ladder per binary (#5410)", () => {
 			expect(fixesFor(executable)).toEqual([]);
 			expect(callsFor(second).map((call) => call.args)).toEqual([
 				["--help"],
+				["--no-globs", "--fix", "README.md"],
+			]);
+		});
+
+		// Recurrence: #5891 r7 (CodeRabbit AS-wY). The memo kept the command the
+		// caller saw before the probe's cwd stat, while the flight probed what
+		// PATH named after it; PATH turning back then matched the memo, so the
+		// cached verdict for the other binary declined every later fix.
+		it("probes the restored CLI2 command after PATH changed during the probe", async () => {
+			const second = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "second");
+			const stat = fs.promises.stat;
+			let switched = false;
+			vi.spyOn(fs.promises, "stat").mockImplementation(((
+				target: fs.PathLike,
+			) => {
+				if (!switched && String(target) === root) {
+					switched = true;
+					vi.stubEnv("PATH", path.dirname(second));
+				}
+				return stat(target);
+			}) as typeof stat);
+			await autofix(file, root);
+			expect(switched).toBe(true);
+			vi.stubEnv("PATH", path.dirname(executable));
+			await autofix(file, root);
+			expect(fixesFor(second)).toEqual([]);
+			expect(fixesFor(executable).map((call) => call.args)).toEqual([
 				["--no-globs", "--fix", "README.md"],
 			]);
 		});
