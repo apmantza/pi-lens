@@ -2811,7 +2811,12 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// #5838 r4 F2: 141 -> 142. `DenoExcludeRoot` awaits a call-time import of
 	// `./config.js` (it imports this module) only inside a Deno project; the
 	// module is already loaded, so the await reads the module cache.
-	"clients/lsp/server.ts": 142,
+	// #5904: 142 -> 143. `FSharpServer.spawn` now awaits its
+	// `resolveAndLaunch` result to attach `initialization`
+	// (`AutomaticWorkspaceInit`) before returning. Same fsharp spawn path as
+	// the csharp-ls and native rows, which no hook awaits; hook-signal
+	// threading stays #2523 AC4.
+	"clients/lsp/server.ts": 143,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,
 	// #4493: 10 -> 12, the `git rev-parse` in readGitHead and the `git diff`
