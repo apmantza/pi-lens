@@ -506,6 +506,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"launchLSP is the child-process boundary and records which command and arguments the production spawn chose; the trust gate beside it in the same module is the real one",
 		},
+	// 2026-12-06 (#5911 r2): the auxiliary outcome label of a dead client.
+	"in-process-mock:clients/lsp/service-tsserver-sync-confirm.test.ts::clients/latency-logger":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the lsp_aux_wait_outcome row is outside the getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the file sink, so a passed-through logLatency wrapper (vi.doMock, undone after the case) is the only reader of the auxiliary outcome label (#5911 r2)",
+		},
 	// 2026-10-23 (#4785 F4): the touch's verdict over the real wait, publish
 	// handler and clear; only the client factory, which spawns the server, is
 	// replaced by a client over a real state.
@@ -2158,6 +2165,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the transport double hands back a client that stands in for a running language server; which ids start, and whether an untrusted project may, is decided by the real acquisition",
 	},
+	// 2026-12-05 (#5895 r6): the same process-boundary client double
+	// (createLSPClient) two more cases drive, over the REAL
+	// `clientWaitForDiagnostics` push phase: the #707 sync-confirm race's
+	// loser-wait cancel and the R8 aux-grace race's grace-cut cancel.
+	"service-double:clients/lsp/service-tsserver-sync-confirm.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"a language-server client is a spawned process; the #707 sync-confirm race and the R8 aux-grace race are driven by what the client's wait resolves and when its sync commands answer, which the cases script while the push phase runs the real clientWaitForDiagnostics over a real state",
+		},
 	// 2026-10-23 (#4785 F4): see the in-process-mock entry for this file.
 	"service-double:clients/lsp/silent-clean-auxiliary.test.ts::LSPClientInfo": {
 		detector: "service-double",

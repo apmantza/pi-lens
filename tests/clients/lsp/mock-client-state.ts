@@ -68,6 +68,10 @@ export function createMockState(
 		documentPullDiagnosticTimestamps: new Map(),
 		pullFailureHistory: [],
 		pendingDiagnostics: new Map(),
+		// #5895 r7: mirrors createLSPClient's own initial state literal — REQUIRED
+		// (like the #1669 openDocumentUris note below), so a test exercises the
+		// real field-present path the live client runs, not a ?. fallback.
+		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,

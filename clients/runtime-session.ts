@@ -2778,7 +2778,12 @@ export async function handleSessionStart(
 					const wordIndexStartedAt = Date.now();
 					const wordIndexResult = await buildOrRefreshWordIndex({
 						runtime: deps.runtime,
-						sessionGeneration: deps.runtime.sessionGeneration,
+						// #5911: the arming session's generation, never the one current
+						// at fire: a session started inside the delay supersedes this
+						// warmup, so its index must not replace the new session's. The
+						// LSP pre-warm below keeps the current one on purpose: it warms
+						// a process-wide server for the next session (#947, #1197).
+						sessionGeneration: sessionGenerationAtStart,
 						analysisRoot: languageRoot,
 						snapshotRoot: warmupSnapshotRoot,
 						dbg: warmupDbg,
