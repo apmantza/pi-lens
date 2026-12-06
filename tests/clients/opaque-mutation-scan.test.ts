@@ -1637,13 +1637,22 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 		} as Parameters<typeof handleToolCall>[0];
 	}
 
-	function cleanResultDepsFor(runtime: RuntimeCoordinator, command: string) {
+	function cleanResultDepsFor(
+		runtime: RuntimeCoordinator,
+		command: string,
+		isError = false,
+	) {
 		return {
 			event: {
 				toolName: "bash",
-				isError: false,
+				isError,
 				input: { command },
-				content: [{ type: "text", text: "Merge made the index.\n" }],
+				content: [
+					{
+						type: "text",
+						text: isError ? "merge conflict" : "Merge made the index.\n",
+					},
+				],
 			},
 			getFlag: () => false,
 			dbg: () => {},
@@ -1846,6 +1855,54 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 			expect(dispatched).toEqual([
 				{ filePath: normalizeMapKey(restored), authored: false },
 			]);
+		},
+	);
+
+	// #2060 F5 through the handler: an opaque write staged during the same
+	// command that then fails to merge stays dispatched and credited. This is
+	// the direction the failed/clean mapping protects: mapping the refused
+	// merge to the clean outcome would exclude the agent's staged file.
+	it(
+		"keeps an opaque write staged during a refused merge dispatched",
+		{ timeout: 30_000 },
+		async () => {
+			const generated = path.join(repoDir, "src", "generated.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("refused-merge-f5");
+			const command =
+				"node -e \"require('fs').writeFileSync('src/generated.ts','gen')\" && git add -A && git merge incoming";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			expect(() => execSync(command, { cwd: repoDir })).toThrow();
+			// The refusal is the mechanism under test: no unmerged entry exists.
+			expect(
+				execFileSync("git", ["status", "--porcelain"], {
+					cwd: repoDir,
+					encoding: "utf8",
+				}),
+			).not.toMatch(/^(?:U.|.U|DD|AA)/m);
+			await handleToolResult(cleanResultDepsFor(runtime, command, true));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched.map((d) => d.filePath)).toContain(
+				normalizeMapKey(generated),
+			);
+			// #5616: the command failed, so its unnamed write stays uncredited —
+			// disclosed, not stopped on. The pin is the dispatch itself: mapping
+			// the refused merge to the clean outcome would exclude the file.
+			expect(
+				dispatched.find((d) => d.filePath === normalizeMapKey(generated))
+					?.authored,
+			).toBe(false);
 		},
 	);
 
