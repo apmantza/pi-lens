@@ -596,6 +596,42 @@ describe("managed npm executable paths", () => {
 		}
 	});
 
+	// ATCkO, #4907 round 7: a non-finite knob reading passes through unchanged,
+	// exactly as master handed it to `safeSpawnAsync`, whose own parse rejects a
+	// non-finite timeout and applies its 30 s fallback (`safe-spawn.ts`
+	// `configuredTimeout`). Clamping it to the timer ceiling would arm a
+	// 24.8-day install instead of master's fallback.
+	it("hands the package-manager install a non-finite knob reading unchanged", async () => {
+		process.env.PI_LENS_TEST_PLATFORM = "win32";
+		process.env.PI_LENS_TEST_MODE = "1";
+		process.env.PI_LENS_TEST_NPM_SCRIPT = "install";
+		// `Number("1e309")` is Infinity, so one row covers both spellings.
+		const restoreEnv = withEnv({ PI_LENS_INSTALL_TIMEOUT_MS: "Infinity" });
+		try {
+			await withEmptyPath(async () => {
+				const expected = path.join(
+					TEST_HOME,
+					".pi-lens",
+					"tools",
+					"node_modules",
+					".bin",
+					"stylelint.cmd",
+				);
+				fakeAccess(expected);
+				mockFsStat.mockResolvedValue({ mtimeMs: 1 });
+				await ensureTool("stylelint", { forceReinstall: true });
+				const installTimeouts = spawnCalls
+					.filter(({ cmd }) => cmd === process.execPath)
+					.map(({ timeout }) => timeout);
+				expect([...new Set(installTimeouts)]).toEqual([
+					Number.POSITIVE_INFINITY,
+				]);
+			});
+		} finally {
+			restoreEnv();
+		}
+	});
+
 	it("passes the Vue verification budget through npm install", async () => {
 		process.env.PI_LENS_TEST_PLATFORM = "win32";
 		process.env.PI_LENS_TEST_MODE = "1";

@@ -53,6 +53,7 @@ import {
 import type { ProjectSnapshot } from "../../clients/project-snapshot.js";
 import { createDebounceScheduler } from "../../clients/persist-debounce.js";
 import { createReadGuard } from "../../clients/read-guard.js";
+import { timerDelay as sharedTimerDelay } from "../../clients/env-utils.js";
 import { _setReviewGraphWorkspaceEntryForTests } from "../../clients/review-graph/builder.js";
 import {
 	getDirectoryMarkers,
@@ -361,6 +362,33 @@ describe("the count knobs share the parse and take no ceiling", () => {
 			}
 		},
 	);
+});
+
+// ATCkO, #4907 round 7: the ceiling is a bound on FINITE computed delays. A
+// non-finite reading must behave as it did before #4907 — pass to the arm
+// site unchanged — because a callee may own the fallback for one: the
+// installer's spawn budget reaches `safeSpawnAsync`, which rejects a
+// non-finite timeout and uses its 30 s fallback. `Math.min` would have
+// turned `Infinity` into the ceiling and armed a 24.8-day install lock hold.
+it("the shared timer delay passes a non-finite argument through unchanged", () => {
+	// `Number("1e309")` is Infinity, so one row covers both spellings.
+	expect(sharedTimerDelay(Number.POSITIVE_INFINITY)).toBe(
+		Number.POSITIVE_INFINITY,
+	);
+	expect(sharedTimerDelay(-Number.POSITIVE_INFINITY)).toBe(
+		-Number.POSITIVE_INFINITY,
+	);
+	expect(sharedTimerDelay(Number.NaN)).toBe(Number.NaN);
+});
+
+it("the shared timer delay still clamps a finite delay past the ceiling", () => {
+	expect(sharedTimerDelay(NODE_TIMER_CEILING_MS + 1)).toBe(
+		NODE_TIMER_CEILING_MS,
+	);
+	expect(sharedTimerDelay(NODE_TIMER_CEILING_MS)).toBe(NODE_TIMER_CEILING_MS);
+	expect(sharedTimerDelay(1_500)).toBe(1_500);
+	expect(sharedTimerDelay(0)).toBe(0);
+	expect(sharedTimerDelay(-5)).toBe(-5);
 });
 
 describe("the persist debounce never arms a timer past Node's ceiling (#4907)", () => {

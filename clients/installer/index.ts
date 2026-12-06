@@ -66,7 +66,7 @@ import { registerBackgroundWriteDrain } from "../background-write-drains.js";
 import { BoundedLruCache } from "../bounded-cache.js";
 import { findCommandOnPath } from "../command-path.js";
 import { logExtension } from "../extension-log.js";
-import { isToolInstallDisabled, MAX_TIMER_DELAY_MS } from "../env-utils.js";
+import { isToolInstallDisabled, timerDelay } from "../env-utils.js";
 import {
 	isFullyQualified,
 	isUnderDir,
@@ -6072,10 +6072,11 @@ async function installNpmTool(
 			ignoreScripts: !needsScripts,
 		});
 
-		// #4907: capped at the timer ceiling (a longer delay is armed as 1 ms).
-		const INSTALL_TIMEOUT_MS = Math.min(
+		// #4907: a finite value is capped at the timer ceiling (a longer delay is
+		// armed as 1 ms); a non-finite one passes through unchanged, so
+		// `safeSpawnAsync`'s own parse applies its 30 s fallback, as on master.
+		const INSTALL_TIMEOUT_MS = timerDelay(
 			Number(process.env.PI_LENS_INSTALL_TIMEOUT_MS) || 120_000,
-			MAX_TIMER_DELAY_MS,
 		);
 		const runInstallAttempt = async (
 			args: string[],

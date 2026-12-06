@@ -93,16 +93,23 @@ export function nonNegativeIntEnv(name: string, fallback: number): number {
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
- * The delay to hand a timer: `ms` capped at {@link MAX_TIMER_DELAY_MS}. A read
- * clamp bounds a knob, but a delay computed from it (a budget plus a margin, a
- * hold age minus the time already held) can still pass the ceiling, so the cap
- * goes where the computed delay is armed. A deadline compared with
+ * The delay to hand a timer: a finite `ms` capped at {@link MAX_TIMER_DELAY_MS}.
+ * A read clamp bounds a knob, but a delay computed from it (a budget plus a
+ * margin, a hold age minus the time already held) can still pass the ceiling,
+ * so the cap goes where the computed delay is armed. A deadline compared with
  * `Date.now()` keeps its own value: the capped timer fires early and the
- * caller re-checks the deadline. A negative, zero or NaN delay is returned
- * unchanged.
+ * caller re-checks the deadline.
+ *
+ * A non-finite delay is returned unchanged, so the arm site sees exactly the
+ * value it would have seen before the ceiling existed: Node arms `Infinity`
+ * as a 1 ms timer, and a callee that owns the fallback for one — the installer
+ * handing `safeSpawnAsync` a spawn budget — keeps that fallback (30 s) instead
+ * of a 24.8-day ceiling hold.
  */
 export function timerDelay(ms: number): number {
-	return Math.min(ms, MAX_TIMER_DELAY_MS);
+	return Number.isFinite(ms) && ms > MAX_TIMER_DELAY_MS
+		? MAX_TIMER_DELAY_MS
+		: ms;
 }
 
 /**

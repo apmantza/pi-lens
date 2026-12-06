@@ -45,7 +45,10 @@ import { wordIndexPersistDebounceMs } from "../../clients/word-index.js";
 import type { LSPClientState } from "../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { waitFor } from "./interleaving-kit.js";
-import { createMockState } from "./lsp/mock-client-state.js";
+import {
+	createMockLspProcess,
+	createMockState,
+} from "./lsp/mock-client-state.js";
 
 const saved = new Map<string, string | undefined>();
 
@@ -432,6 +435,61 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		},
 	);
 
+	// ATCkT, #4907 round 7: the two shutdown drives above hand `clientShutdown`
+	// the fixture's synthetic pid. Where `/proc` cannot answer (macOS, a
+	// hardened Linux container) the kill-ownership predicate has no kernel
+	// evidence and the pid IS signalled: a real `process.kill(-pid)` group
+	// signal here, `taskkill /F /T /PID pid` on Windows — AGENTS.md shape 50, a
+	// test double's fabricated identifier reaching code that acts on it. The
+	// drives must hand teardown a pid the predicate refuses, so the only signal
+	// is the mock handle's own kill. This cell simulates the no-`/proc` host by
+	// failing every `/proc` read at the fresh import, and asserts the shutdown
+	// drives never group-signal anything. The win32 branch is denied by the
+	// same pid (`pid > 0` is false), not by an executed branch on this host.
+	it("the shutdown rows never signal an unowned pid where /proc cannot answer", async () => {
+		vi.doMock("node:fs", async (importOriginal) => {
+			const mod = await importOriginal<typeof import("node:fs")>();
+			return {
+				...mod,
+				readFileSync: ((path: unknown, options?: unknown) => {
+					if (String(path).startsWith("/proc/")) {
+						throw new Error("simulated host without /proc");
+					}
+					return mod.readFileSync(path as string, options as never);
+				}) as typeof mod.readFileSync,
+			};
+		});
+		vi.resetModules();
+		const client =
+			(await import("../../clients/lsp/client.js")) as ClientModule;
+		const killSpy = vi
+			.spyOn(process, "kill")
+			.mockImplementation(() => true as never);
+		const shutdownRows = CLIENT_WAITS.filter(
+			([knob]) =>
+				knob === "PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS" ||
+				knob === "PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
+		);
+		expect(shutdownRows).toHaveLength(2);
+		try {
+			for (const [knob, drive] of shutdownRows) {
+				setKnob(knob, THIRTY_DAYS);
+				// Same real-timer shape as the rows above: the escalation's 1500 ms
+				// timer arms for real and armedDelays clears every pending timer.
+				await armedDelays((armedPast) => drive(client, armedPast));
+				setKnob(knob, undefined);
+			}
+			const groupSignals = killSpy.mock.calls.filter(
+				([pid]) => typeof pid === "number" && pid < 0,
+			);
+			expect(groupSignals).toEqual([]);
+		} finally {
+			killSpy.mockRestore();
+			vi.doUnmock("node:fs");
+			vi.resetModules();
+		}
+	});
+
 	// Recurrence: #4907 round 3 (Greptile tP5N). With the pull budget and the
 	// caller's wait both at the ceiling, a server with named sources raced its
 	// fan-out against `budget + 25` ms, which Node fires after 1 ms: the race
@@ -611,6 +669,24 @@ async function registerTwoPullSources(
 	});
 }
 
+/**
+ * A state whose teardown cannot signal the fixture's synthetic pid 12345.
+ * The termination boundary runs against pid 0 and the mock handle — the same
+ * shape `client-internals.test.ts` uses for `clientShutdown` — so the Windows
+ * branch skips (`pid > 0` is false), the POSIX group kill is refused
+ * (`pid <= 0`), and the only signal is the mock handle's own `kill`.
+ */
+function shutdownMockState(): LSPClientState {
+	const proc = { killed: false, kill: vi.fn(() => true), unref: vi.fn() };
+	return createMockState({
+		lspProcess: {
+			...createMockLspProcess(),
+			pid: 0,
+			process: proc as unknown as NodeJS.Process,
+		} as unknown as LSPClientState["lspProcess"],
+	});
+}
+
 /** A connection whose every request answers at once with `result`. */
 function answering(state: LSPClientState, result: unknown): LSPClientState {
 	state.connection.sendRequest = vi.fn(
@@ -660,11 +736,11 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 	],
 	[
 		"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
-		(client) => client.clientShutdown(answering(createMockState(), null)),
+		(client) => client.clientShutdown(answering(shutdownMockState(), null)),
 	],
 	[
 		"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
-		(client) => client.clientShutdown(answering(createMockState(), null)),
+		(client) => client.clientShutdown(answering(shutdownMockState(), null)),
 	],
 	[
 		"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
