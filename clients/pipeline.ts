@@ -2353,7 +2353,12 @@ function carryRecordedBlockers(
 				"a recorded blocker's source reached no verdict on this write, so the blocker stays pending (#4484)",
 		});
 	}
+	// V1 (PR #5909 verify): a recorded row the keepUnobserved path kept is this
+	// same warning, so its stillPromoted push would count it twice. `reported`
+	// below still drops the advisory copy.
+	const keptRecorded = new Set(kept);
 	for (const { recorded: row, observed: copy } of stillPromoted) {
+		if (keptRecorded.has(row)) continue;
 		const {
 			recheckRunning: _recheck,
 			unconfirmedBy: _unconfirmed,

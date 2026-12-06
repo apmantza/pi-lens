@@ -200,6 +200,7 @@ const boundary = vi.hoisted(() => {
 		mode: "answer" as
 			| "answer"
 			| "inconclusive"
+			| "inconclusiveReport"
 			| "partial"
 			| "stale"
 			| "throw"
@@ -336,6 +337,14 @@ const boundary = vi.hoisted(() => {
 			if (lsp.mode === "inconclusive")
 				return {
 					diags: [],
+					inconclusive: true,
+					inconclusiveServerIds: ["typescript"],
+				};
+			// V1 (PR #5909 verify): no verdict from typescript, yet its rows still
+			// arrive, the warnings among them as advisory copies.
+			if (lsp.mode === "inconclusiveReport")
+				return {
+					diags: lsp.diagnose(content) as Array<{ serverId?: string }>,
 					inconclusive: true,
 					inconclusiveServerIds: ["typescript"],
 				};
@@ -4354,6 +4363,37 @@ describe("#5910 witness: a promoted warning stays pending until it is fixed", ()
 				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
 		).toBe(0);
 		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// V1 (PR #5909 verify, refs #5910): the warning's server gives no verdict on
+	// this write, yet still reports the warning as an advisory copy. The kept
+	// row and that copy are one warning. Recurrence: the stillPromoted push
+	// added a second row beside the kept one, so the widget and the "Still
+	// unfixed" count read 2 for one warning.
+	it("carries a recorded warning once when its server gives no verdict yet still reports it", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-once", "src/wae-once.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		let w2: string;
+		boundary.lsp.mode = "inconclusiveReport";
+		try {
+			w2 = await s.edit(W2_OTHER_LINE, [3]);
+		} finally {
+			boundary.lsp.mode = "answer";
+		}
+		expect(w2).not.toContain("🔴 STOP");
+		expect(
+			w2
+				.match(/Still unfixed: (\d+) blockers? reported earlier \(L(\d+)\b/)
+				?.slice(1),
+		).toEqual(["1", "2"]);
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
 		await fixAndDrain(s);
 	}, 120_000);
 
