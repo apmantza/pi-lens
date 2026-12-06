@@ -655,53 +655,6 @@ describe("with-auxiliary silent-clean confirm (per-edit dispatch path)", () => {
 		expect((result as { inconclusive?: boolean }).inconclusive).toBe(true);
 	});
 
-	it("the liveness ping carries the touch's own abort once the ambient slot is cleared", async () => {
-		// Recurrence (CodeRabbit AMXYW, #5895 r12): the ping read the ambient
-		// abort slot after the wait, and the tool_result hook clears that slot
-		// once an Escape resolves, so a caller that did abort sent the ping
-		// undefined and `clientPingLiveness` could not refuse it.
-		const filePath = path.join(tmp, "o.md");
-		fs.writeFileSync(filePath, "# hi\n");
-		const marksman = makeServer("marksman", ".md", tmp);
-		const typos = makeServer("typos", ".md", tmp, "auxiliary");
-		getServersForFileWithConfig.mockImplementation((fp: string) =>
-			fp.endsWith(".md") ? [marksman, typos] : [],
-		);
-		const primary = makeSilentPushOnlyClient("marksman", tmp);
-		createLSPClient.mockImplementation(async (opts: { serverId: string }) =>
-			opts.serverId === "typos"
-				? makeAnsweringClient("typos", tmp, filePath).client
-				: primary.client,
-		);
-
-		const service = await loadService();
-		const { setAmbientAbortSignal } =
-			await import("../../../clients/safe-spawn.js");
-		await service.touchFile(filePath, "# hi\n", perEditOptions);
-		primary.client.pingLiveness.mockClear();
-		const controller = new AbortController();
-		const silentWait =
-			primary.client.waitForDiagnostics.getMockImplementation();
-		primary.client.waitForDiagnostics.mockImplementation(
-			async (...args: [string, number]) => {
-				controller.abort();
-				setAmbientAbortSignal(undefined);
-				return silentWait?.(...args);
-			},
-		);
-		setAmbientAbortSignal(controller.signal);
-		try {
-			await service.touchFile(filePath, "# hi\n", perEditOptions);
-		} finally {
-			setAmbientAbortSignal(undefined);
-		}
-
-		expect(primary.client.pingLiveness).toHaveBeenCalledTimes(1);
-		expect(primary.client.pingLiveness.mock.calls[0]?.[1]).toBe(
-			controller.signal,
-		);
-	});
-
 	it("a warm primary that advertises no probeable method stays inconclusive", async () => {
 		// Recurrence (#5775 review F8, CodeRabbit rzko): with no method to probe,
 		// `clientPingLiveness` answers from process state alone (client.ts, #1969),

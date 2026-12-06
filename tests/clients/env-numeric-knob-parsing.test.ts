@@ -503,58 +503,26 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 	// Recurrence: #4907 round 4 (F12 of the round 3 verify). The pull-retry pause
 	// slept its whole interval, so a thirty-day knob armed 2147483647 ms inside a
 	// 300 ms wait, and the wait sat on that ref'd timer for 24.8 days. Its sibling
-	// in `pullDiagnosticsWhenReady` sleeps `min(interval, remaining)`. Driven from
-	// the fake clock (the same shape the G6 fold gave the event-loop keep-alive
-	// case), with manual global swaps instead of a vi.spyOn: a spy created while
-	// the fake clock is active saves it as its restore target, and a later
-	// `vi.restoreAllMocks()` re-applies it as a dead clock (the r7 G7 shape).
-	// The connection answers at once, so only the retry pause needs the clock:
-	// advancing 300 ms fires the pause and the budget check ends the loop — a
-	// pause armed past the 300 ms budget never fires, the wait never settles,
-	// and this test times out, which is the same red the real-clock run showed.
+	// in `pullDiagnosticsWhenReady` sleeps `min(interval, remaining)`. Real
+	// timers, same reason as the race above (a spy created under fake timers is
+	// re-applied as a dead clock by a later `vi.restoreAllMocks()`): every arm is
+	// at most the budget and fires in real time, so the drive resolving within
+	// the test's own timeout carries the settle the fake-clock `settled` flag
+	// and `vi.getTimerCount() === 0` used to carry — a pause armed past the
+	// budget never fires, the wait never settles, and this test times out.
 	it("the pull-retry pause at thirty days never outlives a 300 ms wait", async () => {
 		setKnob("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", THIRTY_DAYS);
 		vi.resetModules();
 		const client = await import("../../clients/lsp/client.js");
 		// The unknown server takes the default 250 ms retry budget, inside the wait.
 		const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
-		const realSetTimeout = globalThis.setTimeout;
-		const realClearTimeout = globalThis.clearTimeout;
-		const delays: number[] = [];
-		const timers: Array<Parameters<typeof fakeClearTimeout>[0]> = [];
-		const cleared = new Set<unknown>();
-		vi.useFakeTimers();
-		const fakeSetTimeout = globalThis.setTimeout;
-		const fakeClearTimeout = globalThis.clearTimeout;
-		globalThis.setTimeout = ((handler: () => void, ms?: number) => {
-			const timer = fakeSetTimeout(handler, ms);
-			delays.push(Number(ms));
-			timers.push(timer);
-			return timer;
-		}) as unknown as typeof setTimeout;
-		globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
-			if (timer) cleared.add(timer);
-			return fakeClearTimeout(timer);
-		}) as unknown as typeof clearTimeout;
 		let settled = false;
-		try {
-			const wait = client
-				.clientWaitForDiagnostics(state, PULL_FILE, 300, {
-					pullOnly: true,
-				})
-				.then(() => {
-					settled = true;
-				});
-			await vi.advanceTimersByTimeAsync(300);
-			await wait;
-		} finally {
-			for (const timer of timers) {
-				if (!cleared.has(timer)) fakeClearTimeout(timer);
-			}
-			globalThis.setTimeout = realSetTimeout;
-			globalThis.clearTimeout = realClearTimeout;
-			vi.useRealTimers();
-		}
+		const delays = await armedDelays(async () => {
+			await client.clientWaitForDiagnostics(state, PULL_FILE, 300, {
+				pullOnly: true,
+			});
+			settled = true;
+		});
 		expect(settled).toBe(true);
 		expect(Math.max(...delays)).toBeLessThanOrEqual(300);
 	});
@@ -653,18 +621,6 @@ function answering(state: LSPClientState, result: unknown): LSPClientState {
 
 const CLEAN_PULL = { kind: "full", items: [] };
 
-/**
- * #5895 r11 (Greptile ALH-g, AGENTS.md shape 50): a state whose child already
- * exited. The handshake still runs and arms both shutdown budgets, and
- * `killProcessTree` returns on the observed exit, so the mock's invented pid
- * (12345) reaches no kill: on Windows it was a real `taskkill /F /T /PID 12345`.
- */
-function exitedChildState(): LSPClientState {
-	const state = createMockState();
-	Object.assign(state.lspProcess.process, { exitCode: 0 });
-	return state;
-}
-
 /** Each unexported wait budget and the exported caller that arms it. */
 const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 	[
@@ -704,11 +660,11 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 	],
 	[
 		"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
-		(client) => client.clientShutdown(answering(exitedChildState(), null)),
+		(client) => client.clientShutdown(answering(createMockState(), null)),
 	],
 	[
 		"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
-		(client) => client.clientShutdown(answering(exitedChildState(), null)),
+		(client) => client.clientShutdown(answering(createMockState(), null)),
 	],
 	[
 		"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
