@@ -31,6 +31,10 @@
 // what the client's wait resolves and when its sync commands answer, which
 // the cases script while the push phase runs the real clientWaitForDiagnostics
 // over a real state (#5895 r6).
+// flake-shape: in-process-mock — the lsp_aux_wait_outcome row is outside the
+// getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the
+// file sink, so a passed-through logLatency wrapper is the only reader of the
+// auxiliary outcome label (#5911 r2, as #4763).
 import {
 	afterEach,
 	beforeEach,
@@ -2092,6 +2096,29 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		});
 	}
 
+	/** #5911 r2 (F6, CodeRabbit VcXR): the timers a wait arms while it is
+	 * being called (a loading pull server's readiness budget timer), and the
+	 * ones of them nothing cleared. `start` and `stop` bracket the call. */
+	function trackArmedTimers() {
+		const clear = vi.spyOn(globalThis, "clearTimeout");
+		let arm: { mock: { results: { value: unknown }[] }; mockRestore(): void };
+		const armed: unknown[] = [];
+		return {
+			armed,
+			start: () => {
+				arm = vi.spyOn(globalThis, "setTimeout");
+			},
+			stop: () => {
+				armed.push(...arm.mock.results.map((result) => result.value));
+				arm.mockRestore();
+			},
+			uncleared: () =>
+				armed.filter(
+					(timer) => !clear.mock.calls.some(([handle]) => handle === timer),
+				),
+		};
+	}
+
 	// Row 6b (CodeRabbit, a26c6f9d2 "a diagnostic wait can ignore an aborted
 	// touch"). An Escape during client acquisition or the notify write resolves
 	// the tool_result hook, whose `finally` clears the ambient slot; the touch
@@ -2192,10 +2219,13 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
 		const controller = new AbortController();
 		const outcomes: (PushWaitOutcome | void)[] = [];
+		const timers = trackArmedTimers();
 		const client = wrapWait(
 			wire,
 			{
+				before: timers.start,
 				after: () => {
+					timers.stop();
 					// The wait is parked on the server's readiness.
 					expect(wire.emitter.listenerCount(STATUS)).toBe(1);
 					controller.abort();
@@ -2222,9 +2252,12 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				source: "test-5911-abort-readiness",
 			}),
 		);
-		expect(outcomes).toHaveLength(1);
+		expect(outcomes).toEqual(["aborted"]);
 		expect(touched?.inconclusive).toBe(true);
 		expect(wire.emitter.listenerCount(STATUS)).toBe(0);
+		// F6: the readiness budget timer went with it.
+		expect(timers.armed.length).toBeGreaterThan(0);
+		expect(timers.uncleared()).toEqual([]);
 	});
 
 	// Row 4b (CodeRabbit, a26c6f9d2 "auxiliary pull waits outlive the grace
@@ -2242,10 +2275,13 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		);
 		const auxOutcomes: (PushWaitOutcome | void)[] = [];
 		let auxArmed = false;
+		const timers = trackArmedTimers();
 		const aux = wrapWait(
 			auxWire,
 			{
+				before: timers.start,
 				after: () => {
+					timers.stop();
 					auxArmed = auxWire.emitter.listenerCount(STATUS) === 1;
 				},
 			},
@@ -2283,7 +2319,11 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			source: "test-5911-aux-pull-cut",
 		});
 		expect(auxArmed).toBe(true);
+		expect(auxOutcomes).toEqual(["cancelled"]);
 		expect(auxWire.emitter.listenerCount(STATUS)).toBe(0);
+		// F6: the readiness budget timer went with it.
+		expect(timers.armed.length).toBeGreaterThan(0);
+		expect(timers.uncleared()).toEqual([]);
 	});
 
 	// Row 5a (CodeRabbit, a26c6f9d2 "a dead primary can write a timeout row").
@@ -2333,4 +2373,248 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			),
 		).toEqual([]);
 	});
+
+	/** No `lsp-diagnostics-timeout` ledger count and no timeout phase row. */
+	async function timeoutRecords() {
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const { getRecentLoggedPhases } =
+			await import("../../../clients/latency-logger.js");
+		return {
+			ledger: getDegradationSummary()
+				.filter((group) => group.kind === "lsp-diagnostics-timeout")
+				.flatMap((group) => group.latestReasons.map((entry) => entry.subject)),
+			rows: getRecentLoggedPhases()
+				.filter((row) => row.phase === "lsp_diagnostics_timeout")
+				.map((row) => row.metadata?.unansweredServerIds),
+		};
+	}
+
+	// Row P2b (round 2, FINDINGS_5914 F2, CodeRabbit VcXE). A pull primary
+	// still loading holds the wait in the readiness wait; its client dies. The
+	// readiness wait answered false and the pull phase turned that into
+	// "deadline-expired", so the dead server was charged a timeout.
+	it("a death during a loading server's readiness wait settles client-died and writes no timeout row", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		const client = wrapWait(wire, { after: () => wire.crash() }, outcomes);
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.getClientsForFile(file);
+		wire.status(false);
+		await waitFor(
+			() => wire.client.readinessBlock?.(),
+			(block) => block?.reason === "server-loading",
+		);
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5911-r2-death-readiness",
+		});
+		expect(outcomes).toEqual(["client-died"]);
+		expect(touched?.inconclusive).toBe(true);
+		expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+	});
+
+	// Row P5 (round 2). The same death during the pull itself, on a touch
+	// that waits on the pull alone (memory pressure prefers pull-only): the
+	// dead client answers every pull "unavailable" at once, and the retry
+	// loop polled it to its retry budget, then settled "deadline-expired".
+	it("a death during a pull-only wait settles client-died and writes no timeout row", async () => {
+		// Memory pressure through the real budget check: one live instance whose
+		// language servers hold more than the RSS ceiling.
+		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
+		vi.stubEnv("PI_LENS_LSP_BUDGET_RSS_MB", "100");
+		const budget = await import("../../../clients/lsp-budget.js");
+		const now = new Date().toISOString();
+		await budget.checkCrossProcessLspBudget({
+			registry: [
+				{
+					pid: 1,
+					startedAt: now,
+					projectRoot: "/proj",
+					lspChildCount: 1,
+					lspChildren: [
+						{
+							pid: 100,
+							serverId: "typescript",
+							command: "typescript-language-server",
+							spawnedAt: now,
+							rssBytes: 110 * 1024 * 1024,
+						},
+					],
+					rssBytes: 0,
+					heartbeatAt: now,
+				},
+			],
+			isPidAlive: () => true,
+		});
+		expect(budget.shouldPreferPullOnlyDiagnostics()).toBe(true);
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		const client = wrapWait(wire, { after: () => wire.crash() }, outcomes);
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		// Warm, so the touch reads the server's pull capability (pull-only).
+		await service.getClientsForFile(file);
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5911-r2-death-pull",
+		});
+		expect(outcomes).toEqual(["client-died"]);
+		expect(touched?.inconclusive).toBe(true);
+		expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+	});
+
+	// Row P6 (round 2, FINDINGS_5914 F4, CodeRabbit VcXC). An Escape the hook
+	// cleared from the slot: the pull still goes out (it reads the slot), its
+	// answer is no report, and the retry loop slept and asked again to its
+	// retry budget although the caller had gone.
+	it("an Escape stops the pull retry loop and settles the wait aborted", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const controller = new AbortController();
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		const client = wrapWait(
+			wire,
+			{
+				before: () => {
+					controller.abort();
+					setAmbientAbortSignal(undefined);
+				},
+			},
+			outcomes,
+		);
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.getClientsForFile(file);
+		const pullsBefore = wire.requests.filter(
+			(method) => method === "textDocument/diagnostic",
+		).length;
+		setAmbientAbortSignal(controller.signal);
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5911-r2-abort-retry",
+		});
+		expect(outcomes).toEqual(["aborted"]);
+		expect(touched?.inconclusive).toBe(true);
+		// The first pull only: no retry after the caller left.
+		expect(
+			wire.requests.filter((method) => method === "textDocument/diagnostic")
+				.length - pullsBefore,
+		).toBe(1);
+	});
+
+	// Row 5c (round 2, FINDINGS_5914 F3, CodeRabbit VcXG). An auxiliary whose
+	// client died was left out of the unlapsed set (primary-only guard), so a
+	// touch whose budget clock read a lapse charged the dead auxiliary a
+	// timeout, and both auxiliary rows labelled its death "silent". A 15 ms
+	// budget puts every death inside the last 20 ms; the primary dies too, so
+	// no server here lapsed.
+	it.each([
+		["with-auxiliary", "aux_grace"],
+		["all", "aggregate"],
+	] as const)(
+		"an auxiliary that died writes no timeout row and is labelled died (%s)",
+		async (clientScope, waitShape) => {
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15");
+			// The auxiliary outcome row stays out of the recent-phase ring
+			// (`LAST_PHASE_EXCLUDED`), so the real logger is wrapped to read it.
+			const auxRowOutcomes: unknown[] = [];
+			vi.doMock(
+				"../../../clients/latency-logger.js",
+				async (importOriginal) => {
+					const actual =
+						await importOriginal<
+							typeof import("../../../clients/latency-logger.js")
+						>();
+					return {
+						...actual,
+						logLatency: (
+							entry: Parameters<typeof actual.logLatency>[0],
+						): void => {
+							if (
+								entry.type === "phase" &&
+								entry.phase === "lsp_aux_wait_outcome" &&
+								entry.metadata?.waitShape === waitShape
+							) {
+								auxRowOutcomes.push(...(entry.metadata.outcomes as unknown[]));
+							}
+							actual.logLatency(entry);
+						},
+					};
+				},
+			);
+			onTestFinished(() => {
+				vi.doUnmock("../../../clients/latency-logger.js");
+			});
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const auxWire = await inProcessClient("opengrep-aux", root);
+			const primaryWire = await inProcessClient("typescript", root);
+			const auxOutcomes: (PushWaitOutcome | void)[] = [];
+			const aux = wrapWait(
+				auxWire,
+				{ after: () => auxWire.crash() },
+				auxOutcomes,
+			);
+			const primary = wrapWait(
+				primaryWire,
+				{ after: () => primaryWire.crash() },
+				[],
+			);
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "opengrep-aux" ? aux : primary,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("opengrep-aux", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			await service.touchFile(file, "const x = 1;\n", {
+				clientScope,
+				...(clientScope === "with-auxiliary" && {
+					auxiliaryServerIds: ["opengrep-aux"],
+				}),
+				collectDiagnostics: true,
+				diagnostics: "document",
+				source: "test-5911-r2-aux-death-" + clientScope,
+			});
+			expect(auxOutcomes).toEqual(["client-died"]);
+			expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+			await waitFor(
+				() => auxRowOutcomes,
+				(outcomes) => outcomes.length > 0,
+			);
+			expect(
+				(auxRowOutcomes as { serverId: string; outcome: string }[]).map(
+					({ serverId, outcome }) => [serverId, outcome],
+				),
+			).toEqual([["opengrep-aux", "died"]]);
+		},
+	);
 });

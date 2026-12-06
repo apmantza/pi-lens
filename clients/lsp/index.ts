@@ -5665,10 +5665,18 @@ export class LSPService {
 				// own (`lsp_server_unexpected_exit`, the #1969 close entry, or the
 				// `lsp_client_shutdown` row of a teardown we asked for).
 				const unlapsedWaitServerIds = new Set<string>();
+				// #5911 r2 (F3): every server, auxiliaries included, whose own wait
+				// settled "client-died". It is unlapsed too, so a dead auxiliary is
+				// never charged a timeout, and both auxiliary outcome rows label it
+				// "died", never "silent" (a scanner that had the bytes and said nothing).
+				const diedWaitServerIds = new Set<string>();
 				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
 				// probe ended without measuring the server's silence (a death, a
 				// race loser's cancel, a caller abort, or a value the probe does not
-				// know). Neither latch path may read that as "no diagnostics".
+				// know). The primary path's latch reads this set; the touch-level
+				// latch loop can run before a cut first-contact AUXILIARY's probe
+				// ends, so that auxiliary is still latched as on master (#5911 state
+				// table row 9, R-auxlatch).
 				const firstContactUnmeasuredServerIds = new Set<string>();
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
@@ -5835,6 +5843,10 @@ export class LSPService {
 								outcome !== undefined &&
 								outcome !== "answered" &&
 								outcome !== "cancelled";
+							if (outcome === "client-died") {
+								unlapsedWaitServerIds.add(entry.info.id);
+								diedWaitServerIds.add(entry.info.id);
+							}
 							if (
 								unanswered &&
 								!isAuxiliary(entry.info) &&
@@ -5842,9 +5854,6 @@ export class LSPService {
 									!isSilentOnCleanServer(entry))
 							) {
 								expiredWaitServerIds.add(entry.info.id);
-								if (outcome === "client-died") {
-									unlapsedWaitServerIds.add(entry.info.id);
-								}
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
 								const block = entry.client.readinessBlock?.();
@@ -6079,7 +6088,9 @@ export class LSPService {
 												? ("cut_off" as const)
 												: publishedEvidence
 													? ("answered" as const)
-													: ("silent" as const);
+													: diedWaitServerIds.has(aux.serverId)
+														? ("died" as const)
+														: ("silent" as const);
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 										if (outcome !== "deferred") {
 											this.noteAuxiliaryWait(
@@ -6142,6 +6153,8 @@ export class LSPService {
 											!o.publishedThisContent &&
 											(o.outcome === "cut_off" ||
 												o.outcome === "silent" ||
+												// #5911 r2: was labelled silent, and keeps its mark.
+												o.outcome === "died" ||
 												o.outcome === "demoted") &&
 											// #2324 R2-A/R3-A: ast-grep's napi fallback is a
 											// SECOND producer of coverage for this exact pair,
@@ -6367,7 +6380,7 @@ export class LSPService {
 				// are pinned in `tests/clients/lsp/service-aux-grace.test.ts`.
 				//
 				// `cut_off` cannot arise on this path — there is no grace timer to end a
-				// wait early — so the shapes are `answered` / `silent` / `deferred`, decided
+				// wait early — so the shapes are `answered` / `silent` / `died` / `deferred`, decided
 				// by exactly the rules the grace path uses (#1458 S1: a settled promise is
 				// not proof of a publication; only a `diagnosticsVersion` advance past the
 				// pre-notify baseline is). `waitShape` distinguishes the two producers in
@@ -6421,7 +6434,9 @@ export class LSPService {
 									? ("deferred" as const)
 									: publishedEvidence
 										? ("answered" as const)
-										: ("silent" as const),
+										: diedWaitServerIds.has(entry.info.id)
+											? ("died" as const)
+											: ("silent" as const),
 								// #2914: binding-only by construction — the direct call
 								// below is master's line; the stamp axis already decided
 								// the outcome above and must not re-admit the row here.

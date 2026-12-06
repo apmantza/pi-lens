@@ -506,6 +506,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"launchLSP is the child-process boundary and records which command and arguments the production spawn chose; the trust gate beside it in the same module is the real one",
 		},
+	// 2026-12-06 (#5911 r2): the auxiliary outcome label of a dead client.
+	"in-process-mock:clients/lsp/service-tsserver-sync-confirm.test.ts::clients/latency-logger":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the lsp_aux_wait_outcome row is outside the getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the file sink, so a passed-through logLatency wrapper (vi.doMock, undone after the case) is the only reader of the auxiliary outcome label (#5911 r2)",
+		},
 	// 2026-10-23 (#4785 F4): the touch's verdict over the real wait, publish
 	// handler and clear; only the client factory, which spawns the server, is
 	// replaced by a client over a real state.

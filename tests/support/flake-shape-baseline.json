@@ -896,6 +896,7 @@
 		"clients/lsp/service-skip-record-bounding.test.ts::clients/lsp/server": 1,
 		"clients/lsp/service-touch-collect.test.ts::clients/lsp/client": 1,
 		"clients/lsp/service-tsserver-sync-confirm.test.ts::clients/cascade-logger": 1,
+		"clients/lsp/service-tsserver-sync-confirm.test.ts::clients/latency-logger": 1,
 		"clients/lsp/service-tsserver-sync-confirm.test.ts::clients/lsp/client": 1,
 		"clients/lsp/service-tsserver-sync-confirm.test.ts::clients/quiet-window": 1,
 		"clients/lsp/shutdown-live-wedged-process.test.ts::clients/latency-logger": 1,

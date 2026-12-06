@@ -499,8 +499,12 @@ export function touchCompletedConfirmationPolicy(
  *   - `cut_off`  → the aux grace timer won; the auxiliary's own wait never got
  *     to answer for itself. Only the `with-auxiliary` grace wait can produce
  *     this. The `"all"`-scope aggregate path (#1533) arms no ceiling of its own,
- *     so it emits only the other three shapes — see the `waitShape` field on
+ *     so it emits every shape but this one — see the `waitShape` field on
  *     `lsp_aux_wait_outcome`, which names the producer.
+ *   - `died` (#5911 r2) → the auxiliary's own wait settled `client-died` with
+ *     nothing published for this touch. Was `silent`, which is reserved for a
+ *     scanner that HAD the content and said nothing; every consumer still
+ *     treats it as `silent` (a coverage gap, a collect-later mark).
  *   - `deferred` (#1459) → the fan-out gate deferred this auxiliary's `didOpen`
  *     resync, so it was never sent these bytes and is not waited on at all. Kept
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
@@ -510,6 +514,7 @@ export function touchCompletedConfirmationPolicy(
 type AuxiliaryWaitOutcome =
 	| "answered"
 	| "silent"
+	| "died"
 	| "cut_off"
 	| "deferred"
 	| "demoted";

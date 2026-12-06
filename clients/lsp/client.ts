@@ -5206,8 +5206,9 @@ function reportCarriesNothing(report: { items?: unknown[] }): boolean {
  * answer the caller finally gets was given by a ready server. A server that
  * announced nothing passes straight through: one pull, two property reads.
  *
- * Returns {@link PULL_UNSETTLED} when `deadlineAt` passes first (or the client
- * dies): the caller reports a lapsed wait, never a clean one.
+ * Returns {@link PULL_UNSETTLED} when `deadlineAt` passes first, the client
+ * dies, or `readinessSignal` aborts: the caller reports an unanswered wait,
+ * never a clean one, and reads which of those it was from state (#5911 r2).
  *
  * `readinessSignal` is the caller's abort combined with the race's cancel
  * (#5911): either ends the readiness wait as a lapse, never a verdict (#5097),
@@ -5389,6 +5390,25 @@ export async function clientWaitForDiagnostics(
 		const pullSettleStartedAt = Date.now();
 		// #5487: the whole call's budget, for the readiness gate below.
 		const pullDeadlineAt = pullSettleStartedAt + timeoutMs;
+		// #5911 r2: an unanswered pull phase says why it stopped, in the push
+		// phase's words, read from state at the exit (state-table rows P2b to
+		// P7): a dead client is "client-died" whatever else fired, then the
+		// caller's own abort is "aborted", then the race's cancel "cancelled";
+		// only a wait none of them ended lapsed. Every one of them was
+		// "deadline-expired", so a death while the server loaded was charged a
+		// timeout.
+		const pullStopped = (): boolean =>
+			!isClientAlive(state) ||
+			callerSignal?.aborted === true ||
+			options.cancelSignal?.aborted === true;
+		const unansweredPullOutcome = (): PushWaitOutcome =>
+			!isClientAlive(state)
+				? "client-died"
+				: callerSignal?.aborted
+					? "aborted"
+					: options.cancelSignal?.aborted
+						? "cancelled"
+						: "deadline-expired";
 		const firstPull = await pullDiagnosticsWhenReady(
 			state,
 			filePath,
@@ -5396,9 +5416,9 @@ export async function clientWaitForDiagnostics(
 			pullDeadlineAt,
 			combineAbortSignals(callerSignal, options.cancelSignal),
 		);
-		// Still loading (or unsettled) when the budget lapsed: a lapsed wait, so
-		// the touch reads inconclusive, never clean.
-		if (firstPull === PULL_UNSETTLED) return "deadline-expired";
+		// Still loading (or unsettled) when the wait ended: unanswered, so the
+		// touch reads inconclusive, never clean.
+		if (firstPull === PULL_UNSETTLED) return unansweredPullOutcome();
 		let outcome = firstPull;
 		if (outcome.status === "found") {
 			logTypeScriptPullSettle(
@@ -5410,7 +5430,6 @@ export async function clientWaitForDiagnostics(
 			return "answered";
 		}
 		let sawClean = outcome.status === "clean";
-		const abortSignal = callerSignal;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
 		const retryBudgetMs =
@@ -5421,10 +5440,14 @@ export async function clientWaitForDiagnostics(
 
 		// Retry within budget to catch incremental servers whose first pull is
 		// empty while analysis is still running (rust-analyzer). A `clean` seen at
-		// any point is a valid affirmative answer for this touch.
+		// any point is a valid affirmative answer for this touch. #5911 r2: a
+		// retry nobody can use stops: the caller left, the race was decided, or
+		// the client died (whose pulls answer "unavailable" at once). A sleep
+		// already running ends on its own, within one retry interval.
 		while (
 			outcome.status !== "found" &&
-			Date.now() - startedAt < retryBudgetMs
+			Date.now() - startedAt < retryBudgetMs &&
+			!pullStopped()
 		) {
 			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
 			await new Promise((resolve) =>
@@ -5440,12 +5463,11 @@ export async function clientWaitForDiagnostics(
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}
-		// #5097: an abort that cut the pull leaves nothing to wait for: the retry
-		// loop above ends within its own budget, and the push wait below would
-		// run out the whole one. The wait lapses; the caller reads that as no
-		// answer, and the abort (not a budget) is why, so it records no timeout.
-		if (!sawClean && outcome.status !== "found" && abortSignal?.aborted) {
-			return "deadline-expired";
+		// #5097: an abort that cut the pull leaves nothing to wait for: the push
+		// wait below would run out the whole budget. #5911 r2: the same for a
+		// death or the race's cancel, and the outcome names which it was.
+		if (!sawClean && outcome.status !== "found" && pullStopped()) {
+			return unansweredPullOutcome();
 		}
 		if (options.pullOnly) {
 			const answered = outcome.status === "found" || sawClean;
@@ -5457,7 +5479,7 @@ export async function clientWaitForDiagnostics(
 					pullSettleSource,
 				);
 			}
-			return answered ? "answered" : "deadline-expired";
+			return answered ? "answered" : unansweredPullOutcome();
 		}
 		if (outcome.status === "found" || sawClean) {
 			logTypeScriptPullSettle(
