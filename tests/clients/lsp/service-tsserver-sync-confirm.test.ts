@@ -2615,6 +2615,13 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 					({ serverId, outcome }) => [serverId, outcome],
 				),
 			).toEqual([["opengrep-aux", "died"]]);
+			if (clientScope === "with-auxiliary") {
+				// A death was labelled silent and marked for the next turn's late
+				// delivery; the new label keeps that mark.
+				const { hasPendingAuxiliaryCoverage } =
+					await import("../../../clients/lsp/pending-aux-coverage.js");
+				expect(hasPendingAuxiliaryCoverage(file, "opengrep-aux")).toBe(true);
+			}
 		},
 	);
 });

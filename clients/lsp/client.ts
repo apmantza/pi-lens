@@ -5464,9 +5464,9 @@ export async function clientWaitForDiagnostics(
 			if (outcome.status === "clean") sawClean = true;
 		}
 		// #5097: an abort that cut the pull leaves nothing to wait for: the push
-		// wait below would run out the whole budget. #5911 r2: the same for a
-		// death or the race's cancel, and the outcome names which it was.
-		if (!sawClean && outcome.status !== "found" && pullStopped()) {
+		// wait below would run out the whole budget. #5911 r2: the outcome names
+		// the abort (or a death that came with it).
+		if (!sawClean && outcome.status !== "found" && callerSignal?.aborted) {
 			return unansweredPullOutcome();
 		}
 		if (options.pullOnly) {
