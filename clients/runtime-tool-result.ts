@@ -1573,6 +1573,9 @@ function publishInlineVerdict(args: {
 					// #3503: the freshness baseline is the analysis read.
 					result.analysisReadAtMs,
 					sessionId,
+					// G2 (PR #5909 verify): a record the disposition policy already
+					// suppresses whole is recorded judged, as the turn end would.
+					result.inlineBlockerPolicySuppressed,
 				),
 			) !== undefined;
 	} else {
@@ -1688,8 +1691,15 @@ function publishInlineVerdict(args: {
 				// with that verdict, whichever session wrote them. #4733 r3 F15: or,
 				// for this session's own record, when it retired the file's own
 				// blocker entry (the rule the sibling callers use); without
-				// `wholeFileClean` another session's section stays.
-				wholeFileClean || ownBlockerRetired ? filePath : undefined,
+				// `wholeFileClean` another session's section stays. G2 (PR #5909
+				// verify): or when this write recorded the file's own entry already
+				// suppressed by the disposition policy, which the gate skips.
+				wholeFileClean ||
+					ownBlockerRetired ||
+					(inlineVerdictApplied &&
+						result.inlineBlockerPolicySuppressed === true)
+					? filePath
+					: undefined,
 				analysisRootMode,
 				wholeFileClean,
 				sessionId,

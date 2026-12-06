@@ -34,6 +34,7 @@ import {
 	inlineBlockerPlacement,
 	inlineBlockerSources,
 } from "./inline-blocker-fields.js";
+import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
 import {
 	recordFromDispatchDiagnostic,
 	type ActionableWarningRecord,
@@ -495,6 +496,13 @@ export interface PipelineResult {
 	 * re-render of an unmarked record is byte-identical to the stored summary.
 	 */
 	inlineBlockerDiagnostics?: Diagnostic[];
+	/**
+	 * G2 (PR #5909 verify): every row of `inlineBlockerDiagnostics` is a carried
+	 * promoted warning the turn-end disposition policy suppresses. The record
+	 * keeps the rows and is recorded already judged (`policySuppressed`), so it
+	 * does not hold the commit gate shut until the turn ends.
+	 */
+	inlineBlockerPolicySuppressed?: true;
 	/**
 	 * Content baseline of the bytes the analysis read (#3574): the inline blocker
 	 * record's `recordedHash` when the result carries blockers, and what a clean
@@ -2250,11 +2258,12 @@ function buildEnrichedBlockerOutput(
  * #4509 (N3): a kept recorded blocker this write could not place is marked
  * `positionStale`.
  * #5910 review (AU5wz): a recorded warning `--lens-warnings-as-errors`
- * promoted stays while this run still reports it (`reportedWarnings`, matched
- * on any line). This run's scope may leave it advisory: `--no-delta` and an
- * edit to another line, or a line inserted above it. The recorded row stays,
- * at the warning's line now, and the advisory copy it stands for is returned
- * as `reported`.
+ * promoted stays while this run still reports it (`reportedWarnings`). This
+ * run's scope may leave it advisory: `--no-delta` and an edit to another line,
+ * or a line inserted above it. The recorded row stays, at the warning's line
+ * now, and `reported` maps each carried promoted row to the advisory copy it
+ * stands for. G1 (PR #5909 verify): the copy must sit at the row's own
+ * position, so an identical warning on another line never keeps it.
  */
 function carryRecordedBlockers(
 	prior: readonly Diagnostic[],
@@ -2274,16 +2283,21 @@ function carryRecordedBlockers(
 ): {
 	carried: Diagnostic[];
 	matched: ReadonlySet<Diagnostic>;
-	reported: ReadonlySet<Diagnostic>;
+	reported: ReadonlyMap<Diagnostic, Diagnostic>;
 } {
 	if (prior.length === 0)
-		return { carried: [], matched: new Set(), reported: new Set() };
+		return { carried: [], matched: new Set(), reported: new Map() };
 	const stillPromoted = recordedFindingsStillReported(
 		prior.flatMap((d) =>
 			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
 		),
 		reportedWarnings,
+		{ positionOf, matchesAnywhere },
 	);
+	const copyOf = new Map(
+		stillPromoted.map(({ recorded: row, observed: copy }) => [row, copy]),
+	);
+	const reported = new Map<Diagnostic, Diagnostic>();
 	const runnerIds = new Set(dispatchResult.inconclusiveSources?.runnerIds);
 	const rechecking = new Set(
 		dispatchResult.inconclusiveSources?.collectLaterRunnerIds,
@@ -2341,9 +2355,13 @@ function carryRecordedBlockers(
 		// #4509 (N3): kept without a place in these bytes, its line number is
 		// from older bytes; say so instead of leaving a later write to infer it
 		// from one line's hash.
-		if (typeof at !== "number")
-			return [{ ...row, positionStale: true as const, ...marker }];
-		return [{ ...row, line: at, ...marker }];
+		const carriedRow =
+			typeof at !== "number"
+				? { ...row, positionStale: true as const, ...marker }
+				: { ...row, line: at, ...marker };
+		const copy = copyOf.get(d);
+		if (copy !== undefined) reported.set(carriedRow, copy);
+		return [carriedRow];
 	});
 	if (carried.some((d) => !stillHeld.includes(d))) {
 		incrementDegradationCount({
@@ -2368,17 +2386,39 @@ function carryRecordedBlockers(
 			column: _column,
 			...kept
 		} = row;
-		carried.push({
+		const carriedRow = {
 			...kept,
 			...(copy.line !== undefined && { line: copy.line }),
 			...(copy.column !== undefined && { column: copy.column }),
-		});
+		};
+		reported.set(carriedRow, copy);
+		carried.push(carriedRow);
 	}
-	return {
-		carried,
-		matched,
-		reported: new Set(stillPromoted.map(({ observed: copy }) => copy)),
-	};
+	return { carried, matched, reported };
+}
+
+/**
+ * G2 (PR #5909 verify): the carried promoted warnings the turn-end
+ * disposition policy suppresses (`applyInlineBlockerPolicy`, the pass the
+ * turn end runs over the record). A warning the dispatch left advisory took
+ * no STOP-row mark in its filter, so the carry judges the row it keeps. The
+ * row stays in the record (silencing is not fixing); it only stops blocking.
+ */
+function quietCarriedWarnings(
+	carried: readonly Diagnostic[],
+	filePath: string,
+	root: string,
+): ReadonlySet<Diagnostic> {
+	const promoted = carried.flatMap((d) =>
+		d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
+	);
+	if (promoted.length === 0) return new Set();
+	const { keptDiagnostics } = applyInlineBlockerPolicy(
+		{ filePath, summary: "", diagnostics: promoted },
+		root,
+	);
+	const kept = new Set(keptDiagnostics);
+	return new Set(promoted.flatMap((d) => (kept.has(d) ? [] : [d])));
 }
 
 /**
@@ -2920,17 +2960,33 @@ async function analysePipeline(
 	// carried over a session boundary), so it stays recorded and unfixed.
 	const preExisting = seededFindings.filter((d) => !matchedBlockers.has(d));
 	const recordedSeeded = seededFindings.filter((d) => matchedBlockers.has(d));
+	// G2 (PR #5909 verify): a carried warning the agent marked stays in the
+	// record and blocks nothing; every surface below reads its advisory copy.
+	const quietBlockers = quietCarriedWarnings(
+		carriedBlockers,
+		filePath,
+		ctx.projectRoot ?? cwd,
+	);
 	const keptBlockers =
 		carriedBlockers.length > 0 || recordedSeeded.length > 0
-			? [...heldBackBlockers, ...recordedSeeded, ...carriedBlockers]
+			? [
+					...heldBackBlockers,
+					...recordedSeeded,
+					...carriedBlockers.flatMap((d) => (quietBlockers.has(d) ? [] : [d])),
+				]
 			: heldBackBlockers;
 	// #5910 review (AU5wz): a warning the record still holds as a blocker is
 	// stored once, as that blocker.
+	const storedAsBlockers = new Set(
+		[...reportedAsBlockers].flatMap(([row, copy]) =>
+			quietBlockers.has(row) ? [] : [copy],
+		),
+	);
 	const storedDiagnostics =
 		keptBlockers.length > 0
 			? [
 					...dispatchResult.diagnostics.flatMap((d) =>
-						reportedAsBlockers.has(d) ? [] : [d],
+						storedAsBlockers.has(d) ? [] : [d],
 					),
 					...keptBlockers,
 				]
@@ -3025,9 +3081,16 @@ async function analysePipeline(
 	const deliverableBlockers =
 		newBlockers.size > 0 ? liveBlockers.filter((b) => newBlockers.has(b)) : [];
 	// The record's blockers: every live one, withheld like the STOP block from
-	// a run without authorship (#3226).
-	const recordBlockers = allowAutonomousWriters ? liveBlockers : [];
-	const stillUnfixed = recordBlockers.filter((b) => !newBlockers.has(b));
+	// a run without authorship (#3226). G2: and the quiet ones, which the
+	// record keeps but no surface reports.
+	const recordBlockers = allowAutonomousWriters
+		? quietBlockers.size > 0
+			? [...liveBlockers, ...quietBlockers]
+			: liveBlockers
+		: [];
+	const stillUnfixed = recordBlockers.filter(
+		(b) => !newBlockers.has(b) && !quietBlockers.has(b),
+	);
 	// #3190: ONE gate, applied once here, for EVERY surface. The durable record
 	// this function hands `runtime.recordInlineBlockers` (and through it the
 	// turn-end `Unresolved from this turn` re-serve) used to be built from the
@@ -3368,6 +3431,10 @@ async function analysePipeline(
 		// makes one field up.
 		// #4484 round 5: each entry carries its own line's text, so a later write
 		// with no position for it matches only a line with that text.
+		...(recordBlockers.length > 0 &&
+			recordBlockers.every((d) => quietBlockers.has(d)) && {
+				inlineBlockerPolicySuppressed: true as const,
+			}),
 		inlineBlockerDiagnostics:
 			recordBlockers.length > 0
 				? stampLineHashes(

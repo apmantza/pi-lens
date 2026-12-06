@@ -1039,4 +1039,67 @@ describe("#5910 witness: a first write's pre-existing linter warning", () => {
 		await s.edit("echo a WARN_SH", "echo a");
 		await s.end();
 	});
+
+	// G3 (PR #5909 verify r4, refs #5910): the first edit leaves the old
+	// warning's line alone, so the warning stays advisory and its linter
+	// answers. A later write covers the warning's line with its text unchanged.
+	// Recurrence: the seed matched blocking findings only, so the answered run
+	// retired the advisory warning's entry and the later write blocked on it.
+	it("keeps a seeded warning pre-existing while its linter reports it advisory, under a later edit that covers its line", async () => {
+		const s = await openSession(
+			"w5",
+			"scripts/w5.sh",
+			"#!/bin/sh\necho a\necho c WARN_SH\n",
+			WARNINGS_AS_ERRORS,
+		);
+		// The first write reads the advisory warning, the second holds it back.
+		const first = await s.edit("echo a", "echo b");
+		expect(first).not.toContain("🔴 STOP");
+		expect(first).not.toContain("Pre-existing");
+		expect(await s.edit("echo b", "echo x")).not.toContain("🔴 STOP");
+		const out = await s.edit(
+			"echo x\necho c WARN_SH",
+			"echo x\necho z\necho c WARN_SH",
+		);
+		expect(out).not.toContain("🔴 STOP");
+		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L4 SC2086\)/);
+		expect(await s.commitBlocked()).toBe(false);
+		await s.end();
+	});
+
+	// A whole-file write covers every line; the line above moves the warning,
+	// so the delta calls it new.
+	it("keeps a seeded warning pre-existing while its linter reports it advisory, under a later whole-file write", async () => {
+		const s = await openSession(
+			"w6",
+			"scripts/w6.sh",
+			"#!/bin/sh\necho a\necho c WARN_SH\n",
+			WARNINGS_AS_ERRORS,
+		);
+		const first = await s.edit("echo a", "echo b");
+		expect(first).not.toContain("🔴 STOP");
+		expect(first).not.toContain("Pre-existing");
+		const out = await s.write("#!/bin/sh\necho b\necho z\necho c WARN_SH\n");
+		expect(out).not.toContain("🔴 STOP");
+		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L4 SC2086\)/);
+		expect(await s.commitBlocked()).toBe(false);
+		await s.end();
+	});
+
+	// G3: the seed still forgets a warning its linter stopped reporting, so
+	// one the agent writes back on that line later is the agent's.
+	it("blocks a seeded warning the agent fixed and then wrote back", async () => {
+		const s = await openSession(
+			"w7",
+			"scripts/w7.sh",
+			"#!/bin/sh\necho a\necho c WARN_SH\n",
+			WARNINGS_AS_ERRORS,
+		);
+		expect(await s.edit("echo c WARN_SH", "echo c")).not.toContain("🔴 STOP");
+		const out = await s.edit("echo c", "echo c WARN_SH");
+		expect(out).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.edit("echo c WARN_SH", "echo c");
+		await s.end();
+	});
 });

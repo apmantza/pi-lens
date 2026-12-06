@@ -231,10 +231,11 @@ export function retainRecordedFindings<
 
 /**
  * #5910 review: the recorded findings that an observed finding of the same
- * {@link foldedFindingIdentity} still stands for, on any line, each observed
- * finding once. It is {@link retainRecordedFindings} at
- * {@link ANY_POSITION}, with each recorded finding paired to the copy that
- * matched it.
+ * {@link foldedFindingIdentity} still stands for, each observed finding once,
+ * with each recorded finding paired to the copy that matched it. It is
+ * {@link retainRecordedFindings} with no unobserved finding kept, so a
+ * recorded finding is matched only at its own position (PR #5909 verify G1:
+ * an identical finding on another line is another occurrence).
  */
 export function recordedFindingsStillReported<
 	T extends {
@@ -246,10 +247,14 @@ export function recordedFindingsStillReported<
 >(
 	recorded: readonly T[],
 	observed: readonly T[],
+	place: {
+		positionOf: (finding: T) => number | undefined | typeof ANY_POSITION;
+		matchesAnywhere?: (prior: T, observed: T) => boolean;
+	},
 ): Array<{ recorded: T; observed: T }> {
 	if (recorded.length === 0 || observed.length === 0) return [];
 	const { kept, retired } = retainRecordedFindings(recorded, observed, {
-		positionOf: () => ANY_POSITION,
+		...place,
 		keepUnobserved: () => false,
 	});
 	// `kept` holds the matches in the order of `recorded`, less the retired.

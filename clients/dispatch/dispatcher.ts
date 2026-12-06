@@ -2241,6 +2241,14 @@ export async function dispatchForFile(
 				[...answeredRunnerIds].filter((id) => !inconclusiveRunnerIds.has(id)),
 			),
 			ctx.modifiedRanges,
+			// G3 (PR #5909 verify): a seeded warning this dispatch left advisory,
+			// or held back, is still reported, so its entry stays.
+			[
+				...visibleDiagnostics.flatMap((d) =>
+					isPromotableWarning(d) ? [d] : [],
+				),
+				...heldBackPromoted,
+			],
 		);
 		if (classified.preExisting.length > 0) {
 			const held = new Set(classified.preExisting);

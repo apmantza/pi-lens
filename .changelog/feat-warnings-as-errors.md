@@ -9,4 +9,4 @@ area: blockers
   Such a warning stops the turn, counts as an error in the widget and footer, and gates
   the commit guard until it is fixed, also when a later write leaves it advisory. Warnings
   elsewhere in the file, info and hints, and findings marked false-positive or suppressed
-  stay advisory.
+  stay advisory. (refs #5910)

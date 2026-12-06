@@ -4461,4 +4461,155 @@ describe("#5910 witness: a promoted warning stays pending until it is fixed", ()
 		expect(await s.commitBlocked()).toBe(false);
 		await fixAndDrain(s);
 	}, 120_000);
+
+	// G1 (PR #5909 verify r4, refs #5910): two identical warnings; the first
+	// write promotes the one on its edited line, and the second write deletes
+	// that line. Recurrence: the carry matched the record on any line, so it
+	// moved onto the untouched advisory twin and kept the gate closed.
+	const W_TWINS = "const a = 1;\nWARN_ME();\nconst b = 2;\nWARN_ME();\n";
+	const W_TWINS_FIRST_FIXED = "const a = 1;\nconst b = 2;\nWARN_ME();\n";
+	for (const delta of [false, true])
+		it(`retires a fixed warning's record beside an identical advisory warning (delta ${delta ? "on" : "off"})`, async () => {
+			boundary.lsp.enabled = true;
+			const s = await openSession(
+				`wae-twin-${delta}`,
+				`src/wae-twin-${delta}.ts`,
+				V_FIXED,
+				{ ...WARNINGS_AS_ERRORS, delta: { enabled: delta } },
+			);
+			const w1 = await s.edit(W_TWINS, [2]);
+			expect(w1).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+			expect(await s.commitBlocked()).toBe(true);
+			const w2 = await s.edit(W_TWINS_FIRST_FIXED, [2]);
+			expect(w2).not.toContain("🔴 STOP");
+			expect(w2).not.toContain("Still unfixed");
+			expect(s.widgetBlocking()).toBe(0);
+			expect(await s.commitBlocked()).toBe(false);
+			await fixAndDrain(s);
+		}, 120_000);
+
+	// G1: the record's own occurrence is still there, below an identical
+	// advisory twin. Recurrence: the any-line match took the first twin, so
+	// the record moved to L2 although its own warning stood at L4.
+	it("keeps a warning's record at its own line, not on an identical warning above it", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-own", "src/wae-own.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W_TWINS, [4])).toContain(
+			"🔴 STOP — 1 issue(s) must be fixed:",
+		);
+		const w2 = await s.edit(
+			"const a = 2;\nWARN_ME();\nconst b = 2;\nWARN_ME();\n",
+			[1],
+		);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("4");
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G2 (PR #5909 verify r4, refs #5910): the agent marks the promoted
+	// warning false-positive from its STOP row, then edits another line.
+	// Recurrence: the carry read no disposition, so the record latched the
+	// commit gate and the widget counted a blocker until the turn ended.
+	it("lets a false-positive mark on a carried warning hold neither the gate nor the widget", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-marked", "src/wae-marked.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(
+			await s.mark({
+				line: 2,
+				message: "Unreachable code detected.",
+				disposition: "false-positive",
+				reason: "G2 witness",
+			}),
+		).toContain("marked false-positive");
+		const w2 = await s.edit(W2_OTHER_LINE, [3]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2).not.toContain("Still unfixed");
+		expect(s.widgetBlocking()).toBe(0);
+		// The widget keeps the warning at its own tier.
+		expect(
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
+		).toBe(1);
+		expect(await s.commitReason()).toBe("");
+		// The record keeps the row: silencing is not fixing, so the turn end
+		// does not call the file resolved, and the gate stays open after it.
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		expect(await s.commitReason()).toBe("");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G2: two carried warnings, one marked. Only the marked one goes quiet;
+	// the other still blocks, and the widget keeps the marked one's copy.
+	it("quiets only the marked one of two carried warnings", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-pair", "src/wae-pair.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		const PAIR =
+			"const a = 1;\nWARN_ME(1);\nconst b = 2;\nWARN_ME(2);\nconst c = 3;\n\nconst d = 4;\n";
+		expect(await s.edit(PAIR, [2, 4])).toContain(
+			"🔴 STOP — 2 issue(s) must be fixed:",
+		);
+		expect(
+			await s.mark({
+				line: 2,
+				message: "Unreachable code detected.",
+				disposition: "false-positive",
+				reason: "G2 pair witness",
+			}),
+		).toContain("marked false-positive");
+		const w2 = await s.edit(PAIR.replace("const d = 4;", "const d = 5;"), [7]);
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("4");
+		expect(s.widgetBlocking()).toBe(1);
+		expect(
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
+		).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G2 with V1's shape: the server gives no verdict, so the carry keeps the
+	// marked row unconfirmed. The policy reads that row too.
+	it("lets a false-positive mark on a warning its server gives no verdict for hold neither the gate nor the widget", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-marked-nv",
+			"src/wae-marked-nv.ts",
+			V_FIXED,
+			{ ...WARNINGS_AS_ERRORS, delta: { enabled: false } },
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(
+			await s.mark({
+				line: 2,
+				message: "Unreachable code detected.",
+				disposition: "false-positive",
+				reason: "G2 no-verdict witness",
+			}),
+		).toContain("marked false-positive");
+		let w2: string;
+		boundary.lsp.mode = "inconclusiveReport";
+		try {
+			w2 = await s.edit(W2_OTHER_LINE, [3]);
+		} finally {
+			boundary.lsp.mode = "answer";
+		}
+		expect(w2).not.toContain("Still unfixed");
+		expect(s.widgetBlocking()).toBe(0);
+		expect(await s.commitReason()).toBe("");
+		await fixAndDrain(s);
+	}, 120_000);
 });

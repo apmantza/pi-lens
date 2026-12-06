@@ -170,6 +170,12 @@ function coversEveryLine(
  * a seeded entry whose runner did not stays seeded. A matched entry is
  * replaced by its current copy, stamped with its line in `content`.
  *
+ * `reported` (G3, PR #5909 verify) is what the dispatch still reports below
+ * the blocking tier: the warnings `--lens-warnings-as-errors` left advisory.
+ * Such a copy keeps its seeded entry, under the same line-text rule, but is
+ * not pre-existing: it blocks nothing to excuse. An entry its runner stops
+ * reporting at either tier retires.
+ *
  * `modifiedRanges` is the dispatch's edit span. A span that leaves lines of
  * `content` out (a host `edit`) makes the edit-gated lanes report only the
  * lines it touched, so the seed's whole-file entries of those lanes cannot
@@ -187,6 +193,7 @@ export function classifyPreExisting(
 	content: string,
 	answered: ReadonlySet<string>,
 	modifiedRanges?: readonly ModifiedRange[],
+	reported: readonly Diagnostic[] = [],
 ): { preExisting: Diagnostic[]; nextSeed: Diagnostic[] } {
 	const lines = content.split(/\r?\n/);
 	const hashAt = (line: number | undefined): number | undefined => {
@@ -202,7 +209,7 @@ export function classifyPreExisting(
 		!spanGated ||
 		d.runnerId === undefined ||
 		!PRE_EDIT_EDIT_GATED_RUNNER_IDS.has(d.runnerId);
-	const candidates = current.filter(
+	const candidates = [...current, ...reported].filter(
 		(d) =>
 			d.runnerId !== undefined &&
 			PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(d.runnerId),
@@ -215,7 +222,8 @@ export function classifyPreExisting(
 			prior.lineHash !== undefined && prior.lineHash === hashAt(observed.line),
 	});
 	const observed = new Set<Diagnostic>(candidates);
-	const preExisting = kept.filter((d) => observed.has(d));
+	const blocking = new Set<Diagnostic>(current);
+	const preExisting = kept.filter((d) => blocking.has(d));
 	return {
 		preExisting,
 		nextSeed: stampLineHashes(kept, content, (d) => observed.has(d)),

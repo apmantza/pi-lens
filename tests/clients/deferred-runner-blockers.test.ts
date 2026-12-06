@@ -650,6 +650,68 @@ describe("deferred blocker recording (#3814)", () => {
 		}
 	});
 
+	// G1 (PR #5909 verify r4, refs #5910): the settled run is about the
+	// recorded bytes, so a recorded promoted warning is still reported only at
+	// its own line. Recurrence: the advisory copy matched on any line, so an
+	// identical warning elsewhere kept the fixed one's record.
+	it("retires a recorded promoted warning whose settled run reports only an identical warning on another line", () => {
+		const env = setupTestEnvironment("pi-lens-5910-settle-twin-");
+		try {
+			const filePath = path.join(env.tmpDir, "app.ts");
+			fs.writeFileSync(filePath, "let alpha = 1;\nlet beta = 2;\n");
+			const bytes = fs.readFileSync(filePath);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const advisory = (line: number): Diagnostic => ({
+				id: `${RUNNER_ID}:prefer-const:${line}`,
+				message: "Use 'const' instead.",
+				filePath,
+				line,
+				severity: "warning",
+				semantic: "warning",
+				tool: RUNNER_ID,
+				rule: "prefer-const",
+			});
+			const pending = (diagnostics: Diagnostic[], markedAtMs: number) => ({
+				filePath,
+				cwd: env.tmpDir,
+				projectRoot: env.tmpDir,
+				runnerId: RUNNER_ID,
+				markedAtMs,
+				result: {
+					status: "succeeded" as const,
+					diagnostics,
+					semantic: "warning" as const,
+				},
+			});
+			const recorded = [
+				{
+					...advisory(2),
+					severity: "error" as const,
+					semantic: "blocking" as const,
+					promotionNote: WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+				},
+			];
+			expect(
+				recordDeferredRunnerBlockers(
+					runtime,
+					pending(recorded, 1_000),
+					recorded,
+					bytes,
+				),
+			).toBe(1);
+			const settled = [advisory(1)];
+			expect(
+				retireSettledRunnerBlockers(runtime, pending(settled, 2_000), {
+					kept: settled,
+				}),
+			).toBe(1);
+			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// #5910 review (AU5wx): only a record the promotion stamped is kept by an
 	// advisory copy; a recorded error its runner now reports as a warning is
 	// not the same verdict, and retires.
