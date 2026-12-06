@@ -204,7 +204,7 @@ describe("opaque Git status parsing", () => {
 
 			await expect(
 				recoverOpaqueChangesViaGit(root, startedAt, {
-					excludeIndexOnlyWhenUnmerged: true,
+					integration: "failed",
 				}),
 			).resolves.toEqual({
 				verdict: "recovered",

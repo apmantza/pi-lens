@@ -278,6 +278,8 @@ export const WRITERS: readonly WriterRoute[] = [
 			symbol: "extractWrittenPathsFromCommand",
 		},
 		names: "the command",
+		// #5896: a `git checkout <ref> -- <files>` restore keeps the dispatch but
+		// its blockers are withheld instead of authored.
 		writes: "the paths the command parser recognises",
 		authorship: "whole-file",
 		attribution: "command-parse",

@@ -46,7 +46,7 @@ import {
 	extractReadPathsFromCommand,
 	extractDeletedPathsFromCommand,
 	extractGrepSearchReadsFromOutput,
-	extractWrittenPathsFromCommand,
+	scanShellWriteScopes,
 	tokenizeShellCommand,
 } from "./bash-file-access.js";
 import type { BiomeClient } from "./biome-client.js";
@@ -247,16 +247,12 @@ const GIT_GLOBAL_OPTIONS_WITH_VALUE = new Set([
 ]);
 
 /**
- * Failed integration commands are the one opaque-recovery case where Git's
- * index contains changes made by the other branch rather than the agent.
- * Keep this narrow: ordinary scripts and successful Git operations retain the
- * normal recovery contract.
+ * Git integration commands are the one opaque-recovery family where Git's
+ * index can contain changes made by the other branch rather than the agent.
+ * Membership only ARMS the recovery policy that asks for it; it never filters
+ * on its own.
  */
-export function isFailedGitIntegrationCommand(
-	command: string,
-	isError: boolean | undefined,
-): boolean {
-	if (isError !== true) return false;
+export function isGitIntegrationCommand(command: string): boolean {
 	return tokenizeShellCommand(command).some(({ tokens, unsupported }) => {
 		if (unsupported) return false;
 		const executable = path.win32
@@ -2842,7 +2838,11 @@ export async function handleToolResult(
 		const command = bashCommand ?? "";
 		/** What the rows below name the call by: its command, or its tool. */
 		const opaqueLabel = bashCommand ?? event.toolName;
-		const recognized = extractWrittenPathsFromCommand(command, workspaceRoot);
+		// The one walk of the command: its recognized writes, plus the paths it
+		// restored from another ref (`git checkout <ref> -- <files>`), which the
+		// authorship decision below withholds (#5896).
+		const writeScan = scanShellWriteScopes(command, workspaceRoot);
+		const recognized = writeScan.written;
 		// #2050: the trees this command's writes are recovered from. The session
 		// root is where the host ran it; every further root is a checkout the
 		// command ITSELF named and that is a linked worktree of this repository,
@@ -2969,6 +2969,15 @@ export async function handleToolResult(
 			// a failed command's stay uncredited.
 			const scriptCreditable =
 				bashCommand !== undefined && event.isError !== true;
+			// #2060 armed the failed-integration exclusion behind real unmerged
+			// entries; #5896 arms it for a CLEAN integration outright, whose whole
+			// staged result is the other side's content.
+			const integrationOutcome: "failed" | "clean" | undefined =
+				isGitIntegrationCommand(command)
+					? event.isError === true
+						? "failed"
+						: "clean"
+					: undefined;
 			// #5552: a scope the scan could not read (`"$D"`) is the working
 			// directory, and what it credits rests on that guess. A failed command
 			// credits no scope, so it has nothing to say.
@@ -3005,10 +3014,9 @@ export async function handleToolResult(
 									...(event.isError !== true ? recoveryScopes.writtenDirs : []),
 								],
 								dirtyBefore: pending.dirtyPaths,
-								excludeIndexOnlyWhenUnmerged: isFailedGitIntegrationCommand(
-									command,
-									event.isError,
-								),
+								...(integrationOutcome !== undefined && {
+									integration: integrationOutcome,
+								}),
 								// #5616: a successful bash call may be credited with what it
 								// changed without naming it; a write pi-lens recorded since the
 								// call's baseline is another observed writer's. Read after the
@@ -3512,6 +3520,21 @@ export async function handleToolResult(
 						primary: sent?.primary ?? 0,
 					},
 				});
+		}
+		// #5896: content `git checkout <ref> -- <files>` restored from another
+		// ref is VCS-introduced, not the agent's edit. It still dispatches (the
+		// #1668 freshness rule) but takes an uncredited write's verdict:
+		// blockers withheld, no read-guard authorship, no format/autofix.
+		if (recognizedAuthored.length > 0 && writeScan.vcsRestored.length > 0) {
+			const restoredKeys = new Set(
+				writeScan.vcsRestored.map((restored: string) =>
+					normalizeMapKey(realpathOrResolve(restored)),
+				),
+			);
+			recognizedAuthored = recognizedAuthored.filter(
+				(file: string) =>
+					!restoredKeys.has(normalizeMapKey(realpathOrResolve(file))),
+			);
 		}
 		const recognizedAuthoredSet = new Set(recognizedAuthored);
 		bashAuthorshipConfirmed = recognizedAuthored.length > 0;

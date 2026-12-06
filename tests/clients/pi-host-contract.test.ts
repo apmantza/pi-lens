@@ -1000,7 +1000,7 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 		// `extractDeletedPathsFromCommand` (#1668) is the fourth legitimate
 		// consumer: it proposes rm/git rm/mv-source delete targets from the
 		// same bash command string.
-		// `isFailedGitIntegrationCommand` (#2060) is the fifth, and the only
+		// `isGitIntegrationCommand` (#2060, #5896) is the fifth, and the only
 		// one that is NOT a path source: it tokenizes the command through
 		// bash-file-access's own `tokenizeShellCommand` and returns a boolean
 		// recovery policy. It proposes no paths, so it needs no workspaceRoot
@@ -1010,21 +1010,25 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 		// and recognised writes, then answers WHICH checkouts the recovery runs
 		// in. It proposes no path of its own, and it resolves its operands through
 		// the same bash-file-access walk, so the second-lexer rule holds.
+		// `scanShellWriteScopes` (#5896) is the seventh, and the recognised
+		// writes' owner: the bash-write dispatch needs both the recognised set
+		// and the `vcsRestored` paths the same walk classifies, so it takes the
+		// whole scan instead of the written-only projection.
 		// Any FUTURE addition here is a path source until proven
 		// otherwise — pin it, then justify it in one line like this.
 		expect([...callees].sort()).toEqual([
 			"extractDeletedPathsFromCommand",
 			"extractGrepSearchReadsFromOutput",
 			"extractReadPathsFromCommand",
-			"extractWrittenPathsFromCommand",
-			"isFailedGitIntegrationCommand",
+			"isGitIntegrationCommand",
 			"resolveOpaqueRecoveryRoots",
+			"scanShellWriteScopes",
 		]);
 
 		// ...and each resolves against the project root, never a ctx.cwd the
 		// command's own `cd` may already have left.
 		for (const extractor of [
-			"extractWrittenPathsFromCommand",
+			"scanShellWriteScopes",
 			"extractReadPathsFromCommand",
 			"extractGrepSearchReadsFromOutput",
 			"extractDeletedPathsFromCommand",

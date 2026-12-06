@@ -2172,6 +2172,14 @@ export interface ShellWriteScan {
 	 */
 	scopeGuessed: boolean;
 	/**
+	 * Paths in `written` that `git checkout <ref> -- <files>` restored from
+	 * another ref (#5896). The content is VCS-introduced, not the agent's
+	 * edit: it dispatches (the #1668 freshness rule) but no authorship credit
+	 * rides it. A ref is any non-option word between the subcommand and `--`;
+	 * a value-taking option consumes the word after it first.
+	 */
+	vcsRestored: string[];
+	/**
 	 * Absolute directories the command's `cd`/`pushd` names, in command order,
 	 * read from the words `directoryEffect` reads (#4713 R8-1). #2050: opaque recovery takes its baseline in each of these
 	 * that is a checkout of the session's own repository, so a write in a
@@ -2209,6 +2217,7 @@ export function scanShellWriteScopes(
 ): ShellWriteScan {
 	const out = new Set<string>();
 	const outDirs = new Set<string>();
+	const outRestored = new Set<string>();
 	let scopeGuessed = false;
 	const cdTargets: string[] = [];
 	const seenCdTargets = new Set<string>();
@@ -2423,7 +2432,29 @@ export function scanShellWriteScopes(
 						: sub === "restore"
 							? args.slice(1).filter((a) => !a.text.startsWith("-"))
 							: []; // `git checkout` without `--` is ambiguous (ref vs path)
-				for (const a of fileArgs) add(a);
+				// #5896: a ref operand before `--` means the content came from that
+				// ref, not from the agent. A value-taking option (-b, -B) consumes
+				// the word after it, so its value is not a ref.
+				let refBeforeDashDash = false;
+				if (sub === "checkout" && dashDash >= 2)
+					for (let i = 1; i < dashDash; i += 1) {
+						const text = args[i]?.text ?? "";
+						if (text === "-b" || text === "-B") {
+							i += 1;
+							continue;
+						}
+						if (!text.startsWith("-")) {
+							refBeforeDashDash = true;
+							break;
+						}
+					}
+				for (const a of fileArgs) {
+					add(a);
+					if (refBeforeDashDash) {
+						const abs = resolveCandidate(a, effectiveCwd);
+						if (abs) outRestored.add(abs);
+					}
+				}
 			} else if (sub === "mv") {
 				// git mv — the destination is a write, exactly like plain `mv`
 				// above (#1668 review F2, both argument orders since #5378). The
@@ -2488,6 +2519,7 @@ export function scanShellWriteScopes(
 		writtenDirs: Array.from(outDirs),
 		scopeGuessed,
 		cdTargets,
+		vcsRestored: Array.from(outRestored),
 	};
 }
 

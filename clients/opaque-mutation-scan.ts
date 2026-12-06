@@ -1187,14 +1187,21 @@ function scriptCreditWithheldReason(cause: ScriptCreditCause): string {
 	}[cause];
 }
 
-/** Narrow failure-only policy for Git integration commands. */
+/** Recovery policy for Git integration commands (#2060, #5896). */
 export interface GitRecoveryOptions {
 	/**
-	 * When a failed merge, rebase, or cherry-pick leaves unmerged index entries,
-	 * omit clean index-only paths brought in by the other side. Paths with a
-	 * worktree status and every unmerged path remain eligible.
+	 * The command is a git integration subcommand (merge, rebase, cherry-pick,
+	 * pull, revert, am). `"failed"`: when it left unmerged index entries, omit
+	 * clean index-only paths brought in by the other side; paths with a
+	 * worktree status and every unmerged path remain eligible, and a refusal
+	 * with no unmerged entry leaves the agent's staged work alone (#2060 F5).
+	 * `"clean"` (#5896): the integration SUCCEEDED, so the whole result is
+	 * staged and no unmerged entry can exist — every clean index-only path is
+	 * the other side's content and is omitted outright. Integration subcommands
+	 * refuse to start against a dirty index, so no agent-staged file can be
+	 * sitting in that set.
 	 */
-	excludeIndexOnlyWhenUnmerged?: boolean;
+	integration?: "failed" | "clean";
 	/**
 	 * Destinations resolved by the bash prescan: files, and directories the
 	 * command fills (`rsync`, `tar x`). A named path, or a file under a named
@@ -1560,15 +1567,20 @@ export async function recoverOpaqueChangesViaGit(
 	}
 	let excludedIncomingCount = 0;
 	let candidates = entries;
-	if (options.excludeIndexOnlyWhenUnmerged === true && hasUnmerged) {
+	if (
+		options.integration === "clean" ||
+		(options.integration === "failed" && hasUnmerged)
+	) {
 		// Clean index-only (`XY` with a blank Y) means "staged, worktree matches
-		// the index". After a failed integration that content came from the other
-		// side, never from the agent: merge, rebase, cherry-pick and revert all
-		// REFUSE to start against a dirty index, so no agent-staged file can be
-		// sitting here (#2060 F5, probed on git 2.55). An unknown-but-well-formed
-		// pair is NOT classified as incoming - capture wins when in doubt.
-		// Scope: the refusal argument covers content staged BEFORE the
-		// integration started. Content staged mid-call, after the conflict
+		// the index" — the other side's content, never the agent's. After a
+		// FAILED integration, merge, rebase, cherry-pick and revert REFUSE to
+		// start against a dirty index, so no agent-staged file can be sitting
+		// here (#2060 F5, probed on git 2.55). After a CLEAN one (#5896) the
+		// whole result is staged, so no agent-staged file can be either. An
+		// unknown-but-well-formed pair is NOT classified as incoming - capture
+		// wins when in doubt.
+		// Scope (failed case): the refusal argument covers content staged BEFORE
+		// the integration started. Content staged mid-call, after the conflict
 		// began, is indistinguishable from incoming and is excluded too; the
 		// excluded count below is the visibility for that edge.
 		// A blank Y already excludes every unmerged pair (all seven are two
