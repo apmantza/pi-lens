@@ -696,8 +696,8 @@ export function classifyLanguagesConfig(text, projectConfigPath) {
  * answer (#5851). The fixture sets `autofix.packageWide` in the project file
  * AND in the global file, so the project tier deciding the key is the proof
  * the project's own value is read and ranks first: were the project key not
- * loaded, the global leaf would decide it. The global fixture is required to be
- * readable, so a fixture that never reached the server cannot pass.
+ * loaded, the global leaf would decide it. The global file is required to be a
+ * contributing document, so a fixture that never reached the server cannot pass.
  *
  * It does not judge the gate that skips Clippy and Dart, nor a refusal of the
  * global value: the MCP server runs no autofix writer, and nothing records the
@@ -715,13 +715,13 @@ export function classifyAutofixPackageWide(text, projectConfigPath) {
 			shows: "no structured effective-config view in the answer",
 		};
 	}
-	const globalRead = (view.inspectedConfigSources ?? []).some(
-		(source) => source?.tier === "global" && source?.state === "readable",
+	const globalRead = (view.documents ?? []).some(
+		(document) => document?.tier === "global",
 	);
 	const leaf = (view.provenance ?? []).find(
 		(entry) => entry?.key === "/autofix/packageWide",
 	);
-	const shows = `global config readable=${globalRead}; /autofix/packageWide decided by ${leaf?.tier ?? "nothing"} ${leaf?.file ?? "(no file)"}`;
+	const shows = `global config contributing=${globalRead}; /autofix/packageWide decided by ${leaf?.tier ?? "nothing"} ${leaf?.file ?? "(no file)"}`;
 	return globalRead &&
 		leaf?.tier === "project" &&
 		leaf.file === projectConfigPath
