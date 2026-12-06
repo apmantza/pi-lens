@@ -1533,6 +1533,36 @@ describe("lsp server policy", () => {
 		);
 	});
 
+	// #5904: fsautocomplete loads no project without `AutomaticWorkspaceInit`, so
+	// a compilable project's .fs files type-check nowhere. The spawn must carry
+	// the option on `LSPSpawnResult.initialization`, the same seam pyright/jedi
+	// use; `client-registry.ts` merges it with an operator's
+	// `serverOverrides.fsharp.initializationOptions` (operator entry wins).
+	it("FSharpServer sends AutomaticWorkspaceInit so fsautocomplete loads the project (#5904)", async () => {
+		const { FSharpServer } = await import("../../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-fsharp-init-"));
+		dirs.push(tmp);
+		mockLaunchedProcess(6678);
+
+		const spawned = await FSharpServer.spawn(tmp, { allowInstall: false });
+
+		expect(spawned).toBeDefined();
+		expect(spawned?.initialization).toEqual({ AutomaticWorkspaceInit: true });
+	});
+
+	// The same option must not fabricate a launch result: a failed launch still
+	// returns undefined, exactly as before the option existed.
+	it("FSharpServer.spawn still returns undefined when the launch fails (#5904)", async () => {
+		const { FSharpServer } = await import("../../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-fsharp-fail-"));
+		dirs.push(tmp);
+		launchLSP.mockRejectedValue(toolNotFound());
+
+		const spawned = await FSharpServer.spawn(tmp, { allowInstall: false });
+
+		expect(spawned).toBeUndefined();
+	});
+
 	it("skips managed TypeScript install when install is disallowed for file", async () => {
 		const { TypeScriptServer } = await import("../../../clients/lsp/server.js");
 		const tmp = fs.mkdtempSync(
