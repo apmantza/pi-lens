@@ -65,6 +65,12 @@ afterEach(() => {
 	}
 	saved.clear();
 	vi.restoreAllMocks();
+	// vi.restoreAllMocks() does not undo vi.doMock. Undo it here, not in the case:
+	// a case that throws between its doMock and its own finally would leak the
+	// mock into the next case. Recurrence: #5895 review, Greptile P2 on the
+	// shutdown-rows case.
+	vi.doUnmock("node:fs");
+	vi.resetModules();
 });
 
 /** The raw values the table feeds every knob. `0` and `7` are the two values. */
@@ -485,8 +491,6 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 			expect(groupSignals).toEqual([]);
 		} finally {
 			killSpy.mockRestore();
-			vi.doUnmock("node:fs");
-			vi.resetModules();
 		}
 	});
 
