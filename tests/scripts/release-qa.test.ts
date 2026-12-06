@@ -48,7 +48,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as os from "node:os";
 import {
 	BASELINE_COLUMNS,
+	classifyAutofixPackageWide,
 	classifyGlobalConfigLocation,
+	classifyLanguagesConfig,
+	classifyToolSchemaItems,
 	classifyRowOutcome,
 	classifySelftestOutput,
 	classifyRunFailure,
@@ -83,6 +86,9 @@ import {
 	shipVerdict,
 	verdictExitCode,
 	GLOBAL_CONFIG_LOCATION_SERVER,
+	LANGUAGES_ROW_FILE,
+	LANGUAGES_ROW_LANGUAGE,
+	LANGUAGES_ROW_SERVER,
 	CODEMODE_NESTED_ROW_ID,
 	CODEMODE_POLL_SCRIPT,
 	buildCodemodeScenario,
@@ -95,6 +101,8 @@ import {
 	summarizeToolEnds,
 } from "../../scripts/release-qa.mjs";
 import { effectiveConfig } from "../../clients/effective-config.js";
+import { schemaWithCwd } from "../../mcp/input-schema.js";
+import { createLspNavigationTool } from "../../tools/lsp-navigation.js";
 import { withGlobalConfig } from "../support/global-config.js";
 import { renderToolText } from "../../tools/render-compact.js";
 import {
@@ -1748,6 +1756,257 @@ describe("release-QA global-config-location witnesses application (#3446 F1)", (
 		expect(
 			classifyGlobalConfigLocation("Config: 1 file(s) contributing", "/x.json"),
 		).toMatchObject({ status: "fail" });
+	});
+});
+
+/**
+ * The three 4.6.0 rows (#5915) judge answers the production code produced.
+ * Each case below feeds the classifier the real resolver or the real tool
+ * schema, so a mutation of that production code (not of the classifier) reds
+ * the row's own test. The recurrence they guard is a user-facing change that
+ * no row witnessed: `languages` (#195), the project-only `autofix.packageWide`
+ * (#5851), and the array-valued item `type` that Copilot's Gemini endpoint
+ * rejects (#5873).
+ */
+describe("release-QA languages-config-applied witnesses a first-line placement (#5915, #195)", () => {
+	afterEach(async () => {
+		await cleanupTestEnvironmentsDrained("pi-lens-rqa-languages-");
+	});
+
+	const SCRIPT = "#!/usr/bin/env python3\nprint('release-qa')\n";
+
+	/** The row's input: `pilens_effective_config` for `bin/deploy`, rendered. */
+	async function answerFor(projectConfig: unknown, script = SCRIPT) {
+		const root = setupTestEnvironment("pi-lens-rqa-languages-").tmpDir;
+		const projectDir = path.join(root, "project");
+		fs.mkdirSync(path.join(projectDir, "bin"), { recursive: true });
+		fs.writeFileSync(path.join(projectDir, LANGUAGES_ROW_FILE), script);
+		const projectConfigPath = path.join(projectDir, ".pi-lens.json");
+		fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig)}\n`);
+		const view = await effectiveConfig({
+			cwd: projectDir,
+			file: LANGUAGES_ROW_FILE,
+			homeDir: path.join(root, "home"),
+		});
+		const { content } = renderToolText("Config: …", view);
+		return { text: content[0].text, projectConfigPath, view };
+	}
+
+	const entry = {
+		languages: {
+			[LANGUAGES_ROW_LANGUAGE]: { lsp: { server: LANGUAGES_ROW_SERVER } },
+		},
+	};
+
+	it("passes when the first line places the file and the entry's server is selected", async () => {
+		const { text, projectConfigPath, view } = await answerFor(entry);
+		// The premise the row's wording rests on: the extension-based answer is
+		// absent for the script, so `file.language` cannot be the criterion.
+		expect((view.file as { language?: string }).language).toBeUndefined();
+		const judged = classifyLanguagesConfig(text, projectConfigPath);
+		expect(judged).toMatchObject({ status: "pass" });
+		expect(judged.shows).toContain("source shebang");
+	});
+
+	it("fails when the project has no languages entry", async () => {
+		const { text, projectConfigPath } = await answerFor({
+			lsp: { enabled: true },
+		});
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when the script has no first line that places it", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			entry,
+			"just some notes\n",
+		);
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when a `files` pattern, not the first line, places the file", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			{
+				languages: {
+					[LANGUAGES_ROW_LANGUAGE]: {
+						files: [LANGUAGES_ROW_FILE],
+						lsp: { server: LANGUAGES_ROW_SERVER },
+					},
+				},
+			},
+			"just some notes\n",
+		);
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails an answer that names a different server than the fixture", async () => {
+		const { text, projectConfigPath } = await answerFor({
+			languages: {
+				[LANGUAGES_ROW_LANGUAGE]: { lsp: { server: "python-jedi" } },
+			},
+		});
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails an answer with no structured view", () => {
+		expect(
+			classifyLanguagesConfig("Config: 1 file(s)", "/x.json"),
+		).toMatchObject({ status: "fail" });
+	});
+});
+
+describe("release-QA autofix-packagewide-gate witnesses the project tier (#5915, #5851)", () => {
+	afterEach(async () => {
+		await cleanupTestEnvironmentsDrained("pi-lens-rqa-packagewide-");
+	});
+
+	const optIn = { autofix: { packageWide: true } };
+
+	/** The row's input, with the global file at `globalConfig` (or absent). */
+	async function answerFor(projectConfig: unknown, globalConfig?: unknown) {
+		const root = setupTestEnvironment("pi-lens-rqa-packagewide-").tmpDir;
+		const projectDir = path.join(root, "project");
+		fs.mkdirSync(projectDir, { recursive: true });
+		fs.writeFileSync(path.join(projectDir, "a.ts"), "export const a = 1;\n");
+		const projectConfigPath = path.join(projectDir, ".pi-lens.json");
+		fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig)}\n`);
+		const globalPath = path.join(root, "home", ".pi-lens", "config.json");
+		const view = await withGlobalConfig(
+			globalPath,
+			globalConfig ?? {},
+			async () => {
+				if (globalConfig === undefined) fs.rmSync(globalPath, { force: true });
+				return effectiveConfig({
+					cwd: projectDir,
+					file: "a.ts",
+					homeDir: path.join(root, "home"),
+				});
+			},
+		);
+		const { content } = renderToolText("Config: …", view);
+		return { text: content[0].text, projectConfigPath, view };
+	}
+
+	it("passes when both tiers set the key and the project tier decides it", async () => {
+		const { text, projectConfigPath } = await answerFor(optIn, optIn);
+		expect(classifyAutofixPackageWide(text, projectConfigPath)).toMatchObject({
+			status: "pass",
+		});
+	});
+
+	it("fails when the project does not carry the key and only the global file does", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			{ lsp: { enabled: true } },
+			optIn,
+		);
+		expect(classifyAutofixPackageWide(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when the global file never reached the resolver", async () => {
+		const { text, projectConfigPath } = await answerFor(optIn);
+		expect(classifyAutofixPackageWide(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails an answer with no structured view", () => {
+		expect(
+			classifyAutofixPackageWide("Config: 1 file(s)", "/x.json"),
+		).toMatchObject({ status: "fail" });
+	});
+});
+
+describe("release-QA tool-schema-no-array-type reads the advertised schemas (#5915, #5873)", () => {
+	/** What `tools/list` advertises for the tool: the production projection. */
+	function advertised(): { tools: any[] } {
+		return {
+			tools: [
+				{
+					name: "pilens_lsp_navigation",
+					inputSchema: schemaWithCwd(
+						createLspNavigationTool(() => undefined).parameters,
+					),
+				},
+			],
+		};
+	}
+	const deepCopy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+	it("passes the schema the production tool declares", () => {
+		const judged = classifyToolSchemaItems(advertised());
+		expect(judged).toMatchObject({ status: "pass" });
+		expect(judged.shows).toContain("commandArguments.items = {}");
+	});
+
+	it("fails the array-valued item type #5873 removed", () => {
+		const list = deepCopy(advertised());
+		list.tools[0].inputSchema.properties.commandArguments.items = {
+			type: ["string", "number", "boolean", "object", "array", "null"],
+		};
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails an array-valued type nested below another tool's items", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					rows: {
+						type: "array",
+						items: {
+							type: "object",
+							properties: { cell: { type: ["string", "null"] } },
+						},
+					},
+				},
+			},
+		});
+		const judged = classifyToolSchemaItems(list);
+		expect(judged.status).toBe("fail");
+		expect(judged.shows).toContain("pilens_other.properties.rows.items");
+	});
+
+	it("passes an array-valued type that is not under items, and a property named items", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					items: { type: ["string", "null"] },
+					nullable: { type: ["string", "null"] },
+				},
+			},
+		});
+		expect(classifyToolSchemaItems(list).status).toBe("pass");
+	});
+
+	it("fails, not vacuously passes, when commandArguments is gone", () => {
+		const list = deepCopy(advertised());
+		delete list.tools[0].inputSchema.properties.commandArguments;
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails when commandArguments has no object items schema", () => {
+		const list = deepCopy(advertised());
+		delete list.tools[0].inputSchema.properties.commandArguments.items;
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails an empty or absent tool list", () => {
+		expect(classifyToolSchemaItems({ tools: [] }).status).toBe("fail");
+		expect(classifyToolSchemaItems(undefined).status).toBe("fail");
 	});
 });
 
