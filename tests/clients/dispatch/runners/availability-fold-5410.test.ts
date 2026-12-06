@@ -295,8 +295,8 @@ describe("one availability ladder per binary (#5410)", () => {
 	// Recurrence: #5891 r7 (Greptile AS8VN, CodeRabbit AS-wc). The lockfile
 	// route probed the bare PATH name in the session cwd, then r6 ran --fix
 	// from the config base, where a relative PATH entry names another binary.
-	it("runs the lockfile route's --fix with the binary its probe verified", async () => {
-		const root = workspace.tmpDir;
+	/** The lockfile route's evidence: CLI2 declared and locked at `root`. */
+	function declareLockedCli2(root: string): void {
 		fs.writeFileSync(
 			path.join(root, "package.json"),
 			JSON.stringify({ devDependencies: { "markdownlint-cli2": "^0.23.2" } }),
@@ -311,6 +311,11 @@ describe("one availability ladder per binary (#5410)", () => {
 				},
 			}),
 		);
+	}
+
+	it("runs the lockfile route's --fix with the binary its probe verified", async () => {
+		const root = workspace.tmpDir;
+		declareLockedCli2(root);
 		const docs = path.join(root, "docs");
 		const probed = fs.realpathSync(plantTool(docs, "markdownlint-cli2", "bin"));
 		plantTool(root, "markdownlint-cli2", "bin");
@@ -327,6 +332,59 @@ describe("one availability ladder per binary (#5410)", () => {
 			[probed, "-", fs.realpathSync(docs)],
 			[probed, "docs/README.md", fs.realpathSync(root)],
 		]);
+	});
+
+	// Recurrence: #5891 r8 (CodeRabbit ATpun). Only PATH-only checkers kept
+	// the binary their probe ran, so the lockfile route's cached PATH verdict
+	// kept running the old CLI2 after PATH named another.
+	it("probes the new CLI2 on the lockfile route after PATH changes", async () => {
+		const root = workspace.tmpDir;
+		declareLockedCli2(root);
+		const first = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "first");
+		const second = plantTool(pathEnv.tmpDir, "markdownlint-cli2", "second");
+		const file = path.join(root, "README.md");
+		fs.writeFileSync(file, "# Title\n");
+		vi.stubEnv("PATH", path.dirname(first));
+		await autofix(file, root);
+		vi.stubEnv("PATH", path.dirname(second));
+		await autofix(file, root);
+		const fixes = spawnCalls.filter((call) => call.args.includes("--fix"));
+		expect(fixes.map((call) => call.cmd)).toEqual([
+			fs.realpathSync(first),
+			fs.realpathSync(second),
+		]);
+	});
+
+	// #5891 r8: a managed verdict on the bound ladder is not a PATH verdict, so
+	// a CLI2 on PATH never sends it back to a probe.
+	it("probes a managed CLI2 once on the bound managed-first ladder", async () => {
+		const home = setupTestEnvironment("pi-lens-5410fold-home-");
+		try {
+			vi.stubEnv("PI_LENS_HOME", home.tmpDir);
+			const managed = plantTool(
+				home.tmpDir,
+				"markdownlint-cli2",
+				path.join("tools", "node_modules", ".bin"),
+			);
+			plantTool(pathEnv.tmpDir, "markdownlint-cli2", ".");
+			const root = workspace.tmpDir;
+			const probes = () =>
+				spawnCalls.filter((call) => call.cmd === managed).length;
+			const first = await resolveToolCommandWithInstallFallback(
+				root,
+				"markdownlint",
+			);
+			const afterFirst = probes();
+			const second = await resolveToolCommandWithInstallFallback(
+				root,
+				"markdownlint",
+			);
+			expect([first, second]).toEqual([managed, managed]);
+			expect(afterFirst).toBeGreaterThan(0);
+			expect(probes()).toBe(afterFirst);
+		} finally {
+			home.cleanup();
+		}
 	});
 
 	// #5891 r7: the bound managed-first ladder keeps the PATH-change check off

@@ -805,9 +805,10 @@ type AvailabilityCache = {
 	 */
 	rejectedOutput?: string | undefined;
 	/**
-	 * The PATH binary the current flight of a bound PATH-only checker probed.
-	 * A failed probe clears `command`, so without this the entry could not tell
-	 * that PATH now names another binary (#5891 r6, r7).
+	 * The PATH binary the current flight probed, unset when it ended on a
+	 * project or managed rung. A failed probe clears `command`, and a cached
+	 * PATH answer stays while it is spawnable, so without this the entry could
+	 * not tell that PATH now names another binary (#5891 r6-r8).
 	 */
 	probedPath?: string | undefined;
 };
@@ -1334,7 +1335,6 @@ export function createAvailabilityChecker(
 		options.boundPath && resolution.rung === "path"
 			? { path: findBoundPathCommand(command, cwd) ?? command, rung: "path" }
 			: resolution;
-	const keepsProbedPath = options.boundPath === true && options.pathOnly;
 	// The project rung at exactly `cwd`, the same lookup `createVenvFinder` makes.
 	const projectRung = (cwd: string) =>
 		findLocalBinAt(command, cwd, {
@@ -1489,9 +1489,10 @@ export function createAvailabilityChecker(
 		const resolvedCwd = cwd || process.cwd();
 		const cache = getCache(resolvedCwd);
 		const key = path.resolve(resolvedCwd);
-		// A bound PATH verdict, a refusal included, holds only for the binary its
-		// flight probed: once PATH names another, this entry is probed again, and
-		// a flight still out for the old binary stops publishing (#5891 r6, r7).
+		// A PATH verdict, a refusal included, holds only for the binary its flight
+		// probed: once a bound PATH names another, this entry is probed again, and
+		// a flight still out for the old binary stops publishing (#5891 r6-r8).
+		// An unbound rung is the bare name on both sides, so it never differs.
 		if (
 			cache.probedPath !== undefined &&
 			cache.probedPath !== bindRung(pathRung(), resolvedCwd).path
@@ -1625,8 +1626,9 @@ export function createAvailabilityChecker(
 			for (;;) {
 				const cmd = resolution.path;
 				// What this flight probes, not what its caller saw before the awaits
-				// above: PATH may have changed in between (#5891 r7, AS-wY).
-				if (keepsProbedPath) cache.probedPath = cmd;
+				// above: PATH may have changed in between (#5891 r7, AS-wY). A project
+				// or managed verdict keeps its cache whatever PATH names (r8).
+				cache.probedPath = resolution.rung === "path" ? cmd : undefined;
 				// #1995: a command cooling down after a RUNTIME timeout (lint or
 				// autofix lane blew its real budget) must not re-probe on every
 				// edit - the positive verdict is effectively cooled. Consult-only:
