@@ -100,7 +100,8 @@ describe("opengrep report outcomes (#2943)", () => {
 
 	// A warned file whose name carries a GitHub token shape that `redactSecrets`
 	// recognises (`ghp_` plus 20 or more alphanumerics).
-	const tokenFile = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXabcdefghij12.js";
+	const tokenValue = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXabcdefghij12";
+	const tokenFile = `${tokenValue}.js`;
 
 	const outcomeRows: Row[] = [
 		{
@@ -295,6 +296,34 @@ describe("opengrep report outcomes (#2943)", () => {
 				),
 				coverageCount: 1,
 			},
+		},
+		{
+			// #5906: a pathless warning's message is the whole summary, so a
+			// token-shaped string in it is redacted before it reaches `partial.reason`.
+			name: "message of a pathless token warning redacts as the summary",
+			exitCode: 0,
+			report: report([
+				{ level: "warn", message: `token ${tokenValue} in config` },
+			]),
+			expected: noAuthority("token [REDACTED:github-token] in config"),
+		},
+		{
+			// #5906: the same message reaches `partial.reason` through the 40-char
+			// `tail` after a path-named warning. The token starts at offset 17, so
+			// the cut keeps `ghp_` plus 19 suffix characters: below the redactor's
+			// 20-character minimum. A redaction that ran after the cut would miss it.
+			name: "tail after a path warning redacts a pathless token first",
+			exitCode: 0,
+			report: report([
+				{ level: "warn", path: "scripts/a.sh", message: "syntax" },
+				{
+					level: "warn",
+					message: `${"x".repeat(16)} ${tokenValue} in config`,
+				},
+			]),
+			expected: noAuthority(
+				"2 Opengrep warnings across 1 file, 1 without a path: scripts/a.sh (1); xxxxxxxxxxxxxxxx [REDACTED:github-token]",
+			),
 		},
 		{
 			// #5906 F4: a warning that names its file only in `spans[].file`

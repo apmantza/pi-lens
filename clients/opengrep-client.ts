@@ -424,8 +424,11 @@ function readOpengrepReport(raw: string):
 		for (const file of paths) byPath.set(file, (byPath.get(file) ?? 0) + 1);
 	}
 	const files = [...byPath].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	// The message is the whole summary for one pathless warning and the first 40
+	// characters of the tail otherwise. The shared redactor runs before either
+	// (#5906). Redacting after the 40-character cut can miss a token it cut short.
 	const message = display(
-		pathless[0]?.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "",
+		redactSecrets(pathless[0]?.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? ""),
 	).trim();
 	const lead = `${errors.length} Opengrep ${errors.length === 1 ? "warning" : "warnings"}`;
 	let summary =
