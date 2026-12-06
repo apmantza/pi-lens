@@ -1776,16 +1776,20 @@ describe("release-QA languages-config-applied witnesses a first-line placement (
 	const SCRIPT = "#!/usr/bin/env python3\nprint('release-qa')\n";
 
 	/** The row's input: `pilens_effective_config` for `bin/deploy`, rendered. */
-	async function answerFor(projectConfig: unknown, script = SCRIPT) {
+	async function answerFor(
+		projectConfig: unknown,
+		script = SCRIPT,
+		scriptPath = LANGUAGES_ROW_FILE,
+	) {
 		const root = setupTestEnvironment("pi-lens-rqa-languages-").tmpDir;
 		const projectDir = path.join(root, "project");
 		fs.mkdirSync(path.join(projectDir, "bin"), { recursive: true });
-		fs.writeFileSync(path.join(projectDir, LANGUAGES_ROW_FILE), script);
+		fs.writeFileSync(path.join(projectDir, scriptPath), script);
 		const projectConfigPath = path.join(projectDir, ".pi-lens.json");
 		fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig)}\n`);
 		const view = await effectiveConfig({
 			cwd: projectDir,
-			file: LANGUAGES_ROW_FILE,
+			file: scriptPath,
 			homeDir: path.join(root, "home"),
 		});
 		const { content } = renderToolText("Config: …", view);
@@ -1838,6 +1842,17 @@ describe("release-QA languages-config-applied witnesses a first-line placement (
 				},
 			},
 			"just some notes\n",
+		);
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when the file name, not the first line, places it", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			entry,
+			SCRIPT,
+			"bin/deploy.py",
 		);
 		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
 			"fail",
@@ -1995,6 +2010,12 @@ describe("release-QA tool-schema-no-array-type reads the advertised schemas (#59
 	it("fails, not vacuously passes, when commandArguments is gone", () => {
 		const list = deepCopy(advertised());
 		delete list.tools[0].inputSchema.properties.commandArguments;
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails when commandArguments is no longer an array schema", () => {
+		const list = deepCopy(advertised());
+		list.tools[0].inputSchema.properties.commandArguments.type = "object";
 		expect(classifyToolSchemaItems(list).status).toBe("fail");
 	});
 
