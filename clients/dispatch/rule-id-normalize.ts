@@ -193,7 +193,7 @@ export function findingClassKey(
 /**
  * A class member at a non-blocking tier, raised to the class's one severity:
  * `error`, a blocker. The delta already blocks a new unused value whatever its
- * tool says, with its note (`promoteDeltaUnusedToBlockers`, which runs first);
+ * tool says, with its note (`promoteDeltaFindingsToBlockers`, which runs first);
  * this makes the first dispatch of a file, and `--no-delta`, answer the same
  * way for every tool. A blocker, a runner fault and any other tier (`fixed`,
  * `silent`) pass unchanged, as the same object.

@@ -127,11 +127,12 @@ export interface Diagnostic {
 	 */
 	scanOrigin?: string;
 	/**
-	 * #3218: the one-line rationale for a finding the delta-mode promotion seam
-	 * (`promoteDeltaUnusedToBlockers`) raised from hint/advisory to `blocking`.
-	 * Set only by that seam; the STOP renderers emit each distinct note once
-	 * beneath the banner so the agent is told WHY a hint-severity finding
-	 * blocks. Absent on every other diagnostic.
+	 * #3218: the one-line rationale for a finding the promotion seam
+	 * (`promoteDeltaFindingsToBlockers`) raised from hint/advisory to
+	 * `blocking`: a new unused value, or a warning on an edited line under
+	 * `--lens-warnings-as-errors`. Set only by that seam; the STOP renderers
+	 * emit each distinct note once beneath the banner so the agent is told WHY
+	 * an advisory-severity finding blocks. Absent on every other diagnostic.
 	 */
 	promotionNote?: string;
 	/**

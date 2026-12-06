@@ -112,6 +112,7 @@ import {
 	noPrimaryCheckerReason,
 	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
+	spanOverlapsModifiedRanges,
 	TOOL_UNUSABLE_SKIP_REASONS,
 	unchecked,
 } from "./types.js";
@@ -132,7 +133,9 @@ import type {
 import {
 	DELTA_UNUSED_PROMOTION_NOTE,
 	formatDiagnostics,
+	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./utils/format-utils.js";
+import { isCrossFileBlocker } from "../inline-blocker-fields.js";
 import { registerRunnerId } from "./known-runner-ids.js";
 import {
 	combinePrimaryUnavailableCauses,
@@ -616,22 +619,82 @@ function isUnusedValueDiagnostic(d: Diagnostic): boolean {
 	);
 }
 
-function promoteDeltaUnusedToBlockers(diagnostics: Diagnostic[]): Diagnostic[] {
+/**
+ * Which warnings `--lens-warnings-as-errors` (`warningsAsErrors.enabled`)
+ * raises: a `warning`-severity finding in the advisory tier. Info and hint
+ * findings stay advisory, and a `silent` or `fixed` one is no advisory at all.
+ * A runner fault is a warning too (`faultResult`), but the seam below never
+ * raises a fault, so a broken tool never blocks. The pre-edit capture seeds
+ * the same warnings (`capturePreEditLinterFindings`).
+ */
+export function isPromotableWarning(d: Diagnostic): boolean {
+	return d.severity === "warning" && d.semantic === "warning";
+}
+
+/**
+ * The lines on which this dispatch raises a new warning to a blocker under
+ * `--lens-warnings-as-errors`, or undefined when the write named no lines. A
+ * write that names no lines (an opaque bash write, an observed replay) leaves
+ * which lines the agent wrote unknown, and an unknown range claims none
+ * (AGENTS.md shape 65): spreading it to the whole file would block on
+ * warnings the agent never wrote. A `write` names the whole file, so every
+ * warning in a file it wrote is in scope.
+ */
+function editedLineWarningScope(
+	ctx: DispatchContext,
+): ((d: Diagnostic) => boolean) | undefined {
+	const ranges = ctx.modifiedRanges;
+	if (!ranges || ranges.length === 0) return undefined;
+	const root = ctx.projectRoot ?? ctx.cwd;
+	// A finding that cites another file numbers that file's lines, which this
+	// write's ranges do not describe.
+	return (d) =>
+		d.line !== undefined &&
+		!isCrossFileBlocker(d, ctx.filePath, root) &&
+		spanOverlapsModifiedRanges(d.line, d.line, ranges);
+}
+
+/**
+ * The one promotion seam: it raises a finding the agent's edit introduced to
+ * `blocking` and stamps why (`promotionNote`), so the STOP block, the
+ * inline-blocker record, the commit gate and the widget's `isBlocking` all
+ * read one verdict. `unused` raises a new unused value (#3218), which only the
+ * delta does; `warnings` raises a warning it admits, which only
+ * `--lens-warnings-as-errors` supplies. It never lowers a verdict, and the
+ * widget's disposition and staleness checks still outrank what it raised.
+ */
+function promoteDeltaFindingsToBlockers(
+	diagnostics: Diagnostic[],
+	scope: {
+		unused: boolean;
+		warnings?: ((d: Diagnostic) => boolean) | undefined;
+	},
+): Diagnostic[] {
 	return diagnostics.map((d) => {
 		// #4130: a runner fault is never a finding about the code, so it never
 		// becomes a blocker, whatever its message says (`faultResult`).
 		if (d.runnerFault === true) return d;
-		if (!isUnusedValueDiagnostic(d)) return d;
 		if (d.semantic === "blocking" || d.severity === "error") return d;
-		return {
-			...d,
-			severity: "error",
-			semantic: "blocking",
-			promotionNote: DELTA_UNUSED_PROMOTION_NOTE,
-			fixSuggestion:
-				d.fixSuggestion ??
-				"Remove the unused declaration or rename with '_' prefix if intentionally unused.",
-		};
+		if (scope.unused && isUnusedValueDiagnostic(d)) {
+			return {
+				...d,
+				severity: "error",
+				semantic: "blocking",
+				promotionNote: DELTA_UNUSED_PROMOTION_NOTE,
+				fixSuggestion:
+					d.fixSuggestion ??
+					"Remove the unused declaration or rename with '_' prefix if intentionally unused.",
+			};
+		}
+		if (scope.warnings && isPromotableWarning(d) && scope.warnings(d)) {
+			return {
+				...d,
+				severity: "error",
+				semantic: "blocking",
+				promotionNote: WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+			};
+		}
+		return d;
 	});
 }
 
@@ -2005,6 +2068,22 @@ export async function dispatchForFile(
 	// baseline remains the unfiltered `dedupedDiagnostics`, so editing a
 	// project's policy/suppressions never resets or corrupts the user-authored
 	// delta baseline — the filtering is re-derived on read for both sides.
+	// `--lens-warnings-as-errors` (`warningsAsErrors.enabled`, user level).
+	const warningsAsErrorsOn = ctx.pi.getFlag("lens-warnings-as-errors") === true;
+	const warningsAsErrors = warningsAsErrorsOn
+		? editedLineWarningScope(ctx)
+		: undefined;
+	// #5910 review (AU5ww): the warnings this dispatch may promote below, so
+	// the output filter reads a mark made from their STOP row. One the delta
+	// calls new is promoted on the edited lines, and one it holds back on any
+	// line (`heldBackPromoted`).
+	const seenBefore = warningsAsErrorsOn
+		? new Set(previousBaseline?.map((d) => findingKey(d)))
+		: undefined;
+	const mayPromote = (d: Diagnostic): boolean =>
+		seenBefore !== undefined &&
+		isPromotableWarning(d) &&
+		(seenBefore.has(findingKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
 		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
 		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
@@ -2017,16 +2096,28 @@ export async function dispatchForFile(
 		// the agent already marked. The block shows blockers only, so only a
 		// blocker takes those spellings; any other finding keeps its own
 		// identity, or a tool-less weak mark would hide it at any line (#5711
-		// review r1 F1).
+		// review r1 F1). A warning this dispatch may promote takes them too,
+		// matched as a blocker is: only by the strict anchor of its own line.
 		const { disposed: disposition } = applyFindingPolicyByOwner(overlap, {
 			cwd: rulePolicyRoot,
 			filePath: ctx.filePath,
 			content: fileContent,
 			policyMap: undefined,
-			identities: (d) =>
-				d.semantic === "blocking"
-					? inlineBlockerIdentities(d)
-					: [{ tool: d.tool, ...(d.rule !== undefined && { rule: d.rule }) }],
+			identities: (d) => {
+				if (d.semantic === "blocking") return inlineBlockerIdentities(d);
+				const own = {
+					tool: d.tool,
+					...(d.rule !== undefined && { rule: d.rule }),
+				};
+				if (!mayPromote(d)) return [own];
+				return [
+					own,
+					...inlineBlockerIdentities(d).map((identity) => ({
+						...identity,
+						asBlocker: true as const,
+					})),
+				];
+			},
 		});
 		return applyRulePolicy(disposition, rulePolicy, {
 			root: rulePolicyRoot,
@@ -2082,18 +2173,42 @@ export async function dispatchForFile(
 		// was when it was recorded, so the record keeps it pending. #5416: so is
 		// a class member the merge below raised. #5812 r7: apart from
 		// `stillObserved`, whose source withheld a blocker it still reports.
-		heldBackPromoted = promoteDeltaUnusedToBlockers(
+		// Under `--lens-warnings-as-errors` a warning held back as already seen
+		// is promoted on any line, whatever lines this write named: it keeps a
+		// blocker pending only where the write that introduced it recorded one
+		// (`carryRecordedBlockers`).
+		const heldBackWarnings = warningsAsErrorsOn;
+		heldBackPromoted = promoteDeltaFindingsToBlockers(
 			visibleDiagnostics.flatMap((d) =>
 				!isNew.has(d) &&
 				d.semantic !== "blocking" &&
-				(isUnusedValueDiagnostic(d) || blocksAsClassMember(d))
+				(isUnusedValueDiagnostic(d) ||
+					blocksAsClassMember(d) ||
+					(heldBackWarnings && isPromotableWarning(d)))
 					? [d]
 					: [],
 			),
+			{ unused: true, ...(heldBackWarnings && { warnings: () => true }) },
 		).map(withClassSeverity);
-		visibleDiagnostics = promoteDeltaUnusedToBlockers(filtered.new);
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(filtered.new, {
+			unused: true,
+			warnings: warningsAsErrors,
+		});
 		resolvedCount = filtered.fixed.length;
+	} else if (warningsAsErrors) {
+		// No delta this dispatch (the file's first this session, or `--no-delta`):
+		// every finding reads as new, so the edited lines alone decide. A new
+		// unused value is raised only by the delta, as before.
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(visibleDiagnostics, {
+			unused: false,
+			warnings: warningsAsErrors,
+		});
 	}
+
+	let warningsPromoted = 0;
+	for (const d of visibleDiagnostics)
+		if (d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE)
+			warningsPromoted++;
 
 	// #4483: a blocking linter finding the file held before its first edit
 	// this session (the seed `tool_call` captured) is pre-existing: not a
@@ -2307,6 +2422,8 @@ export async function dispatchForFile(
 			// the sources whose silence is no evidence.
 			stillObserved: stillObserved.length,
 			heldBackPromoted: heldBackPromoted.length,
+			// The warnings `--lens-warnings-as-errors` raised to blockers here.
+			warningsPromoted,
 			inconclusiveRunners: inconclusiveRunnerIds.size,
 			inconclusiveServers: inconclusiveServerIds.size,
 		},

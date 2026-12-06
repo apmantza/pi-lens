@@ -1159,7 +1159,8 @@
 			"`autofix: ${toolName} skipped (requires autofix.packageWide=true in .pi-lens.json)`": 1,
 			"`autofix: ${toolName} declined (${refusal})`": 1,
 			"\"the project config exists but no usable markdownlint command was found on PATH\"": 1,
-			"`autofix: ${toolName} declined (project trust changed)`": 1
+			"`autofix: ${toolName} declined (project trust changed)`": 1,
+			"\"lens-warnings-as-errors\"": 1
 		}
 	},
 	"clients/runtime-turn.ts": {

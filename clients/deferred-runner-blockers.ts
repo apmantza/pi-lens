@@ -42,6 +42,8 @@ import {
 import { applyPushedFindingPolicy } from "./dispatch/finding-policy.js";
 import { laneCopyStandsFor } from "./dispatch/lane-copies.js";
 import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
+import { WARNINGS_AS_ERRORS_PROMOTION_NOTE } from "./dispatch/utils/format-utils.js";
+import { recordedFindingsStillReported } from "./finding-identity.js";
 import { stampLineHashes } from "./line-alignment.js";
 import { logLatency } from "./latency-logger.js";
 import { pathsEqual } from "./path-utils.js";
@@ -204,14 +206,27 @@ export function retireSettledRunnerBlockers(
 	)
 		return 0;
 	const bytes = readBytes(pending.filePath);
+	// #4484 round 3: what the run's edit-range gate withheld is still
+	// observed, at its own line.
+	const reported = [
+		...withoutLaneCopies(runtime, pending, verdict.kept),
+		...(result.outOfEditScope ?? []),
+	];
+	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
+	// recorded as a blocker, but its runner re-checks it at its own advisory
+	// tier. That copy still observes the recorded row, which stays as it was.
+	const stillPromoted = recordedFindingsStillReported(
+		(runtime.getInlineBlockerDiagnostics(pending.filePath) ?? []).flatMap((d) =>
+			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
+		),
+		reported,
+	).map(({ recorded }) => recorded);
 	const retired = runtime.retireUnobservedRunnerBlockers(pending.filePath, {
 		runnerId: pending.runnerId,
-		// #4484 round 3: what the run's edit-range gate withheld is still
-		// observed, at its own line.
 		observed: [
-			...withoutLaneCopies(runtime, pending, verdict.kept),
-			...(result.outOfEditScope ?? []),
-		].flatMap((d) => (d.semantic === "blocking" ? [d] : [])),
+			...reported.flatMap((d) => (d.semantic === "blocking" ? [d] : [])),
+			...stillPromoted,
+		],
 		markedAtMs: pending.markedAtMs,
 		sha256: bytes ? hashContentBytes(bytes) : undefined,
 		...(result.unconfirmedServerIds !== undefined && {

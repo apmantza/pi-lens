@@ -132,6 +132,14 @@ in non-executing contexts remains allowed. Off by default; see
 [docs/agent-guide.md](agent-guide.md) and [docs/settings.md](settings.md) for
 the full behavior and honest limits.
 
+### Warnings as errors
+
+`--lens-warnings-as-errors` (also `warningsAsErrors.enabled: true` in
+`~/.pi-lens/config.json`) makes a warning on a line the agent's write changed
+block like an error, so the agent fixes the warnings it introduces before the
+work counts as done, and `--lens-guard` gates on them. Off by default; see
+[docs/globalconfig.md](globalconfig.md#every-toggle-both-ways) for the scope.
+
 ### Review Graph - Cascade Diagnostics
 
 pi-lens builds a review graph (`file → symbol → dependency`) during session and uses it at turn end to render an impact cascade: which files were affected by a change and how diagnostics propagated through the dependency graph. Nodes track kind, language, and export status; edges track contains/imports/calls/references.

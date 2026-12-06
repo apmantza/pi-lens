@@ -1117,7 +1117,7 @@ describe("Dispatch Flow", () => {
 		it("never promotes a runner fault to a blocker when its message names an unused value (#4130)", async () => {
 			// Recurrence (CodeRabbit review of #4934): `faultResult`
 			// is a warning by construction. A new fault whose message names an
-			// unused value reached `promoteDeltaUnusedToBlockers` in the delta, which
+			// unused value reached `promoteDeltaFindingsToBlockers` in the delta, which
 			// raised it to `blocking`, so a tool that broke entered the blocker map
 			// (#3814).
 			const facts = new FactStore();

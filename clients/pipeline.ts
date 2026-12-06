@@ -50,7 +50,11 @@ import {
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { getDiagnosticLogger } from "./diagnostic-logger.js";
 import { getDiagnosticTracker } from "./diagnostic-tracker.js";
-import { ANY_POSITION, retainRecordedFindings } from "./finding-identity.js";
+import {
+	ANY_POSITION,
+	recordedFindingsStillReported,
+	retainRecordedFindings,
+} from "./finding-identity.js";
 import {
 	type AnalysisAnchor,
 	alignLines,
@@ -101,6 +105,7 @@ import {
 	formatDiagnostics,
 	formatPromotionNotes,
 	type RenderedFor,
+	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./dispatch/utils/format-utils.js";
 import { detectFileKind, getFileKindLabel } from "./file-kinds.js";
 import {
@@ -2244,6 +2249,12 @@ function buildEnrichedBlockerOutput(
  * `editRanges`. One outside, or unplaced, stays as for no verdict.
  * #4509 (N3): a kept recorded blocker this write could not place is marked
  * `positionStale`.
+ * #5910 review (AU5wz): a recorded warning `--lens-warnings-as-errors`
+ * promoted stays while this run still reports it (`reportedWarnings`, matched
+ * on any line). This run's scope may leave it advisory: `--no-delta` and an
+ * edit to another line, or a line inserted above it. The recorded row stays,
+ * at the warning's line now, and the advisory copy it stands for is returned
+ * as `reported`.
  */
 function carryRecordedBlockers(
 	prior: readonly Diagnostic[],
@@ -2259,8 +2270,20 @@ function carryRecordedBlockers(
 	positionOf: (d: Diagnostic) => number | undefined | typeof ANY_POSITION,
 	matchesAnywhere: (prior: Diagnostic, observed: Diagnostic) => boolean,
 	editRanges: readonly { start: number; end: number }[] | undefined,
-): { carried: Diagnostic[]; matched: ReadonlySet<Diagnostic> } {
-	if (prior.length === 0) return { carried: [], matched: new Set() };
+	reportedWarnings: readonly Diagnostic[],
+): {
+	carried: Diagnostic[];
+	matched: ReadonlySet<Diagnostic>;
+	reported: ReadonlySet<Diagnostic>;
+} {
+	if (prior.length === 0)
+		return { carried: [], matched: new Set(), reported: new Set() };
+	const stillPromoted = recordedFindingsStillReported(
+		prior.flatMap((d) =>
+			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
+		),
+		reportedWarnings,
+	);
 	const runnerIds = new Set(dispatchResult.inconclusiveSources?.runnerIds);
 	const rechecking = new Set(
 		dispatchResult.inconclusiveSources?.collectLaterRunnerIds,
@@ -2330,7 +2353,27 @@ function carryRecordedBlockers(
 				"a recorded blocker's source reached no verdict on this write, so the blocker stays pending (#4484)",
 		});
 	}
-	return { carried, matched };
+	for (const { recorded: row, observed: copy } of stillPromoted) {
+		const {
+			recheckRunning: _recheck,
+			unconfirmedBy: _unconfirmed,
+			positionStale: _stale,
+			lineHash: _hash,
+			line: _line,
+			column: _column,
+			...kept
+		} = row;
+		carried.push({
+			...kept,
+			...(copy.line !== undefined && { line: copy.line }),
+			...(copy.column !== undefined && { column: copy.column }),
+		});
+	}
+	return {
+		carried,
+		matched,
+		reported: new Set(stillPromoted.map(({ observed: copy }) => copy)),
+	};
 }
 
 /**
@@ -2838,24 +2881,29 @@ async function analysePipeline(
 	// #4483: linter errors the file held before its first edit this session.
 	const seededFindings = dispatchResult.preExisting ?? [];
 	const ownFile = normalizeEphemeralMapKey(filePath);
-	const { carried: carriedBlockers, matched: matchedBlockers } =
-		carryRecordedBlockers(
-			ctx.priorInlineBlockers?.() ?? [],
-			[...dispatchResult.blockers, ...heldBackBlockers, ...seededFindings],
-			dispatchResult,
-			filePath,
-			(d) =>
-				d.line === undefined ||
-				(d.filePath && normalizeEphemeralMapKey(d.filePath) !== ownFile)
-					? d.line
-					: anchoring.positionOf({
-							line: d.line,
-							lineHash: d.lineHash,
-							positionStale: d.positionStale,
-						}),
-			anchoring.matchesAnywhere,
-			ctx.modifiedRanges,
-		);
+	const {
+		carried: carriedBlockers,
+		matched: matchedBlockers,
+		reported: reportedAsBlockers,
+	} = carryRecordedBlockers(
+		ctx.priorInlineBlockers?.() ?? [],
+		[...dispatchResult.blockers, ...heldBackBlockers, ...seededFindings],
+		dispatchResult,
+		filePath,
+		(d) =>
+			d.line === undefined ||
+			(d.filePath && normalizeEphemeralMapKey(d.filePath) !== ownFile)
+				? d.line
+				: anchoring.positionOf({
+						line: d.line,
+						lineHash: d.lineHash,
+						positionStale: d.positionStale,
+					}),
+		anchoring.matchesAnywhere,
+		ctx.modifiedRanges,
+		// #5910 review (AU5wz): the warnings this run reports.
+		getFlag("lens-warnings-as-errors") === true ? dispatchResult.warnings : [],
+	);
 	// #4484 round 3 (F4): a held-back blocker no recorded blocker matched was
 	// never delivered (a new error that took a fixed one's line-bound id), so
 	// it renders in the STOP block, not as still unfixed.
@@ -2871,9 +2919,16 @@ async function analysePipeline(
 		carriedBlockers.length > 0 || recordedSeeded.length > 0
 			? [...heldBackBlockers, ...recordedSeeded, ...carriedBlockers]
 			: heldBackBlockers;
+	// #5910 review (AU5wz): a warning the record still holds as a blocker is
+	// stored once, as that blocker.
 	const storedDiagnostics =
 		keptBlockers.length > 0
-			? [...dispatchResult.diagnostics, ...keptBlockers]
+			? [
+					...dispatchResult.diagnostics.flatMap((d) =>
+						reportedAsBlockers.has(d) ? [] : [d],
+					),
+					...keptBlockers,
+				]
 			: dispatchResult.diagnostics;
 	recordDiagnostics(
 		widgetKey,
