@@ -139,7 +139,14 @@ is blocking when `semantic === "blocking"`, else it falls back to severity):
 on (`warningsAsErrors.enabled` in `~/.pi-lens/config.json`), a warning on a
 line your write changed is a 🔴 blocker, and the STOP block says why beneath its
 banner. Fix it before you consider the work complete; the commit guard gates on
-it like any other blocker. Warnings on lines you did not change, info and hint
+it like any other blocker. A warning an earlier write made a blocker keeps
+blocking while it is still reported, also after a later write changes other
+lines; the next write says it is still unfixed. A warning already present on a
+line you changed stays advisory, because the delta has seen it. On a file's
+first write there is no delta baseline yet, so a language server's warning on a
+changed line blocks even if it was there before; a linter's warning on a line
+whose text you left as it was stays advisory. Warnings on lines you did not
+change, warnings a deferred runner or the turn-end check reports, info and hint
 findings, and findings marked `false-positive` or `suppress` stay advisory.
 
 **Commit/push guard (`--lens-guard`).** When the `lens-guard` flag is on, pi-lens
