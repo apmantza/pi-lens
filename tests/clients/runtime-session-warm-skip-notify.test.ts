@@ -456,75 +456,51 @@ describe("warm-pipeline size-skip notify (#775)", () => {
 	// index of project A replaced session B's `runtime.wordIndex`. B here is a
 	// quick start in another project, which builds no index of its own, so any
 	// index on the coordinator afterwards is A's.
-	// The pre-warm takes one of two paths (configured `warmFiles`, or the
-	// dominant language); both received the fire-time generation.
-	it.each(["dominant language", "warmFiles"])(
-		"publishes no word index and no LSP pre-warm from a warmup whose session was superseded (#5911, %s)",
-		async (prewarm) => {
-			const env = setupTestEnvironment("pi-lens-warm-skip-notify-word-index-");
-			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-			const restoreQuick = armFirstQuickSession();
-			const gate = suspendAt(
-				resolveStartupScanContextAsyncSpy,
-				scanSeam.actual,
+	it("publishes no word index from a warmup whose session was superseded (#5911)", async () => {
+		const env = setupTestEnvironment("pi-lens-warm-skip-notify-word-index-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		const restoreQuick = armFirstQuickSession();
+		const gate = suspendAt(resolveStartupScanContextAsyncSpy, scanSeam.actual);
+		try {
+			const cwdA = path.join(env.tmpDir, "project-a");
+			const cwdB = path.join(env.tmpDir, "project-b");
+			writeSourceFiles(cwdA, 3);
+			writeSourceFiles(cwdB, 3);
+			const runtime = new RuntimeCoordinator();
+			const dbg: string[] = [];
+			await handleSessionStart(
+				makeDeps(
+					cwdA,
+					() => {},
+					runtime,
+					(m) => dbg.push(m),
+				),
 			);
-			try {
-				const cwdA = path.join(env.tmpDir, "project-a");
-				const cwdB = path.join(env.tmpDir, "project-b");
-				writeSourceFiles(cwdA, 3);
-				writeSourceFiles(cwdB, 3);
-				if (prewarm === "warmFiles") {
-					fs.mkdirSync(path.join(cwdA, ".pi-lens"), { recursive: true });
-					fs.writeFileSync(
-						path.join(cwdA, ".pi-lens", "lsp.json"),
-						JSON.stringify({ warmFiles: ["file-0.ts"] }),
-					);
-				}
-				const runtime = new RuntimeCoordinator();
-				const dbg: string[] = [];
-				await handleSessionStart(
-					makeDeps(
-						cwdA,
-						() => {},
-						runtime,
-						(m) => dbg.push(m),
-					),
-				);
-				// A's warmup has fired and is parked inside its scan.
-				await gate.admitted;
+			// A's warmup has fired and is parked inside its scan.
+			await gate.admitted;
 
-				process.env.PI_LENS_STARTUP_MODE = "quick";
-				await handleSessionStart(makeDeps(cwdB, () => {}, runtime));
-				expect(runtime.wordIndex).toBeNull();
+			process.env.PI_LENS_STARTUP_MODE = "quick";
+			await handleSessionStart(makeDeps(cwdB, () => {}, runtime));
+			expect(runtime.wordIndex).toBeNull();
 
-				gate.release();
-				await gate.completed;
-				await waitFor(
-					() => dbg,
-					(lines) =>
-						lines.some(
-							(m) => m.includes("warmup: total") || m.includes("warmup: error"),
-						),
-					{ timeoutMs: 8_000 },
-				);
-				expect(dbg.some((m) => m.includes("warmup: word-index done"))).toBe(
-					true,
-				);
-				expect(runtime.wordIndex).toBeNull();
-				// Every pre-warm line after the generation guard; the warmFiles count
-				// line is printed before it.
-				expect(
-					dbg.filter(
-						(m) => m.includes("lsp-warm") && !m.includes("configured"),
+			gate.release();
+			await gate.completed;
+			await waitFor(
+				() => dbg,
+				(lines) =>
+					lines.some(
+						(m) => m.includes("warmup: total") || m.includes("warmup: error"),
 					),
-				).toEqual([]);
-			} finally {
-				gate.restore();
-				restoreQuick();
-				env.cleanup();
-			}
-		},
-	);
+				{ timeoutMs: 8_000 },
+			);
+			expect(dbg.some((m) => m.includes("warmup: word-index done"))).toBe(true);
+			expect(runtime.wordIndex).toBeNull();
+		} finally {
+			gate.restore();
+			restoreQuick();
+			env.cleanup();
+		}
+	});
 
 	// #4126 N2 (verify probe P5): session 1 skips at a 100-entry cap and tells
 	// the user to raise PI_LENS_STARTUP_SCAN_MAX_ENTRIES. They do, and the next

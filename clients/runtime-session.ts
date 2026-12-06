@@ -2780,7 +2780,9 @@ export async function handleSessionStart(
 						runtime: deps.runtime,
 						// #5911: the arming session's generation, never the one current
 						// at fire: a session started inside the delay supersedes this
-						// warmup, so its index must not replace the new session's.
+						// warmup, so its index must not replace the new session's. The
+						// LSP pre-warm below keeps the current one on purpose: it warms
+						// a process-wide server for the next session (#947, #1197).
 						sessionGeneration: sessionGenerationAtStart,
 						analysisRoot: languageRoot,
 						snapshotRoot: warmupSnapshotRoot,
@@ -2836,14 +2838,14 @@ export async function handleSessionStart(
 								warmupCwd,
 								warmFiles,
 								deps.runtime,
-								sessionGenerationAtStart,
+								deps.runtime.sessionGeneration,
 								warmupDbg,
 							);
 						} else {
 							await igniteDominantLanguageWarm(
 								languageRoot,
 								deps.runtime,
-								sessionGenerationAtStart,
+								deps.runtime.sessionGeneration,
 								warmupDbg,
 							);
 						}
