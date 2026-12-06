@@ -840,7 +840,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = tmpDir;
 		runtime.deferMutation(mainRs, tmpDir, "edit", tmpDir, "autofix");
-		const addModifiedRange = vi.fn();
+		const cacheManager = new CacheManager(false);
 
 		const summary = await handleAgentEnd({
 			ctxCwd: tmpDir,
@@ -851,7 +851,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			},
 			dbg: () => {},
 			runtime,
-			cacheManager: { addModifiedRange } as never,
+			cacheManager,
 			biomeClient: {} as never,
 			ruffClient: {} as never,
 			getFormatService: () =>
@@ -869,7 +869,12 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		expect(fs.readFileSync(bRs, "utf-8")).toBe(TOOL_FIXED);
 		expect(summary?.failed).toEqual([]);
-		expect(addModifiedRange.mock.calls.map(([file]) => file)).toContain(bRs);
+		// The sibling write reached the saved worklist, not only the call to it.
+		const saved = cacheManager.readTurnState(tmpDir);
+		expect(Object.keys(saved.files)).toContain("crate/src/b.rs");
+		expect(
+			saved.files["crate/src/b.rs"]?.modifiedRanges.length,
+		).toBeGreaterThan(0);
 		expect(
 			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
 		).toContain("b.rs");
@@ -898,6 +903,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = tmpDir;
 		runtime.deferMutation(mainRs, tmpDir, "edit", tmpDir, "autofix");
+		const cacheManager = new CacheManager(false);
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
@@ -908,7 +914,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			},
 			dbg: () => {},
 			runtime,
-			cacheManager: { addModifiedRange: vi.fn() } as never,
+			cacheManager,
 			biomeClient: {} as never,
 			ruffClient: {} as never,
 			getFormatService: () =>
@@ -932,6 +938,12 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		await restoreSettled();
 
 		expect(summary?.failed).toEqual([]);
+		// The sibling write reached the saved worklist, not only the call to it.
+		const saved = cacheManager.readTurnState(tmpDir);
+		expect(Object.keys(saved.files)).toContain("crate/src/b.rs");
+		expect(
+			saved.files["crate/src/b.rs"]?.modifiedRanges.length,
+		).toBeGreaterThan(0);
 		const group = getDegradationSummary().find(
 			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
 		);
