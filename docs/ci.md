@@ -58,10 +58,11 @@ advisory reds were waved through (the incidents are in `HISTORY.md`). It
 therefore starts on every event like the Unit shards and never skips at job
 level. Its name
 carries no `(advisory)` suffix, and it is a required context on master. Its
-population is every
-`tests/config/*` file, every `process.platform` Windows gate, and the
-shrink-only `WINDOWS_LANE_ADMISSIONS` rows
-(`scripts/lib/win32-gate-population.mjs`); a failed or under-executed subset
+population includes the Windows gates, `tool-cwd`, config tests that mention
+`win32` or `process.platform`, and the explicit `WINDOWS_LANE_ADMISSIONS`
+(`scripts/lib/win32-gate-population.mjs`). The admissions keep the install-policy
+regression and the hygiene owner even without a platform token. All config tests
+still run on Linux. A failed or under-executed subset
 reds the job, and no step of it is `continue-on-error`. The tmp-fixture
 hygiene census asserts on every lane, `win32` included, and its teardown
 prints `verdict=asserted`. A census a lane declines still leaves a record:

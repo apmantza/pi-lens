@@ -1063,8 +1063,8 @@ jobs:
             exit 1
           fi
           # #4518: a subset whose files all skip (or whose log has no summary) is
-          # green on the outcome alone. 2516 tests ran on the measured leg
-          # (tests/fixtures/nightly-floors/measurements.json); the floor is just over half.
+          # green on the outcome alone. The 48 files retained for #5182 passed
+          # 1613 tests on run 47683787310, so keep the existing floor.
           executed="$(node scripts/lib/windows-vitest-failure-count.mjs "$RUNNER_TEMP/windows-vitest.log" --executed 2>/dev/null || true)"
           node scripts/assert-evaluated.mjs --count "windows-vitest=${executed}" --floor 1260
 
