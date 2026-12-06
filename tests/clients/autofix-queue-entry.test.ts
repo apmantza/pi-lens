@@ -23,6 +23,10 @@ import {
 	holdFileMutationQueue,
 	setHostFileMutationQueueLoader,
 } from "../../clients/file-mutation-queue.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { plantGateConfig } from "../support/gate-config-fixtures.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -170,6 +174,7 @@ const FIXER_BRANCHES = [
 
 describe("each autofix branch enters pi's queue between its resolver and its writer (#3506 r1 F5)", () => {
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		fixer.gates = {
 			resolving: gate(),
 			resolved: gate(),
@@ -179,6 +184,7 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 		setHostFileMutationQueueLoader(async () => ({ withFileMutationQueue }));
 	});
 	afterEach(() => {
+		resetProjectTrust();
 		setHostFileMutationQueueLoader(undefined);
 	});
 
@@ -216,7 +222,7 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				const run = runAutofix(
 					filePath,
 					env.tmpDir,
-					() => false,
+					(name) => name === "lens-package-wide-autofix",
 					() => {},
 					{ ...clients, fixedThisTurn: new Set<string>() } as never,
 					undefined,
@@ -239,6 +245,60 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				await whileWriting.done;
 				expect(fs.readFileSync(filePath, "utf8")).toBe(
 					"a\nresolving\nwriting\n",
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// #5851: one trust rule for every autofix writer, including package-wide
+	// writers (rust-clippy, dart-analyze) when opted in.
+	it.each(FIXER_BRANCHES)(
+		"%s: does not write when trust is lost while the tool resolves",
+		async (tool) => {
+			fixer.tool = tool;
+			const env = setupTestEnvironment("pi-lens-autofix-trust-");
+			try {
+				// #5891 r4 (CodeRabbit AKWZg): clippy and dart return before their
+				// resolver without a package root, so these rows never reached
+				// the trust check they claim to prove.
+				fs.writeFileSync(path.join(env.tmpDir, "Cargo.toml"), "");
+				fs.writeFileSync(path.join(env.tmpDir, "pubspec.yaml"), "");
+				fs.writeFileSync(path.join(env.tmpDir, "detekt.yml"), "");
+				plantGateConfig("eslint", env.tmpDir);
+				const filePath = path.join(env.tmpDir, "a.src");
+				fs.writeFileSync(filePath, "a\n");
+				let wrote = false;
+				let trustFlipped = false;
+				void fixer.gates.writing.p.then(() => {
+					wrote = true;
+					fixer.gates.written.open();
+				});
+				void fixer.gates.resolving.p.then(() => {
+					setProjectTrustState("untrusted");
+					trustFlipped = true;
+					fixer.gates.resolved.open();
+				});
+
+				const result = await runAutofix(
+					filePath,
+					env.tmpDir,
+					(name) => name === "lens-package-wide-autofix",
+					() => {},
+					{ ...clients, fixedThisTurn: new Set<string>() } as never,
+				);
+
+				expect(wrote).toBe(false);
+				expect(result.autofixTools).toEqual([]);
+				// #5891 r4 (CodeRabbit AKWZi): an early return also writes
+				// nothing, so the row must reach its resolver and be refused for
+				// trust. eslint's availability latch drops the verdict it wrote
+				// under the older trust generation (#4530) and returns before the
+				// hold, so its refusal carries no skip reason (accepted residual).
+				expect(trustFlipped).toBe(true);
+				expect(result.skipReason).toBe(
+					tool === "eslint" ? undefined : "trust_refused",
 				);
 			} finally {
 				env.cleanup();

@@ -33,21 +33,32 @@ export type AuthoritativeAttachmentDecision =
 	| "aggregate-budget-degraded"
 	| "none";
 
+/** How many modified files any autofix message names before it summarises. */
+const MODIFIED_FILES_SHOWN = 8;
+
+/**
+ * The modified-file list every autofix message shows: the first eight, then
+ * one "... and N more" entry, so a package-wide fix over thousands of files
+ * never puts every name in one message (#5891 r6).
+ */
+export function boundModifiedFiles(files: readonly string[]): string[] {
+	if (files.length <= MODIFIED_FILES_SHOWN) return [...files];
+	return [
+		...files.slice(0, MODIFIED_FILES_SHOWN),
+		"... and " + (files.length - MODIFIED_FILES_SHOWN) + " more",
+	];
+}
+
 /** Render the ONE post-autofix instruction for `decision`. */
 export function renderPostAutofixNotice(
 	notice: PostAutofixNotice,
 	decision: AuthoritativeAttachmentDecision,
 ): string {
-	const topFiles = notice.changedFiles
-		.slice(0, 8)
-		.map((f) => "  - " + f)
-		.join("\n");
-	const overflow =
-		notice.changedFiles.length > 8
-			? "\n  - ... and " + (notice.changedFiles.length - 8) + " more"
-			: "";
 	const fileList = notice.changedFiles.length
-		? "\nModified files:\n" + topFiles + overflow
+		? "\nModified files:\n" +
+			boundModifiedFiles(notice.changedFiles)
+				.map((f) => "  - " + f)
+				.join("\n")
 		: "";
 	switch (decision) {
 		case "attached":

@@ -582,7 +582,10 @@ export type DegradationKind =
 	 * restore's loss — the advisory queue, the renderer, or the host `notify` —
 	 * so the notice never reached the session. Recorded instead of letting the
 	 * rejection reach `bounded()`'s boxed handler, which swallows it once the
-	 * deadline has fired. Subject is the drained file; once per file.
+	 * deadline has fired. #5891 r4: the drain's sibling-change notice (a
+	 * package-wide fix modified a non-target file) shares the seam, and its
+	 * reason names `sibling-change`. Subject is `<notice>:<drained file>`
+	 * (`loss` or `sibling-change`), so each notice records once per file (#5891 r5).
 	 */
 	| "fix-run-loss-notice-failed"
 	/** `fix-run-pending-call-cap`: A bounded pre-run call was not carried into a fixer run (#3830). */

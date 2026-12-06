@@ -2501,7 +2501,8 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// `session_start`; it stays unbounded from the hook signal until #2523 AC4.
 	// A `bounded()` here would be a wall-clock-only bound with no signal, which
 	// `BoundedOptions.signal` exists to refuse.
-	"clients/dispatch/runners/utils/runner-helpers.ts": 30,
+	// #5851: +1 for resolveBoundPathToolCommand's bound-path probe (bounded by probeTimeout; no hook signal on runAutofix per #2523 AC4).
+	"clients/dispatch/runners/utils/runner-helpers.ts": 31,
 	// #5087: the edit's re-measure plus its one default-branch read (9 in
 	// all; 10 -> 9 when the first touch took its table from the analyzer's
 	// own measure, #5443 review F6). Its awaits are the shared parser (init,
@@ -2891,7 +2892,8 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// reaches the LSP only through `resyncHeldLspDocument`: a document a live
 	// client of the current service already holds, one bounded notify write
 	// (a save, #3828 r3), never a spawn; its answer is the late row's outcome.
-	"clients/pipeline.ts": 64,
+	// #5851: +2 for trustGatedHold's inner?.acquire() (queue hold cannot abort mid-acquire) and resolveBoundPathToolCommand (no hook signal on runAutofix per #2523 AC4).
+	"clients/pipeline.ts": 66,
 	"clients/project-changes.ts": 2,
 	// 2 → 3 (#4937 review F1): `settleProjectSnapshotPersistsForTests` awaits the
 	// bounded persist wait, then rejects if work remains. Only the test helper

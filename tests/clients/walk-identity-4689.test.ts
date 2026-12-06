@@ -391,6 +391,10 @@ describe("#4689 item 6: the shared walk climbs the path identity", () => {
 			// rewrote `pkg-a` for a `pkg-b` source written through `pkg-a/src`.
 			const t = tree(manifest.replace(/\W/g, ""));
 			if (t.skipReason) return ctx.skip(t.skipReason);
+			// The cells exercise the whole-package fixer's manifest walk, which
+			// runs after the trust gate (#5851): a trusted project is the setup,
+			// not the behaviour under test.
+			setProjectTrustState("trusted");
 			fs.writeFileSync(path.join(t.pkgA, manifest), body);
 			fs.writeFileSync(path.join(t.pkgB, manifest), body);
 			const link = linkIntoPkgB(t, name, "main() {}\n");
@@ -398,7 +402,7 @@ describe("#4689 item 6: the shared walk climbs the path identity", () => {
 			await runAutofix(
 				link,
 				resolveLanguageRootForFile(link, t.repo),
-				() => false,
+				(name) => name === "lens-package-wide-autofix",
 				() => {},
 				{
 					biomeClient: {} as never,

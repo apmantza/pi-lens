@@ -174,6 +174,14 @@ interface PiLensProjectMutationConfig {
 	enabled?: boolean;
 }
 
+interface PiLensProjectAutofixConfig extends PiLensProjectMutationConfig {
+	/**
+	 * Opt-in (#5851): allow package-wide autofixers (rust-clippy, dart-analyze)
+	 * in a trusted project. Default off.
+	 */
+	packageWide?: boolean;
+}
+
 interface PiLensProjectReviewGraphConfig {
 	/**
 	 * Explicit review-graph file budget, clamped to `[100, 20_000]`.
@@ -220,7 +228,7 @@ export interface PiLensProjectConfig {
 	/** Whether automatic formatting is enabled after write/edit tool calls. */
 	format?: PiLensProjectMutationConfig;
 	/** Whether the pipeline may apply deterministic linter fixes. */
-	autofix?: PiLensProjectMutationConfig;
+	autofix?: PiLensProjectAutofixConfig;
 	/** Project-level controls for actionable-warning behavior. */
 	actionableWarnings?: {
 		/** Whether conservative warning fixes may run at agent_end. */

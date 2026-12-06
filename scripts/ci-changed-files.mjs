@@ -249,6 +249,7 @@ export const TRUST_BOUNDARY_PATHS = [
 	"clients/govulncheck-client.ts",
 	"clients/host-ports.ts",
 	"clients/opaque-mutation-scan.ts",
+	"clients/pipeline.ts",
 	"clients/python-environment.ts",
 	"clients/sg-runner.ts",
 	"clients/tree-sitter-client.ts",

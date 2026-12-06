@@ -7,6 +7,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { runAutofix } from "../../clients/pipeline.js";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	_getAgreementResolutionCountForTests,
 	establishToolAgreement,
 	NODE_LOCKFILE_MAX_BYTES,
@@ -37,6 +41,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		env = setupTestEnvironment("pi-lens-tool-agreement-");
 		resetDegradationLedger();
 		resolveToolCommandWithInstallFallback.mockReset();
@@ -44,7 +49,10 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		detectFileChangedAfterCommand.mockReset();
 		detectFileChangedAfterCommand.mockResolvedValue(1);
 	});
-	afterEach(() => env.cleanup());
+	afterEach(() => {
+		resetProjectTrust();
+		env.cleanup();
+	});
 
 	function deps() {
 		return {
@@ -82,6 +90,53 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		expect(detectFileChangedAfterCommand).toHaveBeenCalledOnce();
 		expect(getDegradationSummary()).toEqual([]);
 	});
+
+	it.each(["before resolution", "after the hold"])(
+		"declines stylelint autofix when trust is lost %s",
+		async (when) => {
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package.json"),
+				JSON.stringify({ devDependencies: { stylelint: "^16.0.0" } }),
+			);
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package-lock.json"),
+				JSON.stringify({
+					lockfileVersion: 3,
+					packages: { "": {}, "node_modules/stylelint": { version: "16.4.0" } },
+				}),
+			);
+			fs.writeFileSync(path.join(env.tmpDir, ".stylelintrc.json"), "{}\n");
+			const file = path.join(env.tmpDir, "style.css");
+			fs.writeFileSync(file, "a { color: red; }\n");
+			let acquired = false;
+			if (when === "before resolution") setProjectTrustState("untrusted");
+
+			await runAutofix(
+				file,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				deps(),
+				undefined,
+				{
+					acquire: async () => {
+						acquired = true;
+						setProjectTrustState("untrusted");
+					},
+					enter: async () => {},
+					release: () => {},
+				},
+			);
+
+			expect(acquired).toBe(when === "after the hold");
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ kind: "autofix-agreement-unavailable" }),
+				]),
+			);
+		},
+	);
 
 	it("establishes markdownlint agreement with markdownlint-cli2 before writing", async () => {
 		// Regression for TA-003: the pipeline tool id is markdownlint, but the
@@ -133,6 +188,49 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 			).includes(file),
 		).toBe(false);
 		expect(getDegradationSummary()).toEqual([]);
+	});
+
+	it("does not grant shared markdownlint agreement from config alone", () => {
+		// The shared decision also gates LSP actions from other tools.
+		fs.writeFileSync(path.join(env.tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
+
+		expect(establishToolAgreement("markdownlint", env.tmpDir).decision).toBe(
+			"decline",
+		);
+	});
+
+	it("does not use a managed markdownlint binary when PATH has no binary", async () => {
+		// A config must not let the managed resolver select a different version.
+		vi.stubEnv("PATH", env.tmpDir);
+		try {
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".markdownlint-cli2.jsonc"),
+				"{}\n",
+			);
+			const file = path.join(env.tmpDir, "README.md");
+			fs.writeFileSync(file, "# Title\n");
+			resolveToolCommandWithInstallFallback.mockResolvedValue(
+				"managed-markdownlint",
+			);
+
+			const result = await runAutofix(
+				file,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				deps(),
+			);
+
+			expect(result.fixedCount).toBe(0);
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ kind: "autofix-agreement-unavailable" }),
+				]),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("hands oxlint autofix the project-relative target (#5556)", async () => {
