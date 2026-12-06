@@ -6546,15 +6546,16 @@ export class LSPService {
 					// same holds for a wait its client's death ended. #5911: so a touch
 					// whose only unanswered servers died writes no row at all, even
 					// when a death inside the last 20 ms made the clock read a lapse.
-					const lapsedEntries = unanswered.filter(
+					const anyUnansweredLapsed = unanswered.some(
 						(entry) => !unlapsedWaitServerIds.has(entry.info.id),
 					);
 					if (
 						touchAbortSignal?.aborted !== true &&
 						lapsed &&
-						lapsedEntries.length > 0
+						anyUnansweredLapsed
 					) {
-						for (const entry of lapsedEntries) {
+						for (const entry of unanswered) {
+							if (unlapsedWaitServerIds.has(entry.info.id)) continue;
 							incrementDegradationCount({
 								kind: "lsp-diagnostics-timeout",
 								// `info.id` is the authoritative server identity carried by
