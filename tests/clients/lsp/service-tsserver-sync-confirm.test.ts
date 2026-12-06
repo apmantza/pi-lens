@@ -2138,6 +2138,49 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		expect(wire.emitter.listenerCount("pending-receipt-dropped")).toBe(0);
 	});
 
+	// Row 6b on a pull server that is still loading: the readiness wait is
+	// the first wait the touch arms, and the caller had already aborted.
+	it("an Escape the hook cleared before a loading server's readiness wait arms none", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const controller = new AbortController();
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		const client = wrapWait(
+			wire,
+			{
+				before: () => {
+					controller.abort();
+					setAmbientAbortSignal(undefined);
+				},
+			},
+			outcomes,
+		);
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.getClientsForFile(file);
+		wire.status(false);
+		await waitFor(
+			() => wire.client.readinessBlock?.(),
+			(block) => block?.reason === "server-loading",
+		);
+		setAmbientAbortSignal(controller.signal);
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5911-abort-before-readiness",
+		});
+		expect(outcomes).toHaveLength(1);
+		expect(touched?.inconclusive).toBe(true);
+		expect(wire.emitter.listenerCount(STATUS)).toBe(0);
+	});
+
 	// Row 6a (H15 of the #5895 r11 verify). A pull server still loading holds
 	// the wait in `waitForQuiescence`; the Escape released the caller through
 	// `untilAborted`, and the readiness timer and status listener stayed until
