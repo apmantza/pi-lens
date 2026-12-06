@@ -346,7 +346,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// a derived answer.
 		// 22 -> 17 (#5595 r2): the flight's seven `noteDecision(cache, ...)` calls
 		// go through one `note`, and its two command writes ride the verdict.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 17,
+		// 17 -> 23 (#5891 r7): the same entry records the PATH binary its flight
+		// probed (`probedPath`) and resets itself when PATH names another; the
+		// cwd-keyed memo that held this outside the checker is gone.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 23,
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
@@ -1219,7 +1222,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 20 -> 24 (#5410 r2): the biome presence rung joins the managed `.bin`
 		// directory and its `biome.cmd`/`biome` candidates (`path.join` x4), the
 		// same path-operation sense as the joins BiomeClient dropped.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 24,
+		// 24 -> 26 (#5891 r7): the bound PATH rung's `{ path, rung }` value and
+		// the entry's PATH-change check read `.path` of the same VenvResolution.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 26,
 		// 7 -> 3 (#4689 item 6): `findValeConfig` delegates to
 		// `findLocalToolConfig`, dropping its hand-rolled `path` loop.
 		"clients/dispatch/runners/vale.ts": 3,
