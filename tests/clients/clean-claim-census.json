@@ -1142,7 +1142,8 @@
 			"\"them\"": 1,
 			"\"still-unfixed-line\"": 1,
 			"\"withheld-line\"": 1,
-			"`\\n\\n${formatStillUnfixedLine(stillUnfixed, filePath, toRunnerDisplayPath(cwd, filePath))}`": 1
+			"`\\n\\n${formatStillUnfixedLine(stillUnfixed, filePath, toRunnerDisplayPath(cwd, filePath))}`": 1,
+			"\"lens-warnings-as-errors\"": 1
 		}
 	},
 	"clients/runtime-turn.ts": {
