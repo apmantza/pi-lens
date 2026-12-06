@@ -2461,7 +2461,19 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		const file = path.join(root, "main.ts");
 		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
 		const outcomes: (PushWaitOutcome | void)[] = [];
-		const client = wrapWait(wire, { after: () => wire.crash() }, outcomes);
+		// #5911 r3 (G5, CodeRabbit AWuUK): the wait's own options, so the case
+		// fails when the service stops passing the pull-only flag to the call.
+		const waitOptions: unknown[] = [];
+		const client = wrapWait(
+			wire,
+			{
+				before: (args) => {
+					waitOptions.push(args[2]);
+				},
+				after: () => wire.crash(),
+			},
+			outcomes,
+		);
 		createLSPClient.mockResolvedValue(client);
 		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -2475,6 +2487,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			source: "test-5911-r2-death-pull",
 		});
 		expect(outcomes).toEqual(["client-died"]);
+		expect(waitOptions).toEqual([expect.objectContaining({ pullOnly: true })]);
 		expect(touched?.inconclusive).toBe(true);
 		expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
 	});
@@ -2624,6 +2637,179 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 					await import("../../../clients/lsp/pending-aux-coverage.js");
 				expect(hasPendingAuxiliaryCoverage(file, "opengrep-aux")).toBe(true);
 			}
+		},
+	);
+
+	// Row G2 (round 3, FINDINGS_5914 G2, CodeRabbit AWuUF). An Escape the hook
+	// cleared from the slot ends an auxiliary's wait before its own budget. The
+	// row read `silent`, which is reserved for a server whose own budget lapsed
+	// with nothing published. The row now carries the wait's own outcome.
+	it.each([
+		["with-auxiliary", "aux_grace"],
+		["all", "aggregate"],
+	] as const)(
+		"an auxiliary whose wait the caller's abort ended is labelled aborted (%s)",
+		async (clientScope, waitShape) => {
+			const auxRowOutcomes: unknown[] = [];
+			vi.doMock(
+				"../../../clients/latency-logger.js",
+				async (importOriginal) => {
+					const actual =
+						await importOriginal<
+							typeof import("../../../clients/latency-logger.js")
+						>();
+					return {
+						...actual,
+						logLatency: (
+							entry: Parameters<typeof actual.logLatency>[0],
+						): void => {
+							if (
+								entry.type === "phase" &&
+								entry.phase === "lsp_aux_wait_outcome" &&
+								entry.metadata?.waitShape === waitShape
+							) {
+								auxRowOutcomes.push(...(entry.metadata.outcomes as unknown[]));
+							}
+							actual.logLatency(entry);
+						},
+					};
+				},
+			);
+			onTestFinished(() => {
+				vi.doUnmock("../../../clients/latency-logger.js");
+			});
+			const path = await import("node:path");
+			const { setAmbientAbortSignal } =
+				await import("../../../clients/safe-spawn.js");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const controller = new AbortController();
+			const auxWire = await inProcessClient("opengrep-aux", root);
+			const primaryWire = await inProcessClient("typescript", root);
+			// The Escape lands as the aux's wait is called: the hook has cleared the
+			// ambient slot, and the wait reads the abort the touch captured at entry.
+			const aux = wrapWait(
+				auxWire,
+				{
+					before: () => {
+						controller.abort();
+						setAmbientAbortSignal(undefined);
+					},
+				},
+				[],
+			);
+			const primary = wrapWait(primaryWire, {}, []);
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "opengrep-aux" ? aux : primary,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("opengrep-aux", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			setAmbientAbortSignal(controller.signal);
+			await service.touchFile(file, "const x = 1;\n", {
+				clientScope,
+				...(clientScope === "with-auxiliary" && {
+					auxiliaryServerIds: ["opengrep-aux"],
+				}),
+				collectDiagnostics: true,
+				diagnostics: "document",
+				source: "test-5911-r3-aux-abort-" + clientScope,
+			});
+			await waitFor(
+				() => auxRowOutcomes,
+				(outcomes) => outcomes.length > 0,
+			);
+			expect(
+				(auxRowOutcomes as { serverId: string; outcome: string }[]).map(
+					({ serverId, outcome }) => [serverId, outcome],
+				),
+			).toEqual([["opengrep-aux", "aborted"]]);
+			if (clientScope === "with-auxiliary") {
+				// Labelled aborted, the auxiliary keeps the silent mark: its late
+				// delivery is still promised, as before the label changed.
+				const { hasPendingAuxiliaryCoverage } =
+					await import("../../../clients/lsp/pending-aux-coverage.js");
+				expect(hasPendingAuxiliaryCoverage(file, "opengrep-aux")).toBe(true);
+			}
+		},
+	);
+
+	// Row G4 (round 3, FINDINGS_5914 G4, CodeRabbit AWuUI). The auxiliary grace
+	// cancels an auxiliary's wait before that wait's own deadline. The touch
+	// lapsed on a primary, and the timeout ledger charged the cancelled
+	// auxiliary a timeout it never had. Its coverage gap still stands.
+	it.each([
+		["the grace cut it off", "cancelled"],
+		["the caller's abort ended it, raised once the touch had begun", "aborted"],
+	] as const)(
+		"an auxiliary whose wait ended before its deadline is charged no timeout (%s)",
+		async (_how, ended) => {
+			vi.stubEnv("PI_LENS_AUX_GRACE_MS", "50");
+			const path = await import("node:path");
+			const { setAmbientAbortSignal } =
+				await import("../../../clients/safe-spawn.js");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const controller = new AbortController();
+			const auxWire = await inProcessClient("opengrep-aux", root);
+			const auxOutcomes: (PushWaitOutcome | void)[] = [];
+			// No abort is captured at entry: the hook raises it mid-touch, so the
+			// touch's own abort gate stays open and only the wait's outcome decides.
+			const aux = wrapWait(
+				auxWire,
+				ended === "aborted"
+					? {
+							before: () => {
+								controller.abort();
+								setAmbientAbortSignal(controller.signal);
+							},
+						}
+					: {},
+				auxOutcomes,
+			);
+			// The primary's own wait lapses at once, so the touch is a lapse and the
+			// timeout ledger loop runs. A real client, whose wait alone reads as lapsed.
+			const primaryWire = await inProcessClient("dexter", root);
+			const lapsing = new Proxy(primaryWire.client, {
+				get(target, property, receiver) {
+					if (property !== "waitForDiagnostics") {
+						return Reflect.get(target, property, receiver);
+					}
+					return async () => "deadline-expired";
+				},
+			});
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "opengrep-aux" ? aux : lapsing,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("dexter"),
+				makeServer("opengrep-aux", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			// Warm the auxiliary, so its own deadline is its declared wait. A cold one
+			// is clamped to the same 50 ms as the grace, and its own timer wins.
+			await service.getClientsForFile(file);
+			const touched = await service.touchFile(file, "const x = 1;\n", {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["opengrep-aux"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+				source: "test-5911-r3-grace-cut-no-timeout",
+			});
+			// Neither ended the wait by its own deadline: the grace or the abort did.
+			expect(auxOutcomes).toEqual([ended]);
+			expect(touched?.inconclusive).toBe(true);
+			// The auxiliary is still a coverage gap: its bytes stay marked for late delivery.
+			const { hasPendingAuxiliaryCoverage } =
+				await import("../../../clients/lsp/pending-aux-coverage.js");
+			expect(hasPendingAuxiliaryCoverage(file, "opengrep-aux")).toBe(true);
+			expect((await timeoutRecords()).ledger).toEqual(["dexter"]);
 		},
 	);
 });

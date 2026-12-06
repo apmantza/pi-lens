@@ -5670,6 +5670,11 @@ export class LSPService {
 				// never charged a timeout, and both auxiliary outcome rows label it
 				// "died", never "silent" (a scanner that had the bytes and said nothing).
 				const diedWaitServerIds = new Set<string>();
+				// #5911 r3 (G2): every server whose own wait settled "aborted", the
+				// caller's abort ending it before its budget. Both auxiliary outcome
+				// rows read it, so an aborted wait is never labelled "silent" (which
+				// means the server's own budget lapsed with nothing published).
+				const abortedWaitServerIds = new Set<string>();
 				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
 				// probe ended without measuring the server's silence (a death, a
 				// race loser's cancel, a caller abort, or a value the probe does not
@@ -5843,6 +5848,16 @@ export class LSPService {
 								outcome !== undefined &&
 								outcome !== "answered" &&
 								outcome !== "cancelled";
+							// #5911 r3 (G4): a wait the grace cancelled, or the caller's
+							// abort ended, never lapsed, so it writes no timeout count. Its
+							// coverage gap is unchanged: the auxiliary outcome row is decided
+							// from evidence, not from here.
+							if (outcome === "cancelled" || outcome === "aborted") {
+								unlapsedWaitServerIds.add(entry.info.id);
+							}
+							if (outcome === "aborted") {
+								abortedWaitServerIds.add(entry.info.id);
+							}
 							if (outcome === "client-died") {
 								unlapsedWaitServerIds.add(entry.info.id);
 								diedWaitServerIds.add(entry.info.id);
@@ -6090,7 +6105,9 @@ export class LSPService {
 													? ("answered" as const)
 													: diedWaitServerIds.has(aux.serverId)
 														? ("died" as const)
-														: ("silent" as const);
+														: abortedWaitServerIds.has(aux.serverId)
+															? ("aborted" as const)
+															: ("silent" as const);
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 										if (outcome !== "deferred") {
 											this.noteAuxiliaryWait(
@@ -6155,6 +6172,8 @@ export class LSPService {
 												o.outcome === "silent" ||
 												// #5911 r2: was labelled silent, and keeps its mark.
 												o.outcome === "died" ||
+												// #5911 r3: labelled aborted, and keeps the silent mark.
+												o.outcome === "aborted" ||
 												o.outcome === "demoted") &&
 											// #2324 R2-A/R3-A: ast-grep's napi fallback is a
 											// SECOND producer of coverage for this exact pair,
@@ -6436,7 +6455,9 @@ export class LSPService {
 										? ("answered" as const)
 										: diedWaitServerIds.has(entry.info.id)
 											? ("died" as const)
-											: ("silent" as const),
+											: abortedWaitServerIds.has(entry.info.id)
+												? ("aborted" as const)
+												: ("silent" as const),
 								// #2914: binding-only by construction — the direct call
 								// below is master's line; the stamp axis already decided
 								// the outcome above and must not re-admit the row here.

@@ -505,6 +505,11 @@ export function touchCompletedConfirmationPolicy(
  *     nothing published for this touch. Was `silent`, which is reserved for a
  *     scanner that HAD the content and said nothing; every consumer still
  *     treats it as `silent` (a coverage gap, a collect-later mark).
+ *   - `aborted` (#5911 r3) → the caller's abort (the turn's Escape, a tool call's
+ *     cancel) ended the auxiliary's own wait before its budget lapsed, with
+ *     nothing published. Was `silent`, which is reserved for a server whose own
+ *     budget lapsed; every consumer still treats it as `silent` (a coverage gap,
+ *     a collect-later mark).
  *   - `deferred` (#1459) → the fan-out gate deferred this auxiliary's `didOpen`
  *     resync, so it was never sent these bytes and is not waited on at all. Kept
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
@@ -517,7 +522,8 @@ type AuxiliaryWaitOutcome =
 	| "died"
 	| "cut_off"
 	| "deferred"
-	| "demoted";
+	| "demoted"
+	| "aborted";
 
 /** One auxiliary's contribution to a touch, as {@link auxiliaryCoverageGap} reads it. */
 export interface AuxiliaryWaitEvidence {
