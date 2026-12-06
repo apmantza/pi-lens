@@ -334,6 +334,26 @@ describe("#2358 — adaptive wedge window pricing", () => {
 		expect(rowsFor("lsp_notify_backpressure_broken")).toHaveLength(0);
 	}, 30_000);
 
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day budget or wedge cap made the wedge timer fire at once and demote a
+	// healthy scanner. Both readers keep their `Number(raw)` parse and clamp the
+	// delay they hand to a timer. The cap reads red alone: the wedge window is
+	// `min(5 x budget, cap)`, so only a clamped budget AND an unclamped cap
+	// leaves the wedge timer at 30 days.
+	it("arms the wedge timer at the timer ceiling when the budget and cap are thirty days", async () => {
+		process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS = "2592000000";
+		process.env.PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS = "2592000000";
+		const aux = makeScanner("ast-grep");
+		const service = await makeService();
+		const spy = vi.spyOn(globalThis, "setTimeout");
+
+		await settleTouch(service, aux, 1000);
+
+		const delays = spy.mock.calls.map((call) => Number(call[1]));
+		expect(delays).toContain(2_147_483_647);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+	}, 30_000);
+
 	it("folds a drained barrier's per-write latency into the EWMA", async () => {
 		const service = await makeService();
 		const raw = rawService(service);

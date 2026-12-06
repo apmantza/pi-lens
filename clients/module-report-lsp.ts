@@ -22,7 +22,7 @@
  * implementation; do not re-flag in dead-code sweeps while #236 is open.
  */
 
-import { nonNegativeIntEnv } from "./env-utils.js";
+import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
 import { withDeadline } from "./deadline-utils.js";
 import type { LSPLocation } from "./lsp/client.js";
 import type { ModuleSymbolUsedBy } from "./module-report.js";
@@ -43,7 +43,12 @@ export function getLspBudgetMs(): number {
 		// Default OFF (0) after the #256 OOM: the live-LSP tier is opt-in until the
 		// bounded/file-scoped path is validated in a real pi session. A finite >=0
 		// value is honored verbatim (set 3000 to enable); anything else → 0.
-		_lspBudgetMs = nonNegativeIntEnv("PI_LENS_MODULE_REPORT_LSP_BUDGET_MS", 0);
+		// The budget becomes a `withDeadline` delay, so it stops at the timer
+		// ceiling (#4907).
+		_lspBudgetMs = Math.min(
+			nonNegativeIntEnv("PI_LENS_MODULE_REPORT_LSP_BUDGET_MS", 0),
+			MAX_TIMER_DELAY_MS,
+		);
 	}
 	return _lspBudgetMs;
 }

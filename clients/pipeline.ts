@@ -105,6 +105,7 @@ import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { emitBounded } from "./bounded-telemetry.js";
+import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
 import type { PostAutofixNotice } from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
@@ -168,7 +169,9 @@ const AUTOFIX_CHANGED_FILE_SCAN_LIMIT = 5000;
  */
 function lspSyncBudgetMs(): number {
 	const raw = Number(process.env.PI_LENS_LSP_SYNC_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 3000;
+	return Number.isFinite(raw) && raw > 0
+		? Math.min(raw, MAX_TIMER_DELAY_MS)
+		: 3000;
 }
 
 type FileSnapshot = Map<string, { mtimeMs: number; size: number }>;

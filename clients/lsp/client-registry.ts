@@ -23,7 +23,11 @@ import {
 } from "../degradation-ledger.js";
 import { isEphemeralCheckoutRoot } from "../ephemeral-root.js";
 import { logLatency } from "../latency-logger.js";
-import { isLspInstallDisabled } from "../env-utils.js";
+import {
+	isLspInstallDisabled,
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+} from "../env-utils.js";
 import {
 	findLocalBinUpwards,
 	isProjectLocalBinPath,
@@ -192,24 +196,23 @@ const DEFAULT_EPHEMERAL_IDLE_EVICT_MS = 60_000;
  * the generic one is unset or invalid.
  */
 export function getLspIdleEvictMs(): number {
-	for (const name of [
+	return positiveIntEnv(
 		"PI_LENS_LSP_IDLE_EVICT_MS",
-		"PI_LENS_TS_IDLE_EVICT_MS",
-	]) {
-		const parsed = Number.parseInt(process.env[name] ?? "", 10);
-		if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
-	}
-	return DEFAULT_IDLE_EVICT_MS;
+		positiveIntEnv(
+			"PI_LENS_TS_IDLE_EVICT_MS",
+			DEFAULT_IDLE_EVICT_MS,
+			MAX_TIMER_DELAY_MS,
+		),
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 function getEphemeralLspIdleEvictMs(): number {
-	const parsed = Number.parseInt(
-		process.env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS",
+		DEFAULT_EPHEMERAL_IDLE_EVICT_MS,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(parsed) && parsed > 0
-		? parsed
-		: DEFAULT_EPHEMERAL_IDLE_EVICT_MS;
 }
 
 export function getLspIdleEvictMsForRoot(root: string): number {
@@ -219,13 +222,10 @@ export function getLspIdleEvictMsForRoot(root: string): number {
 }
 
 export function getLspClientCeiling(): number {
-	const parsed = Number.parseInt(
-		process.env.PI_LENS_LSP_CLIENT_CEILING ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_LSP_CLIENT_CEILING",
+		DEFAULT_LSP_CLIENT_CEILING,
 	);
-	return Number.isSafeInteger(parsed) && parsed > 0
-		? parsed
-		: DEFAULT_LSP_CLIENT_CEILING;
 }
 
 /**
@@ -236,13 +236,10 @@ export function getLspClientCeiling(): number {
  * Well above the workspace sweep's in-flight width (8 groups x 8 pre-opens).
  */
 export function getLspOpenDocumentCap(): number {
-	const parsed = Number.parseInt(
-		process.env.PI_LENS_LSP_OPEN_DOCUMENT_CAP ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_LSP_OPEN_DOCUMENT_CAP",
+		DEFAULT_LSP_OPEN_DOCUMENT_CAP,
 	);
-	return Number.isSafeInteger(parsed) && parsed > 0
-		? parsed
-		: DEFAULT_LSP_OPEN_DOCUMENT_CAP;
 }
 
 export interface SpawnedServer {

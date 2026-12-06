@@ -16,6 +16,7 @@ import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import { emitBounded } from "../bounded-telemetry.js";
 import { untilAborted, withDeadline } from "../deadline-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { minimatch } from "../deps/minimatch.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import {
@@ -850,9 +851,15 @@ interface DocumentNotifyQueue {
 
 // --- Constants ---
 
-export const INITIALIZE_TIMEOUT_MS = positiveIntFromEnv(
+// #4907: the ten env-read waits below (this one to PROBE_COMMAND_TIMEOUT_MS) read
+// through `positiveIntEnv` with the timer ceiling, because Node arms a delay
+// above 2^31-1 ms as 1 ms. `"max"` keeps what this file's own copy of the parse
+// did with a value past a safe integer: it is a value, so it is the ceiling.
+export const INITIALIZE_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_INIT_TIMEOUT_MS",
 	15_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 ); // 15s — npx downloads are handled by ensureTool, not here
 
 /**
@@ -947,17 +954,23 @@ export const CLIENT_CAPABILITIES = {
 		},
 	},
 } as const;
-const NAV_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const NAV_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 ); // 10s — per-request ceiling; prevents heavy servers (vue, svelte) from hanging
-const DIAGNOSTICS_WAIT_TIMEOUT_MS = positiveIntFromEnv(
+const DIAGNOSTICS_WAIT_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
-const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntFromEnv(
+const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntEnv(
 	"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
 	250,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // Per-request ceiling for pull diagnostics (textDocument/diagnostic), mirroring
 // NAV_REQUEST_TIMEOUT_MS. safeSendRequest only settles on a reply or a *destroyed*
@@ -965,9 +978,11 @@ const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntFromEnv(
 // replies) would await forever — hanging clientWaitForDiagnostics and, upstream,
 // the diagnostics flush. On timeout the request is treated as `unavailable`, which
 // (per #240) is NOT read as clean and falls through to the bounded push backstop.
-const PULL_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const PULL_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1773: the smallest budget this codebase treats as usable — dispatching
 // BELOW it is not a real attempt. The old clamp (`Math.max(1, ...)`) let an
@@ -985,9 +1000,11 @@ const PULL_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
 // is strict `<`), so the name reads literally: this is the floor value that
 // still gets a real attempt.
 const PULL_MIN_USABLE_BUDGET_MS = 5;
-const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
 	1000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1620: the `exit` NOTIFICATION needs its own ceiling, for the same reason the
 // `shutdown` REQUEST has one. A notification write on a pipe that is not
@@ -996,9 +1013,11 @@ const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
 // teardown precisely when that stdin has already been PROVEN wedged, so the
 // unbounded await was the whole mechanism of the leak. Kept equal to the request
 // budget: a healthy server still gets a brief graceful window before the kill.
-const EXIT_NOTIFY_TIMEOUT_MS = positiveIntFromEnv(
+const EXIT_NOTIFY_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
 	1000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1277: cheap liveness round-trip for the silent-clean gates (`index.ts`).
 // Those gates convert a diagnostics-wait timeout into a confirmed-clean
@@ -1008,9 +1027,11 @@ const EXIT_NOTIFY_TIMEOUT_MS = positiveIntFromEnv(
 // short relative to NAV_REQUEST_TIMEOUT_MS: it only needs to prove the
 // connection round-trips SOMETHING before the touch reports clean, not
 // complete a real navigation request.
-const LIVENESS_PING_TIMEOUT_MS = positiveIntFromEnv(
+const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS",
 	300,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // Distinctive, unlikely-to-collide query string — the response content is
 // never inspected, only whether one arrived before the timeout.
@@ -1039,16 +1060,20 @@ const REFRESH_REPULL_CONCURRENCY = 4;
 // refactor / organize-imports), so this must not truncate valid work — it only
 // stops a hung server from blocking the caller forever. On timeout the command
 // may still be applying server-side; we surface that rather than pretend it ran.
-const EXECUTE_COMMAND_TIMEOUT_MS = positiveIntFromEnv(
+const EXECUTE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
 	30_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1412 H1: short ceiling for the read-only tsserver project-identity probe.
 // This is a telemetry sample, not a mutation — it must never hold the door
 // open for anything close to EXECUTE_COMMAND_TIMEOUT_MS.
-const PROBE_COMMAND_TIMEOUT_MS = positiveIntFromEnv(
+const PROBE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
 	2_500,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 
 const LSP_CRASH_CODES = new Set([
@@ -5318,8 +5343,12 @@ export async function clientWaitForDiagnostics(
 			outcome.status !== "found" &&
 			Date.now() - startedAt < retryBudgetMs
 		) {
+			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
 			await new Promise((resolve) =>
-				setTimeout(resolve, PULL_DIAGNOSTICS_RETRY_INTERVAL_MS),
+				setTimeout(
+					resolve,
+					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
+				),
 			);
 			outcome = await clientRequestPullDiagnostics(
 				state,
@@ -9111,14 +9140,6 @@ function isStreamError(err: unknown): boolean {
 }
 
 // Using shared path utilities from path-utils.ts
-
-function positiveIntFromEnv(name: string, fallback: number): number {
-	const raw = process.env[name];
-	if (!raw) return fallback;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-	return parsed;
-}
 
 function detectWorkspaceDiagnosticsSupport(
 	initResult: unknown,

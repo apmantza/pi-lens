@@ -528,6 +528,36 @@ describe("review-graph persist circuit-breaker (#260)", () => {
 		expect(await waitForFile(cachePath)).toBe(true);
 	});
 
+	// Recurrence: #4907 round 3. `PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS` reached the
+	// persist timer with no ceiling, so a 30-day debounce wrote the graph after
+	// 1 ms, on every build.
+	it("debounce: a thirty-day value is armed at the timer ceiling", async () => {
+		const env = makeEnv();
+		createTempFile(env.tmpDir, "a.ts", "export const a = 1;\n");
+		process.env.PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS = "2592000000";
+		const real = globalThis.setTimeout;
+		const delays: number[] = [];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			delays.push(Number(ms));
+			return real(handler, ms);
+		}) as unknown as typeof setTimeout);
+		try {
+			await buildOrUpdateGraph(
+				env.tmpDir,
+				[path.join(env.tmpDir, "a.ts")],
+				new FactStore(),
+			);
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(delays).toContain(2_147_483_647);
+		expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+	});
+
 	it("debounce: defers the write until the quiet window / flush", async () => {
 		const env = makeEnv();
 		createTempFile(
