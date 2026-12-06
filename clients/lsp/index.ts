@@ -5768,8 +5768,13 @@ export class LSPService {
 					const waitCancelSignal =
 						syncRaceSignalOptions?.cancelSignal ??
 						auxRaceCancels?.get(entryIndex)?.signal;
-					const waitCancelOptions = waitCancelSignal && {
-						cancelSignal: waitCancelSignal,
+					// #5911: the caller's abort as this touch captured it at entry,
+					// handed to the wait so a hook that cleared the ambient slot before
+					// the arm cannot leave it on its full deadline. Passed only when
+					// set: without one, the historical call shape stays.
+					const waitCancelOptions = (waitCancelSignal || touchAbortSignal) && {
+						...(waitCancelSignal && { cancelSignal: waitCancelSignal }),
+						...(touchAbortSignal && { abortSignal: touchAbortSignal }),
 					};
 					const pullOnly =
 						classifyServerWaitTier(
@@ -6538,10 +6543,18 @@ export class LSPService {
 					// verdict above stays what it is (no answer, so inconclusive), and
 					// the budget rows below are for lapses only: written for an abort
 					// they would charge the server a timeout it never had. #5895 r9: the
-					// same holds for a wait its client's death ended.
-					if (touchAbortSignal?.aborted !== true && lapsed) {
-						for (const entry of unanswered) {
-							if (unlapsedWaitServerIds.has(entry.info.id)) continue;
+					// same holds for a wait its client's death ended. #5911: so a touch
+					// whose only unanswered servers died writes no row at all, even
+					// when a death inside the last 20 ms made the clock read a lapse.
+					const lapsedEntries = unanswered.filter(
+						(entry) => !unlapsedWaitServerIds.has(entry.info.id),
+					);
+					if (
+						touchAbortSignal?.aborted !== true &&
+						lapsed &&
+						lapsedEntries.length > 0
+					) {
+						for (const entry of lapsedEntries) {
 							incrementDegradationCount({
 								kind: "lsp-diagnostics-timeout",
 								// `info.id` is the authoritative server identity carried by

@@ -536,8 +536,12 @@ export interface LSPClientInfo {
 			 *  sync-confirm race aborts its loser): the deadline timer, any
 			 *  debounce timer and both emitter listeners are cleared and the wait
 			 *  settles "cancelled" — not a timeout, no budget-exhaustion record.
-			 *  Read on the push phase only; a pull-only wait ignores it. */
+			 *  #5911: the pull phase's readiness wait releases on it too. */
 			cancelSignal?: AbortSignal;
+			/** #5911: the caller's own abort (the turn's Escape, a tool call's
+			 *  cancel), as the caller captured it. Ends the wait "aborted". Omitted,
+			 *  the wait reads the ambient slot at this call. */
+			abortSignal?: AbortSignal;
 		},
 		/** #5895 r9: "cancelled" means another answer won the race (the caller
 		 *  aborted the loser); "client-died" means nobody can answer (the client
@@ -5096,27 +5100,36 @@ export async function clientRequestWorkspaceDiagnostics(
 
 /**
  * #5487: resolves true once the server is not (or no longer) loading, false when
- * `budgetMs` lapses first or the client dies. A server that announced nothing is
- * not loading. Listener and timer are removed on every exit.
+ * `budgetMs` lapses first, the client dies or `signal` aborts. A server that
+ * announced nothing is not loading. Listener, timer and abort listener are
+ * removed on every exit: #5911, an abort used to release only the caller, and
+ * the timer and status listener stayed until the next status or the budget
+ * (up to 24.8 days at the ceiling).
  */
 function waitForQuiescence(
 	state: LSPClientState,
 	budgetMs: number,
+	signal: AbortSignal | undefined,
 ): Promise<boolean> {
 	if (state.serverStatus?.quiescent !== false) return Promise.resolve(true);
-	if (budgetMs <= 0 || !isClientAlive(state)) return Promise.resolve(false);
+	if (budgetMs <= 0 || !isClientAlive(state) || signal?.aborted) {
+		return Promise.resolve(false);
+	}
 	return new Promise<boolean>((resolve) => {
 		const finish = (ready: boolean): void => {
 			clearTimeout(timer);
 			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, onChange);
+			signal?.removeEventListener("abort", onAbort);
 			resolve(ready);
 		};
 		const onChange = (): void => {
 			if (!isClientAlive(state)) finish(false);
 			else if (state.serverStatus?.quiescent !== false) finish(true);
 		};
+		const onAbort = (): void => finish(false);
 		const timer = setTimeout(() => finish(false), budgetMs);
 		state.diagnosticEmitter.on(SERVER_STATUS_CHANGED, onChange);
+		signal?.addEventListener("abort", onAbort, { once: true });
 	});
 }
 
@@ -5195,27 +5208,28 @@ function reportCarriesNothing(report: { items?: unknown[] }): boolean {
  *
  * Returns {@link PULL_UNSETTLED} when `deadlineAt` passes first (or the client
  * dies): the caller reports a lapsed wait, never a clean one.
+ *
+ * `readinessSignal` is the caller's abort combined with the race's cancel
+ * (#5911): either ends the readiness wait as a lapse, never a verdict (#5097),
+ * and takes its timer and status listener with it.
  */
 async function pullDiagnosticsWhenReady(
 	state: LSPClientState,
 	filePath: string,
 	budgetMs: number,
 	deadlineAt: number,
+	readinessSignal: AbortSignal | undefined,
 ): Promise<PullDiagnosticsOutcome | typeof PULL_UNSETTLED> {
 	let requestBudgetMs = budgetMs;
 	let waitedForReadiness = false;
-	// #5097: the readiness wait ends on an abort as a lapse, never a verdict.
-	const abortSignal = getAmbientAbortSignal();
 	for (;;) {
 		if (state.serverStatus?.quiescent === false) {
 			waitedForReadiness = true;
 			noteReadinessGate(state);
-			// The abort ends this caller's wait; the listener and timer under it
-			// go with the server's next status or the budget, as they always did.
-			const ready = await untilAborted(
-				waitForQuiescence(state, deadlineAt - Date.now()),
-				abortSignal,
-				false,
+			const ready = await waitForQuiescence(
+				state,
+				deadlineAt - Date.now(),
+				readinessSignal,
 			);
 			if (!ready) return PULL_UNSETTLED;
 			requestBudgetMs = deadlineAt - Date.now();
@@ -5322,9 +5336,16 @@ export async function clientWaitForDiagnostics(
 		pullSettleSource?: "pull" | "pull-warmup";
 		/** See the client interface's `cancelSignal` (#5895 r6). */
 		cancelSignal?: AbortSignal;
+		/** See the client interface's `abortSignal` (#5911). */
+		abortSignal?: AbortSignal;
 	} = {},
 ): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
+	// #5911: the caller's abort, read once for every phase of this wait. A
+	// caller that captured its signal hands it over: the ambient slot is cleared
+	// by the hook's `finally` once an Escape resolves the hook, so a read at arm
+	// time can find it empty for a caller that did abort.
+	const callerSignal = options.abortSignal ?? getAmbientAbortSignal();
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
@@ -5373,6 +5394,7 @@ export async function clientWaitForDiagnostics(
 			filePath,
 			timeoutMs,
 			pullDeadlineAt,
+			combineAbortSignals(callerSignal, options.cancelSignal),
 		);
 		// Still loading (or unsettled) when the budget lapsed: a lapsed wait, so
 		// the touch reads inconclusive, never clean.
@@ -5388,7 +5410,7 @@ export async function clientWaitForDiagnostics(
 			return "answered";
 		}
 		let sawClean = outcome.status === "clean";
-		const abortSignal = getAmbientAbortSignal();
+		const abortSignal = callerSignal;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
 		const retryBudgetMs =
@@ -5494,7 +5516,7 @@ export async function clientWaitForDiagnostics(
 		// Escape, a tool call's cancel), the signal the pull phase above already
 		// honours, ends the wait beside the race's cancel. Without it an Escape
 		// left this wait on its deadline: up to 24.8 days at the clamped ceiling.
-		const callerSignal = getAmbientAbortSignal();
+		// #5911: `callerSignal` is the one read at the call's start.
 		const cancelSignal = combineAbortSignals(
 			options.cancelSignal,
 			callerSignal,

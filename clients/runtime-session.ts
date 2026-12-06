@@ -2778,7 +2778,10 @@ export async function handleSessionStart(
 					const wordIndexStartedAt = Date.now();
 					const wordIndexResult = await buildOrRefreshWordIndex({
 						runtime: deps.runtime,
-						sessionGeneration: deps.runtime.sessionGeneration,
+						// #5911: the arming session's generation, never the one current
+						// at fire: a session started inside the delay supersedes this
+						// warmup, so its index must not replace the new session's.
+						sessionGeneration: sessionGenerationAtStart,
 						analysisRoot: languageRoot,
 						snapshotRoot: warmupSnapshotRoot,
 						dbg: warmupDbg,
@@ -2833,14 +2836,14 @@ export async function handleSessionStart(
 								warmupCwd,
 								warmFiles,
 								deps.runtime,
-								deps.runtime.sessionGeneration,
+								sessionGenerationAtStart,
 								warmupDbg,
 							);
 						} else {
 							await igniteDominantLanguageWarm(
 								languageRoot,
 								deps.runtime,
-								deps.runtime.sessionGeneration,
+								sessionGenerationAtStart,
 								warmupDbg,
 							);
 						}

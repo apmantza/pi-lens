@@ -298,7 +298,12 @@ const ADMITTED_SITES: Readonly<
 	"clients/lsp/client.ts#waitForQuiescence events-abort": {
 		release: "none",
 		reason:
-			"the diagnostics emitter's SERVER_STATUS_CHANGED event, not an abort signal; the listener is removed in finish() on every exit (ready, budget, death)",
+			"the diagnostics emitter's SERVER_STATUS_CHANGED event, not an abort signal; the listener is removed in finish() on every exit (ready, budget, death, abort)",
+	},
+	"clients/lsp/client.ts#waitForQuiescence addEventListener": {
+		release: "paired",
+		reason:
+			"#5911: the readiness wait's own abort (the caller's signal combined with the race's cancel), which ends the wait itself rather than racing it, so its timer and status listener go too; finish() removes the listener on every exit",
 	},
 	"clients/lsp/client.ts#safeSendRequest addEventListener": {
 		release: "paired",
