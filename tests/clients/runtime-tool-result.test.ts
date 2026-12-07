@@ -3589,6 +3589,73 @@ it("keeps a retargeted write's pre-image out of the executed file's binding", as
 	}
 });
 
+// #5925 r6 (state-table P2): when the tool_result executes on the path the
+// tool_call attributed, the native write still refreshes the binding, so a
+// range-free edit on the written bytes is allowed.
+it("still refreshes a binding whose native write executed on the attributed path", async () => {
+	const env = setupTestEnvironment("pi-lens-5925-own-path-");
+	try {
+		const content = "export const x = 1;\n";
+		const filePath = createTempFile(env.tmpDir, "own-path.ts", content);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+		const written = "export const x = 2;\n";
+		fs.writeFileSync(filePath, written);
+		runtime.recordToolCallAttribution("own-path-write", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => ({
+			biomeClient: {},
+			ruffClient: {},
+		}));
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "own-path-write",
+				input: { path: filePath, content: written },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		// The own pre-image matched, so the binding refreshed to the written
+		// bytes and the next range-free edit is allowed.
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
+	} finally {
+		env.cleanup();
+	}
+});
+
 describe("runtime-tool-result writers across a replacement (#3596)", () => {
 	const LONG_AGO = new Date("2000-01-01T00:00:00Z");
 
