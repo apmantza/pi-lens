@@ -4722,6 +4722,8 @@ export async function handleToolResult(
 					authoredRanges: nativeAuthoredRanges,
 				}),
 				...ownWriteStamp,
+				// No second write occurred during bootstrap; its pre-image is spent.
+				preWriteBinding: undefined,
 				contentHash: postWriteStateHash,
 			});
 		else
