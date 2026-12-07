@@ -669,6 +669,21 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			expectSemanticSecondPush: false,
 			silentOnClean: true,
 		},
+		// nil (Nix) is push-only: no `diagnosticProvider`, no pull fallback. Dev-box
+		// probe against nil 2026-07-23: a DIRTY didOpen publishes the complete set
+		// within ~10 ms, while a CLEAN didOpen publishes nothing at all for at
+		// least 6 s and an edit back to clean publishes an empty, version-less
+		// set. Same shape and fix as marksman (#799): the silence is the answer,
+		// so the marker lets the push-only clean-confirm gate settle it instead of
+		// spending the budget and reporting inconclusive.
+		nix: {
+			seedFirstPush: true,
+			pullRetryBudgetMs: 0,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			silentOnClean: true,
+		},
 	};
 
 /** Native TS7 can publish multiple versionless partial-program snapshots for a
