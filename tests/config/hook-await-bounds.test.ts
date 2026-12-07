@@ -2826,7 +2826,14 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// #5718 review r1: 15 -> 16. `seedGitHeadAt` awaits `readGitHead` (file
 	// reads, or one `git rev-parse` with its own 3s timeout) to record a sibling
 	// worktree's HEAD before tool_call releases the command.
-	"clients/opaque-mutation-scan.ts": 16,
+	// #5896 round 2: 16 -> 19. The clean/failed exclusion loop awaits
+	// `isChanged` per entry (a stat), the conflict-side verdict awaits one
+	// `Promise.all` over two new git reads, and each read is its own
+	// `safeSpawnAsync` with a 3s timeout (`git ls-files --stage` and
+	// `git hash-object`). Each is bounded one frame up: the whole recovery
+	// sits inside `primaryPhase`, awaited under `bounded()` with the
+	// tool_result_edit wall budget, so the spawn timeouts only tighten it.
+	"clients/opaque-mutation-scan.ts": 19,
 	// #4476: new to the one-hop set. The out-of-band look: the root listing
 	// and the stat of each install stamp it holds, the declaration walk's
 	// directory reads and stats, the per-root chain, and the restart of a

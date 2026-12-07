@@ -2537,7 +2537,9 @@ export function scanShellWriteScopes(
 								if (isWithinForm(abs, scope)) outRewritten.add(abs);
 						}
 					} catch {
-						// Not a file this command staged by name; nothing to record.
+						// none: an existence probe, not a failure path: the operand
+						// does not exist as a file, so this command stages nothing by
+						// that name and the clean-index entry keeps its exclusion
 					}
 				}
 			} else if (sub === "mv") {
