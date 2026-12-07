@@ -1,3 +1,4 @@
+import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -127,6 +128,60 @@ function baseDeps(
 }
 
 describe("handleToolCall", () => {
+	it.each([false, true])(
+		"carries native pre-image binding knowledge with external=%s",
+		async (external) => {
+			// #5925 C2,C5: tool-call attribution carries the disk snapshot, not an own-write license.
+			const env = setupTestEnvironment("pi-lens-runtime-tool-call-binding-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"binding.ts",
+					"const x=1;\n",
+				);
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				runtime.readGuard.recordRead({
+					filePath,
+					requestedOffset: 1,
+					requestedLimit: 2,
+					effectiveOffset: 1,
+					effectiveLimit: 2,
+					expandedByLsp: false,
+					turnIndex: 0,
+					writeIndex: 0,
+					timestamp: Date.now(),
+					contentBinding: captureReadContentBinding(filePath, 1, 2),
+				});
+				if (external) fs.writeFileSync(filePath, "const x=9;\n");
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(
+						baseDeps({
+							runtime,
+							ctx: { cwd: env.tmpDir },
+							getFlag: (name) => name === "no-lsp" || name === "no-complexity",
+							event: {
+								toolName: "write",
+								toolCallId: "binding-write",
+								input: { path: filePath, content: "const x=3;\n" },
+							},
+						}),
+					),
+				);
+				const attribution = runtime.takeToolCallAttribution("binding-write");
+				fs.writeFileSync(filePath, "const x=3;\n");
+				runtime.readGuard.recordWritten(filePath, {
+					preWriteBinding: attribution?.preWriteBinding,
+				});
+				expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(
+					!external,
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("retires owned in-process authorship at tool_call (#4187 R4)", async () => {
 		for (const [toolName, inputFor] of [
 			[

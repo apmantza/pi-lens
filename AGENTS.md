@@ -486,11 +486,14 @@ spans and never re-search stale bytes. Normalized oldText matches map back to
 one raw span only when the normalized span has no length-expanding fold (for
 example `ﬁ`→`fi`); the existing end validation remains the final guard. When
 oldText is absent, the preflight wording distinguishes an unchanged full-file
-read binding from actual content drift (#4265). Observed whole-file writes
+read binding from actual content drift (#4265). Observed writes with a matching disk-derived pre-image
 refresh the newest bridge binding from disk and retire older bindings; they
 add no read coverage or caller binding. Without edit ranges, a newer
 non-provisional read supersedes a stale binding only when its hashes cover
-every current file line and match disk (`newerReadSupersedesBinding`). Authorship (`writtenThisSession`)
+every real file line (excluding the trailing EOF phantom) and match disk
+(`newerReadSupersedesBinding`). A failed post-write binding capture retires
+all bindings and records `read-guard-binding-capture-failed` once per file
+per session. Authorship (`writtenThisSession`)
 follows content identity (#4131): it holds the bytes the conversation last
 wrote, `stat` only pre-filters the hash, and another writer's byte change ends
 it at the next zero-read edit, bash write or drain on the file

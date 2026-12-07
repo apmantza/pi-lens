@@ -13,6 +13,7 @@
  * these deps, the mutation shim over the same bookkeeping owner), so their
  * delegation and their unchanged return types are proven together (D14).
  */
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -224,7 +225,7 @@ describe("io-bridge v2", () => {
 
 	// Recurrence #5920: disk-evidence diff serves leave a binding that an
 	// observed write must refresh before an anchor-only edit can recover.
-	it.each(["native", "bridge"] as const)(
+	it.each(["native", "drain"] as const)(
 		"refreshes a disk binding after a %s write without minting caller evidence",
 		(writer) => {
 			const filePath = writeFile("binding.ts", ["const x=1;", "const y=2;"]);
@@ -232,12 +233,16 @@ describe("io-bridge v2", () => {
 				record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } }).read
 					?.accepted,
 			).toBe(true);
+			const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
 			fs.writeFileSync(filePath, "const x = 1;\nconst y = 2;\n");
-			if (writer === "native") runtime.readGuard.recordWritten(filePath);
+			if (writer === "native")
+				runtime.readGuard.recordWritten(filePath, { preWriteBinding });
 			else
-				expect(
-					record({ filePath, mutate: { kind: "write" } }).mutate?.accepted,
-				).toBe(true);
+				runtime.readGuard.recordWritten(filePath, {
+					preWriteBinding,
+					stampFileTime: false,
+					authorship: "whole-file",
+				});
 			expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(true);
 			const content = fs.readFileSync(filePath, "utf8");
 			expect(
@@ -258,6 +263,44 @@ describe("io-bridge v2", () => {
 		},
 	);
 
+	// Recurrence #5925 F1: own writers must not absorb an unseen external pre-image.
+	it.each(["drain", "native", "partial"] as const)(
+		"keeps external bytes blocked before a %s write",
+		(writer) => {
+			const filePath = writeFile("launder.ts", ["const x=1;", "const y=2;"]);
+			record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
+			fs.writeFileSync(filePath, "const x=1;\nconst y=9;\n");
+			const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+			fs.writeFileSync(filePath, "const x=3;\nconst y=9;\n");
+			runtime.readGuard.recordWritten(filePath, {
+				preWriteBinding,
+				...(writer === "drain"
+					? { stampFileTime: false, authorship: "whole-file" as const }
+					: writer === "partial"
+						? {
+								authorship: "partial" as const,
+								authoredRanges: [[1, 1]] as Array<[number, number]>,
+							}
+						: {}),
+			});
+			expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
+			expect(runtime.readGuard.checkEdit(filePath).reason).toContain(
+				"content no longer matches",
+			);
+		},
+	);
+
+	it("keeps a binding stale when a native write supplies no pre-image", () => {
+		// #5925: post-write bytes alone cannot identify what this writer replaced.
+		const filePath = writeFile("missing-preimage.ts", ["const x=1;"]);
+		record({ filePath, read: { ranges: [[1, 1]], evidence: "disk" } });
+		fs.writeFileSync(filePath, "const x=9;\n");
+		runtime.readGuard.recordWritten(filePath);
+		expect(runtime.readGuard.checkEdit(filePath).reason).toContain(
+			"content no longer matches",
+		);
+	});
+
 	it("keeps an unseen external line blocked across a partial bridge mutation", () => {
 		// Recurrence #5920 safety cell: a reported edit accounts only for its
 		// written range; refreshing the whole binding would launder line 2.
@@ -275,24 +318,39 @@ describe("io-bridge v2", () => {
 		);
 	});
 
-	it("retires every binding when a written file exceeds the disk capture bound", () => {
+	it("retires every binding when a written file exceeds the disk capture bound", async () => {
 		// Recurrence #5920: a failed refresh must not expose an older binding.
 		const filePath = writeFile("capture-bound.ts", ["const x=1;"]);
 		record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
 		record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
 		fs.writeFileSync(filePath, "x".repeat(4 * 1024 * 1024 + 1));
-		runtime.readGuard.recordWritten(filePath);
+		runtime.readGuard.recordWritten(filePath, { preWriteBinding });
 		expect(
 			runtime.readGuard
 				.getReadHistory(filePath)
 				.every((read) => !Object.hasOwn(read, "contentBinding")),
 		).toBe(true);
+		// Re-arm the same failure to prove the per-file/session ledger bound.
+		fs.writeFileSync(filePath, "const x=1;\n");
+		record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
+		fs.writeFileSync(filePath, "x".repeat(4 * 1024 * 1024 + 1));
+		runtime.readGuard.recordWritten(filePath, { preWriteBinding });
+		expect(
+			(await ledgerRows()).filter(
+				(row) =>
+					row.kind === "read-guard-binding-capture-failed" &&
+					row.subject === filePath,
+			),
+		).toHaveLength(1);
 	});
 
 	// Recurrence #5920: anchors supply no ranges; only a newer delivered
 	// whole-file snapshot may replace a stale disk binding in that case.
 	it.each([
 		"whole",
+		"unterminated",
+		"unterminated-partial",
 		"partial",
 		"wrong",
 		"unhashed",
@@ -316,12 +374,23 @@ describe("io-bridge v2", () => {
 			).toBe(true);
 			lines[0] =
 				kind === "oversized" ? "x".repeat(4 * 1024 * 1024 + 1) : "const x=9;";
-			fs.writeFileSync(filePath, `${lines.join("\n")}\n`);
-			const end = kind === "partial" ? 1 : lines.length + 1;
+			const suffix = kind.startsWith("unterminated") ? "" : "\n";
+			fs.writeFileSync(filePath, `${lines.join("\n")}${suffix}`);
+			// C7: an own rewrite over an external pre-image cannot clear the binding.
+			if (kind === "whole") {
+				const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+				fs.writeFileSync(filePath, `${lines.join("\n")}${suffix}`);
+				runtime.readGuard.recordWritten(filePath, { preWriteBinding });
+			}
+			// pi-better-edit served-spans encodes real 1-indexed lines, without EOF phantom.
+			const end =
+				kind === "partial" || kind === "unterminated-partial"
+					? 1
+					: lines.length;
 			const content =
 				kind === "wrong"
 					? "const x=0;\nconst y=2;\n"
-					: `${lines.slice(0, end).join("\n")}\n`;
+					: `${lines.slice(0, end).join("\n")}${suffix}`;
 			expect(
 				record({
 					filePath,
@@ -359,8 +428,10 @@ describe("io-bridge v2", () => {
 				guardLines.touchedLines,
 				guardLines.editRanges,
 			);
-			expect(verdict.action).toBe(kind === "whole" ? "allow" : "block");
-			if (kind !== "whole")
+			expect(verdict.action).toBe(
+				kind === "whole" || kind === "unterminated" ? "allow" : "block",
+			);
+			if (kind !== "whole" && kind !== "unterminated")
 				expect(verdict.reason).toContain("content no longer matches");
 		},
 	);
@@ -371,19 +442,17 @@ describe("io-bridge v2", () => {
 		await flushLatencyLog();
 		const file = getLatencyLogPath();
 		if (!fs.existsSync(file)) return [];
-		return fs
-			.readFileSync(file, "utf8")
-			.split(/\r?\n/)
-			.filter(Boolean)
-			.map((line) => JSON.parse(line) as { phase?: string; metadata?: unknown })
+		const result = readNdjsonRows<{
+			phase?: string;
+			metadata?: { kind?: string; subject?: string };
+		}>(file);
+		expect(result.skipped).toBe(0);
+		return result.rows
 			.filter((entry) => entry.phase === "degradation_ledger")
-			.map((entry) => {
-				const meta = (entry.metadata ?? {}) as {
-					kind?: string;
-					subject?: string;
-				};
-				return { kind: meta.kind, subject: meta.subject };
-			});
+			.map((entry) => ({
+				kind: entry.metadata?.kind,
+				subject: entry.metadata?.subject,
+			}));
 	}
 
 	// ── Bridge metadata ──────────────────────────────────────────────────────

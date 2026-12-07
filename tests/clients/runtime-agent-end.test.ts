@@ -1,3 +1,4 @@
+import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as fs from "node:fs";
 import {
 	afterAll,
@@ -112,6 +113,68 @@ import {
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 
 describe("runtime-agent-end deferred formatting", () => {
+	it.each([false, true])(
+		"preserves binding knowledge through the format drain with external=%s",
+		async (external) => {
+			// #5925 F1/C1,C4: format must preserve knowledge of its actual pre-image.
+			const env = setupTestEnvironment("pi-lens-agent-end-binding-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"binding.ts",
+					"const x=1;\n",
+				);
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				runtime.readGuard.recordRead({
+					filePath,
+					requestedOffset: 1,
+					requestedLimit: 2,
+					effectiveOffset: 1,
+					effectiveLimit: 2,
+					expandedByLsp: false,
+					turnIndex: 0,
+					writeIndex: 0,
+					timestamp: Date.now(),
+					contentBinding: captureReadContentBinding(filePath, 1, 2),
+				});
+				if (external) fs.writeFileSync(filePath, "const x=9;\n");
+				runtime.deferFormat(filePath, env.tmpDir, "edit", env.tmpDir);
+				await handleAgentEnd({
+					ctxCwd: env.tmpDir,
+					getFlag: (name) => name === "no-lsp",
+					notify: vi.fn(),
+					dbg: () => {},
+					runtime,
+					cacheManager: new CacheManager(false),
+					getFormatService: () =>
+						({
+							recordRead: () => {},
+							formatFile: async (fp: string) => {
+								fs.writeFileSync(
+									fp,
+									external ? "const x = 9;\n" : "const x = 1;\n",
+								);
+								return {
+									filePath: fp,
+									formatters: [
+										{ name: "prettier", success: true, changed: true },
+									],
+									anyChanged: true,
+									allSucceeded: true,
+								};
+							},
+						}) as any,
+				});
+				expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(
+					!external,
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	const cleanupAgentEndTemps = async () => {
 		await cleanupTestEnvironmentsDrained("pi-lens-agent-end-");
 	};

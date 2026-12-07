@@ -857,6 +857,7 @@ interface ToolResultDeps {
 
 /** How the agent's own write/edit moves the read guard (#3524, #3525). */
 type OwnWriteStamp = {
+	preWriteBinding?: import("./read-guard.js").ReadContentBinding | undefined;
 	stampFileTime: boolean;
 	writtenContent?: string;
 	authoredRanges?: Array<[number, number]>;
@@ -1844,6 +1845,8 @@ async function dispatchPipelineAnalysis(args: {
 	// server answered for, so a crash, timeout or abort leaves the file's
 	// pending cascade errors standing at turn end.
 	let cascadeWrite = noteCascadeWrite(filePath, []);
+	const pipelinePreWriteBinding =
+		deps.readGuard?.captureWriteBinding?.(filePath);
 	const pipelinePromise = runPipeline(
 		{
 			signal: deps.signal,
@@ -2177,6 +2180,10 @@ async function dispatchPipelineAnalysis(args: {
 				continue;
 			if (nodeFs.existsSync(changedFile)) {
 				deps.readGuard?.recordWritten(changedFile, {
+					preWriteBinding:
+						changedFile === ownPath && pipelineOwnedWriteHash !== undefined
+							? pipelinePreWriteBinding
+							: undefined,
 					authorship: "whole-file",
 					stampFileTime: ownFileTimeStamp || changedFile !== ownPath,
 					// The identity of the bytes this pipeline analysed or wrote
@@ -4584,6 +4591,7 @@ export async function handleToolResult(
 	// `content` is ever read.
 	const executedContent = (event.input as { content?: unknown }).content;
 	const ownWriteStamp: OwnWriteStamp = deps._ownWriteStamp ?? {
+		preWriteBinding: attribution?.preWriteBinding,
 		stampFileTime: attribution?.fileTimeStale !== true,
 		...(typeof executedContent === "string" && {
 			writtenContent: executedContent,

@@ -506,7 +506,10 @@ the `#3522` block of the same file.
 ## Bridge binding recovery (#5920)
 
 `ReadBinding.tla` covers the binding gate separately from FileTime and range
-checks. `BindingRecovery` admits accounted bytes after an observed write or
+checks. `BindingRecovery` explores up to two writes, including external-then-own.
+An own write (including a FileTime-stamping native partial write) refreshes
+only over a matching pre-image; it preserves rather than creates knowledge.
+The model admits accounted bytes after such a write or
 a newer delivered whole-file snapshot. Partial, provisional and stale
 snapshots never account for an external write. `BindingBeforeOwnRefresh` and
 `BindingBeforeWholeFallback` each violate `NoFalseBindingBlock`, preserving

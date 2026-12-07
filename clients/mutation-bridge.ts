@@ -51,6 +51,7 @@
  * at call time, so a replaced runtime or cache manager is picked up without
  * re-registration — the same live-getter discipline the read bridge uses.
  */
+import type { ReadContentBinding } from "./read-guard.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	classifyBridgeMutation,
@@ -107,6 +108,7 @@ export interface MutationBridgeDeps {
 				opts?: {
 					branchEpoch?: number;
 					stampFileTime?: boolean;
+					preWriteBinding?: ReadContentBinding | undefined;
 					advanceAuthorship?: boolean;
 					toolCallId?: string;
 					authoredRanges?: Array<[number, number]>;
@@ -419,6 +421,7 @@ export interface MutationRecordOptions {
 	/** The change-log row's label. Defaults to `agent-tool:<consumer>`. */
 	source?: ProjectChangeSource;
 	writer?: MutationWriter;
+	preWriteBinding?: ReadContentBinding | undefined;
 }
 
 /** Everything the bookkeeping stages share once an entry is admitted. */
@@ -427,6 +430,7 @@ interface MutationBookkeepingContext {
 	classification: ReturnType<typeof classifyBridgeMutation>;
 	deps: MutationBridgeDeps;
 	writer: MutationWriter;
+	preWriteBinding?: ReadContentBinding | undefined;
 	source: ProjectChangeSource;
 	runtime: ReturnType<MutationBridgeDeps["getRuntime"]>;
 	filePath: string;
@@ -484,6 +488,7 @@ function stampReadGuardWrite(
 	{
 		const authoredRanges = resolveAuthorshipRanges(classification);
 		runtime.readGuard.recordWritten?.(filePath, {
+			preWriteBinding: ctx.preWriteBinding,
 			...(stamp !== undefined && { branchEpoch: stamp }),
 			// A process bridge reports a mutation, not the bytes delivered to the
 			// conversation. Credit authorship, but leave FileTime at its last
@@ -728,6 +733,7 @@ function runAdmittedMutation(
 		classification,
 		deps,
 		writer,
+		preWriteBinding: opts?.preWriteBinding,
 		source: opts?.source ?? `agent-tool:${classification.toolName}`,
 		runtime: deps.getRuntime(),
 		filePath: entry.filePath,

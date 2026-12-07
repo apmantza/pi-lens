@@ -1,3 +1,4 @@
+import type { ReadContentBinding } from "./read-guard.js";
 import { hasToolConfig } from "./tool-config-presence.js";
 import { createHash } from "node:crypto";
 import * as nodeFs from "node:fs";
@@ -149,6 +150,7 @@ export interface AgentEndFormatSummary {
  * under `deferred-<source>` (#3611 F1). Returns whether the session was live.
  */
 function recordDrainWrite(args: {
+	preWriteBinding?: ReadContentBinding | undefined;
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;
 	session: LineageHandle;
@@ -207,7 +209,11 @@ function recordDrainWrite(args: {
 			shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
 			dbg: args.dbg,
 		},
-		{ writer: "drain", source: args.source },
+		{
+			writer: "drain",
+			source: args.source,
+			preWriteBinding: args.preWriteBinding,
+		},
 	);
 	return args.session.isCurrent();
 }
@@ -665,6 +671,9 @@ export async function handleAgentEnd({
 		);
 		// #3506: the fixer rewrites the file in place, inside pi's queue, which
 		// runAutofix enters only once the fixer is resolved.
+		const preWriteBinding = runtime
+			.readGuardFor(currentSessionId)
+			.captureWriteBinding?.(filePath);
 		const fixHold = holdFileMutationQueue(filePath);
 		let restoring: Awaited<ReturnType<typeof runAutofix>>["restoring"];
 		try {
@@ -698,6 +707,8 @@ export async function handleAgentEnd({
 					cacheManager,
 					session,
 					filePath: changedPath,
+					preWriteBinding:
+						changedPath === filePath ? preWriteBinding : undefined,
 					turnStateCwd: record.turnStateCwd,
 					source: "autofix",
 					sessionId: currentSessionId,
@@ -833,6 +844,7 @@ export async function handleAgentEnd({
 		// overlap here. Result application stays admission-ordered below because
 		// its synchronous file reads/bookkeeping are observable shared state.
 		type FormatWork = {
+			preWriteBinding?: ReadContentBinding | undefined;
 			record: (typeof formatRecords)[number];
 			filePath: string;
 			fileStart: number;
@@ -905,6 +917,9 @@ export async function handleAgentEnd({
 				// belongs to the same hold. The release follows the phase itself,
 				// not this bound, and an abandoned formatter keeps it until its
 				// child settles.
+				const preWriteBinding = runtime
+					.readGuardFor(currentSessionId)
+					.captureWriteBinding?.(filePath);
 				const formatHold = holdFileMutationQueue(filePath);
 				try {
 					const phase = runFormatPhase(
@@ -921,6 +936,7 @@ export async function handleAgentEnd({
 						record,
 						filePath,
 						fileStart,
+						preWriteBinding,
 						result: await bounded(phase, {
 							ms: HOOK_WALL_BUDGET_MS.agent_settled,
 							signal: ambientSignal,
@@ -1132,6 +1148,7 @@ export async function handleAgentEnd({
 				// previous fallback chain through ctxCwd / projectRoot / record.cwd
 				// could silently regress the monorepo cwd-mismatch fix from PR #105.
 				const live = recordDrainWrite({
+					preWriteBinding: entry.preWriteBinding,
 					runtime,
 					cacheManager,
 					session,
