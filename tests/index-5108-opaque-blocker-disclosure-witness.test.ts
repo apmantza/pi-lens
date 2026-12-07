@@ -25,10 +25,11 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as deadlines from "../clients/deadline-utils.js";
 import { Type } from "../clients/deps/typebox.js";
 import { getDiagnosticLogger } from "../clients/diagnostic-logger.js";
 import { getGlobalPiLensLogDir } from "../clients/probe-home-state.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * `holdMs` delays the real handler for a bash event so the host's 500 ms
@@ -44,13 +45,12 @@ const gate = vi.hoisted(() => ({
 	 * #5108 remainder: a stand-in for a cold analyzer. The real `runPipeline`
 	 * for a file named in `pipelineHoldFile` starts only after `pipelineHoldMs`
 	 * (a live wall delay, because the 10 s inner bound is the subject) and after
-	 * `pipelineLatch` settles. `pipelines` settle when each held run has finished.
+	 * `pipelineLatch` settles.
 	 */
 	pipelineHoldMs: 0,
 	pipelineReject: false,
 	pipelineHoldFile: "",
 	pipelineLatch: undefined as Promise<void> | undefined,
-	pipelines: [] as Promise<void>[],
 	pipelineStartedAt: [] as number[],
 	/** A handler that, after `holdMs`, finishes having collected these notices. */
 	fakeNotices: undefined as string[] | undefined,
@@ -67,7 +67,7 @@ vi.mock("../clients/pipeline.js", async (importOriginal) => {
 				gate.pipelineHoldFile !== "" &&
 				args[0].filePath.endsWith(gate.pipelineHoldFile);
 			if (!held) return actual.runPipeline(...args);
-			const run = (async () => {
+			return (async () => {
 				gate.pipelineStartedAt.push(Date.now());
 				if (gate.pipelineHoldMs > 0)
 					await new Promise((resolve) =>
@@ -78,13 +78,6 @@ vi.mock("../clients/pipeline.js", async (importOriginal) => {
 					throw new Error("#5165 late analyzer rejection");
 				return actual.runPipeline(...args);
 			})();
-			gate.pipelines.push(
-				run.then(
-					() => undefined,
-					() => undefined,
-				),
-			);
-			return run;
 		},
 	};
 });
@@ -606,12 +599,35 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 		// tail that collects the withheld line, and #5114's late advisory reads an
 		// empty array. The line then reached no channel (r2 probe case B:
 		// `[0,0,0,0,0,0,0,0]` requests carried it). Defect shape 10.
-		const SETTLE_TAIL_MS = 1_000;
+		beforeEach(() => {
+			vi.spyOn(deadlines, "bounded");
+		});
+		afterEach(() => {
+			vi.mocked(deadlines.bounded).mockRestore();
+		});
 
-		/** The held run has finished; give the dispatch tail a moment to queue. */
 		async function afterPipelines(): Promise<void> {
-			await Promise.all(gate.pipelines);
-			await new Promise((resolve) => setTimeout(resolve, SETTLE_TAIL_MS));
+			const calls = vi.mocked(deadlines.bounded).mock.calls;
+			// The handler may start a dispatch after the host has stopped waiting.
+			for (const labels of [
+				["handleToolResult"],
+				["pipeline-analysis", "observed-tool-result-analysis"],
+			]) {
+				const work = calls
+					.filter(([, options]) => labels.includes(options.label))
+					.map(([promise, { label }]) => {
+						if (typeof promise === "function")
+							throw new Error(`${label} did not supply its running promise`);
+						return promise;
+					});
+				expect(work.length, labels.join(" or ")).toBeGreaterThan(0);
+				const results = await Promise.all(work);
+				if (!labels.includes("handleToolResult")) {
+					for (const result of results)
+						expect(result).toMatchObject({ crashed: gate.pipelineReject });
+				}
+			}
+			expect(gate.pipelineStartedAt.length).toBeGreaterThan(0);
 		}
 
 		/** Occurrences, not messages: the drain may join advisories into one message. */
@@ -624,7 +640,6 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 		function hold(file: string, ms: number): void {
 			gate.pipelineHoldFile = file;
 			gate.pipelineHoldMs = ms;
-			gate.pipelines.length = 0;
 			gate.pipelineStartedAt.length = 0;
 		}
 		function release(): void {
@@ -1025,7 +1040,6 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 					await afterPipelines();
 					await handle.prompt("anything else?");
 
-					expect(gate.pipelineStartedAt.length).toBeGreaterThan(0);
 					expect(await lateAdvisoryRows()).toBe(rowsBefore);
 					expect(copiesOfAdvisory(handle.requests)).toBe(0);
 					expect(everyText(handle.requests)).not.toContain("abandoned");

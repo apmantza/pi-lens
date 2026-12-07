@@ -1638,7 +1638,9 @@ RegLand(t) ==
 (*   pk  the cut-advisory park map (`parkCutAdvisoryItems`).                *)
 (***************************************************************************)
 
-StateKinds == {"ranges", "summary", "gitguard"}
+\* #5182: a dispatch rejection records a crash notice and may reset the LSP
+\* fleet. Like its git-guard latch, these effects belong to the writing scope.
+StateKinds == {"ranges", "summary", "gitguard", "crashRecovery"}
 \* `blocker`: an inline-blocker record (`recordInlineBlockers`), produced only
 \* under "blockerStore". A turn_end re-serves it rather than draining it; its
 \* take below is the delivery, which is what the isolation clause constrains.

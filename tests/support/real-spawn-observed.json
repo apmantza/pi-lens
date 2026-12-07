@@ -1796,6 +1796,12 @@
       "execFileSync:git via tests/scripts/check-pr-body-observability-tested.test.ts:670"
     ]
   },
+  "scripts/check-pr-body-title-census.test.ts": {
+    "reason": "The PR body's working-tree corpus lists tracked and untracked test files with git. Giving it the census's file list instead would hide a file the PR checker omitted.",
+    "routes": [
+      "execFileSync:git via tests/scripts/check-pr-body-title-census.test.ts:30"
+    ]
+  },
   "scripts/ci-shuffle-census.test.ts": {
     "reason": "its population is git's tracked list: the census helpers listTestFiles and listTrackedFiles (scripts/ci-shuffle-census.mjs) run a real `git ls-files` at tests/scripts/ci-shuffle-census.test.ts:469, :471 and :1441, so a mocked child_process would compare the shuffle plan against a file list the test itself wrote.",
     "routes": [

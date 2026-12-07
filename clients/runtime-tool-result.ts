@@ -1933,14 +1933,6 @@ async function dispatchPipelineAnalysis(args: {
 	try {
 		result = await pipelinePromise;
 	} catch (pipelineErr) {
-		if (getFlag("lens-guard")) {
-			// #4733 r2 F12: about this file, so only its own next dispatch answers it.
-			// #4733 r5 G2: in the session that dispatched it, so a replaced
-			// session's late rejection cannot latch the live one.
-			sessionGeneration.guardedWrite(filePath, () =>
-				runtime.markGitGuardDispatchUnanswered(filePath, "pipeline_crash"),
-			);
-		}
 		dbg(`runPipeline crashed: ${pipelineErr}`);
 		logReadGuardEvent({
 			event: "edit_post_edit_pipeline_failed",
@@ -1979,13 +1971,17 @@ async function dispatchPipelineAnalysis(args: {
 		// evaluation. A registered primary owns the fleet; a known secondary
 		// must not tear it down. Keep the historical reset when no registration
 		// exists because synthetic callers and early startup have no role evidence.
-		const activePrimarySessionId = getActiveSessionId();
-		const crashBelongsToPrimary =
-			activePrimarySessionId === undefined ||
-			activePrimarySessionId === runtime.telemetrySessionId;
-		if (!getFlag("no-lsp") && crashBelongsToPrimary) {
-			resetLSPService({ fast: true, reason: "pipeline_crash" });
-		}
+		const notice = sessionGeneration.guardedWrite(filePath, () => {
+			if (getFlag("lens-guard"))
+				runtime.markGitGuardDispatchUnanswered(filePath, "pipeline_crash");
+			const activePrimarySessionId = getActiveSessionId();
+			const crashBelongsToPrimary =
+				activePrimarySessionId === undefined ||
+				activePrimarySessionId === runtime.telemetrySessionId;
+			if (!getFlag("no-lsp") && crashBelongsToPrimary)
+				resetLSPService({ fast: true, reason: "pipeline_crash" });
+			return runtime.formatPipelineCrashNotice(filePath, pipelineErr);
+		});
 
 		logLatency({
 			type: "tool_result",
@@ -1995,18 +1991,15 @@ async function dispatchPipelineAnalysis(args: {
 			result: "pipeline_crash",
 		});
 
-		const notice = runtime.formatPipelineCrashNotice(filePath, pipelineErr);
 		if (args.delivery.abandoned && !deps.signal?.aborted && notice) {
-			sessionGeneration.guardedWrite(filePath, () =>
-				queueAgentAdvisory(
-					buildWithheldAdvisory(
-						event.toolName,
-						HOOK_WALL_BUDGET_MS.tool_result_edit,
-						[notice],
-						"inner-analysis-bound",
-					),
-					deps.advisoryScope ?? sessionGeneration,
+			queueAgentAdvisory(
+				buildWithheldAdvisory(
+					event.toolName,
+					HOOK_WALL_BUDGET_MS.tool_result_edit,
+					[notice],
+					"inner-analysis-bound",
 				),
+				deps.advisoryScope ?? sessionGeneration,
 			);
 			// #5165 F3: the late REJECTION discloses on the same surface as the
 			// late success, so a reader of this phase counts both populations.

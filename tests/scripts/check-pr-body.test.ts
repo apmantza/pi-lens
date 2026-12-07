@@ -29,7 +29,6 @@ import {
 	baseFileReader,
 	localDiff,
 	lintPrBody,
-	testCorpus,
 	splitMarkdownUnits,
 	repairEscapedNewlineBody,
 	repairFlattenedBody,
@@ -5201,14 +5200,17 @@ describe("head-tree citations and test references", () => {
 					'it("title after typeof regex", () => {});',
 					"const quotient = numerator / denominator;",
 					'it("title after division", () => {});',
-					'it.each([{ value: fn(1) }])("array each title", () => {});',
+					'const continued = "line\\\nend";',
+					'const nested = `${ /[`}]/.test(x) ? `it("template fixture")` : ({ nested: "}" }).nested }`;',
+					`it.each([{ value: fn("${"row data".repeat(40)}") }])("array each title", () => {});`,
+					'it.each`value | name`("tagged each title", () => {});',
 				].join("\n"),
 			);
 			const git = (args: string[]) =>
 				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
 			expect(
 				lintPrBody(
-					`${body}\n| Test |\n| --- |\n| \`title after regex literal\` |\n| \`title after regex in a call\` |\n| \`title after typeof regex\` |\n| \`title after division\` |\n| \`array each title\` |`,
+					`${body}\n| Test |\n| --- |\n| \`title after regex literal\` |\n| \`title after regex in a call\` |\n| \`title after typeof regex\` |\n| \`title after division\` |\n| \`array each title\` |\n| \`tagged each title\` |`,
 					{ cwd: fixtureCwd, git },
 				),
 			).toEqual({ valid: true, errors: [] });
@@ -5224,17 +5226,24 @@ describe("head-tree citations and test references", () => {
 			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
 			writeFileSync(
 				join(fixtureCwd, "tests", "lexer.test.ts"),
-				'const factory = () => /it("fabricated from regex")/;\nit("genuine declaration", () => {});\n',
+				[
+					'const factory = () => /it("fabricated from regex")/;',
+					'const nested = `${cond ? `it("nested fixture title")` : ""}`;',
+					'it("genuine declaration", () => {});',
+				].join("\n"),
 			);
 			const git = (args: string[]) =>
 				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
 			const result = lintPrBody(
-				`${body}\nThe tests are it("fabricated from regex") and it("genuine declaration").`,
+				`${body}\nThe tests are it("fabricated from regex"), it("nested fixture title"), and it("genuine declaration").`,
 				{ cwd: fixtureCwd, git },
 			);
 			expect(result.valid).toBe(false);
 			expect(result.errors).toContain(
 				"PR body test reference is missing under tests/: fabricated from regex",
+			);
+			expect(result.errors).toContain(
+				"PR body test reference is missing under tests/: nested fixture title",
 			);
 			expect(result.errors).not.toContain(
 				"PR body test reference is missing under tests/: genuine declaration",
@@ -5377,33 +5386,6 @@ describe("head-tree citations and test references", () => {
 		} finally {
 			rmSync(fixtureCwd, { recursive: true, force: true });
 		}
-	});
-
-	it("includes every declaration title found by the test census", () => {
-		const runGit = gitExecFileSync;
-		const grep = runGit(
-			["grep", "-nE", "\\b(it|test|describe)(\\.each)?\\s*\\(", "--", "tests/"],
-			{ encoding: "utf8", maxBuffer: 20 * 1024 * 1024 } as never,
-		);
-		const titles = new Set<string>();
-		for (const line of String(grep).split("\n")) {
-			const match =
-				/^\s*(?:it|test|describe)(?:\.each)?\s*\(\s*(["'`])((?:\\\\.|[^\\\\])*?)\1/.exec(
-					line,
-				);
-			if (match?.[2]?.trim()) titles.add(match[2].trim());
-		}
-		const corpus = testCorpus();
-		const missing = [...titles]
-			.filter((title) => !/[`|\r\n]/.test(title))
-			.filter((title) => {
-				const quote = title.includes('"') ? "'" : '"';
-				const escaped = title.replaceAll(quote, `\\${quote}`);
-				return lintPrBody(`${body}\nit(${quote}${escaped}${quote})`, {
-					testCorpus: corpus,
-				}).errors.some((error) => error.includes(title));
-			});
-		expect(missing).toEqual([]);
 	});
 
 	it.each([
