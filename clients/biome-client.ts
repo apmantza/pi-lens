@@ -33,20 +33,6 @@ import {
 	startHostStallSampler,
 } from "./dispatch/runners/utils/availability-policy.js";
 
-// --- Types ---
-
-export interface BiomeDiagnostic {
-	line: number;
-	column: number;
-	endLine: number;
-	endColumn: number;
-	severity: "error" | "warning" | "info" | "hint";
-	message: string;
-	rule?: string;
-	category: "lint" | "format";
-	fixable: boolean;
-}
-
 // --- Client ---
 
 const PROBE_TIMEOUT_MS = 10_000;

@@ -14,19 +14,6 @@ import {
 	createToolchainAvailability,
 } from "./dispatch/runners/utils/toolchain-availability.js";
 
-// --- Types ---
-
-export interface RustDiagnostic {
-	line: number;
-	column: number;
-	endLine: number;
-	endColumn: number;
-	severity: "error" | "warning" | "note" | "help";
-	message: string;
-	code?: string;
-	file: string;
-}
-
 /** Budget for the PATH candidate's `cargo --version` probe, ms. */
 const PROBE_TIMEOUT_MS = 3_000;
 

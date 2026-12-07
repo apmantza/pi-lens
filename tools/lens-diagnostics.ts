@@ -1543,42 +1543,36 @@ function formatDeltaMode(
 	// the raw actionable cache, independent of which tier's rows happen to
 	// render it), so it is recorded on the group the first time either tier
 	// touches that file and never predicted.
-	if (filteredActionableFiles.length > 0) {
-		for (const file of filteredActionableFiles) {
-			const group = getDeltaFileGroup(groups, cwd, file.filePath);
-			for (const w of file.warnings) {
-				const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
-				group.actionableLines.push(
-					`  ⚠ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
-				);
-			}
-			const key = normalizeMapKey(file.filePath);
-			if (reverifyIncompletePaths.has(key)) group.incomplete = true;
-			if (!group.staleRow) {
-				const staleWarning = file.warnings.find((w) => w.stale);
-				if (staleWarning)
-					group.staleRow = { staleAsOf: staleWarning.staleAsOf };
-			}
+	for (const file of filteredActionableFiles) {
+		const group = getDeltaFileGroup(groups, cwd, file.filePath);
+		for (const w of file.warnings) {
+			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
+			group.actionableLines.push(
+				`  ⚠ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
+			);
+		}
+		const key = normalizeMapKey(file.filePath);
+		if (reverifyIncompletePaths.has(key)) group.incomplete = true;
+		if (!group.staleRow) {
+			const staleWarning = file.warnings.find((w) => w.stale);
+			if (staleWarning) group.staleRow = { staleAsOf: staleWarning.staleAsOf };
 		}
 	}
 
 	// Quality issues
-	if (filteredQualityFiles.length > 0) {
-		for (const file of filteredQualityFiles) {
-			const group = getDeltaFileGroup(groups, cwd, file.filePath);
-			for (const w of file.warnings) {
-				const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
-				group.qualityLines.push(
-					`  ℹ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
-				);
-			}
-			const key = normalizeMapKey(file.filePath);
-			if (reverifyIncompletePaths.has(key)) group.incomplete = true;
-			if (!group.staleRow) {
-				const staleWarning = file.warnings.find((w) => w.stale);
-				if (staleWarning)
-					group.staleRow = { staleAsOf: staleWarning.staleAsOf };
-			}
+	for (const file of filteredQualityFiles) {
+		const group = getDeltaFileGroup(groups, cwd, file.filePath);
+		for (const w of file.warnings) {
+			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
+			group.qualityLines.push(
+				`  ℹ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
+			);
+		}
+		const key = normalizeMapKey(file.filePath);
+		if (reverifyIncompletePaths.has(key)) group.incomplete = true;
+		if (!group.staleRow) {
+			const staleWarning = file.warnings.find((w) => w.stale);
+			if (staleWarning) group.staleRow = { staleAsOf: staleWarning.staleAsOf };
 		}
 	}
 
