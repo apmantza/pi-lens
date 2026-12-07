@@ -4585,7 +4585,14 @@ export async function handleToolResult(
 	// `content` is ever read.
 	const executedContent = (event.input as { content?: unknown }).content;
 	const ownWriteStamp: OwnWriteStamp = deps._ownWriteStamp ?? {
-		preWriteBinding: attribution?.preWriteBinding,
+		// #5925 r6: the pre-image vouches for the file the tool_call captured it
+		// for. A retargeted result (path_attribution_refused only logs) must not
+		// refresh the executed file's binding from another file's pre-image.
+		preWriteBinding:
+			attribution?.resolvedPath !== undefined &&
+			pathsEqual(filePath, attribution.resolvedPath)
+				? attribution.preWriteBinding
+				: undefined,
 		stampFileTime: attribution?.fileTimeStale !== true,
 		...(typeof executedContent === "string" && {
 			writtenContent: executedContent,
