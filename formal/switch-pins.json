@@ -1882,10 +1882,15 @@
 					"test": "tests/clients/read-guard-conversation-evidence.test.ts",
 					"title": "keeps a bash write's whole-file authorship vouching after its own positional edit (#4387)"
 				},
+				"VerifyPostWrite": {
+					"value": "TRUE",
+					"test": "tests/clients/io-bridge.test.ts",
+					"title": "checks native post-write bytes with external=%s"
+				},
 				"RefreshBindings": {
 					"value": "TRUE",
 					"test": "tests/clients/io-bridge.test.ts",
-					"title": "refreshes a disk binding after a %s write without minting caller evidence"
+					"title": "refreshes a disk binding after a native write without minting caller evidence"
 				},
 				"WholeReadFallback": {
 					"value": "TRUE",

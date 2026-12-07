@@ -2053,7 +2053,7 @@ export class ReadGuard {
 			 * (#3525).
 			 */
 			stampFileTime?: boolean;
-			/** Disk snapshot taken before this writer replaced the file. */
+			/** Native writer's disk-derived pre-image; callers must capture it, never copy a stored binding. */
 			preWriteBinding?: ReadContentBinding | undefined;
 			/** The bytes a `write` wrote: its creation read's evidence (#3524). */
 			writtenContent?: string;
@@ -2104,10 +2104,13 @@ export class ReadGuard {
 		this.knownPathIndex.set(normalizeEphemeralMapKey(rawFilePath), filePath);
 		if (opts?.stampFileTime !== false) this.fileTime.read(filePath);
 		// #5920: refresh only when the writer replaced the bytes the binding
-		// vouches for. An external pre-image or missing proof keeps it stale.
+		// vouches for, and the post-image equals the saved native write hash.
+		// Async writers supply no pre-image and keep the binding stale.
 		// Refresh only that disk-derived check, never read coverage or
 		// line hashes. Retire older bindings so a failed capture cannot expose
-		// an older stale one. FileTime and authorship retain their own rules.
+		// an older stale one. A hash mismatch keeps the latest stale binding:
+		// deleting it would let range-free edits bypass the content gate.
+		// FileTime and authorship retain their own rules.
 		const boundReads = this.reads.get(filePath) ?? [];
 		const lastBoundRead = [...boundReads]
 			.reverse()
@@ -2117,16 +2120,19 @@ export class ReadGuard {
 			(opts?.stampFileTime !== false || opts.authorship === "whole-file") &&
 			opts?.preWriteBinding?.hash === lastBoundRead.contentBinding.hash
 		) {
-			const { offset, limit } = lastBoundRead.contentBinding;
+			const previousBinding = lastBoundRead.contentBinding;
+			const { offset, limit } = previousBinding;
 			const binding = captureReadContentBinding(filePath, offset, limit);
 			for (const read of boundReads) delete read.contentBinding;
-			if (binding !== undefined) lastBoundRead.contentBinding = binding;
-			else
+			if (binding !== undefined)
+				lastBoundRead.contentBinding =
+					binding.hash === opts.contentHash ? binding : previousBinding;
+			if (binding === undefined || binding.hash !== opts.contentHash)
 				recordDegradationOnce({
 					kind: "read-guard-binding-capture-failed",
 					subject: filePath,
 					reason:
-						"post-write binding capture unavailable (byte cap or read failure); retired all bindings",
+						"post-write binding unavailable or differs from written bytes; refresh refused",
 				});
 		}
 		this.creditAuthorship(filePath, opts);

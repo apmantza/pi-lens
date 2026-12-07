@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
@@ -65,6 +66,118 @@ describe("tool_result debounce (#115)", () => {
 			process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounceEnv;
 		}
 	});
+
+	it.each([false, true])(
+		"keeps debounced bindings stale with external=%s",
+		async (external) => {
+			process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = "5000";
+			const env = setupTestEnvironment("pi-lens-debounce-binding-");
+			try {
+				const filePath = path.join(env.tmpDir, "a.ts");
+				fs.writeFileSync(filePath, "export const x=1;\n");
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				runtime.readGuard.recordRead({
+					filePath,
+					requestedOffset: 1,
+					requestedLimit: 2,
+					effectiveOffset: 1,
+					effectiveLimit: 2,
+					expandedByLsp: false,
+					turnIndex: 0,
+					writeIndex: 0,
+					timestamp: Date.now(),
+					contentBinding: captureReadContentBinding(filePath, 1, 2),
+				});
+				runtime.recordToolCallAttribution("debounce-binding", {
+					resolvedPath: filePath,
+					skipped: false,
+					originCwd: env.tmpDir,
+					preWriteBinding: runtime.readGuard.captureWriteBinding(filePath),
+				});
+				fs.writeFileSync(filePath, "export const x=3;\n");
+				const pending = handleToolResult(
+					makeDeps(filePath, runtime, new CacheManager(false), {
+						readGuard: runtime.readGuard,
+						event: {
+							toolName: "write",
+							toolCallId: "debounce-binding",
+							input: { path: filePath, content: "export const x=3;\n" },
+							content: [{ type: "text", text: "ok" }],
+						},
+						getFlag: (name) => name === "no-lsp" || name === "no-complexity",
+					}),
+				);
+				if (external) fs.writeFileSync(filePath, "export const x=9;\n");
+				await flushDebouncedToolResults();
+				await pending;
+				expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	it.each(["none", "before-read", "after-write"] as const)(
+		"keeps pipeline bindings stale with external=%s",
+		async (external) => {
+			process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = "0";
+			const env = setupTestEnvironment("pi-lens-pipeline-binding-");
+			try {
+				const filePath = path.join(env.tmpDir, "a.ts");
+				fs.writeFileSync(filePath, "export const x=1;\n");
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				runtime.readGuard.recordRead({
+					filePath,
+					requestedOffset: 1,
+					requestedLimit: 2,
+					effectiveOffset: 1,
+					effectiveLimit: 2,
+					expandedByLsp: false,
+					turnIndex: 0,
+					writeIndex: 0,
+					timestamp: Date.now(),
+					contentBinding: captureReadContentBinding(filePath, 1, 2),
+				});
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockImplementationOnce(async () => {
+					if (external === "before-read")
+						fs.writeFileSync(filePath, "export const x=9;\n");
+					fs.writeFileSync(
+						filePath,
+						fs.readFileSync(filePath, "utf8").replace("x=", "x = "),
+					);
+					const { createHash } = await import("node:crypto");
+					const postWriteStateHash = createHash("sha256")
+						.update(fs.readFileSync(filePath))
+						.digest("hex");
+					await Promise.resolve();
+					if (external === "after-write")
+						fs.writeFileSync(filePath, "export const x = 9;\n");
+					return {
+						output: "",
+						hasBlockers: false,
+						isError: false,
+						fileModified: true,
+						postWriteStateHash,
+						checkedClean: false,
+					};
+				});
+				await handleToolResult(
+					makeDeps(filePath, runtime, new CacheManager(false), {
+						readGuard: runtime.readGuard,
+						getFlag: (name) => name === "no-lsp" || name === "no-complexity",
+						_bypassDebounce: true,
+					}),
+				);
+				expect(runPipeline).toHaveBeenCalledOnce();
+				expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 
 	it("coalesces two back-to-back tool_results within the window into one pipeline run", async () => {
 		process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = "150";

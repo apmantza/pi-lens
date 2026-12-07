@@ -507,16 +507,19 @@ the `#3522` block of the same file.
 
 `ReadBinding.tla` covers the binding gate separately from FileTime and range
 checks. `BindingRecovery` explores up to two writes, including external-then-own.
-An own write (including a FileTime-stamping native partial write) refreshes
-only over a matching pre-image; it preserves rather than creates knowledge.
+Only a native write (including a FileTime-stamping partial write) refreshes,
+with a matching pre-image and saved post-write hash. An external write may
+interleave before the record; a mismatch keeps the stale binding. Async
+writers never refresh.
 The model admits accounted bytes after such a write or
 a newer delivered whole-file snapshot. Partial, provisional and stale
 snapshots never account for an external write. `BindingBeforeOwnRefresh` and
 `BindingBeforeWholeFallback` each violate `NoFalseBindingBlock`, preserving
 the pre-fix recovery failures. Byte limits and binding-capture I/O failures
-remain runtime tests.
+remain runtime tests. `BindingBeforePostWrite` violates
+`NoUnaccountedAllow` when the saved post-write comparison is disabled.
 
-The three binding config prices and distinct-state counts in
+The four binding config prices and distinct-state counts in
 `scripts/tla-model-costs.json` come from
 `5920-binding-measurements.txt`. Its `command` records the TLC invocation;
 each row retains its raw output. The binding-cost pin in

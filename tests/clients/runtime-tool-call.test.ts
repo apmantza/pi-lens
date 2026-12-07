@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -172,6 +173,9 @@ describe("handleToolCall", () => {
 				fs.writeFileSync(filePath, "const x=3;\n");
 				runtime.readGuard.recordWritten(filePath, {
 					preWriteBinding: attribution?.preWriteBinding,
+					contentHash: createHash("sha256")
+						.update("const x=3;\n")
+						.digest("hex"),
 				});
 				expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(
 					!external,

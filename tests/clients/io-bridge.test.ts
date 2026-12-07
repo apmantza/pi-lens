@@ -15,6 +15,7 @@
  */
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import * as fs from "node:fs";
+import { createHash } from "node:crypto";
 import * as path from "node:path";
 import {
 	afterEach,
@@ -225,43 +226,83 @@ describe("io-bridge v2", () => {
 
 	// Recurrence #5920: disk-evidence diff serves leave a binding that an
 	// observed write must refresh before an anchor-only edit can recover.
-	it.each(["native", "drain"] as const)(
-		"refreshes a disk binding after a %s write without minting caller evidence",
-		(writer) => {
-			const filePath = writeFile("binding.ts", ["const x=1;", "const y=2;"]);
-			expect(
-				record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } }).read
-					?.accepted,
-			).toBe(true);
+	it("refreshes a disk binding after a native write without minting caller evidence", () => {
+		const filePath = writeFile("binding.ts", ["const x=1;", "const y=2;"]);
+		expect(
+			record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } }).read
+				?.accepted,
+		).toBe(true);
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+		fs.writeFileSync(filePath, "const x = 1;\nconst y = 2;\n");
+		runtime.readGuard.recordWritten(filePath, {
+			preWriteBinding,
+			contentHash: createHash("sha256")
+				.update(fs.readFileSync(filePath))
+				.digest("hex"),
+		});
+		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(true);
+		const content = fs.readFileSync(filePath, "utf8");
+		expect(
+			record({ filePath, read: { ranges: [[1, 2]], content } }).read?.accepted,
+		).toBe(true);
+		expect(
+			runtime.readGuard.getReadHistory(filePath).at(-1)?.contentBinding,
+		).toBeUndefined();
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
+		// A later external write, even with its mtime hidden, must still block.
+		const stamp = fs.statSync(filePath);
+		fs.writeFileSync(filePath, "const x = 9;\nconst y = 2;\n");
+		fs.utimesSync(filePath, stamp.atime, stamp.mtime);
+		expect(runtime.readGuard.checkEdit(filePath).reason).toContain(
+			"content no longer matches",
+		);
+	});
+
+	it.each([false, true])(
+		"checks native post-write bytes with external=%s",
+		async (external) => {
+			const filePath = writeFile("post-write.ts", ["const x=1;", "const y=2;"]);
+			record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
 			const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
-			fs.writeFileSync(filePath, "const x = 1;\nconst y = 2;\n");
-			if (writer === "native")
-				runtime.readGuard.recordWritten(filePath, { preWriteBinding });
-			else
-				runtime.readGuard.recordWritten(filePath, {
-					preWriteBinding,
-					stampFileTime: false,
-					authorship: "whole-file",
-				});
-			expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(true);
-			const content = fs.readFileSync(filePath, "utf8");
-			expect(
-				record({ filePath, read: { ranges: [[1, 2]], content } }).read
-					?.accepted,
-			).toBe(true);
-			expect(
-				runtime.readGuard.getReadHistory(filePath).at(-1)?.contentBinding,
-			).toBeUndefined();
-			expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
-			// A later external write, even with its mtime hidden, must still block.
-			const stamp = fs.statSync(filePath);
-			fs.writeFileSync(filePath, "const x = 9;\nconst y = 2;\n");
-			fs.utimesSync(filePath, stamp.atime, stamp.mtime);
-			expect(runtime.readGuard.checkEdit(filePath).reason).toContain(
-				"content no longer matches",
+			const written = "const x=3;\nconst y=2;\n";
+			fs.writeFileSync(filePath, written);
+			const contentHash = createHash("sha256").update(written).digest("hex");
+			await Promise.resolve();
+			if (external) fs.writeFileSync(filePath, "const x=9;\nconst y=2;\n");
+			runtime.readGuard.recordWritten(filePath, {
+				preWriteBinding,
+				contentHash,
+			});
+			expect(runtime.readGuard.checkEdit(filePath).action).toBe(
+				external ? "block" : "allow",
 			);
+			expect(
+				(await ledgerRows()).filter(
+					(row) =>
+						row.kind === "read-guard-binding-capture-failed" &&
+						row.subject === filePath,
+				),
+			).toHaveLength(external ? 1 : 0);
 		},
 	);
+
+	it("keeps an async drain stale until a complete re-read", () => {
+		const filePath = writeFile("async-binding.ts", [
+			"const x=1;",
+			"const y=2;",
+		]);
+		record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
+		fs.writeFileSync(filePath, "const x = 1;\nconst y = 2;\n");
+		runtime.readGuard.recordWritten(filePath, {
+			stampFileTime: false,
+			authorship: "whole-file",
+			allowFirstAuthorship: true,
+		});
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
+		const content = fs.readFileSync(filePath, "utf8");
+		record({ filePath, read: { ranges: [[1, 2]], content } });
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
+	});
 
 	// Recurrence #5925 F1: own writers must not absorb an unseen external pre-image.
 	it.each(["drain", "native", "partial"] as const)(
@@ -274,6 +315,9 @@ describe("io-bridge v2", () => {
 			fs.writeFileSync(filePath, "const x=3;\nconst y=9;\n");
 			runtime.readGuard.recordWritten(filePath, {
 				preWriteBinding,
+				contentHash: createHash("sha256")
+					.update(fs.readFileSync(filePath))
+					.digest("hex"),
 				...(writer === "drain"
 					? { stampFileTime: false, authorship: "whole-file" as const }
 					: writer === "partial"

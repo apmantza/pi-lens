@@ -523,7 +523,7 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		const measuredCosts = costsFromLog(output);
 		const measuredStates = statesFromLog(output);
 		const table = loadModelCosts(ROOT);
-		expect(measuredCosts.size).toBe(3);
+		expect(measuredCosts.size).toBe(4);
 		for (const [id, seconds] of measuredCosts) {
 			expect(table.files[id]).toBe(seconds);
 			expect(table.states[id]).toBe(measuredStates.get(id));

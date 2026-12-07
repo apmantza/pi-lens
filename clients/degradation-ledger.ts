@@ -1877,7 +1877,8 @@ export type DegradationKind =
 	| "read-guard-authorship-retired"
 	/**
 	 * `read-guard-binding-capture-failed`: #5925: post-write disk capture was
-	 * unavailable, so all bindings retired. Once per file per session.
+	 * unavailable or differed from the saved write hash; refresh refused.
+	 * Once per file per session.
 	 */
 	| "read-guard-binding-capture-failed"
 	/**

@@ -1,151 +1,299 @@
 Command: java -Djava.io.tmpdir=<per-config scratch> -XX:+UseParallelGC -Xmx512m -cp /home/akis/.cache/pi-free-tlc/tla2tools.jar tlc2.TLC -workers 1 -metadir <scratch> -config <config> ReadBinding
 
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 102 and seed -4865042673919770960 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 3593451] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/akis/.plegma/work/sub-mxdf9qbk-92/formal/read-guard/ReadBinding.tla
-Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/fix-5925/BindingRecoveryWmEppu/Naturals.tla
+Running breadth-first search Model-Checking with fp 121 and seed 7020124751033342575 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 661699] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/formal/read-guard/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/.tmp/fix-5925/BindingRecovery/Naturals.tla
 Semantic processing of module Naturals
 Semantic processing of module ReadBinding
-Starting... (2026-12-07 17:31:16)
+Starting... (2026-12-07 21:45:03)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-07 17:31:16.
+Finished computing initial states: 1 distinct state generated at 2026-12-07 21:45:03.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 1.3E-16
-217 states generated, 205 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 5.1E-16
+413 states generated, 389 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 12 and the 95th percentile is 2).
+Finished in 00s at (2026-12-07 21:45:03)
+
+ok   formal/read-guard/BindingRecovery.cfg: expected pass, got pass (0.568s, 389 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 51 and seed 8669173394999117804 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 661732] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/formal/read-guard/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/.tmp/fix-5925/BindingBeforeOwnRefresh/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ReadBinding
+Starting... (2026-12-07 21:45:03)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-07 21:45:03.
+Error: Invariant NoFalseBindingBlock is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "write"
+/\ known = TRUE
+/\ saved = 0
+/\ writer = "none"
+/\ writes = 0
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 0
+/\ delivered = TRUE
+
+State 2: <Write line 16, col 10 to line 25, col 70 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "record"
+/\ known = TRUE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 3: <Record line 29, col 11 to line 33, col 108 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "read"
+/\ known = TRUE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 4: <Read line 34, col 9 to line 38, col 87 of module ReadBinding>
+/\ whole = FALSE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "check"
+/\ known = TRUE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = FALSE
+
+State 5: <Check line 41, col 10 to line 45, col 107 of module ReadBinding>
+/\ whole = FALSE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "done"
+/\ known = TRUE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = FALSE
+
+75 states generated, 70 distinct states found, 53 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 5 (minimum is 1, the maximum 12 and the 95th percentile is 12).
+Finished in 00s at (2026-12-07 21:45:03)
+
+ok   formal/read-guard/BindingBeforeOwnRefresh.cfg: expected violated NoFalseBindingBlock, got violated NoFalseBindingBlock (0.555s, 70 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 74 and seed -3381886484307646843 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 661767] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/formal/read-guard/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/.tmp/fix-5925/BindingBeforeWholeFallback/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ReadBinding
+Starting... (2026-12-07 21:45:04)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-07 21:45:04.
+Error: Invariant NoFalseBindingBlock is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "write"
+/\ known = TRUE
+/\ saved = 0
+/\ writer = "none"
+/\ writes = 0
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 0
+/\ delivered = TRUE
+
+State 2: <Write line 16, col 10 to line 25, col 70 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "record"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "async"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 3: <Record line 29, col 11 to line 33, col 108 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "read"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "async"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 4: <Read line 34, col 9 to line 38, col 87 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "check"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "async"
+/\ writes = 1
+/\ snapshot = 1
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 5: <Check line 41, col 10 to line 45, col 107 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "done"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "async"
+/\ writes = 1
+/\ snapshot = 1
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+132 states generated, 121 distinct states found, 77 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 12 and the 95th percentile is 12).
+Finished in 00s at (2026-12-07 21:45:04)
+
+ok   formal/read-guard/BindingBeforeWholeFallback.cfg: expected violated NoFalseBindingBlock, got violated NoFalseBindingBlock (0.556s, 121 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 91 and seed -7208934606863349295 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 661800] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/formal/read-guard/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdocmda-99/.tmp/fix-5925/BindingBeforePostWrite/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ReadBinding
+Starting... (2026-12-07 21:45:04)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-07 21:45:05.
+Error: Invariant NoUnaccountedAllow is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = FALSE
+/\ phase = "write"
+/\ known = TRUE
+/\ saved = 0
+/\ writer = "none"
+/\ writes = 0
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 0
+/\ delivered = TRUE
+
+State 2: <Write line 16, col 10 to line 25, col 70 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "record"
+/\ known = TRUE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 1
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 3: <Interleave line 26, col 15 to line 28, col 107 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "record"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 2
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 2
+/\ delivered = TRUE
+
+State 4: <Record line 29, col 11 to line 33, col 108 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "read"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 2
+/\ snapshot = 0
+/\ binding = 2
+/\ disk = 2
+/\ delivered = TRUE
+
+State 5: <Read line 34, col 9 to line 38, col 87 of module ReadBinding>
+/\ whole = FALSE
+/\ allowed = FALSE
+/\ eligible = TRUE
+/\ phase = "check"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 2
+/\ snapshot = 0
+/\ binding = 2
+/\ disk = 2
+/\ delivered = FALSE
+
+State 6: <Check line 41, col 10 to line 45, col 107 of module ReadBinding>
+/\ whole = FALSE
+/\ allowed = TRUE
+/\ eligible = TRUE
+/\ phase = "done"
+/\ known = FALSE
+/\ saved = 1
+/\ writer = "own"
+/\ writes = 2
+/\ snapshot = 0
+/\ binding = 2
+/\ disk = 2
+/\ delivered = FALSE
+
+158 states generated, 142 distinct states found, 87 states left on queue.
 The depth of the complete state graph search is 6.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 12 and the 95th percentile is 3).
-Finished in 00s at (2026-12-07 17:31:16)
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 12 and the 95th percentile is 12).
+Finished in 00s at (2026-12-07 21:45:05)
 
-ok   formal/read-guard/BindingRecovery.cfg: expected pass, got pass (0.550s, 205 distinct states)
-TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 13 and seed 3200030574355710329 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 3593493] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/akis/.plegma/work/sub-mxdf9qbk-92/formal/read-guard/ReadBinding.tla
-Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/fix-5925/BindingBeforeOwnRefreshblgMtF/Naturals.tla
-Semantic processing of module Naturals
-Semantic processing of module ReadBinding
-Starting... (2026-12-07 17:31:16)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-07 17:31:16.
-Error: Invariant NoFalseBindingBlock is violated.
-Error: The behavior up to this point is:
-State 1: <Initial predicate>
-/\ whole = TRUE
-/\ allowed = FALSE
-/\ phase = "write"
-/\ known = TRUE
-/\ writer = "none"
-/\ writes = 0
-/\ snapshot = 0
-/\ binding = 0
-/\ disk = 0
-/\ delivered = TRUE
-
-State 2: <Write line 15, col 10 to line 24, col 61 of module ReadBinding>
-/\ whole = TRUE
-/\ allowed = FALSE
-/\ phase = "read"
-/\ known = TRUE
-/\ writer = "own"
-/\ writes = 1
-/\ snapshot = 0
-/\ binding = 0
-/\ disk = 1
-/\ delivered = TRUE
-
-State 3: <Read line 25, col 9 to line 29, col 70 of module ReadBinding>
-/\ whole = FALSE
-/\ allowed = FALSE
-/\ phase = "check"
-/\ known = TRUE
-/\ writer = "own"
-/\ writes = 1
-/\ snapshot = 0
-/\ binding = 0
-/\ disk = 1
-/\ delivered = FALSE
-
-State 4: <Check line 32, col 10 to line 36, col 90 of module ReadBinding>
-/\ whole = FALSE
-/\ allowed = FALSE
-/\ phase = "done"
-/\ known = TRUE
-/\ writer = "own"
-/\ writes = 1
-/\ snapshot = 0
-/\ binding = 0
-/\ disk = 1
-/\ delivered = FALSE
-
-38 states generated, 35 distinct states found, 28 states left on queue.
-The depth of the complete state graph search is 4.
-The average outdegree of the complete state graph is 7 (minimum is 3, the maximum 9 and the 95th percentile is 9).
-Finished in 00s at (2026-12-07 17:31:16)
-
-ok   formal/read-guard/BindingBeforeOwnRefresh.cfg: expected violated NoFalseBindingBlock, got NoFalseBindingBlock (0.553s, 35 distinct states)
-TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 86 and seed -1747337149739591755 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 3593576] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/akis/.plegma/work/sub-mxdf9qbk-92/formal/read-guard/ReadBinding.tla
-Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/fix-5925/BindingBeforeWholeFallbackUGW9zR/Naturals.tla
-Semantic processing of module Naturals
-Semantic processing of module ReadBinding
-Starting... (2026-12-07 17:31:17)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-07 17:31:17.
-Error: Invariant NoFalseBindingBlock is violated.
-Error: The behavior up to this point is:
-State 1: <Initial predicate>
-/\ whole = TRUE
-/\ allowed = FALSE
-/\ phase = "write"
-/\ known = TRUE
-/\ writer = "none"
-/\ writes = 0
-/\ snapshot = 0
-/\ binding = 0
-/\ disk = 0
-/\ delivered = TRUE
-
-State 2: <Write line 15, col 10 to line 24, col 61 of module ReadBinding>
-/\ whole = TRUE
-/\ allowed = FALSE
-/\ phase = "read"
-/\ known = FALSE
-/\ writer = "external"
-/\ writes = 1
-/\ snapshot = 0
-/\ binding = 0
-/\ disk = 1
-/\ delivered = TRUE
-
-State 3: <Read line 25, col 9 to line 29, col 70 of module ReadBinding>
-/\ whole = TRUE
-/\ allowed = FALSE
-/\ phase = "check"
-/\ known = FALSE
-/\ writer = "external"
-/\ writes = 1
-/\ snapshot = 1
-/\ binding = 0
-/\ disk = 1
-/\ delivered = TRUE
-
-State 4: <Check line 32, col 10 to line 36, col 90 of module ReadBinding>
-/\ whole = TRUE
-/\ allowed = FALSE
-/\ phase = "done"
-/\ known = FALSE
-/\ writer = "external"
-/\ writes = 1
-/\ snapshot = 1
-/\ binding = 0
-/\ disk = 1
-/\ delivered = TRUE
-
-67 states generated, 61 distinct states found, 29 states left on queue.
-The depth of the complete state graph search is 4.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 9 and the 95th percentile is 9).
-Finished in 00s at (2026-12-07 17:31:17)
-
-ok   formal/read-guard/BindingBeforeWholeFallback.cfg: expected violated NoFalseBindingBlock, got NoFalseBindingBlock (0.554s, 61 distinct states)
+ok   formal/read-guard/BindingBeforePostWrite.cfg: expected violated NoUnaccountedAllow, got violated NoUnaccountedAllow (0.546s, 142 distinct states)

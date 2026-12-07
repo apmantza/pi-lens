@@ -138,7 +138,6 @@ describe("runtime-agent-end deferred formatting", () => {
 					timestamp: Date.now(),
 					contentBinding: captureReadContentBinding(filePath, 1, 2),
 				});
-				if (external) fs.writeFileSync(filePath, "const x=9;\n");
 				runtime.deferFormat(filePath, env.tmpDir, "edit", env.tmpDir);
 				await handleAgentEnd({
 					ctxCwd: env.tmpDir,
@@ -151,6 +150,7 @@ describe("runtime-agent-end deferred formatting", () => {
 						({
 							recordRead: () => {},
 							formatFile: async (fp: string) => {
+								if (external) fs.writeFileSync(fp, "const x=9;\n");
 								fs.writeFileSync(
 									fp,
 									external ? "const x = 9;\n" : "const x = 1;\n",
@@ -166,9 +166,8 @@ describe("runtime-agent-end deferred formatting", () => {
 							},
 						}) as any,
 				});
-				expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(
-					!external,
-				);
+				expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
+				expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
 			} finally {
 				env.cleanup();
 			}
