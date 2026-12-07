@@ -2017,6 +2017,57 @@ describe("release-QA tool-schema-no-array-type reads the advertised schemas (#59
 		expect(classifyToolSchemaItems({ tools: [] }).status).toBe("fail");
 		expect(classifyToolSchemaItems(undefined).status).toBe("fail");
 	});
+
+	// The walk descends into `prefixItems` as an item position (#5873): a tuple
+	// schema's array-valued `type` is refused like an `items` one. Removing the
+	// `prefixItems` descent passes this case, so the rule has a red of its own.
+	it("fails an array-valued type under a tuple schema's prefixItems", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					pair: {
+						type: "array",
+						prefixItems: [{ type: "string" }, { type: ["string", "null"] }],
+					},
+				},
+			},
+		});
+		const judged = classifyToolSchemaItems(list);
+		expect(judged.status).toBe("fail");
+		expect(judged.shows).toContain(
+			"pilens_other.properties.pair.prefixItems[1].type",
+		);
+	});
+
+	// `enum`, `const`, `default` and `examples` hold data, not schemas: an object
+	// there that carries an array-valued `type` is an example value, not a
+	// schema, and is not refused even below `items` (#5873). Dropping the skip
+	// reds this case, because the walk then reads the data as schemas.
+	it("passes array-valued data under items enum, const, default and examples", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					rows: {
+						type: "array",
+						items: {
+							type: "object",
+							enum: [{ type: ["string", "null"] }],
+							const: { type: ["string", "null"] },
+							default: { type: ["string", "null"] },
+							examples: [{ type: ["string", "null"] }],
+						},
+					},
+				},
+			},
+		});
+		expect(classifyToolSchemaItems(list).status).toBe("pass");
+	});
 });
 
 describe("release-QA skills-registration verdict (#2619 review N3)", () => {
