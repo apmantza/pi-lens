@@ -1028,10 +1028,13 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 			"scanShellWriteScopes",
 		]);
 
-		// ...and each resolves against the project root, never a ctx.cwd the
-		// command's own `cd` may already have left.
+		// Writes resolve from the host session root, matching its baseline (#5896 CR9).
+		expect(source).toMatch(/scanShellWriteScopes\(command, scanRoot\)/);
+		expect(source).toMatch(
+			/scanRoot = opaquePrescanRoot\(deps.cwd, workspaceRoot\)/,
+		);
+		// The remaining read extractors retain their workspace-root contract.
 		for (const extractor of [
-			"scanShellWriteScopes",
 			"extractReadPathsFromCommand",
 			"extractGrepSearchReadsFromOutput",
 			"extractDeletedPathsFromCommand",

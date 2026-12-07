@@ -20,7 +20,7 @@ import { isReadableSourceFile } from "./file-kinds.js";
 import {
 	isWindowsPath,
 	normalizeHostToolPath,
-	isWithinForm,
+	isUnderDir,
 } from "./path-utils.js";
 import { classifyMutatingTool } from "./mutating-tool.js";
 import { resolveToolCallCorrelationId } from "./tool-event.js";
@@ -2283,7 +2283,7 @@ export function scanShellWriteScopes(
 		// `restored` add is a restore re-restoring, never an agent edit).
 		if (!restored)
 			for (const scope of outRestored)
-				if (isWithinForm(abs, scope)) outRewritten.add(abs);
+				if (isUnderDir(abs, scope)) outRewritten.add(abs);
 		out.add(abs);
 	};
 	const addWrites = (writes: ShellWrites) => {
@@ -2534,7 +2534,7 @@ export function scanShellWriteScopes(
 							// A no-op `git add` after a restore is rare — the restore
 							// already stages — and in-doubt credits the agent.
 							for (const scope of outRestored)
-								if (isWithinForm(abs, scope)) outRewritten.add(abs);
+								if (isUnderDir(abs, scope)) outRewritten.add(abs);
 						}
 					} catch {
 						// none: an existence probe, not a failure path: the operand

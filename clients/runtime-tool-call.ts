@@ -14,6 +14,7 @@ import { logLatency } from "./latency-logger.js";
 import {
 	captureFileStats,
 	captureGitDirtyPaths,
+	readGitHead,
 	getOpaqueBaselineStore,
 	headRecordKey,
 	isGitWorktree,
@@ -462,12 +463,16 @@ async function captureOpaqueBaseline(
 		// pre-command dirty set is the only evidence that they were ours to
 		// resync. `undefined` when git could not answer, which says "unknown",
 		// never "the tree was clean".
-		const dirtyPaths = await captureGitDirtyPaths(root);
+		const [dirtyPaths, headBefore] = await Promise.all([
+			captureGitDirtyPaths(root),
+			readGitHead(root),
+		]);
 		return {
 			state: {
 				startedAt,
 				projectSeq,
 				strategy: "git",
+				headBefore,
 				...(dirtyPaths === undefined ? {} : { dirtyPaths }),
 			},
 			note: "git",

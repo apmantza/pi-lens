@@ -129,6 +129,8 @@ export interface PendingOpaqueBaseline {
 	startedAt: number;
 	strategy: "git" | "stat-diff";
 	stats?: FileStatsSnapshot;
+	/** HEAD captured for this call, never a session-wide previous observation. */
+	headBefore?: string | undefined;
 	statsUnknownReason?: OpaqueUnknownReason;
 	/**
 	 * #4502: the working-tree paths that were dirty when the command started,
@@ -1208,23 +1210,16 @@ function scriptCreditWithheldReason(cause: ScriptCreditCause): string {
 /** Recovery policy for Git integration commands (#2060, #5896). */
 export interface GitRecoveryOptions {
 	/**
-	 * The command is a git integration subcommand (merge, rebase, cherry-pick,
-	 * pull, revert, am). `"failed"`: when it left unmerged index entries, omit
-	 * clean index-only paths brought in by the other side; paths with a
-	 * worktree status and every unmerged path remain eligible, and a refusal
-	 * with no unmerged entry leaves the agent's staged work alone (#2060 F5).
-	 * `"clean"` (#5896): the integration SUCCEEDED, so the whole result is
-	 * staged and no unmerged entry can exist — every clean index-only path is
-	 * the other side's content and is omitted outright. Integration subcommands
-	 * refuse to start against a dirty index, so no agent-staged file can be
-	 * sitting in that set. Exception: a file the SAME command staged with
-	 * `git add` after the integration is the agent's own staging and is kept
-	 * (#5896 round 2, R3) — a scope operand attributes nothing per file and
-	 * keeps the exclusion, with the excluded count as its visibility. The
-	 * failed arm keeps its #2060 documented edge: a mid-call staging there is
-	 * part of resolving the conflict, whose content is largely the merge's.
+	 * Presence identifies a git integration command. Both legacy status hints
+	 * require checkout evidence before excluding a clean staged result: HEAD
+	 * moved since headBefore, MERGE_HEAD, or SQUASH_MSG. AUTO_MERGE alone is
+	 * also written on a dirty-index refusal and proves nothing. Without a
+	 * token, only real unmerged entries arm the failed-integration exclusion
+	 * (#2060); a command-staged named file stays eligible on the clean arm.
 	 */
 	integration?: "failed" | "clean";
+	/** The tool_call baseline used to prove an integration moved HEAD. */
+	headBefore?: string | undefined;
 	/**
 	 * #5896 round 2: operand paths `git checkout <ref> -- <paths>` or
 	 * `git checkout --ours/--theirs -- <paths>` covered. An entry within one
@@ -1654,10 +1649,40 @@ export async function recoverOpaqueChangesViaGit(
 	const excludedIncomingPaths: string[] = [];
 	const restoredWithheldKeys = new Set<string>();
 	let candidates = entries;
-	if (
-		options.integration === "clean" ||
-		(options.integration === "failed" && hasUnmerged)
-	) {
+	// The shell call's status belongs to its final command or pipeline, not
+	// necessarily git. Only checkout evidence can arm the clean exclusion.
+	let integration = options.integration;
+	if (integration !== undefined) {
+		const [head, markers] = await Promise.all([
+			readGitHead(root),
+			safeSpawnAsync(
+				"git",
+				[
+					"rev-parse",
+					"--path-format=absolute",
+					"--git-path",
+					"MERGE_HEAD",
+					"--git-path",
+					"SQUASH_MSG",
+				],
+				{ cwd: root, timeout: 3000 },
+			),
+		]);
+		const headMoved =
+			options.headBefore !== undefined &&
+			head !== undefined &&
+			head !== options.headBefore;
+		const markerPresent =
+			!markers.error &&
+			markers.status === 0 &&
+			(markers.stdout ?? "")
+				.trim()
+				.split("\n")
+				.some((file) => file !== "" && fs.existsSync(file));
+		integration = headMoved || markerPresent ? "clean" : "failed";
+	}
+
+	if (integration === "clean" || (integration === "failed" && hasUnmerged)) {
 		// Clean index-only (`XY` with a blank Y) means "staged, worktree matches
 		// the index" — the other side's content, never the agent's. After a
 		// FAILED integration, merge, rebase, cherry-pick and revert REFUSE to
@@ -1683,7 +1708,7 @@ export async function recoverOpaqueChangesViaGit(
 			// of resolving the conflict and the excluded count is its visibility.
 			if (
 				!cleanIndexOnly ||
-				(options.integration === "clean" &&
+				(integration === "clean" &&
 					commandStaged.has(normalizeMapKey(entry.absPath)))
 			) {
 				kept.push(entry);
@@ -1819,13 +1844,13 @@ async function readIndexStageHashes(
 ): Promise<Map<string, string> | undefined> {
 	const result = await safeSpawnAsync(
 		"git",
-		["ls-files", "--stage", "--", ...relPaths],
+		["ls-files", "--stage", "-z", "--", ...relPaths],
 		{ cwd: root, timeout: 3000 },
 	);
 	if (result.error || (result.status !== 0 && result.status !== null))
 		return undefined;
 	const hashes = new Map<string, string>();
-	for (const line of (result.stdout ?? "").split("\n")) {
+	for (const line of (result.stdout ?? "").split("\0")) {
 		if (!line) continue;
 		const tab = line.indexOf("\t");
 		if (tab < 0) continue;

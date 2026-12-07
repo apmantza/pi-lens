@@ -493,7 +493,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 5 -> 7 (#5896 r2): readIndexStageHashes and readWorktreeBlobHashes
 		// read the spawn result's `error` field (SpawnResult.error), not a
 		// delivery tier.
-		"clients/opaque-mutation-scan.ts": 7,
+		// #5896: the marker spawn must inspect the fixed SafeSpawnResult.error field.
+		"clients/opaque-mutation-scan.ts": 8,
 		// 11 -> 8 (#5411): opengrep's hand-rolled report lifecycle is gone, so the
 		// `result.error` read of its own spawn moved to `clients/report-scan.ts`.
 		"clients/opengrep-client.ts": 8,
@@ -2118,7 +2119,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 27 -> 35 (#5896 r2): the conflict-side comparison reads the spawn
 		// result's exit `status` twice (stage and object reads), plus the
 		// entry-status fields the pure-restored verdict names.
-		"clients/opaque-mutation-scan.ts": 35,
+		// #5896: the marker query checks SafeSpawnResult.status, not a stored disposition.
+		"clients/opaque-mutation-scan.ts": 36,
 		// 9 -> 7 (#5411): a report is judged by its content, not the exit status.
 		"clients/opengrep-client.ts": 6,
 		"clients/package-manager.ts": 2,

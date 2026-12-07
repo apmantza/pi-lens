@@ -47,7 +47,7 @@ import {
 	extractDeletedPathsFromCommand,
 	extractGrepSearchReadsFromOutput,
 	scanShellWriteScopes,
-	tokenizeShellCommand,
+	decodeShellCommand,
 } from "./bash-file-access.js";
 import type { BiomeClient } from "./biome-client.js";
 import {
@@ -226,8 +226,8 @@ const OBSERVED_DISPATCH_MAX_PATHS = 32;
  * - apply -3 / --3way: OUT. The patch is normally one the agent wrote, and
  *   `apply` is far more often used without conflicts, so the narrower default
  *   is to keep capturing.
- * Membership only ARMS the filter; it still needs a real unmerged entry to do
- * anything, so a non-integration use of a listed subcommand is inert.
+ * Membership only arms the filter; checkout evidence decides whether it
+ * excludes staged content.
  */
 const GIT_INTEGRATION_SUBCOMMANDS = new Set([
 	"merge",
@@ -253,8 +253,10 @@ const GIT_GLOBAL_OPTIONS_WITH_VALUE = new Set([
  * on its own.
  */
 export function isGitIntegrationCommand(command: string): boolean {
-	return tokenizeShellCommand(command).some(({ tokens, unsupported }) => {
-		if (unsupported) return false;
+	return decodeShellCommand(command).some(({ words, grouping }) => {
+		if (grouping || words.some((word) => word.hidden !== undefined))
+			return false;
+		const tokens = words.map((word) => word.text);
 		const executable = path.win32
 			.basename(tokens[0] ?? "")
 			.toLowerCase()
@@ -2851,7 +2853,8 @@ export async function handleToolResult(
 		// The one walk of the command: its recognized writes, plus the paths it
 		// restored from another ref (`git checkout <ref> -- <files>`), which the
 		// authorship decision below withholds (#5896).
-		const writeScan = scanShellWriteScopes(command, workspaceRoot);
+		const scanRoot = opaquePrescanRoot(deps.cwd, workspaceRoot);
+		const writeScan = scanShellWriteScopes(command, scanRoot);
 		const recognized = writeScan.written;
 		// #2050: the trees this command's writes are recovered from. The session
 		// root is where the host ran it; every further root is a checkout the
@@ -2859,7 +2862,6 @@ export async function handleToolResult(
 		// so its writes are recovered from that root's own `git status`.
 		// #4504: one derivation from the command text and the session root, which
 		// is the same input the `tool_call` side took its baselines from.
-		const scanRoot = opaquePrescanRoot(deps.cwd, workspaceRoot);
 		const recoveryScopes = resolveOpaqueRecoveryRoots(command, scanRoot);
 		/**
 		 * The most specific recovery root holding `file`, so two roots that
@@ -2985,15 +2987,11 @@ export async function handleToolResult(
 			// a failed command's stay uncredited.
 			const scriptCreditable =
 				bashCommand !== undefined && event.isError !== true;
-			// #2060 armed the failed-integration exclusion behind real unmerged
-			// entries; #5896 arms it for a CLEAN integration outright, whose whole
-			// staged result is the other side's content.
-			const integrationOutcome: "failed" | "clean" | undefined =
-				isGitIntegrationCommand(command)
-					? event.isError === true
-						? "failed"
-						: "clean"
-					: undefined;
+			// Identify the integration family only. Recovery validates its effect
+			// in each checkout; the shell call's exit status cannot prove it.
+			const integrationOutcome = isGitIntegrationCommand(command)
+				? ("clean" as const)
+				: undefined;
 			// #5552: a scope the scan could not read (`"$D"`) is the working
 			// directory, and what it credits rests on that guess. A failed command
 			// credits no scope, so it has nothing to say.
@@ -3030,6 +3028,7 @@ export async function handleToolResult(
 									...(event.isError !== true ? recoveryScopes.writtenDirs : []),
 								],
 								dirtyBefore: pending.dirtyPaths,
+								headBefore: pending.headBefore,
 								...(integrationOutcome !== undefined && {
 									integration: integrationOutcome,
 								}),

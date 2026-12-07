@@ -880,13 +880,15 @@ const ROWS: Readonly<Record<string, Row>> = {
 			],
 		},
 		"clients/opaque-mutation-scan.ts#safeSpawnAsync": {
-			sites: 3,
+			sites: 4,
 			pins: [
 				`"git" ["diff", "--name-only", "--no-renames", "-z", from, to] {cwd: root, timeout: 5000, maxOutputBytes: MAX_GIT_STATUS_OUTPUT_BYTES}`,
 				// #5896 round 2 (R4): the conflict-side verdict reads the index
 				// stage hashes and the worktree blob hashes, one git read each.
-				`"git" ["ls-files", "--stage", "--", ...relPaths] {cwd: root, timeout: 3000}`,
+				`"git" ["ls-files", "--stage", "-z", "--", ...relPaths] {cwd: root, timeout: 3000}`,
 				`"git" ["hash-object", "--", ...absPaths] {cwd: root, timeout: 3000}`,
+				// Read-only checkout markers cannot install a tool.
+				`"git" ["rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD", "--git-path", "SQUASH_MSG"] {cwd: root, timeout: 3000}`,
 			],
 		},
 	}),

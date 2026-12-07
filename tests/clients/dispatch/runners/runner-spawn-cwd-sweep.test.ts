@@ -190,7 +190,8 @@ const EXPECTED_FILES = 80;
 // 128 -> 127 (#5410 F4): oxlint's `vp --version` probe moved onto the shared
 // resolver, so its spawn site and its wrapper row go.
 // 127 -> 126 (#5410 D9): the lazy installer's direct spawns went with the file.
-const EXPECTED_DIRECT_SITES = 127;
+// #5896: the integration-effect marker query adds one repository read (127 -> 128).
+const EXPECTED_DIRECT_SITES = 128;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -238,6 +239,7 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
+	"clients/opaque-mutation-scan.ts:readGitHead",
 	"clients/opaque-mutation-scan.ts:readIndexStageHashes",
 	"clients/opaque-mutation-scan.ts:readWorktreeBlobHashes",
 	"clients/opengrep-client.ts:runScan",
@@ -274,6 +276,10 @@ const EXPECTED_WRAPPERS = [
  *   issue, and {@link WORKLIST_CEILING} can only ever be lowered.
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:af630202~af630202",
+		"readGitHead reads the recovery root's own HEAD to compare with this call's baseline; it resolves no project configuration (#5896)",
+	],
 	[
 		"clients/child-unref.ts#spawnCollectStdoutResult:499d1fcc",
 		"forwards a caller-supplied SpawnOptions object unchanged; its process-snapshot caller supplies no cwd and its argv does not resolve project configuration",
@@ -437,6 +443,10 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:f4d5799c~edb3d44f",
+		"cwd is the recovery root whose private MERGE_HEAD and SQUASH_MSG paths git rev-parse locates; the query reads integration evidence and resolves no tool configuration (#5896)",
+	],
 	[
 		"clients/staged-delta.ts#runGit:67db8378~b01c76f2",
 		"#5553: cwd is the directory the agent's own git command runs in (the session cwd after any literal `cd` the planner followed), so the replayed `git commit --dry-run` resolves the repository and the pathspecs exactly as the real command will; a tool-cwd root would change both",
@@ -654,7 +664,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is readGitHead's own `root` parameter — `git rev-parse HEAD` names the commit of the worktree at that directory, which is the query's subject (#4493)",
 	],
 	[
-		"clients/opaque-mutation-scan.ts#readIndexStageHashes:2a7e3608~edb3d44f",
+		"clients/opaque-mutation-scan.ts#readIndexStageHashes:cd844e0f~edb3d44f",
 		"cwd is readIndexStageHashes's own `root` parameter — `git ls-files --stage` lists the index of the worktree at that directory, which is the query's subject (#5896)",
 	],
 	[
