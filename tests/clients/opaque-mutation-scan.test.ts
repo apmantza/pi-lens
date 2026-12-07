@@ -2094,6 +2094,40 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 		},
 	);
 
+	// R2/CR1 staging evidence (review round 2): an agent edit the scan cannot
+	// name, hidden again by the command's own `git add` (the worktree matches
+	// the index once more), keeps its credit through the rewritten set — the
+	// Y-status evidence alone answers "edited" only while the worktree diverges.
+	it(
+		"keeps the credit of a post-restore edit the command stages after",
+		{ timeout: 30_000 },
+		async () => {
+			const restored = path.join(repoDir, "src", "imported.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(restored, "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(restored, "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("vcs-restored-staged-edit");
+			const command =
+				"git checkout incoming -- src/imported.ts && node -e \"require('fs').appendFileSync('src/imported.ts','agent\\n')\" && git add src/imported.ts";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(restored), authored: true },
+			]);
+		},
+	);
+
 	// R3/CR2 (review round 2): an agent edit the command stages AFTER a clean
 	// integration is the agent's work, not the other side's content. The
 	// command's own `git add` names the path, so the exclusion must keep it.
