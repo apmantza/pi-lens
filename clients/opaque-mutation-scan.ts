@@ -1128,6 +1128,21 @@ export interface GitRecoveryOutcome {
 	 */
 	namedCredited?: string[];
 	/**
+	 * #5896 round 2: recovered paths a restore covered whose content is the
+	 * VCS's (worktree matches the index, or the conflict side's blob). They
+	 * still dispatch, but the caller must keep them out of authorship and the
+	 * blocker channel. Present only when nonzero.
+	 */
+	vcsRestoredWithheld?: string[];
+	/**
+	 * #5896 round 2 (CR3): the excluded incoming paths, same population the
+	 * {@link GitRecoveryOutcome.excludedIncomingCount} counts. They never
+	 * dispatch, but the caller keeps them in the awaited LSP resync so a
+	 * dependent dispatched in that phase is checked against their new bytes.
+	 * Present only when nonzero.
+	 */
+	excludedIncomingPaths?: string[];
+	/**
 	 * #5616: the verdict on each recovered path no named write claimed, present
 	 * only when the caller asked for it ({@link GitRecoveryOptions.scriptCredit}).
 	 */
@@ -1148,7 +1163,8 @@ export type ScriptCreditCause =
 	| "other-writer"
 	| "dirty-set-cut"
 	| "no-dirty-set"
-	| "failed-command";
+	| "failed-command"
+	| "vcs-restored";
 
 export interface ScriptCreditVerdicts {
 	/** Clean before, changed in the window, no other observed writer. */
@@ -1184,6 +1200,8 @@ function scriptCreditWithheldReason(cause: ScriptCreditCause): string {
 			"a bash call changed a file in a root with no pre-call dirty set (git could not answer, a linked worktree, or no git), so the call is not credited with it",
 		"failed-command":
 			"a bash call that failed changed a file it does not name; a failed call's writes are not credited, so its blockers are disclosed, not stopped on",
+		"vcs-restored":
+			"a git checkout restore wrote the file's bytes from another ref or merge side, so the call is not credited with them; its blockers are disclosed, not stopped on",
 	}[cause];
 }
 
@@ -1199,9 +1217,46 @@ export interface GitRecoveryOptions {
 	 * staged and no unmerged entry can exist — every clean index-only path is
 	 * the other side's content and is omitted outright. Integration subcommands
 	 * refuse to start against a dirty index, so no agent-staged file can be
-	 * sitting in that set.
+	 * sitting in that set. Exception: a file the SAME command staged with
+	 * `git add` after the integration is the agent's own staging and is kept
+	 * (#5896 round 2, R3) — a scope operand attributes nothing per file and
+	 * keeps the exclusion, with the excluded count as its visibility. The
+	 * failed arm keeps its #2060 documented edge: a mid-call staging there is
+	 * part of resolving the conflict, whose content is largely the merge's.
 	 */
 	integration?: "failed" | "clean";
+	/**
+	 * #5896 round 2: operand paths `git checkout <ref> -- <paths>` or
+	 * `git checkout --ours/--theirs -- <paths>` covered. An entry within one
+	 * whose worktree matches the index (Y blank) is the VCS's content, not
+	 * the agent's: it still dispatches, but earns no credit — withheld with
+	 * the `vcs-restored` cause when unnamed, and removed from the named
+	 * authorship set by the caller. Evidence is required: without the status
+	 * read the entry keeps the normal credit paths, so an in-doubt case
+	 * fails toward crediting the agent.
+	 */
+	vcsRestoredScopes?: readonly string[];
+	/**
+	 * #5896 round 2: paths a later segment of the same command wrote under a
+	 * restored operand. The agent's edit is the last writer, so those entries
+	 * keep the normal credit paths whatever their status says.
+	 */
+	vcsRestoredRewritten?: readonly string[];
+	/**
+	 * #5896 round 2 (R4): restored operands a conflict side named, mapped to
+	 * the index stage that holds its content (`--ours` 2, `--theirs` 3). An
+	 * unmerged entry within one is compared against that stage's blob: `UU`
+	 * is what both a pure side restore and a later unnamed edit look like, so
+	 * only the content answers. A missing stage blob, a failed read, or a
+	 * content difference keeps the credit (in-doubt toward the agent).
+	 */
+	vcsConflictSides?: Readonly<Record<string, 2 | 3>>;
+	/**
+	 * #5896 round 2 (R3): file operands `git add`/`git stage` staged in this
+	 * command. With `integration: "clean"`, an entry whose path one names is
+	 * the command's own mid-call staging and is kept out of the exclusion.
+	 */
+	commandStaged?: readonly string[];
 	/**
 	 * Destinations resolved by the bash prescan: files, and directories the
 	 * command fills (`rsync`, `tar x`). A named path, or a file under a named
@@ -1537,6 +1592,36 @@ export async function recoverOpaqueChangesViaGit(
 		options.dirtyBefore === undefined || dirtySetCut
 			? undefined
 			: new Set(options.dirtyBefore);
+	// #5896 round 2: one normalization per side, then containment tests on the
+	// key forms — the same shape {@link namedPaths} takes.
+	const restoredScopes = (options.vcsRestoredScopes ?? []).map((scope) =>
+		normalizeMapKey(realpathOrResolve(scope)),
+	);
+	const restoredRewritten = new Set(
+		(options.vcsRestoredRewritten ?? []).map((file) =>
+			normalizeMapKey(realpathOrResolve(file)),
+		),
+	);
+	const commandStaged = new Set(
+		(options.commandStaged ?? []).map((file) =>
+			normalizeMapKey(realpathOrResolve(file)),
+		),
+	);
+	const conflictSides = Object.entries(options.vcsConflictSides ?? {});
+	const conflictSideStage = (key: string): 2 | 3 | undefined => {
+		let stage: 2 | 3 | undefined;
+		let depth = -1;
+		for (const [operand, side] of conflictSides) {
+			const scope = normalizeMapKey(realpathOrResolve(operand));
+			if (!isWithinForm(key, scope)) continue;
+			// The most specific operand wins when two overlap.
+			if (scope.length > depth) {
+				depth = scope.length;
+				stage = side;
+			}
+		}
+		return stage;
+	};
 	// Both sides are one form (`normalizeMapKey` of a real path), so the
 	// containment test is the text one, with no second filesystem read.
 	const isNamed = (key: string): boolean =>
@@ -1566,6 +1651,8 @@ export async function recoverOpaqueChangesViaGit(
 		}
 	}
 	let excludedIncomingCount = 0;
+	const excludedIncomingPaths: string[] = [];
+	const restoredWithheldKeys = new Set<string>();
 	let candidates = entries;
 	if (
 		options.integration === "clean" ||
@@ -1589,16 +1676,55 @@ export async function recoverOpaqueChangesViaGit(
 		for (const entry of entries) {
 			const cleanIndexOnly =
 				entry.status[1] === " " && isKnownPorcelainStatus(entry.status);
-			if (!cleanIndexOnly) {
+			// #5896 round 2 (R3): a file this command staged by name is the
+			// command's own staging, never the other side's content — the one
+			// discriminator final status cannot give. Clean arm only: the
+			// failed arm keeps its #2060 edge, where a mid-call staging is part
+			// of resolving the conflict and the excluded count is its visibility.
+			if (
+				!cleanIndexOnly ||
+				(options.integration === "clean" &&
+					commandStaged.has(normalizeMapKey(entry.absPath)))
+			) {
 				kept.push(entry);
 				continue;
 			}
 			// #2081: only count entries the mtime window would otherwise have
 			// dispatched. A long-staged clean-index path outside the window was
 			// never going to be reported, so dropping it here is not suppression.
-			if (await isChanged(entry)) excludedIncomingCount += 1;
+			if (await isChanged(entry)) {
+				excludedIncomingCount += 1;
+				// CR3: the path itself, for the awaited resync population.
+				excludedIncomingPaths.push(normalizeMapKey(entry.absPath));
+			}
 		}
 		candidates = kept;
+	}
+	// #5896 round 2 (R4): an unmerged entry within a conflict-side operand is
+	// compared against that side's stage blob — `UU` is what both a pure side
+	// restore and a later unnamed edit look like, so only the content answers.
+	// One `git ls-files --stage` read serves every compared entry; a failed or
+	// absent answer keeps the credit (in-doubt toward the agent).
+	let stageHashes: Map<string, string> | undefined;
+	let worktreeHashes: Map<string, string> | undefined;
+	if (conflictSides.length > 0) {
+		const comparedRel: string[] = [];
+		const comparedAbs: string[] = [];
+		for (const entry of candidates) {
+			if (!isUnmergedStatus(entry.status)) continue;
+			const key = normalizeMapKey(entry.absPath);
+			if (restoredRewritten.has(key)) continue;
+			if (conflictSideStage(key) === undefined) continue;
+			// isChanged already confirmed the file exists.
+			comparedRel.push(path.relative(root, entry.absPath));
+			comparedAbs.push(entry.absPath);
+		}
+		if (comparedRel.length > 0) {
+			[stageHashes, worktreeHashes] = await Promise.all([
+				readIndexStageHashes(root, comparedRel),
+				readWorktreeBlobHashes(root, comparedAbs),
+			]);
+		}
 	}
 	const paths: string[] = [];
 	const namedCredited: string[] = [];
@@ -1609,9 +1735,40 @@ export async function recoverOpaqueChangesViaGit(
 	for (const entry of candidates) {
 		if (!(await isChanged(entry))) continue;
 		const key = normalizeMapKey(entry.absPath);
+		// #5896 round 2: an entry a restore covered is the VCS's content when
+		// the worktree matches the index (Y blank) — or, for a conflict side,
+		// the side's stage blob. A path a later segment of the command wrote
+		// under the operand is the agent's edit again and keeps its credit.
+		let pureRestored = false;
+		if (
+			!restoredRewritten.has(key) &&
+			restoredScopes.some((scope) => isWithinForm(key, scope))
+		) {
+			if (entry.status[1] === " " && isKnownPorcelainStatus(entry.status))
+				pureRestored = true;
+			else if (isUnmergedStatus(entry.status)) {
+				const stage = conflictSideStage(key);
+				if (
+					stage !== undefined &&
+					stageHashes !== undefined &&
+					worktreeHashes !== undefined
+				) {
+					const sideHash = stageHashes.get(
+						`${path.relative(root, entry.absPath)}:${stage}`,
+					);
+					const worktreeHash = worktreeHashes.get(key);
+					pureRestored =
+						sideHash !== undefined &&
+						worktreeHash !== undefined &&
+						sideHash === worktreeHash;
+				}
+			}
+		}
 		paths.push(key);
-		if (isNamedWrite(entry.absPath)) namedCredited.push(key);
-		else unnamed.push(key);
+		if (isNamedWrite(entry.absPath)) {
+			if (!pureRestored) namedCredited.push(key);
+		} else unnamed.push(key);
+		if (pureRestored) restoredWithheldKeys.add(key);
 	}
 	let scriptCredit: ScriptCreditVerdicts | undefined;
 	if (options.scriptCredit) {
@@ -1619,8 +1776,9 @@ export async function recoverOpaqueChangesViaGit(
 		const observed = options.scriptCredit.observedWriters();
 		scriptCredit = { credited: [], withheld: [] };
 		for (const key of unnamed) {
-			const cause: ScriptCreditCause | undefined =
-				cleanBefore === undefined
+			const cause: ScriptCreditCause | undefined = restoredWithheldKeys.has(key)
+				? "vcs-restored"
+				: cleanBefore === undefined
 					? dirtySetCut
 						? "dirty-set-cut"
 						: "no-dirty-set"
@@ -1639,8 +1797,70 @@ export async function recoverOpaqueChangesViaGit(
 		scannedCount: paths.length,
 		// Omitted when zero so the common outcome keeps one shape.
 		...(excludedIncomingCount > 0 ? { excludedIncomingCount } : {}),
+		...(excludedIncomingPaths.length > 0 ? { excludedIncomingPaths } : {}),
+		...(restoredWithheldKeys.size > 0
+			? { vcsRestoredWithheld: [...restoredWithheldKeys] }
+			: {}),
 		...(unknownStatusCount > 0 ? { unknownStatusCount } : {}),
 		...(namedCredited.length > 0 ? { namedCredited } : {}),
 		...(scriptCredit ? { scriptCredit } : {}),
 	};
+}
+
+/**
+ * #5896 round 2 (R4): the index stage hashes of the given root-relative
+ * paths, one `git ls-files --stage` read. Each line is `<mode> <object>
+ * <stage>\t<path>`; conflicted paths list one line per surviving stage.
+ * `undefined` when git could not answer: the caller keeps the credit.
+ */
+async function readIndexStageHashes(
+	root: string,
+	relPaths: readonly string[],
+): Promise<Map<string, string> | undefined> {
+	const result = await safeSpawnAsync(
+		"git",
+		["ls-files", "--stage", "--", ...relPaths],
+		{ cwd: root, timeout: 3000 },
+	);
+	if (result.error || (result.status !== 0 && result.status !== null))
+		return undefined;
+	const hashes = new Map<string, string>();
+	for (const line of (result.stdout ?? "").split("\n")) {
+		if (!line) continue;
+		const tab = line.indexOf("\t");
+		if (tab < 0) continue;
+		const meta = line.slice(0, tab).trim().split(" ");
+		if (meta.length !== 3 || !/^[123]$/.test(meta[2] ?? "")) continue;
+		hashes.set(`${line.slice(tab + 1)}:${meta[2]}`, meta[1] ?? "");
+	}
+	return hashes;
+}
+
+/**
+ * #5896 round 2 (R4): the object id of each worktree file, one `git
+ * hash-object` read for the whole compared set — the same identity form the
+ * stage hashes use, in whatever hash format the repository itself uses.
+ * `undefined` when git could not answer, so the caller keeps the credit.
+ */
+async function readWorktreeBlobHashes(
+	root: string,
+	absPaths: readonly string[],
+): Promise<Map<string, string> | undefined> {
+	const result = await safeSpawnAsync(
+		"git",
+		["hash-object", "--", ...absPaths],
+		{ cwd: root, timeout: 3000 },
+	);
+	if (result.error || (result.status !== 0 && result.status !== null))
+		return undefined;
+	const hashes = (result.stdout ?? "").split("\n").filter(Boolean);
+	// A partial answer (a vanished file) reads as no answer: in-doubt credit.
+	if (hashes.length !== absPaths.length) return undefined;
+	const map = new Map<string, string>();
+	for (let index = 0; index < absPaths.length; index += 1)
+		map.set(
+			normalizeMapKey(absPaths[index] ?? ""),
+			hashes[index]?.trim() ?? "",
+		);
+	return map;
 }

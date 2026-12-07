@@ -1010,10 +1010,13 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 		// and recognised writes, then answers WHICH checkouts the recovery runs
 		// in. It proposes no path of its own, and it resolves its operands through
 		// the same bash-file-access walk, so the second-lexer rule holds.
-		// `scanShellWriteScopes` (#5896) is the seventh, and the recognised
-		// writes' owner: the bash-write dispatch needs both the recognised set
-		// and the `vcsRestored` paths the same walk classifies, so it takes the
-		// whole scan instead of the written-only projection.
+		// `scanShellWriteScopes` (#5896) is the sixth entry in this pinned list,
+		// and the recognised writes' owner: the bash-write dispatch needs both
+		// the recognised set and the `vcsRestored` paths the same walk
+		// classifies, so it takes the whole scan instead of the written-only
+		// projection. Counting the command string's consumers across both
+		// handlers (`extractWrittenPathsFromCommand` runs in the tool_call
+		// handler), it is the seventh; this list pins the six here.
 		// Any FUTURE addition here is a path source until proven
 		// otherwise — pin it, then justify it in one line like this.
 		expect([...callees].sort()).toEqual([

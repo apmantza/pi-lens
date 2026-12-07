@@ -2905,6 +2905,12 @@ export async function handleToolResult(
 		// #4737 r3: the recovered paths the observation answers for: sent with
 		// the call's population, never recorded or dispatched by this half.
 		let observedOpaquePaths: string[] = [];
+		// #5896 round 2: the restore-credit verdicts and the excluded incoming
+		// paths the recovery judged, collected across roots. Declared beside
+		// the populations they feed: the authorship subtraction and the
+		// awaited primary send.
+		const vcsRestoredWithheldKeys = new Set<string>();
+		const excludedResyncKeys: string[] = [];
 		let hadOpaqueRecovery = false;
 		/** Each root's own surviving recovery: what git reported AND we claim. */
 		const recoveredByRoot = new Map<string, Set<string>>();
@@ -3017,6 +3023,18 @@ export async function handleToolResult(
 								...(integrationOutcome !== undefined && {
 									integration: integrationOutcome,
 								}),
+								...(writeScan.vcsRestored.length > 0 && {
+									vcsRestoredScopes: writeScan.vcsRestored,
+								}),
+								...(writeScan.vcsRestoredRewritten.length > 0 && {
+									vcsRestoredRewritten: writeScan.vcsRestoredRewritten,
+								}),
+								...(Object.keys(writeScan.conflictSides).length > 0 && {
+									vcsConflictSides: writeScan.conflictSides,
+								}),
+								...(writeScan.commandStaged.length > 0 && {
+									commandStaged: writeScan.commandStaged,
+								}),
 								// #5616: a successful bash call may be credited with what it
 								// changed without naming it; a write pi-lens recorded since the
 								// call's baseline is another observed writer's. Read after the
@@ -3029,6 +3047,13 @@ export async function handleToolResult(
 								}),
 							},
 						);
+						if (recovery.verdict === "recovered") {
+							for (const key of recovery.vcsRestoredWithheld ?? [])
+								vcsRestoredWithheldKeys.add(key);
+							excludedResyncKeys.push(
+								...(recovery.excludedIncomingPaths ?? []),
+							);
+						}
 						if (recovery.verdict === "unknown")
 							return {
 								root,
@@ -3393,7 +3418,13 @@ export async function handleToolResult(
 		// checked while z.ts was still unsent, and the phantom STOP came back.
 		// A live primary takes the capped sends far inside the budget; one that
 		// does not answers the dispatches after it no better (no verdict).
-		const sentPopulation = [...written, ...observedOpaquePaths];
+		// #5896 round 2 (CR3): an excluded integration path never dispatches,
+		// but a dependent dispatched in this awaited phase must still be checked
+		// against its new bytes, so it joins the send while staying out of the
+		// blocker channel (no authorship, no drift pass of its own).
+		const sentPopulation = [
+			...new Set([...written, ...observedOpaquePaths, ...excludedResyncKeys]),
+		];
 		if (workspaceRoot && sentPopulation.length > 0) {
 			const primaryStarted = Date.now();
 			// The servers must also have READ the sends before a dispatch reads a
@@ -3521,19 +3552,21 @@ export async function handleToolResult(
 					},
 				});
 		}
-		// #5896: content `git checkout <ref> -- <files>` restored from another
-		// ref is VCS-introduced, not the agent's edit. It still dispatches (the
-		// #1668 freshness rule) but takes an uncredited write's verdict:
+		// #5896: content `git checkout <ref> -- <files>` (or `--ours/--theirs`)
+		// restored is VCS-introduced, not the agent's edit. It still dispatches
+		// (the #1668 freshness rule) but takes an uncredited write's verdict:
 		// blockers withheld, no read-guard authorship, no format/autofix.
-		if (recognizedAuthored.length > 0 && writeScan.vcsRestored.length > 0) {
-			const restoredKeys = new Set(
-				writeScan.vcsRestored.map((restored: string) =>
-					normalizeMapKey(realpathOrResolve(restored)),
-				),
-			);
+		// Round 2: the verdict is the recovery's — it read the status the
+		// verdict needs (Y blank, or the conflict side's blob) and every path a
+		// later segment of the command re-wrote keeps its credit. With no
+		// observed evidence the named write keeps its credit: in-doubt fails
+		// toward the agent, never toward silently skipping its edit.
+		if (recognizedAuthored.length > 0 && vcsRestoredWithheldKeys.size > 0) {
 			const stillAuthored: string[] = [];
 			for (const file of recognizedAuthored)
-				if (!restoredKeys.has(normalizeMapKey(realpathOrResolve(file))))
+				if (
+					!vcsRestoredWithheldKeys.has(normalizeMapKey(realpathOrResolve(file)))
+				)
 					stillAuthored.push(file);
 			recognizedAuthored = stillAuthored;
 		}

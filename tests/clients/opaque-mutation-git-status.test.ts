@@ -212,7 +212,10 @@ describe("opaque Git status parsing", () => {
 				paths: [normalizeMapKey(path.join(root, "path-1.ts"))],
 				scannedCount: 1,
 				// Only `A ` is dropped. `U ` is undocumented, so it keeps its path.
+				// #5896 round 2 (CR3): the dropped path itself is reported for the
+				// awaited LSP resync population.
 				excludedIncomingCount: 1,
+				excludedIncomingPaths: [normalizeMapKey(path.join(root, "path-2.ts"))],
 				unknownStatusCount: 1,
 			});
 		} finally {

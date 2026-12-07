@@ -17,7 +17,11 @@
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { isReadableSourceFile } from "./file-kinds.js";
-import { isWindowsPath, normalizeHostToolPath } from "./path-utils.js";
+import {
+	isWindowsPath,
+	normalizeHostToolPath,
+	isWithinForm,
+} from "./path-utils.js";
 import { classifyMutatingTool } from "./mutating-tool.js";
 import { resolveToolCallCorrelationId } from "./tool-event.js";
 import { countFileLines } from "./read-guard-tool-lines.js";
@@ -2172,13 +2176,39 @@ export interface ShellWriteScan {
 	 */
 	scopeGuessed: boolean;
 	/**
-	 * Paths in `written` that `git checkout <ref> -- <files>` restored from
-	 * another ref (#5896). The content is VCS-introduced, not the agent's
-	 * edit: it dispatches (the #1668 freshness rule) but no authorship credit
-	 * rides it. A ref is any non-option word between the subcommand and `--`;
-	 * a value-taking option consumes the word after it first.
+	 * Operands `git checkout <ref> -- <files>` restored from another ref, or
+	 * `git checkout --ours/--theirs -- <files>` restored from a merge side
+	 * (#5896). The content is VCS-introduced, not the agent's edit: it
+	 * dispatches (the #1668 freshness rule) but no authorship credit rides it.
+	 * The operand is recorded whatever it resolves to — a file, a directory,
+	 * `.` or a data extension — because the restore's own resolution decides
+	 * what it materialized, not the operand's spelling. A ref is any
+	 * non-option word between the subcommand and `--`; a value-taking option
+	 * consumes the word after it first.
 	 */
 	vcsRestored: string[];
+	/**
+	 * Paths a LATER segment of the same command wrote under a restored
+	 * operand (#5896 round 2): the agent's edit is the last writer, so its
+	 * credit holds. A second restore of the same path does not count — the
+	 * restored content is again what the worktree holds.
+	 */
+	vcsRestoredRewritten: string[];
+	/**
+	 * File operands `git add`/`git stage` staged in this command (#5896 round
+	 * 2, R3). A clean integration's staged result and a mid-call agent edit
+	 * staged on top of it look identical to `git status`; the command's own
+	 * staging names the agent's files. A scope operand (`-A`, a directory)
+	 * attributes nothing per file and is recorded as nothing.
+	 */
+	commandStaged: string[];
+	/**
+	 * Restored operands a conflict side (`--ours` stage 2, `--theirs` stage 3)
+	 * named (#5896 round 2, R4). The recovery compares the worktree bytes to
+	 * that side's index stage: an unmerged entry cannot answer by status
+	 * alone (`UU` both before and after a later edit).
+	 */
+	conflictSides: Readonly<Record<string, 2 | 3>>;
 	/**
 	 * Absolute directories the command's `cd`/`pushd` names, in command order,
 	 * read from the words `directoryEffect` reads (#4713 R8-1). #2050: opaque recovery takes its baseline in each of these
@@ -2218,6 +2248,9 @@ export function scanShellWriteScopes(
 	const out = new Set<string>();
 	const outDirs = new Set<string>();
 	const outRestored = new Set<string>();
+	const outRewritten = new Set<string>();
+	const outStaged = new Set<string>();
+	const outConflictSides = new Map<string, 2 | 3>();
 	let scopeGuessed = false;
 	const cdTargets: string[] = [];
 	const seenCdTargets = new Set<string>();
@@ -2240,9 +2273,18 @@ export function scanShellWriteScopes(
 		dirStack.length = 0;
 		chainMove = false;
 	};
-	const add = (token: ShellOperand) => {
+	const add = (token: ShellOperand, restored = false) => {
 		const abs = resolveCandidate(token, effectiveCwd);
-		if (abs) out.add(abs);
+		if (!abs) return;
+		// #5896 round 2: a later segment's write under an operand an earlier
+		// restore covered re-authored the bytes — the agent's edit is the last
+		// writer. The restore's OWN operand joins both lists without counting
+		// (its `add` runs before the operand enters `outRestored`, and a
+		// `restored` add is a restore re-restoring, never an agent edit).
+		if (!restored)
+			for (const scope of outRestored)
+				if (isWithinForm(abs, scope)) outRewritten.add(abs);
+		out.add(abs);
 	};
 	const addWrites = (writes: ShellWrites) => {
 		for (const file of writes.files) add(file);
@@ -2433,9 +2475,11 @@ export function scanShellWriteScopes(
 							? args.slice(1).filter((a) => !a.text.startsWith("-"))
 							: []; // `git checkout` without `--` is ambiguous (ref vs path)
 				// #5896: a ref operand before `--` means the content came from that
-				// ref, not from the agent. A value-taking option (-b, -B) consumes
+				// ref, not from the agent. `--ours`/`--theirs` name the merge side
+				// it came from instead. A value-taking option (-b, -B) consumes
 				// the word after it, so its value is not a ref.
 				let refBeforeDashDash = false;
+				let conflictSide: 2 | 3 | undefined;
 				if (sub === "checkout" && dashDash >= 2)
 					for (let i = 1; i < dashDash; i += 1) {
 						const text = args[i]?.text ?? "";
@@ -2443,16 +2487,57 @@ export function scanShellWriteScopes(
 							i += 1;
 							continue;
 						}
-						if (!text.startsWith("-")) {
+						if (text === "--ours") conflictSide = 2;
+						else if (text === "--theirs") conflictSide = 3;
+						else if (!text.startsWith("-")) {
 							refBeforeDashDash = true;
 							break;
 						}
 					}
+				const restored = refBeforeDashDash || conflictSide !== undefined;
 				for (const a of fileArgs) {
-					add(a);
-					if (refBeforeDashDash) {
-						const abs = resolveCandidate(a, effectiveCwd);
+					add(a, restored);
+					if (restored) {
+						// The operand itself, with no source-file test: a directory
+						// or `.` operand names every file the restore materialized
+						// (#5896 round 2, R1). The recovery matches its entries by
+						// containment.
+						const abs = operandPath(a, effectiveCwd);
 						if (abs) outRestored.add(abs);
+					}
+				}
+				if (conflictSide !== undefined)
+					for (const a of fileArgs) {
+						const abs = operandPath(a, effectiveCwd);
+						if (abs) outConflictSides.set(abs, conflictSide);
+					}
+			} else if (sub === "add" || sub === "stage") {
+				// #5896 round 2 (R3): a file THIS command stages is the command's own
+				// staging, never an integration's — the one discriminator final
+				// status cannot give (a merged file and a mid-call agent edit staged
+				// on top of it are both clean index-only). Only a FILE operand
+				// attributes: a scope operand (`-A`, a directory) stages whatever
+				// the index holds and attributes nothing per file. The command has
+				// already run, so existence is knowable here.
+				for (let i = 1; i < args.length; i += 1) {
+					const token = args[i];
+					if (!token || token.text.startsWith("-")) continue;
+					const abs = operandPath(token, effectiveCwd);
+					if (!abs) continue;
+					try {
+						if (nodeFs.statSync(abs).isFile()) {
+							outStaged.add(abs);
+							// A staging under a restored operand also re-authors the
+							// index: the agent chose what the file now holds, so the
+							// edit the scan may not have seen (a script's write) is
+							// credited rather than silently skipped (#5896 round 2).
+							// A no-op `git add` after a restore is rare — the restore
+							// already stages — and in-doubt credits the agent.
+							for (const scope of outRestored)
+								if (isWithinForm(abs, scope)) outRewritten.add(abs);
+						}
+					} catch {
+						// Not a file this command staged by name; nothing to record.
 					}
 				}
 			} else if (sub === "mv") {
@@ -2520,6 +2605,12 @@ export function scanShellWriteScopes(
 		scopeGuessed,
 		cdTargets,
 		vcsRestored: Array.from(outRestored),
+		vcsRestoredRewritten: Array.from(outRewritten),
+		commandStaged: Array.from(outStaged),
+		conflictSides: Object.fromEntries(outConflictSides) as Record<
+			string,
+			2 | 3
+		>,
 	};
 }
 
