@@ -404,13 +404,11 @@ describe("per-runner failure matrix: no primary runner's failure renders clean (
 				undefined,
 				{ dedupeCoverageNotice: false },
 			);
-			if (
-				!(
-					result.verdict.checked &&
-					result.verdict.tier === "primary" &&
-					result.verdict.runnerIds.includes(row.runnerId)
-				)
-			)
+			if (!(
+				result.verdict.checked &&
+				result.verdict.tier === "primary" &&
+				result.verdict.runnerIds.includes(row.runnerId)
+			))
 				wrong.push(`${row.kind}/${row.runnerId}/lsp=${row.lspEnabled}`);
 		}
 		expect(wrong).toEqual([]);

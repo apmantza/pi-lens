@@ -1441,12 +1441,10 @@ export function auditOwnerKeys(
 				);
 			continue;
 		}
-		if (
-			!(
-				typeof exception === "string" &&
-				exception.trim().length >= MIN_SEAM_EXCEPTION
-			)
-		)
+		if (!(
+			typeof exception === "string" &&
+			exception.trim().length >= MIN_SEAM_EXCEPTION
+		))
 			problems.push(
 				`${where} is session-owned: move it onto a scope cell (scopeCell, clients/session-scope.ts) or state sessionSeamException (${MIN_SEAM_EXCEPTION}+ chars) naming why a scope cannot hold it`,
 			);

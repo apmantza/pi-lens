@@ -68,12 +68,6 @@ import { SecurityScanClient } from "./security-scan-client.js";
 
 // --- Types ---
 
-/** A single opengrep finding location (semgrep-compatible JSON schema). */
-export interface OpengrepPosition {
-	line: number;
-	col: number;
-}
-
 /**
  * Subset of fields opengrep emits per finding in its `--json` report. Schema
  * is semgrep-compatible (opengrep is a semgrep fork) — verified against the
