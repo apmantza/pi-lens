@@ -49,6 +49,9 @@ import * as os from "node:os";
 import {
 	BASELINE_COLUMNS,
 	classifyGlobalConfigLocation,
+	classifyLanguagesConfig,
+	rowProjectDir,
+	classifyToolSchemaItems,
 	classifyRowOutcome,
 	classifySelftestOutput,
 	classifyRunFailure,
@@ -83,6 +86,9 @@ import {
 	shipVerdict,
 	verdictExitCode,
 	GLOBAL_CONFIG_LOCATION_SERVER,
+	LANGUAGES_ROW_FILE,
+	LANGUAGES_ROW_LANGUAGE,
+	LANGUAGES_ROW_SERVER,
 	CODEMODE_NESTED_ROW_ID,
 	CODEMODE_POLL_SCRIPT,
 	buildCodemodeScenario,
@@ -95,6 +101,8 @@ import {
 	summarizeToolEnds,
 } from "../../scripts/release-qa.mjs";
 import { effectiveConfig } from "../../clients/effective-config.js";
+import { schemaWithCwd } from "../../mcp/input-schema.js";
+import { createLspNavigationTool } from "../../tools/lsp-navigation.js";
 import { withGlobalConfig } from "../support/global-config.js";
 import { renderToolText } from "../../tools/render-compact.js";
 import {
@@ -1748,6 +1756,317 @@ describe("release-QA global-config-location witnesses application (#3446 F1)", (
 		expect(
 			classifyGlobalConfigLocation("Config: 1 file(s) contributing", "/x.json"),
 		).toMatchObject({ status: "fail" });
+	});
+});
+
+/**
+ * The three 4.6.0 rows (#5915) judge answers the production code produced.
+ * Each case below feeds the classifier the real resolver or the real tool
+ * schema, so a mutation of that production code (not of the classifier) reds
+ * the row's own test. The recurrence they guard is a user-facing change that
+ * no row witnessed: `languages` (#195) and the array-valued item `type` that Copilot's Gemini endpoint
+ * rejects (#5873).
+ */
+describe("release-QA languages-config-applied witnesses a first-line placement (#5915, #195)", () => {
+	afterEach(async () => {
+		await cleanupTestEnvironmentsDrained("pi-lens-rqa-languages-");
+	});
+
+	const SCRIPT = "#!/usr/bin/env python3\nprint('release-qa')\n";
+
+	/** The row's input: `pilens_effective_config` for `bin/deploy`, rendered. */
+	async function answerFor(
+		projectConfig: unknown,
+		script = SCRIPT,
+		scriptPath = LANGUAGES_ROW_FILE,
+	) {
+		const root = setupTestEnvironment("pi-lens-rqa-languages-").tmpDir;
+		const projectDir = path.join(root, "project");
+		fs.mkdirSync(path.join(projectDir, "bin"), { recursive: true });
+		fs.writeFileSync(path.join(projectDir, scriptPath), script);
+		const projectConfigPath = path.join(projectDir, ".pi-lens.json");
+		fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig)}\n`);
+		const view = await effectiveConfig({
+			cwd: projectDir,
+			file: scriptPath,
+			homeDir: path.join(root, "home"),
+		});
+		const { content } = renderToolText("Config: …", view);
+		return { text: content[0].text, projectConfigPath, view };
+	}
+
+	const entry = {
+		languages: {
+			[LANGUAGES_ROW_LANGUAGE]: { lsp: { server: LANGUAGES_ROW_SERVER } },
+		},
+	};
+
+	it("passes when the first line places the file and the entry's server is selected", async () => {
+		const { text, projectConfigPath, view } = await answerFor(entry);
+		// The premise the row's wording rests on: the extension-based answer is
+		// absent for the script, so `file.language` cannot be the criterion.
+		expect((view.file as { language?: string }).language).toBeUndefined();
+		const judged = classifyLanguagesConfig(text, projectConfigPath);
+		expect(judged).toMatchObject({ status: "pass" });
+		expect(judged.shows).toContain("source shebang");
+	});
+
+	it("fails when the project has no languages entry", async () => {
+		const { text, projectConfigPath } = await answerFor({
+			lsp: { enabled: true },
+		});
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when the script has no first line that places it", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			entry,
+			"just some notes\n",
+		);
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when a `files` pattern, not the first line, places the file", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			{
+				languages: {
+					[LANGUAGES_ROW_LANGUAGE]: {
+						files: [LANGUAGES_ROW_FILE],
+						lsp: { server: LANGUAGES_ROW_SERVER },
+					},
+				},
+			},
+			"just some notes\n",
+		);
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails when the file name, not the first line, places it", async () => {
+		const { text, projectConfigPath } = await answerFor(
+			entry,
+			SCRIPT,
+			"bin/deploy.py",
+		);
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails an answer that names a different server than the fixture", async () => {
+		const { text, projectConfigPath } = await answerFor({
+			languages: {
+				[LANGUAGES_ROW_LANGUAGE]: { lsp: { server: "python-jedi" } },
+			},
+		});
+		expect(classifyLanguagesConfig(text, projectConfigPath).status).toBe(
+			"fail",
+		);
+	});
+
+	it("fails an answer with no structured view", () => {
+		expect(
+			classifyLanguagesConfig("Config: 1 file(s)", "/x.json"),
+		).toMatchObject({ status: "fail" });
+	});
+});
+
+describe("release-QA row projects keep the server's path spelling (#5917 review)", () => {
+	afterEach(async () => {
+		await cleanupTestEnvironmentsDrained("pi-lens-rqa-symlink-");
+	});
+
+	// Recurrence: a symlinked scratch root (a `--scratch-root` link, macOS `/var`)
+	// gave the row a config path the server, which resolves from the real path,
+	// never reports, so `classifyLanguagesConfig` failed a correct configuration.
+	it("resolves a symlinked scratch root, and the server's answer then matches", async () => {
+		const root = setupTestEnvironment("pi-lens-rqa-symlink-").tmpDir;
+		const real = path.join(root, "real");
+		const link = path.join(root, "link");
+		fs.mkdirSync(real);
+		fs.symlinkSync(real, link, "dir");
+		const projectDir = rowProjectDir(link, "languages-config-applied");
+		expect(projectDir).toBe(
+			path.join(fs.realpathSync(real), "languages-config-applied-project"),
+		);
+		fs.mkdirSync(path.join(projectDir, "bin"));
+		fs.writeFileSync(
+			path.join(projectDir, LANGUAGES_ROW_FILE),
+			"#!/usr/bin/env python3\n",
+		);
+		const projectConfigPath = path.join(projectDir, ".pi-lens.json");
+		fs.writeFileSync(
+			projectConfigPath,
+			JSON.stringify({
+				languages: {
+					[LANGUAGES_ROW_LANGUAGE]: { lsp: { server: LANGUAGES_ROW_SERVER } },
+				},
+			}),
+		);
+		// The server is started in the symlink's target and reports real paths.
+		const view = await effectiveConfig({
+			cwd: fs.realpathSync(projectDir),
+			file: LANGUAGES_ROW_FILE,
+			homeDir: path.join(root, "home"),
+		});
+		const { content } = renderToolText("Config: …", view);
+		expect(
+			classifyLanguagesConfig(content[0].text, projectConfigPath),
+		).toMatchObject({ status: "pass" });
+	});
+
+	it("leaves a scratch root without a symlink unchanged", () => {
+		const root = fs.realpathSync(
+			setupTestEnvironment("pi-lens-rqa-symlink-").tmpDir,
+		);
+		expect(rowProjectDir(root, "x")).toBe(path.join(root, "x-project"));
+	});
+});
+
+describe("release-QA tool-schema-no-array-type reads the advertised schemas (#5915, #5873)", () => {
+	/** What `tools/list` advertises for the tool: the production projection. */
+	function advertised(): { tools: any[] } {
+		return {
+			tools: [
+				{
+					name: "pilens_lsp_navigation",
+					inputSchema: schemaWithCwd(
+						createLspNavigationTool(() => undefined).parameters,
+					),
+				},
+			],
+		};
+	}
+	const deepCopy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+	it("passes the schema the production tool declares", () => {
+		const judged = classifyToolSchemaItems(advertised());
+		expect(judged).toMatchObject({ status: "pass" });
+		expect(judged.shows).toContain("commandArguments.items = {}");
+	});
+
+	it("fails the array-valued item type #5873 removed", () => {
+		const list = deepCopy(advertised());
+		list.tools[0].inputSchema.properties.commandArguments.items = {
+			type: ["string", "number", "boolean", "object", "array", "null"],
+		};
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails an array-valued type nested below another tool's items", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					rows: {
+						type: "array",
+						items: {
+							type: "object",
+							properties: { cell: { type: ["string", "null"] } },
+						},
+					},
+				},
+			},
+		});
+		const judged = classifyToolSchemaItems(list);
+		expect(judged.status).toBe("fail");
+		expect(judged.shows).toContain("pilens_other.properties.rows.items");
+	});
+
+	it("passes an array-valued type that is not under items, and a property named items", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					items: { type: ["string", "null"] },
+					nullable: { type: ["string", "null"] },
+				},
+			},
+		});
+		expect(classifyToolSchemaItems(list).status).toBe("pass");
+	});
+
+	it("fails, not vacuously passes, when commandArguments is gone", () => {
+		const list = deepCopy(advertised());
+		delete list.tools[0].inputSchema.properties.commandArguments;
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails when commandArguments is no longer an array schema", () => {
+		const list = deepCopy(advertised());
+		list.tools[0].inputSchema.properties.commandArguments.type = "object";
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails when commandArguments has no object items schema", () => {
+		const list = deepCopy(advertised());
+		delete list.tools[0].inputSchema.properties.commandArguments.items;
+		expect(classifyToolSchemaItems(list).status).toBe("fail");
+	});
+
+	it("fails an empty or absent tool list", () => {
+		expect(classifyToolSchemaItems({ tools: [] }).status).toBe("fail");
+		expect(classifyToolSchemaItems(undefined).status).toBe("fail");
+	});
+
+	// The walk descends into `prefixItems` as an item position (#5873): a tuple
+	// schema's array-valued `type` is refused like an `items` one. Removing the
+	// `prefixItems` descent passes this case, so the rule has a red of its own.
+	it("fails an array-valued type under a tuple schema's prefixItems", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					pair: {
+						type: "array",
+						prefixItems: [{ type: "string" }, { type: ["string", "null"] }],
+					},
+				},
+			},
+		});
+		const judged = classifyToolSchemaItems(list);
+		expect(judged.status).toBe("fail");
+		expect(judged.shows).toContain(
+			"pilens_other.properties.pair.prefixItems[1].type",
+		);
+	});
+
+	// `enum`, `const`, `default` and `examples` hold data, not schemas: an object
+	// there that carries an array-valued `type` is an example value, not a
+	// schema, and is not refused even below `items` (#5873). Dropping the skip
+	// reds this case, because the walk then reads the data as schemas.
+	it("passes array-valued data under items enum, const, default and examples", () => {
+		const list = deepCopy(advertised());
+		list.tools.push({
+			name: "pilens_other",
+			inputSchema: {
+				type: "object",
+				properties: {
+					rows: {
+						type: "array",
+						items: {
+							type: "object",
+							enum: [{ type: ["string", "null"] }],
+							const: { type: ["string", "null"] },
+							default: { type: ["string", "null"] },
+							examples: [{ type: ["string", "null"] }],
+						},
+					},
+				},
+			},
+		});
+		expect(classifyToolSchemaItems(list).status).toBe("pass");
 	});
 });
 

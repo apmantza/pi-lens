@@ -330,7 +330,9 @@ export interface InlineBlockerRecord {
 	/**
 	 * #3248: the last turn-end disposition-policy verdict for this record —
 	 * `true` when EVERY blocker it carries was suppressed. Set only by
-	 * `applyInlineBlockerPolicyVerdicts`, read only by the two commit-gate
+	 * `applyInlineBlockerPolicyVerdicts`, and by `recordInlineBlockers` for a
+	 * record whose every row is a carried warning that policy suppressed (G2,
+	 * PR #5909 verify); read only by the two commit-gate
 	 * derivations (`updateGitGuardStatus`'s latch and `syncGitGuardRecord`'s
 	 * persisted record), so the gate agrees with the banner the agent was
 	 * shown instead of blocking a commit on findings pi-lens no longer prints.
@@ -982,7 +984,9 @@ export class RuntimeCoordinator {
 	 * survivors came back because the file's bytes moved under a content-bound
 	 * anchor, is cleared by the same call that sets its sibling. A fresh
 	 * dispatch replaces the record wholesale (`recordInlineBlockers`), so a NEW
-	 * blocker is never born pre-suppressed (#1198 ordering).
+	 * blocker is never born pre-suppressed (#1198 ordering): a record born
+	 * suppressed holds only carried rows the same policy suppressed (G2, PR
+	 * #5909 verify).
 	 *
 	 * #4921: `of` names the turn session whose pass this is; it rewrites only
 	 * that session's records, the ones its pass judged. Omitted: every record.
@@ -1980,6 +1984,12 @@ export class RuntimeCoordinator {
 		recordedAtMs = Date.now(),
 		/** #4921: the turn session of the write (`ToolResultDeps.sessionId`). */
 		sessionId?: string,
+		/**
+		 * G2 (PR #5909 verify): the pipeline found every row a carried warning
+		 * the turn-end disposition policy suppresses, so the record is born with
+		 * that verdict (`policySuppressed`). No new blocker is among such rows.
+		 */
+		policySuppressed?: true,
 	): number | undefined {
 		const writeOrder = writeOrderToken(orderTurn, writeIndex);
 		if (
@@ -2003,6 +2013,7 @@ export class RuntimeCoordinator {
 			diagnostics,
 			recordedAtMs,
 			stale: false,
+			...(policySuppressed === true && { policySuppressed: true }),
 			...(contentBaseline
 				? {
 						recordedSize: contentBaseline.size,

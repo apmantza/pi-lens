@@ -55,7 +55,7 @@ function formatDiagnostic(d: Diagnostic, renderedFor?: RenderedFor): string {
 
 /**
  * #3218: why a delta-promoted unused finding blocks. The promotion seam
- * (`promoteDeltaUnusedToBlockers`) stamps this on the promoted diagnostic as
+ * (`promoteDeltaFindingsToBlockers`) stamps this on the promoted diagnostic as
  * `Diagnostic.promotionNote`; the STOP renderers collect it through
  * {@link formatPromotionNotes}.
  *
@@ -66,6 +66,25 @@ function formatDiagnostic(d: Diagnostic, renderedFor?: RenderedFor): string {
  */
 export const DELTA_UNUSED_PROMOTION_NOTE =
 	"new in this edit → blocks in delta mode; pre-existing unused declarations only advise.";
+
+/**
+ * Why a warning blocks under `--lens-warnings-as-errors`
+ * (`warningsAsErrors.enabled`): the same promotion seam raised it because it
+ * sits on a line this write changed. Stamped and stripped like
+ * {@link DELTA_UNUSED_PROMOTION_NOTE}.
+ */
+export const WARNINGS_AS_ERRORS_PROMOTION_NOTE =
+	"warning on a line this edit changed → blocks under --lens-warnings-as-errors; warnings elsewhere only advise.";
+
+/**
+ * Every reason the promotion seam can stamp. The demotion path drops each one
+ * from a demoted body, so a new reason joins this list or a demoted record
+ * keeps claiming it blocks.
+ */
+export const PROMOTION_NOTES: readonly string[] = [
+	DELTA_UNUSED_PROMOTION_NOTE,
+	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+];
 
 /**
  * #3218: the one-line rationale beneath a STOP block when the delta-mode

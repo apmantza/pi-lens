@@ -4348,7 +4348,7 @@ export const FSharpServer: LSPServerInfo = {
 		// is on PATH. dotnetToolCandidates covers the install target so the retry
 		// resolves it.
 		const candidates = dotnetToolCandidates("fsautocomplete");
-		return resolveAndLaunch(
+		const launched = await resolveAndLaunch(
 			{
 				candidates,
 				args: [],
@@ -4361,6 +4361,15 @@ export const FSharpServer: LSPServerInfo = {
 			},
 			options?.allowInstall,
 		);
+		// #5904: fsautocomplete loads no project without `AutomaticWorkspaceInit`,
+		// so a compilable project's `.fs` files type-check nowhere and the tool-smoke
+		// fsharp row collects 0 diagnostics at every budget (the option is the
+		// binding constraint, not the wait). Merged with the operator's
+		// `serverOverrides.fsharp.initializationOptions` in `client-registry.ts`,
+		// where an operator entry still wins.
+		return launched
+			? { ...launched, initialization: { AutomaticWorkspaceInit: true } }
+			: undefined;
 	},
 };
 

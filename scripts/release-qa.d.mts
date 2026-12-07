@@ -281,6 +281,26 @@ export function classifyGlobalConfigLocation(
 	agentConfigPath: string,
 ): { status: "pass" | "fail"; shows: string };
 
+/** What the languages-config-applied row configures and queries. */
+export const LANGUAGES_ROW_LANGUAGE: string;
+export const LANGUAGES_ROW_FILE: string;
+export const LANGUAGES_ROW_SERVER: string;
+
+/** The languages-config-applied row's verdict from a `pilens_effective_config` answer. */
+export function classifyLanguagesConfig(
+	text: string,
+	projectConfigPath: string,
+): { status: "pass" | "fail"; shows: string };
+
+/** A row-private project directory under the scratch root, in its real spelling. */
+export function rowProjectDir(scratchRoot: string, name: string): string;
+
+/** The tool-schema-no-array-type row's verdict from the raw `tools/list` result. */
+export function classifyToolSchemaItems(listResult: unknown): {
+	status: "pass" | "fail";
+	shows: string;
+};
+
 /** The install-selftest row's verdict from the packaged selftest's exit + stdout. */
 export function classifySelftestOutput(
 	code: number,
