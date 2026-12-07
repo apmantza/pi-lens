@@ -292,11 +292,8 @@ export function classifyLanguagesConfig(
 	projectConfigPath: string,
 ): { status: "pass" | "fail"; shows: string };
 
-/** The autofix-packagewide-gate row's verdict from a `pilens_effective_config` answer. */
-export function classifyAutofixPackageWide(
-	text: string,
-	projectConfigPath: string,
-): { status: "pass" | "fail"; shows: string };
+/** A row-private project directory under the scratch root, in its real spelling. */
+export function rowProjectDir(scratchRoot: string, name: string): string;
 
 /** The tool-schema-no-array-type row's verdict from the raw `tools/list` result. */
 export function classifyToolSchemaItems(listResult: unknown): {

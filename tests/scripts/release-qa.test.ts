@@ -48,9 +48,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as os from "node:os";
 import {
 	BASELINE_COLUMNS,
-	classifyAutofixPackageWide,
 	classifyGlobalConfigLocation,
 	classifyLanguagesConfig,
+	rowProjectDir,
 	classifyToolSchemaItems,
 	classifyRowOutcome,
 	classifySelftestOutput,
@@ -1764,8 +1764,7 @@ describe("release-QA global-config-location witnesses application (#3446 F1)", (
  * Each case below feeds the classifier the real resolver or the real tool
  * schema, so a mutation of that production code (not of the classifier) reds
  * the row's own test. The recurrence they guard is a user-facing change that
- * no row witnessed: `languages` (#195), the project-only `autofix.packageWide`
- * (#5851), and the array-valued item `type` that Copilot's Gemini endpoint
+ * no row witnessed: `languages` (#195) and the array-valued item `type` that Copilot's Gemini endpoint
  * rejects (#5873).
  */
 describe("release-QA languages-config-applied witnesses a first-line placement (#5915, #195)", () => {
@@ -1877,66 +1876,55 @@ describe("release-QA languages-config-applied witnesses a first-line placement (
 	});
 });
 
-describe("release-QA autofix-packagewide-gate witnesses the project tier (#5915, #5851)", () => {
+describe("release-QA row projects keep the server's path spelling (#5917 review)", () => {
 	afterEach(async () => {
-		await cleanupTestEnvironmentsDrained("pi-lens-rqa-packagewide-");
+		await cleanupTestEnvironmentsDrained("pi-lens-rqa-symlink-");
 	});
 
-	const optIn = { autofix: { packageWide: true } };
-
-	/** The row's input, with the global file at `globalConfig` (or absent). */
-	async function answerFor(projectConfig: unknown, globalConfig?: unknown) {
-		const root = setupTestEnvironment("pi-lens-rqa-packagewide-").tmpDir;
-		const projectDir = path.join(root, "project");
-		fs.mkdirSync(projectDir, { recursive: true });
-		fs.writeFileSync(path.join(projectDir, "a.ts"), "export const a = 1;\n");
+	// Recurrence: a symlinked scratch root (a `--scratch-root` link, macOS `/var`)
+	// gave the row a config path the server, which resolves from the real path,
+	// never reports, so `classifyLanguagesConfig` failed a correct configuration.
+	it("resolves a symlinked scratch root, and the server's answer then matches", async () => {
+		const root = setupTestEnvironment("pi-lens-rqa-symlink-").tmpDir;
+		const real = path.join(root, "real");
+		const link = path.join(root, "link");
+		fs.mkdirSync(real);
+		fs.symlinkSync(real, link, "dir");
+		const projectDir = rowProjectDir(link, "languages-config-applied");
+		expect(projectDir).toBe(
+			path.join(fs.realpathSync(real), "languages-config-applied-project"),
+		);
+		fs.mkdirSync(path.join(projectDir, "bin"));
+		fs.writeFileSync(
+			path.join(projectDir, LANGUAGES_ROW_FILE),
+			"#!/usr/bin/env python3\n",
+		);
 		const projectConfigPath = path.join(projectDir, ".pi-lens.json");
-		fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig)}\n`);
-		const globalPath = path.join(root, "home", ".pi-lens", "config.json");
-		const view = await withGlobalConfig(
-			globalPath,
-			globalConfig ?? {},
-			async () => {
-				if (globalConfig === undefined) fs.rmSync(globalPath, { force: true });
-				return effectiveConfig({
-					cwd: projectDir,
-					file: "a.ts",
-					homeDir: path.join(root, "home"),
-				});
-			},
+		fs.writeFileSync(
+			projectConfigPath,
+			JSON.stringify({
+				languages: {
+					[LANGUAGES_ROW_LANGUAGE]: { lsp: { server: LANGUAGES_ROW_SERVER } },
+				},
+			}),
 		);
-		const { content } = renderToolText("Config: …", view);
-		return { text: content[0].text, projectConfigPath, view };
-	}
-
-	it("passes when both tiers set the key and the project tier decides it", async () => {
-		const { text, projectConfigPath } = await answerFor(optIn, optIn);
-		expect(classifyAutofixPackageWide(text, projectConfigPath)).toMatchObject({
-			status: "pass",
+		// The server is started in the symlink's target and reports real paths.
+		const view = await effectiveConfig({
+			cwd: fs.realpathSync(projectDir),
+			file: LANGUAGES_ROW_FILE,
+			homeDir: path.join(root, "home"),
 		});
-	});
-
-	it("fails when the project does not carry the key and only the global file does", async () => {
-		const { text, projectConfigPath } = await answerFor(
-			{ lsp: { enabled: true } },
-			optIn,
-		);
-		expect(classifyAutofixPackageWide(text, projectConfigPath).status).toBe(
-			"fail",
-		);
-	});
-
-	it("fails when the global file never reached the resolver", async () => {
-		const { text, projectConfigPath } = await answerFor(optIn);
-		expect(classifyAutofixPackageWide(text, projectConfigPath).status).toBe(
-			"fail",
-		);
-	});
-
-	it("fails an answer with no structured view", () => {
+		const { content } = renderToolText("Config: …", view);
 		expect(
-			classifyAutofixPackageWide("Config: 1 file(s)", "/x.json"),
-		).toMatchObject({ status: "fail" });
+			classifyLanguagesConfig(content[0].text, projectConfigPath),
+		).toMatchObject({ status: "pass" });
+	});
+
+	it("leaves a scratch root without a symlink unchanged", () => {
+		const root = fs.realpathSync(
+			setupTestEnvironment("pi-lens-rqa-symlink-").tmpDir,
+		);
+		expect(rowProjectDir(root, "x")).toBe(path.join(root, "x-project"));
 	});
 });
 

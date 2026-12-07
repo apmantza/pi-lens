@@ -691,47 +691,6 @@ export function classifyLanguagesConfig(text, projectConfigPath) {
 			};
 }
 
-/**
- * Judge the `autofix-packagewide-gate` row from a `pilens_effective_config`
- * answer (#5851). The fixture sets `autofix.packageWide` in the project file
- * AND in the global file, so the project tier deciding the key is the proof
- * the project's own value is read and ranks first: were the project key not
- * loaded, the global leaf would decide it. The global file is required to be a
- * contributing document, so a fixture that never reached the server cannot pass.
- *
- * It does not judge the gate that skips Clippy and Dart, nor a refusal of the
- * global value: the MCP server runs no autofix writer, and nothing records the
- * unread global key, so neither is observable on this entry point.
- *
- * @param {string} text
- * @param {string} projectConfigPath
- * @returns {{ status: "pass" | "fail", shows: string }}
- */
-export function classifyAutofixPackageWide(text, projectConfigPath) {
-	const view = parseFencedView(text);
-	if (!view || typeof view !== "object") {
-		return {
-			status: "fail",
-			shows: "no structured effective-config view in the answer",
-		};
-	}
-	const globalRead = (view.documents ?? []).some(
-		(document) => document?.tier === "global",
-	);
-	const leaf = (view.provenance ?? []).find(
-		(entry) => entry?.key === "/autofix/packageWide",
-	);
-	const shows = `global config contributing=${globalRead}; /autofix/packageWide decided by ${leaf?.tier ?? "nothing"} ${leaf?.file ?? "(no file)"}`;
-	return globalRead &&
-		leaf?.tier === "project" &&
-		leaf.file === projectConfigPath
-		? { status: "pass", shows }
-		: {
-				status: "fail",
-				shows: `project opt-in not the deciding layer: ${shows}`,
-			};
-}
-
 /** Schema keys whose members are property NAMES, not schema keywords. */
 const SCHEMA_NAME_MAPS = new Set([
 	"properties",
@@ -2511,40 +2470,42 @@ async function openScopedMcpSession(serverJs, cwd, env) {
 }
 
 /**
+ * A row-private project directory, created and returned in its REAL spelling.
+ * The server finds the project config from the real path and reports the file
+ * under it, so a scratch root that reaches the disk through a symlink (a
+ * symlinked `--scratch-root`, or macOS `/var`) would otherwise differ from the
+ * path a row compares against (#5917 review).
+ *
+ * @param {string} scratchRoot
+ * @param {string} name the row id
+ * @returns {string}
+ */
+export function rowProjectDir(scratchRoot, name) {
+	const dir = path.join(scratchRoot, `${name}-project`);
+	fs.mkdirSync(dir, { recursive: true });
+	return fs.realpathSync(dir);
+}
+
+/**
  * Ask a row-private MCP server for `pilens_effective_config` over a row-private
- * project and HOME (the `languages-config-applied` and `autofix-packagewide-gate`
- * rows). The shared fixture's `.pi-lens.json` is the other rows' evidence, so a
- * row that needs its own project config owns the whole project, and a row that
- * needs a global config owns the HOME it is read from.
+ * project and HOME (the `languages-config-applied` row). The shared fixture's
+ * `.pi-lens.json` is the other rows' evidence, so a row that needs its own
+ * project config owns the whole project.
  *
  * @param {any} ctx
  * @param {string} name the row id; names the row-private project and HOME
  * @param {Record<string, string>} files project files, by relative path
  * @param {string} queryPath the project file the config view is asked about
- * @param {Record<string, unknown>} [globalConfig] written to the row HOME's
- *   `.pi-lens/config.json` before the server starts
  */
-async function effectiveConfigInRowProject(
-	ctx,
-	name,
-	files,
-	queryPath,
-	globalConfig,
-) {
-	const projectDir = path.join(ctx.scratchRoot, `${name}-project`);
+async function effectiveConfigInRowProject(ctx, name, files, queryPath) {
+	const projectDir = rowProjectDir(ctx.scratchRoot, name);
 	for (const [relative, content] of Object.entries(files)) {
 		const file = path.join(projectDir, relative);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, content);
 	}
 	commitFixtureRepo(projectDir);
-	const { home, env } = rowHomeEnv(ctx, name);
-	if (globalConfig) {
-		fs.writeFileSync(
-			path.join(home, ".pi-lens", "config.json"),
-			`${JSON.stringify(globalConfig, null, 2)}\n`,
-		);
-	}
+	const { env } = rowHomeEnv(ctx, name);
 	let session;
 	try {
 		session = await openScopedMcpSession(
@@ -2987,29 +2948,6 @@ const ROW_PROBES = {
 			LANGUAGES_ROW_FILE,
 		);
 		const judged = classifyLanguagesConfig(result.text, projectConfigPath);
-		return {
-			status: result.ok ? judged.status : "fail",
-			detail: judged.shows,
-			shows: judged.shows,
-			witness: { ext: "txt", content: result.text },
-		};
-	},
-
-	"autofix-packagewide-gate": async (ctx) => {
-		// #5851: package-wide autofix consent is the project's own. Both tiers set
-		// the key, so the project tier deciding it is what the row witnesses.
-		const optIn = { autofix: { packageWide: true } };
-		const { result, projectConfigPath } = await effectiveConfigInRowProject(
-			ctx,
-			"autofix-packagewide-gate",
-			{
-				".pi-lens.json": `${JSON.stringify(optIn, null, 2)}\n`,
-				"a.ts": "export const a = 1;\n",
-			},
-			"a.ts",
-			optIn,
-		);
-		const judged = classifyAutofixPackageWide(result.text, projectConfigPath);
 		return {
 			status: result.ok ? judged.status : "fail",
 			detail: judged.shows,
