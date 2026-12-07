@@ -145,6 +145,11 @@ export interface PiLensGlobalConfig {
 	delta?: PiLensToggleConfig;
 	/** Whether the experimental commit/push blocker runs (`--lens-guard`). */
 	guard?: PiLensToggleConfig;
+	/**
+	 * Whether a warning on a line the write changed blocks like an error
+	 * (`--lens-warnings-as-errors`; opt-in, user level only).
+	 */
+	warningsAsErrors?: PiLensToggleConfig;
 	/** Whether the Opengrep auxiliary LSP attaches (`--no-opengrep`). */
 	opengrep?: PiLensToggleConfig;
 	/** Whether the ast-grep auxiliary LSP attaches (`--no-ast-grep`). */

@@ -135,6 +135,20 @@ is blocking when `semantic === "blocking"`, else it falls back to severity):
 - **Advisory** — informational (🟡 warnings, 📜 license notes, style/hygiene).
   Address when relevant; they do not gate completion.
 
+**Warnings as errors (`--lens-warnings-as-errors`).** When the user turns this
+on (`warningsAsErrors.enabled` in `~/.pi-lens/config.json`), a warning on a
+line your write changed is a 🔴 blocker, and the STOP block says why beneath its
+banner. Fix it before you consider the work complete; the commit guard gates on
+it like any other blocker. A warning an earlier write made a blocker keeps
+blocking while it is still reported, also after a later write changes other
+lines; the next write says it is still unfixed. A warning already present on a
+line you changed stays advisory, because the delta has seen it. On a file's
+first write there is no delta baseline yet, so a language server's warning on a
+changed line blocks even if it was there before; a linter's warning on a line
+whose text you left as it was stays advisory. Warnings on lines you did not
+change, warnings a deferred runner or the turn-end check reports, info and hint
+findings, and findings marked `false-positive` or `suppress` stay advisory.
+
 **Commit/push guard (`--lens-guard`).** When the `lens-guard` flag is on, pi-lens
 intercepts `git commit` / `git push` (`clients/git-guard.ts`) and **blocks** it while
 unresolved blockers exist, with:
@@ -347,6 +361,7 @@ behaves around you:
 | `format.mode` | `deferred` (default) vs `immediate` auto-format timing. |
 | `format.enabled` / `autofix.enabled` / `actionableWarnings.autoFix.enabled` | Disable specific mutation paths (per-project, closest-wins) without disabling diagnostics. |
 | `--lens-guard` | Enables the commit/push blocker (§4). |
+| `--lens-warnings-as-errors` | A warning on a line your write changed blocks like an error (§4). |
 
 Disabling context injection is the right move when you want pi-lens's LSP/format/tools
 but not the context cost — you then **pull** findings with `lens_diagnostics` instead
