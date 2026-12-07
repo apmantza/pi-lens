@@ -190,7 +190,7 @@ const EXPECTED_FILES = 80;
 // 128 -> 127 (#5410 F4): oxlint's `vp --version` probe moved onto the shared
 // resolver, so its spawn site and its wrapper row go.
 // 127 -> 126 (#5410 D9): the lazy installer's direct spawns went with the file.
-const EXPECTED_DIRECT_SITES = 125;
+const EXPECTED_DIRECT_SITES = 127;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -238,6 +238,8 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
+	"clients/opaque-mutation-scan.ts:readIndexStageHashes",
+	"clients/opaque-mutation-scan.ts:readWorktreeBlobHashes",
 	"clients/opengrep-client.ts:runScan",
 	"clients/pipeline.ts:tryEslintFix",
 	"clients/pipeline.ts:analysePipeline",
@@ -304,6 +306,14 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
 		"clients/metrics/complexity-baseline.ts#readAtDefaultBranch:166fb4b8~7330fe93",
 		"resolveDefaultBranch runs `git for-each-ref` with cwd = existingDir(path.dirname(realpathOrResolve(filePath))), the nearest existing directory of the file's own identity, so a file link answers its target's repository (#4966); it reads ref names only and resolves no project configuration from the dispatch cwd (#5087)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:ab43863c~ab43863c",
+		"readIndexStageHashes runs `git ls-files --stage` with cwd = recoverOpaqueChangesViaGit's own `root`, the worktree whose index holds the conflict-side stages it compares; it reads object ids and resolves no project configuration from the dispatch cwd (#5896)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:5a514e27~5a514e27",
+		"readWorktreeBlobHashes runs `git hash-object` with cwd = recoverOpaqueChangesViaGit's own `root`, so the object ids use that repository's own hash format; it reads file bytes and resolves no project configuration from the dispatch cwd (#5896)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#seedGitHeadAt:5ae73b47~5ae73b47",
@@ -642,6 +652,14 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
 		"clients/opaque-mutation-scan.ts#readGitHead:bc5a0a36~edb3d44f",
 		"cwd is readGitHead's own `root` parameter — `git rev-parse HEAD` names the commit of the worktree at that directory, which is the query's subject (#4493)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#readIndexStageHashes:2a7e3608~edb3d44f",
+		"cwd is readIndexStageHashes's own `root` parameter — `git ls-files --stage` lists the index of the worktree at that directory, which is the query's subject (#5896)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#readWorktreeBlobHashes:d1731118~edb3d44f",
+		"cwd is readWorktreeBlobHashes's own `root` parameter — `git hash-object` hashes the given files in the format of the repository at that directory, which is the query's subject (#5896)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#readGitStatusEntries:35a903e1~dbf27697",
