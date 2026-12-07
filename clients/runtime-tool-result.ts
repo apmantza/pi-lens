@@ -3531,10 +3531,11 @@ export async function handleToolResult(
 					normalizeMapKey(realpathOrResolve(restored)),
 				),
 			);
-			recognizedAuthored = recognizedAuthored.filter(
-				(file: string) =>
-					!restoredKeys.has(normalizeMapKey(realpathOrResolve(file))),
-			);
+			const stillAuthored: string[] = [];
+			for (const file of recognizedAuthored)
+				if (!restoredKeys.has(normalizeMapKey(realpathOrResolve(file))))
+					stillAuthored.push(file);
+			recognizedAuthored = stillAuthored;
 		}
 		const recognizedAuthoredSet = new Set(recognizedAuthored);
 		bashAuthorshipConfirmed = recognizedAuthored.length > 0;
