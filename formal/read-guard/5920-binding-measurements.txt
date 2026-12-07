@@ -1,0 +1,138 @@
+Command: java -Djava.io.tmpdir=<scratch> -XX:+UseParallelGC -cp <pinned tla2tools.jar> tlc2.TLC -workers 1 -metadir <scratch> -config <config> ReadBinding
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 16 and seed -8485244628912469144 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 3122049] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdc4ak9-86/.probe-home/tlc/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdc4ak9-86/.probe-home/tlc/BindingRecovery/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ReadBinding
+Starting... (2026-12-07 16:14:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-07 16:14:20.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 8.5E-18
+55 states generated, 52 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-07 16:14:20)
+
+ok   formal/read-guard/BindingRecovery.cfg: expected pass, got pass (0.571s, 52 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 78 and seed 2801689344535232919 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 3122083] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdc4ak9-86/.probe-home/tlc/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdc4ak9-86/.probe-home/tlc/BindingBeforeOwnRefresh/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ReadBinding
+Starting... (2026-12-07 16:14:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-07 16:14:20.
+Error: Invariant NoFalseBindingBlock is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ phase = "write"
+/\ writer = "none"
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 0
+/\ delivered = TRUE
+
+State 2: <Write line 14, col 10 to line 19, col 61 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ phase = "read"
+/\ writer = "own"
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 3: <Read line 20, col 9 to line 24, col 55 of module ReadBinding>
+/\ whole = FALSE
+/\ allowed = FALSE
+/\ phase = "check"
+/\ writer = "own"
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = FALSE
+
+State 4: <Check line 27, col 10 to line 31, col 75 of module ReadBinding>
+/\ whole = FALSE
+/\ allowed = FALSE
+/\ phase = "done"
+/\ writer = "own"
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = FALSE
+
+32 states generated, 29 distinct states found, 23 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 7 (minimum is 3, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-07 16:14:20)
+
+ok   formal/read-guard/BindingBeforeOwnRefresh.cfg: expected violated NoFalseBindingBlock, got violated NoFalseBindingBlock (0.568s, 29 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 70 and seed 6832904529700937348 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 3122117] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxdc4ak9-86/.probe-home/tlc/ReadBinding.tla
+Parsing file /home/akis/.plegma/work/sub-mxdc4ak9-86/.probe-home/tlc/BindingBeforeWholeFallback/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ReadBinding
+Starting... (2026-12-07 16:14:21)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-07 16:14:21.
+Error: Invariant NoFalseBindingBlock is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ phase = "write"
+/\ writer = "none"
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 0
+/\ delivered = TRUE
+
+State 2: <Write line 14, col 10 to line 19, col 61 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ phase = "read"
+/\ writer = "partial"
+/\ snapshot = 0
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 3: <Read line 20, col 9 to line 24, col 55 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ phase = "check"
+/\ writer = "partial"
+/\ snapshot = 1
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+State 4: <Check line 27, col 10 to line 31, col 75 of module ReadBinding>
+/\ whole = TRUE
+/\ allowed = FALSE
+/\ phase = "done"
+/\ writer = "partial"
+/\ snapshot = 1
+/\ binding = 0
+/\ disk = 1
+/\ delivered = TRUE
+
+47 states generated, 44 distinct states found, 23 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 2 (minimum is 1, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-07 16:14:21)
+
+ok   formal/read-guard/BindingBeforeWholeFallback.cfg: expected violated NoFalseBindingBlock, got violated NoFalseBindingBlock (0.561s, 44 distinct states)
+

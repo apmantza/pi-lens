@@ -2089,6 +2089,24 @@ export class ReadGuard {
 		// after an external delete can still find this entry's real key.
 		this.knownPathIndex.set(normalizeEphemeralMapKey(rawFilePath), filePath);
 		if (opts?.stampFileTime !== false) this.fileTime.read(filePath);
+		// #5920: an observed write replaces the disk bytes a bridge binding
+		// tracked. Partial/unknown bridge writes cannot vouch for other bytes.
+		// Refresh only that disk-derived check, never read coverage or
+		// line hashes. Retire older bindings so a failed capture cannot expose
+		// an older stale one. FileTime and authorship retain their own rules.
+		const boundReads = this.reads.get(filePath) ?? [];
+		const lastBoundRead = [...boundReads]
+			.reverse()
+			.find((read) => read.contentBinding !== undefined);
+		if (
+			lastBoundRead?.contentBinding &&
+			(opts?.stampFileTime !== false || opts.authorship === "whole-file")
+		) {
+			const { offset, limit } = lastBoundRead.contentBinding;
+			const binding = captureReadContentBinding(filePath, offset, limit);
+			for (const read of boundReads) delete read.contentBinding;
+			if (binding !== undefined) lastBoundRead.contentBinding = binding;
+		}
 		this.creditAuthorship(filePath, opts);
 		if (this.reads.has(filePath)) this.consumedReadFiles.add(filePath);
 		this.touchFile(filePath);
@@ -2613,9 +2631,15 @@ export class ReadGuard {
 		reads: ReadRecord[],
 		touchedLines?: [number, number],
 		editRanges?: [number, number][],
+		requireWholeFile = false,
 	): boolean {
 		let lines: string[];
 		try {
+			if (
+				requireWholeFile &&
+				fs.statSync(filePath).size > READ_BINDING_MAX_BYTES
+			)
+				return false;
 			lines = splitLines(fs.readFileSync(filePath, "utf-8"));
 		} catch {
 			return false;
@@ -2624,6 +2648,13 @@ export class ReadGuard {
 		const rangesToCheck = requestedEditRanges(touchedLines, editRanges);
 
 		if (!rangesToCheck) {
+			if (requireWholeFile) {
+				return reads.some(
+					(candidate) =>
+						candidate.provisional !== true &&
+						this.readRangeHashesStillMatch(candidate, lines, [1, lines.length]),
+				);
+			}
 			const lastRead = reads.at(-1);
 			return !!lastRead && this.readHashesStillMatch(lastRead, lines);
 		}
@@ -2765,7 +2796,7 @@ export class ReadGuard {
 	 * carry a read-time hash for the line, and that hash must equal the bytes on
 	 * disk now. A newer partial, unhashed, search-slack-only, or stale read is
 	 * not eligible. A producer that supplies only `editRanges` gives the range
-	 * the check judges; a call with no range at all still blocks.
+	 * the check judges; a call with no range needs hashes for every disk line.
 	 */
 	private newerReadSupersedesBinding(
 		filePath: string,
@@ -2775,10 +2806,19 @@ export class ReadGuard {
 		editRanges?: [number, number][],
 	): boolean {
 		const rangesToCheck = requestedEditRanges(touchedLines, editRanges);
-		if (!rangesToCheck) return false;
 
 		const boundIndex = fileReads.lastIndexOf(boundRead);
 		if (boundIndex < 0) return false;
+
+		if (!rangesToCheck) {
+			return this.canIgnoreStalenessByHashes(
+				filePath,
+				fileReads.slice(boundIndex + 1),
+				touchedLines,
+				editRanges,
+				true,
+			);
+		}
 
 		// Newest-first reads recorded after the bound one. Iterating a reversed
 		// slice types `candidate` as `ReadRecord`: a raw `fileReads[i]` narrows to

@@ -52,7 +52,10 @@ import {
 } from "../../clients/read-bridge.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import type { ReadRecord } from "../../clients/read-guard.js";
-import { countFileLines } from "../../clients/read-guard-tool-lines.js";
+import {
+	countFileLines,
+	getTouchedLinesForGuard,
+} from "../../clients/read-guard-tool-lines.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { retireScope } from "../../clients/session-scope.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "./test-utils.js";
@@ -218,6 +221,149 @@ describe("io-bridge v2", () => {
 	function record(entry: BridgeEntry) {
 		return bridge().record(entry);
 	}
+
+	// Recurrence #5920: disk-evidence diff serves leave a binding that an
+	// observed write must refresh before an anchor-only edit can recover.
+	it.each(["native", "bridge"] as const)(
+		"refreshes a disk binding after a %s write without minting caller evidence",
+		(writer) => {
+			const filePath = writeFile("binding.ts", ["const x=1;", "const y=2;"]);
+			expect(
+				record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } }).read
+					?.accepted,
+			).toBe(true);
+			fs.writeFileSync(filePath, "const x = 1;\nconst y = 2;\n");
+			if (writer === "native") runtime.readGuard.recordWritten(filePath);
+			else
+				expect(
+					record({ filePath, mutate: { kind: "write" } }).mutate?.accepted,
+				).toBe(true);
+			expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(true);
+			const content = fs.readFileSync(filePath, "utf8");
+			expect(
+				record({ filePath, read: { ranges: [[1, 2]], content } }).read
+					?.accepted,
+			).toBe(true);
+			expect(
+				runtime.readGuard.getReadHistory(filePath).at(-1)?.contentBinding,
+			).toBeUndefined();
+			expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
+			// A later external write, even with its mtime hidden, must still block.
+			const stamp = fs.statSync(filePath);
+			fs.writeFileSync(filePath, "const x = 9;\nconst y = 2;\n");
+			fs.utimesSync(filePath, stamp.atime, stamp.mtime);
+			expect(runtime.readGuard.checkEdit(filePath).reason).toContain(
+				"content no longer matches",
+			);
+		},
+	);
+
+	it("keeps an unseen external line blocked across a partial bridge mutation", () => {
+		// Recurrence #5920 safety cell: a reported edit accounts only for its
+		// written range; refreshing the whole binding would launder line 2.
+		const filePath = writeFile("partial-writer.ts", [
+			"const x=1;",
+			"const y=2;",
+		]);
+		record({ filePath, read: { ranges: [[1, 3]], evidence: "disk" } });
+		fs.writeFileSync(filePath, "const x=1;\nconst y=9;\n");
+		fs.writeFileSync(filePath, "const x=3;\nconst y=9;\n");
+		record({ filePath, mutate: { kind: "edit", ranges: [[1, 1]] } });
+		record({ filePath, read: { ranges: [[1, 1]], content: "const x=3;" } });
+		expect(runtime.readGuard.checkEdit(filePath).reason).toContain(
+			"content no longer matches",
+		);
+	});
+
+	it("retires every binding when a written file exceeds the disk capture bound", () => {
+		// Recurrence #5920: a failed refresh must not expose an older binding.
+		const filePath = writeFile("capture-bound.ts", ["const x=1;"]);
+		record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
+		record({ filePath, read: { ranges: [[1, 2]], evidence: "disk" } });
+		fs.writeFileSync(filePath, "x".repeat(4 * 1024 * 1024 + 1));
+		runtime.readGuard.recordWritten(filePath);
+		expect(
+			runtime.readGuard
+				.getReadHistory(filePath)
+				.every((read) => !Object.hasOwn(read, "contentBinding")),
+		).toBe(true);
+	});
+
+	// Recurrence #5920: anchors supply no ranges; only a newer delivered
+	// whole-file snapshot may replace a stale disk binding in that case.
+	it.each([
+		"whole",
+		"partial",
+		"wrong",
+		"unhashed",
+		"provisional",
+		"large",
+		"later-external",
+		"oversized",
+	] as const)(
+		"judges an anchor-only edit after a %s caller re-read",
+		(kind) => {
+			const lines =
+				kind === "large"
+					? Array.from({ length: 3001 }, (_, i) => `const v${i}=1;`)
+					: ["const x=1;", "const y=2;"];
+			const filePath = writeFile("fallback.ts", lines);
+			expect(
+				record({
+					filePath,
+					read: { ranges: [[1, lines.length]], evidence: "disk" },
+				}).read?.accepted,
+			).toBe(true);
+			lines[0] =
+				kind === "oversized" ? "x".repeat(4 * 1024 * 1024 + 1) : "const x=9;";
+			fs.writeFileSync(filePath, `${lines.join("\n")}\n`);
+			const end = kind === "partial" ? 1 : lines.length + 1;
+			const content =
+				kind === "wrong"
+					? "const x=0;\nconst y=2;\n"
+					: `${lines.slice(0, end).join("\n")}\n`;
+			expect(
+				record({
+					filePath,
+					read: {
+						ranges: [[1, end]],
+						...(kind === "unhashed" ? {} : { content }),
+					},
+				}).read?.accepted,
+			).toBe(true);
+			if (kind === "provisional")
+				runtime.readGuard.getReadHistory(filePath).at(-1)!.provisional = true;
+			if (kind === "later-external")
+				fs.appendFileSync(filePath, "const unseen=3;\n");
+			const guardLines = getTouchedLinesForGuard(
+				{
+					toolName: "edit",
+					input: {
+						path: filePath,
+						edits: [
+							{
+								anchor_from: "opaque:a",
+								anchor_to: "opaque:b",
+								text: "replacement",
+							},
+						],
+					},
+				},
+				filePath,
+			);
+			expect(guardLines.touchedLines).toBeUndefined();
+			expect(guardLines.editRanges).toBeUndefined();
+			expect(guardLines.preflightError).toBeUndefined();
+			const verdict = runtime.readGuard.checkEdit(
+				filePath,
+				guardLines.touchedLines,
+				guardLines.editRanges,
+			);
+			expect(verdict.action).toBe(kind === "whole" ? "allow" : "block");
+			if (kind !== "whole")
+				expect(verdict.reason).toContain("content no longer matches");
+		},
+	);
 
 	async function ledgerRows(): Promise<
 		Array<{ kind?: string; subject?: string }>

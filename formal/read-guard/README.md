@@ -454,7 +454,7 @@ the `#3522` block of the same file.
   the code; `Hashes` is global here. Such a file blocks every read-path edit,
   before a move and after it, which fails closed.
 - Symbol (LSP-expanded) coverage, search-hit credits, bash read spans, the
-  bridge `contentBinding`, record and file caps, idle eviction, and
+  record and file caps, idle eviction, and
   exemptions are not modelled.
 - The host rejects edits past EOF, so the model does not count them.
 - The TOCTOU between `checkEdit` at tool_call and the host's positional apply
@@ -502,3 +502,20 @@ the `#3522` block of the same file.
   (`TreeDrainRequeue`, violated `NoBlindAllow`); since, it is `"fenced"`
   (`TreeDrainFenced`). The oldest-epoch merge and the unstamped-entry case are
   not modelled; both only withhold credit.
+
+## Bridge binding recovery (#5920)
+
+`ReadBinding.tla` covers the binding gate separately from FileTime and range
+checks. `BindingRecovery` admits accounted bytes after an observed write or
+a newer delivered whole-file snapshot. Partial, provisional and stale
+snapshots never account for an external write. `BindingBeforeOwnRefresh` and
+`BindingBeforeWholeFallback` each violate `NoFalseBindingBlock`, preserving
+the pre-fix recovery failures. Byte limits and binding-capture I/O failures
+remain runtime tests.
+
+The three binding config prices and distinct-state counts in
+`scripts/tla-model-costs.json` come from
+`5920-binding-measurements.txt`. Its `command` records the TLC invocation;
+each row retains its raw output. The binding-cost pin in
+`tests/config/tla-models-shard-workflow.test.ts` checks that the table retains
+those measurements.
