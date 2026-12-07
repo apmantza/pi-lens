@@ -452,6 +452,16 @@ Thanks goes to these wonderful people:
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/carhartl"><img src="https://avatars.githubusercontent.com/u/21918?v=4" width="100px;" alt=""/><br /><sub><b>Klaus Hartl</b></sub></a><br /><a href="#ideas-carhartl" title="Ideas & Planning">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/Lyapsus"><img src="https://avatars.githubusercontent.com/u/37628546?v=4" width="100px;" alt=""/><br /><sub><b>Yakov Till</b></sub></a><br /><a href="#code-Lyapsus" title="Code">💻</a> <a href="#bug-Lyapsus" title="Bug reports">🐛</a> <a href="#ideas-Lyapsus" title="Ideas & Planning">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/CloudedQuartz"><img src="https://avatars.githubusercontent.com/u/73547066?v=4" width="100px;" alt=""/><br /><sub><b>Ayan Pande</b></sub></a><br /><a href="#bug-CloudedQuartz" title="Bug reports">🐛</a> <a href="#ideas-CloudedQuartz" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/MaciejCwalina"><img src="https://avatars.githubusercontent.com/u/150276683?v=4" width="100px;" alt=""/><br /><sub><b>MaciejCwalina</b></sub></a><br /><a href="#code-MaciejCwalina" title="Code">💻</a> <a href="#ideas-MaciejCwalina" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/antonioc-cl"><img src="https://avatars.githubusercontent.com/u/69760923?v=4" width="100px;" alt=""/><br /><sub><b>Antonio Correa</b></sub></a><br /><a href="#code-antonioc-cl" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/r-irbe"><img src="https://avatars.githubusercontent.com/u/94749576?v=4" width="100px;" alt=""/><br /><sub><b>r-irbe</b></sub></a><br /><a href="#code-r-irbe" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/rtmigo"><img src="https://avatars.githubusercontent.com/u/79549610?v=4" width="100px;" alt=""/><br /><sub><b>Artёm IG</b></sub></a><br /><a href="#bug-rtmigo" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://abbashayder.com/"><img src="https://avatars.githubusercontent.com/u/36671554?v=4" width="100px;" alt=""/><br /><sub><b>Abbas Hayder</b></sub></a><br /><a href="#bug-Aquabbas" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/rifle-donkey"><img src="https://avatars.githubusercontent.com/u/276995866?v=4" width="100px;" alt=""/><br /><sub><b>rifle-donkey</b></sub></a><br /><a href="#bug-rifle-donkey" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/gaodes"><img src="https://avatars.githubusercontent.com/u/80869138?v=4" width="100px;" alt=""/><br /><sub><b>El Che</b></sub></a><br /><a href="#bug-gaodes" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://acefei.github.io/"><img src="https://avatars.githubusercontent.com/u/1448772?v=4" width="100px;" alt=""/><br /><sub><b>acefei</b></sub></a><br /><a href="#bug-acefei" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>
