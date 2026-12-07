@@ -1579,7 +1579,7 @@
 		},
 		"finding": {
 			"\"resync-failed\"": 1,
-			"\"failed\"": 9,
+			"\"failed\"": 8,
 			"\"disk-change-recovered-drift-failed\"": 1,
 			"`chunk ${index + 1} of ${total} rejected, so its ${dropped} ${noun} path(s) were never republished to a server: ${cause instanceof Error ? cause.message : String(cause)}`": 1,
 			"`project change log append failed for ${args.filePath}: ${err}`": 1,
