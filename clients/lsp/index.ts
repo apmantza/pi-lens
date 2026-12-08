@@ -5949,7 +5949,16 @@ export class LSPService {
 									this.latchDiagnosticsUnsupported(entry.info.id);
 									return "silent" as const;
 								})
-								.catch(() => "errored" as const)
+								.catch(() => {
+									logLatency({
+										type: "phase",
+										phase: "lsp_first_contact_probe_end",
+										filePath: normalizedPath,
+										durationMs: 0,
+										metadata: { serverId: entry.info.id, outcome: "errored" },
+									});
+									return "errored" as const;
+								})
 								.finally(() => {
 									if (this.firstContactWaits.get(entry.info.id) === probe)
 										this.firstContactWaits.delete(entry.info.id);

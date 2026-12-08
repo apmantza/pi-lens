@@ -5283,8 +5283,8 @@ async function pullDiagnosticsWhenReady(
 }
 
 /**
- * #5487: one `latency.log` record per server per session when a pull is held
- * to the server's announced readiness; the ledger counts every occurrence under
+ * #5487: one `latency.log` record per server per session when diagnostics are gated
+ * by the server's announced readiness; the ledger counts every occurrence under
  * `lsp-server-loading-gated`, so a server that keeps reloading is visible
  * without a record per touch.
  */
@@ -5550,6 +5550,9 @@ export async function clientWaitForDiagnostics(
 		);
 
 		const finish = (outcome: PushWaitOutcome = "answered"): void => {
+			// #5940 F2: push-only failures use the same bounded readiness record.
+			if (readinessBlockOf(state)?.reason === "server-load-failed")
+				noteReadinessGate(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
