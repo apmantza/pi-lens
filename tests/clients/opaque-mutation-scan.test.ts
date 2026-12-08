@@ -1740,6 +1740,80 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 		execSync("git add -A && git commit -qm local", { cwd: repoDir });
 	}
 
+	// #5918 r8 admits five real-git call sites: explicit staging, index
+	// restore setup + execution, and control execution + cached-diff observation.
+	// #5918 r8: literal dash operands after -- must keep the agent's scan.
+	// Real git is required to distinguish incoming staging from explicit add.
+	it.each(["-agent.ts", "./-agent.ts", "--weird.ts", "src/agent.ts"])(
+		"dispatches explicitly staged literal operands after a pending merge (D1,D2,D6): %s",
+		{ timeout: 30_000 },
+		async (operand) => {
+			seedIncomingBranch();
+			const command = `git merge --no-commit incoming && echo agent > ./${operand} && git add -- ${operand}`;
+			const runtime = integrationRuntime("literal-staged-operand");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, operand)),
+			);
+		},
+	);
+
+	// #5918 r8 D4: real index restores must refresh the literal dash path.
+	it.each(["restore", "checkout"])(
+		"refreshes a literal dash path restored from the index (D4): %s",
+		{ timeout: 30_000 },
+		async (verb) => {
+			const file = path.join(repoDir, "-x.ts");
+			fs.writeFileSync(file, "original\n");
+			execSync("git add -- -x.ts", { cwd: repoDir });
+			fs.writeFileSync(file, "edited\n");
+			const command = `git ${verb} -- -x.ts`;
+			const runtime = integrationRuntime("literal-index-restore");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect(fs.readFileSync(file, "utf8")).toBe("original\n");
+			expect(await dispatchedWrites()).toEqual([
+				{ filePath: normalizeMapKey(file), authored: true },
+			]);
+		},
+	);
+
+	// D3 keeps the accepted scope-staging ambiguity; D5 verifies real dry-run
+	// staging has no index effect. These controls do not prove a new branch.
+	it.each(["git add -A -- src", "git add -n src/agent.ts"])(
+		"keeps scope-staging and dry-run controls (D3,D5): %s",
+		{ timeout: 30_000 },
+		async (stage) => {
+			seedIncomingBranch();
+			const file = path.join(repoDir, "src/agent.ts");
+			const command = `git merge --no-commit incoming && echo agent > src/agent.ts && ${stage}`;
+			const runtime = integrationRuntime("literal-stage-control");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			const staged = execSync("git diff --cached --name-only", { cwd: repoDir })
+				.toString()
+				.split("\n");
+			expect(staged.includes("src/agent.ts")).toBe(stage.includes("-A"));
+			const dispatched = (await dispatchedWrites()).map((d) => d.filePath);
+			if (stage.includes("-A"))
+				expect(dispatched).not.toContain(normalizeMapKey(file));
+			else expect(dispatched).toContain(normalizeMapKey(file));
+		},
+	);
+
 	// #5918 r6 admits two bounded real-git calls (command + status) to prove
 	// the patch is the only staged path; an index stub cannot prove that.
 	// #5918 r6 / CR 7A31L5: HEAD movement cannot attribute a later patch

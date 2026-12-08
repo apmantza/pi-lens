@@ -2419,3 +2419,73 @@ describe("scanShellWriteScopes — VCS-restored classification (#5896)", () => {
 		expect(scanShellWriteScopes("git add -u", tmp).commandStaged).toEqual([]);
 	});
 });
+
+// #5918 r8: each Git operand loop must preserve -- literal path semantics.
+describe("Git literal dash operands (#5918 r8)", () => {
+	it("keeps dash words before the Git delimiter as options", () => {
+		touchLines("-n");
+		touchLines("--pathspec-from-file=paths.ts");
+		touchLines("-f");
+		touchLines("agent.ts");
+		expect(
+			scanShellWriteScopes("git add -n agent.ts", tmp).commandStaged,
+		).toEqual([pathIn("agent.ts")]);
+		expect(
+			scanShellWriteScopes("git add -n -- agent.ts", tmp).commandStaged,
+		).toEqual([pathIn("agent.ts")]);
+		expect(
+			extractDeletedPathsFromCommand("git rm -f -- agent.ts", tmp),
+		).toEqual([pathIn("agent.ts")]);
+
+		expect(
+			extractDeletedPathsFromCommand(
+				"git rm --pathspec-from-file=paths.ts agent.ts",
+				tmp,
+			),
+		).toEqual([pathIn("agent.ts")]);
+		expect(
+			extractDeletedPathsFromCommand(
+				"git rm --pathspec-from-file=paths.ts -- agent.ts",
+				tmp,
+			),
+		).toEqual([pathIn("agent.ts")]);
+
+		expect(extractDeletedPathsFromCommand("git rm -f agent.ts", tmp)).toEqual([
+			pathIn("agent.ts"),
+		]);
+	});
+
+	it.each(["-x.ts", "--weird.ts"])(
+		"keeps literal operands across Git loops: %s",
+		(file) => {
+			touchLines(file);
+			expect(
+				scanShellWriteScopes(`git add -- ${file}`, tmp).commandStaged,
+			).toEqual([pathIn(file)]);
+			expect(
+				scanShellWriteScopes(`git stage -- ${file}`, tmp).commandStaged,
+			).toEqual([pathIn(file)]);
+			for (const verb of ["restore", "checkout"]) {
+				expect(
+					scanShellWriteScopes(`git ${verb} -- ${file}`, tmp).written,
+				).toContain(pathIn(file));
+			}
+			expect(
+				scanShellWriteScopes(`git checkout HEAD -- ${file}`, tmp).vcsRestored,
+			).toEqual([pathIn(file)]);
+			expect(
+				scanShellWriteScopes(`git checkout --theirs -- ${file}`, tmp)
+					.conflictSides,
+			).toEqual({ [pathIn(file)]: 3 });
+			expect(extractDeletedPathsFromCommand(`git rm -- ${file}`, tmp)).toEqual([
+				pathIn(file),
+			]);
+			expect(
+				extractDeletedPathsFromCommand(`git mv -- ${file} moved.ts`, tmp),
+			).toEqual([pathIn(file)]);
+			expect(
+				scanShellWriteScopes(`git mv -- moved.ts ${file}`, tmp).written,
+			).toContain(pathIn(file));
+		},
+	);
+});

@@ -2459,6 +2459,13 @@ export function scanShellWriteScopes(
 				}
 			}
 		} else if (verb === "git") {
+			// #5918 r8: after -- Git reads dash words as paths. Spell them
+			// relative so every operand consumer uses the existing path seam.
+			const endOptions = args.findIndex((arg) => arg.text === "--");
+			if (endOptions >= 0)
+				for (const arg of args.slice(endOptions + 1))
+					if (arg.text.startsWith("-")) arg.text = `./${arg.text}`;
+
 			// git ops that REWRITE working-tree files with explicit paths:
 			//   git checkout [<ref>] -- <files>   git restore [opts] <files>
 			// These restore content but never go through the edit tool, so without
@@ -2813,6 +2820,14 @@ export function extractDeletedPathsFromCommand(
 		if (tokens.length === 0) continue;
 		const verb = path.basename(tokens[0]?.text ?? "");
 		const args = tokens.slice(1);
+		if (verb === "git") {
+			// #5918 r8: after -- Git reads dash words as paths. Spell them
+			// relative so every operand consumer uses the existing path seam.
+			const endOptions = args.findIndex((arg) => arg.text === "--");
+			if (endOptions >= 0)
+				for (const arg of args.slice(endOptions + 1))
+					if (arg.text.startsWith("-")) arg.text = `./${arg.text}`;
+		}
 
 		if (verb === "rm") {
 			for (const a of args) if (!a.text.startsWith("-")) add(a);
