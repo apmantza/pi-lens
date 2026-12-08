@@ -2300,3 +2300,192 @@ describe("edge cases", () => {
 		).not.toThrow();
 	});
 });
+
+// #5896 round 2: the restored classification the opaque recovery and the
+// authorship subtraction both consume. A restore operand names what the VCS
+// wrote, whatever it resolves to — a file, a directory, `.` or a data
+// extension — and a later segment of the SAME command that writes under it is
+// the agent's own edit again.
+describe("scanShellWriteScopes — VCS-restored classification (#5896)", () => {
+	it("classifies a ref restore's file operand as restored", () => {
+		const scan = scanShellWriteScopes("git checkout HEAD~1 -- a.ts", tmp);
+		expect(scan.vcsRestored).toEqual([pathIn("a.ts")]);
+	});
+
+	it("classifies a directory operand as restored without a source-extension test", () => {
+		expect(
+			scanShellWriteScopes("git checkout HEAD~1 -- src", tmp).vcsRestored,
+		).toEqual([pathIn("src")]);
+	});
+
+	it("classifies a non-source extension operand as restored", () => {
+		expect(
+			scanShellWriteScopes("git checkout HEAD~1 -- data.csv", tmp).vcsRestored,
+		).toEqual([pathIn("data.csv")]);
+	});
+
+	it("classifies the whole-tree `.` operand as restored", () => {
+		expect(
+			scanShellWriteScopes("git checkout HEAD~1 -- .", tmp).vcsRestored,
+		).toEqual([tmp]);
+	});
+
+	it("classifies --ours/--theirs conflict-side operands as restored", () => {
+		expect(
+			scanShellWriteScopes("git checkout --theirs -- a.ts", tmp).vcsRestored,
+		).toEqual([pathIn("a.ts")]);
+		expect(
+			scanShellWriteScopes("git checkout --ours -- a.ts", tmp).vcsRestored,
+		).toEqual([pathIn("a.ts")]);
+	});
+
+	it("keeps an index-form restore out of the restored classification", () => {
+		expect(
+			scanShellWriteScopes("git checkout -- a.ts", tmp).vcsRestored,
+		).toEqual([]);
+		expect(
+			scanShellWriteScopes("git checkout -b work", tmp).vcsRestored,
+		).toEqual([]);
+	});
+
+	it("records a later segment's write under a restored operand as rewritten", () => {
+		const scan = scanShellWriteScopes(
+			`git checkout HEAD~1 -- a.ts && sed -i 's/a/b/' a.ts`,
+			tmp,
+		);
+		expect(scan.vcsRestored).toEqual([pathIn("a.ts")]);
+		expect(scan.vcsRestoredRewritten).toEqual([pathIn("a.ts")]);
+	});
+
+	it("records a later staging under a restored operand as rewritten", () => {
+		fs.writeFileSync(pathIn("a.ts"), "x\n");
+		// The staging re-authors the index even when no recognised write
+		// precedes it: an edit the scan cannot name must not be silently
+		// skipped (#5896 round 2). The echo case reaches the same list.
+		expect(
+			scanShellWriteScopes(`git checkout HEAD~1 -- a.ts && git add a.ts`, tmp)
+				.vcsRestoredRewritten,
+		).toEqual([pathIn("a.ts")]);
+		expect(
+			scanShellWriteScopes(
+				`git checkout HEAD~1 -- a.ts && echo x >> a.ts && git add a.ts`,
+				tmp,
+			).vcsRestoredRewritten,
+		).toEqual([pathIn("a.ts")]);
+	});
+
+	it("does not record the restore's own operand or a second restore as rewritten", () => {
+		const own = scanShellWriteScopes("git checkout HEAD~1 -- a.ts", tmp);
+		expect(own.vcsRestoredRewritten).toEqual([]);
+		const second = scanShellWriteScopes(
+			"git checkout HEAD~1 -- a.ts && git checkout HEAD~2 -- a.ts",
+			tmp,
+		);
+		expect(second.vcsRestoredRewritten).toEqual([]);
+	});
+
+	it("records an agent write before the restore without un-withholding it", () => {
+		// The restore ran last, so the restored content is what the worktree
+		// holds: the earlier write does not clear the withholding.
+		const scan = scanShellWriteScopes(
+			`echo x >> a.ts && git checkout HEAD~1 -- a.ts`,
+			tmp,
+		);
+		expect(scan.vcsRestored).toEqual([pathIn("a.ts")]);
+		expect(scan.vcsRestoredRewritten).toEqual([]);
+	});
+
+	it("records a git add file operand as command-staged", () => {
+		fs.writeFileSync(pathIn("a.ts"), "x\n");
+		expect(scanShellWriteScopes("git add a.ts", tmp).commandStaged).toEqual([
+			pathIn("a.ts"),
+		]);
+	});
+
+	it("does not record a scope add as command-staged", () => {
+		fs.mkdirSync(pathIn("sub"), { recursive: true });
+		fs.writeFileSync(path.join(pathIn("sub"), "a.ts"), "x\n");
+		expect(scanShellWriteScopes("git add -A .", tmp).commandStaged).toEqual([]);
+		expect(scanShellWriteScopes("git add --all", tmp).commandStaged).toEqual(
+			[],
+		);
+		expect(
+			scanShellWriteScopes(`git add ${path.join(tmp, "sub")}`, tmp)
+				.commandStaged,
+		).toEqual([]);
+	});
+
+	it("does not record a git add from a command with no operand file", () => {
+		expect(scanShellWriteScopes("git add -u", tmp).commandStaged).toEqual([]);
+	});
+});
+
+// #5918 r8: each Git operand loop must preserve -- literal path semantics.
+describe("Git literal dash operands (#5918 r8)", () => {
+	it("keeps dash words before the Git delimiter as options", () => {
+		touchLines("-n");
+		touchLines("--pathspec-from-file=paths.ts");
+		touchLines("-f");
+		touchLines("agent.ts");
+		expect(
+			scanShellWriteScopes("git add -n agent.ts", tmp).commandStaged,
+		).toEqual([pathIn("agent.ts")]);
+		expect(
+			scanShellWriteScopes("git add -n -- agent.ts", tmp).commandStaged,
+		).toEqual([pathIn("agent.ts")]);
+		expect(
+			extractDeletedPathsFromCommand("git rm -f -- agent.ts", tmp),
+		).toEqual([pathIn("agent.ts")]);
+
+		expect(
+			extractDeletedPathsFromCommand(
+				"git rm --pathspec-from-file=paths.ts agent.ts",
+				tmp,
+			),
+		).toEqual([pathIn("agent.ts")]);
+		expect(
+			extractDeletedPathsFromCommand(
+				"git rm --pathspec-from-file=paths.ts -- agent.ts",
+				tmp,
+			),
+		).toEqual([pathIn("agent.ts")]);
+
+		expect(extractDeletedPathsFromCommand("git rm -f agent.ts", tmp)).toEqual([
+			pathIn("agent.ts"),
+		]);
+	});
+
+	it.each(["-x.ts", "--weird.ts"])(
+		"keeps literal operands across Git loops: %s",
+		(file) => {
+			touchLines(file);
+			expect(
+				scanShellWriteScopes(`git add -- ${file}`, tmp).commandStaged,
+			).toEqual([pathIn(file)]);
+			expect(
+				scanShellWriteScopes(`git stage -- ${file}`, tmp).commandStaged,
+			).toEqual([pathIn(file)]);
+			for (const verb of ["restore", "checkout"]) {
+				expect(
+					scanShellWriteScopes(`git ${verb} -- ${file}`, tmp).written,
+				).toContain(pathIn(file));
+			}
+			expect(
+				scanShellWriteScopes(`git checkout HEAD -- ${file}`, tmp).vcsRestored,
+			).toEqual([pathIn(file)]);
+			expect(
+				scanShellWriteScopes(`git checkout --theirs -- ${file}`, tmp)
+					.conflictSides,
+			).toEqual({ [pathIn(file)]: 3 });
+			expect(extractDeletedPathsFromCommand(`git rm -- ${file}`, tmp)).toEqual([
+				pathIn(file),
+			]);
+			expect(
+				extractDeletedPathsFromCommand(`git mv -- ${file} moved.ts`, tmp),
+			).toEqual([pathIn(file)]);
+			expect(
+				scanShellWriteScopes(`git mv -- moved.ts ${file}`, tmp).written,
+			).toContain(pathIn(file));
+		},
+	);
+});

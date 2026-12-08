@@ -1789,7 +1789,8 @@
 			"\"changed\"": 1,
 			"\"named\"": 1,
 			"\"head\"": 1,
-			"\"credited-script-seed\"": 1
+			"\"credited-script-seed\"": 1,
+			"\"clean\"": 1
 		}
 	}
 }

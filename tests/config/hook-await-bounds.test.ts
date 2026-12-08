@@ -1192,7 +1192,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, the stat walk's own budget). An admitted " +
+			"`captureGitDirtyPaths` 5s, `readGitHead` 3s alongside it, the stat walk's own budget). An admitted " +
 			"sibling worktree (#2050) takes the dirty set too (#5718), so a discard " +
 			"run in it has its evidence.",
 		owner: "#2050",
@@ -1212,7 +1212,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"still walks on every call.",
 		owner: "#2050",
 	},
-	"clients/runtime-tool-call.ts#captureOpaqueBaseline:98e63c47~d6d00a8b": {
+	"clients/runtime-tool-call.ts#captureOpaqueBaseline:6751de38~f07e0dd7": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1220,7 +1220,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, the stat walk's own budget).",
+			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
 	"clients/runtime-tool-call.ts#handleToolCall:a2e5cf7a~ab927364": {
@@ -1319,7 +1319,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, the stat walk's own budget).",
+			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
 	"clients/runtime-tool-call.ts#handleToolCallImpl:750505ab~c899dd87": {
@@ -2831,7 +2831,18 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// #5718 review r1: 15 -> 16. `seedGitHeadAt` awaits `readGitHead` (file
 	// reads, or one `git rev-parse` with its own 3s timeout) to record a sibling
 	// worktree's HEAD before tool_call releases the command.
-	"clients/opaque-mutation-scan.ts": 16,
+	// #5896 round 2: 16 -> 19. The clean/failed exclusion loop awaits
+	// `isChanged` per entry (a stat), the conflict-side verdict awaits one
+	// `Promise.all` over two new git reads, and each read is its own
+	// `safeSpawnAsync` with a 3s timeout (`git ls-files --stage` and
+	// `git hash-object`). Each is bounded one frame up: the whole recovery
+	// sits inside `primaryPhase`, awaited under `bounded()` with the
+	// tool_result_edit wall budget, so the spawn timeouts only tighten it.
+	// #5896: 19 -> 20, effect evidence joins HEAD and marker-path reads;
+	// the Git fallback and marker query each have a 3s spawn timeout.
+	// #5918 r5: 20 -> 25; marker reader moves into the pre/post shared seam,
+	// adding open/read/close and the joined per-marker reads (bounded bytes).
+	"clients/opaque-mutation-scan.ts": 25,
 	// #4476: new to the one-hop set. The out-of-band look: the root listing
 	// and the stat of each install stamp it holds, the declaration walk's
 	// directory reads and stats, the per-root chain, and the restart of a
