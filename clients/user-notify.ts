@@ -37,6 +37,12 @@ export type UserNotifyLevel = "info" | "warning" | "error";
  */
 export interface NotifyDegradationOptions {
 	code?: ConfigDiagnosticCode;
+	/**
+	 * Optional request-scoped notifier override (#5935). When provided, delivery
+	 * uses this notifier instead of the process-global getter so a concurrent
+	 * sibling session cannot redirect or suppress the triggering request's notice.
+	 */
+	notifier?: UserNotifier;
 }
 
 export type UserNotifier = (message: string, level?: UserNotifyLevel) => void;
@@ -71,7 +77,7 @@ export function notifyUserDegradation(
 	options?: NotifyDegradationOptions,
 ): void {
 	try {
-		const notify = notifierGetter?.();
+		const notify = options?.notifier ?? notifierGetter?.();
 		const coded = options?.code
 			? withConfigDiagnosticCode(message, options.code)
 			: message;

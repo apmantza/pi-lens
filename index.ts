@@ -2912,6 +2912,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// reaches handleSessionStart and so never publishes an expectation
 					// line of its own — must not re-arm a live primary's claims.
 					resetOncePerSessionPhases();
+					// #5935: an admitted full session_start (including sequential-replacement
+					// for the same session id without an intervening session_shutdown) clears
+					// the incoming session's retained entries and warning latch together,
+					// leaving live siblings and duplicate deliveries untouched.
+					injectionLedger.clearSession(stableSessionId);
 					// #2858: pi owns one observation set per session file. A replacement
 					// shutdown emits the ending file's row before the next set opens.
 					// Open this before the handler below can hang (#2859), so the
@@ -5088,6 +5093,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				prefixSessionId,
 				existingMessages,
 				appendToUserPromptContent,
+				(message, level) => notifyUi(ctx, message, level),
 			);
 			const base = rebuilt?.messages ?? existingMessages;
 			const retention = (

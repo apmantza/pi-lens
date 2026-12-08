@@ -43,7 +43,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
 import type { ResolvedPiLensFlag } from "./lens-config.js";
 import { resolveLensToolName } from "./tool-config.js";
-import { notifyUserDegradation } from "./user-notify.js";
+import { notifyUserDegradation, type UserNotifier } from "./user-notify.js";
 
 /**
  * The APIs whose requests retain by default (#5770, #5931). Any other API
@@ -290,6 +290,7 @@ export interface InjectionLedger {
 		sessionId: string | undefined,
 		raw: ReadonlyArray<LedgerMessage>,
 		appendToUserContent: AppendToUserContent,
+		notify?: UserNotifier,
 	): LedgerRebuild;
 	/** Forget a session's entries (context injection switched off). */
 	clearSession(sessionId: string | undefined): void;
@@ -335,6 +336,7 @@ function recordDecline(
 	sessionId: string,
 	reason: DeclineReason,
 	warnedSessions: BoundedLruCache<string, true>,
+	notify?: UserNotifier,
 ): void {
 	// One row per session and reason: the ledger's once-keys reset at the
 	// primary session boundary, and the subject carries the session id.
@@ -345,10 +347,15 @@ function recordDecline(
 		metadata: { reason, sessionId },
 	});
 	// #5935: one operator warning per session at the first decline, through
-	// the existing user-notify channel.
+	// the existing user-notify channel (bound to the declining request's own
+	// ctx when provided).
 	if (!warnedSessions.has(sessionId)) {
 		warnedSessions.set(sessionId, true);
-		notifyUserDegradation(formatRetainDeclineWarning(reason), "warning");
+		notifyUserDegradation(
+			formatRetainDeclineWarning(reason),
+			"warning",
+			notify ? { notifier: notify } : undefined,
+		);
 	}
 }
 
@@ -360,7 +367,10 @@ export function createInjectionLedger(
 	);
 	const warnedSessions = new BoundedLruCache<string, true>(limits.maxSessions);
 
-	const noSession = (raw: ReadonlyArray<LedgerMessage>): LedgerRebuild => ({
+	const noSession = (
+		raw: ReadonlyArray<LedgerMessage>,
+		notify?: UserNotifier,
+	): LedgerRebuild => ({
 		messages: raw as LedgerMessage[],
 		retainedPositions: [],
 		reemitted: 0,
@@ -368,7 +378,7 @@ export function createInjectionLedger(
 		pruned: 0,
 		holds: () => false,
 		retain: () => {
-			recordDecline("<no-session>", "no-session-id", warnedSessions);
+			recordDecline("<no-session>", "no-session-id", warnedSessions, notify);
 			return "no-session-id";
 		},
 	});
@@ -377,8 +387,9 @@ export function createInjectionLedger(
 		sessionId: string | undefined,
 		raw: ReadonlyArray<LedgerMessage>,
 		appendToUserContent: AppendToUserContent,
+		notify?: UserNotifier,
 	): LedgerRebuild => {
-		if (!sessionId) return noSession(raw);
+		if (!sessionId) return noSession(raw, notify);
 		const held = sessions.get(sessionId) ?? [];
 		let digests: RollingDigests | undefined;
 		const rawDigests = (): RollingDigests => {
@@ -398,7 +409,7 @@ export function createInjectionLedger(
 				// Nothing can be verified, so nothing is re-sent, and entries that
 				// cannot be re-sent here can never line up again.
 				declined = "transcript-not-hashable";
-				recordDecline(sessionId, declined, warnedSessions);
+				recordDecline(sessionId, declined, warnedSessions, notify);
 			}
 		}
 		const pruned = held.length - valid.length;
@@ -453,7 +464,7 @@ export function createInjectionLedger(
 			const prefixDigest = rollingDigestAt(rawDigests(), anchor);
 			if (prefixDigest === undefined) {
 				const reason = "transcript-not-hashable";
-				recordDecline(sessionId, reason, warnedSessions);
+				recordDecline(sessionId, reason, warnedSessions, notify);
 				return reason;
 			}
 			const current = sessions.get(sessionId) ?? [];
@@ -469,7 +480,7 @@ export function createInjectionLedger(
 						? "byte-cap"
 						: undefined;
 			if (reason) {
-				recordDecline(sessionId, reason, warnedSessions);
+				recordDecline(sessionId, reason, warnedSessions, notify);
 				return reason;
 			}
 			const entry: RetainedEntry =
