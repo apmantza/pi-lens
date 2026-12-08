@@ -3030,6 +3030,7 @@ export async function handleToolResult(
 								],
 								dirtyBefore: pending.dirtyPaths,
 								headBefore: pending.headBefore,
+								integrationMarkersBefore: pending.integrationMarkersBefore,
 								...(integrationOutcome !== undefined && {
 									integration: integrationOutcome,
 								}),

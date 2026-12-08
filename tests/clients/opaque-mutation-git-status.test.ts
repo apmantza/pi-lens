@@ -12,7 +12,10 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-import { recoverOpaqueChangesViaGit } from "../../clients/opaque-mutation-scan.js";
+import {
+	readGitIntegrationMarkers,
+	recoverOpaqueChangesViaGit,
+} from "../../clients/opaque-mutation-scan.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	capFastExitSpawnResult,
@@ -66,6 +69,23 @@ function porcelainOutput(statuses: string[]): string {
 
 describe("opaque Git status parsing", () => {
 	beforeEach(() => safeSpawnAsync.mockReset());
+
+	// #5918 r5: unavailable baseline content must not look like known absence.
+	it("rejects a failed marker query even when both paths were printed", async () => {
+		safeSpawnAsync.mockResolvedValue({
+			status: 128,
+			stdout: `${path.resolve("missing-MERGE_HEAD")}\n${path.resolve("missing-SQUASH_MSG")}\n`,
+		});
+		await expect(readGitIntegrationMarkers("/repo")).resolves.toBeUndefined();
+	});
+
+	it("rejects an incomplete marker path pair", async () => {
+		safeSpawnAsync.mockResolvedValue({
+			status: 0,
+			stdout: `${path.resolve("missing-MERGE_HEAD")}\n`,
+		});
+		await expect(readGitIntegrationMarkers("/repo")).resolves.toBeUndefined();
+	});
 
 	it.each([
 		["ordinary tracked states", ORDINARY_STATUSES],

@@ -15,6 +15,7 @@ import {
 	captureFileStats,
 	captureGitDirtyPaths,
 	readGitHead,
+	readGitIntegrationMarkers,
 	getOpaqueBaselineStore,
 	headRecordKey,
 	isGitWorktree,
@@ -463,16 +464,19 @@ async function captureOpaqueBaseline(
 		// pre-command dirty set is the only evidence that they were ours to
 		// resync. `undefined` when git could not answer, which says "unknown",
 		// never "the tree was clean".
-		const [dirtyPaths, headBefore] = await Promise.all([
-			captureGitDirtyPaths(root),
-			readGitHead(root),
-		]);
+		const [dirtyPaths, headBefore, integrationMarkersBefore] =
+			await Promise.all([
+				captureGitDirtyPaths(root),
+				readGitHead(root),
+				readGitIntegrationMarkers(root),
+			]);
 		return {
 			state: {
 				startedAt,
 				projectSeq,
 				strategy: "git",
 				headBefore,
+				integrationMarkersBefore,
 				...(dirtyPaths === undefined ? {} : { dirtyPaths }),
 			},
 			note: "git",

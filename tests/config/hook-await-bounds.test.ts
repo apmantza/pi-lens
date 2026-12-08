@@ -1212,7 +1212,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"still walks on every call.",
 		owner: "#2050",
 	},
-	"clients/runtime-tool-call.ts#captureOpaqueBaseline:54b0bf4f~f07e0dd7": {
+	"clients/runtime-tool-call.ts#captureOpaqueBaseline:eaa50242~539a78d1": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -2840,7 +2840,9 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// tool_result_edit wall budget, so the spawn timeouts only tighten it.
 	// #5896: 19 -> 20, effect evidence joins HEAD and marker-path reads;
 	// the Git fallback and marker query each have a 3s spawn timeout.
-	"clients/opaque-mutation-scan.ts": 20,
+	// #5918 r5: 20 -> 25; marker reader moves into the pre/post shared seam,
+	// adding open/read/close and the joined per-marker reads (bounded bytes).
+	"clients/opaque-mutation-scan.ts": 25,
 	// #4476: new to the one-hop set. The out-of-band look: the root listing
 	// and the stat of each install stamp it holds, the declaration walk's
 	// directory reads and stats, the per-root chain, and the restart of a

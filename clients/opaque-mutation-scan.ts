@@ -131,6 +131,8 @@ export interface PendingOpaqueBaseline {
 	stats?: FileStatsSnapshot;
 	/** HEAD captured for this call, never a session-wide previous observation. */
 	headBefore?: string | undefined;
+	/** Per-call marker content hashes; null means absent, undefined unavailable. */
+	integrationMarkersBefore?: readonly (string | null)[] | undefined;
 	statsUnknownReason?: OpaqueUnknownReason;
 	/**
 	 * #4502: the working-tree paths that were dirty when the command started,
@@ -1012,6 +1014,62 @@ export async function readGitHead(root: string): Promise<string | undefined> {
 	return head && COMMIT_ID.test(head) ? head : undefined;
 }
 
+/** Read this checkout's integration markers; absence is distinct from failure. */
+export async function readGitIntegrationMarkers(
+	root: string,
+): Promise<readonly (string | null)[] | undefined> {
+	try {
+		const markers = await safeSpawnAsync(
+			"git",
+			[
+				"rev-parse",
+				"--path-format=absolute",
+				"--git-path",
+				"MERGE_HEAD",
+				"--git-path",
+				"SQUASH_MSG",
+			],
+			{ cwd: root, timeout: 3000 },
+		);
+		if (markers.error || markers.status !== 0)
+			throw new Error("git marker paths unavailable");
+		const files = (markers.stdout ?? "").trim().split("\n");
+		if (files.length !== 2) throw new Error("git marker paths incomplete");
+		return await Promise.all(
+			files.map(async (file) => {
+				let handle: fs.promises.FileHandle;
+				try {
+					handle = await fs.promises.open(file, "r");
+				} catch (failure) {
+					// none: ENOENT is a known-absent marker; other failures reach
+					// the outer bounded degradation record.
+					if ((failure as NodeJS.ErrnoException).code === "ENOENT") return null;
+					throw failure;
+				}
+				try {
+					// Reuse the opaque content budget: retain only hashes, and read
+					// at most one byte beyond the budget to detect a cut message.
+					const bytes = Buffer.alloc(OPAQUE_HASH_BUDGET_BYTES + 1);
+					const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+					if (bytesRead > OPAQUE_HASH_BUDGET_BYTES)
+						throw new Error("git marker exceeds opaque content budget");
+					return hashContentBytes(bytes.subarray(0, bytesRead));
+				} finally {
+					await handle.close();
+				}
+			}),
+		);
+	} catch {
+		recordDegradationOnce({
+			kind: "opaque-capture-refused",
+			subject: `${normalizeMapKey(root)}:integration-markers`,
+			reason:
+				"git integration marker content could not be captured within the opaque content budget; markers cannot exclude staged edits for this call",
+		});
+		return undefined;
+	}
+}
+
 /**
  * The directory git prints porcelain and diff paths relative to: the top of
  * the checkout `root` is in, in `root`'s own spelling (git's own toplevel is
@@ -1212,7 +1270,8 @@ export interface GitRecoveryOptions {
 	/**
 	 * Presence identifies a git integration command. Both legacy status hints
 	 * require checkout evidence before excluding a clean staged result: HEAD
-	 * moved since headBefore, MERGE_HEAD, or SQUASH_MSG. AUTO_MERGE alone is
+	 * moved since headBefore, or MERGE_HEAD/SQUASH_MSG created or changed
+	 * since integrationMarkersBefore. AUTO_MERGE alone is
 	 * also written on a dirty-index refusal and proves nothing. Without a
 	 * token, only real unmerged entries arm the failed-integration exclusion
 	 * (#2060); a command-staged named file stays eligible on the clean arm.
@@ -1220,6 +1279,8 @@ export interface GitRecoveryOptions {
 	integration?: "failed" | "clean";
 	/** The tool_call baseline used to prove an integration moved HEAD. */
 	headBefore?: string | undefined;
+	/** Per-call marker content hashes; null means absent, undefined unavailable. */
+	integrationMarkersBefore?: readonly (string | null)[] | undefined;
 	/**
 	 * #5896 round 2: operand paths `git checkout <ref> -- <paths>` or
 	 * `git checkout --ours/--theirs -- <paths>` covered. An entry within one
@@ -1655,30 +1716,19 @@ export async function recoverOpaqueChangesViaGit(
 	if (integration !== undefined) {
 		const [head, markers] = await Promise.all([
 			readGitHead(root),
-			safeSpawnAsync(
-				"git",
-				[
-					"rev-parse",
-					"--path-format=absolute",
-					"--git-path",
-					"MERGE_HEAD",
-					"--git-path",
-					"SQUASH_MSG",
-				],
-				{ cwd: root, timeout: 3000 },
-			),
+			readGitIntegrationMarkers(root),
 		]);
 		const headMoved =
 			options.headBefore !== undefined &&
 			head !== undefined &&
 			head !== options.headBefore;
 		const markerPresent =
-			!markers.error &&
-			markers.status === 0 &&
-			(markers.stdout ?? "")
-				.trim()
-				.split("\n")
-				.some((file) => file !== "" && fs.existsSync(file));
+			options.integrationMarkersBefore !== undefined &&
+			markers !== undefined &&
+			markers.some(
+				(hash, index) =>
+					hash !== null && hash !== options.integrationMarkersBefore?.[index],
+			);
 		integration = headMoved || markerPresent ? "clean" : "failed";
 	}
 

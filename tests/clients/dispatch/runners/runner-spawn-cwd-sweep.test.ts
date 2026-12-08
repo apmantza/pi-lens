@@ -240,6 +240,7 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitHead",
+	"clients/opaque-mutation-scan.ts:readGitIntegrationMarkers",
 	"clients/opaque-mutation-scan.ts:readIndexStageHashes",
 	"clients/opaque-mutation-scan.ts:readWorktreeBlobHashes",
 	"clients/opengrep-client.ts:runScan",
@@ -276,6 +277,10 @@ const EXPECTED_WRAPPERS = [
  *   issue, and {@link WORKLIST_CEILING} can only ever be lowered.
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:b6b6df13~b6b6df13",
+		"readGitIntegrationMarkers receives the recovery root directly; it queries that checkout's marker paths, not a project tool configuration (#5918)",
+	],
 	[
 		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:af630202~af630202",
 		"readGitHead reads the recovery root's own HEAD to compare with this call's baseline; it resolves no project configuration (#5896)",
@@ -444,7 +449,7 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:f4d5799c~edb3d44f",
+		"clients/opaque-mutation-scan.ts#readGitIntegrationMarkers:5feab072~edb3d44f",
 		"cwd is the recovery root whose private MERGE_HEAD and SQUASH_MSG paths git rev-parse locates; the query reads integration evidence and resolves no tool configuration (#5896)",
 	],
 	[

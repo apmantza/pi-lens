@@ -756,10 +756,13 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 			fs.writeFileSync(path.join(repoDir, "src", "base.ts"), "local\n", "utf8");
 			execSync("git add -A && git commit -qm local", { cwd: repoDir });
 			const startedAt = Date.now();
+			// This just-committed fixture has no integration marker yet.
+			const integrationMarkersBefore = [null, null] as const;
 			execSync("git merge --no-commit incoming", { cwd: repoDir });
 
 			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
 				integration: "clean",
+				integrationMarkersBefore,
 				dirtyBefore: [],
 			});
 			expect(outcome.verdict).toBe("recovered");
@@ -1736,6 +1739,188 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 		fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "local\n");
 		execSync("git add -A && git commit -qm local", { cwd: repoDir });
 	}
+
+	// #5918 r5: an old marker belongs to its earlier call, not the refused
+	// integration that follows an opaque agent write (Greptile 7A3lO1).
+	it.each([
+		"git merge other",
+		"git merge --ff-only incoming",
+		"git merge incoming",
+	])(
+		"dispatches agent edits despite an earlier squash marker (M1): %s",
+		{ timeout: 30_000 },
+		async (merge) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("stale-squash-marker");
+			const first = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, first)),
+			);
+			execSync(first, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, first));
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			const before = fs.readFileSync(marker, "utf8");
+			const script = path.join(tmpDir, "stale-marker-edit.cjs");
+			fs.writeFileSync(
+				script,
+				"require('fs').appendFileSync('src/imported.ts','agent'); require('child_process').execSync('git add -A');",
+			);
+			const command = `node "${script}"; ${merge} || true`;
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			expect(fs.existsSync(marker)).toBe(merge !== "git merge incoming");
+			if (fs.existsSync(marker))
+				expect(fs.readFileSync(marker, "utf8")).toBe(before);
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each(["", "; git merge incoming || true"])(
+		"dispatches an opaque script under an old unresolved merge (M2): %s",
+		{ timeout: 30_000 },
+		async (tail) => {
+			seedIncomingBranch();
+			// Make incoming conflict too, leaving MERGE_HEAD after the first call.
+			execSync("git checkout -q incoming", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src/conflict.ts"), "other side\n");
+			execSync(
+				"git add -A && git commit -qm conflict && git checkout -q master",
+				{ cwd: repoDir },
+			);
+			const runtime = integrationRuntime("stale-merge-marker");
+			const first = "git merge incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, first)),
+			);
+			expect(() => execSync(first, { cwd: repoDir })).toThrow();
+			await handleToolResult(cleanResultDepsFor(runtime, first, true));
+			expect(fs.existsSync(path.join(repoDir, ".git", "MERGE_HEAD"))).toBe(
+				true,
+			);
+			const script = path.join(tmpDir, "unresolved-marker-edit.cjs");
+			fs.writeFileSync(
+				script,
+				"require('fs').appendFileSync('src/imported.ts','agent'); require('child_process').execSync('git add -A');",
+			);
+			const command = `node "${script}"${tail}`;
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it(
+		"excludes a second squash whose marker content changes (M3)",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			execSync("git checkout -qb other incoming", { cwd: repoDir });
+			fs.writeFileSync(
+				path.join(repoDir, "src/imported.ts"),
+				"second incoming\n",
+			);
+			execSync(
+				"git add -A && git commit -qm second && git checkout -q master",
+				{ cwd: repoDir },
+			);
+			const runtime = integrationRuntime("changed-squash-marker");
+			const first = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, first)),
+			);
+			execSync(first, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, first));
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			const baseline = fs.readFileSync(marker, "utf8");
+			const coarseTime = new Date("2026-01-01T00:00:00Z");
+			fs.utimesSync(marker, coarseTime, coarseTime);
+			// Restore the index without deleting the first call's squash message.
+			execSync("git restore --source=HEAD --staged --worktree .", {
+				cwd: repoDir,
+			});
+			expect(fs.readFileSync(marker, "utf8")).toBe(baseline);
+			const command = "git merge --squash other";
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			fs.utimesSync(marker, coarseTime, coarseTime);
+			expect(fs.statSync(marker).mtimeMs).toBe(coarseTime.getTime());
+			expect(fs.readFileSync(marker, "utf8")).not.toBe(baseline);
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).not.toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each(["unreadable", "oversized"])(
+		"retains dispatch with %s pre-call marker content (M5)",
+		{ timeout: 30_000 },
+		async (kind) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("unavailable-marker-content");
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			if (kind === "unreadable") fs.mkdirSync(marker);
+			else fs.writeFileSync(marker, Buffer.alloc(8 * 1024 * 1024 + 1, 120));
+			const command = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			if (kind === "unreadable") fs.rmdirSync(marker);
+			else fs.unlinkSync(marker);
+			execSync(command, { cwd: repoDir });
+			(await pipelineMock()).mockClear();
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+			expect(
+				getDegradationSummary().some(
+					(row) =>
+						row.kind === "opaque-capture-refused" &&
+						row.latestReasons.some((reason) =>
+							reason.subject.endsWith(":integration-markers"),
+						),
+				),
+			).toBe(true);
+		},
+	);
+
+	it(
+		"retains dispatch when the post-call marker cannot be read",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("unavailable-post-marker");
+			const command = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			fs.unlinkSync(marker);
+			fs.mkdirSync(marker);
+			(await pipelineMock()).mockClear();
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
 
 	it.each(["|| true", "; true"])(
 		"dispatches staged agent work when a refused merge is masked by %s",
