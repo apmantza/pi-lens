@@ -1238,7 +1238,7 @@
 				"LoadFailureCause": {
 					"value": "TRUE",
 					"test": "tests/clients/lsp/service-tsserver-sync-confirm.test.ts",
-					"title": "timeout accounting after workspace health %s"
+					"title": "timeout accounting in %s mode after workspace health %s"
 				}
 			}
 		},
