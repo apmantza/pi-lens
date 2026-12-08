@@ -129,9 +129,10 @@ describe("reviewer compliance pass (#4585)", () => {
 	// Recurrence: the 2026-10-17 Greptile audit added seven judgement rows (lifecycle
 	// axes, path provenance, the executing rung, the cache key, the failure-path
 	// record, the model plus monitoring doc, and the whole-diff habit), so the
-	// count is pinned rather than ranged: a trimmed row is a lost rule.
+	// count is pinned rather than ranged: a trimmed row is a lost rule. The 2026-12-07
+	// retro added the write-then-record row (#5925 G3), so the count is 24.
 	it("pins the audited row population", () => {
-		expect(rows.length).toBe(23);
+		expect(rows.length).toBe(24);
 	});
 
 	it("gives every row a diff trigger, a rule anchor, evidence and a recurrence", () => {
