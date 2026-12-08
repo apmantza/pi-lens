@@ -14,19 +14,6 @@ import {
 	createToolchainAvailability,
 } from "./dispatch/runners/utils/toolchain-availability.js";
 
-// --- Types ---
-
-export interface GoDiagnostic {
-	line: number;
-	column: number;
-	endLine: number;
-	endColumn: number;
-	severity: "error" | "warning" | "info";
-	message: string;
-	rule?: string;
-	file: string;
-}
-
 // --- Common install paths ---
 
 const GO_WINDOWS_PATHS = [

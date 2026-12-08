@@ -129,13 +129,15 @@ function noop(): void {
 }
 
 /**
- * The 26 host actions `bindCore` requires. They live here, once, so a host
+ * The 27 host actions `bindCore` requires. They live here, once, so a host
  * version adding or renaming one is a single edit and never a per-test fork.
+ * pi 1.8.0 added `appendUsage` (pi#appendUsage, recorded model usage).
  */
 const HOST_ACTIONS: ExtensionActions = {
 	sendMessage: noop,
 	sendUserMessage: noop,
 	appendEntry: noop,
+	appendUsage: noop,
 	setSessionName: noop,
 	getSessionName: () => undefined,
 	setLabel: noop,

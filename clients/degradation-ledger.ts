@@ -1876,6 +1876,12 @@ export type DegradationKind =
 	 */
 	| "read-guard-authorship-retired"
 	/**
+	 * `read-guard-binding-capture-failed`: #5925: post-write disk capture was
+	 * unavailable or differed from the saved write hash; refresh refused.
+	 * Once per file per session.
+	 */
+	| "read-guard-binding-capture-failed"
+	/**
 	 * `read-guard-edits-cap-trim`: `read-guard.ts`'s per-file edits-cap splice (`READ_GUARD_MAX_EDITS_PER_FILE`)
 	 * trimmed a file's edit history (#1918). The in-repo doc comment on that
 	 * cap argues the trim is inert in practice, but this kind gives it a

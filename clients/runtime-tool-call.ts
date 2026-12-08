@@ -1039,6 +1039,9 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		// edit got re-attributed onto a same-relative-path parent file.
 		runtime.recordToolCallAttribution(toolCallId, {
 			resolvedPath: filePath,
+			preWriteBinding: runtime
+				.readGuardFor(deps.sessionId)
+				.captureWriteBinding?.(filePath),
 			skipped: targetIgnored,
 			originCwd: ctx.cwd ?? runtime.projectRoot,
 		});

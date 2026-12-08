@@ -207,7 +207,10 @@ function recordDrainWrite(args: {
 			shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
 			dbg: args.dbg,
 		},
-		{ writer: "drain", source: args.source },
+		{
+			writer: "drain",
+			source: args.source,
+		},
 	);
 	return args.session.isCurrent();
 }
@@ -1113,14 +1116,12 @@ export async function handleAgentEnd({
 			// #2413: an unavailable formatter is durable, not transient — record it
 			// once and DO NOT requeue. Requeuing here is exactly what made
 			// `spawn oxfmt ENOENT` re-fire on every agent_end for the same files.
-			if (result.formatUnavailable.length > 0) {
-				for (const u of result.formatUnavailable) {
-					summary.unavailable.push({
-						filePath,
-						formatter: u.formatter,
-						reason: u.reason,
-					});
-				}
+			for (const u of result.formatUnavailable) {
+				summary.unavailable.push({
+					filePath,
+					formatter: u.formatter,
+					reason: u.reason,
+				});
 			}
 
 			if (result.formatChanged) {
