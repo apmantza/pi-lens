@@ -566,6 +566,23 @@ export function rowProbeRequest(run) {
 export const GLOBAL_CONFIG_LOCATION_SERVER = "typescript";
 
 /**
+ * The structured view a tool appends to its text: the last fenced JSON block.
+ * `undefined` when there is none or it does not parse, so a caller reads a
+ * missing view as a FAIL, never as an empty pass.
+ *
+ * @param {string} text
+ * @returns {any}
+ */
+function parseFencedView(text) {
+	const fences = [...String(text).matchAll(/```json\n([\s\S]*?)\n```/g)];
+	try {
+		return fences.length > 0 ? JSON.parse(fences.at(-1)[1]) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
  * Judge the `global-config-location` row from a `pilens_effective_config`
  * answer for `a.ts` (#3446 F1). Reading the file is not enough: the row passes
  * only when the global tier decided at least one leaf AND the file's setting
@@ -577,13 +594,7 @@ export const GLOBAL_CONFIG_LOCATION_SERVER = "typescript";
  * @returns {{ status: "pass" | "fail", shows: string }}
  */
 export function classifyGlobalConfigLocation(text, agentConfigPath) {
-	const fences = [...String(text).matchAll(/```json\n([\s\S]*?)\n```/g)];
-	let view;
-	try {
-		view = fences.length > 0 ? JSON.parse(fences.at(-1)[1]) : undefined;
-	} catch {
-		view = undefined;
-	}
+	const view = parseFencedView(text);
 	if (!view || typeof view !== "object") {
 		return {
 			status: "fail",
@@ -610,6 +621,164 @@ export function classifyGlobalConfigLocation(text, agentConfigPath) {
 		status: "fail",
 		shows: `global value not applied: provenanceCounts.global=${globalLeaves}; ${GLOBAL_CONFIG_LOCATION_SERVER} ${serverState}`,
 	};
+}
+
+/**
+ * What the `languages-config-applied` row configures (#195): a `python` entry
+ * that names the `python` language server, and the extensionless file only its
+ * first line places. The server is the domain the shipped change applies to a
+ * first-line file (linters and autofix do not yet), and it is observable: an
+ * extensionless file has no extension for any server to match, so the named
+ * server is selected only through the entry.
+ */
+export const LANGUAGES_ROW_LANGUAGE = "python";
+export const LANGUAGES_ROW_FILE = "bin/deploy";
+export const LANGUAGES_ROW_SERVER = "python";
+
+/**
+ * Judge the `languages-config-applied` row from a `pilens_effective_config`
+ * answer for the shebang file (#195). `file.language` is the extension-based
+ * registry answer and is absent for an extensionless script, so the placement
+ * is read from `file.languagePolicy`: the entry's key is the language, `via`
+ * and `languageSource` say it was placed by the first line and not by a `files`
+ * pattern or a name, `domains` holds the project's choice, `decidedBy` names
+ * the file that supplied it, and the named server is the one `servers[]`
+ * selects for the file.
+ *
+ * @param {string} text
+ * @param {string} projectConfigPath
+ * @returns {{ status: "pass" | "fail", shows: string }}
+ */
+export function classifyLanguagesConfig(text, projectConfigPath) {
+	const view = parseFencedView(text);
+	if (!view || typeof view !== "object") {
+		return {
+			status: "fail",
+			shows: "no structured effective-config view in the answer",
+		};
+	}
+	const policy = view.file?.languagePolicy;
+	if (!policy) {
+		return {
+			status: "fail",
+			shows: `no languages entry applied to ${LANGUAGES_ROW_FILE} (file.languagePolicy absent)`,
+		};
+	}
+	const chosen = policy.domains?.lsp?.server;
+	const server = (view.file?.servers ?? []).find(
+		(candidate) => candidate?.id === LANGUAGES_ROW_SERVER,
+	);
+	const placedByShebang =
+		policy.key === LANGUAGES_ROW_LANGUAGE &&
+		policy.via === "language" &&
+		policy.languageSource === "shebang";
+	const choiceApplied =
+		chosen === LANGUAGES_ROW_SERVER &&
+		server?.selected === true &&
+		server?.reason === "configured-for-language";
+	const fromProject =
+		policy.decidedBy?.tier === "project" &&
+		policy.decidedBy?.file === projectConfigPath;
+	const shows =
+		`entry ${policy.key} via ${policy.via} (source ${policy.languageSource ?? "none"}); ` +
+		`lsp.server ${chosen ?? "(none)"}; ${LANGUAGES_ROW_SERVER} ${server ? `${server.selected ? "selected" : "not selected"}, reason ${server.reason}` : "absent from the file view"}; ` +
+		`decided by ${policy.decidedBy?.tier ?? "nothing"} ${policy.decidedBy?.file ?? "(no file)"}`;
+	return placedByShebang && choiceApplied && fromProject
+		? { status: "pass", shows }
+		: {
+				status: "fail",
+				shows: `languages entry not applied as configured: ${shows}`,
+			};
+}
+
+/** Schema keys whose members are property NAMES, not schema keywords. */
+const SCHEMA_NAME_MAPS = new Set([
+	"properties",
+	"patternProperties",
+	"$defs",
+	"definitions",
+	"dependentSchemas",
+]);
+/** Schema keys that hold data, not schemas. */
+const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
+
+/**
+ * Walk one schema and report every array-valued `type` that sits at or below
+ * an `items` keyword, and how many `items` nodes it read (#5873).
+ *
+ * @param {unknown} node
+ * @param {boolean} underItems
+ * @param {string} where
+ * @param {{ offenders: string[], itemsNodes: number }} acc
+ */
+function walkSchemaItems(node, underItems, where, acc) {
+	if (Array.isArray(node)) {
+		node.forEach((member, index) => {
+			walkSchemaItems(member, underItems, `${where}[${index}]`, acc);
+		});
+		return;
+	}
+	if (node === null || typeof node !== "object") return;
+	for (const [key, value] of Object.entries(node)) {
+		if (SCHEMA_NAME_MAPS.has(key)) {
+			for (const [name, sub] of Object.entries(value ?? {})) {
+				walkSchemaItems(sub, underItems, `${where}.${key}.${name}`, acc);
+			}
+		} else if (SCHEMA_DATA_KEYS.has(key)) {
+			continue;
+		} else if (key === "type" && underItems && Array.isArray(value)) {
+			acc.offenders.push(`${where}.type`);
+		} else {
+			const isItems = key === "items" || key === "prefixItems";
+			if (isItems && value !== null && typeof value === "object") {
+				acc.itemsNodes += 1;
+			}
+			walkSchemaItems(value, underItems || isItems, `${where}.${key}`, acc);
+		}
+	}
+}
+
+/**
+ * Judge the `tool-schema-no-array-type` row from the raw `tools/list` result
+ * (#5873): GitHub Copilot's Gemini endpoint rejects an array-valued `type`
+ * under `items`, and fails every request that carries the tool. The row also
+ * requires `pilens_lsp_navigation.commandArguments` to exist as an array with
+ * an object `items`, so a schema that lost the property reads FAIL and not a
+ * vacuous pass.
+ *
+ * @param {any} listResult
+ * @returns {{ status: "pass" | "fail", shows: string }}
+ */
+export function classifyToolSchemaItems(listResult) {
+	const tools = Array.isArray(listResult?.tools) ? listResult.tools : [];
+	if (tools.length === 0) {
+		return { status: "fail", shows: "tools/list advertised no tool" };
+	}
+	const navigation = tools.find(
+		(tool) => tool?.name === "pilens_lsp_navigation",
+	);
+	const args = navigation?.inputSchema?.properties?.commandArguments;
+	const items = args?.items;
+	if (
+		args?.type !== "array" ||
+		items === null ||
+		typeof items !== "object" ||
+		Array.isArray(items)
+	) {
+		return {
+			status: "fail",
+			shows: `pilens_lsp_navigation commandArguments is not an array with an object items schema: ${JSON.stringify(args ?? null).slice(0, 200)}`,
+		};
+	}
+	const acc = { offenders: [], itemsNodes: 0 };
+	for (const tool of tools) {
+		walkSchemaItems(tool?.inputSchema, false, tool?.name ?? "(unnamed)", acc);
+	}
+	const shows =
+		`${acc.itemsNodes} items node(s) read across ${tools.length} tool(s); ` +
+		`commandArguments.items = ${JSON.stringify(items)}; ` +
+		`${acc.offenders.length} array-valued type under items (${acc.offenders.join(", ") || "none"})`;
+	return { status: acc.offenders.length === 0 ? "pass" : "fail", shows };
 }
 
 /**
@@ -2080,6 +2249,11 @@ function setUpFixture(projectDir) {
 		path.join(projectDir, ".pi-lens.json"),
 		'{\n\t"lsp": { "enabled": true }\n}\n',
 	);
+	commitFixtureRepo(projectDir);
+}
+
+/** Make `projectDir` a one-commit git repository, as every fixture is. */
+function commitFixtureRepo(projectDir) {
 	gitExecFileSync(["init", "-q"], { cwd: projectDir });
 	gitExecFileSync(["config", "user.email", "t@t.t"], { cwd: projectDir });
 	gitExecFileSync(["config", "user.name", "t"], { cwd: projectDir });
@@ -2295,6 +2469,62 @@ async function openScopedMcpSession(serverJs, cwd, env) {
 	return session;
 }
 
+/**
+ * A row-private project directory, created and returned in its REAL spelling.
+ * The server finds the project config from the real path and reports the file
+ * under it, so a scratch root that reaches the disk through a symlink (a
+ * symlinked `--scratch-root`, or macOS `/var`) would otherwise differ from the
+ * path a row compares against (#5917 review).
+ *
+ * @param {string} scratchRoot
+ * @param {string} name the row id
+ * @returns {string}
+ */
+export function rowProjectDir(scratchRoot, name) {
+	const dir = path.join(scratchRoot, `${name}-project`);
+	fs.mkdirSync(dir, { recursive: true });
+	return fs.realpathSync(dir);
+}
+
+/**
+ * Ask a row-private MCP server for `pilens_effective_config` over a row-private
+ * project and HOME (the `languages-config-applied` row). The shared fixture's
+ * `.pi-lens.json` is the other rows' evidence, so a row that needs its own
+ * project config owns the whole project.
+ *
+ * @param {any} ctx
+ * @param {string} name the row id; names the row-private project and HOME
+ * @param {Record<string, string>} files project files, by relative path
+ * @param {string} queryPath the project file the config view is asked about
+ */
+async function effectiveConfigInRowProject(ctx, name, files, queryPath) {
+	const projectDir = rowProjectDir(ctx.scratchRoot, name);
+	for (const [relative, content] of Object.entries(files)) {
+		const file = path.join(projectDir, relative);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, content);
+	}
+	commitFixtureRepo(projectDir);
+	const { env } = rowHomeEnv(ctx, name);
+	let session;
+	try {
+		session = await openScopedMcpSession(
+			installedServerJs(ctx),
+			projectDir,
+			env,
+		);
+		const result = await session.callToolText("pilens_effective_config", {
+			path: queryPath,
+		});
+		return {
+			result,
+			projectConfigPath: path.join(projectDir, ".pi-lens.json"),
+		};
+	} finally {
+		if (session) await session.close();
+	}
+}
+
 // --- Row probes ------------------------------------------------------------
 //
 // One entry per baseline row id. A row id present here but absent from
@@ -2449,6 +2679,27 @@ const ROW_PROBES = {
 			detail: shows,
 			shows,
 			// Raw tools/list result, not the extracted names (#2619 review F3).
+			witness: {
+				ext: "json",
+				content: JSON.stringify(listed.result ?? null, null, 2),
+			},
+		};
+	},
+
+	"tool-schema-no-array-type": async (ctx) => {
+		const listed = ctx.mcpTools;
+		if (!listed?.ok) {
+			return {
+				status: "fail",
+				detail: listed?.reason ?? "no tools/list result",
+			};
+		}
+		const judged = classifyToolSchemaItems(listed.result);
+		return {
+			status: judged.status,
+			detail: judged.shows,
+			shows: judged.shows,
+			// The raw tools/list result, as `mcp-tools-registered` keeps it.
 			witness: {
 				ext: "json",
 				content: JSON.stringify(listed.result ?? null, null, 2),
@@ -2671,6 +2922,38 @@ const ROW_PROBES = {
 		} finally {
 			if (session) await session.close();
 		}
+	},
+
+	"languages-config-applied": async (ctx) => {
+		// #195: a project `languages` entry governs a file, and an extensionless
+		// script is placed by its first line. `file.language` is extension-based
+		// and absent for `bin/deploy`; the placement is `file.languagePolicy`.
+		const { result, projectConfigPath } = await effectiveConfigInRowProject(
+			ctx,
+			"languages-config-applied",
+			{
+				".pi-lens.json": `${JSON.stringify(
+					{
+						languages: {
+							[LANGUAGES_ROW_LANGUAGE]: {
+								lsp: { server: LANGUAGES_ROW_SERVER },
+							},
+						},
+					},
+					null,
+					2,
+				)}\n`,
+				[LANGUAGES_ROW_FILE]: '#!/usr/bin/env python3\nprint("release-qa")\n',
+			},
+			LANGUAGES_ROW_FILE,
+		);
+		const judged = classifyLanguagesConfig(result.text, projectConfigPath);
+		return {
+			status: result.ok ? judged.status : "fail",
+			detail: judged.shows,
+			shows: judged.shows,
+			witness: { ext: "txt", content: result.text },
+		};
 	},
 
 	"git-install-loads": async (ctx) => {

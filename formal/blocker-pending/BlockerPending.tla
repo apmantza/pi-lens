@@ -55,8 +55,12 @@ Switches:
    reach no verdict (a timeout, a server error, an unanswered wait). Its
    findings are absent and it shows nothing gone;
  - Unused: finding "u" is an unused value. It blocks only while the delta
-   calls it new (dispatcher.ts `promoteDeltaUnusedToBlockers`); held back as
-   already seen it is still observed, as a warning.
+   calls it new (dispatcher.ts `promoteDeltaFindingsToBlockers`); held back as
+   already seen it is still observed, as a warning. With Delta TRUE, a warning
+   `--lens-warnings-as-errors` promotes takes the same path. Not modelled: the
+   toggle's arm with no delta (`--no-delta`, or a file's first dispatch), where
+   an edited-line warning blocks without one, and the carry of a recorded
+   promoted warning that a run still reports as a warning (#5910).
 
 The round-2 fix switches (#4484 round 2, each pinned TRUE). A recorded
 blocker leaves the record only when a conclusive observation from its own

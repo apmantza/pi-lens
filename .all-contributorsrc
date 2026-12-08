@@ -2293,6 +2293,79 @@
         "bug",
         "ideas"
       ]
+    },
+    {
+      "login": "MaciejCwalina",
+      "name": "MaciejCwalina",
+      "avatar_url": "https://avatars.githubusercontent.com/u/150276683?v=4",
+      "profile": "https://github.com/MaciejCwalina",
+      "contributions": [
+        "code",
+        "ideas"
+      ]
+    },
+    {
+      "login": "antonioc-cl",
+      "name": "Antonio Correa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/69760923?v=4",
+      "profile": "https://github.com/antonioc-cl",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "r-irbe",
+      "name": "r-irbe",
+      "avatar_url": "https://avatars.githubusercontent.com/u/94749576?v=4",
+      "profile": "https://github.com/r-irbe",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "rtmigo",
+      "name": "Artёm IG",
+      "avatar_url": "https://avatars.githubusercontent.com/u/79549610?v=4",
+      "profile": "https://github.com/rtmigo",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "Aquabbas",
+      "name": "Abbas Hayder",
+      "avatar_url": "https://avatars.githubusercontent.com/u/36671554?v=4",
+      "profile": "https://abbashayder.com/",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "rifle-donkey",
+      "name": "rifle-donkey",
+      "avatar_url": "https://avatars.githubusercontent.com/u/276995866?v=4",
+      "profile": "https://github.com/rifle-donkey",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "gaodes",
+      "name": "El Che",
+      "avatar_url": "https://avatars.githubusercontent.com/u/80869138?v=4",
+      "profile": "https://github.com/gaodes",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "acefei",
+      "name": "acefei",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1448772?v=4",
+      "profile": "https://acefei.github.io/",
+      "contributions": [
+        "bug"
+      ]
     }
   ]
 }

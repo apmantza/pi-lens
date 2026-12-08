@@ -38,7 +38,10 @@ import {
 	formatRetirementNote,
 } from "../../clients/demoted-finding-render.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
-import { formatDiagnostics } from "../../clients/dispatch/utils/format-utils.js";
+import {
+	formatDiagnostics,
+	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+} from "../../clients/dispatch/utils/format-utils.js";
 import { _resetSharedLineCountCacheForTests } from "../../clients/diagnostic-line-freshness.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -66,7 +69,7 @@ const BLOCKER_SUMMARY = [
 ].join("\n");
 
 /**
- * A delta-promoted unused finding, exactly as `promoteDeltaUnusedToBlockers`
+ * A delta-promoted unused finding, exactly as `promoteDeltaFindingsToBlockers`
  * stamps it (#3218 criterion 1). Its rendered STOP body ends with the
  * seam-owned promotion note.
  */
@@ -241,6 +244,26 @@ describe("degradeDemotedFindingBody (#1944)", () => {
 		const result = degradeDemotedFindingBody(summary, { deadLines: [12] });
 		expect(result.body).not.toContain("blocks in delta mode");
 		// Demote, never drop: the finding's own message survives.
+		expect(result.body).toContain("'tmpdir' is imported but never used");
+	});
+
+	it("drops a warnings-as-errors promotion note from a demoted body", () => {
+		// The second promotion reason (`--lens-warnings-as-errors`) claims the
+		// live blocker tier exactly as the delta-unused one does, so a demoted
+		// record must not keep it either.
+		const summary = formatDiagnostics(
+			[
+				{
+					...PROMOTED_UNUSED,
+					promotionNote: WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+				},
+			],
+			"blocking",
+		).trim();
+		expect(summary).toContain("--lens-warnings-as-errors");
+
+		const result = degradeDemotedFindingBody(summary, { deadLines: [12] });
+		expect(result.body).not.toContain("--lens-warnings-as-errors");
 		expect(result.body).toContain("'tmpdir' is imported but never used");
 	});
 

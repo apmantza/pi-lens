@@ -491,10 +491,17 @@ describe.each(RUNNERS.filter((runner) => runner.outsideReachable !== false))(
  * - a root-level `-D.ts` was read as `-D <rule>`: oxlint then walked the whole
  *   tree and rewrote a file the agent never touched.
  *
- * The fixture `var a = 1;` is fixable under the planted `no-var` rule.
+ * The fixture `var a = 1;` is fixable under the planted `no-var` rule. It is
+ * spelled as a module (`export {}`): oxc #30349 (oxlint 1.96.0) stopped fixing
+ * a top-level `var` in a script — a script's top-level `var` creates a
+ * global-object property that `let`/`const` would not, matching ESLint's
+ * exclusion — and no `--fix` tier offers it (`--fix-suggestions` and
+ * `--fix-dangerously` skip it too), so a runner flag cannot restore it. A
+ * top-level `var` in a module keeps its autofix, and the path-spelling
+ * contract these cases protect is content-independent.
  */
-const VAR_SRC = "var a = 1;\nconsole.log(a);\n";
-const FIXED_SRC = "const a = 1;\nconsole.log(a);\n";
+const VAR_SRC = "var a = 1;\nconsole.log(a);\nexport {};\n";
+const FIXED_SRC = "const a = 1;\nconsole.log(a);\nexport {};\n";
 
 function autofix(filePath: string, project: string) {
 	return runAutofix(

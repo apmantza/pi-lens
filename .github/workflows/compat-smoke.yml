@@ -79,7 +79,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -102,7 +102,7 @@ jobs:
           # verified — see #731).
           # pi-lens-ignore: zizmor:adhoc-packages
           npm install -g --ignore-scripts \
-            @earendil-works/pi-coding-agent@1.5.0
+            @earendil-works/pi-coding-agent@1.8.0
           echo "$(npm prefix -g)/bin" >> "$GITHUB_PATH"
 
       - name: Layer A — pinned-contract verification (no pi, no LLM)
@@ -142,7 +142,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
