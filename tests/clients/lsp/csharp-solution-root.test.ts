@@ -8,7 +8,10 @@ import { LSPService } from "../../../clients/lsp/index.js";
 import {
 	CSharpServer,
 	type LSPServerInfo,
+	MarksmanServer,
 	OmniSharpServer,
+	TypeScriptServer,
+	YamlServer,
 } from "../../../clients/lsp/server.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -117,21 +120,126 @@ describe("C# solution root hoisting (#5937)", () => {
 		await expect(OmniSharpServer.root(toolCs)).resolves.toBe(toolDir);
 	});
 
-	it("checks all solution files in an ancestor directory when multiple exist", async () => {
-		const root = makeTempDir("pi-lens-5937-multi-sln-");
+	// CR4: csharp-ls spawns with no arguments and loads one solution from its
+	// root folder. A root holding Big.sln and Small.sln loaded Big.sln, so a
+	// file listed only in Small.sln read 0 blocking (real csharp-ls 0.26.0).
+	it.each([
+		{
+			layout: "Big.sln and Small.sln",
+			files: {
+				"Big.sln": makeSln([
+					{ name: "Other1", relPath: "Other1\\Other1.csproj" },
+					{ name: "Other2", relPath: "Other2\\Other2.csproj" },
+				]),
+				"Small.sln": makeSln([{ name: "App", relPath: "App\\App.csproj" }]),
+			},
+		},
+		{
+			layout: "App.sln and App.slnx",
+			files: {
+				"App.sln": makeSln([{ name: "App", relPath: "App\\App.csproj" }]),
+				"App.slnx":
+					'<Solution>\n  <Project Path="App/App.csproj" />\n</Solution>\n',
+			},
+		},
+	])(
+		"keeps the nearest .csproj root when the solution folder holds $layout",
+		async ({ files }) => {
+			const root = makeTempDir("pi-lens-5937-two-solutions-");
+			for (const [name, content] of Object.entries(files)) {
+				writeFile(path.join(root, name), content);
+			}
+			const appDir = path.join(root, "App");
+			const appCs = path.join(appDir, "Program.cs");
+			writeFile(path.join(appDir, "App.csproj"), "<Project />\n");
+			writeFile(appCs, "Console.WriteLine();\n");
+
+			await expect(CSharpServer.root(appCs)).resolves.toBe(appDir);
+			await expect(OmniSharpServer.root(appCs)).resolves.toBe(appDir);
+			// A folder with one solution still hoists the project it lists, so the
+			// solution count is what keeps App above.
+			const inner = path.join(appDir, "Inner");
+			writeFile(
+				path.join(appDir, "Inner.sln"),
+				makeSln([{ name: "Inner", relPath: "Inner\\Inner.csproj" }]),
+			);
+			writeFile(path.join(inner, "Inner.csproj"), "<Project />\n");
+			writeFile(path.join(inner, "Program.cs"), "Console.WriteLine();\n");
+			await expect(
+				CSharpServer.root(path.join(inner, "Program.cs")),
+			).resolves.toBe(appDir);
+		},
+	);
+
+	// Round 3 rule 3: a solution the climb cannot read is an unanswered probe,
+	// and an unanswered probe never extends the root upward to a solution
+	// above it.
+	it.skipIf(process.platform === "win32")(
+		"keeps the nearest .csproj root when a solution on the way up cannot be read",
+		async () => {
+			const root = makeTempDir("pi-lens-5937-unreadable-");
+			writeFile(
+				path.join(root, "All.sln"),
+				makeSln([{ name: "App", relPath: "Mid\\App\\App.csproj" }]),
+			);
+			const appDir = path.join(root, "Mid", "App");
+			const appCs = path.join(appDir, "Program.cs");
+			writeFile(path.join(appDir, "App.csproj"), "<Project />\n");
+			writeFile(appCs, "Console.WriteLine();\n");
+			await expect(CSharpServer.root(appCs)).resolves.toBe(root);
+
+			// A dangling link lists as a solution file and fails its read.
+			fs.symlinkSync(
+				path.join(root, "missing.sln"),
+				path.join(root, "Mid", "Broken.sln"),
+			);
+			await expect(CSharpServer.root(appCs)).resolves.toBe(appDir);
+		},
+	);
+
+	// The climb skips a solution folder the project ignores. The pi-lens
+	// matcher re-includes `gen/App/` under an ignored `gen/`, so App is a root
+	// of its own while `gen` stays excluded; without the check App hoisted into
+	// the ignored `gen`.
+	it("does not hoist into a solution folder the project ignores", async () => {
+		const root = makeTempDir("pi-lens-5937-ignored-");
+		fs.mkdirSync(path.join(root, ".git"));
+		writeFile(path.join(root, ".gitignore"), "gen/\n!gen/App/\n");
 		writeFile(
-			path.join(root, "A_Other.sln"),
-			makeSln([{ name: "Other", relPath: "Other\\Other.csproj" }]),
-		);
-		writeFile(
-			path.join(root, "Z_Main.sln"),
+			path.join(root, "gen", "Gen.sln"),
 			makeSln([{ name: "App", relPath: "App\\App.csproj" }]),
 		);
-		const appCs = path.join(root, "App", "Program.cs");
-		writeFile(path.join(root, "App", "App.csproj"), "<Project />\n");
+		const appDir = path.join(root, "gen", "App");
+		const appCs = path.join(appDir, "Program.cs");
+		writeFile(path.join(appDir, "App.csproj"), "<Project />\n");
 		writeFile(appCs, "Console.WriteLine();\n");
 
-		await expect(CSharpServer.root(appCs)).resolves.toBe(root);
+		vi.spyOn(process, "cwd").mockReturnValue(root);
+		await expect(CSharpServer.root(appCs)).resolves.toBe(appDir);
+	});
+
+	// CR1: the `.slnx` attribute scan used `[^>]*`, so each unclosed
+	// `<Project ` opener rescanned the rest of the file (378 ms for 99 KB).
+	// Bounding the scan to one tag also stops it reading another element's
+	// `Path`, which is what this case observes.
+	it("reads a .slnx Path only inside its own Project tag", async () => {
+		const root = makeTempDir("pi-lens-5937-slnx-tag-");
+		writeFile(
+			path.join(root, "Workspace.slnx"),
+			[
+				"<Solution>",
+				'  <Project Name="Broken"',
+				'  <File Path="App/App.csproj" />',
+				"</Solution>",
+				"",
+			].join("\n"),
+		);
+		const appDir = path.join(root, "App");
+		const appCs = path.join(appDir, "Program.cs");
+		writeFile(path.join(appDir, "App.csproj"), "<Project />\n");
+		writeFile(appCs, "Console.WriteLine();\n");
+
+		await expect(CSharpServer.root(appCs)).resolves.toBe(appDir);
 	});
 
 	it("stops hoisting at a .git boundary (honors solution at git root, refuses solution above it)", async () => {
@@ -268,4 +376,53 @@ describe("C# solution root hoisting (#5937)", () => {
 			).resolves.toBe(nestedSlnxDir);
 		}
 	});
+
+	// F4: round 2 put the C# markers in the shared boundary list, which split
+	// a TypeScript client in a mixed repo (2 real typescript-language-server
+	// processes where master ran 1), and YAML and Marksman the same way.
+	it.each(["Foo.csproj", "Foo.sln", "Foo.slnx"])(
+		"does not treat a C# %s as a project boundary for TypeScript, YAML or Markdown servers",
+		async (marker) => {
+			const root = makeTempDir("pi-lens-5937-mixed-");
+			const tools = path.join(root, "tools");
+			writeFile(path.join(root, "tsconfig.json"), "{}\n");
+			writeFile(path.join(tools, "tsconfig.json"), "{}\n");
+			writeFile(path.join(tools, marker), "\n");
+			for (const name of ["b.ts", "b.yaml", "README.md", "Program.cs"]) {
+				writeFile(path.join(tools, name), "\n");
+			}
+
+			vi.spyOn(process, "cwd").mockReturnValue(root);
+			const service = new LSPService(undefined, root) as unknown as {
+				state: { clients: Map<string, LSPClientInfo> };
+				clientRegistry: {
+					resolveServerRoot(
+						server: LSPServerInfo,
+						filePath: string,
+					): Promise<string | undefined>;
+				};
+			};
+			const cases: Array<[LSPServerInfo, string, string]> = [
+				[TypeScriptServer, "b.ts", root],
+				[YamlServer, "b.yaml", root],
+				[MarksmanServer, "README.md", root],
+				[CSharpServer, "Program.cs", tools],
+			];
+			for (const [server, name, expected] of cases) {
+				// Each server's own detector roots the file in tools/, so only the
+				// boundary probe decides whether it joins the hosted root client.
+				await expect(server.root(path.join(tools, name))).resolves.toBe(tools);
+				service.state.clients.set(`${server.id}:${normalizeMapKey(root)}`, {
+					root,
+					isAlive: () => true,
+				} as unknown as LSPClientInfo);
+				await expect(
+					service.clientRegistry.resolveServerRoot(
+						server,
+						path.join(tools, name),
+					),
+				).resolves.toBe(expected);
+			}
+		},
+	);
 });

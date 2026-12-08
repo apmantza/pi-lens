@@ -363,9 +363,6 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"Cargo.toml",
 	"Cargo.lock",
 	"pyproject.toml",
-	"setup.py",
-	"setup.cfg",
-	"requirements.txt",
 	"uv.lock",
 	"poetry.lock",
 	"Pipfile",
@@ -379,14 +376,20 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"pubspec.yaml",
 	"Package.swift",
 	"buildServer.json",
-	...DOTNET_CSHARP_ROOT_MARKERS,
 ] as const;
-const PYTHON_BOUNDARY_MARKERS = new Set([
-	"setup.py",
-	"setup.cfg",
-	"requirements.txt",
-]);
-const PYTHON_EXTENSIONS = new Set(extensionsForLanguage("python"));
+/**
+ * Markers that make a nested root a boundary only for the servers of one
+ * language, keyed by language id. A `requirements.txt` or a `.csproj` marks a
+ * Python or .NET project, while a TypeScript, YAML or Markdown client in the
+ * same directory still shares its ancestor's client (#4548, #5937). A server
+ * is in scope when it handles one of the language's extensions.
+ */
+const LANGUAGE_BOUNDARY_MARKERS: ReadonlyArray<
+	readonly [language: string, markers: readonly string[]]
+> = [
+	["python", ["setup.py", "setup.cfg", "requirements.txt"]],
+	["csharp", DOTNET_CSHARP_ROOT_MARKERS],
+];
 
 // This is process-global state, so each candidate pair is logged once per
 // process (not once per session). Keep the root-boundary marker below aligned
@@ -518,12 +521,18 @@ export async function hasProjectBoundaryMarker(
 	// no language manifest. Keep this directory boundary aligned with the shared
 	// FALLBACK_PROJECT_MARKERS policy used by nearestNonExcludedFallbackRoot.
 	if (await markerExists(dir, ".git")) return true;
-	for (const marker of PROJECT_BOUNDARY_MARKERS) {
-		if (
-			PYTHON_BOUNDARY_MARKERS.has(marker) &&
-			!server.extensions.some((extension) => PYTHON_EXTENSIONS.has(extension))
-		)
-			continue;
+	const markers = [
+		...PROJECT_BOUNDARY_MARKERS,
+		...LANGUAGE_BOUNDARY_MARKERS.flatMap(([language, scoped]) => {
+			const extensions = extensionsForLanguage(language);
+			return server.extensions.some((extension) =>
+				extensions.includes(extension),
+			)
+				? scoped
+				: [];
+		}),
+	];
+	for (const marker of markers) {
 		if (await markerExists(dir, marker)) return true;
 	}
 	return false;
@@ -4289,7 +4298,7 @@ function parseDotnetSolutionProjectPaths(
 	if (solutionFileName.toLowerCase().endsWith(".slnx")) {
 		const cleaned = stripXmlComments(content);
 		for (const match of cleaned.matchAll(
-			/<Project\b[^>]*\bPath\s*=\s*(?:"([^"]+)"|'([^']+)')/gi,
+			/<Project\b[^<>]*\bPath\s*=\s*(?:"([^"]+)"|'([^']+)')/gi,
 		)) {
 			const raw = (match[1] ?? match[2] ?? "").trim();
 			if (raw) results.push(raw);
@@ -4310,12 +4319,11 @@ async function solutionDeclaresAnyProject(
 	solutionDir: string,
 	solutionFileName: string,
 	projectFiles: readonly string[],
-): Promise<boolean> {
-	const content = await bounded(
-		readTextFileOrUndefined(path.join(solutionDir, solutionFileName)),
-		rootMtimeBound("lsp-csharp-solution-read"),
+): Promise<boolean | undefined> {
+	const content = await readTextFileOrUndefined(
+		path.join(solutionDir, solutionFileName),
 	);
-	if (content === undefined) return false;
+	if (content === undefined) return undefined;
 	const declared = parseDotnetSolutionProjectPaths(solutionFileName, content);
 	for (const rel of declared) {
 		// `.sln` files commonly use Windows backslashes on every platform.
@@ -4329,9 +4337,62 @@ async function solutionDeclaresAnyProject(
 }
 
 /**
- * Resolve a C# file to the nearest ancestor `.sln`/`.slnx` solution directory
- * (up to the session workspace or `.git` root) that declares the file's
- * `.csproj`, falling back to the nearest `.csproj` (or solution) root (#5937).
+ * The folder csharp-ls should open for the project in `root`, the nearest
+ * project directory (#5937): the nearest folder, from `root` up to the session
+ * cwd or the Git root, that holds exactly one solution file (`.sln` and
+ * `.slnx` counted together) listing one of `root`'s projects. csharp-ls opens
+ * its root with no arguments and loads one solution from it, so a folder with
+ * two can load the one without the project (CR4): such a folder is climbed
+ * past, as is one whose solution does not list the project. A solution that
+ * cannot be read ends the climb at `root`.
+ */
+async function csharpSolutionRoot(root: string, file: string): Promise<string> {
+	const sessionCwd = process.cwd();
+	const stopRaw = sessionHoistCeiling(sessionCwd, file);
+	const stop = stopRaw ? realpathOrResolve(stopRaw) : undefined;
+	const fsRoot = path.parse(root).root;
+	let projectFiles: string[] = [];
+	for (const current of walkUpDirs(root, { spelling: true })) {
+		if (current === fsRoot) break;
+		const entries = await readDirEntriesSafeAsync(current);
+		const named = (patterns: readonly string[]) =>
+			entries.flatMap((entry) =>
+				patterns.some((pattern) => direntsHaveMarkerGlobMatch([entry], pattern))
+					? [entry.name]
+					: [],
+			);
+		if (current === root) {
+			projectFiles = named(DOTNET_CSHARP_PROJECT_MARKERS).map((name) =>
+				path.join(root, name),
+			);
+			if (projectFiles.length === 0) return root;
+		}
+		const [solution, ...others] = named(DOTNET_CSHARP_SOLUTION_MARKERS);
+		if (
+			solution !== undefined &&
+			others.length === 0 &&
+			!(await isExcludedLspRoot(current))
+		) {
+			const declares = await solutionDeclaresAnyProject(
+				current,
+				solution,
+				projectFiles,
+			);
+			if (declares === undefined) break;
+			if (declares)
+				return current === root
+					? root
+					: enforceLspRootCeiling(current, sessionCwd, file);
+		}
+		if (stop !== undefined && pathsEqual(current, stop)) break;
+		if (await markerExists(current, ".git")) break;
+	}
+	return root;
+}
+
+/**
+ * Resolve a C# file to its solution folder ({@link csharpSolutionRoot}),
+ * falling back to the nearest `.csproj` (or solution) root (#5937).
  *
  * Without hoisting, each `.csproj` in a multi-project solution spawns its own
  * `csharp-ls` / OmniSharp instance, so edits in a referenced project never
@@ -4345,101 +4406,14 @@ function CSharpWorkspaceRoot(): RootFunction {
 			rootMtimeBound("lsp-csharp-nearest-root"),
 		);
 		if (!root) return undefined;
-
-		const rootEntries =
+		// One bound for the whole climb. A climb it cuts short keeps the nearest
+		// project root: an unanswered probe never extends the root upward.
+		return (
 			(await bounded(
-				readDirEntriesSafeAsync(root),
+				csharpSolutionRoot(root, file),
 				rootMtimeBound("lsp-csharp-solution-root"),
-			)) ?? [];
-		const projectFiles: string[] = [];
-		const rootSolutionNames: string[] = [];
-		for (const entry of rootEntries) {
-			if (
-				DOTNET_CSHARP_PROJECT_MARKERS.some((pattern) =>
-					direntsHaveMarkerGlobMatch([entry], pattern),
-				)
-			) {
-				projectFiles.push(path.join(root, entry.name));
-			} else if (
-				DOTNET_CSHARP_SOLUTION_MARKERS.some((pattern) =>
-					direntsHaveMarkerGlobMatch([entry], pattern),
-				)
-			) {
-				rootSolutionNames.push(entry.name);
-			}
-		}
-		if (projectFiles.length === 0) return root;
-
-		// A solution co-located with the `.csproj` that already declares it is the
-		// nearest containing solution root; do not hoist above it.
-		for (const slnName of rootSolutionNames) {
-			if (
-				(await bounded(
-					solutionDeclaresAnyProject(root, slnName, projectFiles),
-					rootMtimeBound("lsp-csharp-solution-root"),
-				)) === true
-			) {
-				return root;
-			}
-		}
-
-		const sessionCwd = process.cwd();
-		const stopRaw = sessionHoistCeiling(sessionCwd, file);
-		const stop = stopRaw ? realpathOrResolve(stopRaw) : undefined;
-		const fsRoot = path.parse(root).root;
-
-		for (const current of walkUpDirs(root, { spelling: true })) {
-			if (stop !== undefined && pathsEqual(current, stop)) break;
-			if (
-				(await bounded(
-					markerExists(current, ".git"),
-					rootMtimeBound("lsp-csharp-solution-root"),
-				)) === true
-			) {
-				break;
-			}
-
-			const parent = path.dirname(current);
-			if (parent === current || parent === fsRoot) break;
-
-			const parentEntries =
-				(await bounded(
-					readDirEntriesSafeAsync(parent),
-					rootMtimeBound("lsp-csharp-solution-root"),
-				)) ?? [];
-			const solutionNames: string[] = [];
-			for (const entry of parentEntries) {
-				if (
-					DOTNET_CSHARP_SOLUTION_MARKERS.some((pattern) =>
-						direntsHaveMarkerGlobMatch([entry], pattern),
-					)
-				) {
-					solutionNames.push(entry.name);
-				}
-			}
-			if (solutionNames.length === 0) continue;
-			if (
-				(await bounded(
-					isExcludedLspRoot(parent),
-					rootMtimeBound("lsp-csharp-solution-root"),
-				)) === true
-			) {
-				continue;
-			}
-
-			for (const slnName of solutionNames) {
-				if (
-					(await bounded(
-						solutionDeclaresAnyProject(parent, slnName, projectFiles),
-						rootMtimeBound("lsp-csharp-solution-root"),
-					)) === true
-				) {
-					return enforceLspRootCeiling(parent, sessionCwd, file);
-				}
-			}
-		}
-
-		return root;
+			)) ?? root
+		);
 	}, nearestRoot.rootMarkers ?? []);
 }
 
