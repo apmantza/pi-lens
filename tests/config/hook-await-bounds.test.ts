@@ -1212,7 +1212,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"still walks on every call.",
 		owner: "#2050",
 	},
-	"clients/runtime-tool-call.ts#captureOpaqueBaseline:eaa50242~539a78d1": {
+	"clients/runtime-tool-call.ts#captureOpaqueBaseline:6751de38~f07e0dd7": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1220,7 +1220,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, `readGitHead` 3s alongside it, the stat walk's own budget).",
+			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
 	"clients/runtime-tool-call.ts#handleToolCall:a2e5cf7a~ab927364": {
@@ -1319,7 +1319,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, `readGitHead` 3s alongside it, the stat walk's own budget).",
+			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
 	"clients/runtime-tool-call.ts#handleToolCallImpl:750505ab~c899dd87": {

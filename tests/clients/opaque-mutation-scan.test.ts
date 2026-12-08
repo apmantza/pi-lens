@@ -1740,6 +1740,37 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 		execSync("git add -A && git commit -qm local", { cwd: repoDir });
 	}
 
+	// #5918 r6 admits two bounded real-git calls (command + status) to prove
+	// the patch is the only staged path; an index stub cannot prove that.
+	// #5918 r6 / CR 7A31L5: HEAD movement cannot attribute a later patch
+	// to the merge. Exercise the real call/result handlers and real index.
+	it(
+		"dispatches an indexed agent patch after a completed merge (M6)",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			const patch = path.join(tmpDir, "agent.patch");
+			fs.writeFileSync(
+				patch,
+				"diff --git a/src/agent.ts b/src/agent.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/agent.ts\n@@ -0,0 +1 @@\n+agent\n",
+			);
+			const command = `git merge incoming && git apply --index "${patch}"`;
+			const runtime = integrationRuntime("completed-merge-agent-patch");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			expect(
+				execSync("git status --porcelain", { cwd: repoDir }).toString().trim(),
+			).toBe("A  src/agent.ts");
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/agent.ts")),
+			);
+		},
+	);
+
 	// #5918 r5: an old marker belongs to its earlier call, not the refused
 	// integration that follows an opaque agent write (Greptile 7A3lO1).
 	it.each([
@@ -1953,7 +1984,6 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 	it.each([
 		"git merge --no-commit incoming && false",
 		"git merge --squash incoming && false",
-		"git merge incoming && false",
 	])(
 		"excludes incoming bytes despite a failing continuation: %s",
 		{ timeout: 30_000 },
@@ -1976,7 +2006,6 @@ describe("clean Git integration recovery dispatch (#5896)", () => {
 		"git merge --no-commit incoming; true",
 		"git merge --no-commit incoming | cat",
 		"git merge --no-commit incoming & wait",
-		"git merge incoming; git reset --soft HEAD~2",
 	])(
 		"uses checkout evidence for a successful shell integration shape: %s",
 		{ timeout: 30_000 },

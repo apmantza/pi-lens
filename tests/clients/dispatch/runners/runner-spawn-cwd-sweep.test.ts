@@ -239,7 +239,6 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
-	"clients/opaque-mutation-scan.ts:readGitHead",
 	"clients/opaque-mutation-scan.ts:readGitIntegrationMarkers",
 	"clients/opaque-mutation-scan.ts:readIndexStageHashes",
 	"clients/opaque-mutation-scan.ts:readWorktreeBlobHashes",
@@ -278,12 +277,8 @@ const EXPECTED_WRAPPERS = [
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:b6b6df13~b6b6df13",
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:02eb5ccf~02eb5ccf",
 		"readGitIntegrationMarkers receives the recovery root directly; it queries that checkout's marker paths, not a project tool configuration (#5918)",
-	],
-	[
-		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:af630202~af630202",
-		"readGitHead reads the recovery root's own HEAD to compare with this call's baseline; it resolves no project configuration (#5896)",
 	],
 	[
 		"clients/child-unref.ts#spawnCollectStdoutResult:499d1fcc",

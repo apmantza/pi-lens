@@ -3029,7 +3029,6 @@ export async function handleToolResult(
 									...(event.isError !== true ? recoveryScopes.writtenDirs : []),
 								],
 								dirtyBefore: pending.dirtyPaths,
-								headBefore: pending.headBefore,
 								integrationMarkersBefore: pending.integrationMarkersBefore,
 								...(integrationOutcome !== undefined && {
 									integration: integrationOutcome,

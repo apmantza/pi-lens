@@ -129,8 +129,6 @@ export interface PendingOpaqueBaseline {
 	startedAt: number;
 	strategy: "git" | "stat-diff";
 	stats?: FileStatsSnapshot;
-	/** HEAD captured for this call, never a session-wide previous observation. */
-	headBefore?: string | undefined;
 	/** Per-call marker content hashes; null means absent, undefined unavailable. */
 	integrationMarkersBefore?: readonly (string | null)[] | undefined;
 	statsUnknownReason?: OpaqueUnknownReason;
@@ -1269,16 +1267,14 @@ function scriptCreditWithheldReason(cause: ScriptCreditCause): string {
 export interface GitRecoveryOptions {
 	/**
 	 * Presence identifies a git integration command. Both legacy status hints
-	 * require checkout evidence before excluding a clean staged result: HEAD
-	 * moved since headBefore, or MERGE_HEAD/SQUASH_MSG created or changed
+	 * require checkout evidence before excluding a clean staged result:
+	 * MERGE_HEAD/SQUASH_MSG created or changed
 	 * since integrationMarkersBefore. AUTO_MERGE alone is
 	 * also written on a dirty-index refusal and proves nothing. Without a
 	 * token, only real unmerged entries arm the failed-integration exclusion
 	 * (#2060); a command-staged named file stays eligible on the clean arm.
 	 */
 	integration?: "failed" | "clean";
-	/** The tool_call baseline used to prove an integration moved HEAD. */
-	headBefore?: string | undefined;
 	/** Per-call marker content hashes; null means absent, undefined unavailable. */
 	integrationMarkersBefore?: readonly (string | null)[] | undefined;
 	/**
@@ -1714,14 +1710,10 @@ export async function recoverOpaqueChangesViaGit(
 	// necessarily git. Only checkout evidence can arm the clean exclusion.
 	let integration = options.integration;
 	if (integration !== undefined) {
-		const [head, markers] = await Promise.all([
-			readGitHead(root),
-			readGitIntegrationMarkers(root),
-		]);
-		const headMoved =
-			options.headBefore !== undefined &&
-			head !== undefined &&
-			head !== options.headBefore;
+		// A completed merge leaves its incoming paths committed. A later
+		// staged patch belongs to another operation, even when HEAD moved
+		// during this call (M6). Only pending integration markers qualify.
+		const markers = await readGitIntegrationMarkers(root);
 		const markerPresent =
 			options.integrationMarkersBefore !== undefined &&
 			markers !== undefined &&
@@ -1729,16 +1721,16 @@ export async function recoverOpaqueChangesViaGit(
 				(hash, index) =>
 					hash !== null && hash !== options.integrationMarkersBefore?.[index],
 			);
-		integration = headMoved || markerPresent ? "clean" : "failed";
+		integration = markerPresent ? "clean" : "failed";
 	}
 
 	if (integration === "clean" || (integration === "failed" && hasUnmerged)) {
 		// Clean index-only (`XY` with a blank Y) means "staged, worktree matches
-		// the index" — the other side's content, never the agent's. After a
+		// the index". After a
 		// FAILED integration, merge, rebase, cherry-pick and revert REFUSE to
 		// start against a dirty index, so no agent-staged file can be sitting
 		// here (#2060 F5, probed on git 2.55). After a CLEAN one (#5896) the
-		// whole result is staged, so no agent-staged file can be either. An
+		// pending result is staged; unnamed later staging remains ambiguous. An
 		// unknown-but-well-formed pair is NOT classified as incoming - capture
 		// wins when in doubt.
 		// Scope (failed case): the refusal argument covers content staged BEFORE
