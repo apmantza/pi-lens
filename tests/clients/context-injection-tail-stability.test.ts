@@ -123,6 +123,7 @@ async function session(
 	name: string,
 	responses: Parameters<typeof startPiSession>[0]["responses"],
 	flags: ReadonlyMap<string, boolean> = RETAIN,
+	options?: { captureUi?: boolean },
 ): Promise<PiSession> {
 	const cwd = `${fixture.root}/${name}/proj`;
 	fs.mkdirSync(cwd, { recursive: true });
@@ -134,6 +135,7 @@ async function session(
 		startupMode: "quick",
 		flags,
 		responses,
+		...(options?.captureUi ? { captureUi: true } : {}),
 	});
 }
 
@@ -421,6 +423,89 @@ describe("request N+1 keeps the exact prefix request N sent", () => {
 			expect((await contextRows(handle))[atThird]).toMatchObject({
 				retention: { retainedNew: false, declined: "entry-cap" },
 			});
+		});
+	});
+
+	it("warns the operator once per session on retain decline and warns again in a new session (#5935)", async () => {
+		const findings = ["A", "B", "C", "D"].map(
+			(letter) => `TAIL_WARN_FINDING_${letter}_END`,
+		);
+		await withRetainConfig({ retainMaxEntries: 2 }, async () => {
+			const cwd1 = `${fixture.root}/tail-warn-s1/proj`;
+			const first = await session(
+				"tail-warn-s1",
+				[
+					...findings.map((finding) => stagingReply(cwd1, finding)),
+					readCall(cwd1),
+					fauxAssistantMessage("done"),
+				],
+				RETAIN,
+				{ captureUi: true },
+			);
+			await first.prompt("look at the notes");
+
+			// Two declines in the same session (3rd and 4th injections past cap 2)
+			// still emit only one operator warning through ctx.ui.notify.
+			const declineRows1 = (await contextRows(first)).filter(
+				(row) =>
+					(row.retention as { declined?: string } | undefined)?.declined ===
+					"entry-cap",
+			);
+			expect(declineRows1.length).toBeGreaterThanOrEqual(2);
+
+			const warnings1 = first.notifications.filter(
+				(notice) =>
+					notice.type === "warning" &&
+					notice.message.includes("context-injection retention declined"),
+			);
+			expect(warnings1).toHaveLength(1);
+			expect(warnings1[0]?.message).toContain("entry-cap");
+			expect(warnings1[0]?.message).toContain(
+				"contextInjection.retainMaxEntries",
+			);
+			expect(warnings1[0]?.message).toMatch(/cached prefix/i);
+
+			// Existing degradation row in latency.log stays intact.
+			const latency1 = await first.latencyRows();
+			expect(latency1.skipped).toBe(0);
+			const sessionId1 = first.session.sessionManager.getSessionId();
+			const degradationRows1 = latency1.rows.filter((row) => {
+				const typed = row as {
+					phase?: unknown;
+					metadata?: { kind?: unknown; subject?: unknown };
+				};
+				return (
+					typed.phase === "degradation_ledger" &&
+					typed.metadata?.kind === "context-injection-retain-declined" &&
+					typed.metadata?.subject === `entry-cap:${sessionId1}`
+				);
+			});
+			expect(degradationRows1).toHaveLength(1);
+			await first.dispose();
+
+			// A new session warns again when its cap fills.
+			const cwd2 = `${fixture.root}/tail-warn-s2/proj`;
+			const second = await session(
+				"tail-warn-s2",
+				[
+					...findings.slice(0, 3).map((finding) => stagingReply(cwd2, finding)),
+					readCall(cwd2),
+					fauxAssistantMessage("done"),
+				],
+				RETAIN,
+				{ captureUi: true },
+			);
+			await second.prompt("look at the notes");
+			const warnings2 = second.notifications.filter(
+				(notice) =>
+					notice.type === "warning" &&
+					notice.message.includes("context-injection retention declined"),
+			);
+			expect(warnings2).toHaveLength(1);
+			expect(warnings2[0]?.message).toContain("entry-cap");
+			expect(warnings2[0]?.message).toContain(
+				"contextInjection.retainMaxEntries",
+			);
 		});
 	});
 

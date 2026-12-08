@@ -30,7 +30,8 @@
  *   NEW injection is delivered once, as without the flag, and not retained: the
  *   prefix then breaks at the newest point, the cheapest one.
  * - Each decline records one `context-injection-retain-declined` degradation
- *   per session and reason.
+ *   per session and reason, and emits one operator warning per session through
+ *   {@link notifyUserDegradation}.
  */
 import { BoundedLruCache } from "./bounded-cache.js";
 import {
@@ -42,6 +43,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
 import type { ResolvedPiLensFlag } from "./lens-config.js";
 import { resolveLensToolName } from "./tool-config.js";
+import { notifyUserDegradation } from "./user-notify.js";
 
 /**
  * The APIs whose requests retain by default (#5770, #5931). Any other API
@@ -319,7 +321,21 @@ function messagesBytes(messages: ReadonlyArray<LedgerMessage>): number {
 	return bytes;
 }
 
-function recordDecline(sessionId: string, reason: DeclineReason): void {
+function formatRetainDeclineWarning(reason: DeclineReason): string {
+	const settingHint =
+		reason === "entry-cap"
+			? " Raise or disable the cap with contextInjection.retainMaxEntries."
+			: reason === "byte-cap"
+				? " Raise or disable the cap with contextInjection.retainMaxBytes."
+				: "";
+	return `pi-lens: context-injection retention declined (${reason}); later requests in this session lose the cached prefix past this point.${settingHint}`;
+}
+
+function recordDecline(
+	sessionId: string,
+	reason: DeclineReason,
+	warnedSessions: BoundedLruCache<string, true>,
+): void {
 	// One row per session and reason: the ledger's once-keys reset at the
 	// primary session boundary, and the subject carries the session id.
 	recordDegradationOnce({
@@ -328,6 +344,12 @@ function recordDecline(sessionId: string, reason: DeclineReason): void {
 		reason: `retained context injection declined (${reason}); the injection reached one request only`,
 		metadata: { reason, sessionId },
 	});
+	// #5935: one operator warning per session at the first decline, through
+	// the existing user-notify channel.
+	if (!warnedSessions.has(sessionId)) {
+		warnedSessions.set(sessionId, true);
+		notifyUserDegradation(formatRetainDeclineWarning(reason), "warning");
+	}
 }
 
 export function createInjectionLedger(
@@ -336,6 +358,7 @@ export function createInjectionLedger(
 	const sessions = new BoundedLruCache<string, RetainedEntry[]>(
 		limits.maxSessions,
 	);
+	const warnedSessions = new BoundedLruCache<string, true>(limits.maxSessions);
 
 	const noSession = (raw: ReadonlyArray<LedgerMessage>): LedgerRebuild => ({
 		messages: raw as LedgerMessage[],
@@ -345,7 +368,7 @@ export function createInjectionLedger(
 		pruned: 0,
 		holds: () => false,
 		retain: () => {
-			recordDecline("<no-session>", "no-session-id");
+			recordDecline("<no-session>", "no-session-id", warnedSessions);
 			return "no-session-id";
 		},
 	});
@@ -375,7 +398,7 @@ export function createInjectionLedger(
 				// Nothing can be verified, so nothing is re-sent, and entries that
 				// cannot be re-sent here can never line up again.
 				declined = "transcript-not-hashable";
-				recordDecline(sessionId, declined);
+				recordDecline(sessionId, declined, warnedSessions);
 			}
 		}
 		const pruned = held.length - valid.length;
@@ -430,7 +453,7 @@ export function createInjectionLedger(
 			const prefixDigest = rollingDigestAt(rawDigests(), anchor);
 			if (prefixDigest === undefined) {
 				const reason = "transcript-not-hashable";
-				recordDecline(sessionId, reason);
+				recordDecline(sessionId, reason, warnedSessions);
 				return reason;
 			}
 			const current = sessions.get(sessionId) ?? [];
@@ -446,7 +469,7 @@ export function createInjectionLedger(
 						? "byte-cap"
 						: undefined;
 			if (reason) {
-				recordDecline(sessionId, reason);
+				recordDecline(sessionId, reason, warnedSessions);
 				return reason;
 			}
 			const entry: RetainedEntry =
@@ -495,7 +518,10 @@ export function createInjectionLedger(
 	return {
 		rebuild,
 		clearSession: (sessionId) => {
-			if (sessionId) sessions.delete(sessionId);
+			if (sessionId) {
+				sessions.delete(sessionId);
+				warnedSessions.delete(sessionId);
+			}
 		},
 		size: (sessionId) => sessions.get(sessionId)?.length ?? 0,
 	};
