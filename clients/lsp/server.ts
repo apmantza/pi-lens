@@ -29,7 +29,9 @@ import {
 export { detectPythonVenv } from "../python-environment.js";
 import { STAGE_TMP_PATTERN } from "../atomic-write-staging.js";
 import {
+	DOTNET_CSHARP_PROJECT_MARKERS,
 	DOTNET_CSHARP_ROOT_MARKERS,
+	DOTNET_CSHARP_SOLUTION_MARKERS,
 	DOTNET_FSHARP_ROOT_MARKERS,
 	KIND_EXTENSIONS,
 	LEAN_ROOT_MARKERS,
@@ -4271,6 +4273,175 @@ export const PowerShellServer: LSPServerInfo = {
 	},
 };
 
+/**
+ * Extract relative project paths declared inside a `.sln` or `.slnx` file.
+ *
+ * - `.sln`: `Project("{type-guid}") = "Name", "Relative\Path.csproj", "{guid}"`
+ * - `.slnx`: `<Project Path="Relative/Path.csproj" ... />` (after stripping XML
+ *   comments so commented-out entries are ignored).
+ */
+function parseDotnetSolutionProjectPaths(
+	solutionFileName: string,
+	content: string,
+): string[] {
+	const results: string[] = [];
+	if (solutionFileName.toLowerCase().endsWith(".slnx")) {
+		const cleaned = stripXmlComments(content);
+		for (const match of cleaned.matchAll(
+			/<Project\b[^>]*\bPath\s*=\s*(?:"([^"]+)"|'([^']+)')/gi,
+		)) {
+			const raw = (match[1] ?? match[2] ?? "").trim();
+			if (raw) results.push(raw);
+		}
+		return results;
+	}
+	for (const line of content.split(/\r?\n/)) {
+		const match = line.match(
+			/^\s*Project\s*\(\s*"[^"]*"\s*\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,/,
+		);
+		const raw = match?.[1]?.trim();
+		if (raw) results.push(raw);
+	}
+	return results;
+}
+
+async function solutionDeclaresAnyProject(
+	solutionDir: string,
+	solutionFileName: string,
+	projectFiles: readonly string[],
+): Promise<boolean> {
+	const content = await bounded(
+		readTextFileOrUndefined(path.join(solutionDir, solutionFileName)),
+		rootMtimeBound("lsp-csharp-solution-read"),
+	);
+	if (content === undefined) return false;
+	const declared = parseDotnetSolutionProjectPaths(solutionFileName, content);
+	for (const rel of declared) {
+		// `.sln` files commonly use Windows backslashes on every platform.
+		const normalized = rel.replaceAll("\\", path.sep).replaceAll("/", path.sep);
+		const resolved = path.resolve(solutionDir, normalized);
+		if (projectFiles.some((projectFile) => pathsEqual(resolved, projectFile))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Resolve a C# file to the nearest ancestor `.sln`/`.slnx` solution directory
+ * (up to the session workspace or `.git` root) that declares the file's
+ * `.csproj`, falling back to the nearest `.csproj` (or solution) root (#5937).
+ *
+ * Without hoisting, each `.csproj` in a multi-project solution spawns its own
+ * `csharp-ls` / OmniSharp instance, so edits in a referenced project never
+ * reach referencing projects' servers and fixed errors stay stale.
+ */
+function CSharpWorkspaceRoot(): RootFunction {
+	const nearestRoot = createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]);
+	return withRootMarkers(async (file: string): Promise<string | undefined> => {
+		const root = await bounded(
+			nearestRoot(file),
+			rootMtimeBound("lsp-csharp-nearest-root"),
+		);
+		if (!root) return undefined;
+
+		const rootEntries =
+			(await bounded(
+				readDirEntriesSafeAsync(root),
+				rootMtimeBound("lsp-csharp-solution-root"),
+			)) ?? [];
+		const projectFiles: string[] = [];
+		const rootSolutionNames: string[] = [];
+		for (const entry of rootEntries) {
+			if (
+				DOTNET_CSHARP_PROJECT_MARKERS.some((pattern) =>
+					direntsHaveMarkerGlobMatch([entry], pattern),
+				)
+			) {
+				projectFiles.push(path.join(root, entry.name));
+			} else if (
+				DOTNET_CSHARP_SOLUTION_MARKERS.some((pattern) =>
+					direntsHaveMarkerGlobMatch([entry], pattern),
+				)
+			) {
+				rootSolutionNames.push(entry.name);
+			}
+		}
+		if (projectFiles.length === 0) return root;
+
+		// A solution co-located with the `.csproj` that already declares it is the
+		// nearest containing solution root; do not hoist above it.
+		for (const slnName of rootSolutionNames) {
+			if (
+				(await bounded(
+					solutionDeclaresAnyProject(root, slnName, projectFiles),
+					rootMtimeBound("lsp-csharp-solution-root"),
+				)) === true
+			) {
+				return root;
+			}
+		}
+
+		const sessionCwd = process.cwd();
+		const stopRaw = sessionHoistCeiling(sessionCwd, file);
+		const stop = stopRaw ? realpathOrResolve(stopRaw) : undefined;
+		const fsRoot = path.parse(root).root;
+
+		for (const current of walkUpDirs(root, { spelling: true })) {
+			if (stop !== undefined && pathsEqual(current, stop)) break;
+			if (
+				(await bounded(
+					markerExists(current, ".git"),
+					rootMtimeBound("lsp-csharp-solution-root"),
+				)) === true
+			) {
+				break;
+			}
+
+			const parent = path.dirname(current);
+			if (parent === current || parent === fsRoot) break;
+
+			const parentEntries =
+				(await bounded(
+					readDirEntriesSafeAsync(parent),
+					rootMtimeBound("lsp-csharp-solution-root"),
+				)) ?? [];
+			const solutionNames: string[] = [];
+			for (const entry of parentEntries) {
+				if (
+					DOTNET_CSHARP_SOLUTION_MARKERS.some((pattern) =>
+						direntsHaveMarkerGlobMatch([entry], pattern),
+					)
+				) {
+					solutionNames.push(entry.name);
+				}
+			}
+			if (solutionNames.length === 0) continue;
+			if (
+				(await bounded(
+					isExcludedLspRoot(parent),
+					rootMtimeBound("lsp-csharp-solution-root"),
+				)) === true
+			) {
+				continue;
+			}
+
+			for (const slnName of solutionNames) {
+				if (
+					(await bounded(
+						solutionDeclaresAnyProject(parent, slnName, projectFiles),
+						rootMtimeBound("lsp-csharp-solution-root"),
+					)) === true
+				) {
+					return enforceLspRootCeiling(parent, sessionCwd, file);
+				}
+			}
+		}
+
+		return root;
+	}, nearestRoot.rootMarkers ?? []);
+}
+
 export const CSharpServer: LSPServerInfo = {
 	orphanProcess: {
 		names: ["csharp-ls"],
@@ -4289,8 +4460,9 @@ export const CSharpServer: LSPServerInfo = {
 	// No FileDirRoot fallback (#201): csharp-ls is a workspace server and should
 	// not spawn once per source directory before a .sln/.csproj exists. Glob root
 	// markers match real project filenames such as `App.csproj` / `App.sln`
-	// (shared marker list — see file-kinds.ts, refs #895).
-	root: createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]),
+	// (shared marker list — see file-kinds.ts, refs #895). Hoist to a containing
+	// ancestor `.sln`/`.slnx` so multi-project solutions share one server (#5937).
+	root: CSharpWorkspaceRoot(),
 	async spawn(root, options) {
 		const candidates = dotnetToolCandidates("csharp-ls");
 
@@ -4322,7 +4494,7 @@ export const OmniSharpServer = createInteractiveServer({
 	requiresProjectRoot: true,
 	fallbackFor: "csharp",
 	extensions: KIND_EXTENSIONS["csharp"],
-	root: createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]),
+	root: CSharpWorkspaceRoot(),
 	language: "csharp",
 	command: "OmniSharp",
 	args: ["--languageserver"],

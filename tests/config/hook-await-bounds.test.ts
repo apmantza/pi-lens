@@ -3206,6 +3206,41 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"ambient signal on the touchFile with-auxiliary path. LSP_SPAWN_BUDGET_MS wall-clock " +
 			"bound is live per server.",
 	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~3a6a2d4c": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound treats the co-located solution check as false and falls back to the walk (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~789b8ec8": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound treats the ancestor directory read as empty and falls back to the nearest `.csproj` root (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~afa22f24": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound skips the `.git` stop check on this step (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~b6170920": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound treats the ancestor solution membership read as false and falls back to the nearest `.csproj` root (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~bef241b4": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound treats the excluded-root check as false (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~e4f7a3a8": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound treats the root directory listing as empty and returns the nearest root (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:7c579b88~baf5023d": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound returns `undefined` from the nearest-root lookup (#5937).",
+	},
 	"call:clients/lsp/server.ts#NearestRoot:1969971c~30941cd1": {
 		work: "pure-read",
 		signal:
@@ -3227,6 +3262,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"unreadable rather than dropping them, so the walk still answers and its " +
 			"answer is simply not memoized — never a partial signature that would hide " +
 			"a later change in the missing directory (#3412 review round 1).",
+	},
+	"call:clients/lsp/server.ts#solutionDeclaresAnyProject:a28359f5~5074ede1": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound treats the `.sln`/`.slnx` file as unreadable and returns `false` (#5937).",
 	},
 	"call:clients/mcp/session.ts#runSessionStart:8d9498e9~c78f4265": {
 		work: "outlives:handleSessionStart handler (UNPROVEN leak; MCP has no host abort signal and the handler owns background scans and deferred delivery)",

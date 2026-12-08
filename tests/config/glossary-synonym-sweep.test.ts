@@ -1434,7 +1434,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 113 -> 110 (#5814): the three `stat(path.join(...))` probes of the
 		// extension-bounded walk and the agent-level read fold onto the shared
 		// marker probe.
-		"clients/lsp/server.ts": 110,
+		// 110 -> 117 (#5937): `CSharpWorkspaceRoot` and `solutionDeclaresAnyProject`
+		// use `node:path` (`join`, `sep`, `resolve`, `parse`, `dirname`) to resolve
+		// `.sln`/`.slnx` project entries and walk ancestors.
+		"clients/lsp/server.ts": 117,
 		"clients/lsp/session-roots.ts": 7,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
 		// scope test (Go package directory, created-file stem/directory names).
