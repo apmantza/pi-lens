@@ -3,7 +3,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DOTNET_CSHARP_ROOT_MARKERS } from "../../../clients/file-kinds.js";
-import { CSharpServer, OmniSharpServer } from "../../../clients/lsp/server.js";
+import type { LSPClientInfo } from "../../../clients/lsp/client.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import {
+	CSharpServer,
+	type LSPServerInfo,
+	OmniSharpServer,
+} from "../../../clients/lsp/server.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 const dirs: string[] = [];
@@ -192,5 +199,73 @@ describe("C# solution root hoisting (#5937)", () => {
 		expect(OmniSharpServer.root.rootMarkers).toEqual([
 			...DOTNET_CSHARP_ROOT_MARKERS,
 		]);
+	});
+
+	it("keeps unlisted .csproj and nested .sln/.slnx roots separate from a hosted ancestor solution server", async () => {
+		const root = makeTempDir("pi-lens-5937-coalesce-");
+		writeFile(
+			path.join(root, "App.sln"),
+			makeSln([{ name: "App", relPath: "App\\App.csproj" }]),
+		);
+		const appCs = path.join(root, "App", "Program.cs");
+		writeFile(path.join(root, "App", "App.csproj"), "<Project />\n");
+		writeFile(appCs, "Console.WriteLine();\n");
+
+		const toolsDir = path.join(root, "Tools");
+		const toolsCs = path.join(toolsDir, "Program.cs");
+		writeFile(path.join(toolsDir, "Tools.csproj"), "<Project />\n");
+		writeFile(toolsCs, "Console.WriteLine(UndefinedSymbol);\n");
+
+		const nestedSlnDir = path.join(root, "Nested");
+		const nestedSlnCs = path.join(nestedSlnDir, "Sub", "Program.cs");
+		writeFile(
+			path.join(nestedSlnDir, "Nested.sln"),
+			makeSln([{ name: "Sub", relPath: "Sub\\Sub.csproj" }]),
+		);
+		writeFile(path.join(nestedSlnDir, "Sub", "Sub.csproj"), "<Project />\n");
+		writeFile(nestedSlnCs, "Console.WriteLine();\n");
+
+		const nestedSlnxDir = path.join(root, "NestedX");
+		const nestedSlnxCs = path.join(nestedSlnxDir, "Sub", "Program.cs");
+		writeFile(
+			path.join(nestedSlnxDir, "NestedX.slnx"),
+			'<Solution>\n  <Project Path="Sub/Sub.csproj" />\n</Solution>\n',
+		);
+		writeFile(path.join(nestedSlnxDir, "Sub", "Sub.csproj"), "<Project />\n");
+		writeFile(nestedSlnxCs, "Console.WriteLine();\n");
+
+		vi.spyOn(process, "cwd").mockReturnValue(root);
+		const service = new LSPService(undefined, root) as unknown as {
+			state: { clients: Map<string, LSPClientInfo> };
+			clientRegistry: {
+				resolveServerRoot(
+					server: LSPServerInfo,
+					filePath: string,
+				): Promise<string | undefined>;
+			};
+		};
+		const fakeClient = {
+			root,
+			isAlive: () => true,
+		} as unknown as LSPClientInfo;
+
+		for (const server of [CSharpServer, OmniSharpServer]) {
+			service.state.clients.set(
+				`${server.id}:${normalizeMapKey(root)}`,
+				fakeClient,
+			);
+			await expect(
+				service.clientRegistry.resolveServerRoot(server, appCs),
+			).resolves.toBe(root);
+			await expect(
+				service.clientRegistry.resolveServerRoot(server, toolsCs),
+			).resolves.toBe(toolsDir);
+			await expect(
+				service.clientRegistry.resolveServerRoot(server, nestedSlnCs),
+			).resolves.toBe(nestedSlnDir);
+			await expect(
+				service.clientRegistry.resolveServerRoot(server, nestedSlnxCs),
+			).resolves.toBe(nestedSlnxDir);
+		}
 	});
 });

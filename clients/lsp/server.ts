@@ -379,6 +379,7 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"pubspec.yaml",
 	"Package.swift",
 	"buildServer.json",
+	...DOTNET_CSHARP_ROOT_MARKERS,
 ] as const;
 const PYTHON_BOUNDARY_MARKERS = new Set([
 	"setup.py",
