@@ -857,6 +857,7 @@ interface ToolResultDeps {
 
 /** How the agent's own write/edit moves the read guard (#3524, #3525). */
 type OwnWriteStamp = {
+	preWriteBinding?: import("./read-guard.js").ReadContentBinding | undefined;
 	stampFileTime: boolean;
 	writtenContent?: string;
 	authoredRanges?: Array<[number, number]>;
@@ -4584,6 +4585,14 @@ export async function handleToolResult(
 	// `content` is ever read.
 	const executedContent = (event.input as { content?: unknown }).content;
 	const ownWriteStamp: OwnWriteStamp = deps._ownWriteStamp ?? {
+		// #5925 r6: the pre-image vouches for the file the tool_call captured it
+		// for. A retargeted result (path_attribution_refused only logs) must not
+		// refresh the executed file's binding from another file's pre-image.
+		preWriteBinding:
+			attribution?.resolvedPath !== undefined &&
+			pathsEqual(filePath, attribution.resolvedPath)
+				? attribution.preWriteBinding
+				: undefined,
 		stampFileTime: attribution?.fileTimeStale !== true,
 		...(typeof executedContent === "string" && {
 			writtenContent: executedContent,
@@ -4621,7 +4630,7 @@ export async function handleToolResult(
 				// #3596 G: the re-entry keeps the session this handler entered in.
 				_sessionGeneration: writeSession,
 				_autofixMode: autofixMode,
-				_ownWriteStamp: ownWriteStamp,
+				_ownWriteStamp: { ...ownWriteStamp, preWriteBinding: undefined },
 				_telemetryParticipantIds: [readGuardCorrelationId],
 				_telemetryParticipantTotal: 1,
 			});
@@ -4714,6 +4723,8 @@ export async function handleToolResult(
 					authoredRanges: nativeAuthoredRanges,
 				}),
 				...ownWriteStamp,
+				// No second write occurred during bootstrap; its pre-image is spent.
+				preWriteBinding: undefined,
 				contentHash: postWriteStateHash,
 			});
 		else

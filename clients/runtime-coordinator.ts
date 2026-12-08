@@ -45,7 +45,7 @@ import {
 	type PartialApplyPending,
 	PartialApplyRecordStore,
 } from "./partial-edit-apply.js";
-import { ReadGuard } from "./read-guard.js";
+import { ReadGuard, type ReadContentBinding } from "./read-guard.js";
 import { sanitizeCorrelationId } from "./read-guard-logger.js";
 import type { RuleScanResult } from "./rules-scanner.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
@@ -538,6 +538,8 @@ export interface ToolCallAttribution {
 	 * (`ReadGuard.fileTimeMoved`), so its write must not re-stamp it.
 	 */
 	fileTimeStale?: true;
+	/** Disk-derived pre-image captured by this tool call (#5920). */
+	preWriteBinding?: ReadContentBinding | undefined;
 	/** `Date.now()` when recorded — see `TOOL_CALL_ATTRIBUTION_TTL_MS`. */
 	recordedAt: number;
 }
