@@ -942,6 +942,32 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		});
 	});
 
+	it("reads a reported-but-zero cacheWrite1h as the 5-minute tier (#5930)", () => {
+		// The provider reported the split but wrote nothing on the 1-hour tier:
+		// only `cacheWrite1h > 0` proves the 1-hour retention.
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 8_000,
+					cacheWrite: 500,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 120_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "unknown",
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
 	it("expires a zero read past the inferred 1-hour tier (#5930)", () => {
 		log1hWrite(8_000, 7_000);
 		vi.setSystemTime(BASE_MS + 4_200_000);
