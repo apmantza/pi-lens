@@ -4260,6 +4260,7 @@ async function clientRequestPullDiagnostics(
 	state: LSPClientState,
 	filePath: string,
 	budgetMs: number = PULL_REQUEST_TIMEOUT_MS,
+	abortSignal = getAmbientAbortSignal(),
 ): Promise<PullDiagnosticsOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
 	const sources = pullDiagnosticSources(state);
@@ -4267,12 +4268,18 @@ async function clientRequestPullDiagnostics(
 		// The overwhelmingly common case: no named sources registered. Skip the
 		// race entirely so a single-source server pays nothing for this feature.
 		return aggregatePullOutcomes(state, filePath, [
-			await pullDiagnosticSource(state, filePath, budgetMs, undefined),
+			await pullDiagnosticSource(
+				state,
+				filePath,
+				budgetMs,
+				undefined,
+				abortSignal,
+			),
 		]);
 	}
 
 	const attempts = sources.map((identifier) =>
-		pullDiagnosticSource(state, filePath, budgetMs, identifier),
+		pullDiagnosticSource(state, filePath, budgetMs, identifier, abortSignal),
 	);
 	const settled = await raceToCompletion(
 		attempts,
@@ -4338,13 +4345,12 @@ async function pullDiagnosticSource(
 	filePath: string,
 	budgetMs: number,
 	identifier: string | undefined,
+	abortSignal: AbortSignal | undefined,
 ): Promise<PullSourceOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
-	// #5097: the abort of the call or bound this pull runs under. Read here, in
-	// the caller's own async context, and never captured by a long-lived handler
-	// (the server-initiated re-pull runs under a scope that never aborts, see
-	// `workspace/diagnostic/refresh`). An abort before the send claims and sends nothing.
-	const abortSignal = getAmbientAbortSignal();
+	// #5911: the request owner supplies its captured signal. Background refresh
+	// callers capture their own scope in clientRequestPullDiagnostics. An abort
+	// before the send claims and sends nothing.
 	if (abortSignal?.aborted) return { status: "unavailable" };
 	const normalizedPath = normalizeMapKey(filePath);
 	// #1773: a budget at or below the usable floor cannot complete a real
@@ -5240,6 +5246,7 @@ async function pullDiagnosticsWhenReady(
 			state,
 			filePath,
 			requestBudgetMs,
+			readinessSignal,
 		);
 		if (outcome.status === "found") return outcome;
 		const settled = pullAnswerIsSettled(state, sentAt);
@@ -5457,6 +5464,7 @@ export async function clientWaitForDiagnostics(
 				state,
 				filePath,
 				Math.max(0, retryBudgetMs - (Date.now() - startedAt)),
+				callerSignal,
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}

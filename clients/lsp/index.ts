@@ -51,7 +51,12 @@ import {
 import { shouldPreferPullOnlyDiagnostics } from "../lsp-budget.js";
 import { sampleProcessTreeCpuPercent } from "../resource-sampler.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
-import { bounded, untilAborted, withDeadline } from "../deadline-utils.js";
+import {
+	bounded,
+	combineAbortSignals,
+	untilAborted,
+	withDeadline,
+} from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
@@ -1321,7 +1326,11 @@ export class LSPService {
 	 */
 	private readonly firstContactWaits = new Map<
 		string,
-		Promise<"answered" | "silent" | "errored" | "unmeasured">
+		{
+			result: Promise<"answered" | "silent" | "errored" | "unmeasured">;
+			controller: AbortController;
+			readers: number;
+		}
 	>();
 	/** Session-scoped adaptive demotion for budget-hitting auxiliaries. */
 	private readonly auxWaitPressureStreak = new Map<string, number>();
@@ -5808,33 +5817,33 @@ export class LSPService {
 					// once above, next to the sync-confirm gate that reads the same fact.
 					// #743: per-server — a server we DID push to still gets the
 					// version-baseline wait even when a sibling was debounced away.
-					const waitForDiagnostics = (): ReturnType<
-						typeof entry.client.waitForDiagnostics
-					> =>
+					const waitForDiagnostics = (
+						cancelOptions = waitCancelOptions,
+					): ReturnType<typeof entry.client.waitForDiagnostics> =>
 						(!notifySkippedServerIds.has(entry.info.id) &&
 						Number.isFinite(baseline)
 							? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 									minVersion: baseline,
 									...(pullOnly && { pullOnly: true }),
 									...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-									...waitCancelOptions,
+									...cancelOptions,
 								})
 							: pullOnly
 								? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 										pullOnly: true,
 										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-										...waitCancelOptions,
+										...cancelOptions,
 									})
 								: isWarmupTouch
 									? entry.client.waitForDiagnostics(filePath, serverTimeout, {
 											pullSettleSource: "pull-warmup",
-											...waitCancelOptions,
+											...cancelOptions,
 										})
-									: waitCancelOptions
+									: cancelOptions
 										? entry.client.waitForDiagnostics(
 												filePath,
 												serverTimeout,
-												waitCancelOptions,
+												cancelOptions,
 											)
 										: // No signal: the historical two-argument call shape.
 											entry.client.waitForDiagnostics(filePath, serverTimeout)
@@ -5857,6 +5866,11 @@ export class LSPService {
 							}
 							if (outcome === "aborted") {
 								abortedWaitServerIds.add(entry.info.id);
+							}
+							if (
+								entry.client.readinessBlock?.()?.reason === "server-load-failed"
+							) {
+								unlapsedWaitServerIds.add(entry.info.id);
 							}
 							if (outcome === "client-died") {
 								unlapsedWaitServerIds.add(entry.info.id);
@@ -5890,72 +5904,109 @@ export class LSPService {
 
 					let shared = this.firstContactWaits.get(entry.info.id);
 					if (!shared) {
-						// #5895 r10 (CodeRabbit AKf0K): fail closed. Only an answer or a
-						// lapse measured the server's first-contact silence (a void from
-						// a client that reports no outcome keeps the evidence read). Any
-						// other end measured nothing: read as "completed", a death before
-						// the first publish latched the server unsupported, which took it
-						// out of the verdict and let an empty merge erase its findings.
-						const probe = waitForDiagnostics().then(
-							(outcome) =>
-								outcome === undefined ||
-								outcome === "answered" ||
-								outcome === "deadline-expired"
-									? ("completed" as const)
-									: ("unmeasured" as const),
-							() => "errored" as const,
-						);
-						// The shutdown race sits INSIDE the deadline, so a shutdown
-						// settles the deadline and clears its serverTimeout timer.
-						const completed = withDeadline(
-							untilAborted(
-								probe,
-								this.shutdownController.signal,
-								"shutdown" as const,
-							),
-							{ ms: serverTimeout, onTimeout: "undefined" },
-						);
-						shared = completed
-							.then((outcome) => {
-								if (outcome === "errored" || outcome === "shutdown") {
-									return "errored" as const;
-								}
-								if (outcome === "unmeasured") return outcome;
-								if (answeredForThisTouch(entry)) return "answered" as const;
-								this.latchDiagnosticsUnsupported(entry.info.id);
-								return "silent" as const;
-							})
-							.catch(() => "errored" as const)
-							.finally(() => {
-								if (this.firstContactWaits.get(entry.info.id) === shared) {
-									this.firstContactWaits.delete(entry.info.id);
-								}
-							});
-						this.firstContactWaits.set(entry.info.id, shared);
+						const controller = new AbortController();
+						const probe = {
+							controller,
+							readers: 0,
+							// The shared wait never reads its creator's Escape or hook race.
+							result: withDeadline(
+								untilAborted(
+									waitForDiagnostics({
+										abortSignal: combineAbortSignals(
+											controller.signal,
+											this.shutdownController.signal,
+										),
+									}),
+									combineAbortSignals(
+										controller.signal,
+										this.shutdownController.signal,
+									),
+									"aborted" as const,
+								),
+								{ ms: serverTimeout, onTimeout: "undefined" },
+							)
+								.then((outcome) => {
+									logLatency({
+										type: "phase",
+										phase: "lsp_first_contact_probe_end",
+										filePath: normalizedPath,
+										durationMs: 0,
+										metadata: {
+											serverId: entry.info.id,
+											outcome:
+												outcome ??
+												(answeredForThisTouch(entry)
+													? "answered"
+													: "deadline-expired"),
+										},
+									});
+									if (
+										outcome !== undefined &&
+										outcome !== "answered" &&
+										outcome !== "deadline-expired"
+									)
+										return "unmeasured" as const;
+									if (answeredForThisTouch(entry)) return "answered" as const;
+									this.latchDiagnosticsUnsupported(entry.info.id);
+									return "silent" as const;
+								})
+								.catch(() => "errored" as const)
+								.finally(() => {
+									if (this.firstContactWaits.get(entry.info.id) === probe)
+										this.firstContactWaits.delete(entry.info.id);
+								}),
+						};
+						shared = probe;
+						this.firstContactWaits.set(entry.info.id, probe);
 					}
+					shared.readers++;
+					const reader = shared;
+					const callerDone = new AbortController();
+					const reading = untilAborted(
+						reader.result,
+						combineAbortSignals(
+							touchAbortSignal,
+							waitCancelSignal,
+							callerDone.signal,
+						),
+						"unmeasured" as const,
+					);
 					const callerWait =
 						hookDeadlineAt === undefined
-							? shared
-							: withDeadline(shared, {
+							? reading
+							: withDeadline(reading, {
 									ms: Math.max(0, hookDeadlineAt - Date.now()),
 									onTimeout: "undefined",
 								});
-					return callerWait.then((outcome) => {
-						if (outcome === undefined) {
-							firstContactCutOffServerIds.add(entry.info.id);
-						} else if (outcome === "errored") {
-							firstContactErroredServerIds.add(entry.info.id);
-						} else if (outcome === "unmeasured") {
-							firstContactUnmeasuredServerIds.add(entry.info.id);
-							// Every touch sharing the probe reads it as the touch that
-							// started it does: unanswered, and no timeout to record.
-							if (!isAuxiliary(entry.info)) {
-								expiredWaitServerIds.add(entry.info.id);
-								unlapsedWaitServerIds.add(entry.info.id);
+					return callerWait
+						.then((outcome) => {
+							if (outcome === undefined) {
+								firstContactCutOffServerIds.add(entry.info.id);
+								if (!isAuxiliary(entry.info)) {
+									expiredWaitServerIds.add(entry.info.id);
+									unlapsedWaitServerIds.add(entry.info.id);
+								}
+							} else if (outcome === "errored") {
+								firstContactErroredServerIds.add(entry.info.id);
+							} else if (outcome === "unmeasured") {
+								firstContactUnmeasuredServerIds.add(entry.info.id);
+								// Every touch sharing the probe reads it as the touch that
+								// started it does: unanswered, and no timeout to record.
+								if (!isAuxiliary(entry.info)) {
+									expiredWaitServerIds.add(entry.info.id);
+									unlapsedWaitServerIds.add(entry.info.id);
+								}
 							}
-						}
-						return undefined;
-					});
+							return undefined;
+						})
+						.finally(() => {
+							callerDone.abort();
+							if (--reader.readers === 0) {
+								if (this.firstContactWaits.get(entry.info.id) === reader)
+									this.firstContactWaits.delete(entry.info.id);
+								reader.controller.abort();
+							}
+						});
 				});
 
 				// The push wait — same per-server budget composition as before #707;

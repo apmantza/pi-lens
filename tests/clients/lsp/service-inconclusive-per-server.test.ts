@@ -716,6 +716,13 @@ describe("#1549 — per-server touch verdict", () => {
 			customServer: true,
 			waitForDiagnosticsRejects: true,
 		});
+		// Hold the transport failure until both real touch calls joined.
+		primary.waitForDiagnostics.mockImplementation(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					setTimeout(() => reject(new Error("server transport failed")), 100);
+				}),
+		);
 		const service = await mountService({
 			primary,
 			aux: makeClient(0, [], { serverId: "opengrep" }),
@@ -779,10 +786,10 @@ describe("#1549 — per-server touch verdict", () => {
 		});
 		await vi.advanceTimersByTimeAsync(5000);
 		await second;
-		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(2);
 		const third = await touchOnce(service, "const z = 3;");
 		expect(third?.diagnosticsUnsupportedServerIds).toEqual(["dexter"]);
-		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(3);
 	});
 
 	it("settles a first-contact wait when shutdown interrupts the shared probe", async () => {
@@ -838,9 +845,8 @@ describe("#1549 — per-server touch verdict", () => {
 		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
 	});
 
-	it("cuts the caller at the 3-second hook while the shared probe latches at 5 seconds", async () => {
-		// #2765 round 6: the caller deadline must not cancel the creator-owned probe,
-		// or a late navigation-only latch becomes impossible after a hook cutoff.
+	it("cuts the last caller at the 3-second hook and never latches its abandoned probe", async () => {
+		// #5911: a probe whose last reader left did not measure silence.
 		process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "5000";
 		const primary = makeClient(5000, [], {
 			serverId: "dexter",
@@ -870,7 +876,7 @@ describe("#1549 — per-server touch verdict", () => {
 			(
 				service as unknown as { state: { diagnosticsUnsupported: Set<string> } }
 			).state.diagnosticsUnsupported.has("dexter"),
-		).toBe(true);
+		).toBe(false);
 	});
 
 	it("latches navigation-only when the shared push budget ends before the hook", async () => {
