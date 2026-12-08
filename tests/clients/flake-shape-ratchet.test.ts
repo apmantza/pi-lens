@@ -286,6 +286,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the defect is wall-clock only (2^N globstar backtracking); a fake clock measures nothing",
 		},
+	"in-process-mock:clients/bash-restore-win32.test.ts::node:path": {
+		detector: "in-process-mock",
+		reason:
+			"Native path semantics are the tested host boundary: inject path.win32 resolution on every host to reproduce the Windows directory-containment defect (#5896, shape 35).",
+	},
 	// 2026-10-29 (#4965 round 1): the cache observability's session state moved
 	// onto the session's scope; the summary and baseline rows are only visible in
 	// the logLatency call, as in cache-observability.test.ts.
