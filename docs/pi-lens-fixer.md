@@ -1,12 +1,54 @@
 # Fixer contract
 
 Read first: the engineering principles (`docs/engineering-principles.md`), then
-`AGENTS.md`, then `docs/pi-lens-subagent.md`, then this contract. Then read the
+`AGENTS.md`, then `docs/pi-lens-subagent.md` in full, then `## Core` of this
+contract (read later sections in full when the task reaches them). Then read the
 issue with its comments (`gh issue view <N> --comments`): its acceptance
 criteria are the contract. Rules the principles or `AGENTS.md` already state
 are not repeated here. Lane mechanics (checkout, `TMPDIR`, push forms, Git
 grants, summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane
 mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
+
+## Core
+
+- Trace the production entry point and reproduce the defect through it
+  (principles §1, "Premise first"). Name no seam before the reproduction; the
+  red reproduction is your feedback loop, built before any theory of the fix.
+  Reproduce on the reporter's pi host and pi-lens version, taken from the
+  report or its session log. When that version cannot be installed, name the
+  one you used instead; never substitute the latest silently. Report
+  `confirmed`, `partially confirmed` (name what differed), `not reproduced`
+  (name what you tried), or `blocked` (name the missing access or state).
+- Climb the minimalism ladder before screening against the `AGENTS.md`
+  catalog: the catalog says what must not break, never what to add.
+- Write the failure list under `### Tests` in the PR body before the first edit
+  (principles §2): inputs, states, orderings, and platforms; a space with two
+  axes is a table.
+  The tests cover that list, not only the happy path. For a change to N of M
+  members, the list also names M, the excluded default, and the planned
+  generalization verdict: *widen in this PR*, *follow-up issue* with its seam
+  group, or *stay specific* with the reason (#3622).
+- A fix round does not deepen: no refactor, helper extraction, or rename
+  beyond the fix's own lines; deepening is its own slice under the owning
+  umbrella (#3178). Every hunk serves a finding or an acceptance box. Orphans
+  your change created come out; dead code you only noticed goes to the
+  follow-up section.
+- Seams are named in the brief before the round. A fixer that needs an
+  unconfirmed seam stops and reports it as a finding, not as a test.
+
+Re-climb the minimalism ladder on what you built. Challenge anything
+unnecessary or unverified with a probe, delete what can go, and simplify what
+remains: prefer deleting over simplifying, simplifying over optimizing, and
+optimizing over automating. If the diff survives, leave it alone; churn is not
+rigor (#2599).
+
+The hand-back summary lists scope growth first, then a `Decisions:` line: each
+default you chose and each brief line you read a particular way, with its
+reason. Each check the body or the hand-back cites as proof names what it does
+not prove in one clause (`does not prove: Windows`, `does not prove: a real
+server`), so routing reads the gap, not only the green. A reinterpretation the
+orchestrator has to discover in the diff is a finding (#5242 kept a version the
+brief misnamed; #5254 read "turn" as a prompt).
 
 ## Before code
 
@@ -23,16 +65,6 @@ loop, asserting `skipped === 0` when the claim needs the complete output,
 because the reader drops a line it cannot parse. No fake of an in-process store or
 registry; other doubles only as `AGENTS.md` admits them.
 
-- Trace the production entry point and reproduce the defect through it
-  (principles §1, "Premise first"). Name no seam before the reproduction; the
-  red reproduction is your feedback loop, built before any theory of the fix.
-  Reproduce on the reporter's pi host and pi-lens version, taken from the
-  report or its session log. When that version cannot be installed, name the
-  one you used instead; never substitute the latest silently. Report
-  `confirmed`, `partially confirmed` (name what differed), `not reproduced`
-  (name what you tried), or `blocked` (name the missing access or state).
-- Climb the minimalism ladder before screening against the `AGENTS.md`
-  catalog: the catalog says what must not break, never what to add.
 - Mechanism for a race, security edge case or failure nobody has reproduced is
   not built in the round (principles §1, speculative robustness). Name its
   trigger path, evidence and cost under scope at the top of the hand-back, and
@@ -42,13 +74,6 @@ registry; other doubles only as `AGENTS.md` admits them.
   compose, and flag merge order in the PR body. Branch `fix/<N>-<slug>` from
   `origin/master` unless the brief names a branch. Preserve contributor
   authorship on a contributor's branch.
-- Write the failure list under `### Tests` in the PR body before the first edit
-  (principles §2): inputs, states, orderings, and platforms; a space with two
-  axes is a table.
-  The tests cover that list, not only the happy path. For a change to N of M
-  members, the list also names M, the excluded default, and the planned
-  generalization verdict: *widen in this PR*, *follow-up issue* with its seam
-  group, or *stay specific* with the reason (#3622).
 - When a gate becomes fail-closed, sweep every construction site that reaches
   it, test doubles included, and prove the sweep with the behaviour suites
   (#3622).
@@ -73,16 +98,9 @@ registry; other doubles only as `AGENTS.md` admits them.
   map owner is the lane that adds a `formal/<family>/`: it adds the family and
   its map row in the same PR, and `validateCoverageMap` reds the Unit tests lane
   otherwise.
-- Seams are named in the brief before the round. A fixer that needs an
-  unconfirmed seam stops and reports it as a finding, not as a test.
 
 ## Scope
 
-- A fix round does not deepen: no refactor, helper extraction, or rename
-  beyond the fix's own lines; deepening is its own slice under the owning
-  umbrella (#3178). Every hunk serves a finding or an acceptance box. Orphans
-  your change created come out; dead code you only noticed goes to the
-  follow-up section.
 - A behaviour-preserving move is its own commit: callers keep exact results and
   tests stay green; put any behaviour change in a separate commit (#3817).
 - Delete vacuous tests in the files you touch (a case that reds on no
@@ -108,18 +126,34 @@ registry; other doubles only as `AGENTS.md` admits them.
   A silent omission is a defect.
 - With Git authority, commit the code once the targeted suite is green and
   after every proven step, before any checkout-based proof; add evidence in a
-  later commit (#3268). Produce a red by restoring only the mutated source path
-  from the pre-fix SHA (`git checkout <sha> -- clients/…`), never `tests`
-  (#3166) and never uncommitted work, and run `git status` after any bulk
-  restore. Without Git authority, use a saved patch.
+  later commit (#3268). Prove red-first with `node scripts/prove-diff.mjs
+  --base origin/master --json <file>` on the committed head and paste its
+  report instead of reverting by hand (#5854): it restores every changed path
+  outside `tests/` from the merge base in its own detached tree, builds, and
+  runs only the changed test files. Each file is `failed` (proves the change:
+  each case it failed passes at HEAD in the same scratch tree), `red_at_head`
+  (not confirmed at HEAD, so the revert proves nothing), `compile_only` (the
+  reverted tree did not build or the file did not load: proves nothing) or
+  `still_passes`; the last three are findings, exit 2; exit 1 is a tool
+  failure. Name an accepted
+  reason with `--accept <file>=<reason>`. A `failed` file lists the cases that
+  passed on the reverted tree: a case the diff adds that passes there proves
+  nothing. The closing line says `clean` only when every half was conclusive. The
+  tool refuses uncommitted tracked edits, so a lane without Git authority saves
+  a patch and the orchestrator runs it.
 - Hand-mutate only the NEW guard, branch, filter, or cap the PR is about, and
   the behaviour behind each relaxed assertion (next bullet), both directions,
   one row per direction, and quote the compile-valid red. The new test is the
-  only red under at least one mutation. These rows are the whole PR mutation
-  layer (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or
-  `MUTATION` line, and no survivor triage. The nightly Stryker report on master
-  is exploratory and is not read here. Use bounded hand probes locally; never
-  run a full Stryker campaign in a worktree.
+  only red under at least one mutation. These rows are the PR mutation layer
+  (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or `MUTATION`
+  line. Use bounded hand probes locally; never run a full Stryker campaign in a
+  worktree. Paste the prove-diff report's `mutate` section beside the rows, not
+  instead of them. Its `survivors` are the mutants of the diff's own lines that
+  no test killed: evidence to weigh, which blocks only as a demonstrated
+  correctness gap (`AGENTS.md` "Issue and PR design contract"). A limit (a range
+  sample, a file or test cap, a file with no covering test, a report field the
+  tool does not know), and a `zero_mutants`, `incomplete` or `partial` status,
+  says what it did not cover, and the hand rows carry those guards.
 - For parsers, path keys, config merging and any round-trip or invariant code,
   prefer a `fast-check` property (a dev dependency; see
   `tests/clients/dispatch/rule-policy-merge-properties.test.ts`) over
@@ -137,11 +171,6 @@ registry; other doubles only as `AGENTS.md` admits them.
   call and a value reached through another binding. Quote each result. A
   plant that stays green is fixed. A stated residual names an admitted
   form that is too broad, never an unread spelling (AGENTS.md shape 69).
-- The manual per-test campaign (`stryker-pertest.yml`, #4365) lists tests that
-  cover mutated code but kill no mutant. It is a triage input, not a verdict:
-  a candidate that guards another seam or a named recurrence stays, and a
-  deletion it proposes lands only with the covering test named and the
-  reviewer's agreement test by test.
 - Every record the `Observability` section names is asserted by a test under
   `tests/` (any collected test, not only a file this PR touches) and quoted in
   the body (#2642, #2647, #2649, #2654). The body lint refuses a named record
@@ -305,22 +334,24 @@ Before any `gh issue comment`, `gh pr comment` or thread reply over 12 lines,
 run `node scripts/check-prose.mjs --comment --body-file <f>`
 (`docs/prose-standard.md` "Comment layout").
 
-Re-climb the minimalism ladder on what you built. Challenge anything
-unnecessary or unverified with a probe, delete what can go, and simplify what
-remains: prefer deleting over simplifying, simplifying over optimizing, and
-optimizing over automating. If the diff survives, leave it alone; churn is not
-rigor (#2599).
-
-The hand-back summary lists scope growth first, then a `Decisions:` line: each
-default you chose and each brief line you read a particular way, with its
-reason. Each check the body or the hand-back cites as proof names what it does
-not prove in one clause (`does not prove: Windows`, `does not prove: a real
-server`), so routing reads the gap, not only the green. A reinterpretation the
-orchestrator has to discover in the diff is a finding (#5242 kept a version the
-brief misnamed; #5254 read "turn" as a prompt).
-
 ## Handoff
 
+- Scaffold the body after the final commit (it diffs `<base>...HEAD`; a
+  worker with grant `none` writes `PR_BODY.md` by hand from the template):
+  `node scripts/pr-body-sections.mjs --base origin/master --tests <vitest-json>
+  (--fold <file> | --fold-none) > PR_BODY.md`, with `--docs` for a docs-only
+  diff. Run the red-first tests with `--reporter=json --outputFile=<file>`.
+  Write the fold file with the orchestrator's `fold-candidates.py` (not in this
+  repo) as `... > <file> 2>&1`, and scaffold only when it exited 0: `--fold`
+  when it lists candidates, `--fold-none` when it printed nothing. Replace
+  every `<fill: ...>` line and the Notes bullet the template left. The
+  scaffold also writes the `TLA+ unaffected:` stub the coverage map owes, with
+  the family the lint's own error names: fill its reason (or name another
+  family on the row), or delete the line and change a `.tla`/`.cfg` under the
+  family instead. The script exits 2 when the map is unreadable or a row is
+  unclassifiable, and notes an anchored row (`index.ts`) it cannot place a
+  hunk in instead of claiming it unaffected.
+  Read the script's stderr for a failing test file it could not place.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
   closing keyword, which GitHub ignores in a title, and with counted sentences

@@ -449,6 +449,8 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 
 		// Caller cap 2500. Old code waited max(2500, max(1500,1800))=2500 for BOTH.
 		// Now each server gets min(callerCap, ownBudget): python 1500, ast-grep 1800.
+		// #5895 r6: the aux wait carries the R8 grace-cut cancel signal; the
+		// primary (no race on this scope) keeps the historical two-arg call.
 		await service.touchFile(FILE, "print('x')\n", {
 			clientScope: "with-auxiliary",
 			auxiliaryServerIds: ["ast-grep"],
@@ -460,7 +462,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 		});
 
 		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500);
-		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1800);
+		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1800, {
+			cancelSignal: expect.any(AbortSignal),
+		});
 	});
 
 	it("the caller cap is a ceiling on the with-auxiliary path — a tight cap binds every server (#242)", async () => {
@@ -490,7 +494,10 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 		});
 
 		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200);
-		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200);
+		// #5895 r6: the aux wait carries the R8 grace-cut cancel signal.
+		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200, {
+			cancelSignal: expect.any(AbortSignal),
+		});
 	});
 
 	it("gives each server its own caller-cap-bounded deadline on the 'all' scope, not a shared flat number (#573)", async () => {

@@ -3,11 +3,11 @@
  * scripts/ci-changed-files.mjs (#3801)
  *
  *   node scripts/ci-changed-files.mjs --event <github event name> \
- *     [--repo <owner/repo> --pr <number>]
+ *     [--repo <owner/repo> --pr <number>] [--labels <csv>]
  *
  * The `changes` job of ci.yml, the `scope` job of install-smoke.yml, the
  * first step of hot-path-latency.yml and the classify step of ci.yml's
- * `install-test` legs. Writes five step outputs:
+ * `install-test` legs. Writes six step outputs:
  *
  *   code=true|false    false ONLY for a pull_request whose every changed path
  *                      is on the strict docs allowlist below. No workflow job
@@ -35,13 +35,18 @@
  *                      pass in seconds with a stated line (the three required
  *                      contexts keep reporting) and leaves the `smoke` job
  *                      off the pull request. A non-PR event runs both in full.
+ *   trust=true|false   true when the diff touches TRUST_BOUNDARY_PATHS, carries
+ *                      the `area:security` label (via --labels), or cannot be
+ *                      classified (unreadable, empty, API-capped, or a path
+ *                      outside the known repo layout; #5855). A docs-only diff
+ *                      without `area:security` is false.
  *
  * Direction of every doubt is FULL SUITE (AGENTS.md shape 48): a non-PR event
  * (push to master, merge_group), an unreadable file list,
  * an empty list, a list at GitHub's 3000-file cap, or any path this file does
  * not recognise as docs all give code=true, and the same doubts give
- * smoke=true, hotpath=true and install=true. The script exits 0 in each of
- * those cases; only bad arguments exit 2.
+ * smoke=true, hotpath=true, install=true and trust=true. The script exits 0 in
+ * each of those cases; only bad arguments exit 2.
  */
 
 import { execFileSync } from "node:child_process";
@@ -192,6 +197,136 @@ export const INSTALL_PATHS = [
 	".github/workflows/install-smoke.yml",
 ];
 
+/** Label that forces `trust=true` on a PR or its linked issue (#5855). */
+export const TRUST_LABEL = "area:security";
+
+/**
+ * Trust-boundary paths that trigger the blind adversarial review pass (#5855):
+ * project trust and adopted-root admission, process execution chokepoints and
+ * installers, path confinement, approval/hook/git guards, secrets handling, and
+ * cross-process IPC / non-pi trust adoption. Same entry grammar as
+ * PR_SMOKE_PATHS (exact file or `dir/**` prefix).
+ */
+export const TRUST_BOUNDARY_PATHS = [
+	// 1. Project trust & adopted-root admission.
+	"clients/project-trust.ts",
+	"clients/session-repository.ts",
+	"clients/analysis-root.ts",
+	"clients/lsp/config.ts",
+	"clients/lsp/client-registry.ts",
+	"clients/lsp/launch.ts",
+	"clients/lsp/server.ts",
+	// 2. Process execution chokepoint & installer/lookup trust.
+	"clients/safe-spawn.ts",
+	"clients/config-core/process-spec.ts",
+	"clients/package-manager.ts",
+	"clients/installer/**",
+	"clients/command-path.ts",
+	// 3. Path confinement helpers.
+	"clients/path-utils.ts",
+	"clients/ephemeral-root.ts",
+	// 4. Approval, hook-bypass & guard-bypass seams.
+	"scripts/hooks/guard-bash.mjs",
+	"scripts/lib/allow-scripts-policy.mjs",
+	"clients/git-guard.ts",
+	"clients/config-core/deny.ts",
+	// 5. Secrets handling & redaction.
+	"clients/redact/**",
+	"clients/secret-findings.ts",
+	"clients/turn-end/lanes/secrets.ts",
+	// 6. Cross-process IPC & non-pi trust adoption.
+	"clients/mcp/ipc.ts",
+	"mcp/server.ts",
+	"mcp/worker.ts",
+	"mcp/analyze-cli.ts",
+	"mcp/cli.ts",
+	// 7. Trust-state readers: files that import clients/project-trust (or the
+	// session-repository trust judgment) and branch on it, found by the census
+	// in tests/scripts/ci-changed-files.test.ts (#5855 F1). Dropping one of
+	// these reads is a trust regression with no change to a file above.
+	"index.ts",
+	"clients/formatters.ts",
+	"clients/govulncheck-client.ts",
+	"clients/host-ports.ts",
+	"clients/opaque-mutation-scan.ts",
+	"clients/pipeline.ts",
+	"clients/python-environment.ts",
+	"clients/sg-runner.ts",
+	"clients/tree-sitter-client.ts",
+	"clients/dispatch/runners/helm-render.ts",
+	"clients/dispatch/runners/utils/availability-policy.ts",
+	"clients/dispatch/runners/utils/candidate-probe.ts",
+	"clients/dispatch/runners/utils/runner-helpers.ts",
+	"clients/lsp/jvm-runtime.ts",
+	"clients/project-diagnostics/fresh-fetch.ts",
+	// 8. The classifier itself: a PR that narrows this list or the label arm
+	// must trigger the pass that would judge it (#5855 F2).
+	"scripts/ci-changed-files.mjs",
+	"scripts/ci-changed-files.d.mts",
+];
+
+/**
+ * Known top-level repo directories. A path whose first segment sits outside
+ * this list is unclassified and fails closed to `trust=true` (#5855).
+ */
+const KNOWN_TOP_LEVEL_DIRS = [
+	".changelog",
+	".claude",
+	".github",
+	".husky",
+	".vale",
+	".vscode",
+	"cases",
+	"clients",
+	"config",
+	"docs",
+	"formal",
+	"mcp",
+	"rules",
+	"scripts",
+	"skills",
+	"tests",
+	"tools",
+	"vendor",
+];
+
+const KNOWN_TOP_LEVEL_DIR_SET = new Set(KNOWN_TOP_LEVEL_DIRS);
+
+/** Known root-level files (same entry grammar as HOT_PATH_PATHS). */
+const KNOWN_ROOT_FILES = [
+	"*.md",
+	".all-contributorsrc",
+	".coderabbit.yaml",
+	".dependency-cruiser.cjs",
+	".dependency-cruiser-known-violations.json",
+	".gitattributes",
+	".gitignore",
+	".jscpd.json",
+	".markdownlint-cli2.jsonc",
+	".oxfmtrc.json",
+	".oxlintrc.json",
+	".pi-lens.json",
+	".sonarcloud.properties",
+	".vale.ini",
+	".yamllint",
+	"INLINE-CONTRACT.txt",
+	"LICENSE",
+	"banner.png",
+	"banner.svg",
+	"greptile.json",
+	"i18n.ts",
+	"index.ts",
+	"knip.jsonc",
+	"llms.txt",
+	"package-lock.json",
+	"package.json",
+	"stryker.config.mjs",
+	"taplo.toml",
+	"tsconfig*.json",
+	"typos.toml",
+	"vitest*.ts",
+];
+
 /** Paths that run or define the TLA+ models. */
 const FORMAL_TRIGGERS = [
 	(path) => path.startsWith("formal/"),
@@ -232,11 +367,30 @@ function matchesPathList(path, list) {
 }
 
 /**
+ * True only when `path` is a clean repo-relative POSIX path under a known
+ * top-level directory or matching a known root-level file. Unrecognized,
+ * empty, absolute, backslash-bearing, or dot-segment paths return false so
+ * `trust` fails closed (#5855).
+ *
+ * @param {string} path
+ */
+function isKnownRepoPath(path) {
+	if (typeof path !== "string" || path.length === 0) return false;
+	if (path.startsWith("/") || path.includes("\\")) return false;
+	const segments = path.split("/");
+	if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
+		return false;
+	if (segments.length === 1) return matchesPathList(path, KNOWN_ROOT_FILES);
+	return KNOWN_TOP_LEVEL_DIR_SET.has(segments[0]);
+}
+
+/**
  * @param {string[]} paths every path the diff touches (a rename contributes
  *   both its old and new path)
- * @returns {{ code: boolean, formal: boolean, smoke: boolean, hotpath: boolean, install: boolean, reason: string }}
+ * @param {{ labels?: readonly string[] }} [options]
+ * @returns {{ code: boolean, formal: boolean, smoke: boolean, hotpath: boolean, install: boolean, trust: boolean, reason: string }}
  */
-export function classifyChangedFiles(paths) {
+export function classifyChangedFiles(paths, options = {}) {
 	if (!Array.isArray(paths) || paths.length === 0)
 		return {
 			code: true,
@@ -244,6 +398,7 @@ export function classifyChangedFiles(paths) {
 			smoke: true,
 			hotpath: true,
 			install: true,
+			trust: true,
 			reason: "no changed files listed",
 		};
 	if (paths.length >= PR_FILES_API_CAP)
@@ -253,11 +408,22 @@ export function classifyChangedFiles(paths) {
 			smoke: true,
 			hotpath: true,
 			install: true,
+			trust: true,
 			reason: `${paths.length} files reaches the API listing cap`,
 		};
 	const smoke = paths.some((path) => matchesPathList(path, PR_SMOKE_PATHS));
 	const hotpath = paths.some((path) => matchesPathList(path, HOT_PATH_PATHS));
 	const install = paths.some((path) => matchesPathList(path, INSTALL_PATHS));
+	const labels = Array.isArray(options.labels) ? options.labels : [];
+	const hasSecurityLabel = labels.some(
+		(label) =>
+			typeof label === "string" && label.trim().toLowerCase() === TRUST_LABEL,
+	);
+	const hasUnclassifiedPath = paths.some((path) => !isKnownRepoPath(path));
+	const trust =
+		hasSecurityLabel ||
+		hasUnclassifiedPath ||
+		paths.some((path) => matchesPathList(path, TRUST_BOUNDARY_PATHS));
 	const nonDocs = paths.filter((path) => !isDocsPath(path));
 	const formal = paths.some((path) =>
 		FORMAL_TRIGGERS.some((matches) => matches(path)),
@@ -269,6 +435,7 @@ export function classifyChangedFiles(paths) {
 			smoke,
 			hotpath,
 			install,
+			trust,
 			reason: `code paths in the diff: ${nonDocs.slice(0, 3).join(", ")}${nonDocs.length > 3 ? `, +${nonDocs.length - 3} more` : ""}`,
 		};
 	return {
@@ -277,13 +444,14 @@ export function classifyChangedFiles(paths) {
 		smoke,
 		hotpath,
 		install,
+		trust,
 		reason: `docs-only diff (${paths.length} files)`,
 	};
 }
 
 /** @param {string[]} argv */
 export function parseArgs(argv) {
-	const options = { event: null, repo: null, pr: null };
+	const options = { event: null, repo: null, pr: null, labels: [] };
 	for (let index = 0; index < argv.length; index += 1) {
 		const flag = argv[index];
 		const value = argv[++index];
@@ -291,6 +459,13 @@ export function parseArgs(argv) {
 		if (flag === "--event") options.event = value;
 		else if (flag === "--repo") options.repo = value;
 		else if (flag === "--pr") options.pr = value;
+		else if (flag === "--labels")
+			options.labels.push(
+				...value
+					.split(",")
+					.map((entry) => entry.trim())
+					.filter((entry) => entry.length > 0),
+			);
 		else throw new Error(`unknown argument ${flag}`);
 	}
 	if (!options.event) throw new Error("--event is required");
@@ -383,11 +558,14 @@ export function run(argv, io = {}) {
 			smoke: true,
 			hotpath: true,
 			install: true,
+			trust: true,
 			reason: `${options.event} runs the full suite`,
 		};
 	} else {
 		try {
-			result = classifyChangedFiles(fetchFiles(options.repo, options.pr));
+			result = classifyChangedFiles(fetchFiles(options.repo, options.pr), {
+				labels: options.labels,
+			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			result = {
@@ -396,16 +574,17 @@ export function run(argv, io = {}) {
 				smoke: true,
 				hotpath: true,
 				install: true,
+				trust: true,
 				reason: `changed files unreadable (${message.split("\n")[0]})`,
 			};
 		}
 	}
-	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} -- ${result.reason}`;
+	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} trust=${result.trust} -- ${result.reason}`;
 	log(line);
 	if (env.GITHUB_OUTPUT)
 		fs.appendFileSync(
 			env.GITHUB_OUTPUT,
-			`code=${result.code}\nformal=${result.formal}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\n`,
+			`code=${result.code}\nformal=${result.formal}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\ntrust=${result.trust}\n`,
 		);
 	if (env.GITHUB_STEP_SUMMARY)
 		fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);

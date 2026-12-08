@@ -133,7 +133,7 @@ const PYTHON_RELATIVE_LEVELS =
 	"a Python relative import climbs a COUNTED number of package levels (the leading dots), not to a marker: `from ..x import y` is `dots - 1` parents of the importing file's directory by package nesting, which the language defines on the spelled module path, so there is no ceiling or root to compare and no identity to take";
 
 const ANCHOR_PREFIX_COUNTED_CLIMB =
-	"clients/dispatch/rule-policy.ts ignoreBaseDir climbs a COUNTED number of segments: one dirname per segment of the config location's relativePath (its spelling below the directory that owns the file, such as `.pi-lens.json`), so the owning directory is a count fixed by that location, not a walk to a marker or a root; walkUpDirs stops on a marker or a root and cannot express the count, and the result only names the declaring directory for ignorePaths anchoring; the identity comparisons on it are made by the seam's own predicates (isUnderDir, pathsEqual), not by this climb";
+	"clients/config-resolve.ts ignoreBaseDir climbs a COUNTED number of segments: one dirname per segment of the config location's relativePath (its spelling below the directory that owns the file, such as `.pi-lens.json`), so the owning directory is a count fixed by that location, not a walk to a marker or a root; walkUpDirs stops on a marker or a root and cannot express the count, and the result only names the declaring directory for ignorePaths anchoring; the identity comparisons on it are made by the seam's own predicates (isUnderDir, pathsEqual), not by this climb";
 
 interface Pin {
 	sites: number;
@@ -178,10 +178,10 @@ const PINS: Readonly<Record<string, Pin>> = {
 		reason: BIN_CONTAINMENT,
 	}, // :514, :519
 	"clients/dispatch/runners/utils/runner-helpers.ts#path-resolve-keyed": {
-		sites: 11,
-		identities: "58a3b6b897193f90",
+		sites: 12,
+		identities: "b1015c929d712b0f",
 		reason: SPELLING_MEMO,
-	}, // :1356, :1363, :1465, :1483, :1669, :1671, :1674, :1859, :1933, :1935, :1938
+	}, // :1402, :1409, :1502, :1527, :1545, :1753, :1755, :1758, :1943, :2017, :2019, :2022
 	"clients/file-time.ts#path-resolve-keyed": {
 		sites: 5,
 		identities: "90196aeba76b2323",
@@ -342,11 +342,11 @@ const PINS: Readonly<Record<string, Pin>> = {
 		identities: "06064201b76ebaf1",
 		reason: PYTHON_RELATIVE_LEVELS,
 	}, // :415
-	"clients/dispatch/rule-policy.ts#hand-rolled-upward-walk": {
+	"clients/config-resolve.ts#hand-rolled-upward-walk": {
 		sites: 1,
-		identities: "1ae0a4ac3f69be4a",
+		identities: "379604c613112813",
 		reason: ANCHOR_PREFIX_COUNTED_CLIMB,
-	}, // :176
+	}, // :293 (moved from rule-policy.ts, #5871)
 };
 
 interface Occurrence {

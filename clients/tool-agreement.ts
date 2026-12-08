@@ -4,7 +4,10 @@ import { BoundedFifoMap } from "./bounded-cache.js";
 import { load as loadYaml } from "./deps/js-yaml.js";
 import { findNearestMarkerRoot, toPosix } from "./path-utils.js";
 import { getDegradationLedgerGeneration } from "./degradation-ledger.js";
-import { hasToolConfig } from "./tool-config-presence.js";
+import {
+	findMarkdownlintConfigFiles,
+	hasToolConfig,
+} from "./tool-config-presence.js";
 import {
 	hasGradleKtlintPlugin,
 	hasKtfmtConfig,
@@ -25,6 +28,7 @@ export type ToolAgreement =
 			subject: string;
 			reason: string;
 			reasonCode: ToolAgreementDeclineReason;
+			pathFallback?: true;
 	  };
 
 const NODE_PACKAGES: Record<string, string> = {
@@ -80,6 +84,11 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 			bucket: ToolAgreementEvidenceBucket;
 			withoutEvidence: "decline";
 			check?: EvidenceCheck;
+			/**
+			 * The writer cannot run without what `check` finds, so a tool the
+			 * file's `languages.<id>` policy named keeps the check (#5838 r5).
+			 */
+			neededToRun?: true;
 		}
 	>
 > = {
@@ -88,7 +97,11 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 	markdownlint: {
 		bucket: "node-lockfile",
 		withoutEvidence: "decline",
-		check: (cwd) => hasToolConfig("markdownlint", cwd),
+		// An unusable config name is no evidence: discovery recorded why.
+		check: (cwd) => {
+			const discovery = findMarkdownlintConfigFiles(cwd);
+			return discovery !== undefined && "files" in discovery;
+		},
 	},
 	oxfmt: { bucket: "node-lockfile", withoutEvidence: "decline" },
 	oxlint: { bucket: "node-lockfile", withoutEvidence: "decline" },
@@ -129,25 +142,30 @@ export const TOOL_AGREEMENT_POLICIES: Readonly<
 		withoutEvidence: "decline",
 		check: hasKtfmtConfig,
 	},
+	// clippy and dart fix the whole Cargo or pub package.
 	"rust-clippy": {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasMarker(cwd, ["Cargo.toml"]),
+		neededToRun: true,
 	},
 	"dart-analyze": {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasMarker(cwd, ["pubspec.yaml"]),
+		neededToRun: true,
 	},
 	"golangci-lint": {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasToolConfig("golangci-lint", cwd),
 	},
+	// The fixer passes the config file to `--config`.
 	detekt: {
 		bucket: "project-config",
 		withoutEvidence: "decline",
 		check: (cwd) => hasToolConfig("detekt", cwd),
+		neededToRun: true,
 	},
 	gofmt: {
 		bucket: "project-config",
@@ -801,15 +819,32 @@ function nodeAgreement(tool: string, root: string): ToolAgreement | undefined {
 	);
 }
 
+/** How the caller came to ask about the tool. */
+export interface ToolAgreementOptions {
+	/**
+	 * The file's `languages.<id>` policy chose this tool (#195), so the user
+	 * elected it and the project-config check is skipped (#5838 r5 N1),
+	 * unless the writer needs what it finds to run (`neededToRun`). Evidence
+	 * that can contradict the choice still declines: Gradle owning ktlint,
+	 * the Node lockfile pin, and a tool with no registered policy.
+	 */
+	readonly named?: boolean;
+}
+
 /** Decide whether autofix has project evidence to act on. Never infers a CLI
  * version from build-plugin metadata (#3000). */
 export function establishToolAgreement(
 	tool: string,
 	cwd: string,
+	options: ToolAgreementOptions = {},
 ): ToolAgreement {
-	const key = `${getDegradationLedgerGeneration()}\0${path.resolve(cwd)}\0${tool}`;
+	const named = options.named === true;
+	// A named answer never serves an unnamed caller in the same folder, nor
+	// the reverse; the unnamed key is the one master used.
+	const key = `${getDegradationLedgerGeneration()}\0${path.resolve(cwd)}\0${tool}${named ? "\0named" : ""}`;
 	const cached = agreementCache.get(key);
-	if (cached) return cached;
+	if (cached && !(cached.decision === "decline" && cached.pathFallback))
+		return cached;
 	agreementResolutionCount += 1;
 	const policy = TOOL_AGREEMENT_POLICIES[tool];
 	if (!policy) {
@@ -858,10 +893,14 @@ export function establishToolAgreement(
 			reason:
 				"the project has no package declaration and lockfile evidence for this tool",
 			reasonCode: "evidence-absent",
+			...(tool === "markdownlint" && policy.check?.(cwd)
+				? { pathFallback: true as const }
+				: {}),
 		};
 	} else if (
 		agreement.decision === "established" &&
 		policy.bucket === "project-config" &&
+		(!named || policy.neededToRun) &&
 		(!policy.check || !policy.check(cwd))
 	) {
 		agreement = {

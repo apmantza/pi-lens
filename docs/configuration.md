@@ -131,6 +131,29 @@ that server covers instead of double-reporting the same findings.
   array — a project value replaces the user-level value for that server;
   fields are never united across tiers.
 
+### `languages.<language>` — per-language settings (experimental)
+
+`languages` lets you choose the language server, the linters, the formatter,
+and the autofix tools for a language yourself. It is opt-in: a language you
+do not list, and any setting you leave out, keeps the automatic choice.
+
+```jsonc
+"languages": {
+  "zsh": { "files": [".zshrc"], "lsp": { "server": "shuck" }, "format": { "formatter": "shfmt" } },
+  "typescript": { "lint": { "tools": ["eslint", "oxlint"], "mode": "all" } },
+  "python": { "format": { "enabled": false } }
+}
+```
+
+Keys are language names such as `typescript`, `python`, or `zsh`. pi-lens
+combines config files one field at a time, and the nearest file wins each
+field. `lsp.disabledServers`, `dispatch.disabledRunners`, and a top-level
+`autofix.enabled: false` still win over `languages`. In the global file a tool
+choice is a default: it steps aside where the project has its own tool config,
+unless the entry says `"apply": "always"`. A project can set it
+without pi project trust. [Per-language settings](languages.md) explains the
+names, how pi-lens finds the entry for a file, and how to check what applies.
+
 **Some settings are global-only.** A handful of switches — `lsp.enabled`
 (`--no-lsp`), `tests.enabled`, `delta.enabled` and the other session-wide
 toggles — are decided once for the machine, not per project, so writing one in a
@@ -374,6 +397,36 @@ working tree before and after every call to a tool it does not recognize (pi's
 - **Edits apply next session.** The global list is read once per session; a
   project list is read per call.
 
+### `ignore` — gitignore lines from every layer
+
+`ignore` is a list of gitignore lines. A nearer file does not replace it: the lines of every
+file that applies are joined, outermost first, and the last matching line wins, so a nearer
+file's `!` can lift a farther file's line. The global file's lines come first, then the root
+`.gitignore`, then the project files. A `.gitignore` below the root comes after the files above it.
+
+Each line is relative to the directory of the file that declares it, as in
+`rules.<id>.ignorePaths`: `/gen/**` in `work/.pi-lens.json` names `work/gen`, never
+`work/repo/gen`, and a slashless line such as `*.gen.ts` matches at any depth below the file.
+A global line is relative to the project root: the git root, else the session directory. A
+member that is not a string, or a value that is not a list, is dropped with `PILENS_CFG_0005`,
+and the other files' lines still apply.
+
+Which project files supply lines (for both `ignore` and `rules.<id>.ignorePaths`, #5291, #5871):
+
+- every `.pi-lens.json` below the project root, for the files under it;
+- inside a git repository, the repository root's file. A repository with none inherits the
+  nearest one above it, and only that one;
+- with no `.git`, every `.pi-lens.json` from the session directory up to `$HOME`.
+
+So for canonical `.pi-lens.json` files, `ignore` and `ignorePaths` read the same project file set
+and differ only in two places: a global `ignorePaths` entry is relative to the session directory,
+and `ignorePaths` never lets one file's `!` lift another file's entry.
+
+**Changed from earlier releases.** A line in a file above the project root used to be relative to
+the project root. With no `.git`, the nearest file that set `ignore` used to replace the farther
+lists. To keep an old line's meaning, move it to a file in the project root, or spell it from its
+own folder (`repo/gen/**`).
+
 ### `rules.<id>` — read from each file's own config
 
 `rules.<id>.threshold`, `disable`, `select`, and `ignorePaths` are resolved for
@@ -436,8 +489,9 @@ directory, so `/gen/**` in `repo/.pi-lens.json` skips `repo/gen` whether you sta
 The files are a union: a path is carved out when any file's entries carve it out. A nearer file
 adds carve-outs and never lifts one, so a `!` entry re-includes only against the entries of its
 own file, and a project `!` cannot clear a carve-out the global config declared. Unlike the
-`ignore` field, `ignorePaths` has no cross-file lift: a nearer file's `!` can lift a path that a
-parent file's `ignore` line hid, but never a path that a parent file's `ignorePaths` entry carves out.
+[`ignore` field](#ignore--gitignore-lines-from-every-layer), `ignorePaths` has no cross-file lift:
+a nearer file's `!` can lift a path that a parent file's `ignore` line hid, but never a path that a
+parent file's `ignorePaths` entry carves out.
 
 ## Legacy locations (still read; being removed)
 
@@ -489,7 +543,10 @@ unrecognized-key notice (`PILENS_CFG_0004`) and is counted in ONE whole-file
 
 A file that is unreadable, unparsable, or not a JSON object is **ignored, never
 partially applied** — pi-lens runs on defaults for it and says so once, with the
-code `PILENS_CFG_0001`. A field whose value does not match its declared type is
+code `PILENS_CFG_0001`. A config file larger than 1 MiB (1,048,576 bytes) counts
+as unreadable: the notice names its size, and none of its settings apply. This
+holds for every config file, project or global. Earlier versions read a config
+file of any size. A field whose value does not match its declared type is
 dropped on its own (`PILENS_CFG_0005`), and an unrecognized field is dropped
 with a message naming the key (`PILENS_CFG_0004`). If resolving a file fails
 internally the whole file is ignored and said so under its own code
@@ -548,6 +605,22 @@ it is a superset of the workspace's own; the rejection names the `cwd` it was
 measured against and the remedy is to re-query with `cwd` set to that file's
 own workspace. A confined `path` always passes back through the workspace's
 own documents on its way up, so they are always included too.
+
+Each of them also lists every config path pi-lens looked at as
+`inspectedConfigSources`, including the ones that do not exist. Each entry carries the path and its tier,
+and one of three states:
+
+| `state` | Meaning | Extra fields |
+| --- | --- | --- |
+| `absent` | No file at that path. | none |
+| `unreadable` | The file exists but could not be read, or is over 1 MiB. | none |
+| `readable` | The file was read. | `parsed` (did it parse as JSON), `sha256`, `byteLength` |
+
+The MCP server also compares these digests on each call. When a file is added,
+removed or edited, it resets its cached session context, so the next call starts
+from the new configuration instead of the one read at the first call. A file
+that stays unreadable, such as one over 1 MiB, keeps the same digest, so editing
+it does not reset the session.
 
 It reports **sources, never values**. Environment values never appear, a custom
 server's command line is cut to the binary itself, and every path is rewritten

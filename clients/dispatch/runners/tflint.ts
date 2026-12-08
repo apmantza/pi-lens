@@ -1,10 +1,8 @@
-import { skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { findToolConfig } from "../../tool-config-presence.js";
-import { getLinterPolicyForCwd } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -83,10 +81,6 @@ const tflintRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "tflint");
-		const policy = getLinterPolicyForCwd(ctx.filePath, cwd);
-		if (policy && !policy.preferredRunners.includes("tflint")) {
-			return skipped("not-preferred");
-		}
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "tflint");
 		if (!cmd) return toolAbsentSkip(cwd, { id: "tflint" });

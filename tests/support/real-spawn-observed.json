@@ -118,6 +118,13 @@
       "spawnSync:ast-grep via tests/clients/dispatch/runners/ast-grep-rule-tests.test.ts:207"
     ]
   },
+  "clients/dispatch/runners/bound-path-windows-shim.test.ts": {
+    "reason": "the subject is the Windows shell itself: the .cmd shim must bind (probe) and execute (write) the exact same command, and the kernel's cmd.exe shim invocation — plus the powershell route cmd.exe reaches node through — is the only evidence of how Windows parses the shim's argument line; a mocked child_process would compare the resolver with itself. Windows-only cells (describe.runIf(win32)); evidence: Windows CI job 145671667671 (run 47519253249), #5891 F11.",
+    "routes": [
+      "spawn:cmd.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103",
+      "spawn:powershell.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103"
+    ]
+  },
   "clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts": {
     "reason": "starts real `yamllint`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts:258), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -280,6 +287,13 @@
       "spawn:opengrep via tests/clients/installer/opengrep-pack-refresh-4765.test.ts:294"
     ]
   },
+  "clients/language-format-named.test.ts": {
+    "reason": "starts real `which` and `getconf` children through `getFormattersForFile`: each case puts a real executable on PATH, and the named formatter's availability probe (`which` in clients/formatters.ts) has no seam a test can answer; the case is whether that probe runs without the project's config file (#5838 r4 F8).",
+    "routes": [
+      "spawn:which via tests/clients/language-format-named.test.ts:41",
+      "exec:getconf via tests/clients/language-format-named.test.ts:41"
+    ]
+  },
   "clients/language-profile-warmup.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/language-profile-warmup.test.ts:24), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -321,6 +335,12 @@
       "spawn:git via tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts:161",
       "exec:getconf via tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts:161",
       "execFile:getconf via tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts:161"
+    ]
+  },
+  "clients/lsp/created-module-classic-ts-live.test.ts": {
+    "reason": "#5835: which creation tsserver swallows, and what forgets the miss, exist only in a real typescript-language-server over a real tsserver; the case is opt-in (PI_LENS_INTEGRATION=1) and the static census names no spawn it reaches through the production LSP service.",
+    "routes": [
+      "spawn:typescript-language-server via tests/clients/lsp/created-module-classic-ts-live.test.ts:93"
     ]
   },
   "clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts": {
@@ -1597,13 +1617,6 @@
     "reason": "drives the in-place-compiled MCP stdio server as a real child through McpHarness (tests/mcp/harness.ts): the server process, its stdio framing and its teardown are the subject, so a mocked child_process would test nothing.",
     "routes": [
       "spawn:node via tests/mcp/harness.ts:98"
-    ]
-  },
-  "mcp/lsp-host-exit-5699.test.ts": {
-    "reason": "drives the in-place-compiled MCP stdio server as a real child through McpHarness (tests/mcp/harness.ts): which processes outlive that host when it ends by stdin end, SIGTERM or SIGKILL, and whether the next host's start reaps them, is the subject, so a mocked child_process would test nothing. The `ps` read is the kill guard adopting the host's language server for cleanup (tests/support/kill-guard.ts).",
-    "routes": [
-      "spawn:node via tests/mcp/harness.ts:98",
-      "spawnSync:ps via tests/support/process-tree.ts:87"
     ]
   },
   "mcp/lsp-resident-budget-5700.smoke.test.ts": {

@@ -15,6 +15,10 @@ import * as path from "node:path";
 // pi host adapter hands the same export to pi-lens' writers (index.ts).
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import type { CacheManager } from "../../clients/cache-manager.js";
 import { FormatService } from "../../clients/format-service.js";
@@ -146,6 +150,11 @@ import {
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import {
+	recordDeliveredCascadeNeighbor,
+	resetCascadePendingNeighbors,
+	settleCascadePendingAfterWrite,
+} from "../../clients/cascade-format.js";
 
 function gate() {
 	let open!: () => void;
@@ -355,6 +364,7 @@ const ev = (toolName: string, filePath: string, id: string) => ({
 
 describe("formal/dispatch-pipeline replays", () => {
 	beforeEach(async () => {
+		setProjectTrustState("trusted");
 		clearWidgetState();
 		await installLspServiceDouble({
 			resyncGitChangedFiles: vi.fn().mockResolvedValue(undefined),
@@ -365,6 +375,10 @@ describe("formal/dispatch-pipeline replays", () => {
 			getAllDiagnostics: async () => new Map(),
 		});
 		vi.mocked(dispatchLintWithResult).mockReset();
+	});
+
+	afterEach(() => {
+		resetProjectTrust();
 	});
 
 	// ── #3507: the inline-blocker record (InlineParallel) ──────────────────────
@@ -1259,9 +1273,12 @@ describe("formal/dispatch-pipeline replays", () => {
 		 * B's bytes and re-tokens. `fixed` is the dispatch verdict on the fixed
 		 * bytes (v3). `afterReload` (#3540 r2) runs the replay in a second
 		 * session whose turn restarted while the order turn did not.
+		 * `clean-answered` (#5834 r3): the clean verdict's `lsp` runner answered,
+		 * and the file holds a pending cascade error; `settled` says whether
+		 * the re-tokened run's answer reached the turn-end settle.
 		 */
 		async function reTokenAcrossTurn(
-			fixed: "blocker" | "clean",
+			fixed: "blocker" | "clean" | "clean-answered",
 			afterReload = false,
 		) {
 			const env = setupTestEnvironment("tla-fixer-token-turn-");
@@ -1279,7 +1296,16 @@ describe("formal/dispatch-pipeline replays", () => {
 					const bytes = fs.readFileSync(fp as string, "utf8");
 					if (bytes.includes("const a"))
 						return (
-							fixed === "blocker" ? blocking(fp as string, "v3") : clean("v3")
+							fixed === "blocker"
+								? blocking(fp as string, "v3")
+								: {
+										...clean("v3"),
+										...(fixed === "clean-answered" && {
+											latencyReport: {
+												runners: [{ runnerId: "lsp", status: "succeeded" }],
+											},
+										}),
+									}
 						) as never;
 					const rev = bytes.includes("E2") ? "v2" : "v1";
 					return blocking(fp as string, rev) as never;
@@ -1318,6 +1344,13 @@ describe("formal/dispatch-pipeline replays", () => {
 				expect(inlineSummaries(runtime)).toEqual([
 					{ writeIndex: 2, blocker: "BLOCKER-FROM-v2" },
 				]);
+				if (fixed === "clean-answered")
+					recordDeliveredCascadeNeighbor(
+						filePath,
+						[{ ...blocking(filePath, "v2").blockers[0], tool: "lsp" }] as never,
+						1,
+						Date.now(),
+					);
 				runtime.beginTurn();
 				probed.open();
 				await write;
@@ -1327,8 +1360,12 @@ describe("formal/dispatch-pipeline replays", () => {
 				return {
 					inline: inlineSummaries(runtime),
 					widget: (getFileDiagnostics(filePath) ?? []).map((d) => d.message),
+					...(fixed === "clean-answered" && {
+						settled: settleCascadePendingAfterWrite(filePath, Date.now()),
+					}),
 				};
 			} finally {
+				resetCascadePendingNeighbors();
 				env.cleanup();
 			}
 		}
@@ -1353,6 +1390,100 @@ describe("formal/dispatch-pipeline replays", () => {
 				widget: [],
 			});
 		});
+
+		// #5834 r3: the cascade answer takes the same re-read claim as the
+		// clear. Drift it catches: an answer left on the dispatch claim, which
+		// the newer edit detached, so the pending error outlived the run that
+		// answered for the bytes on disk.
+		it("FixerQueueNoReToken across turns (#3559, #5834): a re-tokened run's answer settles the file's pending cascade error", async () => {
+			expect(await reTokenAcrossTurn("clean-answered")).toEqual({
+				inline: [],
+				widget: [],
+				settled: true,
+			});
+		});
+
+		/**
+		 * #5834 r3 (verify r2 V1): the other direction of the #3559 case above.
+		 * Write A's fixer rewrites its bytes, so A re-tokens, then holds in
+		 * dispatch; write B lands bad bytes after that re-token and aborts
+		 * before it analyses. A's clean verdict read bytes older than B's, so
+		 * the blocker on record stays. Shipped defect: head 8d270129e exempted a
+		 * re-tokened run from the write claim, and A's verdict cleared the
+		 * blocker with B's bytes on disk. `retoken: false` is the plain path.
+		 */
+		it.each([{ retoken: false }, { retoken: true }])(
+			"#5834: a clean verdict read before a newer aborted write keeps the blocker (re-token: $retoken)",
+			async ({ retoken }) => {
+				const env = setupTestEnvironment("tla-retoken-abort-");
+				try {
+					writeBiomeAgreement(env.tmpDir);
+					const filePath = path.join(env.tmpDir, "a.ts");
+					const runtime = new RuntimeCoordinator();
+					runtime.projectRoot = env.tmpDir;
+					runtime.beginTurn();
+					const held = gate();
+					const hold = gate();
+					vi.mocked(dispatchLintWithResult).mockImplementation(async (fp) => {
+						const bytes = fs.readFileSync(fp as string, "utf8");
+						if (bytes.includes("A-MARK")) {
+							held.open();
+							await hold.p;
+							return clean("A") as never;
+						}
+						return blocking(fp as string, "v1") as never;
+					});
+					fs.writeFileSync(filePath, "var a = 0;\n");
+					await handleToolResult({
+						...deps(runtime, noBiome),
+						event: ev("write", filePath, "c0"),
+					} as never);
+					expect(inlineSummaries(runtime)).toEqual([
+						{ writeIndex: 1, blocker: "BLOCKER-FROM-v1" },
+					]);
+					const fixer = {
+						isSupportedFile: () => true,
+						ensureAvailable: async () => true,
+						fixFileAsync: async (fp: string) => {
+							const before = fs.readFileSync(fp, "utf8");
+							fs.writeFileSync(fp, before.replace("var ", "const "));
+							const after = fs.readFileSync(fp, "utf8");
+							return {
+								success: true,
+								changed: before !== after,
+								fixed: before !== after ? 1 : 0,
+							};
+						},
+					} as unknown as BiomeClient;
+					fs.writeFileSync(
+						filePath,
+						retoken ? "var a = 1; // A-MARK\n" : "const a = 1; // A-MARK\n",
+					);
+					const write = handleToolResult({
+						...deps(runtime, retoken ? fixer : noBiome),
+						event: ev("write", filePath, "cA"),
+					} as never);
+					await held.p;
+					fs.writeFileSync(filePath, "var a = 'BAD-B';\n");
+					const aborted = new AbortController();
+					aborted.abort();
+					await handleToolResult({
+						...deps(runtime, noBiome, { resident: false }),
+						signal: aborted.signal,
+						event: ev("write", filePath, "cB"),
+					} as never);
+					hold.open();
+					await write;
+					bootstrapGate.release();
+					expect(fs.readFileSync(filePath, "utf8")).toBe("var a = 'BAD-B';\n");
+					expect(inlineSummaries(runtime)).toEqual([
+						{ writeIndex: 1, blocker: "BLOCKER-FROM-v1" },
+					]);
+				} finally {
+					env.cleanup();
+				}
+			},
+		);
 
 		it("FixerQueue (#3506): a queued pipeline whose fixer changed nothing keeps its handler's token, so the newer edit's verdict stands", async () => {
 			const env = setupTestEnvironment("tla-fixer-keep-token-");

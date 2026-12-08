@@ -52,7 +52,8 @@ export interface LensFlagSpec {
 	/**
 	 * Escape hatch for a flag whose config key is not a plain boolean
 	 * (`format.mode`, and `tools.lazy`'s `"auto"`). Returns undefined when the
-	 * key is absent. The global loader parses such a key itself.
+	 * key is absent. The global loader parses such a key itself. A flag with
+	 * no global tier (`lens-package-wide-autofix`) always returns undefined.
 	 */
 	readGlobal?: (config: Record<string, unknown>) => boolean | undefined;
 }
@@ -130,6 +131,18 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		negated: true,
 		default: false,
 		scope: "project",
+	},
+	{
+		name: "lens-package-wide-autofix",
+		description:
+			"Opt-in (#5851): allow package-wide autofixers (rust-clippy, dart-analyze) in a trusted project. Default off; without it they report diagnostics only. Also via autofix.packageWide=true in .pi-lens.json.",
+		configKey: "autofix.packageWide",
+		negated: false,
+		default: false,
+		scope: "project",
+		// Consent is the project's own (#5851): only the CLI flag or the
+		// project's `.pi-lens.json` opts in, never the global config.
+		readGlobal: () => undefined,
 	},
 	{
 		name: "no-tests",
@@ -239,7 +252,7 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 	{
 		name: "lens-retain-injections",
 		description:
-			"Re-send each request's injected findings unchanged, at the same place, in every later request of the session, so an exact-prefix prompt cache (a local llama.cpp or Qwen server) keeps the whole conversation. Each retained block is labelled a snapshot; findings are still delivered once (#4743). Default off, except on for anthropic-messages models when unset (#5770); contextInjection.retain=false in ~/.pi-lens/config.json opts out there, and true turns it on for every API.",
+			"Re-send each request's injected findings unchanged, at the same place, in every later request of the session, so an exact-prefix prompt cache (a local llama.cpp or Qwen server) keeps the whole conversation. Each retained block is labelled a snapshot; findings are still delivered once (#4743). Default off, except on when unset for anthropic-messages models (#5770) and for locally served models: pi's llama.cpp provider, or a base URL on this machine or its own network (#5852). contextInjection.retain=false in ~/.pi-lens/config.json opts out there, and true turns it on for every model.",
 		configKey: "contextInjection.retain",
 		negated: false,
 		default: false,
@@ -290,6 +303,11 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		default: false,
 		scope: "global",
 	},
+	globalOptInFlag(
+		"lens-warnings-as-errors",
+		"Opt-in: treat a warning on a line this write changed as a blocker, like a compiler's -Werror, so it stops the turn and gates lens-guard until fixed. Warnings on other lines, info and hints stay advisory. Default off. Also via warningsAsErrors.enabled=true in ~/.pi-lens/config.json.",
+		"warningsAsErrors.enabled",
+	),
 	globalOptInFlag(
 		"lens-compact-tool-line",
 		"Opt-in (#1327): collapse a pi-lens tool's call+result rows into ONE theme-aware line (status glyph + name + summary) instead of two. Preserves expand-to-view-full-output. Default off. Also via ui.compactToolLine=true in ~/.pi-lens/config.json.",
@@ -387,8 +405,9 @@ export const PROJECT_SCOPED_LENS_FLAGS: readonly LensFlagSpec[] =
  * second hand-maintained literal set inline in the loader. Adding a future
  * top-level namespace is a one-line edit HERE; adding a flag needs no edit at
  * all (its section is registry-derived via {@link flagConfigSectionKeys}).
- * Do NOT speculatively pre-add keys no loader reads yet (e.g. `languages` is
- * #195's job) — this is an extension point, not a wishlist.
+ * Do NOT speculatively pre-add keys no loader reads yet — this is an
+ * extension point, not a wishlist. (`languages`, #195, joined with its
+ * loader, `clients/language-config.ts`.)
  *
  * `actionableWarnings` is intentionally absent: it is already a flag section
  * (`actionableWarnings.enabled`, `.autoFix.enabled`, ...) so it is covered by
@@ -403,6 +422,9 @@ export const GLOBAL_NON_FLAG_CONFIG_SECTIONS: readonly string[] = [
 	// write. Read at both scopes; a project file's list is honored only when pi
 	// trusts the project (`clients/opaque-mutation-scan.ts`).
 	"opaqueScan",
+	// #195: opt-in per-language tool policy (`clients/language-config.ts`).
+	// Read at both scopes.
+	"languages",
 	"$schema",
 ];
 
@@ -472,6 +494,8 @@ export const PROJECT_NON_FLAG_CONFIG_SECTIONS: readonly string[] = [
 	"startup",
 	// #5793: also a global section; see `GLOBAL_NON_FLAG_CONFIG_SECTIONS`.
 	"opaqueScan",
+	// #195: also a global section; see `GLOBAL_NON_FLAG_CONFIG_SECTIONS`.
+	"languages",
 	// `tools` is MIXED-SCOPE, and belongs here for the project-scoped half
 	// (#3112). `tools.<name>.enabled` is not a registry flag at all: it is
 	// hand-parsed by `readToolConfig` against `TOOL_REGISTRY` in BOTH loaders,

@@ -94,14 +94,12 @@ const VALID_OPERATIONS = [
 ] as const;
 
 // JSON-RPC command arguments are LSPAny: servers use primitives, arrays, and
-// objects with command-specific keys. A Type.Unknown item becomes `{}`, which
-// strict Responses schemas reject, and pi-ai strict conversion does not support
-// a structured `anyOf` union. The tool opts out of strict conversion because an
-// open LSPAny value cannot be closed (#5506). The JSON Schema type array keeps
-// the complete JSON value space for non-strict providers.
-const LSP_ANY_SCHEMA = Type.Unsafe<unknown>({
-	type: ["string", "number", "boolean", "object", "array", "null"],
-});
+// objects with command-specific keys, so the items are unconstrained (`{}`).
+// An array-valued `type` listing those kinds is rejected by GitHub Copilot's
+// Gemini endpoint, which fails every request that carries the tool (#5873).
+// Strict Responses schemas reject `{}` and cannot close an open value, so the
+// tool must not opt into strict conversion (#5506).
+const LSP_ANY_SCHEMA = Type.Unsafe<unknown>({});
 
 const NAVIGABLE_SYMBOL_KINDS = new Set([
 	5, // Class

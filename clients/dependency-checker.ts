@@ -12,6 +12,7 @@
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { isDeclarationFile } from "./generated-artifacts.js";
+import { importSpecifiers } from "./import-specifiers.js";
 import { createSubsystemLogger } from "./extension-log.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -210,7 +211,8 @@ export type MadgeBatchStats = {
 // --- Graph Cache ---
 
 interface FileImports {
-	imports: Set<string>;
+	/** `undefined` when the parse could not tell (see `importSpecifiers`). */
+	imports: Set<string> | undefined;
 	timestamp: number;
 	/**
 	 * File byte size at cache time (#1105). The mtime fast-path below is a stale
@@ -576,37 +578,33 @@ export class DependencyChecker {
 	}
 
 	/**
-	 * Extract imports from a TypeScript/JavaScript file
+	 * The relative specifiers a TS/JS file imports, or `undefined` when the
+	 * parse cannot tell (see `importSpecifiers`).
 	 */
-	extractImports(filePath: string): Set<string> {
+	extractImports(filePath: string): Set<string> | undefined {
 		const content = fs.readFileSync(filePath, "utf-8");
-		const imports = new Set<string>();
-
-		// Match import statements: import ... from '...'
-		const importPattern =
-			/(?:import|export)\s+(?:.*?\s+from\s+)?['"]([^'"]+)['"]/g;
-		const requirePattern = /require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-
-		let match;
-		while ((match = importPattern.exec(content)) !== null) {
-			if (match[1].startsWith(".")) {
-				imports.add(match[1]);
-			}
+		const specifiers = importSpecifiers(content, filePath);
+		if (specifiers === undefined) return undefined;
+		const relative = new Set<string>();
+		for (const specifier of specifiers) {
+			if (specifier.startsWith(".")) relative.add(specifier);
 		}
-
-		while ((match = requirePattern.exec(content)) !== null) {
-			if (match[1].startsWith(".")) {
-				imports.add(match[1]);
-			}
-		}
-
-		return imports;
+		return relative;
 	}
 
 	/**
 	 * Check if imports have changed for a file
 	 */
 	importsChanged(filePath: string): boolean {
+		// madge reads only `MADGE_EXTENSIONS`: an edit to any other file cannot
+		// change its graph, so it never asks for a recheck (#5898 r6).
+		if (
+			!(MADGE_EXTENSIONS as readonly string[]).includes(
+				path.extname(filePath).toLowerCase().slice(1),
+			)
+		) {
+			return false;
+		}
 		const normalized = path.resolve(filePath);
 
 		if (!fs.existsSync(normalized)) {
@@ -627,7 +625,9 @@ export class DependencyChecker {
 			return false;
 		}
 
-		// Compare actual imports
+		// Compare actual imports. A set the parse could not tell is cached as
+		// `undefined` and equals nothing, so madge rechecks now and again on the
+		// next readable parse, never against the set from before the file broke.
 		const newImports = this.extractImports(normalized);
 		const hasChanged = !cached || !this.setsEqual(cached.imports, newImports);
 
@@ -641,9 +641,10 @@ export class DependencyChecker {
 	}
 
 	/**
-	 * Check if two sets have the same elements
+	 * Check if two sets have the same elements; an unknown set equals nothing.
 	 */
-	private setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
+	private setsEqual<T>(a: Set<T> | undefined, b: Set<T> | undefined): boolean {
+		if (a === undefined || b === undefined) return false;
 		if (a.size !== b.size) return false;
 		for (const item of a) {
 			if (!b.has(item)) return false;

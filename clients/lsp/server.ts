@@ -3126,12 +3126,23 @@ export async function tryGemInstall(gem: string): Promise<boolean> {
  * root into the file-dir fallback, which let TypeScript claim Deno files, #5720).
  * Prevents TypeScript LSP from being spawned alongside Deno LSP for the same file,
  * which would produce false diagnostics for Deno-specific APIs.
+ *
+ * A language policy that forces `serverId` for the file (`apply: "always"`,
+ * or a project's own choice) keeps the file: that policy already kept Deno
+ * off it, so a decline would leave the file with no server (#5838 r4 F2).
+ * The config module is imported at call time: it imports this one.
  */
-export function DenoExcludeRoot(primary: RootFunction): ServerRootFunction {
+export function DenoExcludeRoot(
+	primary: RootFunction,
+	serverId: string,
+): ServerRootFunction {
 	const denoDetector = createRootDetector(["deno.json", "deno.jsonc"]);
 	return async (file: string): Promise<LspRootVerdict> => {
 		const denoRoot = await denoDetector(file);
-		if (denoRoot) return LSP_ROOT_DECLINED;
+		if (denoRoot) {
+			const { lspServerForcedForFile } = await import("./config.js");
+			if (!lspServerForcedForFile(serverId, file)) return LSP_ROOT_DECLINED;
+		}
 		return primary(file);
 	};
 }
@@ -3321,7 +3332,7 @@ const TypeScriptRoot: ServerRootFunction = withRootMarkers(
 		const projectRoot = await findTypeScriptProjectRoot(file);
 		if (projectRoot) return projectRoot;
 		return FileDirRoot(file);
-	}),
+	}, "typescript"),
 	[...TS_CONFIG_MARKERS, ...TS_TOOLING_MARKERS],
 );
 
@@ -4337,7 +4348,7 @@ export const FSharpServer: LSPServerInfo = {
 		// is on PATH. dotnetToolCandidates covers the install target so the retry
 		// resolves it.
 		const candidates = dotnetToolCandidates("fsautocomplete");
-		return resolveAndLaunch(
+		const launched = await resolveAndLaunch(
 			{
 				candidates,
 				args: [],
@@ -4350,6 +4361,15 @@ export const FSharpServer: LSPServerInfo = {
 			},
 			options?.allowInstall,
 		);
+		// #5904: fsautocomplete loads no project without `AutomaticWorkspaceInit`,
+		// so a compilable project's `.fs` files type-check nowhere and the tool-smoke
+		// fsharp row collects 0 diagnostics at every budget (the option is the
+		// binding constraint, not the wait). Merged with the operator's
+		// `serverOverrides.fsharp.initializationOptions` in `client-registry.ts`,
+		// where an operator entry still wins.
+		return launched
+			? { ...launched, initialization: { AutomaticWorkspaceInit: true } }
+			: undefined;
 	},
 };
 

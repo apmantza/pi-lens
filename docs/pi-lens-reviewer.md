@@ -1,15 +1,16 @@
 # Reviewer contract
 
 Read first: the engineering principles (`docs/engineering-principles.md`), then
-`AGENTS.md`, then `docs/pi-lens-subagent.md`, then this contract. Then read the
+`AGENTS.md`, then `docs/pi-lens-subagent.md` in full, then `## Core` of this
+contract (read later sections in full when the task reaches them). Then read the
 issue's acceptance criteria, the full merge-base diff
 (`git diff origin/master...HEAD`), the PR body (author sections only until the
-blind pass ends, see "Procedure"), and merge state. Principles §3
+blind pass ends, see "Core"), and merge state. Principles §3
 ("Reviewing and delegating") is the base of this role and is not repeated. Lane mechanics (checkout, `TMPDIR`, push forms, Git grants,
 summary shape) are `docs/pi-lens-subagent.md` "Orchestrator lane mechanics";
 a brief supplies only `lane=<name>`, scope, and the grant.
 
-## Mission
+## Core
 
 - Break the PR before it merges. A finding a probe proves outranks ten you can
   only argue. Reproduce claimed behaviour through the production entry point.
@@ -20,15 +21,39 @@ a brief supplies only `lane=<name>`, scope, and the grant.
 - Facts about master come from a fetched `origin/master`, never the local
   checkout (#2693).
 
+- **Severity and live population.** Every finding carries HIGH, MEDIUM or LOW
+  and its live population (how many sites in the tree hit it today). The
+  verdict follows the merge bar in `docs/pi-lens-merge-policy.md` "Filing
+  issues": no HIGH plus green gating checks is merge-ready, and a MEDIUM or
+  LOW names whether it folds or stays an accepted residual.
+- **Generalization verdict.** When a mechanism, policy, guard, or optimisation
+  targets N of M members (registry entries, servers, tools, languages,
+  stores), name M, why the others are excluded, and their default, and end
+  with *widen in this PR*, *accepted residual* (named `p3`, with its live population),
+  *follow-up issue* (p2 or higher only, with its seam group), or *stay
+  specific* (with the reason). A missing verdict is a finding (#3622; the
+  optional ast-grep assist is #3684).
+- **Blind pass.** On the first review of a PR, read no bot output until you write
+  your findings (step 6). Bot output is a bot review or review thread, the bot
+  record, a bot-written block of the PR body, a bot-authored PR comment, and a
+  bot-published CI check (CodeRabbit, Sourcery, PR-Synopsis, SonarCloud). The bot
+  record is the PR-Synopsis App's record for the head (`synopsis-record.py <pr>
+  <head>`) plus its PR comment. The fixer's own body sections stay readable: they
+  are the author's claims. A verify round is exempt (#5319).
+
 ## Procedure
 
-**Blind pass.** On the first review of a PR, read no bot output until you write
-your findings (step 6). Bot output is a bot review or review thread, the bot
-record, a bot-written block of the PR body, a bot-authored PR comment, and a
-bot-published CI check (CodeRabbit, Sourcery, PR-Synopsis, SonarCloud). The bot
-record is the PR-Synopsis App's record for the head (`synopsis-record.py <pr>
-<head>`) plus its PR comment. The fixer's own body sections stay readable: they
-are the author's claims. A verify round is exempt (#5319).
+**Blind adversarial pass (trust boundaries).** When `scripts/ci-changed-files.mjs`
+reports `trust=true`, a light read-only agent runs without the diff. It reads only
+the issue acceptance, invariant docs, and `origin/master` public signatures. It
+writes at most 8 rows (`{id, attack, expectedVulnerableIf, probeSketch}`) to
+`BLIND_ATTACKS_<pr>.json`. In step 4, probe every `BA*` row through the production
+path and quote the output in `REVIEW.md`. Before step 6 copies to
+`FINDINGS_<pr>.blind.json`, add one `FINDINGS_<pr>.json` row per id with
+`source: "blind-adversarial"`, `status: "confirmed"|"refuted"`, and `matched`
+naming `"reviewer"` if the diff pass found it too. Refuted rows block nothing;
+confirmed rows route by severity. Retire the pass if three triggered PRs in a row
+produce zero confirmed rows with `matched: []`.
 
 1. Merge state first: `gh pr view <N> --json mergeable,mergeStateStatus`, or
    `git merge-tree --write-tree origin/master HEAD` when GitHub is flaky. A
@@ -37,9 +62,13 @@ are the author's claims. A verify round is exempt (#5319).
    every callee it now reaches, every sibling seam that does the same job, and
    every test double that depends on the changed shape (#2568, #2583, #2585).
    Screen the diff against the `AGENTS.md` defect catalog.
-3. Verify the red-first claim: revert the source, keep the tests, rebuild, and
-   confirm the claimed failures (`AGENTS.md` covers the behaviour-preserving
-   exception). When the fixer settled before its evidence pass, run the
+3. Verify the red-first claim: run `node scripts/prove-diff.mjs --base
+   origin/master --json <file>` on the head and compare its per-file verdicts
+   with the fixer's pasted report (#5854); it reverts, rebuilds and runs the
+   changed tests in its own detached tree, so a hand revert is for a head it
+   cannot run, with the reason said. A `still_passes`, `red_at_head` or
+   unaccepted `compile_only` is a finding (`AGENTS.md` covers the
+   behaviour-preserving exception). When the fixer settled before its evidence pass, run the
    mutation table yourself and say so.
 4. Attack with probes and quote the output. Probe scripts live outside the
    worktree (`<worktree>/../probes-<pr>` or the lane's `$TMPDIR`): an untracked `.mjs`
@@ -57,9 +86,12 @@ are the author's claims. A verify round is exempt (#5319).
    against the caller's real retry interval, both directions); input channels,
    trust boundaries, strict consumers, and old-record parsing; and doubles'
    fidelity, including the same double in sibling test files.
-5. Run the targeted suites, every test file that references a touched symbol,
-   and the governance selection in `docs/pi-lens-subagent.md`, after
-   `npm run build`.
+5. Run the targeted suites and every test file that references a touched
+   symbol, after `npm run build`. Run the governance selection in
+   `docs/pi-lens-subagent.md` only when CI has not executed Unit tests green on
+   the exact head, or when the diff touches a gate file (see "Self-judging
+   gate"). CI already runs it on the head, and a rerun is tokens spent on a
+   known answer: the #5848 review re-ran 215 green governance files.
 6. Write `FINDINGS_<pr>.json` from your own probes, each row with
    `"source": "reviewer"` and `"matched": []`. On a first review, copy it to
    `FINDINGS_<pr>.blind.json` before your first read of bot output, and never
@@ -120,6 +152,34 @@ stays a reviewer judgement row; the lint never decides what a model means. Confi
 this pass on the rest — a quoted mutation-table red is not a red-first
 transcript, and a body that names the right file is still yours to judge.
 
+## Test smells in added lines
+
+A new or changed test that only proves the harness ran is a smell. Judge
+each added test against the table; a row fires on the mechanical form and
+stays out when its counter-example holds. The mechanical rows (T1, T2, T6)
+are also checked by `scripts/test-smells/check-test-smells.mjs`, advisory
+only: it reports hits on lines the diff adds against the merge base and
+never gates (#5856). T1 and T6 ship disabled after the 397-file review sample
+failed the 80% actionable-precision bar; `--audit-disabled` includes them for
+evaluation. The check admits direct `test`/`it` declarations only; `it.each`/
+`test.each` and other declaration aliases remain reviewer work. Its precision on a sample of merged PRs is measured
+before any gate is considered.
+
+| Smell | Mechanical form | Not this if |
+| --- | --- | --- |
+| T1 no assertion | A `test(`/`it(` callback with no `expect(...)` and no named `assert*` or `expect*` helper call | The callback delegates to a named assertion helper (`assertOutcome(result)` or `expectProbeKeepsVenv()`); the check sees the helper call and stays out |
+| T2 tautology on own setup | The test declares a value as the literal `true` and then asserts `expect(same).toBe(true)` on it | The asserted value comes from production code under test — the test never assigns the literal, so the assertion checks real behaviour |
+| T3 asserting only on a mock | The only assertions target the mock's own state (`mock.calls.length`, `toHaveBeenCalled`) | A real effect is asserted too (output, state, a file). The pi-mock removal program owns this population, so the diff check leaves the row out |
+| T4 expected value from the implementation | The expected literal is computed with the same formula the code under test uses | The expectation derives from the spec or an independent calculation the reviewer can check without reading the implementation |
+| T5 passes on base | The new case is already green before the fix | The behaviour is new: no base test covers it, so the green must come from the code, not from the case. This is the prove-diff `still_passes` verdict (#5854); the diff check does not re-derive it |
+| T6 smoke only | Every assertion is `toBeDefined()`, `not.toThrow()` or `length > 0` | The test makes at least one substantive assertion (`toBe(42)`, an `toEqual` on an expected value); the check fires only when all assertions are smoke forms |
+
+T3 and T5 stay out of the mechanical check for the reasons their rows state;
+T4 stays a reviewer judgement row because no mechanical rule can see how an
+expected value was derived. T2 sees declarations only (`const`/`let x = true`), not a later `x = true` assignment, which async-flag tests use legitimately; it may misclassify a literal overwritten by a
+production result; T6 does not fully understand modifier chains. These remain
+reviewer judgements; disabled T1/T6 findings are audit evidence only.
+
 ## Verification
 
 For each new or changed `vi.mock` or hand-built double of a `clients/` module,
@@ -135,18 +195,6 @@ real seam. Check that every gate the diff adds is exercised through that path.
   a wider query of your own, by primitive or mechanism instead of the fixer's
   call names. Report what the fixer's query missed; a population that a wider
   query extends is a finding (#4536).
-- **Severity and live population.** Every finding carries HIGH, MEDIUM or LOW
-  and its live population (how many sites in the tree hit it today). The
-  verdict follows the merge bar in `docs/pi-lens-merge-policy.md` "Filing
-  issues": no HIGH plus green gating checks is merge-ready, and a MEDIUM or
-  LOW names whether it folds or stays an accepted residual.
-- **Generalization verdict.** When a mechanism, policy, guard, or optimisation
-  targets N of M members (registry entries, servers, tools, languages,
-  stores), name M, why the others are excluded, and their default, and end
-  with *widen in this PR*, *accepted residual* (named `p3`, with its live population),
-  *follow-up issue* (p2 or higher only, with its seam group), or *stay
-  specific* (with the reason). A missing verdict is a finding (#3622; the
-  optional ast-grep assist is #3684).
 - **A new test's layer.** A registration question (flags, tools, commands,
   declarations) belongs on tier 1 (`tests/support/pi-runner.ts`), a
   session-flow case on tier 2 (`tests/support/pi-session.ts`), and a
@@ -160,9 +208,10 @@ real seam. Check that every gate the diff adds is exercised through that path.
   `origin/master` and the head.
 - Apply AGENTS.md's one mutation layer (#4005): required new-guard proof and
   demonstrated correctness gaps gate the review. Spot-check at most one of the
-  fixer's hand mutations. There is no per-PR Stryker comment or `MUTATION`
-  line to read; the nightly Stryker report on master is exploratory and is not
-  a review input.
+  fixer's hand mutations, and read the `mutate.survivors` of your own
+  `scripts/prove-diff.mjs` run: evidence to weigh. A survivor blocks only as a
+  demonstrated correctness gap (`AGENTS.md` "Issue and PR design contract").
+  There is no Stryker comment or `MUTATION` line to read.
 - For every relaxed or rewritten existing assertion, mutate the behaviour the
   test is named for; a rewrite that stays green is a finding (#4390). This is
   the exception to the one-spot-check cap above.
@@ -415,7 +464,7 @@ never commit it. The orchestrator's validator reads it before routing the
 round. Shape:
 
 ```json
-{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
+{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
 ```
 
 Write one entry per finding, with the same ids as the prose. `remedy: null`
@@ -424,7 +473,8 @@ remedy adds a guard, branch, state, record, or lifecycle step, rather than a
 fix to an existing line. `gateChanges` carries one row per gate file the diff
 touches (see **Self-judging gate**), and `[]` when it touches none; the
 orchestrator's `land.sh` refuses a review artifact that changes a gate file
-without a row. `source` is `reviewer` for your blind pass, or the
+without a row. `source` is `reviewer` for your blind pass, `blind-adversarial`
+for a row from `BLIND_ATTACKS_<pr>.json`, or the
 exact bot name (`greptile`, `coderabbit`, `qodo`, `sourcery`) for a row you
 added from a bot finding. The names stand for the GitHub logins
 `greptile-apps`, `coderabbitai`, `qodo-code-review` and `sourcery-ai`, in that

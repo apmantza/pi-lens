@@ -23,29 +23,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { setupTestEnvironment } from "../clients/test-utils.js";
-import { McpHarness, repoRoot } from "./harness.js";
-
-const FAKE_SCANNER = path.join(
-	repoRoot,
-	"tests",
-	"fixtures",
-	"fake-scanner.mjs",
-);
-
-/** Place a fake scanner shim named after `name` in `binDir`, pointing at the
- *  shared parking fixture. */
-function writeFakeScanner(binDir: string, name: string): void {
-	fs.mkdirSync(binDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(binDir, name),
-		`#!/bin/sh\nexec node "${FAKE_SCANNER}" "$@"\n`,
-		{ mode: 0o755 },
-	);
-	fs.writeFileSync(
-		path.join(binDir, `${name}.cmd`),
-		`@echo off\r\nnode "${FAKE_SCANNER}" %*\r\n`,
-	);
-}
+import { writeFakeScanner } from "../support/fake-scanner-shim.js";
+import { McpHarness } from "./harness.js";
 
 /**
  * Resolve once `file` carries nonempty content, or reject after
@@ -193,6 +172,19 @@ describe("mcp harness scanner report root (#4133)", () => {
 			// budget: the parked fake writes the marker in well under a second,
 			// and the helper releases its watcher either way.
 			await waitForFile(marker, 30_000);
+			// #5822 recurrence: the child gives jscpd's probe a 1.5 s budget, and a
+			// node cold start of the fake sat inside it; one slow start made the
+			// verdict transient, the lane never spawned the scan and the wait above
+			// timed out (CI shard 5, runs 46057747497 and 46667855209). The POSIX
+			// shim answers the probe in sh, so the probe never reaches node. The
+			// Windows `.cmd` launcher still does.
+			if (process.platform !== "win32") {
+				const probes = fs
+					.readFileSync(`${marker}.calls`, "utf8")
+					.split("\n")
+					.filter((first) => first === "--version" || first === "version");
+				expect(probes).toEqual([]);
+			}
 			await run(harness, marker);
 		} finally {
 			harness.dispose();

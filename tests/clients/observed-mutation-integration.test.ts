@@ -10,9 +10,15 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	forgetCascadePendingNeighbor,
+	listCascadePendingNeighbors,
+	noteCascadeWrite,
+	recordDeliveredCascadeNeighbor,
+} from "../../clients/cascade-format.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -32,6 +38,16 @@ import {
 	shouldArmObservationForTool,
 } from "../../clients/mutation-attribution.js";
 import { PI_LENS_TOOL_NAMES } from "../../clients/tool-config.js";
+import {
+	_getFormatterResetStateForTests,
+	clearFormatterCache,
+	getFormattersForFile,
+} from "../../clients/formatters.js";
+import {
+	_languagePolicyCacheCountsForTests,
+	_resetLanguagePolicyCacheForTests,
+	languagePolicyForFilePath,
+} from "../../clients/language-policy-for-file.js";
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import {
 	armObservedMutation,
@@ -47,10 +63,12 @@ import { countFileLines } from "../../clients/read-guard-tool-lines.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
+import { waitFor } from "./interleaving-kit.js";
 
 vi.mock("../../clients/pipeline.js", () => ({
 	runPipeline: vi.fn(async () => ({
@@ -61,6 +79,10 @@ vi.mock("../../clients/pipeline.js", () => ({
 	})),
 }));
 
+/** #5812 F2: a case fails the demand once to stand for clients not ready. */
+const requestBootstrapClients = vi.hoisted(() =>
+	vi.fn(async (): Promise<unknown> => ({ complexityClient: undefined })),
+);
 vi.mock("../../clients/bootstrap.js", () => ({
 	loadBootstrapClients: async () => ({
 		complexityClient: {
@@ -71,7 +93,7 @@ vi.mock("../../clients/bootstrap.js", () => ({
 		ruffClient: {},
 		agentBehaviorClient: { recordToolCall: () => [], formatWarnings: () => "" },
 	}),
-	requestBootstrapClients: async () => ({ complexityClient: undefined }),
+	requestBootstrapClients,
 }));
 
 const SOURCE = ["const a = 1;", "const b = 2;", "const c = 3;", ""].join("\n");
@@ -85,15 +107,36 @@ const PIPELINE_RESULT = {
 };
 
 /**
- * Let every pending settle/IO turn finish. The observational settle is async
- * filesystem work, so a case that starts two `handleToolResult` calls without
- * awaiting them needs the event loop to actually drain before it can read how
- * many pipelines registered.
+ * Let the microtasks a resolved promise queued finish. One `setImmediate`
+ * turn is enough ONLY for a continuation with no I/O left in it; a case that
+ * waits for an observed settle (async `stat`/`readFile` on the thread pool)
+ * waits on the event it asserts instead, through `waitFor` (#5885: a count of
+ * 25 timer turns ended before a loaded runner's settle did).
  */
-async function flushAsyncWork(ticks = 25): Promise<void> {
-	for (let index = 0; index < ticks; index += 1) {
-		await new Promise((resolve) => setTimeout(resolve, 0));
-	}
+function drainMicrotasks(): Promise<void> {
+	return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** The dedupe decision `claimPipelineDispatch` logs for a joined duplicate. */
+const DUPLICATE_JOINED = "skipping duplicate concurrent state";
+
+/**
+ * A `dbg` sink that counts the duplicates the dispatch claim joined. A case
+ * that asserts "the second call did NOT open a pipeline" waits on this event:
+ * it is the proof the second call reached its decision, which a gate count
+ * alone cannot give (zero gates also reads as "not yet settled").
+ */
+function joinedDuplicates(): {
+	dbg: (message: string) => void;
+	count: () => number;
+} {
+	let count = 0;
+	return {
+		dbg: (message) => {
+			if (message.includes(DUPLICATE_JOINED)) count += 1;
+		},
+		count: () => count,
+	};
 }
 
 /**
@@ -162,9 +205,21 @@ if (!(MUTATION_BRIDGE_KEY in (globalThis as object))) {
 
 beforeEach(async () => {
 	await installLspServiceDouble();
+	// RECURRENCE GUARDED: #3493 (the dispatch-cap case, red on a loaded master)
+	// and #5885 (the concurrent-dispatch case, same file). Every case here
+	// asserts WHAT an observation saw, never how fast the machine is, yet the
+	// arm's 200 ms capture timeout and the settle's 50 ms per-entry deadline
+	// (200 ms outer) end an observation early on a loaded runner and the
+	// verdict flips with no change in the code. The cases that pin the bounds
+	// themselves live in observed-mutation-net.test.ts.
+	_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 	resetObservedMutationNet();
 	resetMutationAttribution();
 	resetDegradationLedger();
+});
+
+afterEach(() => {
+	_setObservedTimeBoundsForTests({});
 });
 
 function patchEvent(
@@ -2140,6 +2195,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			fs.writeFileSync(filePath, SOURCE);
 			const { runtime, cacheManager } = newSession(env.tmpDir);
 			const gated = gatePipeline(vi.mocked(runPipeline));
+			const duplicates = joinedDuplicates();
 
 			// Two calls of the SAME unknown tool, both armed against the same
 			// pre-write baseline, both settling on the same post-write bytes.
@@ -2158,13 +2214,20 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			// Started back to back, so neither has resumed from its settle when the
 			// other starts — the exact interleave the classified chain's atomic
 			// check-then-act is built for.
-			const first = handleToolResult(
-				toolResultDeps({ event: eventA, runtime, cacheManager }),
+			const first = handleToolResult({
+				...toolResultDeps({ event: eventA, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			const second = handleToolResult({
+				...toolResultDeps({ event: eventB, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			// Wait for the event, not a count of timer turns (#5885): the second
+			// call has decided once it joined the live pipeline or opened its own.
+			await waitFor(
+				() => ({ gates: gated.gates.length, joined: duplicates.count() }),
+				(seen) => seen.gates >= 2 || (seen.gates >= 1 && seen.joined >= 1),
 			);
-			const second = handleToolResult(
-				toolResultDeps({ event: eventB, runtime, cacheManager }),
-			);
-			await flushAsyncWork();
 
 			expect(gated.gates.length).toBe(1);
 			expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(1);
@@ -2207,6 +2270,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			fs.writeFileSync(filePath, SOURCE);
 			const { runtime, cacheManager } = newSession(env.tmpDir);
 			const gated = gatePipeline(vi.mocked(runPipeline));
+			const duplicates = joinedDuplicates();
 
 			const eventA = patchEvent(filePath, "call-2464-f1-evict-a");
 			const eventB = patchEvent(filePath, "call-2464-f1-evict-b");
@@ -2219,13 +2283,18 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			}
 			fs.writeFileSync(filePath, `${SOURCE}const d = 4;\n`);
 
-			const first = handleToolResult(
-				toolResultDeps({ event: eventA, runtime, cacheManager }),
+			const first = handleToolResult({
+				...toolResultDeps({ event: eventA, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			const second = handleToolResult({
+				...toolResultDeps({ event: eventB, runtime, cacheManager }),
+				dbg: duplicates.dbg,
+			});
+			await waitFor(
+				() => ({ gates: gated.gates.length, joined: duplicates.count() }),
+				(seen) => seen.gates >= 2 || (seen.gates >= 1 && seen.joined >= 1),
 			);
-			const second = handleToolResult(
-				toolResultDeps({ event: eventB, runtime, cacheManager }),
-			);
-			await flushAsyncWork();
 			// Not asserted — the sibling case above owns that red. Captured so the
 			// releases below name A's gate and B's gate under BOTH behaviours.
 			const observedGateCount = gated.gates.length;
@@ -2243,28 +2312,41 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 				input: { path: filePath },
 				content: [{ type: "text", text: "edited" }],
 			});
-			const third = handleToolResult(
-				toolResultDeps({
+			const gatesBeforeC = gated.gates.length;
+			const third = handleToolResult({
+				...toolResultDeps({
 					event: classifiedEvent("call-2464-f1-evict-c"),
 					runtime,
 					cacheManager,
 				}),
+				dbg: duplicates.dbg,
+			});
+			// C's pipeline is the next gate.
+			await waitFor(
+				() => gated.gates.length,
+				(gates) => gates > gatesBeforeC,
 			);
-			await flushAsyncWork();
 
 			// Now B settles, holding whatever registry reference it captured.
 			gated.release(1, observedGateCount);
 			await second;
 
 			// An exact duplicate of C, while C is still in flight.
-			const fourth = handleToolResult(
-				toolResultDeps({
+			const gatesBeforeD = gated.gates.length;
+			const joinedBeforeD = duplicates.count();
+			const fourth = handleToolResult({
+				...toolResultDeps({
 					event: classifiedEvent("call-2464-f1-evict-d"),
 					runtime,
 					cacheManager,
 				}),
+				dbg: duplicates.dbg,
+			});
+			// D has decided once it joined live C or opened a pipeline of its own.
+			await waitFor(
+				() => ({ gates: gated.gates.length, joined: duplicates.count() }),
+				(seen) => seen.gates > gatesBeforeD || seen.joined > joinedBeforeD,
 			);
-			await flushAsyncWork();
 
 			// Two physical states, two pipelines: A's observed dispatch and C's
 			// classified one. B joined A; D deduped against live C.
@@ -2415,8 +2497,8 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
 		// The cap is what this case asserts, not the machine's speed: a loaded
 		// runner let the 50ms settle deadline cut the 33rd entry, so exactly 32
-		// changed paths were seen and nothing was dropped (master afea9074d).
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
+		// changed paths were seen and nothing was dropped (master afea9074d,
+		// #3493; the bounds are pinned for the whole file in `beforeEach`).
 		try {
 			const targetDir = path.join(env.tmpDir, "codemod-target");
 			fs.mkdirSync(targetDir, { recursive: true });
@@ -2452,7 +2534,6 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 				"1 path(s) not dispatched",
 			);
 		} finally {
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2471,7 +2552,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 		const env = setupTestEnvironment("pi-lens-3568-observed-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const gated = gatePipeline(vi.mocked(runPipeline) as never);
 		try {
@@ -2497,17 +2577,28 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			);
 			for (const filePath of files)
 				fs.writeFileSync(filePath, `${SOURCE}const d = 4;\n`);
+			let finished = false;
 			const handler = handleToolResult(
 				toolResultDeps({ event, runtime, cacheManager }),
+			).finally(() => {
+				finished = true;
+			});
+			const handlerDone = (): boolean => finished;
+			await waitFor(
+				() => gated.contexts.length,
+				(entered) => entered >= 1,
 			);
-			for (let i = 0; i < 200 && gated.contexts.length < 1; i++)
-				await flushAsyncWork(1);
 			expect(gated.contexts).toHaveLength(1);
 			// `/new` while path 1 is analysed.
 			runtime.resetForSession();
 			gated.release(0, 1);
-			for (let i = 0; i < 200 && gated.contexts.length < 2; i++)
-				await flushAsyncWork(1);
+			// The handler ends once path 2 is skipped (#3596); a path 2 that was
+			// dispatched anyway parks on its own gate, so release it and let the
+			// assertion below read the extra context.
+			await waitFor(
+				() => ({ entered: gated.contexts.length, done: handlerDone() }),
+				(seen) => seen.entered >= 2 || seen.done,
+			);
 			gated.release(1, 2);
 			await handler;
 			const sessions = gated.contexts.map((ctx) => {
@@ -2520,7 +2611,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			expect(sessions).toEqual([{ generation: entered, current: false }]);
 		} finally {
 			ungatePipeline(vi.mocked(runPipeline) as never);
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2537,7 +2627,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 		const env = setupTestEnvironment("pi-lens-3596-settle-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		vi.mocked(runPipeline).mockClear();
 		try {
@@ -2598,7 +2687,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 				],
 			});
 		} finally {
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2611,7 +2699,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 		const env = setupTestEnvironment("pi-lens-3540-observed-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		_setObservedTimeBoundsForTests({ captureMs: 30_000, settleMs: 30_000 });
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const gated = gatePipeline(vi.mocked(runPipeline) as never);
 		try {
@@ -2645,11 +2732,15 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			const handler = handleToolResult(
 				toolResultDeps({ event, runtime, cacheManager }),
 			);
-			for (let i = 0; i < 200 && gated.contexts.length < 1; i++)
-				await flushAsyncWork(1);
+			await waitFor(
+				() => gated.contexts.length,
+				(entered) => entered >= 1,
+			);
 			gated.release(0, 1);
-			for (let i = 0; i < 200 && gated.contexts.length < 2; i++)
-				await flushAsyncWork(1);
+			await waitFor(
+				() => gated.contexts.length,
+				(entered) => entered >= 2,
+			);
 			gated.release(1, 2);
 			await handler;
 			expect(runtime.turnIndex).toBe(1);
@@ -2668,7 +2759,6 @@ describe("#3568: the observed path's dispatches share the handler's session", ()
 			expect(runtime.writeOrderTurn).toBeGreaterThan(orderTurnBeforeReload);
 		} finally {
 			ungatePipeline(vi.mocked(runPipeline) as never);
-			_setObservedTimeBoundsForTests({});
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
@@ -2913,5 +3003,419 @@ describe("#4732 an observed tool's opaque diff", () => {
 			else process.env.PILENS_DATA_DIR = previousDataDir;
 			env.cleanup();
 		}
+	});
+});
+
+/**
+ * #5812 round 4 (CodeRabbit F2): a write that records its turn-state range
+ * and never reaches a dispatch must not leave an earlier write's language
+ * server answer standing. The turn end's settle read that stale answer as
+ * covering the file and forgot the neighbour's pending cascade error. Real:
+ * the observed arm, `handleToolResult`, the mutation bridge, the worklist,
+ * `handleTurnEnd` and the cascade pending store.
+ */
+const EMPTY_KNIP_RESULT = {
+	success: true,
+	issues: [],
+	unusedExports: [],
+	unusedFiles: [],
+	unusedDeps: [],
+	unlistedDeps: [],
+	summary: "",
+};
+
+/** One #5812 F2 case: a neighbour with an answered note and a pending error. */
+async function withAnsweredNeighbour(
+	prefix: string,
+	body: (ctx: {
+		env: ReturnType<typeof setupTestEnvironment>;
+		neighbour: string;
+		runtime: RuntimeCoordinator;
+		cacheManager: CacheManager;
+		turnEnd: () => Promise<void>;
+		heldErrorCount: () => number | undefined;
+	}) => Promise<void>,
+): Promise<void> {
+	const env = setupTestEnvironment(prefix);
+	const previousDataDir = process.env.PILENS_DATA_DIR;
+	process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+	const neighbour = path.join(env.tmpDir, "n1.ts");
+	try {
+		fs.writeFileSync(neighbour, "export const n = 1;\n");
+		const { runtime, cacheManager } = newSession(env.tmpDir);
+		// An earlier write a language server answered, then the error a later
+		// turn end delivered for the file.
+		noteCascadeWrite(neighbour, ["lsp"]);
+		recordDeliveredCascadeNeighbor(
+			neighbour,
+			[
+				{
+					id: "ts:2304",
+					message: "Cannot find name 'BAD_CALL'.",
+					filePath: neighbour,
+					line: 1,
+					column: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+				},
+			],
+			0,
+			Date.now() - 60_000,
+		);
+		await body({
+			env,
+			neighbour,
+			runtime,
+			cacheManager,
+			turnEnd: async () => {
+				await handleTurnEnd({
+					ctxCwd: env.tmpDir,
+					getFlag: () => false,
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					knipClient: {
+						ensureAvailable: async () => false,
+						analyze: async () => EMPTY_KNIP_RESULT,
+					},
+					deadCodeClients: [],
+					depChecker: { ensureAvailable: async () => false },
+					testRunnerClient: { getTestRunTarget: () => null },
+					resetLSPService: () => {},
+					resetFormatService: () => {},
+				} as never);
+			},
+			heldErrorCount: () =>
+				listCascadePendingNeighbors().find((e) => e.filePath === neighbour)
+					?.errorCount,
+		});
+	} finally {
+		forgetCascadePendingNeighbor(neighbour);
+		noteCascadeWrite(neighbour, []);
+		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+		else process.env.PILENS_DATA_DIR = previousDataDir;
+		env.cleanup();
+	}
+}
+
+describe("#5812 F2: a write that never dispatches voids the file's earlier answer", () => {
+	/** `toolResultDeps` without the analyzer clients, so the demand runs. */
+	const withoutClients = (
+		event: Record<string, unknown>,
+		runtime: RuntimeCoordinator,
+		cacheManager: CacheManager,
+	) => {
+		const {
+			biomeClient: _biome,
+			ruffClient: _ruff,
+			...deps
+		} = toolResultDeps({ event, runtime, cacheManager });
+		return deps as Parameters<typeof handleToolResult>[0];
+	};
+
+	it("keeps a neighbour's pending error after a classified write whose clients were not ready", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5812-classified-",
+			async ({
+				env,
+				neighbour,
+				runtime,
+				cacheManager,
+				turnEnd,
+				heldErrorCount,
+			}) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockClear();
+				requestBootstrapClients.mockResolvedValueOnce(null);
+				const content = "export const n = 2;\n";
+				fs.writeFileSync(neighbour, content);
+				await handleToolResult(
+					withoutClients(
+						{
+							toolName: "write",
+							input: { path: neighbour, content },
+							content: [{ type: "text", text: "wrote" }],
+						},
+						runtime,
+						cacheManager,
+					),
+				);
+				expect(vi.mocked(runPipeline)).not.toHaveBeenCalled();
+				expect(
+					Object.keys(cacheManager.readTurnState(env.tmpDir).files),
+				).toHaveLength(1);
+				await turnEnd();
+				expect(heldErrorCount()).toBe(1);
+			},
+		);
+	});
+
+	it("keeps a neighbour's pending error after an observed write whose clients were not ready", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5812-observed-",
+			async ({
+				env,
+				neighbour,
+				runtime,
+				cacheManager,
+				turnEnd,
+				heldErrorCount,
+			}) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockClear();
+				const event = patchEvent(neighbour, "call-5812-observed");
+				// The tool_call arm, without the git probe `handleToolCall` spawns.
+				await armObservedMutation({
+					toolCallId: "call-5812-observed",
+					toolName: "patch_file",
+					targetPath: neighbour,
+					cwd: env.tmpDir,
+					sessionGeneration: runtime.sessionGeneration,
+					turnIndex: runtime.turnIndex,
+				});
+				fs.writeFileSync(neighbour, "export const n = 3;\n");
+				requestBootstrapClients.mockClear();
+				requestBootstrapClients.mockResolvedValueOnce(null);
+				await handleToolResult(withoutClients(event, runtime, cacheManager));
+				expect(vi.mocked(runPipeline)).not.toHaveBeenCalled();
+				expect(requestBootstrapClients).toHaveBeenCalled();
+				expect(
+					Object.keys(cacheManager.readTurnState(env.tmpDir).files),
+				).toHaveLength(1);
+				await turnEnd();
+				expect(heldErrorCount()).toBe(1);
+			},
+		);
+	});
+
+	it("keeps a neighbour's pending error after the pipeline's autofix rewrote it as a side effect", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5812-side-effect-",
+			async ({
+				env,
+				neighbour,
+				runtime,
+				cacheManager,
+				turnEnd,
+				heldErrorCount,
+			}) => {
+				const target = path.join(env.tmpDir, "t.ts");
+				const content = "export const t = 1;\n";
+				fs.writeFileSync(target, content);
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockClear();
+				vi.mocked(runPipeline).mockImplementationOnce((async () => {
+					fs.writeFileSync(neighbour, "export const n = 4;\n");
+					return { ...PIPELINE_RESULT, changedFiles: [neighbour] };
+				}) as never);
+				await handleToolResult(
+					toolResultDeps({
+						event: {
+							toolName: "write",
+							input: { path: target, content },
+							content: [{ type: "text", text: "wrote" }],
+						},
+						runtime,
+						cacheManager,
+					}),
+				);
+				expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(1);
+				expect(
+					Object.keys(cacheManager.readTurnState(env.tmpDir).files),
+				).toHaveLength(2);
+				await turnEnd();
+				expect(heldErrorCount()).toBe(1);
+			},
+		);
+	});
+});
+
+describe("#195 review: a bulk rewrite of a config file clears the language policy cache", () => {
+	it("re-reads languages after a tool rewrites .pi-lens.json through the mutation bridge", async () => {
+		const env = setupTestEnvironment("pi-lens-195-bulk-config-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const config = path.join(env.tmpDir, ".pi-lens.json");
+			fs.writeFileSync(config, JSON.stringify({ languages: {} }));
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export {};\n");
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			_resetLanguagePolicyCacheForTests();
+			languagePolicyForFilePath(file);
+			languagePolicyForFilePath(file);
+			expect(_languagePolicyCacheCountsForTests()).toEqual({
+				hits: 1,
+				misses: 1,
+			});
+
+			// The tool names no file; the bridge recorded the config it rewrote.
+			fs.writeFileSync(
+				config,
+				JSON.stringify({
+					languages: { typescript: { format: { enabled: false } } },
+				}),
+			);
+			runtime.noteCallWrite("call-195-bulk", config);
+			await handleToolResult(
+				toolResultDeps({
+					event: {
+						toolName: "ast_grep_replace",
+						toolCallId: "call-195-bulk",
+						input: { pattern: "a", rewrite: "b", lang: "json" },
+						content: [{ type: "text", text: "replaced" }],
+					},
+					runtime,
+					cacheManager,
+				}),
+			);
+
+			expect(languagePolicyForFilePath(file)?.match.policy.key).toBe(
+				"typescript",
+			);
+			expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+		} finally {
+			_resetLanguagePolicyCacheForTests();
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+});
+
+describe("#195 review: a bulk rewrite of a formatter config clears the formatter cache", () => {
+	it("drops the cached formatter choice after a tool rewrites .prettierrc through the mutation bridge", async () => {
+		const env = setupTestEnvironment("pi-lens-195-bulk-formatter-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export {};\n");
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			clearFormatterCache();
+			await getFormattersForFile(file, env.tmpDir);
+			const { detectionCache } = _getFormatterResetStateForTests();
+			expect(detectionCache.size).toBeGreaterThan(0);
+
+			// The tool names no file; the bridge recorded the config it rewrote.
+			const config = path.join(env.tmpDir, ".prettierrc");
+			fs.writeFileSync(config, "{}\n");
+			runtime.noteCallWrite("call-195-bulk-fmt", config);
+			await handleToolResult(
+				toolResultDeps({
+					event: {
+						toolName: "ast_grep_replace",
+						toolCallId: "call-195-bulk-fmt",
+						input: { pattern: "a", rewrite: "b", lang: "json" },
+						content: [{ type: "text", text: "replaced" }],
+					},
+					runtime,
+					cacheManager,
+				}),
+			);
+
+			expect(detectionCache.size).toBe(0);
+		} finally {
+			clearFormatterCache();
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+});
+
+/**
+ * #5834: each site that publishes a dispatch's verdict owes the file its
+ * answer note. A neighbour's pending cascade error is retired at turn end only
+ * when the write's own run published the sources that answered it, so a site
+ * that drops the publish keeps the error and holds the commit. The classified
+ * chain's site is pinned by `tests/index-4484-unfixed-blocker-witness.test.ts`;
+ * these two are the observed path and the late publish after the inner bound.
+ */
+describe("#5834: every verdict publication site answers its own write", () => {
+	const ANSWERED = { ...PIPELINE_RESULT, verdictSourceIds: ["lsp"] };
+
+	it("retires a neighbour's pending error when the observed write's own run answers it", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5834-observed-",
+			async ({
+				env,
+				neighbour,
+				runtime,
+				cacheManager,
+				turnEnd,
+				heldErrorCount,
+			}) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockReset();
+				vi.mocked(runPipeline).mockImplementation(
+					(async () => ANSWERED) as never,
+				);
+				const event = patchEvent(neighbour, "call-5834-observed");
+				await armObservedMutation({
+					toolCallId: "call-5834-observed",
+					toolName: "patch_file",
+					targetPath: neighbour,
+					cwd: env.tmpDir,
+					sessionGeneration: runtime.sessionGeneration,
+					turnIndex: runtime.turnIndex,
+				});
+				fs.writeFileSync(neighbour, "export const n = 3;\n");
+				await handleToolResult(
+					toolResultDeps({ event, runtime, cacheManager }),
+				);
+				expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(1);
+				await turnEnd();
+				expect(heldErrorCount()).toBeUndefined();
+				ungatePipeline(vi.mocked(runPipeline));
+			},
+		);
+	});
+
+	it("retires a neighbour's pending error when the run answers after the inner bound abandoned the handler", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-5834-late-",
+			async ({ neighbour, runtime, cacheManager, turnEnd, heldErrorCount }) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				let answer: () => void = () => {};
+				const entered = new Promise<void>((resolve) => {
+					vi.mocked(runPipeline).mockReset();
+					vi.mocked(runPipeline).mockImplementation((async () => {
+						resolve();
+						await new Promise<void>((release) => {
+							answer = release;
+						});
+						return ANSWERED;
+					}) as never);
+				});
+				const content = "export const n = 5;\n";
+				fs.writeFileSync(neighbour, content);
+				vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+				try {
+					const handler = handleToolResult(
+						toolResultDeps({
+							event: {
+								toolName: "write",
+								input: { path: neighbour, content },
+								content: [{ type: "text", text: "wrote" }],
+							},
+							runtime,
+							cacheManager,
+						}),
+					);
+					await entered;
+					await vi.advanceTimersByTimeAsync(10_000);
+					await handler;
+				} finally {
+					vi.useRealTimers();
+				}
+				answer();
+				await drainMicrotasks();
+				await turnEnd();
+				expect(heldErrorCount()).toBeUndefined();
+				ungatePipeline(vi.mocked(runPipeline));
+			},
+		);
 	});
 });

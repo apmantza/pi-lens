@@ -24,23 +24,21 @@ import { normalizeRuleId } from "./rule-id-normalize.js";
 import { resolveSessionConfigRoot } from "../analysis-root.js";
 import {
 	type ConfigDocument,
+	ignoreBaseDir,
 	type PiLensConfigResolution,
 	resolveOnePiLensConfigDocument,
 	resolvePiLensConfig,
 } from "../config-resolve.js";
-import { holdsCanonicalProjectConfig } from "../config-locations.js";
+import {
+	configSearchDirs,
+	holdsCanonicalProjectConfig,
+} from "../config-locations.js";
 import { getPiLensGlobalConfigPath } from "../lens-config.js";
 import {
 	getGlobalPiLensDir,
 	isIgnoredByGitignoreLines,
 } from "../file-utils.js";
-import {
-	isUnderDir,
-	isWindowsPath,
-	normalizeFilePath,
-	pathsEqual,
-	toProjectRelativePath,
-} from "../path-utils.js";
+import { isUnderDir, pathsEqual } from "../path-utils.js";
 
 /**
  * The `ignorePaths` lines ONE config file declared, with that file's directory.
@@ -178,8 +176,63 @@ export function rulePolicyMapFromResolution(
 		if (!entry?.ignorePaths) continue;
 		const paths = anchored.get(key);
 		if (paths && paths.length > 0) entry.ignorePaths = paths;
+		else delete entry.ignorePaths;
 	}
 	return map;
+}
+
+function documentDir(document: ConfigDocument): string {
+	return nodePath.dirname(document.file);
+}
+
+/**
+ * The subset of `documents` that contributes to `rules.<id>.ignorePaths`,
+ * matching the `ignore` field's git-root ceiling (#5291, #5871):
+ * - global documents always contribute;
+ * - outside a git repository, every non-LSP-scoped project document up to
+ *   `$HOME` contributes;
+ * - inside a git repository, if the repository root has its own project
+ *   config, only documents at or below the git root contribute; otherwise the
+ *   nearest project document above the git root (and only that one) plus any
+ *   documents below the git root contribute.
+ */
+function ignorePathsDocuments(
+	documents: readonly ConfigDocument[],
+	root: string,
+): readonly ConfigDocument[] {
+	// The walk ends at the git root, or at the `$HOME` ceiling with no `.git`:
+	// every document then sits at or below its last directory, so the
+	// partition below keeps them all.
+	const projectDirs = configSearchDirs(root, undefined, true);
+	const gitRoot = projectDirs[projectDirs.length - 1];
+	if (gitRoot === undefined) return documents;
+	const globalDocs: ConfigDocument[] = [];
+	const aboveDocs: ConfigDocument[] = [];
+	const insideDocs: ConfigDocument[] = [];
+	let hasDocAtGitRoot = false;
+	for (const document of documents) {
+		if (document.location.lspScoped) continue;
+		if (document.tier === "global") {
+			globalDocs.push(document);
+			continue;
+		}
+		const dir = documentDir(document);
+		if (pathsEqual(dir, gitRoot)) {
+			hasDocAtGitRoot = true;
+			insideDocs.push(document);
+		} else if (isUnderDir(dir, gitRoot)) {
+			insideDocs.push(document);
+		} else {
+			aboveDocs.push(document);
+		}
+	}
+	if (hasDocAtGitRoot) {
+		return [...globalDocs, ...insideDocs];
+	}
+	const nearestAbove = aboveDocs[aboveDocs.length - 1];
+	return nearestAbove === undefined
+		? [...globalDocs, ...insideDocs]
+		: [...globalDocs, nearestAbove, ...insideDocs];
 }
 
 /**
@@ -193,7 +246,7 @@ function anchoredIgnorePaths(
 	root: string,
 ): Map<string, RuleIgnoreScope[]> {
 	const byKey = new Map<string, RuleIgnoreScope[]>();
-	for (const document of documents) {
+	for (const document of ignorePathsDocuments(documents, root)) {
 		// An LSP-scoped legacy file's root keys are LSP settings, not `rules`.
 		if (document.location.lspScoped) continue;
 		const rules = resolveOnePiLensConfigDocument(document).value.rules;
@@ -214,44 +267,6 @@ function anchoredIgnorePaths(
 		}
 	}
 	return byKey;
-}
-
-/**
- * The directory `document`'s `ignorePaths` lines are anchored at, spelled as
- * `root` is spelled so a file path under `root` relates to it.
- *
- * The declaring file's own directory, wherever the session started (#5738): a
- * file at or below `root` anchors there, and a file ABOVE `root` (a session in
- * `repo/pkg` reads `repo/.pi-lens.json`) anchors at the directory above, not at
- * `root`, as the `ignore` field anchors it. Only the workspace root's own file
- * and the global tier anchor at `root` itself.
- */
-function ignoreBaseDir(document: ConfigDocument, root: string): string {
-	const pathApi =
-		isWindowsPath(root) || isWindowsPath(document.file)
-			? nodePath.win32
-			: nodePath.posix;
-	let dir = document.file;
-	for (const _segment of document.location.relativePath.split("/")) {
-		dir = pathApi.dirname(dir);
-	}
-	if (pathsEqual(dir, root)) return root;
-	if (isUnderDir(dir, root)) {
-		// Config discovery records `document.file` under its real path, and `root`
-		// may be the caller's link spelling: the relative is lexical when the two
-		// spellings agree and taken on the identity axis when they do not, so a
-		// symlinked root anchors `pkg/`, never `../real/pkg/` (#5011 r8, F25).
-		return nodePath.resolve(root, toProjectRelativePath(dir, root));
-	}
-	// Above the root. Climb from `root` in its own spelling, so a path spelled
-	// under `root` (the form every caller matches with) relates to the base. A
-	// link at the root's leaf makes that climb land elsewhere: the identity
-	// check then keeps `root`, the base this code always used for it.
-	const above = pathApi.resolve(
-		root,
-		pathApi.relative(normalizeFilePath(root), dir),
-	);
-	return pathsEqual(above, dir) ? above : root;
 }
 
 /**

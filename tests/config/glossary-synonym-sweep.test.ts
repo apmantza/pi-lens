@@ -346,7 +346,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// a derived answer.
 		// 22 -> 17 (#5595 r2): the flight's seven `noteDecision(cache, ...)` calls
 		// go through one `note`, and its two command writes ride the verdict.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 17,
+		// 17 -> 23 (#5891 r7): the same entry records the PATH binary its flight
+		// probed (`probedPath`) and resets itself when PATH names another; the
+		// cwd-keyed memo that held this outside the checker is gone.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 23,
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
@@ -458,7 +461,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// starts that moved onto the spawn seam read the spawn result's `error`
 		// field (SpawnResult.error), not a delivery tier.
 		// 28 -> 30 (#5561 r3): candidateFailure's tail reads the pip failure text, not a delivery tier.
-		"clients/installer/index.ts": 30,
+		// 30 -> 32 (#5827): the venv rung passes the creation text into
+		// venvUnavailable and reads the probe spawn's `error` field (SpawnResult.error),
+		// not a delivery tier.
+		"clients/installer/index.ts": 32,
 		"clients/installer/download.ts": 12,
 		"clients/installer/managed-tool-refresh.ts": 2,
 		"clients/instance-reaper.ts": 4,
@@ -685,7 +691,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/suppress-writer.ts": 1,
 		// 0 -> 1 (#5258): `checkedVerdict` keeps the rows of runners that
 		// completed, an `Array.prototype.filter` call, not a delivery filter.
-		"clients/dispatch/types.ts": 1,
+		// 1 -> 2 (#5812 r6): `verdictSourceIds` drops a source that still
+		// reports, also an `Array.prototype.filter` call.
+		"clients/dispatch/types.ts": 2,
 		"clients/dispatch/utils/lsp-diagnostics.ts": 1,
 		"clients/file-kinds.ts": 1,
 		"clients/file-role.ts": 3,
@@ -792,7 +800,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// before a command and are clean after it, another
 		// `Array.prototype.filter` call.
 		"clients/opaque-mutation-scan.ts": 2,
-		"clients/opengrep-client.ts": 2,
+		// 2 -> 5 (#5906): the partial-coverage path set gains two more
+		// `Array.prototype.filter` calls (the covered-path exclusion and the
+		// pathless-warning split), not a delivery filter.
+		"clients/opengrep-client.ts": 5,
 		// 1 (#5009): the venv interpreter candidates are filtered to directories
 		// and symlinks BEFORE the cap, an `Array.prototype.filter` call, not a
 		// delivery filter.
@@ -818,7 +829,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// this loader during the compatibility projection; the identifier is the
 		// public setting name, not a second ignore policy.
 		"clients/project-lens-config.ts": 7,
-		"clients/project-report.ts": 10,
+		"clients/project-report.ts": 9,
 		"clients/project-snapshot.ts": 3,
 		"clients/python-provenance.ts": 4,
 		"clients/read-guard-logger.ts": 3,
@@ -969,13 +980,17 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"index.ts": 23,
 	},
 	ignore: {
-		"clients/file-utils.ts": 2,
+		"clients/config-schema.ts": 1,
+		// 2 -> 1 (#5871): the matcher takes the loader's per-file scopes, not the
+		// merged `ignore` list.
+		"clients/file-utils.ts": 1,
 		// 0 -> 2 (#4117): jscpd's own config key, read (`config.ignore`) and typed
 		// (`{ ignore?: unknown }`) to merge the project's list with the worktree
 		// exclusion; the name is jscpd's, not one this tree coined.
 		"clients/jscpd-client.ts": 2,
 		"clients/lens-config.ts": 9,
-		"clients/project-lens-config.ts": 6,
+		// 6 -> 7 (#5871): the `ignore` key's own parse beside `ignoreScopes`.
+		"clients/project-lens-config.ts": 7,
 	},
 	log: {
 		"clients/actionable-warnings-logger.ts": 1,
@@ -1109,7 +1124,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 27 -> 28 (#5740): `holdsCanonicalProjectConfig` joins the canonical
 		// basename onto each walked dir, the same host module.
 		"clients/config-locations.ts": 28,
-		"clients/config-resolve.ts": 8,
+		// 8 -> 11 (#5871): `ignoreBaseDir` moved here from rule-policy.ts.
+		// 11 -> 12 (#5880 r1): the descendant anchor resolver names `path` a
+		// second time (`? path.win32 : path`), one axis per shape.
+		"clients/config-resolve.ts": 12,
 		"clients/dead-code-client.ts": 5,
 		"clients/dead-code-logger.ts": 3,
 		"clients/debug-handles.ts": 2,
@@ -1126,7 +1144,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `path.dirname(target)` instead of passing `projectRoot` through — one
 		// more `path` use, same sense (a path operation).
 		// 28 -> 29 (#5446): the root gate reads the extension with `path.extname`.
-		"clients/dependency-checker.ts": 29,
+		// 29 -> 30 (#5898): `importsChanged` reads the extension with
+		// `path.extname`, a path operation like the rest.
+		"clients/dependency-checker.ts": 30,
 		"clients/diagnostic-dispositions.ts": 10,
 		"clients/diagnostic-logger.ts": 3,
 		"clients/diagnostics-publish.ts": 6,
@@ -1207,7 +1227,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 20 -> 24 (#5410 r2): the biome presence rung joins the managed `.bin`
 		// directory and its `biome.cmd`/`biome` candidates (`path.join` x4), the
 		// same path-operation sense as the joins BiomeClient dropped.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 24,
+		// 24 -> 26 (#5891 r7): the bound PATH rung's `{ path, rung }` value and
+		// the entry's PATH-change check read `.path` of the same VenvResolution.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 26,
 		// 7 -> 3 (#4689 item 6): `findValeConfig` delegates to
 		// `findLocalToolConfig`, dropping its hand-rolled `path` loop.
 		"clients/dispatch/runners/vale.ts": 3,
@@ -1247,7 +1269,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 68 -> 69 (#5707 r2): the decode also follows directory links
 		// (`path.join(dir, entry.name)` for the stat) and joins candidates
 		// with `path.posix.join`.
-		"clients/file-utils.ts": 69,
+		// 69 -> 70 (#5871): the per-scope `path.relative(level.baseDir, resolved)`.
+		// 70 -> 72 (#5880 r1): `lensChainCandidates` joins each chain candidate
+		// (`path.join`) and carries it under the `path` key of its stamp.
+		// 72 -> 74 (#5880 r2): `ignoreChainDrifted` reads the `path` key of a
+		// fresh candidate and of its stamp, to compare the chain as a list.
+		"clients/file-utils.ts": 74,
 		"clients/fix-worklog.ts": 3,
 		// 3 -> 2, 16 -> 15 (#4689): the formatter is handed `realpathOrResolve`,
 		// not a `path.resolve` of the spelling it was given. 2 -> 3 (#4675 F2):
@@ -1256,8 +1283,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/format-service.ts": 2,
 		// 15 -> 14 (#4689 batch 7): `findUp` climbs `walkUpDirs`, so its own
 		// `path.dirname` step is the seam's.
-		"clients/formatters.ts": 14,
-		"clients/generated-artifacts.ts": 4,
+		"clients/formatters.ts": 12,
+		"clients/generated-artifacts.ts": 2,
 		"clients/generation-lock.ts": 7,
 		// 7 -> 8 (#5553): the staged-delta planner follows a literal `cd` with
 		// `path.resolve`, as bash resolves it against the directory before it.
@@ -1350,7 +1377,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/implicit-scope.ts": 8,
 		"clients/lsp/inferred-project.ts": 2,
 		"clients/lsp/jvm-runtime.ts": 19,
-		"clients/lsp/language.ts": 3,
+		"clients/lsp/language.ts": 2,
 		// 30 -> 31 (#4248): the project-local binary refusal records the
 		// resolved command basename through the existing path vocabulary.
 		// 31 -> 34 (#4532): the bare-command probe is an in-process PATH scan —
@@ -1449,7 +1476,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
 		"clients/opaque-mutation-scan.ts": 12,
-		"clients/opengrep-client.ts": 6,
+		// 6 -> 8 (#5906): the report-reading code's own path fields and the
+		// canonical-key helper's `path.isAbsolute`, not the path-key
+		// namespace. Round 1 held 17; the warned-path entry now carries one
+		// `paths` list (its `path` plus each `spans[].file`), so the lone
+		// `path` reads are gone.
+		"clients/opengrep-client.ts": 8,
 		"clients/opengrep-config.ts": 3,
 		// New (#4765): the cached pack path and the CLI id-prefix strip.
 		"clients/opengrep-rule-pack.ts": 3,
@@ -1499,14 +1531,18 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 40 -> 42 (#2556): `isUnderDir`'s backslash-name arm resolves its two
 		// operands with `path.resolve`, the `node:path` module on a spelled
 		// value, never the retired map-key sense.
-		"clients/path-utils.ts": 42,
+		"clients/path-utils.ts": 43,
 		"clients/php-cs-fixer-config.ts": 4,
 		// 26 -> 24 (#4689 batch 3): the changed-file set is a PathKeyedMap, so two
 		// `path.resolve` calls are gone. 24 -> 22: the postMutation gate compares
 		// through `normalizeMapKey`, two more.
 		// 22 -> 23 (#5258): the unconfirmed line names an unknown-kind file by
 		// its extension, a filesystem path operation.
-		"clients/pipeline.ts": 23,
+		// 24 -> 26 (#5891 r4): the markdownlint target guard reads `path.sep`
+		// and `path.relative` to refuse a POSIX backslash, path operations.
+		// 26 -> 25 (#5891 r6): the markdownlint run takes its cwd from
+		// `markdownlintConfigBase`, so the `path.dirname` of the config is gone.
+		"clients/pipeline.ts": 25,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
 		"clients/probe-home-state.ts": 12,
 		"clients/project-changes.ts": 5,
@@ -1529,7 +1565,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `node:path` host module, not a delivery lane.
 		// 25 -> 27 (#5740): `loadPiLensConfigInDir` reads the marker's `path` and
 		// takes its `path.basename` to tell a legacy name from the canonical one.
-		"clients/project-lens-config.ts": 27,
+		// 27 -> 28 (#5880 r4): the discovery walk stamps each chain candidate,
+		// present or absent, under the `path` key the matcher's stamp reads.
+		"clients/project-lens-config.ts": 28,
 		"clients/project-report.ts": 5,
 		"clients/project-snapshot.ts": 15,
 		// 18 -> 22 (#3871 r2, r3): ambient-environment containment uses four
@@ -1678,7 +1716,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (a path operation).
 		"clients/tool-agreement.ts": 10,
 		// New in #5408: the config-presence seam's path joins and walks.
-		"clients/tool-config-presence.ts": 10,
+		// 12 -> 13 (#5891 r4): the rules parser is chosen by `path.extname`.
+		"clients/tool-config-presence.ts": 13,
 		// 13 -> 12 (#4689 item 6): the file is resolved by `realpathOrResolve`.
 		// 12 -> 10 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/tool-cwd.ts": 10,
@@ -1932,6 +1971,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/collect-later-tier.ts": 1,
 		// 34 -> 35 (#5413): the spawn-timeout cooldown skip in `runRunner`.
 		"clients/dispatch/dispatcher.ts": 37,
+		// #195: `endsLintFallback` reads a listed linter's `RunnerResult.status`,
+		// the same member sense as every row here.
+		"clients/dispatch/language-lint.ts": 1,
 		// 1 -> 3 (#5553): the staged read leaves out a lane row whose `status`
 		// is skipped for a stated cause, and names the others' `status`.
 		// 3 -> 4 (#5621): `ensureSeedCopyExcluded` reads the exit `status` of its
@@ -1940,7 +1982,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/pending-runner-findings.ts": 1,
 		"clients/dispatch/runners/actionlint.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 11,
-		"clients/dispatch/runners/biome-check.ts": 7,
+		"clients/dispatch/runners/biome-check.ts": 6,
 		"clients/dispatch/runners/cpp-check.ts": 2,
 		"clients/dispatch/runners/cue-vet.ts": 5,
 		// 6 -> 5 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
@@ -1994,7 +2036,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// status field while disclosing a fully path-excluded query set.
 		"clients/dispatch/runners/tree-sitter.ts": 15,
 		// 10 -> 9 (#4130 r2): the shared classifier replaces a status test.
-		"clients/dispatch/runners/trivy-config.ts": 8,
+		"clients/dispatch/runners/trivy-config.ts": 7,
 		"clients/dispatch/runners/utils/availability-policy.ts": 5,
 		"clients/dispatch/runners/utils/candidate-probe.ts": 1,
 		// #5594: the `status` of the `RunnerResult` `markUnanchored` withholds a
@@ -2002,7 +2044,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/utils/ignore-anchor.ts": 1,
 		// 7 -> 5 (#5410): the rubocop bundler form and its install-fallback pair
 		// left the file.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 4,
+		"clients/dispatch/runners/utils/runner-helpers.ts": 6,
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.
@@ -2024,7 +2066,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/host-ports.ts": 2,
 		// 42 -> 44 (#4530), and the new launch.ts row:
 		// starts that moved onto the spawn seam read SpawnResult.status.
-		"clients/installer/index.ts": 44,
+		// 44 -> 48 (#5827): the venv rung reads the pip probe and venv-create
+		// spawns' `status` field (including `ranAndFailed`'s parameter), and the
+		// status listing reads a ToolStatus variable's field — host fields, not
+		// a delivery tier.
+		"clients/installer/index.ts": 48,
 		// 9 -> 14 (#4765): refreshOpengrepRulePack reads the fetch `res.status`, the
 		// validate spawn's `status` (twice) and the refresh-state read's `status`
 		// discriminant: host fields, not a pi-lens status vocabulary. 14 -> 13
@@ -2148,7 +2194,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lens-events.ts": 4,
 		// #3505 (b): the workspace pull binds an item by the LSP report's own
 		// `version` field (35 -> 38), a protocol name that cannot be renamed.
-		"clients/lsp/client.ts": 38,
+		// 38 -> 37 (#4907): the folded didChange send names its parameter
+		// `documentVersion` and keeps `version` only as the wire field.
+		"clients/lsp/client.ts": 37,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,

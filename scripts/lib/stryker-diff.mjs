@@ -216,23 +216,6 @@ function normalized(file) {
 }
 
 /**
- * True when a test's source reaches `sourceFile` through a relative import (or
- * a path literal, as mapRelatedTests reads them). The same resolution
- * mapRelatedTests applies, for one test at a time.
- *
- * @param {string} testFile repo-relative test path
- * @param {string} content the test's source
- * @param {string} sourceFile repo-relative mutation source
- */
-export function importsMutationSource(testFile, content, sourceFile) {
-	const target = normalized(sourceFile);
-	return extractRelativeSpecifiers(content).some(
-		(specifier) =>
-			normalized(path.resolve(path.dirname(testFile), specifier)) === target,
-	);
-}
-
-/**
  * The heaviest `maxFiles` files by changed-line weight (#3810, from the #3797
  * review): the old alphabetical cut skipped the four files holding #3706's
  * actual change and mutated its label plumbing and an oxfmt reflow. Equal
@@ -350,12 +333,14 @@ export function collectChangedRanges({
  * file. An omitted hunk count means one line; a deletion-only hunk ("+c,0", and
  * "+0,0" at the top of a file) collapses to the single line at the deletion
  * point, because Stryker rejects an inverted or sub-line-1 mutation range during
- * options validation.
+ * options validation. `addedOnly` drops those hunks instead: the diff-coverage
+ * report (#5857) must not be handed a line the diff did not add.
  *
  * @param {string} diffText
+ * @param {{ addedOnly?: boolean }} [options]
  * @returns {Map<string, Array<[number, number]>>}
  */
-export function parseChangedLineRanges(diffText) {
+export function parseChangedLineRanges(diffText, { addedOnly = false } = {}) {
 	const ranges = new Map();
 	// git always emits the "+++ b/<path>" header before that file's hunks, so
 	// `file` is set by the time a hunk header matches.
@@ -371,6 +356,7 @@ export function parseChangedLineRanges(diffText) {
 		if (!hunk) continue;
 		const newStart = Number(hunk[1]);
 		const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+		if (addedOnly && count === 0) continue;
 		const start = Math.max(1, newStart);
 		ranges.get(file).push([start, Math.max(start, newStart + count - 1)]);
 	}

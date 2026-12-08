@@ -10,11 +10,17 @@
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import { emitBounded } from "../bounded-telemetry.js";
-import { untilAborted, withDeadline } from "../deadline-utils.js";
+import {
+	combineAbortSignals,
+	untilAborted,
+	withDeadline,
+} from "../deadline-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { minimatch } from "../deps/minimatch.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import {
@@ -32,6 +38,7 @@ import {
 	StreamMessageWriter,
 } from "../deps/vscode-jsonrpc.js";
 import { logExtension } from "../extension-log.js";
+import { freshnessFromMtime } from "../freshness.js";
 import { recordLspChild, removeLspChild } from "../instance-registry.js";
 import {
 	noteWorkspaceFileCreated,
@@ -78,13 +85,23 @@ import {
 	type TextDocumentSyncKind,
 } from "./sync-kind.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
-import { probeTsserverProjectIdentity } from "./tsserver-sync.js";
+import {
+	probeTsserverProjectIdentity,
+	TSSERVER_REQUEST_COMMAND,
+} from "./tsserver-sync.js";
 import { getStrategy } from "./wait-policy/index.js";
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
 	type LspServerRole,
 } from "./server-traits.js";
+import {
+	creationsReportedMissing,
+	importedModuleNames,
+	MISSING_MODULE_NAMES_CHARS_MAX,
+	MISSING_MODULE_NAMES_MAX,
+	missingModuleNames,
+} from "./swallowed-creation.js";
 import {
 	FILE_CHANGED,
 	FILE_CREATED,
@@ -93,7 +110,7 @@ import {
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedSet } from "../bounded-cache.js";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
@@ -515,8 +532,26 @@ export interface LSPClientInfo {
 			 *  apart — tagging the source keeps them distinguishable instead of
 			 *  reading as duplicates. Defaults to "pull". */
 			pullSettleSource?: "pull" | "pull-warmup";
+			/** #5895 r6: cancels the PUSH wait from outside (the #707 touchFile
+			 *  sync-confirm race aborts its loser): the deadline timer, any
+			 *  debounce timer and both emitter listeners are cleared and the wait
+			 *  settles "cancelled" — not a timeout, no budget-exhaustion record.
+			 *  #5911: the pull phase's readiness wait releases on it too. */
+			cancelSignal?: AbortSignal;
+			/** #5911: the caller's own abort (the turn's Escape, a tool call's
+			 *  cancel), as the caller captured it. Ends the wait "aborted". Omitted,
+			 *  the wait reads the ambient slot at this call. */
+			abortSignal?: AbortSignal;
 		},
-	): Promise<void | "answered" | "deadline-expired">;
+		/** #5895 r9: "cancelled" means another answer won the race (the caller
+		 *  aborted the loser); "client-died" means nobody can answer (the client
+		 *  crashed, was killed or shut down, mid-wait or before the arm). They
+		 *  are different verdicts: a consumer reads "client-died" as an
+		 *  unanswered wait, like "deadline-expired", and any value it does not
+		 *  know as unanswered too. #5895 r10: "aborted" means the caller's
+		 *  ambient abort signal (the turn's Escape, a tool call's cancel) fired
+		 *  mid-wait; nobody answered, so it reads as unanswered as well. */
+	): Promise<void | PushWaitOutcome>;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
 	 *  version-bearing publish set it). */
@@ -838,9 +873,15 @@ interface DocumentNotifyQueue {
 
 // --- Constants ---
 
-export const INITIALIZE_TIMEOUT_MS = positiveIntFromEnv(
+// #4907: the ten env-read waits below (this one to PROBE_COMMAND_TIMEOUT_MS) read
+// through `positiveIntEnv` with the timer ceiling, because Node arms a delay
+// above 2^31-1 ms as 1 ms. `"max"` keeps what this file's own copy of the parse
+// did with a value past a safe integer: it is a value, so it is the ceiling.
+export const INITIALIZE_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_INIT_TIMEOUT_MS",
 	15_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 ); // 15s — npx downloads are handled by ensureTool, not here
 
 /**
@@ -935,17 +976,23 @@ export const CLIENT_CAPABILITIES = {
 		},
 	},
 } as const;
-const NAV_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const NAV_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 ); // 10s — per-request ceiling; prevents heavy servers (vue, svelte) from hanging
-const DIAGNOSTICS_WAIT_TIMEOUT_MS = positiveIntFromEnv(
+const DIAGNOSTICS_WAIT_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_DIAGNOSTICS_WAIT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
-const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntFromEnv(
+const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntEnv(
 	"PI_LENS_LSP_PULL_RETRY_INTERVAL_MS",
 	250,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // Per-request ceiling for pull diagnostics (textDocument/diagnostic), mirroring
 // NAV_REQUEST_TIMEOUT_MS. safeSendRequest only settles on a reply or a *destroyed*
@@ -953,9 +1000,11 @@ const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntFromEnv(
 // replies) would await forever — hanging clientWaitForDiagnostics and, upstream,
 // the diagnostics flush. On timeout the request is treated as `unavailable`, which
 // (per #240) is NOT read as clean and falls through to the bounded push backstop.
-const PULL_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const PULL_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
 	10_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1773: the smallest budget this codebase treats as usable — dispatching
 // BELOW it is not a real attempt. The old clamp (`Math.max(1, ...)`) let an
@@ -973,9 +1022,11 @@ const PULL_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
 // is strict `<`), so the name reads literally: this is the floor value that
 // still gets a real attempt.
 const PULL_MIN_USABLE_BUDGET_MS = 5;
-const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
+const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
 	1000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1620: the `exit` NOTIFICATION needs its own ceiling, for the same reason the
 // `shutdown` REQUEST has one. A notification write on a pipe that is not
@@ -984,9 +1035,11 @@ const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntFromEnv(
 // teardown precisely when that stdin has already been PROVEN wedged, so the
 // unbounded await was the whole mechanism of the leak. Kept equal to the request
 // budget: a healthy server still gets a brief graceful window before the kill.
-const EXIT_NOTIFY_TIMEOUT_MS = positiveIntFromEnv(
+const EXIT_NOTIFY_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_EXIT_NOTIFY_TIMEOUT_MS",
 	1000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1277: cheap liveness round-trip for the silent-clean gates (`index.ts`).
 // Those gates convert a diagnostics-wait timeout into a confirmed-clean
@@ -996,9 +1049,11 @@ const EXIT_NOTIFY_TIMEOUT_MS = positiveIntFromEnv(
 // short relative to NAV_REQUEST_TIMEOUT_MS: it only needs to prove the
 // connection round-trips SOMETHING before the touch reports clean, not
 // complete a real navigation request.
-const LIVENESS_PING_TIMEOUT_MS = positiveIntFromEnv(
+const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS",
 	300,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // Distinctive, unlikely-to-collide query string — the response content is
 // never inspected, only whether one arrived before the timeout.
@@ -1027,16 +1082,20 @@ const REFRESH_REPULL_CONCURRENCY = 4;
 // refactor / organize-imports), so this must not truncate valid work — it only
 // stops a hung server from blocking the caller forever. On timeout the command
 // may still be applying server-side; we surface that rather than pretend it ran.
-const EXECUTE_COMMAND_TIMEOUT_MS = positiveIntFromEnv(
+const EXECUTE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_EXECUTE_COMMAND_TIMEOUT_MS",
 	30_000,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 // #1412 H1: short ceiling for the read-only tsserver project-identity probe.
 // This is a telemetry sample, not a mutation — it must never hold the door
 // open for anything close to EXECUTE_COMMAND_TIMEOUT_MS.
-const PROBE_COMMAND_TIMEOUT_MS = positiveIntFromEnv(
+const PROBE_COMMAND_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_PROJECT_IDENTITY_PROBE_TIMEOUT_MS",
 	2_500,
+	MAX_TIMER_DELAY_MS,
+	"max",
 );
 
 const LSP_CRASH_CODES = new Set([
@@ -1198,6 +1257,18 @@ export interface LSPClientState {
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
 	readonly pullFailureHistory: LSPPullFailure[];
 	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
+	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
+	 *  push phase) currently pending on this client. A wait registers its handle
+	 *  when it arms and removes it in its own `finish` on every settle path, so
+	 *  the set only ever holds LIVE waits. `disposeClientConnection` — the one
+	 *  convergence point every permanent-death path (crash, kill, teardown)
+	 *  funnels through — settles each of them `"client-died"` at once: after
+	 *  `removeAllListeners()` a pending wait has no exit left but its own
+	 *  (clamped, up to 24.8-day) deadline, whose referenced timer kept a
+	 *  one-shot process alive and hung the touch's awaiters for the budget.
+	 *  Plain Set, same hot-path exemption as `diagnosticPublicationCounts`:
+	 *  it is written at wait-arm/settle time only, never on the receive path. */
+	readonly pendingPushWaits: Set<() => void>;
 	/** Receive sequence and didOpen epoch used only for bounded TypeScript
 	 * diagnostic-publication telemetry. Plain Maps keyed by the already
 	 * normalized document path: every access site passes `normalizedPath`, and
@@ -1595,13 +1666,34 @@ export interface LSPClientState {
 	 */
 	watchQueue: WatchedFilesQueue;
 	/**
-	 * #4320: paths this client has sent Created for while they existed on disk.
-	 * The server has heard of them, so a later announcement is Changed. A
-	 * Deleted removes the path. Bounded: an evicted path may be announced as
-	 * Created once more, which a server treats as a refresh. Optional for mock
-	 * states; absent means every new path is announced as Created.
+	 * #4320/#5835: paths this client has sent Created for while they existed on
+	 * disk, mapped to the monotonic creation id of the latest announcement. The
+	 * server has heard of them, so a later announcement is Changed. A Deleted
+	 * removes the path. Keeping the latest id after an entry leaves
+	 * `unrefreshedCreations` lets a failed reload reject a stale restore or
+	 * exhaustion record when a newer creation already superseded it. Bounded: an
+	 * evicted path may be announced as Created once more, which a server treats
+	 * as a refresh. Optional for mock states; absent means every new path is
+	 * announced as Created.
 	 */
-	readonly createdAnnounced?: BoundedSet<string>;
+	readonly createdAnnounced?: BoundedFifoMap<string, number>;
+	/** #5835: monotonic per-client counter assigning each Created announcement an identity. */
+	nextCreationId?: number;
+	/**
+	 * #5835: on-disk Created paths not yet answered by a project reload, mapped
+	 * to their creation id, birth time (ms, or announcement time when unknown),
+	 * and reload attempt count. A selector takes the entry when sending a reload;
+	 * a failed reload restores it with the original id and birth while attempts
+	 * remain (max 2), only when that id is still the file's latest in
+	 * `createdAnnounced` and the client is alive. Optional for mock states.
+	 */
+	readonly unrefreshedCreations?: BoundedFifoMap<string, UnrefreshedCreation>;
+	/**
+	 * #5835: per path, the module names its last received publication reports
+	 * missing. Taken at receipt, not from the debounced store, which a resend
+	 * clears and a pending timer has not filled yet. Optional for mock states.
+	 */
+	readonly reportedMissingModules?: BoundedFifoMap<string, string[]>;
 }
 
 /** #2065: bound both the path count and UTF-16 heap represented by retained
@@ -1707,6 +1799,18 @@ function isClientAlive(state: LSPClientState): boolean {
 	);
 }
 
+/** #5895 r7: settle every pending push wait this client still holds. Called
+ *  from `disposeClientConnection` — the ONE place every permanent-death path
+ *  (connection error/close, process exit, teardown's finally) converges, per
+ *  its own comment — so a crash with no shutdown call settles the waits too.
+ *  A settled wait removed its handle in `finish`, so a repeat call is a no-op;
+ *  a Set tolerates its own visited entries being deleted mid-iteration, and
+ *  each cancel finishes only its own wait. */
+function cancelPendingPushWaits(state: LSPClientState): void {
+	if (state.pendingPushWaits.size === 0) return;
+	for (const cancel of state.pendingPushWaits) cancel();
+}
+
 function disposeClientConnection(state: LSPClientState): void {
 	if (state.connectionDisposed) return;
 	state.connectionDisposed = true;
@@ -1722,6 +1826,11 @@ function disposeClientConnection(state: LSPClientState): void {
 	} catch {
 		// ignore
 	}
+	// #5895 r7: a wait left pending here has no exit left but its own clamped
+	// deadline — the listeners below it are about to go — so it settles
+	// "client-died" now, at once, instead of holding the touch's awaiters (and
+	// a referenced timer) for up to the whole 24.8-day budget.
+	cancelPendingPushWaits(state);
 	// #5487: a pull gated on quiescence must not wait out its budget on a dead
 	// server; it re-reads `isClientAlive` on this event.
 	state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
@@ -3280,6 +3389,40 @@ export function setupIncomingHandlers(
 			// nor is an empty that lands in its finding's phase; refused here, it
 			// also leaves a pending finding's debounce timer running.
 			const newDiags = normalizeLspDiagnostics(params.diagnostics || []);
+			// Late/superseded-push guard: if the server stamped this push with a
+			// version and that version already lags the latest didChange we sent,
+			// this is analysis for an edit that's since been overtaken — caching it
+			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
+			// of which consult isVersionStale — that check only gates the *wait*
+			// helper below) serve stale results as current until the next genuinely
+			// fresh push overwrites them. Drop it before it reaches the cache instead.
+			// Checked at write time (not at notification-receipt time) so a push that
+			// arrives fresh but whose debounce timer fires after a later didChange is
+			// still caught. Version-less servers (docVersion undefined) are
+			// unaffected — that's an intentional, separate tradeoff (see
+			// isVersionStale below), not something this guard touches.
+			//
+			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
+			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
+			// version stamp to compare against in this codebase's current handling,
+			// so nothing analogous is applied there. The other gap this note used to
+			// record — `diagnosticsVersion` being a single global counter, so an
+			// unrelated path's fresh push satisfied a wait for THIS path — is closed by
+			// #1531: every bump also stamps `diagnosticsVersionsByPath`, and both the
+			// `minVersion` freshness gate and the auxiliary answered/silent evidence
+			// check read that per-path stamp.
+			const isSupersededPush = (): boolean => {
+				if (docVersion === undefined) return false;
+				const currentVersion = state.documentVersions.get(normalizedPath);
+				return currentVersion !== undefined && docVersion < currentVersion;
+			};
+
+			// #5835: a module reported missing may be one the server was told of.
+			// Tracked at receipt, for a CURRENT answer only: a superseded one
+			// describes an edit the importer has already replaced, and restoring its
+			// names would send a project reload (seconds) for an import that is gone.
+			if (!isSupersededPush())
+				trackMissingModules(state, normalizedPath, newDiags);
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
 				(state.unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
@@ -3450,34 +3593,6 @@ export function setupIncomingHandlers(
 					contentHash:
 						sent && sent.version === docVersion ? sent.hash : undefined,
 				});
-			};
-
-			// Late/superseded-push guard: if the server stamped this push with a
-			// version and that version already lags the latest didChange we sent,
-			// this is analysis for an edit that's since been overtaken — caching it
-			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
-			// of which consult isVersionStale — that check only gates the *wait*
-			// helper below) serve stale results as current until the next genuinely
-			// fresh push overwrites them. Drop it before it reaches the cache instead.
-			// Checked at write time (not at notification-receipt time) so a push that
-			// arrives fresh but whose debounce timer fires after a later didChange is
-			// still caught. Version-less servers (docVersion undefined) are
-			// unaffected — that's an intentional, separate tradeoff (see
-			// isVersionStale below), not something this guard touches.
-			//
-			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
-			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
-			// version stamp to compare against in this codebase's current handling,
-			// so nothing analogous is applied there. The other gap this note used to
-			// record — `diagnosticsVersion` being a single global counter, so an
-			// unrelated path's fresh push satisfied a wait for THIS path — is closed by
-			// #1531: every bump also stamps `diagnosticsVersionsByPath`, and both the
-			// `minVersion` freshness gate and the auxiliary answered/silent evidence
-			// check read that per-path stamp.
-			const isSupersededPush = (): boolean => {
-				if (docVersion === undefined) return false;
-				const currentVersion = state.documentVersions.get(normalizedPath);
-				return currentVersion !== undefined && docVersion < currentVersion;
 			};
 
 			// #4763: HOLD an empty publish that precedes `semgrep/rulesRefreshed`.
@@ -4985,27 +5100,36 @@ export async function clientRequestWorkspaceDiagnostics(
 
 /**
  * #5487: resolves true once the server is not (or no longer) loading, false when
- * `budgetMs` lapses first or the client dies. A server that announced nothing is
- * not loading. Listener and timer are removed on every exit.
+ * `budgetMs` lapses first, the client dies or `signal` aborts. A server that
+ * announced nothing is not loading. Listener, timer and abort listener are
+ * removed on every exit: #5911, an abort used to release only the caller, and
+ * the timer and status listener stayed until the next status or the budget
+ * (up to 24.8 days at the ceiling).
  */
 function waitForQuiescence(
 	state: LSPClientState,
 	budgetMs: number,
+	signal: AbortSignal | undefined,
 ): Promise<boolean> {
 	if (state.serverStatus?.quiescent !== false) return Promise.resolve(true);
-	if (budgetMs <= 0 || !isClientAlive(state)) return Promise.resolve(false);
+	if (budgetMs <= 0 || !isClientAlive(state) || signal?.aborted) {
+		return Promise.resolve(false);
+	}
 	return new Promise<boolean>((resolve) => {
 		const finish = (ready: boolean): void => {
 			clearTimeout(timer);
 			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, onChange);
+			signal?.removeEventListener("abort", onAbort);
 			resolve(ready);
 		};
 		const onChange = (): void => {
 			if (!isClientAlive(state)) finish(false);
 			else if (state.serverStatus?.quiescent !== false) finish(true);
 		};
+		const onAbort = (): void => finish(false);
 		const timer = setTimeout(() => finish(false), budgetMs);
 		state.diagnosticEmitter.on(SERVER_STATUS_CHANGED, onChange);
+		signal?.addEventListener("abort", onAbort, { once: true });
 	});
 }
 
@@ -5082,29 +5206,31 @@ function reportCarriesNothing(report: { items?: unknown[] }): boolean {
  * answer the caller finally gets was given by a ready server. A server that
  * announced nothing passes straight through: one pull, two property reads.
  *
- * Returns {@link PULL_UNSETTLED} when `deadlineAt` passes first (or the client
- * dies): the caller reports a lapsed wait, never a clean one.
+ * Returns {@link PULL_UNSETTLED} when `deadlineAt` passes first, the client
+ * dies, or `readinessSignal` aborts: the caller reports an unanswered wait,
+ * never a clean one, and reads which of those it was from state (#5911 r2).
+ *
+ * `readinessSignal` is the caller's abort combined with the race's cancel
+ * (#5911): either ends the readiness wait as a lapse, never a verdict (#5097),
+ * and takes its timer and status listener with it.
  */
 async function pullDiagnosticsWhenReady(
 	state: LSPClientState,
 	filePath: string,
 	budgetMs: number,
 	deadlineAt: number,
+	readinessSignal: AbortSignal | undefined,
 ): Promise<PullDiagnosticsOutcome | typeof PULL_UNSETTLED> {
 	let requestBudgetMs = budgetMs;
 	let waitedForReadiness = false;
-	// #5097: the readiness wait ends on an abort as a lapse, never a verdict.
-	const abortSignal = getAmbientAbortSignal();
 	for (;;) {
 		if (state.serverStatus?.quiescent === false) {
 			waitedForReadiness = true;
 			noteReadinessGate(state);
-			// The abort ends this caller's wait; the listener and timer under it
-			// go with the server's next status or the budget, as they always did.
-			const ready = await untilAborted(
-				waitForQuiescence(state, deadlineAt - Date.now()),
-				abortSignal,
-				false,
+			const ready = await waitForQuiescence(
+				state,
+				deadlineAt - Date.now(),
+				readinessSignal,
 			);
 			if (!ready) return PULL_UNSETTLED;
 			requestBudgetMs = deadlineAt - Date.now();
@@ -5189,6 +5315,18 @@ function noteReadinessGate(state: LSPClientState): void {
 	);
 }
 
+/** Why a `clientWaitForDiagnostics` call ended. #5895 r9: "cancelled" is a
+ *  race loser (another answer won); "client-died" is a wait nobody can answer
+ *  any more, which a consumer reads as unanswered. #5895 r10: "aborted" is
+ *  the caller's own abort (the turn's Escape or a tool call's cancel), also
+ *  unanswered. */
+export type PushWaitOutcome =
+	| "answered"
+	| "deadline-expired"
+	| "cancelled"
+	| "client-died"
+	| "aborted";
+
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
 	filePath: string,
@@ -5197,9 +5335,18 @@ export async function clientWaitForDiagnostics(
 		minVersion?: number;
 		pullOnly?: boolean;
 		pullSettleSource?: "pull" | "pull-warmup";
+		/** See the client interface's `cancelSignal` (#5895 r6). */
+		cancelSignal?: AbortSignal;
+		/** See the client interface's `abortSignal` (#5911). */
+		abortSignal?: AbortSignal;
 	} = {},
-): Promise<"answered" | "deadline-expired"> {
+): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
+	// #5911: the caller's abort, read once for every phase of this wait. A
+	// caller that captured its signal hands it over: the ambient slot is cleared
+	// by the hook's `finally` once an Escape resolves the hook, so a read at arm
+	// time can find it empty for a caller that did abort.
+	const callerSignal = options.abortSignal ?? getAmbientAbortSignal();
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
@@ -5243,15 +5390,31 @@ export async function clientWaitForDiagnostics(
 		const pullSettleStartedAt = Date.now();
 		// #5487: the whole call's budget, for the readiness gate below.
 		const pullDeadlineAt = pullSettleStartedAt + timeoutMs;
+		// #5911 r2: an unanswered pull phase says why it stopped, in the push
+		// phase's words, read from state at the exit (state-table rows P2b to
+		// P7): a dead client is "client-died" whatever else fired, then the
+		// caller's own abort is "aborted", then the race's cancel "cancelled";
+		// only a wait none of them ended lapsed. Every one of them was
+		// "deadline-expired", so a death while the server loaded was charged a
+		// timeout.
+		const unansweredPullOutcome = (): PushWaitOutcome =>
+			!isClientAlive(state)
+				? "client-died"
+				: callerSignal?.aborted
+					? "aborted"
+					: options.cancelSignal?.aborted
+						? "cancelled"
+						: "deadline-expired";
 		const firstPull = await pullDiagnosticsWhenReady(
 			state,
 			filePath,
 			timeoutMs,
 			pullDeadlineAt,
+			combineAbortSignals(callerSignal, options.cancelSignal),
 		);
-		// Still loading (or unsettled) when the budget lapsed: a lapsed wait, so
-		// the touch reads inconclusive, never clean.
-		if (firstPull === PULL_UNSETTLED) return "deadline-expired";
+		// Still loading (or unsettled) when the wait ended: unanswered, so the
+		// touch reads inconclusive, never clean.
+		if (firstPull === PULL_UNSETTLED) return unansweredPullOutcome();
 		let outcome = firstPull;
 		if (outcome.status === "found") {
 			logTypeScriptPullSettle(
@@ -5263,7 +5426,6 @@ export async function clientWaitForDiagnostics(
 			return "answered";
 		}
 		let sawClean = outcome.status === "clean";
-		const abortSignal = getAmbientAbortSignal();
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
 		const retryBudgetMs =
@@ -5274,13 +5436,22 @@ export async function clientWaitForDiagnostics(
 
 		// Retry within budget to catch incremental servers whose first pull is
 		// empty while analysis is still running (rust-analyzer). A `clean` seen at
-		// any point is a valid affirmative answer for this touch.
+		// any point is a valid affirmative answer for this touch. #5911 r2: a
+		// caller that left stops the retries (a sleep already running ends on
+		// its own, within one retry interval). A death or a race cancel runs to
+		// the retry budget, which sends nothing to a dead client and is settled
+		// by the push wait's arm.
 		while (
 			outcome.status !== "found" &&
-			Date.now() - startedAt < retryBudgetMs
+			Date.now() - startedAt < retryBudgetMs &&
+			!callerSignal?.aborted
 		) {
+			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
 			await new Promise((resolve) =>
-				setTimeout(resolve, PULL_DIAGNOSTICS_RETRY_INTERVAL_MS),
+				setTimeout(
+					resolve,
+					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
+				),
 			);
 			outcome = await clientRequestPullDiagnostics(
 				state,
@@ -5289,12 +5460,11 @@ export async function clientWaitForDiagnostics(
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}
-		// #5097: an abort that cut the pull leaves nothing to wait for: the retry
-		// loop above ends within its own budget, and the push wait below would
-		// run out the whole one. The wait lapses; the caller reads that as no
-		// answer, and the abort (not a budget) is why, so it records no timeout.
-		if (!sawClean && outcome.status !== "found" && abortSignal?.aborted) {
-			return "deadline-expired";
+		// #5097: an abort that cut the pull leaves nothing to wait for: the push
+		// wait below would run out the whole budget. #5911 r2: the outcome names
+		// the abort (or a death that came with it).
+		if (!sawClean && outcome.status !== "found" && callerSignal?.aborted) {
+			return unansweredPullOutcome();
 		}
 		if (options.pullOnly) {
 			const answered = outcome.status === "found" || sawClean;
@@ -5306,7 +5476,7 @@ export async function clientWaitForDiagnostics(
 					pullSettleSource,
 				);
 			}
-			return answered ? "answered" : "deadline-expired";
+			return answered ? "answered" : unansweredPullOutcome();
 		}
 		if (outcome.status === "found" || sawClean) {
 			logTypeScriptPullSettle(
@@ -5347,21 +5517,63 @@ export async function clientWaitForDiagnostics(
 		(state.pushDiagnostics.has(normalizedPath) ||
 			state.documentPullDiagnostics.has(normalizedPath));
 
-	return new Promise<"answered" | "deadline-expired">((resolve) => {
+	return new Promise<PushWaitOutcome>((resolve) => {
+		// #5895 r8: die-then-arm. The r7 cancel walk runs from
+		// `disposeClientConnection`, which is latched by then — a wait armed
+		// after the client died would otherwise have no exit left but its own
+		// clamped deadline (up to 24.8 days). Settle "client-died" at once,
+		// before any listener, timer or `pendingPushWaits` registration.
+		if (!isClientAlive(state)) {
+			resolve("client-died");
+			return;
+		}
 		let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 		/** A settle came due while a later receipt was pending: the early
 		 * return above, or the quiet window below. */
 		let settleDeferred = storedAnswerSettles();
+		// #5895 r10 (CodeRabbit AKf0J): the caller's own abort (the turn's
+		// Escape, a tool call's cancel), the signal the pull phase above already
+		// honours, ends the wait beside the race's cancel. Without it an Escape
+		// left this wait on its deadline: up to 24.8 days at the clamped ceiling.
+		// #5911: `callerSignal` is the one read at the call's start.
+		const cancelSignal = combineAbortSignals(
+			options.cancelSignal,
+			callerSignal,
+		);
 
-		const finish = (
-			outcome: "answered" | "deadline-expired" = "answered",
-		): void => {
+		const finish = (outcome: PushWaitOutcome = "answered"): void => {
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 			clearTimeout(timeout);
+			cancelSignal?.removeEventListener("abort", onAborted);
+			state.pendingPushWaits.delete(shutdownCancel);
 			resolve(outcome);
 		};
+
+		// #5895 r6: the #707 touchFile sync confirm that won the race aborts
+		// this losing wait (its deadline timer could otherwise sit referenced
+		// for the whole clamped budget, up to 24.8 days). The abort is a cancel,
+		// not a timeout: no budget-exhaustion record, no stale-answer marking.
+		// When the sync confirm fails the racer parks and this wait decides on
+		// its own budget — the signal is never armed there.
+		// A caller abort is "aborted", never the race loser's "cancelled":
+		// nobody answered this caller, so the touch reads it as unanswered.
+		const onAborted = (): void => {
+			finish(callerSignal?.aborted === true ? "aborted" : "cancelled");
+		};
+
+		// #5895 r7: the shutdown/kill/crash teardown reaches this wait through
+		// `disposeClientConnection`'s `pendingPushWaits` walk (state-table row
+		// 5). Same cleanup as the race signal above: the deadline, the debounce
+		// and both listeners clear. The outcome differs (#5895 r9): nobody
+		// answered, so the wait settles "client-died", which the touch reads
+		// as unanswered — never "cancelled", which a race loser settles and
+		// the touch reads as harmless.
+		const shutdownCancel = (): void => {
+			finish("client-died");
+		};
+		state.pendingPushWaits.add(shutdownCancel);
 
 		const onDiagnostics = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
@@ -5406,6 +5618,11 @@ export async function clientWaitForDiagnostics(
 			() => finish(answerStored() ? "answered" : "deadline-expired"),
 			timeoutMs,
 		);
+
+		if (cancelSignal) {
+			if (cancelSignal.aborted) onAborted();
+			else cancelSignal.addEventListener("abort", onAborted, { once: true });
+		}
 	});
 }
 
@@ -5439,12 +5656,234 @@ function enqueueWatchedChange(
 	uri: string,
 	type: number,
 	onDisk = true,
+	birthMs?: number,
 ): void {
-	if (type === FILE_CREATED && onDisk)
-		state.createdAnnounced?.add(normalizedPath);
-	else if (type === FILE_DELETED)
+	if (type === FILE_CREATED && onDisk) {
+		const id = (state.nextCreationId ?? 0) + 1;
+		state.nextCreationId = id;
+		state.createdAnnounced?.set(normalizedPath, id);
+		state.unrefreshedCreations?.set(normalizedPath, {
+			id,
+			birthMs: birthMs ?? Date.now(),
+			attempts: 0,
+		});
+	} else if (type === FILE_DELETED) {
 		state.createdAnnounced?.delete(normalizedPath);
+		state.unrefreshedCreations?.delete(normalizedPath);
+		state.reportedMissingModules?.delete(normalizedPath);
+	}
 	state.watchQueue.enqueue(uri, type);
+}
+
+/**
+ * #5835: remember which modules a current publication reports missing for
+ * `normalizedPath` (a clean answer forgets them), then reload for a creation
+ * those names answer. Names past `MISSING_MODULE_NAMES_MAX` are not kept: a
+ * creation of one of them reloads nothing, and the first path that overflows
+ * records it once per server.
+ */
+function trackMissingModules(
+	state: LSPClientState,
+	normalizedPath: string,
+	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
+): void {
+	const { names, dropped } = missingModuleNames(diagnostics);
+	if (dropped > 0) {
+		recordDegradationOnce({
+			kind: "lsp-missing-module-names-capped",
+			subject: state.serverId,
+			reason: `dropped ${dropped} module names past the cap of ${MISSING_MODULE_NAMES_MAX} names or ${MISSING_MODULE_NAMES_CHARS_MAX} characters on one path; a creation of a dropped name does not reload the project`,
+		});
+	}
+	if (names.length === 0) {
+		state.reportedMissingModules?.delete(normalizedPath);
+		return;
+	}
+	state.reportedMissingModules?.set(normalizedPath, names);
+	refreshProjectForCreations(state);
+}
+
+/** #5835: paths named in one `lsp_project_refresh` row. */
+const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
+
+/** #5835: maximum project reload attempts per creation (initial + one retry). */
+const PROJECT_REFRESH_MAX_ATTEMPTS = 2;
+
+/** #5835: one pending creation awaiting a successful project reload. */
+interface UnrefreshedCreation {
+	readonly id: number;
+	readonly birthMs: number;
+	/** Reload attempts already sent for this creation (0 = none, 1 = one failed). */
+	readonly attempts: number;
+}
+
+interface TakenCreation {
+	readonly file: string;
+	readonly id: number;
+	readonly birthMs: number;
+	readonly attempts: number;
+}
+
+function takeAndSendProjectRefresh(
+	state: LSPClientState,
+	pending: BoundedFifoMap<string, UnrefreshedCreation>,
+	files: readonly string[],
+): void {
+	const taken: TakenCreation[] = [];
+	for (const file of files) {
+		const entry = pending.get(file);
+		if (!entry) continue;
+		pending.delete(file);
+		taken.push({
+			file,
+			id: entry.id,
+			birthMs: entry.birthMs,
+			attempts: entry.attempts + 1,
+		});
+	}
+	if (taken.length === 0) return;
+	void sendProjectRefresh(state, taken);
+}
+
+/**
+ * #5835: send tsserver `reloadProjects` when the server reports a module
+ * missing that this client announced as Created (`swallowed-creation.ts`).
+ * Called where a creation reaches the server, so the reload precedes the next
+ * send of an importer; and on each publication that reports a missing module,
+ * for an importer the server first diagnoses afterwards.
+ *
+ * Not awaited: tsserver answers requests in order, so a later document send is
+ * read after the reload. The server republishes nothing by itself, so the
+ * cached answers that depend on the paths are refused once it answers.
+ */
+function refreshProjectForCreations(state: LSPClientState): void {
+	const pending = state.unrefreshedCreations;
+	const reported = state.reportedMissingModules;
+	if (!pending?.size || !reported?.size) return;
+	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
+	const files = creationsReportedMissing(pending.keys(), reported.values());
+	if (files.length === 0) return;
+	takeAndSendProjectRefresh(state, pending, files);
+}
+
+/**
+ * #5835: whether a first open could owe a project reload: a creation is
+ * pending and the server can be asked. Read live (after the stat await a
+ * creation may have been announced), and before it only to spare a silent open
+ * its stat.
+ */
+function mayRefreshForFirstOpen(state: LSPClientState): boolean {
+	return (
+		Boolean(state.unrefreshedCreations?.size) &&
+		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)
+	);
+}
+
+/**
+ * #5835: before a never-opened document's first `didOpen`, reload the project
+ * when the document may already have failed the lookup of a pending creation:
+ * it imports the creation's stem and its mtime is not newer than the
+ * creation's birth, so tsserver could have loaded these bytes from its
+ * configured project before the module existed. `reportedMissingModules`
+ * holds nothing for a document pi-lens never opened, so the reload is sent
+ * ahead of `didOpen` to make the first answer clean instead of one stale
+ * TS2307. A document edited after the creation (or not on disk) has no such
+ * lookup: the publication reload covers it if the server still reports a miss.
+ * A failed reload restores the creation for one retry (max 2 attempts total),
+ * and the document's own creation is not an importer predating itself.
+ */
+function refreshProjectForFirstOpen(
+	state: LSPClientState,
+	normalizedPath: string,
+	content: string,
+	importerMtimeMs: number,
+): void {
+	const pending = state.unrefreshedCreations;
+	if (!pending) return;
+	const predated: string[] = [];
+	for (const [file, entry] of pending) {
+		if (file === normalizedPath) continue;
+		const { verdict } = freshnessFromMtime({
+			mtimeMs: importerMtimeMs,
+			referenceMs: entry.birthMs,
+			// Both come from one filesystem (or the announcement clock, which the
+			// coarse mtime never leads): no skew to forgive, and the default
+			// 50 ms would read an importer written in the same batch as the
+			// module as one that predates it.
+			toleranceMs: 0,
+		});
+		if (verdict === "fresh") predated.push(file);
+	}
+	// Could not tell what it imports: no speculative reload; the publication
+	// reload repairs a stale answer.
+	const imported = importedModuleNames(content, normalizedPath);
+	if (!imported) return;
+	const files = creationsReportedMissing(predated, [imported]);
+	if (files.length === 0) return;
+	takeAndSendProjectRefresh(state, pending, files);
+}
+
+/** One `lsp_project_refresh` row per reload, naming the creations it answers. */
+async function sendProjectRefresh(
+	state: LSPClientState,
+	taken: readonly TakenCreation[],
+): Promise<void> {
+	const files = taken.map((entry) => entry.file);
+	const startedAt = Date.now();
+	let ok = false;
+	let failure: string | undefined;
+	try {
+		// No ambient abort signal: this call can run inside a touch's async
+		// context, and an aborted turn must not cancel the server's repair.
+		const response = await safeSendRequest<{ success?: boolean }>(
+			state.connection,
+			"workspace/executeCommand",
+			{
+				command: TSSERVER_REQUEST_COMMAND,
+				arguments: ["reloadProjects", {}],
+			},
+			undefined,
+			undefined,
+			{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
+		);
+		ok = response?.success === true;
+	} catch (cause) {
+		// none: the failure is carried by the `lsp_project_refresh` row below.
+		failure = String(cause);
+	}
+	if (ok) {
+		noteWorkspaceFileCreated(state.serverId, state.root, files);
+	} else if (isClientAlive(state)) {
+		const pending = state.unrefreshedCreations;
+		for (const { file, id, birthMs, attempts } of taken) {
+			// Drop a stale failure if the file was deleted or superseded by a newer creation.
+			if (state.createdAnnounced && state.createdAnnounced.get(file) !== id) {
+				continue;
+			}
+			if (attempts < PROJECT_REFRESH_MAX_ATTEMPTS) {
+				pending?.set(file, { id, birthMs, attempts });
+			} else {
+				recordDegradationOnce({
+					kind: "lsp-project-refresh-retries-exhausted",
+					subject: file,
+					reason: `project reload failed ${attempts} times on ${state.serverId}; creation retry budget spent${failure ? ` (${failure})` : ""}`,
+				});
+			}
+		}
+	}
+	logLatency({
+		type: "phase",
+		phase: "lsp_project_refresh",
+		filePath: state.root,
+		durationMs: Date.now() - startedAt,
+		metadata: {
+			serverId: state.serverId,
+			ok,
+			fileCount: files.length,
+			files: files.slice(0, PROJECT_REFRESH_RECORD_MAX_FILES),
+			...(failure !== undefined && { failure }),
+		},
+	});
 }
 
 /**
@@ -5484,7 +5923,14 @@ async function handleAnnounceCreated(
 		const uri =
 			state.openDocumentUris?.get(normalizedPath) ??
 			pathToFileURL(filePath).href;
-		enqueueWatchedChange(state, normalizedPath, uri, FILE_CREATED);
+		enqueueWatchedChange(
+			state,
+			normalizedPath,
+			uri,
+			FILE_CREATED,
+			true,
+			pathBirthtimeMs(info, normalizedPath),
+		);
 		// The filters come from the predicate that derives
 		// operationSupport.didCreateFiles (isFileOperationRegistrationOptions),
 		// so a match implies the capability, as for didRenameFiles.
@@ -5671,6 +6117,48 @@ function recordDidSaveSendFailed(
 }
 
 /**
+ * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
+ * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
+ * of what was sent, then the save the entry carries. Resolves `true` only when
+ * the notification left the process; the mirror (#1669 review F7) and the save
+ * (#3545) both wait on that, so a send that never left records nothing and
+ * claims no save for bytes the server does not have.
+ */
+async function sendDocumentChange(
+	state: LSPClientState,
+	normalizedPath: string,
+	uri: string,
+	documentVersion: number,
+	content: string,
+	coalescedCount: number,
+	saved: boolean,
+	contentHash?: string,
+): Promise<boolean> {
+	const changeSent = await sendFenced(
+		state,
+		normalizedPath,
+		uri,
+		"textDocument/didChange",
+		{
+			textDocument: { uri, version: documentVersion },
+			contentChanges: buildContentChanges(state, normalizedPath, content),
+		},
+	);
+	if (changeSent)
+		recordSentContent(
+			state,
+			normalizedPath,
+			documentVersion,
+			content,
+			coalescedCount,
+			contentHash,
+		);
+	if (saved && changeSent)
+		await sendDidSave(state, normalizedPath, uri, content);
+	return changeSent;
+}
+
+/**
  * #3543: resolves `true` only when the content went on the wire. The queue
  * hands this to the touch's callers, and `touchFile` records a landed write
  * on it.
@@ -5754,28 +6242,16 @@ async function handleNotifyOpenOnce(
 				await sendDidSave(state, normalizedPath, uri, content);
 			return reopenSent;
 		}
-		const changeSent = await sendFenced(
+		return sendDocumentChange(
 			state,
 			normalizedPath,
 			uri,
-			"textDocument/didChange",
-			{
-				textDocument: { uri, version },
-				contentChanges: buildContentChanges(state, normalizedPath, content),
-			},
+			version,
+			content,
+			coalescedCount,
+			saved,
+			contentHash,
 		);
-		if (changeSent)
-			recordSentContent(
-				state,
-				normalizedPath,
-				version,
-				content,
-				coalescedCount,
-				contentHash,
-			);
-		if (saved && changeSent)
-			await sendDidSave(state, normalizedPath, uri, content);
-		return changeSent;
 	}
 
 	if (await closedAndGone(state, filePath, normalizedPath)) return false;
@@ -5793,24 +6269,26 @@ async function handleNotifyOpenOnce(
 	// Skipped in silent mode — cascade reads a file for diagnostics,
 	// not reporting a real filesystem change. Avoids N project-wide
 	// rechecks on push-diagnostics LSPs (TypeScript, Python) per CR-1.
-	if (!silent) {
-		// Async stat (was a synchronous existsSync on the document-open path — a
-		// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
-		// #4320: a file that exists is Created when it is new to this server and
-		// not yet announced to it (`watchedTypeForExisting`), Changed otherwise.
-		// The old existence-only rule reported every file pi had just written as
-		// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
-		// hears Created.
-		let watchedType = FILE_CREATED;
-		let onDisk = false;
-		let info: BirthStat | undefined;
+	// Async stat (was a synchronous existsSync on the document-open path — a
+	// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
+	// #4320: a file that exists is Created when it is new to this server and
+	// not yet announced to it (`watchedTypeForExisting`), Changed otherwise.
+	// The old existence-only rule reported every file pi had just written as
+	// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
+	// hears Created.
+	let info: Stats | undefined;
+	if (!silent || mayRefreshForFirstOpen(state)) {
 		try {
 			info = await stat(filePath);
-			onDisk = true;
-			watchedType = watchedTypeForExisting(state, normalizedPath, info);
 		} catch {
 			// absent: Created
 		}
+	}
+	if (!silent) {
+		const onDisk = info !== undefined;
+		const watchedType = info
+			? watchedTypeForExisting(state, normalizedPath, info)
+			: FILE_CREATED;
 		if (
 			info &&
 			watchedType === FILE_CREATED &&
@@ -5831,7 +6309,14 @@ async function handleNotifyOpenOnce(
 		// re-analyze the project once per burst rather than once per file. didOpen
 		// (below) still carries this file's content immediately, so the open
 		// document is analyzed without waiting on the batched watcher notify.
-		enqueueWatchedChange(state, normalizedPath, uri, watchedType, onDisk);
+		enqueueWatchedChange(
+			state,
+			normalizedPath,
+			uri,
+			watchedType,
+			onDisk,
+			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
+		);
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.
 		if (state.holdsOwnNoticeEcho)
@@ -5839,6 +6324,11 @@ async function handleNotifyOpenOnce(
 	}
 
 	if (!isClientAlive(state)) return false;
+
+	// Live state, after the stat: a creation announced during it counts.
+	if (info && mayRefreshForFirstOpen(state)) {
+		refreshProjectForFirstOpen(state, normalizedPath, content, info.mtimeMs);
+	}
 
 	const openSent = await sendFenced(
 		state,
@@ -6202,28 +6692,16 @@ async function handleNotifyChangeOnce(
 	// Clear stale diagnostics before sending new content so waitForDiagnostics
 	// doesn't return immediately with the previous edit's results.
 	clearDiagnosticsForPath(state, normalizedPath);
-	const changeSent = await sendFenced(
+	return sendDocumentChange(
 		state,
 		normalizedPath,
 		uri,
-		"textDocument/didChange",
-		{
-			textDocument: { uri, version },
-			contentChanges: buildContentChanges(state, normalizedPath, content),
-		},
+		version,
+		content,
+		coalescedCount,
+		saved,
+		contentHash,
 	);
-	if (changeSent)
-		recordSentContent(
-			state,
-			normalizedPath,
-			version,
-			content,
-			coalescedCount,
-			contentHash,
-		);
-	if (saved && changeSent)
-		await sendDidSave(state, normalizedPath, uri, content);
-	return changeSent;
 }
 
 /**
@@ -6396,6 +6874,8 @@ async function closeDocumentOnce(
 	retainFindings = false,
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
+	// #5835: a closed document's last report is no evidence a creation is missed.
+	state.reportedMissingModules?.delete(normalizedPath);
 	if (!state.openDocuments.has(normalizedPath)) {
 		// Not open here, but still closed for this client: see closedAndGone.
 		state.closedDocuments?.add(normalizedPath);
@@ -6580,6 +7060,13 @@ async function clientShutdownOnce(
 	// #271: drop any pending watched-files batch + its timer (a dying client's
 	// queued FS changes are moot, and the timer must not outlive the connection).
 	state.watchQueue?.cancel();
+	// #5895 r9 (CodeRabbit AHBi-): settle the pending push waits at the dead
+	// transition, not only in the `finally` below: the graceful handshake
+	// awaits two knob-bounded writes first (up to 24.8 days each at the
+	// ceiling), and a wait left pending through them holds the touch for that
+	// long. `disposeClientConnection` in the `finally` walks the set again for
+	// the crash paths; here it is already empty.
+	cancelPendingPushWaits(state);
 	// #5487: wake a wait held on this server's readiness before the listeners
 	// go (it re-reads `isClientAlive`, now false), or a touch outlives the
 	// shutdown by its whole budget.
@@ -7022,6 +7509,12 @@ async function clientPingLiveness(
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
+	// #5895 r11: an aborted caller learns nothing about liveness, on either
+	// branch below. The probe branch already answered false after its send
+	// settled; the probe-less one answered from process state, so a touch the
+	// caller's Escape cut short certified a silent-on-clean server's silence
+	// as clean.
+	if (signal?.aborted) return false;
 	const probe = chooseLivenessProbe(state);
 	if (probe === undefined) {
 		// #1969: no advertised method to probe with, so this answer comes from
@@ -7664,7 +8157,10 @@ export async function createLSPClient(options: {
 		isConnected: true,
 		isDestroyed: false,
 		startedAtMs: Date.now(),
-		createdAnnounced: new BoundedSet<string>(4096),
+		createdAnnounced: new BoundedFifoMap<string, number>(4096),
+		nextCreationId: 0,
+		unrefreshedCreations: new BoundedFifoMap<string, UnrefreshedCreation>(4096),
+		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,
 		shutdownOptions: undefined,
@@ -7678,6 +8174,7 @@ export async function createLSPClient(options: {
 		documentPullDiagnosticTimestamps: new Map(),
 		pullFailureHistory: [],
 		pendingDiagnostics: new Map(),
+		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,
@@ -7756,8 +8253,10 @@ export async function createLSPClient(options: {
 		// #4320: a creation can answer an import a cached finding reported missing.
 		// #4346: the paths go with it, so only entries whose dependency scope
 		// holds one are refused.
-		(uris) =>
-			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath)),
+		(uris) => {
+			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath));
+			refreshProjectForCreations(state);
+		},
 	);
 
 	// #4758: `initializationOptions` stays the server's own startup shape, while
@@ -8804,14 +9303,6 @@ function isStreamError(err: unknown): boolean {
 }
 
 // Using shared path utilities from path-utils.ts
-
-function positiveIntFromEnv(name: string, fallback: number): number {
-	const raw = process.env[name];
-	if (!raw) return fallback;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-	return parsed;
-}
 
 function detectWorkspaceDiagnosticsSupport(
 	initResult: unknown,

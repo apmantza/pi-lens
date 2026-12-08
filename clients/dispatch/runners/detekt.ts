@@ -4,7 +4,6 @@ import { safeSpawnAsync } from "../../safe-spawn.js";
 import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { findToolConfig, hasToolConfig } from "../../tool-config-presence.js";
-import { getLinterPolicyForCwd } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -296,11 +295,6 @@ const detektRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "detekt");
-
-		const policy = getLinterPolicyForCwd(ctx.filePath, cwd);
-		if (policy && !policy.preferredRunners.includes("detekt")) {
-			return skipped("not-preferred");
-		}
 
 		const configPath = findToolConfig("detekt", cwd)?.file;
 		if (!configPath) {

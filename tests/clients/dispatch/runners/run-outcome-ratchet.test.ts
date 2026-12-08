@@ -1796,6 +1796,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/check-pr-body.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:6]",
+	"scripts/test-smells/check-test-smells.mjs":
+		"safeSpawn reads error, and empty or unparseable ast-grep output returns a failed outcome (findings: null) the CLI records as scan-failed, so a failed child is never read as a clean scan; #1737 [open-sites:1]",
 	"scripts/check-tla-models.mjs":
 		"spawn reads close,error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/ci-changed-files.mjs":
@@ -1828,6 +1830,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
 	"scripts/lib/lockfile-completeness.mjs":
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/lib/scratch-worktree.mjs":
+		"execFileSync, spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/lib/mcp-stdio-client.mjs":
 		"spawn reads exit on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/lib/mutation-test-selection.mjs":
@@ -1868,8 +1872,6 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
 	"scripts/prune-agent-worktrees.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@757 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
-	"scripts/red-on-base.mjs":
-		"execFileSync, spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/regen-test-baseline.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/release-qa.mjs":

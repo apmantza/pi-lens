@@ -1,3 +1,9 @@
+export declare function classifyMutationReport(report: unknown): {
+	counts: Record<string, number>;
+	total: number;
+	zeroMutants: { reason: string } | null;
+	evaluatedMismatch: boolean;
+};
 export declare function renderMutationMarkdown(
 	report: unknown,
 	options?: { maxSurvivors?: number },

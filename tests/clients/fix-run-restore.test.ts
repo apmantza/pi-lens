@@ -21,6 +21,10 @@ import * as path from "node:path";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import * as latencyLogger from "../../clients/latency-logger.js";
 import type { BiomeClient } from "../../clients/biome-client.js";
 import {
@@ -175,6 +179,15 @@ beforeEach(async () => {
 	await installLspServiceDouble(null);
 });
 
+// This file drives the real `runPipeline` / `handleToolResult` from several
+// describes, so the autofix trust gate (#5851) must see a trusted project.
+beforeEach(() => {
+	setProjectTrustState("trusted");
+});
+afterEach(() => {
+	resetProjectTrust();
+});
+
 describe("whole-package fixer restores agent edits (#3598)", () => {
 	let tmpDir: string;
 	let cleanup: () => void;
@@ -272,7 +285,9 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			filePath,
 			cwd: tmpDir,
 			toolName: "write",
-			getFlag: () => false,
+			// #5851: the package-wide writers these cells fake (rust-clippy,
+			// dart-analyze) also need the explicit opt-in when trusted.
+			getFlag: (name) => name === "lens-package-wide-autofix",
 			dbg: () => {},
 			onFixRunLoss: (notice) => notices.push(notice),
 		};
@@ -359,7 +374,10 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 					// A write runs the immediate autofix, which would start a second
 					// fake clippy inside this delivery.
 					getFlag: (flag: string) =>
-						kind === "write" && !opts.autofix && flag === "no-autofix",
+						(kind === "write" && !opts.autofix && flag === "no-autofix") ||
+						// #5851: an autofix-carrying write opts the package-wide
+						// writers in, the way the host wiring resolves the project flag.
+						(opts.autofix === true && flag === "lens-package-wide-autofix"),
 					dbg: () => {},
 					runtime,
 					cacheManager: new CacheManager(false),
@@ -649,7 +667,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify,
 			dbg: () => {},
 			runtime,
@@ -715,7 +734,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify: () => {},
 			dbg: () => {},
 			runtime,
@@ -768,7 +788,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify: () => {
 				throw new Error("notify exploded");
 			},
@@ -806,6 +827,132 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		expect(group?.latestReasons.at(-1)?.reason).toContain("notify exploded");
 	});
 
+	// Recurrence: #5891 r4 (Greptile P1). The deferred sibling-file notice ran
+	// before the drain recorded its writes, so a host `notify` that threw there
+	// skipped the write record of every changed file and requeued the finished
+	// fix as `autofix-failed`. The notice now shares the loss notice's seam.
+	it("records the fixer's sibling write and fails nothing when the sibling notice's notify throws", async () => {
+		const bRs = path.join(srcDir, "b.rs");
+		fake.clippy = async () => {
+			fs.writeFileSync(bRs, TOOL_FIXED);
+			return 0;
+		};
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmpDir;
+		runtime.deferMutation(mainRs, tmpDir, "edit", tmpDir, "autofix");
+		const cacheManager = new CacheManager(false);
+
+		const summary = await handleAgentEnd({
+			ctxCwd: tmpDir,
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
+			notify: () => {
+				throw new Error("notify exploded");
+			},
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			biomeClient: {} as never,
+			ruffClient: {} as never,
+			getFormatService: () =>
+				({
+					recordRead: () => {},
+					formatFile: async (filePath: string) => ({
+						filePath,
+						formatters: [],
+						anyChanged: false,
+						allSucceeded: true,
+					}),
+				}) as never,
+		});
+		await restoreSettled();
+
+		expect(fs.readFileSync(bRs, "utf-8")).toBe(TOOL_FIXED);
+		expect(summary?.failed).toEqual([]);
+		// The sibling write reached the saved worklist, not only the call to it.
+		const saved = cacheManager.readTurnState(tmpDir);
+		expect(Object.keys(saved.files)).toContain("crate/src/b.rs");
+		expect(
+			saved.files["crate/src/b.rs"]?.modifiedRanges.length,
+		).toBeGreaterThan(0);
+		expect(
+			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
+		).toContain("b.rs");
+		const group = getDegradationSummary().find(
+			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
+		);
+		expect(group?.latestReasons.at(-1)?.reason).toBe(
+			"the deferred autofix sibling-change notice failed: notify exploded",
+		);
+	});
+
+	// Recurrence: #5891 r5 (CodeRabbit ALcJN). Both drain notices recorded
+	// under one (kind, drained file) key, so a loss notice that failed after
+	// the sibling notice had failed for the same file left no record.
+	it("records each failed drain notice for one file, sibling and loss", async () => {
+		const aRs = path.join(srcDir, "a.rs");
+		const bRs = path.join(srcDir, "b.rs");
+		const started = gate();
+		const proceed = gate();
+		fake.clippy = async () => {
+			started.open();
+			await proceed.p;
+			fs.writeFileSync(bRs, TOOL_FIXED);
+			return 0;
+		};
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmpDir;
+		runtime.deferMutation(mainRs, tmpDir, "edit", tmpDir, "autofix");
+		const cacheManager = new CacheManager(false);
+
+		const drain = handleAgentEnd({
+			ctxCwd: tmpDir,
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
+			notify: () => {
+				throw new Error("notify exploded");
+			},
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			biomeClient: {} as never,
+			ruffClient: {} as never,
+			getFormatService: () =>
+				({
+					recordRead: () => {},
+					formatFile: async (filePath: string) => ({
+						filePath,
+						formatters: [],
+						anyChanged: false,
+						allSucceeded: true,
+					}),
+				}) as never,
+		});
+		await started.p;
+		const edit = agentEdit(aRs, "let AGENT = 1;");
+		edit.write();
+		fs.writeFileSync(aRs, TOOL_FIXED);
+		await edit.deliver();
+		proceed.open();
+		const summary = await drain;
+		await restoreSettled();
+
+		expect(summary?.failed).toEqual([]);
+		// The sibling write reached the saved worklist, not only the call to it.
+		const saved = cacheManager.readTurnState(tmpDir);
+		expect(Object.keys(saved.files)).toContain("crate/src/b.rs");
+		expect(
+			saved.files["crate/src/b.rs"]?.modifiedRanges.length,
+		).toBeGreaterThan(0);
+		const group = getDegradationSummary().find(
+			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
+		);
+		expect(group?.latestReasons.map((entry) => entry.reason).sort()).toEqual([
+			"the deferred autofix loss notice failed: notify exploded",
+			"the deferred autofix sibling-change notice failed: notify exploded",
+		]);
+	});
+
 	// Recurrence: #3915 verify round 2 (F6). The case above never fires the
 	// bound, so the post-bound path where a throwing notify was swallowed with
 	// no record was proven only by probe. This variant holds a.rs past the bound.
@@ -836,7 +983,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			const fromByte = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
 			const drain = handleAgentEnd({
 				ctxCwd: tmpDir,
-				getFlag: (name: string) => name === "no-lsp",
+				getFlag: (name: string) =>
+					name === "no-lsp" || name === "lens-package-wide-autofix",
 				notify: () => {
 					throw new Error("notify exploded");
 				},
@@ -951,7 +1099,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 		const drain = handleAgentEnd({
 			ctxCwd: tmpDir,
-			getFlag: (name: string) => name === "no-lsp",
+			getFlag: (name: string) =>
+				name === "no-lsp" || name === "lens-package-wide-autofix",
 			notify,
 			dbg: () => {},
 			runtime,
@@ -2366,7 +2515,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			let settled = false;
 			const drain = handleAgentEnd({
 				ctxCwd: tmpDir,
-				getFlag: (name: string) => name === "no-lsp",
+				getFlag: (name: string) =>
+					name === "no-lsp" || name === "lens-package-wide-autofix",
 				notify: vi.fn(),
 				dbg: () => {},
 				runtime,
@@ -2449,7 +2599,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 				const drain = handleAgentEnd({
 					signal: controller.signal,
 					ctxCwd: tmpDir,
-					getFlag: (name) => name === "no-lsp",
+					getFlag: (name) =>
+						name === "no-lsp" || name === "lens-package-wide-autofix",
 					notify,
 					dbg: () => {},
 					runtime,

@@ -2501,7 +2501,8 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// `session_start`; it stays unbounded from the hook signal until #2523 AC4.
 	// A `bounded()` here would be a wall-clock-only bound with no signal, which
 	// `BoundedOptions.signal` exists to refuse.
-	"clients/dispatch/runners/utils/runner-helpers.ts": 30,
+	// #5851: +1 for resolveBoundPathToolCommand's bound-path probe (bounded by probeTimeout; no hook signal on runAutofix per #2523 AC4).
+	"clients/dispatch/runners/utils/runner-helpers.ts": 31,
 	// #5087: the edit's re-measure plus its one default-branch read (9 in
 	// all; 10 -> 9 when the first touch took its table from the analyzer's
 	// own measure, #5443 review F6). Its awaits are the shared parser (init,
@@ -2583,6 +2584,14 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// lost their install fallbacks (`findUp`, `which rustup`, the lazy install
 	// and a second `which`), and ktfmt's install is one gated await, so the hook
 	// path awaits eight fewer calls.
+	// 107 -> 108 (`languages.<id>.format`, #195): not a bound. The configured
+	// policy's `formatterAvailable` awaits the same `detectCandidate` the default path
+	// does, and runs INSTEAD of the default path (an early return), never beside
+	// it, so no formatter selection awaits more probes than before. It sits
+	// inside the format service's `bounded()` call like the rest of the seam.
+	// 108 -> 107 (#5838 r4 F8): not a bound. `managedToolDetect` now returns
+	// its config probe's promise instead of awaiting it; the caller's await
+	// covers the same probe, so the hook path awaits nothing less.
 	"clients/formatters.ts": 107,
 	// 4 -> 3 and 2 -> 1 (#4984): not a bound. The two `await safeSpawnAsync`
 	// calls moved into `SecurityScanClient.runReportScan`, which the one-hop set
@@ -2683,7 +2692,13 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// filesystem awaits. They remain outside the hook signal until #2523 AC4
 	// threads that signal through installer dependencies; the downloader itself
 	// has its 120 s request timeout.
-	"clients/installer/index.ts": 244,
+	// #5827: 244 -> 249. The pip venv rung verifies the venv's pip script with
+	// one `--version` spawn (the `run` seam, 120 s timeout), records the
+	// unusable-venv refusal at up to three call sites, and awaits one local
+	// `fs.rm` of the pip-less venv it refuses. All are on the install path,
+	// which no hook handler reaches without its own deadline; they remain
+	// outside the hook signal until #2523 AC4 threads it.
+	"clients/installer/index.ts": 249,
 	// 29 -> 56 (#4765): refreshOpengrepRulePack (the background registry-pack
 	// refresh) awaits the pack download, its temp-file write, the
 	// `opengrep --validate` spawn, a stat/read/rename of the cached file and a
@@ -2793,7 +2808,15 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// answer in `markerHits`, the first hit in `markerExists`). The
 	// extension-bounded walk's two serial `stat` awaits become one
 	// `markerExists` call, one fewer. Each is a local marker read.
-	"clients/lsp/server.ts": 141,
+	// #5838 r4 F2: 141 -> 142. `DenoExcludeRoot` awaits a call-time import of
+	// `./config.js` (it imports this module) only inside a Deno project; the
+	// module is already loaded, so the await reads the module cache.
+	// #5904: 142 -> 143. `FSharpServer.spawn` now awaits its
+	// `resolveAndLaunch` result to attach `initialization`
+	// (`AutomaticWorkspaceInit`) before returning. Same fsharp spawn path as
+	// the csharp-ls and native rows, which no hook awaits; hook-signal
+	// threading stays #2523 AC4.
+	"clients/lsp/server.ts": 143,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,
 	// #4493: 10 -> 12, the `git rev-parse` in readGitHead and the `git diff`
@@ -2874,7 +2897,8 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// reaches the LSP only through `resyncHeldLspDocument`: a document a live
 	// client of the current service already holds, one bounded notify write
 	// (a save, #3828 r3), never a spawn; its answer is the late row's outcome.
-	"clients/pipeline.ts": 64,
+	// #5851: +2 for trustGatedHold's inner?.acquire() (queue hold cannot abort mid-acquire) and resolveBoundPathToolCommand (no hook signal on runAutofix per #2523 AC4).
+	"clients/pipeline.ts": 66,
 	"clients/project-changes.ts": 2,
 	// 2 → 3 (#4937 review F1): `settleProjectSnapshotPersistsForTests` awaits the
 	// bounded persist wait, then rejects if work remains. Only the test helper

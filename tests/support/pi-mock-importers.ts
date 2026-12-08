@@ -69,6 +69,7 @@ export const PI_MOCK_IMPORTERS: Readonly<Record<string, string>> = {
 	"index-project-trust-wiring.test.ts": "internal-seam",
 	"index-read-bridge-zero-line.test.ts": "internal-seam",
 	"index-vanished-instance-wiring.test.ts": "internal-seam",
+	"index-5827-lens-tools-reason.test.ts": "internal-seam",
 	"index-wiring.test.ts": "internal-seam",
 	"index-word-index-memo-settle.test.ts": "internal-seam",
 	"index-write-order-token.test.ts": "internal-seam",

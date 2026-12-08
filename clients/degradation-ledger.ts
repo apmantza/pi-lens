@@ -240,7 +240,8 @@ export type DegradationKind =
 	 * blocker, and the blocker's runner or language server reached no verdict
 	 * on that write (failed, timed out, unanswered, still in flight). The
 	 * blocker stays pending. One subject per file key, counted across the
-	 * session.
+	 * session. #5804: also a neighbour's pending cascade errors that its own
+	 * write, with no language-server verdict, did not retire.
 	 */
 	| "blocker-carried-unobserved"
 	/**
@@ -581,7 +582,10 @@ export type DegradationKind =
 	 * restore's loss — the advisory queue, the renderer, or the host `notify` —
 	 * so the notice never reached the session. Recorded instead of letting the
 	 * rejection reach `bounded()`'s boxed handler, which swallows it once the
-	 * deadline has fired. Subject is the drained file; once per file.
+	 * deadline has fired. #5891 r4: the drain's sibling-change notice (a
+	 * package-wide fix modified a non-target file) shares the seam, and its
+	 * reason names `sibling-change`. Subject is `<notice>:<drained file>`
+	 * (`loss` or `sibling-change`), so each notice records once per file (#5891 r5).
 	 */
 	| "fix-run-loss-notice-failed"
 	/** `fix-run-pending-call-cap`: A bounded pre-run call was not carried into a fixer run (#3830). */
@@ -1268,6 +1272,15 @@ export type DegradationKind =
 	 */
 	| "lsp-liveness-probe-unsupported"
 	/**
+	 * `lsp-missing-module-names-capped`: #5835: a path's publication reported more
+	 * module-not-found names than the client keeps per path
+	 * (`MISSING_MODULE_NAMES_MAX` names within `MISSING_MODULE_NAMES_CHARS_MAX`
+	 * characters), so the rest are untracked: a created module with one of those
+	 * names does not trigger the classic TypeScript server's project reload.
+	 * Subject is the server id, ONCE per server per session.
+	 */
+	| "lsp-missing-module-names-capped"
+	/**
 	 * `lsp-mutation-bridge-unmounted`: A server-initiated `workspace/applyEdit` fell back to the mutation
 	 * bridge (`clients/lsp-mutation.ts`, #2450) because its `LspMutationContext`
 	 * carried no `runtime`/`cacheManager`, and no bridge is mounted in this
@@ -1317,6 +1330,15 @@ export type DegradationKind =
 	 * (nothing suppressed) rather than dropped. Subject is the cwd.
 	 */
 	| "lsp-probe-finding-policy"
+	/**
+	 * `lsp-project-refresh-retries-exhausted`: #5835: a created module's classic
+	 * TypeScript `reloadProjects` request failed twice (initial attempt plus one
+	 * retry) on a live client, so the creation's retry budget is spent and no
+	 * further reload will be sent for it. Subject is the created file's
+	 * normalized path, ONCE per file path per session (`recordDegradationOnce`
+	 * keys on kind and subject).
+	 */
+	| "lsp-project-refresh-retries-exhausted"
 	/**
 	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every
@@ -1739,6 +1761,18 @@ export type DegradationKind =
 	| "pip-constraint-path-unusable"
 	| "pip-install-strategy-succeeded"
 	| "pip-pep668-strategy-refused"
+	/**
+	 * `pip-venv-unusable`: #5827: the pip ladder's venv rung could not produce a
+	 * usable venv — `python -m venv` failed (no venv module or no ensurepip),
+	 * the created venv holds no pip script, or the venv's pip script does not
+	 * run. When the interpreter or pip script answered (a clean non-zero exit,
+	 * or no pip script), the venv under `<PI_LENS_HOME>/pip-tools` is removed so
+	 * the next attempt recreates from scratch and the reason leads with the
+	 * python3-venv hint. When the check never answered (timeout, spawn error,
+	 * signal) the shared venv is kept and the reason says the check did not
+	 * complete. Subject is `<toolId>:venv`; once per session.
+	 */
+	| "pip-venv-unusable"
 	/**
 	 * `pipeline-post-write-hash-unavailable`: #3071: `clients/pipeline.ts` could not hash a just-written file to attach
 	 * a post-write state fingerprint (`fs.readFileSync` failed). The write

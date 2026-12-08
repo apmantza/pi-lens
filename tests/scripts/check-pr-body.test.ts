@@ -6024,7 +6024,7 @@ describe("post-image mutation witnesses (#3945 survivors)", () => {
 // the local preflight (`lintLocalPrBody`) refuse a no-PR-trigger workflow edit
 // that quotes no run id; deleting either wire must red here.
 describe("workflow edits with no pull request run (#3085 gap 1)", () => {
-	const WORKFLOW = ".github/workflows/stryker-nightly.yml";
+	const WORKFLOW = ".github/workflows/shuffle-census-nightly.yml";
 	const NIGHTLY = [
 		"name: nightly",
 		"on:",
@@ -6036,7 +6036,7 @@ describe("workflow edits with no pull request run (#3085 gap 1)", () => {
 		"    runs-on: ubuntu-latest",
 		"",
 	].join("\n");
-	const runBody = `${body}\n\n\`\`\`text\n$ gh workflow run stryker-nightly.yml --ref test/x\nhttps://github.com/o/r/actions/runs/12345678901\n\`\`\``;
+	const runBody = `${body}\n\n\`\`\`text\n$ gh workflow run shuffle-census-nightly.yml --ref test/x\nhttps://github.com/o/r/actions/runs/12345678901\n\`\`\``;
 	let previousCwd: string;
 	let fixtureCwd: string;
 	beforeEach(() => {
@@ -6111,7 +6111,7 @@ describe("workflow edits with no pull request run (#3085 gap 1)", () => {
 // `lintWorkflowRunEvidence`) the declaration now clears only a comment-only
 // edit or a workflow with no workflow_dispatch trigger.
 describe("Workflow run unaffected declaration is verified (#3085 round 2)", () => {
-	const WORKFLOW = ".github/workflows/stryker-nightly.yml";
+	const WORKFLOW = ".github/workflows/shuffle-census-nightly.yml";
 	const rows = (extra: string[] = [], dispatch = true) => [
 		"name: nightly",
 		"on:",
@@ -6123,7 +6123,7 @@ describe("Workflow run unaffected declaration is verified (#3085 round 2)", () =
 		"    runs-on: ubuntu-latest",
 		...extra,
 	];
-	const declared = `${body}\n\nWorkflow run unaffected: stryker-nightly.yml \u2014 only a comment moved.`;
+	const declared = `${body}\n\nWorkflow run unaffected: shuffle-census-nightly.yml \u2014 only a comment moved.`;
 	let fixtureCwd = "";
 	const useFixture = (pre: string[], post: string[]) => {
 		fixtureCwd = createOriginMasterFixture(undefined, {
@@ -6152,7 +6152,7 @@ describe("Workflow run unaffected declaration is verified (#3085 round 2)", () =
 		const errors = errorsFor(declared);
 		expect(errors).toContain('"Workflow run unaffected" line is not accepted');
 		expect(errors).toContain(
-			"gh workflow run stryker-nightly.yml --ref <branch>",
+			"gh workflow run shuffle-census-nightly.yml --ref <branch>",
 		);
 	});
 
@@ -6173,7 +6173,7 @@ describe("Workflow run unaffected declaration is verified (#3085 round 2)", () =
 
 	it("still accepts a quoted run id for the same executable edit", () => {
 		useFixture(rows(), rows(["    steps:", "      - run: echo changed"]));
-		const quoted = `${body}\n\n\`\`\`text\n$ gh workflow run stryker-nightly.yml --ref test/x\nhttps://github.com/o/r/actions/runs/12345678901\n\`\`\``;
+		const quoted = `${body}\n\n\`\`\`text\n$ gh workflow run shuffle-census-nightly.yml --ref test/x\nhttps://github.com/o/r/actions/runs/12345678901\n\`\`\``;
 		expect(errorsFor(quoted)).not.toContain("Changed workflow");
 	});
 
@@ -6554,22 +6554,23 @@ describe("detection retrospective for bug-closing PRs (#4288)", () => {
 		},
 	);
 
-	it.each(["nightly:tool-smoke", "nightly: stryker-nightly.yml", "nightly"])(
-		"accepts %s as a nightly layer",
-		(layer) => {
-			expect(
-				lintPrBody(
-					withDetection(
-						`- Caught by: ${layer}\n` +
-							`- Should have been caught by: ${layer}\n` +
-							"- Gap: none: the nightly saw it first\n" +
-							shapeLines,
-					),
-					{ bugClosing: true },
+	it.each([
+		"nightly:tool-smoke",
+		"nightly: shuffle-census-nightly.yml",
+		"nightly",
+	])("accepts %s as a nightly layer", (layer) => {
+		expect(
+			lintPrBody(
+				withDetection(
+					`- Caught by: ${layer}\n` +
+						`- Should have been caught by: ${layer}\n` +
+						"- Gap: none: the nightly saw it first\n" +
+						shapeLines,
 				),
-			).toEqual({ valid: true, errors: [] });
-		},
-	);
+				{ bugClosing: true },
+			),
+		).toEqual({ valid: true, errors: [] });
+	});
 
 	it.each([
 		"nightly:../x",

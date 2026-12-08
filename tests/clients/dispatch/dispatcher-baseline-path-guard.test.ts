@@ -158,4 +158,54 @@ describe("dispatchForFile baseline-path guard (#2489 round 2)", () => {
 		expect(secondComplete?.metadata?.baselineHit).toBe(true);
 		expect(secondComplete?.metadata?.baselineWarningCount).toBe(1);
 	});
+
+	it("counts the warnings --lens-warnings-as-errors promoted on the dispatch_complete record", async () => {
+		registry.register(
+			createMockRunner({
+				id: "reporter",
+				appliesTo: ["jsts"],
+				runResult: {
+					status: "succeeded",
+					diagnostics: [
+						{
+							id: "warn-edited",
+							message: "warn",
+							filePath: "test.ts",
+							line: 2,
+							severity: "warning",
+							semantic: "warning",
+							tool: "reporter",
+						},
+						{
+							id: "warn-elsewhere",
+							message: "warn",
+							filePath: "test.ts",
+							line: 30,
+							severity: "warning",
+							semantic: "warning",
+							tool: "reporter",
+						},
+					],
+					semantic: "warning",
+				},
+			}),
+		);
+		const groups: RunnerGroup[] = [{ mode: "all", runnerIds: ["reporter"] }];
+		const dispatchWith = async (on: boolean) => {
+			latencyEntries.length = 0;
+			const ctx = createDispatchContext(
+				"test.ts",
+				"/project",
+				{ getFlag: (name) => on && name === "lens-warnings-as-errors" },
+				new FactStore(),
+				undefined,
+				[{ start: 1, end: 3 }],
+			);
+			await dispatchForFile(ctx, groups, registry);
+			return dispatchCompleteEntry()?.metadata;
+		};
+
+		expect((await dispatchWith(true))?.warningsPromoted).toBe(1);
+		expect((await dispatchWith(false))?.warningsPromoted).toBe(0);
+	});
 });

@@ -46,6 +46,12 @@ import { convertLspDiagnostics } from "./utils/lsp-diagnostics.js";
 export interface FindingIdentity {
 	tool?: string;
 	rule?: string;
+	/**
+	 * #5910 review: the spelling of a STOP row on a finding the dispatch
+	 * raises to a blocker after the filter. It matches as a blocker's does,
+	 * by the strict anchor of its own line only (#1625 F1).
+	 */
+	asBlocker?: true;
 }
 
 export interface FindingPolicyOptions<T> {
@@ -242,15 +248,17 @@ function filterDisposed<T extends DispositionCandidate>(
 		return diagnostics;
 	}
 	const expanded = diagnostics.flatMap((diagnostic) =>
-		identities(diagnostic).map((identity) => ({
+		identities(diagnostic).map(({ asBlocker, ...identity }) => ({
 			diagnostic,
 			candidate: {
 				...identity,
 				message: diagnostic.message,
 				...(diagnostic.line !== undefined && { line: diagnostic.line }),
-				...(diagnostic.semantic !== undefined && {
-					semantic: diagnostic.semantic,
-				}),
+				...(asBlocker === true
+					? { semantic: "blocking" }
+					: diagnostic.semantic !== undefined && {
+							semantic: diagnostic.semantic,
+						}),
 				finding: diagnostic,
 			} satisfies DispositionCandidate,
 		})),

@@ -7,6 +7,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { runAutofix } from "../../clients/pipeline.js";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	_getAgreementResolutionCountForTests,
 	establishToolAgreement,
 	NODE_LOCKFILE_MAX_BYTES,
@@ -37,6 +41,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		env = setupTestEnvironment("pi-lens-tool-agreement-");
 		resetDegradationLedger();
 		resolveToolCommandWithInstallFallback.mockReset();
@@ -44,7 +49,10 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		detectFileChangedAfterCommand.mockReset();
 		detectFileChangedAfterCommand.mockResolvedValue(1);
 	});
-	afterEach(() => env.cleanup());
+	afterEach(() => {
+		resetProjectTrust();
+		env.cleanup();
+	});
 
 	function deps() {
 		return {
@@ -82,6 +90,53 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		expect(detectFileChangedAfterCommand).toHaveBeenCalledOnce();
 		expect(getDegradationSummary()).toEqual([]);
 	});
+
+	it.each(["before resolution", "after the hold"])(
+		"declines stylelint autofix when trust is lost %s",
+		async (when) => {
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package.json"),
+				JSON.stringify({ devDependencies: { stylelint: "^16.0.0" } }),
+			);
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package-lock.json"),
+				JSON.stringify({
+					lockfileVersion: 3,
+					packages: { "": {}, "node_modules/stylelint": { version: "16.4.0" } },
+				}),
+			);
+			fs.writeFileSync(path.join(env.tmpDir, ".stylelintrc.json"), "{}\n");
+			const file = path.join(env.tmpDir, "style.css");
+			fs.writeFileSync(file, "a { color: red; }\n");
+			let acquired = false;
+			if (when === "before resolution") setProjectTrustState("untrusted");
+
+			await runAutofix(
+				file,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				deps(),
+				undefined,
+				{
+					acquire: async () => {
+						acquired = true;
+						setProjectTrustState("untrusted");
+					},
+					enter: async () => {},
+					release: () => {},
+				},
+			);
+
+			expect(acquired).toBe(when === "after the hold");
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ kind: "autofix-agreement-unavailable" }),
+				]),
+			);
+		},
+	);
 
 	it("establishes markdownlint agreement with markdownlint-cli2 before writing", async () => {
 		// Regression for TA-003: the pipeline tool id is markdownlint, but the
@@ -133,6 +188,49 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 			).includes(file),
 		).toBe(false);
 		expect(getDegradationSummary()).toEqual([]);
+	});
+
+	it("does not grant shared markdownlint agreement from config alone", () => {
+		// The shared decision also gates LSP actions from other tools.
+		fs.writeFileSync(path.join(env.tmpDir, ".markdownlint-cli2.jsonc"), "{}\n");
+
+		expect(establishToolAgreement("markdownlint", env.tmpDir).decision).toBe(
+			"decline",
+		);
+	});
+
+	it("does not use a managed markdownlint binary when PATH has no binary", async () => {
+		// A config must not let the managed resolver select a different version.
+		vi.stubEnv("PATH", env.tmpDir);
+		try {
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".markdownlint-cli2.jsonc"),
+				"{}\n",
+			);
+			const file = path.join(env.tmpDir, "README.md");
+			fs.writeFileSync(file, "# Title\n");
+			resolveToolCommandWithInstallFallback.mockResolvedValue(
+				"managed-markdownlint",
+			);
+
+			const result = await runAutofix(
+				file,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				deps(),
+			);
+
+			expect(result.fixedCount).toBe(0);
+			expect(detectFileChangedAfterCommand).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ kind: "autofix-agreement-unavailable" }),
+				]),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("hands oxlint autofix the project-relative target (#5556)", async () => {
@@ -326,6 +424,68 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 			subject: "project:rust-clippy",
 			reasonCode: "evidence-absent",
 		});
+	});
+
+	// #5838 r5 N1: a tool the file's `languages.<id>` policy chose needs no
+	// project config electing it, so a named rubocop or clang-format runs in a
+	// project without one. The end-to-end cases are in
+	// language-format-named.test.ts; these pin the checks a choice must not skip.
+	it("establishes a named tool with no project config, apart from the same tool unnamed", () => {
+		const namedFirst = path.join(env.tmpDir, "named-first");
+		const unnamedFirst = path.join(env.tmpDir, "unnamed-first");
+		fs.mkdirSync(namedFirst);
+		fs.mkdirSync(unnamedFirst);
+		// Both orders in one generation: the cache must answer each identity.
+		expect(
+			establishToolAgreement("rubocop", namedFirst, { named: true }),
+		).toEqual({ decision: "established" });
+		expect(establishToolAgreement("rubocop", namedFirst)).toMatchObject({
+			decision: "decline",
+			subject: "project:rubocop",
+		});
+		expect(establishToolAgreement("rubocop", unnamedFirst)).toMatchObject({
+			decision: "decline",
+		});
+		expect(
+			establishToolAgreement("rubocop", unnamedFirst, { named: true }),
+		).toEqual({ decision: "established" });
+	});
+
+	// The fixer needs the evidence to run: detekt passes its config file,
+	// clippy and dart fix the Cargo or pub package. Skipping the check moved
+	// the decline into the fixer, which records nothing.
+	it.each(["detekt", "rust-clippy", "dart-analyze"])(
+		"still declines a named %s that has no config or package",
+		(tool) => {
+			expect(
+				establishToolAgreement(tool, env.tmpDir, { named: true }),
+			).toMatchObject({ decision: "decline", subject: `project:${tool}` });
+		},
+	);
+
+	it("still declines a named tool on evidence that can contradict the choice", () => {
+		// Gradle owns ktlint: the project resolves its own ktlint version.
+		const gradle = path.join(env.tmpDir, "gradle");
+		fs.mkdirSync(gradle);
+		fs.writeFileSync(
+			path.join(gradle, "build.gradle.kts"),
+			'plugins { id("org.jlleitschuh.gradle.ktlint") version "14.2.0" }\n',
+		);
+		expect(
+			establishToolAgreement("ktlint", gradle, { named: true }),
+		).toMatchObject({ decision: "decline", subject: "kotlin:gradle-ktlint" });
+		// A Node tool runs only at the version the project's lockfile pins.
+		expect(
+			establishToolAgreement("biome", env.tmpDir, { named: true }),
+		).toMatchObject({
+			decision: "decline",
+			subject: "node:biome",
+			reasonCode: "evidence-absent",
+		});
+		// A writer with no registered evidence policy never runs.
+		expect(
+			establishToolAgreement("unregistered-tool", env.tmpDir, { named: true }),
+		).toMatchObject({ decision: "decline", subject: "tool:unregistered-tool" });
 	});
 
 	it("keeps every safe pipeline autofix tool in the conservative agreement registry", () => {

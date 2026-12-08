@@ -19,7 +19,7 @@ const scenario = JSON.parse(readFileSync(join(cwd, "scenario.json"), "utf8"));
 const probe = (entry) =>
 	appendFileSync(
 		process.env.PROBE_LOG,
-		`${JSON.stringify({ cwd, pid: process.pid, home: process.env.PI_LENS_HOME, tmp: process.env.TMPDIR, ...entry })}\n`,
+		`${JSON.stringify({ cwd, pid: process.pid, home: process.env.PI_LENS_HOME, data: process.env.PILENS_DATA_DIR, tmp: process.env.TMPDIR, ...entry })}\n`,
 	);
 
 if (args.includes("--build")) {
@@ -43,6 +43,13 @@ const outputFile = args
 	.find((arg) => arg.startsWith("--outputFile="))
 	.slice("--outputFile=".length);
 const files = args.filter((arg) => arg !== "run" && !arg.startsWith("--"));
+
+// A test that leaves a file in its TMPDIR (`leaksTmp`) and a test that is red
+// whenever TMPDIR is not empty (`needsEmptyTmp`): the two halves of a
+// scratch-dir assertion, split across the HEAD and base commits.
+const tmpLeftover = join(process.env.TMPDIR, "leftover");
+const tmpWasDirty = existsSync(tmpLeftover);
+if (scenario.leaksTmp) writeFileSync(tmpLeftover, "x");
 
 const counter = join(process.env.PI_LENS_HOME, "run-count");
 const run =
@@ -98,7 +105,9 @@ if (scenario.signalParent && process.env.FAKE_SIGNAL_PARENT) {
 			status:
 				(test.status === "failed" &&
 					(!test.failOnRuns || test.failOnRuns.includes(run))) ||
-				(scenario.needsGitIndex && !gitIndexListsScenario())
+				(scenario.needsGitIndex && !gitIndexListsScenario()) ||
+				scenario.leaksTmp ||
+				(scenario.needsEmptyTmp && tmpWasDirty)
 					? "failed"
 					: "passed",
 		}));

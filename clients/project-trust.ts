@@ -169,7 +169,7 @@ export function assertInstallAllowed(context: string): boolean {
 	recordDegradation({
 		kind: "trust-refusal",
 		subject: context,
-		reason: projectTrustDenialReason() ?? "project trust denied",
+		reason: projectTrustDenialReason(),
 	});
 	if (!installRefusalWarnings.has(context)) {
 		if (installRefusalWarnings.size >= INSTALL_REFUSAL_WARNING_CAP) {

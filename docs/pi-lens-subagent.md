@@ -3,14 +3,16 @@
 Read first: the engineering principles (`docs/engineering-principles.md`; skip
 it when your harness's global instructions already carry the verbatim copy),
 then `AGENTS.md`, then this contract, then exactly one role contract from
-`docs/pi-lens-{fixer,reviewer,investigator,monitor,warden,retro}.md`. This file
+`docs/pi-lens-{fixer,reviewer,investigator,monitor,warden,retro}.md` (`## Core`
+first and later sections in full on demand for fixer and reviewer; the others
+in full). This file
 holds the pi-lens rules every role shares, for every runner and model. The
 principles apply throughout and are not restated; project files win on
 conflict.
 
 User-facing prose follows the live standard in `docs/prose-standard.md`.
 
-## Worktree and Git
+## Core
 
 Work only in the assigned worktree. Before editing, verify its absolute path,
 registered `git worktree list` entry, branch, and base. Preserve linked or
@@ -52,6 +54,27 @@ and tracking one reds `tests/config/gitignore-tracked-shadow.test.ts`. Read
 `git ls-files | grep -E 'PR_BODY|COMMIT_MSG'` prints nothing. Build output,
 `.probe-home/`, and scratch fixtures stay out of the diff.
 
+Every Vitest invocation on the maintainer host exports
+`PI_LENS_TEST_MAX_WORKERS=6` and the lane's `TMPDIR` ("Orchestrator lane
+mechanics"; scratch goes in a private subdirectory) and names its files. The full suite is CI's job. Run up
+to about 15 files with `npx vitest run <files>` in the foreground with an
+explicit timeout; run the governance batch through
+`npm run test:targeted -- <files>` (one of two machine-wide slots), also in
+the foreground.
+
+Never park a turn behind a background command. When a run cannot finish in the
+foreground, push with the targeted and governance suites green and say that
+the full suite was delegated to CI.
+
+Stop only the processes you started, by the PIDs you recorded: never `pkill`,
+or a `pgrep -f` match, on a name another lane also runs. One worker killed
+another lane's `lane:check` and one reviewer killed another lane's ast-grep
+that way (2026-11-02). Never unlink, replace or re-point the linked
+`node_modules` to get past a guard; report the refusal in the hand-back. The
+orchestrator owns private installs (2026-11-02, #5199).
+
+## Worktree and Git
+
 When updating a lane from the moving base, master is merged in, never rebased.
 Force-pushes are not a recovery path: use a normal push, and require
 explicit orchestrator authorization for
@@ -76,7 +99,7 @@ the brief gives.
   `/tmp`, which is tmpfs on the maintainer host (RAM plus swap), and
   `guard-bash.mjs` denies it (#3526). A worker that must cut its own worktree
   follows its harness note and still names the lane. Verify the checkout as
-  "Worktree and Git" says before the first edit.
+  "Core" says before the first edit.
 - **Paths.** Use absolute paths only: a relative path lands in whichever
   checkout the shell happens to sit in, and agent shells reset their working
   directory between calls. Never edit the main checkout: other lanes and the
@@ -132,7 +155,7 @@ the brief gives.
     merge.
   - `none`: edit and test in the worktree, leave every change uncommitted, and
     write `PR_BODY.md` and `COMMIT_MSG.txt` at the worktree root
-    ("Worktree and Git"). A reviewer is always `none` and read-only.
+    ("Core"). A reviewer is always `none` and read-only.
   GitHub comments and issue edits are separate: only a brief that grants them
   allows them. Before any `gh issue comment`, `gh pr comment` or thread reply
   over 12 lines, run `node scripts/check-prose.mjs --comment --body-file <f>`
@@ -164,14 +187,6 @@ the brief gives.
   claims.
 
 ## Tests and probes
-
-Every Vitest invocation on the maintainer host exports
-`PI_LENS_TEST_MAX_WORKERS=6` and the lane's `TMPDIR` ("Orchestrator lane
-mechanics"; scratch goes in a private subdirectory) and names its files. The full suite is CI's job. Run up
-to about 15 files with `npx vitest run <files>` in the foreground with an
-explicit timeout; run the governance batch through
-`npm run test:targeted -- <files>` (one of two machine-wide slots), also in
-the foreground.
 
 Before handback, run `npm run lane:check` (and `--body <file>` when
 applicable) and quote its JSON record and ORCHESTRATOR SUMMARY. Its verdict
@@ -225,10 +240,6 @@ temporary file and rename, and record I/O is best-effort: a warning is emitted
 once and the hook keeps its real build/test result. Quote this path when
 reporting targeted-test evidence instead of relying on prose.
 
-Never park a turn behind a background command. When a run cannot finish in the
-foreground, push with the targeted and governance suites green and say that
-the full suite was delegated to CI.
-
 Pin `PI_LENS_HOME` and `PILENS_DATA_DIR` to `<worktree>/.probe-home` for
 probes, smoke scripts, and `npm install`/`npm ci` (`docs/invariants/paths-os.md`
 "Paths, data, and operating systems"); a test that inspects the install record also pins
@@ -238,13 +249,6 @@ before moving on; the plegma daemon's cgroup holds every worker's children
 (the 2026-09-19 OOM). Never run a full in-place Stryker run in a shared or
 long-lived worktree (#3180); reproduce with `--dryRunOnly`, never under a kill
 timeout.
-
-Stop only the processes you started, by the PIDs you recorded: never `pkill`,
-or a `pgrep -f` match, on a name another lane also runs. One worker killed
-another lane's `lane:check` and one reviewer killed another lane's ast-grep
-that way (2026-11-02). Never unlink, replace or re-point the linked
-`node_modules` to get past a guard; report the refusal in the hand-back. The
-orchestrator owns private installs (2026-11-02, #5199).
 
 A test that copies scripts into a temp root resolves their imports from that
 root upward. Under a `TMPDIR` inside the worktree it finds the worktree's

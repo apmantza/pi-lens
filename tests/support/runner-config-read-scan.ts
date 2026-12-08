@@ -13,9 +13,9 @@
  *
  * | form                                                                   | verdict  |
  * |------------------------------------------------------------------------|----------|
- * | `import type ...`, `import { type X }`                                 | admitted |
+ * | `import type ...`, `import { type X }` (the `type` token, not text)   | admitted |
  * | fs module (`fs`, `node:fs`, `fs/promises`, `node:fs/promises`), any    | member   |
- * |   clause shape, `export ... from`, `require()`, `import()`             |          |
+ * |   clause shape, `export ... from`, `import()`                          |          |
  * | `node:module`                                                          | member   |
  * | bare specifier other than `node:path`, `path`, `node:crypto`           | member   |
  * | `import x = require(...)` (no `source` field)                          | member   |
@@ -24,13 +24,15 @@
  * | `clients/<module>` listed in ADMITTED_CLIENT_MODULES as `"*"`          | admitted |
  * | `clients/<module>` listed with names: each imported name (an alias     | per name |
  * |   does not change it) must be listed; default / namespace / `export *` | member   |
- * |   / `require()` / `import()` of it                                     |          |
+ * |   / `import()` of it                                                   |          |
  * | `clients/<module>` not listed, or a module outside `clients/`          | member   |
- * | `require(x)` / `import(x)` with a non-literal or template argument     | member   |
- * | the identifier `require` used other than as a call callee              | member   |
- * | `process` used other than as `process.<cwd|platform|env|pid|execPath>` | member   |
- * |   (an alias, `process[...]`, `process.getBuiltinModule`, destructuring)|          |
- * | `globalThis`, any identifier spelled `getBuiltinModule`                | member   |
+ * | `import(x)` with a non-literal or template argument                    | member   |
+ * | any reach `hostReach` (runner-skip-gate-scan.ts) reports: a free name  | member   |
+ * |   (`require`, `module`, `eval`, `Function`, `globalThis`), a `process` |          |
+ * |   or `Object` member off its list, `import.meta` other than `.url`     |          |
+ *
+ * Specifiers and imported names are compared by their decoded value
+ * (`stringValue`, `decodedName`), so `"./ut\x69ls.js"` is `./utils.js`.
  *
  * It cannot see a config read made by a helper module the runner imports from
  * `clients/dispatch/` or by a listed `"*"` module: that transitive reach is the
@@ -38,6 +40,12 @@
  */
 import * as path from "node:path";
 import { Lang, parse } from "@ast-grep/napi";
+import {
+	decodedName,
+	hasTypeModifier,
+	hostReach,
+	stringValue,
+} from "./runner-skip-gate-scan.js";
 
 type SgNode = ReturnType<ReturnType<typeof parse>["root"]>;
 
@@ -50,13 +58,6 @@ const FS_MODULES = new Set([
 const MODULE_MODULES = new Set(["module", "node:module"]);
 const ADMITTED_BARE = new Set(["node:path", "path", "node:crypto"]);
 const RUNNERS_DIR = "clients/dispatch/runners";
-const PROCESS_PROPERTIES = new Set([
-	"cwd",
-	"platform",
-	"env",
-	"pid",
-	"execPath",
-]);
 
 const PURE_PATH_HELPERS = [
 	"pathsEqual",
@@ -176,9 +177,6 @@ const ADMITTED_CLIENT_MODULES: Readonly<
 	"warm-attach": "*",
 };
 
-const stripQuotes = (text: string): string =>
-	text.replace(/^["'`]|["'`]$/g, "");
-
 type Imported = { names: string[]; whole: boolean };
 
 /** Why `specifier`, imported as `imported`, makes the module a member; undefined when admitted. */
@@ -236,8 +234,10 @@ function importedNames(node: SgNode): Imported {
 	for (const spec of node.findAll({
 		rule: { any: [{ kind: "import_specifier" }, { kind: "export_specifier" }] },
 	})) {
-		if (/^type\s/.test(spec.text())) continue;
-		names.push(spec.field("name")?.text() ?? spec.text());
+		if (hasTypeModifier(spec)) continue;
+		const name = decodedName(spec.field("name"));
+		if (name === undefined) whole = true;
+		else names.push(name);
 	}
 	return { names, whole };
 }
@@ -248,22 +248,23 @@ function importedNames(node: SgNode): Imported {
  * resolves its relative specifiers.
  */
 export function configReadReasons(source: string, file = "x.ts"): string[] {
-	const reasons = new Set<string>();
 	const root = parse(Lang.TypeScript, source).root();
+	// Free names, `Object`/`process` members, `import.meta`: the skip-gate
+	// scan's judge, so a loader reached through the host (`require`,
+	// `module.require`, `eval`, `process.getBuiltinModule`) is a member.
+	const reasons = hostReach(root);
 	for (const node of root.findAll({
 		rule: {
 			any: [
 				{ kind: "import_statement" },
 				{ kind: "export_statement" },
 				{ kind: "call_expression" },
-				{ kind: "identifier", regex: "^(?:process|require|globalThis)$" },
-				{ regex: "^getBuiltinModule$" },
 			],
 		},
 	})) {
 		const kind = node.kind();
 		if (kind === "import_statement" || kind === "export_statement") {
-			if (/^(?:import|export)\s+type\b/.test(node.text())) continue;
+			if (hasTypeModifier(node)) continue;
 			const sourceNode = node.field("source");
 			if (!sourceNode) {
 				if (kind === "import_statement") {
@@ -271,48 +272,25 @@ export function configReadReasons(source: string, file = "x.ts"): string[] {
 				}
 				continue;
 			}
+			// An undecodable specifier reads as "", an unlisted module.
 			const reason = specifierReason(
-				stripQuotes(sourceNode.text()),
+				stringValue(sourceNode) ?? "",
 				importedNames(node),
 				file,
 			);
 			if (reason) reasons.add(`${kind}: ${reason}`);
-		} else if (kind === "call_expression") {
-			const name = node.field("function")?.text() ?? "";
-			if (/(?:^|\.)getBuiltinModule$/.test(name)) {
-				reasons.add("getBuiltinModule call");
-			} else if (name === "require" || name === "import") {
-				const arg = node.field("arguments")?.child(1);
-				if (!arg || arg.kind() !== "string") {
-					reasons.add(`${name}() with an unresolvable argument`);
-					continue;
-				}
-				const reason = specifierReason(
-					stripQuotes(arg.text()),
-					{ names: [], whole: true },
-					file,
-				);
-				if (reason) reasons.add(`${name}(): ${reason}`);
+		} else if (node.field("function")?.kind() === "import") {
+			const specifier = stringValue(node.field("arguments")?.child(1));
+			if (specifier === undefined) {
+				reasons.add("import() with an unresolvable argument");
+				continue;
 			}
-		} else if (kind === "identifier" && node.text() === "process") {
-			const parent = node.parent();
-			const property = parent?.field("property")?.text() ?? "";
-			const isMemberObject =
-				parent?.kind() === "member_expression" &&
-				parent.field("object")?.id() === node.id();
-			if (!isMemberObject || !PROCESS_PROPERTIES.has(property)) {
-				reasons.add("process reached other than by a listed property");
-			}
-		} else if (kind === "identifier" && node.text() === "require") {
-			const parent = node.parent();
-			const isCallee =
-				parent?.kind() === "call_expression" &&
-				parent.field("function")?.id() === node.id();
-			if (!isCallee) reasons.add("require used as a value");
-		} else if (node.text() === "globalThis") {
-			reasons.add("globalThis");
-		} else if (node.text() === "getBuiltinModule") {
-			reasons.add("getBuiltinModule named");
+			const reason = specifierReason(
+				specifier,
+				{ names: [], whole: true },
+				file,
+			);
+			if (reason) reasons.add(`import(): ${reason}`);
 		}
 	}
 	return [...reasons];

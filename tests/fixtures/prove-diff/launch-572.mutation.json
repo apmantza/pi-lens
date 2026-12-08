@@ -1,0 +1,90 @@
+{
+ "schemaVersion": "1.0",
+ "files": {
+  "clients/lsp/launch.js": {
+   "language": "javascript",
+   "mutants": [
+    {
+     "id": "0",
+     "mutatorName": "ArrayDeclaration",
+     "replacement": "[]",
+     "status": "Survived",
+     "testsCompleted": 1,
+     "duration": 1841,
+     "location": {
+      "end": {
+       "column": 44,
+       "line": 446
+      },
+      "start": {
+       "column": 27,
+       "line": 446
+      }
+     },
+     "original": "[jsPath, ...args]",
+     "tsLocation": {
+      "fileName": "clients/lsp/launch.ts",
+      "line": 572
+     }
+    }
+   ]
+  }
+ },
+ "testFiles": {
+  "": {
+   "tests": [
+    {
+     "id": "0",
+     "name": "All tests"
+    }
+   ]
+  }
+ },
+ "projectRoot": "/repo",
+ "piLensMutationDiff": {
+  "generatedAt": "2026-12-01T09:03:28.135Z",
+  "base": "HEAD~1",
+  "headSha": "0bc4d0eca87dce6182fcd8715226a60896819337",
+  "budgetMinutes": 6,
+  "maxFiles": 6,
+  "totalMaxFiles": 6,
+  "shardIndex": 0,
+  "shardCount": 1,
+  "maxRanges": 40,
+  "partial": null,
+  "measuredTotalMutants": 1,
+  "testSelection": {
+   "mode": "coverage",
+   "pool": 33,
+   "covering": 1,
+   "kept": 1,
+   "dropped": 0,
+   "overBudget": 0,
+   "estimatedSeconds": 3,
+   "own": 1,
+   "unknown": 0
+  },
+  "incremental": {
+   "state": "cold-no-cache"
+  },
+  "filesSelected": [
+   "clients/lsp/launch.ts"
+  ],
+  "zeroMutants": null,
+  "filesSkippedOverCap": [],
+  "filesUncovered": [],
+  "filesNoSourceMap": [],
+  "filesNoMutableLines": [],
+  "rangesTotal": 1,
+  "rangesEvaluated": 1,
+  "rangesSampled": false,
+  "testsRun": [
+   "tests/clients/lsp/launch.test.ts"
+  ],
+  "testsExcluded": [],
+  "counts": {
+   "Survived": 1
+  },
+  "score": "0.00"
+ }
+}

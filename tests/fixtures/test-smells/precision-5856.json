@@ -1,0 +1,134 @@
+{
+  "sample": [
+    [
+      "5889",
+      "29f08f0ece5c97b8f800ab38dfa7e5c162156cd5"
+    ],
+    [
+      "5887",
+      "62fa4b7598a7b2602f443efeea3744cd2aefd767"
+    ],
+    [
+      "5886",
+      "2632bec34ce5cf65693d0ca3dad531a32bbb0928"
+    ],
+    [
+      "5883",
+      "52ea1d2b2ef748b139a8033822359e56832602a2"
+    ],
+    [
+      "5882",
+      "e405bf9bb266c670d4ad3968f1f9bbd1103f2b88"
+    ],
+    [
+      "5881",
+      "e79f997f720d49bd71e4969ab46b3330b7f9ff3d"
+    ],
+    [
+      "5880",
+      "7ca1c3b9d3eb6c995fe918550e3903419820da20"
+    ],
+    [
+      "5879",
+      "cc9edd2ae32348ae988f6b12c60361ac257f6b0a"
+    ],
+    [
+      "5878",
+      "eed4b81f7e0e68c5c0f9b08bf647dc93e38e09ba"
+    ],
+    [
+      "5877",
+      "8d96962c44170942e127b4524e904ec55bcbbf8b"
+    ],
+    [
+      "5876",
+      "cdca087ad5220a4ffd6cc4a62818f966c2ff26a8"
+    ],
+    [
+      "5875",
+      "1ef598927ebe045b15005b4f2da479760974ef4b"
+    ],
+    [
+      "5874",
+      "38f47ffc05c2cbb1e63138f6e10c190d0d5dc671"
+    ],
+    [
+      "5872",
+      "1c890527998590d2857ca196e21715ada998b218"
+    ],
+    [
+      "5870",
+      "770c808d6bf03eba314cf10c3016a4e790814165"
+    ],
+    [
+      "5869",
+      "cc50c3867c897229cdc0cfa07aa24f76c69f9260"
+    ],
+    [
+      "5868",
+      "a49187512780ef4d1b9b22477ca75af24a956589"
+    ],
+    [
+      "5867",
+      "cea7e7cc2ac2dae2c710fe989b76ecdf1e5fb0ef"
+    ],
+    [
+      "5866",
+      "32a6bc7b702b2bae412f5cd31999357f551dfcdc"
+    ],
+    [
+      "5865",
+      "c3f637d3c665fc87ff595d77dbb3392bdef06825"
+    ]
+  ],
+  "totalFiles": 397,
+  "totalLines": 23642,
+  "hits": [
+    {
+      "pr": "5875",
+      "file": "tests/clients/runner-policy-selection-5830.test.ts",
+      "line": 331,
+      "rule": "test-smoke-only-assertion",
+      "text": "it(\"run()'s dispatch context still reports the unknown key to the user\", async () => {\n\t\tawait withProject(UNKNOWN_KEY, async (projectDir, _view) => {\n\t\t\tawait runnerSkip(\"trivy-config\", projectDir, UNKNOWN_KEY);\n\t\t\tconst reported = notices.filter((message) =>\n\t\t\t\tmessage.includes(\"bogusKey\"),\n\t\t\t);\n\t\t\texpect(reported.length).toBeGreaterThanOrEqual(1);\n\t\t});\n\t})",
+      "truePositive": false,
+      "reason": "The nonempty result is the intended existential assertion about a specific notice or starvation control, not a harness smoke assertion."
+    },
+    {
+      "pr": "5870",
+      "file": "tests/scripts/prove-diff.test.ts",
+      "line": 530,
+      "rule": "test-no-assertion",
+      "text": "test(\"compile_only\", \"renamed away\")",
+      "truePositive": false,
+      "reason": "The test() call builds fixture data inside an asserted production result; it is not a test declaration."
+    },
+    {
+      "pr": "5869",
+      "file": "tests/scripts/stryker-nightly.test.ts",
+      "line": 1002,
+      "rule": "test-smoke-only-assertion",
+      "text": "it(\"never evaluates some low-weight files under the round-2 hold rule (the control)\", () => {\n\t\t\tconst all = files(30 * 5);\n\t\t\tconst seen = new Set<string>();\n\t\t\tlet window: string[] = [];\n\t\t\tfor (let day = 0; day < 5; day++) {\n\t\t\t\twindow = [...window, ...all.slice(day * 30, day * 30 + 30)];\n\t\t\t\tif (holdRule(window, seen)) window = [];\n\t\t\t}\n\t\t\texpect(all.filter((file) => !seen.has(file)).length).toBeGreaterThan(0);\n\t\t})",
+      "truePositive": false,
+      "reason": "The nonempty result is the intended existential assertion about a specific notice or starvation control, not a harness smoke assertion."
+    },
+    {
+      "pr": "5868",
+      "file": "tests/scripts/stryker-nightly.test.ts",
+      "line": 1002,
+      "rule": "test-smoke-only-assertion",
+      "text": "it(\"never evaluates some low-weight files under the round-2 hold rule (the control)\", () => {\n\t\t\tconst all = files(30 * 5);\n\t\t\tconst seen = new Set<string>();\n\t\t\tlet window: string[] = [];\n\t\t\tfor (let day = 0; day < 5; day++) {\n\t\t\t\twindow = [...window, ...all.slice(day * 30, day * 30 + 30)];\n\t\t\t\tif (holdRule(window, seen)) window = [];\n\t\t\t}\n\t\t\texpect(all.filter((file) => !seen.has(file)).length).toBeGreaterThan(0);\n\t\t})",
+      "truePositive": false,
+      "reason": "The nonempty result is the intended existential assertion about a specific notice or starvation control, not a harness smoke assertion."
+    },
+    {
+      "pr": "5865",
+      "file": "tests/scripts/stryker-nightly.test.ts",
+      "line": 1002,
+      "rule": "test-smoke-only-assertion",
+      "text": "it(\"never evaluates some low-weight files under the round-2 hold rule (the control)\", () => {\n\t\t\tconst all = files(30 * 5);\n\t\t\tconst seen = new Set<string>();\n\t\t\tlet window: string[] = [];\n\t\t\tfor (let day = 0; day < 5; day++) {\n\t\t\t\twindow = [...window, ...all.slice(day * 30, day * 30 + 30)];\n\t\t\t\tif (holdRule(window, seen)) window = [];\n\t\t\t}\n\t\t\texpect(all.filter((file) => !seen.has(file)).length).toBeGreaterThan(0);\n\t\t})",
+      "truePositive": false,
+      "reason": "The nonempty result is the intended existential assertion about a specific notice or starvation control, not a harness smoke assertion."
+    }
+  ],
+  "judgement": "Fix-round author: actionable independent behavioural proof is the true-positive criterion; independent maintainer judgement remains pending."
+}

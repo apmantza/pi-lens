@@ -381,6 +381,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"getServerById reads only the built-in catalog, so the auxiliary fake the config lookup adds is answered there too; the restart then keeps it, and every server is still a real child process",
 	},
+	// 2026-12-02 (#5898): the import reader's fail-closed answer when the same
+	// addon does not load or its parse throws; same boundary, same seam.
+	"in-process-mock:clients/import-specifiers-napi-unavailable.test.ts::clients/deps/ast-grep-napi":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the native addon's load is the host boundary; its sync loader is the only seam to make it fail",
+		},
 	// 2026-11-07 (#5379): the language-server client is the boundary; the subject
 	// is the drift and heartbeat producers above it, read back through the real
 	// logger and performance report.
@@ -497,6 +505,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"launchLSP is the child-process boundary and records which command and arguments the production spawn chose; the trust gate beside it in the same module is the real one",
+		},
+	// 2026-12-06 (#5911 r2): the auxiliary outcome label of a dead client.
+	"in-process-mock:clients/lsp/service-tsserver-sync-confirm.test.ts::clients/latency-logger":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the lsp_aux_wait_outcome row is outside the getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the file sink, so a passed-through logLatency wrapper (vi.doMock, undone after the case) is the only reader of the auxiliary outcome label (#5911 r2)",
 		},
 	// 2026-10-23 (#4785 F4): the touch's verdict over the real wait, publish
 	// handler and clear; only the client factory, which spawns the server, is
@@ -948,6 +963,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real installer subprocesses prove PEP 668 strategy selection and binary resolution across executable package-manager boundaries",
 	},
+	"real-process-spawn:clients/installer/pip-venv-no-pip-5827.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5827: the venv rung must be judged by the real installer against an executable fake python whose venv has no pip — a spawn-free double cannot prove the venv is created, probed, removed and re-probed",
+	},
 	"real-process-spawn:clients/installer/posix-group-kill.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1019,6 +1039,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	// 2026-12-01 (#5835): the classic-TypeScript project reload.
+	"real-process-spawn:clients/lsp/created-module-project-refresh-5835.test.ts":
+		{
+			detector: "real-process-spawn",
+			reason:
+				"the order of the reload request against the next document send is read off the real stdio wire of the fake server; a client double would assume it",
+		},
 	"real-process-spawn:clients/lsp/did-save-notification.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1237,6 +1264,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the sibling snapshot writer must be a second real process: the stage sweep keys on its pid, and a second module instance here shares ours",
 	},
+	// #195 review: only a real named pipe shows the head read opens without
+	// blocking; node has no mkfifo, so the test starts one.
+	"real-process-spawn:clients/read-regular-file-head-fifo.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a FIFO with no writer is the defect; a mocked fs cannot show that the open does not block",
+	},
 	// 2026-10-20 (#4638): ruff's own config discovery and target-gated fixes are the
 	// behaviour under test, so the case runs the real binary and its outcome
 	// (fixed/changed) is the witness; it is serialized in the wall-clock lane.
@@ -1440,6 +1474,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
 	},
+	// 2026-12-01 (#5831): the file's MCP hosts were spawned through the harness;
+	// its exit-join case spawns one runner through safeSpawnAsync, whose row
+	// removal is chained on that child's real close.
+	"real-process-spawn:mcp/lsp-host-exit-5699.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5831: a spawned command's registry row is recorded off the tail and its removal is chained after that record on the child's real close; the worker's exit join must land that removal, which only a real child's close and start read drive",
+	},
 	// 2026-09-03: the published-manifest guard must run the real `npm pack`
 	// (prepack/postpack are npm lifecycle hooks); header on the file states why.
 	"real-process-spawn:packaging-pack-manifest.test.ts": {
@@ -1590,6 +1632,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the wrapper's advisory scope runs a real `git diff` in a throwaway fixture repo and reads argv/env; an in-process double proves neither boundary",
+	},
+	// #5860 item 1: the selector's CLI runs a real `git diff` over a fixture
+	// repo and reads its env overrides; argv, stdout and the exit code a brief
+	// generator acts on are the subject, and an in-process call proves none.
+	"real-process-spawn:scripts/brief-catalog.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the selector's CLI runs real `git diff` against a fixture repo and the brief generator acts on its stdout and exit code; an in-process call proves neither boundary",
 	},
 	// 2026-11-07 (#5351): the `--duplicates` and `--summary` CLIs run as real
 	// children; argv wiring and the exit code the release roll acts on are the
@@ -1844,6 +1894,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the probe executes on import and ends in process.exit, so only a real run shows whether the tracked matrix doc is rewritten; a source scan of the gate stayed green with the updateMatrix call removed",
 	},
+	// #5854: the CLI cuts real detached worktrees, builds and runs a real vitest in
+	// them; cleanup on success, red, tool failure, timeout and signal is the contract.
+	"real-process-spawn:scripts/prove-diff.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the real CLI, detached Git worktrees, a real build and vitest run, and process-group cleanup on exit, timeout and signal are the behavior under test; an in-process substitute cannot prove tree removal or child death",
+	},
 	"real-process-spawn:scripts/prune-agent-worktrees.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1939,14 +1996,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the defect is a temporal-dead-zone crash in the driver's own top-level execution order; the #3853 lock wait/refusal and the #3856 F3 stage dispositions (heartbeat/refusal behind a live holder, the budget-signal abort, the absent and partial coverage reports, the skipped/corrupt compiled source) are only observable by spawning the real script, and no source-text or in-process substitute reproduces them",
 	},
-	// 2026-10-07 (#4038 r5): run 37601788256's publish step crashed in the
-	// script's process-entry block, which only a real `node` process runs;
-	// the in-process `main()` tests never reached it.
-	"real-process-spawn:scripts/stryker-nightly.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the defect lived in the CLI entry block (`import.meta.url === argv[1]`), which only a real node process executes",
-	},
 	// 2026-09-06 (#2586 review F1): proves the actual delimiter
 	// supply-host-provided-deps.mjs prints in its own stdout bytes; an
 	// in-process double would just re-assert the test author's assumption.
@@ -1954,6 +2003,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"observes the script's real stdout bytes (newline- vs. space-delimited); no in-process double is faithful",
+	},
+	// #5856: each case runs the real check CLI (node + git + ast-grep
+	// children) over a throwaway git repo, so the rule YAML, the merge-base
+	// diff and the added-line filter all run for real; a stub cannot stand
+	// in for git diff output.
+	"real-process-spawn:scripts/test-smells-check.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"each case runs the real check CLI (node + git + ast-grep children) over a throwaway repo, so the rule YAML, the merge-base diff and the added-line filter all run for real",
 	},
 	// 2026-09-08 (#2628): the warm's install-log home resolution is the
 	// subject — a child whose env is fully pinned decides where the record
@@ -2107,6 +2165,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the transport double hands back a client that stands in for a running language server; which ids start, and whether an untrusted project may, is decided by the real acquisition",
 	},
+	// 2026-12-05 (#5895 r6): the same process-boundary client double
+	// (createLSPClient) two more cases drive, over the REAL
+	// `clientWaitForDiagnostics` push phase: the #707 sync-confirm race's
+	// loser-wait cancel and the R8 aux-grace race's grace-cut cancel.
+	"service-double:clients/lsp/service-tsserver-sync-confirm.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"a language-server client is a spawned process; the #707 sync-confirm race and the R8 aux-grace race are driven by what the client's wait resolves and when its sync commands answer, which the cases script while the push phase runs the real clientWaitForDiagnostics over a real state",
+		},
 	// 2026-10-23 (#4785 F4): see the in-process-mock entry for this file.
 	"service-double:clients/lsp/silent-clean-auxiliary.test.ts::LSPClientInfo": {
 		detector: "service-double",
@@ -2152,6 +2220,19 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the restart's spawn-gate window is between real server processes: one server's shutdown, the cache clock, and a restart that ends after the bounded tool_call hook returns expose no awaitable, so vi.waitFor joins them",
 	},
+	// 2026-12-01 (#5835): the classic-TypeScript project reload.
+	"ungoverned-wait-for:clients/lsp/created-module-classic-ts-live.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the real tsserver publication has no client event a test can await; the wait ends on the stored diagnostic, under the serialized lane",
+	},
+	// 2026-12-01 (#5835): the classic-TypeScript project reload.
+	"ungoverned-wait-for:clients/lsp/created-module-project-refresh-5835.test.ts":
+		{
+			detector: "ungoverned-wait-for",
+			reason:
+				"the refresh row is written when a real child answers; the wait ends on the row, under the serialized lane",
+		},
 	// 2026-11-22 (#5733 F1): a descendant in a language server's group is no
 	// child of the test, and only its pid file and /proc show its life.
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {

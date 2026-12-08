@@ -198,6 +198,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/config/strictness-ratchet.test.ts",
 	"tests/config/hook-await-bounds.test.ts",
 	"tests/config/dmts-export-drift.test.ts",
+	// #4907: walks clients/tools/mcp + index.ts for every spelling of `extname`,
+	// so a raw extension lookup added without a fold or a reasoned row reds.
+	"tests/config/extension-case-fold-sweep.test.ts",
 	"tests/config/vi-mock-export-sweep.test.ts",
 	"tests/config/vi-domock-undo.test.ts",
 	"tests/config/degradation-kind-coverage.test.ts",

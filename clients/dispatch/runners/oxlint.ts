@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { findLocalBinUpwards, localBinPath } from "../../package-manager.js";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
+import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
 import { truncatedByOutputCap } from "../../spawn-output-cap.js";
 import {
 	getJstsLintPolicyForCwd,
@@ -26,6 +26,7 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
+	PolicySkipReason,
 } from "../types.js";
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
@@ -105,11 +106,33 @@ async function resolveVitePlusCommand(
 	return resolveToolCommandWithInstallFallback(cwd, "vp");
 }
 
+// The lint policy asks at the package the file lives in, never at a config
+// anchor that only moved the spawn (#5541). `run()` and `policySkip` (the one
+// predicate `effective_config` asks, #5830) both end here.
+function oxlintPolicySkip(
+	packageDir: string,
+	selected: readonly string[] | undefined,
+): PolicySkipReason | undefined {
+	return getJstsLintPolicyForCwd(
+		packageDir,
+		selected,
+	).preferredRunners.includes("oxlint")
+		? undefined
+		: "not-preferred";
+}
+
 const oxlintRunner: RunnerDefinition = {
 	id: "oxlint",
 	appliesTo: ["jsts"],
 	priority: PRIORITY.LINT_SECONDARY,
 	skipTestFiles: false,
+	policySkip(ctx) {
+		const resolution = resolveToolCwd("runner", "oxlint", ctx.filePath, ctx);
+		return oxlintPolicySkip(
+			resolution.packageDir ?? resolution.cwd,
+			ctx.configuredLint?.tools,
+		);
+	},
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		// `cwd` is where the child starts (the config's directory, #5541); the
@@ -118,10 +141,8 @@ const oxlintRunner: RunnerDefinition = {
 		const resolution = resolveRunnerCwdWithReason(ctx, "oxlint");
 		const cwd = resolution.cwd;
 		const packageDir = resolution.packageDir ?? cwd;
-		const policy = getJstsLintPolicyForCwd(packageDir);
-		if (!policy.preferredRunners.includes("oxlint")) {
-			return skipped("not-preferred");
-		}
+		const policySkip = oxlintPolicySkip(packageDir, ctx.configuredLint?.tools);
+		if (policySkip) return skipped(policySkip);
 
 		let cmd: string | null = null;
 		let args: string[];

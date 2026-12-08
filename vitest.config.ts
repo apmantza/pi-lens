@@ -635,6 +635,10 @@ export const wallClockBudgetInclude = [
 	// #2557 review round 3: a real 30s deadline margin is the subject of an abort-vs-deadline precedence assertion (flake-shape admission).
 	"tests/clients/hook-await-fold-bounds.test.ts",
 	"tests/clients/installer/pip-pep668.test.ts",
+	// #5827: the real installer against executable fake python/pipx boundaries
+	// proves the venv rung's create, probe, remove and re-probe (flake-shape
+	// admission); one child per case, no wall-clock assertion.
+	"tests/clients/installer/pip-venv-no-pip-5827.test.ts",
 	"tests/clients/installer/posix-group-kill.test.ts",
 	"tests/clients/installer/verify-binary-semantics.test.ts",
 	// #3538/#3539: real children stand for the pids the reaper judges and
@@ -660,6 +664,11 @@ export const wallClockBudgetInclude = [
 	// first is SIGKILLed), each through a real initialize handshake, then a
 	// first-diagnostics wait on the replacement — the #1022/#2332 shape.
 	"tests/clients/lsp/crash-respawn-debounce-wire.test.ts",
+	// #5835: the live rows over a real classic TypeScript server (opt-in,
+	// PI_LENS_INTEGRATION=1) and their fake-server twin; each case waits on a
+	// real child's handshake and diagnostics rounds.
+	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
+	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
 	// #3405: its last describe spawns two real fake-server children through
 	// `spawnFakeLspServer` and waits on a real initialize handshake before
 	// asserting which notifications reached the server — the same #1022/#2332
@@ -795,6 +804,9 @@ export const wallClockBudgetInclude = [
 	// backtracking against a long non-matching path; the test measures the real
 	// synchronous matcher cost and belongs in the quiet serialized phase.
 	"tests/clients/read-guard-glob-nonbacktracking.test.ts",
+	// #195 review: one real `mkfifo` proves the head read never blocks on a
+	// named pipe (flake-shape admission).
+	"tests/clients/read-regular-file-head-fifo.test.ts",
 	// #4638: the fix passes are measured through the real ruff binary (flake-shape admission).
 	"tests/clients/ruff-target-version-real.test.ts",
 	// #4780 R3 review: the reload-timer case asserts a negative (a cancelled timer
@@ -971,6 +983,10 @@ export const wallClockBudgetInclude = [
 	// #3684: the wrapper's advisory scope is a real `git diff` against a real
 	// fixture repo, spawned through the real CLI (flake-shape admission).
 	"tests/scripts/astgrep-self-scan.test.ts",
+	// #5860: the brief-catalog selector's CLI runs real `git diff` against a
+	// fixture repo; argv, stdout and exit code are the boundary under test
+	// (flake-shape admission).
+	"tests/scripts/brief-catalog.test.ts",
 	// #5351: the `--duplicates` and `--summary` CLIs run as real children; argv
 	// wiring and the exit code the release roll acts on are the boundary under
 	// test (flake-shape admission).
@@ -1100,6 +1116,9 @@ export const wallClockBudgetInclude = [
 	// #5348: the probe's --write-matrix gate is observed by running the real
 	// script and reading the doc it leaves (flake-shape admission).
 	"tests/scripts/probe-matrix-write-gate.test.ts",
+	// #5854: prove-diff cuts real detached worktrees and runs a real build and
+	// vitest in them (flake-shape admission).
+	"tests/scripts/prove-diff.test.ts",
 	"tests/scripts/prune-agent-worktrees.test.ts",
 	"tests/scripts/red-on-base.test.ts",
 	// #2619 review F1: the release-QA hermeticity canary spawns a REAL child
@@ -1136,13 +1155,14 @@ export const wallClockBudgetInclude = [
 	// exists in its real top-level execution order; a real child process
 	// against a throwaway git fixture is the only thing that reproduces it.
 	"tests/scripts/stryker-diff.test.ts",
-	// #4005: the nightly report's window resolution asks real git for ancestry
-	// and commit dates in a throwaway repo (flake-shape admission; no wall-clock
-	// budget assertion).
-	"tests/scripts/stryker-nightly.test.ts",
 	// #2586 review F1: proves the ACTUAL stdout bytes supply-host-provided-deps.mjs
 	// prints (real child process, flake-shape admission).
 	"tests/scripts/supply-host-provided-deps.test.ts",
+	// #5856: each case commits a planted test file to a throwaway git repo and
+	// runs the real check CLI (node + ast-grep children), so the rule YAML,
+	// the merge-base diff and the added-line filter all run for real (flake
+	// shape admission).
+	"tests/scripts/test-smells-check.test.ts",
 	// #5311: the CLI's advisory exit code is the CI step's own contract, so one
 	// witness spawns the committed script and reads the process status; runCli's
 	// return value cannot show what the step sees (flake-shape admission).

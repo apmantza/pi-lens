@@ -14,9 +14,16 @@ import {
 import { detectFileRole } from "./file-role.js";
 import { displayedMessage } from "./finding-identity.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import {
+	createGenerationMap,
+	type GenerationHandle,
+} from "./generation-guard.js";
 import { logLatency } from "./latency-logger.js";
 import { formatCacheAgeLabel } from "./finding-delivery-gate.js";
-import { recordDegradationOnce } from "./degradation-ledger.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "./degradation-ledger.js";
 import { inlineBlockerSourceOf } from "./inline-blocker-fields.js";
 import { normalizeMapKey } from "./path-utils.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
@@ -766,6 +773,124 @@ export function forgetCascadePendingNeighbor(
 	pendingNeighbors.delete(key);
 }
 
+// #5804: the sources that reached a verdict on each file's last write. A
+// note lives until that file's next write is recorded. Bounded like the
+// record: an evicted note reads as "no answer", which keeps the file's errors.
+const answeredWrites = new BoundedFifoMap<string, readonly string[]>(
+	MAX_PENDING_NEIGHBORS,
+);
+
+// #5834: the latest write of a file owns that file's verdict. Each write
+// bumps its file's stamp and holds a handle captured after the bump; an
+// analysis that finishes after a newer write, a session reset or an eviction
+// finds its handle stale and its verdict is dropped, with a ledger row. Both
+// drops fail closed: a kept note or blocker is re-checked by the next write.
+const latestWrites = createGenerationMap("cascade-latest-write", {
+	maxKeys: MAX_PENDING_NEIGHBORS,
+});
+
+/** The claim one write holds on its file's verdict, from {@link noteCascadeWrite}. */
+export interface CascadeWrite {
+	/**
+	 * Fences a verdict write of this write's analysis: it runs only while no
+	 * later write of the file, session reset or eviction has detached the
+	 * claim, and a drop is recorded once per subject (#1754).
+	 */
+	readonly handle: GenerationHandle;
+	/** Notes the sources that answered this write, unless its claim is stale. */
+	answer(sources: readonly string[]): void;
+	/**
+	 * #5834 r3: the claim for a re-read of the file's bytes, drawn where the
+	 * analysis re-tokens (#3506). It is fenced by writes after the re-read
+	 * only: a write before it is in the bytes the analysis read.
+	 */
+	reread(): CascadeWrite;
+}
+
+function claimLatestWrite(key: string): CascadeWrite {
+	const handle = latestWrites.capture(key);
+	return {
+		handle,
+		answer(sources) {
+			handle.guardedWrite("answer-note", () => {
+				answeredWrites.delete(key);
+				if (sources.length > 0) answeredWrites.set(key, [...sources]);
+			});
+		},
+		reread: () => claimLatestWrite(key),
+	};
+}
+
+/**
+ * #5804: note a write of `filePath` with the sources that reached a verdict
+ * on it (`PipelineResult.verdictSourceIds`: the verdict runners, and the
+ * auxiliary servers that answered inside them, #5812 r5, less any source
+ * that withheld a blocker outside the edited lines, #5812 r6). A
+ * `tool_result` write notes none where it records its turn-state range
+ * (#5812 F2), so a write that
+ * never dispatches, or a crash, timeout, abort or superseded run, leaves the
+ * file unanswered; the run that publishes a verdict notes its runners. The
+ * agent_settled drain (deferred format and autofix) notes none for each file
+ * it rewrites (#5812 r5). A server-initiated workspace edit, the turn-end
+ * warnings fix and a co-process bridge write still do not. Consumed by
+ * {@link settleCascadePendingAfterWrite}.
+ *
+ * #5834: the returned claim belongs to this write alone. A later write of the
+ * file, a session reset or an eviction detaches it, so an older analysis that
+ * finishes late cannot restore an answer, or retire a blocker, for bytes it
+ * never read.
+ */
+export function noteCascadeWrite(
+	filePath: string,
+	verdictSourceIds: readonly string[],
+): CascadeWrite {
+	const key = normalizeMapKey(filePath);
+	latestWrites.bump(key);
+	answeredWrites.delete(key);
+	if (verdictSourceIds.length > 0)
+		answeredWrites.set(key, [...verdictSourceIds]);
+	return claimLatestWrite(key);
+}
+
+/**
+ * The sources a primary server's clean answer speaks for: the dispatch
+ * runner tags the primary language server's findings `lsp`, and an auxiliary
+ * keeps its own tool id (#5804, `forgetCascadePendingNeighbor`).
+ */
+export const PRIMARY_SERVER_SOURCES: readonly string[] = ["lsp"];
+
+/**
+ * #5804: turn end, for a file pi wrote this turn. The write's own dispatch
+ * reports what is left of the errors its verdict sources raise, so the record
+ * forgets those rows, by the per-row rule of
+ * {@link forgetCascadePendingNeighbor} (#5812 F1: an `lsp` answer says nothing
+ * about an `opengrep` row). Returns true when the primary server answered
+ * and no row is left. Otherwise the file is not known clean: the record keeps
+ * the rest and its observation moves to `at`, so the freshness gate reads
+ * pi's own unconfirmed rewrite as a claim the record carries, not as an edit
+ * outside pi.
+ */
+export function settleCascadePendingAfterWrite(
+	filePath: string,
+	at: number,
+): boolean {
+	const key = normalizeMapKey(filePath);
+	const covered = answeredWrites.get(key) ?? [];
+	forgetCascadePendingNeighbor(filePath, undefined, covered);
+	const entry = pendingNeighbors.get(key);
+	if (!entry)
+		return PRIMARY_SERVER_SOURCES.every((source) => covered.includes(source));
+	entry.checkedAt = Math.max(entry.checkedAt, at);
+	// One count per file key, the carry record the inline blockers use.
+	incrementDegradationCount({
+		kind: "blocker-carried-unobserved",
+		subject: key,
+		reason:
+			"a neighbour's pending cascade errors stay pending: no source that raised them reached a verdict on its write (#5804)",
+	});
+	return false;
+}
+
 /** The record, oldest-written first. */
 export function listCascadePendingNeighbors(): ReadonlyArray<{
 	filePath: string;
@@ -794,4 +919,6 @@ export function getCascadePendingNeighborCount(): number {
 /** Session reset (`resetDispatchBaselines` in clients/dispatch/integration.ts). */
 export function resetCascadePendingNeighbors(): void {
 	pendingNeighbors.clear();
+	answeredWrites.clear();
+	latestWrites.clear();
 }

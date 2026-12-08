@@ -7,7 +7,7 @@ import { rotateMessageEndAttribution } from "./message-end-attribution.js";
 import type { CacheManager } from "./cache-manager.js";
 import { createDeadline, yieldIfOverBudget } from "./cooperative-budget.js";
 import { bounded, withBudget } from "./deadline-utils.js";
-import { nonNegativeIntEnv } from "./env-utils.js";
+import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
 import type { DeadCodeResult } from "./dead-code-client.js";
 import { deadCodeIssueCount } from "./dead-code-client.js";
 import { logDeadCodeScan } from "./dead-code-logger.js";
@@ -65,6 +65,7 @@ import { resetManagedToolRefreshSession } from "./installer/managed-tool-refresh
 import { resetResolvedPathCache } from "./installer/index.js";
 import { _resetPackageManagerCache } from "./package-manager.js";
 import { clearFormatterCache } from "./formatters.js";
+import { resetLanguagePolicyCache } from "./language-policy-for-file.js";
 import { isAtOrAboveHomeDir, realpathOrResolve } from "./path-utils.js";
 import { isPrintMode } from "./print-mode.js";
 import {
@@ -1158,9 +1159,12 @@ export function scheduleManagedToolRefresh(
 	dbg: SessionStartDeps["dbg"],
 	rulePack: boolean,
 ): void {
-	const delayMs = nonNegativeIntEnv(
-		"PI_LENS_TOOL_REFRESH_DELAY_MS",
-		MANAGED_TOOL_REFRESH_DELAY_MS,
+	const delayMs = Math.min(
+		nonNegativeIntEnv(
+			"PI_LENS_TOOL_REFRESH_DELAY_MS",
+			MANAGED_TOOL_REFRESH_DELAY_MS,
+		),
+		MAX_TIMER_DELAY_MS,
 	);
 	const timer = setTimeout(
 		() => {
@@ -2303,6 +2307,10 @@ export function resetSessionScopedState(
 	// clearing the latches alone would leave the stale verdict standing in the
 	// one directory the user is working in.
 	clearFormatterCache();
+	// #195: the resolved `languages` policy map has the same contract as the
+	// formatter cache: pi's own config writes clear it mid-session, and a
+	// config edited outside pi is read from the next session.
+	resetLanguagePolicyCache();
 	// #1535: same #1266 pattern, one caller earlier — the `gh auth token` latch
 	// zizmor's spawn reads is process-lived storage whose durability contract is
 	// per SESSION, not per process. Without this, a user who runs `gh auth
@@ -2633,7 +2641,11 @@ export async function handleSessionStart(
 		!processGlobals.__piLensWarmupScheduled
 	) {
 		processGlobals.__piLensWarmupScheduled = true;
-		const warmupDelayMs = nonNegativeIntEnv("PI_LENS_WARMUP_DELAY_MS", 2000);
+		// Capped at the timer ceiling: Node arms a longer delay as 1 ms (#4907).
+		const warmupDelayMs = Math.min(
+			nonNegativeIntEnv("PI_LENS_WARMUP_DELAY_MS", 2000),
+			MAX_TIMER_DELAY_MS,
+		);
 		const warmupCwd = deps.ctxCwd ?? process.cwd();
 		const warmupDbg = deps.dbg;
 		// #1154: `.unref()` the warmup timer so — even for a warmup that IS
@@ -2766,7 +2778,12 @@ export async function handleSessionStart(
 					const wordIndexStartedAt = Date.now();
 					const wordIndexResult = await buildOrRefreshWordIndex({
 						runtime: deps.runtime,
-						sessionGeneration: deps.runtime.sessionGeneration,
+						// #5911: the arming session's generation, never the one current
+						// at fire: a session started inside the delay supersedes this
+						// warmup, so its index must not replace the new session's. The
+						// LSP pre-warm below keeps the current one on purpose: it warms
+						// a process-wide server for the next session (#947, #1197).
+						sessionGeneration: sessionGenerationAtStart,
 						analysisRoot: languageRoot,
 						snapshotRoot: warmupSnapshotRoot,
 						dbg: warmupDbg,

@@ -89,6 +89,15 @@ import {
 	DISABLED_BY_CONFIG_SKIP_REASON,
 	disabledRunnerIdsFor,
 } from "./disabled-runners.js";
+import {
+	configuredLintFor,
+	continuesPastSuccess,
+	endsLintFallback,
+	endsLintFallbackWhenDeferred,
+	isUnconfiguredLinter,
+	NOT_CONFIGURED_FOR_LANGUAGE_SKIP_REASON,
+	orderLintFallback,
+} from "./language-lint.js";
 import { getToolProfile } from "./tool-profile.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
@@ -103,6 +112,7 @@ import {
 	noPrimaryCheckerReason,
 	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
+	spanOverlapsModifiedRanges,
 	TOOL_UNUSABLE_SKIP_REASONS,
 	unchecked,
 } from "./types.js";
@@ -123,7 +133,9 @@ import type {
 import {
 	DELTA_UNUSED_PROMOTION_NOTE,
 	formatDiagnostics,
+	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./utils/format-utils.js";
+import { isCrossFileBlocker } from "../inline-blocker-fields.js";
 import { registerRunnerId } from "./known-runner-ids.js";
 import {
 	combinePrimaryUnavailableCauses,
@@ -319,6 +331,9 @@ export function createDispatchContext(
 		normalizedProjectRoot,
 	);
 	const disabledRunnerIds = disabledRunnerIdsFor(policyConfig);
+	// Same resolution again: the file's `languages.<id>.lint` policy (#195)
+	// follows the edited file's config owner like the denial list does.
+	const configuredLint = configuredLintFor(policyConfig, absoluteFilePath);
 
 	return {
 		filePath: normalizedFilePath,
@@ -340,6 +355,7 @@ export function createDispatchContext(
 		ruleThreshold: (ruleId) =>
 			ruleThresholdFromResolution(policyConfig, ruleId),
 		...(disabledRunnerIds !== undefined && { disabledRunnerIds }),
+		...(configuredLint !== undefined && { configuredLint }),
 		blockingOnly,
 		modifiedRanges,
 		writeIndex,
@@ -603,22 +619,82 @@ function isUnusedValueDiagnostic(d: Diagnostic): boolean {
 	);
 }
 
-function promoteDeltaUnusedToBlockers(diagnostics: Diagnostic[]): Diagnostic[] {
+/**
+ * Which warnings `--lens-warnings-as-errors` (`warningsAsErrors.enabled`)
+ * raises: a `warning`-severity finding in the advisory tier. Info and hint
+ * findings stay advisory, and a `silent` or `fixed` one is no advisory at all.
+ * A runner fault is a warning too (`faultResult`), but the seam below never
+ * raises a fault, so a broken tool never blocks. The pre-edit capture seeds
+ * the same warnings (`capturePreEditLinterFindings`).
+ */
+export function isPromotableWarning(d: Diagnostic): boolean {
+	return d.severity === "warning" && d.semantic === "warning";
+}
+
+/**
+ * The lines on which this dispatch raises a new warning to a blocker under
+ * `--lens-warnings-as-errors`, or undefined when the write named no lines. A
+ * write that names no lines (an opaque bash write, an observed replay) leaves
+ * which lines the agent wrote unknown, and an unknown range claims none
+ * (AGENTS.md shape 65): spreading it to the whole file would block on
+ * warnings the agent never wrote. A `write` names the whole file, so every
+ * warning in a file it wrote is in scope.
+ */
+function editedLineWarningScope(
+	ctx: DispatchContext,
+): ((d: Diagnostic) => boolean) | undefined {
+	const ranges = ctx.modifiedRanges;
+	if (!ranges || ranges.length === 0) return undefined;
+	const root = ctx.projectRoot ?? ctx.cwd;
+	// A finding that cites another file numbers that file's lines, which this
+	// write's ranges do not describe.
+	return (d) =>
+		d.line !== undefined &&
+		!isCrossFileBlocker(d, ctx.filePath, root) &&
+		spanOverlapsModifiedRanges(d.line, d.line, ranges);
+}
+
+/**
+ * The one promotion seam: it raises a finding the agent's edit introduced to
+ * `blocking` and stamps why (`promotionNote`), so the STOP block, the
+ * inline-blocker record, the commit gate and the widget's `isBlocking` all
+ * read one verdict. `unused` raises a new unused value (#3218), which only the
+ * delta does; `warnings` raises a warning it admits, which only
+ * `--lens-warnings-as-errors` supplies. It never lowers a verdict, and the
+ * widget's disposition and staleness checks still outrank what it raised.
+ */
+function promoteDeltaFindingsToBlockers(
+	diagnostics: Diagnostic[],
+	scope: {
+		unused: boolean;
+		warnings?: ((d: Diagnostic) => boolean) | undefined;
+	},
+): Diagnostic[] {
 	return diagnostics.map((d) => {
 		// #4130: a runner fault is never a finding about the code, so it never
 		// becomes a blocker, whatever its message says (`faultResult`).
 		if (d.runnerFault === true) return d;
-		if (!isUnusedValueDiagnostic(d)) return d;
 		if (d.semantic === "blocking" || d.severity === "error") return d;
-		return {
-			...d,
-			severity: "error",
-			semantic: "blocking",
-			promotionNote: DELTA_UNUSED_PROMOTION_NOTE,
-			fixSuggestion:
-				d.fixSuggestion ??
-				"Remove the unused declaration or rename with '_' prefix if intentionally unused.",
-		};
+		if (scope.unused && isUnusedValueDiagnostic(d)) {
+			return {
+				...d,
+				severity: "error",
+				semantic: "blocking",
+				promotionNote: DELTA_UNUSED_PROMOTION_NOTE,
+				fixSuggestion:
+					d.fixSuggestion ??
+					"Remove the unused declaration or rename with '_' prefix if intentionally unused.",
+			};
+		}
+		if (scope.warnings && isPromotableWarning(d) && scope.warnings(d)) {
+			return {
+				...d,
+				severity: "error",
+				semantic: "blocking",
+				promotionNote: WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+			};
+		}
+		return d;
 	});
 }
 
@@ -660,6 +736,8 @@ export interface RunnerLatency {
 	claimSource?: RunnerClaimSource;
 	unconfirmedServerIds?: readonly string[];
 	deferredServerIds?: readonly string[];
+	/** #5812 r5: the runner's own `answeredServerIds`. */
+	answeredServerIds?: readonly string[];
 	/** #4403: the runner's own `primaryUnavailableCause`. */
 	primaryUnavailableCause?: PrimaryUnavailableCause;
 	/** #4403: the runner's own `disabledPrimaryServerIds`. */
@@ -1187,6 +1265,42 @@ export function runnerDispatchContext(
  * Groups themselves are run in parallel by dispatchForFile, so this
  * function must NOT mutate shared state.
  */
+/**
+ * Record a config-decided skip (`dispatch.disabledRunners`,
+ * `selection.<key>.linters`): a zero-duration `skipped` latency row with its
+ * stated reason, in the group's result and the latency log.
+ */
+function recordConfigSkip(
+	latencies: RunnerLatency[],
+	ctx: DispatchContext,
+	runnerId: string,
+	runnerStart: number,
+	skipReason:
+		| typeof DISABLED_BY_CONFIG_SKIP_REASON
+		| typeof NOT_CONFIGURED_FOR_LANGUAGE_SKIP_REASON,
+): void {
+	latencies.push({
+		runnerId,
+		startTime: runnerStart,
+		endTime: Date.now(),
+		durationMs: 0,
+		status: "skipped",
+		diagnosticCount: 0,
+		semantic: "none",
+		skipReason,
+	});
+	logLatency({
+		type: "runner",
+		filePath: ctx.filePath,
+		runnerId,
+		durationMs: 0,
+		status: "skipped",
+		diagnosticCount: 0,
+		semantic: "none",
+		metadata: { skipReason },
+	});
+}
+
 async function runGroup(
 	ctx: DispatchContext,
 	group: RunnerGroup,
@@ -1302,27 +1416,28 @@ async function runGroup(
 		// neither a failure nor a runner that reached no verdict: a fallback
 		// group moves on to its next member as for any other skip.
 		if (ctx.disabledRunnerIds?.has(runnerId)) {
-			const runnerEnd = Date.now();
-			latencies.push({
+			recordConfigSkip(
+				latencies,
+				ctx,
 				runnerId,
-				startTime: runnerStart,
-				endTime: runnerEnd,
-				durationMs: 0,
-				status: "skipped",
-				diagnosticCount: 0,
-				semantic: "none",
-				skipReason: DISABLED_BY_CONFIG_SKIP_REASON,
-			});
-			logLatency({
-				type: "runner",
-				filePath: ctx.filePath,
+				runnerStart,
+				DISABLED_BY_CONFIG_SKIP_REASON,
+			);
+			continue;
+		}
+
+		// `languages.<id>.lint` (#195): the operator chose other linters for this
+		// language. Same shape as the denial above (before `when`/`run`, a stated
+		// reason, a fallback group moves on); only selectable linters are
+		// governed, so non-lint runners never reach this skip.
+		if (isUnconfiguredLinter(ctx.configuredLint, runnerId)) {
+			recordConfigSkip(
+				latencies,
+				ctx,
 				runnerId,
-				durationMs: 0,
-				status: "skipped",
-				diagnosticCount: 0,
-				semantic: "none",
-				metadata: { skipReason: DISABLED_BY_CONFIG_SKIP_REASON },
-			});
+				runnerStart,
+				NOT_CONFIGURED_FOR_LANGUAGE_SKIP_REASON,
+			);
 			continue;
 		}
 
@@ -1453,6 +1568,11 @@ async function runGroup(
 					...(coalesced && { coalesced: true }),
 				},
 			});
+			if (
+				group.mode === "fallback" &&
+				endsLintFallbackWhenDeferred(ctx.configuredLint, runner.id)
+			)
+				break;
 			continue;
 		}
 
@@ -1529,6 +1649,9 @@ async function runGroup(
 			}),
 			...(result.deferredServerIds !== undefined && {
 				deferredServerIds: result.deferredServerIds,
+			}),
+			...(result.answeredServerIds !== undefined && {
+				answeredServerIds: result.answeredServerIds,
 			}),
 			...(result.primaryUnavailableCause !== undefined && {
 				primaryUnavailableCause: result.primaryUnavailableCause,
@@ -1617,8 +1740,17 @@ async function runGroup(
 			hadBlocker = true;
 		}
 
-		// mode:"fallback" — stop at first successful runner
-		if (group.mode === "fallback" && result.status === "succeeded") {
+		// mode:"fallback" — stop at first successful runner. Not for a listed
+		// linter under `lint.mode: "all"`: the operator listed every linter that
+		// should run, and the unlisted ones already skipped above. Under
+		// `lint.mode: "fallback"` a listed linter that answered with findings
+		// also ends the group: it was available (#195).
+		if (
+			group.mode === "fallback" &&
+			((result.status === "succeeded" &&
+				!continuesPastSuccess(ctx.configuredLint, runnerId)) ||
+				endsLintFallback(ctx.configuredLint, runnerId, result))
+		) {
 			break;
 		}
 	}
@@ -1696,6 +1828,9 @@ export async function dispatchForFile(
 	const _overallStart = Date.now();
 	const generated = skipGeneratedFile(ctx);
 	if (generated) return generated;
+	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
+	// in one sequential group, in the listed order. A no-op otherwise.
+	groups = orderLintFallback(groups, ctx.configuredLint);
 	if (ctx.analysisRootMode === "adopted") {
 		// #4242 phase A (per-file linters): an adopted root runs ONLY the explicit
 		// admission list. LSP delegates execution trust to the client registry;
@@ -1933,6 +2068,22 @@ export async function dispatchForFile(
 	// baseline remains the unfiltered `dedupedDiagnostics`, so editing a
 	// project's policy/suppressions never resets or corrupts the user-authored
 	// delta baseline — the filtering is re-derived on read for both sides.
+	// `--lens-warnings-as-errors` (`warningsAsErrors.enabled`, user level).
+	const warningsAsErrorsOn = ctx.pi.getFlag("lens-warnings-as-errors") === true;
+	const warningsAsErrors = warningsAsErrorsOn
+		? editedLineWarningScope(ctx)
+		: undefined;
+	// #5910 review (AU5ww): the warnings this dispatch may promote below, so
+	// the output filter reads a mark made from their STOP row. One the delta
+	// calls new is promoted on the edited lines, and one it holds back on any
+	// line (`heldBackPromoted`).
+	const seenBefore = warningsAsErrorsOn
+		? new Set(previousBaseline?.map((d) => findingKey(d)))
+		: undefined;
+	const mayPromote = (d: Diagnostic): boolean =>
+		seenBefore !== undefined &&
+		isPromotableWarning(d) &&
+		(seenBefore.has(findingKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
 		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
 		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
@@ -1945,16 +2096,28 @@ export async function dispatchForFile(
 		// the agent already marked. The block shows blockers only, so only a
 		// blocker takes those spellings; any other finding keeps its own
 		// identity, or a tool-less weak mark would hide it at any line (#5711
-		// review r1 F1).
+		// review r1 F1). A warning this dispatch may promote takes them too,
+		// matched as a blocker is: only by the strict anchor of its own line.
 		const { disposed: disposition } = applyFindingPolicyByOwner(overlap, {
 			cwd: rulePolicyRoot,
 			filePath: ctx.filePath,
 			content: fileContent,
 			policyMap: undefined,
-			identities: (d) =>
-				d.semantic === "blocking"
-					? inlineBlockerIdentities(d)
-					: [{ tool: d.tool, ...(d.rule !== undefined && { rule: d.rule }) }],
+			identities: (d) => {
+				if (d.semantic === "blocking") return inlineBlockerIdentities(d);
+				const own = {
+					tool: d.tool,
+					...(d.rule !== undefined && { rule: d.rule }),
+				};
+				if (!mayPromote(d)) return [own];
+				return [
+					own,
+					...inlineBlockerIdentities(d).map((identity) => ({
+						...identity,
+						asBlocker: true as const,
+					})),
+				];
+			},
 		});
 		return applyRulePolicy(disposition, rulePolicy, {
 			root: rulePolicyRoot,
@@ -1981,6 +2144,7 @@ export async function dispatchForFile(
 	// them, and the record clears only when they and the delta's blockers are
 	// both gone.
 	let heldBackBlockers: Diagnostic[] = [];
+	let heldBackPromoted: Diagnostic[] = [];
 	if (ctx.deltaMode && previousBaseline) {
 		// Silencing a rule is not fixing it. The stored baseline is deliberately
 		// unfiltered (below), so compare against a fully-filtered view of it
@@ -2007,21 +2171,44 @@ export async function dispatchForFile(
 		// #4484 r2: an unused value is a blocker only while the delta calls it
 		// new. Held back as already seen, it is still observed, promoted as it
 		// was when it was recorded, so the record keeps it pending. #5416: so is
-		// a class member the merge below raised.
-		stillObserved.push(
-			...promoteDeltaUnusedToBlockers(
-				visibleDiagnostics.flatMap((d) =>
-					!isNew.has(d) &&
-					d.semantic !== "blocking" &&
-					(isUnusedValueDiagnostic(d) || blocksAsClassMember(d))
-						? [d]
-						: [],
-				),
-			).map(withClassSeverity),
-		);
-		visibleDiagnostics = promoteDeltaUnusedToBlockers(filtered.new);
+		// a class member the merge below raised. #5812 r7: apart from
+		// `stillObserved`, whose source withheld a blocker it still reports.
+		// Under `--lens-warnings-as-errors` a warning held back as already seen
+		// is promoted on any line, whatever lines this write named: it keeps a
+		// blocker pending only where the write that introduced it recorded one
+		// (`carryRecordedBlockers`).
+		const heldBackWarnings = warningsAsErrorsOn;
+		heldBackPromoted = promoteDeltaFindingsToBlockers(
+			visibleDiagnostics.flatMap((d) =>
+				!isNew.has(d) &&
+				d.semantic !== "blocking" &&
+				(isUnusedValueDiagnostic(d) ||
+					blocksAsClassMember(d) ||
+					(heldBackWarnings && isPromotableWarning(d)))
+					? [d]
+					: [],
+			),
+			{ unused: true, ...(heldBackWarnings && { warnings: () => true }) },
+		).map(withClassSeverity);
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(filtered.new, {
+			unused: true,
+			warnings: warningsAsErrors,
+		});
 		resolvedCount = filtered.fixed.length;
+	} else if (warningsAsErrors) {
+		// No delta this dispatch (the file's first this session, or `--no-delta`):
+		// every finding reads as new, so the edited lines alone decide. A new
+		// unused value is raised only by the delta, as before.
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(visibleDiagnostics, {
+			unused: false,
+			warnings: warningsAsErrors,
+		});
 	}
+
+	let warningsPromoted = 0;
+	for (const d of visibleDiagnostics)
+		if (d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE)
+			warningsPromoted++;
 
 	// #4483: a blocking linter finding the file held before its first edit
 	// this session (the seed `tool_call` captured) is pre-existing: not a
@@ -2054,6 +2241,14 @@ export async function dispatchForFile(
 				[...answeredRunnerIds].filter((id) => !inconclusiveRunnerIds.has(id)),
 			),
 			ctx.modifiedRanges,
+			// G3 (PR #5909 verify): a seeded warning this dispatch left advisory,
+			// or held back, is still reported, so its entry stays.
+			[
+				...visibleDiagnostics.flatMap((d) =>
+					isPromotableWarning(d) ? [d] : [],
+				),
+				...heldBackPromoted,
+			],
 		);
 		if (classified.preExisting.length > 0) {
 			const held = new Set(classified.preExisting);
@@ -2234,6 +2429,9 @@ export async function dispatchForFile(
 			// #4484 r2: findings that only keep a recorded blocker pending, and
 			// the sources whose silence is no evidence.
 			stillObserved: stillObserved.length,
+			heldBackPromoted: heldBackPromoted.length,
+			// The warnings `--lens-warnings-as-errors` raised to blockers here.
+			warningsPromoted,
 			inconclusiveRunners: inconclusiveRunnerIds.size,
 			inconclusiveServers: inconclusiveServerIds.size,
 		},
@@ -2253,6 +2451,7 @@ export async function dispatchForFile(
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
 		...(preExisting.length > 0 && { preExisting }),
 		...(stillObserved.length > 0 && { stillObserved }),
+		...(heldBackPromoted.length > 0 && { heldBackPromoted }),
 		...(editScopedRunnerIds.some((id) => !voidedCovers.has(id)) && {
 			editScopedRunnerIds: editScopedRunnerIds.flatMap((id) =>
 				voidedCovers.has(id) ? [] : [id],

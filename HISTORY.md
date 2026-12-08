@@ -107,6 +107,17 @@ on 2026-11-08 (40 `internal-seam`, 2 `process-boundary`, 4
 went and the reproducing command stayed. The double kept a `context` list as
 returned while pi rebuilt the system head, and every test passed (#4631).
 
+## 2026-12-02 — a freshness stamp newer than its value (shape 6)
+
+Shape 6 gained its stamp screen from #5880, the second stamp miss on one seam
+in a session. Round 2 (F5) stamped the ignore matcher's config chain without
+its `.git` boundary. Round 4 (Greptile, reproduced by the state table) found the
+build read the loader's cached discovery, up to one cadence old, but stamped
+the chain from a walk taken after the read: a `.pi-lens.json` created above the
+discovery's tracked directories in that gap was stamped as seen, never read,
+and the matcher missed its lines for the session. The fix stamps the chain the
+discovery walk stat'd.
+
 ## 2026-11-13 — ignore-glob path spelling (shape 94)
 
 Shape 94 entered the catalog from the #5556 audit. Incident: #5544 found that

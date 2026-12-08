@@ -31,6 +31,33 @@ export declare function withoutDeclaredFamilies(
 	text?: string,
 	families?: readonly string[],
 ): string;
+export interface TlaCoverageVerdict {
+	glob: string;
+	matched: string[];
+	kind:
+		| "unmodelled"
+		| "malformed"
+		| "unknown-family"
+		| "satisfied"
+		| "anchored-unfired"
+		| "hub-unmet"
+		| "gate-unmet";
+	families: string[];
+	/** The advisory strings the lint prints for this row; absent for none. */
+	advisories?: string[];
+	/** The anchor hook names of an anchored row (`anchored-unfired`). */
+	anchors?: string[];
+	/** The family names a row names that the map's `families` list does not. */
+	unknown?: string[];
+}
+
+export declare function classifyTlaCoverage(input: {
+	map: TlaCoverageMap;
+	changedFiles?: readonly string[];
+	changedAnchors?: readonly string[];
+	body?: string;
+}): TlaCoverageVerdict[];
+
 export declare function evaluateTlaCoverage(input: {
 	map: TlaCoverageMap;
 	changedFiles?: readonly string[];

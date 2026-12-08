@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import { registerBackgroundWriteDrain } from "./background-write-drains.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -426,13 +427,11 @@ export const PROJECT_SNAPSHOT_MAX_WARM_ROOTS = 8;
 const PROJECT_SNAPSHOT_IDLE_EVICT_MS_DEFAULT = 20 * 60_000;
 
 function projectSnapshotIdleEvictMs(): number {
-	const value = Number.parseInt(
-		process.env.PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS",
+		PROJECT_SNAPSHOT_IDLE_EVICT_MS_DEFAULT,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(value) && value > 0
-		? value
-		: PROJECT_SNAPSHOT_IDLE_EVICT_MS_DEFAULT;
 }
 
 function clearAuthoritativeSnapshotTimer(

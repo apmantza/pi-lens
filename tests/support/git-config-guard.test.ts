@@ -125,6 +125,20 @@ describe("Git contamination guard", () => {
 		);
 	});
 
+	// Recurrence prevented: #2251's baseline subtraction covers `core.bare` as
+	// well as the fixture identities (`current.bare && !baseline.bare`). Only the
+	// identities had a "present at suite start" case, so a guard that flagged a
+	// `bare = true` the checkout already carried stayed green and failed every
+	// suite of a worktree whose shared config was bare before the run.
+	it("does not flag core.bare=true that was already present at suite start (#2251)", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-git-guard-"));
+		scratch.push(dir);
+		const config = path.join(dir, "config");
+		fs.writeFileSync(config, "[core]\n\tbare = true\n");
+		const baseline = snapshotGitConfigState(config);
+		expect(() => assertCleanGitConfig(config, baseline)).not.toThrow();
+	});
+
 	it("resolves a linked worktree's config to the COMMON dir, not the per-worktree gitdir (F4)", () => {
 		const root = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-git-guard-wt-"),

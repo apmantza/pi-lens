@@ -1,0 +1,49 @@
+{
+	"_comment": "Raw lines from scripts/ci-diff-coverage.mjs run on the PR head of four merged PRs (#5857), one detached worktree per PR at its head commit, linked to the main checkout's node_modules and grammars, built with `node_modules/.bin/tsc --project tsconfig.mutation.json` and `npm run build:dist`, then `PI_LENS_TEST_MAX_WORKERS=4 PI_LENS_TEST_TIMEOUT_SCALE=3 taskset -c 0-3 /usr/bin/time -f 'wall %es user %Us' node scripts/ci-diff-coverage.mjs --base <base> --head HEAD` (2026-12-01; four cores to approximate an ubuntu-latest runner, on a faster host than one). tests/config/diff-coverage-workflow.test.ts pins the script's budget over the slowest row. The CI run of the PR that adds the job is the hosted-runner number.",
+	"runs": [
+		{
+			"pr": 5821,
+			"base": "e4893eca836af57a0b8efa0af1204adf9fd9bab2",
+			"head": "1589a21f201e11437cfd3935cf6047a89fb1e7b2",
+			"vitestLine": "[diff-coverage] vitest ran 29 file(s) in 14.4s",
+			"wallLine": "wall 14.75s user 38.02s",
+			"vitestSeconds": 14.4,
+			"wallSeconds": 14.75,
+			"selectedFiles": 29,
+			"addedLinesLine": "57 of 57 executable added lines ran under the selected tests (100.0%)."
+		},
+		{
+			"pr": 5820,
+			"base": "688c1371c3e091ec16ea72064a7de77392b21fb4",
+			"head": "7bd2785cdc1d081edcf2ceb2d2fa2335f2f0b60e",
+			"vitestLine": "[diff-coverage] vitest ran 30 file(s) in 45.1s",
+			"wallLine": "wall 45.36s user 49.08s",
+			"vitestSeconds": 45.1,
+			"wallSeconds": 45.36,
+			"selectedFiles": 30,
+			"addedLinesLine": "33 of 40 executable added lines ran under the selected tests (82.5%)."
+		},
+		{
+			"pr": 5848,
+			"base": "7673826e9dee69dc55a61ba09f6d5239474d57ac",
+			"head": "b2b64d6703d09cb2affb78a391f96bf816c83dd1",
+			"vitestLine": "[diff-coverage] vitest ran 30 file(s) in 88.1s",
+			"wallLine": "wall 88.33s user 114.89s",
+			"vitestSeconds": 88.1,
+			"wallSeconds": 88.33,
+			"selectedFiles": 30,
+			"addedLinesLine": "58 of 58 executable added lines ran under the selected tests (100.0%)."
+		},
+		{
+			"pr": 5815,
+			"base": "071ecb247105812a04f423e5e51d54fcd2d2303a",
+			"head": "29af975a80f3c03c11e4cc807df9133926296521",
+			"vitestLine": "[diff-coverage] vitest ran 64 file(s) in 272.4s",
+			"wallLine": "wall 272.60s user 146.82s",
+			"vitestSeconds": 272.4,
+			"wallSeconds": 272.6,
+			"selectedFiles": 64,
+			"addedLinesLine": "216 of 220 executable added lines ran under the selected tests (98.2%)."
+		}
+	]
+}

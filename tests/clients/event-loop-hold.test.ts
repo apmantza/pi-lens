@@ -254,6 +254,67 @@ describe("event-loop hold (#2507)", () => {
 		expect(_eventLoopKeepAliveForTests().armed).toBe(false);
 	});
 
+	// Recurrence: #4907 round 3 (Greptile tP5U). The max age is the full-scan
+	// wall clock plus 60 s, so with the wall clock clamped to the timer ceiling
+	// the keep-alive's delay still summed past it. Node armed it as 1 ms: the
+	// timer fired every millisecond, found the young hold, and re-armed.
+	it("arms the keep-alive once at the ceiling when the full-scan clock is thirty days", () => {
+		// Greptile PRRT_kwDORt8rec7AEU79 (#5895 round 5): this case used to wait
+		// on a real 30 ms timer in the |default| lane with no flake-shape
+		// admission. The same 30 ms of evidence comes from the fake clock: the
+		// #4907 defect re-armed every millisecond, so 30 ms of clock time must
+		// leave the armed list at exactly the ceiling delay.
+		const saved = process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS;
+		process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS = "2592000000";
+		vi.useFakeTimers();
+		const fakeSetTimeout = globalThis.setTimeout;
+		const armed: number[] = [];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			armed.push(Number(ms));
+			return fakeSetTimeout(handler, ms);
+		}) as unknown as typeof setTimeout);
+		try {
+			const release = acquireEventLoopHold("lens_diagnostics");
+			vi.advanceTimersByTime(30);
+			expect(armed).toEqual([2_147_483_647]);
+			expect(_eventLoopHoldCountForTests()).toBe(1);
+			release();
+		} finally {
+			// Restore the spy while the fake clock is still installed, so the
+			// mock's saved original is the fake it was created on (the round-4
+			// order-dependence shape); the file's own afterEach then uninstalls
+			// the clock.
+			spy.mockRestore();
+			vi.useRealTimers();
+			if (saved === undefined)
+				delete process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS;
+			else process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS = saved;
+		}
+	});
+
+	// The cap is on the armed delay only. Capping the max age itself would
+	// release a hold at the ceiling, 60 s before its own deadline.
+	it("keeps a hold past the ceiling until its own deadline", () => {
+		const saved = process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS;
+		process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS = "2592000000";
+		try {
+			vi.useFakeTimers();
+			acquireEventLoopHold("lens_diagnostics");
+			vi.advanceTimersByTime(2_147_483_647 + 30_000);
+			expect(_eventLoopHoldCountForTests()).toBe(1);
+			expect(_eventLoopKeepAliveForTests().armed).toBe(true);
+			vi.advanceTimersByTime(30_001);
+			expect(_eventLoopHoldCountForTests()).toBe(0);
+		} finally {
+			if (saved === undefined)
+				delete process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS;
+			else process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS = saved;
+		}
+	});
+
 	it("derives its bound from the longest legitimate operation's own ceiling", () => {
 		// Not a second tunable literal: the full-scan wall clock plus the shared
 		// safety margin, the same derivation the workspace-sweep hold's max-age

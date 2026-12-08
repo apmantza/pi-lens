@@ -1,8 +1,8 @@
 {
 	"pi": {
-		"budget": 20767,
+		"budget": 20701,
 		"descriptionTotal": 3783,
-		"schemaTotal": 15096,
+		"schemaTotal": 15036,
 		"tools": {
 			"ast_grep_outline": {
 				"description": 357,
@@ -30,7 +30,7 @@
 			},
 			"lsp_navigation": {
 				"description": 307,
-				"schema": 2205
+				"schema": 2145
 			},
 			"module_report": {
 				"description": 505,
@@ -59,9 +59,9 @@
 		}
 	},
 	"mcp": {
-		"budget": 20908,
+		"budget": 20842,
 		"descriptionTotal": 3878,
-		"schemaTotal": 15129,
+		"schemaTotal": 15069,
 		"tools": {
 			"pilens_analyze": {
 				"description": 98,
@@ -93,7 +93,7 @@
 			},
 			"pilens_lsp_navigation": {
 				"description": 257,
-				"schema": 2294
+				"schema": 2234
 			},
 			"pilens_module_report": {
 				"description": 554,

@@ -2,6 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
@@ -36,6 +40,7 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 	let filePath: string;
 
 	beforeEach(() => {
+		setProjectTrustState("trusted");
 		env = setupTestEnvironment("pi-lens-ktlint-agreement-");
 		resetDegradationLedger();
 		resolveToolCommandWithInstallFallback.mockClear();
@@ -48,7 +53,10 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 		fs.writeFileSync(filePath, "fun main() { println(1) }\n");
 	});
 
-	afterEach(() => env.cleanup());
+	afterEach(() => {
+		resetProjectTrust();
+		env.cleanup();
+	});
 
 	it.each([
 		["line comment", '// id("org.jlleitschuh.gradle.ktlint")\n'],

@@ -6,7 +6,6 @@ import { setupTestEnvironment } from "../../test-utils.js";
 
 const safeSpawnAsync = vi.fn();
 const ensureTool = vi.fn();
-const getLinterPolicyForCwd = vi.fn();
 
 vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -23,13 +22,6 @@ vi.mock("../../../../clients/installer/index.js", async (importOriginal) => ({
 		>()
 	).TOOLS,
 	ensureTool,
-}));
-
-vi.mock("../../../../clients/tool-policy.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../../../clients/tool-policy.js")
-	>()),
-	getLinterPolicyForCwd,
 }));
 
 // Availability is a mutable flag behind ONE hoisted mock rather than a
@@ -63,14 +55,6 @@ describe("terragrunt runner", () => {
 		toolState.available = true;
 		safeSpawnAsync.mockReset();
 		ensureTool.mockReset();
-		getLinterPolicyForCwd.mockReset();
-		getLinterPolicyForCwd.mockReturnValue({
-			runnerNames: ["terragrunt"],
-			preferredRunners: ["terragrunt"],
-			defaultRunner: "terragrunt",
-			defaultWhenUnconfigured: true,
-			gate: "smart-default",
-		});
 	});
 
 	it("runs terragrunt hcl validate from the edited file directory", async () => {
@@ -477,33 +461,6 @@ describe("terragrunt runner", () => {
 		}
 	});
 
-	it("proceeds when no linter policy applies", async () => {
-		const env = setupTestEnvironment("pi-lens-terragrunt-runner-");
-		try {
-			const filePath = path.join(env.tmpDir, "terragrunt.hcl");
-			fs.writeFileSync(filePath, "locals {}\n");
-
-			getLinterPolicyForCwd.mockReturnValue(null);
-			safeSpawnAsync.mockResolvedValue({
-				error: null,
-				status: 0,
-				stdout: JSON.stringify({ invalid_files: [] }),
-				stderr: "",
-			});
-
-			const runner = (
-				await import("../../../../clients/dispatch/runners/terragrunt.js")
-			).default;
-
-			const result = await runner.run(createCtx(filePath, env.tmpDir) as never);
-
-			expect(result.status).toBe("succeeded");
-			expect(safeSpawnAsync).toHaveBeenCalled();
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	it("still parses stdout when the spawn reports an error", async () => {
 		const env = setupTestEnvironment("pi-lens-terragrunt-runner-");
 		try {
@@ -642,32 +599,6 @@ describe("terragrunt runner", () => {
 				expect.arrayContaining(["hcl", "validate"]),
 				expect.anything(),
 			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("skips when policy prefers a different runner", async () => {
-		const env = setupTestEnvironment("pi-lens-terragrunt-runner-");
-		try {
-			const filePath = path.join(env.tmpDir, "terragrunt.hcl");
-			fs.writeFileSync(filePath, "locals {}\n");
-
-			getLinterPolicyForCwd.mockReturnValue({
-				runnerNames: ["terragrunt"],
-				preferredRunners: [],
-				defaultWhenUnconfigured: false,
-				gate: "config-first",
-			});
-
-			const runner = (
-				await import("../../../../clients/dispatch/runners/terragrunt.js")
-			).default;
-
-			const result = await runner.run(createCtx(filePath, env.tmpDir) as never);
-
-			expect(result.status).toBe("skipped");
-			expect(safeSpawnAsync).not.toHaveBeenCalled();
 		} finally {
 			env.cleanup();
 		}

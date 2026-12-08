@@ -62,9 +62,37 @@ const FIXED = "# Title\n\ntext\n";
 let cwd: string;
 let filePath: string;
 
+function dropNodeDeclaration(): void {
+	fs.unlinkSync(path.join(cwd, "package.json"));
+	fs.unlinkSync(path.join(cwd, "package-lock.json"));
+}
+
+function autofix(file = filePath, base = cwd, acquire?: () => void) {
+	return runAutofix(
+		file,
+		base,
+		() => false,
+		() => {},
+		{
+			biomeClient: {} as never,
+			ruffClient: {} as never,
+			fixedThisTurn: new Set<string>(),
+		},
+		undefined,
+		acquire
+			? {
+					acquire: async () => acquire(),
+					enter: async () => {},
+					release: () => {},
+				}
+			: undefined,
+	);
+}
+
 beforeEach(() => {
 	setProjectTrustState("trusted");
 	cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5119-md-"));
+	fs.mkdirSync(path.join(cwd, ".git"));
 	fs.writeFileSync(
 		path.join(cwd, ".markdownlint-cli2.jsonc"),
 		'{ "fix": true }\n',
@@ -115,22 +143,319 @@ describe.skipIf(!hasCli2)(
 		});
 
 		it("autofix stage still fixes the same file", async () => {
-			const result = await runAutofix(
-				filePath,
-				cwd,
-				() => false,
-				() => {},
-				{
-					biomeClient: {} as never,
-					ruffClient: {} as never,
-					fixedThisTurn: new Set<string>(),
-				},
-			);
+			const result = await autofix();
 
 			expect(
 				result.autofixTools.some((t) => t.startsWith("markdownlint:")),
 			).toBe(true);
 			expect(fs.readFileSync(filePath, "utf-8")).toBe(FIXED);
+		});
+
+		it("autofix does not fix a sibling named by config globs", async () => {
+			// The mutation hold covers the target, not config globs.
+			dropNodeDeclaration();
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["*.md"] }),
+			);
+			const sibling = path.join(cwd, "sibling.md");
+			fs.writeFileSync(sibling, SOURCE);
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(FIXED);
+			expect(fs.readFileSync(sibling, "utf-8")).toBe(SOURCE);
+		});
+
+		it("autofix preserves the project ignore list", async () => {
+			dropNodeDeclaration();
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ ignores: ["doc.md"] }),
+			);
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+			const other = path.join(cwd, "other.md");
+			fs.writeFileSync(other, SOURCE);
+			await autofix(other);
+			expect(fs.readFileSync(other, "utf-8")).toBe(FIXED);
+		});
+
+		it("autofix honors gitignore settings", async () => {
+			dropNodeDeclaration();
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ gitignore: true }),
+			);
+			fs.writeFileSync(path.join(cwd, ".gitignore"), "doc.md\n");
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+			const other = path.join(cwd, "other.md");
+			fs.writeFileSync(other, SOURCE);
+			await autofix(other);
+			expect(fs.readFileSync(other, "utf-8")).toBe(FIXED);
+		});
+
+		it("autofix with a Node lockfile preserves negative config globs", async () => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["!doc.md"] }),
+			);
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("autofix preserves negative config globs", async () => {
+			dropNodeDeclaration();
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["!doc.md"] }),
+			);
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("autofix does not treat the target name as a glob", async () => {
+			dropNodeDeclaration();
+			const target = path.join(cwd, "[R]EADME.md");
+			const sibling = path.join(cwd, "README.md");
+			fs.writeFileSync(target, SOURCE);
+			fs.writeFileSync(sibling, SOURCE);
+
+			await autofix(target);
+
+			expect(fs.readFileSync(sibling, "utf-8")).toBe(SOURCE);
+		});
+
+		it("preserves negative globs from a YAML config", async () => {
+			dropNodeDeclaration();
+			fs.unlinkSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.yaml"),
+				"globs:\n  - '!doc.md'\n",
+			);
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("rechecks config globs after the file hold", async () => {
+			dropNodeDeclaration();
+			let acquired = false;
+
+			await autofix(filePath, cwd, () => {
+				acquired = true;
+				fs.writeFileSync(
+					path.join(cwd, ".markdownlint-cli2.jsonc"),
+					JSON.stringify({ globs: ["!doc.md"] }),
+				);
+			});
+
+			expect(acquired).toBe(true);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not use a dynamic CLI2 options file for PATH autofix", async () => {
+			dropNodeDeclaration();
+			fs.unlinkSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.cjs"),
+				"module.exports = {};\n",
+			);
+
+			await autofix();
+
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not load a project config without trust, with a trusted control (AFCMK)", async () => {
+			dropNodeDeclaration();
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+			// Control: the same fixture under trusted state reaches config
+			// execution, so the unknown-trust run's marker-absent assertion
+			// proves the trust gate, not an unreachable fallback.
+			setProjectTrustState("trusted");
+			await autofix();
+			expect(fs.existsSync(marker)).toBe(true);
+
+			fs.rmSync(marker, { force: true });
+			setProjectTrustState("unknown");
+			await autofix();
+
+			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		it("does not load project config on the lockfile route without trust", async () => {
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+			setProjectTrustState("untrusted");
+
+			await autofix();
+
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("rechecks trust after the file hold on the lockfile route", async () => {
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+
+			let acquired = false;
+			await autofix(filePath, cwd, () => {
+				acquired = true;
+				fs.rmSync(marker, { force: true });
+				setProjectTrustState("untrusted");
+			});
+
+			expect(acquired).toBe(true);
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not load the host config during the PATH probe", async () => {
+			dropNodeDeclaration();
+			const host = path.join(cwd, "probe-host");
+			fs.mkdirSync(host);
+			const marker = path.join(host, "loaded.txt");
+			fs.writeFileSync(
+				path.join(host, ".markdownlint-cli2.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+			const previousCwd = process.cwd();
+			try {
+				process.chdir(host);
+				await autofix();
+			} finally {
+				process.chdir(previousCwd);
+			}
+
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(FIXED);
+		});
+
+		it("rechecks project trust after the file hold", async () => {
+			dropNodeDeclaration();
+			const marker = path.join(cwd, "loaded.txt");
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded"); module.exports = {};`,
+			);
+
+			// The hold must be taken: if the PATH command never resolves, the
+			// fix declines earlier and this assertion would pass vacuously
+			// (AFCMK/F12).
+			let acquired = false;
+			await autofix(filePath, cwd, () => {
+				acquired = true;
+				setProjectTrustState("untrusted");
+			});
+
+			expect(acquired).toBe(true);
+			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		it("autofix honors a parent CLI2 config without a Node package", async () => {
+			// Config evidence must match the rules that the CLI reads.
+			dropNodeDeclaration();
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ config: { MD009: false } }),
+			);
+			const child = path.join(cwd, "docs");
+			fs.mkdirSync(child);
+			fs.writeFileSync(path.join(child, ".markdownlintrc"), "{}\n");
+			const file = path.join(child, "doc.md");
+			fs.writeFileSync(file, "# Title\n\ntext   ");
+
+			await autofix(file, child);
+
+			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
+		});
+
+		it("does not expand a parent-relative directory as a glob", async () => {
+			dropNodeDeclaration();
+			const child = path.join(cwd, "docs[1]");
+			const sibling = path.join(cwd, "docs1");
+			fs.mkdirSync(child);
+			fs.mkdirSync(sibling);
+			const file = path.join(child, "doc.md");
+			const siblingFile = path.join(sibling, "doc.md");
+			fs.writeFileSync(file, SOURCE);
+			fs.writeFileSync(siblingFile, SOURCE);
+
+			await autofix(file, child);
+
+			expect(fs.readFileSync(siblingFile, "utf-8")).toBe(SOURCE);
+		});
+
+		it("autofix honors a parent config ignore with nested rules", async () => {
+			dropNodeDeclaration();
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ ignores: ["docs/doc.md"] }),
+			);
+			const child = path.join(cwd, "docs");
+			fs.mkdirSync(child);
+			fs.writeFileSync(path.join(child, ".markdownlint.json"), "{}\n");
+			const file = path.join(child, "doc.md");
+			const other = path.join(child, "other.md");
+			fs.writeFileSync(file, SOURCE);
+			fs.writeFileSync(other, SOURCE);
+
+			await autofix(file, child);
+
+			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
+			await autofix(other, child);
+			expect(fs.readFileSync(other, "utf-8")).toBe(FIXED);
+		});
+
+		it("autofix uses a PATH command without a Node package declaration", async () => {
+			// A non-Node project can select the tool through its config and PATH.
+			dropNodeDeclaration();
+
+			const result = await autofix();
+
+			expect(result.autofixTools).toContain("markdownlint:1");
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(FIXED);
+		});
+
+		// Recurrence: #5891 r4 (Greptile P1). A trusted project whose only rules
+		// file is a `module.exports` `.markdownlint.cjs` lost the autofix master
+		// runs, because the admission sent it through the JSON parser. MD012 off
+		// in the file proves CLI2 loaded it: MD009 is fixed, the blank lines stay.
+		it("autofix applies a module.exports .markdownlint.cjs in a trusted project", async () => {
+			fs.rmSync(path.join(cwd, ".markdownlint-cli2.jsonc"));
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint.cjs"),
+				"module.exports = { MD012: false };\n",
+			);
+			fs.writeFileSync(filePath, "# Title\n\ntext   \n\n\n\nmore\n");
+
+			const result = await autofix();
+
+			expect(result.autofixTools).toContain("markdownlint:1");
+			expect(fs.readFileSync(filePath, "utf-8")).toBe(
+				"# Title\n\ntext\n\n\n\nmore\n",
+			);
 		});
 
 		// Recurrence: a lint path that re-implemented config resolution (stdin,

@@ -58,8 +58,9 @@ const boundary = vi.hoisted(() => {
 	 *  `.sh` touch; `runs` counts shellcheck's CLI scans. */
 	const sh = { silent: false, runs: 0 };
 	const lsp = {
-		/** The fake language server: error 2304 on each `BAD_CALL` line, and
-		 *  warning 6133 on each `unusedVar` line (round 2, row 16). */
+		/** The fake language server: error 2304 on each `BAD_CALL` line,
+		 *  warning 6133 on each `unusedVar` line (round 2, row 16), and
+		 *  warning 7027 on each `WARN_ME` line (#5910). */
 		diagnose: (content: string): unknown[] =>
 			content.split("\n").flatMap((line, i, lines): unknown[] => {
 				const range = {
@@ -132,7 +133,7 @@ const boundary = vi.hoisted(() => {
 				if (line.includes("BAD_CALL"))
 					return [
 						{
-							severity: 1,
+							severity: lsp.badCallSeverity,
 							message: "Cannot find name 'BAD_CALL'.",
 							code: lsp.code,
 							source: "ts",
@@ -146,6 +147,18 @@ const boundary = vi.hoisted(() => {
 							severity: 1,
 							message: "Cannot find name 'BAD_OTHER'.",
 							code: 2304,
+							source: "ts",
+							serverId: "typescript",
+							range,
+						},
+					];
+				// #5910: a plain warning, which `--lens-warnings-as-errors` promotes.
+				if (line.includes("WARN_ME"))
+					return [
+						{
+							severity: 2,
+							message: "Unreachable code detected.",
+							code: 7027,
 							source: "ts",
 							serverId: "typescript",
 							range,
@@ -165,6 +178,9 @@ const boundary = vi.hoisted(() => {
 				return [];
 			}),
 		enabled: false,
+		/** #5910: the LSP severity of the `BAD_CALL` error; 2 reports it as a
+		 *  warning, as a server whose rule config changed would. */
+		badCallSeverity: 1,
 		touches: 0,
 		/**
 		 * Review r2 (F3): the `code` the server reports for `BAD_CALL`. The
@@ -184,6 +200,7 @@ const boundary = vi.hoisted(() => {
 		mode: "answer" as
 			| "answer"
 			| "inconclusive"
+			| "inconclusiveReport"
 			| "partial"
 			| "stale"
 			| "throw"
@@ -323,6 +340,14 @@ const boundary = vi.hoisted(() => {
 					inconclusive: true,
 					inconclusiveServerIds: ["typescript"],
 				};
+			// V1 (PR #5909 verify): no verdict from typescript, yet its rows still
+			// arrive, the warnings among them as advisory copies.
+			if (lsp.mode === "inconclusiveReport")
+				return {
+					diags: lsp.diagnose(content) as Array<{ serverId?: string }>,
+					inconclusive: true,
+					inconclusiveServerIds: ["typescript"],
+				};
 			if (lsp.mode === "partial")
 				return {
 					diags: [
@@ -375,7 +400,13 @@ const boundary = vi.hoisted(() => {
 					);
 					lsp.onHold?.();
 				});
-			return { diags: lsp.diagnose(content) };
+			// #5812 r5: a server with `diag` answers these bytes, which the real
+			// service names in `answeredServerIds` on every collecting touch
+			// (tests/scripts/touch-result.test.ts pins it).
+			return {
+				diags: lsp.diagnose(content),
+				...(ag.diag && { answeredServerIds: ["ast-grep"] }),
+			};
 		},
 	};
 	const helm = { stdout: "", lintCalls: 0 };
@@ -545,6 +576,7 @@ beforeEach(async () => {
 	process.env.PI_LENS_TEST_MODE = "0";
 	boundary.lsp.enabled = false;
 	boundary.lsp.touches = 0;
+	boundary.lsp.badCallSeverity = 1;
 	boundary.lsp.mode = "answer";
 	boundary.lsp.code = 2304;
 	boundary.lsp.auxGap = undefined;
@@ -665,7 +697,11 @@ async function openSession(
 			return scrub((r?.content ?? []).map((p) => p.text ?? "").join("\n"));
 		},
 		/** Round 4 (P18): a host `write` of another file in the same session. */
-		async writeOther(file: string, content: string): Promise<void> {
+		async writeOther(
+			file: string,
+			content: string,
+			signal?: AbortSignal,
+		): Promise<void> {
 			const other = path.join(tmpDir, file);
 			fs.mkdirSync(path.dirname(other), { recursive: true });
 			fs.writeFileSync(other, content);
@@ -675,6 +711,25 @@ async function openSession(
 					toolName: "write",
 					input: { path: other, content },
 					content: [{ type: "text", text: "wrote" }],
+				},
+				{ ...ctx(), signal },
+			);
+		},
+		/** #5812 r6: a host `edit` of another file that changed `line` (1-based). */
+		async editOther(
+			file: string,
+			content: string,
+			line: number,
+		): Promise<void> {
+			const other = path.join(tmpDir, file);
+			fs.writeFileSync(other, content);
+			await pi.emit(
+				"tool_result",
+				{
+					toolName: "edit",
+					input: { path: other },
+					details: { diff: `+ ${line} ${content.split("\n")[line - 1] ?? ""}` },
+					content: [{ type: "text", text: "edited" }],
 				},
 				ctx(),
 			);
@@ -1422,6 +1477,18 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		const w2 = await s.write(U2);
 		expect(w2).not.toMatch(/clean/);
 		expect(w2).toMatch(STILL_UNFIXED);
+		// #5812 r7: held because the run still observes it, not because its
+		// source gave no verdict, so no unobserved carry is counted. Drift it
+		// catches: the count reading `stillObserved` alone after the split.
+		expect(
+			getDegradationSummary().find(
+				(c) => c.kind === "blocker-carried-unobserved",
+			)?.latestReasons ?? [],
+		).not.toContainEqual(
+			expect.objectContaining({
+				subject: expect.stringContaining("carry-unused.ts"),
+			}),
+		);
 		expect(await s.commitBlocked()).toBe(true);
 		expect(await s.endTurn()).not.toContain("Resolved this turn");
 		await fixAndDrain(s);
@@ -3778,6 +3845,144 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 		await fixAndDrain(s);
 	}, 120_000);
 
+	// Recurrence (#5804, #5790 r3 rows V2 to V3): the neighbour's cascade error
+	// held the commit gate, then the neighbour was rewritten while the server
+	// gave no verdict, with the error still in its bytes. The turn end forgot
+	// the neighbour's pending error (an edited file's own dispatch "reports
+	// it") although that dispatch reported nothing, and the gate admitted the
+	// commit with the error on disk.
+	it("keeps a neighbour's pending error when its rewrite gets no server verdict", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("cf", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		fs.writeFileSync(neighbour, NEIGHBOUR_BAD);
+		expect(await s.write(TARGET_BAD)).toContain("🔴 STOP");
+		boundary.lsp.mode = "inconclusive";
+		await s.write(TARGET_BAD_OTHER);
+		boundary.lsp.mode = "answer";
+		expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+		fs.writeFileSync(s.target, TARGET_FIXED);
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toMatch(
+			/confirmed clean/,
+		);
+		// V2: the neighbour's error alone holds the gate.
+		expect(await s.commitReason()).toContain("blocking_provenance_untrusted");
+		// The neighbour is rewritten, the error still in its bytes, and the
+		// server gives no verdict on the rewrite.
+		boundary.lsp.mode = "inconclusive";
+		const rewrittenAt = Date.now();
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD + "export const d = 4;\n");
+		boundary.lsp.mode = "answer";
+		await s.endTurn();
+		try {
+			// V3: the error is still on disk, so the gate still refuses, and the
+			// record carries it to the rewrite: a claim about bytes pi wrote, not
+			// an edit outside pi that the next turn end would name once and forget.
+			expect(fs.readFileSync(neighbour, "utf8")).toContain("BAD_CALL();");
+			expect(await s.commitReason()).toContain(HOLD_REMEDY);
+			// The unanswered write is counted once for the neighbour.
+			expect(
+				getDegradationSummary().find(
+					(c) => c.kind === "blocker-carried-unobserved",
+				)?.latestReasons,
+			).toContainEqual(
+				expect.objectContaining({
+					subject: expect.stringContaining("cascade-user.ts"),
+				}),
+			);
+			const [held] = listCascadePendingNeighbors().filter(
+				(e) => e.filePath === neighbour,
+			);
+			expect(held?.errorCount).toBe(1);
+			expect(held?.checkedAt).toBeGreaterThanOrEqual(rewrittenAt);
+		} finally {
+			forgetCascadePendingNeighbor(neighbour);
+		}
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence (#5804, a write is a transition): the last write of the turn
+	// decides. A write a server answered for, then one it did not, leaves the
+	// file unconfirmed; the first write's answer must not speak for the second.
+	it("keeps a neighbour's pending error when an unanswered write follows an answered one", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("cw", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		fs.writeFileSync(neighbour, NEIGHBOUR_BAD);
+		expect(await s.write(TARGET_BAD)).toContain("🔴 STOP");
+		boundary.lsp.mode = "inconclusive";
+		await s.write(TARGET_BAD_OTHER);
+		boundary.lsp.mode = "answer";
+		expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+		fs.writeFileSync(s.target, TARGET_FIXED);
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toMatch(
+			/confirmed clean/,
+		);
+		try {
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+			boundary.lsp.mode = "inconclusive";
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD + "export const d = 4;\n");
+			boundary.lsp.mode = "answer";
+			await s.endTurn();
+			expect(fs.readFileSync(neighbour, "utf8")).toContain("BAD_CALL();");
+			expect(await s.commitReason()).toContain(HOLD_REMEDY);
+		} finally {
+			forgetCascadePendingNeighbor(neighbour);
+		}
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence (#5804, a timeout is a transition): the file's earlier write
+	// was answered, and a later write is still in flight when the turn ends,
+	// so it has published no verdict. The earlier answer must not speak for
+	// the bytes now on disk.
+	it("keeps a neighbour's pending error while a later write of it is still in flight at the turn end", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("cx", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		fs.writeFileSync(neighbour, NEIGHBOUR_BAD);
+		expect(await s.write(TARGET_BAD)).toContain("🔴 STOP");
+		boundary.lsp.mode = "inconclusive";
+		await s.write(TARGET_BAD_OTHER);
+		boundary.lsp.mode = "answer";
+		expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+		fs.writeFileSync(s.target, TARGET_FIXED);
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toMatch(
+			/confirmed clean/,
+		);
+		let inFlight: Promise<void> | undefined;
+		try {
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+			boundary.lsp.mode = "hold";
+			let held!: () => void;
+			const holding = new Promise<void>((resolve) => {
+				held = resolve;
+			});
+			boundary.lsp.onHold = () => held();
+			inFlight = s.writeOther(
+				NEIGHBOUR,
+				NEIGHBOUR_BAD + "export const d = 4;\n",
+			);
+			await holding;
+			boundary.lsp.onHold = undefined;
+			await s.endTurn();
+			expect(fs.readFileSync(neighbour, "utf8")).toContain("BAD_CALL();");
+			expect(await s.commitReason()).toContain(HOLD_REMEDY);
+		} finally {
+			boundary.lsp.mode = "answer";
+			for (const release of boundary.lsp.held.splice(0)) release(true);
+			await inFlight;
+			forgetCascadePendingNeighbor(neighbour);
+		}
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await fixAndDrain(s);
+	}, 120_000);
+
 	// Recurrence (#5790 review F2): a source=lsp probe covers the sources its
 	// servers answered for, so it retires only the pending rows those sources
 	// raised. A knip row it never observed stayed forgotten with the lsp ones.
@@ -3827,4 +4032,584 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 		},
 		120_000,
 	);
+
+	// Recurrence (#5812 round 4, CodeRabbit F1): the language server answered
+	// the neighbour's rewrite, and the turn end forgot the whole record, the
+	// opengrep row with the lsp one. No opengrep verdict reached that write, so
+	// the next turn end no longer named the opengrep error.
+	it("keeps a neighbour's pending row from a source its answered rewrite did not cover", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("cy", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		fs.writeFileSync(neighbour, NEIGHBOUR_FIXED);
+		const pendingTools = () =>
+			listCascadePendingNeighbors()
+				.filter((e) => e.filePath === neighbour)
+				.flatMap((e) => e.errors.map((error) => error.tool));
+		try {
+			recordDeliveredCascadeNeighbor(
+				neighbour,
+				(["lsp", "opengrep"] as const).map((tool, index) => ({
+					id: tool + ":" + index,
+					message: "finding " + index,
+					filePath: neighbour,
+					line: index + 1,
+					column: 1,
+					severity: "error" as const,
+					semantic: "blocking" as const,
+					tool,
+				})),
+				0,
+				Date.now() - 60_000,
+			);
+			const rewrittenAt = Date.now();
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED + "export const d = 4;\n");
+			await s.endTurn();
+			expect(pendingTools()).toEqual(["opengrep"]);
+			const [held] = listCascadePendingNeighbors().filter(
+				(e) => e.filePath === neighbour,
+			);
+			expect(held?.checkedAt).toBeGreaterThanOrEqual(rewrittenAt);
+			expect(await s.commitReason()).toContain(HOLD_REMEDY);
+		} finally {
+			forgetCascadePendingNeighbor(neighbour);
+		}
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence (#5812 round 5, verify V1): the cascade recorded an ast-grep
+	// row on the neighbour, the agent rewrote the neighbour without the
+	// finding, and the ast-grep server answered that rewrite. The row stayed
+	// through every later write and held the commit: the write note named
+	// only dispatch runners, and no runner is called `ast-grep`.
+	it("retires a neighbour's pending auxiliary row once that auxiliary answers its rewrite", async () => {
+		boundary.lsp.enabled = true;
+		boundary.ag.diag = true;
+		const s = await openSession("cz", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		fs.writeFileSync(
+			neighbour,
+			NEIGHBOUR_FIXED + "export function f(): unknown {\n\treturn c;\n}\n",
+		);
+		const pendingTools = () =>
+			listCascadePendingNeighbors()
+				.filter((e) => e.filePath === neighbour)
+				.flatMap((e) => e.errors.map((error) => error.tool));
+		try {
+			await s.write(TARGET_FIXED + "export const d = 4;\n");
+			expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+			expect(pendingTools()).toEqual(["ast-grep"]);
+			expect(await s.commitReason()).toContain(HOLD_REMEDY);
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+			await s.endTurn();
+			expect(pendingTools()).toEqual([]);
+			expect(await s.commitReason()).toBe("");
+		} finally {
+			forgetCascadePendingNeighbor(neighbour);
+		}
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence (#5812 round 6, verify R5-1): ast-grep answered an edit on
+	// another line of the neighbour, and the lsp runner withheld its blocker
+	// as outside the edited lines (#4481). The settle read "ast-grep answered"
+	// and retired the row, so the commit was admitted with the error on disk.
+	// The whole-file write and the primary-server row are the controls.
+	it.each([
+		{ kind: "an edit on another line", tool: "ast-grep", whole: false },
+		{ kind: "a whole-file write", tool: "ast-grep", whole: true },
+		{ kind: "an edit on another line", tool: "lsp", whole: false },
+	] as const)(
+		"keeps a neighbour's $tool blocker blocking after $kind leaves it in place",
+		async ({ tool, whole }) => {
+			boundary.lsp.enabled = true;
+			boundary.ag.diag = true;
+			const s = await openSession("da" + tool + whole, TARGET, TARGET_FIXED);
+			removeNeighbourOnCleanup();
+			const neighbour = path.join(tmpDir, NEIGHBOUR);
+			const bad =
+				tool === "lsp"
+					? NEIGHBOUR_BAD
+					: NEIGHBOUR_FIXED +
+						"export function f(): unknown {\n\treturn c;\n}\n";
+			fs.writeFileSync(neighbour, bad);
+			const pendingTools = () =>
+				listCascadePendingNeighbors()
+					.filter((e) => e.filePath === neighbour)
+					.flatMap((e) => e.errors.map((error) => error.tool));
+			try {
+				await s.write(TARGET_FIXED + "export const d = 4;\n");
+				expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+				expect(pendingTools()).toEqual([tool]);
+				const after = bad + "export const e = 5;\n";
+				if (whole) await s.writeOther(NEIGHBOUR, after);
+				else await s.editOther(NEIGHBOUR, after, after.split("\n").length - 1);
+				await s.endTurn();
+				await s.endTurn();
+				expect(await s.commitReason()).not.toBe("");
+				// Only the withheld ast-grep finding depends on the row; the
+				// controls deliver their error in the write's own result.
+				if (tool === "ast-grep" && !whole)
+					expect(pendingTools()).toEqual(["ast-grep"]);
+			} finally {
+				forgetCascadePendingNeighbor(neighbour);
+			}
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
+
+	// Recurrence (#5812 round 7, verify R6-1): the neighbour kept an unused
+	// local the delta held back from an earlier write, and the language
+	// server answered the write that fixed its cascade error. The write note
+	// read the held-back hint as lsp still reporting, left lsp out, and the
+	// fixed error's row held the commit through every later clean write.
+	it("retires a neighbour's fixed lsp row while it keeps a held-back unused value", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("db", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		const kept = NEIGHBOUR_FIXED + "const unusedVar = 1;\n";
+		const pendingTools = () =>
+			listCascadePendingNeighbors()
+				.filter((e) => e.filePath === neighbour)
+				.flatMap((e) => e.errors.map((error) => error.tool));
+		try {
+			await s.writeOther(NEIGHBOUR, kept);
+			await s.endTurn();
+			fs.writeFileSync(neighbour, kept + "BAD_CALL();\n");
+			await s.write(TARGET_FIXED + "export const d = 4;\n");
+			expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+			expect(pendingTools()).toEqual(["lsp"]);
+			await s.writeOther(NEIGHBOUR, kept + "export const e = 5;\n");
+			await s.endTurn();
+			expect(pendingTools()).toEqual([]);
+			expect(await s.commitReason()).toBe("");
+		} finally {
+			forgetCascadePendingNeighbor(neighbour);
+		}
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await fixAndDrain(s);
+	}, 120_000);
+	// #5834 premise: real bootstrap demand and pipeline, with cancellation
+	// supplied by the hook context instead of a null-demand module double.
+	it("#5834 keeps the cascade error when an older turn answers after an aborted write", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("late-abort", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		const neighbour = path.join(tmpDir, NEIGHBOUR);
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+		await s.endTurn();
+		fs.writeFileSync(neighbour, NEIGHBOUR_BAD);
+		await s.write(TARGET_FIXED + "export const d = 4;\n");
+		expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+		expect(
+			listCascadePendingNeighbors().find((e) => e.filePath === neighbour)
+				?.errorCount,
+		).toBe(1);
+		boundary.lsp.mode = "hold";
+		let inFlight: Promise<void> | undefined;
+		const holding = new Promise<void>((resolve) => {
+			boundary.lsp.onHold = resolve;
+		});
+		try {
+			inFlight = s.writeOther(
+				NEIGHBOUR,
+				NEIGHBOUR_FIXED + "export const e = 5;\n",
+			);
+			await holding;
+			await s.endTurn();
+			const aborted = new AbortController();
+			aborted.abort();
+			const touches = boundary.lsp.touches;
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD, aborted.signal);
+			expect(boundary.lsp.touches).toBe(touches);
+			boundary.lsp.mode = "answer";
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+			await settlePendingRunnerFindingsForTests();
+			await s.endTurn();
+			expect(
+				listCascadePendingNeighbors().find((e) => e.filePath === neighbour)
+					?.errorCount,
+			).toBe(1);
+			expect(await s.commitBlocked()).toBe(true);
+		} finally {
+			boundary.lsp.mode = "answer";
+			boundary.lsp.onHold = undefined;
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+			forgetCascadePendingNeighbor(neighbour);
+		}
+	}, 120_000);
+	// #5834 sibling (same mechanism, the inline-blocker store): an older
+	// analysis that finishes clean after a newer write was aborted before its
+	// own analysis cleared the file's blocker, and the commit gate opened with
+	// BAD_CALL on disk.
+	it("#5834 keeps a file's blocker when an older clean verdict lands after an aborted write", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("late-abort-own", TARGET, TARGET_FIXED);
+		removeNeighbourOnCleanup();
+		await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD);
+		await s.endTurn();
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.mode = "hold";
+		let inFlight: Promise<void> | undefined;
+		const holding = new Promise<void>((resolve) => {
+			boundary.lsp.onHold = resolve;
+		});
+		try {
+			inFlight = s.writeOther(
+				NEIGHBOUR,
+				NEIGHBOUR_FIXED + "export const e = 5;\n",
+			);
+			await holding;
+			const aborted = new AbortController();
+			aborted.abort();
+			await s.writeOther(NEIGHBOUR, NEIGHBOUR_BAD, aborted.signal);
+			boundary.lsp.mode = "answer";
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+			await settlePendingRunnerFindingsForTests();
+			await s.endTurn();
+			expect(await s.commitBlocked()).toBe(true);
+		} finally {
+			boundary.lsp.mode = "answer";
+			boundary.lsp.onHold = undefined;
+			for (const release of boundary.lsp.held.splice(0)) release();
+			await inFlight;
+		}
+	}, 120_000);
+});
+
+/**
+ * #5910: a warning `--lens-warnings-as-errors` promoted on the write that
+ * introduced it is a recorded blocker. A later write that leaves it in place
+ * keeps it pending, whatever tier that write's own scope gives the warning.
+ */
+describe("#5910 witness: a promoted warning stays pending until it is fixed", () => {
+	const W1 = "const a = 1;\nWARN_ME();\nconst b = 2;\n";
+	const W2_OTHER_LINE = "const a = 1;\nWARN_ME();\nconst b = 3;\n";
+	const W2_INSERT_ABOVE =
+		"const z = 0;\nconst a = 1;\nWARN_ME();\nconst b = 2;\n";
+	const WARNINGS_AS_ERRORS = { warningsAsErrors: { enabled: true } };
+
+	// Review AU5w6: the retention case asserts the pipeline's record and the
+	// commit gate, not only the dispatcher's `heldBackPromoted`.
+	it("keeps the record when the delta holds the warning back on an edit to another line", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-held",
+			"src/wae-held.ts",
+			V_FIXED,
+			WARNINGS_AS_ERRORS,
+		);
+		const w1 = await s.edit(W1, [2]);
+		expect(w1).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+		expect(w1).toContain("Unreachable code detected.");
+		expect(await s.commitBlocked()).toBe(true);
+		const w2 = await s.edit(W2_OTHER_LINE, [3]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("2");
+		expect(await s.commitBlocked()).toBe(true);
+		expect(s.widgetBlocking()).toBe(1);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Review AU5w6: a later write that names no lines (a shell rewrite the
+	// parser cannot credit) promotes nothing and still keeps the record.
+	it("keeps the record across a later write that names no lines", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-opaque",
+			"src/wae-opaque.ts",
+			V_FIXED,
+			WARNINGS_AS_ERRORS,
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const w2 = await s.bash(W2_OTHER_LINE, "python3 rewrite.py");
+		expect(w2).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		expect(s.widgetBlocking()).toBe(1);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Review AU5wz, route 1: under --no-delta nothing is held back, and the
+	// edit leaves the warning outside its lines, so this write's own scope
+	// keeps it advisory. Recurrence: the carry read only blockers, so the
+	// record retired and the gate opened on an unfixed warning.
+	it("keeps the record under --no-delta when a write edits another line", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-nodelta", "src/wae-nodelta.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const w2 = await s.edit(W2_OTHER_LINE, [3]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("2");
+		expect(await s.commitBlocked()).toBe(true);
+		// One finding, one tier: the record's blocker, not also its advisory copy.
+		expect(s.widgetBlocking()).toBe(1);
+		expect(
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
+		).toBe(0);
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// V1 (PR #5909 verify, refs #5910): the warning's server gives no verdict on
+	// this write, yet still reports the warning as an advisory copy. The kept
+	// row and that copy are one warning. Recurrence: the stillPromoted push
+	// added a second row beside the kept one, so the widget and the "Still
+	// unfixed" count read 2 for one warning.
+	it("carries a recorded warning once when its server gives no verdict yet still reports it", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-once", "src/wae-once.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		let w2: string;
+		boundary.lsp.mode = "inconclusiveReport";
+		try {
+			w2 = await s.edit(W2_OTHER_LINE, [3]);
+		} finally {
+			boundary.lsp.mode = "answer";
+		}
+		expect(w2).not.toContain("🔴 STOP");
+		expect(
+			w2
+				.match(/Still unfixed: (\d+) blockers? reported earlier \(L(\d+)\b/)
+				?.slice(1),
+		).toEqual(["1", "2"]);
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Review AU5wz, route 2: a line inserted above moves the warning, so its
+	// place-bound key is new to the delta, and it is not on the edited line.
+	it("keeps the record at the warning's new line when a line is inserted above it", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-moved",
+			"src/wae-moved.ts",
+			V_FIXED,
+			WARNINGS_AS_ERRORS,
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		const w2 = await s.edit(W2_INSERT_ABOVE, [1]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("3");
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Only a row the promotion stamped is kept by its advisory copy: an error
+	// its server now reports as a warning is not the recorded verdict.
+	it("releases a recorded error that a later run reports only as a warning", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-error", "src/wae-error.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(V1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.badCallSeverity = 2;
+		await s.edit(V2_OTHER_LINE, [3]);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("releases the record once the user turns the toggle off", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-off",
+			"src/wae-off.ts",
+			V_FIXED,
+			{ delta: { enabled: false } },
+			{ "lens-warnings-as-errors": true },
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		s.setFlag("lens-warnings-as-errors", false);
+		await s.edit(W2_OTHER_LINE, [3]);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("still releases the record when the write removes the warning", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-fixed", "src/wae-fixed.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.edit(V_FIXED, [2]);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G1 (PR #5909 verify r4, refs #5910): two identical warnings; the first
+	// write promotes the one on its edited line, and the second write deletes
+	// that line. Recurrence: the carry matched the record on any line, so it
+	// moved onto the untouched advisory twin and kept the gate closed.
+	const W_TWINS = "const a = 1;\nWARN_ME();\nconst b = 2;\nWARN_ME();\n";
+	const W_TWINS_FIRST_FIXED = "const a = 1;\nconst b = 2;\nWARN_ME();\n";
+	for (const delta of [false, true])
+		it(`retires a fixed warning's record beside an identical advisory warning (delta ${delta ? "on" : "off"})`, async () => {
+			boundary.lsp.enabled = true;
+			const s = await openSession(
+				`wae-twin-${delta}`,
+				`src/wae-twin-${delta}.ts`,
+				V_FIXED,
+				{ ...WARNINGS_AS_ERRORS, delta: { enabled: delta } },
+			);
+			const w1 = await s.edit(W_TWINS, [2]);
+			expect(w1).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+			expect(await s.commitBlocked()).toBe(true);
+			const w2 = await s.edit(W_TWINS_FIRST_FIXED, [2]);
+			expect(w2).not.toContain("🔴 STOP");
+			expect(w2).not.toContain("Still unfixed");
+			expect(s.widgetBlocking()).toBe(0);
+			expect(await s.commitBlocked()).toBe(false);
+			await fixAndDrain(s);
+		}, 120_000);
+
+	// G1: the record's own occurrence is still there, below an identical
+	// advisory twin. Recurrence: the any-line match took the first twin, so
+	// the record moved to L2 although its own warning stood at L4.
+	it("keeps a warning's record at its own line, not on an identical warning above it", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-own", "src/wae-own.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W_TWINS, [4])).toContain(
+			"🔴 STOP — 1 issue(s) must be fixed:",
+		);
+		const w2 = await s.edit(
+			"const a = 2;\nWARN_ME();\nconst b = 2;\nWARN_ME();\n",
+			[1],
+		);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("4");
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G2 (PR #5909 verify r4, refs #5910): the agent marks the promoted
+	// warning false-positive from its STOP row, then edits another line.
+	// Recurrence: the carry read no disposition, so the record latched the
+	// commit gate and the widget counted a blocker until the turn ended.
+	it("lets a false-positive mark on a carried warning hold neither the gate nor the widget", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-marked", "src/wae-marked.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(
+			await s.mark({
+				line: 2,
+				message: "Unreachable code detected.",
+				disposition: "false-positive",
+				reason: "G2 witness",
+			}),
+		).toContain("marked false-positive");
+		const w2 = await s.edit(W2_OTHER_LINE, [3]);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2).not.toContain("Still unfixed");
+		expect(s.widgetBlocking()).toBe(0);
+		// The widget keeps the warning at its own tier.
+		expect(
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
+		).toBe(1);
+		expect(await s.commitReason()).toBe("");
+		// The record keeps the row: silencing is not fixing, so the turn end
+		// does not call the file resolved, and the gate stays open after it.
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		expect(await s.commitReason()).toBe("");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G2: two carried warnings, one marked. Only the marked one goes quiet;
+	// the other still blocks, and the widget keeps the marked one's copy.
+	it("quiets only the marked one of two carried warnings", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("wae-pair", "src/wae-pair.ts", V_FIXED, {
+			...WARNINGS_AS_ERRORS,
+			delta: { enabled: false },
+		});
+		const PAIR =
+			"const a = 1;\nWARN_ME(1);\nconst b = 2;\nWARN_ME(2);\nconst c = 3;\n\nconst d = 4;\n";
+		expect(await s.edit(PAIR, [2, 4])).toContain(
+			"🔴 STOP — 2 issue(s) must be fixed:",
+		);
+		expect(
+			await s.mark({
+				line: 2,
+				message: "Unreachable code detected.",
+				disposition: "false-positive",
+				reason: "G2 pair witness",
+			}),
+		).toContain("marked false-positive");
+		const w2 = await s.edit(PAIR.replace("const d = 4;", "const d = 5;"), [7]);
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("4");
+		expect(s.widgetBlocking()).toBe(1);
+		expect(
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.reduce((n, f) => n + (f.diagnosticCounts?.warnings ?? 0), 0),
+		).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// G2 with V1's shape: the server gives no verdict, so the carry keeps the
+	// marked row unconfirmed. The policy reads that row too.
+	it("lets a false-positive mark on a warning its server gives no verdict for hold neither the gate nor the widget", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"wae-marked-nv",
+			"src/wae-marked-nv.ts",
+			V_FIXED,
+			{ ...WARNINGS_AS_ERRORS, delta: { enabled: false } },
+		);
+		expect(await s.edit(W1, [2])).toContain("🔴 STOP");
+		expect(
+			await s.mark({
+				line: 2,
+				message: "Unreachable code detected.",
+				disposition: "false-positive",
+				reason: "G2 no-verdict witness",
+			}),
+		).toContain("marked false-positive");
+		let w2: string;
+		boundary.lsp.mode = "inconclusiveReport";
+		try {
+			w2 = await s.edit(W2_OTHER_LINE, [3]);
+		} finally {
+			boundary.lsp.mode = "answer";
+		}
+		expect(w2).not.toContain("Still unfixed");
+		expect(s.widgetBlocking()).toBe(0);
+		expect(await s.commitReason()).toBe("");
+		await fixAndDrain(s);
+	}, 120_000);
 });

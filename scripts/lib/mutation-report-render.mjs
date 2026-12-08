@@ -1,14 +1,12 @@
 /**
  * Renders the driver's `reports/mutation/mutation.json` (Stryker's own
  * report augmented with a `piLensMutationDiff` key -- see
- * scripts/stryker-diff.mjs's writeReport) as the markdown used for the job
- * summary and the nightly tracking-issue body (scripts/stryker-nightly.mjs,
- * #4005), and by `scripts/mutation-report.mjs` for citing a report directly
- * (#3531).
+ * scripts/stryker-diff.mjs's writeReport) as markdown, by
+ * `scripts/mutation-report.mjs` for citing a report directly (#3531, #4005).
  *
  * Pure and file-I/O-free so it is unit-testable against literal report
- * fixtures; scripts/mutation-report.mjs and the workflow step are the only
- * callers that touch the filesystem.
+ * fixtures; scripts/mutation-report.mjs is the only caller that touches the
+ * filesystem.
  */
 
 function shortSha(sha) {
@@ -140,24 +138,15 @@ const clipCell = (text) =>
 		: text;
 
 /**
+ * Is this report a result, or the absence of one? The one classification the
+ * renderer and `scripts/prove-diff.mjs` share, so a report is never `ok` in one
+ * and "not a clean pass" in the other (#5854, #3592).
+ *
  * @param {object} report a parsed reports/mutation/mutation.json
- * @param {{maxSurvivors?: number}} [options] `maxSurvivors` bounds the survivor
- *   table (and clips each cell) for a destination with a size limit, such as a
- *   GitHub issue body (#4005); the heading keeps the full count.
- * @returns {string} markdown
+ * @returns {{counts: Record<string, number>, total: number, zeroMutants: {reason: string} | null, evaluatedMismatch: boolean}}
  */
-export function renderMutationMarkdown(report, { maxSurvivors } = {}) {
+export function classifyMutationReport(report) {
 	const meta = report?.piLensMutationDiff ?? {};
-	const lines = ["### Mutation diff (advisory)", ""];
-
-	// round 2 R2-1: shared by the zero-mutant and the scored path below, so a
-	// run that sampled ranges down and then found nothing still SAYS it
-	// sampled -- previously the zero-mutant branch returned before this note
-	// was ever built, so a false-looking "no mutable code in M ranges" verdict
-	// carried no hint that only a subset of M was actually tried.
-	const samplingNote = meta.rangesSampled
-		? `_Sampled ${meta.rangesEvaluated ?? "?"} of ${meta.rangesTotal ?? "?"} changed-line ranges deterministically (seed \`${shortSha(meta.headSha)}\`)._`
-		: null;
 
 	// round 5 R4-1: `meta.counts` is only ever set by THIS driver's own
 	// completed/partial write paths. A raw Stryker `mutation.json` -- read
@@ -203,20 +192,6 @@ export function renderMutationMarkdown(report, { maxSurvivors } = {}) {
 				}
 			: null);
 
-	if (zeroMutants) {
-		lines.push(
-			"**0 mutants evaluated.** This is not a clean pass -- it means the lane found nothing to mutate or could not finish.",
-			"",
-			`> ${zeroMutants.reason}`,
-			"",
-		);
-		if (samplingNote) lines.push(samplingNote, "");
-		const capNote = testCapNotice(meta);
-		if (capNote) lines.push(capNote, "");
-		lines.push(metaTable(meta));
-		return lines.join("\n");
-	}
-
 	// #3592 item 2: a second, independent backstop from round 4's R3-1 one
 	// above. That one catches a report with 0 total mutants and neither
 	// `zeroMutants` nor `partial` set. This one catches the OTHER shape a
@@ -243,6 +218,46 @@ export function renderMutationMarkdown(report, { maxSurvivors } = {}) {
 		!meta.rangesSampled &&
 		typeof meta.measuredTotalMutants === "number" &&
 		meta.measuredTotalMutants !== total;
+
+	return { counts, total, zeroMutants, evaluatedMismatch };
+}
+
+/**
+ * @param {object} report a parsed reports/mutation/mutation.json
+ * @param {{maxSurvivors?: number}} [options] `maxSurvivors` bounds the survivor
+ *   table (and clips each cell) for a destination with a size limit, such as a
+ *   GitHub issue body (#4005); the heading keeps the full count.
+ * @returns {string} markdown
+ */
+export function renderMutationMarkdown(report, { maxSurvivors } = {}) {
+	const meta = report?.piLensMutationDiff ?? {};
+	const lines = ["### Mutation diff (advisory)", ""];
+
+	// round 2 R2-1: shared by the zero-mutant and the scored path below, so a
+	// run that sampled ranges down and then found nothing still SAYS it
+	// sampled -- previously the zero-mutant branch returned before this note
+	// was ever built, so a false-looking "no mutable code in M ranges" verdict
+	// carried no hint that only a subset of M was actually tried.
+	const samplingNote = meta.rangesSampled
+		? `_Sampled ${meta.rangesEvaluated ?? "?"} of ${meta.rangesTotal ?? "?"} changed-line ranges deterministically (seed \`${shortSha(meta.headSha)}\`)._`
+		: null;
+
+	const { counts, total, zeroMutants, evaluatedMismatch } =
+		classifyMutationReport(report);
+
+	if (zeroMutants) {
+		lines.push(
+			"**0 mutants evaluated.** This is not a clean pass -- it means the lane found nothing to mutate or could not finish.",
+			"",
+			`> ${zeroMutants.reason}`,
+			"",
+		);
+		if (samplingNote) lines.push(samplingNote, "");
+		const capNote = testCapNotice(meta);
+		if (capNote) lines.push(capNote, "");
+		lines.push(metaTable(meta));
+		return lines.join("\n");
+	}
 
 	if (evaluatedMismatch) {
 		lines.push(

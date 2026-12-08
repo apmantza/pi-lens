@@ -16,6 +16,187 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.6.0] - 2026-12-07
+
+### Added
+
+#### Blockers and sessions
+
+- **A warning on a line the agent edits can now block like an error.** Turn it on with
+  `--lens-warnings-as-errors` or `warningsAsErrors.enabled` in `~/.pi-lens/config.json`.
+  Such a warning stops the turn, counts as an error in the widget and footer, and gates
+  the commit guard until it is fixed, also when a later write leaves it advisory. Warnings
+  elsewhere in the file, info and hints, and findings marked false-positive or suppressed
+  stay advisory. (refs #5910)
+
+#### Configuration and flags
+
+- **Extensionless scripts take their language from their first line.** A file with no extension that pi-lens cannot place by name, such as `bin/deploy`, now takes its language from its first line (`#!/usr/bin/env python3` is `python`, `#!/bin/zsh` is `zsh`). The `lsp` and `format` settings for that language apply to it; linters, autofix and the clean verdict do not yet. A file with an extension never uses its first line for this. See "First lines that set a language" in `docs/languages.md`. (refs #195)
+
+- **Choose the language server, linters, formatter, and autofix tools for a language yourself.** A new opt-in `languages` setting in `~/.pi-lens/config.json` or a project `.pi-lens.json` takes a language name (`typescript`, `python`, `zsh`) and any of `lsp: { server, enabled }`, `lint: { tools, mode, enabled }`, `format: { formatter, enabled }`, and `autofix: { tools, enabled }`. A language you do not list, and any setting you leave out, keeps the automatic choice. In the global file a tool choice is a default that steps aside where a project has its own tool config (such as `.prettierrc` or `eslint.config.js`); `"apply": "always"` makes it apply anyway, and `"enabled": false` always applies. `files` patterns put files such as `.zshrc` under a language, and the entry from the nearer config file wins when two match. `effective_config` shows which entry applied to a file and why. See `docs/languages.md`. (refs #195, #5840)
+
+### Changed
+
+#### Language servers
+
+- **Language server root lookup now checks each folder's markers together.** A
+  slow filesystem is waited on fewer times, because markers are probed up to
+  Node's file thread-pool width (4 by default) at once. Marker precedence is
+  unchanged. TypeScript extension and agent-folder lookups now log a marker
+  skipped on a permission error. (refs #5814)
+
+#### Configuration and flags
+
+- **Retained injections are now on by default for locally served models.** A model on pi's own `llama.cpp` provider, or one whose base URL is `localhost`, a loopback, a private-network or a link-local address, now gets each injection repeated unchanged, so a local exact-prefix cache is not re-processed after every injection. Remote endpoints keep the old default, and `contextInjection.retain` still decides alone. (refs #5852)
+
+- **Layered `ignore` lines now apply from their own folder.** A line in a
+  `.pi-lens.json` above the project root is relative to that file's folder, not
+  the root. With no `.git`, every layered file's lines now apply, where the
+  nearest list used to replace the others. A non-string `ignore` entry now
+  reports `PILENS_CFG_0005`. (refs #5871)
+
+### Fixed
+
+#### Language servers
+
+- **A module created mid-session now clears its importer's TS2307.** With a classic
+  (JavaScript) TypeScript server, pi-lens asks the language server to reload its
+  projects when it still reports a just-created module as missing. An importer that
+  pi-lens has not opened yet gets the reload before its first check, but only when
+  its file is older than the new module and names it; one edited after the module was
+  created waits for the server to report the error. (refs #5835)
+
+- **F# files now type-check in a loaded project.** The server's initialize request now carries `initializationOptions: { AutomaticWorkspaceInit: true }`, the option fsautocomplete needs to load a workspace project, so `.fs` files get diagnostics without an operator `serverOverrides` entry. (refs #5904)
+
+- **A symlinked file and its real path now share one read-warm and crash-count entry.** Reading one file through a link and through its real path no longer starts a second LSP warm-up or splits `/lens-health`'s pipeline crash count in two. (refs #4907)
+
+- **Recover orphaned language servers across the built-in registry.** The backstop derives command markers and Windows process images from each server's declaration, while retaining the existing platform ownership and process-start checks. On Windows a marker counts only as a process's own image or the script, jar or package it launches, never as part of a directory or another argument. (refs #5699)
+
+- **A diagnostics wait now ends when its answer no longer matters.** When the client dies, the caller presses Escape, a sync check wins or the auxiliary grace cuts a server off, the push wait and the wait for a loading server to be ready clear their timers at once, instead of holding them up to the configured `PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS`; a pull retry stops before its next request. A dead or interrupted wait reads as unanswered and keeps earlier findings, a server whose client died is no longer counted as timed out, and a session started during the startup warmup no longer receives the previous session's word index. (refs #5911)
+
+- **A malformed entry in the instance registry no longer breaks it.** A `null`
+  or non-object row in `instances.json` made every registry update fail, and a
+  clean exit ended with code 1. Such rows are now skipped and recorded once.
+  (refs #4907)
+
+#### Blockers and sessions
+
+- **A neighbour file rewritten with no language-server answer no longer loses the cascade error it held.** When a neighbour held an error that blocked `--lens-guard` commits and was then rewritten while the server gave no verdict, the next turn end forgot the error and admitted the commit with the error still in the file. The error now stays pending until a write that the server which raised it answered, a `lens_diagnostics source=lsp` probe or a cascade check clears it. A deferred format pass counts as unanswered, and a late clean answer from the primary server keeps the rows an auxiliary server raised. An ast-grep or typos answer now clears that server's errors too, unless it still reports one outside the edited lines. An opengrep error waits for a probe or cascade check. (refs #5804)
+
+- **A second error from one tool at one place is now reported.** Two
+  `helm lint` errors with no line used to show as one, and a later write could
+  add an error and report no blocker. One tool's findings with different
+  messages are now all listed, and a new `helm lint` or helm render error blocks
+  even where only a port or tag differs. (refs #5816)
+
+- **An older analysis no longer retires what a newer write holds.** A late clean verdict can no longer clear a pending neighbour error or a file's own blocker after a newer write aborts before analysis. (refs #5834)
+
+#### Runners and scanners
+
+- **A Windows-shaped path now finds its Dockerfile or Makefile on any host.** `detectFileKind` and the LSP language lookup read the last segment with the host's path rules, so on Linux `C:\work\Dockerfile` matched no basename pattern while `C:/work/Dockerfile` did. They now share one shape-aware basename with the other file lookups, and a POSIX file whose name contains a backslash is no longer split at it by the language registry or the formatter cache invalidation. (refs #4907)
+
+- **An upper-case source extension like `UP.PY` is read like `up.py`.** Nine lookups compared the extension raw against a lower-case table. The project scan raised no tree-sitter finding on `UP.PY` while it raised mutable-default-arg on `low.py`. The startup source count, the jscpd gate and re-scan worklist, the `cors-wildcard` and `no-commented-credentials` rules, the test-runner pairing and global pytest choice, and the `lsp_diagnostics` directory walk now fold the extension. (refs #4907)
+
+- **Every linter autofix now requires host project trust.** Project config and PATH binaries run only in a trusted project, markdownlint autofix enforces target-only writes on both lockfile and PATH routes, and package-wide fixers (Clippy, Dart) require an explicit opt-in, `autofix.packageWide` in the project's `.pi-lens.json` or `--lens-package-wide-autofix`, never the global config, and name up to eight non-target modified files, then a count of the rest. Markdownlint autofix checks the CLI2 options file and the plain rules file alike, and declines when either is a `.markdownlint-cli2.cjs`/`.mjs` executable config or a `.markdownlint-cli2.yml` CLI2 never reads, is larger than 1 MiB, cannot be parsed, or defines negative globs. It also declines when the target path contains characters outside `[A-Za-z0-9_./-]` or a POSIX backslash, or when the CLI2 binary on PATH predates `--no-globs`. Each decline names its reason. (refs #3005, #5851)
+
+- **Opengrep scans now exclude warned paths from analyzed coverage.** When Opengrep reports a partial scan and warns on specific files, those files are no longer counted as analysed, so findings on them stay live instead of being retired by a scan that never fully read them. A warned path spelled through a symlink or with backslash separators counts as the same file, a warning that names its file only in `spans[].file` is read the same way, and a warning that names no file at all keeps every scanned file's findings live for that run. (refs #2962)
+
+#### Tools and reports
+
+- **`effective_config` no longer reports an opt-in runner as selected while it is off.** `trivy-config` and `helm-render` showed `selected` on every default project, although dispatch skips both until `trivy.enabled` or `helm.renderValidation.enabled` is set. A file's `tools[]` now names them `not-enabled`, the reason dispatch uses. On an unconfigured Go, Kotlin or PHP project, `golangci-lint`, `detekt` and `phpstan` now skip as `not-configured` instead of `not-preferred`. Asking the report also no longer emits a config notice: the opt-in gates read consent quietly, while dispatch still reports. (refs #5830)
+
+- **`effective_config` no longer reports a runner as selected when the lint policy skips it.** On a project with an ESLint config, oxlint and biome-check-json showed `selected` while dispatch skipped both, and ktlint did the same in a project that formats with ktfmt. A file's `tools[]` now asks each runner's own policy gate and names the reason dispatch uses (`not-preferred`, `configured-non-biome-linter`). `pilens_health` is unchanged: it reads no per-file view. (refs #5830)
+
+- **`symbol_search` joins one word-index build per project root, however the root is spelled.** A root reached through a symlink answered "no build" while the build for its real directory ran, so it started a second whole-project walk and hid a failed build behind a "building" hint. (refs #4907)
+
+#### Configuration and flags
+
+- **A long idle-eviction window no longer evicts at once.** Setting an idle window such as `PI_LENS_LSP_IDLE_EVICT_MS=2592000000` (30 days) released the language-server client, read-guard state, reverse-dependency index, project snapshot, review graph, workspace-topology cache or MCP word index one millisecond after each use, because Node arms a timer above 2147483647 ms as 1 ms. The nine idle-window variables now clamp a valid value to that ceiling, and every other millisecond wait, timeout, delay or debounce knob that reaches a timer clamps the same way, as does a delay computed from one. A value that is not a finite number keeps its previous behaviour: an infinite install timeout falls back to the spawn's own 30 s default, and a non-numeric one to the 120 s install default. (refs #4907)
+
+- **`rules.<id>.ignorePaths` now stops at the git root like `ignore`.** Inside a git repository
+  whose root has its own `.pi-lens.json`, `ignorePaths` no longer merges files above the git root,
+  and a repository with no root config inherits only the nearest file above it. (refs #5871)
+
+- **MCP sessions now reset when config files change.** `resolvePiLensConfig` records 3-state `inspectedConfigSources` digests (`absent`, `unreadable`, and `readable` with `parsed`, `sha256`, and `byteLength`), `pilens_effective_config` surfaces them home-relativized, and MCP session entry points reset any cached or in-flight bootstrap context with `mcp-session-reset` whenever inspected sources change. A config file larger than 1 MiB is now refused with a read error naming its size, and its settings do not apply; earlier versions read config files of any size. (refs #1570, #2426)
+
+#### Install and updates
+
+- **Pip tools on hosts without python3-venv now state why they are missing.** When a pip fallback's venv is created without pip, the installer removes that venv and reports an "install python3-venv" reason in the install log and the `/lens-tools` missing section; a pip check that times out or cannot run leaves the shared venv in place. (refs #5827)
+
+#### Hosts and integrations
+
+- **A `fresh` MCP worker now removes its `instances.json` entry despite a late row write.** The worker waits for those row writes before it exits; before, a late write kept the exit from removing the entry. The next session then logged it as exited without shutdown. A registry lock held past the exit hook's 500 ms wait can still skip the removal. (refs #5831)
+
+- **GitHub Copilot Gemini models now work with pi-lens loaded.** Every request
+  with `lsp_navigation` active failed with `400 invalid_request_body`, because
+  `commandArguments` listed its item types as an array. The items are now
+  unconstrained and accept the same values. (refs #5873)
+
+### Internal
+
+<details>
+<summary>29 internal changes: tests, CI, tooling, and refactors</summary>
+
+- The nightly Stryker report, its tracking issue workflow and the manual per-test campaign are retired. The diff-scoped driver `scripts/stryker-diff.mjs` stays. (refs #4171)
+
+- The test-timeout headroom check exits 1 under `--fail-on-new` when a baseline row names a test, in a file the reports carried, that the reports no longer carry, and when a report file failed to load (an emptied file, a describe with no tests or an import throw all report status failed with no assertions), as it does for a new offender; a file absent from the reports judges nothing. The advisory CI step is unchanged. (refs #4907)
+
+- Test pruning: the tracking-issue CLI, git-config guard and source-walk skip row cases now fail on the defect they name, and one duplicate fault-kit case is gone. (refs #4907)
+
+- The fake scanner the jscpd report-root witnesses plant answers its availability probe from the shell, so a slow node start can no longer turn the jscpd lane transient and leave a witness waiting for a scan that never spawns. (refs #5822)
+
+- Add the advisory `Prove diff (advisory)` per-PR CI job in `.github/workflows/ci.yml` running `scripts/prove-diff.mjs --base HEAD^1` with a `timeout-minutes` pin at least 20 minutes above `MUTATION_BUDGET_MINUTES` (refs #5854).
+
+- `scripts/prove-diff.mjs` proves a PR's tests red-first against the reverted source and lists the mutants that survive its changed lines, in one JSON report. (refs #5854)
+
+- **Advisory diff-scoped test-smell check.** `node scripts/test-smells/check-test-smells.mjs --base <ref>` reports the mechanical test smells (no assertion, tautology on the test's own setup, smoke-only assertions) on lines a PR diff adds against the merge base. T1 and T6 are disabled pending precision review; `--audit-disabled` includes them for evaluation. It never gates; the per-smell table with its counter-examples lives in `docs/pi-lens-reviewer.md` "Test smells in added lines" (refs #5856).
+
+- CI lists the executable lines a pull request adds that no test selected for it runs, in the job summary of a new advisory `Diff coverage (advisory)` job (`scripts/ci-diff-coverage.mjs`). (refs #5857)
+
+- `scripts/brief-catalog.mjs --diff <base>` selects the defect-shape catalog blocks whose trigger line matches a diff's changed files or added lines, so an agent brief carries the entries the change can bite instead of all 94, with the fail-closed unhinted count stated. (refs #5860)
+
+- `scripts/brief-catalog.mjs` reads the diff the same way under a host's colour, path-quoting, `+++`-content and external-diff settings: a `color.diff=always` host no longer hides every added line, a non-ASCII changed path matches an exact path trigger, an added line that begins with `++` reaches the diff regex, and a `diff.external` driver no longer replaces the patch. (refs #5860)
+
+- `.claude/agents/pi-lens-fixer.md`, `.claude/agents/pi-lens-reviewer.md`, `AGENTS.md`, and the role contract read orders now instruct delegated fixer and reviewer lanes to load `## Core` first with named triggers for each later section, while keeping `docs/pi-lens-subagent.md` and `docs/pi-lens-investigator.md` read in full and moving pre-first-edit/probe refusals into `## Core`. (refs #5860)
+
+- `scripts/pr-body-sections.mjs` prints the mechanical PR-body sections (change outline, test transcript, fold check, docs-only defaults and the Observability, Class sweep and Alignment stubs) so fixers write only the judgement lines. (refs #5861)
+
+- `scripts/pr-body-sections.mjs` now also generates the `TLA+ unaffected:` line: a refused stub naming the family the coverage map's unmet row gates on, nothing (or a stderr advisory) for rows that satisfy, unmodelled or unclassifiable, and exit 2 when the map is unreadable. (refs #5861)
+
+- `scripts/red-on-base.mjs` runs the HEAD side and the base side under separate empty `TMPDIR` directories, as it already did for home, so a file a change leaves in its tmp can no longer red the base run and turn `CAUSED-BY-CHANGE` into `RED-ON-BASE`. (refs #5884)
+
+- The observed-mutation integration tests no longer end a wait on a count of timer turns or on the production settle deadline, so a loaded runner can no longer read zero dispatched pipelines. (refs #5885)
+
+- `scripts/ci-changed-files.mjs` adds `TRUST_BOUNDARY_PATHS`, `--labels`, and a fail-closed `trust=true|false` output to flag trust-boundary diffs for the blind adversarial review pass documented in `docs/pi-lens-reviewer.md`. (refs #5855)
+
+- The RuboCop status-2 test case now pins its own `PATH` to the fixture, so a host-installed `rubocop` cannot shift its queued spawn results. (refs #5823)
+
+- The idle-eviction `#5323` test loads its dist modules in `beforeAll`, so a cold import on a loaded machine no longer fails the case at 5 s. (refs #5826)
+
+- Property tests for path keys and diagnostic normalisation with a hand-written property set and a coverage-measured generator growth loop (refs #5858).
+
+- The two copies of the LSP client's didChange send (send fenced, mirror the sent bytes only once the notification left, then send the save the entry carries) are now one function, `sendDocumentChange` in `clients/lsp/client.ts`, with a test that drives both callers through it. (refs #4907)
+
+- `project_report` reads its `focus` hint through the `normalizeFocus` and `focusScore` that `module_report` exports, instead of a byte-identical private copy; a test drives both tools through every focus row. (refs #4907)
+
+- Helm render validation now asks `projectTrustDenialReason()` whether the project is untrusted, instead of comparing the trust state itself and keeping a second fallback wording. (refs #4907)
+
+- Eight positive-number `PI_LENS_*` knob readers (the LSP budget, the full-scan timeout, the review-graph memory and persist caps, the word-index memo backstop, the batch file deadline) read through `toPositiveFinite` instead of their own copy of its guard. No knob changes meaning. (refs #4907)
+
+- The two private backslash-to-slash folds (`normalizedPath` in `clients/language-config.ts`, and an inline `replaceAll` in `clients/out-of-band-changes.ts`) are gone: the first read the path through `toPosix` and the second now folds the node:path `relative()` result through `toPosix` too. Cells drive both former sites. (refs #4907)
+
+- Require `cross-spawn` 7.1.2 or later within 7.x through `overrides`. This closes GHSA-ghv9-86vm-4v8m, a critical command injection when spawning batch files on Windows. Every copy in the dev tree now resolves to 7.1.2. The shipped bundle does not include `cross-spawn`. (refs #5864)
+
+- `tests/clients/language-config.test.ts` and `tests/clients/language-profile.test.ts` compare the paths the resolvers record by their real path, so they pass under a symlinked temp directory, as on macOS (`/tmp` -> `/private/tmp`). (refs #195)
+
+- The SIGKILLed-host runner witness no longer fails with ENOENT while the host has not yet written `instances.json` or the runner has not yet written its owner file: the ledger-row probe answers "no row yet" and the owner read waits for the file. (refs #4909)
+
+- The runner skip-gate census scanner (`tests/support/runner-skip-gate-scan.ts`) now fails closed: it admits a listed set of forms, each with the runner that uses it, and counts every other loader, write or computed name as unresolved. It compares every name by its decoded value, reads the `type` modifier from the token, and the config-read census shares its host check. Census exemption rows now mute named forms only, so detekt and phpstan still owe `requiresConfig`. (refs #5830)
+
+- Release QA has two more rows, `languages-config-applied` and `tool-schema-no-array-type`, so a 4.6.0 candidate is witnessed on the `languages` setting and the portable tool schema. (refs #5915)
+
+</details>
+
 ## [4.5.3] - 2026-11-27
 
 ### Added

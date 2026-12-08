@@ -46,6 +46,7 @@ type Ctx = {
 		smoke?: string;
 		hotpath?: string;
 		install?: string;
+		trust?: string;
 	};
 	results: Record<string, string>;
 	outputs: Record<string, Record<string, string>>;
@@ -267,6 +268,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			smoke: "false",
 			hotpath: "false",
 			install: "false",
+			trust: "false",
 		});
 		// Recurrence (#5082): the four shard jobs of a diff that cannot change
 		// formal/ held a runner slot each (72 of 73 audited pull requests).
@@ -414,6 +416,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 				smoke: "true",
 				hotpath: "true",
 				install: "true",
+				trust: "true",
 			});
 			for (const id of [
 				...TEST_JOBS.filter((id) => id !== "changed-tests-shuffled"),

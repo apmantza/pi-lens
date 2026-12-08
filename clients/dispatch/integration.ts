@@ -6,6 +6,7 @@
  */
 
 import { getDiagnosticLogger, type LogContext } from "../diagnostic-logger.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import type { FileKind } from "../file-kinds.js";
 import { detectFileKind } from "../file-kinds.js";
 import {
@@ -26,6 +27,7 @@ import {
 	dispatchForFile,
 	formatLatencyReport,
 	getLatencyReports,
+	isPromotableWarning,
 	type RunnerLatency,
 	RunnerRegistry,
 	type RunnerResultSink,
@@ -64,6 +66,7 @@ import type {
 	DispatchResult,
 	ModifiedRange,
 	PiAgentAPI,
+	PolicySkipReason,
 	RunnerGroup,
 	RunnerResult,
 } from "./types.js";
@@ -102,6 +105,7 @@ import type {
 } from "../cascade-types.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import type { GenerationHandle } from "../generation-guard.js";
+import type { ConfiguredLint } from "../language-config.js";
 import {
 	classifyCascadeWaitTier,
 	isTierAwareCascadeEnabled,
@@ -914,13 +918,11 @@ const REVERSE_DEPS_MAX_WARM_ROOTS = 8;
 const REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT = 20 * 60_000;
 
 function reverseDepsIdleEvictMs(): number {
-	const value = Number.parseInt(
-		process.env.PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS",
+		REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isSafeInteger(value) && value > 0
-		? value
-		: REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT;
 }
 
 function deleteReverseDepsEntry(key: string): void {
@@ -3667,7 +3669,14 @@ export async function capturePreEditLinterFindings(
 			if (!now?.equals(run.before))
 				return { outcome: "discarded", reason: "bytes-changed" };
 		}
-		const seed = seedFromCapture(result.blockers, content, spanless);
+		const seed = seedFromCapture(
+			result.blockers,
+			content,
+			spanless,
+			pi.getFlag("lens-warnings-as-errors") === true
+				? result.warnings.flatMap((d) => (isPromotableWarning(d) ? [d] : []))
+				: [],
+		);
 		sessionFacts.setBoundedSessionFact(seedKey, seed);
 		return {
 			outcome: "seeded",
@@ -4118,4 +4127,37 @@ export async function getAvailableRunners(
 		.flatMap((r) =>
 			configCwd && r.requiresConfig?.(configCwd(r.id)) === false ? [] : [r.id],
 		);
+}
+
+/**
+ * The runners of a file's dispatch plan that skip it through the project's lint
+ * policy or an opt-in left off, each with the skip reason its own `run()`
+ * returns (#5830). Each runner is asked its own `policySkip`, the predicate
+ * `run()` gates on, so the answer cannot drift from the run. Asks write no
+ * telemetry beyond the policy lookup's own record.
+ */
+export function getRunnerPolicySkips(
+	filePath: string,
+	ctx: {
+		cwd: string;
+		projectRoot?: string;
+		configuredLint?: ConfiguredLint;
+	},
+): Map<string, PolicySkipReason> {
+	const skips = new Map<string, PolicySkipReason>();
+	const kind = detectFileKind(filePath);
+	if (!kind) return skips;
+	const normalizedPath = toPosix(filePath);
+	const pathForFilter = normalizedPath.startsWith("/")
+		? normalizedPath
+		: `/${normalizedPath}`;
+	for (const runner of sessionRunnerRegistry.getForKind(kind, pathForFilter)) {
+		const reason = runner.policySkip?.({
+			...ctx,
+			filePath,
+			suppressTelemetry: true,
+		});
+		if (reason) skips.set(runner.id, reason);
+	}
+	return skips;
 }

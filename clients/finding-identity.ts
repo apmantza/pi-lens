@@ -229,6 +229,44 @@ export function retainRecordedFindings<
 	return { kept, retired };
 }
 
+/**
+ * #5910 review: the recorded findings that an observed finding of the same
+ * {@link foldedFindingIdentity} still stands for, each observed finding once,
+ * with each recorded finding paired to the copy that matched it. It is
+ * {@link retainRecordedFindings} with no unobserved finding kept, so a
+ * recorded finding is matched only at its own position (PR #5909 verify G1:
+ * an identical finding on another line is another occurrence).
+ */
+export function recordedFindingsStillReported<
+	T extends {
+		tool?: string | undefined;
+		rule?: string | undefined;
+		message: string;
+		line?: number | undefined;
+	},
+>(
+	recorded: readonly T[],
+	observed: readonly T[],
+	place: {
+		positionOf: (finding: T) => number | undefined | typeof ANY_POSITION;
+		matchesAnywhere?: (prior: T, observed: T) => boolean;
+	},
+): Array<{ recorded: T; observed: T }> {
+	if (recorded.length === 0 || observed.length === 0) return [];
+	const { kept, retired } = retainRecordedFindings(recorded, observed, {
+		...place,
+		keepUnobserved: () => false,
+	});
+	// `kept` holds the matches in the order of `recorded`, less the retired.
+	const unmatched = new Set(retired);
+	const matches = kept.values();
+	return recorded.flatMap((d) => {
+		if (unmatched.has(d)) return [];
+		const match = matches.next().value as T;
+		return [{ recorded: d, observed: match }];
+	});
+}
+
 export function hashText(
 	value: string,
 	length: number = FINDING_ID_HASH_LENGTH,

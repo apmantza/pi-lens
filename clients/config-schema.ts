@@ -296,6 +296,97 @@ function dispatchNamespace(): ConfigSchemaNode {
 	};
 }
 
+/**
+ * The `languages.<id>` entry (#195). Typed leaves (a wrong type drops at the
+ * leaf with `PILENS_CFG_0005`); domains merge field by field, lists
+ * `replace`. Ids are each consumer's to validate, as `lspServerEntryNode`
+ * explains.
+ */
+function languageEntryNode(): ConfigSchemaNode {
+	const flag = (): ConfigSchemaNode => ({
+		type: "boolean",
+		[STABILITY_TIER_KEY]: "experimental",
+	});
+	const id = (): ConfigSchemaNode => ({
+		type: "string",
+		[STABILITY_TIER_KEY]: "experimental",
+	});
+	// #5840: whether the domain's tool choice yields to the project's own tool
+	// config. Unset, it follows the tier that set the choice.
+	const apply = (): ConfigSchemaNode => ({
+		type: "string",
+		enum: ["always", "unconfigured"],
+		[STABILITY_TIER_KEY]: "experimental",
+	});
+	return {
+		type: "object",
+		additionalProperties: true,
+		[STABILITY_TIER_KEY]: "experimental",
+		properties: {
+			files: {
+				type: "array",
+				items: { type: "string", [STABILITY_TIER_KEY]: "experimental" },
+				[MERGE_STRATEGY_KEY]: "replace",
+				[STABILITY_TIER_KEY]: "experimental",
+			},
+			lsp: {
+				type: "object",
+				additionalProperties: true,
+				[STABILITY_TIER_KEY]: "experimental",
+				properties: {
+					// #195: a project cannot re-enable an LSP a farther tier turned off.
+					enabled: { ...flag(), [DENY_KEY]: "boolean-false" },
+					server: id(),
+					apply: apply(),
+				},
+			},
+			lint: {
+				type: "object",
+				additionalProperties: true,
+				[STABILITY_TIER_KEY]: "experimental",
+				properties: {
+					enabled: flag(),
+					// An ordered list: the nearest tier supplies the whole list.
+					tools: {
+						type: "array",
+						items: { type: "string", [STABILITY_TIER_KEY]: "experimental" },
+						[MERGE_STRATEGY_KEY]: "replace",
+						[STABILITY_TIER_KEY]: "experimental",
+					},
+					mode: {
+						type: "string",
+						enum: ["all", "fallback"],
+						[STABILITY_TIER_KEY]: "experimental",
+					},
+					apply: apply(),
+				},
+			},
+			format: {
+				type: "object",
+				additionalProperties: true,
+				[STABILITY_TIER_KEY]: "experimental",
+				properties: { enabled: flag(), formatter: id(), apply: apply() },
+			},
+			autofix: {
+				type: "object",
+				additionalProperties: true,
+				[STABILITY_TIER_KEY]: "experimental",
+				properties: {
+					enabled: flag(),
+					// An ordered list: the nearest tier supplies the whole list.
+					tools: {
+						type: "array",
+						items: { type: "string", [STABILITY_TIER_KEY]: "experimental" },
+						[MERGE_STRATEGY_KEY]: "replace",
+						[STABILITY_TIER_KEY]: "experimental",
+					},
+					apply: apply(),
+				},
+			},
+		},
+	};
+}
+
 /** The shared public rule policy shape (#4226). */
 function rulePolicyEntryNode(): ConfigSchemaNode {
 	return {
@@ -423,6 +514,17 @@ function buildConfigSchema(): ConfigSchemaNode {
 		[STABILITY_TIER_KEY]: "stable",
 	};
 
+	// #5871: gitignore lines. Not an append key: the matcher matches through
+	// `ignoreScopes` (#5880 r1), which keeps each line's declaring file and
+	// anchor, so no consumer needs the merged list; a nearer `!` lifting a
+	// farther line is the per-file order `ignoreScopes` preserves, not a union
+	// of denials.
+	properties.ignore = {
+		type: "array",
+		items: { type: "string", [STABILITY_TIER_KEY]: "stable" },
+		[STABILITY_TIER_KEY]: "stable",
+	};
+
 	// #5793: the one typed key is a list of tool names. Not a denial: the list
 	// only ever ADMITS a name, so it is not `array-union`, and the consumer
 	// reads the global and project documents apart (trust differs per tier).
@@ -458,6 +560,11 @@ function buildConfigSchema(): ConfigSchemaNode {
 
 	properties[LSP_NAMESPACE_KEY] = lspNamespace();
 	properties.dispatch = dispatchNamespace();
+	properties.languages = {
+		type: "object",
+		additionalProperties: languageEntryNode(),
+		[STABILITY_TIER_KEY]: "experimental",
+	};
 
 	properties[CONFIG_SCHEMA_ANCHOR_KEY] = {
 		type: "string",

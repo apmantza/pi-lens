@@ -14,6 +14,14 @@ import {
 	parseDefectShapes,
 	sourceWithoutFencedBlocks,
 } from "../../scripts/lib/defect-shapes.mjs";
+// The trigger gate moved to its one shared reader (#5860 item 1): the
+// brief-catalog selector reads the same lines, so the test carries no private
+// copy of the tag or trigger scans.
+import { parseCatalogBlocks } from "../../scripts/lib/brief-catalog.mjs";
+import {
+	blockTagProblems,
+	parseTriggerLine,
+} from "../../scripts/lib/shape-triggers.mjs";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
 import { assertNonEmptyScan, stripSource } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
@@ -95,6 +103,27 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
+
+	// #5883 F4: the brief-catalog selector renders only the entries a block
+	// owns, so a numbered shape outside every `<important>` block would never
+	// reach a brief. Recurrence this prevents: a shape added above the first
+	// opener, or between a closer and the next opener, shipping in no block.
+	it("keeps every numbered catalog shape inside a trigger block (#5883)", () => {
+		const raw = catalogText();
+		const { blocks } = parseCatalogBlocks(raw);
+		const owned = blocks.flatMap((block) => block.entryNumbers);
+		assertNonEmptyScan("catalog shapes inside a block", owned.length, 94);
+		expect(
+			blocks
+				.filter((block) => block.outsideBlock)
+				.flatMap((b) => b.entryNumbers),
+			"numbered shapes outside every block",
+		).toEqual([]);
+		// Every numbered head the catalog carries is owned by some block.
+		expect([...owned].sort((a, b) => a - b)).toEqual(
+			[...shapeNumbers(raw)].sort((a, b) => a - b),
+		);
+	});
 
 	it("refuses a catalog block opener it cannot classify (#5753)", () => {
 		// Review 5754 F1: the scan skipped every opener that was not the anchored
@@ -432,140 +461,17 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 });
 
 /**
- * What is wrong with the line after a catalog block's opener (#5753): it must
- * be `<!-- trigger: {...} -->` whose JSON is `{"always": true}` alone, or names
- * `paths` (a non-empty list of repo-relative globs that each select a
- * git-tracked file) and/or `diff` (a regex that compiles and does not match the
- * empty string, i.e. every added line of every diff). Anything else, including
- * an unknown key, is a problem: the gate admits the known forms and refuses
- * the rest.
+ * The trigger gate moved to its one shared reader (`scripts/lib/shape-triggers.mjs`,
+ * #5860 item 1): the brief-catalog selector reads the same lines, so the test
+ * keeps only the tracked-file check its own gate needs and a thin wrapper.
  */
 function triggerProblems(line: string): string[] {
-	const match = /^<!-- trigger: (.*) -->$/.exec(line);
-	if (!match)
-		return ["no `<!-- trigger: {...} -->` line directly after the opener"];
-	// A JSON string holding `-->` ends the HTML comment before its own end, so
-	// the reader sees a truncated object and the tail as prose (review 5754 F1).
-	if (match[1].includes("-->"))
-		return ["trigger carries `-->` inside its JSON, which ends the comment"];
-	let trigger: unknown;
-	try {
-		trigger = JSON.parse(match[1]);
-	} catch {
-		return ["trigger JSON does not parse"];
-	}
-	if (typeof trigger !== "object" || trigger === null || Array.isArray(trigger))
-		return ["trigger JSON is not an object"];
-	const record = trigger as Record<string, unknown>;
-	const keys = Object.keys(record);
-	const problems: string[] = [];
-	const unknown = keys.filter(
-		(key) => !["always", "paths", "diff"].includes(key),
-	);
-	if (unknown.length > 0)
-		problems.push(`unknown trigger key ${unknown.join(", ")}`);
-	if (record.always !== undefined) {
-		if (record.always !== true || keys.length !== 1)
-			problems.push('"always" is `{"always": true}` alone');
-		return problems;
-	}
-	if (record.paths === undefined && record.diff === undefined)
-		problems.push("trigger names no path, diff or always key");
-	if (record.paths !== undefined) {
-		const paths = record.paths;
-		if (
-			!Array.isArray(paths) ||
-			paths.length === 0 ||
-			!paths.every((glob) => typeof glob === "string" && glob.length > 0)
-		)
-			problems.push('"paths" is not a non-empty list of globs');
-		else
-			for (const glob of paths) {
-				// The population is the tracked set `git diff --name-only` draws from,
-				// never the working tree: a directory, a gitignored build twin and a path
-				// outside the checkout all match something on disk and nothing in a diff
-				// (review 5754 F3).
-				if (path.isAbsolute(glob) || /(^|\/)\.\.(\/|$)/.test(glob))
-					problems.push(`glob "${glob}" is not relative to the repo`);
-				else if (
-					!trackedFiles().some((file) => minimatch(file, glob, { dot: true }))
-				)
-					problems.push(`glob "${glob}" matches no tracked file`);
-			}
-	}
-	if (record.diff !== undefined) {
-		if (typeof record.diff !== "string" || record.diff.length === 0)
-			problems.push('"diff" is not a non-empty regex string');
-		else {
-			let regex: RegExp | undefined;
-			try {
-				regex = new RegExp(record.diff);
-			} catch {
-				problems.push('"diff" does not compile as a RegExp');
-			}
-			// A regex that matches the empty string fires on every added line of
-			// every diff, which is `{"always": true}` respelled (review 5754 F3).
-			if (regex?.test("")) problems.push('"diff" matches the empty string');
-		}
-	}
-	return problems;
+	return parseTriggerLine(line, { trackedFiles }).problems;
 }
 
 /** `blockTagProblems` over one markdown document, joined for one assertion. */
 function refuseBlockTags(markdown: string): string {
 	return blockTagProblems(blankMarkdown(markdown).split("\n")).join("; ");
-}
-
-/**
- * Problems with the `AGENTS.md` and catalog `<important` tags, read from
- * markdown-blanked lines (#5753 review 5754 F1, r3). Every tag must be the
- * standalone form this gate reads, and a block must open before it closes:
- * an opener spelled any other way would ship with no trigger line while the
- * other blocks satisfied the floor, a commented-out opener would hide its
- * block from the reader while still counting here, and a count of openers
- * against closers accepts a closer before its opener and an opener nested in
- * an open block. The depth is tracked in source order for that reason
- * (AGENTS.md shapes 43 and 69: a detector matches code, not prose, and fails
- * closed on what it does not recognize).
- */
-function blockTagProblems(blankedLines: readonly string[]): string[] {
-	const problems: string[] = [];
-	// The line of the open block, or 0 at depth 0: nesting is refused, so the
-	// depth never exceeds one and the opener's line is what a later problem
-	// needs to name.
-	let openedAt = 0;
-	blankedLines.forEach((line, index) => {
-		const at = `line ${index + 1}`;
-		if (line.includes("<important")) {
-			if (!/^<important if="[^"]*">$/.test(line))
-				problems.push(
-					`${at}: ${JSON.stringify(line.trim())} is not the standalone \`<important if="...">\` opener`,
-				);
-			else if (openedAt > 0)
-				problems.push(
-					`${at}: ${JSON.stringify(line.trim())} is an opener inside an unclosed block (line ${openedAt})`,
-				);
-			else openedAt = index + 1;
-		}
-		// The closer rule mirrors the opener rule: a `</important` spelling this
-		// gate cannot read is refused, never counted as an opener's partner.
-		if (line.includes("</important")) {
-			if (!/^<\/important>$/.test(line))
-				problems.push(
-					`${at}: ${JSON.stringify(line.trim())} is not the standalone \`</important>\` closer`,
-				);
-			else if (openedAt === 0)
-				problems.push(
-					`${at}: \`</important>\` closes a block that was never opened`,
-				);
-			else openedAt = 0;
-		}
-	});
-	if (openedAt > 0)
-		problems.push(
-			`\`</important>\` closers are missing: the block opened at line ${openedAt} is never closed`,
-		);
-	return problems;
 }
 
 /** The catalog's block names, each with the trigger JSON after its opener. */

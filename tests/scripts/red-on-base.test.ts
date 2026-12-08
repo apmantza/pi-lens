@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
 	failedTestIds,
 	HEAD_GREEN_MESSAGE,
 } from "../../scripts/red-on-base.mjs";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 import { acquireTestLock, getLockPath } from "../../scripts/lib/suite-lock.mjs";
@@ -40,6 +41,11 @@ type Scenario = {
 	// Every test reds unless `git ls-files` lists the tree's files (a governance
 	// test that reads Git state).
 	needsGitIndex?: boolean;
+	// Every test reds and leaves `TMPDIR/leftover` behind (a change that leaks
+	// scratch), or reds only when `TMPDIR/leftover` already exists (a test that
+	// asserts an empty scratch dir).
+	leaksTmp?: boolean;
+	needsEmptyTmp?: boolean;
 };
 type Repo = ReturnType<typeof makeRepo>;
 
@@ -145,31 +151,34 @@ function makeRepo(base: Scenario, head: Scenario) {
 	};
 }
 
-function run(
-	repo: Repo,
-	argv: string[],
-	extraEnv: Record<string, string> = {},
-) {
-	const env: NodeJS.ProcessEnv = {
-		...gitFixtureEnv(repo.root),
+function childEnv(repo: Repo, extraEnv: Record<string, string> = {}) {
+	const base = mergeWindowsEnvironment(gitFixtureEnv(repo.root), {
 		PATH: `${repo.bin}${path.delimiter}${process.env.PATH}`,
 		TMPDIR: repo.tmp,
 		PI_LENS_HOME: repo.ambientHome,
 		PROBE_LOG: repo.probeLog,
 		CLEANUP_LOG: repo.cleanupLog,
-		...extraEnv,
-	};
+	});
+	const env = mergeWindowsEnvironment(base, extraEnv);
 	// A hermetic fixture: the ambient runner's test-lock bypass (CI sets
 	// `PI_LENS_TEST_NO_LOCK=1` for an isolated box) must not leak into the
 	// child, or the #3853 exclusive-holder arm silently skips the lock it
 	// exists to prove. The bypass stays production behavior; a test that wants
 	// it passes it through `extraEnv`.
 	if (!("PI_LENS_TEST_NO_LOCK" in extraEnv)) delete env.PI_LENS_TEST_NO_LOCK;
+	return env;
+}
+
+function run(
+	repo: Repo,
+	argv: string[],
+	extraEnv: Record<string, string> = {},
+) {
 	return spawnSync(process.execPath, [CLI, ...argv, "--test-command", FAKE], {
 		cwd: repo.root,
 		encoding: "utf8",
 		timeout: 120_000,
-		env,
+		env: childEnv(repo, extraEnv),
 	});
 }
 
@@ -178,6 +187,7 @@ type Probe = {
 	cwd: string;
 	pid: number;
 	home: string;
+	data?: string;
 	tmp: string;
 	files?: string[];
 };
@@ -599,12 +609,14 @@ describe("red-on-base usage and build failures", () => {
 });
 
 describe("red-on-base hygiene pins", () => {
-	it("pins TMPDIR and a separate PI_LENS_HOME for every HEAD and base child", () => {
+	it("pins TMPDIR, a separate PI_LENS_HOME and PILENS_DATA_DIR for every HEAD and base child", () => {
 		const repo = makeRepo(
 			{ files: { [A]: file(pass("t")) } },
 			{ files: { [A]: file(pass("t")) } },
 		);
-		run(repo, [A, "--base", "HEAD~1"]);
+		// An ambient data dir must not reach a child (#5870 T3).
+		const ambientData = path.join(repo.tmp, "ambient-data");
+		run(repo, [A, "--base", "HEAD~1"], { PILENS_DATA_DIR: ambientData });
 		const log = probes(repo);
 		expect(log).toHaveLength(4); // head build, base build, head test, base test
 		const scratchRoot = fs.realpathSync(path.join(repo.tmp, "pi-lens-scratch"));
@@ -612,6 +624,7 @@ describe("red-on-base hygiene pins", () => {
 			expect(entry.home).not.toBe(repo.ambientHome);
 			expect(entry.home.startsWith(scratchRoot)).toBe(true);
 			expect(entry.tmp.startsWith(scratchRoot)).toBe(true);
+			expect(entry.data?.startsWith(entry.home)).toBe(true);
 		}
 		const homeOf = (phase: string, onBase: boolean) =>
 			log.find((e) => e.phase === phase && (e.cwd !== repo.root) === onBase)
@@ -619,6 +632,33 @@ describe("red-on-base hygiene pins", () => {
 		expect(homeOf("test", false)).toBe(homeOf("build", false));
 		expect(homeOf("test", true)).toBe(homeOf("build", true));
 		expect(homeOf("test", false)).not.toBe(homeOf("test", true));
+		// #5884: tmp splits per side too, not only home.
+		const tmpOf = (phase: string, onBase: boolean) =>
+			log.find((e) => e.phase === phase && (e.cwd !== repo.root) === onBase)
+				?.tmp;
+		expect(tmpOf("test", false)).toBe(tmpOf("build", false));
+		expect(tmpOf("test", true)).toBe(tmpOf("build", true));
+		expect(tmpOf("test", false)).not.toBe(tmpOf("test", true));
+	});
+});
+
+describe("red-on-base per-side TMPDIR (#5884)", () => {
+	// Recurrence: red-on-base split home and data per side but shared one
+	// TMPDIR, so a change that leaked a file there reddened the base run too and
+	// the verdict read RED-ON-BASE (exit 0) for a regression the change caused.
+	it("a file HEAD leaves in its TMPDIR does not red the base run: CAUSED-BY-CHANGE, exit 1", () => {
+		const tests = file(pass("scratch is empty"));
+		const repo = makeRepo(
+			{ files: { [A]: tests }, needsEmptyTmp: true },
+			{ files: { [A]: tests }, needsEmptyTmp: true, leaksTmp: true },
+		);
+		const result = run(repo, [A, "--base", "HEAD~1"]);
+		expect(result.stdout).toContain(
+			["CAUSED-BY-CHANGE ", A, "> scratch is empty"].join(" "),
+		);
+		expect(verdictLine(result.stdout)).toBe("VERDICT: CAUSED-BY-CHANGE");
+		expect(result.status).toBe(1);
+		expectCleanedUp(repo);
 	});
 });
 
@@ -749,4 +789,46 @@ describe("shared test-suite slot (#3853)", () => {
 			else process.env.PI_LENS_HOME = previousHome;
 		}
 	});
+
+	it("SIGINT while the slot is busy ends the wait: no build, no tree (#5870 T4)", async () => {
+		// Recurrence: the runner swallowed the signal while the slot was busy, so
+		// the tool kept waiting, then built and ran after the user had stopped it.
+		const repo = makeRepo(
+			{ files: { [A]: file(pass("t")) } },
+			{ files: { [A]: file(pass("t")) } },
+		);
+		fs.mkdirSync(repo.ambientHome, { recursive: true });
+		// The exclusive suite lock, held by this live test process.
+		fs.writeFileSync(
+			path.join(repo.ambientHome, "test-suite.lock"),
+			JSON.stringify({
+				pid: process.pid,
+				startedIso: new Date().toISOString(),
+			}),
+		);
+		const child = spawn(
+			process.execPath,
+			[CLI, A, "--base", "HEAD~1", "--test-command", FAKE],
+			{ cwd: repo.root, env: childEnv(repo) },
+		);
+		cleanups.push(() => child.kill("SIGKILL"));
+		let stderr = "";
+		await new Promise<void>((waiting) => {
+			child.stderr.on("data", (chunk) => {
+				stderr += chunk;
+				if (stderr.includes("waiting for a shared test-suite slot")) waiting();
+			});
+		});
+		child.kill("SIGINT");
+		// Ends on the exit; a tool that keeps waiting runs into the case's own
+		// timeout, which the cleanup above then kills.
+		const ended = await new Promise<string>((settle) => {
+			child.once("exit", (status, signal) => {
+				settle(`exit ${status ?? signal}`);
+			});
+		});
+		expect(ended).toMatch(/^exit (130|SIGINT)$/);
+		expect(probes(repo)).toEqual([]);
+		expect(worktrees(repo)).toBe(1);
+	}, 60_000);
 });

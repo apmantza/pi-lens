@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { gatedPromise } from "../support/fault-injection.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 
@@ -523,6 +524,100 @@ describe("lsp_diagnostics tool", () => {
 			expect(result.details?.filesChecked).toBe(3);
 			expect(getEventListeners(call.signal, "abort")).toHaveLength(0);
 		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Recurrence: AGENTS.md shape 83. `batchFileDeadlineMs` spelled the
+	// positive-finite guard by hand beside `toPositiveFinite`. A knob value that
+	// is not a positive number reads as the 15 s default, so the deadline fires
+	// at 15 s and words the reason `File check exceeded 15000ms.`; a deadline
+	// taken from the value (zero or less) fires at once with that number.
+	it.each(["0", "-1", "abc", ""])(
+		"reads PI_LENS_LSP_BATCH_FILE_MS=%j as the default per-file deadline",
+		async (value) => {
+			vi.stubEnv("PI_LENS_LSP_BATCH_FILE_MS", value);
+			const tool = createLspDiagnosticsTool();
+			const controller = new AbortController();
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-lsp-diag-deadline-knob-"),
+			);
+			const file = path.join(tmpDir, "a.ts");
+			fs.writeFileSync(file, "const value = 1;\n");
+			const touchFile = vi.fn(
+				() =>
+					new Promise((resolve) => {
+						controller.signal.addEventListener("abort", () =>
+							resolve(undefined),
+						);
+					}),
+			);
+			(mocked.service as any).touchFile = touchFile;
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const pending = tool.execute(
+					"diag-deadline-knob",
+					{ paths: [file], concurrency: 1, waitMs: 1 },
+					controller.signal,
+					null,
+					{ cwd: process.cwd() },
+				);
+				await vi.waitFor(() => expect(touchFile).toHaveBeenCalled());
+				await vi.advanceTimersByTimeAsync(15_000);
+				const result = (await pending) as any;
+				expect(result.details?.outcomes?.[0]?.reason).toBe(
+					"File check exceeded 15000ms.",
+				);
+			} finally {
+				controller.abort();
+				vi.useRealTimers();
+				vi.unstubAllEnvs();
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
+	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
+	// 30-day PI_LENS_LSP_BATCH_FILE_MS gave every file a deadline that expired at
+	// once and worded `File check exceeded 2592000000ms.` The delay the deadline
+	// arms is the case; the abort releases the in-flight file at once.
+	it("arms a thirty-day per-file deadline at the timer ceiling, not 1 ms", async () => {
+		vi.stubEnv("PI_LENS_LSP_BATCH_FILE_MS", "2592000000");
+		const tool = createLspDiagnosticsTool();
+		const controller = new AbortController();
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-diag-deadline-ceiling-"),
+		);
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "const value = 1;\n");
+		const gate = gatedPromise<unknown>();
+		(mocked.service as any).touchFile = vi.fn(() => {
+			queueMicrotask(() => controller.abort());
+			return gate.promise;
+		});
+		const real = globalThis.setTimeout;
+		const delays: number[] = [];
+		const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			ms?: number,
+		) => {
+			delays.push(Number(ms));
+			return real(handler, ms);
+		}) as unknown as typeof setTimeout);
+		try {
+			await tool.execute(
+				"diag-deadline-ceiling",
+				{ paths: [file], concurrency: 1, waitMs: 1 },
+				controller.signal,
+				null,
+				{ cwd: process.cwd() },
+			);
+			expect(delays).toContain(2_147_483_647);
+			expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+		} finally {
+			spy.mockRestore();
+			gate.resolve(undefined);
+			vi.unstubAllEnvs();
 			removeTempDirSync(tmpDir);
 		}
 	});

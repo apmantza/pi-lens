@@ -2,9 +2,7 @@ import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { pathsEqual } from "../../path-utils.js";
-import { getLinterPolicyForCwd } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
-import { skipped } from "../types.js";
 import type {
 	Diagnostic,
 	DispatchContext,
@@ -154,9 +152,6 @@ const terragruntRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "terragrunt");
-		const policy = getLinterPolicyForCwd(ctx.filePath, cwd);
-		if (policy && !policy.preferredRunners.includes("terragrunt"))
-			return skipped("not-preferred");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "terragrunt");
 		if (!cmd) return toolAbsentSkip(cwd, { id: "terragrunt" });

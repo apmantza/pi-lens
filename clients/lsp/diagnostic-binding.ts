@@ -137,12 +137,12 @@ export interface TouchFileResult {
 	 */
 	inconclusiveServerIds?: string[];
 	/**
-	 * #5727: on an inconclusive touch, the auxiliaries whose answer is bound to
+	 * #5727: on a collecting touch, the auxiliaries whose answer is bound to
 	 * these bytes (published for them, or a binding that matches them). Each
-	 * is that server's verdict on the file while the primary gave none. An
-	 * auxiliary that did not answer is not here; the inconclusive touch names
-	 * no coverage gap, so an id missing from both lists is not one that
-	 * answered. Absent on every other touch.
+	 * is that server's verdict on the file, whether or not the primary gave
+	 * one (#5812 r5). An auxiliary that did not answer is not here; an
+	 * inconclusive touch names no coverage gap, so an id missing from both
+	 * lists is not one that answered. Absent on a non-collecting touch.
 	 */
 	answeredServerIds?: string[];
 	/**
@@ -499,8 +499,17 @@ export function touchCompletedConfirmationPolicy(
  *   - `cut_off`  → the aux grace timer won; the auxiliary's own wait never got
  *     to answer for itself. Only the `with-auxiliary` grace wait can produce
  *     this. The `"all"`-scope aggregate path (#1533) arms no ceiling of its own,
- *     so it emits only the other three shapes — see the `waitShape` field on
+ *     so it emits every shape but this one — see the `waitShape` field on
  *     `lsp_aux_wait_outcome`, which names the producer.
+ *   - `died` (#5911 r2) → the auxiliary's own wait settled `client-died` with
+ *     nothing published for this touch. Was `silent`, which is reserved for a
+ *     scanner that HAD the content and said nothing; every consumer still
+ *     treats it as `silent` (a coverage gap, a collect-later mark).
+ *   - `aborted` (#5911 r3) → the caller's abort (the turn's Escape, a tool call's
+ *     cancel) ended the auxiliary's own wait before its budget lapsed, with
+ *     nothing published. Was `silent`, which is reserved for a server whose own
+ *     budget lapsed; every consumer still treats it as `silent` (a coverage gap,
+ *     a collect-later mark).
  *   - `deferred` (#1459) → the fan-out gate deferred this auxiliary's `didOpen`
  *     resync, so it was never sent these bytes and is not waited on at all. Kept
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
@@ -510,9 +519,11 @@ export function touchCompletedConfirmationPolicy(
 type AuxiliaryWaitOutcome =
 	| "answered"
 	| "silent"
+	| "died"
 	| "cut_off"
 	| "deferred"
-	| "demoted";
+	| "demoted"
+	| "aborted";
 
 /** One auxiliary's contribution to a touch, as {@link auxiliaryCoverageGap} reads it. */
 export interface AuxiliaryWaitEvidence {

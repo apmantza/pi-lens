@@ -9,7 +9,10 @@ import {
 	getDefaultStartupTools,
 	resolveLanguageRootForFile,
 } from "../../clients/language-profile.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	realpathOrResolve,
+} from "../../clients/path-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 const dirs: string[] = [];
@@ -74,7 +77,7 @@ describe("language-profile roots", () => {
 		fs.writeFileSync(file, "print('ok')\n");
 
 		const root = resolveLanguageRootForFile(file, workspace);
-		expect(root).toBe(pkg);
+		expect(root).toBe(realpathOrResolve(pkg));
 	});
 
 	it("keeps the workspace for a file whose nearest marker lies outside it", () => {
@@ -122,7 +125,9 @@ describe("language-profile roots", () => {
 		fs.writeFileSync(path.join(module, "build.gradle.kts"), "\n");
 		fs.writeFileSync(file, "class FooTest {}\n");
 
-		expect(resolveLanguageRootForFile(file, workspace)).toBe(module);
+		expect(resolveLanguageRootForFile(file, workspace)).toBe(
+			realpathOrResolve(module),
+		);
 		// The same spelling gap in the PROJECT marker table left a Kotlin-DSL
 		// Gradle build reporting no configured java at all.
 		expect(detectProjectLanguageProfile(module).configured.java).toBe(true);
@@ -141,7 +146,7 @@ describe("language-profile roots", () => {
 		fs.writeFileSync(file, "int main(void) { return 0; }\n");
 
 		const root = resolveLanguageRootForFile(file, workspace);
-		expect(root).toBe(projectRoot);
+		expect(root).toBe(realpathOrResolve(projectRoot));
 	});
 
 	it.each([
@@ -162,7 +167,9 @@ describe("language-profile roots", () => {
 			fs.writeFileSync(path.join(projectRoot, marker), "\n");
 			fs.writeFileSync(file, "// test\n");
 
-			expect(resolveLanguageRootForFile(file, workspace)).toBe(projectRoot);
+			expect(resolveLanguageRootForFile(file, workspace)).toBe(
+				realpathOrResolve(projectRoot),
+			);
 		},
 	);
 
@@ -181,7 +188,9 @@ describe("language-profile roots", () => {
 		fs.writeFileSync(path.join(project, "Api.csproj"), "<Project />\n");
 		fs.writeFileSync(file, "// test\n");
 
-		expect(resolveLanguageRootForFile(file, workspace)).toBe(project);
+		expect(resolveLanguageRootForFile(file, workspace)).toBe(
+			realpathOrResolve(project),
+		);
 	});
 
 	it("detects an XML solution file (*.slnx) as a csharp root marker (#895)", () => {
@@ -195,7 +204,9 @@ describe("language-profile roots", () => {
 		fs.writeFileSync(path.join(solutionRoot, "App.slnx"), "<Solution />\n");
 		fs.writeFileSync(file, "// test\n");
 
-		expect(resolveLanguageRootForFile(file, workspace)).toBe(solutionRoot);
+		expect(resolveLanguageRootForFile(file, workspace)).toBe(
+			realpathOrResolve(solutionRoot),
+		);
 	});
 
 	it("marks .NET languages configured via glob project markers (#895)", () => {

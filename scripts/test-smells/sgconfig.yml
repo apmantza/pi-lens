@@ -1,0 +1,18 @@
+# Test-smell rules (#5856): mechanical smell checks over ADDED test lines.
+# Advisory only: scripts/test-smells/check-test-smells.mjs limits the hits to
+# lines the diff adds against the merge base and never gates. Nothing here
+# ships: `rules/ast-grep-rules/` is the catalog users get, this directory is
+# repo governance.
+#
+# Scan with:
+#   node scripts/test-smells/check-test-smells.mjs [--base <ref>]
+#
+# Rule fixtures (planted smells and admitted forms) run through the same
+# check in tests/scripts/test-smells-check.test.ts, over a real git diff in a
+# throwaway repo.
+ruleDirs:
+  - ./rules
+# Plain JavaScript test files parse as TypeScript, so one language covers
+# both (same convention as scripts/governance-rules/sgconfig.yml).
+languageGlobs:
+  typescript: ["*.mjs", "*.cjs", "*.js"]
