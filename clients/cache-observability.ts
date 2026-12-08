@@ -348,9 +348,11 @@ interface SessionAttributionState {
 	/**
 	 * The validated `cacheWrite1h` of the previous usage record, or undefined
 	 * when that record did not report the 1-hour split (#5930). The next
-	 * record's TTL tier is inferred from it.
+	 * record's TTL tier is inferred from it. `| undefined` is load-bearing:
+	 * the store assigns undefined to retire the split, which
+	 * `exactOptionalPropertyTypes` refuses on a bare `?` optional.
 	 */
-	lastCacheWrite1h?: number;
+	lastCacheWrite1h?: number | undefined;
 	/** Bounded process-local session summary, emitted at session shutdown. */
 	summary: CacheUsageSessionSummary;
 }
