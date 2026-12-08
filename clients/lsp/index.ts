@@ -5905,6 +5905,10 @@ export class LSPService {
 					let shared = this.firstContactWaits.get(entry.info.id);
 					if (!shared) {
 						const controller = new AbortController();
+						const probeSignal = combineAbortSignals(
+							controller.signal,
+							this.shutdownController.signal,
+						);
 						const probe = {
 							controller,
 							readers: 0,
@@ -5912,15 +5916,9 @@ export class LSPService {
 							result: withDeadline(
 								untilAborted(
 									waitForDiagnostics({
-										abortSignal: combineAbortSignals(
-											controller.signal,
-											this.shutdownController.signal,
-										),
+										abortSignal: probeSignal,
 									}),
-									combineAbortSignals(
-										controller.signal,
-										this.shutdownController.signal,
-									),
+									probeSignal,
 									"aborted" as const,
 								),
 								{ ms: serverTimeout, onTimeout: "undefined" },

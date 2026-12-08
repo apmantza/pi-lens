@@ -2104,9 +2104,12 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	/** #5911 r2 (F6, CodeRabbit VcXR): the timers a wait arms while it is
 	 * being called (a loading pull server's readiness budget timer), and the
 	 * ones of them nothing cleared. `start` and `stop` bracket the call. */
-	function trackArmedTimers() {
+	function trackArmedTimers(delayMs?: number) {
 		const clear = vi.spyOn(globalThis, "clearTimeout");
-		let arm: { mock: { results: { value: unknown }[] }; mockRestore(): void };
+		let arm: {
+			mock: { results: { value: unknown }[]; calls: unknown[][] };
+			mockRestore(): void;
+		};
 		const armed: unknown[] = [];
 		return {
 			armed,
@@ -2114,7 +2117,14 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				arm = vi.spyOn(globalThis, "setTimeout");
 			},
 			stop: () => {
-				armed.push(...arm.mock.results.map((result) => result.value));
+				armed.push(
+					...arm.mock.results
+						.filter(
+							(_, i) =>
+								delayMs === undefined || arm.mock.calls[i]?.[1] === delayMs,
+						)
+						.map((result) => result.value),
+				);
 				arm.mockRestore();
 			},
 			uncleared: () =>
@@ -2144,17 +2154,8 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		const files = [path.join(root, "a.ts"), path.join(root, "b.ts")];
 		const wire = await inProcessClient("dexter", root);
 		const outcomes: (PushWaitOutcome | void)[] = [];
-		const timers = trackArmedTimers();
-		createLSPClient.mockResolvedValue(
-			wrapWait(
-				wire,
-				{
-					before: timers.start,
-					after: timers.stop,
-				},
-				outcomes,
-			),
-		);
+		const timers = trackArmedTimers(2_147_483_647);
+		createLSPClient.mockResolvedValue(wrapWait(wire, {}, outcomes));
 		getServersForFileWithConfig.mockReturnValue([
 			{ ...makeServer("dexter"), custom: true },
 		]);
@@ -2176,6 +2177,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		const probes = (
 			service as unknown as { firstContactWaits: Map<string, unknown> }
 		).firstContactWaits;
+		timers.start();
 		const first = touch(0);
 		await waitFor(
 			() => wire.emitter.listenerCount("diagnostics"),
@@ -2185,8 +2187,9 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		await waitFor(() => wire.sent(files[1]!), Boolean);
 		// Barrier: B's first-contact capability read joins the map in this turn.
 		await new Promise<void>((resolve) => setImmediate(resolve));
+		timers.stop();
 		expect(probes.size).toBe(1);
-		expect(timers.armed.length).toBeGreaterThan(0);
+		expect(timers.armed).toHaveLength(2);
 		if (end === "creator-escape" || end === "both-escape") {
 			controllers[0]!.abort();
 			await first;
