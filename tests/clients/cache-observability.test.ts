@@ -8,9 +8,7 @@ vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
 }));
 
 import {
-	_resetProviderCacheTtlForTests,
 	clearCachePrefixSession,
-	DEFAULT_PROVIDER_CACHE_TTL_MS,
 	emitCacheUsageSummaryAtSessionEnd,
 	MAX_ROLLING_DIGEST_CHARS,
 	MAX_ROLLING_DIGEST_MESSAGES,
@@ -95,7 +93,10 @@ describe("cache-observability — response-side usage (#1018)", () => {
 					cacheMissKind: null,
 					cacheMissUnknownReason: null,
 					modelProviderChanged: false,
-					cacheTtlThresholdMs: DEFAULT_PROVIDER_CACHE_TTL_MS,
+					// #5930: no previous record yet, so the tier falls to Anthropic's
+					// documented 5-minute default retention.
+					cacheTtlThresholdMs: 300_000,
+					cacheTtlBasis: "inferred-5m",
 					priorCacheRead: null,
 					injectedCharsSinceLastTurn: 0,
 					newTranscriptCharsSinceLastTurn: 0,
@@ -786,7 +787,6 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		// #4687: an unknown miss now records a bounded ledger entry (once per
 		// session), so the ledger's session boundary is part of this reset.
 		resetDegradationLedger();
-		_resetProviderCacheTtlForTests();
 		delete process.env.PI_LENS_PROVIDER_CACHE_TTL_MS;
 		vi.useFakeTimers();
 		vi.setSystemTime(BASE_MS);
@@ -795,7 +795,6 @@ describe("cache-observability — miss attribution (#1071)", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		delete process.env.PI_LENS_PROVIDER_CACHE_TTL_MS;
-		_resetProviderCacheTtlForTests();
 	});
 
 	it("returns no verdict for the first record in a session", () => {
@@ -869,51 +868,253 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		});
 	});
 
+	/**
+	 * One record whose provider reported the 1-hour retention split (#5930).
+	 * pi-ai's `Usage.cacheWrite1h` is a subset of `cacheWrite`; the split only
+	 * ever appears when the provider wrote 1-hour cache entries.
+	 */
+	function log1hWrite(
+		cacheRead: number,
+		cacheWrite1h: number,
+		sessionId = "attr",
+	) {
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead,
+					cacheWrite: cacheWrite1h,
+					cacheWrite1h,
+				},
+			}),
+			undefined,
+			{ sessionId, turnIndex: 0 },
+		);
+	}
+
 	it("attributes a zero read after a long idle gap to ttl-expired", () => {
 		logUsage(8_000, 100);
-		vi.setSystemTime(BASE_MS + 166_000);
+		// 6 idle minutes: past the inferred 5-minute tier (#5930). The
+		// investigation's 166s median sat between a 60s floor and the real tier,
+		// so the same shape needed a larger gap once the floor was gone.
+		vi.setSystemTime(BASE_MS + 360_000);
 		observeRequest();
-		vi.setSystemTime(BASE_MS + 170_000);
+		vi.setSystemTime(BASE_MS + 364_000);
 		logUsage(0, 9_000);
 		expect(lastUsageMetadata()).toMatchObject({
 			cacheMissCause: "ttl-expired",
 			cacheMissKind: "zero-read",
-			interTurnGapMs: 166_000,
+			interTurnGapMs: 360_000,
 			gapBasis: "request-time",
-			cacheTtlThresholdMs: DEFAULT_PROVIDER_CACHE_TTL_MS,
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
+	// #5930: the TTL is inferred per record. The thresholds below are written
+	// as literals so the tests pin the documented provider tiers, not this
+	// module's own constants: 5 minutes is Anthropic's default retention, 1 hour
+	// is what a previous record's `cacheWrite1h > 0` proves.
+	it("infers a 1-hour ttl from the previous record's cacheWrite1h (#5930)", () => {
+		log1hWrite(8_000, 7_000);
+		vi.setSystemTime(BASE_MS + 600_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "unknown",
+			cacheMissUnknownReason: "no-local-explanation",
+			cacheTtlThresholdMs: 3_600_000,
+			cacheTtlBasis: "inferred-1h",
+		});
+	});
+
+	it("keeps a 2-minute gap inside the inferred 5-minute tier (#5930)", () => {
+		logUsage(8_000, 100);
+		vi.setSystemTime(BASE_MS + 120_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "unknown",
+			cacheMissUnknownReason: "no-local-explanation",
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
+	it("reads a reported-but-zero cacheWrite1h as the 5-minute tier (#5930)", () => {
+		// The provider reported the split but wrote nothing on the 1-hour tier:
+		// only `cacheWrite1h > 0` proves the 1-hour retention.
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 8_000,
+					cacheWrite: 500,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 120_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "unknown",
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
+	// #5933 review F1: a pure cache-hit turn (a read with no cache write and
+	// no 1-hour split) carries no evidence about the entry's retention — the
+	// read refreshes the entry at its own tier — so it must keep the stored
+	// tier instead of resetting it.
+	it("keeps the inferred 1-hour tier across a pure cache-hit turn (#5930)", () => {
+		log1hWrite(8_000, 100_000);
+		vi.setSystemTime(BASE_MS + 30_000);
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 100_000,
+					cacheWrite: 0,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 630_000);
+		observeRequest();
+		// A 110k-input miss: smaller fresh input against the 100k prefix would
+		// read as a prefix shrink, not a timing question.
+		logUsage(0, 110_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "unknown",
+			cacheMissUnknownReason: "no-local-explanation",
+			cacheTtlThresholdMs: 3_600_000,
+			cacheTtlBasis: "inferred-1h",
+		});
+	});
+
+	// Control row for the pure-hit keep above: a turn that WRITES and reports
+	// the split as 0 is a 5-minute write, so it still drops a stored 1-hour
+	// tier to the 5-minute one.
+	it("drops a stored 1-hour tier after a reported 5-minute write (#5930)", () => {
+		log1hWrite(8_000, 7_000);
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 8_000,
+					cacheWrite: 500,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 600_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "ttl-expired",
+			cacheMissKind: "zero-read",
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
+	// The other reset path: a provider or model change means the next entry is
+	// the new provider's own, so the stored tier must not survive a turn that
+	// itself carries no split evidence.
+	it("resets the stored tier across a provider or model change (#5930)", () => {
+		log1hWrite(8_000, 7_000);
+		logCacheUsage(
+			assistantMessage({
+				provider: "openai",
+				model: "gpt-5",
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 8_000,
+					cacheWrite: 0,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 600_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			modelProviderChanged: true,
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
+	it("expires a zero read past the inferred 1-hour tier (#5930)", () => {
+		log1hWrite(8_000, 7_000);
+		vi.setSystemTime(BASE_MS + 4_200_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "ttl-expired",
+			cacheMissKind: "zero-read",
+			cacheTtlThresholdMs: 3_600_000,
+			cacheTtlBasis: "inferred-1h",
+		});
+	});
+
+	it("lets PI_LENS_PROVIDER_CACHE_TTL_MS override the inferred 1-hour tier (#5930)", () => {
+		process.env.PI_LENS_PROVIDER_CACHE_TTL_MS = "1000";
+		log1hWrite(8_000, 7_000);
+		vi.setSystemTime(BASE_MS + 2_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "ttl-expired",
+			cacheTtlThresholdMs: 1_000,
+			cacheTtlBasis: "env-override",
 		});
 	});
 
 	it("treats a request-time gap exactly at the threshold as expired and one below it as not", () => {
 		logUsage(8_000, 100, "boundary-at");
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS);
+		vi.setSystemTime(BASE_MS + 300_000);
 		observeRequest("boundary-at");
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS + 3_000);
+		vi.setSystemTime(BASE_MS + 303_000);
 		logUsage(0, 9_000, "boundary-at");
 		expect(lastUsageMetadata()).toMatchObject({
 			cacheMissCause: "ttl-expired",
 			gapBasis: "request-time",
-			interTurnGapMs: DEFAULT_PROVIDER_CACHE_TTL_MS,
+			interTurnGapMs: 300_000,
 		});
 
 		vi.setSystemTime(BASE_MS);
 		logUsage(8_000, 100, "boundary-below");
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS - 1);
+		vi.setSystemTime(BASE_MS + 299_999);
 		observeRequest("boundary-below");
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS + 3_000);
+		vi.setSystemTime(BASE_MS + 303_000);
 		// The same 9,000-token prompt as above: a 100-token prompt would be a
 		// shrink by its own numbers (#4718 verify F11), not a timing question.
 		logUsage(0, 9_000, "boundary-below");
 		expect(lastUsageMetadata()).toMatchObject({
 			cacheMissCause: "unknown",
 			gapBasis: "request-time",
-			interTurnGapMs: DEFAULT_PROVIDER_CACHE_TTL_MS - 1,
+			interTurnGapMs: 299_999,
 		});
 	});
 
 	it("honors the configured threshold instead of the default", () => {
 		process.env.PI_LENS_PROVIDER_CACHE_TTL_MS = "1000";
-		_resetProviderCacheTtlForTests();
 		logUsage(8_000, 100);
 		vi.setSystemTime(BASE_MS + 2_000);
 		observeRequest();
@@ -1006,7 +1207,9 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("does not infer ttl when provider/model identity is unavailable", () => {
 		logUsage(8_000, 100);
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS);
+		// Past even the inferred 1-hour tier, so the gate below is what holds
+		// the verdict back, not the clock (#5930).
+		vi.setSystemTime(BASE_MS + 3_600_000);
 		observeRequest();
 		logCacheUsage(
 			assistantMessage({
@@ -1695,7 +1898,8 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		// request-time expiry read `unknown / sequence-hash-truncated`. The gap is
 		// measured from the request clock, so content truncation cannot refute it.
 		logUsage(8_000, 100);
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS);
+		// 6 idle minutes: past the inferred 5-minute tier (#5930).
+		vi.setSystemTime(BASE_MS + 360_000);
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
@@ -1709,7 +1913,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		expect(lastUsageMetadata()).toMatchObject({
 			cacheMissCause: "ttl-expired",
 			gapBasis: "request-time",
-			interTurnGapMs: DEFAULT_PROVIDER_CACHE_TTL_MS,
+			interTurnGapMs: 360_000,
 		});
 	});
 
@@ -1768,7 +1972,9 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		"fails ttl closed when context hashing sees %s",
 		(_label, make) => {
 			logUsage(8_000, 100);
-			vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS);
+			// Past the inferred 5-minute tier, so the incomplete-evidence gate
+			// is what holds ttl back (#5930).
+			vi.setSystemTime(BASE_MS + 360_000);
 			observeCacheContext({
 				sessionId: "attr",
 				turnIndex: 1,
@@ -2108,7 +2314,8 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("emits one bounded fixed-key summary and retires the session state", () => {
 		logUsage(8_000, 100, "summary");
-		vi.setSystemTime(BASE_MS + DEFAULT_PROVIDER_CACHE_TTL_MS);
+		// Past the inferred 5-minute tier (#5930).
+		vi.setSystemTime(BASE_MS + 360_000);
 		observeRequest("summary");
 		logUsage(0, 9_000, "summary");
 		observeCachePrefix([{ role: "user", content: "first" }], 2, "summary");
