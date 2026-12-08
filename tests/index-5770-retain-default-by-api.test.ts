@@ -1,6 +1,7 @@
 /**
- * #5770: `contextInjection.retain` defaults to on for the `anthropic-messages`
- * API and stays off for every other one; an explicit setting wins either way.
+ * #5770, #5931: `contextInjection.retain` defaults to on for the
+ * `anthropic-messages` and `claude-bridge` APIs and stays off for every other
+ * one; an explicit setting wins either way.
  *
  * Recurrence prevented: retained injections only helped users who found the
  * opt-in, so an anthropic session kept paying a prompt-cache miss from the
@@ -35,6 +36,8 @@ import {
 const fixture = piSessionFixture();
 
 const ANTHROPIC = "anthropic-messages";
+const CLAUDE_BRIDGE = "claude-bridge";
+const BRIDGE_NEAR_MISS = "claude-bridge-v2";
 const OPENAI = "openai-completions";
 const MARKER = "RETAIN_DEFAULT_5770_FINDING";
 const DEFAULT_ROW = "context_injection_retain_default";
@@ -179,22 +182,92 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 
 	it("does not retain when the model names no recognised API", async () => {
 		// The faux model carries its own random `faux:` API label, which no
-		// default names; `anthropic-messages-v2` is a near miss, not the API.
+		// default names; `anthropic-messages-v2` and `claude-bridge-v2` are near
+		// misses, not the APIs (#5770, #5931).
 		const unnamed = await start("unknown-api", { prompts: 3 });
 		const nearMiss = await start("near-miss-api", {
 			api: "anthropic-messages-v2",
 			prompts: 3,
 		});
+		const bridgeNearMiss = await start("claude-bridge-near-miss", {
+			api: BRIDGE_NEAR_MISS,
+			prompts: 3,
+		});
 		try {
-			for (const handle of [unnamed, nearMiss]) {
+			for (const handle of [unnamed, nearMiss, bridgeNearMiss]) {
 				const { injecting, quiet } = await injectThenQuiet(handle);
 				expect(count(injecting)).toBe(1);
 				expect(count(quiet)).toBe(0);
 				expect(await defaultRows(handle)).toHaveLength(0);
 			}
 		} finally {
+			await bridgeNearMiss.dispose();
 			await nearMiss.dispose();
 			await unnamed.dispose();
+		}
+	}, 60_000);
+
+	it("retains on claude-bridge when nothing is set, and records the default once", async () => {
+		// #5931: the bridge re-imports the session when an injected message
+		// vanishes from pi's history, a full prompt-cache re-write, so retention
+		// defaults on for its API as it does for anthropic-messages (#5770).
+		// The fixture model's baseUrl is a remote host, so no local rule
+		// answers first.
+		const handle = await start("claude-bridge-default", {
+			api: CLAUDE_BRIDGE,
+			prompts: 3,
+		});
+		try {
+			const { injecting, quiet } = await injectThenQuiet(handle);
+			expect(count(injecting)).toBe(1);
+			expect(count(quiet)).toBe(1);
+			const rows = await defaultRows(handle);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.phase).toBe("context_injection_retain_default");
+			expect(rows[0]?.metadata).toMatchObject({
+				api: CLAUDE_BRIDGE,
+				rule: "api",
+			});
+		} finally {
+			await handle.dispose();
+		}
+	}, 60_000);
+
+	it("an explicit contextInjection.retain: false wins on claude-bridge", async () => {
+		stubConfig("bridge-explicit-false", false);
+		const handle = await start("claude-bridge-explicit-false", {
+			api: CLAUDE_BRIDGE,
+			prompts: 3,
+		});
+		try {
+			const { injecting, quiet } = await injectThenQuiet(handle);
+			expect(count(injecting)).toBe(1);
+			expect(count(quiet)).toBe(0);
+			expect(await defaultRows(handle)).toHaveLength(0);
+		} finally {
+			await handle.dispose();
+		}
+	}, 60_000);
+
+	it("follows a mid-session switch from claude-bridge to openai-completions", async () => {
+		const handle = await start("bridge-switch-away", {
+			api: CLAUDE_BRIDGE,
+			prompts: 4,
+		});
+		try {
+			await handle.prompt("first question");
+			seedFinding(handle.cwd, MARKER);
+			await handle.prompt("second question");
+			await handle.prompt("third question");
+			// Control: the claude-bridge session repeats the finding.
+			expect(count(handle.requests[2])).toBe(1);
+
+			await handle.switchModel({}, OPENAI);
+			await handle.prompt("fourth question");
+			// The new model's default is off, so nothing is re-sent to it.
+			expect(count(handle.requests[3])).toBe(0);
+		} finally {
+			await handle.dispose();
 		}
 	}, 60_000);
 
