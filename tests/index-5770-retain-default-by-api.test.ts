@@ -211,8 +211,8 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 		// #5931: the bridge re-imports the session when an injected message
 		// vanishes from pi's history, a full prompt-cache re-write, so retention
 		// defaults on for its API as it does for anthropic-messages (#5770).
-		// The fixture model's baseUrl is a remote host, so no local rule
-		// answers first.
+		// The API rule answers before the local-provider and local-endpoint
+		// rules; the fixture's remote baseUrl keeps those two out of it.
 		const handle = await start("claude-bridge-default", {
 			api: CLAUDE_BRIDGE,
 			prompts: 3,

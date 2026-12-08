@@ -143,9 +143,10 @@ function retainDefaultRule(
  * An explicit setting (the flag, or `contextInjection.retain` in either
  * direction) decides alone: only a setting that resolved to the registry
  * default, which nobody chose, falls back to the model. The default is on for
- * an `anthropic-messages` API, for pi's own llama.cpp provider, and for a base
- * URL on this machine or its own network ({@link isLocalEndpoint}); a model
- * with none of those, or no facts at all, keeps today's default, off. When a
+ * an `anthropic-messages` or `claude-bridge` API, for pi's own llama.cpp
+ * provider, and for a base URL on this machine or its own network
+ * ({@link isLocalEndpoint}); the API rule answers first. A model with none
+ * of those, or no facts at all, keeps today's default, off. When a
  * rule turned retention on, the session's first request it decided writes one
  * `context_injection_retain_default` latency row naming the rule, so a reader
  * can tell a default from a choice and which default.
