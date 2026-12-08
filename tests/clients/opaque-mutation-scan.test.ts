@@ -789,6 +789,12 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 			fs.writeFileSync(path.join(repoDir, "src", "base.ts"), "local\n");
 			execSync("git add -A && git commit -qm local", { cwd: repoDir });
 			const startedAt = Date.now();
+			// Arm the clean exclusion like the adjacent staged-result test: this
+			// just-committed fixture has no integration marker yet, so the
+			// pre-merge snapshot is two absent markers and the merge's own
+			// MERGE_HEAD marks the change. Without it the failed arm keeps this
+			// row inert and a clean-arm regression that drops AM entries passes.
+			const integrationMarkersBefore = [null, null] as const;
 			execSync("git merge --no-commit incoming", { cwd: repoDir });
 			fs.appendFileSync(
 				path.join(repoDir, "src", "imported.ts"),
@@ -804,6 +810,7 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 
 			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
 				integration: "clean",
+				integrationMarkersBefore,
 				dirtyBefore: [],
 				scriptCredit: { observedWriters: () => new Set<string>() },
 			});
