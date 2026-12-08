@@ -5905,10 +5905,11 @@ export class LSPService {
 					let shared = this.firstContactWaits.get(entry.info.id);
 					if (!shared) {
 						const controller = new AbortController();
+						// Both inputs are present: combineAbortSignals returns a signal.
 						const probeSignal = combineAbortSignals(
 							controller.signal,
 							this.shutdownController.signal,
-						);
+						) as AbortSignal;
 						const probe = {
 							controller,
 							readers: 0,

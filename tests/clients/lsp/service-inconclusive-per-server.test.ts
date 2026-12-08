@@ -714,15 +714,13 @@ describe("#1549 — per-server touch verdict", () => {
 		const primary = makeClient(100, [], {
 			serverId: "dexter",
 			customServer: true,
-			waitForDiagnosticsRejects: true,
 		});
-		// Hold the transport failure until both real touch calls joined.
-		primary.waitForDiagnostics.mockImplementation(
-			() =>
-				new Promise<void>((_resolve, reject) => {
-					setTimeout(() => reject(new Error("server transport failed")), 100);
-				}),
-		);
+		// Reuse the double's existing timer so both touches join before failure.
+		const wait = primary.waitForDiagnostics.getMockImplementation()!;
+		primary.waitForDiagnostics.mockImplementation(async (filePath) => {
+			await wait(filePath);
+			throw new Error("server transport failed");
+		});
 		const service = await mountService({
 			primary,
 			aux: makeClient(0, [], { serverId: "opengrep" }),
