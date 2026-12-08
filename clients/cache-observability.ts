@@ -348,8 +348,11 @@ interface SessionAttributionState {
 	/**
 	 * The validated `cacheWrite1h` of the previous usage record, or undefined
 	 * when that record did not report the 1-hour split (#5930). The next
-	 * record's TTL tier is inferred from it. `| undefined` is load-bearing:
-	 * the store assigns undefined to retire the split, which
+	 * record's TTL tier is inferred from it. A turn that neither writes the
+	 * cache nor reports the split keeps the stored value (#5933 review F1): a
+	 * cache read refreshes the entry at its own tier, so it carries no
+	 * evidence about retention. `| undefined` is load-bearing: the store
+	 * assigns undefined to retire the split, which
 	 * `exactOptionalPropertyTypes` refuses on a bare `?` optional.
 	 */
 	lastCacheWrite1h?: number | undefined;
@@ -1890,7 +1893,19 @@ export function logCacheUsage(
 		state.lastProviderIdentityHash = currentProvider.hash;
 		state.lastModelIdentityHash = currentModel.hash;
 		// The NEXT record infers its TTL tier from this one's 1-hour split (#5930).
-		state.lastCacheWrite1h = cacheWrite1hEvidence.value;
+		// A turn with no cache write and no reported 1-hour split carries no
+		// evidence about the entry's retention — a cache read refreshes the entry
+		// at its own tier — so such a turn keeps the stored tier instead of
+		// resetting it (#5933 review F1). Only a write that reports the split, or
+		// a provider/model change (the next entry is the new provider's own),
+		// restamps the tier.
+		const restampCacheTtlTier =
+			modelProviderChanged ||
+			(cacheWrite1hEvidence.value ?? 0) > 0 ||
+			((cacheWriteEvidence.value ?? 0) > 0 && cacheWrite1hEvidence.value === 0);
+		if (restampCacheTtlTier) {
+			state.lastCacheWrite1h = cacheWrite1hEvidence.value;
+		}
 		state.prefixBrokeSinceLastUsage = false;
 		state.prefixStableSinceLastUsage = false;
 		state.toolSetChangedSinceLastUsage = false;

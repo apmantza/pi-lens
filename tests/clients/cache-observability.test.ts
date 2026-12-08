@@ -968,6 +968,98 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		});
 	});
 
+	// #5933 review F1: a pure cache-hit turn (a read with no cache write and
+	// no 1-hour split) carries no evidence about the entry's retention — the
+	// read refreshes the entry at its own tier — so it must keep the stored
+	// tier instead of resetting it.
+	it("keeps the inferred 1-hour tier across a pure cache-hit turn (#5930)", () => {
+		log1hWrite(8_000, 100_000);
+		vi.setSystemTime(BASE_MS + 30_000);
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 100_000,
+					cacheWrite: 0,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 630_000);
+		observeRequest();
+		// A 110k-input miss: smaller fresh input against the 100k prefix would
+		// read as a prefix shrink, not a timing question.
+		logUsage(0, 110_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "unknown",
+			cacheMissUnknownReason: "no-local-explanation",
+			cacheTtlThresholdMs: 3_600_000,
+			cacheTtlBasis: "inferred-1h",
+		});
+	});
+
+	// Control row for the pure-hit keep above: a turn that WRITES and reports
+	// the split as 0 is a 5-minute write, so it still drops a stored 1-hour
+	// tier to the 5-minute one.
+	it("drops a stored 1-hour tier after a reported 5-minute write (#5930)", () => {
+		log1hWrite(8_000, 7_000);
+		logCacheUsage(
+			assistantMessage({
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 8_000,
+					cacheWrite: 500,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 600_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			cacheMissCause: "ttl-expired",
+			cacheMissKind: "zero-read",
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
+	// The other reset path: a provider or model change means the next entry is
+	// the new provider's own, so the stored tier must not survive a turn that
+	// itself carries no split evidence.
+	it("resets the stored tier across a provider or model change (#5930)", () => {
+		log1hWrite(8_000, 7_000);
+		logCacheUsage(
+			assistantMessage({
+				provider: "openai",
+				model: "gpt-5",
+				usage: {
+					input: 100,
+					output: 10,
+					cacheRead: 8_000,
+					cacheWrite: 0,
+					cacheWrite1h: 0,
+				},
+			}),
+			undefined,
+			{ sessionId: "attr", turnIndex: 0 },
+		);
+		vi.setSystemTime(BASE_MS + 600_000);
+		observeRequest();
+		logUsage(0, 9_000);
+		expect(lastUsageMetadata()).toMatchObject({
+			modelProviderChanged: true,
+			cacheTtlThresholdMs: 300_000,
+			cacheTtlBasis: "inferred-5m",
+		});
+	});
+
 	it("expires a zero read past the inferred 1-hour tier (#5930)", () => {
 		log1hWrite(8_000, 7_000);
 		vi.setSystemTime(BASE_MS + 4_200_000);
