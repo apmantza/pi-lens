@@ -1,7 +1,7 @@
 /**
  * Retained context injections (#4743, `--lens-retain-injections`; on by
- * default for the `anthropic-messages` API (#5770) and for a locally served
- * model (#5852), off for every other request).
+ * default for the `anthropic-messages` API (#5770), the `claude-bridge` API
+ * (#5931), and a locally served model (#5852), off for every other request).
  *
  * pi rebuilds every provider request from its own transcript, and pi-lens's
  * findings ride ONE request: `context_with_system` returns an amended copy and
@@ -44,12 +44,19 @@ import type { ResolvedPiLensFlag } from "./lens-config.js";
 import { resolveLensToolName } from "./tool-config.js";
 
 /**
- * The APIs whose requests retain by default (#5770). Any other API keeps the
- * flag's own default, off, unless the model is served locally (#5852). Exact strings: a label that merely resembles one of
- * these (`anthropic-messages-v2`) is not the API.
+ * The APIs whose requests retain by default (#5770, #5931). Any other API
+ * keeps the flag's own default, off, unless the model is served locally
+ * (#5852). Exact strings: a label that merely resembles one of these
+ * (`anthropic-messages-v2`) is not the API.
+ *
+ * `claude-bridge` re-imports the session when an injected message vanishes
+ * from pi's history (#5931): it discards the parked query and re-writes the
+ * whole prompt cache, so retention defaults on for it as for the API whose
+ * engine caches the prefix by default (#5770).
  */
 const RETAIN_DEFAULT_APIS: ReadonlySet<string> = new Set([
 	"anthropic-messages",
+	"claude-bridge",
 ]);
 
 /**
@@ -136,9 +143,10 @@ function retainDefaultRule(
  * An explicit setting (the flag, or `contextInjection.retain` in either
  * direction) decides alone: only a setting that resolved to the registry
  * default, which nobody chose, falls back to the model. The default is on for
- * an `anthropic-messages` API, for pi's own llama.cpp provider, and for a base
- * URL on this machine or its own network ({@link isLocalEndpoint}); a model
- * with none of those, or no facts at all, keeps today's default, off. When a
+ * an `anthropic-messages` or `claude-bridge` API, for pi's own llama.cpp
+ * provider, and for a base URL on this machine or its own network
+ * ({@link isLocalEndpoint}); the API rule answers first. A model with none
+ * of those, or no facts at all, keeps today's default, off. When a
  * rule turned retention on, the session's first request it decided writes one
  * `context_injection_retain_default` latency row naming the rule, so a reader
  * can tell a default from a choice and which default.
