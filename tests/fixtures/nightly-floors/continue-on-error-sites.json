@@ -260,6 +260,19 @@
 		".github/workflows/tool-smoke.yml#tool-smoke#Install jdtls 1.63.0 for the cascade layer": {
 			"status": "no-floor",
 			"reason": "jdtls install for the cascade row, not a producer: a failed download or digest check leaves the step output path empty, the \"LSP cascade layer\" step in the same job reads java as not provisioned (a warning row), and its --min-pass floor of 3 of 4 still reds the night when the other servers do not prove the lane, so an install that silently did nothing cannot read green."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)": {
+			"status": "governed-by",
+			"governedBy": "#5965",
+			"tests": [
+				"tests/config/tool-smoke-notify-gate.test.ts",
+				"tests/config/lsp-capability-refresh-workflow.test.ts"
+			],
+			"reason": "Advisory until #5965 (maintainer decision, 2026-12-09): four of its six live suites fail today. Its red is not silent: 'Notify on live LSP suites red' files the failing suites on their own tracking issue and closes it on a green night. tool-smoke-notify-gate pins the advisory form and that notifier's wiring; lsp-capability-refresh-workflow drives the notifier's shell. Making the step gating reverses those edits."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke-notify#Notify on live LSP suites red (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance over the advisory live-suites outcome (#5949, #5965): the step's own outcome carries the verdict, and gating the issue upsert would only hide the red it exists to report."
 		}
 	}
 }
