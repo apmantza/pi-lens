@@ -786,9 +786,16 @@ export class CacheManager {
 				const aged =
 					!Number.isFinite(updated) ||
 					now - updated > TURN_SESSION_PARTITION_TTL_MS;
+				// An MCP owner of THIS process is this live server: one MCP
+				// identity per process. A same-process pi owner may be a session
+				// that left, so it keeps the #2504 lastSeen bound.
 				const ended =
 					partition.owner === undefined ||
-					this.isTurnStateOwnerStale(partition.owner);
+					(!(
+						partition.owner.kind === "mcp" &&
+						partition.owner.pid === process.pid
+					) &&
+						this.isTurnStateOwnerStale(partition.owner));
 				return !(aged && ended);
 			},
 		);

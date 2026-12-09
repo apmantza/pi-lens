@@ -760,6 +760,13 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					"Resolved this turn: a.ts (2 blocker(s) cleared by the 5th write)",
 				);
 				expect(resolvedBlockerFileCounts()).toEqual([1]);
+				// It ran over its own (empty) partition, not the holder's file.
+				expect(
+					logLatency.mock.calls
+						.map((call) => call[0])
+						.filter((entry: any) => entry?.phase === "turn_state_own_partition")
+						.map((entry: any) => entry.metadata.files),
+				).toEqual([0]);
 				// The holder's worklist is not this session's to clear.
 				expect(
 					Object.keys(cacheManager.readTurnState(env.tmpDir).files),

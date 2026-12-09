@@ -312,6 +312,50 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		}
 	});
 
+	// RECURRENCE GUARDED: #5994 Greptile PRRT_kwDORt8rec7B93u6. A partition
+	// write left the partition's own stamp at its creation, so an owner that
+	// ended 5 minutes after its last write (40 minutes after its first) lost
+	// the partition its resume would read.
+	it("ages an ended owner's partition from its last write", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const t0 = Date.parse("2026-12-09T10:00:00.000Z");
+			vi.setSystemTime(t0);
+			const cache = new CacheManager(false);
+			holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+			for (const [minute, name] of [
+				[0, "a.ts"],
+				[40, "b.ts"],
+			] as const) {
+				vi.setSystemTime(t0 + minute * 60_000);
+				cache.addModifiedRange(
+					source(name),
+					{ start: 1, end: 1 },
+					false,
+					env.tmpDir,
+					"mcp-b",
+					"mcp",
+				);
+			}
+			// The owner's process ends.
+			const raw = rawTurnState() as unknown as {
+				sessions: Record<string, { owner: { pid: number } }>;
+			};
+			raw.sessions["mcp-b"]!.owner.pid = DEAD_PID;
+			fs.writeFileSync(
+				path.join(getProjectDataDir(env.tmpDir), "turn-state.json"),
+				JSON.stringify(raw),
+			);
+			vi.setSystemTime(t0 + 45 * 60_000);
+			cache.readTurnState(env.tmpDir);
+			expect(
+				Object.keys(rawTurnState().sessions?.["mcp-b"]?.files ?? {}).sort(),
+			).toEqual(["src/a.ts", "src/b.ts"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	// RECURRENCE GUARDED: #5987 r2 (F1). The prune drops a partition only when
 	// its owner has ended AND its last write is past the TTL: a live owner's
 	// idle partition is still owed, and an ended owner's recent one waits for
