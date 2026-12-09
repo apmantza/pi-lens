@@ -266,8 +266,16 @@ function copyTree(from, to) {
 export function runCaptureDrift({ root, stageDir, capture }) {
 	const fixtures = path.join(root, FIXTURE_ROOT);
 	const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-drift-"));
+	// A copy that fails part-way (ENOSPC, EACCES) must not arm the restore: it
+	// would replace the committed fixtures with the partial snapshot. Fail with
+	// the tree untouched and the capture unrun.
 	try {
 		copyTree(fixtures, snapshot);
+	} catch (error) {
+		fs.rmSync(snapshot, { recursive: true, force: true });
+		throw error;
+	}
+	try {
 		const run = capture(root);
 		const { drifted, otherPlatform, total } = diffFixtureTrees(
 			snapshot,
@@ -293,7 +301,8 @@ export function runCaptureDrift({ root, stageDir, capture }) {
 			captureStatus: run.status,
 		};
 	} finally {
-		// The recapture never survives into a later step's tree.
+		// The recapture never survives into a later step's tree. A restore that
+		// fails keeps the snapshot on disk for recovery.
 		copyTree(snapshot, fixtures);
 		fs.rmSync(snapshot, { recursive: true, force: true });
 	}

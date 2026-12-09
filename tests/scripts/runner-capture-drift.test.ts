@@ -12,8 +12,10 @@
  */
 
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	diffFixtureTrees,
 	envelopeChanges,
@@ -442,6 +444,47 @@ describe("runCaptureDrift", () => {
 			}),
 		).toThrow("capture crashed");
 		expect(before()).toEqual(committed);
+	});
+
+	// Recurrence this prevents: CodeRabbit's probe of the first cut. A snapshot
+	// copy that failed after one runner directory (ENOSPC, EACCES) still reached
+	// the restore, which removed the committed tree and copied the partial
+	// snapshot back: two of three committed fixtures were gone. The failure
+	// needs a full disk, so the copy is the one seam this test fails.
+	it("leaves the committed fixtures alone when the snapshot copy fails part-way", () => {
+		seed();
+		const committed = before();
+		const tmpDirs = () =>
+			fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("pi-lens-drift-"));
+		const leakedBefore = tmpDirs();
+		const realCp = nodeFs.cpSync;
+		const spy = vi.spyOn(nodeFs, "cpSync").mockImplementation((from, to) => {
+			const first = fs.readdirSync(String(from)).sort()[0];
+			realCp(path.join(String(from), first), path.join(String(to), first), {
+				recursive: true,
+			});
+			throw Object.assign(new Error("ENOSPC: no space left on device"), {
+				code: "ENOSPC",
+			});
+		});
+		let captured = false;
+		try {
+			expect(() =>
+				runCaptureDrift({
+					root,
+					stageDir: path.join(root, "stage"),
+					capture: () => {
+						captured = true;
+						return { status: 0, output: "" };
+					},
+				}),
+			).toThrow("ENOSPC");
+		} finally {
+			spy.mockRestore();
+		}
+		expect(captured).toBe(false);
+		expect(before()).toEqual(committed);
+		expect(tmpDirs()).toEqual(leakedBefore);
 	});
 
 	it("passes a failed capture through, so a night that captured nothing is not read as quiet", () => {
