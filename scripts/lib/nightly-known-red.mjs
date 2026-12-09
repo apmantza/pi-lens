@@ -162,9 +162,14 @@ const testLabel = (assertion) =>
 
 // A vitest timeout (a test's own budget or a hook's). Its message names the
 // budget, never the cause, and on a loaded shared runner the set of tests that
-// miss it moves from night to night.
+// miss it moves from night to night. Anchored to the start of the first line,
+// so an assertion that quotes the text ("expected 'Test timed out in 5ms' to
+// equal ...") is not read as a timeout; the four runs of 2026-12-09 carried
+// only `TestTimeoutError: Test timed out in Nms.` and its Hook twin, and the
+// whole first line must be that sentence.
 const TIMEOUT_MESSAGE =
-	/\b(?:Test|Hook)TimeoutError\b|\b(?:Test|Hook) timed out in \d+ms/;
+	/^(?:(?:Test|Hook)TimeoutError: |Error: )?(?:Test|Hook) timed out in \d+ms\.?$/;
+const isTimeout = (message) => TIMEOUT_MESSAGE.test(message);
 
 const firstLine = (text) =>
 	String(text ?? "")
@@ -200,15 +205,31 @@ function observe(report, files) {
 			entry.tests.set(label, assertion.status);
 			if (assertion.status !== "failed") continue;
 			anyFailed = true;
+			// A timeout is excused only when EVERY message of the failure is one:
+			// a test that times out and then throws in its cleanup carries a second,
+			// real error that the first message hides. The report shows the first
+			// message that is not a timeout.
+			const messages = (
+				Array.isArray(assertion.failureMessages)
+					? assertion.failureMessages
+					: []
+			).map(firstLine);
 			failures.push({
 				file,
 				test: label,
-				message: firstLine(assertion.failureMessages?.[0]),
+				message: messages.find((m) => !isTimeout(m)) ?? messages[0] ?? "",
+				timeout: messages.length > 0 && messages.every(isTimeout),
 			});
 		}
 		if (result.status === "failed" && !anyFailed) {
 			entry.fileFailed = true;
-			failures.push({ file, test: null, message: firstLine(result.message) });
+			const message = firstLine(result.message);
+			failures.push({
+				file,
+				test: null,
+				message,
+				timeout: isTimeout(message),
+			});
 		}
 	}
 	return failures;
@@ -226,8 +247,13 @@ function observe(report, files) {
  * nothing is incomplete (a lost shard must not read as "every row in it is
  * fixed").
  *
+ * `maxTimedOut` is the most timed-out tests a clean night may carry (zero
+ * when the caller names none): a timeout is never a new failure, so the count
+ * is the only thing a hang can move.
+ *
  * Statuses: `refused` (the baseline did not parse), `attention` (a new
- * failure, a row to remove, or an incomplete run) and `clean`.
+ * failure, a row to remove, an incomplete run, or more timeouts than the
+ * budget) and `clean`.
  */
 export function compareToBaseline({
 	platform,
@@ -236,6 +262,7 @@ export function compareToBaseline({
 	shards,
 	expectShards,
 	minFiles = 0,
+	maxTimedOut = 0,
 }) {
 	const verdict = {
 		platform,
@@ -244,6 +271,7 @@ export function compareToBaseline({
 		incomplete: [],
 		newFailures: [],
 		timedOut: [],
+		timeoutBudget: [],
 		removable: [],
 		stillRed: 0,
 		observed: { files: 0, tests: 0, failed: 0 },
@@ -303,15 +331,23 @@ export function compareToBaseline({
 			fileRows.has(failure.file) ||
 			(failure.test !== null &&
 				testRows.has(`${failure.file} > ${failure.test}`));
+		const { timeout, ...record } = failure;
 		if (covered) verdict.stillRed += 1;
-		else if (TIMEOUT_MESSAGE.test(failure.message))
-			verdict.timedOut.push(failure);
-		else verdict.newFailures.push(failure);
+		else if (timeout) verdict.timedOut.push(record);
+		else verdict.newFailures.push(record);
 	}
 	const byTest = (a, b) =>
 		a.file.localeCompare(b.file) || (a.test ?? "").localeCompare(b.test ?? "");
 	verdict.newFailures.sort(byTest);
 	verdict.timedOut.sort(byTest);
+	// A timeout is never new (the set that misses its budget moves nightly), so
+	// the count is what is judged: a hang or deadlock shows as a jump. The
+	// negated comparison keeps a budget that is not a number (NaN, undefined)
+	// from admitting everything.
+	if (!(verdict.timedOut.length <= maxTimedOut))
+		verdict.timeoutBudget.push(
+			`${verdict.timedOut.length} tests timed out, above the budget of ${maxTimedOut}`,
+		);
 
 	for (const row of baseline) {
 		const why = removalReason(row, files.get(row.file), complete);
@@ -330,7 +366,8 @@ export function compareToBaseline({
 	if (
 		verdict.newFailures.length > 0 ||
 		verdict.removable.length > 0 ||
-		verdict.incomplete.length > 0
+		verdict.incomplete.length > 0 ||
+		verdict.timeoutBudget.length > 0
 	)
 		verdict.status = "attention";
 	return verdict;
@@ -394,6 +431,7 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 		(f) =>
 			`- \`${f.file}\`${f.test === null ? " (file level)" : ` > ${f.test}`}`,
 	);
+	section("Timeouts over the budget", verdict.timeoutBudget, (e) => `- ${e}`);
 	section(
 		"Baseline rows to remove",
 		verdict.removable,

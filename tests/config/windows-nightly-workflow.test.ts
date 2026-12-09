@@ -21,6 +21,7 @@ type Step = {
 	uses?: string;
 	shell?: string;
 	run?: string;
+	"continue-on-error"?: boolean;
 	with?: Record<string, unknown>;
 };
 type Job = {
@@ -28,6 +29,7 @@ type Job = {
 	if?: string;
 	needs?: string;
 	"continue-on-error"?: boolean;
+	"timeout-minutes"?: number;
 	permissions?: Record<string, string>;
 	strategy?: { "fail-fast"?: boolean; matrix?: { shard?: number[] } };
 	steps?: Step[];
@@ -47,6 +49,14 @@ function job(name: string): Job {
 	if (!found) throw new Error(`${WORKFLOW} has no job ${name}`);
 	return found;
 }
+
+// The commands of a `run` script: comment lines dropped, so a comment that
+// quotes a guard (or a guard commented out) cannot satisfy a pin.
+const commands = (script: string) =>
+	script
+		.split("\n")
+		.filter((line) => !/^\s*#/.test(line))
+		.join("\n");
 
 const runOf = (j: Job, id?: string) =>
 	String(
@@ -126,11 +136,6 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		// comparison.
 		// The step's own comment names `set +e`, so read the commands only (a
 		// comment quoting the needle must not satisfy the pin).
-		const commands = (script: string) =>
-			script
-				.split("\n")
-				.filter((line) => !/^\s*#/.test(line))
-				.join("\n");
 		const shardCommands = commands(run);
 		expect(shardCommands).toMatch(/^\s*set \+e\s*$/m);
 		expect(shardCommands.search(/^\s*set \+e\s*$/m)).toBeLessThan(
@@ -141,9 +146,15 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(compareCommands.search(/^\s*set \+e\s*$/m)).toBeLessThan(
 			compareCommands.indexOf("nightly-known-red.mjs"),
 		);
-		expect(run).toContain('status="${PIPESTATUS[0]}"');
-		expect(run).toContain('echo "$status" > "$out/vitest-exit-code.txt"');
-		expect(run).toMatch(/-s "\$out\/vitest-results\.json"[\s\S]*exit 1/);
+		// Recurrence prevented (#6018 thread PRRT_kwDORt8rec7CB7ja): these three
+		// were asserted over the raw script, so a commented-out guard still passed.
+		expect(shardCommands).toContain('status="${PIPESTATUS[0]}"');
+		expect(shardCommands).toContain(
+			'echo "$status" > "$out/vitest-exit-code.txt"',
+		);
+		expect(shardCommands).toMatch(
+			/-s "\$out\/vitest-results\.json"[\s\S]*exit 1/,
+		);
 		const upload = suite.steps?.find((s) =>
 			String(s.uses).startsWith("actions/upload-artifact@"),
 		);
@@ -200,5 +211,66 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(notifyRun.match(/^\s*TITLE=.*$/gm)).toHaveLength(1);
 		expect(notifyRun).toContain("--label nightly-drift --body-file");
 		expect(notifyRun).toContain("--clean --close-when-clean");
+	});
+	// Recurrence prevented (R1, #6018): a timeout is never a new failure, so a
+	// hang moves only the count. A budget dropped or raised far above what the
+	// four probe runs measured (tests/support/windows-nightly-timeouts.json)
+	// makes the count meaningless: no budget leaves zero tolerance and a red
+	// every night, an inflated one hides a mass hang.
+	it("budgets the timed-out count above the measured runs and within twice the largest", () => {
+		const compare = runOf(job("windows-compare"), "compare");
+		const budget = Number(/--max-timeouts (\d+)/.exec(commands(compare))?.[1]);
+		const measured = JSON.parse(
+			readFileSync(
+				resolve(ROOT, "tests/support/windows-nightly-timeouts.json"),
+				"utf8",
+			),
+		) as { runs: { timedOut: number }[] };
+		const largest = Math.max(...measured.runs.map((r) => r.timedOut));
+		expect(measured.runs.length).toBeGreaterThanOrEqual(4);
+		expect(budget).toBeGreaterThan(largest);
+		expect(budget).toBeLessThanOrEqual(largest * 2);
+	});
+
+	// Recurrence prevented (R3, #6018): the cancel and crash handling was right
+	// in the YAML and pinned nowhere. A comparison that gains continue-on-error
+	// reads `success` to the notifier after a drift night and closes the
+	// tracker; one without `if: !cancelled()` is skipped when a shard is
+	// cancelled; a job without a timeout runs to GitHub's 360-minute default.
+	it("keeps a failed, skipped or cancelled comparison from reading as success", () => {
+		const compare = job("windows-compare");
+		expect(compare.needs).toBe("windows-suite");
+		expect(compare.if).toBe("${{ !cancelled() }}");
+		expect(compare["continue-on-error"]).toBeUndefined();
+		for (const step of compare.steps ?? [])
+			expect(
+				step["continue-on-error"],
+				String(step.name ?? step.uses),
+			).toBeUndefined();
+		expect(job("windows-suite")["continue-on-error"]).toBeUndefined();
+		expect(job("windows-suite")["timeout-minutes"]).toBe(120);
+		expect(compare["timeout-minutes"]).toBe(10);
+		expect(job("windows-nightly-notify")["timeout-minutes"]).toBe(5);
+	});
+
+	// Recurrence prevented (R3, #6018): a notifier that closes the tracker on
+	// anything but a successful comparison (`else`, or `!= failure`) closes it
+	// on a cancelled or skipped night. Close is reachable from one branch only,
+	// under `= success`.
+	it("closes the tracking issue only when the comparison succeeded", () => {
+		const script = commands(
+			String(
+				job("windows-nightly-notify").steps?.find((s) =>
+					String(s.run).includes("upsert-tracking-issue"),
+				)?.run ?? "",
+			),
+		);
+		expect(script).toMatch(/^if \[ "\$COMPARE_RESULT" = failure \]; then$/m);
+		expect(script).toMatch(
+			/^elif \[ "\$COMPARE_RESULT" = success \]; then\n\s+node scripts\/upsert-tracking-issue\.mjs [^\n]*--clean --close-when-clean\n/m,
+		);
+		expect(script).not.toMatch(/^else\b/m);
+		expect(script.match(/--close-when-clean/g)).toHaveLength(1);
+		expect(script.match(/^(?:el)?if /gm)).toHaveLength(2);
 	});
 });

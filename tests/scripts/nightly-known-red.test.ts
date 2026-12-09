@@ -94,7 +94,11 @@ const baseline = (rows: unknown[], platform = "windows") => ({
 function compare(
 	rows: unknown[],
 	shards: ReturnType<typeof shard>[],
-	extra: { expectShards?: number; minFiles?: number } = {},
+	extra: {
+		expectShards?: number;
+		minFiles?: number;
+		maxTimedOut?: number;
+	} = {},
 ) {
 	const parsed = parseBaseline(baseline(rows), { platform: "windows" });
 	expect(parsed.errors).toEqual([]);
@@ -104,6 +108,9 @@ function compare(
 		shards,
 		expectShards: extra.expectShards ?? shards.length,
 		minFiles: extra.minFiles ?? 0,
+		// Generous unless a cell is about the budget: the cells that sort a
+		// timeout apart are not about how many a night may carry.
+		maxTimedOut: extra.maxTimedOut ?? 100,
 	});
 }
 
@@ -453,6 +460,27 @@ describe("compareToBaseline", () => {
 		expect(verdict.newFailures).toHaveLength(1);
 	});
 
+	// Recurrence prevented: the step records the vitest exit code to a file the
+	// comparison reads. A shard whose report arrived without it (the step was
+	// cut between the two writes) cannot be judged by its exit status, and a
+	// clean read would claim what the run did not prove.
+	it("is incomplete when a shard has a report but no recorded exit code", () => {
+		const verdict = compare(
+			[],
+			[
+				{
+					name: "1",
+					report: report(fileResult("tests/a.test.ts", [pass("ok")])),
+					exitCode: null as unknown as number,
+				},
+			],
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.incomplete).toEqual([
+			expect.stringContaining("shard 1: no exit code recorded"),
+		]);
+	});
+
 	// Recurrence prevented: a shard that died (OOM, worker crash, timeout) with
 	// results written for only part of its files, or a non-zero exit with no
 	// failing test. Both read clean from the assertions alone.
@@ -609,6 +637,39 @@ describe("nightly-known-red.mjs CLI", () => {
 		expect(text).toContain("1 of 2 shard results");
 	});
 
+	// Recurrence prevented (R1, #6018): the workflow reaches the budget only
+	// through this flag. Over it the CLI exits 1 and the report names the
+	// count; at it, 0; with no flag, any timeout is attention; a value that is
+	// not a count is a usage error and never an open gate.
+	it("judges the timed-out count against --max-timeouts", () => {
+		const slow = (names: string[]) =>
+			report(
+				fileResult(
+					"tests/slow.test.ts",
+					names.map((n) =>
+						fail(n, [], "TestTimeoutError: Test timed out in 5000ms."),
+					),
+				),
+			);
+		const l = layout(
+			{
+				"1": { report: slow(["a", "b", "c"]), exit: 1 },
+				"2": {
+					report: report(fileResult("tests/b.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		expect(main(argv(l, ["--max-timeouts", "3"]), quiet)).toBe(0);
+		expect(main(argv(l, ["--max-timeouts", "2"]), quiet)).toBe(1);
+		expect(readFileSync(l.out, "utf8")).toContain(
+			"3 tests timed out, above the budget of 2",
+		);
+		expect(main(argv(l), quiet)).toBe(1);
+		expect(main(argv(l, ["--max-timeouts", "many"]), quiet)).toBe(2);
+	});
+
 	// Recurrence prevented: a refused baseline must stop the comparison, not
 	// quietly judge the run against whatever rows parsed.
 	it("exits 2 for a refused baseline and writes the refusal", () => {
@@ -719,6 +780,147 @@ describe("timeouts and intermittent rows", () => {
 			verdict.newFailures.map((f: { test: string | null }) => f.test),
 		).toEqual(["wrong"]);
 		expect(verdict.status).toBe("attention");
+	});
+
+	// Recurrence prevented (R1, #6018): a timeout is never new, so a hang or
+	// deadlock in an unbaselined test, or a file whose every test times out,
+	// read clean and the clean night closed the tracker. The count is what a
+	// hang moves (4 probe runs: 76 to 93 a night), so a count over the budget
+	// is attention and a count at it is not.
+	it("is attention when more tests time out than the budget allows, and clean at the budget", () => {
+		const file = (name: string, n: number) =>
+			fileResult(
+				name,
+				Array.from({ length: n }, (_, i) => fail("t" + i, [], TIMEOUT)),
+			);
+		const shards = (n: number) => [
+			shard("1", report(file("tests/clients/hang.test.ts", n)), 1),
+		];
+		const atBudget = compare([], shards(3), { maxTimedOut: 3 });
+		expect(atBudget.status).toBe("clean");
+		expect(atBudget.timeoutBudget).toEqual([]);
+		const over = compare([], shards(4), { maxTimedOut: 3 });
+		expect(over.status).toBe("attention");
+		expect(over.newFailures).toEqual([]);
+		expect(over.timeoutBudget).toEqual([
+			"4 tests timed out, above the budget of 3",
+		]);
+		expect(renderReport(over)).toContain("### Timeouts over the budget (1)");
+	});
+
+	// Recurrence prevented: a caller that names no budget (the macOS lane has
+	// no measurement yet) must not admit every timeout. A budget that is not a
+	// number is the same refusal, never an open gate.
+	it("allows no timeout when the budget is absent or not a number", () => {
+		const input = {
+			platform: "windows",
+			baseline: [],
+			shards: [
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/slow.test.ts", [fail("b", [], TIMEOUT)]),
+					),
+					1,
+				),
+			],
+			expectShards: 1,
+		};
+		expect(compareToBaseline(input).status).toBe("attention");
+		expect(
+			compareToBaseline({ ...input, maxTimedOut: Number.NaN }).status,
+		).toBe("attention");
+	});
+
+	// Recurrence prevented (G1, #6018 thread PRRT_kwDORt8rec7CB7jK): only the
+	// first of a failure's messages was read, so a test that timed out and then
+	// threw in its cleanup read as a timeout and its second, real error was
+	// dropped. 15 of 1001 timed-out tests in the four probe runs carried one
+	// (rmdir ENOTEMPTY or EBUSY on a Windows file lock).
+	it("reports a test that timed out and then threw as new, with the second error", () => {
+		const cleanup = "Error: ENOENT: afterEach cleanup threw a REAL new error";
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/both.test.ts", [
+							{
+								...fail("slow", [], TIMEOUT),
+								failureMessages: [TIMEOUT, cleanup],
+							},
+							{
+								...fail("twice", [], TIMEOUT),
+								failureMessages: [TIMEOUT, TIMEOUT],
+							},
+							{ ...fail("silent", [], TIMEOUT), failureMessages: [] },
+						]),
+					),
+					1,
+				),
+			],
+		);
+		expect(
+			verdict.newFailures.map((f: { test: string | null }) => f.test),
+		).toEqual(["silent", "slow"]);
+		expect(
+			verdict.newFailures.find(
+				(f: { test: string | null }) => f.test === "slow",
+			)?.message,
+		).toBe(cleanup);
+		expect(
+			verdict.timedOut.map((f: { test: string | null }) => f.test),
+		).toEqual(["twice"]);
+		expect(verdict.status).toBe("attention");
+	});
+
+	// Recurrence prevented (R4, #6018): the pattern was unanchored, so an
+	// assertion that quotes timeout text read as a timeout (seven test files
+	// here assert on that text). Every spelling vitest emits is admitted; a
+	// message that merely contains one is a new failure.
+	it.each([
+		["TestTimeoutError: Test timed out in 5000ms."],
+		["HookTimeoutError: Hook timed out in 10000ms."],
+		["Error: Test timed out in 5000ms."],
+		["Error: Hook timed out in 10000ms."],
+	])("sorts %s with the timeouts", (message) => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/slow.test.ts", [fail("b", [], message)]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.timedOut).toHaveLength(1);
+		expect(verdict.newFailures).toEqual([]);
+	});
+
+	it.each([
+		["AssertionError: expected 'Test timed out in 5ms' to equal 'ok'"],
+		["AssertionError: Hook timed out in 5ms"],
+		["Error: waitForFile timed out after 5000ms: C:\\x"],
+		["Test timed out in 5000ms but the file was written"],
+	])("reports %s as a new failure, not a timeout", (message) => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/quote.test.ts", [fail("b", [], message)]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.timedOut).toEqual([]);
+		expect(verdict.newFailures).toHaveLength(1);
 	});
 
 	// Recurrence prevented: a baselined file whose only red this night was a

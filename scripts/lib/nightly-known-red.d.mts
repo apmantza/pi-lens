@@ -43,6 +43,8 @@ export interface NightlyVerdict {
 	incomplete: string[];
 	newFailures: NightlyFailure[];
 	timedOut: NightlyFailure[];
+	/** One line when the timed-out count is above the budget. */
+	timeoutBudget: string[];
 	removable: RemovableRow[];
 	stillRed: number;
 	observed: { files: number; tests: number; failed: number };
@@ -55,6 +57,7 @@ export declare function compareToBaseline(input: {
 	shards: { name: string; report: unknown; exitCode: number | null }[];
 	expectShards: number;
 	minFiles?: number;
+	maxTimedOut?: number;
 }): NightlyVerdict;
 
 export declare function renderReport(

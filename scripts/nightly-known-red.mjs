@@ -7,14 +7,16 @@
  *
  * Usage:
  *   node scripts/nightly-known-red.mjs --platform windows|macos \
- *     --results-dir DIR --expect-shards N [--min-files N] [--baseline FILE] \
+ *     --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--baseline FILE] \
  *     [--report FILE] [--json FILE] [--run-url URL]
  *
  * DIR holds one folder per shard (what `actions/download-artifact` makes of
  * one artifact per shard), each with `vitest-results.json` and
  * `vitest-exit-code.txt`. Exit 0: the run matches the baseline. Exit 1: a new
- * failure, a row to remove, or an incomplete run (the report says which).
- * Exit 2: usage error, an unreadable results dir, or a refused baseline.
+ * failure, a row to remove, an incomplete run, or more timed-out tests than
+ * `--max-timeouts` (0 when absent: a timeout is never a new failure, so the
+ * count is what a hang moves). The report says which. Exit 2: usage error, an
+ * unreadable results dir, or a refused baseline.
  */
 import {
 	existsSync,
@@ -33,13 +35,14 @@ import {
 } from "./lib/nightly-known-red.mjs";
 
 const USAGE =
-	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
+	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
 
 const VALUE_FLAGS = new Set([
 	"--platform",
 	"--results-dir",
 	"--expect-shards",
 	"--min-files",
+	"--max-timeouts",
 	"--baseline",
 	"--report",
 	"--json",
@@ -121,6 +124,10 @@ export function main(argv = process.argv.slice(2), io = console) {
 			args["min-files"] === undefined
 				? 0
 				: integerAtLeast("min-files", args["min-files"], 0);
+		const maxTimedOut =
+			args["max-timeouts"] === undefined
+				? 0
+				: integerAtLeast("max-timeouts", args["max-timeouts"], 0);
 		const parsed = parseBaseline(
 			JSON.parse(readFileSync(baselineFile, "utf8")),
 			{ platform: args.platform },
@@ -132,6 +139,7 @@ export function main(argv = process.argv.slice(2), io = console) {
 			shards: parsed.errors.length > 0 ? [] : readShards(args["results-dir"]),
 			expectShards,
 			minFiles,
+			maxTimedOut,
 		});
 		const text = renderReport(verdict, { runUrl: args["run-url"] });
 		if (args.report) writeFileSync(args.report, text);

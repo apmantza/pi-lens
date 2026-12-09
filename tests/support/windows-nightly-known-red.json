@@ -1,6 +1,6 @@
 {
 	"platform": "windows",
-	"comment": "Known-red baseline of the nightly full Windows suite (#5981). A row names a test file; its shape is defined once in `shapes`. A row leaves when its file passes (the nightly reports it for removal), except an `intermittent` row, which was red on only some of the seed runs and stays until its file is gone or a maintainer removes it. A test that only timed out is never a row: the nightly lists those apart. Grouped by shape, then file.",
+	"comment": "Known-red baseline of the nightly full Windows suite (#5981). A row names a test file; its shape is defined once in `shapes`. A row leaves when its file passes (the nightly reports it for removal), except an `intermittent` row, which was red on only some of the seed runs and stays until its file is gone or a maintainer removes it. A test that only timed out is never a row: the nightly lists those apart and judges their count against `--max-timeouts`. A test that timed out AND threw in its cleanup (the rmdir ENOTEMPTY or EBUSY of a Windows file lock) is a row. Grouped by shape, then file.",
 	"shapes": {
 		"ast-grep-cli": "the test asserts the ast-grep CLI is installed (`ast-grep CLI is installed in CI`) and the Windows job has none on PATH",
 		"backslash-expectation": "the expected text spells a file with a Windows separator (src\\x.ts) that the received text does not carry, or the reverse: rendered path separators differ",
@@ -249,6 +249,21 @@
 		},
 		{
 			"file": "tests/clients/lsp/session-root-class-2657.test.ts",
+			"shape": "file-lock",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/dispatch/runners/bound-path-windows-shim.test.ts",
+			"shape": "file-lock",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/lsp/service-document-drift.test.ts",
+			"shape": "file-lock",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-3748-advisory-scope-witness.test.ts",
 			"shape": "file-lock",
 			"intermittent": true
 		},

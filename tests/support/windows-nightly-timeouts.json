@@ -1,0 +1,9 @@
+{
+	"comment": "Measured timed-out test counts of the four probe runs of the nightly full Windows suite (#5981), the evidence behind `--max-timeouts` in .github/workflows/unit-windows-nightly.yml. A count is `timedOut.length` of the comparison (a timeout in a file the baseline does not name), taken by downloading each run's `windows-nightly-results-*` artifacts with `gh run download <run> --pattern 'windows-nightly-results-*'` and running `node scripts/nightly-known-red.mjs --platform windows --results-dir <dir> --expect-shards 6 --json <file>` over them, with the baseline of this commit. Files: files with at least one such timeout; wholeFile: files in which every test timed out. tests/config/windows-nightly-workflow.test.ts pins the workflow's budget above the largest count and within twice it. Re-measure and add a run here before raising the budget.",
+	"runs": [
+		{ "run": 48351755906, "timedOut": 91, "files": 39, "wholeFile": 7 },
+		{ "run": 48372979558, "timedOut": 93, "files": 41, "wholeFile": 8 },
+		{ "run": 48388539299, "timedOut": 76, "files": 32, "wholeFile": 6 },
+		{ "run": 48401077902, "timedOut": 76, "files": 32, "wholeFile": 6 }
+	]
+}
