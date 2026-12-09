@@ -667,7 +667,12 @@ describe("nightly-known-red.mjs CLI", () => {
 			"3 tests timed out, above the budget of 2",
 		);
 		expect(main(argv(l), quiet)).toBe(1);
-		expect(main(argv(l, ["--max-timeouts", "many"]), quiet)).toBe(2);
+		const errors: string[] = [];
+		const io = { log: () => {}, error: (line: string) => errors.push(line) };
+		expect(main(argv(l, ["--max-timeouts", "many"]), io)).toBe(2);
+		expect(errors.join("\n")).toContain(
+			"--max-timeouts must be an integer of at least 0",
+		);
 	});
 
 	// Recurrence prevented: a refused baseline must stop the comparison, not
@@ -855,6 +860,10 @@ describe("timeouts and intermittent rows", () => {
 								failureMessages: [TIMEOUT, TIMEOUT],
 							},
 							{ ...fail("silent", [], TIMEOUT), failureMessages: [] },
+							{
+								...fail("odd", [], TIMEOUT),
+								failureMessages: "boom" as unknown as string[],
+							},
 						]),
 					),
 					1,
@@ -863,7 +872,13 @@ describe("timeouts and intermittent rows", () => {
 		);
 		expect(
 			verdict.newFailures.map((f: { test: string | null }) => f.test),
-		).toEqual(["silent", "slow"]);
+		).toEqual(["odd", "silent", "slow"]);
+		// A failure with no readable message is new and says nothing.
+		expect(
+			verdict.newFailures
+				.filter((f: { test: string | null }) => f.test !== "slow")
+				.map((f: { message: string }) => f.message),
+		).toEqual(["", ""]);
 		expect(
 			verdict.newFailures.find(
 				(f: { test: string | null }) => f.test === "slow",
@@ -882,8 +897,7 @@ describe("timeouts and intermittent rows", () => {
 	it.each([
 		["TestTimeoutError: Test timed out in 5000ms."],
 		["HookTimeoutError: Hook timed out in 10000ms."],
-		["Error: Test timed out in 5000ms."],
-		["Error: Hook timed out in 10000ms."],
+		["TestTimeoutError: Test timed out in 5000ms while waiting for fetch."],
 	])("sorts %s with the timeouts", (message) => {
 		const verdict = compare(
 			[],
@@ -904,6 +918,8 @@ describe("timeouts and intermittent rows", () => {
 	it.each([
 		["AssertionError: expected 'Test timed out in 5ms' to equal 'ok'"],
 		["AssertionError: Hook timed out in 5ms"],
+		// Not the pinned vitest's spelling: an unknown form is new, never excused.
+		["Error: Test timed out in 5000ms."],
 		["Error: waitForFile timed out after 5000ms: C:\\x"],
 		["Test timed out in 5000ms but the file was written"],
 	])("reports %s as a new failure, not a timeout", (message) => {

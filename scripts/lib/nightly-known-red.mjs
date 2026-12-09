@@ -162,13 +162,14 @@ const testLabel = (assertion) =>
 
 // A vitest timeout (a test's own budget or a hook's). Its message names the
 // budget, never the cause, and on a loaded shared runner the set of tests that
-// miss it moves from night to night. Anchored to the start of the first line,
-// so an assertion that quotes the text ("expected 'Test timed out in 5ms' to
-// equal ...") is not read as a timeout; the four runs of 2026-12-09 carried
-// only `TestTimeoutError: Test timed out in Nms.` and its Hook twin, and the
-// whole first line must be that sentence.
+// miss it moves from night to night. The gate admits the one form the pinned
+// vitest emits (run.*.js makeTimeoutError: `<Test|Hook>TimeoutError: <Test|Hook>
+// timed out in Nms[ while waiting for X].`, 1002 of 1002 in the four probe runs)
+// and refuses every other spelling as a new failure: the whole first line must
+// be that sentence, so an assertion that quotes the text ("expected 'Test timed
+// out in 5ms' to equal ...") is not read as a timeout.
 const TIMEOUT_MESSAGE =
-	/^(?:(?:Test|Hook)TimeoutError: |Error: )?(?:Test|Hook) timed out in \d+ms\.?$/;
+	/^(?:Test|Hook)TimeoutError: (?:Test|Hook) timed out in \d+ms(?: while waiting for .+)?\.$/;
 const isTimeout = (message) => TIMEOUT_MESSAGE.test(message);
 
 const firstLine = (text) =>
