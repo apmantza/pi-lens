@@ -1605,3 +1605,107 @@ describe("LSP Client Integration — a timed-out read-only command is cancelled 
 		15_000,
 	);
 });
+
+/**
+ * #5970: a Windows-shaped root or file reaches the wire as a Windows file URI
+ * on every host. Before #5970 these builders called `pathToFileURL`, which on
+ * Linux reads `C:\repo` as a relative name and sends a URI under the process
+ * cwd (`file:///<cwd>/C:%5Crepo`), so the class failed only on a Windows host
+ * (#5943, #5954). The expected URIs are written out by hand, not derived from
+ * `pathToUri`, so the cells read the wire, not the helper.
+ */
+describe("LSP Client Integration — Windows-shaped paths reach the wire as Windows file URIs (#5970)", () => {
+	const shapes = [
+		{
+			name: "a drive path",
+			root: "C:\\Users\\dev\\repo",
+			rootUri: "file:///C:/Users/dev/repo",
+			glob: "C:/Users/dev/repo/**",
+		},
+		{
+			name: "a UNC path",
+			root: "\\\\server\\share\\repo",
+			rootUri: "file://server/share/repo",
+			glob: "//server/share/repo/**",
+		},
+		{
+			name: "an 8.3 short name",
+			root: "C:\\Users\\RUNNER~1\\repo",
+			rootUri: "file:///C:/Users/RUNNER%7E1/repo",
+			glob: "C:/Users/RUNNER~1/repo/**",
+		},
+	] as const;
+
+	// Each rename filter is anchored at the root as the host spells it, so a
+	// rename reaches the wire only when the filter match reads the URI as that
+	// Windows path (`fileOperationUriCandidates`), not as `/C:/...`.
+	it.each(shapes)(
+		"initialize, workspaceFolders, willRenameFiles and didRenameFiles carry $name as a Windows URI",
+		async ({ root, rootUri, glob }) => {
+			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-win-uri-"));
+			const trace = path.join(tmp, "trace.log");
+			const proc = await spawnFakeLspServer({
+				cwd: tmp,
+				env: {
+					...process.env,
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_TRACE_URIS: "1",
+					FAKE_LSP_ASK_WORKSPACE_FOLDERS: "1",
+					FAKE_LSP_WILL_RENAME: "true",
+					FAKE_LSP_DID_RENAME: "true",
+					FAKE_LSP_WILL_RENAME_GLOB: glob,
+					FAKE_LSP_DID_RENAME_GLOB: glob,
+				},
+			});
+			const client = await createLSPClient({
+				serverId: "fake-win-uri",
+				process: proc,
+				root,
+			});
+			const oldFile = `${root}\\old.ts`;
+			const newFile = `${root}\\new.ts`;
+			const traced = (): string[] =>
+				fs.existsSync(trace)
+					? fs
+							.readFileSync(trace, "utf-8")
+							.split("\n")
+							.filter((line) => line.startsWith("uri "))
+					: [];
+			try {
+				await client.willRenameFiles(oldFile, newFile);
+				await client.didRenameFiles(oldFile, newFile);
+				const expected = [
+					`uri initialize rootUri ${rootUri}`,
+					`uri initialize workspaceFolders[0].uri ${rootUri}`,
+					`uri workspace/workspaceFolders:result result[0].uri ${rootUri}`,
+					`uri workspace/willRenameFiles files[0].oldUri ${rootUri}/old.ts`,
+					`uri workspace/willRenameFiles files[0].newUri ${rootUri}/new.ts`,
+					`uri workspace/didRenameFiles files[0].oldUri ${rootUri}/old.ts`,
+					`uri workspace/didRenameFiles files[0].newUri ${rootUri}/new.ts`,
+				];
+				// didRenameFiles is a notification and the workspaceFolders answer
+				// races the requests, so wait on the trace itself, under a
+				// real-clock deadline, until it holds as many lines as expected.
+				const lines = await waitFor(
+					traced,
+					(read) => read.length >= expected.length,
+					{ timeoutMs: 5_000 },
+				).catch(traced);
+				expect([...lines].sort()).toEqual([...expected].sort());
+			} finally {
+				try {
+					await client.shutdown();
+				} catch {
+					/* ignore */
+				}
+				try {
+					await killProcessTree(proc.process, proc.pid);
+				} catch {
+					/* ignore */
+				}
+				removeTempDirSync(tmp);
+			}
+		},
+		15_000,
+	);
+});

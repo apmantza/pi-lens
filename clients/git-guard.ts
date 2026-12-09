@@ -11,6 +11,7 @@ import {
 	isOutsideProjectRoot,
 	isUnderDir,
 	pathsEqual,
+	shellDriveToNativePath,
 	toPosix,
 	toProjectRelativePath,
 } from "./path-utils.js";
@@ -722,12 +723,12 @@ export function resolveGitTargetDirectory(
 		if (["--help", "-h", "--version", "-v", "-V"].includes(option)) break;
 		if (option === "--") break;
 		if (option === "-C" && i + 1 < gitTokens.length) {
-			base = path.resolve(base, unquoteGuardValue(gitTokens[i + 1]));
+			base = resolveGitDirectoryWord(base, unquoteGuardValue(gitTokens[i + 1]));
 			i += 2;
 			continue;
 		}
 		if (option.startsWith("-C") && option.length > 2) {
-			base = path.resolve(base, unquoteGuardValue(option.slice(2)));
+			base = resolveGitDirectoryWord(base, unquoteGuardValue(option.slice(2)));
 			i += 1;
 			continue;
 		}
@@ -759,7 +760,19 @@ export function resolveGitTargetDirectory(
 		}
 		i += GIT_GLOBAL_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
 	}
-	return workTree === undefined ? base : path.resolve(base, workTree);
+	return workTree === undefined
+		? base
+		: resolveGitDirectoryWord(base, workTree);
+}
+
+/**
+ * A directory word of a git option, under `base`. On win32 a Git Bash drive
+ * spelling (`-C /c/repo`) is the native drive path: resolved as spelled it
+ * names `C:\c\repo`, no worktree, and the shared-checkout guard allowed the
+ * command (#5972).
+ */
+function resolveGitDirectoryWord(base: string, word: string): string {
+	return shellDriveToNativePath(word) ?? path.resolve(base, word);
 }
 
 /**
@@ -3143,9 +3156,13 @@ export function evaluateGitGuard(
 		// cache, which holds that session's records and no other's, so another
 		// session's row is left to its own gate or turn end, which writes the
 		// owner's cache (PR #5033 round 3 item 4).
-		for (const retired of runtime.retireForeignRowsOfMissingFiles({
-			sessionId,
-		})) {
+		// #5932: a record whose own file changed on disk after its verdict read
+		// it is no longer a live blocker, and nothing else would retire it while
+		// the file's re-check cannot confirm clean. Same session, same resync.
+		for (const retired of [
+			...runtime.retireForeignRowsOfMissingFiles({ sessionId }),
+			...runtime.retireInlineBlockersChangedOnDisk({ sessionId }),
+		]) {
 			resyncGitGuardAfterRetire({
 				runtime,
 				cacheManager,

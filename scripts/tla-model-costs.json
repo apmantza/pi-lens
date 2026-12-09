@@ -17,7 +17,9 @@
 		"local-5727 (formal/blocker-pending: CarryByServer and MutCarryByServer measured by check-tla-models.mjs in a full local pool)",
 		"local-5782-r3 (formal/adopted-root-trust: ManagerAsBuilt and the three ManagerPreFix configs, TLC 1.7.4 local runs)",
 		"local-5834 (formal/cascade-delivery: LateWriteAnswer and MutLateWriteAnswer, TLC 2.19 local runs)",
-		"local-5920 (formal/read-guard/5920-binding-measurements.txt; bounded binding gate models, TLC 1.7.4)"
+		"local-5920 (formal/read-guard/5920-binding-measurements.txt; bounded binding gate models, TLC 1.7.4)",
+		"local-5932 (formal/store-freshness PendingOwnGate and MutPendingOwnNoGate: seconds of their CI-measured siblings WidgetOwnLateStamp and MutWidgetOwnLateStamp; states from a local TLC run)",
+		"local-5911 (formal/lsp-crash/5911-wait-measurements.txt; reference-counted probes, captured pull signal, failed-load cause and deferred snapshot)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -872,12 +874,14 @@
 		"formal/store-freshness/LateStampNoGate.cfg": 1.9,
 		"formal/store-freshness/MutBlockerDepLateStamp.cfg": 1.4,
 		"formal/store-freshness/MutBlockerNonLspOwnFastPath.cfg": 1.8,
+		"formal/store-freshness/MutPendingOwnNoGate.cfg": 2,
 		"formal/store-freshness/MutWidgetOwnDrop.cfg": 2.1,
 		"formal/store-freshness/MutWidgetOwnDropOnce.cfg": 1.7,
 		"formal/store-freshness/MutWidgetOwnLateStamp.cfg": 2,
 		"formal/store-freshness/MutWorkspaceOwnPullPostHocHash.cfg": 1.7,
 		"formal/store-freshness/MutWorkspaceOwnStatAfterRead.cfg": 1.6,
 		"formal/store-freshness/MutWorkspaceOwnTouchPostHocHash.cfg": 2.2,
+		"formal/store-freshness/PendingOwnGate.cfg": 3,
 		"formal/store-freshness/SanityServes.cfg": 1.5,
 		"formal/store-freshness/ToleranceWindow.cfg": 2.2,
 		"formal/store-freshness/WidgetOwnLateStamp.cfg": 3,
@@ -953,7 +957,13 @@
 		"formal/turn-end-late-scan/SettledNeverTaken.cfg": 2.4,
 		"formal/turn-end-late-scan/StampAtTurn.cfg": 2.4,
 		"formal/turn-end-late-scan/TakeUnblocked.cfg": 1.6,
-		"formal/read-guard/BindingBeforePostWrite.cfg": 0.546
+		"formal/read-guard/BindingBeforePostWrite.cfg": 0.546,
+		"formal/lsp-crash/MutAmbientPull.cfg": 0.616,
+		"formal/lsp-crash/MutCreatorOwns.cfg": 0.578,
+		"formal/lsp-crash/MutFailedLoadTimeout.cfg": 0.691,
+		"formal/lsp-crash/SharedProbe.cfg": 0.616,
+		"formal/session-straddle/DeferredSnapshot.cfg": 0.591,
+		"formal/session-straddle/MutDeferredSnapshot.cfg": 0.58
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1797,12 +1807,14 @@
 		"formal/store-freshness/LateStampNoGate.cfg": 1412,
 		"formal/store-freshness/MutBlockerDepLateStamp.cfg": 1412,
 		"formal/store-freshness/MutBlockerNonLspOwnFastPath.cfg": 628,
+		"formal/store-freshness/MutPendingOwnNoGate.cfg": 4885,
 		"formal/store-freshness/MutWidgetOwnDrop.cfg": 2892,
 		"formal/store-freshness/MutWidgetOwnDropOnce.cfg": 6011,
 		"formal/store-freshness/MutWidgetOwnLateStamp.cfg": 1412,
 		"formal/store-freshness/MutWorkspaceOwnPullPostHocHash.cfg": 641,
 		"formal/store-freshness/MutWorkspaceOwnStatAfterRead.cfg": 641,
 		"formal/store-freshness/MutWorkspaceOwnTouchPostHocHash.cfg": 641,
+		"formal/store-freshness/PendingOwnGate.cfg": 35231,
 		"formal/store-freshness/SanityServes.cfg": 251,
 		"formal/store-freshness/ToleranceWindow.cfg": 601,
 		"formal/store-freshness/WidgetOwnLateStamp.cfg": 36071,
@@ -1873,6 +1885,12 @@
 		"formal/turn-end-late-scan/SettledNeverTaken.cfg": 13170,
 		"formal/turn-end-late-scan/StampAtTurn.cfg": 2996,
 		"formal/turn-end-late-scan/TakeUnblocked.cfg": 3768,
-		"formal/read-guard/BindingBeforePostWrite.cfg": 142
+		"formal/read-guard/BindingBeforePostWrite.cfg": 142,
+		"formal/lsp-crash/MutAmbientPull.cfg": 64,
+		"formal/lsp-crash/MutCreatorOwns.cfg": 2,
+		"formal/lsp-crash/MutFailedLoadTimeout.cfg": 30,
+		"formal/lsp-crash/SharedProbe.cfg": 138,
+		"formal/session-straddle/DeferredSnapshot.cfg": 5,
+		"formal/session-straddle/MutDeferredSnapshot.cfg": 4
 	}
 }

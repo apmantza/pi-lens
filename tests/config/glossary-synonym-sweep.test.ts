@@ -394,7 +394,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 	},
 	error: {
 		"clients/actionable-warnings.ts": 1,
-		"clients/advisory-provenance.ts": 8,
+		// 8 -> 6 (#5932): `statFindingPath` moved to the freshness kernel.
+		"clients/advisory-provenance.ts": 6,
 		// 47 -> 48 (#5097): the `error` of an apply refused after an abort.
 		// 48 -> 54 (#5417): the `error` of a refused or failed `applyRewrite`.
 		"clients/ast-grep-client.ts": 54,
@@ -407,7 +408,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/config-core/normalize.ts": 2,
 		"clients/config-core/resolve.ts": 2,
 		"clients/config-locations.ts": 5,
-		"clients/config-resolve.ts": 14,
+		// 14 -> 16 (#5980): `parseConfigJson` maps the reader's `error` onto
+		// `ConfigReadOutcome.error`.
+		"clients/config-resolve.ts": 16,
 		"clients/config-warn.ts": 18,
 		"clients/dead-code-client.ts": 4,
 		"clients/degradation-ledger.ts": 10,
@@ -469,6 +472,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/installer/managed-tool-refresh.ts": 2,
 		"clients/instance-reaper.ts": 4,
 		"clients/instance-registry-lock.ts": 3,
+		// New (#5980): the reader's own `error` is the thrown value and the `error`
+		// field of its `ProjectJsonRead` status, not a delivery tier.
+		"clients/json-cache-read.ts": 20,
 		"clients/knip-client.ts": 3,
 		"clients/lens-config.ts": 4,
 		"clients/live-bus-emitter.ts": 4,
@@ -477,7 +483,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/client.ts": 12,
 		"clients/lsp/index.ts": 24,
 		"clients/lsp/launch.ts": 1,
-		"clients/lsp/server.ts": 13,
+		// 13 -> 11 (#5980): two package.json reads answer through `readProjectJsonAsync`.
+		"clients/lsp/server.ts": 11,
 		"clients/mcp/ipc.ts": 8,
 		"clients/mcp/review.ts": 8,
 		"clients/mcp/session.ts": 1,
@@ -540,7 +547,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 6 -> 7 (#5259): the stage-time idle read's `delivery-failed` record
 		// carries the thrown text in the record's own `error` field.
 		"clients/test-runner-delivery.ts": 7,
-		"clients/tool-agreement.ts": 2,
+		// 2 -> 1 (#5980): `readJson` reads the status the reader returns.
+		"clients/tool-agreement.ts": 1,
 		"clients/tree-sitter-cache.ts": 4,
 		// #3605: 18 -> 6. The rewritten wasm classifier, `reportWasmAbort` and
 		// the `parseFileAndUse` consume catch name their parameter `thrown`.
@@ -1095,7 +1103,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 12 -> 13 (#5378 R2 F4): the basename split moved into
 		// `basenameForOperand`, which reads a Windows-SHAPED operand with
 		// `path.win32`, so the module gains a second `path` identifier use.
-		"clients/bash-file-access.ts": 13,
+		"clients/bash-file-access.ts": 11,
 		// 10 -> 7 (#4268): the hand-built `path.join` candidate list folds onto the
 		// shared `findLocalBinAt` trust seam, one construction site for the shim.
 		// 7 -> 3 (#5410 r2): the managed `.bin` join (`path.join` x4) moved to the
@@ -1244,7 +1252,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/zig-check.ts": 4,
 		"clients/dispatch/suppress-writer.ts": 2,
 		"clients/disposition-logger.ts": 3,
-		"clients/durable-store.ts": 13,
+		// 13 -> 11 (#5983): `readLocked(path)` left with its read-error-to-undefined
+		// catch; the typed-fault reader takes `storePath`.
+		"clients/durable-store.ts": 11,
 		// 5 -> 4 (#4907): the queried `path` resolves through `resolveHostToolPath`,
 		// so its `path.resolve(cwd, file)` leaves the module.
 		"clients/effective-config.ts": 4,
@@ -1294,7 +1304,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/generation-lock.ts": 7,
 		// 7 -> 8 (#5553): the staged-delta planner follows a literal `cd` with
 		// `path.resolve`, as bash resolves it against the directory before it.
-		"clients/git-guard.ts": 8,
+		"clients/git-guard.ts": 6,
 		"clients/git-tracked-ignore.ts": 3,
 		// 20 -> 19 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/gitleaks-client.ts": 18,
@@ -1321,7 +1331,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// the registry path armed at the first write.
 		"clients/instance-registry.ts": 3,
 		"clients/jscpd-client.ts": 6,
-		"clients/json-cache-read.ts": 4,
 		"clients/knip-client.ts": 24,
 		// 14 -> 12 (#4689 r2): the language-root clamp asks `isUnderDir`
 		// instead of taking a `path.relative` of two spellings.
@@ -1434,8 +1443,16 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 113 -> 110 (#5814): the three `stat(path.join(...))` probes of the
 		// extension-bounded walk and the agent-level read fold onto the shared
 		// marker probe.
-		"clients/lsp/server.ts": 110,
-		"clients/lsp/session-roots.ts": 7,
+		// 110 -> 116 (#5937): `csharpSolutionRoot` and `solutionDeclaresAnyProject`
+		// use `node:path` (`join`, `sep`, `resolve`, `parse`) to resolve
+		// `.sln`/`.slnx` project entries and walk ancestors.
+		// 116 -> 115 (#5954): `sessionHoistCeiling` returns the cwd's identity
+		// through `realpathOrResolve`, not `path.resolve`.
+		// 115 -> 116 (#5978): `pyprojectDeclaresChecker` joins `node:path` to name
+		// the directory's `pyproject.toml`.
+		"clients/lsp/server.ts": 116,
+		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
+		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
 		// scope test (Go package directory, created-file stem/directory names).
 		// 12 -> 11 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
@@ -1972,7 +1989,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/cache-observability.ts": 18,
 		"clients/call-graph.ts": 6,
 		"clients/child-unref.ts": 6,
-		"clients/config-resolve.ts": 11,
+		// 11 -> 12 (#5980): `parseConfigJson` builds one more `ConfigReadOutcome`.
+		"clients/config-resolve.ts": 12,
 		"clients/dead-code-client.ts": 3,
 		// #5413: the reset-dropped rerun's answer is a `status: "skipped"`
 		// `RunnerResult`, the same member sense as every row here.
@@ -2221,7 +2239,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// field (read, type-checked, major-parsed), the `NativeTypeScriptLsp` and
 		// alias result `version` members, and the native launch's session-start
 		// line; none is a pi-lens generation identity.
-		"clients/lsp/server.ts": 27,
+		// 27 -> 26 (#5980): the two manifest reads drop their `let version`
+		// declarations; `findTsserverPath`'s `{ version?: unknown }` type adds one.
+		"clients/lsp/server.ts": 26,
 		"clients/lsp/workspace-diagnostics-cache.ts": 6,
 		"clients/mcp/ipc.ts": 15,
 		"clients/metrics-history.ts": 3,

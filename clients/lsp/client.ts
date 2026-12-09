@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
-import { pathToFileURL } from "node:url";
+import { basename, dirname, join } from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
 import {
 	combineAbortSignals,
@@ -115,7 +115,13 @@ import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
 } from "./workspace-diagnostics-cache.js";
-import { toPosix } from "../path-utils.js";
+import {
+	decodeFileUri,
+	pathToUri,
+	realpathOrResolve,
+	relativeInside,
+	toPosix,
+} from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
 
@@ -540,8 +546,9 @@ export interface LSPClientInfo {
 			cancelSignal?: AbortSignal;
 			/** #5911: the caller's own abort (the turn's Escape, a tool call's
 			 *  cancel), as the caller captured it. Ends the wait "aborted". Omitted,
-			 *  the wait reads the ambient slot at this call. */
-			abortSignal?: AbortSignal;
+			 *  the wait reads the ambient slot at this call. #5940 F12: present as
+			 *  undefined, the caller captured none and the wait has no abort. */
+			abortSignal?: AbortSignal | undefined;
 		},
 		/** #5895 r9: "cancelled" means another answer won the race (the caller
 		 *  aborted the loser); "client-died" means nobody can answer (the client
@@ -3753,7 +3760,7 @@ export function setupIncomingHandlers(
 	);
 
 	state.connection.onRequest("workspace/workspaceFolders", () => [
-		{ name: "workspace", uri: pathToFileURL(state.root).href },
+		{ name: "workspace", uri: pathToUri(state.root) },
 	]);
 	state.connection.onRequest(
 		"client/registerCapability",
@@ -4004,7 +4011,13 @@ export function setupIncomingHandlers(
 						async (normalizedPath) => {
 							const uri = state.openDocumentUris?.get(normalizedPath);
 							const filePath = uri ? uriToPath(uri) : normalizedPath;
-							await clientRequestPullDiagnostics(state, filePath);
+							// The pool's own scope: an abort nobody holds (#5097).
+							await clientRequestPullDiagnostics(
+								state,
+								filePath,
+								undefined,
+								getAmbientAbortSignal(),
+							);
 						},
 					);
 				} catch (err) {
@@ -4255,11 +4268,16 @@ const PULL_RACE_BACKSTOP_MARGIN_MS = 25;
  *
  * The race runs inside the existing `raceToCompletion` primitive rather than a
  * second first-wins helper.
+ *
+ * #5940 (F8): `abortSignal` is the caller's own, with no ambient default. A
+ * wait that captured none would otherwise read the slot after a readiness
+ * wait or a retry sleep, and take another hook's Escape as its own.
  */
 async function clientRequestPullDiagnostics(
 	state: LSPClientState,
 	filePath: string,
 	budgetMs: number = PULL_REQUEST_TIMEOUT_MS,
+	abortSignal: AbortSignal | undefined,
 ): Promise<PullDiagnosticsOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
 	const sources = pullDiagnosticSources(state);
@@ -4267,12 +4285,18 @@ async function clientRequestPullDiagnostics(
 		// The overwhelmingly common case: no named sources registered. Skip the
 		// race entirely so a single-source server pays nothing for this feature.
 		return aggregatePullOutcomes(state, filePath, [
-			await pullDiagnosticSource(state, filePath, budgetMs, undefined),
+			await pullDiagnosticSource(
+				state,
+				filePath,
+				budgetMs,
+				undefined,
+				abortSignal,
+			),
 		]);
 	}
 
 	const attempts = sources.map((identifier) =>
-		pullDiagnosticSource(state, filePath, budgetMs, identifier),
+		pullDiagnosticSource(state, filePath, budgetMs, identifier, abortSignal),
 	);
 	const settled = await raceToCompletion(
 		attempts,
@@ -4338,13 +4362,12 @@ async function pullDiagnosticSource(
 	filePath: string,
 	budgetMs: number,
 	identifier: string | undefined,
+	abortSignal: AbortSignal | undefined,
 ): Promise<PullSourceOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
-	// #5097: the abort of the call or bound this pull runs under. Read here, in
-	// the caller's own async context, and never captured by a long-lived handler
-	// (the server-initiated re-pull runs under a scope that never aborts, see
-	// `workspace/diagnostic/refresh`). An abort before the send claims and sends nothing.
-	const abortSignal = getAmbientAbortSignal();
+	// #5911: the request owner supplies its captured signal. Background refresh
+	// callers capture their own scope in clientRequestPullDiagnostics. An abort
+	// before the send claims and sends nothing.
 	if (abortSignal?.aborted) return { status: "unavailable" };
 	const normalizedPath = normalizeMapKey(filePath);
 	// #1773: a budget at or below the usable floor cannot complete a real
@@ -4375,7 +4398,7 @@ async function pullDiagnosticSource(
 		);
 		return { status: "unavailable" };
 	}
-	const uri = pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 	// #1104: echo the last resultId we hold for this document so a server that
 	// hasn't changed its view can answer `kind: "unchanged"` instead of
 	// recomputing — see the `kind === "unchanged"` branch below for how that's
@@ -4993,6 +5016,7 @@ export async function clientRequestWorkspaceDiagnostics(
 						state,
 						filePath,
 						remainingMs,
+						abortSignal,
 					);
 					if (outcome.status === "found") {
 						out.push({
@@ -5240,6 +5264,7 @@ async function pullDiagnosticsWhenReady(
 			state,
 			filePath,
 			requestBudgetMs,
+			readinessSignal,
 		);
 		if (outcome.status === "found") return outcome;
 		const settled = pullAnswerIsSettled(state, sentAt);
@@ -5254,6 +5279,10 @@ async function pullDiagnosticsWhenReady(
 			outcome.status === "unavailable" &&
 			isClientAlive(state);
 		if (settled && !retryAfterBeat) return outcome;
+		// #5940 (F7): a caller that left, or a race that cancelled, ends the
+		// loop before any retry. The pass after a sleep reaches this check too:
+		// its pull sent nothing on the aborted signal.
+		if (readinessSignal?.aborted) return PULL_UNSETTLED;
 		// A workspace that failed to load stays failed until the user fixes it:
 		// waiting out the budget for it would charge every touch the whole wait
 		// for nothing. The caller reports it at once (`readinessBlock`).
@@ -5276,8 +5305,8 @@ async function pullDiagnosticsWhenReady(
 }
 
 /**
- * #5487: one `latency.log` record per server per session when a pull is held
- * to the server's announced readiness; the ledger counts every occurrence under
+ * #5487: one `latency.log` record per server per session when diagnostics are gated
+ * by the server's announced readiness; the ledger counts every occurrence under
  * `lsp-server-loading-gated`, so a server that keeps reloading is visible
  * without a record per touch.
  */
@@ -5338,15 +5367,18 @@ export async function clientWaitForDiagnostics(
 		/** See the client interface's `cancelSignal` (#5895 r6). */
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
-		abortSignal?: AbortSignal;
+		abortSignal?: AbortSignal | undefined;
 	} = {},
 ): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
 	// #5911: the caller's abort, read once for every phase of this wait. A
 	// caller that captured its signal hands it over: the ambient slot is cleared
 	// by the hook's `finally` once an Escape resolves the hook, so a read at arm
-	// time can find it empty for a caller that did abort.
-	const callerSignal = options.abortSignal ?? getAmbientAbortSignal();
+	// time can find it empty for a caller that did abort. #5940 F12: a caller
+	// that passes the key, even as undefined, owns the answer: a touch that
+	// captured no signal must not adopt another hook's Escape from the slot.
+	const callerSignal =
+		"abortSignal" in options ? options.abortSignal : getAmbientAbortSignal();
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
@@ -5457,6 +5489,7 @@ export async function clientWaitForDiagnostics(
 				state,
 				filePath,
 				Math.max(0, retryBudgetMs - (Date.now() - startedAt)),
+				callerSignal,
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}
@@ -5542,6 +5575,9 @@ export async function clientWaitForDiagnostics(
 		);
 
 		const finish = (outcome: PushWaitOutcome = "answered"): void => {
+			// #5940 F2: push-only failures use the same bounded readiness record.
+			if (readinessBlockOf(state)?.reason === "server-load-failed")
+				noteReadinessGate(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
@@ -5627,6 +5663,36 @@ export async function clientWaitForDiagnostics(
 }
 
 /**
+ * #5974: the URI this client names `filePath` by: the URI it was opened under,
+ * else the path spelled under the client's root. The root is a path identity
+ * (#5954), while a caller may spell the file through a link or an 8.3 short
+ * name (`C:\Users\RUNNER~1\...`). Sent as spelled, a module created
+ * through pi-lens and a `pyrightconfig.json` created after start never cleared
+ * pyright's missing-import finding: its watched-files events named a path
+ * outside the workspace (Windows smoke run 48298666749, and a symlinked
+ * workspace on Linux). A spelling already inside the root is kept, so an
+ * in-tree link still names the file where the project sees it; a file outside
+ * the root either way keeps its spelling too.
+ */
+function documentUri(
+	state: LSPClientState,
+	filePath: string,
+	normalizedPath = normalizeMapKey(filePath),
+): string {
+	const open = state.openDocumentUris?.get(normalizedPath);
+	if (open !== undefined) return open;
+	if (relativeInside(state.root, filePath) !== undefined)
+		return pathToUri(filePath);
+	const underRoot = join(
+		realpathOrResolve(dirname(filePath)),
+		basename(filePath),
+	);
+	return pathToUri(
+		relativeInside(state.root, underRoot) !== undefined ? underRoot : filePath,
+	);
+}
+
+/**
  * Queue a watched-files change for a file this client did not learn about
  * through textDocument/didOpen or didChange — an external bash write/delete,
  * or any other disk change outside the open-document sync path (#1668).
@@ -5641,8 +5707,7 @@ export function handleNotifyExternalChange(
 ): void {
 	if (!isClientAlive(state)) return;
 	const normalizedPath = normalizeMapKey(filePath);
-	const uri =
-		state.openDocumentUris?.get(normalizedPath) ?? pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 	enqueueWatchedChange(state, normalizedPath, uri, type);
 }
 
@@ -5920,9 +5985,7 @@ async function handleAnnounceCreated(
 		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
 			continue;
 		}
-		const uri =
-			state.openDocumentUris?.get(normalizedPath) ??
-			pathToFileURL(filePath).href;
+		const uri = documentUri(state, filePath, normalizedPath);
 		enqueueWatchedChange(
 			state,
 			normalizedPath,
@@ -6176,8 +6239,7 @@ async function handleNotifyOpenOnce(
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
 	const normalizedPath = normalizeMapKey(filePath);
-	const uri =
-		state.openDocumentUris?.get(normalizedPath) ?? pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 
 	if (
 		state.openDocuments.has(normalizedPath) ||
@@ -6642,8 +6704,7 @@ async function handleNotifyChangeOnce(
 	contentHash?: string,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
-	const uri =
-		state.openDocumentUris?.get(normalizedPath) ?? pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 
 	if (!state.openDocuments.has(normalizedPath)) {
 		if (await closedAndGone(state, filePath, normalizedPath)) return false;
@@ -6883,9 +6944,7 @@ async function closeDocumentOnce(
 	}
 	await safeSendNotification(state.connection, "textDocument/didClose", {
 		textDocument: {
-			uri:
-				state.openDocumentUris?.get(normalizedPath) ??
-				pathToFileURL(filePath).href,
+			uri: documentUri(state, filePath, normalizedPath),
 		},
 	});
 	state.openDocuments.delete(normalizedPath);
@@ -8278,10 +8337,8 @@ export async function createLSPClient(options: {
 		initResult = await withDeadline(
 			safeSendRequest(connection, "initialize", {
 				processId: process.pid,
-				rootUri: pathToFileURL(root).href,
-				workspaceFolders: [
-					{ name: "workspace", uri: pathToFileURL(root).href },
-				],
+				rootUri: pathToUri(root),
+				workspaceFolders: [{ name: "workspace", uri: pathToUri(root) }],
 				capabilities: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
@@ -8648,7 +8705,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/definition",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8662,7 +8719,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/typeDefinition",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8676,7 +8733,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/declaration",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8690,7 +8747,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/references",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 					context: { includeDeclaration },
 				},
@@ -8704,7 +8761,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/hover",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8717,7 +8774,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/signatureHelp",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8729,7 +8786,7 @@ export async function createLSPClient(options: {
 			const result = await navRequest<LSPSymbol[]>(
 				state,
 				"textDocument/documentSymbol",
-				{ textDocument: { uri: pathToFileURL(filePath).href } },
+				{ textDocument: { uri: documentUri(state, filePath) } },
 				filePath,
 			);
 			return result ?? [];
@@ -8772,7 +8829,7 @@ export async function createLSPClient(options: {
 
 		async codeAction(filePath, line, character, endLine, endCharacter) {
 			if (!isClientAlive(state)) return undefined;
-			const uri = pathToFileURL(filePath).href;
+			const uri = documentUri(state, filePath);
 			// navRequest adds the sender's shared ceiling + single-file
 			// stale-drop (matches documentSymbol); a hung server no longer awaits
 			// forever, and code actions computed against superseded content drop.
@@ -8815,7 +8872,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/rename",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 					newName,
 				},
@@ -8831,8 +8888,8 @@ export async function createLSPClient(options: {
 			// #1971 review: the server registered WHICH paths it cares about.
 			// Sending outside those filters asks a question the server never
 			// signed up to answer.
-			const oldUri = pathToFileURL(oldFilePath).href;
-			const newUri = pathToFileURL(newFilePath).href;
+			const oldUri = pathToUri(oldFilePath);
+			const newUri = pathToUri(newFilePath);
 			if (
 				!(await fileOperationFiltersMatch(
 					state.fileOperationFilters?.willRename,
@@ -8873,8 +8930,8 @@ export async function createLSPClient(options: {
 			// point for aggregated dispatch.
 			// #1971 review: same registration-filter discipline as willRename —
 			// the server only signed up to hear about matching paths.
-			const wireOldUri = oldUri ?? pathToFileURL(oldFilePath).href;
-			const wireNewUri = newUri ?? pathToFileURL(newFilePath).href;
+			const wireOldUri = oldUri ?? pathToUri(oldFilePath);
+			const wireNewUri = newUri ?? pathToUri(newFilePath);
 			if (
 				!(await fileOperationFiltersMatch(
 					state.fileOperationFilters?.didRename,
@@ -8906,7 +8963,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/implementation",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8922,7 +8979,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/prepareCallHierarchy",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -9519,22 +9576,12 @@ async function fileOperationFiltersMatch(
 }
 
 function fileOperationUriCandidates(uri: string): string[] {
-	let parsed: URL;
-	try {
-		parsed = new URL(uri);
-	} catch {
-		return [];
-	}
 	// pi-lens performs local filesystem renames only. Even when a caller supplies
-	// preserved URI spelling, another scheme cannot describe that operation.
-	if (parsed.protocol.toLowerCase() !== "file:") return [];
-	let uriPath: string;
-	try {
-		uriPath = toPosix(decodeURIComponent(parsed.pathname));
-	} catch {
-		return [];
-	}
-	return [uriPath];
+	// preserved URI spelling, another scheme cannot describe that operation, and
+	// a file URI no path can name matches nothing (#5970: the seam decodes a
+	// drive or UNC URI with Windows rules on every host).
+	const filePath = decodeFileUri(uri);
+	return filePath === undefined ? [] : [toPosix(filePath)];
 }
 
 async function probeRenameEntityKind(

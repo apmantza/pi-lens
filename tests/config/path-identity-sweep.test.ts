@@ -59,6 +59,50 @@
  *   named escape; the census of files that climb is the twin suite's, whose
  *   exemptions name each spelled-by-design file and the suite pinning it.
  *
+ * - a file URI whose scheme is assembled from pieces (`"file:" + "//"`), a
+ *   `node:url` function reached through a name built at runtime
+ *   (`url["pathTo" + "FileURL"]`) or through `Object.values(url)`, and a
+ *   `new URL(...)` whose protocol is set after construction (`raw-file-uri`,
+ *   #5970; live population 0 by grep on 2026-12-09).
+ * - a URL pathname decoded through a binding rather than in the decoder's
+ *   own argument (`const raw = u.pathname.slice(1); decodeURIComponent(raw)`).
+ *   Live population 1, `clients/lsp/index.ts` `destinationUriPreservingSpelling`,
+ *   which decodes one basename segment only to compare it with the old name
+ *   and keeps the URI's own percent-encoding (#5970 r2).
+ * - a value of type `any` (a `JSON.parse` result, an untyped catch binding)
+ *   placed in a `FileUri` field: tsc accepts it and no assertion appears.
+ *   The same holds for a cast in another module to an exported carrier alias
+ *   (`raw as TsserverFileRequestArgs`; live population 0 by grep on
+ *   2026-12-09). The carrier's own declaration is a pinned site.
+ * - a brand forged through a name the needle does not read: an imported
+ *   alias of `FileUri` (`import type { FileUri as F }`, then `raw as F`),
+ *   `raw as never`, an inferred generic (`declare function forge<T>(raw:
+ *   string): T`, then `const u: FileUri = forge(raw)`), `raw as
+ *   ReturnType<typeof pathToUri>`, or `raw as typeof aFileUri`. `tsc` accepts
+ *   all five, and the sweep names only `FileUri` and `fileUriBrand`, so none is
+ *   a site. Live population 0 by grep on 2026-12-09: 10 `as never` casts in
+ *   `clients/lsp/client.ts` and `clients/dispatch/runners/ast-grep-napi.ts`
+ *   cast a method, params or a runner value, not a `FileUri`; 2 mentions of
+ *   `FileUri` outside the seam (an import and a parameter type).
+ * - a decoder the decoder arm does not read: an aliased decoder (`const d =
+ *   decodeURIComponent; d(new URL(u).pathname)`), `unescape(u.pathname)`, or a
+ *   `pathname` destructured and passed by name (`const { pathname } =
+ *   new URL(u); decodeURIComponent(pathname)`). Live population 0 by grep on
+ *   2026-12-09 for each.
+ * - an undecoded `pathname` read (`const p = new URL(u).pathname`): the arm
+ *   reads a decode call only, so a raw pathname with no decoder is no site.
+ *   Live population 5, `clients/lsp/index.ts` `destinationUriPreservingSpelling`,
+ *   whose reads only build the returned URI text (the sixth read in that
+ *   function is the decoded one above).
+ *
+ * #5970 adds the `raw-file-uri` needle: a file URI is built by `pathToUri`
+ * and read by `uriToPath`, `uriToDiskPath` or `decodeFileUri`, so a
+ * Windows-shaped path (`C:\x`, UNC, an 8.3 short name) is spelled the same on
+ * every host. A raw `pathToFileURL` on Linux turns `C:\x\a.ts` into a URI
+ * under the process cwd, and `typescript.tsserverRequest` read a raw path as
+ * scheme `c` (#5943). The detector's forms and plants are in
+ * `tests/support/path-identity-scan.test.ts`.
+ *
  * Scope: the shipped runtime, `clients/`, `tools/`, `mcp/` and `index.ts`,
  * without tests; `clients/path-utils.ts` is the seam and is not scanned.
  * `scripts/` is the repo's own tooling (git hooks, release QA, main-module
@@ -96,8 +140,29 @@ const SCAN_ROOTS = ["clients", "tools", "mcp"] as const;
  * file (AGENTS.md shape 36), a site in a new file reds as unlisted, and a
  * removed site reds as stale until the row is re-pinned downward.
  */
-const PRE_4689 =
-	"pre-#4689 population admitted at its pinned count and identity: it may not grow, a shrink re-pins it, and this row claims only that the #4689 consumer census names the file for a later slice (items 2, 3, 5-7), not that each site keys by identity";
+const DEPENDENCY_CHECKER_KEYS =
+	"importCache (`importsChanged`) and scanInFlight (`runFullScan`'s in-flight dedupe) are spelling memos: each is written and read by the same `path.resolve` of the caller's value, and a second spelling costs a duplicate parse or scan. circularFiles is NOT one form: `parseMadgeCycles` writes madge's report resolved under the project root's spelling, while `isInCircular` and `checkFile`'s cache hit read the checked file's own spelling, so a file spelled outside the root's spelling misses its cycle on a cache hit. That split is an open defect on its own seam, not a URI site, and stays pinned here until its fix (#5970 PR body, Accepted residuals)";
+
+const HELM_RENDER_KEYS =
+	"sourceByRendered is a PathKeyedMap built with normalizeMapKey, so the `path.resolve` only absolutizes trivy's relative target before the map takes the identity; inFlightByChartRoot is an in-flight dedupe keyed by the chart root's spelling, where a second spelling costs a duplicate render";
+
+const FILE_TIME_ONE_FORM =
+	"FileTime keys every read, get, assert and clear by `path.resolve` of its argument inside one class, and each production caller passes one form: the read guard its `this.key` identity, the format service `realpathOrResolve` (re-derived for #5970 on 2026-12-09); a caller passing a second spelling would split it";
+
+const PIPELINE_ONE_FORM =
+	"the fix-run snapshot (`snapshotTree`) and the per-call changedFiles set are written by `path.resolve` of the walked or dispatched path and read back through the same expression in the same fix run (re-derived for #5970)";
+
+const RUN_LOCAL_ITERATED =
+	"a set local to one agent_end or turn_end run that is only iterated or read back by the expression that built it in the same call: a second spelling repeats an entry, never misses one (re-derived for #5970)";
+
+const MODULE_LOCATION =
+	"a module's own location: `import.meta.url` passed in by the caller (package root, skills, build stamp) or a sibling worker script resolved from it (`new URL(<literal>, import.meta.url)`). It names an installed file of pi-lens, never a document a server or a user names, so no wire and no identity key reads it; the shape admission takes only the literal `import.meta.url` argument, so these computed forms are rows";
+
+const DYNAMIC_IMPORT_SPECIFIER =
+	"the `import()` specifier of a dependency resolved through createRequire: Node's ESM loader needs a file URL for an absolute Windows path, and the value is a module specifier, never a document URI sent to a server or compared as an identity";
+
+const FILE_URI_CARRIER =
+	"`TsserverFileRequestArgs` is the typed wire field of #5970 acceptance 3: it is used only to annotate `executeCommand` parameters, and every value placed in it comes from `pathToUri`. A cast to this alias in another module would forge the brand, and the per-file needle cannot see that cast (the FileUri doc comment in clients/path-utils.ts names it); in this file there is none";
 
 const SPELLING_MEMO =
 	"a process-local memo, in-flight dedupe or latch keyed by the caller's spelling of a root or file, read back only by the same spelling path: a second spelling of one target costs a duplicate computation, never a verdict split between two writers";
@@ -105,11 +170,20 @@ const SPELLING_MEMO =
 const LOCAL_DEDUPE =
 	"a dedupe set or grouping map local to one call or one walk: every lookup is spelled by the same code path in the same call, so no other writer can disagree with its key";
 
-const LSP_FREEZE =
-	"clients/lsp/ is frozen during the LSP split (freeze.json) and is a #4689 non-goal; its identity sites move with the LSP slice that owns them";
+const LSP_SERVER_PROBE_MEMO =
+	"posixCaseInsensitiveByPath memoizes one directory's case-sensitivity probe by the resolved spelling it probed, read back only by the same resolve in the same two functions: a second spelling of one root costs a duplicate probe, never a different answer";
+
+const LSP_BINARY_PROVENANCE =
+	"tsserver and PATH-binary provenance: a candidate's kernel-real target decides whether the binary is project-supplied, and a realpath that throws refuses the candidate (catch -> undefined) where realpathOrResolve's fallback would admit it by its spelling. The project-roots fold beside them is the realpathOrResolveAsync shape and is counted here with the import";
+
+const LSP_REGISTERED_CACHE_ROOTS =
+	"_registeredCwds records the spelling each workspace diagnostics cache was written under and is read only by iteration (`clearAllWorkspaceDiagnosticsCaches` clears every entry), so a second spelling adds an entry to clear, never a missed clear";
+
+const LSP_RESYNC_TARGETS =
+	"a per-call target set in resyncGitChangedFiles: a file reached under two spellings (the changed path as resolved, an importer as the reverse index stores it) is listed twice, and the drift queue keys every target by normalizeMapKey (`DocumentDrift.enqueueResync`), so both enqueue one entry";
 
 const RENAME_EXPECTED_CONTENT =
-	"the rename flows' expected-content keys (`captureRenameExpectedContent`): a file link and its target must key one entry, and the two sites move with the rename/apply slice (#4689 batch 15), not with the async seam batch 10 that shrank this row from five sites to three";
+	"the rename flows' expected-content keys (`captureRenameExpectedContent`): a key is the kernel-real file a text edit lands on, and a realpath that throws leaves that file unbound (catch -> undefined or continue), where realpathOrResolve's fallback would bind a missing path by its spelling";
 
 const HELM_CONTAINMENT =
 	"chart containment: a template's kernel-real path is checked against the chart's kernel-real root, and a realpath that throws refuses the template (catch -> null), which realpathOrResolve's fallback would turn into a spelling compare; `canonicalChartRoot` is the realpathOrResolve shape, named in the #4689 class sweep";
@@ -155,7 +229,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/dependency-checker.ts#path-resolve-keyed": {
 		sites: 9,
 		identities: "382bf61764322182",
-		reason: PRE_4689,
+		reason: DEPENDENCY_CHECKER_KEYS,
 	}, // :563, :622, :627, :644, :688, :1093, :1105, :1106, :1109
 	"clients/dispatch/runners/helm-lint.ts#path-resolve-keyed": {
 		sites: 4,
@@ -170,7 +244,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/dispatch/runners/helm-render.ts#path-resolve-keyed": {
 		sites: 5,
 		identities: "6842ad1422412589",
-		reason: PRE_4689,
+		reason: HELM_RENDER_KEYS,
 	}, // :845, :1151, :1155, :1156, :1159
 	"clients/dispatch/runners/utils/runner-helpers.ts#raw-realpath": {
 		sites: 2,
@@ -185,7 +259,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/file-time.ts#path-resolve-keyed": {
 		sites: 5,
 		identities: "90196aeba76b2323",
-		reason: PRE_4689,
+		reason: FILE_TIME_ONE_FORM,
 	}, // :56, :66, :76, :110, :135 (9 -> 5, #5120: withLock's four lock-map keys went with it)
 	"clients/file-utils.ts#path-resolve-keyed": {
 		sites: 2,
@@ -210,7 +284,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/lsp/created-import-targets.ts#path-resolve-keyed": {
 		sites: 1,
 		identities: "c69256dc9b8544c4",
-		reason: LSP_FREEZE,
+		reason: LOCAL_DEDUPE,
 	}, // :254
 	"clients/lsp/edits.ts#raw-realpath": {
 		sites: 3,
@@ -220,27 +294,27 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/lsp/index.ts#path-resolve-keyed": {
 		sites: 1,
 		identities: "3d0caf4f32bd7a68",
-		reason: LSP_FREEZE,
+		reason: LSP_RESYNC_TARGETS,
 	}, // :3707
 	"clients/lsp/server.ts#raw-realpath": {
 		sites: 4,
 		identities: "287d24f1b5122ae6",
-		reason: LSP_FREEZE,
+		reason: LSP_BINARY_PROVENANCE,
 	}, // :11, :2211, :2229, :2237
 	"clients/lsp/server.ts#path-resolve-keyed": {
 		sites: 4,
 		identities: "324907f5e6d967e3",
-		reason: LSP_FREEZE,
+		reason: LSP_SERVER_PROBE_MEMO,
 	}, // :319, :339, :374, :377
 	"clients/lsp/session-roots.ts#path-resolve-keyed": {
-		sites: 5,
-		identities: "6bc813d47125e206",
-		reason: LSP_FREEZE,
-	}, // :129, :130, :148, :237, :254
+		sites: 1,
+		identities: "cce90c92bc5fca5e",
+		reason: SPELLING_MEMO,
+	}, // :268 (5 -> 1, #5954: sessionRoots moved to normalizeMapKey; only readyRoots.has memo remains)
 	"clients/lsp/workspace-diagnostics-cache.ts#path-resolve-keyed": {
 		sites: 2,
 		identities: "83446a4ac9e72d5a",
-		reason: LSP_FREEZE,
+		reason: LSP_REGISTERED_CACHE_ROOTS,
 	}, // :748, :749
 	"clients/mcp/analyze.ts#path-resolve-keyed": {
 		sites: 4,
@@ -260,7 +334,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/pipeline.ts#path-resolve-keyed": {
 		sites: 2,
 		identities: "f25de8a73a269e45",
-		reason: PRE_4689,
+		reason: PIPELINE_ONE_FORM,
 	}, // :215, :1054
 	"clients/project-lens-config.ts#path-resolve-keyed": {
 		sites: 2,
@@ -280,7 +354,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/runtime-agent-end.ts#path-resolve-keyed": {
 		sites: 2,
 		identities: "0830ee56c0e46b3a",
-		reason: PRE_4689,
+		reason: RUN_LOCAL_ITERATED,
 	}, // :562, :812
 	"clients/runtime-coordinator.ts#path-resolve-keyed": {
 		sites: 2,
@@ -295,7 +369,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"clients/runtime-turn.ts#path-resolve-keyed": {
 		sites: 1,
 		identities: "ff517a7d1b40a92e",
-		reason: PRE_4689,
+		reason: RUN_LOCAL_ITERATED,
 	}, // :3811
 	"clients/test-runner-client.ts#raw-realpath": {
 		sites: 4,
@@ -315,7 +389,7 @@ const PINS: Readonly<Record<string, Pin>> = {
 	"tools/lens-diagnostics.ts#path-resolve-keyed": {
 		sites: 2,
 		identities: "223a7ec2d1f4172c",
-		reason: PRE_4689,
+		reason: LOCAL_DEDUPE,
 	}, // :895, :897 (a per-call bucket; `getDeltaFileGroup` keys the group by identity)
 	"mcp/server.ts#path-resolve-keyed": {
 		sites: 1,
@@ -347,6 +421,48 @@ const PINS: Readonly<Record<string, Pin>> = {
 		identities: "379604c613112813",
 		reason: ANCHOR_PREFIX_COUNTED_CLIMB,
 	}, // :293 (moved from rule-policy.ts, #5871)
+	// #5970: raw file URIs. Every other file URI in the scan roots is built by
+	// pathToUri and read by uriToPath, uriToDiskPath or decodeFileUri.
+	"clients/build-identity.ts#raw-file-uri": {
+		sites: 1,
+		identities: "fa06d5c2b3d7d31c",
+		reason: MODULE_LOCATION,
+	}, // :80 (`entryImportMetaUrl`)
+	"clients/deps/ast-grep-napi.ts#raw-file-uri": {
+		sites: 1,
+		identities: "14504936a959c920",
+		reason: DYNAMIC_IMPORT_SPECIFIER,
+	}, // :23
+	"clients/deps/web-tree-sitter.ts#raw-file-uri": {
+		sites: 1,
+		identities: "4fcb7f94a741be60",
+		reason: DYNAMIC_IMPORT_SPECIFIER,
+	}, // :25
+	"clients/lsp/tsserver-sync.ts#raw-file-uri": {
+		sites: 1,
+		identities: "8082fc4b79dc7cd5",
+		reason: FILE_URI_CARRIER,
+	}, // :85 `TsserverFileRequestArgs`
+	"clients/package-root.ts#raw-file-uri": {
+		sites: 1,
+		identities: "9d1fd997e38bfc9c",
+		reason: MODULE_LOCATION,
+	}, // :29 (`importMetaUrl`)
+	"clients/project-snapshot.ts#raw-file-uri": {
+		sites: 1,
+		identities: "625bf7069d54f776",
+		reason: MODULE_LOCATION,
+	}, // :2005 (persist worker beside the module)
+	"clients/review-graph/builder.ts#raw-file-uri": {
+		sites: 1,
+		identities: "c55336b64129e4a0",
+		reason: MODULE_LOCATION,
+	}, // :2744 (persist worker beside the module)
+	"clients/skills-resolver.ts#raw-file-uri": {
+		sites: 1,
+		identities: "f42a4661f073c55c",
+		reason: MODULE_LOCATION,
+	}, // :102 (`importMetaUrl`)
 };
 
 interface Occurrence {
@@ -443,17 +559,18 @@ describe("path identity sweep (#4689)", () => {
 	if (process.env.PI_LENS_PRINT_PINS === "1") {
 		for (const [row, found] of liveRows(occurrences))
 			console.log(
-				`PIN\t${JSON.stringify(row)}: { sites: ${found.sites}, identities: "${found.identities}", reason: PRE_4689 }, // ${found.details.map((detail) => detail.replace(/^[^:]*:/, ":")).join(", ")}`,
+				`PIN\t${JSON.stringify(row)}: { sites: ${found.sites}, identities: "${found.identities}", reason: REASON_NEEDED }, // ${found.details.map((detail) => detail.replace(/^[^:]*:/, ":")).join(", ")}`,
 			);
 	}
 
 	it(
-		"registers every raw realpath and raw path.resolve key outside the seam",
+		"registers every raw realpath, raw path.resolve key and raw file URI outside the seam",
 		() => {
 			// Calibration on the authoring head: 530 runtime files under clients/,
 			// tools/ and mcp/ plus index.ts (seam excluded); half is 265. The live
 			// populations are 31 raw-realpath and 158 path-resolve-keyed sites,
 			// floored at 5; the hand-rolled upward walks (#4966) are floored at 1.
+			// #5970: 8 raw-file-uri sites on the head merged with #5977 (client.ts has none), floored at 5.
 			assertNonEmptyScan(
 				"path identity sweep: runtime files scanned",
 				scanned,
@@ -464,6 +581,7 @@ describe("path identity sweep (#4689)", () => {
 				["path-resolve-keyed", 5],
 				// The folds of #4966 left the few climbs that stay, each with a reason.
 				["hand-rolled-upward-walk", 1],
+				["raw-file-uri", 5],
 			] as const)
 				assertNonEmptyScan(
 					`path identity sweep: ${needle} sites`,
@@ -474,7 +592,7 @@ describe("path identity sweep (#4689)", () => {
 				);
 			expect(
 				auditPins(occurrences, PINS),
-				"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path). Refs #4689.",
+				"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity; pathToUri to build a file URI, uriToPath, uriToDiskPath or decodeFileUri to read one), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path, a module's own location). Refs #4689, #5970.",
 			).toEqual({ unlisted: [], mismatched: [], stale: [] });
 		},
 		TREE_WALK_TIMEOUT_MS,

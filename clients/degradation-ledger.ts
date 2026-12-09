@@ -528,6 +528,17 @@ export type DegradationKind =
 	 */
 	| "dispatch-non-absolute-baseline-path"
 	/**
+	 * `durable-store-unreadable`: #5983: a behavior-gating JSON store (the diagnostic-disposition store,
+	 * the actionable-warning suppression store) could not be read as itself: a
+	 * read error other than ENOENT (EACCES, a directory in its place), or
+	 * content its deserializer refused (a trailing comma, a truncated write, the
+	 * wrong shape). Readers see no marks, so the findings it would have hidden
+	 * are shown, and the commit REFUSES to overwrite it. Subject is the store's
+	 * path; once per store per session, whichever read or commit met the fault
+	 * first (`clients/durable-store.ts`, the only writer).
+	 */
+	| "durable-store-unreadable"
+	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
 	 * skipped (#1925). Subject is the EVENT NAME, so the ledger still answers
@@ -789,6 +800,22 @@ export type DegradationKind =
 	 * process.
 	 */
 	| "host-file-mutation-queue-unavailable"
+	/**
+	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
+	 * store, and the commit gate with it, because its own file changed on disk
+	 * after the verdict read it (the freshness kernel's `stale`). The change is
+	 * not a confirmed fix, so the file is not named resolved. Subject is the
+	 * file's map key; once per file per session.
+	 */
+	| "inline-blocker-file-changed"
+	/**
+	 * `inline-blocker-freshness-unknown`: #5932: an inline-blocker record was
+	 * kept as a blocker because pi-lens could not tell whether its file changed:
+	 * a stat failed with something other than a missing path (EACCES), or the
+	 * record carries no read stamp. Subject is the file's map key; once per file
+	 * per session, since every read of the store asks again.
+	 */
+	| "inline-blocker-freshness-unknown"
 	/**
 	 * `inline-blocker-unstructured`: #3246: a live inline-blocker record re-served at turn end carried no
 	 * structured diagnostics, so the shared finding policy had no identity to
@@ -1627,7 +1654,12 @@ export type DegradationKind =
 	 * structural cap that no amount of time changes (#2449 review round 3).
 	 */
 	| "observed-mutation-dir-cap"
-	/** `observed-mutation-dispatch-cap`: An observed directory mutation exceeded the same-turn analysis fan-out. */
+	/**
+	 * `observed-mutation-dispatch-cap`: one tool_result changed more paths than the same-turn analysis
+	 * fan-out admits (`DISPATCH_MAX_PATHS`): an observed directory mutation, or a bash command whose
+	 * recovered writes exceeded it (#6009). Subject is the tool name. The capped paths are recorded
+	 * but not analysed, so they stay unconfirmed. Counted once per tool_result, never per path.
+	 */
 	| "observed-mutation-dispatch-cap"
 	/**
 	 * `opaque-baseline-lost`: #4137: a pending opaque baseline (a bash call's, or since #4732 any other
@@ -1814,6 +1846,17 @@ export type DegradationKind =
 	 */
 	| "project-delta-generatedat-unparseable"
 	/**
+	 * `project-json-unreadable-encoding`: #5980: a JSON file the user owns
+	 * (`tsconfig.json`, `package.json`, `.pi-lens.json`, ...) is UTF-16, which
+	 * Windows PowerShell 5.1 writes for a `>` redirect. pi-lens reads UTF-8
+	 * only, so the file was not read: its aliases, scripts or settings do not
+	 * apply, and a UTF-8 reader would call the NUL-interleaved bytes "invalid
+	 * JSON" or, behind a bare catch, an absent file. Recorded once per file per
+	 * session by `clients/json-cache-read.ts`'s decode step; subject is the file
+	 * path, `metadata.encoding` the byte order.
+	 */
+	| "project-json-unreadable-encoding"
+	/**
 	 * `project-snapshot-lock-unavailable`: #3509: the project snapshot's cache-dir lock stayed held past its bounded
 	 * wait (or its directory failed), so an admission meta write was skipped or
 	 * a body promotion was dropped as a failed persist. Subject is the gz body
@@ -1859,7 +1902,8 @@ export type DegradationKind =
 	| "python-project-launch-failed"
 	/**
 	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing. Subject is
+	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
+	 * `pyproject.toml` through the same reader (#5978). Subject is
 	 * the manifest path; reason carries the error message.
 	 */
 	| "python-target-version-unreadable"

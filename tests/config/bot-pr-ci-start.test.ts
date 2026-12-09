@@ -132,9 +132,11 @@ const OPERATION = (id: string) => `steps.${id}.outputs.pull-request-operation`;
 // updated. A non-dispatch step after the opener may be a failsafe for its PR
 // (the auto-merge disarm): its failure must withhold CI, so the dispatch keeps
 // GitHub's implicit `success()`. Any step this file does not classify as a
-// dispatch counts, so an unknown step forces that form. Only when nothing but
-// dispatch steps follows does the dispatch run under `!cancelled()`, so one
-// failed dispatch does not skip the next (#5062 r2 F2). The second body is the
+// dispatch or a PR opener counts, so an unknown step forces that form. Only
+// when nothing but dispatch steps and other PR openers follows does the
+// dispatch run under `!cancelled()`, so one failed dispatch does not skip the
+// next (#5062 r2 F2). A PR opener guards its own PR, not this one, so it is no
+// failsafe here (#5951 r5). The second body is the
 // docs-refresh PR, which skips the dispatch when the App token opened the PR
 // (CI already started, #4512). That form is admitted only for an opener whose
 // token is the App token (`opensWithAppToken`, #5062 r4).
@@ -244,7 +246,7 @@ function dispatchProblems(
 		}
 		const onlyDispatchesFollow = steps
 			.slice(steps.indexOf(opener) + 1)
-			.every(isDispatchStep);
+			.every((step) => isDispatchStep(step) || openers.includes(step));
 		const appTokenOpener = opensWithAppToken(opener);
 		for (const step of carrying) {
 			if (step["continue-on-error"] !== undefined)
@@ -442,6 +444,32 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 			{ file: "lint.yml", source: LINT },
 			{ file: "open.yml", source: opening },
 		]).map(({ detail }) => detail);
+
+	// Recurrence: #5951 r5 (Greptile P1). The runner-drift opener sits before the
+	// promotion opener, and the promotion opener is another PR's opener, not a
+	// failsafe for the drift PR. Read as a failsafe, it kept the drift dispatch
+	// on the implicit `success()`, so an unrelated dispatch failure skipped the
+	// drift checks. The block below is an opener, its own dispatch, then the
+	// drift dispatch: only the drift dispatch's `if:` varies.
+	// The other opener's dispatch names its own step output, as the real job does.
+	const OTHER_CANCEL_IF =
+		"${{ !cancelled() && (steps.other.outputs.pull-request-operation == 'created' || steps.other.outputs.pull-request-operation == 'updated') }}";
+	const OTHER_PR_BLOCK = (driftIf: string) =>
+		[
+			"      - id: other\n        uses: peter-evans/create-pull-request@abc\n        with:\n          branch: bot/y",
+			dispatchStep("bot/y", OTHER_CANCEL_IF),
+			dispatchStep("bot/x", driftIf),
+		].join("\n");
+
+	it("admits !cancelled() when another PR's opener and dispatches follow", () => {
+		expect(run(opener(OTHER_PR_BLOCK(CANCEL_IF)))).toEqual([]);
+	});
+
+	it("refuses the plain form when another PR's opener and dispatches follow", () => {
+		expect(run(opener(OTHER_PR_BLOCK(PLAIN_IF)))).toEqual([
+			"(pull-requests: write, create-pull-request): the bot/x dispatch has an unadmitted if (expected !cancelled())",
+		]);
+	});
 
 	it("admits the opener that dispatches every target on its branch", () => {
 		expect(run(opener(both))).toEqual([]);

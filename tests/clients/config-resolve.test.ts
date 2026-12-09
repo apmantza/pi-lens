@@ -728,3 +728,55 @@ describe("inspectedConfigSources read-time digests", () => {
 		});
 	});
 });
+
+describe("a byte-order mark or UTF-16 in .pi-lens.json (#5980)", () => {
+	// Recurrence (#5980): Windows PowerShell 5.1 `Set-Content -Encoding UTF8`
+	// writes a UTF-8 BOM and a `>` redirect writes UTF-16LE. `JSON.parse` threw
+	// on both, and the notice blamed "invalid JSON" for a file `jq` accepts.
+	function projectDir(): { dir: string; file: string; home: string } {
+		const root = tmpRoot();
+		const home = path.join(root, "home");
+		const dir = path.join(home, "proj");
+		fs.mkdirSync(dir, { recursive: true });
+		return { dir, file: path.join(dir, CANONICAL_PROJECT_CONFIG_FILE), home };
+	}
+
+	it("loads a UTF-8 BOM project config through the resolver", () => {
+		const { dir, file, home } = projectDir();
+		fs.writeFileSync(
+			file,
+			`\uFEFF${JSON.stringify({ lsp: { warmFiles: ["bom"] } })}`,
+			"utf8",
+		);
+		const failures: ConfigReadFailure[] = [];
+		const resolved = resolvePiLensConfig({
+			cwd: dir,
+			homeDir: home,
+			onReadError: (failure) => failures.push(failure),
+		});
+		expect(failures).toEqual([]);
+		expect(resolved.value.lsp).toEqual({ warmFiles: ["bom"] });
+		expect(readConfigDocument(file).status).toBe("ok");
+	});
+
+	it("reports a UTF-16LE project config as an encoding failure, not as invalid JSON", () => {
+		const { dir, file, home } = projectDir();
+		fs.writeFileSync(
+			file,
+			Buffer.concat([
+				Buffer.from([0xff, 0xfe]),
+				Buffer.from(JSON.stringify({ lsp: { warmFiles: ["x"] } }), "utf16le"),
+			]),
+		);
+		const failures: ConfigReadFailure[] = [];
+		const resolved = resolvePiLensConfig({
+			cwd: dir,
+			homeDir: home,
+			onReadError: (failure) => failures.push(failure),
+		});
+		expect(failures).toHaveLength(1);
+		expect(String(failures[0]?.error)).toMatch(/UTF-16/);
+		expect(String(failures[0]?.error)).not.toMatch(/SyntaxError/);
+		expect(resolved.documents).toEqual([]);
+	});
+});

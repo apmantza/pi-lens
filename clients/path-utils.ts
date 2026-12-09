@@ -721,17 +721,48 @@ function resolveNonExisting(filePath: string): string {
 }
 
 /**
+ * A Windows-owned file URI: a drive path (`file:///C:/x`, `file:///c%3A/x`)
+ * or a UNC host (`file://server/share/x`). Read by its shape on every host,
+ * the mirror of `pathToUri`'s `isWindowsPath` arm, so a URI a Windows server
+ * sent decodes to the same path on a Linux test lane as on Windows (#5970).
+ */
+function isWindowsFileUri(url: URL): boolean {
+	return (
+		(url.hostname !== "" && url.hostname !== "localhost") ||
+		/^\/[A-Za-z](?::|%3A)(?:\/|$)/i.test(url.pathname)
+	);
+}
+
+/**
+ * Decode a `file:` URI to its on-disk path, or `undefined` when `uri` is not
+ * a decodable file URI (another scheme, a malformed URI). The one decode the
+ * readers below share; a caller that must tell "not a file URI" from a path
+ * (a location parser that drops a non-file result) reads the `undefined`.
+ * A Windows-shaped URI decodes with Windows rules on every host; any other
+ * keeps the host's own rules, so a Windows host decodes exactly as before.
+ */
+export function decodeFileUri(uri: string): string | undefined {
+	const url = URL.parse(uri);
+	if (url === null || url.protocol !== "file:") return undefined;
+	try {
+		return isWindowsFileUri(url)
+			? fileURLToPath(url, { windows: true })
+			: fileURLToPath(url);
+	} catch {
+		// none: a file URI the platform cannot name as a path (an encoded `/`,
+		// a host-less drive-less path on a Windows host) is "not decodable",
+		// and the undefined answer is how every caller learns it.
+		return undefined;
+	}
+}
+
+/**
  * Convert a file:// URI to a normalized path.
  * Handles URL decoding and Windows drive letter normalization.
  */
 export function uriToPath(uri: string): string {
-	try {
-		const filePath = fileURLToPath(uri);
-		return normalizeFilePath(filePath);
-	} catch {
-		// Not a valid file:// URI, treat as plain path
-		return normalizeFilePath(uri);
-	}
+	// Not a valid file:// URI: treat it as a plain path.
+	return normalizeFilePath(decodeFileUri(uri) ?? uri);
 }
 
 /**
@@ -749,20 +780,55 @@ export function uriToPath(uri: string): string {
  * near-identity there).
  */
 export function uriToDiskPath(uri: string): string {
-	try {
-		return fileURLToPath(uri);
-	} catch {
-		// Not a valid file:// URI — treat as a plain path (matches uriToPath).
-		return uri;
-	}
+	// Not a valid file:// URI: treat it as a plain path (matches uriToPath).
+	return decodeFileUri(uri) ?? uri;
 }
+
+/**
+ * The identity two URIs are compared by (#5970): a file URI's path identity
+ * (`uriToPath`), so a server's `file:///c%3A/x` and a local `file:///C:/x` are
+ * one file; any other URI (`jdt:`, `untitled:`) as spelled.
+ */
+export function uriKey(uri: string): string {
+	const filePath = decodeFileUri(uri);
+	return filePath === undefined ? uri : normalizeFilePath(filePath);
+}
+
+declare const fileUriBrand: unique symbol;
+
+/**
+ * A file URI built by {@link pathToUri}, the only producer (#5970). A wire
+ * field typed `FileUri` (the `typescript.tsserverRequest` file argument)
+ * refuses a raw `string` at compile time on every lane. The brand is a
+ * module-private `unique symbol`, so no other module can spell it.
+ *
+ * The path-identity sweep (`tests/config/path-identity-sweep.test.ts`) is a
+ * syntactic screen, not a type check. It refuses any mention of `FileUri` or
+ * its brand inside an assertion (`as`, `<T>`, also nested, as in
+ * `as { file: FileUri }`, `as pu.FileUri` or `as import(...).FileUri`), in a
+ * call's or constructor's type argument (`forge<FileUri>(raw)`), and in a type
+ * alias or interface, since a cast to that carrier would forge the brand. Each
+ * carrier sits on a pinned row. Forges that use other names are known misses,
+ * listed in the sweep's KNOWN MISSED SHAPES: an imported alias of the brand
+ * (`import type { FileUri as F }`, then `raw as F`), `raw as never`, an
+ * inferred generic whose return type becomes `FileUri` (`const u: FileUri =
+ * forge(raw)`), `raw as ReturnType<typeof pathToUri>`, and `raw as
+ * typeof aFileUri`. An `any` value placed in the field is a known miss too
+ * (a `JSON.parse` result fits it), and so is a cast in another module to an
+ * exported carrier; that carrier's own row names it.
+ */
+export type FileUri = string & { readonly [fileUriBrand]: true };
 
 /**
  * Convert a path to a file:// URI.
  * Does NOT normalize the path - URIs preserve original casing.
  */
-export function pathToUri(filePath: string): string {
-	return pathToFileURL(filePath).href;
+export function pathToUri(filePath: string): FileUri {
+	return (
+		isWindowsPath(filePath)
+			? pathToFileURL(filePath, { windows: true }).href
+			: pathToFileURL(filePath).href
+	) as FileUri;
 }
 
 /**
@@ -1911,6 +1977,21 @@ function hostNormalizeWindowsShellPath(filePath: string): string {
 	return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
 }
 
+/**
+ * The native drive path a Git Bash, MSYS, Cygwin or WSL drive spelling names
+ * (`/c/repo/a.ts`, `/cygdrive/c/repo/a.ts` -> `C:\repo\a.ts`), or
+ * `undefined` when `filePath` is not one or the host is not Windows. Gated on
+ * `process.platform` like pi's own `normalizeWindowsShellPath`: a POSIX host
+ * keeps `/c/repo/a.ts` as a real directory path (#5972). The one place a path
+ * spelled in a shell's dialect becomes the host form; every reader of a shell
+ * word (a bash operand, a `cd` target, a tool path) calls it before it keys.
+ */
+export function shellDriveToNativePath(filePath: string): string | undefined {
+	if (process.platform !== "win32") return undefined;
+	const native = hostNormalizeWindowsShellPath(filePath);
+	return native === filePath ? undefined : native;
+}
+
 interface HostNormalizeOptions {
 	/** Fold the unicode space class to U+0020. */
 	normalizeUnicodeSpaces?: boolean;
@@ -1943,9 +2024,7 @@ export function normalizeHostToolPath(
 	if (options.stripAtPrefix && normalized.startsWith("@")) {
 		normalized = normalized.slice(1);
 	}
-	if (process.platform === "win32") {
-		normalized = hostNormalizeWindowsShellPath(normalized);
-	}
+	normalized = shellDriveToNativePath(normalized) ?? normalized;
 	// `homedir()` is resolved inside the branch, as pi does. This runs on every
 	// tool_call and a `~` path is the rare case.
 	if (normalized === "~") return os.homedir();

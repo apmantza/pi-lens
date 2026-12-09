@@ -57,23 +57,20 @@ export interface LspFixture {
 	auxiliarySourceMatch?: string;
 	gitInit?: boolean;
 	clean?: boolean;
-	/** Require a primary finding from the real lsp_diagnostics handler. */
-	lspGate?: boolean;
+	/** #5949: one cell per phase of the LSP phase grid. */
+	phases?: Record<string, unknown>;
 	/** The source text the gated fixture must contain (its seeded error). */
 	lspGateMarker?: string;
-	/** Why this gate-eligible fixture cannot opt in (#3217). Mutually exclusive
-	 *  with `lspGate`; the reason is asserted, not just the key's presence. */
-	lspGateExempt?: string;
 	/** #3405: a server that publishes only after its project is active. A gated
 	 *  fixture whose cold call finds nothing is polled to this deadline. */
 	lspGateReadiness?: { deadlineMs: number; intervalMs: number };
 	expectDiagnosticCode?: string;
 	/** The one fixture the nightly `lens_diagnostics mode=full` row drives
-	 *  (#2780), mirroring `lspGate`. */
+	 *  (#2780). */
 	lensFull?: boolean;
-	/** #4320/#4346: the created-module witness the clean gate runs on this
-	 *  fixture once its server is up (`runCreatedModuleWitness`). */
-	createdModuleWitness?: CreatedModuleWitness;
+	/** #5949: the phase grid's per-row inputs: the clean text the fix phases
+	 *  write, and the created-module kit (#4320/#4346, `runCreatedModuleWitness`). */
+	kit?: { cleanText: string; createdModule?: CreatedModuleWitness };
 	/** #4521/#4532: the config-file and root-marker phases the clean gate runs
 	 *  on this fixture once its server is up (`runBornAfterStartConfigWitness`). */
 	bornAfterStartConfig?: BornAfterStartConfigWitness;
@@ -214,6 +211,11 @@ export interface VenvInstallWitness {
 	/** A file whose presence makes the witness directory a project root. */
 	rootMarker: string;
 }
+/** The live client roots relative to the workspace's real path (#5974). */
+export function clientRootsDetail(
+	workspace: string,
+	entries: ReadonlyArray<{ root: string }>,
+): string[];
 /** Call `probe` until it returns true or `deadlineMs` passes (the phases' poll). */
 export function pollUntil(
 	probe: () => Promise<boolean>,
@@ -232,6 +234,8 @@ export function runCreatedModuleWitness(
 		execute: (...args: never[]) => Promise<unknown>;
 		/** The LSP service whose `touchFile` syncs the pi-written module. */
 		getLSPService: () => unknown;
+		/** Where the importer and module are written; the default is `workspace`. */
+		dir?: string;
 		/** Poll deadline and interval; the defaults are the BORN_AFTER_START_* constants. */
 		deadlineMs?: number;
 		intervalMs?: number;
@@ -273,6 +277,16 @@ export function runLspGate(options?: {
 	verbose?: boolean;
 	deps?: unknown;
 }): Promise<number>;
+/** #5949: the phase grid's issue snapshot against live state (refresh | check). */
+export function runGridIssues(
+	mode: string,
+	options?: {
+		fixtures?: unknown[];
+		fetchState?: (issue: number) => string | Promise<string>;
+		snapshot?: { issues: Record<string, string> };
+		write?: (states: Map<number, "OPEN" | "CLOSED">) => void;
+	},
+): Promise<number>;
 /** Run the nightly live cascade layer (#1712), optionally with test seams. */
 export function runLspCascade(options?: {
 	langs?: string[];

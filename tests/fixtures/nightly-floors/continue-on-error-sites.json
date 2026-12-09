@@ -105,6 +105,18 @@
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save). The graded step above it carries --min-pass=11, and losing the cache costs a cold install on the next run, not a verdict."
 		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance, not a producer: the windows-smoke job's own result is the verdict, and this job only files, refreshes or closes the Windows drift tracking issue by fixed title (#5944). A cancelled or skipped smoke job leaves the issue untouched rather than reading clean."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify#Notify on Windows smoke drift (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance over the windows-smoke job's result: a failure files the failing rows, a success closes the issue, and any other result leaves it as it is."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify#actions/download-artifact": {
+			"status": "no-floor",
+			"reason": "A job that died before staging leaves no artifact; the notifier still files the issue, without the row list, so a missing artifact never hides a red night."
+		},
 		".github/workflows/tool-smoke.yml#snapshot-persist-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: snapshot-persist-bench's own step outcome and drift state are the verdict, and this job only files, refreshes or closes the tracking issue by fixed title."
@@ -168,6 +180,10 @@
 		".github/workflows/tool-smoke.yml#tool-smoke#Save the managed tool tree": {
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save), the same shape as the cache save in parser-smoke.yml: the graded layers above it carry the verdict, and losing the cache costs a cold install on the next night."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Re-capture runner fixtures against the installed tools (drift diff)": {
+			"status": "no-floor",
+			"reason": "A best-effort drift observer (#5951), not a producer of a verdict: it stages the runner fixtures whose content moved for the draft drift PR below, no layer reads its result, and a night that captured nothing exits 1 and shows as this step's own failed outcome and its log line without reddening the nightly. The replay of the staged bytes is the PR's own CI."
 		},
 		".github/workflows/tool-smoke.yml#tool-smoke#Seed the capability matrix from the last unmerged refresh": {
 			"status": "no-floor",
@@ -237,6 +253,10 @@
 			"status": "no-floor",
 			"reason": "PR plumbing, not a producer: it opens only for a promotion the measurement step proposed, and the same job's non-continue-on-error refresh guard reads the docs the measurement wrote before either PR step runs."
 		},
+		".github/workflows/tool-smoke.yml#tool-smoke-prs#Open/update runner-fixture drift PR": {
+			"status": "no-floor",
+			"reason": "PR plumbing, not a producer (#5951): it opens only for a drift the recapture step staged, the replay of the staged bytes is that PR's own CI, and a copy failure shows as this step's own outcome."
+		},
 		".github/workflows/untriaged-issues.yml#detect#Warn when a required CI job's p90 nears its timeout cap": {
 			"status": "no-floor",
 			"reason": "An advisory reporter, not a producer (#4691, #4989 r3): scripts/check-ci-job-p90.mjs prints one ::warning annotation per job over the ratio and one per required context it could not measure, and exits 1 only when its data read failed, so a blown read (a GitHub 502, run 40690133466) is visible in the run log and as this step's own failed outcome without reddening the nightly. The job's verdict is the untriaged-issue detector below it, which is not continue-on-error and still reds the job."
@@ -248,6 +268,19 @@
 		".github/workflows/tool-smoke.yml#tool-smoke#Install jdtls 1.63.0 for the cascade layer": {
 			"status": "no-floor",
 			"reason": "jdtls install for the cascade row, not a producer: a failed download or digest check leaves the step output path empty, the \"LSP cascade layer\" step in the same job reads java as not provisioned (a warning row), and its --min-pass floor of 3 of 4 still reds the night when the other servers do not prove the lane, so an install that silently did nothing cannot read green."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)": {
+			"status": "governed-by",
+			"governedBy": "#5965",
+			"tests": [
+				"tests/config/tool-smoke-notify-gate.test.ts",
+				"tests/config/lsp-capability-refresh-workflow.test.ts"
+			],
+			"reason": "Advisory until #5965 (maintainer decision, 2026-12-09): four of its six live suites fail today. Its red is not silent: 'Notify on live LSP suites red' files the failing suites on their own tracking issue and closes it on a green night. tool-smoke-notify-gate pins the advisory form and that notifier's wiring; lsp-capability-refresh-workflow drives the notifier's shell. Making the step gating reverses those edits."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke-notify#Notify on live LSP suites red (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance over the advisory live-suites outcome (#5949, #5965): the step's own outcome carries the verdict, and gating the issue upsert would only hide the red it exists to report."
 		}
 	}
 }

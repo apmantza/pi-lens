@@ -116,6 +116,9 @@ let deferredApplyEdit = null;
 const HANG_PROJECT_INFO = ["1", "cancel"].includes(
 	process.env.FAKE_LSP_HANG_PROJECT_INFO ?? "",
 );
+// #5943: advertise typescript.tsserverRequest and resolve its file argument
+// the way typescript-language-server 5.3.0's toOpenDocument does (URI-parsed).
+const TSSERVER_SYNC = process.env.FAKE_LSP_TSSERVER_SYNC === "1";
 // #5097: "FAKE_LSP_HANG_METHODS=a,b" accepts those request methods and never
 // answers them, and ignores a `$/cancelRequest` for them, like a wedged server.
 // The trace file shows what arrived. Empty by default.
@@ -176,6 +179,28 @@ function sendApplyEdit(spec) {
 
 const openDocuments = new Map();
 const didCreateUris = new Set();
+
+// #5943: mirror typescript-language-server 5.3.0's toOpenDocument/toTsFilePath:
+// parse the argument as a URI and require the "file:" scheme matching an open
+// document. A raw Windows path (C:\...) parses as scheme "c:" and misses.
+function resolveTsserverOpenDocument(fileArg) {
+	if (typeof fileArg !== "string") return undefined;
+	let parsed;
+	try {
+		parsed = new URL(fileArg);
+	} catch {
+		return undefined;
+	}
+	if (parsed.protocol !== "file:") return undefined;
+	if (openDocuments.has(parsed.href)) return parsed.href;
+	try {
+		const canonical = pathToFileURL(fileURLToPath(parsed)).href;
+		if (openDocuments.has(canonical)) return canonical;
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
 
 // #2824: deterministic pull/push wire controls for the LSP wait-hardening
 // matrix. These are environment-configured because the fixture is a separate
@@ -996,6 +1021,28 @@ function cancelPullAfterLoading() {
 // FAKE_LSP_PULL_SECTIONS is a JSON array of section names) the client's answer
 // to a `workspace/configuration` request the server sends after `initialized`.
 const CONFIG_PULL_ID = "fake-config-pull";
+// #5970: the id of the workspace/workspaceFolders request FAKE_LSP_ASK_WORKSPACE_FOLDERS=1 sends.
+const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
+
+/**
+ * #5970: every URI-valued field a message carries (a key named `uri` or ending
+ * in `Uri`), depth first, as `[path, value]`. FAKE_LSP_TRACE_URIS=1 writes one
+ * `uri <method> <path> <value>` line per field, so a test reads the URIs the
+ * client put on the wire instead of trusting the helper that built them.
+ */
+function uriFields(value, at, out) {
+	if (Array.isArray(value)) {
+		value.forEach((item, index) => uriFields(item, at + "[" + index + "]", out));
+	} else if (value && typeof value === "object") {
+		for (const [key, item] of Object.entries(value)) {
+			const where = at === "" ? key : at + "." + key;
+			if (typeof item === "string" && (key === "uri" || key.endsWith("Uri")))
+				out.push([where, item]);
+			else uriFields(item, where, out);
+		}
+	}
+	return out;
+}
 function traceConfig(what) {
 	if (process.env.FAKE_LSP_TRACE_CONFIG !== "1") return;
 	if (!process.env.FAKE_LSP_TRACE_FILE) return;
@@ -1017,6 +1064,26 @@ function handle(raw) {
 		data.method === undefined
 	)
 		return;
+	if (
+		process.env.FAKE_LSP_TRACE_URIS === "1" &&
+		process.env.FAKE_LSP_TRACE_FILE
+	) {
+		const label =
+			data.method ??
+			(data.id === WORKSPACE_FOLDERS_ID ? "workspace/workspaceFolders:result" : "<response>");
+		for (const [where, uri] of uriFields(
+			data.method === undefined ? { result: data.result } : data.params,
+			"",
+			[],
+		))
+			try {
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					"uri " + label + " " + where + " " + uri + "\n",
+				);
+			} catch {}
+	}
+	if (data.id === WORKSPACE_FOLDERS_ID && data.method === undefined) return;
 	if (data.id === CONFIG_PULL_ID && data.method === undefined) {
 		traceConfig(`config-pull-answer ${JSON.stringify(data.result ?? null)}`);
 		return;
@@ -1270,6 +1337,7 @@ function handle(raw) {
 							// default so the advertised list the other suites pin does not
 							// move.
 							...(HANG_PROJECT_INFO ||
+							TSSERVER_SYNC ||
 							(TSSERVER_STALE && !process.env.FAKE_LSP_STALE_MODULE_NO_COMMAND)
 								? ["typescript.tsserverRequest"]
 								: []),
@@ -1325,6 +1393,13 @@ function handle(raw) {
 	// Ignore notifications without id
 	if (data.method === "initialized") {
 		startLoading();
+		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
+			send({
+				jsonrpc: "2.0",
+				id: WORKSPACE_FOLDERS_ID,
+				method: "workspace/workspaceFolders",
+			});
+		}
 		if (process.env.FAKE_LSP_PULL_SECTIONS) {
 			send({
 				jsonrpc: "2.0",
@@ -2151,6 +2226,65 @@ function handle(raw) {
 			}
 			reply();
 			return;
+		}
+		if (cmd === "typescript.tsserverRequest") {
+			const sub = data.params?.arguments?.[0];
+			const reqArgs = data.params?.arguments?.[1];
+			if (
+				reqArgs &&
+				typeof reqArgs === "object" &&
+				!Array.isArray(reqArgs) &&
+				typeof reqArgs.file === "string"
+			) {
+				const openUri = resolveTsserverOpenDocument(reqArgs.file);
+				if (!openUri) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						error: { code: -32603, message: "No Project." },
+					});
+					return;
+				}
+				if (
+					sub === "semanticDiagnosticsSync" ||
+					sub === "syntacticDiagnosticsSync"
+				) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: sub,
+							request_seq: 1,
+							success: true,
+							body: [],
+						},
+					});
+					return;
+				}
+				if (sub === "projectInfo") {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: "projectInfo",
+							request_seq: 1,
+							success: true,
+							body: {
+								configFileName: path.join(
+									path.dirname(fileURLToPath(openUri)),
+									"tsconfig.json",
+								),
+								languageServiceDisabled: false,
+							},
+						},
+					});
+					return;
+				}
+			}
 		}
 		if (cmd === "fake.releaseHeldReload") {
 			const fn = heldReloadResponses.shift() ?? null;

@@ -17,7 +17,7 @@
  *     command: "typescript.tsserverRequest",
  *     arguments: [
  *       "semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
- *       { file: "<absolute path>", includeLinePosition: true }
+ *       { file: "<file:// URI>", includeLinePosition: true }
  *     ]
  *   }
  *
@@ -36,7 +36,7 @@
 import type { LSPDiagnostic } from "./client.js";
 import type { LspLaunchVariant } from "./server-traits.js";
 import { logLatency } from "../latency-logger.js";
-import { normalizeMapKey } from "../path-utils.js";
+import { type FileUri, normalizeMapKey, pathToUri } from "../path-utils.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -57,7 +57,7 @@ export interface TsserverSyncCapableService {
 	executeCommand?: (
 		filePath: string | undefined,
 		command: string,
-		args?: unknown[],
+		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 	/**
 	 * #1640: the non-spawning, non-mutating probe channel
@@ -69,9 +69,21 @@ export interface TsserverSyncCapableService {
 	executeReadOnlyCommandOnLiveClient?: (
 		filePath: string,
 		command: string,
-		args?: unknown[],
+		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 }
+
+/**
+ * The `executeCommand` arguments of a `typescript.tsserverRequest` that names
+ * a file (#5970). typescript-language-server 5.3.0 parses the `file` field as
+ * a URI, so a raw `C:\x\a.ts` became scheme `c` (#5943). The field is a
+ * `FileUri`, which only `pathToUri` produces, so a raw path fails to compile
+ * on every lane instead of failing on a Windows host.
+ */
+export type TsserverFileRequestArgs = [
+	command: string,
+	args: { file: FileUri } & Record<string, unknown>,
+];
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -83,7 +95,7 @@ export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
 export interface TsserverProjectIdentityCommandChannel {
 	executeCommand?: (
 		command: string,
-		args?: unknown[],
+		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 }
 
@@ -222,7 +234,10 @@ export async function probeTsserverProjectIdentity(
 	try {
 		const outcome = await options.commandChannel.executeCommand(
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file: options.file, needFileNameList: false }],
+			[
+				"projectInfo",
+				{ file: pathToUri(options.file), needFileNameList: false },
+			],
 		);
 		if (!outcome.executed) {
 			logOutcome("not-executed");
@@ -299,7 +314,7 @@ export async function fetchTsserverProjectIdentity(
 		const outcome = await svc.executeReadOnlyCommandOnLiveClient(
 			file,
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file, needFileNameList: false }],
+			["projectInfo", { file: pathToUri(file), needFileNameList: false }],
 		);
 		if (!outcome.executed) return undefined;
 		const response = outcome.result as
@@ -382,7 +397,7 @@ async function runTsserverSyncCommand(
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
 		command,
-		{ file, includeLinePosition: true },
+		{ file: pathToUri(file), includeLinePosition: true },
 	]);
 	if (!outcome.executed) return undefined;
 	const result = outcome.result as

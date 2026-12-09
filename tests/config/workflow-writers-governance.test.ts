@@ -425,13 +425,21 @@ const REGISTERED_EXCEPTIONS: Record<string, string> = {};
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
-const DISPATCHABLE_WORKFLOWS = 19;
+const DISPATCHABLE_WORKFLOWS = 20;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
 // `github/codeql-action/upload-sarif` writer action (+1).
 // #4512: tool-smoke.yml +4: the refresh App token mint, the auto-merge arm and
 // disarm steps (all in `tool-smoke-prs`, which already held the write scopes),
 // and the stale-cell tracking-issue upsert in `tool-smoke-notify`.
+// #5944: the weekly Windows smoke is a new dispatchable workflow with one
+// writer step, the tracking-issue upsert in its `windows-smoke-notify` job.
+// #5949: tool-smoke.yml +1: the live-suites tracking-issue upsert in
+// `tool-smoke-notify` (that job already held `issues: write`), while the step
+// it reports stays advisory until #5965.
+// #5951: tool-smoke.yml +2: the runner-fixture drift PR opener
+// (`create-pull-request`) and its CI-start dispatch, both in `tool-smoke-prs`,
+// which already holds the write scopes.
 const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/codeql.yml": 1,
 	".github/workflows/compat-smoke.yml": 1,
@@ -441,7 +449,8 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/shuffle-census-nightly.yml": 1,
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
-	".github/workflows/tool-smoke.yml": 15,
+	".github/workflows/tool-smoke-windows.yml": 1,
+	".github/workflows/tool-smoke.yml": 18,
 };
 
 // Every dispatchable job that holds a write scope, with the scopes it holds.
@@ -460,6 +469,7 @@ const WRITE_SCOPED_JOBS: Record<string, string> = {
 	".github/workflows/shuffle-census-nightly.yml:publish-issue": "issues",
 	".github/workflows/stale-open-issues.yml:detect": "issues",
 	".github/workflows/stale.yml:stale": "issues, pull-requests",
+	".github/workflows/tool-smoke-windows.yml:windows-smoke-notify": "issues",
 	".github/workflows/tool-smoke.yml:snapshot-persist-notify": "issues",
 	".github/workflows/tool-smoke.yml:test-history-notify": "issues",
 	".github/workflows/tool-smoke.yml:test-history-publish": "contents",
