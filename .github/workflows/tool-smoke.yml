@@ -248,6 +248,8 @@ jobs:
     timeout-minutes: 35
     permissions:
       contents: read
+      # #5949: the clean-gate step reads the phase grid's cited issue states.
+      issues: read
       pull-requests: read
     outputs:
       tool_layer: ${{ steps.tool_layer.outcome }}
@@ -462,13 +464,19 @@ jobs:
       # proves initialize only. This row family drives the real lsp_diagnostics
       # handler against every installed primary fixture and requires a finding
       # in its PRIMARY bucket. A server-authored source cannot make an
-      # auxiliary finding look like primary coverage.
+      # auxiliary finding look like primary coverage. Each row then runs its
+      # phase-grid cells (#5949). Before the gate, the grid's cited issues are
+      # read live: a cell whose issue closed since the committed snapshot, or
+      # a state the API cannot answer, reds the step (the gate still runs).
       - name: LSP diagnostics clean-gate (primary finding per installed server)
         id: lsp_gate
         timeout-minutes: 30
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log"
+          status=0
+          node scripts/smoke-tools.mjs --grid-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1
+          node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1
+          exit "$status"
 
       # #3401: the matrix refresh keeps its expiry/hysteresis bookkeeping in
       # docs/lsp-capability-matrix.md. This checkout is master, and the refresh

@@ -108,6 +108,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 	it("keeps the smoke job read-only and the notify job at issues: write only", () => {
 		expect(smokeJob.permissions).toEqual({
 			contents: "read",
+			issues: "read",
 			"pull-requests": "read",
 		});
 		expect(notifyJob.permissions).toEqual({
