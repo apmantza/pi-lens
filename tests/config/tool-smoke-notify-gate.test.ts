@@ -36,7 +36,7 @@ const CLEAN_SIGNAL_NOTIFY_STEP_NAME = "Notify on silentOnClean drift";
 const DOCS_REFRESH_STEP_NAME = "Open/update LSP-docs refresh PR";
 const NOTIFY_IF =
 	"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')";
-const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true')`;
+const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')`;
 
 type Step = {
 	name?: unknown;
@@ -298,7 +298,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		expect(stage).toBe(index("LSP capability census") + 1);
 		expect(stage).toBeLessThan(index("Format layer"));
 		const condition =
-			"always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true')";
+			"always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true' || steps.runner_recapture.outputs.drifted == 'true')";
 		expect(steps[stage].if).toBe(condition);
 		expect(steps[stage + 1].if).toBe(condition);
 		expect((steps[stage + 1] as Step).with?.name).toBe("tool-smoke-pr-inputs");

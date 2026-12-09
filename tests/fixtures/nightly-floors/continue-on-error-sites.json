@@ -169,6 +169,10 @@
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save), the same shape as the cache save in parser-smoke.yml: the graded layers above it carry the verdict, and losing the cache costs a cold install on the next night."
 		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Re-capture runner fixtures against the installed tools (drift diff)": {
+			"status": "no-floor",
+			"reason": "A best-effort drift observer (#5951), not a producer of a verdict: it stages the runner fixtures whose content moved for the draft drift PR below, no layer reads its result, and a night that captured nothing exits 1 and shows as this step's own failed outcome and its log line without reddening the nightly. The replay of the staged bytes is the PR's own CI."
+		},
 		".github/workflows/tool-smoke.yml#tool-smoke#Seed the capability matrix from the last unmerged refresh": {
 			"status": "no-floor",
 			"reason": "Fail-open doc bookkeeping: any error leaves master's capability matrix untouched and the step exits 0. Its loss is a stale bookkeeping row, never an unproven verdict, and the refresh guard above the PR writer reads the regenerated docs."
@@ -236,6 +240,10 @@
 		".github/workflows/tool-smoke.yml#tool-smoke-prs#Open/update idle-eviction promotion PR": {
 			"status": "no-floor",
 			"reason": "PR plumbing, not a producer: it opens only for a promotion the measurement step proposed, and the same job's non-continue-on-error refresh guard reads the docs the measurement wrote before either PR step runs."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke-prs#Open/update runner-fixture drift PR": {
+			"status": "no-floor",
+			"reason": "PR plumbing, not a producer (#5951): it opens only for a drift the recapture step staged, the replay of the staged bytes is that PR's own CI, and a copy failure shows as this step's own outcome."
 		},
 		".github/workflows/untriaged-issues.yml#detect#Warn when a required CI job's p90 nears its timeout cap": {
 			"status": "no-floor",

@@ -21,7 +21,7 @@
  * workflow step never sees the recapture.
  *
  * The staged files and a PR body go to `--stage <dir>` (`files/` at their
- * repository paths, and `body.md`), the shape `tool-smoke-prs` overlays and
+ * repository paths, and `runner-drift.md`), the shape `tool-smoke-prs` overlays and
  * opens as the refresh PR (the path the LSP capability docs use). Its CI then
  * replays the new bytes through each parser: a red there is the drift.
  *
@@ -231,7 +231,7 @@ export function runCaptureDrift({ root, stageDir, capture }) {
 				fs.copyFileSync(path.join(fixtures, rel), dest);
 			}
 			fs.writeFileSync(
-				path.join(stageDir, "body.md"),
+				path.join(stageDir, "runner-drift.md"),
 				renderDriftBody(drifted, skipped, total, otherPlatform),
 			);
 		}

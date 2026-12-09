@@ -208,6 +208,18 @@
   touching its work bytes, keyed on the fixture's own case.
   Enforced by `tests/clients/dispatch/smoke-fixture-coverage.test.ts` and
   `tests/clients/dispatch/tool-state-matrix.test.ts`.
+- The registry, the replay descriptors (`tests/helpers/runner-descriptors.ts`),
+  the committed fixtures and the re-capture manifest (`CAPTURES` in
+  `scripts/capture-runner-fixtures.mjs`) name one population: a descriptor's
+  module exports its runner and its kind is one the runner applies to, and a
+  fixture with no manifest row (never re-captured, so frozen at the version it
+  came from) fails. A row holding one tool version's bytes carries a `frozen`
+  reason and is skipped unless `--include-frozen` is given. Enforced by
+  `tests/clients/dispatch/runner-capture-coverage.test.ts`. The nightly
+  (`tool-smoke.yml`) runs `scripts/runner-capture-drift.mjs`: it re-captures
+  the fixtures captured on its own platform, stages only those whose content
+  moved (not `capturedAt`), and opens them through the `tool-smoke-prs` refresh
+  path as a draft PR whose CI replays the new bytes through each parser.
 - Every `parseToolRun` runner documents its nonzero-exit table; the documented
   `ran` codes are pinned exactly so adding or removing one does not pass
   silently, and each documented code needs an executable status fixture in the

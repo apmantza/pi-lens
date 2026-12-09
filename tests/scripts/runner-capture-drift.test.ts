@@ -212,7 +212,10 @@ describe("runCaptureDrift", () => {
 				),
 			),
 		).toBe(false);
-		const body = fs.readFileSync(path.join(stageDir, "body.md"), "utf8");
+		const body = fs.readFileSync(
+			path.join(stageDir, "runner-drift.md"),
+			"utf8",
+		);
 		expect(body).toContain("version 0.10.0 → 0.11.0");
 		expect(body).toContain("- vale/real");
 		expect(body).not.toContain("/home/runner");

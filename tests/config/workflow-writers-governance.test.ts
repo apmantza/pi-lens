@@ -441,7 +441,7 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/shuffle-census-nightly.yml": 1,
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
-	".github/workflows/tool-smoke.yml": 15,
+	".github/workflows/tool-smoke.yml": 17,
 };
 
 // Every dispatchable job that holds a write scope, with the scopes it holds.

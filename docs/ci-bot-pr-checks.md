@@ -64,6 +64,7 @@ docs-refresh opener); any other opener dispatches.
 | --- | --- | --- | --- |
 | `tool-smoke.yml` | `tool-smoke-prs` | `bot/lsp-docs-refresh` | App token when configured, else `GITHUB_TOKEN` |
 | `tool-smoke.yml` | `tool-smoke-prs` | `bot/lsp-idle-evict-promote` (draft) | `GITHUB_TOKEN` |
+| `tool-smoke.yml` | `tool-smoke-prs` | `bot/runner-fixture-drift` (draft) | `GITHUB_TOKEN` |
 
 `tests/config/bot-pr-ci-start.test.ts` fails closed on this table: any job that
 holds `pull-requests: write`, calls `create-pull-request` or
