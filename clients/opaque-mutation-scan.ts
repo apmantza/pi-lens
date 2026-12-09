@@ -63,6 +63,7 @@ import {
 	isWithinForm,
 	normalizeMapKey,
 	realpathOrResolve,
+	toPosix,
 } from "./path-utils.js";
 import { freshnessFromMtime } from "./freshness.js";
 import { getProcessSingleton } from "./process-singletons.js";
@@ -1782,8 +1783,10 @@ export async function recoverOpaqueChangesViaGit(
 			const key = normalizeMapKey(entry.absPath);
 			if (restoredRewritten.has(key)) continue;
 			if (conflictSideStage(key) === undefined) continue;
-			// isChanged already confirmed the file exists.
-			comparedRel.push(path.relative(root, entry.absPath));
+			// isChanged already confirmed the file exists. Git's own path text is
+			// `/`-separated on every host (#5973), so the pathspec and the lookup
+			// key below are too.
+			comparedRel.push(toPosix(path.relative(root, entry.absPath)));
 			comparedAbs.push(entry.absPath);
 		}
 		if (comparedRel.length > 0) {
@@ -1821,7 +1824,7 @@ export async function recoverOpaqueChangesViaGit(
 					worktreeHashes !== undefined
 				) {
 					const sideHash = stageHashes.get(
-						`${path.relative(root, entry.absPath)}:${stage}`,
+						`${toPosix(path.relative(root, entry.absPath))}:${stage}`,
 					);
 					const worktreeHash = worktreeHashes.get(key);
 					pureRestored =
