@@ -1964,6 +1964,21 @@ function hostNormalizeWindowsShellPath(filePath: string): string {
 	return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
 }
 
+/**
+ * The native drive path a Git Bash, MSYS, Cygwin or WSL drive spelling names
+ * (`/c/repo/a.ts`, `/cygdrive/c/repo/a.ts` -> `C:\repo\a.ts`), or
+ * `undefined` when `filePath` is not one or the host is not Windows. Gated on
+ * `process.platform` like pi's own `normalizeWindowsShellPath`: a POSIX host
+ * keeps `/c/repo/a.ts` as a real directory path (#5972). The one place a path
+ * spelled in a shell's dialect becomes the host form; every reader of a shell
+ * word (a bash operand, a `cd` target, a tool path) calls it before it keys.
+ */
+export function shellDriveToNativePath(filePath: string): string | undefined {
+	if (process.platform !== "win32") return undefined;
+	const native = hostNormalizeWindowsShellPath(filePath);
+	return native === filePath ? undefined : native;
+}
+
 interface HostNormalizeOptions {
 	/** Fold the unicode space class to U+0020. */
 	normalizeUnicodeSpaces?: boolean;
@@ -1996,9 +2011,7 @@ export function normalizeHostToolPath(
 	if (options.stripAtPrefix && normalized.startsWith("@")) {
 		normalized = normalized.slice(1);
 	}
-	if (process.platform === "win32") {
-		normalized = hostNormalizeWindowsShellPath(normalized);
-	}
+	normalized = shellDriveToNativePath(normalized) ?? normalized;
 	// `homedir()` is resolved inside the branch, as pi does. This runs on every
 	// tool_call and a `~` path is the rare case.
 	if (normalized === "~") return os.homedir();
