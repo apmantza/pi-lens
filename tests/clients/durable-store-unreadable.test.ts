@@ -475,6 +475,7 @@ describe("the refusal's surface (#5983)", () => {
 			throw eacces;
 		}) as unknown as typeof fs.statSync);
 		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(ledgerRows().count).toBe(1);
 		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
 		expect(ledgerRows().count).toBe(1);
 		expect(ledgerRows().reasons[0]).toContain("EACCES");
