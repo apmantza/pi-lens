@@ -1438,8 +1438,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 110 -> 116 (#5937): `csharpSolutionRoot` and `solutionDeclaresAnyProject`
 		// use `node:path` (`join`, `sep`, `resolve`, `parse`) to resolve
 		// `.sln`/`.slnx` project entries and walk ancestors.
-		"clients/lsp/server.ts": 116,
-		"clients/lsp/session-roots.ts": 7,
+		// 116 -> 115 (#5954): `sessionHoistCeiling` returns the cwd's identity
+		// through `realpathOrResolve`, not `path.resolve`.
+		"clients/lsp/server.ts": 115,
+		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
+		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
 		// scope test (Go package directory, created-file stem/directory names).
 		// 12 -> 11 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.

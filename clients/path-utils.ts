@@ -762,7 +762,9 @@ export function uriToDiskPath(uri: string): string {
  * Does NOT normalize the path - URIs preserve original casing.
  */
 export function pathToUri(filePath: string): string {
-	return pathToFileURL(filePath).href;
+	return isWindowsPath(filePath)
+		? pathToFileURL(filePath, { windows: true }).href
+		: pathToFileURL(filePath).href;
 }
 
 /**
