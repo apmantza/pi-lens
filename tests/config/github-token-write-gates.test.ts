@@ -154,11 +154,15 @@ describe("fork-capped workflow token writes (#2993)", () => {
 		);
 	});
 
-	it("runs merged-PR comment verification on the uncapped target trigger", () => {
+	it("guards merged-PR comment verification on pull_request against forks (#5941)", () => {
 		const { workflow } = load(
 			resolve(WORKFLOWS, "close-keyword-verification.yml"),
 		);
-		expect(workflow.on?.pull_request_target).toBeDefined();
+		expect(workflow.on?.pull_request_target).toBeUndefined();
+		expect(workflow.on?.pull_request).toBeDefined();
+		expect(workflow.jobs?.verify?.if).toContain(
+			"github.event.pull_request.head.repo.full_name == github.repository",
+		);
 	});
 });
 

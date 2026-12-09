@@ -1,9 +1,10 @@
 name: Verify merged PR close keywords
 
 on:
-  # This job writes verification comments. Target workflows retain write
-  # access for merged fork PRs without executing the fork's workflow token.
-  pull_request_target:
+  # GitHub restricts pull_request_target on public repos by default (#5941).
+  # pull_request closed grants pull-requests: write on same-repo PRs; the job
+  # if-guard skips fork PRs where GITHUB_TOKEN is read-only (#2993).
+  pull_request:
     branches: [master]
     types: [closed]
 
@@ -15,10 +16,11 @@ jobs:
       contents: read
       issues: read
       pull-requests: write
-    if: github.event.pull_request.merged == true
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. This job runs
-    # on pull_request_target so --branch master matched only 1 run; measured
+    # refs #3123: bounds a hang against GitHub's 360-min default. Measured
     # max over the last 10 successful runs regardless of branch: 13s; timeout =
     # floor of 10 min.
     timeout-minutes: 10

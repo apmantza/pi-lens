@@ -573,6 +573,22 @@ describe("close-keyword-verification.yml carries GITHUB_TOKEN (#2267 F1)", () =>
 		expect(step.env?.GITHUB_TOKEN).toBeTruthy();
 	});
 
+	it("triggers on pull_request closed rather than pull_request_target (#5941)", () => {
+		const workflowPath = path.join(
+			REPO_ROOT,
+			".github/workflows/close-keyword-verification.yml",
+		);
+		const workflow = yaml.load(fs.readFileSync(workflowPath, "utf8")) as {
+			on?: {
+				pull_request?: { branches?: string[]; types?: string[] };
+				pull_request_target?: unknown;
+			};
+		};
+		expect(workflow.on?.pull_request_target).toBeUndefined();
+		expect(workflow.on?.pull_request?.branches).toEqual(["master"]);
+		expect(workflow.on?.pull_request?.types).toEqual(["closed"]);
+	});
+
 	it("sets GITHUB_TOKEN on the syntax-lint step", () => {
 		const workflowPath = path.join(
 			REPO_ROOT,
