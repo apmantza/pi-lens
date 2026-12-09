@@ -787,15 +787,12 @@ export class CacheManager {
 				const aged =
 					!Number.isFinite(updated) ||
 					now - updated > TURN_SESSION_PARTITION_TTL_MS;
-				// #5987 r3: an owner lives while its process does, of any kind:
-				// this process, or another pid the probe finds alive. Its last
-				// write never judges it (#5994 r2 V2: a pi session's partition
-				// went after 30 minutes without an edit).
-				const owner = partition.owner;
+				// #5987 r3: an owner lives while its process does, of any kind
+				// (this process probes alive too). Its last write never judges it
+				// (#5994 r2 V2: a pi session's partition went after 30 minutes
+				// without an edit).
 				const ended =
-					owner === undefined ||
-					(owner.pid !== process.pid &&
-						!(owner.pid > 0 && realIsPidAlive(owner.pid)));
+					partition.owner === undefined || !realIsPidAlive(partition.owner.pid);
 				return !(aged && ended);
 			},
 		);
