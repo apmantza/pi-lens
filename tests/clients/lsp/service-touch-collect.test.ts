@@ -223,7 +223,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			// bytes, so the send binds diagnostics without walking them again.
 			hashDiagnosticContent("print('x')\n"),
 		);
-		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25);
+		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25, {
+			abortSignal: undefined,
+		});
 		expect(result?.diags).toEqual([attributedDiagnostic]);
 	});
 
@@ -289,7 +291,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 		});
 
 		expect(client.notify.open).toHaveBeenCalledTimes(1);
-		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25);
+		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25, {
+			abortSignal: undefined,
+		});
 		expect(result?.diags).toEqual([attributedDiagnostic]);
 	});
 
@@ -383,7 +387,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "dispatch-lsp-runner",
 		});
 
-		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 800);
+		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 800, {
+			abortSignal: undefined,
+		});
 	});
 
 	it("the per-server strategy budget caps the wait below a looser caller value (#203)", async () => {
@@ -406,7 +412,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "dispatch-lsp-runner",
 		});
 
-		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500);
+		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500, {
+			abortSignal: undefined,
+		});
 	});
 
 	it("uses the per-server strategy budget when no caller budget is set (#203)", async () => {
@@ -426,7 +434,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "dispatch-lsp-runner",
 		});
 
-		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500);
+		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500, {
+			abortSignal: undefined,
+		});
 	});
 
 	function makeBudgetClientWithId(serverId: string) {
@@ -461,7 +471,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "dispatch-lsp-runner",
 		});
 
-		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500);
+		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500, {
+			abortSignal: undefined,
+		});
 		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1800, {
 			cancelSignal: expect.any(AbortSignal),
 		});
@@ -493,7 +505,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "dispatch-lsp-runner",
 		});
 
-		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200);
+		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200, {
+			abortSignal: undefined,
+		});
 		// #5895 r6: the aux wait carries the R8 grace-cut cancel signal.
 		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200, {
 			cancelSignal: expect.any(AbortSignal),
@@ -527,8 +541,12 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "lens_diagnostics_full",
 		});
 
-		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500);
-		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1800);
+		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500, {
+			abortSignal: undefined,
+		});
+		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1800, {
+			abortSignal: undefined,
+		});
 	});
 
 	it("a fast primary server's own wait call is bounded by its own budget, not held to a slow auxiliary's larger one, on the 'all' scope (#573)", async () => {
@@ -557,8 +575,12 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 		// Each server's individual waitForDiagnostics call is bounded by its
 		// OWN strategy budget — the fast primary is not parked at 3500ms
 		// waiting for the slow auxiliary's ceiling.
-		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1000);
-		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 3500);
+		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1000, {
+			abortSignal: undefined,
+		});
+		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 3500, {
+			abortSignal: undefined,
+		});
 	});
 
 	it("the caller cap is a ceiling on the 'all' scope — a tight cap binds every server (#573)", async () => {
@@ -586,8 +608,12 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			source: "lens_diagnostics_full",
 		});
 
-		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200);
-		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200);
+		expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200, {
+			abortSignal: undefined,
+		});
+		expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1200, {
+			abortSignal: undefined,
+		});
 	});
 
 	it("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS env override still wins on the 'all' scope (#573)", async () => {
@@ -616,8 +642,12 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 				source: "lens_diagnostics_full",
 			});
 
-			expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 700);
-			expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 700);
+			expect(primaryClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 700, {
+				abortSignal: undefined,
+			});
+			expect(auxClient.waitForDiagnostics).toHaveBeenCalledWith(FILE, 700, {
+				abortSignal: undefined,
+			});
 		} finally {
 			if (previous === undefined) {
 				delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
@@ -739,7 +769,9 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 				source: "dispatch-lsp-runner",
 			});
 
-			expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1000);
+			expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1000, {
+				abortSignal: undefined,
+			});
 		} finally {
 			if (previous === undefined) {
 				delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;

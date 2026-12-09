@@ -2796,6 +2796,86 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		await service.shutdown();
 	});
 
+	// #5940 F13: the same sequence on a debounced push-only touch. A write's
+	// post-write touch (collecting nothing) sent the bytes; the dispatch touch
+	// of the same bytes skips its notify and took the wait's historical
+	// two-argument call, which still read the ambient slot at arm: another
+	// hook's Escape ended it aborted and the server's finding went unread.
+	it("a debounced touch with no captured signal ignores another hook's Escape before the wait arms (#5940 F13)", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root);
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const { workspaceFileCreatedAtFor } =
+			await import("../../../clients/lsp/workspace-diagnostics-session.js");
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		let dispatchTouch = false;
+		createLSPClient.mockResolvedValue(
+			wrapWait(
+				wire,
+				{
+					before: () => {
+						if (dispatchTouch) setAmbientAbortSignal(AbortSignal.abort());
+					},
+					// Earlier touches read clean; the dispatch touch gets the finding.
+					after: () =>
+						wire.publish(
+							file,
+							dispatchTouch
+								? [
+										{
+											severity: 1,
+											message: "f13 finding",
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 3 },
+											},
+										},
+									]
+								: [],
+						),
+				},
+				outcomes,
+			),
+		);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const touch = (content: string, collectDiagnostics: boolean) =>
+			service.touchFile(file, content, {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics,
+				source: "test-5940-f13",
+			});
+		// The file is new to the server: its Created notice lands after the
+		// open, and a creation re-pushes a debounced touch (#4320). The edit
+		// below comes after it, as a write to an existing file does.
+		await touch("let x = 1;\n", false);
+		const createdAt = await waitFor(
+			() =>
+				workspaceFileCreatedAtFor(
+					() => true,
+					() => true,
+				),
+			(at) => at > 0,
+		);
+		// The edit lands strictly after the creation, as the gate compares.
+		await waitFor(
+			() => Date.now(),
+			(now) => now > createdAt,
+		);
+		await touch("let x = 2;\n", false);
+		outcomes.length = 0;
+		dispatchTouch = true;
+		const touched = await touch("let x = 2;\n", true);
+		expect(outcomes).toEqual(["answered"]);
+		expect(touched?.diags.map((d) => d.message)).toEqual(["f13 finding"]);
+		await service.shutdown();
+	});
+
 	// #5911 E1/E2: the hook clears its slot while the pull is on the wire.
 	it.each([false, true])(
 		"in-flight pull uses captured Escape (cleared before arm: %s)",

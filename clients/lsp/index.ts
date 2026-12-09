@@ -5792,8 +5792,7 @@ export class LSPService {
 						auxRaceCancels?.get(entryIndex)?.signal;
 					// #5911: the caller's abort as this touch captured it at entry,
 					// handed to the wait so a hook that cleared the ambient slot before
-					// the arm cannot leave it on its full deadline. Passed only when
-					// set: without one, the historical call shape stays.
+					// the arm cannot leave it on its full deadline.
 					const waitCancelOptions = (waitCancelSignal || touchAbortSignal) && {
 						...(waitCancelSignal && { cancelSignal: waitCancelSignal }),
 						...(touchAbortSignal && { abortSignal: touchAbortSignal }),
@@ -5821,10 +5820,10 @@ export class LSPService {
 						cancelOptions = waitCancelOptions,
 						timeoutMs = serverTimeout,
 					): ReturnType<typeof entry.client.waitForDiagnostics> => {
-						// #5940 F12: every options-object wait names the touch's own
-						// abort, undefined included, so the client never falls back to
-						// the ambient slot another hook may have set since entry. A
-						// probe's own `abortSignal` in `cancelOptions` still wins.
+						// #5940 F12/F13: every wait names the touch's own abort,
+						// undefined included, so the client never falls back to the
+						// ambient slot another hook may have set since entry. A probe's
+						// own `abortSignal` in `cancelOptions` still wins.
 						const signalOptions = {
 							abortSignal: touchAbortSignal,
 							...cancelOptions,
@@ -5851,14 +5850,13 @@ export class LSPService {
 												pullSettleSource: "pull-warmup",
 												...signalOptions,
 											})
-										: cancelOptions
-											? entry.client.waitForDiagnostics(
-													filePath,
-													timeoutMs,
-													signalOptions,
-												)
-											: // No signal: the historical two-argument call shape.
-												entry.client.waitForDiagnostics(filePath, timeoutMs)
+										: // #5940 F13: a debounced push-only touch lands here
+											// too, so it names the touch's abort like every branch.
+											entry.client.waitForDiagnostics(
+												filePath,
+												timeoutMs,
+												signalOptions,
+											)
 						).then((outcome) => {
 							// #5895 r9: fail closed. Only an answer and a race loser's
 							// "cancelled" (another answer won) skip the mark; a void from a
