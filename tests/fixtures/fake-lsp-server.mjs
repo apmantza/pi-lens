@@ -261,6 +261,49 @@ function sendPullPush(uri) {
 	});
 }
 
+// #6012: rust-analyzer's cargo-check shape. `FAKE_LSP_PUSH_THEN_REFRESH=1` makes
+// every didOpen/didChange answer the pull at once (pair it with
+// `FAKE_LSP_RESPOND_PULL_WITH=empty`: native analysis finds nothing), then 40 ms
+// later publish ONE finding stamped with the document's version (what cargo
+// check found), then, 5 ms after that, send a server-initiated
+// `workspace/diagnostic/refresh` request. Measured on rust-analyzer: pull answer
+// +78 ms, publish +115 ms, refresh +120 ms, and no second publish after it.
+const PUSH_THEN_REFRESH = process.env.FAKE_LSP_PUSH_THEN_REFRESH === "1";
+function pushThenRefresh(uri, version) {
+	if (!PUSH_THEN_REFRESH) return;
+	setTimeout(() => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				...(Number.isInteger(version) ? { version } : {}),
+				diagnostics: [
+					{
+						severity: 1,
+						source: "rustc",
+						code: "E0382",
+						message: "borrow of moved value: `s`",
+						range: {
+							start: { line: 3, character: 0 },
+							end: { line: 3, character: 5 },
+						},
+					},
+				],
+			},
+		});
+		setTimeout(
+			() =>
+				send({
+					jsonrpc: "2.0",
+					id: OPEN_REFRESH_ID,
+					method: "workspace/diagnostic/refresh",
+				}),
+			5,
+		).unref?.();
+	}, 40).unref?.();
+}
+
 // #3310: an ASYNCHRONOUSLY INDEXING push server's publish sequence, measured
 // against the real intelephense 1.18.5 (see docs/lsp-capability-matrix.md's
 // `first-publish` column): it answers `didOpen` with an EMPTY set while its
@@ -1546,6 +1589,10 @@ function handle(raw) {
 				},
 			});
 		}
+		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
 		if (RECOMPILE_CLEARS_MS >= 0) {
 			recompileVersions.set(
@@ -1622,6 +1669,10 @@ function handle(raw) {
 		const slowMarker = process.env.FAKE_LSP_SLOW_CHANGE_TEXT;
 		if (slowMarker && typeof text === "string" && text.includes(slowMarker))
 			burnCpu(Number(process.env.FAKE_LSP_SLOW_CHANGE_MS ?? "400"));
+		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
 		if (RECOMPILE_CLEARS_MS >= 0 && typeof text === "string") {
 			recompileVersions.set(

@@ -4081,18 +4081,30 @@ export function setupIncomingHandlers(
 		// comment for the full shape).
 		clearWorkspaceDiagnosticsCacheAtAndAbove(state.root);
 		// #1669 review F3: a server-initiated "everything may be stale" signal
-		// must drop the SAME per-document state a normal resync already drops
-		// via `clearDiagnosticsForPath` (pullResultIds, pushDiagnostics,
-		// documentPullDiagnostics, diagnosticBindings,
-		// diagnosticsVersionsByPath, ...) — dropping only
-		// `workspacePullResultCache` above left every open document's OTHER
-		// pull state intact, so the next pull would echo a disowned
-		// `previousResultId`, get back `kind: "unchanged"`, and re-confirm
-		// stale diagnostics under a fresh timestamp; nothing would ever
-		// re-pull on its own. This clear is cheap and always runs — every
-		// refresh in a burst gets its own, unlike the re-pull pool below.
+		// must drop the per-document PULL state a normal resync drops
+		// (pullResultIds, documentPullDiagnostics, the per-source slices, the
+		// pull generation, ...) — dropping only `workspacePullResultCache` above
+		// left every open document's OTHER pull state intact, so the next pull
+		// would echo a disowned `previousResultId`, get back `kind: "unchanged"`,
+		// and re-confirm stale diagnostics under a fresh timestamp; nothing would
+		// ever re-pull on its own. This is cheap and always runs — every refresh
+		// in a burst gets its own, unlike the re-pull pool below.
+		//
+		// #6012: ONLY pull state. The refresh asks the client to RE-PULL; it says
+		// nothing about what the server published, and a server does not
+		// re-publish unchanged diagnostics. rust-analyzer sends this request a few
+		// ms after it publishes the cargo-check errors, so clearing push state
+		// here erased the errors it had just reported (a borrow error read
+		// `✓ Rust clean`) and cancelled the receipt still in its quiet window.
+		// The publish path alone owns push state. The binding and the publication
+		// stamp are written by both paths: they go only when no push findings
+		// remain for the path, i.e. when they described pull findings alone.
 		for (const normalizedPath of state.openDocuments) {
-			clearDiagnosticsForPath(state, normalizedPath);
+			invalidatePullStateForPath(state, normalizedPath);
+			if (!state.pushDiagnostics?.has(normalizedPath)) {
+				state.diagnosticBindings?.delete(normalizedPath);
+				state.diagnosticsVersionsByPath?.delete(normalizedPath);
+			}
 		}
 		// #1669 review N2: reply to the PROTOCOL request now — every clear
 		// above is synchronous and already complete, so there is nothing left
