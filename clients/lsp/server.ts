@@ -2238,16 +2238,20 @@ const rootMtimeBound = (label: string) =>
  *   matches an exclude pattern is simply never returned as a root; the walk still
  *   continues past it looking for an include-pattern hit higher up (#1671).
  * - stopDir: walk stops here (defaults to filesystem root; set to project cwd for safety)
- * - options.outranks: says whether a hit outranks the others at ANY distance.
+ * - rank.outranks: says whether a hit outranks the others at ANY distance.
  *   A hit that does not is remembered and the walk goes on looking for one that
  *   does: the nearest outranking hit wins, else the remembered nearest hit. One
  *   walk, one memo entry (#5978: a project's own config above a nearer
  *   manifest). The answer may read the marker's bytes (a `pyproject.toml` that
  *   carries a checker's table); the memo revalidates directory mtimes, not file
  *   bytes, so an edit that flips it in place is served stale for one freshness
- *   cadence (2 s). Without the option the first hit wins, as before. A hit
- *   above the session cwd never outranks: the root ceiling would clamp it to
- *   the cwd and discard the nearer hit (#5978).
+ *   cadence (2 s). Without `rank` the first hit wins, as before. A hit above
+ *   the session cwd never outranks: the root ceiling would clamp it to the cwd
+ *   and discard the nearer hit (#5978).
+ * - rank.keepsOwnRoot: a veto, asked only once an outranking hit is found. The
+ *   nearest remembered hit it answers `true` for keeps the root instead. It
+ *   never outranks anything itself: with no outranking hit the nearest hit
+ *   wins whatever it answers (#5978 review V2).
  *
  * Equivalent to createRootDetector; exported under both names for clarity.
  */
@@ -2255,7 +2259,10 @@ export function NearestRoot(
 	includePatterns: string[],
 	excludePatterns?: string[],
 	stopDir?: string,
-	outranks?: (dir: string, marker: string) => boolean | Promise<boolean>,
+	rank?: {
+		outranks: (dir: string, marker: string) => Promise<boolean>;
+		keepsOwnRoot?: (dir: string) => Promise<boolean>;
+	},
 ): RootFunction {
 	// Per-instance caches — each NearestRoot(markers) call gets its own Map so
 	// different servers (e.g. TypeScript vs Go) with different marker sets never
@@ -2329,9 +2336,10 @@ export function NearestRoot(
 		// — the conservative direction, by the walk's runtime (~0.2 ms measured).
 		const walkedAt = Date.now();
 		const promise = (async (): Promise<string | undefined> => {
-			// The nearest hit on a pattern that does not outrank the rest, kept while
-			// the walk looks for one that does.
-			let fallback: string | undefined;
+			// The hits that do not outrank the rest, nearest first, kept while the
+			// walk looks for one that does: the first is the fallback, and each may
+			// veto an outranking hit above it.
+			const remembered: string[] = [];
 			const fsRoot = path.parse(startDir).root;
 			// #4689: the stop is the walk's other end, so it is an identity too; a
 			// stop spelled through a link (a junction or subst cwd) never contains
@@ -2387,17 +2395,24 @@ export function NearestRoot(
 						!(await isExcludedLspRoot(currentDir))
 					) {
 						if (
-							outranks &&
+							rank &&
 							(strictlyAboveCwd(currentDir) ||
-								!(await outranks(currentDir, pattern)))
+								!(await rank.outranks(currentDir, pattern)))
 						) {
-							fallback ??= currentDir;
+							remembered.push(currentDir);
 							continue;
+						}
+						let root = currentDir;
+						for (const dir of remembered) {
+							if (await rank?.keepsOwnRoot?.(dir)) {
+								root = dir;
+								break;
+							}
 						}
 						// The identity, not the spelling: the memo stores this answer
 						// under the identity's directory, so it may depend on nothing
 						// the spelling adds.
-						return enforceLspRootCeiling(currentDir, process.cwd(), identity);
+						return enforceLspRootCeiling(root, process.cwd(), identity);
 					}
 				}
 
@@ -2406,9 +2421,9 @@ export function NearestRoot(
 				}
 			}
 
-			return fallback === undefined
+			return remembered[0] === undefined
 				? undefined
-				: enforceLspRootCeiling(fallback, process.cwd(), identity);
+				: enforceLspRootCeiling(remembered[0], process.cwd(), identity);
 		})();
 
 		inFlight.set(dirKey, promise);
@@ -3643,10 +3658,14 @@ async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
  * ty, so the rule names every one's config. Shared by the Jedi fallback so both
  * servers host the same project.
  *
- * A generic marker still wins where its directory holds its own project venv
- * (`hasProjectVenv`: the names and trust gate `detectPythonEnvironment` uses):
- * the venv lookup runs at the root, so moving that directory up to a config
- * that names no venv left every installed import unresolved. A nested manifest
+ * A nearer generic marker still keeps the root where its directory holds its
+ * own project venv (`hasProjectVenv`: the names and trust gate
+ * `detectPythonEnvironment` uses): the venv lookup runs at the root, so moving
+ * that directory up to a config that names no venv left every installed import
+ * unresolved. The venv only vetoes the config: it is asked only once a config
+ * is found above, so without one the nearest marker wins as before, and a root
+ * `.venv` never outranks a nearer marker (#5978 review V2: a configless uv
+ * workspace with a root `.venv` kept one root per member). A nested manifest
  * without a venv has nothing to lose and yields to the config. With trust
  * unknown or refused no directory counts as holding a venv, so the config's
  * directory is the root.
@@ -3656,12 +3675,14 @@ const PythonProjectRoot: RootFunction = RootWithFallback(
 		[...PYTHON_CHECKER_CONFIG_FILES, ...PYTHON_GENERIC_ROOT_MARKERS],
 		undefined,
 		undefined,
-		async (dir, marker) =>
-			(PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker) ||
-			// `pyproject.toml` is a generic marker, and a checker's config only when
-			// it carries one of the tables.
-			(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))) ||
-			(await hasProjectVenv(dir)),
+		{
+			outranks: async (dir, marker) =>
+				(PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker) ||
+				// `pyproject.toml` is a generic marker, and a checker's config only
+				// when it carries one of the tables.
+				(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))),
+			keepsOwnRoot: hasProjectVenv,
+		},
 	),
 );
 

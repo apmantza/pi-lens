@@ -250,9 +250,10 @@ async function interpreterIn(
 /**
  * Does `dir` hold its own project virtual environment: one of the root-level
  * venv directories `detectPythonEnvironment` resolves, with an interpreter in
- * it, under the same trust gate? The Python LSP root uses it to keep a nested
- * project that owns a venv at its own directory, because the venv lookup runs
- * at the root (#5978). Unknown or untrusted trust answers `false` without
+ * it, under the same trust gate? The Python LSP root asks it only when a
+ * checker config above would take over a nearer marker: a nested project that
+ * owns a venv keeps its own directory, because the venv lookup runs at the
+ * root (#5978). Unknown or untrusted trust answers `false` without
  * touching the project: `detectPythonEnvironment` refuses a project venv in
  * those states at whichever directory the root lands on, so no environment is
  * lost by not looking.

@@ -84,6 +84,12 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 	}
 
 	const GIT = { ".git/HEAD": "ref: refs/heads/main\n" };
+	/** A project venv `detectPythonEnvironment` resolves: it holds an interpreter. */
+	const VENV = {
+		".venv/pyvenv.cfg": "home = /usr/bin\n",
+		".venv/bin/python": "",
+		".venv/Scripts/python.exe": "",
+	};
 
 	describe("an ancestor config outranks a nearer generic marker", () => {
 		it.each([
@@ -272,11 +278,6 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 	// repo, and real pyright then reported every installed import unresolved
 	// where master resolved it (see the integration file).
 	describe("a nested marker directory with its own venv keeps its own root (F1)", () => {
-		const VENV = {
-			".venv/pyvenv.cfg": "home = /usr/bin\n",
-			".venv/bin/python": "",
-			".venv/Scripts/python.exe": "",
-		};
 		const withVenv = (dir: string, files: Record<string, string>) =>
 			Object.fromEntries(
 				Object.entries({ ...files, ...VENV }).map(([name, text]) => [
@@ -525,6 +526,50 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 			expect(await rootOf(root, "service/app/main.py")).toBe(
 				path.join(root, "service"),
 			);
+		});
+
+		// Review V2 of r2: a project venv only vetoes a checker config's takeover;
+		// it never outranks a nearer marker. Recurrence: r2 asked the venv test at
+		// every hit, so a trusted root `.venv` beat every nearer marker with no
+		// config anywhere. A configless uv workspace rooted all its members at the
+		// workspace (master: one root per member), and a session opened in a home
+		// directory holding a dotfiles `.git` and a `.venv` rooted every project
+		// below it at home.
+		it("roots each member of a configless uv workspace with a root .venv at the member", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				...VENV,
+				"pyproject.toml":
+					'[project]\nname = "ws"\n\n[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+				"packages/a/pyproject.toml": '[project]\nname = "a"\n',
+				"packages/b/pyproject.toml": '[project]\nname = "b"\n',
+			});
+			for (const member of ["a", "b"]) {
+				const rooted = await rootOf(root, `packages/${member}/src/mod.py`);
+				expect(rooted).toBe(path.join(root, "packages", member));
+				// The member still reaches the workspace venv, through the uv rule.
+				expect((await detectPythonEnvironment(rooted as string))?.source).toBe(
+					"uv-workspace",
+				);
+			}
+		});
+
+		it("roots each project below a cwd holding .git and .venv at its own marker", async () => {
+			setProjectTrustState("trusted");
+			const home = project({
+				...GIT,
+				...VENV,
+				"proj/.git/HEAD": "ref: refs/heads/main\n",
+				"tool/requirements.txt": "\n",
+			});
+			vi.spyOn(process, "cwd").mockReturnValue(home);
+			expect(await rootOf(home, "proj/pkg/mod.py")).toBe(
+				path.join(home, "proj"),
+			);
+			expect(await rootOf(home, "tool/mod.py")).toBe(path.join(home, "tool"));
+			// A file with no nearer marker still roots at home.
+			expect(await rootOf(home, "notes.py")).toBe(home);
 		});
 	});
 
