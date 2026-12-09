@@ -27,6 +27,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+	boundUnixSocketKeepsIdentity,
 	boundUnixSocketPath,
 	ipcPathForCwd,
 	requestWarmAnalyze,
@@ -271,8 +272,13 @@ async function healthText(harness: McpHarness, id: number): Promise<string> {
 }
 
 // lane: Unit tests (POSIX). The name keeps the workspace hash under CI's
-// TMPDIR and under an orchestrator lane's (the `.sock` tail cut only).
-describe.skipIf(process.platform === "win32")(
+// TMPDIR and under an orchestrator lane's (the `.sock` tail cut only); a
+// TMPDIR long enough to cut into the hash gets no warm channel at all, so the
+// block skips there. The hash does not change the name's length.
+describe.skipIf(
+	process.platform === "win32" ||
+		!boundUnixSocketKeepsIdentity(ipcPathForCwd(process.cwd())),
+)(
 	"MCP workspace socket ownership across servers on one project (#5986)",
 	() => {
 		it("a second server leaves the first server's live socket, so the first keeps its hooks before and after the second exits", async () => {
@@ -296,27 +302,29 @@ describe.skipIf(process.platform === "win32")(
 				const second = new McpHarness({ cwd: workspace });
 				harnesses.push(second);
 				await initialize(second);
-				await second.waitForStderr(
-					`warm side-channel not bound: ${bound} is held (listener probe: live)`,
-				);
-				expect(fs.lstatSync(bound).ino, "the live socket was replaced").toBe(
-					ownerInode,
-				);
-				// The refusal is one degradation record, readable from the server
-				// that made it.
-				expect(await healthText(second, 2)).toContain(
-					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: live`,
-				);
+				// Either outcome line: bound, or left to the owner.
+				await second.waitForStderr("[pi-lens-mcp] warm side-channel ");
 
 				// The hooks' own client calls (`mcp/analyze-cli.ts`) reach the owner.
 				expect(await requestWarmAnalyze(workspace, files[0])).toBeDefined();
 				const turnEnd = await requestWarmTurnEnd(workspace);
 				expect(turnEnd.available).toBe(true);
+				expect(servedLines(second)).toEqual([]);
 				expect(servedLines(first)).toEqual([
 					`[pi-lens-mcp] warm analyze: ${files[0]}`,
 					`[pi-lens-mcp] warm turn-end: ${workspace}`,
 				]);
-				expect(servedLines(second)).toEqual([]);
+				expect(fs.lstatSync(bound).ino, "the live socket was replaced").toBe(
+					ownerInode,
+				);
+				// The refusal is one line and one degradation record, readable from
+				// the server that made it.
+				expect(second.stderrText()).toContain(
+					`warm side-channel not bound: ${bound} is held (listener probe: live)`,
+				);
+				expect(await healthText(second, 2)).toContain(
+					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: live`,
+				);
 
 				// A graceful end of the refused server runs its exit cleanup, which
 				// must not remove the owner's file.
@@ -362,15 +370,20 @@ describe.skipIf(process.platform === "win32")(
 				// permission bits refuses the dial with EACCES (root ignores the
 				// bits, so the dial would land; skip the half there).
 				if (process.getuid?.() === 0) return;
-				const staleInode = fs.lstatSync(bound).ino;
 				fs.chmodSync(bound, 0o000);
 				const judged = new McpHarness({ cwd: workspace });
 				harnesses.push(judged);
 				await initialize(judged);
-				await judged.waitForStderr(
+				await judged.waitForStderr("[pi-lens-mcp] warm side-channel ");
+				// The mode, not the inode: an unlinked file's inode number can come
+				// back for the socket bound in its place (seen on this path).
+				expect(
+					fs.lstatSync(bound).mode & 0o777,
+					"the unjudged socket was replaced",
+				).toBe(0);
+				expect(judged.stderrText()).toContain(
 					`warm side-channel not bound: ${bound} is held (listener probe: indeterminate)`,
 				);
-				expect(fs.lstatSync(bound).ino).toBe(staleInode);
 				expect(await healthText(judged, 2)).toContain(
 					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: indeterminate`,
 				);
