@@ -1591,8 +1591,10 @@ export type DegradationKind =
 	 * reach the owner. Subject is the bound socket path, the reason the probe
 	 * verdict, or `claim lock busy` / `claim lock failed: <code>` when the
 	 * claim lock (#5995) was not taken. `claim lock failed: <code>` (EACCES,
-	 * EROFS) also names a server that bound anyway, without the lock, since no
-	 * holder was involved. Process state: re-recorded after every
+	 * EROFS) alone names a server that bound a free socket without the lock;
+	 * with `; the socket is taken and is not reclaimed without the lock` it
+	 * names one that left a taken socket alone, since without the lock it
+	 * never dials or removes one. Process state: re-recorded after every
 	 * session start's reset, so once per session for the server's life.
 	 */
 	| "mcp-warm-socket-held"

@@ -449,8 +449,11 @@ be exercised + debugged directly through Claude Code without running pi.
   (`pi-lens-mcp-claim-<uid>.lock` beside the sockets, one per user), so two
   servers that start over one killed server's file cannot both bind, and a
   server's exit removes the socket file only while it is the one it bound. A
-  lock that cannot be written (EACCES, EROFS) does not stop a server binding a
-  free socket: it binds without the lock and records the reason. Hooks address the project,
+  server whose lock cannot be written (EACCES, EROFS) still binds a free
+  socket, if the socket directory itself is writable. Without the lock it never
+  dials or removes a taken socket, so a killed server's file stays and the
+  server runs without the side-channel. Either way `mcp-warm-socket-held`
+  records the lock failure. Hooks address the project,
   not a server, so every client's hooks on that project reach the holder,
   which stages its turn-end message to the shared `MCP_DELIVERY_ADDRESS`. A
   server that did not bind does not take the endpoint over when the holder
