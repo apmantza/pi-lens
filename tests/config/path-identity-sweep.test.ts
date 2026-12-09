@@ -164,9 +164,6 @@ const DYNAMIC_IMPORT_SPECIFIER =
 const FILE_URI_CARRIER =
 	"`TsserverFileRequestArgs` is the typed wire field of #5970 acceptance 3: it is used only to annotate `executeCommand` parameters, and every value placed in it comes from `pathToUri`. A cast to this alias in another module would forge the brand, and the per-file needle cannot see that cast (the FileUri doc comment in clients/path-utils.ts names it); in this file there is none";
 
-const OWNED_BY_5977 =
-	"the 17 document-sync, pull-diagnostics and navigation URIs #5977 (fixes #5974) routes through `documentUri`, which calls pathToUri; #5970 leaves them to that PR to avoid a conflicting second edit of the same lines. Pinned at its count so the row goes stale and reds the moment #5977 merges: delete it then, never re-pin it";
-
 const SPELLING_MEMO =
 	"a process-local memo, in-flight dedupe or latch keyed by the caller's spelling of a root or file, read back only by the same spelling path: a second spelling of one target costs a duplicate computation, never a verdict split between two writers";
 
@@ -441,11 +438,6 @@ const PINS: Readonly<Record<string, Pin>> = {
 		identities: "4fcb7f94a741be60",
 		reason: DYNAMIC_IMPORT_SPECIFIER,
 	}, // :25
-	"clients/lsp/client.ts#raw-file-uri": {
-		sites: 17,
-		identities: "ff6f3e4c44350855",
-		reason: OWNED_BY_5977,
-	}, // :4378, :5645, :5925, :6180, :6646, :6888, :8651, :8665, :8679, :8693, :8707, :8720, :8732, :8775, :8818, :8909, :8925
 	"clients/lsp/tsserver-sync.ts#raw-file-uri": {
 		sites: 1,
 		identities: "8082fc4b79dc7cd5",
@@ -578,7 +570,7 @@ describe("path identity sweep (#4689)", () => {
 			// tools/ and mcp/ plus index.ts (seam excluded); half is 265. The live
 			// populations are 31 raw-realpath and 158 path-resolve-keyed sites,
 			// floored at 5; the hand-rolled upward walks (#4966) are floored at 1.
-			// #5970: 24 raw-file-uri sites on its head (7 once #5977 lands), floored at 5.
+			// #5970: 8 raw-file-uri sites on the head merged with #5977 (client.ts has none), floored at 5.
 			assertNonEmptyScan(
 				"path identity sweep: runtime files scanned",
 				scanned,
