@@ -28,6 +28,7 @@ import { RunnerRegistry } from "../../../clients/dispatch/dispatcher.js";
 import { registerDefaultRunners } from "../../../clients/dispatch/runners/index.js";
 import { CAPTURES } from "../../../scripts/capture-runner-fixtures.mjs";
 import { listCapturedOutputs } from "../../helpers/captured-runner-output.js";
+import { EXEMPT } from "../../helpers/smoke-fixture-exemptions.js";
 import {
 	RUNNER_DESCRIPTORS,
 	type RunnerDescriptor,
@@ -54,8 +55,16 @@ function descriptorProblems(
 	descriptors: Readonly<Record<string, RunnerDescriptor>>,
 	runners: readonly RegisteredRunner[],
 	moduleExportsId: (module: string) => string | undefined,
+	exempt: ReadonlySet<string>,
 ): string[] {
 	const problems: string[] = [];
+	// The registry-to-descriptor leg: a runner nothing replays is a parser no
+	// captured byte has met, unless the exemption list says why none can.
+	for (const runner of runners)
+		if (!(runner.id in descriptors) && !exempt.has(runner.id))
+			problems.push(
+				`${runner.id}: registered runner with no replay descriptor and no exemption`,
+			);
 	for (const [id, descriptor] of Object.entries(descriptors)) {
 		const runner = runners.find((candidate) => candidate.id === id);
 		if (!runner) {
@@ -130,8 +139,11 @@ describe("runner descriptors and the re-capture manifest are tied to the registr
 		for (const descriptor of Object.values(RUNNER_DESCRIPTORS))
 			ids.set(descriptor.module, await moduleExportsId(descriptor.module));
 		expect(
-			descriptorProblems(RUNNER_DESCRIPTORS, registeredRunners(), (module) =>
-				ids.get(module),
+			descriptorProblems(
+				RUNNER_DESCRIPTORS,
+				registeredRunners(),
+				(module) => ids.get(module),
+				new Set(EXEMPT.keys()),
 			),
 		).toEqual([]);
 	});
@@ -162,6 +174,8 @@ describe("runner descriptors and the re-capture manifest are tied to the registr
 			["beta-mod", "alpha"],
 		]);
 		const lookup = (module: string) => exports.get(module);
+		// The cases below each seed one hit; the registry leg gets its own at the end.
+		const allExempt = new Set(["alpha", "beta"]);
 		expect(
 			descriptorProblems(
 				{
@@ -170,6 +184,7 @@ describe("runner descriptors and the re-capture manifest are tied to the registr
 				},
 				runners,
 				lookup,
+				allExempt,
 			),
 		).toEqual([`beta: module "beta-mod" exports "alpha"`]);
 		expect(
@@ -177,6 +192,7 @@ describe("runner descriptors and the re-capture manifest are tied to the registr
 				{ alpha: { module: "alpha", kind: "toml" } },
 				runners,
 				lookup,
+				allExempt,
 			),
 		).toEqual([expect.stringContaining(`kind "toml" is not in appliesTo`)]);
 		expect(
@@ -184,6 +200,7 @@ describe("runner descriptors and the re-capture manifest are tied to the registr
 				{ ghost: { module: "alpha", kind: "yaml" } },
 				runners,
 				lookup,
+				allExempt,
 			),
 		).toEqual([expect.stringContaining("never registers")]);
 		expect(
@@ -191,8 +208,19 @@ describe("runner descriptors and the re-capture manifest are tied to the registr
 				{ alpha: { module: "nowhere", kind: "yaml" } },
 				runners,
 				lookup,
+				allExempt,
 			),
 		).toEqual([`alpha: module "nowhere" exports no runner`]);
+
+		// A registered runner with no descriptor fails unless it is exempt, and a
+		// descriptor for it clears the hit without an exemption.
+		const alphaOnly = { alpha: { module: "alpha", kind: "yaml" } };
+		expect(descriptorProblems(alphaOnly, runners, lookup, new Set())).toEqual([
+			"beta: registered runner with no replay descriptor and no exemption",
+		]);
+		expect(
+			descriptorProblems(alphaOnly, runners, lookup, new Set(["beta"])),
+		).toEqual([]);
 
 		expect(
 			manifestProblems(
