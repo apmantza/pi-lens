@@ -342,9 +342,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :26
 	"clients/diagnostic-dispositions.ts": {
 		silent: 3,
-		identities: "bdd0a0ce79565416",
+		identities: "83c7b6f298fd0fca",
 		reason: PRE_RULE,
-	}, // :446, :610, :988 (#5983 removed the parse-to-empty readers)
+	}, // :455, :644, :1022 (#5983 removed the parse-to-empty readers; r2 re-pins the identity, count unchanged)
 	"clients/diagnostic-line-freshness.ts": {
 		silent: 5,
 		identities: "809dfcb662f6df93",

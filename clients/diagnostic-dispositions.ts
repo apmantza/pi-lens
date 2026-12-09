@@ -464,7 +464,7 @@ function readState(cwd: string): DispositionStateFile {
 			stateCache.missing &&
 			(stateCache.fault !== null) === faulted
 		) {
-			return servedFromCache(stateCache);
+			return servedFromCache(stateCache, p);
 		}
 		const empty: DispositionStateFile = {};
 		const fault: StoreFault | null = faulted
@@ -490,7 +490,7 @@ function readState(cwd: string): DispositionStateFile {
 		stateCache.ctimeMs === stat.ctimeMs &&
 		stateCache.size === stat.size
 	) {
-		return servedFromCache(stateCache);
+		return servedFromCache(stateCache, p);
 	}
 	// A file this process cannot read as itself reads as the empty store and is
 	// recorded (#5983): no mark in it is applied, so the findings it would
@@ -518,14 +518,9 @@ function readState(cwd: string): DispositionStateFile {
 // A cache hit still answers for the store's fault: a session reset clears the
 // ledger but not this module-level cache, so without this a store that stays
 // broken records no row in the second session and later (#5983).
-function servedFromCache(entry: StateCache): DispositionStateFile {
+function servedFromCache(entry: StateCache, p: string): DispositionStateFile {
 	if (entry.fault) {
-		recordDurableStoreFault(
-			entry.path,
-			entry.fault.kind,
-			entry.fault.cause,
-			"read",
-		);
+		recordDurableStoreFault(p, entry.fault.kind, entry.fault.cause, "read");
 	}
 	return entry.state;
 }
