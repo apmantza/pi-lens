@@ -860,7 +860,7 @@ jobs:
           export PI_LENS_CLASSIC_TSC="$PI_LENS_HOME/tools/node_modules/typescript/bin/tsc"
           {
             test -f "$PI_LENS_CLASSIC_TSC" || { echo "no managed classic tsc at $PI_LENS_CLASSIC_TSC"; exit 1; }
-            echo "classic tsc: $("$PI_LENS_CLASSIC_TSC" --version)"
+            echo "classic tsc: $(node "$PI_LENS_CLASSIC_TSC" --version)"
             node_modules/.bin/vitest run \
               tests/clients/installer/registry-resolve.integration.test.ts \
               tests/clients/lsp/typescript-classic-repair.integration.test.ts \
