@@ -1298,7 +1298,10 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
+			secondProject: {
+				exempt:
+					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
+			},
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1685,7 +1688,10 @@ const LSP_FIXTURES = [
 					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
 			},
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
+			secondProject: {
+				exempt:
+					"intermittent: the nested fix timed out on run 48269691860, confirmed clean on the two before #5961",
+			},
 			confirmedClean: {
 				knownRed:
 					"a never-dirty file answers check timed out at every call #5960",

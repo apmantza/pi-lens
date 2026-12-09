@@ -853,7 +853,8 @@ jobs:
       # cascade does not hide it, and the notifier reads its outcome. It builds
       # the in-place twins itself: on a red gate the census build above is
       # skipped, and vitest's freshness guard aborts on a missing twin (run
-      # 48265220584).
+      # 48265220584). Four of the six files fail today (#5965), so the step is
+      # red until that issue lands.
       - name: Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)
         id: live_suites
         if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
