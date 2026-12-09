@@ -1021,6 +1021,28 @@ function cancelPullAfterLoading() {
 // FAKE_LSP_PULL_SECTIONS is a JSON array of section names) the client's answer
 // to a `workspace/configuration` request the server sends after `initialized`.
 const CONFIG_PULL_ID = "fake-config-pull";
+// #5970: the id of the workspace/workspaceFolders request FAKE_LSP_ASK_WORKSPACE_FOLDERS=1 sends.
+const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
+
+/**
+ * #5970: every URI-valued field a message carries (a key named `uri` or ending
+ * in `Uri`), depth first, as `[path, value]`. FAKE_LSP_TRACE_URIS=1 writes one
+ * `uri <method> <path> <value>` line per field, so a test reads the URIs the
+ * client put on the wire instead of trusting the helper that built them.
+ */
+function uriFields(value, at, out) {
+	if (Array.isArray(value)) {
+		value.forEach((item, index) => uriFields(item, at + "[" + index + "]", out));
+	} else if (value && typeof value === "object") {
+		for (const [key, item] of Object.entries(value)) {
+			const where = at === "" ? key : at + "." + key;
+			if (typeof item === "string" && (key === "uri" || key.endsWith("Uri")))
+				out.push([where, item]);
+			else uriFields(item, where, out);
+		}
+	}
+	return out;
+}
 function traceConfig(what) {
 	if (process.env.FAKE_LSP_TRACE_CONFIG !== "1") return;
 	if (!process.env.FAKE_LSP_TRACE_FILE) return;
@@ -1042,6 +1064,26 @@ function handle(raw) {
 		data.method === undefined
 	)
 		return;
+	if (
+		process.env.FAKE_LSP_TRACE_URIS === "1" &&
+		process.env.FAKE_LSP_TRACE_FILE
+	) {
+		const label =
+			data.method ??
+			(data.id === WORKSPACE_FOLDERS_ID ? "workspace/workspaceFolders:result" : "<response>");
+		for (const [where, uri] of uriFields(
+			data.method === undefined ? { result: data.result } : data.params,
+			"",
+			[],
+		))
+			try {
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					"uri " + label + " " + where + " " + uri + "\n",
+				);
+			} catch {}
+	}
+	if (data.id === WORKSPACE_FOLDERS_ID && data.method === undefined) return;
 	if (data.id === CONFIG_PULL_ID && data.method === undefined) {
 		traceConfig(`config-pull-answer ${JSON.stringify(data.result ?? null)}`);
 		return;
@@ -1351,6 +1393,13 @@ function handle(raw) {
 	// Ignore notifications without id
 	if (data.method === "initialized") {
 		startLoading();
+		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
+			send({
+				jsonrpc: "2.0",
+				id: WORKSPACE_FOLDERS_ID,
+				method: "workspace/workspaceFolders",
+			});
+		}
 		if (process.env.FAKE_LSP_PULL_SECTIONS) {
 			send({
 				jsonrpc: "2.0",

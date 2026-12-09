@@ -706,6 +706,8 @@
 		"tests/clients/lsp/pull-diagnostic-timeout-telemetry.test.ts": 0.85,
 		"tests/clients/lsp/push-wait-settle-rejection.test.ts": 0.44,
 		"tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts": 0,
+		"tests/clients/lsp/python-root-config-5978.integration.test.ts": 0,
+		"tests/clients/lsp/python-root-config-5978.test.ts": 0.05,
 		"tests/clients/lsp/refresh-and-sync-kind.test.ts": 0.64,
 		"tests/clients/lsp/rename-notify-wedged.test.ts": 1.14,
 		"tests/clients/lsp/request-sender-5097.test.ts": 4.46,

@@ -528,6 +528,17 @@ export type DegradationKind =
 	 */
 	| "dispatch-non-absolute-baseline-path"
 	/**
+	 * `durable-store-unreadable`: #5983: a behavior-gating JSON store (the diagnostic-disposition store,
+	 * the actionable-warning suppression store) could not be read as itself: a
+	 * read error other than ENOENT (EACCES, a directory in its place), or
+	 * content its deserializer refused (a trailing comma, a truncated write, the
+	 * wrong shape). Readers see no marks, so the findings it would have hidden
+	 * are shown, and the commit REFUSES to overwrite it. Subject is the store's
+	 * path; once per store per session, whichever read or commit met the fault
+	 * first (`clients/durable-store.ts`, the only writer).
+	 */
+	| "durable-store-unreadable"
+	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
 	 * skipped (#1925). Subject is the EVENT NAME, so the ledger still answers
@@ -1886,7 +1897,8 @@ export type DegradationKind =
 	| "python-project-launch-failed"
 	/**
 	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing. Subject is
+	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
+	 * `pyproject.toml` through the same reader (#5978). Subject is
 	 * the manifest path; reason carries the error message.
 	 */
 	| "python-target-version-unreadable"
