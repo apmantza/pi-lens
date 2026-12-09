@@ -211,6 +211,59 @@ const PROJECT_VENV_DIRS: ReadonlyArray<{
 export const PROJECT_VENV_DIR_NAMES: ReadonlyArray<string> =
 	PROJECT_VENV_DIRS.map((venv) => venv.dir);
 
+/** The root-level venv directories of `root`, in the order the resolver prefers them. */
+function projectVenvCandidates(
+	root: string,
+): Array<{ root: string; source: PythonEnvironmentSource }> {
+	return PROJECT_VENV_DIRS.map((venv) => ({
+		root: path.join(root, venv.dir),
+		source: venv.source,
+	}));
+}
+
+/** True when a project-sourced interpreter may not be used: trust is not `trusted`. */
+function projectSourceRefused(source: PythonEnvironmentSource): boolean {
+	return (
+		PROJECT_SOURCED_PYTHON_SOURCES.has(source) &&
+		getProjectTrustState() !== "trusted"
+	);
+}
+
+/** The interpreter a venv directory holds, or `undefined` when it holds none. */
+async function interpreterIn(
+	venvRoot: string,
+): Promise<{ binDir: string; pythonPath: string } | undefined> {
+	const binDir = pythonEnvironmentBinDir(venvRoot);
+	const pythonPath = path.join(
+		binDir,
+		process.platform === "win32" ? "python.exe" : "python",
+	);
+	try {
+		await access(pythonPath);
+		return { binDir, pythonPath };
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Does `dir` hold its own project virtual environment: one of the root-level
+ * venv directories `detectPythonEnvironment` resolves, with an interpreter in
+ * it, under the same trust gate? The Python LSP root uses it to keep a nested
+ * project that owns a venv at its own directory, because the venv lookup runs
+ * at the root (#5978). Unknown or untrusted trust answers `false` without
+ * touching the project: `detectPythonEnvironment` refuses a project venv in
+ * those states at whichever directory the root lands on, so no environment is
+ * lost by not looking.
+ */
+export async function hasProjectVenv(dir: string): Promise<boolean> {
+	for (const venv of projectVenvCandidates(dir)) {
+		if (projectSourceRefused(venv.source)) return false;
+		if (await interpreterIn(venv.root)) return true;
+	}
+	return false;
+}
+
 /**
  * Resolve the interpreter and executable directory for the project's Python
  * environment without activating it or invoking a package manager.
@@ -283,10 +336,7 @@ export async function detectPythonEnvironment(
 			: []),
 		{ root: process.env.VIRTUAL_ENV, source: "virtual-env" },
 		{ root: process.env.CONDA_PREFIX, source: "conda" },
-		...PROJECT_VENV_DIRS.map((venv) => ({
-			root: path.join(root, venv.dir),
-			source: venv.source,
-		})),
+		...projectVenvCandidates(root),
 	];
 
 	for (const candidate of candidates) {
@@ -303,10 +353,7 @@ export async function detectPythonEnvironment(
 		// global interpreter, while an explicitly exported `VIRTUAL_ENV`,
 		// `CONDA_PREFIX` or `UV_PROJECT_ENVIRONMENT` remains the user's own
 		// choice. Explicit untrusted always refuses.
-		if (
-			PROJECT_SOURCED_PYTHON_SOURCES.has(candidate.source) &&
-			getProjectTrustState() !== "trusted"
-		) {
+		if (projectSourceRefused(candidate.source)) {
 			if (
 				recordDegradationOnce({
 					kind: "trust-refusal",
@@ -324,21 +371,10 @@ export async function detectPythonEnvironment(
 			}
 			continue;
 		}
-		const binDir = pythonEnvironmentBinDir(candidate.root);
-		const pythonPath = path.join(
-			binDir,
-			process.platform === "win32" ? "python.exe" : "python",
-		);
-		try {
-			await access(pythonPath);
-			return {
-				root: candidate.root,
-				binDir,
-				pythonPath,
-				source: candidate.source,
-			};
-		} catch {
-			// The marker can outlive its environment. Continue to the next candidate.
+		// The marker can outlive its environment: no interpreter, next candidate.
+		const interpreter = await interpreterIn(candidate.root);
+		if (interpreter) {
+			return { root: candidate.root, ...interpreter, source: candidate.source };
 		}
 	}
 
@@ -636,7 +672,7 @@ export async function readDeclarationFile(
 		recordDegradationOnce({
 			kind: "python-target-version-unreadable",
 			subject: filePath,
-			reason: `Python syntax-level declaration could not be read: ${err instanceof Error ? err.message : String(err)}`,
+			reason: `Python manifest or config could not be read (target version or checker-config probe): ${err instanceof Error ? err.message : String(err)}`,
 		});
 		return undefined;
 	}

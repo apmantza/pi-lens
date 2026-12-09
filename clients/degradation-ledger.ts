@@ -1859,7 +1859,8 @@ export type DegradationKind =
 	| "python-project-launch-failed"
 	/**
 	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing. Subject is
+	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
+	 * `pyproject.toml` through the same reader (#5978). Subject is
 	 * the manifest path; reason carries the error message.
 	 */
 	| "python-target-version-unreadable"

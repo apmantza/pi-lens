@@ -21,6 +21,7 @@ import {
 import {
 	augmentPythonEnvironment,
 	detectPythonEnvironment,
+	hasProjectVenv,
 	PYTHON_COMPILE_VERDICT_SERVER_ID,
 	pythonEnvironmentToolCandidates,
 	readDeclarationFile,
@@ -388,7 +389,14 @@ const PROJECT_BOUNDARY_MARKERS = [
  * needs a content check (`pyprojectDeclaresChecker`).
  */
 const PYTHON_CHECKER_CONFIG_FILES = ["pyrightconfig.json", "ty.toml"] as const;
-const PYTHON_CHECKER_PYPROJECT_TABLE = String.raw`tool\.(?:pyright|basedpyright|ty)`;
+/**
+ * The checker's table or any dotted sub-table of it (`[tool.ty.rules]`,
+ * `[tool.pyright.defineConstant]`). `tool.tyx` and `tool.pyrightx` stay out:
+ * the optional suffix starts with a dot. The array-table form
+ * (`[[tool.pyright.executionEnvironments]]`) is the same source in its own
+ * brackets (`pyprojectDeclaresChecker`).
+ */
+const PYTHON_CHECKER_PYPROJECT_TABLE = String.raw`tool\.(?:pyright|basedpyright|ty)(?:\.[^\]\n]+)?`;
 
 /**
  * Markers that make a nested root a boundary only for the servers of one
@@ -2236,7 +2244,9 @@ const rootMtimeBound = (label: string) =>
  *   manifest). The answer may read the marker's bytes (a `pyproject.toml` that
  *   carries a checker's table); the memo revalidates directory mtimes, not file
  *   bytes, so an edit that flips it in place is served stale for one freshness
- *   cadence (2 s). Without the option the first hit wins, as before.
+ *   cadence (2 s). Without the option the first hit wins, as before. A hit
+ *   above the session cwd never outranks: the root ceiling would clamp it to
+ *   the cwd and discard the nearer hit (#5978).
  *
  * Equivalent to createRootDetector; exported under both names for clarity.
  */
@@ -2326,6 +2336,15 @@ export function NearestRoot(
 			// stop spelled through a link (a junction or subst cwd) never contains
 			// an identity and the walk would break on its first step.
 			const stop = stopDir ? realpathOrResolve(stopDir) : fsRoot;
+			// The session cwd is the root ceiling (`enforceLspRootCeiling`): a root
+			// above it is clamped to the cwd. A hit above the cwd therefore cannot
+			// outrank a nearer one, whose answer the clamp would otherwise throw away
+			// (#5978 review F3); it is remembered like any ordinary hit.
+			let cwdIdentity: string | undefined;
+			const strictlyAboveCwd = (dir: string): boolean => {
+				cwdIdentity ??= realpathOrResolve(process.cwd());
+				return (relativeInside(dir, cwdIdentity) ?? "") !== "";
+			};
 
 			for (const currentDir of walkUpDirs(startDir)) {
 				if (stop !== fsRoot && relativeInside(stop, currentDir) === undefined) {
@@ -2366,7 +2385,11 @@ export function NearestRoot(
 							currentDir !== realpathOrResolve(os.tmpdir())) &&
 						!(await isExcludedLspRoot(currentDir))
 					) {
-						if (outranks && !(await outranks(currentDir, pattern))) {
+						if (
+							outranks &&
+							(strictlyAboveCwd(currentDir) ||
+								!(await outranks(currentDir, pattern)))
+						) {
 							fallback ??= currentDir;
 							continue;
 						}
@@ -3623,7 +3646,9 @@ const PYTHON_GENERIC_ROOT_MARKERS = [
 async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
 	const text = await readDeclarationFile(path.join(dir, "pyproject.toml"));
 	return (
-		text !== undefined && hasTomlTable(text, PYTHON_CHECKER_PYPROJECT_TABLE)
+		text !== undefined &&
+		(hasTomlTable(text, PYTHON_CHECKER_PYPROJECT_TABLE) ||
+			hasTomlTable(text, "\\[" + PYTHON_CHECKER_PYPROJECT_TABLE + "\\]"))
 	);
 }
 
@@ -3635,18 +3660,26 @@ async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
  * found the venv it names. One server row launches pyright, basedpyright and
  * ty, so the rule names every one's config. Shared by the Jedi fallback so both
  * servers host the same project.
+ *
+ * A generic marker still wins where its directory holds its own project venv
+ * (`hasProjectVenv`: the names and trust gate `detectPythonEnvironment` uses):
+ * the venv lookup runs at the root, so moving that directory up to a config
+ * that names no venv left every installed import unresolved. A nested manifest
+ * without a venv has nothing to lose and yields to the config. With trust
+ * unknown or refused no directory counts as holding a venv, so the config's
+ * directory is the root.
  */
 const PythonProjectRoot: RootFunction = RootWithFallback(
 	NearestRoot(
 		[...PYTHON_CHECKER_CONFIG_FILES, ...PYTHON_GENERIC_ROOT_MARKERS],
 		undefined,
 		undefined,
-		// `pyproject.toml` is a generic marker, and a checker's config only when
-		// it carries one of the tables.
-		(dir, marker) =>
-			marker === "pyproject.toml"
-				? pyprojectDeclaresChecker(dir)
-				: (PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker),
+		async (dir, marker) =>
+			(PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker) ||
+			// `pyproject.toml` is a generic marker, and a checker's config only when
+			// it carries one of the tables.
+			(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))) ||
+			(await hasProjectVenv(dir)),
 	),
 );
 

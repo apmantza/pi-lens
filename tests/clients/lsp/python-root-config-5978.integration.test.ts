@@ -109,6 +109,27 @@ afterAll(async () => {
 	resetProjectTrust();
 });
 
+/** A real `python3 -m venv` at `venv` holding `PACKAGE` in its site-packages. */
+function makeVenvWithPackage(venv: string): void {
+	if (PYTHON3 === undefined) throw new Error("python3 unavailable");
+	execFileSync(PYTHON3, ["-m", "venv", "--without-pip", venv]);
+	const site = execFileSync(
+		path.join(venv, "bin", "python"),
+		["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+		{ encoding: "utf8" },
+	).trim();
+	fs.mkdirSync(path.join(site, PACKAGE), { recursive: true });
+	fs.writeFileSync(
+		path.join(site, PACKAGE, "__init__.py"),
+		"def answer() -> int:\n    return 42\n",
+	);
+}
+
+function makeGitRepo(repo: string): void {
+	fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+	fs.writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+}
+
 /**
  * The reporter's layout under `name`: a repo with `pyrightconfig.json` naming
  * its venv, a real venv with `PACKAGE` installed into its site-packages, and
@@ -123,24 +144,8 @@ async function reporterLayout(
 		throw new Error("pyright or python3 unavailable");
 	}
 	const repo = path.join(env.tmpDir, name);
-	fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
-	fs.writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
-	execFileSync(PYTHON3, [
-		"-m",
-		"venv",
-		"--without-pip",
-		path.join(repo, ".venv"),
-	]);
-	const site = execFileSync(
-		path.join(repo, ".venv", "bin", "python"),
-		["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
-		{ encoding: "utf8" },
-	).trim();
-	fs.mkdirSync(path.join(site, PACKAGE), { recursive: true });
-	fs.writeFileSync(
-		path.join(site, PACKAGE, "__init__.py"),
-		"def answer() -> int:\n    return 42\n",
-	);
+	makeGitRepo(repo);
+	makeVenvWithPackage(path.join(repo, ".venv"));
 	fs.writeFileSync(
 		path.join(repo, "pyrightconfig.json"),
 		JSON.stringify({ venvPath: ".", venv: ".venv", ...config }),
@@ -153,6 +158,30 @@ async function reporterLayout(
 		"testflows\n",
 	);
 	const file = path.join(repo, "tests", "testflows", "steps", "locators.py");
+	fs.writeFileSync(file, source);
+	await initLSPConfig(repo);
+	return file;
+}
+
+/**
+ * The per-package-venv monorepo: the repo root holds a `pyrightconfig.json`
+ * that names no venv (pyright has no per-environment venv to name), and
+ * `services/a` is a project of its own: a `pyproject.toml` without a checker
+ * table, a `requirements.txt` and its own `.venv` holding `PACKAGE`.
+ */
+async function monorepoLayout(name: string, source: string): Promise<string> {
+	const repo = path.join(env.tmpDir, name);
+	makeGitRepo(repo);
+	fs.writeFileSync(path.join(repo, "pyrightconfig.json"), "{}\n");
+	const service = path.join(repo, "services", "a");
+	fs.mkdirSync(path.join(service, "app"), { recursive: true });
+	fs.writeFileSync(
+		path.join(service, "pyproject.toml"),
+		'[project]\nname = "a"\n',
+	);
+	fs.writeFileSync(path.join(service, "requirements.txt"), "a\n");
+	makeVenvWithPackage(path.join(service, ".venv"));
+	const file = path.join(service, "app", "main.py");
 	fs.writeFileSync(file, source);
 	await initLSPConfig(repo);
 	return file;
@@ -212,6 +241,22 @@ describe.skipIf(!CAN_RUN)(
 				diags.map((d) => [d.code, d.severity]),
 				JSON.stringify(diags.map((d) => d.message)),
 			).toEqual([["reportMissingImports", 2]]);
+		}, 120_000);
+
+		// F1 of the r1 review, maintainer decision (2026-12-09). Recurrence: r1
+		// moved `services/a` up to the root config, which names no venv, so real
+		// pyright reported the installed package unresolved where master (root =
+		// `services/a`, its own `.venv`) resolved it. The cell above is the
+		// #5978 side of the same rule: a nested manifest WITHOUT a venv yields.
+		it("keeps a nested project's own venv under a root config that names none", async () => {
+			const file = await monorepoLayout(
+				"monorepo",
+				`from ${PACKAGE} import answer\n\nvalue: int = answer()\n`,
+			);
+
+			const diags = await diagnosticsOf(file);
+
+			expect(diags.map((d) => d.message)).toEqual([]);
 		}, 120_000);
 
 		it("still flags an import that resolves nowhere (the server answers)", async () => {

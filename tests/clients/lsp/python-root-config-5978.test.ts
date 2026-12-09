@@ -16,11 +16,13 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { resolveAnalysisRootPath } from "../../../clients/analysis-root.js";
+import { ClientRegistry } from "../../../clients/lsp/client-registry.js";
 import { PythonJediServer, PythonServer } from "../../../clients/lsp/server.js";
 import {
 	resetProjectTrust,
@@ -47,6 +49,7 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 		});
 	});
 	afterEach(() => {
+		vi.restoreAllMocks();
 		restoreEnv();
 		resetDegradationLedger();
 		resetProjectTrust();
@@ -157,6 +160,18 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 				'# [tool.pyright]\n[project]\nname = "p"\n',
 			],
 			["a near-miss table [tool.pyrightx]", "[tool.pyrightx]\nx = 1\n"],
+			["a near-miss table [tool.tyx]", "[tool.tyx]\nx = 1\n"],
+			["a near-miss sub-table [tool.tyx.rules]", "[tool.tyx.rules]\nx = 1\n"],
+			["a near-miss sub-table [tool.pyrightx.a]", "[tool.pyrightx.a]\nx = 1\n"],
+			["a near-miss array table [[tool.tyx]]", "[[tool.tyx]]\nx = 1\n"],
+			[
+				"a sub-table header spelled in a comment",
+				"# [tool.ty.rules]\n[project]\nname = 'p'\n",
+			],
+			[
+				"a header spelled inside a string value",
+				'[project]\ndescription = "[tool.ty.rules]"\n',
+			],
 		])("keeps the nested requirements.txt root (%s)", async (_label, text) => {
 			const root = project({
 				...GIT,
@@ -201,19 +216,170 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 		});
 	});
 
-	// The residual the investigation named: before this change a nested
-	// `pyproject.toml` (with or without a `.venv`) and no pyright table rooted its
-	// own project under a repo-root `pyrightconfig.json`. Now the root config
-	// owns it, as it does for pyright opened on the repo: one config per
-	// workspace, nested projects reach it through `executionEnvironments`.
-	it("moves a nested pyproject.toml without a checker table up to the root config", async () => {
-		const root = project({
-			...GIT,
-			"pyrightconfig.json": "{}\n",
-			"service/pyproject.toml": '[project]\nname = "service"\n',
-			"service/.venv/pyvenv.cfg": "home = /usr/bin\n",
+	// F2 of the r1 review: a checker is as often configured through sub-tables
+	// alone (`[tool.ty.rules]`, `[tool.pyright.defineConstant]`) or an array
+	// table (`[[tool.pyright.executionEnvironments]]`) as through the bare
+	// header. Recurrence: the r1 table match took the bare header only, so a
+	// nested project configured through a sub-table lost its root to a root
+	// pyrightconfig.json (#4547 broken) and a repo-root one still lost to a
+	// nearer requirements.txt (the #5978 bug).
+	describe("a dotted or array checker table in pyproject.toml is a checker config", () => {
+		const HEADERS = [
+			"[tool.ty.rules]",
+			"[tool.ty.environment]",
+			"[tool.ty.src]",
+			"[tool.pyright.defineConstant]",
+			"[tool.basedpyright.analysis]",
+			"[[tool.pyright.executionEnvironments]]",
+			"[[tool.basedpyright.executionEnvironments]]",
+			"  [tool.ty.rules]   # indented, with a trailing comment",
+		];
+
+		it.each(HEADERS)(
+			"keeps a nested project's own root under a root pyrightconfig.json (%s)",
+			async (header) => {
+				const root = project({
+					...GIT,
+					"pyrightconfig.json": "{}\n",
+					"service/requirements.txt": "\n",
+					"service/pyproject.toml": `[project]\nname = "s"\n\n${header}\nx = 1\n`,
+				});
+				expect(await rootOf(root, "service/app/main.py")).toBe(
+					path.join(root, "service"),
+				);
+			},
+		);
+
+		it.each(HEADERS)(
+			"roots a file under a nearer requirements.txt at the repo-root pyproject.toml (%s)",
+			async (header) => {
+				const root = project({
+					...GIT,
+					"pyproject.toml": `[project]\nname = "p"\n\n${header}\nx = 1\n`,
+					"tests/requirements.txt": "\n",
+				});
+				expect(await rootOf(root, "tests/steps/mod.py")).toBe(root);
+			},
+		);
+	});
+
+	// F1 of the r1 review, maintainer decision (2026-12-09): a nested marker
+	// directory that holds its own virtual environment keeps its own root under
+	// a root pyrightconfig.json, because the venv lookup runs at the root and
+	// pyright has no per-environment venv. A nested manifest WITHOUT its own venv
+	// still yields to the root config (the #5978 layout, pinned above).
+	// Recurrence: r1 rooted `services/a` (own `.venv`, no checker table) at the
+	// repo, and real pyright then reported every installed import unresolved
+	// where master resolved it (see the integration file).
+	describe("a nested marker directory with its own venv keeps its own root (F1)", () => {
+		const VENV = {
+			".venv/pyvenv.cfg": "home = /usr/bin\n",
+			".venv/bin/python": "",
+			".venv/Scripts/python.exe": "",
+		};
+		const withVenv = (dir: string, files: Record<string, string>) =>
+			Object.fromEntries(
+				Object.entries({ ...files, ...VENV }).map(([name, text]) => [
+					`${dir}/${name}`,
+					text,
+				]),
+			);
+
+		it.each([
+			["requirements.txt", { "requirements.txt": "\n" }],
+			["setup.py", { "setup.py": "\n" }],
+			[
+				"a pyproject.toml without a checker table",
+				{ "pyproject.toml": "[project]\nname = 's'\n" },
+			],
+			["a nested .git", { ".git/HEAD": "ref: refs/heads/main\n" }],
+		])(
+			"roots at a nested %s that holds a .venv, under a root pyrightconfig.json",
+			async (_label, marker) => {
+				setProjectTrustState("trusted");
+				const root = project({
+					...GIT,
+					"pyrightconfig.json": "{}\n",
+					...withVenv("services/a", marker),
+				});
+				expect(await rootOf(root, "services/a/app/main.py")).toBe(
+					path.join(root, "services", "a"),
+				);
+			},
+		);
+
+		it("honors the venv name list detectPythonEnvironment reads: a plain venv/ counts too", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"services/a/requirements.txt": "\n",
+				"services/a/venv/bin/python": "",
+				"services/a/venv/Scripts/python.exe": "",
+			});
+			expect(await rootOf(root, "services/a/app/main.py")).toBe(
+				path.join(root, "services", "a"),
+			);
 		});
-		expect(await rootOf(root, "service/app/main.py")).toBe(root);
+
+		it("yields to the root config when the nested .venv holds no interpreter (a marker outliving its environment)", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"services/a/requirements.txt": "\n",
+				"services/a/.venv/pyvenv.cfg": "home = /usr/bin\n",
+			});
+			expect(await rootOf(root, "services/a/app/main.py")).toBe(root);
+		});
+
+		it("yields to the root config when the nested directory has no venv (#5978 stays fixed)", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				".venv/bin/python": "",
+				".venv/Scripts/python.exe": "",
+				"services/a/requirements.txt": "\n",
+			});
+			expect(await rootOf(root, "services/a/app/main.py")).toBe(root);
+		});
+
+		it("takes the NEAREST own-venv directory when two nested levels hold one", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				...withVenv("services", { "requirements.txt": "\n" }),
+				...withVenv("services/a", { "requirements.txt": "\n" }),
+			});
+			expect(await rootOf(root, "services/a/app/main.py")).toBe(
+				path.join(root, "services", "a"),
+			);
+		});
+
+		// The venv check reads project directories, which pi has not vouched for
+		// when trust is unknown or refused: it does not run. The root is then the
+		// config's directory, as for any nested manifest, and nothing is lost,
+		// because `detectPythonEnvironment` refuses a project venv in those states
+		// at whichever directory the root lands on (#4268).
+		it.each(["unknown", "untrusted"] as const)(
+			"does not look for a nested venv when trust is %s: the root config keeps the root",
+			async (state) => {
+				setProjectTrustState(state);
+				const root = project({
+					...GIT,
+					"pyrightconfig.json": "{}\n",
+					...withVenv("services/a", { "requirements.txt": "\n" }),
+				});
+				const rooted = await rootOf(root, "services/a/app/main.py");
+				expect(rooted).toBe(root);
+				expect(await detectPythonEnvironment(rooted as string)).toBeUndefined();
+				expect(
+					await detectPythonEnvironment(path.join(root, "services", "a")),
+				).toBeUndefined();
+			},
+		);
 	});
 
 	// A `pyproject.toml` that cannot be read declares no checker: the walk goes
@@ -231,6 +397,108 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 				(entry) => entry.kind === "python-target-version-unreadable",
 			),
 		).toHaveLength(1);
+	});
+
+	// F3 of the r1 review. The session cwd is the root ceiling: a root above it
+	// is clamped to the cwd. Recurrence: the outranking walk ran to the file
+	// system root, so a checker config ABOVE the cwd replaced the nearer marker
+	// and the ceiling then clamped the answer to the cwd itself: cwd=proj with
+	// sub/requirements.txt answered proj (master: sub), and an adopted sibling
+	// got a candidate (the config's directory) that differs from the classifier's
+	// root, so it got no client at all.
+	describe("a checker config above the session cwd does not outrank a marker below it (F3)", () => {
+		it("keeps the nested requirements.txt root for a file inside the cwd", async () => {
+			const parent = project({ ...GIT, "pyrightconfig.json": "{}\n" });
+			const cwd = path.join(parent, "proj");
+			fs.mkdirSync(path.join(cwd, "sub"), { recursive: true });
+			fs.writeFileSync(path.join(cwd, "sub", "requirements.txt"), "\n");
+			vi.spyOn(process, "cwd").mockReturnValue(cwd);
+			expect(await rootOf(parent, "proj/sub/mod.py")).toBe(
+				path.join(cwd, "sub"),
+			);
+		});
+
+		it("keeps a nested project's .git root when the config sits above the cwd", async () => {
+			const parent = project({ "pyrightconfig.json": "{}\n" });
+			const cwd = path.join(parent, "work");
+			const repo = path.join(cwd, "repoA");
+			fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+			fs.writeFileSync(path.join(repo, "pyproject.toml"), "[project]\n");
+			vi.spyOn(process, "cwd").mockReturnValue(cwd);
+			expect(await rootOf(parent, "work/repoA/pkg/mod.py")).toBe(repo);
+		});
+
+		it("still lets a config AT the cwd outrank a nested marker", async () => {
+			const cwd = project({
+				"pyrightconfig.json": "{}\n",
+				"sub/requirements.txt": "\n",
+			});
+			vi.spyOn(process, "cwd").mockReturnValue(cwd);
+			expect(await rootOf(cwd, "sub/mod.py")).toBe(cwd);
+		});
+
+		it("lets a config between the cwd and the file outrank a nearer marker", async () => {
+			const parent = project({ ...GIT });
+			const cwd = path.join(parent, "ws");
+			fs.mkdirSync(path.join(cwd, "pkg", "tests"), { recursive: true });
+			fs.writeFileSync(path.join(cwd, "pkg", "pyrightconfig.json"), "{}\n");
+			fs.writeFileSync(
+				path.join(cwd, "pkg", "tests", "requirements.txt"),
+				"\n",
+			);
+			vi.spyOn(process, "cwd").mockReturnValue(cwd);
+			expect(await rootOf(parent, "ws/pkg/tests/mod.py")).toBe(
+				path.join(cwd, "pkg"),
+			);
+		});
+
+		it("gives an adopted sibling project the candidate the classifier names, and a client", async () => {
+			// Under a tmp fixture, not the gitignored scratch home (a gitignored
+			// directory is an excluded root, which would hide the config) and not
+			// under a `pi-lens-` prefixed one (the analysis-root classifier refuses
+			// those as pi-lens internals).
+			const adopted = setupTestEnvironment("py-root-5978-adopted-", {
+				rootMarker: false,
+			});
+			const home = path.join(adopted.tmpDir, "home");
+			fs.mkdirSync(home, { recursive: true });
+			const restoreHome = withEnv({ HOME: home, USERPROFILE: home });
+			try {
+				const work = path.join(home, "work");
+				const cwd = path.join(work, "a");
+				const sibling = path.join(work, "b");
+				fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+				fs.mkdirSync(path.join(sibling, ".git"), { recursive: true });
+				fs.mkdirSync(path.join(sibling, "pkg"), { recursive: true });
+				fs.writeFileSync(path.join(work, "pyrightconfig.json"), "{}\n");
+				const file = path.join(sibling, "pkg", "mod.py");
+				fs.writeFileSync(file, "x = 1\n");
+				vi.spyOn(process, "cwd").mockReturnValue(cwd);
+
+				expect(resolveAnalysisRootPath(file, cwd)).toBe(sibling);
+				const registry = new ClientRegistry(
+					{
+						releaseNotifyWrite: () => {},
+						forgetReadiness: () => {},
+						forgetNotifyBacklog: () => {},
+						clearStallDemotion: () => {},
+						rearmFirstContact: () => {},
+						noteDiagnosticsPublished: () => {},
+					},
+					undefined,
+					cwd,
+				);
+				for (const server of SERVERS) {
+					expect(await server.root(file)).toBe(sibling);
+				}
+				expect(await registry.resolveServerRoot(PythonServer, file)).toBe(
+					sibling,
+				);
+			} finally {
+				restoreHome();
+				adopted.cleanup();
+			}
+		});
 	});
 
 	describe("without any checker config the generic markers apply as before", () => {
