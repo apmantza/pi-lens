@@ -115,7 +115,7 @@ import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
 } from "./workspace-diagnostics-cache.js";
-import { toPosix } from "../path-utils.js";
+import { pathToUri, toPosix } from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
 
@@ -3753,7 +3753,7 @@ export function setupIncomingHandlers(
 	);
 
 	state.connection.onRequest("workspace/workspaceFolders", () => [
-		{ name: "workspace", uri: pathToFileURL(state.root).href },
+		{ name: "workspace", uri: pathToUri(state.root) },
 	]);
 	state.connection.onRequest(
 		"client/registerCapability",
@@ -8278,10 +8278,8 @@ export async function createLSPClient(options: {
 		initResult = await withDeadline(
 			safeSendRequest(connection, "initialize", {
 				processId: process.pid,
-				rootUri: pathToFileURL(root).href,
-				workspaceFolders: [
-					{ name: "workspace", uri: pathToFileURL(root).href },
-				],
+				rootUri: pathToUri(root),
+				workspaceFolders: [{ name: "workspace", uri: pathToUri(root) }],
 				capabilities: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
@@ -8831,8 +8829,8 @@ export async function createLSPClient(options: {
 			// #1971 review: the server registered WHICH paths it cares about.
 			// Sending outside those filters asks a question the server never
 			// signed up to answer.
-			const oldUri = pathToFileURL(oldFilePath).href;
-			const newUri = pathToFileURL(newFilePath).href;
+			const oldUri = pathToUri(oldFilePath);
+			const newUri = pathToUri(newFilePath);
 			if (
 				!(await fileOperationFiltersMatch(
 					state.fileOperationFilters?.willRename,
@@ -8873,8 +8871,8 @@ export async function createLSPClient(options: {
 			// point for aggregated dispatch.
 			// #1971 review: same registration-filter discipline as willRename —
 			// the server only signed up to hear about matching paths.
-			const wireOldUri = oldUri ?? pathToFileURL(oldFilePath).href;
-			const wireNewUri = newUri ?? pathToFileURL(newFilePath).href;
+			const wireOldUri = oldUri ?? pathToUri(oldFilePath);
+			const wireNewUri = newUri ?? pathToUri(newFilePath);
 			if (
 				!(await fileOperationFiltersMatch(
 					state.fileOperationFilters?.didRename,

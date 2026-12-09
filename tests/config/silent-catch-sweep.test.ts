@@ -367,10 +367,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :15
 	"clients/dispatch/integration.ts": {
-		silent: 7,
-		identities: "33888a63294fe35f",
+		silent: 6,
+		identities: "1fea191774545db5",
 		reason: PRE_RULE,
-	}, // :347, :1039, :1735, :1745, :2481, :3579, :3660 (#5553: the unreadable-file handler moved into prepareSeedLaneRun; same seven handlers)
+	}, // :354, :1054, :1755, :2491, :3661, :3900 (7 -> 6, #5970: the reference URI decode went to uriToDiskPath)
 	"clients/dispatch/pending-runner-findings.ts": {
 		silent: 2,
 		identities: "6376b0d0a47313f2",
@@ -970,10 +970,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :97
 	"clients/path-utils.ts": {
-		silent: 8,
-		identities: "a67f7f2c5485dc04",
+		silent: 6,
+		identities: "123befd216281696",
 		reason: PRE_RULE,
-	}, // :300, :311, :317, :468, :491, :760, :1283, :1539 (9 -> 8, #4689: the identity walk's catch is a `none:` line)
+	}, // :323, :334, :340, :1164, :1758, :2014 (9 -> 8, #4689: the identity walk's catch is a `none:` line; 8 -> 6, #5970: uriToPath and uriToDiskPath share decodeFileUri, whose catch is a `none:` line)
 	"clients/performance-report.ts": {
 		silent: 3,
 		identities: "9285fe879a302231",
@@ -1377,17 +1377,17 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :472, :506, :786, :1088, :1418, :1651, :1698, :2839
 	"tools/lsp-navigation.ts": {
-		silent: 9,
-		identities: "0ea45645359d3e6d",
+		silent: 8,
+		identities: "82c120d312d9677d",
 		reason:
 			PRE_RULE +
 			"; #5211 re-admits the same eight handlers after the terminal tool catch switches from instanceof to the cross-evaluation timeout brand; every arm of that catch still calls finalize, and the real service-route timeout witness plus ordinary-error cases prove delivery. The other seven inherited handlers retain the pre-rule admission. #5214 F4 admits one definition-timeout recovery catch: successful recovery is disclosed in the tool note, while misses and thrown fallbacks rethrow the original deadline to finalize; the real-child hit/miss/double-timeout witnesses prove both delivery outcomes.",
-	}, // :591, :801, :819, :1280, :1697, :1804, :1838, :2024
+	}, // :814, :832, :1331, :1785, :1892, :1926, :2069, :2132 (9 -> 8, #5970: the search-read URI decode went to decodeFileUri)
 	"tools/lsp-structured-output.ts": {
-		silent: 3,
-		identities: "3c774b584551aa42",
+		silent: 2,
+		identities: "29ca8ff6feb7e40e",
 		reason: PRE_RULE,
-	}, // :129, :299, :329
+	}, // :306, :336 (3 -> 2, #5970: the location decode went to decodeFileUri)
 	"tools/module-report.ts": {
 		silent: 3,
 		identities: "ab30e249637710b7",

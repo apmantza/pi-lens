@@ -252,9 +252,105 @@ const SITE_ROWS: ReadonlyArray<[string, string, PathIdentityNeedle[]]> = [
 		"while (c !== root) {\n\tc = path.parse(c).dir;\n}",
 		["hand-rolled-upward-walk"],
 	],
+	// raw-file-uri (#5970): every form that reaches node:url's file URI
+	// functions or spells the scheme, outside the two admitted shapes.
+	[
+		"pathToFileURL call through the admitted import",
+		'import { pathToFileURL } from "node:url";\nconst u = pathToFileURL(p).href;',
+		["raw-file-uri"],
+	],
+	[
+		"fileURLToPath of a computed URL",
+		'import { fileURLToPath } from "node:url";\nfileURLToPath(new URL("./w.js", import.meta.url));',
+		["raw-file-uri"],
+	],
+	[
+		"fileURLToPath of a passed-in module URL",
+		"fileURLToPath(importMetaUrl);",
+		["raw-file-uri"],
+	],
+	["a namespace member call", "url.fileURLToPath(u);", ["raw-file-uri"]],
+	["a file:// string literal", 'const s = "file:///x";', ["raw-file-uri"]],
+	[
+		"a file:// template with a substitution",
+		"const s = `file://${p}`;",
+		["raw-file-uri"],
+	],
+	[
+		"an escaped file:// literal",
+		'const s = "fil\\u0065://";',
+		["raw-file-uri"],
+	],
+	["an as FileUri cast", "const u = p as FileUri;", ["raw-file-uri"]],
+	[
+		"an as unknown as FileUri cast",
+		"const u = p as unknown as FileUri;",
+		["raw-file-uri"],
+	],
+	["an angle FileUri assertion", "const u = <FileUri>p;", ["raw-file-uri"]],
+	[
+		"plant: aliased import, then a call through the alias",
+		'import { pathToFileURL as toUrl } from "node:url";\ntoUrl(p);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: the unaliased import from a module that is not node:url",
+		'import { pathToFileURL } from "./url-shim.js";',
+		["raw-file-uri"],
+	],
+	[
+		"plant: indirect call through require",
+		'const f = require("node:url").pathToFileURL;\nf(p);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: computed member with a string key",
+		'url["fileURLToPath"](u);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: Reflect.apply of the member",
+		"Reflect.apply(url.fileURLToPath, null, [u]);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: value reached through a destructured dynamic import",
+		'const { pathToFileURL: f } = await import("node:url");\nf(p);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: the scheme bound to a name, then concatenated",
+		'const scheme = "file://";\nconst u = scheme + p;',
+		["raw-file-uri"],
+	],
+	[
+		"plant: an uncalled reference passed as a mapper",
+		"paths.map(pathToFileURL);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: a re-export of the function",
+		'export { fileURLToPath } from "node:url";',
+		["raw-file-uri"],
+	],
+	[
+		"plant: the module location through a parenthesized argument",
+		"fileURLToPath((import.meta.url));",
+		["raw-file-uri"],
+	],
 ];
 
 const CLEAN_ROWS: ReadonlyArray<[string, string]> = [
+	[
+		"the admitted module location",
+		'import { fileURLToPath } from "node:url";\nconst here = fileURLToPath(import.meta.url);',
+	],
+	["the admitted import alone", 'import { fileURLToPath } from "url";'],
+	["the seam's own builder", "const u = pathToUri(p);"],
+	["a FileUri type annotation", "let u: FileUri;"],
+	["a comment naming the scheme", "// file:///x\nx();"],
+	["a review-graph node id is not a URI", "const id = `file:${normalized}`;"],
+	["a protocol check on a parsed URL", 'if (u.protocol !== "file:") return;'],
 	["the seam's own export", "realpathOrResolve(p);"],
 	[
 		"a comment naming the needle",

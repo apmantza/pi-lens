@@ -1081,7 +1081,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/lsp/integration.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
+			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior. 13 -> 14 (#5970): the Windows-shaped URI cells read initialize, workspaceFolders and the rename requests from the real server's trace, which no connection double records.",
 	},
 	"real-process-spawn:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "real-process-spawn",
