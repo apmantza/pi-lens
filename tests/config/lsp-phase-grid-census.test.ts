@@ -174,8 +174,15 @@ describe("LSP phase grid census (#5949)", () => {
 			).toBe(2);
 		});
 
-		it("reds a state it cannot read, and refresh then writes nothing", async () => {
+		// Review 5966 R9: the unreadable state is one red, judged on the
+		// snapshot for its cells; it used to add an "absent from the issue
+		// snapshot" line per citing cell, advice refresh cannot act on.
+		it("reds a state it cannot read once, and refresh then writes nothing", async () => {
 			quiet();
+			const errors: string[] = [];
+			vi.mocked(console.error).mockImplementation((line: string) => {
+				errors.push(line);
+			});
 			const failing = () => {
 				throw new Error("gh: offline");
 			};
@@ -185,7 +192,10 @@ describe("LSP phase grid census (#5949)", () => {
 					fetchState: failing,
 					snapshot: OPEN,
 				}),
-			).toBeGreaterThan(0);
+			).toBe(1);
+			expect(errors).toEqual([
+				"phase grid: #100: live state unreadable (gh: offline)",
+			]);
 			const write = vi.fn();
 			expect(
 				await runGridIssues("refresh", {

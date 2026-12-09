@@ -26,7 +26,11 @@ type Fault =
 	| "secondSilent"
 	| "neverConfirm"
 	| "noFinding"
-	| "fixUnconfirmed";
+	| "fixUnconfirmed"
+	| "secondShared"
+	| "noRecord"
+	| "errorClean"
+	| "throws";
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const SEED = '"not a number"';
@@ -43,7 +47,20 @@ afterEach(() => {
 	else process.env.PI_LENS_HOME = originalHome;
 });
 
-function scriptedTool(faults: Set<Fault>, absFile: () => string) {
+/**
+ * `roots` is what `livePrimaryClientRoots` reports. It follows the registry's
+ * boundary rule (`hasProjectBoundaryMarker`): a file in a nested Git checkout
+ * is answered by a client rooted there, any other file by the workspace's.
+ * `secondShared` is #5937's shape: the second project answered by the first
+ * project's client. `calls` is every path the tool was asked about.
+ */
+function scriptedTool(
+	faults: Set<Fault>,
+	absFile: () => string,
+	workspace: string,
+	roots: Set<string>,
+	calls: string[],
+) {
 	let cleanAnswers = 0;
 	return (
 		_nextWriteIndex: unknown,
@@ -51,7 +68,18 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 	) => ({
 		async execute(_id: string, params: { path: string }) {
 			const file = params.path;
+			calls.push(file);
 			const content = fs.readFileSync(file, "utf8");
+			const second = path.join(workspace, "second-project");
+			roots.add(
+				file.startsWith(second + path.sep) &&
+					fs.existsSync(path.join(second, ".git")) &&
+					!faults.has("secondShared")
+					? second
+					: workspace,
+			);
+			if (faults.has("throws") && file === absFile() && !content.includes(SEED))
+				throw new Error("HARNESS BUG: the scripted tool exploded");
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
 			const missing =
 				imported !== undefined &&
@@ -76,7 +104,7 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 				renderOnly = true;
 			}
 			if (message) {
-				if (!renderOnly)
+				if (!renderOnly && !(faults.has("noRecord") && isMain))
 					widgetState.reconcileScanDiagnostics(
 						file,
 						[
@@ -95,6 +123,14 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 						{ text: `Primary LSP (typescript): 1 finding\n${message}` },
 					],
 					details: { primaryDiagnosticsCount: 1, totalDiagnostics: 1 },
+				};
+			}
+			if (faults.has("errorClean") && nested("clean-project")) {
+				// An error result whose text still reads as a confirmed clean.
+				return {
+					isError: true,
+					content: [{ text: "Primary LSP (typescript): confirmed clean." }],
+					details: { primaryDiagnosticsCount: 0, totalDiagnostics: 0 },
 				};
 			}
 			if (faults.has("neverConfirm") && nested("clean-project")) {
@@ -136,6 +172,10 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 async function runRow(
 	faults: Fault[] = [],
 	phases: Record<string, unknown> = typescript.phases!,
+	{
+		file = typescript.file,
+		handshake = "pass",
+	}: { file?: string; handshake?: string } = {},
 ) {
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-grid-home-"));
 	const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-grid-ws-"));
@@ -143,11 +183,17 @@ async function runRow(
 	process.env.PI_LENS_HOME = home;
 	fs.writeFileSync(
 		path.join(home, "lsp-handshake-census.json"),
-		JSON.stringify({ typescript: { state: "pass" } }),
+		JSON.stringify({ typescript: { state: handshake } }),
 	);
 	fs.cpSync(path.resolve(typescript.dir), workspace, { recursive: true });
-	const absFile = path.join(workspace, typescript.file);
-	const row = { ...typescript, phases };
+	const absFile = path.join(workspace, file);
+	if (file !== typescript.file) {
+		fs.mkdirSync(path.dirname(absFile), { recursive: true });
+		fs.renameSync(path.join(workspace, typescript.file), absFile);
+	}
+	const row = { ...typescript, file, phases };
+	const roots = new Set<string>();
+	const calls: string[] = [];
 	const output: string[] = [];
 	vi.spyOn(console, "log").mockImplementation((...args) =>
 		output.push(args.join(" ")),
@@ -167,10 +213,23 @@ async function runRow(
 				absFile,
 				cleanup: vi.fn(),
 			})),
-			createLspDiagnosticsTool: scriptedTool(new Set(faults), () => absFile),
+			createLspDiagnosticsTool: scriptedTool(
+				new Set(faults),
+				() => absFile,
+				workspace,
+				roots,
+				calls,
+			),
 			adoptProjectTrustFromContext: vi.fn(),
-			getLSPService: () => makeLspServiceDouble(),
+			getLSPService: () =>
+				makeLspServiceDouble({
+					livePrimaryClientRoots: () =>
+						[...roots].map((root) => ({ root, spawnedAt: 0 })),
+				}),
 			createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
+			// git is the process boundary; a `.git` directory is what the
+			// registry's boundary check (and `roots` above) reads.
+			initRepo: (dir: string) => fs.mkdirSync(path.join(dir, ".git")),
 			widgetState,
 		},
 	});
@@ -181,7 +240,7 @@ async function runRow(
 			.find((l) => l.includes(`typescript-language-server ${phase} `));
 		return line?.slice(0, 1);
 	};
-	return { failures, text, state };
+	return { failures, text, state, calls, workspace };
 }
 
 const PHASES = [
@@ -198,6 +257,70 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓"]);
 		expect(failures).toBe(0);
 		expect(text).toContain("LSP phase grid: 1 rows, cells run 6");
+		expect(text).toContain("phases reached 5 of 5");
+		expect(text).toContain("from its own client at second-project");
+	});
+
+	// #5937 (review 5966 R3): a nested copy answered by the first project's
+	// client is not a second project; typescript and pyright both did that.
+	it("reds secondProject when the second project is answered by the first project's client", async () => {
+		const { state, text } = await runRow(["secondShared"]);
+		expect(state("secondProject")).toBe("✗");
+		expect(text).toContain("with no client rooted in it (live roots: .)");
+	});
+
+	// Review 5966 R10: a finding that left no record makes its retirement
+	// vacuous, so the cell reds instead of passing on an empty record.
+	it("reds fixToClean when the finding left no record to retire", async () => {
+		const { state, text } = await runRow(["noRecord"]);
+		expect(state("fixToClean")).toBe("✗");
+		expect(text).toContain("precondition: the finding left no record");
+	});
+
+	// Review 5966 R10: an error result is no verdict, whatever its text says.
+	it("reds confirmedClean on an error result whose text reads confirmed clean", async () => {
+		const { state, text } = await runRow(["errorClean"]);
+		expect(state("confirmedClean")).toBe("✗");
+		expect(text).toContain("never confirmed clean: an error result");
+	});
+
+	// Review 5966 R6: a knownRed cell absorbs a failed phase, never a thrown
+	// one; a broken harness must red the gate.
+	it("reds a knownRed cell whose phase throws", async () => {
+		const { state, text, failures } = await runRow(["throws"], {
+			...typescript.phases,
+			fixToClean: {
+				knownRed: "the server keeps the finding after a fix #5932",
+			},
+		});
+		expect(state("fixToClean")).toBe("✗");
+		expect(text).toContain("phase error: HARNESS BUG");
+		expect(failures).toBeGreaterThanOrEqual(1);
+	});
+
+	// Review 5966 B3: the created module must sit beside the row's file, in
+	// the row's client, not at the workspace root.
+	it("writes the created module beside the row's file", async () => {
+		const { state, calls, workspace } = await runRow([], typescript.phases, {
+			file: "src/bad.ts",
+		});
+		expect(state("createdModule")).toBe("✓");
+		const importers = calls.filter((call) =>
+			path.basename(call).startsWith("witness_user_"),
+		);
+		expect(importers.length).toBeGreaterThan(0);
+		for (const call of importers)
+			expect(path.dirname(call)).toBe(path.join(workspace, "src"));
+	});
+
+	// Review 5966 R7: a row whose server never answered still counts its
+	// cells, as not reached (run 48269691860 read "144 of 144" with 24 cells
+	// of six unavailable rows never run).
+	it("counts the cells of a row that never reached the grid as not reached", async () => {
+		const { text } = await runRow([], typescript.phases, {
+			handshake: "fail",
+		});
+		expect(text).toContain("phases reached 0 of 5");
 	});
 
 	// #5932: a fixed file that keeps its finding never retires.

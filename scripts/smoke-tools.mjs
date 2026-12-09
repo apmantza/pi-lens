@@ -3258,14 +3258,17 @@ export async function runCreatedModuleWitness(
 		workspace,
 		execute,
 		getLSPService,
+		// Where the importer and module are written: the row's own source
+		// directory, so the case runs in the row's client (review 5966 B3: at the
+		// workspace root the nested-markers row hosted a second client at `.`).
+		dir = workspace,
 		deadlineMs = BORN_AFTER_START_DEADLINE_MS,
 		intervalMs = BORN_AFTER_START_POLL_MS,
 	},
 ) {
 	const witness = fx.kit.createdModule;
 	const tag = `${process.pid}_${Date.now().toString(36)}`;
-	const diagnose = async (file) =>
-		(await diagnoseFile(execute, workspace, fx.lang, file)()).text;
+	const diagnose = (file) => diagnoseFile(execute, workspace, fx.lang, file)();
 	const cases = [
 		{
 			label: "pi write",
@@ -3290,16 +3293,14 @@ export async function runCreatedModuleWitness(
 	const rows = [];
 	for (const [index, created] of cases.entries()) {
 		const name = `witness_mod_${index}_${tag}`;
-		const importer = path.join(
-			workspace,
-			`witness_user_${index}${witness.ext}`,
-		);
-		const modulePath = path.join(workspace, `${name}${witness.ext}`);
+		const importer = path.join(dir, `witness_user_${index}${witness.ext}`);
+		const modulePath = path.join(dir, `${name}${witness.ext}`);
 		const runner = `${fx.serverHint} created (${created.label})`;
 		try {
 			fs.writeFileSync(importer, witness.importerText(name));
 			const ready = await pollUntil(
-				async () => witness.reportsMissing(await diagnose(importer), name),
+				async () =>
+					witness.reportsMissing((await diagnose(importer)).text, name),
 				{ deadlineMs, intervalMs },
 			);
 			if (!ready.ok) {
@@ -3315,12 +3316,16 @@ export async function runCreatedModuleWitness(
 			await created.create(modulePath);
 			const cleared = await pollUntil(
 				async () => {
-					const text = await diagnose(importer);
+					const answer = await diagnose(importer);
 					// An unanswered check is not a clean answer: the tool says so in
 					// every rendering that cannot vouch for the file (#4533 review).
+					// Nor is an error result ("LSP service not available.") or an
+					// empty one: neither is a diagnostic answer (review 5966 R4).
 					return (
-						!INCONCLUSIVE_ANSWER.test(text) &&
-						!witness.reportsMissing(text, name)
+						!answer.isError &&
+						answer.text.trim() !== "" &&
+						!INCONCLUSIVE_ANSWER.test(answer.text) &&
+						!witness.reportsMissing(answer.text, name)
 					);
 				},
 				{ deadlineMs, intervalMs },
@@ -3698,7 +3703,7 @@ const GRID_PHASE_RUNNERS = {
 				detail:
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
-		ctx.retired.clear();
+		// `ctx.retired` is empty here: this is the row's first grid call.
 		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
@@ -3708,15 +3713,19 @@ const GRID_PHASE_RUNNERS = {
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
 		};
 	},
-	// #5784: writing the clean bytes again must stay silent: no finding comes
-	// back from a carried record and the answer still confirms clean.
+	// #5784's answer half: an identical rewrite of the clean bytes leaves the
+	// `lsp_diagnostics` answer confirmed clean and the record empty, so no
+	// finding comes back from a carried record. It does not read the write
+	// tool's result, where #5784's replayed `withheld` line is emitted: that
+	// line comes from the post-write pipeline over the session's inline-blocker
+	// record, which this harness does not host (review 5966 B4).
 	async repeatWriteSilent(fx, ctx) {
 		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
 			ok: clean.ok && after === 0,
-			detail: `${clean.detail}; record holds ${after} row(s)`,
+			detail: `after an identical rewrite, ${clean.detail}; record holds ${after} row(s)`,
 		};
 	},
 	// #5835/#4320: a module created after the server started resolves for its
@@ -3726,6 +3735,7 @@ const GRID_PHASE_RUNNERS = {
 			workspace: ctx.workspace,
 			execute: ctx.execute,
 			getLSPService: ctx.getLSPService,
+			dir: path.dirname(ctx.absFile),
 			...ctx.poll,
 		});
 		return {
@@ -3735,10 +3745,17 @@ const GRID_PHASE_RUNNERS = {
 				.join("; "),
 		};
 	},
-	// #5937: a second project in the same session gets its own answer: its
-	// seeded finding appears on first touch, and its fix confirms clean.
+	// #5937: a second project in the same session gets a client of its own,
+	// its seeded finding appears on first touch, and its fix confirms clean.
+	// The copy is a nested Git checkout: `.git` is a project boundary for
+	// every server (`hasProjectBoundaryMarker`), where a plain subdirectory
+	// joins the first project's client (typescript and pyright both answered
+	// it from `.`, review 5966 R3). The cell passes only when a live primary
+	// client is rooted inside the copy.
 	async secondProject(fx, ctx) {
+		const project = path.join(ctx.workspace, "second-project");
 		const file = nestedFixtureCopy(fx, ctx.workspace, "second-project");
+		ctx.initRepo(project);
 		let found;
 		const appeared = await pollUntil(async () => {
 			found = phaseAnswer(await ctx.check(file));
@@ -3749,11 +3766,23 @@ const GRID_PHASE_RUNNERS = {
 				ok: false,
 				detail: `the second project's finding never appeared (${found?.summary}, ${appeared.polls} calls over ${appeared.elapsedMs} ms)`,
 			};
+		const projectKey = ctx.key(project);
+		const roots = ctx.clientRoots();
+		const own = roots.filter(
+			(root) => root === projectKey || root.startsWith(projectKey + path.sep),
+		);
+		const named = (list) =>
+			list.map((root) => path.relative(ctx.key(ctx.workspace), root) || ".");
+		if (own.length === 0)
+			return {
+				ok: false,
+				detail: `the second project's finding was answered with no client rooted in it (live roots: ${named(roots).join(", ") || "none"})`,
+			};
 		fs.writeFileSync(file, fx.kit.cleanText);
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
-			detail: `finding appeared on call ${appeared.polls}; fix: ${clean.detail}`,
+			detail: `finding appeared on call ${appeared.polls} from its own client at ${named(own).join(", ")}; fix: ${clean.detail}`,
 		};
 	},
 	// #5943: a file that was never dirty must read confirmed clean, not only
@@ -3795,7 +3824,16 @@ async function runGridPhases(fx, appearsPassed, ctx) {
 		try {
 			result = await GRID_PHASE_RUNNERS[phase](fx, ctx);
 		} catch (err) {
-			result = { ok: false, detail: `phase error: ${err?.message ?? err}` };
+			// A thrown phase is a broken harness, not the cell's known defect: it
+			// reds whatever the cell's kind (review 5966 R6).
+			rows.push({
+				lang: fx.lang,
+				runner,
+				state: "fail",
+				detail: `phase error: ${err?.message ?? err}`,
+				diags: 0,
+			});
+			continue;
 		}
 		rows.push({
 			lang: fx.lang,
@@ -3818,22 +3856,31 @@ function cellVerdict(cell, ok, detail) {
 	return ok
 		? {
 				state: "fail",
-				detail: `now passes, so the knownRed cell is stale: flip it to run and close its issue (${cell.knownRed}): ${detail}`,
+				detail: `now passes, so the knownRed cell is stale: flip it to run, and close its issue only when no other cell cites it (${cell.knownRed}): ${detail}`,
 			}
 		: { state: "known-defect", detail: `${detail} (known: ${cell.knownRed})` };
 }
 
-/** The grid's one-line count over the rows a run selected (#5949). */
+/**
+ * The grid's one-line count over the rows a run selected (#5949). The
+ * denominator is every run or knownRed cell after `appears` on those rows,
+ * so the cells of a row that never reached the grid (its server unavailable,
+ * its setup failed) count as not reached rather than vanishing from both
+ * numbers (review 5966 R7).
+ */
 function formatGridCensus(fixtures, rows) {
 	const cells = { run: 0, knownRed: 0, exempt: 0 };
+	let declared = 0;
 	for (const fx of fixtures) {
 		for (const phase of LSP_PHASES) {
 			const kind = cellKind(fx.phases?.[phase]);
 			if (kind) cells[kind] += 1;
+			if (phase !== "appears" && (kind === "run" || kind === "knownRed"))
+				declared += 1;
 		}
 	}
 	const reached = rows.filter((row) => row.state !== "skip").length;
-	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / exempt ${cells.exempt}; phases reached ${reached} of ${rows.length}`;
+	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / exempt ${cells.exempt}; phases reached ${reached} of ${declared}`;
 }
 
 export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
@@ -4103,10 +4150,11 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	);
 	console.log(formatGateCensus(population, rows, langs));
 	let total = failures;
-	if (gridRows.length > 0) {
-		total += report(gridRows, "LSP phase grid (#5949)");
+	if (gridRows.length > 0) total += report(gridRows, "LSP phase grid (#5949)");
+	// Printed even when no row reached the grid, so a night of unavailable
+	// servers reads "0 of N", not nothing (review 5966 R7).
+	if (selected.some((fx) => fx.phases))
 		console.log(formatGridCensus(selected, gridRows));
-	}
 	if (witnessRows.length === 0) return total;
 	return (
 		total + report(witnessRows, "LSP created-module witness (#4320/#4346)")
@@ -4159,6 +4207,15 @@ async function gridPhaseContext(
 		deadlineMs: BORN_AFTER_START_DEADLINE_MS,
 		intervalMs: BORN_AFTER_START_POLL_MS,
 	};
+	const service =
+		getLSPService ??
+		deps?.getLSPService ??
+		(
+			await import(
+				pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "index.js"))
+					.href
+			)
+		).getLSPService;
 	return {
 		workspace,
 		absFile,
@@ -4167,16 +4224,16 @@ async function gridPhaseContext(
 		key,
 		retired,
 		poll,
-		getLSPService:
-			getLSPService ??
-			deps?.getLSPService ??
-			(
-				await import(
-					pathToFileURL(
-						path.join(repoRoot, "dist", "clients", "lsp", "index.js"),
-					).href
-				)
-			).getLSPService,
+		getLSPService: service,
+		/** Make a directory a Git checkout of its own (git is the boundary). */
+		initRepo:
+			deps?.initRepo ??
+			((dir) => gitExecFileSync(["init", "-q"], { cwd: dir, stdio: "ignore" })),
+		/** The live primary client roots, as `key` spells them. */
+		clientRoots: () =>
+			(service()?.livePrimaryClientRoots?.() ?? []).map((entry) =>
+				key(entry.root),
+			),
 		recorded: (file) =>
 			(widgetState.getFileDiagnostics(file) ?? []).filter(
 				(d) => d.disposition === undefined,
@@ -5785,7 +5842,8 @@ export async function runGridIssues(
 	}
 	const live = new Map();
 	const problems = [];
-	for (const n of gridCitedIssues(fixtures)) {
+	const cited = gridCitedIssues(fixtures);
+	for (const n of cited) {
 		let state;
 		try {
 			state = await fetchState(n);
@@ -5809,17 +5867,24 @@ export async function runGridIssues(
 					`#${n}: live ${state}, snapshot ${recorded[String(n)] ?? "absent"}; refresh with --grid-issues=refresh and fix its cells`,
 				);
 		}
+		// The cells are judged on the live state where it was read and on the
+		// snapshot where it was not: an unreadable issue is already one red
+		// above, and judging it as absent would add a misleading "absent from
+		// the issue snapshot" line for every cell citing it (review 5966 R9).
 		problems.push(
 			...gridProblems(fixtures, {
-				issues: Object.fromEntries(
-					[...live].map(([n, state]) => [String(n), state]),
-				),
+				issues: {
+					...recorded,
+					...Object.fromEntries(
+						[...live].map(([n, state]) => [String(n), state]),
+					),
+				},
 			}),
 		);
 	}
 	for (const problem of problems) console.error(`phase grid: ${problem}`);
 	console.log(
-		`LSP phase-grid issues (${mode}): ${live.size} cited, ${problems.length} problem${problems.length === 1 ? "" : "s"}`,
+		`LSP phase-grid issues (${mode}): ${cited.length} cited, ${live.size} read live, ${problems.length} problem${problems.length === 1 ? "" : "s"}`,
 	);
 	return problems.length;
 }
@@ -5852,7 +5917,9 @@ async function main() {
 		gridIssues,
 	} = parseArgs(process.argv.slice(2));
 
-	if (gridIssues) {
+	// `!== null`: an empty `--grid-issues=` must reach the mode check and be
+	// refused, not fall through to the default smoke (review 5966 R8).
+	if (gridIssues !== null) {
 		process.exit((await runGridIssues(gridIssues)) > 0 ? 1 : 0);
 	}
 

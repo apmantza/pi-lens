@@ -374,6 +374,8 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		poll: { deadlineMs?: number; intervalMs?: number } = POLL,
 		// A call whose answer is not a verdict at all (a timed-out check).
 		inconclusive: (call: number) => boolean = () => false,
+		// Every answer once the module exists, in place of the scripted verdict.
+		afterCreate?: { isError?: boolean; text: string },
 	) {
 		const workspace = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-created-witness-"),
@@ -384,10 +386,15 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 			const source = fs.readFileSync(params.path, "utf8");
 			const name = /import (\w+)/.exec(source)?.[1] ?? "";
 			calls.push(name);
-			seen(
-				name,
-				fs.existsSync(path.join(path.dirname(params.path), `${name}.py`)),
+			const moduleExists = fs.existsSync(
+				path.join(path.dirname(params.path), `${name}.py`),
 			);
+			seen(name, moduleExists);
+			if (moduleExists && afterCreate)
+				return {
+					isError: afterCreate.isError,
+					content: [{ text: afterCreate.text }],
+				};
 			const call = calls.filter((entry) => entry === name).length;
 			if (inconclusive(call))
 				return {
@@ -421,6 +428,26 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		// case never does.
 		expect(touchFile).toHaveBeenCalledOnce();
 	});
+
+	// Review 5966 R4: an error result or an empty answer is no diagnostic
+	// answer, so neither may read as the missing import having cleared. Both
+	// passed on call 1 before the witness read the result's status.
+	it.each([
+		["an error result", { isError: true, text: "LSP service not available." }],
+		["an empty answer", { text: "" }],
+	])(
+		"reds a case answered by %s after the module is created",
+		async (_label, answer) => {
+			const { rows } = await witness(
+				(call) => call === 1,
+				undefined,
+				POLL,
+				undefined,
+				answer,
+			);
+			expect(rows.map((row) => row.state)).toEqual(["fail", "fail"]);
+		},
+	);
 
 	it("reds a case whose importer still reports the created module", async () => {
 		const { rows } = await witness(() => true);
@@ -474,6 +501,9 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				getLSPService: () => makeLspServiceDouble(),
 				createdModulePoll: { deadlineMs: 30, intervalMs: 2 },
 				lookForOutOfBandChanges: vi.fn(async () => undefined),
+				// git is the process boundary; a `.git` directory is what the
+				// registry's boundary check reads.
+				initRepo: (dir: string) => fs.mkdirSync(path.join(dir, ".git")),
 				widgetState,
 			},
 		});

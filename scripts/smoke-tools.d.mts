@@ -229,6 +229,8 @@ export function runCreatedModuleWitness(
 		execute: (...args: never[]) => Promise<unknown>;
 		/** The LSP service whose `touchFile` syncs the pi-written module. */
 		getLSPService: () => unknown;
+		/** Where the importer and module are written; the default is `workspace`. */
+		dir?: string;
 		/** Poll deadline and interval; the defaults are the BORN_AFTER_START_* constants. */
 		deadlineMs?: number;
 		intervalMs?: number;
