@@ -24,6 +24,15 @@ its turn end covered 0 files).
   evicts that envelope. The envelope owner's clear keeps every partition
   (`ClearKeepsPartitions`).
 - **Crash.** A process exits with no turn end. Its edits are no longer owed.
+- **Claim.** A pi primary's turn_start claim (`claimPrimaryTurnState`) takes
+  an ended or empty envelope while the claimant may hold a partition: a
+  session resumed in a new process whose partition from the exited process is
+  still on file (#5994 r3, T-CB5yt). The claim folds that partition into the
+  envelope and removes it (`FoldOnClaim`). The owner that holds the envelope
+  works on the envelope alone: its writes, its turn end and its clear. The
+  model lets any owner claim any ended envelope, a superset of the code's
+  arms, which admit only a predecessor of the claiming process or an empty
+  envelope.
 - **Prune.** An ended owner's partition goes once its last write is past
   the 30-minute TTL; every partition write restamps it (#5994 F1). A live
   owner's partition never goes (`PruneEndedOnly`). An owner lives while its
@@ -36,6 +45,8 @@ its turn end covered 0 files).
 - `NoLostEdit`: every edit of a live owner that its turn end has not covered
   is in that owner's own worklist.
 - `NoForeignCover`: a turn end covers only its own owner's files.
+- `HolderHasNoPartition`: the owner that holds the envelope has no partition,
+  so no worklist of a holder goes unread (`Shipped.cfg` checks it).
 
 ## Configs
 
@@ -47,12 +58,15 @@ its turn end covered 0 files).
 | `AdoptOnClaim.cfg` | violated `NoForeignCover` | a claim kept an ended owner's files (the cold hook's dead pid) |
 | `ClearDropsPartitions.cfg` | violated `NoLostEdit` | the envelope owner's clear wiped another owner's pending edit |
 | `PruneByLastWrite.cfg` | violated `NoLostEdit` | #5994 r2: an owner of the pruning process judged by its last write lost its idle partition |
+| `ClaimKeepsPartition.cfg` | violated `NoLostEdit` | #5994 r3: a claim left the claimant's partition beside the envelope it took, and no turn end of the holder read it |
 
 ## Not modelled
 
 - The same-process pi handoff and the concurrent-secondary partition
   (`session-lifecycle`), including a departed primary's partition that its
-  in-process successor takes at turn_start (`claimPrimaryTurnState`).
+  in-process successor takes at turn_start, and the predecessor's envelope
+  files that successor replays (#4751). `Claim` drops those as an ended
+  owner's files.
 - The 16-partition cap: a 17th owner evicts the partition with the oldest
   last write.
 - The MCP turn-end wall (3 s). The tool answers that the wall cut the pass

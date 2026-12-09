@@ -17,10 +17,18 @@
 (*    clears it (`clearTurnState`);                                         *)
 (*  - Crash(o): o's process exits with no turn end (quit, SIGKILL, a cold  *)
 (*    hook's one-shot process);                                             *)
+(*  - Claim(o): a pi primary's turn_start claim (`claimPrimaryTurnState`)  *)
+(*    takes an ended or empty envelope while o may hold a partition (o    *)
+(*    resumed in a new process, its old partition still on file). The    *)
+(*    predecessor's own files are not modelled here: they are an ended    *)
+(*    owner's, and their replay is the session-lifecycle model's (#4751); *)
 (*  - Prune(o): an ended owner's partition goes once its last write is     *)
 (*    past the 30-minute TTL (`readTurnStateEnvelope`); a live owner's     *)
 (*    never does (#5994 F1). An owner lives while its process does,        *)
 (*    whatever its kind and however long since its last write (r3).        *)
+(*                                                                         *)
+(* The owner that holds the envelope works on the envelope alone: its      *)
+(* writes, its turn end and its clear (#5994 r4, T-CB5yt).                 *)
 (*                                                                         *)
 (* An envelope is "foreign live" to o when another owner holds it with     *)
 (* files and that owner's process is alive, and "ended" when its owner's   *)
@@ -37,11 +45,16 @@
 (*  - PruneEndedOnly: Prune takes only an ended owner's partition. FALSE   *)
 (*    is #5994 r2: an owner of the pruning process was judged by its last  *)
 (*    write, so an idle gap of a live owner aged its partition out.         *)
+(*  - FoldOnClaim: the claim folds o's own partition into the envelope it  *)
+(*    takes and removes it. FALSE is #5994 r3: the partition stayed beside *)
+(*    the envelope, and no turn end of o read it again.                     *)
 (*                                                                         *)
 (* Invariants:                                                             *)
 (*  - NoLostEdit: every edit of a live owner that its turn end has not    *)
 (*    covered is in that owner's own worklist;                             *)
-(*  - NoForeignCover: a turn end covers only its own owner's files.        *)
+(*  - NoForeignCover: a turn end covers only its own owner's files;        *)
+(*  - HolderHasNoPartition: the owner that holds the envelope has no       *)
+(*    partition, so no worklist of a holder goes unread.                   *)
 (***************************************************************************)
 EXTENDS FiniteSets
 
@@ -51,7 +64,8 @@ CONSTANTS
     Partition,            \* BOOLEAN
     EvictOnClaim,         \* BOOLEAN
     ClearKeepsPartitions, \* BOOLEAN
-    PruneEndedOnly        \* BOOLEAN
+    PruneEndedOnly,       \* BOOLEAN
+    FoldOnClaim           \* BOOLEAN
 
 VARIABLES
     env,       \* envelope owner, or None
@@ -77,11 +91,12 @@ TypeOK ==
 
 ForeignLive(o) == env \notin {o, None} /\ envFiles # {} /\ env \in alive
 Ended(o) == env \notin {o, None} /\ env \notin alive
-OnPartition(o) == o \in hasPart \/ (Partition /\ ForeignLive(o))
+\* The holder works on the envelope, whatever partition it has (#5994 r4).
+OnPartition(o) == env # o /\ (o \in hasPart \/ (Partition /\ ForeignLive(o)))
 
 Worklist(o) ==
-    IF o \in hasPart THEN part[o]
-    ELSE IF env = o THEN envFiles ELSE {}
+    IF env = o THEN envFiles
+    ELSE IF o \in hasPart THEN part[o] ELSE {}
 
 Init ==
     /\ env = None
@@ -144,6 +159,20 @@ Crash(o) ==
     /\ edited' = [edited EXCEPT ![o] = {}]
     /\ UNCHANGED <<env, envFiles, hasPart, part, covered>>
 
+\* A primary's turn_start claim of an ended or empty envelope.
+Claim(o) ==
+    /\ o \in alive
+    /\ env # o
+    /\ env \notin alive
+    /\ env' = o
+    /\ UNCHANGED <<alive, edited, covered>>
+    /\ IF FoldOnClaim
+          THEN /\ envFiles' = part[o]
+               /\ hasPart' = hasPart \ {o}
+               /\ part' = [part EXCEPT ![o] = {}]
+          ELSE /\ envFiles' = {}
+               /\ UNCHANGED <<hasPart, part>>
+
 \* FALSE: an idle live owner is as prunable as an ended one.
 Prune(o) ==
     /\ (o \notin alive \/ ~PruneEndedOnly)
@@ -154,11 +183,13 @@ Prune(o) ==
 
 Next ==
     \E o \in Owners :
-        Write(o) \/ TurnEnd(o) \/ Crash(o) \/ Prune(o)
+        Write(o) \/ TurnEnd(o) \/ Crash(o) \/ Prune(o) \/ Claim(o)
 
 Spec == Init /\ [][Next]_vars
 
 NoLostEdit == \A o \in alive : edited[o] \subseteq Worklist(o)
 
 NoForeignCover == \A o \in Owners : covered[o] \subseteq {o}
+
+HolderHasNoPartition == env = None \/ env \notin hasPart
 =============================================================================

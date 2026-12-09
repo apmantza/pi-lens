@@ -71,7 +71,10 @@
   and however long since its last write. A pi primary that leaves with its own
   partition pending marks it, and its in-process successor takes those files
   at turn_start into the worklist it holds. The owner's next write drops the
-  mark, so a resumed session keeps its partition. A turn end selects its worklist
+  mark, so a resumed session keeps its partition. A pi id that holds the
+  envelope has no other worklist: the claim that hands it the envelope folds
+  its own partition in, and its writes, its turn end and its clear all take
+  the envelope (#5994 r4). A turn end selects its worklist
   from one read of the file. A cold `pi-lens-analyze` process registers
   nothing.
 - The project's session-start guidance record (`session-start-guidance`) is

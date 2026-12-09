@@ -3032,6 +3032,11 @@
 					"value": "TRUE",
 					"test": "tests/clients/turn-state-foreign-owner.test.ts",
 					"title": "keeps a live same-process pi owner's partition through an idle gap"
+				},
+				"FoldOnClaim": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "folds a resumed session's partition into the envelope it claims"
 				}
 			},
 			"notCodeChoice": [
