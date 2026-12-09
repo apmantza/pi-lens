@@ -124,12 +124,22 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		// written, and the shard read as failed although its report existed).
 		// `set +e` must come before the pipeline, in the shard step and in the
 		// comparison.
-		expect(run.indexOf("set +e")).toBeGreaterThan(-1);
-		expect(run.indexOf("set +e")).toBeLessThan(run.indexOf("vitest run"));
-		const compareRun = runOf(job("windows-compare"), "compare");
-		expect(compareRun.indexOf("set +e")).toBeGreaterThan(-1);
-		expect(compareRun.indexOf("set +e")).toBeLessThan(
-			compareRun.indexOf("nightly-known-red.mjs"),
+		// The step's own comment names `set +e`, so read the commands only (a
+		// comment quoting the needle must not satisfy the pin).
+		const commands = (script: string) =>
+			script
+				.split("\n")
+				.filter((line) => !/^\s*#/.test(line))
+				.join("\n");
+		const shardCommands = commands(run);
+		expect(shardCommands).toMatch(/^\s*set \+e\s*$/m);
+		expect(shardCommands.search(/^\s*set \+e\s*$/m)).toBeLessThan(
+			shardCommands.indexOf("vitest run"),
+		);
+		const compareCommands = commands(runOf(job("windows-compare"), "compare"));
+		expect(compareCommands).toMatch(/^\s*set \+e\s*$/m);
+		expect(compareCommands.search(/^\s*set \+e\s*$/m)).toBeLessThan(
+			compareCommands.indexOf("nightly-known-red.mjs"),
 		);
 		expect(run).toContain('status="${PIPESTATUS[0]}"');
 		expect(run).toContain('echo "$status" > "$out/vitest-exit-code.txt"');
