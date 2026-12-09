@@ -7215,6 +7215,23 @@ describe("smoke gap enforcement (#5953)", () => {
 		expect(reads).toEqual([]);
 	});
 
+	// Round-1 mutation spot check (#2583): an unread read materialises as a
+	// null state — the transport's own contract, not the map injection.
+	it("materialises an unreadable read as a null state", async () => {
+		const shapeless = await resolveSmokeGapIssueStates(
+			smokeDetection("#5949"),
+			async () => ({}),
+		);
+		expect(shapeless.get(5949)).toBe(null);
+		const thrown = await resolveSmokeGapIssueStates(
+			smokeDetection("#5949"),
+			async () => {
+				throw new Error("gh failed");
+			},
+		);
+		expect(thrown.get(5949)).toBe(null);
+	});
+
 	// review-5963 CR4: one repeated number is one read, not one per
 	// occurrence — the states map keys by number anyway.
 	it("reads one repeated Gap issue once", async () => {
