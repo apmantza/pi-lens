@@ -791,6 +791,9 @@ export const wallClockBudgetInclude = [
 	"tests/clients/opaque-any-tool-4732.test.ts",
 	// #4534: the read-guard-off recovery witness drives the real LSP service
 	// on the shared fake-server child to observe the recovered bytes arrive.
+	// #5973: a real `git ls-files --stage` over a conflicted repo is the subject
+	// (flake-shape admission).
+	"tests/clients/opaque-mutation-index-key.test.ts",
 	"tests/clients/opaque-mutation-scan.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk

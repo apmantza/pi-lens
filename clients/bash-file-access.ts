@@ -21,6 +21,7 @@ import {
 	isWindowsPath,
 	normalizeHostToolPath,
 	isUnderDir,
+	shellDriveToNativePath,
 } from "./path-utils.js";
 import { classifyMutatingTool } from "./mutating-tool.js";
 import { resolveToolCallCorrelationId } from "./tool-event.js";
@@ -1129,9 +1130,22 @@ function operandPath(token: ShellOperand, cwd: string): string | null {
 			: cleaned.startsWith("\\~")
 				? cleaned.slice(1)
 				: cleaned;
-	// An already-absolute operand keeps the spelling the command carried: a
-	// re-resolve rewrites it (`C:/x/large.ts` -> `C:\x\large.ts` on win32) and
-	// the read guard records that spelling (#4019, #4577 R4).
+	return absoluteOperand(operand, cwd);
+}
+
+/**
+ * The absolute path a shell word names. On win32 a Git Bash or Cygwin drive
+ * spelling (`/c/repo/a.ts`) is the native drive path before it is keyed: Node
+ * would open `/c/repo/a.ts` as `C:\c\repo\a.ts`, and the host tools key the
+ * file `c:/repo/a.ts` (#5972). Any other already-absolute operand keeps the
+ * spelling the command carried: a re-resolve rewrites it (`C:/x/large.ts` ->
+ * `C:\x\large.ts` on win32) and the read guard records that spelling (#4019,
+ * #4577 R4). The one resolver of `operandPath` and `cdOperandPath`, so a `cd`
+ * target and the operands after it read the same dialect.
+ */
+function absoluteOperand(operand: string, cwd: string): string {
+	const native = shellDriveToNativePath(operand);
+	if (native !== undefined) return native;
 	return path.isAbsolute(operand) ? operand : path.resolve(cwd, operand);
 }
 
@@ -2155,8 +2169,7 @@ function cdOperandPath(
 	}
 	const tilde = word.tildeExpands;
 	if (tilde && value !== "~" && !value.startsWith("~/")) return undefined;
-	const operand = tilde ? normalizeHostToolPath(value) : value;
-	return path.isAbsolute(operand) ? operand : path.resolve(cwd, operand);
+	return absoluteOperand(tilde ? normalizeHostToolPath(value) : value, cwd);
 }
 
 /** What one bash command names: the files it writes, and the `cd` targets. */
