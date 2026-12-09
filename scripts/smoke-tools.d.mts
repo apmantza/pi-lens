@@ -57,6 +57,8 @@ export interface LspFixture {
 	auxiliarySourceMatch?: string;
 	gitInit?: boolean;
 	clean?: boolean;
+	/** #5949: one cell per phase of the LSP phase grid. */
+	phases?: Record<string, unknown>;
 	/** Require a primary finding from the real lsp_diagnostics handler. */
 	lspGate?: boolean;
 	/** The source text the gated fixture must contain (its seeded error). */
@@ -273,6 +275,16 @@ export function runLspGate(options?: {
 	verbose?: boolean;
 	deps?: unknown;
 }): Promise<number>;
+/** #5949: the phase grid's issue snapshot against live state (refresh | check). */
+export function runGridIssues(
+	mode: string,
+	options?: {
+		fixtures?: unknown[];
+		fetchState?: (issue: number) => string;
+		snapshot?: { issues: Record<string, string> };
+		write?: (states: Map<number, "OPEN" | "CLOSED">) => void;
+	},
+): number;
 /** Run the nightly live cascade layer (#1712), optionally with test seams. */
 export function runLspCascade(options?: {
 	langs?: string[];
