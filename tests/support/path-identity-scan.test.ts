@@ -415,6 +415,36 @@ const CLEAN_ROWS: ReadonlyArray<[string, string]> = [
 		"known miss: a pathname decoded through a binding",
 		"const raw = u.pathname.slice(1);\nconst name = decodeURIComponent(raw);",
 	],
+	[
+		"known miss: an imported alias of FileUri, then a cast to the alias",
+		'import type { FileUri as F } from "../path-utils.js";\nconst u = raw as F;',
+	],
+	["known miss: a cast to never", "const u = raw as never;"],
+	[
+		"known miss: an inferred generic forge, the brand named in an annotation",
+		"declare function forge<T>(raw: string): T;\nconst u: FileUri = forge(raw);",
+	],
+	[
+		"known miss: a cast to the builder's return type",
+		"const u = raw as ReturnType<typeof pathToUri>;",
+	],
+	[
+		"known miss: a cast to typeof a FileUri value",
+		"const u = raw as typeof aFileUri;",
+	],
+	[
+		"known miss: an aliased decoder over a pathname",
+		"const d = decodeURIComponent;\nconst p = d(new URL(u).pathname);",
+	],
+	[
+		"known miss: unescape of a pathname",
+		"const p = unescape(new URL(u).pathname);",
+	],
+	[
+		"known miss: a destructured pathname decoded by name",
+		"const { pathname } = new URL(u);\nconst p = decodeURIComponent(pathname);",
+	],
+	["known miss: an undecoded pathname read", "const p = new URL(u).pathname;"],
 	["a comment naming the scheme", "// file:///x\nx();"],
 	["a review-graph node id is not a URI", "const id = `file:${normalized}`;"],
 	["a protocol check on a parsed URL", 'if (u.protocol !== "file:") return;'],

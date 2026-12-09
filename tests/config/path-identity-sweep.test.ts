@@ -74,6 +74,26 @@
  *   The same holds for a cast in another module to an exported carrier alias
  *   (`raw as TsserverFileRequestArgs`; live population 0 by grep on
  *   2026-12-09). The carrier's own declaration is a pinned site.
+ * - a brand forged through a name the needle does not read: an imported
+ *   alias of `FileUri` (`import type { FileUri as F }`, then `raw as F`),
+ *   `raw as never`, an inferred generic (`declare function forge<T>(raw:
+ *   string): T`, then `const u: FileUri = forge(raw)`), `raw as
+ *   ReturnType<typeof pathToUri>`, or `raw as typeof aFileUri`. `tsc` accepts
+ *   all five, and the sweep names only `FileUri` and `fileUriBrand`, so none is
+ *   a site. Live population 0 by grep on 2026-12-09: 10 `as never` casts in
+ *   `clients/lsp/client.ts` and `clients/dispatch/runners/ast-grep-napi.ts`
+ *   cast a method, params or a runner value, not a `FileUri`; 2 mentions of
+ *   `FileUri` outside the seam (an import and a parameter type).
+ * - a decoder the decoder arm does not read: an aliased decoder (`const d =
+ *   decodeURIComponent; d(new URL(u).pathname)`), `unescape(u.pathname)`, or a
+ *   `pathname` destructured and passed by name (`const { pathname } =
+ *   new URL(u); decodeURIComponent(pathname)`). Live population 0 by grep on
+ *   2026-12-09 for each.
+ * - an undecoded `pathname` read (`const p = new URL(u).pathname`): the arm
+ *   reads a decode call only, so a raw pathname with no decoder is no site.
+ *   Live population 5, `clients/lsp/index.ts` `destinationUriPreservingSpelling`,
+ *   whose reads only build the returned URI text (the sixth read in that
+ *   function is the decoded one above).
  *
  * #5970 adds the `raw-file-uri` needle: a file URI is built by `pathToUri`
  * and read by `uriToPath`, `uriToDiskPath` or `decodeFileUri`, so a

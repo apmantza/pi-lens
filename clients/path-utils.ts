@@ -802,17 +802,20 @@ declare const fileUriBrand: unique symbol;
  * refuses a raw `string` at compile time on every lane. The brand is a
  * module-private `unique symbol`, so no other module can spell it.
  *
- * Outside this module, the path-identity sweep
- * (`tests/config/path-identity-sweep.test.ts`) refuses any mention of
- * `FileUri` or its brand inside an assertion (`as`, `<T>`, also nested, as
- * in `as { file: FileUri }`, `as pu.FileUri` or `as import(...).FileUri`), in
- * a call's or constructor's type argument (`forge<FileUri>(raw)`), and in a
- * type alias or interface, since a cast to that carrier would forge the
- * brand. Each carrier sits on a pinned row.
- *
- * Neither tsc nor the sweep sees two flows. An `any` value, including a
- * `JSON.parse` result, fits the field. A cast in another module to an
- * exported carrier also passes; the carrier's row names that miss.
+ * The path-identity sweep (`tests/config/path-identity-sweep.test.ts`) is a
+ * syntactic screen, not a type check. It refuses any mention of `FileUri` or
+ * its brand inside an assertion (`as`, `<T>`, also nested, as in
+ * `as { file: FileUri }`, `as pu.FileUri` or `as import(...).FileUri`), in a
+ * call's or constructor's type argument (`forge<FileUri>(raw)`), and in a type
+ * alias or interface, since a cast to that carrier would forge the brand. Each
+ * carrier sits on a pinned row. Forges that use other names are known misses,
+ * listed in the sweep's KNOWN MISSED SHAPES: an imported alias of the brand
+ * (`import type { FileUri as F }`, then `raw as F`), `raw as never`, an
+ * inferred generic whose return type becomes `FileUri` (`const u: FileUri =
+ * forge(raw)`), `raw as ReturnType<typeof pathToUri>`, and `raw as
+ * typeof aFileUri`. An `any` value placed in the field is a known miss too
+ * (a `JSON.parse` result fits it), and so is a cast in another module to an
+ * exported carrier; that carrier's own row names it.
  */
 export type FileUri = string & { readonly [fileUriBrand]: true };
 
