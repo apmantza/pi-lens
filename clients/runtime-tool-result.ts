@@ -224,21 +224,34 @@ const DISPATCH_MAX_PATHS = 32;
  * A path past the bound is not dropped: the caller still records it (change
  * log, receipt, cascade write) and only skips its analysis, so it stays
  * unconfirmed rather than clean. The drop is ONE counted record per call,
- * never one per path.
+ * never one per path, and `notice` is the one line the caller appends to the
+ * result so the agent reads the bound (defect shape 10: a count in the latency
+ * log alone is not disclosure).
  */
 function capDispatchPaths<T>(
 	paths: readonly T[],
 	toolName: string,
-): { dispatch: readonly T[]; capped: readonly T[] } {
+): {
+	dispatch: readonly T[];
+	capped: readonly T[];
+	notice: { type: string; text: string } | undefined;
+} {
 	if (paths.length <= DISPATCH_MAX_PATHS)
-		return { dispatch: paths, capped: [] };
+		return { dispatch: paths, capped: [], notice: undefined };
 	const capped = paths.slice(DISPATCH_MAX_PATHS);
 	incrementDegradationCount({
 		kind: "observed-mutation-dispatch-cap",
 		subject: toolName,
 		reason: `tool_result dispatch capped at ${DISPATCH_MAX_PATHS}; ${capped.length} path(s) not dispatched`,
 	});
-	return { dispatch: paths.slice(0, DISPATCH_MAX_PATHS), capped };
+	return {
+		dispatch: paths.slice(0, DISPATCH_MAX_PATHS),
+		capped,
+		notice: {
+			type: "text",
+			text: `⚠ pi-lens analysed ${DISPATCH_MAX_PATHS} of ${paths.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${capped.length} not analysed: recorded as changed, unconfirmed, not clean`,
+		},
+	};
 }
 
 /**
@@ -3442,8 +3455,10 @@ export async function handleToolResult(
 		// NAMED come first in `written`, so a cap never drops them for a
 		// recovered neighbour. A capped path is still re-entered below, to be
 		// recorded; only its analysis is skipped.
-		const { dispatch: dispatchedWrites, capped: cappedWrites } =
-			capDispatchPaths(written, event.toolName);
+		const { capped: cappedWrites, notice: cappedNotice } = capDispatchPaths(
+			written,
+			event.toolName,
+		);
 		const cappedWriteSet = new Set(cappedWrites);
 		// #2050: one bounded record when a single command's written population
 		// spans more than one checkout. Without it the recovered/primary rows read
@@ -3754,11 +3769,7 @@ export async function handleToolResult(
 		// #6009: one line for the whole call, never one per capped path. The
 		// count is the paths left unconfirmed: recorded as changed, so the
 		// commit gate sees the write, but no analyzer read them.
-		if (cappedWrites.length > 0)
-			syntheticWriteContent.push({
-				type: "text",
-				text: `⚠ pi-lens analysed ${dispatchedWrites.length} of ${written.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${cappedWrites.length} not analysed: recorded as changed, unconfirmed, not clean`,
-			});
+		if (cappedNotice) syntheticWriteContent.push(cappedNotice);
 		if (event.isError !== true && !getFlag("no-read-guard")) {
 			const truncation = (
 				event.details as {
@@ -4309,16 +4320,19 @@ export async function handleToolResult(
 			}
 			// Analyse the files the observation actually RECORDED, not merely the
 			// path the tool named. A directory is never a pipeline target.
-			const { dispatch: observedDispatchPaths } = capDispatchPaths(
-				observedChangedPaths.filter((candidate) => {
-					try {
-						return !nodeFs.statSync(candidate).isDirectory();
-					} catch {
-						return false;
-					}
-				}),
-				event.toolName,
-			);
+			const { dispatch: observedDispatchPaths, notice: observedCapNotice } =
+				capDispatchPaths(
+					observedChangedPaths.filter((candidate) => {
+						try {
+							return !nodeFs.statSync(candidate).isDirectory();
+						} catch {
+							return false;
+						}
+					}),
+					event.toolName,
+				);
+			// #6009: the agent reads the bound, as on the bash route.
+			if (observedCapNotice) syntheticWriteContent.push(observedCapNotice);
 			// #4737 r3 F1, r4: each recorded file's own receipt and exports, before
 			// the client wait below can return. The receipt is the write->edit
 			// turn transition (it releases a file an earlier write's autofix

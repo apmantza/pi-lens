@@ -1584,7 +1584,7 @@
 			}
 		},
 		"finding": {
-			"`⚠ pi-lens analysed ${dispatchedWrites.length} of ${written.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${cappedWrites.length} not analysed: recorded as changed, unconfirmed, not clean`": 1,
+			"`⚠ pi-lens analysed ${DISPATCH_MAX_PATHS} of ${paths.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${capped.length} not analysed: recorded as changed, unconfirmed, not clean`": 1,
 			"\"resync-failed\"": 1,
 			"\"failed\"": 8,
 			"\"disk-change-recovered-drift-failed\"": 1,

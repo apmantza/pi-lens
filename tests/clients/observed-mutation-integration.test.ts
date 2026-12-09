@@ -2523,9 +2523,21 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 			);
 			for (const filePath of files)
 				fs.writeFileSync(filePath, `${SOURCE}const d = 4;\n`);
-			await handleToolResult(toolResultDeps({ event, runtime, cacheManager }));
+			const result = await handleToolResult(
+				toolResultDeps({ event, runtime, cacheManager }),
+			);
 
 			expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(32);
+			// #6009 (defect shape 10): the agent reads the bound, not only the ledger.
+			expect(
+				(result?.content ?? [])
+					.slice(1)
+					.map((block) => (block as { text?: string }).text),
+			).toEqual([
+				expect.stringMatching(
+					/analysed 32 of 33 changed paths.*\b1 not analysed/,
+				),
+			]);
 			const cap = getDegradationSummary().find(
 				(group) => group.kind === "observed-mutation-dispatch-cap",
 			);
