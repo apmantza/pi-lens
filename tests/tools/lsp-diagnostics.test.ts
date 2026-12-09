@@ -46,6 +46,8 @@ vi.mock("../../clients/widget-state.js", () => ({
 }));
 
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { type LSPServerInfo } from "../../clients/lsp/server.js";
 import {
 	type DiskChange,
 	subscribeDiskChange,
@@ -3035,6 +3037,147 @@ describe("lsp_diagnostics severity validation (#5138 D9)", () => {
 			expect(text).toContain('Unknown severity "Warning"');
 			expect(text).toContain("error, warning, information, hint, all");
 		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+});
+
+describe("lsp_diagnostics auxiliary-only unconfirmed reason (#5943)", () => {
+	beforeEach(resetServiceDouble);
+
+	it("batch mode names the unconfirmed auxiliary server instead of blaming a silent primary", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-reason-"),
+		);
+		const file = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(file, "export const ok = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: false,
+			confirmation: "partial",
+			unconfirmedServerIds: ["ast-grep"],
+			diagnosticsUnsupportedServerIds: [],
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-only-batch",
+				{ paths: [file], severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			// Verdict stays unconfirmed/inconclusive (no retirement change).
+			expect(result.details?.outcomeCounts?.inconclusive).toBe(1);
+			expect(result.details?.outcomeCounts?.clean).toBe(0);
+			// Reason names the auxiliary server, not a silent primary.
+			expect(text).toContain("ast-grep");
+			expect(text).toContain("primary confirmed clean");
+			expect(text).not.toContain("from a server that cannot confirm clean");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("directory mode names the unconfirmed auxiliary server instead of blaming a silent primary", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-dir-"),
+		);
+		const file = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(file, "export const ok = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: false,
+			confirmation: "partial",
+			unconfirmedServerIds: ["typos"],
+			diagnosticsUnsupportedServerIds: [],
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-only-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("typos");
+			expect(text).toContain("primary confirmed clean");
+			expect(text).not.toContain("from a server that cannot confirm clean");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// #5943 CR2 (CodeRabbit PRRT_kwDORt8rec7BnsjL): a batch can mix the two
+	// unconfirmed reasons — one file whose primary's root fell back and one
+	// whose primary confirmed clean but an auxiliary did not. The clause must
+	// name BOTH, not let whichever branch runs first swallow the other.
+	it("mixed batch names both the unconfirmed auxiliary server and the root-fallback file", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-mixed-"),
+		);
+		const auxFile = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(auxFile, "export const ok = 1;\n");
+		const fallbackFile = path.join(tmpDir, "orphan.rs");
+		fs.writeFileSync(fallbackFile, "let x = 1\n");
+		// A server that needs a project and finds no marker: `root` answers
+		// undefined, so `resolveLspServerCwd` records the root fallback
+		// (`requiresProjectRoot` is what demotes the file, #3750).
+		const fallbackServer = {
+			id: "rust",
+			name: "rust-analyzer",
+			role: "language",
+			requiresProjectRoot: true,
+			extensions: [".rs"],
+			root: async () => undefined,
+			rootMarkers: ["Cargo.toml"],
+		} as unknown as LSPServerInfo;
+		const typescriptServer = {
+			id: "typescript",
+			name: "TypeScript Language Server",
+			role: "language",
+			extensions: [".ts", ".tsx"],
+			root: async () => undefined,
+			rootMarkers: ["tsconfig.json", "package.json"],
+		} as unknown as LSPServerInfo;
+		_setServersForFileForTests((filePath: string) =>
+			filePath.endsWith(".rs") ? [fallbackServer] : [typescriptServer],
+		);
+		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
+			if (filePath === auxFile) {
+				return {
+					diags: [],
+					inconclusive: false,
+					confirmation: "partial",
+					unconfirmedServerIds: ["ast-grep"],
+					diagnosticsUnsupportedServerIds: [],
+				};
+			}
+			return {
+				diags: [],
+				inconclusive: false,
+				confirmation: "confirmed",
+				unconfirmedServerIds: [],
+				diagnosticsUnsupportedServerIds: [],
+			};
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-mixed-batch",
+				{ paths: [auxFile, fallbackFile], severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(result.details?.outcomeCounts?.inconclusive).toBe(2);
+			// Both reasons named: the auxiliary server and the root-fallback
+			// clause (#3750's wording is per server, not per file).
+			expect(text).toContain("auxiliary server ast-grep");
+			expect(text).toContain("no project root found");
+		} finally {
+			_setServersForFileForTests(undefined);
 			removeTempDirSync(tmpDir);
 		}
 	});
