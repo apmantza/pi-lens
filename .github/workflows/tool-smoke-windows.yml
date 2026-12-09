@@ -72,6 +72,9 @@ jobs:
         run: |
           echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
           echo "PILENS_DATA_DIR=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
+          # PROBE-5944 (reverted): is the 8.3 RUNNER~1 temp path the cause?
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
