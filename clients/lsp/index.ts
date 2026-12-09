@@ -51,7 +51,12 @@ import {
 import { shouldPreferPullOnlyDiagnostics } from "../lsp-budget.js";
 import { sampleProcessTreeCpuPercent } from "../resource-sampler.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
-import { bounded, untilAborted, withDeadline } from "../deadline-utils.js";
+import {
+	bounded,
+	combineAbortSignals,
+	untilAborted,
+	withDeadline,
+} from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
@@ -1321,7 +1326,11 @@ export class LSPService {
 	 */
 	private readonly firstContactWaits = new Map<
 		string,
-		Promise<"answered" | "silent" | "errored" | "unmeasured">
+		{
+			result: Promise<"answered" | "silent" | "errored" | "unmeasured">;
+			controller: AbortController;
+			readers: number;
+		}
 	>();
 	/** Session-scoped adaptive demotion for budget-hitting auxiliaries. */
 	private readonly auxWaitPressureStreak = new Map<string, number>();
@@ -5783,8 +5792,7 @@ export class LSPService {
 						auxRaceCancels?.get(entryIndex)?.signal;
 					// #5911: the caller's abort as this touch captured it at entry,
 					// handed to the wait so a hook that cleared the ambient slot before
-					// the arm cannot leave it on its full deadline. Passed only when
-					// set: without one, the historical call shape stays.
+					// the arm cannot leave it on its full deadline.
 					const waitCancelOptions = (waitCancelSignal || touchAbortSignal) && {
 						...(waitCancelSignal && { cancelSignal: waitCancelSignal }),
 						...(touchAbortSignal && { abortSignal: touchAbortSignal }),
@@ -5808,36 +5816,47 @@ export class LSPService {
 					// once above, next to the sync-confirm gate that reads the same fact.
 					// #743: per-server — a server we DID push to still gets the
 					// version-baseline wait even when a sibling was debounced away.
-					const waitForDiagnostics = (): ReturnType<
-						typeof entry.client.waitForDiagnostics
-					> =>
-						(!notifySkippedServerIds.has(entry.info.id) &&
-						Number.isFinite(baseline)
-							? entry.client.waitForDiagnostics(filePath, serverTimeout, {
-									minVersion: baseline,
-									...(pullOnly && { pullOnly: true }),
-									...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-									...waitCancelOptions,
-								})
-							: pullOnly
-								? entry.client.waitForDiagnostics(filePath, serverTimeout, {
-										pullOnly: true,
+					const waitForDiagnostics = (
+						cancelOptions = waitCancelOptions,
+						timeoutMs = serverTimeout,
+					): ReturnType<typeof entry.client.waitForDiagnostics> => {
+						// #5940 F12/F13: every wait names the touch's own abort,
+						// undefined included, so the client never falls back to the
+						// ambient slot another hook may have set since entry. A probe's
+						// own `abortSignal` in `cancelOptions` still wins.
+						const signalOptions = {
+							abortSignal: touchAbortSignal,
+							...cancelOptions,
+						};
+						return (
+							!notifySkippedServerIds.has(entry.info.id) &&
+							Number.isFinite(baseline)
+								? entry.client.waitForDiagnostics(filePath, timeoutMs, {
+										minVersion: baseline,
+										...(pullOnly && { pullOnly: true }),
 										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-										...waitCancelOptions,
+										...signalOptions,
 									})
-								: isWarmupTouch
-									? entry.client.waitForDiagnostics(filePath, serverTimeout, {
-											pullSettleSource: "pull-warmup",
-											...waitCancelOptions,
+								: pullOnly
+									? entry.client.waitForDiagnostics(filePath, timeoutMs, {
+											pullOnly: true,
+											...(isWarmupTouch && {
+												pullSettleSource: "pull-warmup",
+											}),
+											...signalOptions,
 										})
-									: waitCancelOptions
-										? entry.client.waitForDiagnostics(
+									: isWarmupTouch
+										? entry.client.waitForDiagnostics(filePath, timeoutMs, {
+												pullSettleSource: "pull-warmup",
+												...signalOptions,
+											})
+										: // #5940 F13: a debounced push-only touch lands here
+											// too, so it names the touch's abort like every branch.
+											entry.client.waitForDiagnostics(
 												filePath,
-												serverTimeout,
-												waitCancelOptions,
+												timeoutMs,
+												signalOptions,
 											)
-										: // No signal: the historical two-argument call shape.
-											entry.client.waitForDiagnostics(filePath, serverTimeout)
 						).then((outcome) => {
 							// #5895 r9: fail closed. Only an answer and a race loser's
 							// "cancelled" (another answer won) skip the mark; a void from a
@@ -5857,6 +5876,11 @@ export class LSPService {
 							}
 							if (outcome === "aborted") {
 								abortedWaitServerIds.add(entry.info.id);
+							}
+							if (
+								entry.client.readinessBlock?.()?.reason === "server-load-failed"
+							) {
+								unlapsedWaitServerIds.add(entry.info.id);
 							}
 							if (outcome === "client-died") {
 								unlapsedWaitServerIds.add(entry.info.id);
@@ -5881,6 +5905,7 @@ export class LSPService {
 							}
 							return outcome;
 						});
+					};
 					const firstContact =
 						entry.info.custom === true &&
 						!this.state.diagnosticsPublished.has(entry.info.id) &&
@@ -5890,72 +5915,164 @@ export class LSPService {
 
 					let shared = this.firstContactWaits.get(entry.info.id);
 					if (!shared) {
-						// #5895 r10 (CodeRabbit AKf0K): fail closed. Only an answer or a
-						// lapse measured the server's first-contact silence (a void from
-						// a client that reports no outcome keeps the evidence read). Any
-						// other end measured nothing: read as "completed", a death before
-						// the first publish latched the server unsupported, which took it
-						// out of the verdict and let an empty merge erase its findings.
-						const probe = waitForDiagnostics().then(
-							(outcome) =>
-								outcome === undefined ||
-								outcome === "answered" ||
-								outcome === "deadline-expired"
-									? ("completed" as const)
-									: ("unmeasured" as const),
-							() => "errored" as const,
-						);
-						// The shutdown race sits INSIDE the deadline, so a shutdown
-						// settles the deadline and clears its serverTimeout timer.
-						const completed = withDeadline(
-							untilAborted(
-								probe,
-								this.shutdownController.signal,
-								"shutdown" as const,
-							),
-							{ ms: serverTimeout, onTimeout: "undefined" },
-						);
-						shared = completed
-							.then((outcome) => {
-								if (outcome === "errored" || outcome === "shutdown") {
+						const controller = new AbortController();
+						// Both inputs are present: combineAbortSignals returns a signal.
+						const probeSignal = combineAbortSignals(
+							controller.signal,
+							this.shutdownController.signal,
+						) as AbortSignal;
+						const probe = {
+							controller,
+							readers: 0,
+							// The shared wait never reads its creator's Escape or hook race.
+							result: withDeadline(
+								untilAborted(
+									waitForDiagnostics({
+										abortSignal: probeSignal,
+									}),
+									probeSignal,
+									"aborted" as const,
+								),
+								{ ms: serverTimeout, onTimeout: "undefined" },
+							)
+								.then((outcome) => {
+									logLatency({
+										type: "phase",
+										phase: "lsp_first_contact_probe_end",
+										filePath: normalizedPath,
+										durationMs: 0,
+										metadata: {
+											serverId: entry.info.id,
+											outcome:
+												outcome ??
+												(answeredForThisTouch(entry)
+													? "answered"
+													: "deadline-expired"),
+										},
+									});
+									if (
+										outcome !== undefined &&
+										outcome !== "answered" &&
+										outcome !== "deadline-expired"
+									)
+										return "unmeasured" as const;
+									if (answeredForThisTouch(entry)) return "answered" as const;
+									// #5940 (F16): a failed workspace load measured nothing about
+									// publishing, so it latches nothing.
+									if (
+										entry.client.readinessBlock?.()?.reason ===
+										"server-load-failed"
+									)
+										return "unmeasured" as const;
+									// #5940 (F10): a replacement process re-armed first contact
+									// while this probe ran. Its silence measured the process it
+									// replaced, so it latches nothing for the new one.
+									if (this.firstContactWaits.get(entry.info.id) !== probe)
+										return "unmeasured" as const;
+									// #5940 (F18): a declined latch means the server publishes
+									// (another file's publication), so the probe answers for the
+									// server and each reader runs its own per-file check.
+									return this.latchDiagnosticsUnsupported(entry.info.id)
+										? ("silent" as const)
+										: ("answered" as const);
+								})
+								.catch(() => {
+									logLatency({
+										type: "phase",
+										phase: "lsp_first_contact_probe_end",
+										filePath: normalizedPath,
+										durationMs: 0,
+										metadata: { serverId: entry.info.id, outcome: "errored" },
+									});
 									return "errored" as const;
-								}
-								if (outcome === "unmeasured") return outcome;
-								if (answeredForThisTouch(entry)) return "answered" as const;
-								this.latchDiagnosticsUnsupported(entry.info.id);
-								return "silent" as const;
-							})
-							.catch(() => "errored" as const)
-							.finally(() => {
-								if (this.firstContactWaits.get(entry.info.id) === shared) {
-									this.firstContactWaits.delete(entry.info.id);
-								}
-							});
-						this.firstContactWaits.set(entry.info.id, shared);
+								})
+								.finally(() => {
+									if (this.firstContactWaits.get(entry.info.id) === probe)
+										this.firstContactWaits.delete(entry.info.id);
+								}),
+						};
+						shared = probe;
+						this.firstContactWaits.set(entry.info.id, probe);
 					}
+					shared.readers++;
+					const reader = shared;
+					const callerDone = new AbortController();
+					const readStartedAt = Date.now();
+					const reading = untilAborted(
+						reader.result,
+						combineAbortSignals(
+							touchAbortSignal,
+							waitCancelSignal,
+							callerDone.signal,
+						),
+						"unmeasured" as const,
+					).then((outcome) =>
+						// #5940 (F6): the probe answers whether the server publishes at
+						// all, never whether this file is clean. A sharer whose own file
+						// has no publication yet waits for it on its own wait, for the
+						// rest of its budget, and the per-file evidence decides.
+						outcome === "answered" && !answeredForThisTouch(entry)
+							? waitForDiagnostics(
+									{
+										...waitCancelOptions,
+										// Both inputs are present: a signal comes back.
+										cancelSignal: combineAbortSignals(
+											waitCancelSignal,
+											callerDone.signal,
+										) as AbortSignal,
+									},
+									Math.max(
+										0,
+										(serverTimeout ?? 0) - (Date.now() - readStartedAt),
+									),
+								).then(
+									() => outcome,
+									() => {
+										// none: read as errored, the touch names this server
+										// unanswered and stays inconclusive, with no timeout row.
+										return "errored" as const;
+									},
+								)
+							: outcome,
+					);
 					const callerWait =
 						hookDeadlineAt === undefined
-							? shared
-							: withDeadline(shared, {
+							? reading
+							: withDeadline(reading, {
 									ms: Math.max(0, hookDeadlineAt - Date.now()),
 									onTimeout: "undefined",
 								});
-					return callerWait.then((outcome) => {
-						if (outcome === undefined) {
-							firstContactCutOffServerIds.add(entry.info.id);
-						} else if (outcome === "errored") {
-							firstContactErroredServerIds.add(entry.info.id);
-						} else if (outcome === "unmeasured") {
-							firstContactUnmeasuredServerIds.add(entry.info.id);
-							// Every touch sharing the probe reads it as the touch that
-							// started it does: unanswered, and no timeout to record.
-							if (!isAuxiliary(entry.info)) {
-								expiredWaitServerIds.add(entry.info.id);
+					return callerWait
+						.then((outcome) => {
+							if (outcome === undefined) {
+								firstContactCutOffServerIds.add(entry.info.id);
+								if (!isAuxiliary(entry.info)) {
+									expiredWaitServerIds.add(entry.info.id);
+									unlapsedWaitServerIds.add(entry.info.id);
+								}
+							} else if (outcome === "errored") {
+								firstContactErroredServerIds.add(entry.info.id);
+								// #5940 (F9): an error is no lapse: no timeout record.
 								unlapsedWaitServerIds.add(entry.info.id);
+							} else if (outcome === "unmeasured") {
+								firstContactUnmeasuredServerIds.add(entry.info.id);
+								// Every touch sharing the probe reads it as the touch that
+								// started it does: unanswered, and no timeout to record.
+								if (!isAuxiliary(entry.info)) {
+									expiredWaitServerIds.add(entry.info.id);
+									unlapsedWaitServerIds.add(entry.info.id);
+								}
 							}
-						}
-						return undefined;
-					});
+							return undefined;
+						})
+						.finally(() => {
+							callerDone.abort();
+							if (--reader.readers === 0) {
+								if (this.firstContactWaits.get(entry.info.id) === reader)
+									this.firstContactWaits.delete(entry.info.id);
+								reader.controller.abort();
+							}
+						});
 				});
 
 				// The push wait — same per-server budget composition as before #707;
@@ -6510,7 +6627,6 @@ export class LSPService {
 					// then are the timeout records below true.
 					const lapsed =
 						waitedMs + 20 >= timeoutMs ||
-						firstContactErroredServerIds.size > 0 ||
 						[...expiredWaitServerIds].some(
 							(serverId) => !unlapsedWaitServerIds.has(serverId),
 						);

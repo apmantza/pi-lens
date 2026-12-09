@@ -798,9 +798,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// (:7890) now returns its own failed flag; no handler added or removed.
 	// 41, re-pinned (#5306 r4): the #832 warm-up's capability catch moved into
 	// touchFile's `isSilentOnCleanServer` closure and now declares `none:`.
+	// #5911 folds the probe's separate rejection arm into its existing catch.
+	// R2 records rejected probe ends; its catch leaves the silent population.
 	"clients/lsp/index.ts": {
-		silent: 41,
-		identities: "e9b67108c56f3dcf",
+		silent: 39,
+		identities: "7d144f22839de33d",
 		reason: SHARP_DID_SAVE,
 	}, // :280, :397, :426, :1251, :1914, :2172, :2470, :2504, :2740, :2916, :3035, :3826, :4037, :4094, :4532, :5127, :5526, :5589, :5600, :5657, :5767, :5771, :5794, :6087, :6150, :6516, :6540, :6860, :6940, :6959, :8606, :9193, :9429, :9497, :9618, :9712, :9772, :10003, :10132, :10517, :10572
 	"clients/lsp/jvm-runtime.ts": {
