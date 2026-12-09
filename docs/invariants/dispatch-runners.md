@@ -226,7 +226,13 @@
   fields moved (not `capturedAt`, the tool's own run measurements such as
   clock stamps and durations, or key order), and opens them through the
   `tool-smoke-prs` refresh path as a draft PR whose CI replays the new bytes
-  through each parser.
+  through each parser. It admits a changed fixture only when the runner's tool
+  is the fixture's recorded version (the bytes changed under it) or newer
+  (naming both versions). A runner tool older than the fixture's, or a version
+  that cannot be read or ordered, is held: listed with both versions in the
+  step summary as "CI tool older than fixture" or "version unknown", never
+  staged, so a stale CI pin is visible and the corpus never moves back to older
+  output.
 - Every `parseToolRun` runner documents its nonzero-exit table; the documented
   `ran` codes are pinned exactly so adding or removing one does not pass
   silently, and each documented code needs an executable status fixture in the

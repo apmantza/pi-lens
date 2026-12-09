@@ -564,6 +564,7 @@ describe("a nightly never replaces a fixture with an older tool's output", () =>
 			older: ["0.10.0", "0.9.3"],
 			noRunner: ["1.0.0", undefined],
 			noFixture: ["not-a-version", "1.0.0"],
+			bothMissing: [undefined, undefined],
 			rebuilt: ["1.2.0-1ubuntu1", "1.2.0-2ubuntu1"],
 		});
 		expect(result.drifted.map((entry) => entry.rel).sort()).toEqual([
@@ -577,6 +578,7 @@ describe("a nightly never replaces a fixture with an older tool's output", () =>
 		expect(
 			result.held.map((entry) => [entry.rel, entry.reason]).sort(),
 		).toEqual([
+			[path.join("bothMissing", "real.captured.json"), "version unknown"],
 			[path.join("noFixture", "real.captured.json"), "version unknown"],
 			[path.join("noRunner", "real.captured.json"), "version unknown"],
 			[path.join("older", "real.captured.json"), "CI tool older than fixture"],
@@ -594,7 +596,7 @@ describe("a nightly never replaces a fixture with an older tool's output", () =>
 		expect(body).toContain("version 0.9.3 → 0.10.0");
 		// Held fixtures are listed apart from the table of what moved.
 		expect(body).not.toContain("| `" + path.join("older", "real"));
-		expect(body).toContain("Held, not re-captured (4)");
+		expect(body).toContain("Held, not re-captured (5)");
 		expect(body).toContain(
 			"CI tool older than fixture (fixture 0.10.0, runner 0.9.3)",
 		);
