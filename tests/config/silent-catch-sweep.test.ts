@@ -1326,10 +1326,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :59, :170
 	"mcp/server.ts": {
-		silent: 8,
-		identities: "7ee7e2eda52b5725",
+		silent: 9,
+		identities: "e58e51e6b55e02fa",
 		reason: PRE_RULE,
-	}, // :265, :320, :488, :523, :1485, :1488, :1884, :1927
+	}, // :210, :238, :293, :455, :490, :1629, :1632, :2057, :2100
 	"mcp/worker.ts": {
 		silent: 2,
 		identities: "5798817de4e32a58",
@@ -1435,7 +1435,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // in `probe-home-state.ts` and `canonicalDirectory`'s in `git-identity.ts`.
 // 1163 -> 1162 (#5410 D2): `detectRunner`'s `which pytest` spawn and its
 // handler became a PATH walk that does not throw.
-const PINNED_TOTAL = 1137;
+const PINNED_TOTAL = 1138;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

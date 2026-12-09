@@ -2742,9 +2742,9 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// MCP `fresh` worker calls it, just before its own process.exit; no hook
 	// awaits it.
 	"clients/instance-registry.ts": 38,
-	// New (#5980): `index.ts` now imports the reader for its `.tsbuildinfo` read.
-	// The two awaits are `readProjectJsonAsync`'s and `readJsonCacheAsync`'s file
-	// reads; their only hook-path caller is the prettier-install probe below.
+	// New (#5980): `runtime-session.ts` now imports the reader for its
+	// prettier-install probe. The two awaits are `readProjectJsonAsync`'s and
+	// `readJsonCacheAsync`'s file reads; the probe is their only hook-path caller.
 	"clients/json-cache-read.ts": 2,
 	"clients/language-profile.ts": 3,
 	// 1 → 2 (#1634): `projectScan` now awaits the cheap project scan it used

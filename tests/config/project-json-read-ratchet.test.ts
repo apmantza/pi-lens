@@ -253,10 +253,17 @@ const ROWS: readonly Row[] = [
 		reason: NOT_A_FILE + " (a test runner's JSON stdout)",
 	},
 	{
-		file: "mcp/server.ts",
-		uses: 2,
+		file: "index.ts",
+		uses: 1,
 		reason:
-			NOT_A_FILE + " (JSON-RPC and warm-socket lines on stdin and sockets)",
+			"the .tsbuildinfo tsc wrote: a build artifact, never hand-authored, and tsc writes it without a byte order mark",
+	},
+	{
+		file: "mcp/server.ts",
+		uses: 3,
+		reason:
+			NOT_A_FILE +
+			" (JSON-RPC and warm-socket lines on stdin and sockets) or pi-lens's own shipped package.json, never the project's",
 	},
 ];
 
