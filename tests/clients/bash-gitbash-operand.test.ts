@@ -8,6 +8,7 @@ import {
 } from "../../clients/bash-file-access.js";
 import { resolveGitTargetDirectory } from "../../clients/git-guard.js";
 import {
+	normalizeHostToolPath,
 	normalizeMapKey,
 	shellDriveToNativePath,
 } from "../../clients/path-utils.js";
@@ -138,6 +139,18 @@ describe("a Git Bash drive operand keys as the file the host tools track (#5972)
 		expect(withPlatform("win32", () => shellDriveToNativePath(operand))).toBe(
 			undefined,
 		);
+	});
+
+	// Recurrence: #5972 folded pi's host-tool mapping onto the same helper; no
+	// Linux-lane test read `normalizeHostToolPath`'s drive arm, so dropping it
+	// stayed green.
+	it("maps the host tool path through the same helper, on win32 only", () => {
+		expect(
+			withPlatform("win32", () => normalizeHostToolPath("/c/repo/a.ts")),
+		).toBe(NATIVE);
+		expect(
+			withPlatform("linux", () => normalizeHostToolPath("/c/repo/a.ts")),
+		).toBe("/c/repo/a.ts");
 	});
 
 	it("maps a bare drive root and a trailing slash", () => {
