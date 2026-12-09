@@ -36,6 +36,8 @@ export declare function lintPrBody(
 		/** PR title; a `refactor(...)` title requires "## Behavior equivalence". */
 		title?: string;
 		refsRemainderTrackers?: number[];
+		/** #5953: the Gap issues' open states, resolved by the caller's transport. */
+		smokeGapIssueStates?: Map<number, string | null>;
 	},
 ): {
 	valid: boolean;
@@ -63,8 +65,34 @@ export declare function lintDetectionSection(
 		requireShape?: boolean;
 		existsOnBase?: (path: string) => boolean | null;
 		shapeCatalog?: () => Map<number, string> | null;
+		/** #5953: the smoke gap reads the diff and the bug's own numbers. */
+		diff?: string;
+		bugNumbers?: Set<number>;
+		smokeGapIssueStates?: Map<number, string | null>;
 	},
 ): string[];
+export declare const detectionSmokeGapMessage: (
+	gap: string,
+	layer: string,
+) => string;
+export declare const detectionSmokeGapIssueMessage: (
+	gap: string,
+	number: number,
+	layer: string,
+	reason: string,
+) => string;
+export declare const detectionSmokeGapUnreadableMessage: (
+	gap: string,
+	number: number,
+	layer: string,
+) => string;
+export declare function smokeGapIssueNumbers(body?: string): number[];
+export declare function resolveSmokeGapIssueStates(
+	body: string,
+	readIssue: (
+		number: number,
+	) => Promise<{ state?: unknown } | null> | { state?: unknown } | null,
+): Promise<Map<number, string | null>>;
 export declare const detectionExistsNotOnBaseMessage: (path: string) => string;
 export declare const DETECTION_EXISTS_BASE_UNRESOLVED_MESSAGE: string;
 export declare const DETECTION_SHAPE_CATALOG_UNRESOLVED_MESSAGE: string;
@@ -160,6 +188,8 @@ export declare function lintLocalPrBody(
 		bugReferenced?: boolean | null;
 		resolveBugReferenced?: (body: string, title?: string) => boolean | null;
 		refsRemainderTrackers?: number[];
+		/** #5953: the Gap issues' open states, resolved through gh before the lint. */
+		smokeGapIssueStates?: Map<number, string | null>;
 	},
 ): { valid: boolean; errors: string[] };
 export declare function parseRuntimeHunks(diff: string): Array<{
