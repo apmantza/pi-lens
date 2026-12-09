@@ -3027,6 +3027,11 @@
 					"value": "TRUE",
 					"test": "tests/clients/turn-state-foreign-owner.test.ts",
 					"title": "keeps another session's partition through the envelope owner's clear"
+				},
+				"PruneEndedOnly": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "keeps a live same-process pi owner's partition through an idle gap"
 				}
 			},
 			"notCodeChoice": [

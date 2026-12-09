@@ -356,6 +356,72 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		}
 	});
 
+	// RECURRENCE GUARDED: #5994 r2 verify V2. The prune judged an owner of
+	// this process by its `lastSeen`, which only a write refreshes, so a live
+	// pi session beside a foreign holder whose last edit was 31 minutes before
+	// its own turn end selected an empty worklist.
+	it("keeps a live same-process pi owner's partition through an idle gap", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const t0 = Date.parse("2026-12-09T10:00:00.000Z");
+			vi.setSystemTime(t0);
+			const cache = new CacheManager(false);
+			holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+			cache.addModifiedRange(
+				source("a.ts"),
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"pi-s",
+				"pi",
+			);
+			vi.setSystemTime(t0 + 31 * 60_000);
+			const selection = cache.selectTurnStateWorklist(env.tmpDir, {
+				kind: "pi",
+				id: "pi-s",
+			});
+			expect(selection.partition).toBe("pi-s");
+			expect(Object.keys(selection.worklist.files)).toEqual(["src/a.ts"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// RECURRENCE GUARDED: #5994 r2 verify V4. `departed` outlived its owner's
+	// next write, so after a same-id resume and an edit, a primary's claim in
+	// the process took the live session's files, the new edit included.
+	it("drops the departed marker on its owner's next write", () => {
+		const cache = new CacheManager(false);
+		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+		cache.addModifiedRange(
+			source("a.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-s",
+			"pi",
+		);
+		cache.departTurnStatePartition(env.tmpDir, "pi-s");
+		cache.addModifiedRange(
+			source("b.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-s",
+			"pi",
+		);
+
+		expect(cache.claimPrimaryTurnState(env.tmpDir, "pi-r")).toBeUndefined();
+		const partition = rawTurnState().sessions?.["pi-s"] as
+			| { files: Record<string, unknown>; departed?: true }
+			| undefined;
+		expect(partition?.departed).toBeUndefined();
+		expect(Object.keys(partition?.files ?? {}).sort()).toEqual([
+			"src/a.ts",
+			"src/b.ts",
+		]);
+	});
+
 	// RECURRENCE GUARDED: #5987 r2 (F1). The prune drops a partition only when
 	// its owner has ended AND its last write is past the TTL: a live owner's
 	// idle partition is still owed, and an ended owner's recent one waits for
@@ -365,7 +431,11 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
 		const old = new Date(Date.now() - 31 * 60_000).toISOString();
 		const recent = new Date().toISOString();
-		const partition = (pid: number, at: string) => ({
+		const partition = (
+			pid: number,
+			at: string,
+			kind: "mcp" | "pi" = "mcp",
+		) => ({
 			files: {
 				"src/x.ts": {
 					modifiedRanges: [{ start: 1, end: 1 }],
@@ -377,7 +447,7 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 			maxCycles: 3,
 			lastUpdated: at,
 			sessionId: "p-" + pid,
-			owner: { kind: "mcp", id: "p-" + pid, pid, lastSeen: at },
+			owner: { kind, id: "p-" + pid, pid, lastSeen: at },
 		});
 		const raw = rawTurnState();
 		fs.writeFileSync(
@@ -388,6 +458,10 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 					"ended-old": partition(DEAD_PID, old),
 					"ended-recent": partition(DEAD_PID, recent),
 					"live-old": partition(LIVE_FOREIGN_PID, old),
+					// #5994 r2 V2: an owner of this process lives with it, whatever
+					// its kind and however long since its last write.
+					"self-pi-old": partition(process.pid, old, "pi"),
+					"self-mcp-old": partition(process.pid, old),
 				},
 			}),
 		);
@@ -395,6 +469,8 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		expect(Object.keys(rawTurnState().sessions ?? {}).sort()).toEqual([
 			"ended-recent",
 			"live-old",
+			"self-mcp-old",
+			"self-pi-old",
 		]);
 	});
 

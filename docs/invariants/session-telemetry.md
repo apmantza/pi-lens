@@ -66,9 +66,12 @@
   owner's clear leaves every partition in place. An owner whose process ended
   loses its envelope to the next writer or turn end, which starts from no
   files. Its partition goes once its last write is 30 minutes old; a live
-  owner's partition never ages out. A pi primary that leaves with its own
+  owner's partition never ages out. An owner lives while its process does
+  (its pid is this process, or another pid found alive), whatever its kind
+  and however long since its last write. A pi primary that leaves with its own
   partition pending marks it, and its in-process successor takes those files
-  at turn_start into the worklist it holds. A turn end selects its worklist
+  at turn_start into the worklist it holds. The owner's next write drops the
+  mark, so a resumed session keeps its partition. A turn end selects its worklist
   from one read of the file. A cold `pi-lens-analyze` process registers
   nothing.
 - The project's session-start guidance record (`session-start-guidance`) is
@@ -104,7 +107,7 @@
   commit gate still blocks. Its message is composed again only by a turn end
   of its own that edits a file: a read-only turn returns early, because the
   one `turn-end-findings-last` record names the other session (the remedy,
-  keying the slot by addressee, is recorded on #5987). A one-shot advisory
+  keying the slot by addressee, is recorded on #5999). A one-shot advisory
   is not composed again.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):

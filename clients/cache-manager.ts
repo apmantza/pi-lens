@@ -93,8 +93,10 @@ export interface TurnState {
 	/**
 	 * #5987 r2, on a partition only: its primary left with this worklist
 	 * pending, for its in-process successor to take at turn_start
-	 * (`claimPrimaryTurnState`). A live concurrent secondary's partition never
-	 * carries it, so a successor cannot take one.
+	 * (`claimPrimaryTurnState`). Only a primary's shutdown sets it, and the
+	 * owner's next write drops it (`writeTurnStatePartition`), so a successor
+	 * cannot take a partition its owner wrote after leaving. It says nothing
+	 * about liveness: the prune judges the owner's pid.
 	 */
 	departed?: true;
 }
@@ -522,27 +524,23 @@ export class CacheManager {
 			// end reads; the foreign envelope is left alone.
 			if (adopted === undefined) return undefined;
 			const own = adopted.sessions[sessionId];
-			this.writeTurnState(
+			this.writeTurnStatePartition(
+				cwd,
+				{ ...envelope, sessions: adopted.sessions },
+				sessionId,
 				{
-					...envelope,
-					sessions: {
-						...adopted.sessions,
-						[sessionId]: {
-							...DEFAULT_TURN_STATE,
-							...own,
-							files: { ...adopted.files, ...own?.files },
-							lastUpdated: new Date().toISOString(),
-							sessionId,
-							owner: {
-								kind: "pi",
-								id: sessionId,
-								pid: process.pid,
-								lastSeen: new Date().toISOString(),
-							},
-						},
+					...DEFAULT_TURN_STATE,
+					...own,
+					files: { ...adopted.files, ...own?.files },
+					lastUpdated: new Date().toISOString(),
+					sessionId,
+					owner: {
+						kind: "pi",
+						id: sessionId,
+						pid: process.pid,
+						lastSeen: new Date().toISOString(),
 					},
 				},
-				cwd,
 			);
 			return {
 				from: adopted.from,
@@ -702,6 +700,9 @@ export class CacheManager {
 		sessionId: string,
 		partition: TurnState,
 	): void {
+		// #5994 r2 V4: a write is its owner's, so the owner has not departed:
+		// a successor's claim must not take the partition after it.
+		const { departed: _departed, ...live } = partition;
 		this.writeTurnState(
 			{
 				...envelope,
@@ -709,7 +710,7 @@ export class CacheManager {
 				// envelope's is, so the TTL and the cap age it from that.
 				sessions: {
 					...envelope.sessions,
-					[sessionId]: { ...partition, lastUpdated: new Date().toISOString() },
+					[sessionId]: { ...live, lastUpdated: new Date().toISOString() },
 				},
 			},
 			cwd,
@@ -786,16 +787,15 @@ export class CacheManager {
 				const aged =
 					!Number.isFinite(updated) ||
 					now - updated > TURN_SESSION_PARTITION_TTL_MS;
-				// An MCP owner of THIS process is this live server: one MCP
-				// identity per process. A same-process pi owner may be a session
-				// that left, so it keeps the #2504 lastSeen bound.
+				// #5987 r3: an owner lives while its process does, of any kind:
+				// this process, or another pid the probe finds alive. Its last
+				// write never judges it (#5994 r2 V2: a pi session's partition
+				// went after 30 minutes without an edit).
+				const owner = partition.owner;
 				const ended =
-					partition.owner === undefined ||
-					(!(
-						partition.owner.kind === "mcp" &&
-						partition.owner.pid === process.pid
-					) &&
-						this.isTurnStateOwnerStale(partition.owner));
+					owner === undefined ||
+					(owner.pid !== process.pid &&
+						!(owner.pid > 0 && realIsPidAlive(owner.pid)));
 				return !(aged && ended);
 			},
 		);

@@ -19,7 +19,8 @@
 (*    hook's one-shot process);                                             *)
 (*  - Prune(o): an ended owner's partition goes once its last write is     *)
 (*    past the 30-minute TTL (`readTurnStateEnvelope`); a live owner's     *)
-(*    never does (#5994 F1).                                               *)
+(*    never does (#5994 F1). An owner lives while its process does,        *)
+(*    whatever its kind and however long since its last write (r3).        *)
 (*                                                                         *)
 (* An envelope is "foreign live" to o when another owner holds it with     *)
 (* files and that owner's process is alive, and "ended" when its owner's   *)
@@ -33,6 +34,9 @@
 (*    from no files. FALSE adopts them.                                     *)
 (*  - ClearKeepsPartitions: the envelope owner's clear keeps every         *)
 (*    partition. FALSE rebuilds the file without them.                      *)
+(*  - PruneEndedOnly: Prune takes only an ended owner's partition. FALSE   *)
+(*    is #5994 r2: an owner of the pruning process was judged by its last  *)
+(*    write, so an idle gap of a live owner aged its partition out.         *)
 (*                                                                         *)
 (* Invariants:                                                             *)
 (*  - NoLostEdit: every edit of a live owner that its turn end has not    *)
@@ -46,7 +50,8 @@ CONSTANTS
     None,                 \* no envelope owner
     Partition,            \* BOOLEAN
     EvictOnClaim,         \* BOOLEAN
-    ClearKeepsPartitions  \* BOOLEAN
+    ClearKeepsPartitions, \* BOOLEAN
+    PruneEndedOnly        \* BOOLEAN
 
 VARIABLES
     env,       \* envelope owner, or None
@@ -139,8 +144,9 @@ Crash(o) ==
     /\ edited' = [edited EXCEPT ![o] = {}]
     /\ UNCHANGED <<env, envFiles, hasPart, part, covered>>
 
+\* FALSE: an idle live owner is as prunable as an ended one.
 Prune(o) ==
-    /\ o \notin alive
+    /\ (o \notin alive \/ ~PruneEndedOnly)
     /\ o \in hasPart
     /\ hasPart' = hasPart \ {o}
     /\ part' = [part EXCEPT ![o] = {}]

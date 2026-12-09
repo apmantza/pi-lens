@@ -969,6 +969,7 @@
 		"formal/turn-state-worklist/ClearDropsPartitions.cfg": 0.623,
 		"formal/turn-state-worklist/NoPartition.cfg": 0.58,
 		"formal/turn-state-worklist/PreFix.cfg": 0.597,
+		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
 		"formal/turn-state-worklist/Shipped.cfg": 0.633
 	},
 	"states": {
@@ -1902,6 +1903,7 @@
 		"formal/turn-state-worklist/ClearDropsPartitions.cfg": 51,
 		"formal/turn-state-worklist/NoPartition.cfg": 13,
 		"formal/turn-state-worklist/PreFix.cfg": 13,
+		"formal/turn-state-worklist/PruneByLastWrite.cfg": 55,
 		"formal/turn-state-worklist/Shipped.cfg": 1400
 	}
 }

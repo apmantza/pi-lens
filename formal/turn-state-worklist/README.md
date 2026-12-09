@@ -25,8 +25,11 @@ its turn end covered 0 files).
   (`ClearKeepsPartitions`).
 - **Crash.** A process exits with no turn end. Its edits are no longer owed.
 - **Prune.** An ended owner's partition goes once its last write is past
-  the 30-minute TTL. A live owner's partition never does: every partition
-  write restamps it (#5994 F1).
+  the 30-minute TTL; every partition write restamps it (#5994 F1). A live
+  owner's partition never goes (`PruneEndedOnly`). An owner lives while its
+  process does, of any kind: the code compares the owner's pid with its own
+  and probes any other pid, and never reads the last write to judge a live
+  owner (#5994 r2 V2).
 
 ## Invariants
 
@@ -43,6 +46,7 @@ its turn end covered 0 files).
 | `NoPartition.cfg` | violated `NoLostEdit` | the partition alone carries the second owner |
 | `AdoptOnClaim.cfg` | violated `NoForeignCover` | a claim kept an ended owner's files (the cold hook's dead pid) |
 | `ClearDropsPartitions.cfg` | violated `NoLostEdit` | the envelope owner's clear wiped another owner's pending edit |
+| `PruneByLastWrite.cfg` | violated `NoLostEdit` | #5994 r2: an owner of the pruning process judged by its last write lost its idle partition |
 
 ## Not modelled
 
