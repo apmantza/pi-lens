@@ -540,6 +540,14 @@ describe.skipIf(
 						`warm side-channel listening at ${bound}\n`,
 					);
 					expect(await connectOutcome(bound)).toBe("connected");
+					// The server took its own user's lock rather than falling back to
+					// the lockless bind, so the other users' directories played no part.
+					expect(server.stderrText()).not.toContain("without the lock");
+					expect(
+						(await health(server, 2)).degradations.filter(
+							(group) => group.kind === "mcp-warm-socket-held",
+						),
+					).toEqual([]);
 				} finally {
 					for (const dir of foreign) fs.chmodSync(dir, 0o755);
 					for (const harness of harnesses.reverse()) harness.dispose();
