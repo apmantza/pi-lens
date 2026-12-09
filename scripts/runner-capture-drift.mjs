@@ -15,7 +15,14 @@
  * only the fixtures whose content moved. Content is compared on its stable
  * fields: `capturedAt` and the measurements a tool prints about its own run
  * (wall-clock stamps, dates, "in 1.92 sec") are not drift, so a quiet night
- * stages nothing; the captured bytes themselves stay intact for replay. A fixture committed from another platform (23 of the 51 came
+ * stages nothing; the captured bytes themselves stay intact for replay.
+ *
+ * A changed fixture is staged only when the runner's tool is the fixture's own
+ * version or a newer one. A runner whose tool is OLDER than the fixture's (a
+ * stale CI pin) would replace newer evidence with older output, and a version
+ * that cannot be read or ordered cannot be shown to be neither: both are held,
+ * listed with both versions in the step summary ("CI tool older than fixture",
+ * "version unknown"), and never re-captured. A fixture committed from another platform (23 of the 51 came
  * from Windows, where paths and line endings differ) is not compared: its bytes
  * would differ on a Linux host whatever the tool did. The working tree is
  * restored to the committed fixtures before the script exits, so a later
@@ -31,7 +38,8 @@
  *
  * Exit 0: the run completed (drifted or not). Exit 1: nothing was captured, so
  * the night proved nothing (no installed tool resolved). Exit 2: usage.
- * `drifted=true|false` and `drift_count=N` go to `$GITHUB_OUTPUT` when set.
+ * `drifted=true|false`, `drift_count=N` and `held_count=N` go to
+ * `$GITHUB_OUTPUT` when set; the held list goes to `$GITHUB_STEP_SUMMARY`.
  */
 
 import { spawnSync } from "node:child_process";
@@ -171,16 +179,56 @@ export function envelopeChanges(rawBefore, rawAfter) {
 	return changes;
 }
 
+/** The dotted numeric core of a version string ("15.2.0-16ubuntu1" is [15, 2, 0]), or null. */
+function versionCore(version) {
+	if (typeof version !== "string") return null;
+	const match = /\d+(?:\.\d+)*/.exec(version);
+	return match ? match[0].split(".").map(Number) : null;
+}
+
+/**
+ * Which way the runner's tool moved from the fixture's, as one of three
+ * admitted classes or a refusal. A fixture is re-captured only when the runner's
+ * tool is the fixture's own version (the bytes changed under it) or a newer one
+ * (upstream changed). An older tool would replace newer evidence with older
+ * output, and a version that cannot be ordered cannot be shown to be neither:
+ * both are held, never re-captured.
+ *
+ * @returns {{ class: "same-version" | "newer" } | { held: "CI tool older than fixture" | "version unknown" }}
+ */
+export function classifyVersions(fixtureVersion, runnerVersion) {
+	const known = (v) => typeof v === "string" && v.trim() !== "";
+	if (!known(fixtureVersion) || !known(runnerVersion))
+		return { held: "version unknown" };
+	if (fixtureVersion === runnerVersion) return { class: "same-version" };
+	const a = versionCore(fixtureVersion);
+	const b = versionCore(runnerVersion);
+	if (!a || !b) return { held: "version unknown" };
+	for (let i = 0; i < Math.max(a.length, b.length); i++) {
+		const x = a[i] ?? 0;
+		const y = b[i] ?? 0;
+		if (x !== y)
+			return y > x
+				? { class: "newer" }
+				: { held: "CI tool older than fixture" };
+	}
+	// The same release under another build suffix: it cannot be ordered.
+	return { held: "version unknown" };
+}
+
 /**
  * Every fixture under `currentRoot` whose content differs from `baselineRoot`,
  * or that the baseline lacks. A fixture whose only difference is `capturedAt`
  * is not listed, and a fixture the baseline holds from another platform is
- * counted in `otherPlatform` and never compared.
+ * counted in `otherPlatform` and never compared. A changed fixture whose
+ * runner tool is older than the fixture's, or whose versions cannot be read, is
+ * listed in `held` and never in `drifted` (see `classifyVersions`).
  *
- * @returns {{ drifted: Array<{ rel: string, kind: "changed" | "added", tool: string, changes: string[] }>, otherPlatform: string[], total: number }}
+ * @returns {{ drifted: Array<{ rel: string, kind: "changed" | "added", tool: string, changes: string[], versionClass?: "same-version" | "newer" }>, held: Array<{ rel: string, tool: string, reason: string, fixtureVersion: string, runnerVersion: string }>, otherPlatform: string[], total: number }}
  */
 export function diffFixtureTrees(baselineRoot, currentRoot) {
 	const drifted = [];
+	const held = [];
 	const otherPlatform = [];
 	const files = listFixtures(currentRoot);
 	for (const rel of files) {
@@ -197,14 +245,38 @@ export function diffFixtureTrees(baselineRoot, currentRoot) {
 			continue;
 		}
 		const changes = envelopeChanges(before, after);
-		if (changes.length > 0)
-			drifted.push({ rel, kind: "changed", tool, changes });
+		if (changes.length === 0) continue;
+		const fixtureVersion = before.provenance?.version;
+		const runnerVersion = after.provenance?.version;
+		const verdict = classifyVersions(fixtureVersion, runnerVersion);
+		if ("held" in verdict)
+			held.push({
+				rel,
+				tool,
+				reason: verdict.held,
+				fixtureVersion: String(fixtureVersion ?? "?"),
+				runnerVersion: String(runnerVersion ?? "?"),
+			});
+		else
+			drifted.push({
+				rel,
+				kind: "changed",
+				tool,
+				changes,
+				versionClass: verdict.class,
+			});
 	}
-	return { drifted, otherPlatform, total: files.length };
+	return { drifted, held, otherPlatform, total: files.length };
 }
 
 /** The refresh PR's body. */
-export function renderDriftBody(drifted, skipped, total, otherPlatform = []) {
+export function renderDriftBody(
+	drifted,
+	skipped,
+	total,
+	otherPlatform = [],
+	held = [],
+) {
 	const rows = drifted
 		.slice(0, MAX_TABLE_ROWS)
 		.map(
@@ -225,6 +297,7 @@ export function renderDriftBody(drifted, skipped, total, otherPlatform = []) {
 			? [`| … | | ${drifted.length - MAX_TABLE_ROWS} more |`]
 			: []),
 		"",
+		...(held.length > 0 ? [renderHeld(held), ""] : []),
 		skipped.length > 0
 			? `Not re-captured tonight (tool not installed, the capture refused, or the row is frozen): ${skipped.length}. They keep their committed bytes.\n\n${skipped
 					.slice(0, MAX_TABLE_ROWS)
@@ -234,6 +307,23 @@ export function renderDriftBody(drifted, skipped, total, otherPlatform = []) {
 		"",
 		"Refs #5951",
 		"",
+	].join("\n");
+}
+
+/** The fixtures a night held back, with both versions: a stale CI pin shows here. */
+export function renderHeld(held) {
+	return [
+		`Held, not re-captured (${held.length}): the runner's tool is older than the fixture's, or a version cannot be read. They keep their committed bytes.`,
+		"",
+		...held
+			.slice(0, MAX_TABLE_ROWS)
+			.map(
+				({ rel, reason, fixtureVersion, runnerVersion }) =>
+					`- \`${rel}\`: ${reason} (fixture ${clip(fixtureVersion)}, runner ${clip(runnerVersion)})`,
+			),
+		...(held.length > MAX_TABLE_ROWS
+			? [`- … ${held.length - MAX_TABLE_ROWS} more`]
+			: []),
 	].join("\n");
 }
 
@@ -261,9 +351,9 @@ function copyTree(from, to) {
 /**
  * Run `capture`, stage the drift under `stageDir`, restore the fixtures.
  *
- * @param {{ root: string, stageDir: string, capture: (root: string) => { status: number, output: string } }} options
+ * @param {{ root: string, stageDir: string, capture: (root: string) => { status: number, output: string }, summaryFile?: string }} options
  */
-export function runCaptureDrift({ root, stageDir, capture }) {
+export function runCaptureDrift({ root, stageDir, capture, summaryFile }) {
 	const fixtures = path.join(root, FIXTURE_ROOT);
 	const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-drift-"));
 	// A copy that fails part-way (ENOSPC, EACCES) must not arm the restore: it
@@ -277,11 +367,16 @@ export function runCaptureDrift({ root, stageDir, capture }) {
 	}
 	try {
 		const run = capture(root);
-		const { drifted, otherPlatform, total } = diffFixtureTrees(
+		const { drifted, held, otherPlatform, total } = diffFixtureTrees(
 			snapshot,
 			fixtures,
 		);
 		const skipped = skippedLabels(run.output);
+		if (held.length > 0 && summaryFile)
+			fs.appendFileSync(
+				summaryFile,
+				`### Runner fixtures held back tonight\n\n${renderHeld(held)}\n`,
+			);
 		if (drifted.length > 0) {
 			for (const { rel } of drifted) {
 				const dest = path.join(stageDir, "files", FIXTURE_ROOT, rel);
@@ -290,11 +385,12 @@ export function runCaptureDrift({ root, stageDir, capture }) {
 			}
 			fs.writeFileSync(
 				path.join(stageDir, "runner-drift.md"),
-				renderDriftBody(drifted, skipped, total, otherPlatform),
+				renderDriftBody(drifted, skipped, total, otherPlatform, held),
 			);
 		}
 		return {
 			drifted,
+			held,
 			otherPlatform,
 			total,
 			skipped,
@@ -346,16 +442,21 @@ function main() {
 		root: repoRoot,
 		stageDir: path.resolve(stageDir),
 		capture: captureWithScript(binDir || undefined),
+		summaryFile: process.env.GITHUB_STEP_SUMMARY || undefined,
 	});
 	console.log(
 		`runner-capture-drift: ${result.drifted.length} of ${result.total - result.otherPlatform.length} comparable fixture(s) drifted, ${result.otherPlatform.length} from another platform, ${result.skipped.length} not re-captured`,
 	);
 	for (const { rel, changes } of result.drifted)
 		console.log(`  drift ${rel}: ${changes.join("; ")}`);
+	for (const { rel, reason, fixtureVersion, runnerVersion } of result.held)
+		console.log(
+			`  held ${rel}: ${reason} (fixture ${fixtureVersion}, runner ${runnerVersion})`,
+		);
 	if (process.env.GITHUB_OUTPUT) {
 		fs.appendFileSync(
 			process.env.GITHUB_OUTPUT,
-			`drifted=${result.drifted.length > 0}\ndrift_count=${result.drifted.length}\n`,
+			`drifted=${result.drifted.length > 0}\ndrift_count=${result.drifted.length}\nheld_count=${result.held.length}\n`,
 		);
 	}
 	// A night that captured nothing proved nothing: say so, do not read it as quiet.

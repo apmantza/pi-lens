@@ -504,6 +504,126 @@ describe("runCaptureDrift", () => {
 	});
 });
 
+// Recurrence this prevents: replayed on the branch run's artifact (48259608364),
+// 12 of the 19 drifted fixtures came from a runner whose tool was OLDER than the
+// fixture's (fish 3.7 over 4.9, helm 3.22 over 4.3, go 1.26 over 1.27). A bot PR
+// that pushes those bytes back would replace newer evidence with older output,
+// every night. The rule admits three known-good classes and holds the rest.
+describe("a nightly never replaces a fixture with an older tool's output", () => {
+	const platform = "linux-x64";
+	function seedVersion(runner: string, version: string | undefined) {
+		write(
+			runner,
+			"real",
+			envelope({
+				provenance: { runner, tool: runner, version, platform },
+				stdout: "old bytes\n",
+			}),
+		);
+	}
+	function recapture(
+		runner: string,
+		version: string | undefined,
+		stdout = "new bytes\n",
+	) {
+		write(
+			runner,
+			"real",
+			envelope({
+				provenance: { runner, tool: runner, version, platform },
+				stdout,
+			}),
+		);
+	}
+	function night(
+		seeds: Record<string, [string | undefined, string | undefined]>,
+		summaryFile?: string,
+	) {
+		for (const [runner, [fixtureVersion]] of Object.entries(seeds))
+			seedVersion(runner, fixtureVersion);
+		return runCaptureDrift({
+			root,
+			stageDir: path.join(root, "stage"),
+			summaryFile,
+			capture: () => {
+				for (const [runner, [, runnerVersion]] of Object.entries(seeds))
+					recapture(runner, runnerVersion);
+				return { status: 0, output: "" };
+			},
+		});
+	}
+	const stagedRunners = () => {
+		const dir = path.join(root, "stage", "files", FIXTURE_ROOT);
+		return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
+	};
+
+	it("re-captures a same-version byte change and a newer runner, holds an older or unreadable one", () => {
+		const result = night({
+			same: ["1.4.0", "1.4.0"],
+			newer: ["0.9.3", "0.10.0"],
+			older: ["0.10.0", "0.9.3"],
+			noRunner: ["1.0.0", undefined],
+			noFixture: ["not-a-version", "1.0.0"],
+			rebuilt: ["1.2.0-1ubuntu1", "1.2.0-2ubuntu1"],
+		});
+		expect(result.drifted.map((entry) => entry.rel).sort()).toEqual([
+			path.join("newer", "real.captured.json"),
+			path.join("same", "real.captured.json"),
+		]);
+		expect(result.drifted.map((entry) => entry.versionClass).sort()).toEqual([
+			"newer",
+			"same-version",
+		]);
+		expect(
+			result.held.map((entry) => [entry.rel, entry.reason]).sort(),
+		).toEqual([
+			[path.join("noFixture", "real.captured.json"), "version unknown"],
+			[path.join("noRunner", "real.captured.json"), "version unknown"],
+			[path.join("older", "real.captured.json"), "CI tool older than fixture"],
+			[path.join("rebuilt", "real.captured.json"), "version unknown"],
+		]);
+		expect(
+			result.held.find((entry) => entry.rel.startsWith("older")),
+		).toMatchObject({ fixtureVersion: "0.10.0", runnerVersion: "0.9.3" });
+		// Only the admitted classes reach the bot PR.
+		expect(stagedRunners()).toEqual(["newer", "same"]);
+		const body = fs.readFileSync(
+			path.join(root, "stage", "runner-drift.md"),
+			"utf8",
+		);
+		expect(body).toContain("version 0.9.3 → 0.10.0");
+		// Held fixtures are listed apart from the table of what moved.
+		expect(body).not.toContain("| `" + path.join("older", "real"));
+		expect(body).toContain("Held, not re-captured (4)");
+		expect(body).toContain(
+			"CI tool older than fixture (fixture 0.10.0, runner 0.9.3)",
+		);
+	});
+
+	it("lists the held fixtures with both versions in the step summary, and stages nothing when only held ones moved", () => {
+		const summaryFile = path.join(root, "summary.md");
+		const result = night(
+			{ older: ["4.9.3", "3.7.0"], noRunner: ["1.0.0", ""] },
+			summaryFile,
+		);
+		expect(result.drifted).toEqual([]);
+		expect(fs.existsSync(path.join(root, "stage"))).toBe(false);
+		const summary = fs.readFileSync(summaryFile, "utf8");
+		expect(summary).toContain("CI tool older than fixture");
+		expect(summary).toContain(path.join("older", "real.captured.json"));
+		expect(summary).toContain("fixture 4.9.3");
+		expect(summary).toContain("runner 3.7.0");
+		expect(summary).toContain("version unknown");
+		expect(summary).toContain(path.join("noRunner", "real.captured.json"));
+	});
+
+	it("writes no step summary when nothing is held", () => {
+		const summaryFile = path.join(root, "summary.md");
+		night({ same: ["1.4.0", "1.4.0"] }, summaryFile);
+		expect(fs.existsSync(summaryFile)).toBe(false);
+	});
+});
+
 describe("platform and frozen rows", () => {
 	// Recurrence: 23 of the 51 committed fixtures came from Windows. A Linux
 	// night rewrites their paths and line endings whatever the tool did, so
