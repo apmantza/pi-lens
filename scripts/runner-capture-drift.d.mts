@@ -10,7 +10,10 @@ export interface DriftedFixture {
 	changes: string[];
 }
 
-/** What differs between two envelopes of one fixture, `capturedAt` aside. */
+/** `text` with the tool's own run measurements (clock stamps, dates, durations) replaced, for comparison only. */
+export function stableText(text: unknown): string;
+
+/** What differs between two envelopes of one fixture, on their stable fields. */
 export function envelopeChanges(
 	before: Record<string, unknown>,
 	after: Record<string, unknown>,

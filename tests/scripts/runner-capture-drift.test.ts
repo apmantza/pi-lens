@@ -20,12 +20,14 @@ import {
 	FIXTURE_ROOT,
 	renderDriftBody,
 	runCaptureDrift,
+	stableText,
 } from "../../scripts/runner-capture-drift.mjs";
 import {
 	CAPTURES,
 	selectCaptures,
 } from "../../scripts/capture-runner-fixtures.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
+import { listCapturedOutputs } from "../helpers/captured-runner-output.js";
 
 type Envelope = Record<string, unknown> & {
 	provenance: Record<string, unknown>;
@@ -104,6 +106,161 @@ describe("envelopeChanges", () => {
 			provenance: { ...before.provenance, argv: ["lint", "--new-flag"] },
 		});
 		expect(envelopeChanges(before, after)).toEqual(["provenance or file"]);
+	});
+});
+
+// Recurrence this prevents: the first branch dispatch of the nightly (run
+// 48259608364, 2026-12-09) listed 21 of 36 comparable fixtures as drifted.
+// ktlint's stdout opens with a wall-clock stamp and dotnet-build prints a
+// restore duration, so an unchanged tool staged a refresh PR every night, the
+// "a PR every night, so it is ignored" failure the script header names.
+describe("volatile measurements are not drift", () => {
+	/** A committed fixture as an envelope, so the bytes under test are the corpus's own. */
+	function committed(runner: string, name = "real"): Envelope {
+		const found = listCapturedOutputs().find(
+			(fixture) =>
+				fixture.provenance.runner === runner && fixture.caseName === name,
+		);
+		if (!found) throw new Error(`no committed fixture ${runner}/${name}`);
+		return structuredClone(found) as unknown as Envelope;
+	}
+
+	it("reads a wall-clock stamp that moved as no drift (ktlint)", () => {
+		const before = committed("ktlint");
+		expect(before.stdout).toContain("00:55:35.632");
+		const after = structuredClone(before);
+		after.stdout = String(before.stdout).replace(
+			"00:55:35.632",
+			"08:23:11.584",
+		);
+		expect(envelopeChanges(before, after)).toEqual([]);
+	});
+
+	it("reads a restore duration and an elapsed time that moved as no drift (dotnet-build, stdout and clean run)", () => {
+		const before = committed("dotnet-build");
+		const after = structuredClone(before) as Envelope & {
+			clean: { stdout: string };
+		};
+		after.stdout = String(before.stdout)
+			.replace("(in 1.92 sec)", "(in 1 ms)")
+			.replace("00:00:03.28", "00:00:00.51");
+		after.clean.stdout = String(
+			(before as Envelope & { clean: { stdout: string } }).clean.stdout,
+		).replace("(in 44 ms)", "(in 2.5 sec)");
+		expect(after.stdout).not.toBe(before.stdout);
+		expect(envelopeChanges(before, after)).toEqual([]);
+	});
+
+	it("reads a compile time in the clean run that moved as no drift (gleam-check)", () => {
+		const before = committed("gleam-check") as Envelope & {
+			clean: { stderr: string };
+		};
+		const after = structuredClone(before);
+		after.clean.stderr = before.clean.stderr.replace("0.27s", "0.31s");
+		expect(after.clean.stderr).not.toBe(before.clean.stderr);
+		expect(envelopeChanges(before, after)).toEqual([]);
+	});
+
+	it("reads ISO timestamps in JSON output and probes that moved as no drift (trivy-config)", () => {
+		const before = committed("trivy-config");
+		const after = structuredClone(before);
+		after.stdout = String(before.stdout).replace(
+			/\d{4}-\d{2}-\d{2}T[\d:.]+\+03:00/g,
+			"2026-12-09T08:23:11.584123456+00:00",
+		);
+		expect(after.stdout).not.toBe(before.stdout);
+		expect(envelopeChanges(before, after)).toEqual([]);
+	});
+
+	it("still reports a real change on the line that carries a timestamp", () => {
+		const before = committed("ktlint");
+		const after = structuredClone(before);
+		after.stdout = String(before.stdout)
+			.replace("00:55:35.632", "08:23:11.584")
+			.replace("Lint has found errors", "Lint found problems");
+		const changes = envelopeChanges(before, after);
+		expect(changes).toHaveLength(1);
+		expect(changes[0]).toMatch(/^stdout /);
+		expect(changes[0]).toContain("Lint found problems");
+	});
+
+	it("still reports a changed exit code or a changed diagnostic next to a duration", () => {
+		const before = committed("gleam-check") as Envelope & {
+			clean: { stderr: string };
+		};
+		const after = structuredClone(before);
+		after.clean.stderr = before.clean.stderr.replace(
+			"Compiled in 0.27s",
+			"Compiled with warnings in 0.31s",
+		);
+		expect(envelopeChanges(before, after)).toEqual(["clean run"]);
+	});
+
+	// Recurrence this prevents: the same branch run wrote provenance keys in a
+	// different order than the committed ktlint and gleam fixtures
+	// (`versionArgv` before `workspace`), and the whole-object compare read key
+	// order as a "provenance or file" change once the timing was ignored.
+	it("reads a different key order as no drift, in the provenance, the probes and the clean run", () => {
+		const before = envelope({
+			availability: [
+				{ command: "taplo", argv: ["--version"], version: "0.9.3" },
+			],
+			clean: { exitCode: 0, stdout: "", stderr: "" },
+		}) as Envelope & { clean: Record<string, unknown> };
+		before.provenance = {
+			...before.provenance,
+			workspace: "w",
+			versionArgv: ["--version"],
+		};
+		const after = {
+			provenance: Object.fromEntries(
+				Object.entries(before.provenance).reverse(),
+			),
+			clean: { stderr: "", stdout: "", exitCode: 0 },
+			availability: [
+				{ version: "0.9.3", argv: ["--version"], command: "taplo" },
+			],
+			stderr: before.stderr,
+			stdout: before.stdout,
+			exitCode: before.exitCode,
+			file: before.file,
+		} as Envelope;
+		expect(envelopeChanges(before, after)).toEqual([]);
+	});
+
+	// The volatile set is read off the committed corpus, not typed from memory:
+	// every timing-shaped token the corpus holds is either normalised away or
+	// named here as a stable value. A fixture captured tomorrow with a new
+	// timing shape reds this test, so the normaliser is extended before the
+	// nightly turns that shape into a PR every night.
+	it("leaves no timing-shaped token in the committed corpus that is not a named stable value", () => {
+		const timingShaped =
+			/\d{1,2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}|\b\d+(?:\.\d+)?\s?(?:ms|msec|secs?|seconds?|minutes?|mins?)\b|\b\d+\.\d+s\b/g;
+		const leftovers: string[] = [];
+		let normalised = 0;
+		const fixtures = listCapturedOutputs();
+		expect(fixtures.length).toBeGreaterThan(40);
+		for (const fixture of fixtures) {
+			const records = [
+				fixture,
+				...fixture.availability,
+				...(fixture.clean ? [fixture.clean] : []),
+			] as Array<{ stdout?: string; stderr?: string }>;
+			for (const record of records) {
+				for (const text of [record.stdout, record.stderr]) {
+					if (typeof text !== "string") continue;
+					const stable = stableText(text);
+					if (stable !== text) normalised++;
+					for (const match of stable.matchAll(timingShaped))
+						leftovers.push(`${fixture.relPath}: ${match[0]}`);
+				}
+			}
+		}
+		expect(normalised).toBeGreaterThan(10);
+		expect([...new Set(leftovers)].sort()).toEqual([
+			// detekt's technical-debt estimate is a property of the rule, not a measurement.
+			"tests/fixtures/runner-output/detekt/real.captured.json: 10min",
+		]);
 	});
 });
 

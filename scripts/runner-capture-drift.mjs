@@ -12,9 +12,10 @@
  *
  * This script runs `capture-runner-fixtures.mjs` over the tools installed on
  * the host, compares every rewritten fixture with the committed one, and stages
- * only the fixtures whose content moved. `capturedAt` is the one volatile
- * field: a fixture that differs only by its date is not drift, so a quiet night
- * stages nothing. A fixture committed from another platform (23 of the 51 came
+ * only the fixtures whose content moved. Content is compared on its stable
+ * fields: `capturedAt` and the measurements a tool prints about its own run
+ * (wall-clock stamps, dates, "in 1.92 sec") are not drift, so a quiet night
+ * stages nothing; the captured bytes themselves stay intact for replay. A fixture committed from another platform (23 of the 51 came
  * from Windows, where paths and line endings differ) is not compared: its bytes
  * would differ on a Linux host whatever the tool did. The working tree is
  * restored to the committed fixtures before the script exits, so a later
@@ -82,10 +83,61 @@ function firstDifference(before, after) {
 }
 
 /**
- * What differs between two envelopes of one fixture, as short lines. `capturedAt`
- * is ignored: it moves on every capture and is not a change in the tool.
+ * The measurements a tool prints about its own run: they move on every capture
+ * whatever the tool did. ktlint opens its output with a wall-clock stamp,
+ * dotnet-build prints a restore duration and "Time Elapsed", gleam prints
+ * "Compiled in 0.27s", and trivy prints ISO timestamps. The corpus test in
+ * `tests/scripts/runner-capture-drift.test.ts` reads the committed fixtures
+ * for any timing-shaped token these miss, so a new shape reds there first.
  */
-export function envelopeChanges(before, after) {
+const VOLATILE_MEASUREMENTS = [
+	// A date, or a date-time with a fraction and a zone ("2026-10-18T01:25:59.688+03:00").
+	/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?: ?(?:Z|[+-]\d{2}:?\d{2})(?: UTC)?)?)?/g,
+	// A wall-clock time or an elapsed time ("00:55:35.632", "00:00:03.28").
+	/\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?/g,
+	// A duration the tool reports about itself ("in 1.92 sec", "in 44 ms", "in 0.27s").
+	/\bin \d+(?:\.\d+)? ?(?:ms|secs?|seconds?|s)\b/g,
+];
+
+/** `text` with every volatile measurement replaced, for comparison only. */
+export function stableText(text) {
+	return VOLATILE_MEASUREMENTS.reduce(
+		(out, pattern) => out.replace(pattern, "<volatile>"),
+		String(text ?? ""),
+	);
+}
+
+/** JSON with object keys sorted: a writer that orders keys differently is not a change. */
+const canonical = (value) =>
+	JSON.stringify(value, (_key, inner) =>
+		inner && typeof inner === "object" && !Array.isArray(inner)
+			? Object.fromEntries(
+					Object.entries(inner).sort(([a], [b]) =>
+						a < b ? -1 : a > b ? 1 : 0,
+					),
+				)
+			: inner,
+	);
+
+/** A copy of `envelope` whose captured streams are `stableText`, in the run, the probes and the clean run. */
+function stableEnvelope(envelope) {
+	const copy = structuredClone(envelope);
+	const records = [copy, ...(copy.availability ?? []), copy.clean ?? {}];
+	for (const record of records)
+		for (const stream of ["stdout", "stderr"])
+			if (typeof record[stream] === "string")
+				record[stream] = stableText(record[stream]);
+	return copy;
+}
+
+/**
+ * What differs between two envelopes of one fixture, as short lines, on their
+ * stable fields. `capturedAt` and the tool's own run measurements are ignored:
+ * they move on every capture and are not a change in the tool.
+ */
+export function envelopeChanges(rawBefore, rawAfter) {
+	const before = stableEnvelope(rawBefore);
+	const after = stableEnvelope(rawAfter);
 	const changes = [];
 	const bp = before.provenance ?? {};
 	const ap = after.provenance ?? {};
@@ -99,11 +151,9 @@ export function envelopeChanges(before, after) {
 				`${stream} ${firstDifference(before[stream], after[stream])}`,
 			);
 	}
-	if (
-		JSON.stringify(before.availability) !== JSON.stringify(after.availability)
-	)
+	if (canonical(before.availability) !== canonical(after.availability))
 		changes.push("availability probe answers");
-	if (JSON.stringify(before.clean) !== JSON.stringify(after.clean))
+	if (canonical(before.clean) !== canonical(after.clean))
 		changes.push("clean run");
 	// Anything else that moved, `capturedAt` aside, still counts as drift.
 	const rest = (envelope) => {
@@ -114,7 +164,7 @@ export function envelopeChanges(before, after) {
 			delete copy.provenance.capturedAt;
 			delete copy.provenance.version;
 		}
-		return JSON.stringify(copy);
+		return canonical(copy);
 	};
 	if (changes.length === 0 && rest(before) !== rest(after))
 		changes.push("provenance or file");
