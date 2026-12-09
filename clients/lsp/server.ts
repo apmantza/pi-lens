@@ -490,8 +490,14 @@ export function enforceLspRootCeiling(
 	const resolvedCwd = pathApi.resolve(sessionCwd);
 	// Callers may explicitly inspect an out-of-session file (notably isolated
 	// tests and API consumers). The cwd ceiling governs roots for files that are
-	// actually inside the declared session project.
-	if (filePath && !isSameOrWithin(resolvedCwd, pathApi.resolve(filePath))) {
+	// actually inside the declared session project. Compare both lexical
+	// spelling and canonical identity so an 8.3/symlink sessionCwd matches a
+	// normalizeMapKey filePath (#5954), mirroring the root check below (#4689).
+	if (
+		filePath &&
+		!isSameOrWithin(resolvedCwd, pathApi.resolve(filePath)) &&
+		!isUnderDir(filePath, resolvedCwd)
+	) {
 		return resolvedRoot;
 	}
 	// #4689: the root walks return the root's path identity, and a session cwd
@@ -3913,7 +3919,8 @@ function sessionHoistCeiling(
 	sessionCwd: string,
 	file: string,
 ): string | undefined {
-	return isSameOrWithin(path.resolve(sessionCwd), path.resolve(file))
+	return isSameOrWithin(path.resolve(sessionCwd), path.resolve(file)) ||
+		isUnderDir(file, sessionCwd)
 		? path.resolve(sessionCwd)
 		: undefined;
 }

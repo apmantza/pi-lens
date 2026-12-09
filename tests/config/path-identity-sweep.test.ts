@@ -233,10 +233,10 @@ const PINS: Readonly<Record<string, Pin>> = {
 		reason: LSP_FREEZE,
 	}, // :319, :339, :374, :377
 	"clients/lsp/session-roots.ts#path-resolve-keyed": {
-		sites: 5,
-		identities: "6bc813d47125e206",
-		reason: LSP_FREEZE,
-	}, // :129, :130, :148, :237, :254
+		sites: 1,
+		identities: "cce90c92bc5fca5e",
+		reason: SPELLING_MEMO,
+	}, // :268 (5 -> 1, #5954: sessionRoots moved to normalizeMapKey; only readyRoots.has memo remains)
 	"clients/lsp/workspace-diagnostics-cache.ts#path-resolve-keyed": {
 		sites: 2,
 		identities: "83446a4ac9e72d5a",
