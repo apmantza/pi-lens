@@ -163,12 +163,18 @@ describe("#5954 a session rooted through a link", () => {
 		const text = await runTool(sessionLink, foreign.file);
 
 		expect(text).not.toContain("1 diagnostic");
-		// One row for the foreign root. Its count is how many touchFile and
-		// getDiagnostics calls reached the gate, which depends on the wait.
-		expect(
-			declines().map((reason) => reason.replace(/ \(count: \d+\)$/, "")),
-		).toEqual([
-			`declined LSP root outside session cwd: ${normalizeMapKey(foreign.dir)}`,
-		]);
+		// One row for the foreign root. The ledger appends a count and cuts a
+		// long reason with an ellipsis (a deep TMPDIR reaches the cap), so the
+		// row is compared as a prefix of the full reason.
+		const reasons = declines();
+		expect(reasons).toHaveLength(1);
+		const shown = reasons[0].replace(/ \(count: \d+\)$/, "").replace(/…$/, "");
+		const full = `declined LSP root outside session cwd: ${normalizeMapKey(foreign.dir)}`;
+		expect(full.startsWith(shown), `${shown} is not a prefix of ${full}`).toBe(
+			true,
+		);
+		expect(shown.length).toBeGreaterThan(
+			"declined LSP root outside session cwd: ".length,
+		);
 	});
 });
