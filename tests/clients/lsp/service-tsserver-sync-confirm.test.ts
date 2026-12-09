@@ -2355,8 +2355,13 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// had no publication confirmed it clean with no evidence. It now keeps
 	// waiting for its own file within its own budget. A2 (a sharer whose file
 	// was published) is the `answer` case of the lifetime test above.
+	// #5940 F12: neither touch captured a signal, and another hook's Escaped
+	// signal sits in the ambient slot when the sharer's own wait arms. The
+	// wait read that slot, settled aborted at once and left the sharer
+	// inconclusive with its file's finding unread.
 	it.each([
 		"publishes later",
+		"publishes later past another hook's Escape",
 		"stays silent",
 		"own wait rejects",
 		"is cut by its hook",
@@ -2377,6 +2382,8 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				false,
 				(serverId) => published?.(serverId),
 			);
+			const { setAmbientAbortSignal } =
+				await import("../../../clients/safe-spawn.js");
 			let waitCalls = 0;
 			const waitBudgets: unknown[] = [];
 			createLSPClient.mockImplementation(
@@ -2390,6 +2397,12 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 							before: (args) => {
 								waitCalls++;
 								waitBudgets.push(args[1]);
+								if (
+									waitCalls === 2 &&
+									sharerFile === "publishes later past another hook's Escape"
+								) {
+									setAmbientAbortSignal(AbortSignal.abort());
+								}
 							},
 						},
 						[],
@@ -2455,7 +2468,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			expect(waitBudgets[1]).toBeGreaterThan(0);
 			expect(waitBudgets[1]).toBeLessThan(budgetMs);
 			if (sharerFile !== "own wait rejects") expect(sharerSettled).toBe(false);
-			if (sharerFile === "publishes later") {
+			if (sharerFile.startsWith("publishes later")) {
 				wire.publish(files[1]!, [
 					{
 						severity: 1,
@@ -2727,6 +2740,61 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			await service.shutdown();
 		},
 	);
+
+	// #5940 F12: a touch that captured no signal waits without one, however
+	// late another hook's Escape reaches the ambient slot. The touch read the
+	// slot at entry and found nothing; another hook's call set it to an
+	// Escaped signal before the wait armed (across the touch's awaits on the
+	// client and the notify). The wait read that slot at arm, sent no pull and
+	// settled aborted, so the server's finding was never asked for.
+	it("a touch with no captured signal ignores another hook's Escape before the wait arms (#5940 F12)", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient(
+			"dexter",
+			root,
+			PULL_CAPABILITIES,
+			false,
+			undefined,
+			() => ({
+				kind: "full",
+				items: [
+					{
+						severity: 1,
+						message: "f12 finding",
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 3 },
+						},
+					},
+				],
+			}),
+		);
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		createLSPClient.mockResolvedValue(
+			wrapWait(
+				wire,
+				{ before: () => setAmbientAbortSignal(AbortSignal.abort()) },
+				outcomes,
+			),
+		);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5940-f12",
+		});
+		expect(outcomes).toEqual(["answered"]);
+		expect(wire.requests).toContain("textDocument/diagnostic");
+		expect(touched?.diags.map((d) => d.message)).toEqual(["f12 finding"]);
+		await service.shutdown();
+	});
 
 	// #5911 E1/E2: the hook clears its slot while the pull is on the wire.
 	it.each([false, true])(
@@ -3485,33 +3553,35 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// auxiliary a timeout it never had. Its coverage gap still stands.
 	it.each([
 		["the grace cut it off", "cancelled"],
-		["the caller's abort ended it, raised once the touch had begun", "aborted"],
+		["the caller's abort ended it", "aborted"],
 	] as const)(
 		"an auxiliary whose wait ended before its deadline is charged no timeout (%s)",
 		async (_how, ended) => {
 			vi.stubEnv("PI_LENS_AUX_GRACE_MS", "50");
 			const path = await import("node:path");
-			const { setAmbientAbortSignal } =
-				await import("../../../clients/safe-spawn.js");
 			const root = path.resolve(ROOT);
 			const file = path.join(root, "main.ts");
-			const controller = new AbortController();
 			const auxWire = await inProcessClient("opengrep-aux", root);
 			const auxOutcomes: (PushWaitOutcome | void)[] = [];
-			// No abort is captured at entry: the hook raises it mid-touch, so the
-			// touch's own abort gate stays open and only the wait's outcome decides.
-			const aux = wrapWait(
-				auxWire,
+			// The touch captured no abort, so its own abort gate stays open and only
+			// the wait's outcome decides. #5940 F12: such a touch's real waits no
+			// longer adopt an abort raised later in the ambient slot, so the
+			// auxiliary's client reports the caller's abort itself, as the primary
+			// below reports its lapse.
+			const aux =
 				ended === "aborted"
-					? {
-							before: () => {
-								controller.abort();
-								setAmbientAbortSignal(controller.signal);
+					? new Proxy(auxWire.client, {
+							get(target, property, receiver) {
+								if (property !== "waitForDiagnostics") {
+									return Reflect.get(target, property, receiver);
+								}
+								return async () => {
+									auxOutcomes.push("aborted");
+									return "aborted" as const;
+								};
 							},
-						}
-					: {},
-				auxOutcomes,
-			);
+						})
+					: wrapWait(auxWire, {}, auxOutcomes);
 			// The primary's own wait lapses at once, so the touch is a lapse and the
 			// timeout ledger loop runs. A real client, whose wait alone reads as lapsed.
 			const primaryWire = await inProcessClient("dexter", root);

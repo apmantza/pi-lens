@@ -5820,34 +5820,45 @@ export class LSPService {
 					const waitForDiagnostics = (
 						cancelOptions = waitCancelOptions,
 						timeoutMs = serverTimeout,
-					): ReturnType<typeof entry.client.waitForDiagnostics> =>
-						(!notifySkippedServerIds.has(entry.info.id) &&
-						Number.isFinite(baseline)
-							? entry.client.waitForDiagnostics(filePath, timeoutMs, {
-									minVersion: baseline,
-									...(pullOnly && { pullOnly: true }),
-									...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-									...cancelOptions,
-								})
-							: pullOnly
+					): ReturnType<typeof entry.client.waitForDiagnostics> => {
+						// #5940 F12: every options-object wait names the touch's own
+						// abort, undefined included, so the client never falls back to
+						// the ambient slot another hook may have set since entry. A
+						// probe's own `abortSignal` in `cancelOptions` still wins.
+						const signalOptions = {
+							abortSignal: touchAbortSignal,
+							...cancelOptions,
+						};
+						return (
+							!notifySkippedServerIds.has(entry.info.id) &&
+							Number.isFinite(baseline)
 								? entry.client.waitForDiagnostics(filePath, timeoutMs, {
-										pullOnly: true,
+										minVersion: baseline,
+										...(pullOnly && { pullOnly: true }),
 										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-										...cancelOptions,
+										...signalOptions,
 									})
-								: isWarmupTouch
+								: pullOnly
 									? entry.client.waitForDiagnostics(filePath, timeoutMs, {
-											pullSettleSource: "pull-warmup",
-											...cancelOptions,
+											pullOnly: true,
+											...(isWarmupTouch && {
+												pullSettleSource: "pull-warmup",
+											}),
+											...signalOptions,
 										})
-									: cancelOptions
-										? entry.client.waitForDiagnostics(
-												filePath,
-												timeoutMs,
-												cancelOptions,
-											)
-										: // No signal: the historical two-argument call shape.
-											entry.client.waitForDiagnostics(filePath, timeoutMs)
+									: isWarmupTouch
+										? entry.client.waitForDiagnostics(filePath, timeoutMs, {
+												pullSettleSource: "pull-warmup",
+												...signalOptions,
+											})
+										: cancelOptions
+											? entry.client.waitForDiagnostics(
+													filePath,
+													timeoutMs,
+													signalOptions,
+												)
+											: // No signal: the historical two-argument call shape.
+												entry.client.waitForDiagnostics(filePath, timeoutMs)
 						).then((outcome) => {
 							// #5895 r9: fail closed. Only an answer and a race loser's
 							// "cancelled" (another answer won) skip the mark; a void from a
@@ -5896,6 +5907,7 @@ export class LSPService {
 							}
 							return outcome;
 						});
+					};
 					const firstContact =
 						entry.info.custom === true &&
 						!this.state.diagnosticsPublished.has(entry.info.id) &&

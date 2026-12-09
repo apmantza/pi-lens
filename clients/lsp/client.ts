@@ -540,8 +540,9 @@ export interface LSPClientInfo {
 			cancelSignal?: AbortSignal;
 			/** #5911: the caller's own abort (the turn's Escape, a tool call's
 			 *  cancel), as the caller captured it. Ends the wait "aborted". Omitted,
-			 *  the wait reads the ambient slot at this call. */
-			abortSignal?: AbortSignal;
+			 *  the wait reads the ambient slot at this call. #5940 F12: present as
+			 *  undefined, the caller captured none and the wait has no abort. */
+			abortSignal?: AbortSignal | undefined;
 		},
 		/** #5895 r9: "cancelled" means another answer won the race (the caller
 		 *  aborted the loser); "client-died" means nobody can answer (the client
@@ -5360,15 +5361,18 @@ export async function clientWaitForDiagnostics(
 		/** See the client interface's `cancelSignal` (#5895 r6). */
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
-		abortSignal?: AbortSignal;
+		abortSignal?: AbortSignal | undefined;
 	} = {},
 ): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
 	// #5911: the caller's abort, read once for every phase of this wait. A
 	// caller that captured its signal hands it over: the ambient slot is cleared
 	// by the hook's `finally` once an Escape resolves the hook, so a read at arm
-	// time can find it empty for a caller that did abort.
-	const callerSignal = options.abortSignal ?? getAmbientAbortSignal();
+	// time can find it empty for a caller that did abort. #5940 F12: a caller
+	// that passes the key, even as undefined, owns the answer: a touch that
+	// captured no signal must not adopt another hook's Escape from the slot.
+	const callerSignal =
+		"abortSignal" in options ? options.abortSignal : getAmbientAbortSignal();
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
