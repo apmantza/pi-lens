@@ -146,10 +146,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :352, :365, :1184, :1363, :2085, :2299
 	"clients/advisory-provenance.ts": {
-		silent: 4,
-		identities: "4be1802a08b42400",
+		silent: 3,
+		identities: "805e41bd79e38efb",
 		reason: PRE_RULE,
-	}, // :55, :76, :197, :396
+	}, // :71, :92, :218 (#5932: `statFindingPath` moved to the kernel, with a `none:` line)
 	"clients/agent-nudge.ts": {
 		silent: 3,
 		identities: "3009ae881ca29582",
@@ -291,10 +291,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :292, :379
 	"clients/config-resolve.ts": {
-		silent: 2,
-		identities: "55e0525579588ef3",
+		silent: 1,
+		identities: "552a3c6aa49db3b7",
 		reason: PRE_RULE,
-	}, // :135, :143
+	}, // :150
 	"clients/dead-code-client.ts": {
 		silent: 2,
 		identities: "0274136cf710a333",
@@ -622,10 +622,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :108, :205
 	"clients/gitleaks-client.ts": {
-		silent: 6,
-		identities: "98091fc66b02229a",
+		silent: 5,
+		identities: "6465c22556d96f27",
 		reason: PRE_RULE,
-	}, // :162, :273, :291, :305, :327, :501
+	}, // :164, :274, :303, :325, :506
 	"clients/govulncheck-client.ts": {
 		silent: 5,
 		identities: "e7742f12d2580226",
@@ -702,24 +702,16 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "3a48a5c9fd94e52d",
 		reason: PRE_RULE,
 	}, // :362, :477, :521, :528, :611
-	"clients/jscpd-client.ts": {
-		// 5 -> 2 (#5411): its parse no longer swallows a broken report and the report
-		// directory is the shared lifecycle's, so three of its five silent handlers are
-		// gone; what is left predates this round.
-		silent: 2,
-		identities: "4499d017be2fe10b",
-		reason: PRE_RULE,
-	}, // :111, :122
 	"clients/json-cache-read.ts": {
 		silent: 4,
 		identities: "83a11b3167dae771",
 		reason: PRE_RULE,
 	}, // :41, :44, :64, :67
 	"clients/knip-client.ts": {
-		silent: 8,
-		identities: "6481d65af921cbbb",
+		silent: 5,
+		identities: "f4fcb6fe85edeb3e",
 		reason: PRE_RULE,
-	}, // :144, :204, :271, :631, :714, :880, :890, :1070
+	}, // :606, :689, :857, :867, :1047
 	"clients/language-profile.ts": {
 		silent: 2,
 		identities: "c893d59f9960490a",
@@ -839,16 +831,19 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :57, :79
 	"clients/lsp/server.ts": {
-		silent: 27,
+		silent: 22,
+		// 27 -> 22 (#5980): the five package.json reads (`typescriptVersionForTsc`,
+		// `findTsserverPath`, `findTypeScriptNativeAlias`, `findNativeTypeScriptLsp`,
+		// `findEffectTsgoLsp`) answer through `readProjectJsonAsync`'s status.
 		// 30 -> 27 (#5814): the three `stat` catches of the extension-bounded walk
 		// and the agent-level marker read fold onto the shared marker probe.
 		// 28 -> 30 (#4914): `findEffectTsgoLsp` answers `undefined` for an absent or
 		// unreadable `@effect/tsgo` manifest and skips a missing bin candidate, the
 		// same shape as `findNativeTypeScriptLsp`'s probe; either way the launch
 		// falls back to the native `tsc`, whose own session-start line names it.
-		identities: "a05c43eae73a9dc1",
+		identities: "99d47b01274518f8",
 		reason: PRE_RULE,
-	}, // :223, :377, :890, :921, :1150, :1350, :1483, :1615, :1806, :1953, :1975, :2306, :2385, :2400, :2414, :2431, :2449, :2481, :2508, :2521, :2601, :2613, :2634, :2659, :2700, :2714, :2928, :2936, :2966, :3610
+	}, // :265, :423, :964, :995, :1299, :1480, :1621, :1753, :1951, :2100, :2122, :2458, :2564, :2581, :2599, :2630, :2657, :2670, :2825, :2867, :3007, :4006
 	"clients/lsp/service-singleton.ts": {
 		silent: 1,
 		identities: "f88b642322d541aa",
@@ -957,10 +952,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: SHARP_INSTALL_STAMP,
 	}, // :184, :220, :334
 	"clients/package-manager.ts": {
-		silent: 2,
-		identities: "56b6f18636fed761",
+		silent: 1,
+		identities: "774eb64f8eb4e387",
 		reason: PRE_RULE,
-	}, // :113, :468
+	}, // :658
 	"clients/partial-edit-apply.ts": {
 		silent: 1,
 		identities: "cf08efebeaedf178",
@@ -1007,10 +1002,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :79, :120, :144, :334
 	"clients/project-conventions.ts": {
-		silent: 5,
-		identities: "a76659ea40c745ae",
+		silent: 4,
+		identities: "ce01658f6d859347",
 		reason: PRE_RULE,
-	}, // :36, :53, :63, :170, :181
+	}, // :50, :60, :167, :178
 	"clients/project-diagnostics/cache.ts": {
 		silent: 2,
 		identities: "9b85b4f2c95abd54",
@@ -1103,20 +1098,20 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :68, :88, :117, :132, :216, :229, :259, :273, :304
 	"clients/review-graph/import-resolvers.ts": {
-		silent: 5,
-		identities: "11acf9263a41f8fa",
+		silent: 4,
+		identities: "66f8e59c4315b11f",
 		reason: PRE_RULE,
-	}, // :49, :57, :79, :243, :448
+	}, // :50, :58, :80, :454
 	"clients/review-graph/tsconfig-paths.ts": {
-		silent: 6,
-		identities: "66806015dc2b9e36",
+		silent: 3,
+		identities: "562b6320ac624289",
 		reason: PRE_RULE,
-	}, // :84, :98, :139, :191, :230, :264
+	}, // :126, :227, :266
 	"clients/review-graph/workspace-modules.ts": {
-		silent: 11,
-		identities: "cdada467484d42e5",
+		silent: 10,
+		identities: "24008e07790a874a",
 		reason: PRE_RULE,
-	}, // :73, :100, :144, :226, :252, :266, :287, :299, :463, :498, :509
+	}, // :98, :142, :224, :250, :264, :285, :297, :461, :496, :507
 	"clients/ruff-client.ts": {
 		silent: 2,
 		identities: "bb937b302033da40",
@@ -1210,10 +1205,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :48, :73
 	"clients/test-runner-client.ts": {
-		silent: 13,
-		identities: "56ba424651013754",
+		silent: 11,
+		identities: "6283bf3c479f1836",
 		reason: PRE_RULE,
-	}, // :367, :1138, :1154, :1198, :1228, :1273, :1372, :1573, :1982, :2063, :2330, :3492, :3501
+	}, // :361, :1167, :1255, :1300, :1399, :1602, :2016, :2097, :2364, :3526, :3535
 	"clients/test-runner-delivery.ts": {
 		silent: 3,
 		identities: "4cdd627d04c0d6e1",
@@ -1226,20 +1221,20 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :123, :130
 	"clients/tool-agreement.ts": {
-		silent: 5,
-		identities: "18f6b0c1def027a3",
+		silent: 4,
+		identities: "3ca6d22405781dc3",
 		reason: PRE_RULE,
-	}, // :318, :498, :504, :571, :696
+	}, // :496, :502, :569, :694
 	"clients/tool-cwd.ts": {
 		silent: 1,
 		identities: "59e54af7696610f7",
 		reason: PRE_RULE,
 	}, // :162
 	"clients/tool-policy.ts": {
-		silent: 9,
-		identities: "d7643e90f6364361",
+		silent: 7,
+		identities: "548c0c4b302424d2",
 		reason: PRE_RULE,
-	}, // :1903, :1953, :1965, :2309, :2365, :2391, :2411, :2447, :2487
+	}, // :2409, :2774, :2830, :2856, :2876, :2919, :2959
 	"clients/tool-render.ts": {
 		silent: 2,
 		identities: "bf1a83100ccaa695",
@@ -1440,7 +1435,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // in `probe-home-state.ts` and `canonicalDirectory`'s in `git-identity.ts`.
 // 1163 -> 1162 (#5410 D2): `detectRunner`'s `which pytest` spawn and its
 // handler became a PATH walk that does not throw.
-const PINNED_TOTAL = 1162;
+const PINNED_TOTAL = 1138;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

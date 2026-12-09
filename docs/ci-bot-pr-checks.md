@@ -64,6 +64,7 @@ docs-refresh opener); any other opener dispatches.
 | --- | --- | --- | --- |
 | `tool-smoke.yml` | `tool-smoke-prs` | `bot/lsp-docs-refresh` | App token when configured, else `GITHUB_TOKEN` |
 | `tool-smoke.yml` | `tool-smoke-prs` | `bot/lsp-idle-evict-promote` (draft) | `GITHUB_TOKEN` |
+| `tool-smoke.yml` | `tool-smoke-prs` | `bot/runner-fixture-drift` (draft) | `GITHUB_TOKEN` |
 
 `tests/config/bot-pr-ci-start.test.ts` fails closed on this table: any job that
 holds `pull-requests: write`, calls `create-pull-request` or
@@ -105,9 +106,12 @@ registered in that test as a non-opener with its reason.
   withholds CI, so an auto-merge armed on an earlier night cannot merge a
   refresh with flips. The promotion dispatch runs under `!cancelled()`: only
   the docs-refresh dispatch sits between its PR step and it, and a failure
-  there must not skip it. `tests/config/bot-pr-ci-start.test.ts` derives the
-  form per PR step: any non-dispatch step after the PR step means the
-  implicit `success()`, and only dispatch steps mean `!cancelled()`. It
+  there must not skip it. The runner-drift dispatch runs under `!cancelled()`
+  too: the promotion PR step sits between its PR step and it, and that PR is
+  not the drift PR's failsafe (#5951 r5). `tests/config/bot-pr-ci-start.test.ts`
+  derives the form per PR step: any non-dispatch step after the PR step, other
+  than another PR step, means the implicit `success()`, and only dispatch and
+  PR steps mean `!cancelled()`. It
   refuses every other form, a step after the first dispatch, a dispatch
   before its PR step, and a dispatch step whose run is anything but
   `set -euo pipefail` and one `gh workflow run` per target. The census

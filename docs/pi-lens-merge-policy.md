@@ -311,12 +311,6 @@ operator's private notes, so a different orchestrator can run the same train.
   then found the real cause in `tools/lsp-diagnostics.ts` (primary/auxiliary
   partition by `diagnostic.source`). Principles §1 "Premise first" already
   said this; the train had been dispatching fixers on the orchestrator's guess.
-- **Every "should have been caught by" names a nightly or smoke row, and
-  the row is filed the same day.** A detection retrospective that ends in
-  prose is not a retrospective. #2776 (emmylua_ls declares pull diagnostics
-  but only pushes → false "confirmed clean") was reachable by a
-  declared-vs-observed channel probe the capability matrix never ran, and by
-  the custom-`lsp.servers` population the matrix never covers.
 - **Brief pre-flight by touched surface (2026-09-09).** Before dispatching a
   fixer, read what the fix WILL touch and put the matching dependents into the
   brief's required test set. Every row below cost at least one extra round
