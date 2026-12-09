@@ -17,9 +17,12 @@
 // Row identity: a row names a test file (`file`) or one test of it (`file` +
 // `test`, the suite titles and the test title joined by " > "). A file row
 // covers every red in that file, a test row only that test. Every row carries
-// an `issue` number or a `reason` of at least REASON_MIN_LENGTH characters; a
-// row without either is refused, and so is any key this reader does not know
-// (a misspelt `issues` is an unowned row, not an extra).
+// an `issue` number, a `reason` of at least REASON_MIN_LENGTH characters, or a
+// `shape` (an id defined once, with its reason, in the top-level `shapes`
+// table, so one cause shared by many files is worded once); a row with none of
+// the three is refused, and so is any key this reader does not know (a
+// misspelt `issues` is an unowned row, not an extra), a shape the table does
+// not define, and a shape no row uses.
 
 import { normalizeTestFile } from "../test-history-rollup.mjs";
 
@@ -28,8 +31,8 @@ export const NIGHTLY_PLATFORMS = ["windows", "macos"];
 
 export const REASON_MIN_LENGTH = 12;
 
-const ROW_KEYS = new Set(["file", "test", "issue", "reason"]);
-const TOP_KEYS = new Set(["platform", "rows", "comment"]);
+const ROW_KEYS = new Set(["file", "test", "issue", "reason", "shape"]);
+const TOP_KEYS = new Set(["platform", "rows", "comment", "shapes"]);
 
 /** The baseline file of one platform, repo-relative. Throws for a platform with no lane. */
 export function baselinePath(platform) {
@@ -39,6 +42,9 @@ export function baselinePath(platform) {
 		);
 	return `tests/support/${platform}-nightly-known-red.json`;
 }
+
+const reasonOk = (text) =>
+	typeof text === "string" && text.trim().length >= REASON_MIN_LENGTH;
 
 const FILE_PATTERN = /^tests\/(?:[\w.-]+\/)*[\w.-]+\.test\.tsx?$/;
 
@@ -52,7 +58,8 @@ function validFile(file) {
 
 /**
  * Validate a baseline document. Never throws: `errors` lists every refusal and
- * `rows` holds the rows that parsed, each as `{ id, file, test, issue, reason }`.
+ * `rows` holds the rows that parsed, each as `{ id, file, test, issue, reason,
+ * shape }`.
  */
 export function parseBaseline(value, { platform }) {
 	const errors = [];
@@ -69,6 +76,24 @@ export function parseBaseline(value, { platform }) {
 		errors.push("baseline `rows` is not an array");
 		return { rows, errors };
 	}
+	const shapes = new Map();
+	if (value.shapes !== undefined) {
+		if (
+			!value.shapes ||
+			typeof value.shapes !== "object" ||
+			Array.isArray(value.shapes)
+		)
+			errors.push("baseline `shapes` is not an object");
+		else
+			for (const [id, text] of Object.entries(value.shapes)) {
+				if (reasonOk(text)) shapes.set(id, text);
+				else
+					errors.push(
+						`shapes.${id}: must be at least ${REASON_MIN_LENGTH} characters of text`,
+					);
+			}
+	}
+	const usedShapes = new Set();
 	const seen = new Set();
 	for (const [index, row] of value.rows.entries()) {
 		const label = `row ${index + 1}`;
@@ -88,20 +113,18 @@ export function parseBaseline(value, { platform }) {
 			problems.push("`test` must be a non-empty string when present");
 		const hasIssue = row.issue !== undefined;
 		const hasReason = row.reason !== undefined;
-		if (!hasIssue && !hasReason)
-			problems.push("needs an `issue` number or a `reason`");
+		const hasShape = row.shape !== undefined;
+		if (!hasIssue && !hasReason && !hasShape)
+			problems.push("needs an `issue` number, a `reason` or a `shape`");
 		if (hasIssue && !(Number.isInteger(row.issue) && row.issue > 0))
 			problems.push("`issue` must be a positive integer");
-		if (
-			hasReason &&
-			!(
-				typeof row.reason === "string" &&
-				row.reason.trim().length >= REASON_MIN_LENGTH
-			)
-		)
+		if (hasReason && !reasonOk(row.reason))
 			problems.push(
 				`\`reason\` must be at least ${REASON_MIN_LENGTH} characters of text`,
 			);
+		if (hasShape && !shapes.has(row.shape))
+			problems.push(`shape "${row.shape}" is not defined in \`shapes\``);
+		else if (hasShape) usedShapes.add(row.shape);
 		const id = row.test === undefined ? row.file : `${row.file} > ${row.test}`;
 		if (problems.length === 0 && seen.has(id)) problems.push("duplicate row");
 		if (problems.length > 0) {
@@ -115,8 +138,12 @@ export function parseBaseline(value, { platform }) {
 			test: row.test,
 			issue: row.issue,
 			reason: row.reason,
+			shape: row.shape,
 		});
 	}
+	for (const id of shapes.keys())
+		if (!usedShapes.has(id))
+			errors.push(`shapes.${id}: no row uses this shape; remove it`);
 	return { rows, errors };
 }
 
@@ -275,6 +302,7 @@ export function compareToBaseline({
 				id: row.id,
 				issue: row.issue,
 				reason: row.reason,
+				shape: row.shape,
 				why,
 			});
 	}
@@ -344,7 +372,7 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 		"Baseline rows to remove",
 		verdict.removable,
 		(r) =>
-			`- \`${r.id}\` ${WHY[r.why]} (${r.issue === undefined ? r.reason : `#${r.issue}`})`,
+			`- \`${r.id}\` ${WHY[r.why]} (${r.issue === undefined ? (r.shape ?? r.reason) : `#${r.issue}`})`,
 	);
 	if (verdict.status !== "clean")
 		lines.push(

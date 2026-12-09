@@ -12,6 +12,7 @@ export interface BaselineRow {
 	test: string | undefined;
 	issue: number | undefined;
 	reason: string | undefined;
+	shape: string | undefined;
 }
 
 export declare function parseBaseline(
@@ -30,6 +31,7 @@ export interface RemovableRow {
 	id: string;
 	issue: number | undefined;
 	reason: string | undefined;
+	shape: string | undefined;
 	why: "passed" | "skipped" | "not-found";
 }
 

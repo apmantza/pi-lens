@@ -1,5 +1,1257 @@
 {
 	"platform": "windows",
-	"comment": "Known-red baseline of the nightly full Vitest run on windows-latest (#5981).",
-	"rows": []
+	"comment": "Known-red baseline of the nightly full Windows suite (#5981). A row names a test file; its shape is defined once in `shapes`. A row leaves when its file passes (the nightly reports it for removal). Grouped by shape, then file.",
+	"shapes": {
+		"ast-grep-cli": "the test asserts the ast-grep CLI is installed (`ast-grep CLI is installed in CI`) and the Windows job has none on PATH",
+		"backslash-expectation": "the expected text spells a file with a Windows separator (src\\x.ts) that the received text does not carry, or the reverse: rendered path separators differ",
+		"bin-enoent": "the script under test spawns node_modules/.bin/<tool> without its .cmd shim and gets ENOENT",
+		"cmd-quoting": "the test builds a POSIX-quoted shell string that cmd.exe runs: single quotes stay in the path, so git fails with `cannot mkdir ... Invalid argument`",
+		"esm-drive-import": "the test runs `node -e import(\"D:\\\\...\")` with a raw drive-letter path: ERR_UNSUPPORTED_ESM_URL_SCHEME, it needs a file URL",
+		"file-lock": "Windows holds the file or directory open (EBUSY: resource busy or locked) while the test removes it",
+		"gh-token": "the test spawns the real `gh`, which exits asking for GH_TOKEN on the runner",
+		"git-not-a-repo": "a git command in the test ends with `fatal: not a git repository`: the repository the fixture made is not the one git resolves from the Windows cwd spelling",
+		"json-backslash": "the test interpolates a Windows path into JSON text, so its backslashes are invalid escapes (SyntaxError: Bad escaped character in JSON)",
+		"link-spelling": "the test builds a symlink or junction and asserts the identity of a link spelling (`link/..`, a link root): the Windows answer differs (#4689 family, cause unread)",
+		"literal-backslash-name": "the test names a file with a literal backslash, which Windows reads as a directory separator (ENOENT on the intended name)",
+		"npm-enoent": "the script under test spawns bare `npm` (npm.cmd on Windows) and gets `spawn npm ENOENT`, so its retry path reports the registry unreachable",
+		"ntfs-name": "the fixture creates a directory named with a double quote, which NTFS forbids, so `git worktree add` fails",
+		"path-spelling": "the product's path spelling differs from the expectation on Windows: forward slash or drive-letter form against backslash form (or `/` literal against a `\\` path)",
+		"real-pi-spawn": "the real pi child never starts: tests/support/real-pi-harness.ts spawns bare `pi` without a Windows shim, so spawn errors and the harness reports RealPiChildExitError",
+		"signal": "the test relies on POSIX signals (SIGKILL / SIGSTOP / signal names) that Windows reports differently or rejects",
+		"signal-kill": "the test drives POSIX kill, signal or process-group semantics that Windows implements differently; its assertion on the kill call, the exit signal or the reaper outcome differs",
+		"stub-availability": "a PATH or venv stub binary the fixture writes is not found runnable by the availability or resolver seam, which answers skipped, not-installed or probe-rejected instead of succeeded",
+		"timeout": "the 5 s default test budget is exceeded on windows-latest: passing siblings in the same file measure 3 s to 20 s (Windows test-budget family)",
+		"tool-not-recognized": "the spawned command resolves through cmd.exe and `oxlint` is not recognized: the managed bin shim is not on the child's PATH",
+		"undiagnosed-dispatch-runner": "undiagnosed: dispatch or runner test: the runner outcome or recorded row differs on Windows, cause unread",
+		"undiagnosed-lsp-flow": "undiagnosed: LSP flow over a fake server or the diagnostics tools: the published, fenced or recorded answer differs on Windows, cause unread",
+		"undiagnosed-other": "undiagnosed: assertion differs on Windows, cause unread",
+		"undiagnosed-script-tests": "undiagnosed: maintainer-tooling script test (git, bash, symlink or release fixtures): no Windows contract was ever stated for it, cause unread, a win32 skip is the likely cure",
+		"undiagnosed-session-witness": "undiagnosed: pi-session witness through the tier 2 harness: a rendered text, record or path differs after a real session turn on Windows, cause unread"
+	},
+	"rows": [
+		{
+			"file": "tests/clients/ast-grep-antislop-error-floor.test.ts",
+			"shape": "ast-grep-cli"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ast-grep-catalog-rules.test.ts",
+			"shape": "ast-grep-cli"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ast-grep-rule-tests.test.ts",
+			"shape": "ast-grep-cli"
+		},
+		{
+			"file": "tests/scripts/astgrep-self-scan.test.ts",
+			"shape": "ast-grep-cli"
+		},
+		{
+			"file": "tests/clients/ast-grep-mutation-bridge.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/bash-file-access.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/cascade-compute.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/delivery-surface-ratchet.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/dispatch/adopted-root-runners.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/dispatch/runner-collect-later.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/dispatch/stop-block-cross-file-path.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/dispatch/suppression-owner-5044.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/format-service-tab-width-real-biome.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/formatter-tool-ladder-5410.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/formatters.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/global-config-location.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/installer/archive-install.integration.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/instance-registry-multi-root.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/lsp/workspace-diagnostics-dependency-scope-4346.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/mcp/analyze.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/ndjson-truncate-real-home-guard.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/observed-mutation-integration.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/opaque-any-tool-4732.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/package-manager.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/project-local-bin-trust.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/clients/runtime-turn-knip-checkout-root.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-2050-worktree-bash-dispatch-witness.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-4554-last-member-teardown.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-4725-stale-gate-record.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-4751-newsession-turn-end-scope.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-4921-session-owned-blockers.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-4943-telemetry-session-stamp.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-4943-turn-end-delivery-slot.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-5240-blocker-repeat.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-5553-staged-delta-gate.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/index-5553-writer-baselines.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/scripts/pr-worktree.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/scripts/release-qa.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/support/tmp-root-registry.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/tools/lens-diagnostics-lsp-dispositions.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/tools/lens-diagnostics-lsp-paths-directories.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/tools/lens-diagnostics.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-root-fallback-3750.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/tools/lsp-navigation.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/tools/path-glob-5371.test.ts",
+			"shape": "backslash-expectation"
+		},
+		{
+			"file": "tests/scripts/mutate.test.ts",
+			"shape": "bin-enoent"
+		},
+		{
+			"file": "tests/scripts/check-pr-body.test.ts",
+			"shape": "cmd-quoting"
+		},
+		{
+			"file": "tests/clients/installer/pip-pep668.test.ts",
+			"shape": "esm-drive-import"
+		},
+		{
+			"file": "tests/clients/installer/pip-venv-no-pip-5827.test.ts",
+			"shape": "esm-drive-import"
+		},
+		{
+			"file": "tests/clients/project-snapshot-cross-process.test.ts",
+			"shape": "esm-drive-import"
+		},
+		{
+			"file": "tests/scripts/smoke-tools-cwd.test.ts",
+			"shape": "file-lock"
+		},
+		{
+			"file": "tests/scripts/download-test-history-artifacts.test.ts",
+			"shape": "gh-token"
+		},
+		{
+			"file": "tests/index-4738-blocker-session-owner.test.ts",
+			"shape": "git-not-a-repo"
+		},
+		{
+			"file": "tests/index-4941-commit-gate-by-repo.test.ts",
+			"shape": "git-not-a-repo"
+		},
+		{
+			"file": "tests/clients/git-guard.test.ts",
+			"shape": "json-backslash"
+		},
+		{
+			"file": "tests/clients/runtime-turn-scanner-freshness-fold.test.ts",
+			"shape": "json-backslash"
+		},
+		{
+			"file": "tests/clients/async-path-identity-4689.test.ts",
+			"shape": "link-spelling"
+		},
+		{
+			"file": "tests/clients/dispatch/runner-path-identity-4689.test.ts",
+			"shape": "link-spelling"
+		},
+		{
+			"file": "tests/clients/ignore-verdict-identity-4689.test.ts",
+			"shape": "link-spelling"
+		},
+		{
+			"file": "tests/clients/inline-blocker-link-spelling-4689.test.ts",
+			"shape": "link-spelling"
+		},
+		{
+			"file": "tests/clients/walk-identity-4689.test.ts",
+			"shape": "link-spelling"
+		},
+		{
+			"file": "tests/clients/file-kinds.test.ts",
+			"shape": "literal-backslash-name"
+		},
+		{
+			"file": "tests/scripts/lane-check.test.ts",
+			"shape": "npm-enoent"
+		},
+		{
+			"file": "tests/scripts/npm-retry.test.ts",
+			"shape": "npm-enoent"
+		},
+		{
+			"file": "tests/scripts/resolve-newest-in-range-host.test.ts",
+			"shape": "npm-enoent"
+		},
+		{
+			"file": "tests/clients/scanner-linked-worktree-exclusion.test.ts",
+			"shape": "ntfs-name"
+		},
+		{
+			"file": "tests/clients/npx-child-env-isolation.test.ts",
+			"shape": "path-spelling"
+		},
+		{
+			"file": "tests/clients/test-runner-cache-roots.test.ts",
+			"shape": "path-spelling"
+		},
+		{
+			"file": "tests/real-harness/bridge-reload-ts.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/bridge-reload.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/child-exit.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/clean-verdict.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/diagnostic-provenance.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/fixture-shape.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/negative.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/outside-root.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/read-guard-moves.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/scenario-1.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/scenario-3.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/real-harness/unchecked-report.test.ts",
+			"shape": "real-pi-spawn"
+		},
+		{
+			"file": "tests/clients/safe-spawn-kill-failure.test.ts",
+			"shape": "signal"
+		},
+		{
+			"file": "tests/scripts/prove-diff.test.ts",
+			"shape": "signal"
+		},
+		{
+			"file": "tests/scripts/red-on-base.test.ts",
+			"shape": "signal"
+		},
+		{
+			"file": "tests/clients/instance-reaper-backstop.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/lsp/shutdown-live-wedged-process.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/mcp/review.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/safe-spawn-ambient-signal.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/safe-spawn-default-output-cap.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/safe-spawn-kill-ownership.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/scripts/pre-push-targeted-tests.test.ts",
+			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/captured-real-output.test.ts",
+			"shape": "stub-availability"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/prisma-resolver-5410.test.ts",
+			"shape": "stub-availability"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/pyright-resolver-5410.test.ts",
+			"shape": "stub-availability"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/runner-checkers-5410-s2.test.ts",
+			"shape": "stub-availability"
+		},
+		{
+			"file": "tests/clients/ast-grep-replace-descendant-kind.e2e.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/bounded-pid-file-lock.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/context-injection-tail-stability.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/dispatch/coverage-notice-runner-outcome.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/availability-fold-5410.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/graph-cache.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/ignore-layers-anchor-merge.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/installer/installer-lifecycle.integration.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/log-limit-env-wiring.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/lsp/opt-in-auxiliary-4929.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/lsp/projectless-spawn-decline-4806.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/lsp/service-document-drift.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/mcp/ipc.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/mcp/session-context-eviction.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/opaque-home-root-4905.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/pipeline-ktlint-agreement.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/project-diagnostics.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/project-snapshot-persist-transfer.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/prompt-cache-prefix-writers.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/read-guard-branch.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/runtime-tool-call.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/safe-spawn-find-command-crlf.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/session-generation-properties.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/session-scope-lookup-wire.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/sgconfig-scratch-bound.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/test-runner-client.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/test-runner-python-environment.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/turn-end-cap-consumed-state.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-3190-inline-blocker-deleted-path-witness.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-3748-advisory-scope-witness.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-3814-deferred-blocker-gate.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4632-s4-tool-call-verdict.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4632-s6-dynamic-tooling.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4689-path-identity-witness.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4698-mark-only-turn-gate.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4723-two-session-lazy-memory.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4913-cli-flag-timing.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-4952-4953-two-session-model.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-5087-complexity-delta-witness.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-5120-partial-apply-composition.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-5239-ast-grep-replace-dispatch.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-5361-deferred-tools-flag.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-5551-call-writes-dispatch.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-multi-root-session-start.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/index-process-bridge-rebind-real-factory.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/scripts/analyze-pi-lens-logs.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/scripts/bot-refresh-pr-body-lint.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/scripts/lsp-cascade-smoke.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/scripts/server-provenance.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/support/pi-session.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/tools/ast-grep-outline.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-empty-first-publish-3310.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-per-server-concurrency.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-symlink-root-5954.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/tools/path-parameter-5041.test.ts",
+			"shape": "timeout"
+		},
+		{
+			"file": "tests/clients/opaque-mutation-scan.test.ts",
+			"shape": "tool-not-recognized"
+		},
+		{
+			"file": "tests/scripts/lint-js.test.ts",
+			"shape": "tool-not-recognized"
+		},
+		{
+			"file": "tests/clients/dispatch/dispatcher-flow.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/disposition-monorepo-base.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/integration.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/language-lint-php-all.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/rule-policy-dispatcher.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runner-no-config-advisory.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ast-grep-playground-verify.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/fish-indent.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/managed-release-availability.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/oxlint-vp-resolver-5410.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/run-outcome-verdict.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/seed-content-mode-5621.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/dispatch/tool-state-matrix.test.ts",
+			"shape": "undiagnosed-dispatch-runner"
+		},
+		{
+			"file": "tests/clients/lsp-language-config.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/aux-empty-answer-phase-4786.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/clangd-lazy-indexing.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/client-internals.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/client-registry-direct.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-project-refresh-5835.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/diagnostics-fence.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/empty-first-publish-hold.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/late-auxiliary-findings.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/lifecycle.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/open-document-budget-5700.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/opengrep-pre-rules-publish-4763.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/pending-receipt-wait-4782.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/refresh-and-sync-kind.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/rename-notify-wedged.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/root-coalescing.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/root-walk-hops-5814.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/ruby-drive-dirs.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/service-notify-external-change.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/touch-cleared-deferred-wait-4785.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/tsserver-project-trust-wire.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/unanswered-primaries-fallback-5014.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/lsp/workspace-diagnostics-language-neutral.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/diagnostics-route-switch-matrix-cols-1.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/diagnostics-route-switch-matrix-cols-2.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/diagnostics-route-switch-matrix-cols-3.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/lens-diagnostics-groovy-row-5123.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/lens-diagnostics-occupancy.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/lens-diagnostics-session-evidence.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-cache.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-opengrep-disabled-4323.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
+			"shape": "undiagnosed-lsp-flow"
+		},
+		{
+			"file": "tests/clients/actionable-warnings-deferred-bounds.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/biome-config-decorator-metadata.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/cascade-pre-edit-answer-5040.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/cascade-retouch-push-only-5675.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/client-ladders-5410.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/deferred-runner-blockers.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/dependency-checker-scan-project-cycles.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/dependency-checker-single-file-cycle-base.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/disk-change-detectors-4535.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/ephemeral-root.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/extension-case-fold.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/head-move-resync-4476.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/head-move-resync-4493.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/head-move-resync-4507.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/head-move-resync-sibling-worktree.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/inline-containment-fold.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/install-attempt-evidence.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/install-kill-switch-npx-5231.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/installer/archive-tree-manifest-3400.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/installer/managed-bin-archive-order-4789.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/installer/managed-bin-symlink-escape-4789.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/installer/managed-tool-refresh-strategies.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/instance-registry-race.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/io-bridge.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/log-cleanup.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/ndjson-logger.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/observed-mutation-real-pipeline.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/opaque-recovery-roots-2050.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/opengrep-client.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/opengrep-rule-pack-4765.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/path-containment-dotdot-name-2556.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/path-key-finding-properties.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/pi-lens-home-hermeticity.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/project-data-dir-slug.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/project-lens-config-peek.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/quiet-window.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/read-accounting-passes.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/read-guard-conversation-evidence.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/recent-touches.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/review-graph/wasm-trap-containment.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/runtime-session-opengrep-refresh-timer-4780.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/runtime-turn-session.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/runtime-turn-test-runner-bounds.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/runtime-turn-test-worktree-root.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/server-config-forward-4532.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/source-walker-io-occupancy.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/store-freshness-formal.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/test-file-classifier-parity.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/test-runner-spawn-cwd.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/tool-policy.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/widget-restore-diagnostics-bus.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/widget-suppressed-retention.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/write-autofix-attachment-message.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/write-source-file-5417.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/config/tmp-fixture-hygiene.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/mcp/analyze-cli.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/packaging-pack-manifest.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/support/dead-owner-census.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/support/real-spawn-observer.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/support/tmp-root-teardown.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/tools/project-runner-coverage-matrix.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/tools/symbol-search.test.ts",
+			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/scripts/build-dist-tsc.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/bundle-dist.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/check-tla-models.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/ci-test-diff.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/ci-verdict.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/exec-isolation.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/guard-bash-hook.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/lane-check-lock.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/lane-check-secondary.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/lockfile-completeness.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/markdown-lexer-entry-points.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/notify-install-smoke-drift.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/notify-tool-smoke-red.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/script-entry-gate-cells.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/seed-matrix-from-bot-branch.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/smoke-tools-born-after-start.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/stryker-diff.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/suite-lock.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/test-history-rollup.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/trace-validate-session-lifecycle.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/verify-pi-lens-skill.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/with-memory-watch.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/with-test-lock.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/scripts/worktree-remove.test.ts",
+			"shape": "undiagnosed-script-tests"
+		},
+		{
+			"file": "tests/index-2992-integration.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-3290-actionable-warnings-witness.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-3873-session-decision-records.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-3917-orphan-sweep-scope.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4483-first-write-seed-witness.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4483-no-delta-flag.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4484-unfixed-blocker-witness.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4504-opaque-prescan-root-witness.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4704-sibling-teardown.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4732-opaque-any-tool-witness.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-4921-blocker-redelivery.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-5108-opaque-blocker-disclosure-witness.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-5552-lsp-resync-wire.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-5552-shell-write-forms.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-integration.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-mutation-latency-marker.test.ts",
+			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-session-start-classification-wiring.test.ts",
+			"shape": "undiagnosed-session-witness"
+		}
+	]
 }

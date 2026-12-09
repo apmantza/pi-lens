@@ -8,6 +8,7 @@ import {
 	renderReport,
 } from "../../scripts/lib/nightly-known-red.mjs";
 import { main } from "../../scripts/nightly-known-red.mjs";
+import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 import {
 	setupTestEnvironment,
 	useTrackedTempDirs,
@@ -399,6 +400,22 @@ describe("compareToBaseline", () => {
 		]);
 	});
 
+	// Recurrence prevented (#5072): a baseline row whose test file no run
+	// produces any more is a free pass the ratchet never reports. The planted
+	// row is a file nobody has, and the verdict is the comparison's own report.
+	it("reports a planted baseline row that no run produces", () => {
+		const planted = "tests/clients/planted-stale-row-5072.test.ts";
+		const verdict = compare(
+			[{ file: planted, reason: "planted for the ratchet" }],
+			[shard("1", report(fileResult("tests/clients/a.test.ts", [pass("ok")])))],
+		);
+		expectPlantedStaleRow({
+			baseline: "tests/support/windows-nightly-known-red.json",
+			rowKey: planted,
+			verdict: renderReport(verdict),
+		});
+	});
+
 	// Recurrence prevented: a lost shard must not read as "the baseline rows in
 	// it are all gone". Absence is evidence only when every shard reported.
 	it("never calls a row stale while a shard is missing", () => {
@@ -617,6 +634,67 @@ describe("nightly-known-red.mjs CLI", () => {
 			),
 		).toBe(2);
 		expect(errors.join("\n")).toContain("is not a directory");
+	});
+});
+
+describe("baseline shapes", () => {
+	// Recurrence prevented: the first Windows run was 306 red files in about
+	// twenty causes. A reason pasted into every row drifts per row (the same
+	// cause worded 40 ways) and cannot be audited as a group, so a row may name
+	// a `shape` defined once in the file's `shapes` table.
+	const SHAPE = "the real pi child never starts: the harness spawns bare pi";
+
+	it("takes a row's `shape` as its owner when the table defines it", () => {
+		const { rows, errors } = parseBaseline(
+			{
+				platform: "windows",
+				shapes: { "real-pi-spawn": SHAPE },
+				rows: [{ file: "tests/a.test.ts", shape: "real-pi-spawn" }],
+			},
+			{ platform: "windows" },
+		);
+		expect(errors).toEqual([]);
+		expect(rows[0].shape).toBe("real-pi-spawn");
+	});
+
+	// Recurrence prevented: gates fail closed on what they do not recognize. A
+	// shape id the table does not define is an unowned row, not a typo to skip.
+	it("refuses a shape the table does not define, a placeholder shape reason, and a shape no row uses", () => {
+		const { errors } = parseBaseline(
+			{
+				platform: "windows",
+				shapes: { used: SHAPE, short: "tbd", orphan: SHAPE },
+				rows: [
+					{ file: "tests/a.test.ts", shape: "missing" },
+					{ file: "tests/b.test.ts", shape: "short" },
+					{ file: "tests/c.test.ts", shape: "used" },
+				],
+			},
+			{ platform: "windows" },
+		);
+		// missing shape, too-short shape text, the row that names the rejected shape, the orphan.
+		expect(errors).toHaveLength(4);
+		expect(errors.join("\n")).toContain('shape "missing"');
+		expect(errors.join("\n")).toContain("shapes.short");
+		expect(errors.join("\n")).toContain("shapes.orphan");
+	});
+
+	it("names the shape of a row reported for removal", () => {
+		const parsed = parseBaseline(
+			{
+				platform: "windows",
+				shapes: { "real-pi-spawn": SHAPE },
+				rows: [{ file: "tests/a.test.ts", shape: "real-pi-spawn" }],
+			},
+			{ platform: "windows" },
+		);
+		const verdict = compareToBaseline({
+			platform: "windows",
+			baseline: parsed.rows,
+			shards: [shard("1", report(fileResult("tests/a.test.ts", [pass("ok")])))],
+			expectShards: 1,
+		});
+		expect(renderReport(verdict)).toContain("(real-pi-spawn)");
 	});
 });
 
