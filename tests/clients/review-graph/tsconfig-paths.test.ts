@@ -84,6 +84,15 @@ describe("tsconfig paths import resolution (#775 R2)", () => {
 		});
 	});
 
+	it("parses JSONC text that starts with a UTF-8 BOM (#5980)", () => {
+		// parseJsonc takes text from callers that do not go through the project
+		// reader (the pyrightconfig declaration read), so it strips the BOM
+		// itself; a BOM there made `JSON.parse` throw and the whole file read as
+		// absent.
+		const BOM = String.fromCharCode(0xfeff);
+		expect(parseJsonc(BOM + '{ "a": 1, }')).toEqual({ a: 1 });
+	});
+
 	it("uses the longest matching prefix", () => {
 		write(
 			"tsconfig.json",

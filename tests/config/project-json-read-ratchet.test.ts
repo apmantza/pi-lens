@@ -435,7 +435,9 @@ describe("plants a project JSON read in spellings the scan never listed", () => 
 				[
 					'const name = ["f", "s"].join("");',
 					"const fs = require(name);",
-					'export const load = (p: string) => JSON.parse(fs.readFileSync(p, "utf8"));',
+					// No read-named identifier: only the computed `require` says this
+					// file can read, so the COMPUTED_LOAD arm is what keeps it a hit.
+					'export const load = (p: string) => JSON.parse(fs.slurp(p, "utf8"));',
 				].join("\n"),
 			),
 		).toBe(true);
