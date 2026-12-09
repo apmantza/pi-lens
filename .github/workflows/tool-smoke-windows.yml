@@ -15,6 +15,12 @@ name: Tool smoke Windows subset (weekly)
 # reds when a listed key stops naming a row, because the harness ignores an
 # unknown name as long as one other row matches.
 #
+# Left out on purpose: `shell`. bash-language-server reports findings through a
+# shellcheck binary, which windows-latest does not carry (a probe step printed
+# "shellcheck: not on PATH", run 48249569617), so its clean-gate row reds on the
+# runner image, not on the host's paths. A row that reds on the host's own paths
+# stays in the list: that red is the signal this workflow exists to raise.
+#
 # Separate from `tool-smoke.yml` on purpose: a second cron in that file would
 # start every job there (the Sonar gate, the refresh PRs, the notifiers) at the
 # weekly time, and each job's `if:` would need a schedule discriminator.
@@ -28,10 +34,6 @@ on:
   schedule:
     - cron: '20 7 * * 0' # Sundays 07:20 UTC, offset from the 04:00-06:30 daily band
   workflow_dispatch:
-  # PROBE-5944 (reverted before merge): a new workflow file cannot be dispatched
-  # from a branch until it is on the default branch, so run it on push.
-  push:
-    branches: [fix/5944-nightly-windows]
 
 permissions:
   contents: read
@@ -47,9 +49,12 @@ jobs:
   windows-smoke:
     name: Windows subset of the live tool + LSP smoke
     runs-on: windows-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. PROVISIONAL
-    # until the first branch dispatch is measured; the PR body quotes the run.
-    timeout-minutes: 60
+    # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
+    # three windows-latest runs of this job (2026-12-09, runs 48246580399,
+    # 48247896329, 48249569617), cold tool tree each time: 6m54s, 6m51s and
+    # 6m43s (install 30 s, handshake 4m35s to 5m16s, gate 30 s to 64 s); sized
+    # at about 3x for a slow registry night.
+    timeout-minutes: 20
     permissions:
       contents: read
     # The installer hits the GitHub REST API to resolve release assets;
@@ -72,9 +77,6 @@ jobs:
         run: |
           echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
           echo "PILENS_DATA_DIR=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
-          # PROBE-5944 (reverted): is the 8.3 RUNNER~1 temp path the cause?
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -86,11 +88,6 @@ jobs:
 
       - name: Build dist
         run: npm run build:dist
-
-      - name: PROBE-5944 (reverted) is shellcheck on the runner PATH
-        shell: bash
-        run: |
-          command -v shellcheck || echo "shellcheck: not on PATH"
 
       # The row list is read from the one place that owns it. Passed to the
       # layers through the environment, never interpolated into a `run:`.
@@ -108,7 +105,9 @@ jobs:
       # The handshake installs and spawns each server; the gate then drives the
       # real `lsp_diagnostics` handler against every row that passed the
       # handshake (its census is in PI_LENS_HOME). `--min-pass` keeps a night
-      # where every install failed from reading green (#4514).
+      # where every install failed from reading green (#4514): every row's
+      # handshake passed on the two runs that used a long temp path, so 20 of
+      # the 25 leaves five for registry wobble.
       - name: LSP handshake layer (install + spawn + initialize each server)
         id: lsp_handshake
         shell: bash
@@ -117,7 +116,7 @@ jobs:
         run: |
           set -o pipefail
           # shellcheck disable=SC2086  # ROWS is a space-separated row list
-          node scripts/smoke-tools.mjs --lsp --install --verbose $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-handshake.log"
+          node scripts/smoke-tools.mjs --lsp --install --verbose --min-pass=20 $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-handshake.log"
 
       # Runs after a red handshake too, so one night reports both layers.
       - name: LSP diagnostics clean-gate (primary finding per installed server)

@@ -337,7 +337,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		// `always()`: the job has no `needs`, so there is no earlier failure to
 		// outlive.
 		expect(sonarJob.if).toBe(
-			"github.event_name == 'schedule' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/fix/5944-nightly-windows'",
+			"github.event_name == 'schedule' || github.ref == 'refs/heads/master'",
 		);
 		expect(sonarJob.needs).toBeUndefined();
 		expect(sonarJob["continue-on-error"]).not.toBe(true);

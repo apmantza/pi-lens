@@ -10,7 +10,6 @@
 	"json": "vscode-json-language-server, one of three bins of vscode-langservers-extracted, each its own .cmd shim",
 	"css": "vscode-css-languageserver, a second .cmd shim of vscode-langservers-extracted",
 	"html": "vscode-html-languageserver-bin, a third .cmd shim of vscode-langservers-extracted",
-	"shell": "bash-language-server, an npm package launched through its .cmd shim",
 	"dockerfile": "dockerfile-language-server-nodejs, an npm package launched through its .cmd shim",
 	"prisma": "@prisma/language-server, a scoped npm package, so its install path carries an @ segment",
 	"php": "intelephense, an npm package launched through its .cmd shim",

@@ -155,6 +155,29 @@ describe("tool-smoke-windows.yml runs the subset weekly on Windows and never sil
 		expect(String(pin?.run)).toContain("$RUNNER_TEMP");
 	});
 
+	// Recurrence: #4514, a handshake whose every install failed reports only
+	// warnings and exits 0 having proved nothing. The floor must be a real
+	// number the list can meet.
+	it("floors the handshake at a pass count the row list can reach", () => {
+		const floor = Number(
+			/--min-pass=(\d+)/.exec(String(step(smoke, "lsp_handshake").run))?.[1],
+		);
+		expect(floor).toBeGreaterThan(0);
+		expect(floor).toBeLessThanOrEqual(Object.keys(rows()).length);
+	});
+
+	// Recurrence: #5944's first Windows runs. The default temp dir is the 8.3
+	// short path C:\Users\RUNNER~1, and on it the nested-root handshake row and
+	// 21 of 22 clean-gate rows red; pinning TEMP to the long runner temp path
+	// turned them green. The red is the finding, so the job must not pin it away.
+	it("leaves the runner's TEMP and TMP alone", () => {
+		for (const s of smoke.steps ?? [])
+			expect(
+				`${String(s.run ?? "")}${JSON.stringify(s.env ?? {})}`,
+			).not.toMatch(/\b(?:TEMP|TMP|TMPDIR)\b/);
+		expect(smoke).not.toHaveProperty("env.TEMP");
+	});
+
 	it("runs the gate after a red handshake so one night reports both layers", () => {
 		expect(step(smoke, "lsp_gate").if).toBe(
 			"${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}",
