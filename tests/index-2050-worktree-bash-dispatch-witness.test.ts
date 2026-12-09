@@ -26,9 +26,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { normalizeMapKey } from "../clients/path-utils.js";
+import { readChangesSince } from "../clients/project-changes.js";
 import { execFileSync } from "./support/git-fixture-env.js";
 import { endTurn, step } from "./support/pi-session-commit-gate.js";
-import { toolResults } from "./support/pi-session-commit-gate.js";
+import { textBlocks, toolResults } from "./support/pi-session-commit-gate.js";
 import {
 	type PiSession,
 	fauxToolCall,
@@ -681,6 +682,102 @@ describe("a bash write in a linked worktree of the session repo (#2050)", () => 
 				"degradation_ledger",
 			).filter((row) => row.metadata?.kind === "opaque-recovery-root-refused");
 			expect(refusals.map((row) => row.filePath)).toEqual([other]);
+		},
+	);
+});
+
+/**
+ * #6009: the dispatch cap covers the bash route, not only the observed one.
+ *
+ * RECURRENCE GUARDED: a bash command that wrote N untracked files returned N
+ * `unconfirmed - no analyzer` blocks (24,713 and 2.35 MB in the 2026-11-25
+ * session behind the issue), because only the observed-mutation branch capped
+ * its fan-out at `DISPATCH_MAX_PATHS`. The recovered paths reached
+ * the per-path synthetic `write` loop unbounded.
+ */
+describe("a bash command that writes more files than the dispatch cap (#6009)", () => {
+	/** The cap the observed route has always had; one bound serves both. */
+	const CAP = 32;
+	const WRITTEN = CAP + 8;
+	/** Recovered, and sorts after every hex-named file, so it is past the cap. */
+	const LATE = "zz-late.ts";
+	/** Named by the command's own redirect, so it is dispatched first. */
+	const NAMED = "zz-named.ts";
+	/** Every path the command changes: the hex files, LATE and NAMED. */
+	const CHANGED = WRITTEN + 2;
+
+	it(
+		"dispatches at most the cap, says how many were not analysed, and still records every path",
+		{ timeout: 180_000 },
+		async () => {
+			const root = path.join(fixture.root, "dispatch-cap");
+			const repo = initRepo(path.join(root, "proj"));
+			const scope = fs.realpathSync.native(root);
+			// LATE is written by a heredoc, which the extractor cannot name, so it
+			// is RECOVERED, and sorts last. NAMED is a redirect the extractor names,
+			// and a named path comes first in `written`: the cap must drop the
+			// recovered neighbour before it drops a path the command named.
+			const command = [
+				[
+					`cd ${repo} && mkdir -p snap`,
+					`for i in $(seq 1 ${WRITTEN}); do printf 'x%s' $i > snap/$(printf '%038x' $i); done`,
+					`printf ${BLOCKING_PRINTF} > ${NAMED}`,
+					"echo wrote",
+				].join(" && "),
+				heredocWriter(LATE),
+			].join("\n");
+			const session = await startPiSession({
+				root: fixture.root,
+				cwd: repo,
+				responses: [step(fauxToolCall("bash", { command })), endTurn()],
+			});
+			await runBash(session);
+
+			const result = (session.requests.at(-1) ?? []).find(
+				(message) =>
+					message.role === "toolResult" && message.toolName === "bash",
+			);
+			const blocks = textBlocks(result);
+			const unanalysed = blocks.filter((text) => /not analysed/.test(text));
+			const dispatched = blocks.filter((text) =>
+				/unconfirmed . no analyzer/.test(text),
+			);
+			// (1) the bash route is bounded at the same cap the observed route has.
+			expect(dispatched.length).toBeLessThanOrEqual(CAP);
+			// (2) one summary line, naming how many paths were not analysed:
+			// the command changes 42 paths, 32 of them analysed.
+			expect(unanalysed).toHaveLength(1);
+			expect(unanalysed[0]).toMatch(
+				new RegExp(`\\b${CHANGED - CAP} not analysed`),
+			);
+
+			const read = await rows(session, scope);
+			// (3) the drop is one counted record for the event, not one per path:
+			// the ledger's row carries its tally, so a per-path count reads 10.
+			// The row's subject is the tool name, outside the case's scope.
+			const dropped = (await session.latencyRows()).rows.filter(
+				(row) =>
+					(row as Row).phase === "degradation_ledger" &&
+					(row as Row).metadata?.kind === "observed-mutation-dispatch-cap",
+			) as Row[];
+			expect(dropped.map((row) => row.metadata?.count)).toEqual([1]);
+			// (4) a path past the cap is unconfirmed, never clean: the .ts file
+			// with a blocker was not analysed, and it is still in the change log
+			// so the commit gate's freshness reads see the write.
+			expect(dispatchedRules(read, path.join(repo, LATE))).toEqual([]);
+			expect(dispatchedRules(read, path.join(repo, NAMED))).toContain(
+				DISPATCH_RULE,
+			);
+			const recorded = new Set(
+				readChangesSince(repo, 0, 10_000).map((entry) =>
+					path.basename(entry.filePath),
+				),
+			);
+			expect(recorded.has(LATE)).toBe(true);
+			expect(recorded.has(NAMED)).toBe(true);
+			expect(
+				[...recorded].filter((name) => /^[0-9a-f]{38}$/.test(name)),
+			).toHaveLength(WRITTEN);
 		},
 	);
 });

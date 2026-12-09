@@ -1643,7 +1643,12 @@ export type DegradationKind =
 	 * structural cap that no amount of time changes (#2449 review round 3).
 	 */
 	| "observed-mutation-dir-cap"
-	/** `observed-mutation-dispatch-cap`: An observed directory mutation exceeded the same-turn analysis fan-out. */
+	/**
+	 * `observed-mutation-dispatch-cap`: one tool_result changed more paths than the same-turn analysis
+	 * fan-out admits (`DISPATCH_MAX_PATHS`): an observed directory mutation, or a bash command whose
+	 * recovered writes exceeded it (#6009). Subject is the tool name. The capped paths are recorded
+	 * but not analysed, so they stay unconfirmed. Counted once per tool_result, never per path.
+	 */
 	| "observed-mutation-dispatch-cap"
 	/**
 	 * `opaque-baseline-lost`: #4137: a pending opaque baseline (a bash call's, or since #4732 any other
