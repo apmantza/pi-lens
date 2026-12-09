@@ -211,15 +211,22 @@
 - The registry, the replay descriptors (`tests/helpers/runner-descriptors.ts`),
   the committed fixtures and the re-capture manifest (`CAPTURES` in
   `scripts/capture-runner-fixtures.mjs`) name one population: a descriptor's
-  module exports its runner and its kind is one the runner applies to, and a
-  fixture with no manifest row (never re-captured, so frozen at the version it
-  came from) fails. A row holding one tool version's bytes carries a `frozen`
-  reason and is skipped unless `--include-frozen` is given. Enforced by
-  `tests/clients/dispatch/runner-capture-coverage.test.ts`. The nightly
+  module exports its runner and its kind is one the runner applies to, a
+  registered runner has a descriptor or a row in the smoke-fixture exemption
+  list (`tests/helpers/smoke-fixture-exemptions.ts`), and a fixture with no
+  manifest row (never re-captured, so frozen at the version it came from)
+  fails. Enforced by
+  `tests/clients/dispatch/runner-capture-coverage.test.ts`. A row holding one
+  tool version's bytes carries a `frozen` reason and is skipped unless
+  `--include-frozen` is given; that skip, and that the fish 3.3.1 row is the
+  one frozen row, is pinned by `tests/scripts/runner-capture-drift.test.ts`,
+  not by the coverage test, which checks runner and case keys only. The nightly
   (`tool-smoke.yml`) runs `scripts/runner-capture-drift.mjs`: it re-captures
-  the fixtures captured on its own platform, stages only those whose content
-  moved (not `capturedAt`), and opens them through the `tool-smoke-prs` refresh
-  path as a draft PR whose CI replays the new bytes through each parser.
+  the fixtures captured on its own platform, stages only those whose stable
+  fields moved (not `capturedAt`, the tool's own run measurements such as
+  clock stamps and durations, or key order), and opens them through the
+  `tool-smoke-prs` refresh path as a draft PR whose CI replays the new bytes
+  through each parser.
 - Every `parseToolRun` runner documents its nonzero-exit table; the documented
   `ran` codes are pinned exactly so adding or removing one does not pass
   silently, and each documented code needs an executable status fixture in the
