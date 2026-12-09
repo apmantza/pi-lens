@@ -146,10 +146,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :352, :365, :1184, :1363, :2085, :2299
 	"clients/advisory-provenance.ts": {
-		silent: 4,
-		identities: "4be1802a08b42400",
+		silent: 3,
+		identities: "805e41bd79e38efb",
 		reason: PRE_RULE,
-	}, // :55, :76, :197, :396
+	}, // :71, :92, :218 (#5932: `statFindingPath` moved to the kernel, with a `none:` line)
 	"clients/agent-nudge.ts": {
 		silent: 3,
 		identities: "3009ae881ca29582",

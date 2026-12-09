@@ -4,7 +4,13 @@ import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import { logLatency } from "./latency-logger.js";
 import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
 import { resolveRunnerPath } from "./dispatch/runner-context.js";
-import { freshnessFromMtime } from "./freshness.js";
+import {
+	type FindingPathFacts,
+	freshnessFromMtime,
+	statFindingPath,
+} from "./freshness.js";
+
+export type { FindingPathFacts };
 import { hashFileBytes } from "./content-stamp.js";
 
 /**
@@ -389,37 +395,6 @@ export function findingPathFreshness(
 	scannedAtMs?: number,
 ): FindingPathFreshness {
 	return freshnessFromFacts(statFindingPath(resolvedPath), scannedAtMs);
-}
-
-/**
- * What one `statSync` of a cited path says, with no store's scan timestamp
- * mixed in yet. THIS — not the verdict — is what the per-delivery memo holds.
- *
- * #1892: the verdict depends on which store is asking (its own `scannedAt`,
- * its own `onMissing`); the stat does not. Memoizing the verdict, as the
- * pre-#1892 single-store gate did, is safe only while one store asks per call:
- * share that memo across stores and the first store to ask decides for every
- * later one — a govulncheck `demote` verdict for a deleted path would be
- * re-served to gitleaks, which must `drop` it, and a gitleaks `stale` verdict
- * (its scan is older) would demote a trivy secret its own newer scan covers.
- */
-export type FindingPathFacts =
-	| { readonly state: "present"; readonly mtimeMs: number }
-	| { readonly state: "missing" }
-	| { readonly state: "unknown" };
-
-/** The one filesystem touch. Injectable via `probePath` so rules stay testable. */
-function statFindingPath(resolvedPath: string): FindingPathFacts {
-	try {
-		return { state: "present", mtimeMs: fs.statSync(resolvedPath).mtimeMs };
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code ?? "unknown";
-		// ENOTDIR: an ancestor component is no longer a directory — the cited
-		// path cannot exist either, same as ENOENT.
-		return code === "ENOENT" || code === "ENOTDIR"
-			? { state: "missing" }
-			: { state: "unknown" };
-	}
 }
 
 /** Pure: one store's verdict for one path's facts. No filesystem, no policy. */
