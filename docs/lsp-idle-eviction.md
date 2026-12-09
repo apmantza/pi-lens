@@ -15,7 +15,7 @@ respawned server reports every finding it reported before eviction; the
 content-bound coverage check the auxiliary freeze depends on. A server that
 cannot demonstrate it is never proposed for eviction on perf grounds alone.
 
-_Last generated: 2026-12-06 on linux; 51 registry servers: 38 eligible, 0 vetoed, 3 inconclusive, 10 unavailable (0 not reached: budget)._
+_Last generated: 2026-12-08 on linux; 51 registry servers: 39 eligible, 0 vetoed, 2 inconclusive, 10 unavailable (0 not reached: budget)._
 
 ## Per-server rows
 
@@ -57,7 +57,7 @@ step log only, because it flaps.
 | expert | primary | resident | eligible | · | ok | preserved |
 | fallow | auxiliary | unmeasured | eligible | · | ok | preserved |
 | fish | primary | transparent | eligible | · | ok | preserved |
-| fsharp | primary | unmeasured | inconclusive | no-baseline | n/a | unproven |
+| fsharp | primary | unmeasured | eligible | · | ok | preserved |
 | gleam | primary | unmeasured | eligible | · | ok | preserved |
 | go | primary | unmeasured | eligible | · | ok | preserved |
 | groovy | primary | unmeasured | unavailable | no-fixture | n/a | n/a |
@@ -105,6 +105,7 @@ nothing.
 - **dart** [proposal] declared unmeasured but eviction and respawn preserved its findings
 - **expert** [info] declared resident although eviction and respawn preserved its findings
 - **fallow** [proposal] declared unmeasured but eviction and respawn preserved its findings
+- **fsharp** [proposal] declared unmeasured but eviction and respawn preserved its findings
 - **gleam** [proposal] declared unmeasured but eviction and respawn preserved its findings
 - **go** [proposal] declared unmeasured but eviction and respawn preserved its findings
 - **kotlin** [info] declared resident although eviction and respawn preserved its findings

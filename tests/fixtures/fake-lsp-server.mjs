@@ -116,6 +116,9 @@ let deferredApplyEdit = null;
 const HANG_PROJECT_INFO = ["1", "cancel"].includes(
 	process.env.FAKE_LSP_HANG_PROJECT_INFO ?? "",
 );
+// #5943: advertise typescript.tsserverRequest and resolve its file argument
+// the way typescript-language-server 5.3.0's toOpenDocument does (URI-parsed).
+const TSSERVER_SYNC = process.env.FAKE_LSP_TSSERVER_SYNC === "1";
 // #5097: "FAKE_LSP_HANG_METHODS=a,b" accepts those request methods and never
 // answers them, and ignores a `$/cancelRequest` for them, like a wedged server.
 // The trace file shows what arrived. Empty by default.
@@ -176,6 +179,28 @@ function sendApplyEdit(spec) {
 
 const openDocuments = new Map();
 const didCreateUris = new Set();
+
+// #5943: mirror typescript-language-server 5.3.0's toOpenDocument/toTsFilePath:
+// parse the argument as a URI and require the "file:" scheme matching an open
+// document. A raw Windows path (C:\...) parses as scheme "c:" and misses.
+function resolveTsserverOpenDocument(fileArg) {
+	if (typeof fileArg !== "string") return undefined;
+	let parsed;
+	try {
+		parsed = new URL(fileArg);
+	} catch {
+		return undefined;
+	}
+	if (parsed.protocol !== "file:") return undefined;
+	if (openDocuments.has(parsed.href)) return parsed.href;
+	try {
+		const canonical = pathToFileURL(fileURLToPath(parsed)).href;
+		if (openDocuments.has(canonical)) return canonical;
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
 
 // #2824: deterministic pull/push wire controls for the LSP wait-hardening
 // matrix. These are environment-configured because the fixture is a separate
@@ -1270,6 +1295,7 @@ function handle(raw) {
 							// default so the advertised list the other suites pin does not
 							// move.
 							...(HANG_PROJECT_INFO ||
+							TSSERVER_SYNC ||
 							(TSSERVER_STALE && !process.env.FAKE_LSP_STALE_MODULE_NO_COMMAND)
 								? ["typescript.tsserverRequest"]
 								: []),
@@ -2151,6 +2177,65 @@ function handle(raw) {
 			}
 			reply();
 			return;
+		}
+		if (cmd === "typescript.tsserverRequest") {
+			const sub = data.params?.arguments?.[0];
+			const reqArgs = data.params?.arguments?.[1];
+			if (
+				reqArgs &&
+				typeof reqArgs === "object" &&
+				!Array.isArray(reqArgs) &&
+				typeof reqArgs.file === "string"
+			) {
+				const openUri = resolveTsserverOpenDocument(reqArgs.file);
+				if (!openUri) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						error: { code: -32603, message: "No Project." },
+					});
+					return;
+				}
+				if (
+					sub === "semanticDiagnosticsSync" ||
+					sub === "syntacticDiagnosticsSync"
+				) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: sub,
+							request_seq: 1,
+							success: true,
+							body: [],
+						},
+					});
+					return;
+				}
+				if (sub === "projectInfo") {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: "projectInfo",
+							request_seq: 1,
+							success: true,
+							body: {
+								configFileName: path.join(
+									path.dirname(fileURLToPath(openUri)),
+									"tsconfig.json",
+								),
+								languageServiceDisabled: false,
+							},
+						},
+					});
+					return;
+				}
+			}
 		}
 		if (cmd === "fake.releaseHeldReload") {
 			const fn = heldReloadResponses.shift() ?? null;

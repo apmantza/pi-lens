@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { pathToUri } from "../../../clients/path-utils.js";
 // #1639: capture `lsp_typescript_diagnostic_sequence` phase records so the
 // pull-settle regression tests below can assert on durationMs/version/
 // settleSource without spinning up a real logging sink.
@@ -956,7 +957,7 @@ describe("handleNotifyOpen", () => {
 					command: "typescript.tsserverRequest",
 					arguments: [
 						"projectInfo",
-						{ file: TEST_FILE, needFileNameList: false },
+						{ file: pathToUri(TEST_FILE), needFileNameList: false },
 					],
 				},
 				// #4801: the probe carries a cancellation token, so a timeout can

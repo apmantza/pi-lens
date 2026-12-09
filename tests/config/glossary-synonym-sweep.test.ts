@@ -490,7 +490,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// field twice on one line, as the guard and as the message.
 		// 3 -> 5 (#4493): readGitHead and listGitHeadDelta read the spawn
 		// result's `error` field (SpawnResult.error), not a delivery tier.
-		"clients/opaque-mutation-scan.ts": 5,
+		// 5 -> 7 (#5896 r2): readIndexStageHashes and readWorktreeBlobHashes
+		// read the spawn result's `error` field (SpawnResult.error), not a
+		// delivery tier.
+		// #5896: the marker spawn must inspect the fixed SafeSpawnResult.error field.
+		"clients/opaque-mutation-scan.ts": 8,
 		// 11 -> 8 (#5411): opengrep's hand-rolled report lifecycle is gone, so the
 		// `result.error` read of its own spawn moved to `clients/report-scan.ts`.
 		"clients/opengrep-client.ts": 8,
@@ -799,7 +803,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 1 -> 2 (#4502): readSameHeadDiscards keeps the paths that were dirty
 		// before a command and are clean after it, another
 		// `Array.prototype.filter` call.
-		"clients/opaque-mutation-scan.ts": 2,
+		// 2 -> 3 (#5896 r2): readWorktreeBlobHashes splits the hash-object
+		// listing and drops empty lines, another `Array.prototype.filter` call.
+		"clients/opaque-mutation-scan.ts": 3,
 		// 2 -> 5 (#5906): the partial-coverage path set gains two more
 		// `Array.prototype.filter` calls (the covered-path exclusion and the
 		// pathless-warning split), not a delivery filter.
@@ -1428,7 +1434,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 113 -> 110 (#5814): the three `stat(path.join(...))` probes of the
 		// extension-bounded walk and the agent-level read fold onto the shared
 		// marker probe.
-		"clients/lsp/server.ts": 110,
+		// 110 -> 116 (#5937): `csharpSolutionRoot` and `solutionDeclaresAnyProject`
+		// use `node:path` (`join`, `sep`, `resolve`, `parse`) to resolve
+		// `.sln`/`.slnx` project entries and walk ancestors.
+		"clients/lsp/server.ts": 116,
 		"clients/lsp/session-roots.ts": 7,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
 		// scope test (Go package directory, created-file stem/directory names).
@@ -1475,7 +1484,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 12 (#2050): resolveOpaqueRecoveryRoots resolves each candidate
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
-		"clients/opaque-mutation-scan.ts": 12,
+		// 12 -> 14 (#5896 r2): the conflict-side comparison resolves each entry's
+		// root-relative path (`path.relative`) for its stage and object reads.
+		"clients/opaque-mutation-scan.ts": 14,
 		// 6 -> 8 (#5906): the report-reading code's own path fields and the
 		// canonical-key helper's `path.isAbsolute`, not the path-key
 		// namespace. Round 1 held 17; the warned-path entry now carries one
@@ -2108,7 +2119,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// result's exit `status`, not a delivery status.
 		// 26 -> 27 (#4502): readGitStatusEntries checks the spawn result's exit
 		// `status` once for every porcelain read it now serves.
-		"clients/opaque-mutation-scan.ts": 27,
+		// 27 -> 35 (#5896 r2): the conflict-side comparison reads the spawn
+		// result's exit `status` twice (stage and object reads), plus the
+		// entry-status fields the pure-restored verdict names.
+		// #5896: the marker query checks SafeSpawnResult.status, not a stored disposition.
+		"clients/opaque-mutation-scan.ts": 36,
 		// 9 -> 7 (#5411): a report is judged by its content, not the exit status.
 		"clients/opengrep-client.ts": 6,
 		"clients/package-manager.ts": 2,
