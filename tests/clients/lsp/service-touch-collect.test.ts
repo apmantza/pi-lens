@@ -164,6 +164,14 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25, {
 				pullOnly: true,
 			});
+			// #5940 F19 (CodeRabbit BtTwb): the call above reads an undefined key
+			// as absent; objectContaining needs the key, so a pull-only wait that
+			// drops the touch's abort (and reads the ambient slot) reds here.
+			expect(client.waitForDiagnostics).toHaveBeenCalledWith(
+				FILE,
+				25,
+				expect.objectContaining({ abortSignal: undefined }),
+			);
 		} finally {
 			_resetLspBudgetDecisionForTests();
 			if (previousCeiling === undefined) {

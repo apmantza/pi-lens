@@ -3483,11 +3483,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			source: "test-5911-r2-death-pull",
 		});
 		expect(outcomes).toEqual(["client-died"]);
-		// #5940 F19 (CodeRabbit BtTwb): the key itself, so a pull-only wait
-		// that drops the touch's abort (and reads the ambient slot) reds here.
-		expect(waitOptions).toEqual([
-			expect.objectContaining({ pullOnly: true, abortSignal: undefined }),
-		]);
+		expect(waitOptions).toEqual([expect.objectContaining({ pullOnly: true })]);
 		expect(touched?.inconclusive).toBe(true);
 		expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
 	});
