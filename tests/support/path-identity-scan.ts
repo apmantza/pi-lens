@@ -37,6 +37,24 @@
  *   function that calls itself with a parent value in an argument. A climb
  *   that starts from the caller's spelling is the defect the needle exists
  *   for (shapes 1 and 32): the loop never says which axis it climbs.
+ * - `raw-file-uri` (#5970): a file URI built or read outside `pathToUri`,
+ *   `uriToPath`, `uriToDiskPath` and `decodeFileUri`. A site is any name
+ *   whose cooked text is `pathToFileURL` or `fileURLToPath` (an identifier, a
+ *   property, a shorthand or destructured key, an import alias, an export
+ *   specifier), a string literal whose cooked value is one of them, a string
+ *   or a template's fixed text that holds `file://` (any case), any
+ *   mention of `FileUri` or its `fileUriBrand` symbol inside an assertion
+ *   (`as`, `<T>`, nested at any depth), a call's or constructor's type
+ *   argument, or a type alias or interface (each forges, or names a carrier
+ *   a cast can forge through, the brand only `pathToUri` may give), and a
+ *   `decodeURIComponent` / `decodeURI` call whose argument reads a
+ *   `pathname` (a URI decoded by hand). Two forms are admitted, and only these: an
+ *   unaliased import specifier of either name from `node:url` or `url` (every
+ *   use of the binding is a name site), and the call
+ *   `fileURLToPath(import.meta.url)` whose one argument is that literal text
+ *   (the module's own location, not a document). Any other argument, computed
+ *   or passed in, is a site. An uncookable string is already a
+ *   `raw-realpath` site, so the census fails closed on it once.
  */
 import { Lang, parse } from "@ast-grep/napi";
 import type { SgNode } from "../../clients/deps/ast-grep-napi.js";
@@ -45,7 +63,8 @@ import { cookedIdentifier, cookedString } from "./cooked-literal.js";
 export type PathIdentityNeedle =
 	| "raw-realpath"
 	| "path-resolve-keyed"
-	| "hand-rolled-upward-walk";
+	| "hand-rolled-upward-walk"
+	| "raw-file-uri";
 
 export interface PathIdentitySite {
 	needle: PathIdentityNeedle;
@@ -764,6 +783,162 @@ function upwardWalkSites(root: SgNode): PathIdentitySite[] {
 	return sites;
 }
 
+const FILE_URI_NAMES: ReadonlySet<string> = new Set([
+	"pathToFileURL",
+	"fileURLToPath",
+]);
+
+const URL_MODULES: ReadonlySet<string> = new Set(["node:url", "url"]);
+
+/** `import { pathToFileURL } from "node:url"`: the unaliased specifier only. */
+function isAdmittedUrlImport(name: SgNode): boolean {
+	const specifier = name.parent();
+	if (specifier?.kind() !== "import_specifier") return false;
+	if (named(specifier).length !== 1) return false;
+	let statement = specifier.parent();
+	while (statement && statement.kind() !== "import_statement")
+		statement = statement.parent();
+	const source = statement?.field("source");
+	if (!source) return false;
+	const value = literalValue(source);
+	return value !== undefined && URL_MODULES.has(value);
+}
+
+/** `fileURLToPath(import.meta.url)`, the callee a bare name and the one argument that literal text. */
+function isAdmittedModuleLocation(name: SgNode): boolean {
+	if (name.kind() !== "identifier") return false;
+	if (cookedIdentifier(name.text()) !== "fileURLToPath") return false;
+	const call = name.parent();
+	if (call?.kind() !== "call_expression") return false;
+	const callee = call.field("function");
+	if (!callee || callee.range().start.index !== name.range().start.index)
+		return false;
+	const args = argumentsOf(call);
+	return args.length === 1 && args[0]?.text() === "import.meta.url";
+}
+
+function holdsFileScheme(value: string): boolean {
+	return value.toLowerCase().includes("file://");
+}
+
+function rawFileUriSites(root: SgNode): PathIdentitySite[] {
+	const sites: PathIdentitySite[] = [];
+	const site = (node: SgNode, form: string): void => {
+		sites.push({
+			needle: "raw-file-uri",
+			line: node.range().start.line,
+			form,
+		});
+	};
+	for (const node of root.findAll({
+		rule: { any: [...NAME_KINDS].map((kind) => ({ kind })) },
+	})) {
+		if (!FILE_URI_NAMES.has(cookedIdentifier(node.text()))) continue;
+		if (isAdmittedUrlImport(node) || isAdmittedModuleLocation(node)) continue;
+		site(node, `name ${node.kind()}`);
+	}
+	for (const node of root.findAll({ rule: { kind: "string" } })) {
+		const value = literalValue(node);
+		if (value === undefined) continue;
+		if (FILE_URI_NAMES.has(value)) site(node, "string value");
+		else if (holdsFileScheme(value)) site(node, "file:// literal");
+	}
+	for (const node of root.findAll({ rule: { kind: "template_string" } })) {
+		const fixed = named(node)
+			.filter((child) => child.kind() === "string_fragment")
+			.map((child) => {
+				const text = child.text();
+				return cookedString(`\`${text}\``) ?? text;
+			})
+			.join("\u0000");
+		if (FILE_URI_NAMES.has(fixed)) site(node, "template value");
+		else if (holdsFileScheme(fixed)) site(node, "file:// template text");
+	}
+	for (const node of root.findAll({
+		rule: {
+			any: [...NAME_KINDS, "type_identifier"].map((kind) => ({ kind })),
+		},
+	})) {
+		if (!BRAND_NAMES.has(cookedIdentifier(node.text()))) continue;
+		const forge = brandForgeAncestor(node);
+		if (forge !== undefined) site(node, `FileUri in ${forge}`);
+	}
+	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
+		const callee = call.field("function");
+		if (!callee || !URI_DECODERS.has(calleeName(callee))) continue;
+		if (argumentsOf(call).some(readsPathname))
+			site(call, "hand decode of a URL pathname");
+	}
+	return sites;
+}
+
+/** The brand type and its symbol; only `clients/path-utils.ts` may forge them. */
+const BRAND_NAMES: ReadonlySet<string> = new Set(["FileUri", "fileUriBrand"]);
+
+/**
+ * Ancestors that turn a mention of the brand into a forge or a carrier: an
+ * assertion (`as`, `<T>`) makes a value the brand without `pathToUri`, a
+ * call's or constructor's type argument hands it to a generic that may
+ * assert inside (`forge<FileUri>(raw)`), and an alias or interface is a
+ * new name a cast elsewhere can use (`type F = FileUri; raw as F`), so the
+ * carrier itself is the site. A plain annotation (a parameter, a field, a
+ * return type, `Promise<FileUri>`) only asks for the brand and is not one.
+ */
+function brandForgeAncestor(node: SgNode): string | undefined {
+	for (let up = node.parent(); up !== null; up = up.parent()) {
+		const kind = String(up.kind());
+		if (kind === "as_expression" || kind === "type_assertion")
+			return "an assertion";
+		if (kind === "type_alias_declaration" || kind === "interface_declaration")
+			return "a carrier type";
+		if (kind === "type_arguments") {
+			const owner = up.parent()?.kind();
+			if (owner === "call_expression" || owner === "new_expression")
+				return "a call's type argument";
+		}
+	}
+	return undefined;
+}
+
+const URI_DECODERS: ReadonlySet<string> = new Set([
+	"decodeURIComponent",
+	"decodeURI",
+]);
+
+function calleeName(callee: SgNode): string {
+	const target = unwrap(callee);
+	if (target.kind() === "member_expression") {
+		const property = target.field("property");
+		return property ? cookedIdentifier(property.text()) : "";
+	}
+	if (target.kind() === "subscript_expression") {
+		const index = target.field("index");
+		return index?.kind() === "string" ? (literalValue(index) ?? "") : "";
+	}
+	return cookedIdentifier(target.text());
+}
+
+/** Whether a value reads `.pathname` (or `["pathname"]`) anywhere inside it. */
+function readsPathname(value: SgNode): boolean {
+	return [
+		value,
+		...value.findAll({ rule: { kind: "member_expression" } }),
+		...value.findAll({ rule: { kind: "subscript_expression" } }),
+	].some((node) => {
+		if (node.kind() === "member_expression") {
+			const property = node.field("property");
+			return (
+				property !== null && cookedIdentifier(property.text()) === "pathname"
+			);
+		}
+		if (node.kind() === "subscript_expression") {
+			const index = node.field("index");
+			return index?.kind() === "string" && literalValue(index) === "pathname";
+		}
+		return false;
+	});
+}
+
 /** Every path identity site in one TypeScript source, in source order. */
 export function scanPathIdentitySites(source: string): PathIdentitySite[] {
 	const root = parse(Lang.TypeScript, source).root();
@@ -771,5 +946,6 @@ export function scanPathIdentitySites(source: string): PathIdentitySite[] {
 		...realpathSites(root),
 		...resolveKeyedSites(root),
 		...upwardWalkSites(root),
+		...rawFileUriSites(root),
 	].sort((a, b) => a.line - b.line || a.needle.localeCompare(b.needle));
 }
