@@ -12,8 +12,10 @@ name: Windows full unit suite (nightly, advisory)
 # with a known-red baseline, `tests/support/windows-nightly-known-red.json`
 # (scripts/nightly-known-red.mjs): a failure the baseline does not name is
 # reported, and so is a baselined test that now passes, so the baseline only
-# shrinks on purpose. #5982 (macos-latest) reuses the same script with
-# `--platform macos`.
+# shrinks on purpose. A test that only hit its 5 s budget is listed apart and
+# never new (the set of those moves between nights on a shared runner), and an
+# `intermittent` row stays while its file passes. #5982 (macos-latest) reuses
+# the same script with `--platform macos`.
 #
 # A separate file, as tool-smoke-windows.yml is: a second cron in ci.yml or
 # tool-smoke.yml would start every job there at this time, and each job's `if:`
