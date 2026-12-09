@@ -115,7 +115,7 @@ import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
 } from "./workspace-diagnostics-cache.js";
-import { pathToUri, toPosix } from "../path-utils.js";
+import { decodeFileUri, pathToUri, toPosix } from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
 
@@ -9547,22 +9547,12 @@ async function fileOperationFiltersMatch(
 }
 
 function fileOperationUriCandidates(uri: string): string[] {
-	let parsed: URL;
-	try {
-		parsed = new URL(uri);
-	} catch {
-		return [];
-	}
 	// pi-lens performs local filesystem renames only. Even when a caller supplies
-	// preserved URI spelling, another scheme cannot describe that operation.
-	if (parsed.protocol.toLowerCase() !== "file:") return [];
-	let uriPath: string;
-	try {
-		uriPath = toPosix(decodeURIComponent(parsed.pathname));
-	} catch {
-		return [];
-	}
-	return [uriPath];
+	// preserved URI spelling, another scheme cannot describe that operation, and
+	// a file URI no path can name matches nothing (#5970: the seam decodes a
+	// drive or UNC URI with Windows rules on every host).
+	const filePath = decodeFileUri(uri);
+	return filePath === undefined ? [] : [toPosix(filePath)];
 }
 
 async function probeRenameEntityKind(

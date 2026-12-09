@@ -338,6 +338,63 @@ const SITE_ROWS: ReadonlyArray<[string, string, PathIdentityNeedle[]]> = [
 		"fileURLToPath((import.meta.url));",
 		["raw-file-uri"],
 	],
+	// #5970 review r1 F2: each cast the exact-text form let through.
+	[
+		"plant: a type alias of FileUri, then a cast to the alias",
+		"type F = FileUri;\nconst u = raw as F;",
+		["raw-file-uri"],
+	],
+	[
+		"plant: a namespace-qualified FileUri cast",
+		"const u = raw as pu.FileUri;",
+		["raw-file-uri"],
+	],
+	[
+		"plant: an import() type FileUri cast",
+		'const u = raw as import("../path-utils.js").FileUri;',
+		["raw-file-uri"],
+	],
+	[
+		"plant: FileUri nested in an object type cast",
+		"const r = rec as { file: FileUri };",
+		["raw-file-uri"],
+	],
+	[
+		"plant: FileUri as a generic call's type argument",
+		"const u = forge<FileUri>(raw);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: FileUri as a constructor's type argument",
+		"const b = new Box<FileUri>(raw);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: an interface carrying FileUri",
+		"interface Req {\n\tfile: FileUri;\n}",
+		["raw-file-uri"],
+	],
+	[
+		"plant: a cast to the brand symbol's shape",
+		"const u = raw as string & { [fileUriBrand]: true };",
+		["raw-file-uri"],
+	],
+	// #5970 review r1 F1: a URI decoded by hand instead of by decodeFileUri.
+	[
+		"plant: decodeURIComponent of a new URL pathname",
+		"const p = decodeURIComponent(new URL(u).pathname);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: decodeURI of a parsed URL's bracket pathname",
+		'const p = decodeURI(parsed["pathname"]);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: a member-called decoder of a pathname inside a wrapper",
+		"const p = globalThis.decodeURIComponent(toPosix(parsed.pathname));",
+		["raw-file-uri"],
+	],
 ];
 
 const CLEAN_ROWS: ReadonlyArray<[string, string]> = [
@@ -348,6 +405,16 @@ const CLEAN_ROWS: ReadonlyArray<[string, string]> = [
 	["the admitted import alone", 'import { fileURLToPath } from "url";'],
 	["the seam's own builder", "const u = pathToUri(p);"],
 	["a FileUri type annotation", "let u: FileUri;"],
+	[
+		"FileUri as a parameter, a return type and a generic type's argument",
+		"function f(u: FileUri): Promise<FileUri> {\n\treturn g(u);\n}",
+	],
+	["a type-only import of FileUri", 'import type { FileUri } from "./p.js";'],
+	["a decode of a value that reads no pathname", "decodeURIComponent(name);"],
+	[
+		"known miss: a pathname decoded through a binding",
+		"const raw = u.pathname.slice(1);\nconst name = decodeURIComponent(raw);",
+	],
 	["a comment naming the scheme", "// file:///x\nx();"],
 	["a review-graph node id is not a URI", "const id = `file:${normalized}`;"],
 	["a protocol check on a parsed URL", 'if (u.protocol !== "file:") return;'],

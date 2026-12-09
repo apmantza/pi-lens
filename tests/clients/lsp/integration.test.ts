@@ -1620,22 +1620,28 @@ describe("LSP Client Integration — Windows-shaped paths reach the wire as Wind
 			name: "a drive path",
 			root: "C:\\Users\\dev\\repo",
 			rootUri: "file:///C:/Users/dev/repo",
+			glob: "C:/Users/dev/repo/**",
 		},
 		{
 			name: "a UNC path",
 			root: "\\\\server\\share\\repo",
 			rootUri: "file://server/share/repo",
+			glob: "//server/share/repo/**",
 		},
 		{
 			name: "an 8.3 short name",
 			root: "C:\\Users\\RUNNER~1\\repo",
 			rootUri: "file:///C:/Users/RUNNER%7E1/repo",
+			glob: "C:/Users/RUNNER~1/repo/**",
 		},
 	] as const;
 
+	// Each rename filter is anchored at the root as the host spells it, so a
+	// rename reaches the wire only when the filter match reads the URI as that
+	// Windows path (`fileOperationUriCandidates`), not as `/C:/...`.
 	it.each(shapes)(
 		"initialize, workspaceFolders, willRenameFiles and didRenameFiles carry $name as a Windows URI",
-		async ({ root, rootUri }) => {
+		async ({ root, rootUri, glob }) => {
 			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-win-uri-"));
 			const trace = path.join(tmp, "trace.log");
 			const proc = await spawnFakeLspServer({
@@ -1647,6 +1653,8 @@ describe("LSP Client Integration — Windows-shaped paths reach the wire as Wind
 					FAKE_LSP_ASK_WORKSPACE_FOLDERS: "1",
 					FAKE_LSP_WILL_RENAME: "true",
 					FAKE_LSP_DID_RENAME: "true",
+					FAKE_LSP_WILL_RENAME_GLOB: glob,
+					FAKE_LSP_DID_RENAME_GLOB: glob,
 				},
 			});
 			const client = await createLSPClient({

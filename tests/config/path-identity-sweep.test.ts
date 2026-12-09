@@ -64,6 +64,16 @@
  *   (`url["pathTo" + "FileURL"]`) or through `Object.values(url)`, and a
  *   `new URL(...)` whose protocol is set after construction (`raw-file-uri`,
  *   #5970; live population 0 by grep on 2026-12-09).
+ * - a URL pathname decoded through a binding rather than in the decoder's
+ *   own argument (`const raw = u.pathname.slice(1); decodeURIComponent(raw)`).
+ *   Live population 1, `clients/lsp/index.ts` `destinationUriPreservingSpelling`,
+ *   which decodes one basename segment only to compare it with the old name
+ *   and keeps the URI's own percent-encoding (#5970 r2).
+ * - a value of type `any` (a `JSON.parse` result, an untyped catch binding)
+ *   placed in a `FileUri` field: tsc accepts it and no assertion appears.
+ *   The same holds for a cast in another module to an exported carrier alias
+ *   (`raw as TsserverFileRequestArgs`; live population 0 by grep on
+ *   2026-12-09). The carrier's own declaration is a pinned site.
  *
  * #5970 adds the `raw-file-uri` needle: a file URI is built by `pathToUri`
  * and read by `uriToPath`, `uriToDiskPath` or `decodeFileUri`, so a
@@ -130,6 +140,9 @@ const MODULE_LOCATION =
 
 const DYNAMIC_IMPORT_SPECIFIER =
 	"the `import()` specifier of a dependency resolved through createRequire: Node's ESM loader needs a file URL for an absolute Windows path, and the value is a module specifier, never a document URI sent to a server or compared as an identity";
+
+const FILE_URI_CARRIER =
+	"`TsserverFileRequestArgs` is the typed wire field of #5970 acceptance 3: it is used only to annotate `executeCommand` parameters, and every value placed in it comes from `pathToUri`. A cast to this alias in another module would forge the brand, and the per-file needle cannot see that cast (the FileUri doc comment in clients/path-utils.ts names it); in this file there is none";
 
 const OWNED_BY_5977 =
 	"the 17 document-sync, pull-diagnostics and navigation URIs #5977 (fixes #5974) routes through `documentUri`, which calls pathToUri; #5970 leaves them to that PR to avoid a conflicting second edit of the same lines. Pinned at its count so the row goes stale and reds the moment #5977 merges: delete it then, never re-pin it";
@@ -413,6 +426,11 @@ const PINS: Readonly<Record<string, Pin>> = {
 		identities: "ff6f3e4c44350855",
 		reason: OWNED_BY_5977,
 	}, // :4378, :5645, :5925, :6180, :6646, :6888, :8651, :8665, :8679, :8693, :8707, :8720, :8732, :8775, :8818, :8909, :8925
+	"clients/lsp/tsserver-sync.ts#raw-file-uri": {
+		sites: 1,
+		identities: "8082fc4b79dc7cd5",
+		reason: FILE_URI_CARRIER,
+	}, // :85 `TsserverFileRequestArgs`
 	"clients/package-root.ts#raw-file-uri": {
 		sites: 1,
 		identities: "9d1fd997e38bfc9c",

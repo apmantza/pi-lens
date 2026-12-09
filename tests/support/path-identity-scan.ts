@@ -42,9 +42,13 @@
  *   whose cooked text is `pathToFileURL` or `fileURLToPath` (an identifier, a
  *   property, a shorthand or destructured key, an import alias, an export
  *   specifier), a string literal whose cooked value is one of them, a string
- *   or a template's fixed text that holds `file://` (any case), and an
- *   `as FileUri` or `<FileUri>` assertion, which forges the brand only
- *   `pathToUri` may give. Two forms are admitted, and only these: an
+ *   or a template's fixed text that holds `file://` (any case), any
+ *   mention of `FileUri` or its `fileUriBrand` symbol inside an assertion
+ *   (`as`, `<T>`, nested at any depth), a call's or constructor's type
+ *   argument, or a type alias or interface (each forges, or names a carrier
+ *   a cast can forge through, the brand only `pathToUri` may give), and a
+ *   `decodeURIComponent` / `decodeURI` call whose argument reads a
+ *   `pathname` (a URI decoded by hand). Two forms are admitted, and only these: an
  *   unaliased import specifier of either name from `node:url` or `url` (every
  *   use of the binding is a name site), and the call
  *   `fileURLToPath(import.meta.url)` whose one argument is that literal text
@@ -851,16 +855,88 @@ function rawFileUriSites(root: SgNode): PathIdentitySite[] {
 		else if (holdsFileScheme(fixed)) site(node, "file:// template text");
 	}
 	for (const node of root.findAll({
-		rule: { any: [{ kind: "as_expression" }, { kind: "type_assertion" }] },
+		rule: {
+			any: [...NAME_KINDS, "type_identifier"].map((kind) => ({ kind })),
+		},
 	})) {
-		const type = named(node).find(
-			(child) =>
-				child.kind() === "type_identifier" || child.kind() === "type_arguments",
-		);
-		const text = type?.text().replace(/^<|>$/g, "").trim();
-		if (text === "FileUri") site(node, "FileUri assertion");
+		if (!BRAND_NAMES.has(cookedIdentifier(node.text()))) continue;
+		const forge = brandForgeAncestor(node);
+		if (forge !== undefined) site(node, `FileUri in ${forge}`);
+	}
+	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
+		const callee = call.field("function");
+		if (!callee || !URI_DECODERS.has(calleeName(callee))) continue;
+		if (argumentsOf(call).some(readsPathname))
+			site(call, "hand decode of a URL pathname");
 	}
 	return sites;
+}
+
+/** The brand type and its symbol; only `clients/path-utils.ts` may forge them. */
+const BRAND_NAMES: ReadonlySet<string> = new Set(["FileUri", "fileUriBrand"]);
+
+/**
+ * Ancestors that turn a mention of the brand into a forge or a carrier: an
+ * assertion (`as`, `<T>`) makes a value the brand without `pathToUri`, a
+ * call's or constructor's type argument hands it to a generic that may
+ * assert inside (`forge<FileUri>(raw)`), and an alias or interface is a
+ * new name a cast elsewhere can use (`type F = FileUri; raw as F`), so the
+ * carrier itself is the site. A plain annotation (a parameter, a field, a
+ * return type, `Promise<FileUri>`) only asks for the brand and is not one.
+ */
+function brandForgeAncestor(node: SgNode): string | undefined {
+	for (let up = node.parent(); up !== null; up = up.parent()) {
+		const kind = String(up.kind());
+		if (kind === "as_expression" || kind === "type_assertion")
+			return "an assertion";
+		if (kind === "type_alias_declaration" || kind === "interface_declaration")
+			return "a carrier type";
+		if (kind === "type_arguments") {
+			const owner = up.parent()?.kind();
+			if (owner === "call_expression" || owner === "new_expression")
+				return "a call's type argument";
+		}
+	}
+	return undefined;
+}
+
+const URI_DECODERS: ReadonlySet<string> = new Set([
+	"decodeURIComponent",
+	"decodeURI",
+]);
+
+function calleeName(callee: SgNode): string {
+	const target = unwrap(callee);
+	if (target.kind() === "member_expression") {
+		const property = target.field("property");
+		return property ? cookedIdentifier(property.text()) : "";
+	}
+	if (target.kind() === "subscript_expression") {
+		const index = target.field("index");
+		return index?.kind() === "string" ? (literalValue(index) ?? "") : "";
+	}
+	return cookedIdentifier(target.text());
+}
+
+/** Whether a value reads `.pathname` (or `["pathname"]`) anywhere inside it. */
+function readsPathname(value: SgNode): boolean {
+	return [
+		value,
+		...value.findAll({ rule: { kind: "member_expression" } }),
+		...value.findAll({ rule: { kind: "subscript_expression" } }),
+	].some((node) => {
+		if (node.kind() === "member_expression") {
+			const property = node.field("property");
+			return (
+				property !== null && cookedIdentifier(property.text()) === "pathname"
+			);
+		}
+		if (node.kind() === "subscript_expression") {
+			const index = node.field("index");
+			return index?.kind() === "string" && literalValue(index) === "pathname";
+		}
+		return false;
+	});
 }
 
 /** Every path identity site in one TypeScript source, in source order. */

@@ -799,9 +799,20 @@ declare const fileUriBrand: unique symbol;
 /**
  * A file URI built by {@link pathToUri}, the only producer (#5970). A wire
  * field typed `FileUri` (the `typescript.tsserverRequest` file argument)
- * refuses a raw string at compile time, so a path cannot reach it unconverted
- * on any lane; the path-identity sweep refuses an `as FileUri` cast outside
- * this module.
+ * refuses a raw `string` at compile time on every lane. The brand is a
+ * module-private `unique symbol`, so no other module can spell it.
+ *
+ * Outside this module, the path-identity sweep
+ * (`tests/config/path-identity-sweep.test.ts`) refuses any mention of
+ * `FileUri` or its brand inside an assertion (`as`, `<T>`, also nested, as
+ * in `as { file: FileUri }`, `as pu.FileUri` or `as import(...).FileUri`), in
+ * a call's or constructor's type argument (`forge<FileUri>(raw)`), and in a
+ * type alias or interface, since a cast to that carrier would forge the
+ * brand. Each carrier sits on a pinned row.
+ *
+ * Neither tsc nor the sweep sees two flows. An `any` value, including a
+ * `JSON.parse` result, fits the field. A cast in another module to an
+ * exported carrier also passes; the carrier's row names that miss.
  */
 export type FileUri = string & { readonly [fileUriBrand]: true };
 
