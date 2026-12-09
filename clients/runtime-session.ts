@@ -2721,12 +2721,14 @@ export async function handleSessionStart(
 						);
 						// Best-effort: a save failure must never affect warmup itself —
 						// saveRuntimeProjectSnapshot already swallows its own errors.
-						saveRuntimeProjectSnapshot({
-							cwd: warmupSnapshotRoot,
-							runtime: deps.runtime,
-							startupScan: scan,
-							dbg: warmupDbg,
-						});
+						if (deps.runtime.isCurrentSession(sessionGenerationAtStart)) {
+							saveRuntimeProjectSnapshot({
+								cwd: warmupSnapshotRoot,
+								runtime: deps.runtime,
+								startupScan: scan,
+								dbg: warmupDbg,
+							});
+						}
 					}
 					logLatency({
 						type: "phase",

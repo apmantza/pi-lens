@@ -497,9 +497,9 @@ dispatched nightly replaces it on the first night that reaches the server.
 | gleam | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture gleam) |
 | go | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture go) |
 | zig | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture zig) |
-| rust | `save` | inconclusive | Measured: inconclusive — pull mode: every arm is a textDocument/diagnostic request, so no arm has the save as its only new input (arms: no-save silent (6000 ms), save alone 1 diagnostic, saved write silent (6000 ms)). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture rust) |
+| rust | `save` | inconclusive | Measured: inconclusive — pull mode: every arm is a textDocument/diagnostic request, so no arm has the save as its only new input (arms: no-save silent (6000 ms), save alone 1 diagnostic, saved write silent (6000 ms)). Gated. | `node scripts/probe-save-verdict.mjs` (fixture rust) |
 | terraform | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture terraform) |
-| fsharp | `save+text` | no | Source: a save holds the source and refreshes code lenses; diagnostics come from open and change checks. Exempt: 0 findings in every run. | ionide/FsAutoComplete `8f011f1395a4`, `src/FsAutoComplete/LspServers/AdaptiveFSharpLspServer.fs` (`TextDocumentDidSave`); nightly run 39845687189 |
+| fsharp | `save+text` | no | Source: a save holds the source and refreshes code lenses; diagnostics come from open and change checks. Gated: the 0 findings came from the missing AutomaticWorkspaceInit option (#5904, fixed by #5916). | ionide/FsAutoComplete `8f011f1395a4`, `src/FsAutoComplete/LspServers/AdaptiveFSharpLspServer.fs` (`TextDocumentDidSave`); nightly run 39845687189 |
 | zizmor | · (registered dynamically) | no | Source: `didSave` is registered dynamically and pi-lens does not map that registration, so no save is sent. Auxiliary, not gated. | zizmor `crates/zizmor/src/lsp.rs` (`initialized`); `clients/lsp/wait-policy/strategies.ts:400-410` (#3548) |
 | clojure | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture clojure) |
 | fish | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture fish) |
@@ -538,9 +538,10 @@ Notes.
    `clients/lsp/wait-policy/strategies.ts:100`; line 345 is the
    `emptyUntilRulesRefreshed` hold.
 4. Clean-gate policy in a measured row is the fixture's own declaration, not
-   hand prose: `Gated.` is `lspGate: true`, `Auxiliary, not gated.` an auxiliary
-   scanner, and `Exempt from the clean gate.` a fixture whose `lspGateExempt`
-   reason lives in `scripts/smoke-tools.mjs`.
+   hand prose: `Gated.` is a fixture whose phase-grid `appears` cell runs
+   (`run` or `knownRed`), `Auxiliary, not gated.` an auxiliary scanner, and
+   `Exempt from the clean gate.` a fixture whose `appears` cell is an exemption
+   citing an open issue in `scripts/smoke-tools.mjs` (#5949).
 
 ## Completing the matrix
 The fixtures (`tests/fixtures/tool-smoke/<lang>/`) are durable and cover every

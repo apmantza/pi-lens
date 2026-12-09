@@ -11,6 +11,7 @@ import {
 	runLspGate,
 	runVenvInstallWitness,
 } from "../../scripts/smoke-tools.mjs";
+import * as widgetState from "../../clients/widget-state.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
@@ -361,8 +362,8 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 	const python = LSP_FIXTURES.find(
 		(fixture) =>
 			fixture.lang === "python" &&
-			(fixture as { createdModuleWitness?: unknown }).createdModuleWitness,
-	);
+			(fixture as { kit?: { createdModule?: unknown } }).kit?.createdModule,
+	)!;
 
 	// A short deadline keeps a red case fast; the phase's real one is 20 s.
 	const POLL = { deadlineMs: 400, intervalMs: 2 };
@@ -374,6 +375,8 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		poll: { deadlineMs?: number; intervalMs?: number } = POLL,
 		// A call whose answer is not a verdict at all (a timed-out check).
 		inconclusive: (call: number) => boolean = () => false,
+		// Every answer once the module exists, in place of the scripted verdict.
+		afterCreate?: { isError?: boolean; text: string },
 	) {
 		const workspace = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-created-witness-"),
@@ -384,10 +387,15 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 			const source = fs.readFileSync(params.path, "utf8");
 			const name = /import (\w+)/.exec(source)?.[1] ?? "";
 			calls.push(name);
-			seen(
-				name,
-				fs.existsSync(path.join(path.dirname(params.path), `${name}.py`)),
+			const moduleExists = fs.existsSync(
+				path.join(path.dirname(params.path), `${name}.py`),
 			);
+			seen(name, moduleExists);
+			if (moduleExists && afterCreate)
+				return {
+					isError: afterCreate.isError,
+					content: [{ text: afterCreate.text }],
+				};
 			const call = calls.filter((entry) => entry === name).length;
 			if (inconclusive(call))
 				return {
@@ -421,6 +429,26 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		// case never does.
 		expect(touchFile).toHaveBeenCalledOnce();
 	});
+
+	// Review 5966 R4: an error result or an empty answer is no diagnostic
+	// answer, so neither may read as the missing import having cleared. Both
+	// passed on call 1 before the witness read the result's status.
+	it.each([
+		["an error result", { isError: true, text: "LSP service not available." }],
+		["an empty answer", { text: "" }],
+	])(
+		"reds a case answered by %s after the module is created",
+		async (_label, answer) => {
+			const { rows } = await witness(
+				(call) => call === 1,
+				undefined,
+				POLL,
+				undefined,
+				answer,
+			);
+			expect(rows.map((row) => row.state)).toEqual(["fail", "fail"]);
+		},
+	);
 
 	it("reds a case whose importer still reports the created module", async () => {
 		const { rows } = await witness(() => true);
@@ -474,19 +502,26 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				getLSPService: () => makeLspServiceDouble(),
 				createdModulePoll: { deadlineMs: 30, intervalMs: 2 },
 				lookForOutOfBandChanges: vi.fn(async () => undefined),
+				// git is the process boundary; a `.git` directory is what the
+				// registry's boundary check reads.
+				initRepo: (dir: string) => fs.mkdirSync(path.join(dir, ".git")),
+				widgetState,
 			},
 		});
 
 		expect(output.join("\n")).toContain("LSP created-module witness");
-		// Every witness row stays red: the scripted server reports every import
-		// missing. 6 = 2 created-module rows (`runCreatedModuleWitness`: pi
-		// write, outside pi-lens) + 3 born-after-start config rows
+		expect(output.join("\n")).toContain("pyright createdModule");
+		// Every row after `appears` stays red: the scripted server reports a
+		// finding for every file and every import missing. 9 = the 5 grid
+		// phases python runs (#5949: fixToClean, repeatWriteSilent,
+		// createdModule over both creation cases, secondProject,
+		// confirmedClean) + 3 born-after-start config rows
 		// (`runBornAfterStartConfigWitness`: config file, root marker, root
 		// marker with no ancestor marker, added by #4532's gap 14) + 1
 		// lockfile-less venv install row (`runVenvInstallWitness`, #4532 gap 3).
 		expect(output.join("\n")).toContain("born after start (config file)");
 		expect(output.join("\n")).toContain("venv install (no lockfile)");
-		expect(failures).toBe(6);
+		expect(failures).toBe(9);
 	});
 
 	// Recurrence: the one-call witness red-flaked locally (2 of 5 pyright runs
