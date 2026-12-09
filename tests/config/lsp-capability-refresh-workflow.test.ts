@@ -1530,6 +1530,9 @@ describe.skipIf(process.platform === "win32")(
 			"AssertionError: expected undefined to be 'classic'",
 			" Test Files  1 failed | 5 passed (6)",
 			"      Tests  1 failed | 20 passed (21)",
+			// Longer than the 20-line tail the body falls back to, so only the
+			// extractor can put the FAIL line in the body.
+			...Array.from({ length: 30 }, (_, i) => `stderr | teardown line ${i}`),
 			"",
 		].join("\n");
 		const live = (outcome: string, logs?: Record<string, string>) =>
