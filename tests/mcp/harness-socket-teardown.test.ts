@@ -431,3 +431,64 @@ describe.skipIf(
 		}, 90_000);
 	},
 );
+
+// lane: Unit tests, every platform (no skipIf). The block above skips on win32
+// and when the TMPDIR leaves no socket-name room, so the held-socket record
+// (#5986) had no read-back that ran everywhere (the #4597 body check counts no
+// skipped read). Here the live listener sits at the endpoint the server
+// derives: a Unix socket under os.tmpdir() (the cut keeps the workspace hash
+// up to ~79 bytes of TMPDIR; the precondition below fails loudly past that, it
+// never skips), a named pipe on win32 (no length limit).
+describe("a server whose workspace endpoint is already held records it (#5986)", () => {
+	it("keeps the live listener and reports mcp-warm-socket-held from pilens_health", async () => {
+		const { tmpDir } = setupTestEnvironment("pi-lens-held-");
+		const workspace = path.join(tmpDir, "ws");
+		fs.mkdirSync(workspace, { recursive: true });
+		const endpoint = ipcPathForCwd(workspace);
+		const bound = boundUnixSocketPath(endpoint);
+		expect(
+			boundUnixSocketKeepsIdentity(endpoint),
+			`TMPDIR ${path.dirname(endpoint)} leaves no room for a workspace socket name; run with a TMPDIR of at most 79 bytes`,
+		).toBe(true);
+		// A foreign live listener at the derived name, standing in for the
+		// session that started first.
+		let reached = 0;
+		const owner = net.createServer((socket) => {
+			reached += 1;
+			socket.destroy();
+		});
+		await new Promise<void>((resolve, reject) => {
+			owner.once("error", reject);
+			owner.listen(bound, resolve);
+		});
+		const harnesses: McpHarness[] = [];
+		try {
+			const second = new McpHarness({ cwd: workspace });
+			harnesses.push(second);
+			await initialize(second);
+			await second.waitForStderr("[pi-lens-mcp] warm side-channel ");
+			expect(second.stderrText()).toContain(
+				`warm side-channel not bound: ${bound} is held (listener probe: live)`,
+			);
+			// The held path is the owner's: it still answers connects.
+			expect(await connectOutcome(bound)).toBe("connected");
+			const { degradations } = await health(second, 2);
+			expect(
+				degradations.filter((group) => group.kind === "mcp-warm-socket-held"),
+			).toMatchObject([
+				{
+					count: 1,
+					latestReasons: [{ subject: bound, reason: "listener probe: live" }],
+				},
+			]);
+			// The server's own probe and ours both landed on the owner.
+			expect(reached).toBeGreaterThanOrEqual(2);
+		} finally {
+			for (const harness of harnesses.reverse()) harness.dispose();
+			(
+				owner as net.Server & { closeAllConnections?: () => void }
+			).closeAllConnections?.();
+			await new Promise<void>((resolve) => owner.close(() => resolve()));
+		}
+	}, 90_000);
+});
