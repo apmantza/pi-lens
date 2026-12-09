@@ -221,6 +221,15 @@ function projectVenvCandidates(
 	}));
 }
 
+/**
+ * Environments `detectPythonEnvironment` finds from whichever directory the
+ * root is: a shell's own activation, never a directory's.
+ */
+const FOUND_FROM_ANY_ROOT = new Set<PythonEnvironmentSource>([
+	"virtual-env",
+	"conda",
+]);
+
 /** True when a project-sourced interpreter may not be used: trust is not `trusted`. */
 function projectSourceRefused(source: PythonEnvironmentSource): boolean {
 	return (
@@ -247,34 +256,22 @@ async function interpreterIn(
 	return undefined;
 }
 
-/**
- * Does `dir` hold its own project virtual environment: one of the root-level
- * venv directories `detectPythonEnvironment` resolves, with an interpreter in
- * it, under the same trust gate? The Python LSP root asks it only when a
- * checker config above would take over a nearer marker: a nested project that
- * owns a venv keeps its own directory, because the venv lookup runs at the
- * root (#5978). Unknown or untrusted trust answers `false` without
- * touching the project: `detectPythonEnvironment` refuses a project venv in
- * those states at whichever directory the root lands on, so no environment is
- * lost by not looking.
- */
-export async function hasProjectVenv(dir: string): Promise<boolean> {
-	for (const venv of projectVenvCandidates(dir)) {
-		if (projectSourceRefused(venv.source)) return false;
-		if (await interpreterIn(venv.root)) return true;
-	}
-	return false;
+interface PythonEnvironmentCandidate {
+	root: string;
+	source: PythonEnvironmentSource;
 }
 
 /**
- * Resolve the interpreter and executable directory for the project's Python
- * environment without activating it or invoking a package manager.
+ * The environment directories `projectRoot` can resolve, in the order the
+ * resolver prefers them, before any trust or interpreter check. The one list
+ * both readers use: `detectPythonEnvironment` takes the first that holds an
+ * interpreter, and `hasProjectVenv` asks which of them a directory owns.
  */
-export async function detectPythonEnvironment(
+async function pythonEnvironmentCandidates(
 	projectRoot: string,
-	homeDir: string = os.homedir(),
-	options: { allowAmbient?: boolean } = {},
-): Promise<PythonEnvironment | undefined> {
+	homeDir: string,
+	allowAmbient: boolean,
+): Promise<PythonEnvironmentCandidate[]> {
 	// The path identity once at the seam entry so `isStartDir` below compares
 	// like with like: `walkUpDirs` climbs its input's identity (#4689 item 6),
 	// and the member and containment checks below read the same axis.
@@ -306,7 +303,6 @@ export async function detectPythonEnvironment(
 	const uvProjectEnvironment = process.env.UV_PROJECT_ENVIRONMENT;
 	// PEP 723 `uv run --script` environments are cache-keyed by script content;
 	// without a stable project marker or explicit path, they remain undiscoverable.
-	const allowAmbient = options.allowAmbient ?? true;
 	const isWithinProjectRoot = (candidateRoot: string): boolean => {
 		// Both sides are identities (#4847 review F1): an ambient root spelled
 		// through a link to the project is inside it.
@@ -341,6 +337,7 @@ export async function detectPythonEnvironment(
 		...projectVenvCandidates(root),
 	];
 
+	const resolvable: PythonEnvironmentCandidate[] = [];
 	for (const candidate of candidates) {
 		if (!candidate.root) continue;
 		if (
@@ -349,6 +346,61 @@ export async function detectPythonEnvironment(
 			!isWithinProjectRoot(candidate.root)
 		)
 			continue;
+		resolvable.push({ root: candidate.root, source: candidate.source });
+	}
+	return resolvable;
+}
+
+/**
+ * Whether `nested` owns an environment `detectPythonEnvironment` resolves at
+ * it: a candidate of the one list above that lives INSIDE `nested`, holds an
+ * interpreter, and passes the same trust gate. Inputs, by where the answer
+ * lives:
+ *
+ * - `.venv`, `venv`: at `nested` itself, so owned.
+ * - `UV_PROJECT_ENVIRONMENT`: uv applies it only where `nested` is a project
+ *   root, anchored there (or at the workspace root for a member), so a
+ *   relative value is owned when it lands inside `nested`. An absolute value
+ *   is owned only if it points inside `nested`; one elsewhere is the shell's
+ *   process-wide choice and is not nested-owned.
+ * - the workspace `.venv`: at the workspace root, not owned by a member.
+ * - `VIRTUAL_ENV`, `CONDA_PREFIX`: found from any root, so moving the root
+ *   loses nothing and they never veto.
+ *
+ * The Python LSP root asks it only when a checker config above would take
+ * over a nearer marker (#5978). Unknown or untrusted trust skips the
+ * project-sourced candidates without touching the project, and records no
+ * degradation: the answer is a probe, not a resolution.
+ */
+export async function hasProjectVenv(nested: string): Promise<boolean> {
+	const owner = realpathOrResolve(nested);
+	for (const candidate of await pythonEnvironmentCandidates(
+		nested,
+		os.homedir(),
+		true,
+	)) {
+		if (FOUND_FROM_ANY_ROOT.has(candidate.source)) continue;
+		if (relativeInside(owner, candidate.root) === undefined) continue;
+		if (projectSourceRefused(candidate.source)) continue;
+		if (await interpreterIn(candidate.root)) return true;
+	}
+	return false;
+}
+
+/**
+ * Resolve the interpreter and executable directory for the project's Python
+ * environment without activating it or invoking a package manager.
+ */
+export async function detectPythonEnvironment(
+	projectRoot: string,
+	homeDir: string = os.homedir(),
+	options: { allowAmbient?: boolean } = {},
+): Promise<PythonEnvironment | undefined> {
+	for (const candidate of await pythonEnvironmentCandidates(
+		projectRoot,
+		homeDir,
+		options.allowAmbient ?? true,
+	)) {
 		// A project-sourced interpreter (`.venv`, a uv workspace venv) is a
 		// project-local executable and carries the same trust gate as every other
 		// one (#4268 acceptance 1, MED-6): unknown/untrusted falls through to a

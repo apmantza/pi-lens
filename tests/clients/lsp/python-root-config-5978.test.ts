@@ -30,7 +30,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { detectPythonEnvironment } from "../../../clients/python-environment.js";
 import { withEnv } from "../../support/with-env.js";
-import { setupTestEnvironment } from "../test-utils.js";
+import { pinFixtureHome, setupTestEnvironment } from "../test-utils.js";
 
 const SERVERS = [PythonServer, PythonJediServer];
 
@@ -383,6 +383,244 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 		);
 	});
 
+	// Review r4 (P1): the venv veto asks the environment inputs
+	// `detectPythonEnvironment` reads, not a list of directory names. Recurrence:
+	// r3 vetoed only `.venv` and `venv`, so a nested pyproject with
+	// `UV_PROJECT_ENVIRONMENT=.env` and a real `.env/bin/python` yielded to the
+	// root config, and the interpreter the nested root resolved was lost. A
+	// nested directory owns the environments that live INSIDE it; the ambient
+	// channels (`VIRTUAL_ENV`, `CONDA_PREFIX`) are found from any root and so
+	// neither veto nor need one.
+	describe("a nested directory's own environment keeps its root (r4, every root-relative input)", () => {
+		const PY = {
+			"bin/python": "",
+			"Scripts/python.exe": "",
+		};
+		const interpreterAt = (dir: string) =>
+			Object.fromEntries(
+				Object.entries(PY).map(([name, text]) => [dir + "/" + name, text]),
+			);
+		/** Runs `body` with `UV_PROJECT_ENVIRONMENT` (or another variable) set. */
+		async function under(
+			vars: Record<string, string | undefined>,
+			body: () => Promise<void>,
+		): Promise<void> {
+			const restore = withEnv(vars);
+			try {
+				await body();
+			} finally {
+				restore();
+			}
+		}
+		const sub = (root: string) => path.join(root, "services", "a");
+
+		it.each(["trusted", "unknown", "untrusted"] as const)(
+			"keeps a nested pyproject's root when UV_PROJECT_ENVIRONMENT=.env holds an interpreter (trust %s)",
+			async (state) => {
+				// `UV_PROJECT_ENVIRONMENT` is the user's own choice, not trust-gated:
+				// detectPythonEnvironment resolves it under every state, so it vetoes
+				// under every state.
+				setProjectTrustState(state);
+				const root = project({
+					...GIT,
+					"pyrightconfig.json": "{}\n",
+					"services/a/pyproject.toml": '[project]\nname = "a"\n',
+					...interpreterAt("services/a/.env"),
+				});
+				await under({ UV_PROJECT_ENVIRONMENT: ".env" }, async () => {
+					const rooted = await rootOf(root, "services/a/app/main.py");
+					expect(rooted).toBe(sub(root));
+					expect(
+						(await detectPythonEnvironment(rooted as string))?.source,
+					).toBe("uv-project-environment");
+				});
+			},
+		);
+
+		it("yields to the root config when the named environment holds no interpreter", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"services/a/pyproject.toml": '[project]\nname = "a"\n',
+				"services/a/.env/pyvenv.cfg": "home = /usr/bin\n",
+			});
+			await under({ UV_PROJECT_ENVIRONMENT: ".env" }, async () => {
+				expect(await rootOf(root, "services/a/app/main.py")).toBe(root);
+			});
+		});
+
+		it("yields when the nested directory is not a uv project root: uv ignores the variable there", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"services/a/requirements.txt": "\n",
+				...interpreterAt("services/a/.env"),
+			});
+			await under({ UV_PROJECT_ENVIRONMENT: ".env" }, async () => {
+				const rooted = await rootOf(root, "services/a/app/main.py");
+				expect(rooted).toBe(root);
+				// Nothing was lost by moving: the nested directory resolved nothing.
+				expect(await detectPythonEnvironment(sub(root))).toBeUndefined();
+			});
+		});
+
+		it("yields when UV_PROJECT_ENVIRONMENT is an absolute path elsewhere: it belongs to no nested root", async () => {
+			setProjectTrustState("trusted");
+			const elsewhere = project({ ...interpreterAt("shared-env") });
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"pyproject.toml": '[project]\nname = "r"\n',
+				"services/a/pyproject.toml": '[project]\nname = "a"\n',
+			});
+			await under(
+				{ UV_PROJECT_ENVIRONMENT: path.join(elsewhere, "shared-env") },
+				async () => {
+					const rooted = await rootOf(root, "services/a/app/main.py");
+					expect(rooted).toBe(root);
+					// The moved root is a uv project root too, so the same variable
+					// still reaches the same interpreter.
+					expect(
+						(await detectPythonEnvironment(rooted as string))?.source,
+					).toBe("uv-project-environment");
+				},
+			);
+		});
+
+		it("keeps the nested root when an absolute UV_PROJECT_ENVIRONMENT points INSIDE the nested directory", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"services/a/pyproject.toml": '[project]\nname = "a"\n',
+				...interpreterAt("services/a/tooling/env"),
+			});
+			await under(
+				{
+					UV_PROJECT_ENVIRONMENT: path.join(sub(root), "tooling", "env"),
+				},
+				async () => {
+					expect(await rootOf(root, "services/a/app/main.py")).toBe(sub(root));
+				},
+			);
+		});
+
+		it("lets VIRTUAL_ENV neither veto nor un-veto: a nested .venv still keeps its root (F1)", async () => {
+			setProjectTrustState("trusted");
+			const elsewhere = project({ ...interpreterAt("ambient") });
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"services/a/requirements.txt": "\n",
+				...interpreterAt("services/a/.venv"),
+			});
+			await under(
+				{ VIRTUAL_ENV: path.join(elsewhere, "ambient") },
+				async () => {
+					expect(await rootOf(root, "services/a/app/main.py")).toBe(sub(root));
+				},
+			);
+		});
+
+		it.each([
+			[
+				"VIRTUAL_ENV inside the nested directory",
+				"VIRTUAL_ENV",
+				"services/a/myenv",
+			],
+			["CONDA_PREFIX elsewhere", "CONDA_PREFIX", "ambient"],
+		])(
+			"yields to the root config under %s: an ambient environment is found from any root",
+			async (_label, variable, where) => {
+				setProjectTrustState("trusted");
+				const root = project({
+					...GIT,
+					"pyrightconfig.json": "{}\n",
+					"services/a/requirements.txt": "\n",
+					...interpreterAt("services/a/myenv"),
+					...interpreterAt("ambient"),
+				});
+				await under({ [variable]: path.resolve(root, where) }, async () => {
+					const rooted = await rootOf(root, "services/a/app/main.py");
+					expect(rooted).toBe(root);
+					// Same interpreter at the moved root: nothing lost.
+					expect(
+						(await detectPythonEnvironment(rooted as string))?.pythonPath,
+					).toBeTruthy();
+				});
+			},
+		);
+
+		const WORKSPACE = {
+			"pyproject.toml":
+				'[project]\nname = "ws"\n\n[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+			"packages/a/pyproject.toml": '[project]\nname = "a"\n',
+		};
+
+		it("roots a workspace member at the config dir when its environment lives at the workspace root", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				...WORKSPACE,
+				...interpreterAt(".env"),
+			});
+			await under({ UV_PROJECT_ENVIRONMENT: ".env" }, async () => {
+				const rooted = await rootOf(root, "packages/a/src/mod.py");
+				expect(rooted).toBe(root);
+				expect((await detectPythonEnvironment(rooted as string))?.root).toBe(
+					path.join(root, ".env"),
+				);
+			});
+		});
+
+		it("keeps a workspace member's own .venv", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				...WORKSPACE,
+				...interpreterAt("packages/a/.venv"),
+			});
+			expect(await rootOf(root, "packages/a/src/mod.py")).toBe(
+				path.join(root, "packages", "a"),
+			);
+		});
+
+		// V2 of r3, for the new input: the environment only vetoes a config.
+		it("leaves the nearest marker alone when no checker config exists, whatever UV_PROJECT_ENVIRONMENT holds", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				...interpreterAt(".env"),
+				"services/a/requirements.txt": "\n",
+			});
+			await under({ UV_PROJECT_ENVIRONMENT: ".env" }, async () => {
+				expect(await rootOf(root, "services/a/app/main.py")).toBe(sub(root));
+			});
+		});
+
+		it("moves to the config dir when it holds the named environment and the nested project has none", async () => {
+			setProjectTrustState("trusted");
+			const root = project({
+				...GIT,
+				"pyrightconfig.json": "{}\n",
+				"pyproject.toml": '[project]\nname = "r"\n',
+				...interpreterAt(".env"),
+				"services/a/pyproject.toml": '[project]\nname = "a"\n',
+			});
+			await under({ UV_PROJECT_ENVIRONMENT: ".env" }, async () => {
+				const rooted = await rootOf(root, "services/a/app/main.py");
+				expect(rooted).toBe(root);
+				expect((await detectPythonEnvironment(rooted as string))?.root).toBe(
+					path.join(root, ".env"),
+				);
+			});
+		});
+	});
+
 	// A `pyproject.toml` that cannot be read declares no checker: the walk goes
 	// on to the generic markers, and the failure is recorded once (the same
 	// record the target-version reader uses), not swallowed.
@@ -454,16 +692,11 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 		});
 
 		it("gives an adopted sibling project the candidate the classifier names, and a client", async () => {
-			// Under a tmp fixture, not the gitignored scratch home (a gitignored
-			// directory is an excluded root, which would hide the config) and not
-			// under a `pi-lens-` prefixed one (the analysis-root classifier refuses
-			// those as pi-lens internals).
-			const adopted = setupTestEnvironment("py-root-5978-adopted-", {
-				rootMarker: false,
-			});
-			const home = path.join(adopted.tmpDir, "home");
-			fs.mkdirSync(home, { recursive: true });
-			const restoreHome = withEnv({ HOME: home, USERPROFILE: home });
+			// The pinned fixture home (AGENTS.md): HOME and USERPROFILE move
+			// together and are restored by the harness even when the case throws.
+			const { home, restore: restoreHome } = pinFixtureHome(
+				"py-root-5978-adopted",
+			);
 			try {
 				const work = path.join(home, "work");
 				const cwd = path.join(work, "a");
@@ -497,7 +730,6 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 				);
 			} finally {
 				restoreHome();
-				adopted.cleanup();
 			}
 		});
 	});
