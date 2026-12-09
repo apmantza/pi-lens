@@ -720,6 +720,11 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts",
 	// #2703 review r1: the push-wait settle guard drains one real setImmediate tick so Node can deliver `unhandledRejection` (flake-shape admission).
 	"tests/clients/lsp/push-wait-settle-rejection.test.ts",
+	// #5978: a real python3 venv and a real pyright-langserver child (skipped,
+	// with a named reason, when none is installed); each case waits on the
+	// handshake and one diagnostics round of up to 30 s, in the serialized lane
+	// (flake-shape admission).
+	"tests/clients/lsp/python-root-config-5978.integration.test.ts",
 	"tests/clients/lsp/refresh-and-sync-kind.test.ts",
 	// #5097: a real fake-server child that hangs one method, read through the wire trace and the busy count; the 500 ms abort bound is a wall-clock assertion (flake-shape admission).
 	"tests/clients/lsp/request-sender-5097.test.ts",

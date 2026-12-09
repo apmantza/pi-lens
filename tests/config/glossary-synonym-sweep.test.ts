@@ -1255,7 +1255,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/zig-check.ts": 4,
 		"clients/dispatch/suppress-writer.ts": 2,
 		"clients/disposition-logger.ts": 3,
-		"clients/durable-store.ts": 13,
+		// 13 -> 11 (#5983): `readLocked(path)` left with its read-error-to-undefined
+		// catch; the typed-fault reader takes `storePath`.
+		"clients/durable-store.ts": 11,
 		// 5 -> 4 (#4907): the queried `path` resolves through `resolveHostToolPath`,
 		// so its `path.resolve(cwd, file)` leaves the module.
 		"clients/effective-config.ts": 4,
@@ -1449,7 +1451,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `.sln`/`.slnx` project entries and walk ancestors.
 		// 116 -> 115 (#5954): `sessionHoistCeiling` returns the cwd's identity
 		// through `realpathOrResolve`, not `path.resolve`.
-		"clients/lsp/server.ts": 115,
+		// 115 -> 116 (#5978): `pyprojectDeclaresChecker` joins `node:path` to name
+		// the directory's `pyproject.toml`.
+		"clients/lsp/server.ts": 116,
 		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
 		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency

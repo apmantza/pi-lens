@@ -21,8 +21,10 @@ import {
 import {
 	augmentPythonEnvironment,
 	detectPythonEnvironment,
+	hasProjectVenv,
 	PYTHON_COMPILE_VERDICT_SERVER_ID,
 	pythonEnvironmentToolCandidates,
+	readDeclarationFile,
 } from "../python-environment.js";
 
 // Re-exported for the callers that ask this module for the venv probe (#4638).
@@ -109,6 +111,7 @@ import {
 } from "../degradation-ledger.js";
 import {
 	hasCargoWorkspaceTable,
+	hasTomlTable,
 	readCargoWorkspaceExclude,
 	readCargoWorkspaceMembers,
 	readTextFileOrUndefined,
@@ -379,6 +382,24 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"buildServer.json",
 ] as const;
 /**
+ * The config files the Python checkers read for themselves: pyright and
+ * basedpyright share `pyrightconfig.json`, ty reads `ty.toml`. A directory that
+ * holds one is the project the checker was configured for, so it outranks the
+ * generic markers below it, and a nested one keeps its own client (#5978,
+ * #4547). The same three checkers read a table of `pyproject.toml`, which
+ * needs a content check (`pyprojectDeclaresChecker`).
+ */
+const PYTHON_CHECKER_CONFIG_FILES = ["pyrightconfig.json", "ty.toml"] as const;
+/**
+ * The checker's table or any dotted sub-table of it (`[tool.ty.rules]`,
+ * `[tool.pyright.defineConstant]`). `tool.tyx` and `tool.pyrightx` stay out:
+ * the optional suffix starts with a dot. The array-table form
+ * (`[[tool.pyright.executionEnvironments]]`) is the same source in its own
+ * brackets (`pyprojectDeclaresChecker`).
+ */
+const PYTHON_CHECKER_PYPROJECT_TABLE = String.raw`tool\.(?:pyright|basedpyright|ty)(?:\.[^\]\n]+)?`;
+
+/**
  * Markers that make a nested root a boundary only for the servers of one
  * language, keyed by language id. A `requirements.txt` or a `.csproj` marks a
  * Python or .NET project, while a TypeScript, YAML or Markdown client in the
@@ -388,7 +409,15 @@ const PROJECT_BOUNDARY_MARKERS = [
 const LANGUAGE_BOUNDARY_MARKERS: ReadonlyArray<
 	readonly [language: string, markers: readonly string[]]
 > = [
-	["python", ["setup.py", "setup.cfg", "requirements.txt"]],
+	[
+		"python",
+		[
+			"setup.py",
+			"setup.cfg",
+			"requirements.txt",
+			...PYTHON_CHECKER_CONFIG_FILES,
+		],
+	],
 	["csharp", DOTNET_CSHARP_ROOT_MARKERS],
 ];
 
@@ -2209,6 +2238,20 @@ const rootMtimeBound = (label: string) =>
  *   matches an exclude pattern is simply never returned as a root; the walk still
  *   continues past it looking for an include-pattern hit higher up (#1671).
  * - stopDir: walk stops here (defaults to filesystem root; set to project cwd for safety)
+ * - rank.outranks: says whether a hit outranks the others at ANY distance.
+ *   A hit that does not is remembered and the walk goes on looking for one that
+ *   does: the nearest outranking hit wins, else the remembered nearest hit. One
+ *   walk, one memo entry (#5978: a project's own config above a nearer
+ *   manifest). The answer may read the marker's bytes (a `pyproject.toml` that
+ *   carries a checker's table); the memo revalidates directory mtimes, not file
+ *   bytes, so an edit that flips it in place is served stale for one freshness
+ *   cadence (2 s). Without `rank` the first hit wins, as before. A hit above
+ *   the session cwd never outranks: the root ceiling would clamp it to the cwd
+ *   and discard the nearer hit (#5978).
+ * - rank.keepsOwnRoot: a veto, asked only once an outranking hit is found. The
+ *   nearest remembered hit it answers `true` for keeps the root instead. It
+ *   never outranks anything itself: with no outranking hit the nearest hit
+ *   wins whatever it answers (#5978 review V2).
  *
  * Equivalent to createRootDetector; exported under both names for clarity.
  */
@@ -2216,6 +2259,10 @@ export function NearestRoot(
 	includePatterns: string[],
 	excludePatterns?: string[],
 	stopDir?: string,
+	rank?: {
+		outranks: (dir: string, marker: string) => Promise<boolean>;
+		keepsOwnRoot?: (dir: string) => Promise<boolean>;
+	},
 ): RootFunction {
 	// Per-instance caches — each NearestRoot(markers) call gets its own Map so
 	// different servers (e.g. TypeScript vs Go) with different marker sets never
@@ -2289,11 +2336,24 @@ export function NearestRoot(
 		// — the conservative direction, by the walk's runtime (~0.2 ms measured).
 		const walkedAt = Date.now();
 		const promise = (async (): Promise<string | undefined> => {
+			// The hits that do not outrank the rest, nearest first, kept while the
+			// walk looks for one that does: the first is the fallback, and each may
+			// veto an outranking hit above it.
+			const remembered: string[] = [];
 			const fsRoot = path.parse(startDir).root;
 			// #4689: the stop is the walk's other end, so it is an identity too; a
 			// stop spelled through a link (a junction or subst cwd) never contains
 			// an identity and the walk would break on its first step.
 			const stop = stopDir ? realpathOrResolve(stopDir) : fsRoot;
+			// The session cwd is the root ceiling (`enforceLspRootCeiling`): a root
+			// above it is clamped to the cwd. A hit above the cwd therefore cannot
+			// outrank a nearer one, whose answer the clamp would otherwise throw away
+			// (#5978 review F3); it is remembered like any ordinary hit.
+			let cwdIdentity: string | undefined;
+			const strictlyAboveCwd = (dir: string): boolean => {
+				cwdIdentity ??= realpathOrResolve(process.cwd());
+				return (relativeInside(dir, cwdIdentity) ?? "") !== "";
+			};
 
 			for (const currentDir of walkUpDirs(startDir)) {
 				if (stop !== fsRoot && relativeInside(stop, currentDir) === undefined) {
@@ -2334,10 +2394,25 @@ export function NearestRoot(
 							currentDir !== realpathOrResolve(os.tmpdir())) &&
 						!(await isExcludedLspRoot(currentDir))
 					) {
+						if (
+							rank &&
+							(strictlyAboveCwd(currentDir) ||
+								!(await rank.outranks(currentDir, pattern)))
+						) {
+							remembered.push(currentDir);
+							continue;
+						}
+						let root = currentDir;
+						for (const dir of remembered) {
+							if (await rank?.keepsOwnRoot?.(dir)) {
+								root = dir;
+								break;
+							}
+						}
 						// The identity, not the spelling: the memo stores this answer
 						// under the identity's directory, so it may depend on nothing
 						// the spelling adds.
-						return enforceLspRootCeiling(currentDir, process.cwd(), identity);
+						return enforceLspRootCeiling(root, process.cwd(), identity);
 					}
 				}
 
@@ -2346,7 +2421,9 @@ export function NearestRoot(
 				}
 			}
 
-			return undefined;
+			return remembered[0] === undefined
+				? undefined
+				: enforceLspRootCeiling(remembered[0], process.cwd(), identity);
 		})();
 
 		inFlight.set(dirKey, promise);
@@ -3552,6 +3629,63 @@ export function pyrightInitialization(
 	};
 }
 
+const PYTHON_GENERIC_ROOT_MARKERS = [
+	".git",
+	"pyproject.toml",
+	"setup.py",
+	"setup.cfg",
+	"requirements.txt",
+	"Pipfile",
+	"poetry.lock",
+];
+
+/** Does `dir/pyproject.toml` carry a table one of the Python checkers reads? */
+async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
+	const text = await readDeclarationFile(path.join(dir, "pyproject.toml"));
+	return (
+		text !== undefined &&
+		(hasTomlTable(text, PYTHON_CHECKER_PYPROJECT_TABLE) ||
+			hasTomlTable(text, "\\[" + PYTHON_CHECKER_PYPROJECT_TABLE + "\\]"))
+	);
+}
+
+/**
+ * #5978: the nearest ancestor holding a Python checker's own config is the
+ * root, and only without one do the generic project markers apply. A nested
+ * `requirements.txt` under a repo-root `pyrightconfig.json` used to win by
+ * being nearer, so pyright started below its config and never read it, nor
+ * found the venv it names. One server row launches pyright, basedpyright and
+ * ty, so the rule names every one's config. Shared by the Jedi fallback so both
+ * servers host the same project.
+ *
+ * A nearer generic marker still keeps the root where its directory holds its
+ * own project venv (`hasProjectVenv`: the names and trust gate
+ * `detectPythonEnvironment` uses): the venv lookup runs at the root, so moving
+ * that directory up to a config that names no venv left every installed import
+ * unresolved. The venv only vetoes the config: it is asked only once a config
+ * is found above, so without one the nearest marker wins as before, and a root
+ * `.venv` never outranks a nearer marker (#5978 review V2: a configless uv
+ * workspace with a root `.venv` kept one root per member). A nested manifest
+ * without a venv has nothing to lose and yields to the config. With trust
+ * unknown or refused no directory counts as holding a venv, so the config's
+ * directory is the root.
+ */
+const PythonProjectRoot: RootFunction = RootWithFallback(
+	NearestRoot(
+		[...PYTHON_CHECKER_CONFIG_FILES, ...PYTHON_GENERIC_ROOT_MARKERS],
+		undefined,
+		undefined,
+		{
+			outranks: async (dir, marker) =>
+				(PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker) ||
+				// `pyproject.toml` is a generic marker, and a checker's config only
+				// when it carries one of the tables.
+				(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))),
+			keepsOwnRoot: hasProjectVenv,
+		},
+	),
+);
+
 export const PythonServer: LSPServerInfo = {
 	orphanProcess: {
 		names: ["pyright", "basedpyright", "ty"],
@@ -3569,17 +3703,7 @@ export const PythonServer: LSPServerInfo = {
 	resendRecheck: "rechecks",
 	name: "Pyright Language Server",
 	extensions: KIND_EXTENSIONS["python"],
-	root: RootWithFallback(
-		createRootDetector([
-			".git",
-			"pyproject.toml",
-			"setup.py",
-			"setup.cfg",
-			"requirements.txt",
-			"Pipfile",
-			"poetry.lock",
-		]),
-	),
+	root: PythonProjectRoot,
 	async spawn(root, options) {
 		const pythonEnvironment = await detectPythonEnvironment(root);
 		const toolEnvironment = await getToolEnvironment();
@@ -3724,17 +3848,7 @@ export const PythonJediServer: LSPServerInfo = {
 	name: "Jedi Language Server",
 	fallbackFor: "python",
 	extensions: KIND_EXTENSIONS["python"],
-	root: RootWithFallback(
-		createRootDetector([
-			".git",
-			"pyproject.toml",
-			"setup.py",
-			"setup.cfg",
-			"requirements.txt",
-			"Pipfile",
-			"poetry.lock",
-		]),
-	),
+	root: PythonProjectRoot,
 	async spawn(root, options) {
 		// #4638: launch jedi from the project's own interpreter first, exactly as
 		// pyright does, so it parses with the environment the project declared

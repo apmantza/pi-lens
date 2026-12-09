@@ -1086,7 +1086,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/lsp/integration.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
+			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior. 13 -> 14 (#5970): the Windows-shaped URI cells read initialize, workspaceFolders and the rename requests from the real server's trace, which no connection double records.",
 	},
 	"real-process-spawn:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "real-process-spawn",
@@ -1139,6 +1139,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "real-process-spawn",
 			reason:
 				"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
+		},
+	"real-process-spawn:clients/lsp/python-root-config-5978.integration.test.ts":
+		{
+			detector: "real-process-spawn",
+			reason:
+				"whether pyright read the repo's pyrightconfig.json and venv, or started below it, exists only in a real pyright-langserver child behind the real LSPService; no double reproduces what the server loaded",
 		},
 	"real-process-spawn:clients/lsp/refresh-and-sync-kind.test.ts": {
 		detector: "real-process-spawn",

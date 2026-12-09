@@ -295,12 +295,6 @@ export function classifyLanguagesConfig(
 /** A row-private project directory under the scratch root, in its real spelling. */
 export function rowProjectDir(scratchRoot: string, name: string): string;
 
-/** The tool-schema-no-array-type row's verdict from the raw `tools/list` result. */
-export function classifyToolSchemaItems(listResult: unknown): {
-	status: "pass" | "fail";
-	shows: string;
-};
-
 /** The install-selftest row's verdict from the packaged selftest's exit + stdout. */
 export function classifySelftestOutput(
 	code: number,

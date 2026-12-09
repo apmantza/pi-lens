@@ -1886,6 +1886,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/run-ts-rules-pi-lens.mjs":
 		"execSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
+	"scripts/runner-capture-drift.mjs":
+		"spawnSync reads status on its own spawn result (a signal reads null, which the script turns into a failing exit), so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/setup-git-hooks.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@141, execFileSync@147 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:3]",
 	"scripts/smoke-availability-lifecycle.mjs":
