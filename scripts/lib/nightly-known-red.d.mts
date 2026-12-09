@@ -13,6 +13,7 @@ export interface BaselineRow {
 	issue: number | undefined;
 	reason: string | undefined;
 	shape: string | undefined;
+	intermittent: boolean;
 }
 
 export declare function parseBaseline(
@@ -41,6 +42,7 @@ export interface NightlyVerdict {
 	refused: string[];
 	incomplete: string[];
 	newFailures: NightlyFailure[];
+	timedOut: NightlyFailure[];
 	removable: RemovableRow[];
 	stillRed: number;
 	observed: { files: number; tests: number; failed: number };

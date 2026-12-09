@@ -31,7 +31,14 @@ export const NIGHTLY_PLATFORMS = ["windows", "macos"];
 
 export const REASON_MIN_LENGTH = 12;
 
-const ROW_KEYS = new Set(["file", "test", "issue", "reason", "shape"]);
+const ROW_KEYS = new Set([
+	"file",
+	"test",
+	"issue",
+	"reason",
+	"shape",
+	"intermittent",
+]);
 const TOP_KEYS = new Set(["platform", "rows", "comment", "shapes"]);
 
 /** The baseline file of one platform, repo-relative. Throws for a platform with no lane. */
@@ -59,7 +66,7 @@ function validFile(file) {
 /**
  * Validate a baseline document. Never throws: `errors` lists every refusal and
  * `rows` holds the rows that parsed, each as `{ id, file, test, issue, reason,
- * shape }`.
+ * shape, intermittent }`.
  */
 export function parseBaseline(value, { platform }) {
 	const errors = [];
@@ -122,6 +129,8 @@ export function parseBaseline(value, { platform }) {
 			problems.push(
 				`\`reason\` must be at least ${REASON_MIN_LENGTH} characters of text`,
 			);
+		if (row.intermittent !== undefined && row.intermittent !== true)
+			problems.push("`intermittent` must be true when present");
 		if (hasShape && !shapes.has(row.shape))
 			problems.push(`shape "${row.shape}" is not defined in \`shapes\``);
 		else if (hasShape) usedShapes.add(row.shape);
@@ -139,6 +148,7 @@ export function parseBaseline(value, { platform }) {
 			issue: row.issue,
 			reason: row.reason,
 			shape: row.shape,
+			intermittent: row.intermittent === true,
 		});
 	}
 	for (const id of shapes.keys())
@@ -149,6 +159,12 @@ export function parseBaseline(value, { platform }) {
 
 const testLabel = (assertion) =>
 	[...(assertion.ancestorTitles ?? []), assertion.title].join(" > ");
+
+// A vitest timeout (a test's own budget or a hook's). Its message names the
+// budget, never the cause, and on a loaded shared runner the set of tests that
+// miss it moves from night to night.
+const TIMEOUT_MESSAGE =
+	/\b(?:Test|Hook)TimeoutError\b|\b(?:Test|Hook) timed out in \d+ms/;
 
 const firstLine = (text) =>
 	String(text ?? "")
@@ -227,6 +243,7 @@ export function compareToBaseline({
 		refused: [...baselineErrors],
 		incomplete: [],
 		newFailures: [],
+		timedOut: [],
 		removable: [],
 		stillRed: 0,
 		observed: { files: 0, tests: 0, failed: 0 },
@@ -287,17 +304,20 @@ export function compareToBaseline({
 			(failure.test !== null &&
 				testRows.has(`${failure.file} > ${failure.test}`));
 		if (covered) verdict.stillRed += 1;
+		else if (TIMEOUT_MESSAGE.test(failure.message))
+			verdict.timedOut.push(failure);
 		else verdict.newFailures.push(failure);
 	}
-	verdict.newFailures.sort(
-		(a, b) =>
-			a.file.localeCompare(b.file) ||
-			(a.test ?? "").localeCompare(b.test ?? ""),
-	);
+	const byTest = (a, b) =>
+		a.file.localeCompare(b.file) || (a.test ?? "").localeCompare(b.test ?? "");
+	verdict.newFailures.sort(byTest);
+	verdict.timedOut.sort(byTest);
 
 	for (const row of baseline) {
 		const why = removalReason(row, files.get(row.file), complete);
-		if (why)
+		// An intermittent row stays while its file passes; only a file that is
+		// gone from the run is still worth reporting.
+		if (why && (!row.intermittent || why === "not-found"))
 			verdict.removable.push({
 				id: row.id,
 				issue: row.issue,
@@ -367,6 +387,12 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 		verdict.newFailures,
 		(f) =>
 			`- \`${f.file}\`${f.test === null ? " (file level)" : ` > ${f.test}`}${f.message ? `: ${f.message}` : ""}`,
+	);
+	section(
+		"Timed out (not counted as new)",
+		verdict.timedOut,
+		(f) =>
+			`- \`${f.file}\`${f.test === null ? " (file level)" : ` > ${f.test}`}`,
 	);
 	section(
 		"Baseline rows to remove",

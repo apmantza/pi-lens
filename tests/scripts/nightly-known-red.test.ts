@@ -637,6 +637,149 @@ describe("nightly-known-red.mjs CLI", () => {
 	});
 });
 
+describe("timeouts and intermittent rows", () => {
+	const TIMEOUT = "TestTimeoutError: Test timed out in 5000ms.";
+
+	// Recurrence prevented: the first two Windows runs (48351755906,
+	// 48372979558) disagreed on 33 of 309 red files, 5 s timeouts on a loaded
+	// shared runner among them (219 of 260 timed-out tests repeated, the rest
+	// moved). A timeout baselined by file reports a different file as new each
+	// night and the tracker never rests, so a test that only timed out is
+	// reported beside the verdict and does not change it.
+	it("lists a timed-out test apart and does not count it as a new failure", () => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/slow.test.ts", [
+							fail("budget", ["suite"], TIMEOUT),
+						]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.newFailures).toEqual([]);
+		expect(verdict.timedOut).toEqual([
+			expect.objectContaining({
+				file: "tests/clients/slow.test.ts",
+				test: "suite > budget",
+			}),
+		]);
+		expect(verdict.status).toBe("clean");
+		expect(renderReport(verdict)).toContain(
+			"### Timed out (not counted as new) (1)",
+		);
+	});
+
+	// Recurrence prevented: a hook timeout fails the file with every assertion
+	// passed; it must be sorted like a test timeout and not read as a new
+	// file-level failure.
+	it("sorts a file whose only red is a hook timeout with the timeouts", () => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/hook.test.ts", [pass("ok")], {
+							status: "failed",
+							message: "HookTimeoutError: Hook timed out in 10000ms.",
+						}),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.newFailures).toEqual([]);
+		expect(verdict.timedOut).toHaveLength(1);
+	});
+
+	// Recurrence prevented: gates fail closed. Only the timeout's own message
+	// is excused; an assertion red next to it in the same file is still new.
+	it("still reports a non-timeout red in the same file as new", () => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/mixed.test.ts", [
+							fail("slow", [], TIMEOUT),
+							fail("wrong"),
+						]),
+					),
+					1,
+				),
+			],
+		);
+		expect(
+			verdict.newFailures.map((f: { test: string | null }) => f.test),
+		).toEqual(["wrong"]);
+		expect(verdict.status).toBe("attention");
+	});
+
+	// Recurrence prevented: a baselined file whose only red this night was a
+	// timeout is not fixed; it must not be reported as a row to remove.
+	it("keeps a row whose file now only times out", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/a.test.ts", issue: 7 }],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [fail("t", [], TIMEOUT)]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.removable).toEqual([]);
+		expect(verdict.status).toBe("clean");
+	});
+
+	// Recurrence prevented: the same two runs had 7 non-timeout files red in
+	// one and green in the other. A row marked intermittent stays when its file
+	// passes, so a flaky test does not reopen the tracker every second night;
+	// a deleted file is still reported, since nothing can make it flap.
+	it("does not report a passing intermittent row for removal, but reports a deleted one", () => {
+		const rows = [
+			{
+				file: "tests/clients/flaky.test.ts",
+				reason: "red on one of two runs, cause unread",
+				intermittent: true,
+			},
+			{
+				file: "tests/clients/gone.test.ts",
+				reason: "red on one of two runs, cause unread",
+				intermittent: true,
+			},
+		];
+		const verdict = compare(rows, [
+			shard(
+				"1",
+				report(fileResult("tests/clients/flaky.test.ts", [pass("ok")])),
+			),
+		]);
+		expect(verdict.removable.map((r: { id: string }) => r.id)).toEqual([
+			"tests/clients/gone.test.ts",
+		]);
+	});
+
+	it("refuses an intermittent flag that is not a boolean", () => {
+		const { errors } = parseBaseline(
+			baseline([
+				{ file: "tests/clients/a.test.ts", issue: 1, intermittent: "yes" },
+			]),
+			{ platform: "windows" },
+		);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain("intermittent");
+	});
+});
+
 describe("baseline shapes", () => {
 	// Recurrence prevented: the first Windows run was 306 red files in about
 	// twenty causes. A reason pasted into every row drifts per row (the same
