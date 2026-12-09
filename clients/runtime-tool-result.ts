@@ -210,7 +210,49 @@ const AUTHORITATIVE_CONTENT_MAX_BYTES = RUNTIME_CONFIG.pipeline.lspMaxFileBytes;
 
 // Keep same-turn analysis below the observed-directory capture bound so one
 // opaque codemod cannot monopolize the hook or analyzer fleet.
-const OBSERVED_DISPATCH_MAX_PATHS = 32;
+const DISPATCH_MAX_PATHS = 32;
+
+/**
+ * #6009: the one bound on how many paths a single `tool_result` dispatches.
+ * Both routes that fan a changed population out to one pipeline run per path
+ * take their dispatch set from it: the observed-mutation branch (its
+ * `observedChangedPaths`) and the bash / opaque-recovery loop (its `written`).
+ * The bash route had no bound of its own, so a command that wrote thousands of
+ * untracked files returned thousands of `unconfirmed` blocks (24,713 in the
+ * session behind the issue).
+ *
+ * A path past the bound is not dropped: the caller still records it (change
+ * log, receipt, cascade write) and only skips its analysis, so it stays
+ * unconfirmed rather than clean. The drop is ONE counted record per call,
+ * never one per path, and `notice` is the one line the caller appends to the
+ * result so the agent reads the bound (defect shape 10: a count in the latency
+ * log alone is not disclosure).
+ */
+function capDispatchPaths<T>(
+	paths: readonly T[],
+	toolName: string,
+): {
+	dispatch: readonly T[];
+	capped: readonly T[];
+	notice: { type: string; text: string } | undefined;
+} {
+	if (paths.length <= DISPATCH_MAX_PATHS)
+		return { dispatch: paths, capped: [], notice: undefined };
+	const capped = paths.slice(DISPATCH_MAX_PATHS);
+	incrementDegradationCount({
+		kind: "observed-mutation-dispatch-cap",
+		subject: toolName,
+		reason: `tool_result dispatch capped at ${DISPATCH_MAX_PATHS}; ${capped.length} path(s) not dispatched`,
+	});
+	return {
+		dispatch: paths.slice(0, DISPATCH_MAX_PATHS),
+		capped,
+		notice: {
+			type: "text",
+			text: `⚠ pi-lens analysed ${DISPATCH_MAX_PATHS} of ${paths.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${capped.length} not analysed: recorded as changed, unconfirmed, not clean`,
+		},
+	};
+}
 
 /**
  * Git subcommands that import ANOTHER commit's content into the index. The
@@ -851,6 +893,13 @@ interface ToolResultDeps {
 	 * nothing about the nested tree's files. Absent means the session root.
 	 */
 	_ownerRoot?: string;
+	/**
+	 * Internal (#6009): this synthetic write is past the call's dispatch cap
+	 * (`capDispatchPaths`). It is recorded in full (read guard, receipt, exports,
+	 * turn-state range, change-log row, cascade write) and dispatched not at
+	 * all, the same split the observed branch makes for its own capped paths.
+	 */
+	_dispatchCapped?: boolean;
 }
 
 /** How the agent's own write/edit moves the read guard (#3524, #3525). */
@@ -3402,6 +3451,15 @@ export async function handleToolResult(
 		// set must hold those exact strings - no re-resolution.
 		const opaqueSet = new Set(opaquePaths);
 		const written = [...recognizedWritten, ...opaquePaths];
+		// #6009: the same bound the observed branch has. The paths the command
+		// NAMED come first in `written`, so a cap never drops them for a
+		// recovered neighbour. A capped path is still re-entered below, to be
+		// recorded; only its analysis is skipped.
+		const { capped: cappedWrites, notice: cappedNotice } = capDispatchPaths(
+			written,
+			event.toolName,
+		);
+		const cappedWriteSet = new Set(cappedWrites);
 		// #2050: one bounded record when a single command's written population
 		// spans more than one checkout. Without it the recovered/primary rows read
 		// like any other multi-file write and nothing says the session reached
@@ -3695,6 +3753,8 @@ export async function handleToolResult(
 				// path changed in this call's window; any other was named by it.
 				_withheldEvidence: isOpaque ? "changed" : "named",
 				_sessionGeneration: writeSession,
+				// #6009: past the cap the path is recorded and not analysed.
+				_dispatchCapped: cappedWriteSet.has(wp),
 			});
 			if (syntheticResult) {
 				// #1590: forward verbatim. The synthetic call already charged the
@@ -3706,6 +3766,10 @@ export async function handleToolResult(
 				);
 			}
 		}
+		// #6009: one line for the whole call, never one per capped path. The
+		// count is the paths left unconfirmed: recorded as changed, so the
+		// commit gate sees the write, but no analyzer read them.
+		if (cappedNotice) syntheticWriteContent.push(cappedNotice);
 		if (event.isError !== true && !getFlag("no-read-guard")) {
 			const truncation = (
 				event.details as {
@@ -4256,24 +4320,19 @@ export async function handleToolResult(
 			}
 			// Analyse the files the observation actually RECORDED, not merely the
 			// path the tool named. A directory is never a pipeline target.
-			const observedDispatchPaths = observedChangedPaths
-				.filter((candidate) => {
-					try {
-						return !nodeFs.statSync(candidate).isDirectory();
-					} catch {
-						return false;
-					}
-				})
-				.slice(0, OBSERVED_DISPATCH_MAX_PATHS);
-			const observedDispatchDropped =
-				observedChangedPaths.length - observedDispatchPaths.length;
-			if (observedDispatchDropped > 0) {
-				incrementDegradationCount({
-					kind: "observed-mutation-dispatch-cap",
-					subject: event.toolName,
-					reason: `observed mutation dispatch capped at ${OBSERVED_DISPATCH_MAX_PATHS}; ${observedDispatchDropped} path(s) not dispatched`,
-				});
-			}
+			const { dispatch: observedDispatchPaths, notice: observedCapNotice } =
+				capDispatchPaths(
+					observedChangedPaths.filter((candidate) => {
+						try {
+							return !nodeFs.statSync(candidate).isDirectory();
+						} catch {
+							return false;
+						}
+					}),
+					event.toolName,
+				);
+			// #6009: the agent reads the bound, as on the bash route.
+			if (observedCapNotice) syntheticWriteContent.push(observedCapNotice);
 			// #4737 r3 F1, r4: each recorded file's own receipt and exports, before
 			// the client wait below can return. The receipt is the write->edit
 			// turn transition (it releases a file an earlier write's autofix
@@ -4948,7 +5007,9 @@ export async function handleToolResult(
 	// (defined above `handleToolResult`), shared with the observed-mutation
 	// early return. This call site is otherwise unchanged — same arguments, same
 	// crash-then-return / success-then-continue shape as before the split.
-	if (!classifiedClientsReady || !entryLive) return;
+	// #6009: a path past the dispatch cap has been recorded above; analysing it
+	// is what the cap bounds.
+	if (!classifiedClientsReady || !entryLive || deps._dispatchCapped) return;
 	const delivery = { abandoned: false };
 	const dispatching = dispatchPipelineAnalysis({
 		delivery,

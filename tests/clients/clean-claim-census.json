@@ -1584,6 +1584,7 @@
 			}
 		},
 		"finding": {
+			"`⚠ pi-lens analysed ${DISPATCH_MAX_PATHS} of ${paths.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${capped.length} not analysed: recorded as changed, unconfirmed, not clean`": 1,
 			"\"resync-failed\"": 1,
 			"\"failed\"": 8,
 			"\"disk-change-recovered-drift-failed\"": 1,
@@ -1691,7 +1692,7 @@
 			"\"tool_result\"": 4,
 			"\"inner-analysis-bound\"": 2,
 			"\"inner-bound\"": 2,
-			"\"text\"": 8,
+			"\"text\"": 9,
 			"\"succeeded\"": 1,
 			"\"success\"": 1,
 			"\"no-read-guard\"": 9,
@@ -1743,7 +1744,7 @@
 			"`tool_result: observed ${observed.replayed} mutation(s) from tool \"${event.toolName}\"`": 1,
 			"\"edit\"": 1,
 			"\"observed-mutation-dispatch-cap\"": 1,
-			"`observed mutation dispatch capped at ${OBSERVED_DISPATCH_MAX_PATHS}; ${observedDispatchDropped} path(s) not dispatched`": 1,
+			"`tool_result dispatch capped at ${DISPATCH_MAX_PATHS}; ${capped.length} path(s) not dispatched`": 1,
 			"\"observed-tool-result-analysis\"": 2,
 			"\"observed-tool-result-join\"": 1,
 			"`tool_result: the observational settle recorded ${observedReplayed} mutation(s) for \"${event.toolName}\", but no dispatchable changed paths remained`": 1,
