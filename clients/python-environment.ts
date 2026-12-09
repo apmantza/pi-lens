@@ -621,7 +621,7 @@ function withSource(
  * walk is for; any other read failure is recorded once and also declares
  * nothing, so a probe never throws over an unreadable manifest.
  */
-async function readDeclarationFile(
+export async function readDeclarationFile(
 	filePath: string,
 ): Promise<string | undefined> {
 	try {

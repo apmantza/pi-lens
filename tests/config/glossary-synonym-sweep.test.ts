@@ -1439,7 +1439,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `.sln`/`.slnx` project entries and walk ancestors.
 		// 116 -> 115 (#5954): `sessionHoistCeiling` returns the cwd's identity
 		// through `realpathOrResolve`, not `path.resolve`.
-		"clients/lsp/server.ts": 115,
+		// 115 -> 116 (#5978): `pyprojectDeclaresChecker` joins `node:path` to name
+		// the directory's `pyproject.toml`.
+		"clients/lsp/server.ts": 116,
 		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
 		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
