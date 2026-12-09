@@ -88,18 +88,27 @@ describe("session root canonicalisation (#5954)", () => {
 
 		const config = makeConfig(["typescript"]);
 		registerSessionRoot(linkRoot);
-		setSessionRootConfig(linkRoot, config);
 
 		// Production path (tools/lsp-diagnostics.ts): file key goes through normalizeMapKey.
 		const fileKey = normalizeMapKey(path.join(linkRoot, "src", "app.ts"));
 		const outsideKey = normalizeMapKey(outsideFile);
 		const registry = makeRegistry(linkRoot);
 
+		// Must admit immediately after registerSessionRoot (before config load settles).
 		expect(isOutsideAllSessionRoots(fileKey)).toBe(false);
 		expect(registry.fileIsOutsideRegisteredRoots(fileKey)).toBe(false);
-		expect(sessionRootConfigForFile(fileKey)).toBe(config);
 		expect(isSessionRootRegistered(realRoot)).toBe(true);
 		expect(isSessionRootRegistered(linkRoot)).toBe(true);
+
+		setSessionRootConfig(linkRoot, config);
+		expect(sessionRootConfigForFile(fileKey)).toBe(config);
+
+		// A caller that hands the file as spelled meets the same root: the
+		// `disabledServers` denial and the decline gate read one form.
+		const spelledFile = path.join(linkRoot, "src", "app.ts");
+		expect(sessionRootConfigForFile(spelledFile)).toBe(config);
+		expect(isOutsideAllSessionRoots(spelledFile)).toBe(false);
+		expect(registry.fileIsOutsideRegisteredRoots(spelledFile)).toBe(false);
 
 		// Sibling outside the root stays outside (never widened).
 		expect(isOutsideAllSessionRoots(outsideKey)).toBe(true);
@@ -137,7 +146,6 @@ describe("session root canonicalisation (#5954)", () => {
 
 		const config = makeConfig(["typescript"]);
 		registerSessionRoot(shortRoot);
-		setSessionRootConfig(shortRoot, config);
 
 		const fileKey = normalizeMapKey(shortFile);
 		expect(fileKey).toBe(
@@ -146,8 +154,11 @@ describe("session root canonicalisation (#5954)", () => {
 		const outsideKey = normalizeMapKey(outsideLongFile);
 		const registry = makeRegistry(shortRoot);
 
+		// Must admit immediately after registerSessionRoot (before config load settles).
 		expect(isOutsideAllSessionRoots(fileKey)).toBe(false);
 		expect(registry.fileIsOutsideRegisteredRoots(fileKey)).toBe(false);
+
+		setSessionRootConfig(shortRoot, config);
 		expect(sessionRootConfigForFile(fileKey)).toBe(config);
 
 		// Sibling outside the root stays outside (never widened).
@@ -215,6 +226,47 @@ describe("session root canonicalisation (#5954)", () => {
 		expect(enforceLspRootCeiling(env.tmpDir, linkRoot, fileKey)).toBe(
 			path.resolve(linkRoot),
 		);
+	});
+
+	// The monorepo hoist walk climbs from the crate root's identity, so a ceiling
+	// spelled through a link was never met: the walk ran past the session to a
+	// Cargo workspace above it. A Windows `process.cwd()` keeps an 8.3 spelling;
+	// on POSIX the kernel returns the real path, so the spelling is stubbed at
+	// the process boundary.
+	it("stops the Cargo hoist at a session cwd spelled through a link", async (ctx) => {
+		const ws = path.join(env.tmpDir, "real-cargo-ws");
+		const proj = path.join(ws, "proj");
+		const crate = path.join(proj, "crates", "foo");
+		fs.mkdirSync(path.join(crate, "src"), { recursive: true });
+		fs.writeFileSync(
+			path.join(ws, "Cargo.toml"),
+			'[workspace]\nmembers = ["proj/crates/foo"]\n',
+		);
+		fs.writeFileSync(
+			path.join(crate, "Cargo.toml"),
+			'[package]\nname = "foo"\n',
+		);
+		fs.writeFileSync(path.join(crate, "src", "lib.rs"), "pub fn x() {}\n");
+		const linkProj = path.join(env.tmpDir, "link-cargo-proj");
+		try {
+			fs.symlinkSync(proj, linkProj, "dir");
+		} catch (err) {
+			return ctx.skip(`cannot create symlinks here: ${String(err)}`);
+		}
+		const { RustServer } = await import("../../../clients/lsp/server.js");
+		const fileKey = normalizeMapKey(
+			path.join(linkProj, "crates", "foo", "src", "lib.rs"),
+		);
+
+		vi.spyOn(process, "cwd").mockReturnValue(linkProj);
+		const viaLink = await RustServer.root(fileKey);
+		// The same session spelled as its real path: the walk stops at the cwd
+		// and the crate keeps its own root.
+		vi.spyOn(process, "cwd").mockReturnValue(fs.realpathSync(proj));
+		const viaReal = await RustServer.root(fileKey);
+
+		expect(viaReal).toBe(fs.realpathSync(crate));
+		expect(viaLink).toBe(viaReal);
 	});
 
 	it("treats a realpath file as inside a symlinked cwd in resolveEffectiveConfig", async (ctx) => {

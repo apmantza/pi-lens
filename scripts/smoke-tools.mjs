@@ -1947,19 +1947,39 @@ async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
 	const lines = fs.existsSync(logPath)
 		? fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean)
 		: [];
-	const expected =
-		`cwd ${kind} ${tool} cwd=${path.resolve(workspace, fixture.expectedCwd)} ` +
-		`reason=${fixture.expectedReason}`;
+	// #5954: production logs the cwd's path identity, while `workspace` keeps
+	// the spelling the scratch root was claimed under (an 8.3 TEMP on a Windows
+	// runner, a link on POSIX), so both sides are compared as identities.
+	// `realpathSync.native`: only the native call expands an 8.3 short name.
+	const identity = (p) => {
+		try {
+			return fs.realpathSync.native(p);
+		} catch {
+			return path.resolve(p);
+		}
+	};
+	const want = identity(path.resolve(workspace, fixture.expectedCwd));
+	const prefix = `cwd ${kind} ${tool} cwd=`;
+	const suffix = ` reason=${fixture.expectedReason}`;
+	const logged = (line) => {
+		try {
+			const message = JSON.parse(line)?.message;
+			return typeof message === "string" &&
+				message.startsWith(prefix) &&
+				message.endsWith(suffix)
+				? message.slice(prefix.length, -suffix.length)
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	};
 	if (
 		!lines.some((line) => {
-			try {
-				return JSON.parse(line)?.message === expected;
-			} catch {
-				return false;
-			}
+			const cwd = logged(line);
+			return cwd !== undefined && identity(cwd) === want;
 		})
 	) {
-		throw new Error(`missing cwd resolution log: ${expected}`);
+		throw new Error(`missing cwd resolution log: ${prefix}${want}${suffix}`);
 	}
 }
 
