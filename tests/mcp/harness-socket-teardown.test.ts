@@ -523,6 +523,8 @@ describe.skipIf(
 	},
 );
 
+// lane: windows-vitest — admitted in WINDOWS_LANE_ADMISSIONS, so the named-pipe
+// branch below runs on a real Windows host (#5995 review F6).
 // lane: Unit tests, every platform (no skipIf). The block above skips on win32
 // and when the TMPDIR leaves no socket-name room, so the held-socket record
 // (#5986) had no read-back that ran everywhere (the #4597 body check counts no

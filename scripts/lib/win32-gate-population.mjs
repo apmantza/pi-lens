@@ -44,6 +44,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 		reason:
 			"#3294: workspace-edit changed-file attribution asserts the host filesystem's own case-folding answer through handleToolResult; all pipeline and LSP boundaries are in-process, so no external toolchain is required.",
 	}),
+	Object.freeze({
+		file: "tests/mcp/harness-socket-teardown.test.ts",
+		reason:
+			"#5986 (#5995 review F6): the held-endpoint read-back binds a named pipe on win32 and a Unix socket elsewhere, and only a real Windows host runs the named-pipe branch (EADDRINUSE on a held pipe, then the dial); it spawns only the built MCP server, so no other toolchain is required.",
+	}),
 ]);
 
 function blankSource(source) {
