@@ -253,6 +253,12 @@
 					"constants": [
 						"Servers"
 					]
+				},
+				{
+					"reason": "LockRefused is the servers whose filesystem refuses the claim lock (EACCES, EROFS; #5995 r4), an environment the configs set both ways; the code's choice for them, listen only, is fixed in the model.",
+					"constants": [
+						"LockRefused"
+					]
 				}
 			],
 			"pins": {

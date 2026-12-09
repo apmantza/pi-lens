@@ -8,9 +8,13 @@ EXTENDS Naturals
 \* With GuardLiveOwner a workspace name's reclaim is three steps (#5995 F1):
 \* Probe (a dial proves the name dead), Unlink, then Listen. GuardClaimLock
 \* runs the three under one cross-process lock; without it two servers that
-\* both probed one dead file both unlink and both bind.
+\* both probed one dead file both unlink and both bind. LockRefused are the
+\* servers whose lock the filesystem refuses (EACCES, EROFS): they claim
+\* without it, so they only listen on a free name (#5995 r4).
 CONSTANTS Owners, Servers, GuardWorkspaceBind, GuardClients, GuardLiveOwner,
-          GuardClaimLock
+          GuardClaimLock, LockRefused
+
+ASSUME LockRefused \subseteq Servers
 
 Families == {"workspace", "pid"}
 Names == Families \X (Owners \cup {"shared"})
@@ -55,13 +59,14 @@ Bind(owner, server, family, keeps) ==
 
 WName(owner) == Name(owner, "workspace", TRUE)
 
-\* A free name: the first listen binds (the kernel bind is atomic).
+\* A free name: the first listen binds (the kernel bind is atomic). A
+\* server whose lock is refused does not wait for it.
 ListenFree(owner, server) ==
     LET name == WName(owner) IN
     /\ GuardLiveOwner
     /\ server \notin dead
     /\ pc[server] = "idle"
-    /\ (~GuardClaimLock \/ lock = NoServer)
+    /\ (~GuardClaimLock \/ server \in LockRefused \/ lock = NoServer)
     /\ Holder(name) = None
     /\ listeners' = [listeners EXCEPT ![name] = <<owner, server>>]
     /\ UNCHANGED <<dead, replaced, stolen, answers, pc, target, lock>>
@@ -69,17 +74,20 @@ ListenFree(owner, server) ==
 \* #5986: the first listen failed EADDRINUSE and the dial found nobody
 \* answering (a live answer keeps the name and changes nothing, so it is no
 \* step). The code's dial is stricter (an inconclusive dial keeps the name
-\* too), which only removes steps.
+\* too), which only removes steps. Without the lock a server never probes:
+\* its taken name stays unavailable (#5995 r4).
 Probe(owner, server) ==
     /\ GuardLiveOwner
     /\ server \notin dead
     /\ pc[server] = "idle"
-    /\ (~GuardClaimLock \/ lock = NoServer)
+    /\ server \notin LockRefused
+    /\ (~GuardClaimLock \/ server \in LockRefused \/ lock = NoServer)
     /\ Holder(WName(owner)) # None
     /\ ~Live(WName(owner))
     /\ pc' = [pc EXCEPT ![server] = "unlink"]
     /\ target' = [target EXCEPT ![server] = owner]
-    /\ lock' = IF GuardClaimLock THEN server ELSE lock
+    /\ lock' = IF GuardClaimLock /\ server \notin LockRefused
+                 THEN server ELSE lock
     /\ UNCHANGED <<listeners, dead, replaced, stolen, answers>>
 
 \* The unlink removes whatever file is at the name now, which without the
@@ -151,7 +159,8 @@ NoForeignAnswer == \A answer \in answers : answer[1] = answer[2]
 NoLiveSteal == ~stolen
 \* A keeping name nobody answers on (free, or a killed server's file) can be
 \* claimed by any live server not mid-claim while the lock is free, and its
-\* owner's dial reaches a live listener.
+\* owner's dial reaches a live listener. A server whose lock is refused can
+\* claim only a free name.
 ClaimStart(owner, server, family) ==
     \/ Bind(owner, server, family, TRUE)
     \/ (family = "workspace" /\
@@ -159,7 +168,9 @@ ClaimStart(owner, server, family) ==
 KeepingNamesUsable ==
     \A owner \in Owners, server \in Servers \ dead, family \in Families :
         LET name == Name(owner, family, TRUE) IN
-        /\ ((~Live(name) /\ pc[server] = "idle" /\ lock = NoServer) =>
+        /\ ((~Live(name) /\ pc[server] = "idle" /\ lock = NoServer
+             /\ (server \notin LockRefused \/ family = "pid"
+                 \/ Holder(name) = None)) =>
             ENABLED ClaimStart(owner, server, family))
         /\ ((Live(name) /\ Holder(name)[1] = owner) =>
             ENABLED Dial(owner, family, TRUE))

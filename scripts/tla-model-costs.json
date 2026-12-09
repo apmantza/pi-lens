@@ -19,7 +19,7 @@
 		"local-5920 (formal/read-guard/5920-binding-measurements.txt; bounded binding gate models, TLC 1.7.4)",
 		"local-5932 (formal/store-freshness PendingOwnGate and MutPendingOwnNoGate: seconds of their CI-measured siblings WidgetOwnLateStamp and MutWidgetOwnLateStamp; states from a local TLC run)",
 		"local-5911 (formal/lsp-crash/5911-wait-measurements.txt; reference-counted probes, captured pull signal, failed-load cause and deferred snapshot)",
-		"local-5986 (formal/ipc-endpoint-identity/README.md; Servers, Kill and the Probe/Unlink/Listen claim split added, TLC 2.19 local runs)"
+		"local-5986 (formal/ipc-endpoint-identity/README.md; Servers, Kill and the Probe/Unlink/Listen claim split added, then LockRefused and FixedLockRefused.cfg, TLC 2.19 local runs)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -287,6 +287,7 @@
 		"formal/instance-reaper/WindowsPpidReuse.cfg": 22.4,
 		"formal/ipc-endpoint-identity/Fixed.cfg": 1.0,
 		"formal/ipc-endpoint-identity/FixedClaimRace.cfg": 0.7,
+		"formal/ipc-endpoint-identity/FixedLockRefused.cfg": 0.7,
 		"formal/ipc-endpoint-identity/PreFixClaimRace.cfg": 0.7,
 		"formal/ipc-endpoint-identity/PreFixClients.cfg": 0.6,
 		"formal/ipc-endpoint-identity/PreFixLiveOwner.cfg": 0.6,
@@ -1229,6 +1230,7 @@
 		"formal/instance-reaper/WindowsPpidReuse.cfg": 673477,
 		"formal/ipc-endpoint-identity/Fixed.cfg": 8415,
 		"formal/ipc-endpoint-identity/FixedClaimRace.cfg": 2692,
+		"formal/ipc-endpoint-identity/FixedLockRefused.cfg": 1412,
 		"formal/ipc-endpoint-identity/PreFixClaimRace.cfg": 2585,
 		"formal/ipc-endpoint-identity/PreFixClients.cfg": 27,
 		"formal/ipc-endpoint-identity/PreFixLiveOwner.cfg": 22,

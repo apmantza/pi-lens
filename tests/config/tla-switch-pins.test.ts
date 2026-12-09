@@ -95,8 +95,10 @@ const DEFERRED_COUNT = 147;
 // `Descendant` (a group member that outlives its leader is environment too).
 // #5804: +1, cascade-delivery `PiWriteAnswers` (which pi writes of a neighbour
 // the scenario allows, a bound like `OutsideKinds`). #5986: +1,
-// ipc-endpoint-identity `Servers` (the process population, a bound).
-const NOT_CODE_CHOICE_COUNT = 270;
+// ipc-endpoint-identity `Servers` (the process population, a bound). #5995
+// r4: +1, ipc-endpoint-identity `LockRefused` (servers whose filesystem
+// refuses the claim lock, an environment).
+const NOT_CODE_CHOICE_COUNT = 271;
 
 interface PinTest {
 	test: string;
