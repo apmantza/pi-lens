@@ -787,7 +787,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#probePrettierInstall:d21c1bff~ff3e8c00": {
+	"clients/runtime-session.ts#probePrettierInstall:003d823f~c330dabd": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2742,6 +2742,10 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// MCP `fresh` worker calls it, just before its own process.exit; no hook
 	// awaits it.
 	"clients/instance-registry.ts": 38,
+	// New (#5980): `runtime-session.ts` now imports the reader for its
+	// prettier-install probe. The two awaits are `readProjectJsonAsync`'s and
+	// `readJsonCacheAsync`'s file reads; the probe is their only hook-path caller.
+	"clients/json-cache-read.ts": 2,
 	"clients/language-profile.ts": 3,
 	// 1 → 2 (#1634): `projectScan` now awaits the cheap project scan it used
 	// to return unawaited, to pass its rows through the finding policy before
@@ -2821,7 +2825,13 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// and its file read, the `.git` probe) with no bound of their own: its one
 	// caller, `CSharpWorkspaceRoot`, awaits the whole climb under a single
 	// bounded() call and keeps the nearest `.csproj` root when it fires.
-	"clients/lsp/server.ts": 148,
+	// #5978: 148 -> 152, four awaits on the Python root's walk: `NearestRoot`
+	// awaits `outranks` and `keepsOwnRoot` (the venv probe), `outranks` awaits
+	// the `pyproject.toml` check, and the check awaits the file read. None is
+	// bounded: the walk's own marker probes and file reads carry no bound either
+	// (only its directory-mtime reads run under `rootMtimeBound`), and no hook
+	// signal reaches the walk.
+	"clients/lsp/server.ts": 152,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,
 	// #4493: 10 -> 12, the `git rev-parse` in readGitHead and the `git diff`

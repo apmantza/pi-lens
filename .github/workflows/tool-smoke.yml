@@ -265,6 +265,7 @@ jobs:
       evaluated_floor: ${{ steps.evaluated_floor.outcome }}
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
+      runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
       census: ${{ steps.lsp_census.outcome }}
       seed_matrix: ${{ steps.seed_matrix.outcome }}
       lsp_matrix: ${{ steps.lsp_matrix.outcome }}
@@ -449,6 +450,32 @@ jobs:
           node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"
+
+      # #5951: the committed runner fixtures hold the bytes a tool printed the
+      # day they were captured, so a tool that changes its output (helm 4,
+      # golangci-lint v2, ast-grep 0.51.1) reaches a user while the replay stays
+      # green. This re-runs the capture manifest against the tools the layer
+      # above installed (the managed dirs are put on PATH the way the production
+      # tool environment does), keeps only the fixtures whose content moved and
+      # that were captured on this platform, and stages them for
+      # `tool-smoke-prs`, which opens them as a draft PR whose CI replays the new
+      # bytes through each parser. It writes `files/` and `runner-drift.md`
+      # straight into the `pr-inputs` hand-off the staging step below also fills
+      # (a file listing the staging step cannot derive would fail the artifact
+      # census in tests/config/lsp-capability-refresh-workflow.test.ts). The tree is restored before the script exits,
+      # so no later layer sees the recapture. Best-effort: a night that captured
+      # nothing exits 1 and moves no verdict of the layers above; the step is
+      # bounded below the job cap (55 minutes since #5949; measured job max
+      # 14m15s before it).
+      - name: Re-capture runner fixtures against the installed tools (drift diff)
+        id: runner_recapture
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set -uo pipefail
+          export PATH="$PI_LENS_HOME/bin:$PI_LENS_HOME/tools/node_modules/.bin:$PATH"
+          node scripts/runner-capture-drift.mjs --stage "$RUNNER_TEMP/pr-inputs"
 
       # --min-pass is the floor that keeps a green handshake honest (#4514): an
       # unavailable server reports a warning, never a failure, so a run where
@@ -660,7 +687,7 @@ jobs:
       # promotion PR's body. Staged on every ref so a branch dispatch proves the
       # hand-off too; only the writer job's guard keeps a branch from acting on it.
       - name: Stage the refresh-PR inputs
-        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true')
+        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true' || steps.runner_recapture.outputs.drifted == 'true')
         env:
           DOCS_CHANGED: ${{ steps.docs_diff.outputs.changed }}
           PROMOTED: ${{ steps.idle_promote.outputs.promoted }}
@@ -683,7 +710,7 @@ jobs:
       # the staged set of every upload step and reds when one of them drops a
       # dot path.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true')
+        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true' || steps.runner_recapture.outputs.drifted == 'true')
         with:
           name: tool-smoke-pr-inputs
           path: ${{ runner.temp }}/pr-inputs
@@ -1003,14 +1030,14 @@ jobs:
   # The refresh PRs (#4077): the only job with `contents: write` and
   # `pull-requests: write`. It overlays the artifact's files on a fresh checkout
   # of the guarded ref and runs the same two create-pull-request steps with the
-  # same `add-paths` (#390 item 2, #3989). Skipped when neither PR has anything
-  # to carry.
+  # same `add-paths` (#390 item 2, #3989), plus the runner-fixture drift PR
+  # (#5951). Skipped when no PR has anything to carry.
   tool-smoke-prs:
     name: Open refresh PRs
     needs: tool-smoke
-    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true')
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')
     runs-on: ubuntu-latest
-    # Two create-pull-request calls (a push and an API call each).
+    # Three create-pull-request calls (a push and an API call each).
     timeout-minutes: 10
     permissions:
       actions: write # dispatch ci.yml and lint.yml on each bot PR head (#5062)
@@ -1138,6 +1165,28 @@ jobs:
           armed="$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null')"
           if [ "$armed" = true ]; then gh pr merge "$PR_NUMBER" --disable-auto; fi
 
+      # #5951: ONE draft bot PR (own branch) carrying the runner fixtures the
+      # nightly re-capture found drifted (scripts/runner-capture-drift.mjs). The
+      # repository token and permissions the promotion PR below uses; never
+      # auto-merged. Its CI replays the new bytes through each runner's parser:
+      # a red replay is a tool's output drifting from what the parser reads.
+      - name: Open/update runner-fixture drift PR
+        id: runner_drift_pr
+        if: needs.tool-smoke.outputs.runner_drift == 'true'
+        continue-on-error: true
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: bot/runner-fixture-drift
+          base: master
+          draft: true
+          add-paths: |
+            tests/fixtures/runner-output
+          commit-message: 'test(fixtures): re-capture drifted runner fixtures (refs #5951)'
+          title: 'test(fixtures): re-capture drifted runner fixtures (refs #5951)'
+          body-path: ${{ runner.temp }}/pr-inputs/runner-drift.md
+          delete-branch: false
+
       # #3989: ONE draft bot PR (own branch, never `bot/lsp-docs-refresh`, whose
       # body promises no policy change) carrying the promotion edit. The
       # repository token and the job permissions the docs-refresh PR above falls
@@ -1206,6 +1255,22 @@ jobs:
           gh workflow run ci.yml --ref bot/lsp-idle-evict-promote
           gh workflow run hot-path-latency.yml --ref bot/lsp-idle-evict-promote
           gh workflow run lint.yml --ref bot/lsp-idle-evict-promote
+
+      # #5951: opened with GITHUB_TOKEN like the promotion PR, so it needs the
+      # same dispatch. The promotion opener sits between this opener and this
+      # dispatch, but it opens another PR, so it is no failsafe for this one: the
+      # dispatch runs under `!cancelled()` like the promotion dispatch, and a
+      # failed dispatch above does not skip it (#5951 r5; tests/config/bot-pr-ci-start.test.ts).
+      - name: Start required CI on the runner-fixture drift branch
+        if: ${{ !cancelled() && (steps.runner_drift_pr.outputs.pull-request-operation == 'created' || steps.runner_drift_pr.outputs.pull-request-operation == 'updated') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh workflow run ci.yml --ref bot/runner-fixture-drift
+          gh workflow run hot-path-latency.yml --ref bot/runner-fixture-drift
+          gh workflow run lint.yml --ref bot/runner-fixture-drift
 
   # The tracking-issue writers (#4077): the only job here with `issues: write`
   # beside the snapshot notifier below. Every step is `continue-on-error`, and

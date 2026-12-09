@@ -13,7 +13,7 @@ import * as nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL, URL } from "node:url";
+import { URL } from "node:url";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import {
 	CONTENT_HASH_MAX_BYTES,
@@ -82,6 +82,7 @@ import {
 import {
 	isAtOrAboveHomeDir,
 	normalizeMapKey,
+	pathToUri,
 	realpathOrResolve,
 	rootsOverlap,
 	toPosix,
@@ -245,7 +246,7 @@ function destinationUriPreservingSpelling(
 	oldFilePath: string,
 	newFilePath: string,
 ): string {
-	const canonical = pathToFileURL(newFilePath);
+	const canonical = new URL(pathToUri(newFilePath));
 	try {
 		const original = new URL(oldUri);
 		const authority = /^file:\/\/([^/]*)/i.exec(oldUri)?.[1] ?? "";
@@ -8916,8 +8917,8 @@ export class LSPService {
 				documentChanges: [
 					{
 						kind: "rename",
-						oldUri: pathToFileURL(oldFilePath).href,
-						newUri: pathToFileURL(newFilePath).href,
+						oldUri: pathToUri(oldFilePath),
+						newUri: pathToUri(newFilePath),
 					},
 				],
 			},
@@ -9166,8 +9167,8 @@ export class LSPService {
 					documentChanges: [
 						{
 							kind: "rename",
-							oldUri: pathToFileURL(oldFilePath).href,
-							newUri: pathToFileURL(newFilePath).href,
+							oldUri: pathToUri(oldFilePath),
+							newUri: pathToUri(newFilePath),
 						},
 					],
 				},

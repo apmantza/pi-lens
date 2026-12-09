@@ -99,7 +99,6 @@ const configBoundFixture = {
 		configFile: "pyrightconfig.json",
 		configText: JSON.stringify({ extraPaths: ["libs"] }),
 		ancestorMarker: "requirements.txt",
-		rootMarker: "setup.py",
 	},
 };
 

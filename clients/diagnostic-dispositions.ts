@@ -56,7 +56,13 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { commitDurableStore } from "./durable-store.js";
+import {
+	commitDurableStore,
+	parseJsonObjectStore,
+	readDurableStore,
+	recordDurableStoreFault,
+	type DurableStoreFault,
+} from "./durable-store.js";
 import { logDispositionEvent } from "./disposition-logger.js";
 import { publishDisposition } from "./disposition-publish.js";
 import { getProjectDataDir } from "./file-utils.js";
@@ -341,16 +347,27 @@ function statePath(cwd: string): string {
 // mtime+size-keyed memoization: applyDispositions runs on EVERY per-edit
 // dispatch (hot path), so re-parsing this JSON file on every call is wasted
 // work once a project accumulates any real number of dispositions. Keyed on
-// (path, mtimeMs, size) rather than just path so an external edit/write is
-// still picked up; `missing` caches the "no state file yet" case too (very
-// common — most files never get a disposition) until a write actually
-// creates one.
+// (path, mtimeMs, ctimeMs, size) rather than just path so an external
+// edit/write is still picked up, and a chmod (which moves ctime and nothing
+// else) is too: a store made unreadable, or repaired, is re-read instead of
+// served from a verdict about its old permissions (#5983); `missing` caches
+// the "no state file yet" case too (very common — most files never get a
+// disposition) until a write actually creates one.
 interface StateCache {
 	path: string;
 	missing: boolean;
 	mtimeMs: number;
+	ctimeMs: number;
 	size: number;
 	state: DispositionStateFile;
+	// The fault this entry's empty state stands for, or null. Kept so a hit
+	// re-records it: the ledger's once-key makes that a no-op within a session,
+	// and the first hit after a session reset re-arms the row (#5983).
+	fault: StoreFault | null;
+}
+interface StoreFault {
+	kind: DurableStoreFault;
+	cause: unknown;
 }
 let stateCache: StateCache | null = null;
 
@@ -435,17 +452,33 @@ function readState(cwd: string): DispositionStateFile {
 	let stat: fs.Stats;
 	try {
 		stat = dispositionStatSync(p);
-	} catch {
-		if (stateCache && stateCache.path === p && stateCache.missing) {
-			return stateCache.state;
+	} catch (err) {
+		// ENOENT is the honest "no marks yet"; any other stat error (a parent
+		// directory this process cannot search) is an unreadable store (#5983).
+		// The code is read before the cache so a missing entry cached from an
+		// ENOENT is not served for a later EACCES.
+		const faulted = (err as NodeJS.ErrnoException).code !== "ENOENT";
+		if (
+			stateCache &&
+			stateCache.path === p &&
+			stateCache.missing &&
+			(stateCache.fault !== null) === faulted
+		) {
+			return servedFromCache(stateCache, p);
 		}
 		const empty: DispositionStateFile = {};
+		const fault: StoreFault | null = faulted
+			? { kind: "unreadable", cause: err }
+			: null;
+		if (fault) recordDurableStoreFault(p, fault.kind, fault.cause, "read");
 		stateCache = {
 			path: p,
 			missing: true,
 			mtimeMs: -1,
+			ctimeMs: -1,
 			size: -1,
 			state: empty,
+			fault,
 		};
 		return empty;
 	}
@@ -454,48 +487,46 @@ function readState(cwd: string): DispositionStateFile {
 		stateCache.path === p &&
 		!stateCache.missing &&
 		stateCache.mtimeMs === stat.mtimeMs &&
+		stateCache.ctimeMs === stat.ctimeMs &&
 		stateCache.size === stat.size
 	) {
-		return stateCache.state;
+		return servedFromCache(stateCache, p);
 	}
-	let state: DispositionStateFile;
-	try {
-		const parsed = JSON.parse(fs.readFileSync(p, "utf-8")) as unknown;
-		state =
-			parsed && typeof parsed === "object"
-				? (parsed as DispositionStateFile)
-				: {};
-	} catch {
-		// Now that writeState is tmp+rename atomic, a torn read (another process
-		// mid-write) can no longer land here — this only fires on genuine
-		// corruption/wrong-shape content. Caching `{}` against this stat is still
-		// correct, not a permanent trap: any future rewrite of the file (a fix,
-		// or this process's own next writeState) changes mtime/size, which
-		// invalidates the cache below on the next readState call. Only a file
-		// that never changes again would serve empty state forever — and
-		// reparsing the same invalid bytes every hot-path call would yield the
-		// same `{}` anyway, so the cache costs nothing in that case.
-		state = {};
-	}
+	// A file this process cannot read as itself reads as the empty store and is
+	// recorded (#5983): no mark in it is applied, so the findings it would
+	// have hidden are shown, and the next commit refuses to overwrite it rather
+	// than publish one mark over a store that "was empty". Caching that empty
+	// state against this stat is not a trap: a rewrite changes mtime/size and a
+	// permission repair changes ctime, either of which invalidates it on the
+	// next readState call.
+	let fault: StoreFault | null = null;
+	const state = readDurableStore(p, deserializeState, (err) => {
+		fault = { kind: err.fault, cause: err.cause };
+	});
 	stateCache = {
 		path: p,
 		missing: false,
 		mtimeMs: stat.mtimeMs,
+		ctimeMs: stat.ctimeMs,
 		size: stat.size,
 		state,
+		fault,
 	};
 	return state;
 }
 
-function deserializeState(contents: string | undefined): DispositionStateFile {
-	try {
-		const parsed = JSON.parse(contents ?? "") as unknown;
-		return parsed && typeof parsed === "object"
-			? (parsed as DispositionStateFile)
-			: {};
-	} catch {
-		return {};
+// A cache hit still answers for the store's fault: a session reset clears the
+// ledger but not this module-level cache, so without this a store that stays
+// broken records no row in the second session and later (#5983).
+function servedFromCache(entry: StateCache, p: string): DispositionStateFile {
+	if (entry.fault) {
+		recordDurableStoreFault(p, entry.fault.kind, entry.fault.cause, "read");
 	}
+	return entry.state;
+}
+
+function deserializeState(contents: string | undefined): DispositionStateFile {
+	return parseJsonObjectStore<DispositionStateFile>(contents, ["dispositions"]);
 }
 
 // Atomic tmp+rename via clients/atomic-write.ts (#762; shared with
@@ -518,8 +549,10 @@ function refreshStateCache(p: string, state: DispositionStateFile): void {
 		path: p,
 		missing: false,
 		mtimeMs: stat.mtimeMs,
+		ctimeMs: stat.ctimeMs,
 		size: stat.size,
 		state,
+		fault: null,
 	};
 }
 
