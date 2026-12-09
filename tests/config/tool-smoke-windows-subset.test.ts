@@ -5,7 +5,7 @@
 // loaded structure, never a restatement of the YAML text.
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
@@ -89,9 +89,16 @@ describe("the Windows row subset is one list whose keys name real rows (#5944)",
 });
 
 describe("tool-smoke-windows.yml runs the subset weekly on Windows and never silently (#5944)", () => {
-	const workflow = loadWorkflow();
-	const smoke = workflow.jobs?.[SMOKE_JOB] as Job;
-	const notify = workflow.jobs?.[NOTIFY_JOB] as Job;
+	// Loaded per case, not at collection: with the workflow file absent the file
+	// still loads and each case reds by name.
+	let workflow: Workflow;
+	let smoke: Job;
+	let notify: Job;
+	beforeEach(() => {
+		workflow = loadWorkflow();
+		smoke = workflow.jobs?.[SMOKE_JOB] as Job;
+		notify = workflow.jobs?.[NOTIFY_JOB] as Job;
+	});
 
 	// Recurrence: a daily cron here would put a Windows runner on every night's
 	// bill; the acceptance says weekly.
