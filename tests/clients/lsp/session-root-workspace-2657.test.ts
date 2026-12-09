@@ -32,6 +32,7 @@ import {
 	getSessionRootsForTelemetry,
 	isSessionRootRegistered,
 } from "../../../clients/lsp/session-roots.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { resetSessionScopedState } from "../../../clients/runtime-session.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
@@ -140,7 +141,9 @@ describe("a session root is a workspace (#2657)", () => {
 		for (const [index, file] of files.entries()) await readCall(file, index);
 
 		// … the registry still holds exactly one root (the workspace) …
-		expect(getSessionRootsForTelemetry(200)).toEqual([workspace]);
+		expect(getSessionRootsForTelemetry(200)).toEqual([
+			normalizeMapKey(workspace),
+		]);
 		expect(isSessionRootRegistered(workspace)).toBe(true);
 		// … no directory was ever registered as its own root …
 		expect(isSessionRootRegistered(path.dirname(files[199]))).toBe(false);
@@ -171,7 +174,7 @@ describe("a session root is a workspace (#2657)", () => {
 
 		// The nested owner is registered so its own config keeps applying, and
 		// the population stays O(config owners), not O(directories).
-		expect(getSessionRootsForTelemetry(200)).toContain(nested);
+		expect(getSessionRootsForTelemetry(200)).toContain(normalizeMapKey(nested));
 		expect(isSessionRootRegistered(path.dirname(file))).toBe(false);
 	});
 });

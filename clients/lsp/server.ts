@@ -490,8 +490,14 @@ export function enforceLspRootCeiling(
 	const resolvedCwd = pathApi.resolve(sessionCwd);
 	// Callers may explicitly inspect an out-of-session file (notably isolated
 	// tests and API consumers). The cwd ceiling governs roots for files that are
-	// actually inside the declared session project.
-	if (filePath && !isSameOrWithin(resolvedCwd, pathApi.resolve(filePath))) {
+	// actually inside the declared session project. Compare both lexical
+	// spelling and canonical identity so an 8.3/symlink sessionCwd matches a
+	// normalizeMapKey filePath (#5954), mirroring the root check below (#4689).
+	if (
+		filePath &&
+		!isSameOrWithin(resolvedCwd, pathApi.resolve(filePath)) &&
+		!isUnderDir(filePath, resolvedCwd)
+	) {
 		return resolvedRoot;
 	}
 	// #4689: the root walks return the root's path identity, and a session cwd
@@ -3913,8 +3919,14 @@ function sessionHoistCeiling(
 	sessionCwd: string,
 	file: string,
 ): string | undefined {
-	return isSameOrWithin(path.resolve(sessionCwd), path.resolve(file))
-		? path.resolve(sessionCwd)
+	// #5954: the file arrives as a key (its path identity) while the cwd can be
+	// spelled through a link or an 8.3 short name, so containment asks both
+	// axes. The ceiling is the cwd's identity: the walks it bounds climb from a
+	// root the root detector returned as an identity, so a spelled ceiling is
+	// never met and the walk runs past the session.
+	return isSameOrWithin(path.resolve(sessionCwd), path.resolve(file)) ||
+		isUnderDir(file, sessionCwd)
+		? realpathOrResolve(sessionCwd)
 		: undefined;
 }
 
@@ -4348,8 +4360,7 @@ async function solutionDeclaresAnyProject(
  */
 async function csharpSolutionRoot(root: string, file: string): Promise<string> {
 	const sessionCwd = process.cwd();
-	const stopRaw = sessionHoistCeiling(sessionCwd, file);
-	const stop = stopRaw ? realpathOrResolve(stopRaw) : undefined;
+	const stop = sessionHoistCeiling(sessionCwd, file);
 	const fsRoot = path.parse(root).root;
 	let projectFiles: string[] = [];
 	for (const current of walkUpDirs(root, { spelling: true })) {
