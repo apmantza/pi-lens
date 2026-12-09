@@ -95,8 +95,10 @@ import {
 } from "./lib/test-runner-smoke.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import {
+	cellKind,
 	gridCitedIssues,
 	gridProblems,
+	LSP_PHASES,
 	readIssueSnapshot,
 	RUN,
 	writeIssueSnapshot,
@@ -622,6 +624,19 @@ const NOT_BUILT = {
 };
 
 /**
+ * #5835: the created-module kit of every TypeScript-family row: an importer of
+ * a module that does not exist yet, and the TS2307 text that says so.
+ */
+const TS_CREATED_MODULE = {
+	ext: ".ts",
+	importerText: (name) =>
+		`import { VALUE } from "./${name}";\n\nexport const total: number = VALUE;\n`,
+	moduleText: "export const VALUE = 1;\n",
+	reportsMissing: (text, name) =>
+		text.includes(`Cannot find module './${name}'`),
+};
+
+/**
  * LSP handshake fixtures: a file whose extension routes to the LSP server under
  * test, plus the installer tool id for that server (--install). `lang` is the
  * filter key; `serverHint` is shown in the report.
@@ -629,13 +644,20 @@ const NOT_BUILT = {
 const LSP_FIXTURES = [
 	{
 		lang: "typescript",
+		// #5949: the first full row of the phase grid, on the classic server
+		// (typescript-language-server over the managed TypeScript 5.9.3).
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
-			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: RUN,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
+			createdModule: TS_CREATED_MODULE,
 		},
 		serverId: "typescript",
 		dir: "tests/fixtures/tool-smoke/typescript",
@@ -3054,7 +3076,7 @@ export async function runCreatedModuleWitness(
 		intervalMs = BORN_AFTER_START_POLL_MS,
 	},
 ) {
-	const witness = fx.createdModuleWitness;
+	const witness = fx.kit?.createdModule ?? fx.createdModuleWitness;
 	const tag = `${process.pid}_${Date.now().toString(36)}`;
 	const diagnose = async (file) =>
 		(await diagnoseFile(execute, workspace, fx.lang, file)()).text;
@@ -3440,6 +3462,187 @@ export async function runVenvInstallWitness(
  * intentionally separate from the handshake layer, whose contract is only
  * initialize-and-answer and therefore passed the #2776 provenance regression.
  */
+/** The primary line `lsp_diagnostics` renders only from an answered check. */
+const CONFIRMED_CLEAN_ANSWER = /: confirmed clean\./;
+
+/** What one `lsp_diagnostics` answer says, as the grid phases read it. */
+function phaseAnswer(result) {
+	const text = String(result?.content?.[0]?.text ?? "");
+	const primary = Number(result?.details?.primaryDiagnosticsCount ?? 0);
+	const isError = result?.isError === true;
+	return {
+		text,
+		primary,
+		isError,
+		confirmedClean:
+			!isError && primary === 0 && CONFIRMED_CLEAN_ANSWER.test(text),
+		summary: isError
+			? "an error result"
+			: primary > 0
+				? `${primary} primary finding${primary === 1 ? "" : "s"}`
+				: (text.split("\n").find((line) => line.startsWith("Primary LSP")) ??
+					firstLine(text)),
+	};
+}
+
+/** A copy of the row's committed project nested in the session workspace. */
+function nestedFixtureCopy(fx, workspace, name) {
+	const root = path.join(workspace, name);
+	fs.cpSync(path.join(repoRoot, fx.dir), root, { recursive: true });
+	return path.join(root, fx.file);
+}
+
+/**
+ * The grid phases after `appears` (#5949), each a real `lsp_diagnostics`
+ * answer in the server lifetime the `appears` call started. Each returns
+ * `{ ok, detail }`; `runGridPhases` turns that into a row by the cell's kind.
+ * `ctx.check(file)` is one call; `ctx.untilClean(file)` polls a file to a
+ * confirmed clean answer; `ctx.blocking(file)` is the in-process record's
+ * blocking rows for the file (what `lens_diagnostics source=session` and the
+ * footer read); `ctx.retired` holds every file the retire hook named.
+ */
+const GRID_PHASE_RUNNERS = {
+	// #5932/#5784: a fixed file must read confirmed clean, and the record the
+	// finding left must retire, or the agent keeps a blocker on a clean file.
+	async fixToClean(fx, ctx) {
+		const before = ctx.blocking(ctx.absFile).length;
+		if (before === 0)
+			return {
+				ok: false,
+				detail:
+					"precondition: the finding left no blocking record, so its retirement proves nothing",
+			};
+		ctx.retired.clear();
+		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
+		const clean = await ctx.untilClean(ctx.absFile);
+		const after = ctx.blocking(ctx.absFile).length;
+		const hooked = ctx.retired.has(ctx.key(ctx.absFile));
+		return {
+			ok: clean.ok && after === 0 && hooked,
+			detail: `${clean.detail}; record ${before} → ${after} blocking row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
+		};
+	},
+	// #5784: writing the clean bytes again must stay silent: no finding comes
+	// back from a carried record and the answer still confirms clean.
+	async repeatWriteSilent(fx, ctx) {
+		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
+		const clean = await ctx.untilClean(ctx.absFile);
+		const after = ctx.blocking(ctx.absFile).length;
+		return {
+			ok: clean.ok && after === 0,
+			detail: `${clean.detail}; record holds ${after} blocking row(s)`,
+		};
+	},
+	// #5835/#4320: a module created after the server started resolves for its
+	// importer, written through pi-lens and from outside it.
+	async createdModule(fx, ctx) {
+		const rows = await runCreatedModuleWitness(fx, {
+			workspace: ctx.workspace,
+			execute: ctx.execute,
+			getLSPService: ctx.getLSPService,
+			...ctx.poll,
+		});
+		return {
+			ok: rows.length === 2 && rows.every((row) => row.state === "pass"),
+			detail: rows
+				.map((row) => `${row.runner.split("created ")[1]}: ${row.detail}`)
+				.join("; "),
+		};
+	},
+	// #5937: a second project in the same session gets its own answer: its
+	// seeded finding appears on first touch, and its fix confirms clean.
+	async secondProject(fx, ctx) {
+		const file = nestedFixtureCopy(fx, ctx.workspace, "second-project");
+		let found;
+		const appeared = await pollUntil(async () => {
+			found = phaseAnswer(await ctx.check(file));
+			return found.primary > 0;
+		}, ctx.poll);
+		if (!appeared.ok)
+			return {
+				ok: false,
+				detail: `the second project's finding never appeared (${found?.summary}, ${appeared.polls} calls over ${appeared.elapsedMs} ms)`,
+			};
+		fs.writeFileSync(file, fx.kit.cleanText);
+		const clean = await ctx.untilClean(file);
+		return {
+			ok: clean.ok,
+			detail: `finding appeared on call ${appeared.polls}; fix: ${clean.detail}`,
+		};
+	},
+	// #5943: a file that was never dirty must read confirmed clean, not only
+	// complete a handshake.
+	async confirmedClean(fx, ctx) {
+		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
+		fs.writeFileSync(file, fx.kit.cleanText);
+		return ctx.untilClean(file);
+	},
+};
+
+/**
+ * Run the row's grid phases after `appears` (#5949), in `LSP_PHASES` order.
+ * A `run` cell reds on a failed phase; a `knownRed` cell prints a failed
+ * phase as a known defect and reds a passing one as stale (its issue is
+ * fixed and the cell must flip); an `exempt` cell does not run. When
+ * `appears` did not pass, no later phase can mean anything, so each is
+ * reported as not reached.
+ */
+export async function runGridPhases(fx, appearsPassed, ctx) {
+	const rows = [];
+	for (const phase of LSP_PHASES) {
+		if (phase === "appears") continue;
+		const cell = fx.phases?.[phase];
+		const kind = cellKind(cell);
+		if (kind !== "run" && kind !== "knownRed") continue;
+		const runner = `${fx.serverHint} ${phase}`;
+		if (!appearsPassed) {
+			rows.push({
+				lang: fx.lang,
+				runner,
+				state: "skip",
+				detail: "not reached: appears did not pass",
+				diags: 0,
+			});
+			continue;
+		}
+		let result;
+		try {
+			result = await GRID_PHASE_RUNNERS[phase](fx, ctx);
+		} catch (err) {
+			result = { ok: false, detail: `phase error: ${err?.message ?? err}` };
+		}
+		const state =
+			kind === "run"
+				? result.ok
+					? "pass"
+					: "fail"
+				: result.ok
+					? "fail"
+					: "known-defect";
+		const detail =
+			kind === "knownRed" && result.ok
+				? `now passes, so the knownRed cell is stale: flip it to run and close its issue (${cell.knownRed}): ${result.detail}`
+				: kind === "knownRed"
+					? `${result.detail} (known: ${cell.knownRed})`
+					: result.detail;
+		rows.push({ lang: fx.lang, runner, state, detail, diags: 0 });
+	}
+	return rows;
+}
+
+/** The grid's one-line count over the rows a run selected (#5949). */
+export function formatGridCensus(fixtures, rows) {
+	const cells = { run: 0, knownRed: 0, exempt: 0 };
+	for (const fx of fixtures) {
+		for (const phase of LSP_PHASES) {
+			const kind = cellKind(fx.phases?.[phase]);
+			if (kind) cells[kind] += 1;
+		}
+	}
+	const reached = rows.filter((row) => row.state !== "skip").length;
+	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / exempt ${cells.exempt}; phases reached ${reached} of ${rows.length}`;
+}
+
 export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	const lspToolEntry = path.join(
 		repoRoot,
@@ -3504,6 +3707,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	}
 	const rows = [];
 	const witnessRows = [];
+	const gridRows = [];
 	let handshakeCensus = {};
 	const censusPath = process.env.PI_LENS_HOME
 		? path.join(process.env.PI_LENS_HOME, "lsp-handshake-census.json")
@@ -3672,6 +3876,19 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 					})),
 				);
 			}
+			gridRows.push(
+				...(await runGridPhases(
+					fx,
+					verdict.state === "pass",
+					await gridPhaseContext(fx, {
+						workspace,
+						absFile,
+						createLspDiagnosticsTool,
+						getLSPService,
+						deps,
+					}),
+				)),
+			);
 		} catch (err) {
 			rows.push({
 				lang: fx.lang,
@@ -3690,10 +3907,99 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 		{ failOnSkipOnly: true },
 	);
 	console.log(formatGateCensus(population, rows, langs));
-	if (witnessRows.length === 0) return failures;
+	let total = failures;
+	if (gridRows.length > 0) {
+		total += report(gridRows, "LSP phase grid (#5949)");
+		console.log(formatGridCensus(selected, gridRows));
+	}
+	if (witnessRows.length === 0) return total;
 	return (
-		failures + report(witnessRows, "LSP created-module witness (#4320/#4346)")
+		total + report(witnessRows, "LSP created-module witness (#4320/#4346)")
 	);
+}
+
+/**
+ * The context the grid phases share for one row (#5949): one
+ * `lsp_diagnostics` tool whose retire hook records the files it retired, the
+ * in-process record's blocking rows, and the poll to a confirmed clean answer.
+ * Built only for a row with a phase to run.
+ */
+async function gridPhaseContext(
+	fx,
+	{ workspace, absFile, createLspDiagnosticsTool, getLSPService, deps },
+) {
+	const runs = LSP_PHASES.some(
+		(phase) =>
+			phase !== "appears" &&
+			["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
+	);
+	if (!runs) return undefined;
+	const key = (file) => {
+		try {
+			return fs.realpathSync(file);
+		} catch {
+			return path.resolve(file);
+		}
+	};
+	const retired = new Set();
+	const tool = createLspDiagnosticsTool(undefined, (info) =>
+		retired.add(key(info.filePath)),
+	);
+	const execute = (...args) => tool.execute(...args);
+	const check = (file) =>
+		execute(
+			`smoke-lsp-grid-${fx.lang}`,
+			{ path: file, waitMs: LSP_DIAGNOSTICS_WAIT_MS, serverScope: "primary" },
+			undefined,
+			null,
+			{ cwd: workspace },
+		);
+	const widgetState =
+		deps?.widgetState ??
+		(await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "widget-state.js"))
+				.href
+		));
+	const poll = deps?.createdModulePoll ?? {
+		deadlineMs: BORN_AFTER_START_DEADLINE_MS,
+		intervalMs: BORN_AFTER_START_POLL_MS,
+	};
+	return {
+		workspace,
+		absFile,
+		execute,
+		check,
+		key,
+		retired,
+		poll,
+		getLSPService:
+			getLSPService ??
+			deps?.getLSPService ??
+			(
+				await import(
+					pathToFileURL(
+						path.join(repoRoot, "dist", "clients", "lsp", "index.js"),
+					).href
+				)
+			).getLSPService,
+		blocking: (file) =>
+			(widgetState.getFileDiagnostics(file) ?? []).filter((d) =>
+				widgetState.isBlocking(d),
+			),
+		async untilClean(file) {
+			let last;
+			const result = await pollUntil(async () => {
+				last = phaseAnswer(await check(file));
+				return last.confirmedClean;
+			}, poll);
+			return {
+				ok: result.ok,
+				detail: result.ok
+					? `confirmed clean on call ${result.polls} (${result.elapsedMs} ms)`
+					: `never confirmed clean: ${last?.summary} after ${result.polls} calls over ${result.elapsedMs} ms`,
+			};
+		},
+	};
 }
 
 /**
