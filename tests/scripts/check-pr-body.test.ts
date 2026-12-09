@@ -39,6 +39,7 @@ import {
 	lintDetectionSection,
 	shapeCatalogReader,
 	resolveBugClosing,
+	resolveSmokeGapIssueStates,
 } from "../../scripts/check-pr-body.mjs";
 import { blankCommentsAndStrings } from "../../scripts/check-pr-body.mjs";
 
@@ -6992,6 +6993,7 @@ describe("smoke gap enforcement (#5953)", () => {
 		"#",
 		"#N",
 		"filed in the follow-up work",
+		"filed as #5949",
 		"",
 	])("refuses a computed, templated or empty Gap: %s", (gap) => {
 		const result = lintPrBody(smokeDetection(gap), {
@@ -7000,6 +7002,21 @@ describe("smoke gap enforcement (#5953)", () => {
 		});
 		expect(result.valid).toBe(false);
 		expect(result.errors.join(" ")).toContain("#5953");
+	});
+
+	// review-5963 CR6: the exists: acceptance routes through the shared base
+	// lookup, so the case pins the exact path and both verdicts it controls.
+	it("verifies the smoke exists: row on the base through the shared exists: checks", () => {
+		const section =
+			"## Detection\n" +
+			"- Caught by: external user\n" +
+			"- Should have been caught by: smoke\n" +
+			"- Gap: exists: tests/scripts/check-pr-body.test.ts\n";
+		const onBase = vi.fn(() => true);
+		expect(lintDetectionSection(section, { existsOnBase: onBase })).toEqual([]);
+		expect(onBase).toHaveBeenCalledWith("tests/scripts/check-pr-body.test.ts");
+		const absent = lintDetectionSection(section, { existsOnBase: () => false });
+		expect(absent.join(" ")).toContain("not on the PR's base commit");
 	});
 
 	it("refuses the bug's own issue number as the Gap", () => {
@@ -7019,6 +7036,9 @@ describe("smoke gap enforcement (#5953)", () => {
 		});
 		expect(result.valid).toBe(false);
 		expect(result.errors.join(" ")).toContain("closed");
+		// review-5963 F6: the issue-form refusals carry the same (#5953) key the
+		// other two smoke-gap messages do.
+		expect(result.errors.join(" ")).toContain("(#5953)");
 	});
 
 	it("fails closed with a distinct message when the issue state is unreadable", () => {
@@ -7043,6 +7063,170 @@ describe("smoke gap enforcement (#5953)", () => {
 				},
 			),
 		).toEqual({ valid: true, errors: [] });
+	});
+
+	// review-5963 F1: the bug's own numbers are what the body closes. A `Refs`
+	// follow-up and a title token name the thread the Gap names, not the bug.
+	it("accepts a Refs follow-up as the Gap when the body closes another bug", () => {
+		const result = lintPrBody(
+			`${body}\n\nCloses #5937\nRefs #5949 for the remaining work\n\n## Detection\n${smokeDetection("#5949").split("## Detection\n")[1]}`,
+			{ bugClosing: true, smokeGapIssueStates: states([5949, "open"]) },
+		);
+		expect(result).toEqual({ valid: true, errors: [] });
+	});
+
+	it("does not treat a title issue reference as the bug's own number", () => {
+		const result = lintPrBody(
+			`${body}\n\nCloses #5937\n\n## Detection\n${smokeDetection("#5949").split("## Detection\n")[1]}`,
+			{
+				bugClosing: true,
+				smokeGapIssueStates: states([5949, "open"]),
+				title: "fix(x): thing (refs #5949)",
+			},
+		);
+		expect(result).toEqual({ valid: true, errors: [] });
+	});
+
+	// review-5963 F2: a diff that deletes the smoke harness must never waive
+	// the row, so only the post-image (+) side of a header counts.
+	it("refuses a reasoned none: when the diff only deletes the smoke file", () => {
+		const del = (path: string) =>
+			`diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-// gone\n`;
+		for (const path of [
+			"scripts/smoke-tools.mjs",
+			".github/workflows/tool-smoke.yml",
+		]) {
+			const result = lintDetectionSection(
+				"## Detection\n" +
+					"- Caught by: external user\n" +
+					"- Should have been caught by: smoke\n" +
+					"- Gap: none: the row is this PR's work\n",
+				{ diff: del(path) },
+			);
+			expect(result.join(" ")).toContain("#5953");
+		}
+	});
+
+	// review-5963 F3: for a nightly:<workflow> layer, editing the workflow the
+	// layer itself names is filing the row, exactly like a smoke workflow.
+	it("accepts a nightly:<workflow> row filed in the workflow the layer names", () => {
+		for (const should of [
+			"nightly:shuffle-census-nightly.yml",
+			"nightly:shuffle-census-nightly",
+		]) {
+			for (const file of [
+				"shuffle-census-nightly.yml",
+				"shuffle-census-nightly.yaml",
+			]) {
+				expect(
+					lintDetectionSection(
+						"## Detection\n" +
+							"- Caught by: external user\n" +
+							`- Should have been caught by: ${should}\n` +
+							"- Gap: none: the nightly row is this PR's work\n",
+						{ diff: smokeDiff(`.github/workflows/${file}`) },
+					),
+				).toEqual([]);
+			}
+		}
+	});
+
+	// review-5963 F4/CR5: GET /issues/N answers pull requests too, so the
+	// transport records a PR state and the lint refuses it with its own reason.
+	it("records a pull request as not-an-issue in the shared transport", async () => {
+		const map = await resolveSmokeGapIssueStates(
+			"## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5963\n",
+			async () => ({ state: "open", pull_request: { url: "https://x" } }),
+		);
+		expect(map.get(5963)).toBe("pull-request");
+	});
+
+	it("refuses a pull request number as the Gap", () => {
+		const result = lintPrBody(smokeDetection("#5963"), {
+			bugClosing: true,
+			smokeGapIssueStates: states([5963, "pull-request"]),
+		});
+		expect(result.valid).toBe(false);
+		expect(result.errors.join(" ")).toContain("pull request");
+	});
+
+	// review-5963 CR1: the smoke lint judges the emphasised-stripped Gap, so
+	// the continuation must validate the same text, not the raw spelling.
+	it("accepts a backticked open issue ref as the Gap", () => {
+		const result = lintPrBody(smokeDetection("`#5949`"), {
+			bugClosing: true,
+			smokeGapIssueStates: states([5949, "open"]),
+		});
+		expect(result).toEqual({ valid: true, errors: [] });
+	});
+
+	// review-5963 F5: a punctuation mark after the last issue token is still
+	// the issue form; a prose lead-in is not (a residual, refused below).
+	it.each(["#5949.", "#5949,"])(
+		"accepts a trailing punctuation issue ref: %s",
+		(gap) => {
+			expect(
+				lintPrBody(smokeDetection(gap), {
+					bugClosing: true,
+					smokeGapIssueStates: states([5949, "open"]),
+				}),
+			).toEqual({ valid: true, errors: [] });
+		},
+	);
+
+	// review-5963 CR2: git quotes a non-ASCII header side (core.quotePath),
+	// so the quoted form decodes before the smoke-file rule matches it.
+	it("accepts a non-ASCII smoke workflow whose diff header git quotes", () => {
+		const quoted =
+			'diff --git "a/.github/workflows/caf\\303\\251-smoke.yml" "b/.github/workflows/caf\\303\\251-smoke.yml"\n@@ -0,0 +1 @@\n+// smoke row\n';
+		expect(
+			lintDetectionSection(
+				"## Detection\n" +
+					"- Caught by: external user\n" +
+					"- Should have been caught by: smoke\n" +
+					"- Gap: none: the row is this PR's work\n",
+				{ diff: quoted },
+			),
+		).toEqual([]);
+	});
+
+	// review-5963 CR3: a ref beyond Number's safe range is a malformed Gap,
+	// refused with the smoke-gap message, not a `1e+21` unreadable-state one.
+	it("refuses a ref beyond the safe integer range as a malformed Gap", () => {
+		const result = lintPrBody(smokeDetection("#1000000000000000000000"), {
+			bugClosing: true,
+			smokeGapIssueStates: states(),
+		});
+		expect(result.valid).toBe(false);
+		const message = result.errors.join(" ");
+		expect(message).toContain("is refused");
+		expect(message).not.toContain("1e+21");
+	});
+
+	it("does not read a ref beyond the safe integer range", async () => {
+		const reads: number[] = [];
+		await resolveSmokeGapIssueStates(
+			smokeDetection("#1000000000000000000000"),
+			async (number: number) => {
+				reads.push(number);
+				return { state: "open" };
+			},
+		);
+		expect(reads).toEqual([]);
+	});
+
+	// review-5963 CR4: one repeated number is one read, not one per
+	// occurrence — the states map keys by number anyway.
+	it("reads one repeated Gap issue once", async () => {
+		const reads: number[] = [];
+		await resolveSmokeGapIssueStates(
+			smokeDetection("#5949, #5949, #5949"),
+			async (number: number) => {
+				reads.push(number);
+				return { state: "open" };
+			},
+		);
+		expect(reads).toEqual([5949]);
 	});
 
 	it("enforces the smoke gap on the local preflight", () => {
@@ -7575,7 +7759,7 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 
 	function runLint(
 		text: string,
-		gh: "bug" | "feature" | "fail" | "smoke",
+		gh: "bug" | "feature" | "fail" | "smoke" | "open",
 		repository: string = createOriginMasterFixture(),
 		title?: string,
 	) {
@@ -7595,7 +7779,9 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 					? `console.error("gh: To get started with GitHub CLI, please run: gh auth login"); process.exit(4);`
 					: gh === "smoke"
 						? `const issue = process.argv[3].split("/").pop(); console.log(JSON.stringify({ labels: [{ name: "bug" }], state: issue === "5949" ? "closed" : "open" }));`
-						: `console.log(JSON.stringify({ labels: ${gh === "bug" ? `[{ name: "area:format" }, { name: "bug" }]` : `[{ name: "enhancement" }]`} }));`,
+						: gh === "open"
+							? `console.log(JSON.stringify({ labels: [{ name: "bug" }], state: "open" }));`
+							: `console.log(JSON.stringify({ labels: ${gh === "bug" ? `[{ name: "area:format" }, { name: "bug" }]` : `[{ name: "enhancement" }]`} }));`,
 				"",
 			].join("\n"),
 			{ mode: 0o755 },
@@ -7658,6 +7844,22 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 		},
 	);
 
+	// review-5963 CR7: the success path is pinned at the CLI boundary too —
+	// an open Gap issue read through gh admits the section.
+	it(
+		"admits an open Gap issue through gh (#5953)",
+		{ skip: process.platform === "win32" },
+		() => {
+			const run = runLint(
+				closing +
+					"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
+				"open",
+			);
+			expect(run.calls).toContain("issues/5949");
+			expect(run.status).toBe(0);
+		},
+	);
+
 	it(
 		"fails closed when gh cannot read the Gap issue (#5953)",
 		{ skip: process.platform === "win32" },
@@ -7669,6 +7871,9 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 			);
 			expect(run.status).toBe(1);
 			expect(run.output).toContain("fails closed");
+			// review-5963 CR7: the failure must be the Gap read failing, not the
+			// CLI never attempting it — the call log names the read.
+			expect(run.calls).toContain("issues/5949");
 		},
 	);
 

@@ -26,6 +26,7 @@ import {
 	loadCoverageMap,
 	matchGlob,
 	parseChangedFiles,
+	parsePostImageFiles,
 	withoutDeclaredFamilies,
 } from "./lib/tla-coverage.mjs";
 import { evaluateWorkflowRunEvidence } from "./lib/workflow-run-evidence.mjs";
@@ -3531,8 +3532,12 @@ export function lintDetectionSection(body = "", options = {}) {
 		const smokeGap = lintSmokeGap(content, smokeGapLayer, options);
 		if (smokeGap.length) return smokeGap;
 	}
-	if (gap === null || !validDetectionGap(gap)) return [DETECTION_MESSAGE];
-	const claimed = existsGapPath(gap);
+	// The smoke lint judged the emphasis-stripped Gap, so the continuation
+	// validates the same text: a backticked open ref is an accepted form, and
+	// the raw spelling must not refuse it (#5953 R2 CR1).
+	const gapText = stripEmphasis(gap);
+	if (gap === null || !validDetectionGap(gapText)) return [DETECTION_MESSAGE];
+	const claimed = existsGapPath(gapText);
 	if (claimed !== null && typeof options.existsOnBase === "function") {
 		const onBase = options.existsOnBase(claimed);
 		if (onBase === null) return [DETECTION_EXISTS_BASE_UNRESOLVED_MESSAGE];
@@ -3560,7 +3565,8 @@ const smokeGapLayerWord = (layer) =>
 // Form 1's whole value: issue tokens with commas, `and` or `&` between them,
 // and nothing else — a computed, templated, empty or prose Gap names no issue
 // the open-state read can verify.
-const SMOKE_GAP_ISSUE_FORM = /^#\d+(?:(?:\s*(?:,|&|\band\b)\s*|\s+)#\d+)*$/i;
+const SMOKE_GAP_ISSUE_FORM =
+	/^#\d+(?:(?:\s*(?:,|&|\band\b)\s*|\s+)#\d+)*[.,;]?\s*$/i;
 
 const SMOKE_GAP_HINT =
 	'Name an open issue other than this bug written as "#N", or "exists: <path of a test already on master>", or touch scripts/smoke-tools.mjs or a smoke workflow (a .github/workflows file whose name holds "smoke") so this PR files the row itself.';
@@ -3570,31 +3576,45 @@ export const detectionSmokeGapMessage = (gap, layer) =>
 	SMOKE_GAP_HINT;
 
 export const detectionSmokeGapIssueMessage = (gap, number, layer, reason) =>
-	`PR body "## Detection" says "Should have been caught by: ${layer}", so "Gap: ${gap}" must name an open issue other than this bug, but #${number} is ${reason}. ` +
+	`PR body "## Detection" says "Should have been caught by: ${layer}", so "Gap: ${gap}" must name an open issue other than this bug, but #${number} is ${reason} (#5953). ` +
 	SMOKE_GAP_HINT;
 
 export const detectionSmokeGapUnreadableMessage = (gap, number, layer) =>
 	`PR body "## Detection" says "Should have been caught by: ${layer}", but the open state of Gap issue #${number} ("Gap: ${gap}") could not be read (gh missing, unauthenticated, or failed), so the smoke-gap check fails closed (#5953). Retry once the issue read works.`;
 
-// The smoke files whose edit IS filing the row: the smoke harness or a
-// workflow whose name holds "smoke" (tool-smoke.yml, install-smoke.yml, ...).
-function smokeDiffTouched(diff) {
+// The smoke files whose edit IS filing the row: the smoke harness, a
+// workflow whose name holds "smoke" (tool-smoke.yml, install-smoke.yml,
+// ...), or — for a `nightly:<workflow>` layer — the workflow the layer
+// itself names. Only the post-image side counts: a file the diff deletes
+// or renames away drops the harness instead of filing a row (#5953 R2 F2).
+function smokeDiffTouched(diff, layer) {
 	if (!diff) return false;
-	return parseChangedFiles(diff).some(
+	const files = parsePostImageFiles(diff);
+	if (
+		files.some(
+			(file) =>
+				file === "scripts/smoke-tools.mjs" ||
+				/^\.github\/workflows\/[^/]*smoke[^/]*\.ya?ml$/.test(file),
+		)
+	)
+		return true;
+	const named = /^nightly:\s*(\S+)$/.exec(layer)?.[1];
+	if (named === undefined) return false;
+	const stem = named.replace(/\.(?:ya?ml)$/i, "");
+	return files.some(
 		(file) =>
-			file === "scripts/smoke-tools.mjs" ||
-			/^\.github\/workflows\/[^/]*smoke[^/]*\.ya?ml$/.test(file),
+			/^\.github\/workflows\/[^/]+$/.test(file) &&
+			file
+				.replace(/^\.github\/workflows\//, "")
+				.replace(/\.(?:ya?ml)$/i, "") === stem,
 	);
 }
 
-// The bug's own issue numbers: what the body closes and what it references
-// (title included, the #4968 seam). A Gap naming one of them names the bug,
-// not a follow-up.
-function detectionBugNumbers(fullBody, title) {
-	const numbers = new Set(closedIssues(fullBody ?? ""));
-	for (const number of referencedOnly(fullBody ?? "", title ?? "").issues)
-		numbers.add(number);
-	return numbers;
+// The bug's own issue numbers: what the body closes. A `Refs #N` reference
+// and a title token name the thread the Gap is allowed to name — the
+// follow-up — so they are not the bug (#5953 R2 F1).
+function detectionBugNumbers(fullBody) {
+	return new Set(closedIssues(fullBody ?? ""));
 }
 
 // The issue numbers the smoke-gap rule must read the open state of, or []
@@ -3615,9 +3635,19 @@ export function smokeGapIssueNumbers(body) {
 		return [];
 	const gap = stripEmphasis(detectionFieldValue(section.visible, "gap") ?? "");
 	return SMOKE_GAP_ISSUE_FORM.test(gap)
-		? [...gap.matchAll(/#(\d+)/g)].map((match) => Number(match[1]))
+		? [
+				// One read per distinct number: the states map keys by number
+				// anyway, so a repeated token is not read once per occurrence
+				// (#5953 R2 CR4).
+				...new Set(smokeGapNumbers(gap)),
+			].filter(Number.isSafeInteger)
 		: [];
 }
+
+// The issue numbers a Gap token list names, parsed once for the transport
+// and the lint loop.
+const smokeGapNumbers = (gap) =>
+	[...gap.matchAll(/#(\d+)/g)].map((match) => Number(match[1]));
 
 // The transport-shared resolver: every demanded number gets a row, an
 // unreadable read materialised as null so the lint fails closed (#5953).
@@ -3626,7 +3656,17 @@ export async function resolveSmokeGapIssueStates(body, readIssue) {
 	for (const number of smokeGapIssueNumbers(body)) {
 		try {
 			const data = await readIssue(number);
-			states.set(number, typeof data?.state === "string" ? data.state : null);
+			// GET /issues/N answers pull requests too (each carrying a
+			// `pull_request` key), so a PR named as the Gap is recorded under
+			// its own state, which the lint refuses (#5953 R2 F4).
+			states.set(
+				number,
+				typeof data?.state === "string"
+					? data?.pull_request
+						? "pull-request"
+						: data.state
+					: null,
+			);
 		} catch {
 			states.set(number, null);
 		}
@@ -3637,17 +3677,21 @@ export async function resolveSmokeGapIssueStates(body, readIssue) {
 function lintSmokeGap(content, layer, options) {
 	const gap = stripEmphasis(detectionFieldValue(content, "gap") ?? "");
 	// Form 3: the row is this PR's own work.
-	if (smokeDiffTouched(options.diff)) return [];
+	if (smokeDiffTouched(options.diff, layer)) return [];
 	// Form 2: an existing row, claimed as its test path and verified on the
 	// base by the shared exists: checks above.
 	if (existsGapPath(gap) !== null) return [];
 	// Form 1: open issue(s), never the bug's own.
 	if (!SMOKE_GAP_ISSUE_FORM.test(gap))
 		return [detectionSmokeGapMessage(gap, layer)];
+	const numbers = smokeGapNumbers(gap);
+	// A token beyond Number's safe range is not an issue number; refuse the
+	// Gap as malformed instead of printing a `1e+21` state message
+	// (#5953 R2 CR3).
+	if (numbers.some((number) => !Number.isSafeInteger(number)))
+		return [detectionSmokeGapMessage(gap, layer)];
 	const states = options.smokeGapIssueStates;
-	for (const number of [...gap.matchAll(/#(\d+)/g)].map((match) =>
-		Number(match[1]),
-	)) {
+	for (const number of numbers) {
 		if (options.bugNumbers?.has(number))
 			return [
 				detectionSmokeGapIssueMessage(
@@ -3658,6 +3702,17 @@ function lintSmokeGap(content, layer, options) {
 				),
 			];
 		const state = states?.get(number);
+		// GET /issues/N answers pull requests too, so the transport records a
+		// PR state under its own reason, never as an open issue (#5953 R2 F4).
+		if (state === "pull-request")
+			return [
+				detectionSmokeGapIssueMessage(
+					gap,
+					number,
+					layer,
+					"a pull request, not an issue",
+				),
+			];
 		if (state === undefined || state === null)
 			return [detectionSmokeGapUnreadableMessage(gap, number, layer)];
 		if (state !== "open")
@@ -5030,10 +5085,7 @@ export function lintPrBody(body = "", options = {}) {
 				requireShape: true,
 				// #5953: the smoke gap reads the diff and the bug's own numbers.
 				diff: options.diff,
-				bugNumbers: detectionBugNumbers(
-					options.refsBody ?? body,
-					options.title,
-				),
+				bugNumbers: detectionBugNumbers(options.refsBody ?? body),
 				smokeGapIssueStates: options.smokeGapIssueStates,
 			}),
 		);
@@ -5690,7 +5742,7 @@ export function lintLocalPrBody(
 			shapeCatalog,
 			// #5953: the referenced seam owes the smoke gap too.
 			diff,
-			bugNumbers: detectionBugNumbers(fullBody, options.title),
+			bugNumbers: detectionBugNumbers(fullBody),
 			smokeGapIssueStates: options.smokeGapIssueStates,
 		});
 		result.errors.push(...detection);
