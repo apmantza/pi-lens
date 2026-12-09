@@ -45,7 +45,10 @@
   read bridge is credited to the coordinator's guard, even when the
   mutation entry names a session (`BridgeMutationEntry.sessionId` routes
   only the turn state and the change log, #4955 review F11). A concurrent
-  secondary still shares the turn-end worklist. State `turn_end` parks
+  secondary keeps its own turn-end worklist: an id-keyed partition of
+  `turn-state.json` (`sessions[<id>]`, reserved at its turn start by
+  `ensureSecondaryTurnStatePartition`), which only its own turn end reads
+  and clears (#4435). State `turn_end` parks
   in a scope cell for a later turn lives on the activation's own scope
   (`TurnEndDeps.sessionScope`, passed by `index.ts`), never on
   `runtime.sessionScope`, which is the primary's during a secondary's turn
@@ -97,9 +100,12 @@
   a later `pilens_session_start`) skips it and leaves it in place (accepted
   residual, #4973).
   A staged message another writer replaces before its owner asks is not
-  kept; the owner's next turn end composes its unresolved blockers again,
-  since the dedupe's last writer was the other session, but a one-shot
-  advisory is not composed again.
+  kept. The owner's blocker section survives as a carried partition, so its
+  commit gate still blocks. Its message is composed again only by a turn end
+  of its own that edits a file: a read-only turn returns early, because the
+  one `turn-end-findings-last` record names the other session (the remedy,
+  keying the slot by addressee, is recorded on #5987). A one-shot advisory
+  is not composed again.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):
   `session_handoff_slot`, `session_handoff_adopt`, `session_store_action`
