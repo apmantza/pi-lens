@@ -62,7 +62,6 @@ export {
 	boundUnixSocketPath,
 	createWarmIpcLineReader,
 	createWarmIpcRequestQueue,
-	ipcClaimLockPath,
 	ipcPathForCwd,
 	probeIpcSocketListener,
 	readTurnEndStatus,
