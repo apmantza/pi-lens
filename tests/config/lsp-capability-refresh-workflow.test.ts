@@ -1,7 +1,8 @@
-// flake-shape: real-process-spawn — the subject is the census tracker step's own bash (`bash -c` over the workflow run text, #5676); only that shell shows which verdict its clean loop reaches, and the stubs are gh and the tracker script, host boundaries a test cannot reach.
+// flake-shape: real-process-spawn — the subject is the census and live-suites tracker steps' own bash (`bash -c` over the workflow run text, #5676, #5949); only that shell shows which verdict its clean loop reaches, and the stubs are gh and the tracker script, host boundaries a test cannot reach.
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -255,6 +256,13 @@ type CensusCase = {
 	outputs: Partial<Record<(typeof CENSUS_OUTPUTS)[number], string>>;
 };
 
+/** A tracker step to drive: its name, and the logs to seed under runner.temp. */
+type TrackerStep = { name: string; logs?: Record<string, string> };
+
+const CENSUS_TRACKER: TrackerStep = {
+	name: "Notify on LSP capability census (file/update/close tracking issue)",
+};
+
 /**
  * #5676: the census tracker's clean verdict read `needs.tool-smoke.result`
  * beside the census outputs, so a job failure outside the census (#5675, the
@@ -281,7 +289,7 @@ function resolveCensusExpression(
 	if (expression === "needs.tool-smoke.result") return census.jobResult;
 	const output = /^needs\.tool-smoke\.outputs\.([a-z_]+)$/.exec(expression);
 	if (output)
-		return census.outputs[output[1] as (typeof CENSUS_OUTPUTS)[number]] ?? "";
+		return (census.outputs as Record<string, string>)[output[1]] ?? "";
 	if (expression === "runner.temp") return runnerTemp;
 	if (expression.startsWith("github.")) return `<${expression}>`;
 	throw new Error(
@@ -289,16 +297,17 @@ function resolveCensusExpression(
 	);
 }
 
-/** Runs the census tracker step's shell once and reports the tracker call it made. */
-function runCensusTracker(census: CensusCase): {
+/** Runs a tracker step's shell once and reports the tracker call it made. */
+function runCensusTracker(
+	census: CensusCase,
+	tracker: TrackerStep = CENSUS_TRACKER,
+): {
 	verdict: "clean" | "drift" | "silent";
 	title: string;
 	body: string;
 } {
 	const step = loadWorkflow().jobs["tool-smoke-notify"].steps.find(
-		(candidate: any) =>
-			candidate.name ===
-			"Notify on LSP capability census (file/update/close tracking issue)",
+		(candidate: any) => candidate.name === tracker.name,
 	);
 	const root = mkdtempSync(join(tmpdir(), "pi-lens-census-tracker-"));
 	try {
@@ -315,6 +324,17 @@ function runCensusTracker(census: CensusCase): {
 			join(work, "scripts", "upsert-tracking-issue.mjs"),
 			TRACKER_STUB,
 		);
+		// The real failure extractor the trackers' bodies call (#5949 B2), with
+		// the two modules it imports.
+		mkdirSync(join(work, "scripts", "lib"));
+		for (const rel of [
+			"extract-vitest-failures.mjs",
+			"lib/vitest-summary.mjs",
+			"lib/is-main-module.mjs",
+		])
+			copyFileSync(resolve(ROOT, "scripts", rel), join(work, "scripts", rel));
+		for (const [name, text] of Object.entries(tracker.logs ?? {}))
+			writeFileSync(join(runnerTemp, name), text);
 		const env: Record<string, string> = {
 			PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(
 				delimiter,
@@ -1493,3 +1513,53 @@ describe("staged dot paths survive the artifact hand-off (#3952)", () => {
 		);
 	});
 });
+
+// #5949: the live suites step is advisory until #5965, so its red is filed by
+// its own tracker, never by the tool-smoke red notifier. Recurrence: #2723, a
+// red nobody heard of; review B2, a failed live-suites night filed with no
+// failing suite in its body.
+describe.skipIf(process.platform === "win32")(
+	"live LSP suites tracker files the failing suites, closes on green (#5949)",
+	() => {
+		const LIVE =
+			"Notify on live LSP suites red (file/update/close tracking issue)";
+		const LOG = [
+			" RUN  v4.1.0 /work",
+			"",
+			" FAIL  tests/clients/lsp/typescript-classic-repair.integration.test.ts > repairs the classic server",
+			"AssertionError: expected undefined to be 'classic'",
+			" Test Files  1 failed | 5 passed (6)",
+			"      Tests  1 failed | 20 passed (21)",
+			"",
+		].join("\n");
+		const live = (outcome: string, logs?: Record<string, string>) =>
+			runCensusTracker(
+				{ jobResult: "success", outputs: { live_suites: outcome } as never },
+				{ name: LIVE, logs },
+			);
+
+		it("files a failed step under its own title with the failing suite from its log", () => {
+			const run = live("failure", { "tool-smoke-live-suites.log": LOG });
+			expect(run.verdict).toBe("drift");
+			expect(run.title).toBe("nightly: live LSP suites red");
+			expect(run.body).toContain(
+				"FAIL  tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+			);
+			expect(run.body).toContain("#5965");
+		});
+
+		it("files a failed step that left no FAIL block with the log's tail", () => {
+			const run = live("failure", {
+				"tool-smoke-live-suites.log": "no managed classic tsc at /x/tsc\n",
+			});
+			expect(run.verdict).toBe("drift");
+			expect(run.body).toContain("no managed classic tsc at /x/tsc");
+		});
+
+		it("closes the issue on a green step and leaves it on a skipped one", () => {
+			expect(live("success").verdict).toBe("clean");
+			expect(live("skipped").verdict).toBe("silent");
+			expect(live("cancelled").verdict).toBe("silent");
+		});
+	},
+);

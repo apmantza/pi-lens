@@ -850,14 +850,23 @@ jobs:
       # the layers above installed under PI_LENS_HOME, named as the classic
       # compiler. A missing compiler reds the step rather than letting the
       # suites skip. It runs whenever the handshake layer ran, so a red gate or
-      # cascade does not hide it, and the notifier reads its outcome. It builds
-      # the in-place twins itself: on a red gate the census build above is
-      # skipped, and vitest's freshness guard aborts on a missing twin (run
-      # 48265220584). Four of the six files fail today (#5965), so the step is
-      # red until that issue lands.
+      # cascade does not hide it. It builds the in-place twins itself: on a red
+      # gate the census build above is skipped, and vitest's freshness guard
+      # aborts on a missing twin (run 48265220584).
+      #
+      # ADVISORY until #5965 (maintainer decision, 2026-12-09): four of the six
+      # files fail today, so the step is continue-on-error and its red is
+      # filed by its own notifier, `Notify on live LSP suites red`, not by the
+      # tool-smoke red notifier. Making it gating is one change, the reverse
+      # of these four edits: drop `continue-on-error` here; drop its row and
+      # its notifier's row from continue-on-error-sites.json; drop that
+      # notifier step; add `LIVE_SUITES_*` back to notify-tool-smoke-red.mjs's
+      # LAYERS and the notifier env, with the gating-layer pins in
+      # tests/config/tool-smoke-notify-gate.test.ts.
       - name: Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)
         id: live_suites
         if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
+        continue-on-error: true
         timeout-minutes: 15
         env:
           PI_LENS_INTEGRATION: "1"
@@ -1292,6 +1301,46 @@ jobs:
             node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
           fi
 
+      # #5949: the live suites step is advisory until #5965 (continue-on-error),
+      # so its red cannot reach the tool-smoke red notifier below, which reads
+      # only the gating layers. This step files that red on its own tracking
+      # issue with the failing suites from the step's log, refreshes it while
+      # the step stays red, and closes it on a green night. A skipped or
+      # cancelled step leaves the issue as it is.
+      - name: Notify on live LSP suites red (file/update/close tracking issue)
+        continue-on-error: true
+        env:
+          LIVE_SUITES_OUTCOME: ${{ needs.tool-smoke.outputs.live_suites }}
+          LIVE_SUITES_LOG: ${{ runner.temp }}/tool-smoke-live-suites.log
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: live LSP suites red'
+          if [ "$LIVE_SUITES_OUTCOME" = failure ]; then
+            body="$RUNNER_TEMP/live-suites-red.md"
+            {
+              echo "The advisory Live LSP suites step failed. It stays advisory until #5965."
+              echo
+              echo "Run: $RUN_URL"
+              echo
+              echo "Failing suites:"
+              echo
+              if [ -s "$LIVE_SUITES_LOG" ]; then
+                failures="$(node scripts/extract-vitest-failures.mjs "$LIVE_SUITES_LOG")"
+                if [ -z "$failures" ]; then
+                  failures="$(tail -n 20 "$LIVE_SUITES_LOG")"
+                fi
+                printf '%s\n%s\n%s\n' '```text' "$failures" '```'
+              else
+                echo "The step left no log."
+              fi
+            } > "$body"
+            gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
+          elif [ "$LIVE_SUITES_OUTCOME" = success ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+          fi
+
       # #2723: the ONLY tracking-issue writer this workflow had before this
       # step (`Notify on silentOnClean drift` above) sits behind the LSP
       # handshake layer with `continue-on-error: true` but no `if: always()`,
@@ -1304,8 +1353,8 @@ jobs:
       # independent notifier scoped to the job's actual pass/fail verdict,
       # placed last and gated on `if: always()` so it runs on every outcome,
       # mirroring install-smoke.yml's `Notify install drift` step. Reads the
-      # ten gating layers' outcomes + captured logs (the only ten steps
-      # above without `continue-on-error`, so the only ten whose outcome
+      # nine gating layers' outcomes + captured logs (the only nine steps
+      # above without `continue-on-error`, so the only nine whose outcome
       # can turn the job red) — see scripts/lib/tool-smoke-drift.mjs's module
       # doc. GITHUB_TOKEN is inherited from this job's own env (`issues:
       # write` already granted at job level, #529/#594). Best-effort:
@@ -1323,8 +1372,6 @@ jobs:
           LSP_GATE_LOG: ${{ runner.temp }}/tool-smoke-lsp-gate.log
           LSP_CASCADE_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_cascade }}
           LSP_CASCADE_LOG: ${{ runner.temp }}/tool-smoke-lsp-cascade.log
-          LIVE_SUITES_OUTCOME: ${{ needs.tool-smoke.outputs.live_suites }}
-          LIVE_SUITES_LOG: ${{ runner.temp }}/tool-smoke-live-suites.log
           LENS_FULL_OUTCOME: ${{ needs.tool-smoke.outputs.lens_full }}
           LENS_FULL_LOG: ${{ runner.temp }}/tool-smoke-lens-full.log
           FORMAT_LAYER_OUTCOME: ${{ needs.tool-smoke.outputs.format_layer }}

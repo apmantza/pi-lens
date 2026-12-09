@@ -35,6 +35,7 @@ const SONAR_JOB = "sonar-master-gate";
 const NOTIFY_STEP_NAME = "Notify on tool-smoke red";
 const CLEAN_SIGNAL_NOTIFY_STEP_NAME = "Notify on silentOnClean drift";
 const DOCS_REFRESH_STEP_NAME = "Open/update LSP-docs refresh PR";
+const LIVE_SUITES_NOTIFY_STEP_NAME = "Notify on live LSP suites red";
 const NOTIFY_IF =
 	"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')";
 const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true')`;
@@ -158,7 +159,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 	});
 
-	it("reads all ten gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
+	it("reads all nine gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
 		const env = notifyStep.env ?? {};
 		expect(env.TOOL_LAYER_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.tool_layer }}",
@@ -176,10 +177,6 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 		expect(env.LSP_CASCADE_LOG).toBe(
 			"${{ runner.temp }}/tool-smoke-lsp-cascade.log",
-		);
-		// #5949: the live suites behind PI_LENS_INTEGRATION=1, run nightly.
-		expect(env.LIVE_SUITES_OUTCOME).toBe(
-			"${{ needs.tool-smoke.outputs.live_suites }}",
 		);
 		expect(env.LENS_FULL_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.lens_full }}",
@@ -551,18 +548,25 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		["LSP handshake layer", "LSP_HANDSHAKE_LOG"],
 		["LSP diagnostics clean-gate", "LSP_GATE_LOG"],
 		["LSP cascade layer", "LSP_CASCADE_LOG"],
-		["Live LSP suites", "LIVE_SUITES_LOG"],
 		["lens_diagnostics mode=full row", "LENS_FULL_LOG"],
 		["Format layer", "FORMAT_LAYER_LOG"],
 		["Resolution layer", "RESOLUTION_LAYER_LOG"],
 		// #3405/#4999: the eighth tracked layer, same hand-maintained pair.
 		["LSP save verdict", "SAVE_VERDICT_LOG"],
-	])("%s's tee target matches env.%s", (stepName, envVar) => {
-		const step = findStep(workflow, stepName);
-		const fromTee = teeLogFilename(step.run as string);
-		const fromEnv = envLogFilename((notifyStep.env ?? {})[envVar]);
-		expect(fromEnv).toBe(fromTee);
-	});
+		// #5949: advisory until #5965, so its log feeds its own notifier.
+		["Live LSP suites", "LIVE_SUITES_LOG", LIVE_SUITES_NOTIFY_STEP_NAME],
+	])(
+		"%s's tee target matches env.%s",
+		(stepName, envVar, notifier?: string) => {
+			const step = findStep(workflow, stepName);
+			const fromTee = teeLogFilename(step.run as string);
+			const reader = notifier
+				? findStep(workflow, notifier, NOTIFY_JOB)
+				: notifyStep;
+			const fromEnv = envLogFilename((reader.env ?? {})[envVar]);
+			expect(fromEnv).toBe(fromTee);
+		},
+	);
 
 	// Mutation-proof: before this test existed, renaming either side alone
 	// (a tee target OR the corresponding env value) left every other test
@@ -575,5 +579,73 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		const mutatedFilename = teeLogFilename(mutatedRun);
 		const envFilename = envLogFilename((notifyStep.env ?? {}).TOOL_LAYER_LOG);
 		expect(mutatedFilename).not.toBe(envFilename);
+	});
+});
+
+// #5949/#5965: the live suites step lands ADVISORY (maintainer decision,
+// 2026-12-09) while four of its six files fail. Recurrence these keep out: a
+// continue-on-error step whose red nobody reads (#2723, 13 silent red nights),
+// and an advisory red filed as a tool-smoke red, which would keep that issue
+// open every night and bury a real gating red under it. Making the step gating
+// is the reverse of the edits these pin (see the step's own comment).
+describe("the live LSP suites step is advisory until #5965, with its own notifier (#5949)", () => {
+	const workflow = loadWorkflow();
+	const step = findStep(workflow, "Live LSP suites") as Step & {
+		"continue-on-error"?: unknown;
+	};
+	const notifier = findStep(
+		workflow,
+		LIVE_SUITES_NOTIFY_STEP_NAME,
+		NOTIFY_JOB,
+	) as Step & { "continue-on-error"?: unknown };
+
+	it("is continue-on-error, so its red does not fail the nightly", () => {
+		expect(step["continue-on-error"]).toBe(true);
+	});
+
+	it("is not one of the tool-smoke red notifier's gating layers", () => {
+		const env = findStep(workflow, NOTIFY_STEP_NAME, NOTIFY_JOB).env ?? {};
+		expect(
+			Object.keys(env).filter((key) => key.startsWith("LIVE_SUITES")),
+		).toEqual([]);
+	});
+
+	it("is read by its own best-effort notifier through the smoke job's output", () => {
+		expect(notifier.env?.LIVE_SUITES_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.live_suites }}",
+		);
+		expect(workflow.jobs?.[JOB_NAME]?.outputs?.live_suites).toBe(
+			"${{ steps.live_suites.outcome }}",
+		);
+		expect(notifier["continue-on-error"]).toBe(true);
+		expect(String(notifier.run)).toContain(
+			"TITLE='nightly: live LSP suites red'",
+		);
+	});
+});
+
+// #5949 review R5: the clean-gate step reads the grid's cited issue states
+// live before the gate. Recurrence: #5904, a cell exempt under an issue that
+// had closed; the check is what reds it, and `|| true` in place of
+// `|| status=1` let every other test pass while the check could never red.
+// Only the known-good form passes: the check's status is kept, the gate runs
+// after it either way, and the step exits with the kept status.
+describe("the clean-gate step keeps the live grid-issue check's exit status (#5949)", () => {
+	const run = String(
+		findStep(loadWorkflow(), "LSP diagnostics clean-gate").run,
+	);
+	const lines = run
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+
+	it("runs the check with its failure recorded, then the gate, then exits with the record", () => {
+		expect(lines).toEqual([
+			"set -o pipefail",
+			"status=0",
+			'node scripts/smoke-tools.mjs --grid-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
+			'node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
+			'exit "$status"',
+		]);
 	});
 });
