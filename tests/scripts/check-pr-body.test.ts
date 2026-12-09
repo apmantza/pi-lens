@@ -6525,16 +6525,20 @@ describe("detection retrospective for bug-closing PRs (#4288)", () => {
 		},
 	);
 
+	// #5953: the nightly layer word keeps its acceptance on the catching
+	// field. The old should-have nightly row ("Gap: none: the nightly saw it
+	// first") is the assertion the smoke-gap rule rewrote, and it keeps a red
+	// there: the same body now refuses (#5953).
 	it.each([
 		"nightly:tool-smoke",
 		"nightly: shuffle-census-nightly.yml",
 		"nightly",
-	])("accepts %s as a nightly layer", (layer) => {
+	])("accepts %s as a nightly catching layer", (layer) => {
 		expect(
 			lintPrBody(
 				withDetection(
 					`- Caught by: ${layer}\n` +
-						`- Should have been caught by: ${layer}\n` +
+						"- Should have been caught by: this layer\n" +
 						"- Gap: none: the nightly saw it first\n" +
 						shapeLines,
 				),
@@ -6834,6 +6838,229 @@ describe("detection retrospective for bug-closing PRs (#4288)", () => {
 			bugClosing: true,
 		});
 		expect(result.valid).toBe(false);
+	});
+});
+
+// #5953 (docs/pi-lens-merge-policy.md, external-bug retro 2026-12-09): 3 of 3
+// PRs whose Detection said "Should have been caught by: smoke" (#5939, #5881,
+// #5916) neither added a smoke row nor filed one, and 195 of 282 Detection
+// blocks said "Gap: none". When the should-have layer names smoke or nightly,
+// the Gap must name an open issue other than the bug, an existing row
+// ("exists: <path of a test already on master>"), or the diff must gain the
+// row itself (scripts/smoke-tools.mjs or a smoke workflow).
+describe("smoke gap enforcement (#5953)", () => {
+	const withDetection = (lines: string) => `${body}\n\n## Detection\n${lines}`;
+	const shapeLines =
+		"- **Shape:** new: stale mirror\n" +
+		"- **Enforcer:** none: judgment-only, no tree-wide scan exists yet";
+	const smokeDetection = (gap: string, should = "smoke") =>
+		withDetection(
+			"- **Caught by:** external user\n" +
+				`- **Should have been caught by:** ${should}\n` +
+				`- **Gap:** ${gap}\n` +
+				shapeLines,
+		);
+	// The state transport is injected: an offline read is materialised as a
+	// null state, never skipped (#5953 fails closed).
+	const states = (...entries: [number, string | null][]) => new Map(entries);
+	// A one-line comment addition: no record and no decision branch, so the
+	// diff-keyed checks classify it without further evidence.
+	const smokeDiff = (path: string) =>
+		`diff --git a/${path} b/${path}\n@@ -0,0 +1 @@\n+// smoke row\n`;
+	const smokeHeadFiles = (path: string) => new Map([[path, "// smoke row\n"]]);
+	const smokeMutationProof = (text: string, path: string) =>
+		`${text}\n\n## Mutations\n| File | Mutation | Transcript |\n| --- | --- | --- |\n| \`${path}\` | drop the guard | \`Tests 1 failed\` |\n`;
+
+	// Red first: PR #5939's merged Detection block, which the check passed on
+	// 2026-12-09 (exit 0 with only a prose warning).
+	it("refuses the Gap PR #5939 shipped when should-have is smoke", () => {
+		const result = lintPrBody(
+			`${body}\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: none: existing C# fixtures lack cross-project solutions\nShape: new: hoisted-workspace-root-splits-or-coalesces\nEnforcer: none: judgment-only, hoisting depends on each language server's workspace model\n`,
+			{ bugClosing: true },
+		);
+		expect(result.valid).toBe(false);
+		expect(result.errors.join(" ")).toContain(
+			"Should have been caught by: smoke",
+		);
+	});
+
+	it("refuses a reasoned none: when should-have is smoke", () => {
+		const result = lintPrBody(smokeDetection("none: no fixture covered it"), {
+			bugClosing: true,
+		});
+		expect(result.valid).toBe(false);
+		expect(result.errors.join(" ")).toContain("#5953");
+	});
+
+	it.each([
+		["#5949", states([5949, "open"])],
+		["#5949, #5950", states([5949, "open"], [5950, "open"])],
+	])("accepts an open follow-up issue as the Gap: %s", (gap, issueStates) => {
+		expect(
+			lintPrBody(smokeDetection(gap), {
+				bugClosing: true,
+				smokeGapIssueStates: issueStates,
+			}),
+		).toEqual({ valid: true, errors: [] });
+	});
+
+	it.each(["nightly", "nightly:tool-smoke"])(
+		"demands the same gap when should-have is %s",
+		(should) => {
+			expect(
+				lintPrBody(smokeDetection("none: the nightly saw it first", should), {
+					bugClosing: true,
+				}),
+			).toEqual({ valid: false, errors: [expect.anything()] });
+			// The relaxed old assertion keeps its red: the pre-fix body accepted
+			// this nightly should-have with a reasoned none:.
+			expect(
+				lintPrBody(smokeDetection("#5949", should), {
+					bugClosing: true,
+					smokeGapIssueStates: states([5949, "open"]),
+				}),
+			).toEqual({ valid: true, errors: [] });
+		},
+	);
+
+	it("accepts an existing row claimed as an exists: test path", () => {
+		expect(
+			lintPrBody(
+				smokeDetection("exists: tests/scripts/check-pr-body.test.ts"),
+				{ bugClosing: true },
+			),
+		).toEqual({ valid: true, errors: [] });
+	});
+
+	it("accepts a reasoned none: when the diff touches scripts/smoke-tools.mjs", () => {
+		expect(
+			lintDetectionSection(
+				"## Detection\n" +
+					"- Caught by: external user\n" +
+					"- Should have been caught by: smoke\n" +
+					"- Gap: none: the row is this PR's work\n",
+				{ diff: smokeDiff("scripts/smoke-tools.mjs") },
+			),
+		).toEqual([]);
+	});
+
+	it("accepts a reasoned none: when the diff touches a smoke workflow", () => {
+		expect(
+			lintDetectionSection(
+				"## Detection\n" +
+					"- Caught by: external user\n" +
+					"- Should have been caught by: smoke\n" +
+					"- Gap: none: the row is this PR's work\n",
+				{ diff: smokeDiff(".github/workflows/tool-smoke.yml") },
+			),
+		).toEqual([]);
+	});
+
+	it("plumbs the diff from lintPrBody to the smoke gap", () => {
+		// lintPrBody forwards the diff and headFiles to the smoke gap: the same
+		// none: Gap reds without the smoke edit and passes with it.
+		const detection =
+			"## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: none: the row is this PR's work\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n";
+		expect(
+			lintPrBody(
+				smokeMutationProof(
+					`${body}\n\n${detection}`,
+					"scripts/smoke-tools.mjs",
+				),
+				{
+					bugClosing: true,
+					diff: smokeDiff("scripts/smoke-tools.mjs"),
+					headFiles: smokeHeadFiles("scripts/smoke-tools.mjs"),
+				},
+			),
+		).toEqual({ valid: true, errors: [] });
+		const without = lintPrBody(
+			smokeMutationProof(`${body}\n\n${detection}`, "scripts/smoke-tools.mjs"),
+			{
+				bugClosing: true,
+				diff: smokeDiff("clients/other.ts"),
+				headFiles: smokeHeadFiles("clients/other.ts"),
+			},
+		);
+		expect(without.valid).toBe(false);
+		expect(without.errors.join(" ")).toContain("#5953");
+	});
+
+	it.each([
+		"$ISSUE",
+		"<filed-issue>",
+		"#",
+		"#N",
+		"filed in the follow-up work",
+		"",
+	])("refuses a computed, templated or empty Gap: %s", (gap) => {
+		const result = lintPrBody(smokeDetection(gap), {
+			bugClosing: true,
+			smokeGapIssueStates: states(),
+		});
+		expect(result.valid).toBe(false);
+		expect(result.errors.join(" ")).toContain("#5953");
+	});
+
+	it("refuses the bug's own issue number as the Gap", () => {
+		// The bug the body closes is not a follow-up, open or not.
+		const result = lintPrBody(
+			`${body}\n\nCloses #5937\n\n## Detection\n${smokeDetection("#5937").split("## Detection\n")[1]}`,
+			{ bugClosing: true, smokeGapIssueStates: states([5937, "open"]) },
+		);
+		expect(result.valid).toBe(false);
+		expect(result.errors.join(" ")).toContain("#5937");
+	});
+
+	it("refuses a closed issue as the Gap", () => {
+		const result = lintPrBody(smokeDetection("#5949"), {
+			bugClosing: true,
+			smokeGapIssueStates: states([5949, "closed"]),
+		});
+		expect(result.valid).toBe(false);
+		expect(result.errors.join(" ")).toContain("closed");
+	});
+
+	it("fails closed with a distinct message when the issue state is unreadable", () => {
+		const unreadable = lintPrBody(smokeDetection("#5949"), {
+			bugClosing: true,
+			smokeGapIssueStates: states([5949, null]),
+		});
+		expect(unreadable.valid).toBe(false);
+		expect(unreadable.errors.join(" ")).toContain("fails closed");
+		// No state transport at all is the same offline refusal.
+		const offline = lintPrBody(smokeDetection("#5949"), { bugClosing: true });
+		expect(offline.valid).toBe(false);
+		expect(offline.errors.join(" ")).toContain("fails closed");
+	});
+
+	it("keeps a non-smoke should-have layer on the generic gap rules", () => {
+		expect(
+			lintPrBody(
+				smokeDetection("none: no existing test covered the shape", "CI unit"),
+				{
+					bugClosing: true,
+				},
+			),
+		).toEqual({ valid: true, errors: [] });
+	});
+
+	it("enforces the smoke gap on the local preflight", () => {
+		const refused = lintLocalPrBody(
+			`${body}\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: none: existing C# fixtures lack cross-project solutions\nShape: new: hoisted-workspace-root-splits-or-coalesces\nEnforcer: none: judgment-only, hoisting depends on each language server's workspace model\n`,
+			repositoryRoot,
+			(() => "") as never,
+			{ bugClosing: true },
+		);
+		expect(refused.valid).toBe(false);
+		expect(refused.errors.join(" ")).toContain("#5953");
+		const admitted = lintLocalPrBody(
+			`${body}\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: hoisted-workspace-root-splits-or-coalesces\nEnforcer: none: judgment-only, hoisting depends on each language server's workspace model\n`,
+			repositoryRoot,
+			(() => "") as never,
+			{ bugClosing: true, smokeGapIssueStates: states([5949, "open"]) },
+		);
+		expect(admitted.valid).toBe(true);
 	});
 });
 
@@ -7203,6 +7430,38 @@ describe("detection reaches the CI event entry (#4288)", () => {
 		}
 	});
 
+	it("enforces the smoke gap through the CI entry (#5953)", async () => {
+		// The Gap issue's open state is read through the same API reader the
+		// bug-label check uses; a closed follow-up refuses with its own message.
+		const smokeBody = `${bugBody}\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n`;
+		const fetchImpl = vi.fn().mockImplementation(async (url: string) => {
+			if (String(url).includes("/issues/5949"))
+				return new Response(
+					JSON.stringify({ labels: [{ name: "bug" }], state: "closed" }),
+					{ status: 200 },
+				);
+			if (String(url).includes("/issues/"))
+				return new Response(
+					JSON.stringify({ labels: [{ name: "bug" }], state: "open" }),
+					{ status: 200 },
+				);
+			return new Response(JSON.stringify({ body: smokeBody }), { status: 200 });
+		});
+		vi.stubEnv("GITHUB_ACTIONS", "true");
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const result = await lintPullRequestEvent(
+				fetchImpl,
+				{ pull_request: { number: 5953, body: smokeBody } },
+				() => "",
+			);
+			expect(result.valid).toBe(false);
+			expect(errors.mock.calls.flat().join("\n")).toContain("state: closed");
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
 	it("does not require Detection when the closed issue is not a bug", async () => {
 		vi.stubEnv("GITHUB_ACTIONS", "true");
 		const result = await lintPullRequestEvent(
@@ -7316,7 +7575,7 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 
 	function runLint(
 		text: string,
-		gh: "bug" | "feature" | "fail",
+		gh: "bug" | "feature" | "fail" | "smoke",
 		repository: string = createOriginMasterFixture(),
 		title?: string,
 	) {
@@ -7334,7 +7593,9 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 				`require("fs").appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");`,
 				gh === "fail"
 					? `console.error("gh: To get started with GitHub CLI, please run: gh auth login"); process.exit(4);`
-					: `console.log(JSON.stringify({ labels: ${gh === "bug" ? `[{ name: "area:format" }, { name: "bug" }]` : `[{ name: "enhancement" }]`} }));`,
+					: gh === "smoke"
+						? `const issue = process.argv[3].split("/").pop(); console.log(JSON.stringify({ labels: [{ name: "bug" }], state: issue === "5949" ? "closed" : "open" }));`
+						: `console.log(JSON.stringify({ labels: ${gh === "bug" ? `[{ name: "area:format" }, { name: "bug" }]` : `[{ name: "enhancement" }]`} }));`,
 				"",
 			].join("\n"),
 			{ mode: 0o755 },
@@ -7376,6 +7637,29 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 		// One report, not one from the CI rule and another from the any-label rule.
 		expect(run.output.split('"## Detection" must state').length).toBe(2);
 		expect(run.status).toBe(1);
+	});
+
+	posix("enforces the smoke gap through gh (#5953)", () => {
+		const run = runLint(
+			closing +
+				"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
+			"smoke",
+		);
+		expect(run.calls).toContain("issues/5949");
+		expect(run.status).toBe(1);
+		// The state came from gh, so the refusal is the closed-issue one, not
+		// the offline fail-closed one.
+		expect(run.output).toContain("state: closed");
+	});
+
+	posix("fails closed when gh cannot read the Gap issue (#5953)", () => {
+		const run = runLint(
+			closing +
+				"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
+			"fail",
+		);
+		expect(run.status).toBe(1);
+		expect(run.output).toContain("fails closed");
 	});
 
 	posix("requires the section when the resolved label is bug", () => {
