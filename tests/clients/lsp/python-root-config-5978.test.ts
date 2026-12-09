@@ -17,6 +17,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { PythonJediServer, PythonServer } from "../../../clients/lsp/server.js";
 import {
 	resetProjectTrust,
@@ -36,6 +40,7 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 	beforeEach(() => {
 		// No fixture-root `.git`: every marker a cell relies on is one it wrote.
 		env = setupTestEnvironment("pi-lens-py-root-5978-", { rootMarker: false });
+		resetDegradationLedger();
 		restoreEnv = withEnv({
 			VIRTUAL_ENV: undefined,
 			UV_PROJECT_ENVIRONMENT: undefined,
@@ -43,6 +48,7 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 	});
 	afterEach(() => {
 		restoreEnv();
+		resetDegradationLedger();
 		resetProjectTrust();
 		env.cleanup();
 	});
@@ -208,6 +214,23 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 			"service/.venv/pyvenv.cfg": "home = /usr/bin\n",
 		});
 		expect(await rootOf(root, "service/app/main.py")).toBe(root);
+	});
+
+	// A `pyproject.toml` that cannot be read declares no checker: the walk goes
+	// on to the generic markers, and the failure is recorded once (the same
+	// record the target-version reader uses), not swallowed.
+	it("treats an unreadable pyproject.toml as no checker config and records it once", async () => {
+		// A directory where the manifest belongs makes the real read throw EISDIR on
+		// every platform, so the failure path is not a mock.
+		const root = project({ ...GIT, "pyproject.toml/keep": "\n" });
+		const file = "pkg/mod.py";
+		expect(await rootOf(root, file)).toBe(root);
+		expect(await rootOf(root, file)).toBe(root);
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "python-target-version-unreadable",
+			),
+		).toHaveLength(1);
 	});
 
 	describe("without any checker config the generic markers apply as before", () => {
