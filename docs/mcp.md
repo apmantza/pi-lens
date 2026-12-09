@@ -425,8 +425,10 @@ be exercised + debugged directly through Claude Code without running pi.
 - [ ] **command-equivalents**: TDI (technical-debt index), tool-status, git-guard.
 - [x] **auto turn-state from analyze** — `analyzeFile` gains opt-in
   `registerTurnState` (default off so `fresh` benchmarking stays pure); the
-  edit-detection paths (warm `pilens_analyze` + the `pi-lens-analyze` hook bin)
-  enable it → write the file to on-disk turn-state via `addModifiedRange`.
+  edit-detection paths (warm `pilens_analyze` + the `pi-lens-analyze` hook bin's
+  warm route) enable it → write the file to on-disk turn-state via
+  `addModifiedRange`. The hook bin's cold fallback registers nothing: that
+  process is no session, so no turn end of its own would read the entry (#5987).
   `pilens_turn_end` `files` is now OPTIONAL — call it with no args after edits and
   it picks up the auto-registered worklist. 2 unit tests + live-confirmed
   (bin → readTurnState shows the file). The edit→turn loop composes natively.

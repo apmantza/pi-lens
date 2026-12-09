@@ -537,10 +537,13 @@ export class CacheManager {
 		const envelope = this.readTurnStateEnvelope(cwd);
 		const persistedSecondary =
 			sessionId === undefined ? undefined : envelope.sessions?.[sessionId];
+		// #5987: a session's own partition, once written, is its worklist until
+		// its own clear removes it, even after it could hold the envelope.
 		const primary =
 			sessionId === undefined ||
-			(envelope.owner === undefined && persistedSecondary === undefined) ||
-			(envelope.owner?.kind === "pi" && envelope.owner.id === sessionId);
+			(persistedSecondary === undefined &&
+				(envelope.owner === undefined ||
+					(envelope.owner.kind === "pi" && envelope.owner.id === sessionId)));
 		const isSecondary =
 			!primary &&
 			(persistedSecondary !== undefined ||
@@ -558,13 +561,7 @@ export class CacheManager {
 			isSecondary,
 			persist: (next) => {
 				if (isSecondary && sessionId !== undefined) {
-					this.writeTurnState(
-						{
-							...envelope,
-							sessions: { ...envelope.sessions, [sessionId]: next },
-						},
-						cwd,
-					);
+					this.writeTurnStatePartition(cwd, envelope, sessionId, next);
 				} else this.writeTurnState(next, cwd);
 			},
 			remove: () => {
@@ -573,6 +570,39 @@ export class CacheManager {
 				this.writeTurnState({ ...envelope, sessions: remaining }, cwd);
 			},
 		};
+	}
+
+	private writeTurnStatePartition(
+		cwd: string,
+		envelope: TurnState,
+		sessionId: string,
+		partition: TurnState,
+	): void {
+		this.writeTurnState(
+			{
+				...envelope,
+				sessions: { ...envelope.sessions, [sessionId]: partition },
+			},
+			cwd,
+		);
+	}
+
+	/**
+	 * #5987: the partition key that holds `owner`'s worklist, or undefined when
+	 * its worklist is the envelope. A session's worklist is the envelope while
+	 * it holds it and its own `sessions[<id>]` partition otherwise: once it has
+	 * one, or while another live owner holds a non-empty envelope. Its turn end
+	 * reads and clears only that worklist.
+	 */
+	ownTurnStatePartition(
+		cwd: string,
+		owner: Pick<TurnStateOwner, "kind" | "id">,
+	): string | undefined {
+		const envelope = this.readTurnStateEnvelope(cwd);
+		if (envelope.sessions?.[owner.id]) return owner.id;
+		return this.turnStateAccessOf(envelope, owner) === "foreign-live"
+			? owner.id
+			: undefined;
 	}
 
 	private readTurnStateEnvelope(cwd: string): TurnState {
@@ -639,7 +669,13 @@ export class CacheManager {
 		cwd: string,
 		owner: Pick<TurnStateOwner, "kind" | "id"> & { sessionStartedAt?: number },
 	): TurnStateAccess {
-		const state = this.readTurnState(cwd);
+		return this.turnStateAccessOf(this.readTurnState(cwd), owner);
+	}
+
+	private turnStateAccessOf(
+		state: TurnState,
+		owner: Pick<TurnStateOwner, "kind" | "id"> & { sessionStartedAt?: number },
+	): TurnStateAccess {
 		const hasFiles = Object.keys(state.files ?? {}).length > 0;
 		if (!state.owner) {
 			if (!state.sessionId || state.sessionId === owner.id) {
@@ -749,9 +785,9 @@ export class CacheManager {
 			cwd,
 			sessionId !== null ? sessionId : undefined,
 		);
-		const useSessionPartition =
+		let useSessionPartition =
 			partition.isSecondary && ownerKind === "pi" && sessionId != null;
-		const state = useSessionPartition ? partition.state : partition.envelope;
+		let state = useSessionPartition ? partition.state : partition.envelope;
 		if (sessionId) {
 			const owner: TurnStateOwner = {
 				kind: ownerKind,
@@ -759,11 +795,27 @@ export class CacheManager {
 				pid: process.pid,
 				lastSeen: new Date().toISOString(),
 			};
-			if (
-				!useSessionPartition &&
-				this.getTurnStateAccess(cwd, owner) === "foreign-live"
-			)
-				return state;
+			if (!useSessionPartition) {
+				const own = partition.envelope.sessions?.[sessionId];
+				const access = this.turnStateAccessOf(partition.envelope, owner);
+				if (own !== undefined || access === "foreign-live") {
+					// #5987: another live owner holds the envelope, so this writer's
+					// edit goes to its own partition, which its own turn end reads.
+					// The envelope refused it outright before, and that turn end
+					// returned early over nothing.
+					useSessionPartition = true;
+					state = own ?? {
+						...DEFAULT_TURN_STATE,
+						files: {},
+						lastUpdated: new Date().toISOString(),
+					};
+				} else if (access === "available") {
+					// #5987: an ended or stale owner's files are not this writer's
+					// work. Claiming the envelope used to keep them, so the next turn
+					// end ran them as its own; the turn end itself evicts them too.
+					state = { ...partition.envelope, ...DEFAULT_TURN_STATE, files: {} };
+				}
+			}
 			state.sessionId = sessionId;
 			state.owner = owner;
 		}
@@ -786,7 +838,8 @@ export class CacheManager {
 			};
 		}
 
-		if (useSessionPartition) partition.persist(state);
+		if (useSessionPartition && sessionId)
+			this.writeTurnStatePartition(cwd, partition.envelope, sessionId, state);
 		else this.writeTurnState(state, cwd);
 		return state;
 	}
@@ -828,6 +881,9 @@ export class CacheManager {
 				lastSeen: new Date().toISOString(),
 				sessionStartedAt: owner.sessionStartedAt,
 			},
+			// #5987: the envelope owner's clear leaves every other session's
+			// partition for that session's own turn end.
+			...(currentState.sessions ? { sessions: currentState.sessions } : {}),
 		};
 		this.writeTurnState(state, cwd);
 		return true;

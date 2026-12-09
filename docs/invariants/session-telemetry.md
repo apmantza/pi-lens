@@ -54,6 +54,16 @@
   the coordinator's for the coordinator and module stores a secondary
   shares, the activation's for its own scope cell. One store never answers
   to two scopes, and a secondary's end fences only its cell.
+- The project worklist (`turn-state.json`) is owner-keyed (#5987,
+  `formal/turn-state-worklist`). Its owner is the writing session's stable id:
+  the pi session id, or `mcp-<pid>` for an MCP server. The envelope is the
+  worklist of the owner that holds it. Any other live writer keeps its own
+  `sessions[<id>]` partition, which it uses from its first write until its own
+  clear. Each turn end reads and clears only its own worklist. The envelope
+  owner's clear leaves every partition in place. An owner whose process ended
+  loses its envelope to the next writer or turn end, which starts from no
+  files. Its partition ages out with the 30-minute TTL. A cold
+  `pi-lens-analyze` process registers nothing.
 - The project's session-start guidance record (`session-start-guidance`) is
   stamped with the writing session's id (#5792), the coordinator's
   `telemetrySessionId`: only a full start writes it, and a declined

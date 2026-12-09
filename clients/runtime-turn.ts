@@ -1325,11 +1325,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			);
 			return;
 		}
-		cacheManager.clearTurnState(
-			cwd,
-			currentOwner,
-			isSecondarySession ? sessionId : undefined,
-		);
+		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
 	};
 
 	// #449 slice 1: piggyback the instance-registry heartbeat on this existing
@@ -1354,12 +1350,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const isSecondarySession = deps.sessionScope?.role === "secondary";
 	const sessionRole = isSecondarySession ? "secondary" : "primary";
 	const allowProjectWideFindings = admitsProjectWideFindings(sessionRole);
-	// Only a positively classified secondary gets an id-scoped durable
-	// partition; ordinary primary callers read the legacy top-level envelope.
-	const turnStateSessionId = isSecondarySession ? sessionId : undefined;
+	// A positively classified secondary reads its id-scoped durable partition;
+	// any other caller reads the envelope, or its own partition when another
+	// live owner holds the envelope (#5987, below).
+	let turnStateSessionId = isSecondarySession ? sessionId : undefined;
 	let turnState = cacheManager.readTurnState(cwd, turnStateSessionId);
 
-	// A live foreign writer owns this worklist. Do not clear or consume another
+	// A live foreign writer owns the envelope. Do not clear or consume another
 	// pi/MCP session's files; a dead/aged owner is safely evicted instead.
 	// #2504: `sessionStartedAt` dates the persisted worklist against THIS
 	// session. Without it an ownerless turn-state.json — the resting shape
@@ -1390,13 +1387,31 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		turnState.owner?.kind === "pi" &&
 		turnState.owner.pid === process.pid &&
 		turnState.owner.id !== currentOwner.id;
-	if (access === "foreign-live" && !sameProcessPiSessionHandoff) {
-		dbg(
-			`turn_end: foreign live owner retained (${turnState.owner?.kind ?? "legacy"}:${turnState.owner?.id ?? turnState.sessionId})`,
-		);
-		return;
-	}
-	if (
+	// #5987: this session's worklist is its own partition once it has one, or
+	// while another live owner holds the envelope. Its turn end runs over that
+	// partition and leaves the envelope to its owner. It used to return here
+	// with no record, and its edits had been refused from the worklist.
+	const ownPartition =
+		isSecondarySession || sameProcessPiSessionHandoff
+			? undefined
+			: cacheManager.ownTurnStatePartition(cwd, currentOwner);
+	if (ownPartition !== undefined) {
+		turnStateSessionId = ownPartition;
+		turnState = cacheManager.readTurnState(cwd, ownPartition);
+		if (access === "foreign-live")
+			logLatency({
+				type: "phase",
+				toolName: "turn_end",
+				filePath: cwd,
+				phase: "turn_state_own_partition",
+				durationMs: 0,
+				metadata: {
+					owner: `${currentOwner.kind}:${currentOwner.id}`,
+					envelopeOwner: gateOwnerLabel,
+					files: Object.keys(turnState.files).length,
+				},
+			});
+	} else if (
 		access === "available" &&
 		(turnState.files || turnState.owner || turnState.sessionId)
 	) {
@@ -1501,7 +1516,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// instead of dying unrendered. `hasCascadeRuns()` is a cheap peek (no
 	// pending work almost every turn), so the common read-only turn still
 	// takes the early return below.
-	// A foreign live owner must not deliver another session's pending findings.
+	// A session beside a foreign live owner delivers only its own process's
+	// pending findings: each process holds its own coordinator (#5987).
 	// A no-file turn falls through when this process has pending runner work so
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in

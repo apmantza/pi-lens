@@ -260,6 +260,33 @@ describe("runTurnEnd", () => {
 		}
 	});
 
+	// RECURRENCE GUARDED: #5987. A second MCP server beside a live one that
+	// held the project worklist answered `Turn-end over 0 file(s)`: its file
+	// was refused. The holder is a real live process (`process.ppid`).
+	it("registers its file beside a live foreign worklist owner (#5987)", async () => {
+		const cache = new CacheManager(false);
+		const held = path.join(tmpDir, "held.ts");
+		const mine = path.join(tmpDir, "mine.ts");
+		fs.writeFileSync(held, "export const held = 1;\n");
+		fs.writeFileSync(mine, "export const mine = 1;\n");
+		cache.addModifiedRange(
+			held,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			`mcp-${process.ppid}`,
+			"mcp",
+		);
+		const state = cache.readTurnState(tmpDir);
+		state.owner!.pid = process.ppid;
+		cache.writeTurnState(state, tmpDir);
+
+		const outcome = await runTurnEnd(tmpDir, [mine]);
+
+		expect(outcome.filesRegistered).toBe(1);
+		expect(Object.keys(cache.readTurnState(tmpDir).files)).toEqual(["held.ts"]);
+	});
+
 	// #2535 F2: both MCP entry points share runTurnEndNowImpl, so both must
 	// carry host:"mcp" into handleTurnEnd — the Stop-hook IPC route included.
 	it("forwards host mcp on the tool and the Stop-hook IPC routes", async () => {

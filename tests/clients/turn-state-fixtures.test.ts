@@ -142,4 +142,41 @@ describe("#3613 turn-state durable record corpus", () => {
 			fs.rmSync(cwd, { recursive: true, force: true });
 		}
 	});
+
+	// RECURRENCE GUARDED: #5987. The reader now prefers a session's own
+	// partition and gives a writer beside a live foreign owner one of its own;
+	// every released shape must still resolve each owner to its own worklist.
+	it.each([
+		["v1-owner.json", "owner-session", undefined, ["owned.ts"]],
+		["v2.json", "secondary-a", "secondary-a", ["secondary.ts"]],
+		["v3-foreign-partition.json", "pi-beside", "pi-beside", ["mine.ts"]],
+	] as const)(
+		"resolves the owner's own worklist in %s",
+		(name, owner, partition, files) => {
+			const parsed = JSON.parse(
+				fs.readFileSync(path.join(fixtures, name), "utf8"),
+			);
+			const cwd = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-turn-state-fixture-5987-"),
+			);
+			try {
+				const dataDir = path.join(cwd, ".pi-lens");
+				fs.mkdirSync(dataDir, { recursive: true });
+				fs.writeFileSync(
+					path.join(dataDir, "turn-state.json"),
+					JSON.stringify(parsed),
+				);
+				const cache = new CacheManager(false);
+				const id = cache.ownTurnStatePartition(cwd, { kind: "pi", id: owner });
+				expect(id).toBe(partition);
+				expect(Object.keys(cache.readTurnState(cwd, id).files)).toEqual(files);
+				// The envelope a pre-partition reader projects is unchanged.
+				expect(Object.keys(cache.readTurnState(cwd).files)).toEqual(
+					Object.keys(parsed.files),
+				);
+			} finally {
+				fs.rmSync(cwd, { recursive: true, force: true });
+			}
+		},
+	);
 });
