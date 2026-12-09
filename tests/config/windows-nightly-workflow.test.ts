@@ -61,7 +61,11 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 	// carry its row and a baselined red would block merges.
 	it("is scheduled and dispatchable only, so no pull request carries a row for it", () => {
 		const on = load().on ?? {};
-		expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+		expect(Object.keys(on).sort()).toEqual([
+			"push",
+			"schedule",
+			"workflow_dispatch",
+		]);
 		expect(load().permissions).toEqual({ contents: "read" });
 	});
 

@@ -28,6 +28,10 @@ on:
   schedule:
     - cron: '45 1 * * *' # 01:45 UTC, ahead of the 04:00-06:30 daily band
   workflow_dispatch:
+  # PROBE-5981 (reverted before merge): a new workflow file cannot be dispatched
+  # from a branch until it is on the default branch, so run it on push.
+  push:
+    branches: [ci/5981-windows-nightly]
 
 permissions:
   contents: read
