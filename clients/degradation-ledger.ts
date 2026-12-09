@@ -1823,6 +1823,17 @@ export type DegradationKind =
 	 */
 	| "project-delta-generatedat-unparseable"
 	/**
+	 * `project-json-unreadable-encoding`: #5980: a JSON file the user owns
+	 * (`tsconfig.json`, `package.json`, `.pi-lens.json`, ...) is UTF-16, which
+	 * Windows PowerShell 5.1 writes for a `>` redirect. pi-lens reads UTF-8
+	 * only, so the file was not read: its aliases, scripts or settings do not
+	 * apply, and a UTF-8 reader would call the NUL-interleaved bytes "invalid
+	 * JSON" or, behind a bare catch, an absent file. Recorded once per file per
+	 * session by `clients/json-cache-read.ts`'s decode step; subject is the file
+	 * path, `metadata.encoding` the byte order.
+	 */
+	| "project-json-unreadable-encoding"
+	/**
 	 * `project-snapshot-lock-unavailable`: #3509: the project snapshot's cache-dir lock stayed held past its bounded
 	 * wait (or its directory failed), so an admission meta write was skipped or
 	 * a body promotion was dropped as a failed persist. Subject is the gz body

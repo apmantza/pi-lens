@@ -58,6 +58,7 @@
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readProjectJson } from "./json-cache-read.js";
 import {
 	collectTrackedFiles,
 	collectUntrackedIgnoredIds,
@@ -277,19 +278,16 @@ export function hasGitleaksSignal(cwd: string): boolean {
 	// Check package.json devDependencies / dependencies for any `gitleaks*`
 	// reference. Catches `gitleaks`, `lint-staged-gitleaks`, etc.
 	const pkgJsonPath = path.join(cwd, "package.json");
-	try {
-		if (fs.existsSync(pkgJsonPath)) {
-			const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8")) as {
-				dependencies?: Record<string, unknown>;
-				devDependencies?: Record<string, unknown>;
-			};
-			const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-			for (const name of Object.keys(deps)) {
-				if (name.toLowerCase().includes("gitleaks")) return true;
-			}
+	// A missing or malformed package.json is no signal.
+	const pkg = readProjectJson<{
+		dependencies?: Record<string, unknown>;
+		devDependencies?: Record<string, unknown>;
+	} | null>(pkgJsonPath);
+	if (pkg.kind === "ok") {
+		const deps = { ...pkg.value?.dependencies, ...pkg.value?.devDependencies };
+		for (const name of Object.keys(deps)) {
+			if (name.toLowerCase().includes("gitleaks")) return true;
 		}
-	} catch {
-		// malformed package.json — don't treat as signal
 	}
 	// husky / git hooks referencing gitleaks
 	const hookCandidates = [
