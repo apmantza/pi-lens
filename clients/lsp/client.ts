@@ -981,6 +981,14 @@ export const CLIENT_CAPABILITIES = {
 			relatedInformation: true,
 			versionSupport: true,
 		},
+		// #6014: pi-lens pulls (`textDocument/diagnostic`), so it says so. The
+		// vscode json, css and html servers and svelte-language-server
+		// advertise `diagnosticProvider` but answer every pull with -32601
+		// unless the client declares this, and pyright registers its pull only
+		// under `dynamicRegistration` (`client/registerCapability` is handled
+		// below). Measured on the real servers: a pull answers in 1 to 10 ms,
+		// against a push 250 to 550 ms after the change.
+		diagnostic: { dynamicRegistration: true },
 	},
 } as const;
 const NAV_REQUEST_TIMEOUT_MS = positiveIntEnv(
@@ -4864,12 +4872,51 @@ function recordPullFailure(
 		typeof candidate.message === "string" ? candidate.message : "";
 	const unsupportedMessage =
 		/^(?:method not found|unknown method|unsupported method)(?::|$)/i;
-	if (
+	const refused =
 		candidate.code === -32601 ||
 		candidate.code === "-32601" ||
-		unsupportedMessage.test(message.trim())
-	)
+		unsupportedMessage.test(message.trim());
+	// #6014: every failed pull is counted, with one record per server and
+	// method per session. A refusal was dropped here without a trace, so four
+	// servers read as pull servers while refusing every pull.
+	emitBounded(
+		"lsp_pull_failed",
+		`${state.serverId}::${method}`,
+		{
+			type: "phase",
+			filePath: state.root,
+			durationMs: 0,
+			metadata: {
+				server: state.serverId,
+				method,
+				refused,
+				...((typeof candidate.code === "number" ||
+					typeof candidate.code === "string") && { code: candidate.code }),
+				message: message || String(error),
+			},
+		},
+		{
+			ledgerKind: "lsp-pull-failed",
+			reason: `${method} ${refused ? "refused" : "failed"}: ${message || String(error)}`,
+			risingEdgePer: "identity",
+		},
+	);
+	if (refused) {
+		// #6014: a server that refuses the document pull is a push server for
+		// this session, whatever it advertised: the wait stops re-pulling it and
+		// takes its publishes. `applyDynamicCapabilities` sets pull again while
+		// a dynamic pull registration stands.
+		if (method === "textDocument/diagnostic") {
+			state.workspaceDiagnosticsSupport = {
+				advertised: state.workspaceDiagnosticsSupport.advertised,
+				mode: "push-only",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "refused",
+			};
+			state.staticDiagnosticsMode = "push-only";
+		}
 		return;
+	}
 	state.pullFailureHistory.push({
 		timestamp: Date.now(),
 		method,
@@ -5502,8 +5549,11 @@ export async function clientWaitForDiagnostics(
 		// its own, within one retry interval). A death or a race cancel runs to
 		// the retry budget, which sends nothing to a dead client and is settled
 		// by the push wait's arm.
+		// #6014: a refused pull made the server push-only (`recordPullFailure`):
+		// no re-pull, the push wait below takes its publishes.
 		while (
 			outcome.status !== "found" &&
+			state.workspaceDiagnosticsSupport.mode === "pull" &&
 			Date.now() - startedAt < retryBudgetMs &&
 			!callerSignal?.aborted
 		) {
@@ -5561,10 +5611,16 @@ export async function clientWaitForDiagnostics(
 	// one quiet window.
 	const laterReceiptPending = (): boolean =>
 		state.pendingDiagnostics.has(normalizedPath);
+	// #6013: a publish that named the document version is the server's answer
+	// for the bytes it was sent, an empty one included. typos stores its
+	// versioned empty answer 1 ms after the send, before this wait arms, so
+	// requiring findings left every clean edit on its 1500 ms deadline. An
+	// unversioned empty publish proves no version, so it still waits.
 	const storedAnswerSettles = (): boolean =>
 		hasFreshDiagnostics() &&
 		!isVersionStale() &&
-		getMergedDiagnosticsForPath(state, normalizedPath).length > 0;
+		(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
+			state.diagnosticDocVersions?.has(normalizedPath) === true);
 
 	if (storedAnswerSettles() && !laterReceiptPending()) {
 		return "answered";

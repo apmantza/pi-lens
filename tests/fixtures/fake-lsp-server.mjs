@@ -1066,6 +1066,16 @@ function cancelPullAfterLoading() {
 const CONFIG_PULL_ID = "fake-config-pull";
 // #5970: the id of the workspace/workspaceFolders request FAKE_LSP_ASK_WORKSPACE_FOLDERS=1 sends.
 const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
+// #6014: the measured pull shapes that depend on the client's
+// `textDocument.diagnostic` capability. `FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY=1`
+// answers every pull with -32601 unless the client declared the capability
+// (vscode-json-languageservice 1.x, css, html and svelte-language-server:
+// "Unhandled method textDocument/diagnostic"). `FAKE_LSP_REGISTER_PULL_DYNAMICALLY=1`
+// registers `textDocument/diagnostic` after `initialized` only when the client
+// declared `dynamicRegistration` (pyright 1.1.414). Off by default.
+const REGISTER_PULL_ID = "fake-register-pull";
+let clientDeclaresPull = false;
+let clientRegistersPullDynamically = false;
 
 /**
  * #5970: every URI-valued field a message carries (a key named `uri` or ending
@@ -1229,6 +1239,12 @@ function handle(raw) {
 		const clientCapabilities = data.params?.capabilities;
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
+		clientDeclaresPull =
+			typeof clientCapabilities?.textDocument?.diagnostic === "object" &&
+			clientCapabilities.textDocument.diagnostic !== null;
+		clientRegistersPullDynamically =
+			clientCapabilities?.textDocument?.diagnostic?.dynamicRegistration ===
+			true;
 		const clientCodeAction = clientCapabilities?.textDocument?.codeAction;
 		const clientSupportsCodeActionResolve =
 			clientCodeAction?.dataSupport === true &&
@@ -1436,6 +1452,28 @@ function handle(raw) {
 	// Ignore notifications without id
 	if (data.method === "initialized") {
 		startLoading();
+		if (
+			process.env.FAKE_LSP_REGISTER_PULL_DYNAMICALLY === "1" &&
+			clientRegistersPullDynamically
+		) {
+			send({
+				jsonrpc: "2.0",
+				id: REGISTER_PULL_ID,
+				method: "client/registerCapability",
+				params: {
+					registrations: [
+						{
+							id: "fake-pull-registration",
+							method: "textDocument/diagnostic",
+							registerOptions: {
+								interFileDependencies: false,
+								workspaceDiagnostics: false,
+							},
+						},
+					],
+				},
+			});
+		}
 		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
 			send({
 				jsonrpc: "2.0",
@@ -1948,6 +1986,20 @@ function handle(raw) {
 	// Pull diagnostics
 	if (data.method === "textDocument/diagnostic") {
 		if (process.env.FAKE_LSP_IGNORE_PULL === "1") return;
+		if (
+			process.env.FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY === "1" &&
+			!clientDeclaresPull
+		) {
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: {
+					code: -32601,
+					message: "Unhandled method textDocument/diagnostic",
+				},
+			});
+			return;
+		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
 		if (process.env.FAKE_LSP_LOADING_IGNORE_PULL_AFTER === "1" && LOADING_MS > 0 && !isLoading()) return;

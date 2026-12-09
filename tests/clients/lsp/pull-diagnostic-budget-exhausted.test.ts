@@ -480,3 +480,79 @@ describe("#1771 a genuine pull timeout counts in the degradation ledger", () => 
 		expect(group?.count).toBe(1);
 	});
 });
+
+/**
+ * #6014: `recordPullFailure` returned without a trace on -32601, so the vscode
+ * json, css and html servers and svelte-language-server read as pull servers
+ * while refusing every pull, and each edit paid the re-pull budget before the
+ * push wait. Every failed pull is now counted (`lsp-pull-failed`) with one
+ * `lsp_pull_failed` record per server and method per session, and a refused
+ * document pull makes the server push-only for the session.
+ */
+describe("#6014 a failed pull is counted; a refused pull makes the server push-only", () => {
+	const pullRequests = (mock: ReturnType<typeof installSendRequest>) =>
+		mock.mock.calls.filter(([method]) => method === "textDocument/diagnostic");
+	const failedEvents = () =>
+		latencyEvents.filter((e) => e.phase === "lsp_pull_failed");
+	const failedCount = () =>
+		getDegradationSummary().find((g) => g.kind === "lsp-pull-failed")?.count ??
+		0;
+
+	// Recurrence: #6014, the four refusing servers on every edit.
+	it("a refused pull is not re-pulled, reads push-only, and leaves one record", async () => {
+		const state = pullState();
+		const sendRequest = installSendRequest(state, (method) =>
+			method === "textDocument/diagnostic"
+				? Promise.reject({
+						code: -32601,
+						message: "Unhandled method textDocument/diagnostic",
+					})
+				: Promise.resolve(undefined),
+		);
+
+		const outcome = await clientWaitForDiagnostics(state, TEST_FILE, 300, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("deadline-expired");
+		expect(pullRequests(sendRequest)).toHaveLength(1);
+		expect(state.workspaceDiagnosticsSupport).toMatchObject({
+			mode: "push-only",
+			diagnosticProviderKind: "refused",
+		});
+		expect(failedEvents()).toHaveLength(1);
+		expect(failedEvents()[0]?.metadata).toMatchObject({
+			server: "typescript",
+			method: "textDocument/diagnostic",
+			refused: true,
+			code: -32601,
+		});
+		expect(failedCount()).toBe(1);
+	});
+
+	// Recurrence: a failure that is not a refusal (an error reply) was kept
+	// only in the ten-entry history; it is counted every time, recorded once,
+	// and the server stays a pull server.
+	it("an error reply is counted per pull, recorded once, and keeps pull mode", async () => {
+		const state = pullState();
+		const sendRequest = installSendRequest(state, (method) =>
+			method === "textDocument/diagnostic"
+				? Promise.reject({ code: -32603, message: "internal error" })
+				: Promise.resolve(undefined),
+		);
+
+		await clientWaitForDiagnostics(state, TEST_FILE, 60, { pullOnly: true });
+		await clientWaitForDiagnostics(state, TEST_FILE, 60, { pullOnly: true });
+
+		const pulls = pullRequests(sendRequest).length;
+		expect(pulls).toBeGreaterThanOrEqual(2);
+		expect(failedCount()).toBe(pulls);
+		expect(failedEvents()).toHaveLength(1);
+		expect(failedEvents()[0]?.metadata).toMatchObject({
+			refused: false,
+			code: -32603,
+		});
+		expect(state.workspaceDiagnosticsSupport.mode).toBe("pull");
+		expect(state.pullFailureHistory).toHaveLength(pulls);
+	});
+});

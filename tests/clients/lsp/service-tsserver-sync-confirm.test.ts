@@ -289,14 +289,18 @@ async function inProcessClient(
 	onTestFinished(crash);
 	return {
 		client,
-		publish: (filePath: string, diagnostics: unknown[]): void => {
+		publish: (
+			filePath: string,
+			diagnostics: unknown[],
+			versioned = true,
+		): void => {
 			const uri = pathToFileURL(filePath).href;
 			send({
 				method: "textDocument/publishDiagnostics",
 				params: {
 					uri,
 					diagnostics,
-					...(versions.has(uri) && { version: versions.get(uri) }),
+					...(versioned && versions.has(uri) && { version: versions.get(uri) }),
 				},
 			});
 		},
@@ -2939,6 +2943,10 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 						if (dispatchTouch) setAmbientAbortSignal(AbortSignal.abort());
 					},
 					// Earlier touches read clean; the dispatch touch gets the finding.
+					// #6013: a versioned answer stored for the version a wait asks
+					// about settles it at arm, an empty one too, so the earlier clean
+					// answers go out unversioned: the debounced dispatch touch then
+					// still arms its wait, which is where the Escape would land.
 					after: () =>
 						wire.publish(
 							file,
@@ -2954,6 +2962,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 										},
 									]
 								: [],
+							dispatchTouch,
 						),
 				},
 				outcomes,

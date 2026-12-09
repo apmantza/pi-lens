@@ -25,7 +25,14 @@ Issue: #3484.
     content. `shouldSkipNotify` finds A's `markTouched` entry, so B
     sends nothing and waits with no baseline.
 - **`clientWaitForDiagnostics`** (`clients/lsp/client.ts`):
-  - the early return: fresh, not `isVersionStale`, and a non-empty cache;
+  - the early return: fresh, not `isVersionStale`, and a stored answer
+    (`storedAnswerSettles`): a non-empty cache, or since #6013 an empty one
+    whose publish named a version. The version clause is not discriminated
+    here: settling on any stored answer passes every passing config, because
+    a version-less server is safe only under the fence (`Fence*`), which
+    already holds its earlier publishes, and the unfenced one is the known
+    `UnfencedVersionless` residual. Its tests are in
+    `tests/clients/lsp/pending-receipt-wait-4782.test.ts`;
   - otherwise it registers a listener. `onDiagnostics` re-checks those
     conditions and (re)arms a quiet-window timer. In `DiagnosticsFreshness.tla`
     the timer resolves the wait without checking again. The code checks again

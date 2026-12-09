@@ -6095,6 +6095,12 @@ export class LSPService {
 									isAuxiliary(spawned[i].info)
 										? {
 												promise: p,
+												// #6013: when this aux's own wait ended, so the
+												// demotion measures it from the notify.
+												settledAt: p.then(
+													() => Date.now(),
+													() => Date.now(),
+												),
 												serverId: spawned[i].info.id,
 												client: spawned[i].client,
 												baseline: diagnosticBaselines.get(spawned[i].client),
@@ -6114,6 +6120,7 @@ export class LSPService {
 										x,
 									): x is {
 										promise: Promise<void | undefined>;
+										settledAt: Promise<number>;
 										serverId: string;
 										root: string;
 										client: (typeof spawned)[number]["client"];
@@ -6228,10 +6235,16 @@ export class LSPService {
 															: ("silent" as const);
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 										if (outcome !== "deferred") {
+											// #6013: the aux's own wait, from the notify. Measured
+											// from the primaries' settle, an aux that ran to its
+											// own deadline read short whenever the primary was
+											// slow, and was never demoted (#2810). A cut-off aux
+											// is measured to the cut.
 											this.noteAuxiliaryWait(
 												`${aux.serverId}:${normalizeMapKey(aux.root)}`,
 												budgetMs,
-												elapsedMs,
+												(raced ? await aux.settledAt : Date.now()) -
+													waitStartedAt,
 											);
 										}
 										return {

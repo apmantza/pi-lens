@@ -1385,6 +1385,14 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-late-answer"
 	/**
+	 * `lsp-pull-failed`: A `textDocument/diagnostic` or `workspace/diagnostic` pull failed: a
+	 * timeout, an error reply, an empty reply, or a refusal (-32601, method not
+	 * found) (#6014). A refused document pull also makes the server push-only
+	 * for the session. One `lsp_pull_failed` record per server and method per
+	 * session; the count is every failure.
+	 */
+	| "lsp-pull-failed"
+	/**
 	 * `lsp-pull-late-rejection`: The abandoned request behind an `lsp-pull-late-answer` timeout REJECTED
 	 * instead of answering (#1774) — e.g. a permanent server error such as
 	 * `RequestFailed` (-32803) surfacing after the caller gave up.

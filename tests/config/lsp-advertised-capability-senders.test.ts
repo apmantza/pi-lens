@@ -243,6 +243,16 @@ const DISPOSITIONS: Record<string, Disposition> = {
 		kind: "consumes",
 		method: "textDocument/publishDiagnostics",
 	},
+	// #6014: the pull the wait sends, and the registration pyright sends only
+	// to a client that declares `dynamicRegistration`.
+	"textDocument.diagnostic": {
+		kind: "sends",
+		method: "textDocument/diagnostic",
+	},
+	"textDocument.diagnostic.dynamicRegistration": {
+		kind: "consumes",
+		method: "client/registerCapability",
+	},
 	// #5487: the readiness notice rust-analyzer sends only to a client that asks.
 	experimental: { kind: "namespace" },
 	"experimental.serverStatusNotification": {
