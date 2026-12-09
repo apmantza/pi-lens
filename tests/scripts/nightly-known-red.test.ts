@@ -922,6 +922,8 @@ describe("timeouts and intermittent rows", () => {
 		["Error: Test timed out in 5000ms."],
 		["Error: waitForFile timed out after 5000ms: C:\\x"],
 		["Test timed out in 5000ms but the file was written"],
+		["TestTimeoutError: Test timed out in 5000ms but the file was written"],
+		["Error: caught TestTimeoutError: Test timed out in 5000ms."],
 	])("reports %s as a new failure, not a timeout", (message) => {
 		const verdict = compare(
 			[],
