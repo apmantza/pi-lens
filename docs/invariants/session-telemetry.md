@@ -11,6 +11,9 @@
 - Session state is owned by the stable session identity and activation owner.
   Detached callbacks resolve live emitters at delivery time and pair them with
   their own activation context. Never use a process-global latest session.
+  A `tool_result` can outlive its pi API: it takes its CLI flag values and
+  project root before awaiting. A failed dispatch records the crash, but only
+  a live writing scope may count a crash notice or reset the LSP fleet.
 - Process-global bridge dependencies and the quiet-window turn-summary holder
   bind only from a live primary `SessionScope`; `clients/process-bridge.ts`
   accepts only a strictly newer scope ticket, so a concurrent secondary or

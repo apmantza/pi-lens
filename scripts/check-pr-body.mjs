@@ -357,9 +357,8 @@ function blankCommentsAndStrings(source) {
 	let result = "";
 	const strings = [];
 	let stringStart = -1;
-	let stringPrefixEnd = 0;
+	const interpolations = [];
 	let previousToken = null;
-	const prefixEnds = [];
 	// ECMAScript's lexical grammar permits a RegularExpressionLiteral where an
 	// expression starts. Classify the preceding token by whether it can end an
 	// expression; this covers expression-start keywords and punctuators without
@@ -404,15 +403,14 @@ function blankCommentsAndStrings(source) {
 			}
 			continue;
 		}
+		if (state !== "code" && char === "\\" && next !== undefined) {
+			result += next === "\n" ? " \n" : "  ";
+			index += 1;
+			continue;
+		}
 		if (state === "regex" || state === "regex-class") {
 			result += char === "\n" ? "\n" : " ";
-			if (char === "\\") {
-				if (next === "\n") result += "\n";
-				else {
-					result += " ";
-					index += 1;
-				}
-			} else if (state === "regex" && char === "[") state = "regex-class";
+			if (state === "regex" && char === "[") state = "regex-class";
 			else if (state === "regex-class" && char === "]") state = "regex";
 			else if (state === "regex" && char === "/") {
 				state = "code";
@@ -422,21 +420,21 @@ function blankCommentsAndStrings(source) {
 		}
 		if (state !== "code") {
 			result += char === "\n" ? "\n" : " ";
-			if (char === "\\") {
-				if (next === "\n") result += "\n";
-				else {
-					result += " ";
-					index += 1;
-				}
+			if (state === "`" && char === "$" && next === "{") {
+				interpolations.push({ start: stringStart, depth: 1 });
+				result += " ";
+				index += 1;
+				state = "code";
+				previousToken = "{";
 			} else if (char === state) {
-				strings.push({
-					start: stringStart,
-					end: index + 1,
-					quote: state,
-					text: decoded(source.slice(stringStart + 1, index)),
-					prefix: "",
-				});
-				prefixEnds.push(stringPrefixEnd);
+				if (!interpolations.length)
+					strings.push({
+						start: stringStart,
+						end: index + 1,
+						quote: state,
+						text: decoded(source.slice(stringStart + 1, index)),
+						prefix: "",
+					});
 				state = "code";
 				previousToken = "value";
 			}
@@ -456,20 +454,27 @@ function blankCommentsAndStrings(source) {
 		} else if (char === "'" || char === '"' || char === "`") {
 			result += " ";
 			stringStart = index;
-			stringPrefixEnd = result.length;
 			state = char;
 			previousToken = "string";
 		} else {
-			result += char;
+			// Keep the whole template opaque, including strings and regexes in ${...}.
+			const frame = interpolations.at(-1);
+			result += frame && char !== "\n" ? " " : char;
+			if (frame && char === "{") frame.depth += 1;
+			if (frame && char === "}" && --frame.depth === 0) {
+				stringStart = interpolations.pop().start;
+				state = "`";
+				continue;
+			}
 			if (/[$\w]/.test(char)) {
 				let wordEnd = index + 1;
 				while (/[$\w]/.test(source[wordEnd] ?? "")) wordEnd += 1;
 				const word = source.slice(index, wordEnd);
-				result += word.slice(1);
+				result += frame ? " ".repeat(word.length - 1) : word.slice(1);
 				index = wordEnd - 1;
 				previousToken = word;
 			} else if (char === next && (char === "+" || char === "-")) {
-				result += next;
+				result += frame ? " " : next;
 				index += 1;
 				previousToken = char + next;
 			} else if (!/\s/.test(char)) previousToken = char;
@@ -478,8 +483,8 @@ function blankCommentsAndStrings(source) {
 	// The 256 blanked characters before each string's opening quote are read
 	// from the finished text: slicing `result` inside the loop flattened the
 	// whole concatenation per string, quadratic in the file (#4088).
-	strings.forEach((string, at) => {
-		const end = prefixEnds[at];
+	strings.forEach((string) => {
+		const end = string.start + 1;
 		string.prefix = result.slice(Math.max(0, end - 256), end).trimEnd();
 	});
 	return { text: result, strings };
@@ -1178,33 +1183,27 @@ export function testCorpus(options = {}) {
 		} catch {
 			continue;
 		}
-		const lexed = blankCommentsAndStrings(source);
-		for (const string of lexed.strings) {
-			const prefix = string.prefix;
-			const opening = prefix.lastIndexOf("(");
-			if (opening < 0) continue;
-			const beforeOpening = prefix.slice(0, opening).trimEnd();
-			const direct = /\b(?:it|test|describe)\s*$/.test(beforeOpening);
-			let depth = 0;
-			let matchingOpening = -1;
-			for (let index = beforeOpening.length - 1; index >= 0; index -= 1) {
-				if (beforeOpening[index] === ")") depth += 1;
-				else if (beforeOpening[index] === "(" && --depth === 0) {
-					matchingOpening = index;
-					break;
-				}
+		const { text, strings } = blankCommentsAndStrings(source);
+		const titleOpens = new Set();
+		for (const match of text.matchAll(/(?<![\w$.])(?:it|test|describe)\b/g)) {
+			const at = skipSpaces(text, match.index + match[0].length);
+			if (text[at] === "(") titleOpens.add(at);
+			else if (text[at] === ".") {
+				const call = callChainAt(text, match.index);
+				if (
+					call?.links.length === 1 &&
+					call.links[0] === "each" &&
+					(call.calls === 2 ||
+						source.slice(at, call.lastOpen).trimEnd().endsWith("`"))
+				)
+					titleOpens.add(call.lastOpen);
 			}
-			const each =
-				(matchingOpening >= 0 &&
-					/\b(?:it|test|describe)\s*\.each\s*$/.test(
-						beforeOpening.slice(0, matchingOpening).trimEnd(),
-					)) ||
-				/\b(?:it|test|describe)\s*\.each\s*(?:[\s\S]*\)|`[\s\S]*`)$/.test(
-					beforeOpening,
-				);
-			if (!direct && !each) continue;
-			const title = string.text;
-			if (title.trim()) titles.add(title.trim());
+		}
+		for (const string of strings) {
+			let at = string.start - 1;
+			while (at >= 0 && /\s/.test(text[at])) at -= 1;
+			if (titleOpens.has(at) && string.text.trim())
+				titles.add(string.text.trim());
 		}
 	}
 	const corpus = { paths, titles };

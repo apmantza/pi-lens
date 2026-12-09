@@ -153,7 +153,6 @@ import {
 import { getAllToolStatuses } from "./clients/installer/index.js";
 import {
 	loadPiLensGlobalConfig,
-	resolvePiLensFlag,
 	resolvePiLensFlagWithSource,
 } from "./clients/lens-config.js";
 import {
@@ -1268,20 +1267,30 @@ function activateExtension(hostPi: ExtensionAPI) {
 		type: "string",
 	});
 
+	const flagNames = LENS_FLAGS.map(({ name }) => name);
 	const globalConfig = loadPiLensGlobalConfig();
-	function getLensFlag(
+	function resolveFlag(
 		name: string,
+		cliValue: boolean | string | undefined,
+		projectRoot: string,
 		editedFilePath?: string,
-	): boolean | string | undefined {
-		const projectConfig = loadPiLensProjectConfig(runtime.projectRoot);
-		return resolvePiLensFlag(
+	) {
+		return resolvePiLensFlagWithSource(
+			name,
+			cliValue,
+			globalConfig,
+			loadPiLensProjectConfig(projectRoot),
+			editedFilePath,
+			projectRoot,
+		);
+	}
+	function getLensFlag(name: string, editedFilePath?: string) {
+		return resolveFlag(
 			name,
 			pi.getFlag(name),
-			globalConfig,
-			projectConfig,
-			editedFilePath,
 			runtime.projectRoot,
-		);
+			editedFilePath,
+		).value;
 	}
 
 	// #792: sibling of getLensFlag reporting WHICH config tier decided the
@@ -1292,14 +1301,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 		name: string,
 		editedFilePath?: string,
 	): ReturnType<typeof resolvePiLensFlagWithSource>["source"] {
-		const projectConfig = loadPiLensProjectConfig(runtime.projectRoot);
-		return resolvePiLensFlagWithSource(
+		return resolveFlag(
 			name,
 			pi.getFlag(name),
-			globalConfig,
-			projectConfig,
-			editedFilePath,
 			runtime.projectRoot,
+			editedFilePath,
 		).source;
 	}
 	const noToolFlag = (): string | undefined => {
@@ -3384,6 +3390,13 @@ function activateExtension(hostPi: ExtensionAPI) {
 		// clients on that path; the handler requests them lazily if mutation work
 		// actually reaches the pipeline.
 		try {
+			// Dispatch can outlive this pi API. Keep its CLI inputs, not the host getter.
+			const flagRoot = runtime.projectRoot;
+			const cliFlags = new Map(
+				flagNames.map((name) => [name, pi.getFlag(name)]),
+			);
+			const resultFlag = (name: string, filePath?: string) =>
+				resolveFlag(name, cliFlags.get(name), flagRoot, filePath);
 			const resident = editClass
 				? await bounded(loadBootstrapClients(), {
 						ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
@@ -3415,10 +3428,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 			const work = handleToolResult({
 				signal: ctx.signal,
 				event: event as any,
-				getFlag: (name: string, filePath?: string) =>
-					getLensFlag(name, filePath),
-				getFlagSource: (name: string, filePath?: string) =>
-					getLensFlagSource(name, filePath),
+				getFlag: (name, filePath) => resultFlag(name, filePath).value,
+				getFlagSource: (name, filePath) => resultFlag(name, filePath).source,
 				dbg,
 				runtime,
 				cacheManager,

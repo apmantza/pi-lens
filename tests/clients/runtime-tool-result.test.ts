@@ -3841,6 +3841,41 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 		);
 	});
 
+	it("a replaced dispatch records its crash without resetting the live fleet or counting a successor notice", async () => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		const entered = gatedPromise<void>();
+		const release = gatedPromise<void>();
+		vi.mocked(runPipeline).mockImplementationOnce(async () => {
+			entered.resolve();
+			await release.promise;
+			throw new Error("retired writer's analysis failed");
+		});
+		await acrossReplacement("late-crash", async (args) => {
+			const resetLSPService = vi.fn();
+			const handler = handleToolResult({
+				...toolResultDeps({
+					...args,
+					flags: ["lens-guard"],
+					clientsReady: true,
+				}),
+				resetLSPService,
+			});
+			await entered.promise;
+			args.runtime.resetForSession();
+			release.resolve();
+			await handler;
+			expect(logLatency).toHaveBeenCalledWith(
+				expect.objectContaining({
+					filePath: args.filePath,
+					result: "pipeline_crash",
+				}),
+			);
+			expect(resetLSPService).not.toHaveBeenCalled();
+			expect(args.runtime.getCrashEntries()).toEqual([]);
+			expect(args.runtime.gitGuardCacheUnknownFor()).toBeUndefined();
+		});
+	});
+
 	it("a session-1 pipeline error leaves session 2's git-guard cache alone", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const entered = gatedPromise<void>();

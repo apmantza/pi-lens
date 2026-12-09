@@ -1,3 +1,4 @@
+// lane: windows-vitest (#5182): npm install policy has diverged on Windows.
 // Pins the CI half of the lifecycle-script policy (#1185): the pinned-npm
 // `--strict-allow-scripts` installs, the `check:allow-scripts` step, and the
 // release-blocking `npm-strict` packed-tarball job in install-smoke.yml.
