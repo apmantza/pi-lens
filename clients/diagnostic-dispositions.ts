@@ -61,6 +61,7 @@ import {
 	parseJsonObjectStore,
 	readDurableStore,
 	recordDurableStoreFault,
+	type DurableStoreFault,
 } from "./durable-store.js";
 import { logDispositionEvent } from "./disposition-logger.js";
 import { publishDisposition } from "./disposition-publish.js";
@@ -359,6 +360,14 @@ interface StateCache {
 	ctimeMs: number;
 	size: number;
 	state: DispositionStateFile;
+	// The fault this entry's empty state stands for, or null. Kept so a hit
+	// re-records it: the ledger's once-key makes that a no-op within a session,
+	// and the first hit after a session reset re-arms the row (#5983).
+	fault: StoreFault | null;
+}
+interface StoreFault {
+	kind: DurableStoreFault;
+	cause: unknown;
 }
 let stateCache: StateCache | null = null;
 
@@ -444,15 +453,24 @@ function readState(cwd: string): DispositionStateFile {
 	try {
 		stat = dispositionStatSync(p);
 	} catch (err) {
-		if (stateCache && stateCache.path === p && stateCache.missing) {
-			return stateCache.state;
-		}
 		// ENOENT is the honest "no marks yet"; any other stat error (a parent
 		// directory this process cannot search) is an unreadable store (#5983).
-		if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-			recordDurableStoreFault(p, "unreadable", err, "read");
+		// The code is read before the cache so a missing entry cached from an
+		// ENOENT is not served for a later EACCES.
+		const faulted = (err as NodeJS.ErrnoException).code !== "ENOENT";
+		if (
+			stateCache &&
+			stateCache.path === p &&
+			stateCache.missing &&
+			(stateCache.fault !== null) === faulted
+		) {
+			return servedFromCache(stateCache);
 		}
 		const empty: DispositionStateFile = {};
+		const fault: StoreFault | null = faulted
+			? { kind: "unreadable", cause: err }
+			: null;
+		if (fault) recordDurableStoreFault(p, fault.kind, fault.cause, "read");
 		stateCache = {
 			path: p,
 			missing: true,
@@ -460,6 +478,7 @@ function readState(cwd: string): DispositionStateFile {
 			ctimeMs: -1,
 			size: -1,
 			state: empty,
+			fault,
 		};
 		return empty;
 	}
@@ -471,16 +490,19 @@ function readState(cwd: string): DispositionStateFile {
 		stateCache.ctimeMs === stat.ctimeMs &&
 		stateCache.size === stat.size
 	) {
-		return stateCache.state;
+		return servedFromCache(stateCache);
 	}
 	// A file this process cannot read as itself reads as the empty store and is
-	// recorded once (#5983): no mark in it is applied, so the findings it would
+	// recorded (#5983): no mark in it is applied, so the findings it would
 	// have hidden are shown, and the next commit refuses to overwrite it rather
 	// than publish one mark over a store that "was empty". Caching that empty
 	// state against this stat is not a trap: a rewrite changes mtime/size and a
 	// permission repair changes ctime, either of which invalidates it on the
 	// next readState call.
-	const state = readDurableStore(p, deserializeState);
+	let fault: StoreFault | null = null;
+	const state = readDurableStore(p, deserializeState, (err) => {
+		fault = { kind: err.fault, cause: err.cause };
+	});
 	stateCache = {
 		path: p,
 		missing: false,
@@ -488,8 +510,24 @@ function readState(cwd: string): DispositionStateFile {
 		ctimeMs: stat.ctimeMs,
 		size: stat.size,
 		state,
+		fault,
 	};
 	return state;
+}
+
+// A cache hit still answers for the store's fault: a session reset clears the
+// ledger but not this module-level cache, so without this a store that stays
+// broken records no row in the second session and later (#5983).
+function servedFromCache(entry: StateCache): DispositionStateFile {
+	if (entry.fault) {
+		recordDurableStoreFault(
+			entry.path,
+			entry.fault.kind,
+			entry.fault.cause,
+			"read",
+		);
+	}
+	return entry.state;
 }
 
 function deserializeState(contents: string | undefined): DispositionStateFile {
@@ -519,6 +557,7 @@ function refreshStateCache(p: string, state: DispositionStateFile): void {
 		ctimeMs: stat.ctimeMs,
 		size: stat.size,
 		state,
+		fault: null,
 	};
 }
 

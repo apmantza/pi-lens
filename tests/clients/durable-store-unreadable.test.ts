@@ -355,8 +355,11 @@ describe.each([dispositions, warnings])("$name store (#5983)", (adapter) => {
 			adapter.applied();
 			expect(ledgerRows().count).toBe(1);
 
+			// The production cache stays as it is: a session reset clears the ledger
+			// and nothing else, and the cached empty state must still answer for the
+			// broken file (the r1 cache served it silently from session two on).
 			resetDegradationLedger();
-			_resetStateCacheForTests();
+			expect(ledgerRows().count).toBe(0);
 			adapter.applied();
 			adapter.applied();
 			state.repair?.(p);
@@ -456,16 +459,18 @@ describe("the refusal's surface (#5983)", () => {
 		expect(fs.readFileSync(p, "utf8")).toBe("{ not json");
 	});
 
-	it("records a stat error that is not ENOENT", () => {
+	it("records a stat error that is not ENOENT, also after a cached ENOENT", () => {
+		// Recurrence: a cached ENOENT returned before the stat code was read, so a
+		// parent directory that turned unsearchable afterwards recorded nothing.
 		const eacces = Object.assign(new Error("denied"), { code: "EACCES" });
 		const enoent = Object.assign(new Error("none"), { code: "ENOENT" });
 		_setDispositionStatForTests((() => {
 			throw enoent;
 		}) as unknown as typeof fs.statSync);
 		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
 		expect(ledgerRows().count).toBe(0);
 
-		_resetStateCacheForTests();
 		_setDispositionStatForTests((() => {
 			throw eacces;
 		}) as unknown as typeof fs.statSync);
@@ -473,6 +478,19 @@ describe("the refusal's surface (#5983)", () => {
 		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
 		expect(ledgerRows().count).toBe(1);
 		expect(ledgerRows().reasons[0]).toContain("EACCES");
+
+		// A session reset re-arms the row while the stat error stays.
+		resetDegradationLedger();
+		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(ledgerRows().count).toBe(1);
+
+		// The directory becomes searchable and the store absent again: no new row.
+		resetDegradationLedger();
+		_setDispositionStatForTests((() => {
+			throw enoent;
+		}) as unknown as typeof fs.statSync);
+		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(ledgerRows().count).toBe(0);
 	});
 });
 

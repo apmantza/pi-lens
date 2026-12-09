@@ -144,17 +144,20 @@ function loadStoreSync<T>(
  * (`deserialize(undefined)`) when the file cannot be read as itself, with the
  * fault recorded once. Nothing is invented from a broken file, so no mark it
  * held applies and the findings it would have hidden are shown; the same
- * classification makes a commit refuse instead of publishing over it.
+ * classification makes a commit refuse instead of publishing over it. A caller
+ * that caches the empty value passes `onFault` to keep the fault with it.
  */
 export function readDurableStore<T>(
 	storePath: string,
 	deserialize: (contents: string | undefined) => T,
+	onFault?: (fault: DurableStoreUnreadableError) => void,
 ): T {
 	try {
 		return loadStoreSync(storePath, deserialize, "read");
 	} catch (err) {
 		// none: `loadStoreSync` recorded this fault before it threw.
 		if (err instanceof DurableStoreUnreadableError) {
+			onFault?.(err);
 			return deserialize(undefined);
 		}
 		throw err;
