@@ -18,6 +18,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolve as resolvePath } from "node:path";
+import { readProjectJson } from "./json-cache-read.js";
 import {
 	type AvailabilityLatch,
 	classifyFinderFailure,
@@ -128,18 +129,14 @@ export function detectNodePackageManager(
 function readPackageManagerField(
 	targetPath: string,
 ): NodePackageManager | undefined {
-	try {
-		const pkgPath = path.join(targetPath, "package.json");
-		if (!fs.existsSync(pkgPath)) return undefined;
-		const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as {
-			packageManager?: unknown;
-		};
-		if (typeof pkg.packageManager !== "string") return undefined;
-		const name = pkg.packageManager.split("@")[0].trim().toLowerCase();
-		return isNodePackageManager(name) ? name : undefined;
-	} catch {
-		return undefined;
-	}
+	const pkg = readProjectJson<{ packageManager?: unknown } | null>(
+		path.join(targetPath, "package.json"),
+	);
+	if (pkg.kind !== "ok") return undefined;
+	const field = pkg.value?.packageManager;
+	if (typeof field !== "string") return undefined;
+	const name = field.split("@")[0].trim().toLowerCase();
+	return isNodePackageManager(name) ? name : undefined;
 }
 
 // ============================================================================

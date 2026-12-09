@@ -10,6 +10,7 @@ import { bounded, withBudget } from "./deadline-utils.js";
 import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
 import type { DeadCodeResult } from "./dead-code-client.js";
 import { deadCodeIssueCount } from "./dead-code-client.js";
+import { readProjectJsonAsync } from "./json-cache-read.js";
 import { logDeadCodeScan } from "./dead-code-logger.js";
 import {
 	incrementDegradationCount,
@@ -1203,16 +1204,18 @@ async function probePrettierInstall(
 ): Promise<void> {
 	const pkgPath = path.join(analysisRoot, "package.json");
 	try {
-		const raw = await nodeFs.promises.readFile(pkgPath, "utf-8");
-		const pkg = JSON.parse(raw) as {
+		const read = await readProjectJsonAsync<{
 			dependencies?: Record<string, string>;
 			devDependencies?: Record<string, string>;
 			prettier?: unknown;
-		};
+		} | null>(pkgPath);
+		// No readable package.json at the cwd root: nothing declares prettier.
+		if (read.kind !== "ok") return;
+		const pkg = read.value;
 		const usesPrettier =
-			!!pkg.devDependencies?.prettier ||
-			!!pkg.dependencies?.prettier ||
-			pkg.prettier !== undefined;
+			!!pkg?.devDependencies?.prettier ||
+			!!pkg?.dependencies?.prettier ||
+			pkg?.prettier !== undefined;
 		if (usesPrettier) {
 			dbg("session_start: project uses prettier, ensuring install...");
 			ensureTool("prettier")

@@ -787,7 +787,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#probePrettierInstall:d21c1bff~ff3e8c00": {
+	"clients/runtime-session.ts#probePrettierInstall:003d823f~c330dabd": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2742,6 +2742,10 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// MCP `fresh` worker calls it, just before its own process.exit; no hook
 	// awaits it.
 	"clients/instance-registry.ts": 38,
+	// New (#5980): `index.ts` now imports the reader for its `.tsbuildinfo` read.
+	// The two awaits are `readProjectJsonAsync`'s and `readJsonCacheAsync`'s file
+	// reads; their only hook-path caller is the prettier-install probe below.
+	"clients/json-cache-read.ts": 2,
 	"clients/language-profile.ts": 3,
 	// 1 → 2 (#1634): `projectScan` now awaits the cheap project scan it used
 	// to return unawaited, to pass its rows through the finding policy before

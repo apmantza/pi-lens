@@ -165,6 +165,7 @@ import {
 	resolveLensToolEnabled,
 } from "./clients/tool-config.js";
 import { recordDegradationOnce } from "./clients/degradation-ledger.js";
+import { readProjectJson } from "./clients/json-cache-read.js";
 import { flushAllNdjsonWriters } from "./clients/ndjson-logger.js";
 import { wrapToolsForCompactLine } from "./clients/tool-render.js";
 import {
@@ -802,8 +803,9 @@ function cleanStaleTsBuildInfo(cwd: string): string[] {
 
 		for (const infoPath of candidates) {
 			try {
-				const data = JSON.parse(nodeFs.readFileSync(infoPath, "utf-8"));
-				const root: string[] = data.root ?? [];
+				const read = readProjectJson<{ root?: string[] } | null>(infoPath);
+				if (read.kind !== "ok") continue;
+				const root: string[] = read.value?.root ?? [];
 				const dir = path.dirname(infoPath);
 				const isStale = root.some(
 					(f) => !nodeFs.existsSync(path.resolve(dir, f)),

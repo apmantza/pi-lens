@@ -27,6 +27,7 @@ import {
 
 // Re-exported for the callers that ask this module for the venv probe (#4638).
 export { detectPythonVenv } from "../python-environment.js";
+import { readProjectJsonAsync } from "../json-cache-read.js";
 import { STAGE_TMP_PATTERN } from "../atomic-write-staging.js";
 import {
 	DOTNET_CSHARP_PROJECT_MARKERS,
@@ -2527,27 +2528,28 @@ async function typescriptVersionForTsc(
 ): Promise<{ version: string; major: number } | undefined> {
 	if (!path.isAbsolute(tscPath)) return undefined;
 	for (const dir of typescriptDirsForTsc(tscPath)) {
-		let manifest: string;
-		try {
-			manifest = await readFile(path.join(dir, "package.json"), "utf8");
-		} catch {
+		const read = await readProjectJsonAsync<unknown>(
+			path.join(dir, "package.json"),
+		);
+		// A manifest that cannot be read (absent, no access) moves on to the next
+		// candidate; one that is read and does not parse ends the search.
+		if (
+			read.kind === "missing" ||
+			(read.kind === "error" && read.sourceText === undefined)
+		) {
 			continue;
 		}
-		let version: string;
-		try {
-			const parsed: unknown = JSON.parse(manifest);
-			if (
-				typeof parsed !== "object" ||
-				parsed === null ||
-				!("version" in parsed) ||
-				typeof parsed.version !== "string"
-			) {
-				return undefined;
-			}
-			version = parsed.version;
-		} catch {
+		if (read.kind !== "ok") return undefined;
+		const parsed = read.value;
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			!("version" in parsed) ||
+			typeof parsed.version !== "string"
+		) {
 			return undefined;
 		}
+		const version = parsed.version;
 		const majorText = version.split(".", 1)[0] ?? "";
 		const major = /^\d+$/.test(majorText) ? Number(majorText) : Number.NaN;
 		if (!Number.isFinite(major)) return undefined;
@@ -2610,12 +2612,11 @@ async function findTsserverPath(
 				!(await fs.stat(real)).isFile()
 			)
 				return undefined;
-			const manifest = JSON.parse(
-				await fs.readFile(
-					path.join(path.dirname(real), "..", "package.json"),
-					"utf8",
-				),
+			const read = await readProjectJsonAsync<{ version?: unknown } | null>(
+				path.join(path.dirname(real), "..", "package.json"),
 			);
+			if (read.kind !== "ok") return undefined;
+			const manifest = read.value;
 			// The wrapper ignores an explicit path without a package version, then
 			// searches the workspace (#4299 F1). Never hand it such a path.
 			if (typeof manifest?.version !== "string" || !manifest.version)
@@ -2760,15 +2761,12 @@ async function findTypeScriptNativeAlias(
 	nodeModulesDir: string,
 ): Promise<{ command: string; version: string } | undefined> {
 	const aliasDir = path.join(nodeModulesDir, "@typescript", "native");
-	let manifest: unknown;
-	try {
-		manifest = JSON.parse(
-			await readFile(path.join(aliasDir, "package.json"), "utf8"),
-		);
-	} catch {
-		// none: an absent or unreadable alias is the common layout; classic answers.
-		return undefined;
-	}
+	const read = await readProjectJsonAsync<unknown>(
+		path.join(aliasDir, "package.json"),
+	);
+	// none: an absent or unreadable alias is the common layout; classic answers.
+	if (read.kind !== "ok") return undefined;
+	const manifest = read.value;
 	if (typeof manifest !== "object" || manifest === null) return undefined;
 	const { name, version, bin } = manifest as Record<string, unknown>;
 	if (name !== "typescript") return undefined;
@@ -2814,13 +2812,8 @@ async function findNativeTypeScriptLsp(
 		const typescriptDir = path.join(nodeModulesDir, "typescript");
 		const packageJsonPath = path.join(typescriptDir, "package.json");
 
-		let packageJsonText: string;
-		try {
-			packageJsonText = await readFile(packageJsonPath, "utf8");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-				return undefined;
-			}
+		const read = await readProjectJsonAsync<unknown>(packageJsonPath);
+		if (read.kind === "missing") {
 			// A `node_modules/typescript/` directory that exists but has no
 			// `package.json` is a malformed/partial install at THIS level, not an
 			// absent one — stop here (fall back to classic) rather than walking up
@@ -2834,22 +2827,17 @@ async function findNativeTypeScriptLsp(
 			}
 			continue;
 		}
-
-		let version: string;
-		try {
-			const parsed: unknown = JSON.parse(packageJsonText);
-			if (
-				typeof parsed !== "object" ||
-				parsed === null ||
-				!("version" in parsed) ||
-				typeof parsed.version !== "string"
-			) {
-				return undefined;
-			}
-			version = parsed.version;
-		} catch {
+		if (read.kind !== "ok") return undefined;
+		const parsed = read.value;
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			!("version" in parsed) ||
+			typeof parsed.version !== "string"
+		) {
 			return undefined;
 		}
+		const version = parsed.version;
 
 		// The nearest installed package shadows any ancestor TypeScript package,
 		// matching Node/package-manager resolution. Never skip a local TS <=6 or
@@ -2996,21 +2984,15 @@ interface EffectTsgoLsp {
 async function findEffectTsgoLsp(
 	nodeModulesDir: string,
 ): Promise<EffectTsgoLsp | undefined> {
-	let release: unknown;
-	try {
-		const manifest: unknown = JSON.parse(
-			await readFile(
-				path.join(nodeModulesDir, "@effect", "tsgo", "package.json"),
-				"utf8",
-			),
-		);
-		release =
-			typeof manifest === "object" && manifest !== null && "version" in manifest
-				? manifest.version
-				: undefined;
-	} catch {
-		return undefined;
-	}
+	const read = await readProjectJsonAsync<unknown>(
+		path.join(nodeModulesDir, "@effect", "tsgo", "package.json"),
+	);
+	if (read.kind !== "ok") return undefined;
+	const manifest = read.value;
+	const release =
+		typeof manifest === "object" && manifest !== null && "version" in manifest
+			? manifest.version
+			: undefined;
 	if (typeof release !== "string" || !release) return undefined;
 
 	const localBin = path.join(nodeModulesDir, ".bin", "effect-tsgo");

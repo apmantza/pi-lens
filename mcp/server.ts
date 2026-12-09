@@ -23,6 +23,7 @@ import { setProjectTrustState } from "../clients/project-trust.js";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
+import { readProjectJson } from "../clients/json-cache-read.js";
 import { fileURLToPath } from "node:url";
 import {
 	finalizeToolResult,
@@ -228,14 +229,9 @@ function findRepoRoot(start: string): string {
 	for (const dir of walkUpDirs(start, { maxDepth: 6 })) {
 		const pkgPath = path.join(dir, "package.json");
 		if (fs.existsSync(pkgPath)) {
-			try {
-				const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
-					name?: string;
-				};
-				if (pkg.name === "pi-lens") return dir;
-			} catch {
-				// keep walking up
-			}
+			// An unreadable manifest keeps the walk going up.
+			const pkg = readProjectJson<{ name?: string } | null>(pkgPath);
+			if (pkg.kind === "ok" && pkg.value?.name === "pi-lens") return dir;
 		}
 	}
 	return path.resolve(start, "..", "..");
