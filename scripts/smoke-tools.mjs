@@ -1342,8 +1342,14 @@ const LSP_FIXTURES = [
 		lang: "fsharp",
 		phases: {
 			appears: RUN,
-			fixToClean: RUN,
-			repeatWriteSilent: RUN,
+			fixToClean: {
+				exempt:
+					"intermittent: timed out on run 48305883202, confirmed clean in 422 ms on run 48269691860 #5961",
+			},
+			repeatWriteSilent: {
+				exempt:
+					"intermittent: timed out on run 48305883202, confirmed clean on runs 48269691860 and 48265220584 #5961",
+			},
 			createdModule: NOT_BUILT,
 			secondProject: {
 				exempt:
