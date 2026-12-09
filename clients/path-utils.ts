@@ -742,9 +742,8 @@ function isWindowsFileUri(url: URL): boolean {
  * keeps the host's own rules, so a Windows host decodes exactly as before.
  */
 export function decodeFileUri(uri: string): string | undefined {
-	if (!URL.canParse(uri)) return undefined;
-	const url = new URL(uri);
-	if (url.protocol !== "file:") return undefined;
+	const url = URL.parse(uri);
+	if (url === null || url.protocol !== "file:") return undefined;
 	try {
 		return isWindowsFileUri(url)
 			? fileURLToPath(url, { windows: true })
