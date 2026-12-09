@@ -894,52 +894,40 @@ describe("timeouts and intermittent rows", () => {
 	// assertion that quotes timeout text read as a timeout (seven test files
 	// here assert on that text). Every spelling vitest emits is admitted; a
 	// message that merely contains one is a new failure.
-	it.each([
-		["TestTimeoutError: Test timed out in 5000ms."],
-		["HookTimeoutError: Hook timed out in 10000ms."],
-		["TestTimeoutError: Test timed out in 5000ms while waiting for fetch."],
-	])("sorts %s with the timeouts", (message) => {
-		const verdict = compare(
+	const onlyFailure = (file: string, message: string) =>
+		compare(
 			[],
-			[
-				shard(
-					"1",
-					report(
-						fileResult("tests/clients/slow.test.ts", [fail("b", [], message)]),
-					),
-					1,
-				),
-			],
+			[shard("1", report(fileResult(file, [fail("b", [], message)])), 1)],
 		);
-		expect(verdict.timedOut).toHaveLength(1);
-		expect(verdict.newFailures).toEqual([]);
+
+	it("sorts the pinned vitest's test and hook timeout lines with the timeouts", () => {
+		for (const message of [
+			"TestTimeoutError: Test timed out in 5000ms.",
+			"HookTimeoutError: Hook timed out in 10000ms.",
+			"TestTimeoutError: Test timed out in 5000ms while waiting for fetch.",
+		]) {
+			const verdict = onlyFailure("tests/clients/slow.test.ts", message);
+			expect(verdict.timedOut, message).toHaveLength(1);
+			expect(verdict.newFailures, message).toEqual([]);
+		}
 	});
 
-	it.each([
-		["AssertionError: expected 'Test timed out in 5ms' to equal 'ok'"],
-		["AssertionError: Hook timed out in 5ms"],
-		// Not the pinned vitest's spelling: an unknown form is new, never excused.
-		["Error: Test timed out in 5000ms."],
-		["Error: waitForFile timed out after 5000ms: C:\\x"],
-		["Test timed out in 5000ms but the file was written"],
-		["TestTimeoutError: Test timed out in 5000ms but the file was written"],
-		["Error: caught TestTimeoutError: Test timed out in 5000ms."],
-		["TestTimeoutError: Test timed out in 5000ms. And then the file threw."],
-	])("reports %s as a new failure, not a timeout", (message) => {
-		const verdict = compare(
-			[],
-			[
-				shard(
-					"1",
-					report(
-						fileResult("tests/clients/quote.test.ts", [fail("b", [], message)]),
-					),
-					1,
-				),
-			],
-		);
-		expect(verdict.timedOut).toEqual([]);
-		expect(verdict.newFailures).toHaveLength(1);
+	it("reports a failure that quotes, wraps or bends the timeout line as new", () => {
+		for (const message of [
+			"AssertionError: expected 'Test timed out in 5ms' to equal 'ok'",
+			"AssertionError: Hook timed out in 5ms",
+			// Not the pinned vitest's spelling: an unknown form is new, never excused.
+			"Error: Test timed out in 5000ms.",
+			"Error: waitForFile timed out after 5000ms: C:\\x",
+			"Test timed out in 5000ms but the file was written",
+			"TestTimeoutError: Test timed out in 5000ms but the file was written",
+			"Error: caught TestTimeoutError: Test timed out in 5000ms.",
+			"TestTimeoutError: Test timed out in 5000ms. And then the file threw.",
+		]) {
+			const verdict = onlyFailure("tests/clients/quote.test.ts", message);
+			expect(verdict.timedOut, message).toEqual([]);
+			expect(verdict.newFailures, message).toHaveLength(1);
+		}
 	});
 
 	// Recurrence prevented: a baselined file whose only red this night was a
