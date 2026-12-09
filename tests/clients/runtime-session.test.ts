@@ -1228,12 +1228,19 @@ describe(
 			});
 
 			try {
-				await vi.waitFor(() => {
-					const asked = (ensureTool.mock.calls as unknown as string[][]).map(
-						(call) => call[0],
-					);
-					expect(asked).toContain("prettier");
-				});
+				// The probe is fire-and-forget behind an async read: wait on the real
+				// effect (the `prettier` request), not a timer.
+				await waitForCondition(
+					() =>
+						(ensureTool.mock.calls as unknown as string[][]).some(
+							(call) => call[0] === "prettier",
+						),
+					Boolean,
+					{
+						yieldControl: () =>
+							new Promise<void>((resolve) => setImmediate(resolve)),
+					},
+				);
 			} finally {
 				await env.cleanup();
 			}
