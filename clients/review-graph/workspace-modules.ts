@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readProjectJson } from "../json-cache-read.js";
 import {
 	hasCargoWorkspaceTable,
 	readCargoDependencyNames,
@@ -68,11 +69,8 @@ const SOURCE_EXTS = new Set([
 ]);
 
 function readJsonSafe(filePath: string): PackageJson | undefined {
-	try {
-		return JSON.parse(fs.readFileSync(filePath, "utf-8")) as PackageJson;
-	} catch {
-		return undefined;
-	}
+	const read = readProjectJson<PackageJson>(filePath);
+	return read.kind === "ok" ? read.value : undefined;
 }
 
 /**

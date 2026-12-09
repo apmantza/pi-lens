@@ -44,6 +44,7 @@
 import * as fs from "node:fs";
 import { isBuiltin } from "node:module";
 import * as path from "node:path";
+import { readProjectJson } from "../json-cache-read.js";
 import type { LSPDiagnostic } from "./client.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
@@ -186,9 +187,11 @@ function declaredPackageNames(startDir: string): Set<string> {
 		maxDepth: ENV_NODE_MODULES_WALK_MAX_LEVELS,
 	})) {
 		try {
-			const manifest = JSON.parse(
-				fs.readFileSync(path.join(dir, "package.json"), "utf8"),
-			) as Record<string, Record<string, unknown> | null | undefined>;
+			const read = readProjectJson<
+				Record<string, Record<string, unknown> | null | undefined>
+			>(path.join(dir, "package.json"));
+			if (read.kind !== "ok") continue;
+			const manifest = read.value;
 			for (const field of DECLARING_FIELDS) {
 				const declared = manifest[field];
 				// A field declares names only as an object; an array or a string
