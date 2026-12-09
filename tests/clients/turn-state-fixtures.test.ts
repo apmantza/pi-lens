@@ -1,10 +1,25 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
 
 const fixtures = path.join(process.cwd(), "tests", "fixtures", "turn-state");
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+/**
+ * The project data directory for a fixture project, pinned inside it: an
+ * ambient `PILENS_DATA_DIR` (a prove-diff scratch tree sets one) moved the
+ * reader away from a hand-built `<cwd>/.pi-lens` and redded every case.
+ */
+function fixtureDataDir(cwd: string): string {
+	vi.stubEnv("PILENS_DATA_DIR", path.join(cwd, "data"));
+	return getProjectDataDir(cwd);
+}
 
 describe("#3613 turn-state durable record corpus", () => {
 	it("reads the v1 record through the new CacheManager reader", () => {
@@ -15,7 +30,7 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-v1-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
@@ -57,13 +72,12 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
 				JSON.stringify(parsed),
 			);
-			// CacheManager resolves the legacy project-local directory when present.
 			const state = new CacheManager(false).readTurnState(cwd);
 			expect(state.sessions?.expired).toBeUndefined();
 			expect(state.sessions?.["secondary-a"]).toBeDefined();
@@ -92,7 +106,7 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
@@ -119,7 +133,7 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
@@ -160,7 +174,7 @@ describe("#3613 turn-state durable record corpus", () => {
 				path.join(os.tmpdir(), "pi-lens-turn-state-fixture-5987-"),
 			);
 			try {
-				const dataDir = path.join(cwd, ".pi-lens");
+				const dataDir = fixtureDataDir(cwd);
 				fs.mkdirSync(dataDir, { recursive: true });
 				fs.writeFileSync(
 					path.join(dataDir, "turn-state.json"),
