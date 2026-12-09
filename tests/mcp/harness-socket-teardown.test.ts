@@ -14,6 +14,12 @@
  * A longer cut also removes the workspace hash, so every workspace derives one
  * name. Recurrence prevented (#5488 review, F1): a server unlinked another
  * workspace's live socket at that name and answered its hook requests.
+ *
+ * Every server on ONE project derives the same name too. Recurrence prevented
+ * (#5986): a second server unlinked the first server's live socket and bound
+ * its own, so it answered the first session's PostToolUse and Stop hooks, and
+ * once it exited the first session got `turn-end skipped (no-listener)` for
+ * the rest of its life.
  */
 
 import * as fs from "node:fs";
@@ -24,6 +30,7 @@ import {
 	boundUnixSocketPath,
 	ipcPathForCwd,
 	requestWarmAnalyze,
+	requestWarmTurnEnd,
 } from "../../clients/mcp/ipc.js";
 import {
 	connectOutcome,
@@ -244,5 +251,137 @@ describe.skipIf(process.platform === "win32")(
 			},
 			60_000,
 		);
+	},
+);
+
+/** The server's stderr lines that name a warm request it served. */
+function servedLines(harness: McpHarness): string[] {
+	return harness
+		.stderrText()
+		.split("\n")
+		.filter((line) => /warm (analyze|turn-end):/.test(line));
+}
+
+async function healthText(harness: McpHarness, id: number): Promise<string> {
+	const response = await harness.request(id, "tools/call", {
+		name: "pilens_health",
+		arguments: {},
+	});
+	return (response.result as { content: { text: string }[] }).content[0].text;
+}
+
+// lane: Unit tests (POSIX). The name keeps the workspace hash under CI's
+// TMPDIR and under an orchestrator lane's (the `.sock` tail cut only).
+describe.skipIf(process.platform === "win32")(
+	"MCP workspace socket ownership across servers on one project (#5986)",
+	() => {
+		it("a second server leaves the first server's live socket, so the first keeps its hooks before and after the second exits", async () => {
+			const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+			const workspace = path.join(tmpDir, "ws");
+			fs.mkdirSync(workspace, { recursive: true });
+			const files = ["a.ts", "b.ts"].map((name) => {
+				const file = path.join(workspace, name);
+				fs.writeFileSync(file, "export const x = 1;\n");
+				return file;
+			});
+			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+			const harnesses: McpHarness[] = [];
+			try {
+				const first = new McpHarness({ cwd: workspace });
+				harnesses.push(first);
+				await initialize(first);
+				await first.waitForStderr(`warm side-channel listening at ${bound}\n`);
+				const ownerInode = fs.lstatSync(bound).ino;
+
+				const second = new McpHarness({ cwd: workspace });
+				harnesses.push(second);
+				await initialize(second);
+				await second.waitForStderr(
+					`warm side-channel not bound: ${bound} is held (listener probe: live)`,
+				);
+				expect(fs.lstatSync(bound).ino, "the live socket was replaced").toBe(
+					ownerInode,
+				);
+				// The refusal is one degradation record, readable from the server
+				// that made it.
+				expect(await healthText(second, 2)).toContain(
+					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: live`,
+				);
+
+				// The hooks' own client calls (`mcp/analyze-cli.ts`) reach the owner.
+				expect(await requestWarmAnalyze(workspace, files[0])).toBeDefined();
+				const turnEnd = await requestWarmTurnEnd(workspace);
+				expect(turnEnd.available).toBe(true);
+				expect(servedLines(first)).toEqual([
+					`[pi-lens-mcp] warm analyze: ${files[0]}`,
+					`[pi-lens-mcp] warm turn-end: ${workspace}`,
+				]);
+				expect(servedLines(second)).toEqual([]);
+
+				// A graceful end of the refused server runs its exit cleanup, which
+				// must not remove the owner's file.
+				await second.closeInput();
+				expect(fs.lstatSync(bound).ino).toBe(ownerInode);
+				expect(await requestWarmAnalyze(workspace, files[1])).toBeDefined();
+				expect((await requestWarmTurnEnd(workspace)).available).toBe(true);
+				expect(servedLines(first).slice(2)).toEqual([
+					`[pi-lens-mcp] warm analyze: ${files[1]}`,
+					`[pi-lens-mcp] warm turn-end: ${workspace}`,
+				]);
+			} finally {
+				for (const harness of harnesses.reverse()) harness.dispose();
+			}
+		}, 90_000);
+
+		it("a killed server's socket is reclaimed by the next start, and a socket the dial cannot judge is kept", async () => {
+			const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+			const workspace = path.join(tmpDir, "ws");
+			fs.mkdirSync(workspace, { recursive: true });
+			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+			const harnesses: McpHarness[] = [];
+			try {
+				const killed = new McpHarness({ cwd: workspace });
+				harnesses.push(killed);
+				await initialize(killed);
+				await killed.waitForStderr(`warm side-channel listening at ${bound}\n`);
+				// SIGKILL runs no exit handler: the file stays and nothing answers.
+				await killed.kill();
+				expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
+
+				const restarted = new McpHarness({ cwd: workspace });
+				harnesses.push(restarted);
+				await initialize(restarted);
+				await restarted.waitForStderr(
+					`warm side-channel listening at ${bound}\n`,
+				);
+				expect(await connectOutcome(bound)).toBe("connected");
+				await restarted.kill();
+
+				// A dial that fails with anything but a no-listener errno cannot
+				// prove the socket stale, so the start keeps it. A socket with no
+				// permission bits refuses the dial with EACCES (root ignores the
+				// bits, so the dial would land; skip the half there).
+				if (process.getuid?.() === 0) return;
+				const staleInode = fs.lstatSync(bound).ino;
+				fs.chmodSync(bound, 0o000);
+				const judged = new McpHarness({ cwd: workspace });
+				harnesses.push(judged);
+				await initialize(judged);
+				await judged.waitForStderr(
+					`warm side-channel not bound: ${bound} is held (listener probe: indeterminate)`,
+				);
+				expect(fs.lstatSync(bound).ino).toBe(staleInode);
+				expect(await healthText(judged, 2)).toContain(
+					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: indeterminate`,
+				);
+			} finally {
+				try {
+					fs.chmodSync(bound, 0o600);
+				} catch {
+					// Already gone.
+				}
+				for (const harness of harnesses.reverse()) harness.dispose();
+			}
+		}, 90_000);
 	},
 );

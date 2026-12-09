@@ -63,6 +63,7 @@ export {
 	createWarmIpcLineReader,
 	createWarmIpcRequestQueue,
 	ipcPathForCwd,
+	probeIpcSocketListener,
 	readTurnEndStatus,
 	unlinkStaleUnixSocket,
 	WARM_TURN_END_SCHEMA_VERSION,

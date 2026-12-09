@@ -60,6 +60,7 @@ import {
 	generatedSkipNotice,
 	ipcPathForCwd,
 	isEffectiveFileViewError,
+	probeIpcSocketListener,
 	lspStatus,
 	type McpAnalyzeResult,
 	moduleReport,
@@ -382,11 +383,6 @@ function startIpcServer(): void {
 		);
 		return;
 	}
-	// POSIX: a stale socket file blocks listen; remove it first. (Named pipes on
-	// Windows don't need this; the helper is a no-op there.) It names the bound
-	// file and removes only a socket, never an unrelated file the cut lands on.
-	unlinkStaleUnixSocket(IPC_PATH);
-
 	const requestQueue = createWarmIpcRequestQueue();
 	const ipc = net.createServer((socket) => {
 		socket.setEncoding("utf8");
@@ -511,15 +507,52 @@ function startIpcServer(): void {
 		socket.on("error", () => {});
 	});
 
+	// One handler for both attempts: a callback passed to a `listen` that fails
+	// stays registered, so the reclaim's success would log twice.
+	ipc.on("listening", () => {
+		console.error(`[pi-lens-mcp] warm side-channel listening at ${bound}`);
+	});
+	// #5986: every server on a project derives this one path, and the hooks
+	// dial it, so whoever holds it answers every session's hooks. Listen first;
+	// when the path is taken, reclaim it only if a connect proves nothing
+	// answers there (a killed server's file). A live owner, or a dial that
+	// cannot tell, keeps the path: unlinking a live socket handed the owner's
+	// hooks to this server, and the owner lost them for good once this one
+	// exited. Once per process: the second EADDRINUSE (a file that is not a
+	// socket) is reported below like any listener failure.
+	let takenPathProbed = false;
+	const reclaimStaleOrKeepOwner = async (): Promise<void> => {
+		const verdict = await probeIpcSocketListener(bound);
+		if (verdict !== "dead") {
+			recordDegradationOnce({
+				kind: "mcp-warm-socket-held",
+				subject: bound,
+				reason: `listener probe: ${verdict}`,
+			});
+			console.error(
+				`[pi-lens-mcp] warm side-channel not bound: ${bound} is held (listener probe: ${verdict}); this project's hooks reach the server that holds it`,
+			);
+			return;
+		}
+		// Removes only a socket at the bound name, never an unrelated file.
+		unlinkStaleUnixSocket(IPC_PATH);
+		ipc.listen(bound);
+	};
 	ipc.on("error", (err) => {
+		if (
+			(err as NodeJS.ErrnoException).code === "EADDRINUSE" &&
+			!takenPathProbed
+		) {
+			takenPathProbed = true;
+			void reclaimStaleOrKeepOwner();
+			return;
+		}
 		// Listener failure must not take down the MCP server — warm channel is an
 		// optimization; the hook falls back to cold analysis.
 		console.error(`[pi-lens-mcp] IPC listener unavailable: ${err}`);
 	});
 
-	ipc.listen(bound, () => {
-		console.error(`[pi-lens-mcp] warm side-channel listening at ${bound}`);
-	});
+	ipc.listen(bound);
 
 	const cleanup = () => {
 		try {
@@ -527,9 +560,10 @@ function startIpcServer(): void {
 		} catch {
 			// ignore
 		}
-		// No unlink here: `ipc.close()` removes the file it bound. An explicit
-		// unlink of the shared name would also delete a LIVE sibling's socket when
-		// this server never bound (its `listen` failed EADDRINUSE).
+		// No unlink here: `ipc.close()` of a listening server unlinks the path by
+		// name, which holds this server's own file (nobody replaces a live one).
+		// A server that never bound closes nothing, so it leaves the owner's
+		// socket in place.
 	};
 	process.on("exit", cleanup);
 }
