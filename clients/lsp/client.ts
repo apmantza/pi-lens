@@ -4004,7 +4004,13 @@ export function setupIncomingHandlers(
 						async (normalizedPath) => {
 							const uri = state.openDocumentUris?.get(normalizedPath);
 							const filePath = uri ? uriToPath(uri) : normalizedPath;
-							await clientRequestPullDiagnostics(state, filePath);
+							// The pool's own scope: an abort nobody holds (#5097).
+							await clientRequestPullDiagnostics(
+								state,
+								filePath,
+								undefined,
+								getAmbientAbortSignal(),
+							);
 						},
 					);
 				} catch (err) {
@@ -4255,12 +4261,16 @@ const PULL_RACE_BACKSTOP_MARGIN_MS = 25;
  *
  * The race runs inside the existing `raceToCompletion` primitive rather than a
  * second first-wins helper.
+ *
+ * #5940 (F8): `abortSignal` is the caller's own, with no ambient default. A
+ * wait that captured none would otherwise read the slot after a readiness
+ * wait or a retry sleep, and take another hook's Escape as its own.
  */
 async function clientRequestPullDiagnostics(
 	state: LSPClientState,
 	filePath: string,
 	budgetMs: number = PULL_REQUEST_TIMEOUT_MS,
-	abortSignal = getAmbientAbortSignal(),
+	abortSignal: AbortSignal | undefined,
 ): Promise<PullDiagnosticsOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
 	const sources = pullDiagnosticSources(state);
@@ -4999,6 +5009,7 @@ export async function clientRequestWorkspaceDiagnostics(
 						state,
 						filePath,
 						remainingMs,
+						abortSignal,
 					);
 					if (outcome.status === "found") {
 						out.push({
@@ -5261,6 +5272,10 @@ async function pullDiagnosticsWhenReady(
 			outcome.status === "unavailable" &&
 			isClientAlive(state);
 		if (settled && !retryAfterBeat) return outcome;
+		// #5940 (F7): a caller that left, or a race that cancelled, ends the
+		// loop before any retry. The pass after a sleep reaches this check too:
+		// its pull sent nothing on the aborted signal.
+		if (readinessSignal?.aborted) return PULL_UNSETTLED;
 		// A workspace that failed to load stays failed until the user fixes it:
 		// waiting out the budget for it would charge every touch the whole wait
 		// for nothing. The caller reports it at once (`readinessBlock`).

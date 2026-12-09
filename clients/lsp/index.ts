@@ -5819,34 +5819,35 @@ export class LSPService {
 					// version-baseline wait even when a sibling was debounced away.
 					const waitForDiagnostics = (
 						cancelOptions = waitCancelOptions,
+						timeoutMs = serverTimeout,
 					): ReturnType<typeof entry.client.waitForDiagnostics> =>
 						(!notifySkippedServerIds.has(entry.info.id) &&
 						Number.isFinite(baseline)
-							? entry.client.waitForDiagnostics(filePath, serverTimeout, {
+							? entry.client.waitForDiagnostics(filePath, timeoutMs, {
 									minVersion: baseline,
 									...(pullOnly && { pullOnly: true }),
 									...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
 									...cancelOptions,
 								})
 							: pullOnly
-								? entry.client.waitForDiagnostics(filePath, serverTimeout, {
+								? entry.client.waitForDiagnostics(filePath, timeoutMs, {
 										pullOnly: true,
 										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
 										...cancelOptions,
 									})
 								: isWarmupTouch
-									? entry.client.waitForDiagnostics(filePath, serverTimeout, {
+									? entry.client.waitForDiagnostics(filePath, timeoutMs, {
 											pullSettleSource: "pull-warmup",
 											...cancelOptions,
 										})
 									: cancelOptions
 										? entry.client.waitForDiagnostics(
 												filePath,
-												serverTimeout,
+												timeoutMs,
 												cancelOptions,
 											)
 										: // No signal: the historical two-argument call shape.
-											entry.client.waitForDiagnostics(filePath, serverTimeout)
+											entry.client.waitForDiagnostics(filePath, timeoutMs)
 						).then((outcome) => {
 							// #5895 r9: fail closed. Only an answer and a race loser's
 							// "cancelled" (another answer won) skip the mark; a void from a
@@ -5946,6 +5947,11 @@ export class LSPService {
 									)
 										return "unmeasured" as const;
 									if (answeredForThisTouch(entry)) return "answered" as const;
+									// #5940 (F10): a replacement process re-armed first contact
+									// while this probe ran. Its silence measured the process it
+									// replaced, so it latches nothing for the new one.
+									if (this.firstContactWaits.get(entry.info.id) !== probe)
+										return "unmeasured" as const;
 									this.latchDiagnosticsUnsupported(entry.info.id);
 									return "silent" as const;
 								})
@@ -5970,6 +5976,7 @@ export class LSPService {
 					shared.readers++;
 					const reader = shared;
 					const callerDone = new AbortController();
+					const readStartedAt = Date.now();
 					const reading = untilAborted(
 						reader.result,
 						combineAbortSignals(
@@ -5978,6 +5985,34 @@ export class LSPService {
 							callerDone.signal,
 						),
 						"unmeasured" as const,
+					).then((outcome) =>
+						// #5940 (F6): the probe answers whether the server publishes at
+						// all, never whether this file is clean. A sharer whose own file
+						// has no publication yet waits for it on its own wait, for the
+						// rest of its budget, and the per-file evidence decides.
+						outcome === "answered" && !answeredForThisTouch(entry)
+							? waitForDiagnostics(
+									{
+										...waitCancelOptions,
+										// Both inputs are present: a signal comes back.
+										cancelSignal: combineAbortSignals(
+											waitCancelSignal,
+											callerDone.signal,
+										) as AbortSignal,
+									},
+									Math.max(
+										0,
+										(serverTimeout ?? 0) - (Date.now() - readStartedAt),
+									),
+								).then(
+									() => outcome,
+									() => {
+										// none: read as errored, the touch names this server
+										// unanswered and stays inconclusive, with no timeout row.
+										return "errored" as const;
+									},
+								)
+							: outcome,
 					);
 					const callerWait =
 						hookDeadlineAt === undefined
@@ -5996,6 +6031,8 @@ export class LSPService {
 								}
 							} else if (outcome === "errored") {
 								firstContactErroredServerIds.add(entry.info.id);
+								// #5940 (F9): an error is no lapse: no timeout record.
+								unlapsedWaitServerIds.add(entry.info.id);
 							} else if (outcome === "unmeasured") {
 								firstContactUnmeasuredServerIds.add(entry.info.id);
 								// Every touch sharing the probe reads it as the touch that
@@ -6569,7 +6606,6 @@ export class LSPService {
 					// then are the timeout records below true.
 					const lapsed =
 						waitedMs + 20 >= timeoutMs ||
-						firstContactErroredServerIds.size > 0 ||
 						[...expiredWaitServerIds].some(
 							(serverId) => !unlapsedWaitServerIds.has(serverId),
 						);
