@@ -15,8 +15,8 @@
  * These cases drive the REAL `lsp_diagnostics` handler, the real LSPService
  * and the real registry over a real stdio JSON-RPC wire. The only fake is the
  * language-server binary (tests/fixtures/fake-lsp-server.mjs), launched as a
- * `rust-analyzer` shim on PATH through the production spawn, and the
- * latency-log sink, read to find the decline record.
+ * `rust-analyzer` shim on PATH through the production spawn. A decline is
+ * read from the degradation ledger row the gate writes.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -31,21 +31,18 @@ import {
 	vi,
 } from "vitest";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
-import { getSessionRootsForTelemetry } from "../../clients/lsp/session-roots.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
-
-const logLatency = vi.hoisted(() => vi.fn());
-vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../clients/latency-logger.js")>()),
-	logLatency,
-}));
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -107,15 +104,13 @@ async function runTool(cwd: string, file: string): Promise<string> {
 	return String(result.content[0]?.text);
 }
 
-type DeclineRecord = {
-	filePath: string;
-	metadata: { sessionRoots: string; nearestMarkerRoot: string };
-};
-
-function declineRecords(): DeclineRecord[] {
-	return logLatency.mock.calls
-		.map(([entry]) => entry as { phase?: string } & DeclineRecord)
-		.filter((entry) => entry.phase === "lsp_capability_skip");
+/** The reasons of the decline gate's ledger rows (`recordOutsideRootDecline`). */
+function declines(): string[] {
+	return (
+		getDegradationSummary()
+			.find((group) => group.kind === "lsp-capability-skip")
+			?.latestReasons.map((row) => row.reason) ?? []
+	);
 }
 
 describe("#5954 a session rooted through a link", () => {
@@ -133,7 +128,7 @@ describe("#5954 a session rooted through a link", () => {
 	});
 
 	beforeEach(() => {
-		logLatency.mockClear();
+		resetDegradationLedger();
 	});
 
 	afterAll(async () => {
@@ -155,10 +150,10 @@ describe("#5954 a session rooted through a link", () => {
 
 		expect(text).toContain("Primary LSP (rust): 1 diagnostic.");
 		expect(text).not.toContain("unconfirmed");
-		expect(declineRecords()).toEqual([]);
+		expect(declines()).toEqual([]);
 	});
 
-	it("still declines a file outside the session, and the record shows the roots the gate compared", async (ctx) => {
+	it("still declines a file in a project outside the session", async (ctx) => {
 		const session = cargoProject("real-session");
 		const sessionLink = link(session.dir, "link-session-2");
 		const foreign = cargoProject("foreign-project");
@@ -168,16 +163,8 @@ describe("#5954 a session rooted through a link", () => {
 		const text = await runTool(sessionLink, foreign.file);
 
 		expect(text).not.toContain("1 diagnostic");
-		const records = declineRecords();
-		expect(records).toHaveLength(1);
-		const [record] = records;
-		// The roots exactly as the registry holds them, not re-normalised for
-		// display; none of them holds the declined file.
-		expect(record.metadata.sessionRoots).toBe(
-			getSessionRootsForTelemetry().join(", "),
-		);
-		const key = normalizeMapKey(record.filePath);
-		for (const sessionRoot of record.metadata.sessionRoots.split(", "))
-			expect(key.startsWith(`${sessionRoot}/`)).toBe(false);
+		expect(declines()).toEqual([
+			`declined LSP root outside session cwd: ${normalizeMapKey(foreign.dir)} (count: 1)`,
+		]);
 	});
 });
