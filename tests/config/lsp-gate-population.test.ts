@@ -7,9 +7,10 @@
 // Nothing in the repo noticed, because opting in was a per-fixture flag with no
 // counterpart asserting the flag was considered.
 //
-// This file makes the decision explicit and mandatory: every fixture the gate
-// COULD drive carries either `lspGate: true` or an `lspGateExempt: "<reason>"`,
-// so a new fixture cannot silently join the handshake-only population.
+// The decision is explicit and mandatory: every fixture the gate COULD drive
+// carries a phase-grid `appears` cell, `run` or an exemption citing an open
+// issue (#5949, pinned by `tests/config/lsp-phase-grid-census.test.ts`), so a
+// new fixture cannot silently join the handshake-only population.
 //
 // It reads the fixture table as DATA (`import { LSP_FIXTURES }`) rather than
 // scanning `smoke-tools.mjs` as text, so no comment, string literal or
@@ -28,13 +29,13 @@ import {
 	lensFullPopulation,
 	lspGatePopulation,
 } from "../../scripts/smoke-tools.mjs";
+import { cellKind } from "../../scripts/lib/lsp-phase-grid.mjs";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../clients/lsp/wait-policy/strategies.js";
 
 type Fixture = (typeof LSP_FIXTURES)[number] & {
-	lspGate?: boolean;
+	phases?: Record<string, unknown>;
 	lspGateMarker?: string;
-	lspGateExempt?: string;
 	lensFull?: boolean;
 	bornAfterStartConfig?: unknown;
 	venvInstall?: unknown;
@@ -179,32 +180,19 @@ function answeredSamples(rows: { line: string }[]): number[] {
 }
 
 describe("LSP clean-gate population (#3217)", () => {
-	it("gives every gate-eligible fixture exactly one of lspGate / lspGateExempt", () => {
-		const { eligible } = lspGatePopulation() as { eligible: Fixture[] };
+	it("keeps a non-empty gate population", () => {
+		const { eligible, gated } = lspGatePopulation() as {
+			eligible: Fixture[];
+			gated: Fixture[];
+		};
 		// A floor, not a pin: if the fixture table or the eligibility filter ever
 		// yields (almost) nothing, every assertion below passes on an empty set
 		// and the guard reads clean while covering nothing. 45 eligible fixtures
 		// on 2026-09-24 (28 gated, 17 exempt); the floor is deliberately well under
-		// that so ordinary fixture churn never touches it.
+		// that so ordinary fixture churn never touches it. Whether each row has
+		// its `appears` cell is the phase-grid census's job (#5949).
 		assertNonEmptyScan("LSP gate-eligible fixtures", eligible.length, 30);
-		const undecided = eligible
-			.filter(
-				(fixture) =>
-					fixture.lspGate !== true && typeof fixture.lspGateExempt !== "string",
-			)
-			.map((fixture) => fixture.lang);
-		expect(
-			undecided,
-			"fixtures with neither lspGate nor lspGateExempt",
-		).toEqual([]);
-
-		const both = eligible
-			.filter(
-				(fixture) =>
-					fixture.lspGate === true && typeof fixture.lspGateExempt === "string",
-			)
-			.map((fixture) => fixture.lang);
-		expect(both, "fixtures claiming both opt-in and exemption").toEqual([]);
+		assertNonEmptyScan("LSP gated fixtures", gated.length, 20);
 	});
 
 	// #2780: the nightly `lens_diagnostics mode=full` row drives exactly one
@@ -215,7 +203,7 @@ describe("LSP clean-gate population (#3217)", () => {
 	it("pins the single lens_diagnostics mode=full fixture", () => {
 		const lensFull = lensFullPopulation() as Fixture[];
 		expect(lensFull.map((fixture) => fixture.lang)).toEqual(["typescript"]);
-		expect(lensFull[0].lspGate).toBe(true);
+		expect(cellKind(lensFull[0].phases?.appears)).toBe("run");
 	});
 
 	// #4521/#4532: the config-file and root-marker phases run inside the same
@@ -226,7 +214,7 @@ describe("LSP clean-gate population (#3217)", () => {
 			(fixture) => fixture.bornAfterStartConfig !== undefined,
 		);
 		expect(witnessed.map((fixture) => fixture.lang)).toEqual(["python"]);
-		expect(witnessed[0].lspGate).toBe(true);
+		expect(cellKind(witnessed[0].phases?.appears)).toBe("run");
 	});
 
 	// #4532 gap 3: the lockfile-less venv install phase runs inside the same gate
@@ -238,7 +226,7 @@ describe("LSP clean-gate population (#3217)", () => {
 			(fixture) => fixture.venvInstall !== undefined,
 		);
 		expect(witnessed.map((fixture) => fixture.lang)).toEqual(["python"]);
-		expect(witnessed[0].lspGate).toBe(true);
+		expect(cellKind(witnessed[0].phases?.appears)).toBe("run");
 	});
 
 	// #2780's own guard, carried over from the deleted
@@ -249,7 +237,7 @@ describe("LSP clean-gate population (#3217)", () => {
 		const wronglyGated = fixtures
 			.filter(
 				(fixture) =>
-					fixture.lspGate === true &&
+					fixture.phases !== undefined &&
 					(fixture.clean === true ||
 						(fixture.auxiliaryServerIds?.length ?? 0) > 0),
 			)
@@ -475,16 +463,6 @@ describe("LSP clean-gate population (#3217)", () => {
 		).toEqual([10955]);
 	});
 
-	it("requires every exemption to state a reason, not just carry the key", () => {
-		const { exempt } = lspGatePopulation() as { exempt: Fixture[] };
-		for (const fixture of exempt) {
-			expect(
-				(fixture.lspGateExempt ?? "").trim().length,
-				`${fixture.lang} exemption reason`,
-			).toBeGreaterThanOrEqual(20);
-		}
-	});
-
 	// #3311 lane B recurrence: a fixture-local dependency must be prepared in
 	// the copied scratch workspace before the server is touched. Pin the five
 	// intended lane-B consumers so a future row cannot silently regain a
@@ -499,9 +477,9 @@ describe("LSP clean-gate population (#3217)", () => {
 				`${lang} must use the shared setup hook`,
 			).toBeTruthy();
 			expect(
-				fixture.lspGate === true || typeof fixture.lspGateExempt === "string",
-				`${lang} must be gated or carry a measured exemption`,
-			).toBe(true);
+				cellKind((fixture as Fixture).phases?.appears),
+				`${lang} must be gated or carry an exemption citing an open issue`,
+			).not.toBeNull();
 			expect(
 				fixture.lspGateMarker,
 				`${lang} must retain a removable seed`,

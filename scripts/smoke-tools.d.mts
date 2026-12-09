@@ -59,23 +59,18 @@ export interface LspFixture {
 	clean?: boolean;
 	/** #5949: one cell per phase of the LSP phase grid. */
 	phases?: Record<string, unknown>;
-	/** Require a primary finding from the real lsp_diagnostics handler. */
-	lspGate?: boolean;
 	/** The source text the gated fixture must contain (its seeded error). */
 	lspGateMarker?: string;
-	/** Why this gate-eligible fixture cannot opt in (#3217). Mutually exclusive
-	 *  with `lspGate`; the reason is asserted, not just the key's presence. */
-	lspGateExempt?: string;
 	/** #3405: a server that publishes only after its project is active. A gated
 	 *  fixture whose cold call finds nothing is polled to this deadline. */
 	lspGateReadiness?: { deadlineMs: number; intervalMs: number };
 	expectDiagnosticCode?: string;
 	/** The one fixture the nightly `lens_diagnostics mode=full` row drives
-	 *  (#2780), mirroring `lspGate`. */
+	 *  (#2780). */
 	lensFull?: boolean;
-	/** #4320/#4346: the created-module witness the clean gate runs on this
-	 *  fixture once its server is up (`runCreatedModuleWitness`). */
-	createdModuleWitness?: CreatedModuleWitness;
+	/** #5949: the phase grid's per-row inputs: the clean text the fix phases
+	 *  write, and the created-module kit (#4320/#4346, `runCreatedModuleWitness`). */
+	kit?: { cleanText: string; createdModule?: CreatedModuleWitness };
 	/** #4521/#4532: the config-file and root-marker phases the clean gate runs
 	 *  on this fixture once its server is up (`runBornAfterStartConfigWitness`). */
 	bornAfterStartConfig?: BornAfterStartConfigWitness;

@@ -284,6 +284,28 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(passing.failures).toBe(1);
 	});
 
+	// Recurrence: the gate flags folded into the appears cell (#5949), so a
+	// row whose finding never appears is listed as knownRed with its issue.
+	// If the gate ignored that cell, the row would red the nightly every run
+	// or, once fixed, stay listed as known red with no prompt to flip it.
+	it("reads a knownRed appears cell as a known defect, and as stale once it answers", async () => {
+		const known = {
+			appears: {
+				knownRed: "the server never publishes the seeded finding #5955",
+			},
+		};
+		const failing = await runRow(["noFinding"], {
+			...typescript.phases,
+			...known,
+		});
+		expect(failing.text).toContain("(known: the server never publishes");
+		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(failing.failures).toBe(0);
+		const passing = await runRow([], { ...typescript.phases, ...known });
+		expect(passing.text).toContain("the knownRed cell is stale");
+		expect(passing.failures).toBe(1);
+	});
+
 	it("does not run an exempt cell", async () => {
 		const exempt = { exempt: "the server has no module system to test #5949" };
 		const { state, failures } = await runRow(["createdStale"], {

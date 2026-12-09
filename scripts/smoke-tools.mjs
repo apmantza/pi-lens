@@ -101,10 +101,12 @@ import { isMainModule } from "./lib/is-main-module.mjs";
 import {
 	cellKind,
 	gridCitedIssues,
+	gridPopulation,
 	gridProblems,
 	LSP_PHASES,
 	readIssueSnapshot,
 	RUN,
+	rowRuns,
 	writeIssueSnapshot,
 } from "./lib/lsp-phase-grid.mjs";
 
@@ -129,25 +131,23 @@ export function matchDiagnosticMessages(pattern, diags) {
 /**
  * Partition the LSP fixtures into the clean-gate population (#3217).
  *
- * `eligible` is every fixture the gate could ever drive: a `clean: true`
- * fixture has no defect to find and an `auxiliaryServerIds` fixture is proved
- * by its own `auxiliarySourceMatch` on the handshake layer, so neither belongs
- * to the gate. Every eligible fixture then carries EXACTLY ONE of
- * `lspGate: true` (it opts in) or `lspGateExempt: "<reason>"` (it states why
- * it cannot), which is what `tests/config/lsp-gate-population.test.ts` pins.
+ * `eligible` is the phase grid's population (`gridPopulation`, #5949): every
+ * fixture that is not a clean counterpart, an auxiliary scanner or an absence
+ * contract. A row is `gated` when its `appears` cell runs (`run` or
+ * `knownRed`) and `exempt` when that cell is an exemption; the phase-grid
+ * census (`tests/config/lsp-phase-grid-census.test.ts`) pins that every row
+ * has the cell and that an exemption cites an open issue.
  *
  * The gate runner, the nightly summary line and that governance test all read
  * this one function, so the printed `gated N / handshake-only M / unavailable
  * K` counts cannot drift from the fixture table they describe (#3217 F6).
  */
 export function lspGatePopulation(fixtures = LSP_FIXTURES) {
-	const eligible = fixtures.filter(
-		(f) => !f.clean && !f.auxiliaryServerIds?.length,
-	);
+	const eligible = gridPopulation(fixtures);
 	return {
 		eligible,
-		gated: eligible.filter((f) => f.lspGate === true),
-		exempt: eligible.filter((f) => typeof f.lspGateExempt === "string"),
+		gated: eligible.filter((f) => rowRuns(f)),
+		exempt: eligible.filter((f) => !rowRuns(f)),
 	};
 }
 
@@ -249,7 +249,7 @@ function hasDockerBuildx() {
  * `lens_diagnostics` is the tool agents call by default and its verdict
  * shaping mirrors `lsp_diagnostics`', so ONE cheap seeded fixture is enough to
  * catch a divergence between the two handlers. Opt-in via `lensFull: true`,
- * mirroring `lspGate`; `tests/config/lsp-gate-population.test.ts` pins that
+ * like a flag of its own; `tests/config/lsp-gate-population.test.ts` pins that
  * exactly one gate-eligible fixture opts in.
  */
 export function lensFullPopulation(fixtures = LSP_FIXTURES) {
@@ -705,7 +705,6 @@ const LSP_FIXTURES = [
 		tools: ["typescript-language-server"],
 		disableServers: ["deno"],
 		expectServerId: "typescript",
-		lspGate: true,
 		lspGateMarker: '"not a number"',
 		expectedMessage: "Type 'string' is not assignable to type 'number'.",
 		// The single fixture the nightly `lens_diagnostics mode=full` row drives
@@ -729,7 +728,6 @@ const LSP_FIXTURES = [
 			cleanText: "export const count: number = 1;\n",
 			createdModule: TS_CREATED_MODULE,
 		},
-		lspGate: true,
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/typescript-nested-root-markers",
 		file: "packages/app/bad.ts",
@@ -764,7 +762,6 @@ const LSP_FIXTURES = [
 			createdModule: PY_CREATED_MODULE,
 		},
 		serverId: "python",
-		lspGate: true,
 		lspGateMarker: 'gate_seed: int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/python",
 		file: "bad.py",
@@ -839,7 +836,6 @@ const LSP_FIXTURES = [
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
 		},
-		lspGate: true,
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/typescript7",
 		file: "bad.ts",
@@ -881,7 +877,6 @@ const LSP_FIXTURES = [
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
 		},
-		lspGate: true,
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/effect-tsgo",
 		file: "bad.ts",
@@ -905,7 +900,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "---\nservice:\n  name: demo\n",
 		},
-		lspGate: true,
 		lspGateMarker: "name: demo2",
 		dir: "tests/fixtures/tool-smoke/yaml",
 		file: "bad.yaml",
@@ -929,7 +923,6 @@ const LSP_FIXTURES = [
 		file: "bad.json",
 		serverHint: "vscode-json-language-server",
 		tools: ["vscode-json-language-server"],
-		lspGate: true,
 		lspGateMarker: '"nested": { "ok": true },',
 	},
 	{
@@ -945,7 +938,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: '#!/bin/bash\necho "hello"\n',
 		},
-		lspGate: true,
 		lspGateMarker: "echo $f",
 		dir: "tests/fixtures/tool-smoke/shell",
 		file: "bad.sh",
@@ -970,7 +962,6 @@ const LSP_FIXTURES = [
 		// plus the seeded C006 error the gate looks for. `tools: []` — shuck has
 		// no managed install (brew/cargo distribution, #3968 AC 5 non-goal); on
 		// a host without the binary the row discloses `unavailable` and skips.
-		lspGate: true,
 		lspGateMarker: "echo $undefined_var",
 		dir: "tests/fixtures/tool-smoke/shuck",
 		file: "bad.zsh",
@@ -994,7 +985,6 @@ const LSP_FIXTURES = [
 		file: "bad.css",
 		serverHint: "vscode-css-language-server",
 		tools: ["vscode-css-languageserver"],
-		lspGate: true,
 		lspGateMarker: "#zzz",
 	},
 	{
@@ -1011,7 +1001,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				'<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <title>tool-smoke</title>\n    <style>b { color: red; }</style>\n  </head>\n  <body></body>\n</html>\n',
 		},
-		lspGate: true,
 		lspGateMarker: "colr: red;",
 		dir: "tests/fixtures/tool-smoke/html",
 		file: "bad.html",
@@ -1032,7 +1021,6 @@ const LSP_FIXTURES = [
 			cleanText: 'FROM alpine:3.20\nCMD ["ls"]\n',
 		},
 		serverId: "docker",
-		lspGate: true,
 		lspGateMarker: "COPY only-one-argument",
 		dir: "tests/fixtures/tool-smoke/dockerfile",
 		file: "Dockerfile",
@@ -1056,7 +1044,6 @@ const LSP_FIXTURES = [
 			cleanText: 'FROM alpine:3.16.1\nCMD ["ls"]\n',
 		},
 		serverId: "docker-official",
-		lspGate: true,
 		lspGateMarker: "CMD ls",
 		dir: "tests/fixtures/tool-smoke/dockerfile-official",
 		file: "Dockerfile",
@@ -1083,7 +1070,6 @@ const LSP_FIXTURES = [
 		file: "bad.toml",
 		serverHint: "taplo",
 		tools: ["taplo"],
-		lspGate: true,
 		lspGateMarker: "[package",
 	},
 	{
@@ -1103,7 +1089,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				'variable "name" {\n  type    = string\n  default = "demo"\n}\n\noutput "greeting" {\n  value = var.name\n}\n',
 		},
-		lspGate: true,
 		lspGateMarker: "var.does_not_exist_gate_seed",
 		dir: "tests/fixtures/tool-smoke/terraform",
 		file: "bad.tf",
@@ -1127,7 +1112,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "# Tool-smoke Fixture\n\nNo links here.\n",
 		},
-		lspGate: true,
 		lspGateMarker: "./does-not-exist.md",
 		gitInit: true,
 		dir: "tests/fixtures/tool-smoke/markdown",
@@ -1157,7 +1141,6 @@ const LSP_FIXTURES = [
 		file: "bad.cue",
 		serverHint: "CUE Language Server (cue lsp serve)",
 		tools: ["cue"],
-		lspGate: true,
 		lspGateMarker: "a: {",
 		expectMessageMatch: "expected '\\}'|found 'EOF'",
 	},
@@ -1175,7 +1158,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				'datasource db {\n  provider = "postgresql"\n}\n\nmodel User {\n  id   Int    @id\n  name String\n}\n',
 		},
-		lspGate: true,
 		lspGateMarker: "  id   Int @id\n  name\n}",
 		dir: "tests/fixtures/tool-smoke/prisma",
 		file: "schema.prisma",
@@ -1204,7 +1186,6 @@ const LSP_FIXTURES = [
 		// budget. The handler now holds an indexing server's empty first publish
 		// and php carries the measured budget for the index window, so the row is
 		// gated again.
-		lspGate: true,
 		// The undefined-variable read itself, spelled without the fixture's
 		// deliberate misspelling: `scripts/` is not excluded from the `typos`
 		// check the way `tests/fixtures/**` is, and a marker has to be a literal
@@ -1236,8 +1217,6 @@ const LSP_FIXTURES = [
 		// PATH-rung fix it shadowed the managed binary and never completed
 		// initialize. The server is pull-mode tier 1 once the real binary runs,
 		// but this lane does not carry the independent availability fix (#3396).
-		lspGateExempt:
-			"runner availability limit: the rustup PATH proxy for rust-analyzer does not complete initialize; lane C #3396 verifies the managed binary before this row can gate; see #3311",
 		dir: "tests/fixtures/tool-smoke/rust",
 		file: "src/main.rs",
 		serverHint: "rust-analyzer",
@@ -1267,8 +1246,6 @@ const LSP_FIXTURES = [
 		// the identical fixture and marker. PowerShell Editor Services bootstraps
 		// through pwsh and its PSScriptAnalyzer pass does not always land inside
 		// the gate's wait. A row that reds one night in two is worse than no row.
-		lspGateExempt:
-			"PowerShell Editor Services lands its PSScriptAnalyzer pass inside the gate's wait only intermittently (35831976090 green, 35833100670 red); see #3311",
 		dir: "tests/fixtures/tool-smoke/powershell",
 		file: "bad.ps1",
 		serverHint:
@@ -1299,7 +1276,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("hello")\n}\n',
 		},
-		lspGate: true,
 		lspGateMarker: 'var gateSeed int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/go",
 		file: "bad.go",
@@ -1320,7 +1296,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				"# frozen_string_literal: true\n\ndef greet\n  puts 'hello'\nend\n",
 		},
-		lspGate: true,
 		lspGateMarker: "x = 'unterminated",
 		dir: "tests/fixtures/tool-smoke/ruby",
 		file: "bad.rb",
@@ -1343,7 +1318,6 @@ const LSP_FIXTURES = [
 		},
 		serverId: "csharp",
 		setup: "dotnet restore",
-		lspGate: true,
 		lspGateMarker: 'int x = "not a number";',
 		dir: "tests/fixtures/tool-smoke/csharp",
 		file: "Program.cs",
@@ -1369,8 +1343,6 @@ const LSP_FIXTURES = [
 			cleanText: "module Program\nlet main = 0\n",
 		},
 		setup: "dotnet restore",
-		lspGateExempt:
-			"observed: 0 diagnostics collected within 8000ms after `dotnet restore` (app.fsproj restored in 212ms, runs 36058292424/36059988117), and the SAME zero at the 1500ms default (run 36054901266) — so the wait budget is not the binding constraint. This gate records COLLECTED diagnostics, not publishes, so it is not an authoritative empty publish; the publish-level evidence is separate and consistent: #3311's clean-signal probe recorded dirtyPubs=0 for fsautocomplete on run 35990178129, and mode=push-only has no pull fallback, i.e. the workspace load never completes. Not a proven server property. Next step: load the project the way an editor does (a `dotnet build`, or a workspace/peek after initialize) and re-measure with PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS; and #3405 run 39845687189 measured the same zero with Program.fs listed as a Compile item in app.fsproj and the lsp_diagnostics call polled for 150s (61 calls), so the missing Compile item was not the cause; see #3311",
 		lspGateMarker: 'let gateSeed : int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/fsharp",
 		file: "Program.fs",
@@ -1391,7 +1363,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				"public class Bad {\n    public static void main(String[] args) {\n        System.out.println(1);\n    }\n}\n",
 		},
-		lspGate: true,
 		lspGateMarker: 'int x = "not a number";',
 		dir: "tests/fixtures/tool-smoke/java",
 		file: "Bad.java",
@@ -1403,9 +1374,8 @@ const LSP_FIXTURES = [
 		// (`expectNoMessageMatch`): it proves the lombok javaagent makes the
 		// generated getter resolvable. Opting it into the clean gate would assert
 		// the opposite of what it exists to prove, and `java` above already gates
-		// jdtls. #3217 F7: two java fixtures, one gated row.
-		lspGateExempt:
-			"fixture asserts the ABSENCE of a diagnostic; jdtls is gated via the `java` fixture",
+		// jdtls. #3217 F7: two java fixtures, one gated row; the phase grid
+		// leaves an absence contract out of its population (#5949).
 		lang: "java-lombok",
 		dir: "tests/fixtures/tool-smoke/java-lombok",
 		file: "src/main/java/App.java",
@@ -1428,7 +1398,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: 'fun main() {\n    println("hello")\n}\n',
 		},
-		lspGate: true,
 		lspGateMarker: 'val gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/kotlin",
 		file: "Bad.kt",
@@ -1445,8 +1414,6 @@ const LSP_FIXTURES = [
 		// host trust — the shared field for that class is #4269, not a
 		// Lean-specific branch, so this row stays exempt with the same
 		// availability limit elixir/rust record (#3311).
-		lspGateExempt:
-			"availability limit: `lake serve` comes from a user-managed elan/Lake toolchain the nightly runner does not provision (no installer-registry entry; docs/dependencies.md PATH-only Lean row), so the gate cannot drive a primary finding; the fixture stays durable for a provisioned host; see #4119, #4269",
 		lspGateMarker: '"not a natural number"',
 		lang: "lean",
 		phases: {
@@ -1481,7 +1448,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: 'print("hi")\n',
 		},
-		lspGate: true,
 		lspGateMarker: 'let gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/swift",
 		file: "main.swift",
@@ -1501,7 +1467,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "void main() {\n  print(1);\n}\n",
 		},
-		lspGate: true,
 		lspGateMarker: "int x = 'not a number';",
 		dir: "tests/fixtures/tool-smoke/dart",
 		file: "bad.dart",
@@ -1521,7 +1486,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "local x = 1\nreturn x\n",
 		},
-		lspGate: true,
 		lspGateMarker: "undefined_global_for_gate()",
 		dir: "tests/fixtures/tool-smoke/lua",
 		file: "main.lua",
@@ -1542,7 +1506,6 @@ const LSP_FIXTURES = [
 		file: "main.lua",
 		serverHint: "fake custom lua server",
 		tools: [],
-		lspGate: true,
 		disableServers: ["lua"],
 		lspGateMarker: "diagnostic from pushed custom server",
 		customServer: {
@@ -1571,7 +1534,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "int main() { return 0; }\n",
 		},
-		lspGate: true,
 		lspGateMarker: 'int gate_seed = "not a number";',
 		dir: "tests/fixtures/tool-smoke/cpp",
 		file: "main.cpp",
@@ -1591,7 +1553,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "pub fn main() void {}\n",
 		},
-		lspGate: true,
 		lspGateMarker: "const x: u32 = 5;",
 		dir: "tests/fixtures/tool-smoke/zig",
 		file: "bad.zig",
@@ -1611,7 +1572,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
 		},
-		lspGate: true,
 		lspGateMarker: 'gateSeed = "not a number"',
 		dir: "tests/fixtures/tool-smoke/haskell",
 		file: "Main.hs",
@@ -1635,8 +1595,6 @@ const LSP_FIXTURES = [
 			cleanText: "defmodule Smoke do\n  def greet do\n    :ok\n  end\nend\n",
 		},
 		setup: "mix deps.get",
-		lspGateExempt:
-			"availability limit: elixir-ls has no installer registry entry and remained unavailable on nightly 36053702231; the mix project setup is ready for the installer follow-up; see #3311",
 		lspGateMarker: "undefined_function()",
 		serverId: "elixir",
 		// Same fixture as Expert's row: tool-smoke/elixir keeps bad.ex at the
@@ -1655,7 +1613,6 @@ const LSP_FIXTURES = [
 		// `elixirc_paths` (["lib"]), so the old fixture's root-level bad.ex was
 		// never compiled and Expert had nothing to publish for it.
 		setup: "mix deps.get",
-		lspGate: true,
 		// Expert compiles only once its Mix project is active, which boots a
 		// separate BEAM node: the cold call answers 0 and a later call answers
 		// the seeded error (#3405). The deadline is a measurement; see the PR
@@ -1695,7 +1652,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "pub fn main() -> Int {\n  1\n}\n",
 		},
-		lspGate: true,
 		lspGateMarker: '"not an int"',
 		dir: "tests/fixtures/tool-smoke/gleam",
 		file: "src/smoke.gleam",
@@ -1725,7 +1681,6 @@ const LSP_FIXTURES = [
 		file: "main.typ",
 		serverHint: "tinymist",
 		tools: ["tinymist"],
-		lspGate: true,
 		lspGateMarker: "#undefined_function",
 	},
 	{
@@ -1741,7 +1696,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "let () = ()\n",
 		},
-		lspGate: true,
 		lspGateMarker: 'let _gate_seed : int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/ocaml",
 		file: "main.ml",
@@ -1761,7 +1715,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "(ns main)\n\n(defn -main [& _args]\n  nil)\n",
 		},
-		lspGate: true,
 		lspGateMarker: "(defn broken [x",
 		dir: "tests/fixtures/tool-smoke/clojure",
 		file: "main.clj",
@@ -1784,7 +1737,6 @@ const LSP_FIXTURES = [
 		// Local and ubuntu probes could not establish a ready client. The
 		// documented alternate defects are unknown command, unreachable code,
 		// deprecated syntax, and missing block terminators.
-		lspGate: true,
 		lspGateMarker: "function; end; end;",
 		dir: "tests/fixtures/tool-smoke/fish",
 		file: "bad.fish",
@@ -1809,8 +1761,6 @@ const LSP_FIXTURES = [
 		// The local probe resolved cmake-language-server but could not establish
 		// a ready client. Its upstream README documents completion, hover, and
 		// formatting, but no diagnostics provider.
-		lspGateExempt:
-			"harness limit: cmake-language-server reported touched=undefined health=undefined and no client ready in 30000ms; upstream documents completion/hover/formatting but no diagnostics; see #3311",
 		dir: "tests/fixtures/tool-smoke/cmake",
 		file: "CMakeLists.txt",
 		serverHint: "cmake-language-server",
@@ -1829,7 +1779,6 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText: "{ outputs = _: { gateSeed = 1; }; }\n",
 		},
-		lspGate: true,
 		lspGateMarker: "undefinedVariableForGate",
 		dir: "tests/fixtures/tool-smoke/nix",
 		file: "flake.nix",
@@ -1854,8 +1803,6 @@ const LSP_FIXTURES = [
 				'<template><div /></template>\n<script setup lang="ts">\nconst count: number = 1;\n</script>\n',
 		},
 		setup: "npm i vue typescript --no-audit --no-fund",
-		lspGateExempt:
-			"observed: 0 diagnostics collected within 8000ms after `npm i vue typescript` plus the fixture tsconfig (runs 36058292424/36059988117), identical to the 1500ms default (run 36054901266) — so the wait budget is not the binding constraint. NO publish-level measurement exists for this row: this gate records collected diagnostics, not publishes, and vue's only publish figure came from the sink #3390 proved misattributes other servers' publishes. So this is neither an authoritative empty publish nor a proven server property. The tsdk is NOT the gap: `VueServer.spawn` passes `initialization.typescript.tsdk`, and `findTsserverPath` resolves `node_modules/typescript/lib/tsserver.js` from the workspace root's ancestors first (clients/lsp/server.ts), which is exactly what this setup's `npm i typescript` creates in the scratch workspace — so Volar gets the workspace's own TypeScript. The remaining unknown is publish-level: next step is a PILENS_PUB_DEBUG trace showing whether Volar loaded this tsconfig project and what, if anything, it publishes for the seeded script error — not a longer wait; see #3311",
 		lspGateMarker: 'const count: number = "not a number";',
 		dir: "tests/fixtures/tool-smoke/vue",
 		file: "App.vue",
@@ -1876,7 +1823,6 @@ const LSP_FIXTURES = [
 			cleanText:
 				'<script lang="ts">\n  const count: number = 1;\n</script>\n\n<div>{count}</div>\n',
 		},
-		lspGate: true,
 		lspGateMarker: 'let count: number = "not a number"',
 		dir: "tests/fixtures/tool-smoke/svelte",
 		file: "App.svelte",
@@ -1994,7 +1940,6 @@ const LSP_FIXTURES = [
 			createdModule: DENO_CREATED_MODULE,
 		},
 		serverId: "deno",
-		lspGate: true,
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/deno-alt",
 		file: "bad.ts",
@@ -2018,7 +1963,6 @@ const LSP_FIXTURES = [
 			cleanText: "def greet(name):\n    print(name)\n",
 		},
 		serverId: "python-jedi",
-		lspGate: true,
 		lspGateMarker: "def greet(name)",
 		dir: "tests/fixtures/tool-smoke/jedi-alt",
 		file: "bad.py",
@@ -3802,23 +3746,30 @@ async function runGridPhases(fx, appearsPassed, ctx) {
 		} catch (err) {
 			result = { ok: false, detail: `phase error: ${err?.message ?? err}` };
 		}
-		const state =
-			kind === "run"
-				? result.ok
-					? "pass"
-					: "fail"
-				: result.ok
-					? "fail"
-					: "known-defect";
-		const detail =
-			kind === "knownRed" && result.ok
-				? `now passes, so the knownRed cell is stale: flip it to run and close its issue (${cell.knownRed}): ${result.detail}`
-				: kind === "knownRed"
-					? `${result.detail} (known: ${cell.knownRed})`
-					: result.detail;
-		rows.push({ lang: fx.lang, runner, state, detail, diags: 0 });
+		rows.push({
+			lang: fx.lang,
+			runner,
+			...cellVerdict(cell, result.ok, result.detail),
+			diags: 0,
+		});
 	}
 	return rows;
+}
+
+/**
+ * A phase result read through its cell (#5949): a `run` cell passes or fails
+ * with the phase; a `knownRed` cell prints a failure as a known defect and
+ * reds a pass as stale, so a fixed issue's cell cannot stay red-with-issue.
+ */
+function cellVerdict(cell, ok, detail) {
+	if (cellKind(cell) !== "knownRed")
+		return { state: ok ? "pass" : "fail", detail };
+	return ok
+		? {
+				state: "fail",
+				detail: `now passes, so the knownRed cell is stale: flip it to run and close its issue (${cell.knownRed}): ${detail}`,
+			}
+		: { state: "known-defect", detail: `${detail} (known: ${cell.knownRed})` };
 }
 
 /** The grid's one-line count over the rows a run selected (#5949). */
@@ -4001,7 +3952,20 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 					detail: `${verdict.detail} (${ready.ok ? "answered" : "still unanswered"} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call)`,
 				};
 			}
-			rows.push({ lang: fx.lang, runner: fx.serverHint, ...verdict });
+			// An unavailable server stays a skip; a knownRed appears cell (#5949)
+			// reads the answered verdict as a known defect or a stale cell.
+			rows.push({
+				lang: fx.lang,
+				runner: fx.serverHint,
+				...verdict,
+				...(verdict.state === "skip"
+					? {}
+					: cellVerdict(
+							fx.phases?.appears,
+							verdict.state === "pass",
+							verdict.detail,
+						)),
+			});
 			if (verbose) console.error(`[${fx.lang}] ${verdict.detail}`);
 			// The witness phases below read the live primary client roots (#4532 gap
 			// 14: a row that passes also shows the subdirectory hosting its own
