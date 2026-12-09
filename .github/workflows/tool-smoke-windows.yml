@@ -87,6 +87,11 @@ jobs:
       - name: Build dist
         run: npm run build:dist
 
+      - name: PROBE-5944 (reverted) is shellcheck on the runner PATH
+        shell: bash
+        run: |
+          command -v shellcheck || echo "shellcheck: not on PATH"
+
       # The row list is read from the one place that owns it. Passed to the
       # layers through the environment, never interpolated into a `run:`.
       - name: Read the Windows row subset
