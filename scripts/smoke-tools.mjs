@@ -782,7 +782,6 @@ const LSP_FIXTURES = [
 			configFile: "pyrightconfig.json",
 			configText: JSON.stringify({ extraPaths: ["libs"] }),
 			ancestorMarker: "requirements.txt",
-			rootMarker: "setup.py",
 		},
 		// #4532 gap 3: `runVenvInstallWitness` (a `pip install` into a project
 		// `.venv` with no lockfile wrote nothing the look stamped, so pyright kept
@@ -3405,17 +3404,20 @@ export async function runCreatedModuleWitness(
  *    records the baseline the later one is compared with;
  *  - root marker: the workspace has a project marker of its own
  *    (`ancestorMarker`), so a subdirectory without one shares the workspace's
- *    client. The config sits in that subdirectory, which the server is not
- *    hosted at, so the importer cannot see the module; a marker file created in
- *    the subdirectory makes it a project root of its own, and a second client
- *    hosted there reads the config. This needs no look: the root is resolved at
- *    each call;
+ *    client, which cannot see the module in the subdirectory's `moduleDir`.
+ *    The born marker is the server's config, created in the subdirectory: a
+ *    checker's own config is a Python root marker (#5978), so it makes the
+ *    subdirectory a project root of its own, and a second client hosted there
+ *    reads the config at initialize. Before #5978 the config sat there from the
+ *    start and a generic marker was born; a config is now the root on its own,
+ *    so that layout had no root left to be born. This needs no look: the root
+ *    is resolved at each call;
  *  - root marker, no ancestor marker (#4532 gap 14): the same subdirectory and
- *    config, in a workspace with NO marker of its own, so the client is hosted
- *    at the workspace because a file directly in it was answered first. Before
- *    the fix the boundary verdict was cached for the registry's life, so the
- *    subdirectory kept sharing that client after its own marker appeared: no
- *    second client, and the importer stayed stale (real pyright 1.1.414,
+ *    born config, in a workspace with NO marker of its own, so the client is
+ *    hosted at the workspace because a file directly in it was answered first.
+ *    Before the fix the boundary verdict was cached for the registry's life, so
+ *    the subdirectory kept sharing that client after its own marker appeared:
+ *    no second client, and the importer stayed stale (real pyright 1.1.414,
  *    40 calls over 20.25 s). The row names the live client roots, so a pass
  *    also shows the second client being hosted.
  *
@@ -3442,17 +3444,15 @@ export async function runBornAfterStartConfigWitness(
 			witness.moduleText,
 		);
 	};
+	const bornConfig = (dir) =>
+		fs.writeFileSync(path.join(dir, witness.configFile), witness.configText);
 	const cases = [
 		{
 			label: "config file",
 			root: workspace,
 			seed: (dir, name) => seedModule(dir, name),
 			before: () => look(workspace),
-			birth: (dir) =>
-				fs.writeFileSync(
-					path.join(dir, witness.configFile),
-					witness.configText,
-				),
+			birth: bornConfig,
 			cleanup: (dir) => {
 				fs.rmSync(path.join(dir, witness.configFile), { force: true });
 				return look(workspace);
@@ -3464,19 +3464,15 @@ export async function runBornAfterStartConfigWitness(
 			root: path.join(workspace, `witness_root_${tag}`),
 			seed: (dir, name) => {
 				seedModule(dir, name);
-				fs.writeFileSync(
-					path.join(dir, witness.configFile),
-					witness.configText,
-				);
 				fs.writeFileSync(path.join(workspace, witness.ancestorMarker), "");
 			},
 			before: undefined,
-			birth: (dir) => fs.writeFileSync(path.join(dir, witness.rootMarker), ""),
+			birth: bornConfig,
 			cleanup: () =>
 				fs.rmSync(path.join(workspace, witness.ancestorMarker), {
 					force: true,
 				}),
-			what: witness.rootMarker,
+			what: `${witness.configFile} in a subdirectory`,
 		},
 		{
 			label: "root marker, no ancestor marker",
@@ -3489,17 +3485,11 @@ export async function runBornAfterStartConfigWitness(
 				file: path.join(workspace, `witness_host_${tag}${witness.ext}`),
 				text: "host_marker = 1\n",
 			},
-			seed: (dir, name) => {
-				seedModule(dir, name);
-				fs.writeFileSync(
-					path.join(dir, witness.configFile),
-					witness.configText,
-				);
-			},
+			seed: (dir, name) => seedModule(dir, name),
 			before: undefined,
-			birth: (dir) => fs.writeFileSync(path.join(dir, witness.rootMarker), ""),
+			birth: bornConfig,
 			cleanup: () => undefined,
-			what: `${witness.rootMarker} in a subdirectory of a workspace with no marker`,
+			what: `${witness.configFile} in a subdirectory of a workspace with no marker`,
 		},
 	];
 	const rows = [];

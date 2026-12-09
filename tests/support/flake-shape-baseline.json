@@ -62,6 +62,7 @@
     "clients/lsp/opengrep-offline-config-failure.test.ts": 3,
     "clients/lsp/partial-message-timer.test.ts": 1,
     "clients/lsp/powershell-bom-wire-5151.integration.test.ts": 2,
+    "clients/lsp/python-root-config-5978.integration.test.ts": 3,
     "clients/lsp/refresh-and-sync-kind.test.ts": 4,
     "clients/lsp/request-sender-5097.test.ts": 7,
     "clients/lsp/server-status-readiness-5487.test.ts": 2,
