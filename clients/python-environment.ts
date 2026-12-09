@@ -242,8 +242,9 @@ async function interpreterIn(
 		await access(pythonPath);
 		return { binDir, pythonPath };
 	} catch {
-		return undefined;
+		// The marker can outlive its environment. Continue to the next candidate.
 	}
+	return undefined;
 }
 
 /**
