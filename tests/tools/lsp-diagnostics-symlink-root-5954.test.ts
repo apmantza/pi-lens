@@ -39,6 +39,7 @@ import {
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
+import { escapeRegExp } from "../../clients/string-utils.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -163,8 +164,14 @@ describe("#5954 a session rooted through a link", () => {
 		const text = await runTool(sessionLink, foreign.file);
 
 		expect(text).not.toContain("1 diagnostic");
+		// One row for the foreign root; its count is how many of touchFile and
+		// getDiagnostics reached the gate, which depends on the wait.
 		expect(declines()).toEqual([
-			`declined LSP root outside session cwd: ${normalizeMapKey(foreign.dir)} (count: 1)`,
+			expect.stringMatching(
+				new RegExp(
+					`^declined LSP root outside session cwd: ${escapeRegExp(normalizeMapKey(foreign.dir))} \\(count: [12]\\)$`,
+				),
+			),
 		]);
 	});
 });
