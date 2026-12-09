@@ -925,7 +925,7 @@ jobs:
   # only Node, so the job skips `npm ci`.
   sonar-master-gate:
     name: SonarCloud master quality gate
-    if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/fix/5944-nightly-windows'
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
     # the 2026-12-08 scheduled run: job setup 6 s, checkout 9 s, setup-node
