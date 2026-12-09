@@ -280,11 +280,11 @@ export function runGridIssues(
 	mode: string,
 	options?: {
 		fixtures?: unknown[];
-		fetchState?: (issue: number) => string;
+		fetchState?: (issue: number) => string | Promise<string>;
 		snapshot?: { issues: Record<string, string> };
 		write?: (states: Map<number, "OPEN" | "CLOSED">) => void;
 	},
-): number;
+): Promise<number>;
 /** Run the nightly live cascade layer (#1712), optionally with test seams. */
 export function runLspCascade(options?: {
 	langs?: string[];

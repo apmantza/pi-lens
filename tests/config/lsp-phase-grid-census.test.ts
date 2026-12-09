@@ -151,10 +151,10 @@ describe("LSP phase grid census (#5949)", () => {
 		};
 		afterEach(() => vi.restoreAllMocks());
 
-		it("passes when live state matches the snapshot and the cell cites an open issue", () => {
+		it("passes when live state matches the snapshot and the cell cites an open issue", async () => {
 			quiet();
 			expect(
-				runGridIssues("check", {
+				await runGridIssues("check", {
 					fixtures,
 					fetchState: () => "OPEN",
 					snapshot: OPEN,
@@ -162,11 +162,11 @@ describe("LSP phase grid census (#5949)", () => {
 			).toBe(0);
 		});
 
-		it("reds an issue that closed after the snapshot", () => {
+		it("reds an issue that closed after the snapshot", async () => {
 			quiet();
 			// drift from the snapshot, and the cell now cites only a closed issue
 			expect(
-				runGridIssues("check", {
+				await runGridIssues("check", {
 					fixtures,
 					fetchState: () => "CLOSED",
 					snapshot: OPEN,
@@ -174,13 +174,13 @@ describe("LSP phase grid census (#5949)", () => {
 			).toBe(2);
 		});
 
-		it("reds a state it cannot read, and refresh then writes nothing", () => {
+		it("reds a state it cannot read, and refresh then writes nothing", async () => {
 			quiet();
 			const failing = () => {
 				throw new Error("gh: offline");
 			};
 			expect(
-				runGridIssues("check", {
+				await runGridIssues("check", {
 					fixtures,
 					fetchState: failing,
 					snapshot: OPEN,
@@ -188,7 +188,11 @@ describe("LSP phase grid census (#5949)", () => {
 			).toBeGreaterThan(0);
 			const write = vi.fn();
 			expect(
-				runGridIssues("refresh", { fixtures, fetchState: failing, write }),
+				await runGridIssues("refresh", {
+					fixtures,
+					fetchState: failing,
+					write,
+				}),
 			).toBe(1);
 			expect(write).not.toHaveBeenCalled();
 		});

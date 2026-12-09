@@ -3774,7 +3774,7 @@ const GRID_PHASE_RUNNERS = {
  * `appears` did not pass, no later phase can mean anything, so each is
  * reported as not reached.
  */
-export async function runGridPhases(fx, appearsPassed, ctx) {
+async function runGridPhases(fx, appearsPassed, ctx) {
 	const rows = [];
 	for (const phase of LSP_PHASES) {
 		if (phase === "appears") continue;
@@ -3818,7 +3818,7 @@ export async function runGridPhases(fx, appearsPassed, ctx) {
 }
 
 /** The grid's one-line count over the rows a run selected (#5949). */
-export function formatGridCensus(fixtures, rows) {
+function formatGridCensus(fixtures, rows) {
 	const cells = { run: 0, knownRed: 0, exempt: 0 };
 	for (const fx of fixtures) {
 		for (const phase of LSP_PHASES) {
@@ -5718,23 +5718,34 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 	return report(rows, "Autofix (policy-select → safe --fix)");
 }
 
-/** One issue's live state through `gh`, `"OPEN"` or `"CLOSED"`. */
-function ghIssueState(n) {
-	const repo = process.env.GITHUB_REPOSITORY;
-	return execFileSync(
-		"gh",
-		[
-			"issue",
-			"view",
-			String(n),
-			...(repo ? ["--repo", repo] : []),
-			"--json",
-			"state",
-			"--jq",
-			".state",
-		],
-		{ encoding: "utf8", timeout: 30_000 },
-	).trim();
+/**
+ * One issue's live state from the GitHub REST API, `"OPEN"` or `"CLOSED"` (a
+ * pull request reads closed once merged). The repository is
+ * `GITHUB_REPOSITORY` on a runner, else `package.json`'s; a token in
+ * `GITHUB_TOKEN` or `GH_TOKEN` is sent to api.github.com only. Throws on any
+ * answer it cannot read, which the caller turns into a red.
+ */
+async function githubIssueState(n) {
+	const slug =
+		process.env.GITHUB_REPOSITORY ??
+		/github\.com\/([^/]+\/[^/.]+)/.exec(
+			JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"))
+				.repository?.url ?? "",
+		)?.[1];
+	if (!slug) throw new Error("no repository slug");
+	const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+	const response = await fetch(
+		`https://api.github.com/repos/${slug}/issues/${n}`,
+		{
+			headers: {
+				accept: "application/vnd.github+json",
+				...(token ? { authorization: `Bearer ${token}` } : {}),
+			},
+			signal: AbortSignal.timeout(30_000),
+		},
+	);
+	if (!response.ok) throw new Error(`HTTP ${response.status}`);
+	return String((await response.json()).state).toUpperCase();
 }
 
 /**
@@ -5744,11 +5755,11 @@ function ghIssueState(n) {
  * state differs from the snapshot, cannot be read, or leaves a cell citing
  * only closed issues. A state it cannot read is a red, never a pass.
  */
-export function runGridIssues(
+export async function runGridIssues(
 	mode,
 	{
 		fixtures = LSP_FIXTURES,
-		fetchState = ghIssueState,
+		fetchState = githubIssueState,
 		snapshot = undefined,
 		write = writeIssueSnapshot,
 	} = {},
@@ -5762,13 +5773,11 @@ export function runGridIssues(
 	for (const n of gridCitedIssues(fixtures)) {
 		let state;
 		try {
-			state = fetchState(n);
+			state = await fetchState(n);
 		} catch (err) {
 			state = undefined;
 			problems.push(`#${n}: live state unreadable (${err?.message ?? err})`);
 		}
-		// A cited pull request reads as its issue would: merged work is not open.
-		if (state === "MERGED") state = "CLOSED";
 		if (state === "OPEN" || state === "CLOSED") live.set(n, state);
 		else if (state !== undefined)
 			problems.push(
@@ -5829,7 +5838,7 @@ async function main() {
 	} = parseArgs(process.argv.slice(2));
 
 	if (gridIssues) {
-		process.exit(runGridIssues(gridIssues) > 0 ? 1 : 0);
+		process.exit((await runGridIssues(gridIssues)) > 0 ? 1 : 0);
 	}
 
 	// Clean leftovers from prior runs (their file locks are released now).
