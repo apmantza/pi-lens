@@ -252,9 +252,202 @@ const SITE_ROWS: ReadonlyArray<[string, string, PathIdentityNeedle[]]> = [
 		"while (c !== root) {\n\tc = path.parse(c).dir;\n}",
 		["hand-rolled-upward-walk"],
 	],
+	// raw-file-uri (#5970): every form that reaches node:url's file URI
+	// functions or spells the scheme, outside the two admitted shapes.
+	[
+		"pathToFileURL call through the admitted import",
+		'import { pathToFileURL } from "node:url";\nconst u = pathToFileURL(p).href;',
+		["raw-file-uri"],
+	],
+	[
+		"fileURLToPath of a computed URL",
+		'import { fileURLToPath } from "node:url";\nfileURLToPath(new URL("./w.js", import.meta.url));',
+		["raw-file-uri"],
+	],
+	[
+		"fileURLToPath of a passed-in module URL",
+		"fileURLToPath(importMetaUrl);",
+		["raw-file-uri"],
+	],
+	["a namespace member call", "url.fileURLToPath(u);", ["raw-file-uri"]],
+	["a file:// string literal", 'const s = "file:///x";', ["raw-file-uri"]],
+	[
+		"a file:// template with a substitution",
+		"const s = `file://${p}`;",
+		["raw-file-uri"],
+	],
+	[
+		"an escaped file:// literal",
+		'const s = "fil\\u0065://";',
+		["raw-file-uri"],
+	],
+	["an as FileUri cast", "const u = p as FileUri;", ["raw-file-uri"]],
+	[
+		"an as unknown as FileUri cast",
+		"const u = p as unknown as FileUri;",
+		["raw-file-uri"],
+	],
+	["an angle FileUri assertion", "const u = <FileUri>p;", ["raw-file-uri"]],
+	[
+		"plant: aliased import, then a call through the alias",
+		'import { pathToFileURL as toUrl } from "node:url";\ntoUrl(p);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: the unaliased import from a module that is not node:url",
+		'import { pathToFileURL } from "./url-shim.js";',
+		["raw-file-uri"],
+	],
+	[
+		"plant: indirect call through require",
+		'const f = require("node:url").pathToFileURL;\nf(p);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: computed member with a string key",
+		'url["fileURLToPath"](u);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: Reflect.apply of the member",
+		"Reflect.apply(url.fileURLToPath, null, [u]);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: value reached through a destructured dynamic import",
+		'const { pathToFileURL: f } = await import("node:url");\nf(p);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: the scheme bound to a name, then concatenated",
+		'const scheme = "file://";\nconst u = scheme + p;',
+		["raw-file-uri"],
+	],
+	[
+		"plant: an uncalled reference passed as a mapper",
+		"paths.map(pathToFileURL);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: a re-export of the function",
+		'export { fileURLToPath } from "node:url";',
+		["raw-file-uri"],
+	],
+	[
+		"plant: the module location through a parenthesized argument",
+		"fileURLToPath((import.meta.url));",
+		["raw-file-uri"],
+	],
+	// #5970 review r1 F2: each cast the exact-text form let through.
+	[
+		"plant: a type alias of FileUri, then a cast to the alias",
+		"type F = FileUri;\nconst u = raw as F;",
+		["raw-file-uri"],
+	],
+	[
+		"plant: a namespace-qualified FileUri cast",
+		"const u = raw as pu.FileUri;",
+		["raw-file-uri"],
+	],
+	[
+		"plant: an import() type FileUri cast",
+		'const u = raw as import("../path-utils.js").FileUri;',
+		["raw-file-uri"],
+	],
+	[
+		"plant: FileUri nested in an object type cast",
+		"const r = rec as { file: FileUri };",
+		["raw-file-uri"],
+	],
+	[
+		"plant: FileUri as a generic call's type argument",
+		"const u = forge<FileUri>(raw);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: FileUri as a constructor's type argument",
+		"const b = new Box<FileUri>(raw);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: an interface carrying FileUri",
+		"interface Req {\n\tfile: FileUri;\n}",
+		["raw-file-uri"],
+	],
+	[
+		"plant: a cast to the brand symbol's shape",
+		"const u = raw as string & { [fileUriBrand]: true };",
+		["raw-file-uri"],
+	],
+	// #5970 review r1 F1: a URI decoded by hand instead of by decodeFileUri.
+	[
+		"plant: decodeURIComponent of a new URL pathname",
+		"const p = decodeURIComponent(new URL(u).pathname);",
+		["raw-file-uri"],
+	],
+	[
+		"plant: decodeURI of a parsed URL's bracket pathname",
+		'const p = decodeURI(parsed["pathname"]);',
+		["raw-file-uri"],
+	],
+	[
+		"plant: a member-called decoder of a pathname inside a wrapper",
+		"const p = globalThis.decodeURIComponent(toPosix(parsed.pathname));",
+		["raw-file-uri"],
+	],
 ];
 
 const CLEAN_ROWS: ReadonlyArray<[string, string]> = [
+	[
+		"the admitted module location",
+		'import { fileURLToPath } from "node:url";\nconst here = fileURLToPath(import.meta.url);',
+	],
+	["the admitted import alone", 'import { fileURLToPath } from "url";'],
+	["the seam's own builder", "const u = pathToUri(p);"],
+	["a FileUri type annotation", "let u: FileUri;"],
+	[
+		"FileUri as a parameter, a return type and a generic type's argument",
+		"function f(u: FileUri): Promise<FileUri> {\n\treturn g(u);\n}",
+	],
+	["a type-only import of FileUri", 'import type { FileUri } from "./p.js";'],
+	["a decode of a value that reads no pathname", "decodeURIComponent(name);"],
+	[
+		"known miss: a pathname decoded through a binding",
+		"const raw = u.pathname.slice(1);\nconst name = decodeURIComponent(raw);",
+	],
+	[
+		"known miss: an imported alias of FileUri, then a cast to the alias",
+		'import type { FileUri as F } from "../path-utils.js";\nconst u = raw as F;',
+	],
+	["known miss: a cast to never", "const u = raw as never;"],
+	[
+		"known miss: an inferred generic forge, the brand named in an annotation",
+		"declare function forge<T>(raw: string): T;\nconst u: FileUri = forge(raw);",
+	],
+	[
+		"known miss: a cast to the builder's return type",
+		"const u = raw as ReturnType<typeof pathToUri>;",
+	],
+	[
+		"known miss: a cast to typeof a FileUri value",
+		"const u = raw as typeof aFileUri;",
+	],
+	[
+		"known miss: an aliased decoder over a pathname",
+		"const d = decodeURIComponent;\nconst p = d(new URL(u).pathname);",
+	],
+	[
+		"known miss: unescape of a pathname",
+		"const p = unescape(new URL(u).pathname);",
+	],
+	[
+		"known miss: a destructured pathname decoded by name",
+		"const { pathname } = new URL(u);\nconst p = decodeURIComponent(pathname);",
+	],
+	["known miss: an undecoded pathname read", "const p = new URL(u).pathname;"],
+	["a comment naming the scheme", "// file:///x\nx();"],
+	["a review-graph node id is not a URI", "const id = `file:${normalized}`;"],
+	["a protocol check on a parsed URL", 'if (u.protocol !== "file:") return;'],
 	["the seam's own export", "realpathOrResolve(p);"],
 	[
 		"a comment naming the needle",
