@@ -10,6 +10,7 @@ import {
 	runLspGate,
 	runVenvInstallWitness,
 } from "../../scripts/smoke-tools.mjs";
+import * as widgetState from "../../clients/widget-state.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
@@ -360,8 +361,8 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 	const python = LSP_FIXTURES.find(
 		(fixture) =>
 			fixture.lang === "python" &&
-			(fixture as { createdModuleWitness?: unknown }).createdModuleWitness,
-	);
+			(fixture as { kit?: { createdModule?: unknown } }).kit?.createdModule,
+	)!;
 
 	// A short deadline keeps a red case fast; the phase's real one is 20 s.
 	const POLL = { deadlineMs: 400, intervalMs: 2 };
@@ -473,19 +474,23 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				getLSPService: () => makeLspServiceDouble(),
 				createdModulePoll: { deadlineMs: 30, intervalMs: 2 },
 				lookForOutOfBandChanges: vi.fn(async () => undefined),
+				widgetState,
 			},
 		});
 
 		expect(output.join("\n")).toContain("LSP created-module witness");
-		// Every witness row stays red: the scripted server reports every import
-		// missing. 6 = 2 created-module rows (`runCreatedModuleWitness`: pi
-		// write, outside pi-lens) + 3 born-after-start config rows
+		expect(output.join("\n")).toContain("pyright createdModule");
+		// Every row after `appears` stays red: the scripted server reports a
+		// finding for every file and every import missing. 9 = the 5 grid
+		// phases python runs (#5949: fixToClean, repeatWriteSilent,
+		// createdModule over both creation cases, secondProject,
+		// confirmedClean) + 3 born-after-start config rows
 		// (`runBornAfterStartConfigWitness`: config file, root marker, root
 		// marker with no ancestor marker, added by #4532's gap 14) + 1
 		// lockfile-less venv install row (`runVenvInstallWitness`, #4532 gap 3).
 		expect(output.join("\n")).toContain("born after start (config file)");
 		expect(output.join("\n")).toContain("venv install (no lockfile)");
-		expect(failures).toBe(6);
+		expect(failures).toBe(9);
 	});
 
 	// Recurrence: the one-call witness red-flaked locally (2 of 5 pyright runs

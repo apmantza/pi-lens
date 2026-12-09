@@ -211,7 +211,7 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { state, text } = await runRow(["recordKept"]);
 		expect(state("fixToClean")).toBe("✗");
 		expect(state("repeatWriteSilent")).toBe("✗");
-		expect(text).toContain("record 1 → 1 blocking row(s)");
+		expect(text).toContain("record 1 → 1 row(s)");
 	});
 
 	// #1561 shape: a confirmed clean the inline-blocker store never hears of.

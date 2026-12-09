@@ -624,6 +624,17 @@ const NOT_BUILT = {
 };
 
 /**
+ * Prisma reads every `.prisma` file under the project as one multi-file
+ * schema, so a nested copy of the fixture redeclares its datasource and model
+ * (2 primary findings on every call, measured 2026-12-09). The nested phases
+ * need a sibling project root.
+ */
+const PRISMA_NESTED = {
+	exempt:
+		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5949",
+};
+
+/**
  * #5835: the created-module kit of every TypeScript-family row: an importer of
  * a module that does not exist yet, and the TS2307 text that says so.
  */
@@ -634,6 +645,30 @@ const TS_CREATED_MODULE = {
 	moduleText: "export const VALUE = 1;\n",
 	reportsMissing: (text, name) =>
 		text.includes(`Cannot find module './${name}'`),
+};
+
+/**
+ * The Deno created-module kit: Deno resolves only a spelled-out extension and
+ * names the missing file in its "Module not found" message.
+ */
+const DENO_CREATED_MODULE = {
+	ext: ".ts",
+	importerText: (name) =>
+		`import { VALUE } from "./${name}.ts";\n\nconsole.log(VALUE);\n`,
+	moduleText: "export const VALUE = 1;\n",
+	reportsMissing: (text, name) => text.includes(`${name}.ts`),
+};
+
+/**
+ * #4320/#4346: the Python created-module kit (pyright caches a failed import
+ * lookup, measured on #4320 and #4346).
+ */
+const PY_CREATED_MODULE = {
+	ext: ".py",
+	importerText: (name) => `import ${name}\n\nprint(${name}.VALUE)\n`,
+	moduleText: "VALUE = 1\n",
+	reportsMissing: (text, name) =>
+		text.includes(`Import "${name}" could not be resolved`),
 };
 
 /**
@@ -680,11 +715,15 @@ const LSP_FIXTURES = [
 		lang: "typescript-nested-root-markers",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
-			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: RUN,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "export const count: number = 1;\n",
+			createdModule: TS_CREATED_MODULE,
 		},
 		lspGate: true,
 		lspGateMarker: '"not a number"',
@@ -709,11 +748,16 @@ const LSP_FIXTURES = [
 		lang: "python",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
-			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: RUN,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'"""Tool-smoke fixture, clean variant (#5949)."""\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nresult = add(1, 2)\n',
+			createdModule: PY_CREATED_MODULE,
 		},
 		serverId: "python",
 		lspGate: true,
@@ -724,15 +768,6 @@ const LSP_FIXTURES = [
 		tools: ["pyright"],
 		disableServers: ["python-jedi"],
 		expectServerId: "python",
-		// #4320/#4346: `runCreatedModuleWitness` (pyright caches a failed import
-		// lookup, measured on #4320 and #4346).
-		createdModuleWitness: {
-			ext: ".py",
-			importerText: (name) => `import ${name}\n\nprint(${name}.VALUE)\n`,
-			moduleText: "VALUE = 1\n",
-			reportsMissing: (text, name) =>
-				text.includes(`Import "${name}" could not be resolved`),
-		},
 		// #4521/#4532: `runBornAfterStartConfigWitness` (pyright reads its
 		// `pyrightconfig.json` once, at the root it is hosted at, measured on
 		// 1.1.414).
@@ -789,11 +824,16 @@ const LSP_FIXTURES = [
 		lang: "typescript7",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
-			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: RUN,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
+			createdModule: TS_CREATED_MODULE,
 		},
 		lspGate: true,
 		lspGateMarker: '"not a number"',
@@ -826,11 +866,16 @@ const LSP_FIXTURES = [
 		lang: "effect-tsgo",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
-			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: RUN,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
+			createdModule: TS_CREATED_MODULE,
 		},
 		lspGate: true,
 		lspGateMarker: '"not a number"',
@@ -847,11 +892,14 @@ const LSP_FIXTURES = [
 		lang: "yaml",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "---\nservice:\n  name: demo\n",
 		},
 		lspGate: true,
 		lspGateMarker: "name: demo2",
@@ -864,11 +912,14 @@ const LSP_FIXTURES = [
 		lang: "json",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: '{\n  "name": "tool-smoke",\n  "count": 1\n}\n',
 		},
 		dir: "tests/fixtures/tool-smoke/json",
 		file: "bad.json",
@@ -881,11 +932,14 @@ const LSP_FIXTURES = [
 		lang: "shell",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: '#!/bin/bash\necho "hello"\n',
 		},
 		lspGate: true,
 		lspGateMarker: "echo $f",
@@ -898,11 +952,14 @@ const LSP_FIXTURES = [
 		lang: "shuck",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: 'echo "hello"\n',
 		},
 		serverId: "shuck",
 		// #3968: real zsh-only constructs a bash-semantic analyzer misreports,
@@ -920,11 +977,14 @@ const LSP_FIXTURES = [
 		lang: "css",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "a {\n  color: #fff;\n}\n",
 		},
 		dir: "tests/fixtures/tool-smoke/css",
 		file: "bad.css",
@@ -937,11 +997,15 @@ const LSP_FIXTURES = [
 		lang: "html",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <title>tool-smoke</title>\n    <style>b { color: red; }</style>\n  </head>\n  <body></body>\n</html>\n',
 		},
 		lspGate: true,
 		lspGateMarker: "colr: red;",
@@ -954,11 +1018,14 @@ const LSP_FIXTURES = [
 		lang: "dockerfile",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: 'FROM alpine:3.20\nCMD ["ls"]\n',
 		},
 		serverId: "docker",
 		lspGate: true,
@@ -975,11 +1042,14 @@ const LSP_FIXTURES = [
 		lang: "dockerfile-official",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: 'FROM alpine:3.16.1\nCMD ["ls"]\n',
 		},
 		serverId: "docker-official",
 		lspGate: true,
@@ -996,11 +1066,14 @@ const LSP_FIXTURES = [
 		lang: "toml",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: '[package]\nname = "demo"\n',
 		},
 		dir: "tests/fixtures/tool-smoke/toml",
 		file: "bad.toml",
@@ -1013,11 +1086,18 @@ const LSP_FIXTURES = [
 		lang: "terraform",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: {
+				knownRed:
+					"a never-dirty .tf file answers check timed out at every call #5955",
+			},
+		},
+		kit: {
+			cleanText:
+				'variable "name" {\n  type    = string\n  default = "demo"\n}\n\noutput "greeting" {\n  value = var.name\n}\n',
 		},
 		lspGate: true,
 		lspGateMarker: "var.does_not_exist_gate_seed",
@@ -1034,11 +1114,14 @@ const LSP_FIXTURES = [
 		lang: "markdown",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "# Tool-smoke Fixture\n\nNo links here.\n",
 		},
 		lspGate: true,
 		lspGateMarker: "./does-not-exist.md",
@@ -1057,11 +1140,14 @@ const LSP_FIXTURES = [
 		lang: "cue",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "package smoke\n\na: {}\n",
 		},
 		dir: "tests/fixtures/tool-smoke/cue",
 		file: "bad.cue",
@@ -1075,11 +1161,15 @@ const LSP_FIXTURES = [
 		lang: "prisma",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: PRISMA_NESTED,
+			confirmedClean: PRISMA_NESTED,
+		},
+		kit: {
+			cleanText:
+				'datasource db {\n  provider = "postgresql"\n}\n\nmodel User {\n  id   Int    @id\n  name String\n}\n',
 		},
 		lspGate: true,
 		lspGateMarker: "  id   Int @id\n  name\n}",
@@ -1092,11 +1182,15 @@ const LSP_FIXTURES = [
 		lang: "php",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'<?php\nfunction greet(string $name): string\n{\n    return "Hello " . $name;\n}\n',
 		},
 		// #3310: intelephense publishes an EMPTY set on didOpen, before its
 		// whole-workspace index is warm, and the real "Undefined variable"
@@ -1130,6 +1224,10 @@ const LSP_FIXTURES = [
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
+		kit: {
+			cleanText:
+				'fn main() {\n    let v: Vec<i32> = Vec::new();\n    println!("{}", v.len());\n}\n',
+		},
 		// The lane-C runner measurement found a rustup proxy on PATH; before the
 		// PATH-rung fix it shadowed the managed binary and never completed
 		// initialize. The server is pull-mode tier 1 once the real binary runs,
@@ -1156,6 +1254,9 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
+		},
+		kit: {
+			cleanText: "Write-Output 'done'\n",
 		},
 		// Flaky on ubuntu-latest, measured both ways on the same head: run
 		// 35831976090 returned 1 primary finding, run 35833100670 returned 0 with
@@ -1184,11 +1285,15 @@ const LSP_FIXTURES = [
 		lang: "go",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("hello")\n}\n',
 		},
 		lspGate: true,
 		lspGateMarker: 'var gateSeed int = "not a number"',
@@ -1201,11 +1306,15 @@ const LSP_FIXTURES = [
 		lang: "ruby",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"# frozen_string_literal: true\n\ndef greet\n  puts 'hello'\nend\n",
 		},
 		lspGate: true,
 		lspGateMarker: "x = 'unterminated",
@@ -1218,11 +1327,15 @@ const LSP_FIXTURES = [
 		lang: "csharp",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"class Program\n{\n    static void Main()\n    {\n        System.Console.WriteLine(1);\n    }\n}\n",
 		},
 		serverId: "csharp",
 		setup: "dotnet restore",
@@ -1248,6 +1361,9 @@ const LSP_FIXTURES = [
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
+		kit: {
+			cleanText: "module Program\nlet main = 0\n",
+		},
 		setup: "dotnet restore",
 		lspGateExempt:
 			"observed: 0 diagnostics collected within 8000ms after `dotnet restore` (app.fsproj restored in 212ms, runs 36058292424/36059988117), and the SAME zero at the 1500ms default (run 36054901266) — so the wait budget is not the binding constraint. This gate records COLLECTED diagnostics, not publishes, so it is not an authoritative empty publish; the publish-level evidence is separate and consistent: #3311's clean-signal probe recorded dirtyPubs=0 for fsautocomplete on run 35990178129, and mode=push-only has no pull fallback, i.e. the workspace load never completes. Not a proven server property. Next step: load the project the way an editor does (a `dotnet build`, or a workspace/peek after initialize) and re-measure with PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS; and #3405 run 39845687189 measured the same zero with Program.fs listed as a Compile item in app.fsproj and the lsp_diagnostics call polled for 150s (61 calls), so the missing Compile item was not the cause; see #3311",
@@ -1261,11 +1377,15 @@ const LSP_FIXTURES = [
 		lang: "java",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"public class Bad {\n    public static void main(String[] args) {\n        System.out.println(1);\n    }\n}\n",
 		},
 		lspGate: true,
 		lspGateMarker: 'int x = "not a number";',
@@ -1295,11 +1415,14 @@ const LSP_FIXTURES = [
 		lang: "kotlin",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: 'fun main() {\n    println("hello")\n}\n',
 		},
 		lspGate: true,
 		lspGateMarker: 'val gateSeed: Int = "not a number"',
@@ -1333,6 +1456,9 @@ const LSP_FIXTURES = [
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
+		kit: {
+			cleanText: "def right : Nat := 1\n",
+		},
 		dir: "tests/fixtures/tool-smoke/lean",
 		file: "Main.lean",
 		serverHint: "lake serve (Lean 4)",
@@ -1342,11 +1468,14 @@ const LSP_FIXTURES = [
 		lang: "swift",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: 'print("hi")\n',
 		},
 		lspGate: true,
 		lspGateMarker: 'let gateSeed: Int = "not a number"',
@@ -1359,11 +1488,14 @@ const LSP_FIXTURES = [
 		lang: "dart",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "void main() {\n  print(1);\n}\n",
 		},
 		lspGate: true,
 		lspGateMarker: "int x = 'not a number';",
@@ -1376,11 +1508,14 @@ const LSP_FIXTURES = [
 		lang: "lua",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "local x = 1\nreturn x\n",
 		},
 		lspGate: true,
 		lspGateMarker: "undefined_global_for_gate()",
@@ -1423,11 +1558,14 @@ const LSP_FIXTURES = [
 		lang: "cpp",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "int main() { return 0; }\n",
 		},
 		lspGate: true,
 		lspGateMarker: 'int gate_seed = "not a number";',
@@ -1440,11 +1578,14 @@ const LSP_FIXTURES = [
 		lang: "zig",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "pub fn main() void {}\n",
 		},
 		lspGate: true,
 		lspGateMarker: "const x: u32 = 5;",
@@ -1457,11 +1598,14 @@ const LSP_FIXTURES = [
 		lang: "haskell",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
 		},
 		lspGate: true,
 		lspGateMarker: 'gateSeed = "not a number"',
@@ -1482,6 +1626,9 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
+		},
+		kit: {
+			cleanText: "defmodule Smoke do\n  def greet do\n    :ok\n  end\nend\n",
 		},
 		setup: "mix deps.get",
 		lspGateExempt:
@@ -1514,11 +1661,14 @@ const LSP_FIXTURES = [
 		lang: "expert",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "defmodule Smoke do\n  def greet do\n    :ok\n  end\nend\n",
 		},
 		serverId: "expert",
 		dir: "tests/fixtures/tool-smoke/elixir-mix",
@@ -1532,11 +1682,14 @@ const LSP_FIXTURES = [
 		lang: "gleam",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "pub fn main() -> Int {\n  1\n}\n",
 		},
 		lspGate: true,
 		lspGateMarker: '"not an int"',
@@ -1549,11 +1702,15 @@ const LSP_FIXTURES = [
 		lang: "typst",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"#let answer = 1 + 1\n\nThis is a Typst smoke fixture: #answer.\n",
 		},
 		// #3405: the fixture's lang is the file family, the server is tinymist.
 		// Declared here so a script that keys a row by SERVER id (the save-verdict
@@ -1571,11 +1728,14 @@ const LSP_FIXTURES = [
 		lang: "ocaml",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "let () = ()\n",
 		},
 		lspGate: true,
 		lspGateMarker: 'let _gate_seed : int = "not a number"',
@@ -1588,11 +1748,14 @@ const LSP_FIXTURES = [
 		lang: "clojure",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "(ns main)\n\n(defn -main [& _args]\n  nil)\n",
 		},
 		lspGate: true,
 		lspGateMarker: "(defn broken [x",
@@ -1605,11 +1768,14 @@ const LSP_FIXTURES = [
 		lang: "fish",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "if true\n    echo hi\nend\n",
 		},
 		// Local and ubuntu probes could not establish a ready client. The
 		// documented alternate defects are unknown command, unreachable code,
@@ -1633,6 +1799,9 @@ const LSP_FIXTURES = [
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
+		kit: {
+			cleanText: "cmake_minimum_required(VERSION 3.20)\nproject(smoke)\n",
+		},
 		// The local probe resolved cmake-language-server but could not establish
 		// a ready client. Its upstream README documents completion, hover, and
 		// formatting, but no diagnostics provider.
@@ -1647,11 +1816,14 @@ const LSP_FIXTURES = [
 		lang: "nix",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "{ outputs = _: { gateSeed = 1; }; }\n",
 		},
 		lspGate: true,
 		lspGateMarker: "undefinedVariableForGate",
@@ -1673,6 +1845,10 @@ const LSP_FIXTURES = [
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
+		kit: {
+			cleanText:
+				'<template><div /></template>\n<script setup lang="ts">\nconst count: number = 1;\n</script>\n',
+		},
 		setup: "npm i vue typescript --no-audit --no-fund",
 		lspGateExempt:
 			"observed: 0 diagnostics collected within 8000ms after `npm i vue typescript` plus the fixture tsconfig (runs 36058292424/36059988117), identical to the 1500ms default (run 36054901266) — so the wait budget is not the binding constraint. NO publish-level measurement exists for this row: this gate records collected diagnostics, not publishes, and vue's only publish figure came from the sink #3390 proved misattributes other servers' publishes. So this is neither an authoritative empty publish nor a proven server property. The tsdk is NOT the gap: `VueServer.spawn` passes `initialization.typescript.tsdk`, and `findTsserverPath` resolves `node_modules/typescript/lib/tsserver.js` from the workspace root's ancestors first (clients/lsp/server.ts), which is exactly what this setup's `npm i typescript` creates in the scratch workspace — so Volar gets the workspace's own TypeScript. The remaining unknown is publish-level: next step is a PILENS_PUB_DEBUG trace showing whether Volar loaded this tsconfig project and what, if anything, it publishes for the seeded script error — not a longer wait; see #3311",
@@ -1686,11 +1862,15 @@ const LSP_FIXTURES = [
 		lang: "svelte",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'<script lang="ts">\n  const count: number = 1;\n</script>\n\n<div>{count}</div>\n',
 		},
 		lspGate: true,
 		lspGateMarker: 'let count: number = "not a number"',
@@ -1799,11 +1979,15 @@ const LSP_FIXTURES = [
 		lang: "deno",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
-			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: RUN,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "const greeting: number = 1;\nconsole.log(greeting);\n",
+			createdModule: DENO_CREATED_MODULE,
 		},
 		serverId: "deno",
 		lspGate: true,
@@ -1820,11 +2004,14 @@ const LSP_FIXTURES = [
 		lang: "jedi",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText: "def greet(name):\n    print(name)\n",
 		},
 		serverId: "python-jedi",
 		lspGate: true,
@@ -3076,7 +3263,7 @@ export async function runCreatedModuleWitness(
 		intervalMs = BORN_AFTER_START_POLL_MS,
 	},
 ) {
-	const witness = fx.kit?.createdModule ?? fx.createdModuleWitness;
+	const witness = fx.kit.createdModule;
 	const tag = `${process.pid}_${Date.now().toString(36)}`;
 	const diagnose = async (file) =>
 		(await diagnoseFile(execute, workspace, fx.lang, file)()).text;
@@ -3497,29 +3684,29 @@ function nestedFixtureCopy(fx, workspace, name) {
  * answer in the server lifetime the `appears` call started. Each returns
  * `{ ok, detail }`; `runGridPhases` turns that into a row by the cell's kind.
  * `ctx.check(file)` is one call; `ctx.untilClean(file)` polls a file to a
- * confirmed clean answer; `ctx.blocking(file)` is the in-process record's
- * blocking rows for the file (what `lens_diagnostics source=session` and the
- * footer read); `ctx.retired` holds every file the retire hook named.
+ * confirmed clean answer; `ctx.recorded(file)` is the in-process record's live
+ * rows for the file (what `lens_diagnostics source=session` and the footer
+ * read); `ctx.retired` holds every file the retire hook named.
  */
 const GRID_PHASE_RUNNERS = {
 	// #5932/#5784: a fixed file must read confirmed clean, and the record the
 	// finding left must retire, or the agent keeps a blocker on a clean file.
 	async fixToClean(fx, ctx) {
-		const before = ctx.blocking(ctx.absFile).length;
+		const before = ctx.recorded(ctx.absFile).length;
 		if (before === 0)
 			return {
 				ok: false,
 				detail:
-					"precondition: the finding left no blocking record, so its retirement proves nothing",
+					"precondition: the finding left no record, so its retirement proves nothing",
 			};
 		ctx.retired.clear();
 		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
-		const after = ctx.blocking(ctx.absFile).length;
+		const after = ctx.recorded(ctx.absFile).length;
 		const hooked = ctx.retired.has(ctx.key(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
-			detail: `${clean.detail}; record ${before} → ${after} blocking row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
+			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
 		};
 	},
 	// #5784: writing the clean bytes again must stay silent: no finding comes
@@ -3527,10 +3714,10 @@ const GRID_PHASE_RUNNERS = {
 	async repeatWriteSilent(fx, ctx) {
 		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
-		const after = ctx.blocking(ctx.absFile).length;
+		const after = ctx.recorded(ctx.absFile).length;
 		return {
 			ok: clean.ok && after === 0,
-			detail: `${clean.detail}; record holds ${after} blocking row(s)`,
+			detail: `${clean.detail}; record holds ${after} row(s)`,
 		};
 	},
 	// #5835/#4320: a module created after the server started resolves for its
@@ -3815,27 +4002,16 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 			// The witness phases below read the live primary client roots (#4532 gap
 			// 14: a row that passes also shows the subdirectory hosting its own
 			// client), so the service is resolved once here.
-			const getLSPService =
-				fx.createdModuleWitness || fx.bornAfterStartConfig
-					? (deps?.getLSPService ??
-						(
-							await import(
-								pathToFileURL(
-									path.join(repoRoot, "dist", "clients", "lsp", "index.js"),
-								).href
-							)
-						).getLSPService)
-					: undefined;
-			if (fx.createdModuleWitness && verdict.state === "pass") {
-				witnessRows.push(
-					...(await runCreatedModuleWitness(fx, {
-						workspace,
-						execute: (...args) => createLspDiagnosticsTool().execute(...args),
-						getLSPService,
-						...deps?.createdModulePoll,
-					})),
-				);
-			}
+			const getLSPService = fx.bornAfterStartConfig
+				? (deps?.getLSPService ??
+					(
+						await import(
+							pathToFileURL(
+								path.join(repoRoot, "dist", "clients", "lsp", "index.js"),
+							).href
+						)
+					).getLSPService)
+				: undefined;
 			if (fx.bornAfterStartConfig && verdict.state === "pass") {
 				// The look pi runs at every `tool_call` (#4532): this host has no hooks.
 				const lookForOutOfBandChanges =
@@ -3982,9 +4158,9 @@ async function gridPhaseContext(
 					).href
 				)
 			).getLSPService,
-		blocking: (file) =>
-			(widgetState.getFileDiagnostics(file) ?? []).filter((d) =>
-				widgetState.isBlocking(d),
+		recorded: (file) =>
+			(widgetState.getFileDiagnostics(file) ?? []).filter(
+				(d) => d.disposition === undefined,
 			),
 		async untilClean(file) {
 			let last;
