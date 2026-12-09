@@ -18,7 +18,8 @@
 		"local-5782-r3 (formal/adopted-root-trust: ManagerAsBuilt and the three ManagerPreFix configs, TLC 1.7.4 local runs)",
 		"local-5834 (formal/cascade-delivery: LateWriteAnswer and MutLateWriteAnswer, TLC 2.19 local runs)",
 		"local-5920 (formal/read-guard/5920-binding-measurements.txt; bounded binding gate models, TLC 1.7.4)",
-		"local-5932 (formal/store-freshness PendingOwnGate and MutPendingOwnNoGate: seconds of their CI-measured siblings WidgetOwnLateStamp and MutWidgetOwnLateStamp; states from a local TLC run)"
+		"local-5932 (formal/store-freshness PendingOwnGate and MutPendingOwnNoGate: seconds of their CI-measured siblings WidgetOwnLateStamp and MutWidgetOwnLateStamp; states from a local TLC run)",
+		"local-5911 (formal/lsp-crash/5911-wait-measurements.txt; reference-counted probes, captured pull signal, failed-load cause and deferred snapshot)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -956,7 +957,13 @@
 		"formal/turn-end-late-scan/SettledNeverTaken.cfg": 2.4,
 		"formal/turn-end-late-scan/StampAtTurn.cfg": 2.4,
 		"formal/turn-end-late-scan/TakeUnblocked.cfg": 1.6,
-		"formal/read-guard/BindingBeforePostWrite.cfg": 0.546
+		"formal/read-guard/BindingBeforePostWrite.cfg": 0.546,
+		"formal/lsp-crash/MutAmbientPull.cfg": 0.616,
+		"formal/lsp-crash/MutCreatorOwns.cfg": 0.578,
+		"formal/lsp-crash/MutFailedLoadTimeout.cfg": 0.691,
+		"formal/lsp-crash/SharedProbe.cfg": 0.616,
+		"formal/session-straddle/DeferredSnapshot.cfg": 0.591,
+		"formal/session-straddle/MutDeferredSnapshot.cfg": 0.58
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1878,6 +1885,12 @@
 		"formal/turn-end-late-scan/SettledNeverTaken.cfg": 13170,
 		"formal/turn-end-late-scan/StampAtTurn.cfg": 2996,
 		"formal/turn-end-late-scan/TakeUnblocked.cfg": 3768,
-		"formal/read-guard/BindingBeforePostWrite.cfg": 142
+		"formal/read-guard/BindingBeforePostWrite.cfg": 142,
+		"formal/lsp-crash/MutAmbientPull.cfg": 64,
+		"formal/lsp-crash/MutCreatorOwns.cfg": 2,
+		"formal/lsp-crash/MutFailedLoadTimeout.cfg": 30,
+		"formal/lsp-crash/SharedProbe.cfg": 138,
+		"formal/session-straddle/DeferredSnapshot.cfg": 5,
+		"formal/session-straddle/MutDeferredSnapshot.cfg": 4
 	}
 }
