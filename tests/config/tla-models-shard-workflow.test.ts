@@ -513,22 +513,25 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 			.filter((id) => !(id in table.files));
 		expect(unreached).toEqual([]);
 	});
-	it("pins binding-model costs to the recorded TLC measurements", () => {
-		// Recurrence #5920: new configs without measured costs miss the shard
-		// table; the raw run keeps their prices and state counts reviewable.
-		const output = readFileSync(
-			join(ROOT, "formal/read-guard/5920-binding-measurements.txt"),
-			"utf8",
-		);
-		const measuredCosts = costsFromLog(output);
-		const measuredStates = statesFromLog(output);
-		const table = loadModelCosts(ROOT);
-		expect(measuredCosts.size).toBe(4);
-		for (const [id, seconds] of measuredCosts) {
-			expect(table.files[id]).toBe(seconds);
-			expect(table.states[id]).toBe(measuredStates.get(id));
-		}
-	});
+	it.each([
+		["formal/read-guard/5920-binding-measurements.txt", 4],
+		["formal/lsp-crash/5911-wait-measurements.txt", 6],
+	] as const)(
+		"pins model costs to recorded TLC measurements (%s)",
+		(artifact, count) => {
+			// Recurrence #5920: new configs without measured costs miss the shard
+			// table; the raw run keeps their prices and state counts reviewable.
+			const output = readFileSync(join(ROOT, artifact), "utf8");
+			const measuredCosts = costsFromLog(output);
+			const measuredStates = statesFromLog(output);
+			const table = loadModelCosts(ROOT);
+			expect(measuredCosts.size).toBe(count);
+			for (const [id, seconds] of measuredCosts) {
+				expect(table.files[id]).toBe(seconds);
+				expect(table.states[id]).toBe(measuredStates.get(id));
+			}
+		},
+	);
 });
 
 /**
