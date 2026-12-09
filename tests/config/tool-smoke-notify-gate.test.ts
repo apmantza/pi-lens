@@ -31,6 +31,7 @@ const WORKFLOW_PATH = ".github/workflows/tool-smoke.yml";
 const JOB_NAME = "tool-smoke";
 const NOTIFY_JOB = "tool-smoke-notify";
 const PRS_JOB = "tool-smoke-prs";
+const SONAR_JOB = "sonar-master-gate";
 const NOTIFY_STEP_NAME = "Notify on tool-smoke red";
 const CLEAN_SIGNAL_NOTIFY_STEP_NAME = "Notify on silentOnClean drift";
 const DOCS_REFRESH_STEP_NAME = "Open/update LSP-docs refresh PR";
@@ -262,7 +263,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 
 	// Recurrence: #4077, the staging steps skipped when a layer failed, which
 	// hands the writer an empty or missing artifact exactly on a red night.
-	it("stages and uploads the notifier inputs after every gating layer and the Sonar gate, on every outcome", () => {
+	it("stages and uploads the notifier inputs after every gating layer, on every outcome", () => {
 		const steps = smokeJob.steps as Step[];
 		const index = (name: string) =>
 			steps.findIndex(
@@ -279,7 +280,6 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"Format layer",
 			"Resolution layer",
 			"LSP evaluated floor",
-			"SonarCloud master quality gate",
 		])
 			expect(stage).toBeGreaterThan(index(layer));
 		expect(steps[stage].if).toBe("always()");
@@ -318,28 +318,52 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		expect(download?.with?.name).toBe("tool-smoke-pr-inputs");
 	});
 
-	it("keeps the Sonar master gate as a real end-of-layers gate before staging and notification (#3319)", () => {
-		const steps = workflow.jobs?.[JOB_NAME]?.steps as Step[];
-		const sonarIndex = steps.findIndex(
-			(step) => step.name === "SonarCloud master quality gate",
-		);
-		// Only the notifier hand-off (stage + upload) follows it.
+	// Recurrence: #5944. The gate was the last step of `tool-smoke`, so master's
+	// Sonar ERROR reddened the LSP job on 15 of its last 30 runs while every LSP
+	// row passed, and a real LSP red read the same as a Sonar red. The gate is
+	// its own job now; nothing may depend on it and the smoke job may not run it.
+	it("keeps the Sonar master gate in its own job that no other job waits on (#3319, #5944)", () => {
+		const workflow = loadWorkflow();
+		const smokeSteps = (workflow.jobs?.[JOB_NAME]?.steps ?? []) as Step[];
 		expect(
-			steps.slice(sonarIndex + 1).map((s) => String(s.name ?? s.uses)),
-		).toEqual([
+			smokeSteps.filter((s) =>
+				String(s.run ?? "").includes("sonar-master-gate"),
+			),
+		).toEqual([]);
+		// Only the notifier hand-off (stage + upload) ends the smoke job.
+		expect(smokeSteps.slice(-2).map((s) => String(s.name ?? s.uses))).toEqual([
 			"Stage the notifier inputs",
 			expect.stringContaining("actions/upload-artifact@"),
 		]);
-		const sonarStep = steps[sonarIndex] as Step & {
-			"continue-on-error"?: unknown;
+		const sonarJob = workflow.jobs?.[SONAR_JOB] as Job & {
+			"timeout-minutes"?: unknown;
 		};
+		expect(sonarJob).toBeDefined();
+		// Reads MASTER's gate: scoped to the schedule / master ref like the
+		// notifier, so a PR's exact-head branch dispatch cannot go red on
+		// master's Sonar state (it did on 2026-09-24, PR #3350's nightly). No
+		// `always()`: the job has no `needs`, so there is no earlier failure to
+		// outlive.
+		expect(sonarJob.if).toBe(
+			"github.event_name == 'schedule' || github.ref == 'refs/heads/master'",
+		);
+		expect(sonarJob.needs).toBeUndefined();
+		expect(sonarJob["continue-on-error"]).not.toBe(true);
+		expect(sonarJob.permissions).toEqual({ contents: "read" });
+		expect(typeof sonarJob["timeout-minutes"]).toBe("number");
+		const sonarStep = findStep(
+			workflow,
+			"SonarCloud master quality gate",
+			SONAR_JOB,
+		) as Step & { "continue-on-error"?: unknown };
 		expect(sonarStep.id).toBe("sonar_master_gate");
-		// Reads MASTER's gate: scoped to the schedule / master ref exactly like
-		// the notifier below, so a PR's exact-head branch dispatch cannot go red
-		// on master's Sonar state (it did on 2026-09-24, PR #3350's nightly).
-		expect(sonarStep.if).toBe(NOTIFY_IF);
 		expect(sonarStep.run).toBe("node scripts/sonar-master-gate.mjs");
 		expect(sonarStep["continue-on-error"]).not.toBe(true);
+		// No job's conclusion may hang on the Sonar job.
+		for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+			const needs = ([] as unknown[]).concat(job.needs ?? []);
+			expect(needs, `${name} needs ${SONAR_JOB}`).not.toContain(SONAR_JOB);
+		}
 	});
 
 	// Mutation-proof: this is #2723's ACTUAL bug, reproduced against the fix.
