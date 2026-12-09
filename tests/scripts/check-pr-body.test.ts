@@ -7163,7 +7163,7 @@ describe("smoke gap enforcement (#5953)", () => {
 	// review-5963 F5: a punctuation mark after the last issue token is still
 	// the issue form; a prose lead-in is not (a residual, refused below).
 	it.each(["#5949.", "#5949,"])(
-		"accepts a trailing punctuation issue ref: %s",
+		"accepts a trailing punctuation issue ref",
 		(gap) => {
 			expect(
 				lintPrBody(smokeDetection(gap), {
