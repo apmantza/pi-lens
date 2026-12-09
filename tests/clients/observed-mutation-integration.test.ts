@@ -3268,7 +3268,7 @@ describe("#6009: a bash command's recovered paths past the dispatch cap are reco
 	const CAP = 32;
 	const EXTRA = 3;
 
-	it("dispatches the cap, counts the drop once, and still records every recovered path", async () => {
+	it("caps dispatch at 32, counts once, records every path", async () => {
 		await withAnsweredNeighbour(
 			"pi-lens-6009-bash-cap-",
 			async ({

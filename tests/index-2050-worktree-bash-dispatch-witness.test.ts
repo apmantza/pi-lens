@@ -707,7 +707,7 @@ describe("a bash command that writes more files than the dispatch cap (#6009)", 
 	const CHANGED = WRITTEN + 2;
 
 	it(
-		"dispatches at most the cap, says how many were not analysed, and still records every path",
+		"caps dispatch at 32 and records every path",
 		{ timeout: 180_000 },
 		async () => {
 			const root = path.join(fixture.root, "dispatch-cap");
