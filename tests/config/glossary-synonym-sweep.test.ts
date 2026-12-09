@@ -394,7 +394,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 	},
 	error: {
 		"clients/actionable-warnings.ts": 1,
-		"clients/advisory-provenance.ts": 8,
+		// 8 -> 6 (#5932): `statFindingPath` moved to the freshness kernel.
+		"clients/advisory-provenance.ts": 6,
 		// 47 -> 48 (#5097): the `error` of an apply refused after an abort.
 		// 48 -> 54 (#5417): the `error` of a refused or failed `applyRewrite`.
 		"clients/ast-grep-client.ts": 54,
