@@ -716,6 +716,7 @@ const LSP_FIXTURES = [
 		serverHint: "typescript-language-server (clean file)",
 		tools: ["typescript-language-server"],
 		clean: true,
+		expectCleanConfirmation: "tsserverRequest",
 	},
 	// Native TypeScript 7 launch path (#524/#526, live-guarded by #530). The repo
 	// pins typescript 6.x, so the native `tsc --lsp --stdio` selection can't be
@@ -4256,6 +4257,70 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 							? `handshook — Lombok-generated symbols resolved (${diags} diagnostic${diags === 1 ? "" : "s"})`
 							: `Lombok unresolved diagnostic(s): ${matched.map((d) => d.message).join("; ")}`,
 						diags,
+					);
+					continue;
+				}
+				// #5943: a clean-file row that relies on tsserverRequest must prove
+				// a direct re-check reaches confirmation=clean through tsserverRequest,
+				// not merely that the server handshook.
+				if (fx.expectCleanConfirmation === "tsserverRequest") {
+					const tsserverSyncEntry = path.join(
+						repoRoot,
+						"dist",
+						"clients",
+						"lsp",
+						"tsserver-sync.js",
+					);
+					const lspDiagEntry = path.join(
+						repoRoot,
+						"dist",
+						"tools",
+						"lsp-diagnostics.js",
+					);
+					const { attemptTsserverSyncDiagnostics } = await import(
+						pathToFileURL(tsserverSyncEntry).href
+					);
+					const { createLspDiagnosticsTool } = await import(
+						pathToFileURL(lspDiagEntry).href
+					);
+					const syncDiags = await attemptTsserverSyncDiagnostics(absFile, lsp);
+					if (syncDiags === undefined) {
+						push(
+							"fail",
+							"tsserverRequest sync re-check returned undefined (unconfirmed)",
+							diags,
+						);
+						continue;
+					}
+					if (syncDiags.length > 0) {
+						push(
+							"fail",
+							`tsserverRequest sync re-check returned ${syncDiags.length} unexpected diagnostic(s) on clean fixture`,
+							syncDiags.length,
+						);
+						continue;
+					}
+					const recheck = await createLspDiagnosticsTool().execute(
+						"smoke-ts-clean",
+						{ paths: [absFile], serverScope: "primary" },
+						undefined,
+						undefined,
+						{ cwd: workspace },
+					);
+					const cleanCount = recheck?.details?.outcomeCounts?.clean ?? 0;
+					const inconclusiveCount =
+						recheck?.details?.outcomeCounts?.inconclusive ?? 0;
+					const totalDiagnostics = recheck?.details?.totalDiagnostics ?? 0;
+					const confirmedClean =
+						cleanCount === 1 &&
+						inconclusiveCount === 0 &&
+						totalDiagnostics === 0;
+					push(
+						confirmedClean ? "pass" : "fail",
+						confirmedClean
+							? "confirmed clean via tsserverRequest (0 diagnostics)"
+							: `direct re-check did not confirm clean (clean=${cleanCount}, inconclusive=${inconclusiveCount}, totalDiagnostics=${totalDiagnostics})`,
+						totalDiagnostics,
 					);
 					continue;
 				}

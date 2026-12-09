@@ -290,6 +290,8 @@ type FileDiagnosticResult = {
 	 * analyzing" or "never asked". Never render this bucket as "0 diagnostics".
 	 */
 	confirmation?: "clean" | "unconfirmed";
+	/** #5943: auxiliaries that did not confirm when the primary confirmed clean. */
+	unconfirmedAuxiliaryServerIds?: readonly string[];
 	/** #4638 review (F6): what the declaration withheld from this file's delivery. */
 	withheldCompile?: PythonCompileWithheld;
 	tooLargeReason?: string;
@@ -1870,7 +1872,9 @@ async function collectFileDiagnosticResult(
 	// be claiming coverage this batch does not have. Demote it — that also keeps
 	// the entry out of the workspace cache below, which would otherwise replay the
 	// partial answer as a confirmed clean on every later sweep.
-	if (unconfirmedServerIds.length > 0 && confirmation === "clean") {
+	const auxiliaryUnconfirmedOnly =
+		unconfirmedServerIds.length > 0 && confirmation === "clean";
+	if (auxiliaryUnconfirmedOnly) {
 		confirmation = "unconfirmed";
 	}
 	// #1645 review F3: one demotion rule for every writer of the widget store.
@@ -1986,6 +1990,9 @@ async function collectFileDiagnosticResult(
 				inconclusiveReason: serverNotReadyText(serverNotReady),
 			}),
 		...(rootFallback && { rootFallback }),
+		...(auxiliaryUnconfirmedOnly && {
+			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
+		}),
 		...(skipReason !== undefined && { skipReason }),
 		...(primaryUnavailable !== undefined && {
 			primaryUnavailable,
@@ -2367,6 +2374,11 @@ async function runFileDiagnostics(
  * aggregate render, or a majority-unconfirmed result reads as a false "0
  * diagnostics across N files".
  */
+type AuxiliaryUnconfirmedTally = {
+	count: number;
+	serverIds: readonly string[];
+};
+
 function tallyConfirmation(results: FileDiagnosticResult[]): {
 	clean: number;
 	unconfirmed: number;
@@ -2374,6 +2386,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 	serverNotReady: ServerNotReady[];
 	primaryUnavailable: PrimaryUnavailableTally;
 	rootFallbackReasons: string[];
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
 	tooLarge: number;
 } {
 	let clean = 0;
@@ -2384,6 +2397,8 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 	const primaryUnavailableCauses: PrimaryUnavailableCause[] = [];
 	const primaryUnavailableRootReasons = new Set<string>();
 	const rootFallbackReasons = new Set<string>();
+	let auxiliaryUnconfirmedCount = 0;
+	const auxiliaryUnconfirmedServerIds = new Set<string>();
 	let tooLarge = 0;
 	for (const result of results) {
 		if (result.tooLargeReason) {
@@ -2415,6 +2430,16 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 					rootFallbackReasons.add(describeRootFallback(result.rootFallback));
 				}
 			}
+			// #5943: primary confirmed clean, only auxiliary server(s) unconfirmed.
+			if (
+				result.unconfirmedAuxiliaryServerIds &&
+				result.unconfirmedAuxiliaryServerIds.length > 0
+			) {
+				auxiliaryUnconfirmedCount += 1;
+				for (const serverId of result.unconfirmedAuxiliaryServerIds) {
+					auxiliaryUnconfirmedServerIds.add(serverId);
+				}
+			}
 		} else if (classifyBatchFileOutcome(result) === "clean") {
 			// Unsupported, unavailable and failed files were never checked.
 			clean += 1;
@@ -2431,6 +2456,10 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 			rootFallbackReasons: [...primaryUnavailableRootReasons],
 		},
 		rootFallbackReasons: [...rootFallbackReasons],
+		auxiliaryUnconfirmed: {
+			count: auxiliaryUnconfirmedCount,
+			serverIds: [...auxiliaryUnconfirmedServerIds],
+		},
 		tooLarge,
 	};
 }
@@ -2532,6 +2561,10 @@ function unconfirmedReasonClause(
 		rootFallbackReasons: [],
 	},
 	serverNotReady: readonly ServerNotReady[] = [],
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally = {
+		count: 0,
+		serverIds: [],
+	},
 ): string {
 	// #4322: a fourth, disjoint reason — no language server answered at all.
 	// The rest of the unconfirmed files keep their own explanation.
@@ -2544,7 +2577,7 @@ function unconfirmedReasonClause(
 				: "");
 		const rest = unconfirmed - primaryUnavailable.count;
 		return rest > 0
-			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, serverNotReady)}`
+			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, serverNotReady, auxiliaryUnconfirmed)}`
 			: `${head}.`;
 	}
 	// #5487: a fifth, disjoint reason — the server said why it gave no verdict
@@ -2561,13 +2594,30 @@ function unconfirmedReasonClause(
 			.join(" ");
 		const rest = unconfirmed - serverNotReady.length;
 		return rest > 0
-			? `${head} The other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`
+			? `${head} The other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, undefined, auxiliaryUnconfirmed)}`
 			: head;
 	}
 	// #3750: a third, disjoint reason — the file's server root fell back, so its
 	// empty answer was demoted (`primaryRootFallback`). Named per server.
 	if (rootFallbackReasons.length > 0) {
 		return `${rootFallbackReasons.join("; ")} (${unconfirmed} unconfirmed in all).`;
+	}
+	// #5943: primary confirmed clean, only auxiliary server(s) did not confirm.
+	// Name the auxiliary server(s) instead of blaming a silent primary.
+	if (auxiliaryUnconfirmed.count > 0) {
+		const names = auxiliaryUnconfirmed.serverIds.join(", ");
+		const label =
+			auxiliaryUnconfirmed.serverIds.length === 1
+				? `auxiliary server ${names}`
+				: `auxiliary servers ${names}`;
+		const head =
+			auxiliaryUnconfirmed.count === unconfirmed
+				? `${label} did not confirm clean (primary confirmed clean)`
+				: `${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (primary confirmed clean)`;
+		const rest = unconfirmed - auxiliaryUnconfirmed.count;
+		return rest > 0
+			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`
+			: `${head}.`;
 	}
 	const silent = unconfirmed - timedOut;
 	if (timedOut > 0 && silent > 0) {
@@ -2621,6 +2671,7 @@ async function collectBatchDiagnostics(
 	serverNotReady: ServerNotReady[];
 	rootFallbackReasons: string[];
 	primaryUnavailable: PrimaryUnavailableTally;
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
 	outcomeCounts: Record<BatchFileOutcome, number>;
 	incompleteFiles: number;
 }> {
@@ -2758,6 +2809,7 @@ async function collectBatchDiagnostics(
 		serverNotReady,
 		primaryUnavailable,
 		rootFallbackReasons,
+		auxiliaryUnconfirmed,
 	} = tallyConfirmation(results);
 	for (const result of results) {
 		result.outcome = classifyBatchFileOutcome(result);
@@ -2806,6 +2858,7 @@ async function collectBatchDiagnostics(
 		serverNotReady,
 		rootFallbackReasons,
 		primaryUnavailable,
+		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles: Math.max(0, files.length - results.length),
 	};
@@ -2936,6 +2989,7 @@ async function runBatchFileDiagnostics(
 		serverNotReady,
 		rootFallbackReasons,
 		primaryUnavailable,
+		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles,
 	} = await collectBatchDiagnostics(absPaths, severity, lspService, options);
@@ -3004,7 +3058,7 @@ async function runBatchFileDiagnostics(
 		lines.push(
 			"",
 			`${clean} file${clean === 1 ? "" : "s"} confirmed clean, ${unconfirmed} unconfirmed: ` +
-				`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, serverNotReady)} NOT the same as 0 diagnostics.`,
+				`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, serverNotReady, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`,
 		);
 	}
 	const auxiliaryOnlyLine = auxiliaryOnlyFindingsLine(results);
@@ -3227,6 +3281,7 @@ async function runDirectoryDiagnostics(
 		serverNotReady,
 		rootFallbackReasons,
 		primaryUnavailable,
+		auxiliaryUnconfirmed,
 		outcomeCounts,
 	} = await collectBatchDiagnostics(
 		filesToProcess,
@@ -3262,7 +3317,7 @@ async function runDirectoryDiagnostics(
 		const cleanLine =
 			unconfirmed > 0
 				? `${clean} clean · ${unconfirmed} unconfirmed: ` +
-					`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, serverNotReady)} NOT the same as 0 diagnostics.`
+					`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, serverNotReady, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`
 				: withheldDisclosure
 					? `No diagnostics found. ${withheldDisclosure}`
 					: "No diagnostics found.";
@@ -3314,6 +3369,7 @@ async function runDirectoryDiagnostics(
 								rootFallbackReasons,
 								primaryUnavailable,
 								serverNotReady,
+								auxiliaryUnconfirmed,
 							),
 					]
 				: []),

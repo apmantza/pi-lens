@@ -3039,3 +3039,71 @@ describe("lsp_diagnostics severity validation (#5138 D9)", () => {
 		}
 	});
 });
+
+describe("lsp_diagnostics auxiliary-only unconfirmed reason (#5943)", () => {
+	beforeEach(resetServiceDouble);
+
+	it("batch mode names the unconfirmed auxiliary server instead of blaming a silent primary", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-reason-"),
+		);
+		const file = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(file, "export const ok = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: false,
+			confirmation: "partial",
+			unconfirmedServerIds: ["ast-grep"],
+			diagnosticsUnsupportedServerIds: [],
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-only-batch",
+				{ paths: [file], severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			// Verdict stays unconfirmed/inconclusive (no retirement change).
+			expect(result.details?.outcomeCounts?.inconclusive).toBe(1);
+			expect(result.details?.outcomeCounts?.clean).toBe(0);
+			// Reason names the auxiliary server, not a silent primary.
+			expect(text).toContain("ast-grep");
+			expect(text).toContain("primary confirmed clean");
+			expect(text).not.toContain("from a server that cannot confirm clean");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("directory mode names the unconfirmed auxiliary server instead of blaming a silent primary", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-dir-"),
+		);
+		const file = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(file, "export const ok = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: false,
+			confirmation: "partial",
+			unconfirmedServerIds: ["typos"],
+			diagnosticsUnsupportedServerIds: [],
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-only-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("typos");
+			expect(text).toContain("primary confirmed clean");
+			expect(text).not.toContain("from a server that cannot confirm clean");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+});

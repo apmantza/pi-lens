@@ -17,7 +17,7 @@
  *     command: "typescript.tsserverRequest",
  *     arguments: [
  *       "semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
- *       { file: "<absolute path>", includeLinePosition: true }
+ *       { file: "<file:// URI>", includeLinePosition: true }
  *     ]
  *   }
  *
@@ -36,7 +36,7 @@
 import type { LSPDiagnostic } from "./client.js";
 import type { LspLaunchVariant } from "./server-traits.js";
 import { logLatency } from "../latency-logger.js";
-import { normalizeMapKey } from "../path-utils.js";
+import { normalizeMapKey, pathToUri } from "../path-utils.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -222,7 +222,10 @@ export async function probeTsserverProjectIdentity(
 	try {
 		const outcome = await options.commandChannel.executeCommand(
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file: options.file, needFileNameList: false }],
+			[
+				"projectInfo",
+				{ file: pathToUri(options.file), needFileNameList: false },
+			],
 		);
 		if (!outcome.executed) {
 			logOutcome("not-executed");
@@ -299,7 +302,7 @@ export async function fetchTsserverProjectIdentity(
 		const outcome = await svc.executeReadOnlyCommandOnLiveClient(
 			file,
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file, needFileNameList: false }],
+			["projectInfo", { file: pathToUri(file), needFileNameList: false }],
 		);
 		if (!outcome.executed) return undefined;
 		const response = outcome.result as
@@ -382,7 +385,7 @@ async function runTsserverSyncCommand(
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
 		command,
-		{ file, includeLinePosition: true },
+		{ file: pathToUri(file), includeLinePosition: true },
 	]);
 	if (!outcome.executed) return undefined;
 	const result = outcome.result as

@@ -61,7 +61,11 @@ import {
 } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { type LSPProcess } from "../../../clients/lsp/launch.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
+import {
+	attemptTsserverSyncDiagnostics,
+	TSSERVER_REQUEST_COMMAND,
+} from "../../../clients/lsp/tsserver-sync.js";
 import { LspRequestTimeoutError } from "../../../clients/lsp/request-timeout-error.js";
 import { spawnAbortScope } from "../../../clients/spawn-abort-scope.js";
 import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
@@ -1238,5 +1242,72 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 			},
 			wedgedTsserver,
 		);
+	}, 20_000);
+});
+
+describe("fake-lsp-server typescript.tsserverRequest URI resolution (#5943)", () => {
+	it("misses on a raw path and confirms clean when attemptTsserverSyncDiagnostics sends a file:// URI", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-tsserver-uri-"),
+		);
+		const filePath = path.join(tmpDir, "clean.ts");
+		const content = "export const ok: number = 42;\n";
+		fs.writeFileSync(filePath, content);
+
+		const proc = await spawnFakeLspServer({
+			cwd: tmpDir,
+			env: {
+				...process.env,
+				FAKE_LSP_TSSERVER_SYNC: "1",
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			},
+		});
+		const client = await createLSPClient({
+			serverId: "typescript",
+			process: proc,
+			root: tmpDir,
+		});
+		try {
+			await client.notify.open(filePath, content, "typescript");
+
+			// Raw host path must miss (like typescript-language-server 5.3.0 toOpenDocument on Windows).
+			await expect(
+				client.executeCommand(TSSERVER_REQUEST_COMMAND, [
+					"semanticDiagnosticsSync",
+					{ file: filePath, includeLinePosition: true },
+				]),
+			).rejects.toThrow(/No Project/);
+
+			// Raw Windows-shaped path must also miss on any host.
+			await expect(
+				client.executeCommand(TSSERVER_REQUEST_COMMAND, [
+					"semanticDiagnosticsSync",
+					{ file: "C:\\Users\\dev\\repo\\clean.ts", includeLinePosition: true },
+				]),
+			).rejects.toThrow(/No Project/);
+
+			// Real request builder sends a file:// URI and confirms clean.
+			const diags = await attemptTsserverSyncDiagnostics(filePath, {
+				getAdvertisedCommands: async () => client.getAdvertisedCommands(),
+				executeCommand: async (_file, cmd, args) =>
+					client.executeCommand(cmd, args),
+			});
+			expect(diags).toEqual([]);
+
+			// Explicit URI form also resolves projectInfo.
+			const info = await client.executeReadOnlyCommand(
+				TSSERVER_REQUEST_COMMAND,
+				["projectInfo", { file: pathToUri(filePath), needFileNameList: false }],
+			);
+			expect(info.executed).toBe(true);
+			expect((info.result as { success?: boolean })?.success).toBe(true);
+		} finally {
+			try {
+				await client.shutdown();
+			} catch {
+				/* ignore */
+			}
+			removeTempDirSync(tmpDir);
+		}
 	}, 20_000);
 });
