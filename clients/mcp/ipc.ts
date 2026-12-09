@@ -20,6 +20,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writeFileAtomic } from "../atomic-write.js";
+import { acquireQuarantinePidFileLock } from "../bounded-pid-file-lock.js";
 import { hashContentBytes } from "../content-stamp.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "../spawn-output-cap.js";
@@ -299,6 +300,56 @@ export function probeIpcSocketListener(
 			finish(isNoListenerError(cause) ? "dead" : "indeterminate"),
 		);
 	});
+}
+
+/**
+ * The cross-process lock a workspace endpoint's claim runs under (#5986 r2):
+ * one per socket directory, so every MCP server that binds there serializes
+ * its listen, dial, stale unlink and re-listen. Without it two servers that
+ * both dialed a killed server's file as dead both unlinked and bound, and the
+ * orphan's exit removed the live server's file. A generation lock
+ * (`clients/generation-lock.ts`), so a holder that died is taken over and the
+ * lock stays two small entries beside the sockets.
+ */
+export function ipcClaimLockPath(boundEndpoint: string): string {
+	return path.join(path.dirname(boundEndpoint), "pi-lens-mcp-claim.lock");
+}
+
+/**
+ * Run `claim` holding {@link ipcClaimLockPath}. `held: false` means the lock
+ * was not taken (its wait ran out, or the filesystem refused it), `reason`
+ * says which, and `claim` did not run.
+ */
+export async function withIpcClaimLock<T>(
+	boundEndpoint: string,
+	claim: () => Promise<T>,
+): Promise<{ held: true; value: T } | { held: false; reason: string }> {
+	let release: (() => Promise<void>) | null;
+	try {
+		release = await acquireQuarantinePidFileLock(
+			ipcClaimLockPath(boundEndpoint),
+			{
+				// A claim is one listen, one 250 ms dial and one re-listen.
+				waitMs: 5_000,
+				retryMs: 25,
+				staleMs: 10_000,
+				timeoutMessage: "claim lock busy",
+				onContention: "skip-log",
+				logContention: () => {},
+			},
+		);
+	} catch (cause) {
+		return {
+			held: false,
+			reason: `claim lock failed: ${(cause as NodeJS.ErrnoException).code ?? String(cause)}`,
+		};
+	}
+	if (!release) return { held: false, reason: "claim lock busy" };
+	try {
+		return { held: true, value: await claim() };
+	} finally {
+		await release();
+	}
 }
 
 export interface WarmDiagnosticsRequest {

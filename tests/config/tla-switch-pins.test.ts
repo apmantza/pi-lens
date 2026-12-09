@@ -86,8 +86,9 @@ const FULLY_PINNED = [
  */
 // #5700: +1, `BudgetClose` (lsp-document-lifecycle), whose pass configs set
 // it both ways until the rename-only configs name the cap close. #5986: +1,
-// ipc-endpoint-identity `GuardLiveOwner`, whose only witness sits in a
-// conditional (POSIX, path-room) suite the pin reader excludes.
+// ipc-endpoint-identity `GuardClaimLock`: it guards a socket file's stale
+// unlink, which only POSIX has, so its witness sits in a win32-skipped suite
+// the pin reader excludes (its sibling `GuardLiveOwner` is pinned).
 const DEFERRED_COUNT = 147;
 // #5699: +1, instance-reaper `Stubborn` (a server that ignores EOF and
 // SIGTERM is environment, not a code choice). #5733: +1, instance-reaper

@@ -33,6 +33,7 @@ import {
 	ipcPathForCwd,
 	requestWarmAnalyze,
 	requestWarmTurnEnd,
+	withIpcClaimLock,
 } from "../../clients/mcp/ipc.js";
 import {
 	connectOutcome,
@@ -428,6 +429,95 @@ describe.skipIf(
 					// Already gone.
 				}
 				for (const harness of harnesses.reverse()) harness.dispose();
+			}
+		}, 90_000);
+
+		it("a start over a killed server's socket reclaims it only under the claim lock", async () => {
+			// Recurrence prevented (#5995 review F1): two starts over one stale
+			// file both dialed it dead, both unlinked and both bound (3 of 60
+			// runs), and the orphan's clean exit removed the live server's file.
+			// Holding the claim lock here stands for the other starter mid-claim.
+			const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+			const workspace = path.join(tmpDir, "ws");
+			fs.mkdirSync(workspace, { recursive: true });
+			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+			const harnesses: McpHarness[] = [];
+			try {
+				const killed = new McpHarness({ cwd: workspace });
+				harnesses.push(killed);
+				await initialize(killed);
+				await killed.waitForStderr(`warm side-channel listening at ${bound}\n`);
+				await killed.kill();
+				expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
+
+				const locked = await withIpcClaimLock(bound, async () => {
+					const waiting = new McpHarness({ cwd: workspace });
+					harnesses.push(waiting);
+					await initialize(waiting);
+					await waiting.waitForStderr("[pi-lens-mcp] warm side-channel ");
+					return waiting;
+				});
+				expect(locked.held).toBe(true);
+				const waiting = locked.held ? locked.value : undefined;
+				expect(waiting?.stderrText()).toContain(
+					`warm side-channel not bound: ${bound} is held (claim lock busy)`,
+				);
+				// The stale file is untouched: nothing was unlinked or bound.
+				expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
+				expect(
+					(await health(waiting as McpHarness, 2)).degradations.filter(
+						(group) => group.kind === "mcp-warm-socket-held",
+					),
+				).toMatchObject([
+					{
+						count: 1,
+						latestReasons: [{ subject: bound, reason: "claim lock busy" }],
+					},
+				]);
+
+				// With the lock free, the next start reclaims the stale file.
+				const next = new McpHarness({ cwd: workspace });
+				harnesses.push(next);
+				await initialize(next);
+				await next.waitForStderr(`warm side-channel listening at ${bound}\n`);
+				expect(await connectOutcome(bound)).toBe("connected");
+			} finally {
+				for (const harness of harnesses.reverse()) harness.dispose();
+			}
+		}, 90_000);
+
+		it("a server's clean exit leaves a socket file it did not bind", async () => {
+			// Recurrence prevented (#5995 review F1): `ipc.close()` unlinks the
+			// bound path by name, so a server whose file had been replaced (the
+			// orphan of a double bind, or a lockless older starter) removed the
+			// live replacement on exit.
+			const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+			const workspace = path.join(tmpDir, "ws");
+			fs.mkdirSync(workspace, { recursive: true });
+			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+			const replacement = net.createServer((socket) => socket.destroy());
+			const harnesses: McpHarness[] = [];
+			try {
+				const server = new McpHarness({ cwd: workspace });
+				harnesses.push(server);
+				await initialize(server);
+				await server.waitForStderr(`warm side-channel listening at ${bound}\n`);
+				// Another starter unlinks the server's file and binds its own.
+				fs.unlinkSync(bound);
+				await new Promise<void>((resolve) =>
+					replacement.listen(bound, resolve),
+				);
+				await server.closeInput();
+				expect(
+					fs.existsSync(bound),
+					"the exiting server removed a file it did not bind",
+				).toBe(true);
+				expect(await connectOutcome(bound)).toBe("connected");
+			} finally {
+				for (const harness of harnesses.reverse()) harness.dispose();
+				await new Promise<void>((resolve) =>
+					replacement.close(() => resolve()),
+				);
 			}
 		}, 90_000);
 	},

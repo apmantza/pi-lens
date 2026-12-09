@@ -2063,7 +2063,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:8b574bae~7f0e398e": {
+	"mcp/server.ts#callTool:8b574bae~59871217": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2251,7 +2251,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#startIpcServer:5ab112f3~8d6d7cef": {
+	"mcp/server.ts#startIpcServer:5ab112f3~9d48088e": {
 		family: "hook-await",
 		site: "off-hook",
 		reason:
@@ -2278,6 +2278,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"per inbound turn-end request. This is the MCP mirror of pi's " +
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
+	},
+	"mcp/server.ts#startIpcServer:b662ad9d~4bc328d1": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"Server-start claim of the workspace socket (#5995 F1): the first " +
+			"listen, inside the claim lock, once per process and before this " +
+			"server has a hook channel. A local bind settles on the next tick " +
+			"with `listening` or its error, and no hook is waiting on it.",
+		owner: "#5986",
 	},
 	"race:clients/dispatch/integration.ts#computeCascadeForFile:7c47013c~8d42d097":
 		{
