@@ -401,6 +401,30 @@ describe("runTurnEnd", () => {
 		expect(turnEndReply(outcome).text).toMatch(/^Turn-end over 1 file\(s\)\./);
 	});
 
+	// RECURRENCE GUARDED: #5994 r3, the other half of V3's guard. An ended
+	// owner's envelope is evicted by the pass, not covered, so a server with
+	// no partition of its own must not count those files as its work.
+	it("does not count an ended owner's envelope it evicts (#5987)", async () => {
+		const cache = new CacheManager(false);
+		const held = path.join(tmpDir, "held.ts");
+		fs.writeFileSync(held, "export const held = 1;\n");
+		cache.addModifiedRange(
+			held,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			"mcp-ended",
+			"mcp",
+		);
+		const ended = cache.readTurnState(tmpDir);
+		ended.owner!.pid = 2_147_483_000;
+		cache.writeTurnState(ended, tmpDir);
+
+		const outcome = await runTurnEnd(tmpDir, []);
+
+		expect(outcome.filesCovered).toBe(0);
+	});
+
 	// #2535 F2: both MCP entry points share runTurnEndNowImpl, so both must
 	// carry host:"mcp" into handleTurnEnd — the Stop-hook IPC route included.
 	it("forwards host mcp on the tool and the Stop-hook IPC routes", async () => {
