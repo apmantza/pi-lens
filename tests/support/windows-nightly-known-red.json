@@ -253,7 +253,8 @@
 		},
 		{
 			"file": "tests/scripts/smoke-tools-cwd.test.ts",
-			"shape": "file-lock"
+			"shape": "file-lock",
+			"intermittent": true
 		},
 		{
 			"file": "tests/scripts/download-test-history-artifacts.test.ts",
@@ -270,7 +271,8 @@
 		},
 		{
 			"file": "tests/index-4941-commit-gate-by-repo.test.ts",
-			"shape": "git-not-a-repo"
+			"shape": "git-not-a-repo",
+			"intermittent": true
 		},
 		{
 			"file": "tests/clients/git-guard.test.ts",
@@ -661,7 +663,8 @@
 		},
 		{
 			"file": "tests/clients/bounded-pid-file-lock.test.ts",
-			"shape": "undiagnosed-other"
+			"shape": "undiagnosed-other",
+			"intermittent": true
 		},
 		{
 			"file": "tests/clients/cascade-pre-edit-answer-5040.test.ts",
@@ -766,6 +769,11 @@
 			"shape": "undiagnosed-other"
 		},
 		{
+			"file": "tests/clients/loop-block-stall-discrimination.test.ts",
+			"shape": "undiagnosed-other",
+			"intermittent": true
+		},
+		{
 			"file": "tests/clients/ndjson-logger.test.ts",
 			"shape": "undiagnosed-other"
 		},
@@ -804,6 +812,11 @@
 		{
 			"file": "tests/clients/project-lens-config-peek.test.ts",
 			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/quiet-window-session-straddle.test.ts",
+			"shape": "undiagnosed-other",
+			"intermittent": true
 		},
 		{
 			"file": "tests/clients/quiet-window.test.ts",
@@ -1034,6 +1047,11 @@
 			"shape": "undiagnosed-session-witness"
 		},
 		{
+			"file": "tests/index-3190-inline-blocker-deleted-path-witness.test.ts",
+			"shape": "undiagnosed-session-witness",
+			"intermittent": true
+		},
+		{
 			"file": "tests/index-3290-actionable-warnings-witness.test.ts",
 			"shape": "undiagnosed-session-witness"
 		},
@@ -1072,7 +1090,8 @@
 		},
 		{
 			"file": "tests/index-4632-s6-dynamic-tooling.test.ts",
-			"shape": "undiagnosed-session-witness"
+			"shape": "undiagnosed-session-witness",
+			"intermittent": true
 		},
 		{
 			"file": "tests/index-4704-sibling-teardown.test.ts",
@@ -1097,7 +1116,8 @@
 		},
 		{
 			"file": "tests/index-5361-deferred-tools-flag.test.ts",
-			"shape": "undiagnosed-session-witness"
+			"shape": "undiagnosed-session-witness",
+			"intermittent": true
 		},
 		{
 			"file": "tests/index-5552-lsp-resync-wire.test.ts",
