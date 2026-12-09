@@ -89,7 +89,10 @@ import {
 	toProjectRelativePath,
 } from "../clients/path-utils.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
-import { retireInlineBlockerAndResyncGuard } from "../clients/git-guard.js";
+import {
+	resyncGitGuardAfterRetire,
+	retireInlineBlockerAndResyncGuard,
+} from "../clients/git-guard.js";
 import {
 	primaryServerId,
 	resolveLspCwdForFile,
@@ -881,6 +884,24 @@ export function createLensDiagnosticsTool(
 			await flushPending();
 			const stalePaths: string[] = [];
 			await reconcileStaleWidgetFiles((file) => stalePaths.push(file));
+			// #5932: the inline-blocker records of this session, by the same rule:
+			// a record whose own file changed on disk after its verdict read it
+			// leaves the store and the commit gate before the all-clear reads it.
+			const sessionRuntime = getRuntime?.();
+			if (sessionRuntime) {
+				for (const retired of sessionRuntime.retireInlineBlockersChangedOnDisk({
+					sessionId: ctx.sessionManager?.getSessionId?.(),
+				})) {
+					resyncGitGuardAfterRetire({
+						runtime: sessionRuntime,
+						cacheManager,
+						cwd,
+						filePath: retired.filePath,
+						owner: retired.owner,
+						lensGuardEnabled: isLensGuardEnabled(),
+					});
+				}
+			}
 
 			if (mode === "all") {
 				// #1631 dependency-axis gate for the mode=all store. `reconcileStaleWidgetFiles`

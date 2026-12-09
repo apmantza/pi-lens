@@ -4613,3 +4613,128 @@ describe("#5910 witness: a promoted warning stays pending until it is fixed", ()
 		await fixAndDrain(s);
 	}, 120_000);
 });
+
+/**
+ * #5932 witness: a recorded blocker whose own file changed on disk after
+ * pi-lens read it is no longer a live blocker, and nothing else retires it.
+ *
+ * Recurrence prevented: a Windows session on 4.5.3 whose bundled
+ * typescript-language-server 5.3.0 answered every re-check inconclusive. The
+ * agent fixed the file, the session cache dropped its entries for the edited
+ * file, and the inline-blocker record still withheld the all-clear and the
+ * commit, with no line or rule `lens_diagnostic_mark` could take. Each cell is
+ * one row of the PR's state table; the server is the boundary double in its
+ * inconclusive mode (Scenario C of the #5932 assessment).
+ */
+describe("#5932 witness: a pending blocker and its own file's change", () => {
+	const RECORD_HELD = "no check has retired";
+	const RETIRED = "inline-blocker-file-changed";
+	const UNKNOWN = "inline-blocker-freshness-unknown";
+	/** The single-file re-check's words for a check with no verdict. */
+	const INCONCLUSIVE = "NOT the same as 0 diagnostics";
+	/** An edit pi-lens never saw: new bytes, with an mtime past the read stamp. */
+	const editOutside = (target: string, content: string) => {
+		fs.writeFileSync(target, content);
+		const later = new Date(Date.now() + 2_000);
+		fs.utimesSync(target, later, later);
+	};
+	const rowsFor = async (kind: string, file: string): Promise<number> =>
+		(await degradationRows(kind)).filter((row) =>
+			String(row.subject ?? "").endsWith(file),
+		).length;
+	/** Record V1's blocker, then a re-check that cannot confirm clean. */
+	const heldAfterInconclusiveRecheck = async (name: string, file: string) => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(name, file, V_FIXED);
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		boundary.lsp.mode = "inconclusive";
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toContain(
+			INCONCLUSIVE,
+		);
+		return s;
+	};
+
+	it("S1 (gate first): an outside edit after an inconclusive re-check opens the commit gate", async () => {
+		const s = await heldAfterInconclusiveRecheck("s1g", "src/s1-gate.ts");
+		expect(await s.commitBlocked()).toBe(true);
+		editOutside(s.target, V_FIXED);
+		expect(await s.commitReason()).toBe("");
+		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(1);
+		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S1 and S6 (session read first): both stores shed the changed file at one read", async () => {
+		const s = await heldAfterInconclusiveRecheck("s1s", "src/s1-session.ts");
+		expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+		expect(s.widgetBlocking()).toBe(1);
+		editOutside(s.target, V_FIXED);
+		const read = await s.sessionReport();
+		expect(read.text).not.toContain(RECORD_HELD);
+		// S6: the widget sheds the same file at the same read, and neither store
+		// turns the change into a clean claim.
+		expect(s.widgetBlocking()).toBe(0);
+		expect(read.details.clean).not.toBe(true);
+		expect(await rowsFor(RETIRED, "s1-session.ts")).toBe(1);
+		expect(await s.commitBlocked()).toBe(false);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S2: an inconclusive re-check of an untouched file retires nothing", async () => {
+		const s = await heldAfterInconclusiveRecheck("s2", "src/s2-untouched.ts");
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toContain(
+			INCONCLUSIVE,
+		);
+		expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await rowsFor(RETIRED, "s2-untouched.ts")).toBe(0);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S3: a host write that keeps the error re-observes the blocker and holds it", async () => {
+		const s = await heldAfterInconclusiveRecheck("s3", "src/s3-rewrite.ts");
+		boundary.lsp.mode = "answer";
+		expect(await s.write(V2_OTHER_LINE)).toMatch(STILL_UNFIXED);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.sessionDiagnostics()).toContain("BAD_CALL");
+		expect(await rowsFor(RETIRED, "s3-rewrite.ts")).toBe(0);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S4: a deleted file's record leaves the session read, as #1245 decides", async () => {
+		const s = await heldAfterInconclusiveRecheck("s4", "src/s4-deleted.ts");
+		fs.rmSync(s.target);
+		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);
+		expect(await rowsFor(RETIRED, "s4-deleted.ts")).toBe(0);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"S5: a file whose state cannot be read keeps its blocker, with one record",
+		async () => {
+			const s = await heldAfterInconclusiveRecheck(
+				"s5",
+				"s5-locked/unreadable.ts",
+			);
+			const dir = path.dirname(s.target);
+			fs.chmodSync(dir, 0o000);
+			try {
+				expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+				expect(await s.commitBlocked()).toBe(true);
+				expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+				// One record per file per session, however many reads judged it.
+				expect(await rowsFor(UNKNOWN, "unreadable.ts")).toBe(1);
+				expect(await rowsFor(RETIRED, "unreadable.ts")).toBe(0);
+			} finally {
+				fs.chmodSync(dir, 0o755);
+			}
+			boundary.lsp.mode = "answer";
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
+});

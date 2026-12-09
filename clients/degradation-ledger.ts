@@ -790,6 +790,22 @@ export type DegradationKind =
 	 */
 	| "host-file-mutation-queue-unavailable"
 	/**
+	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
+	 * store, and the commit gate with it, because its own file changed on disk
+	 * after the verdict read it (the freshness kernel's `stale`). The change is
+	 * not a confirmed fix, so the file is not named resolved. Subject is the
+	 * file's map key; once per file per session.
+	 */
+	| "inline-blocker-file-changed"
+	/**
+	 * `inline-blocker-freshness-unknown`: #5932: an inline-blocker record was
+	 * kept as a blocker because pi-lens could not tell whether its file changed:
+	 * a stat failed with something other than a missing path (EACCES), or the
+	 * record carries no read stamp. Subject is the file's map key; once per file
+	 * per session, since every read of the store asks again.
+	 */
+	| "inline-blocker-freshness-unknown"
+	/**
 	 * `inline-blocker-unstructured`: #3246: a live inline-blocker record re-served at turn end carried no
 	 * structured diagnostics, so the shared finding policy had no identity to
 	 * anchor a stored disposition against and the record's rendered summary was
