@@ -598,14 +598,25 @@ function startIpcServer(): void {
 					if (outcome.held) return reportClaim(outcome.value);
 					if (outcome.busy) return keepHeld(outcome.reason);
 					// The lock itself failed (EACCES, EROFS): no holder is
-					// involved, so bind as r1 did, without the lock, and record
-					// why it was skipped (#5995 verify V1).
-					warmSocketHeld = { subject: bound, reason: outcome.reason };
-					recordWarmSocketHeld();
+					// involved, so a free path still binds (#5995 verify V1).
+					// Without the lock a server only listens: it never dials or
+					// unlinks a taken path, since two lockless starters that
+					// both reclaimed one killed server's file both bound (#5995
+					// r4). A taken path stays unavailable, with the reason.
 					console.error(
-						`[pi-lens-mcp] warm side-channel claimed without the lock (${outcome.reason})`,
+						`[pi-lens-mcp] warm side-channel runs without the lock (${outcome.reason}) and binds only a free socket`,
 					);
-					return claim().then(reportClaim);
+					return listenOnce().then((failure) => {
+						warmSocketHeld = {
+							subject: bound,
+							reason:
+								failure?.code === "EADDRINUSE"
+									? `${outcome.reason}; the socket is taken and is not reclaimed without the lock`
+									: outcome.reason,
+						};
+						recordWarmSocketHeld();
+						reportClaim(failure);
+					});
 				})
 	).finally(() => {
 		ipc.on("error", (err) => {

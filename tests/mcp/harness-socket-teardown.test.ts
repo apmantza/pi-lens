@@ -581,7 +581,7 @@ describe.skipIf(
 					);
 					expect(await connectOutcome(bound)).toBe("connected");
 					expect(server.stderrText()).toContain(
-						"claimed without the lock (claim lock failed: EACCES)",
+						"warm side-channel runs without the lock (claim lock failed: EACCES) and binds only a free socket",
 					);
 					expect(
 						(await health(server, 2)).degradations.filter(
@@ -597,6 +597,81 @@ describe.skipIf(
 					]);
 				} finally {
 					fs.chmodSync(lockDir, 0o755);
+					for (const harness of harnesses.reverse()) harness.dispose();
+					vi.unstubAllEnvs();
+				}
+			},
+			90_000,
+		);
+
+		// Recurrence prevented (#5995 verify r3 F1): a server whose claim lock
+		// was refused reclaimed a killed server's file without the lock, so two
+		// such starters both dialed it dead, both unlinked and both bound (6 of
+		// 60 runs), and the first one's exit removed the other's live socket.
+		// Without the lock a server only listens on a free path.
+		it.skipIf(process.getuid?.() === 0)(
+			"a claim lock that cannot be written leaves a killed server's socket unreclaimed",
+			async () => {
+				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+				const workspace = path.join(tmpDir, "ws");
+				fs.mkdirSync(workspace, { recursive: true });
+				const socketDir = tmpRootOfLength(minTmpRootLength());
+				vi.stubEnv("TMPDIR", socketDir);
+				const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+				const lockDir = `${ipcClaimLockPath(bound)}s`;
+				const harnesses: McpHarness[] = [];
+				try {
+					const killed = new McpHarness({ cwd: workspace });
+					harnesses.push(killed);
+					await initialize(killed);
+					await killed.waitForStderr(
+						`warm side-channel listening at ${bound}\n`,
+					);
+					await killed.kill();
+					expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
+					fs.mkdirSync(lockDir, { recursive: true });
+					fs.chmodSync(lockDir, 0o555);
+
+					const server = new McpHarness({ cwd: workspace });
+					harnesses.push(server);
+					await initialize(server);
+					// Either outcome line; the loser's wait settles quietly.
+					const outcome = (text: string) =>
+						server.waitForStderr(text).then(
+							() => text,
+							() => undefined,
+						);
+					await Promise.race([
+						outcome("warm side-channel listening at"),
+						outcome("IPC listener unavailable: "),
+					]);
+					expect(server.stderrText()).not.toContain(
+						"warm side-channel listening at",
+					);
+					expect(server.stderrText()).toContain(
+						"IPC listener unavailable: Error: listen EADDRINUSE",
+					);
+					// The stale file is still the killed server's: nothing unlinked or
+					// bound it.
+					expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
+					expect(
+						(await health(server, 2)).degradations.filter(
+							(group) => group.kind === "mcp-warm-socket-held",
+						),
+					).toMatchObject([
+						{
+							count: 1,
+							latestReasons: [
+								{
+									subject: bound,
+									reason:
+										"claim lock failed: EACCES; the socket is taken and is not reclaimed without the lock",
+								},
+							],
+						},
+					]);
+				} finally {
+					if (fs.existsSync(lockDir)) fs.chmodSync(lockDir, 0o755);
 					for (const harness of harnesses.reverse()) harness.dispose();
 					vi.unstubAllEnvs();
 				}
