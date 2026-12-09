@@ -102,6 +102,7 @@ describe("kernel registry sweep (#6001)", () => {
 		"keeps every primitive inside its owner and its pinned rows",
 		() => {
 			const files = runtimeFiles();
+			const problems: string[] = [];
 			for (const entry of KERNELS) {
 				// Re-pin from the live census: `PI_LENS_PRINT_PINS=1`. A raw stderr
 				// write, since vitest drops a passing test's console output.
@@ -112,8 +113,10 @@ describe("kernel registry sweep (#6001)", () => {
 							`PIN\t${JSON.stringify(row)}: { count: ${sites.length} }\n`,
 						);
 				assertFloors(entry, census);
-				expect(auditKernel(entry, files, census), entry.remedy).toEqual([]);
+				problems.push(...auditKernel(entry, files, census));
 			}
+			// Each kernel's problems carry its own remedy, so one run names them all.
+			expect(problems).toEqual([]);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
