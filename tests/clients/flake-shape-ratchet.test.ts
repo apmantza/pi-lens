@@ -539,6 +539,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"createLSPClient spawns a language-server process; the double it returns runs the real handleNotifyOpen and reads content identity through the real sentContentFor and hasNotifyInFlightFor, and a real server cannot be made to report whether it holds exactly the debounce gate's bytes on demand",
 		},
+	"in-process-mock:clients/opaque-mutation-index-key.test.ts::node:path": {
+		detector: "in-process-mock",
+		reason:
+			"Native path semantics are the tested host boundary: `path.relative` answers the Windows backslash spelling on every host, so a Linux cell reproduces the git-index key defect (#5973, shape 35).",
+	},
 	// 2026-10-20 (#4638): tool availability is resolved so the spawn seam records the
 	// real argv (cwd + config args) without probing or installing ruff; only that
 	// resolver is doubled, and resolveToolCwd, ruffConfigArgs, safe-spawn stay real.
@@ -1253,6 +1258,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the subject is the real git status children a captured tool call spawns, counted at the spawn boundary; a stubbed git answers only the count it was given",
+	},
+	"real-process-spawn:clients/opaque-mutation-index-key.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the subject is git's own index text: the scan reads a real `git ls-files --stage` over a real conflicted repo and compares git's path text with the key it builds; a stubbed git would compare the key with itself (#5973)",
 	},
 	"real-process-spawn:clients/opaque-mutation-scan.test.ts": {
 		detector: "real-process-spawn",
