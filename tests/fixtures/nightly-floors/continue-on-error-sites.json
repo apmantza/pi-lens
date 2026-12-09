@@ -117,6 +117,18 @@
 			"status": "no-floor",
 			"reason": "A job that died before staging leaves no artifact; the notifier still files the issue, without the row list, so a missing artifact never hides a red night."
 		},
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance, not a producer: the windows-compare job's own result is the verdict, and this job only files, refreshes or closes the Windows nightly tracking issue by fixed title (#5981). A cancelled or skipped comparison leaves the issue untouched rather than reading clean."
+		},
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#Notify on Windows nightly drift (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance over the comparison's result: a failure files the report, a success closes the issue, and any other result leaves it as it is."
+		},
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#actions/download-artifact": {
+			"status": "no-floor",
+			"reason": "A comparison that died before staging leaves no artifact; the notifier still files the issue, without the failure list, so a missing artifact never hides a red night."
+		},
 		".github/workflows/tool-smoke.yml#snapshot-persist-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: snapshot-persist-bench's own step outcome and drift state are the verdict, and this job only files, refreshes or closes the tracking issue by fixed title."

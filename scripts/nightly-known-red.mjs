@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+/**
+ * Compare a nightly full-suite run's vitest JSON reports with the committed
+ * known-red baseline of its platform (#5981). The logic is
+ * scripts/lib/nightly-known-red.mjs; this file reads the artifacts and sets
+ * the exit status.
+ *
+ * Usage:
+ *   node scripts/nightly-known-red.mjs --platform windows|macos \
+ *     --results-dir DIR --expect-shards N [--min-files N] [--baseline FILE] \
+ *     [--report FILE] [--json FILE] [--run-url URL]
+ *
+ * DIR holds one folder per shard (what `actions/download-artifact` makes of
+ * one artifact per shard), each with `vitest-results.json` and
+ * `vitest-exit-code.txt`. Exit 0: the run matches the baseline. Exit 1: a new
+ * failure, a row to remove, or an incomplete run (the report says which).
+ * Exit 2: usage error, an unreadable results dir, or a refused baseline.
+ */
+import {
+	existsSync,
+	readdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { isMainModule } from "./lib/is-main-module.mjs";
+import {
+	baselinePath,
+	compareToBaseline,
+	parseBaseline,
+	renderReport,
+} from "./lib/nightly-known-red.mjs";
+
+const USAGE =
+	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
+
+const VALUE_FLAGS = new Set([
+	"--platform",
+	"--results-dir",
+	"--expect-shards",
+	"--min-files",
+	"--baseline",
+	"--report",
+	"--json",
+	"--run-url",
+]);
+
+function parseArgs(argv) {
+	const args = {};
+	for (let i = 0; i < argv.length; i += 1) {
+		const flag = argv[i];
+		const value = argv[i + 1];
+		if (!VALUE_FLAGS.has(flag) || value === undefined || value.startsWith("--"))
+			throw new Error(`${flag} is not a flag with a value`);
+		args[flag.slice(2)] = value;
+		i += 1;
+	}
+	for (const required of ["platform", "results-dir", "expect-shards"])
+		if (args[required] === undefined)
+			throw new Error(`--${required} is required`);
+	return args;
+}
+
+function integerAtLeast(name, text, min) {
+	const n = Number(text);
+	if (!Number.isInteger(n) || n < min)
+		throw new Error(`--${name} must be an integer of at least ${min}`);
+	return n;
+}
+
+function readJsonOrNull(file) {
+	try {
+		return JSON.parse(readFileSync(file, "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+/** One shard per sub-folder; a folder with no report is still a shard, and incomplete. */
+function readShards(dir) {
+	if (!existsSync(dir) || !statSync(dir).isDirectory())
+		throw new Error(`--results-dir ${dir} is not a directory`);
+	return readdirSync(dir, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => entry.name)
+		.sort()
+		.map((name) => {
+			const folder = join(dir, name);
+			const exitFile = join(folder, "vitest-exit-code.txt");
+			const exitText = existsSync(exitFile)
+				? readFileSync(exitFile, "utf8").trim()
+				: "";
+			return {
+				name,
+				report: readJsonOrNull(join(folder, "vitest-results.json")),
+				exitCode: /^\d+$/.test(exitText) ? Number(exitText) : null,
+			};
+		});
+}
+
+export function main(argv = process.argv.slice(2), io = console) {
+	let args;
+	let baselineFile;
+	try {
+		args = parseArgs(argv);
+		const defaultBaseline = baselinePath(args.platform);
+		baselineFile = args.baseline ?? defaultBaseline;
+	} catch (error) {
+		io.error(`[nightly-known-red] ${error.message}`);
+		io.error(USAGE);
+		return 2;
+	}
+	try {
+		const expectShards = integerAtLeast(
+			"expect-shards",
+			args["expect-shards"],
+			1,
+		);
+		const minFiles =
+			args["min-files"] === undefined
+				? 0
+				: integerAtLeast("min-files", args["min-files"], 0);
+		const parsed = parseBaseline(
+			JSON.parse(readFileSync(baselineFile, "utf8")),
+			{ platform: args.platform },
+		);
+		const verdict = compareToBaseline({
+			platform: args.platform,
+			baseline: parsed.rows,
+			baselineErrors: parsed.errors,
+			shards: parsed.errors.length > 0 ? [] : readShards(args["results-dir"]),
+			expectShards,
+			minFiles,
+		});
+		const text = renderReport(verdict, { runUrl: args["run-url"] });
+		if (args.report) writeFileSync(args.report, text);
+		if (args.json)
+			writeFileSync(args.json, `${JSON.stringify(verdict, null, 2)}\n`);
+		io.log(text);
+		if (verdict.status === "refused") return 2;
+		return verdict.status === "clean" ? 0 : 1;
+	} catch (error) {
+		io.error(`[nightly-known-red] ${error.message}`);
+		return 2;
+	}
+}
+
+if (isMainModule(import.meta.url)) process.exitCode = main();

@@ -1,0 +1,223 @@
+name: Windows full unit suite (nightly, advisory)
+
+# #5981: the Windows unit leg in ci.yml runs the files an author already knew
+# were Windows-shaped (a `process.platform` gate or an admission), so a
+# Windows-only defect in a file nobody marked reaches a user first (#5943,
+# #5954, #5972, #5973). This workflow runs the WHOLE Vitest suite on
+# windows-latest every night, on the runner's real 8.3 temp roots, sharded the
+# way the Linux unit shards are.
+#
+# Advisory, never a PR gate: it has no pull_request trigger, so no pull request
+# carries a row for it and nothing requires it. Its signal is the comparison
+# with a known-red baseline, `tests/support/windows-nightly-known-red.json`
+# (scripts/nightly-known-red.mjs): a failure the baseline does not name is
+# reported, and so is a baselined test that now passes, so the baseline only
+# shrinks on purpose. #5982 (macos-latest) reuses the same script with
+# `--platform macos`.
+#
+# A separate file, as tool-smoke-windows.yml is: a second cron in ci.yml or
+# tool-smoke.yml would start every job there at this time, and each job's `if:`
+# would need a schedule discriminator.
+#
+# Write scopes (#4077): the shard jobs and the comparison hold read scopes only
+# and run on a dispatch from ANY ref (a dispatch on a branch is how the
+# baseline is seeded). The tracking issue is `windows-nightly-notify`'s, from
+# the report the comparison stages, guarded to the schedule or master.
+
+on:
+  schedule:
+    - cron: '45 1 * * *' # 01:45 UTC, ahead of the 04:00-06:30 daily band
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# #5420: one transient registry 5xx must not red npm ci or npx; npm's default
+# is 2 retries. The gate (workflow-level, literal, floored) is
+# tests/config/release-download-helper-workflow.test.ts.
+env:
+  npm_config_fetch_retries: 5
+  npm_config_fetch_retry_maxtimeout: 120000
+  # The comparison expects one result per shard. The matrix below lists the
+  # same number of shards; tests/config/windows-nightly-workflow.test.ts reds
+  # when the two drift apart.
+  NIGHTLY_SHARDS: 6
+
+jobs:
+  windows-suite:
+    name: Windows full suite (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: windows-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default.
+    timeout-minutes: 120
+    strategy:
+      # One red shard must not cancel its siblings: the comparison judges all
+      # of them, and a cancelled shard would leave its files unjudged.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Same probe-home pin as the Windows lane in ci.yml: the runner temp dir,
+      # never the runner's real home.
+      - name: Pin PI_LENS_HOME under the runner temp dir
+        shell: bash
+        run: echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      # No file list: every test file of every project, the shard cut being the
+      # balanced sequencer's (scripts/lib/balanced-shard-sequencer.mjs). A red
+      # test is DATA here, judged by the comparison job against the baseline, so
+      # the step does not fail on vitest's own status; a shard that wrote no
+      # report did not run, and does fail.
+      - name: Run the full suite shard
+        id: vitest
+        shell: bash
+        env:
+          PI_LENS_TEST_TIMEOUT_SCALE: '3'
+          # CI runners are one job per VM: nothing to serialize (see ci.yml).
+          PI_LENS_TEST_NO_LOCK: '1'
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/windows-nightly-results"
+          mkdir -p "$out"
+          node_modules/.bin/vitest run --shard="$SHARD/$SHARDS" --configLoader runner --reporter=default --reporter=json --outputFile="$out/vitest-results.json" 2>&1 | tee "$out/vitest.log"
+          status="${PIPESTATUS[0]}"
+          echo "$status" > "$out/vitest-exit-code.txt"
+          echo "vitest exited $status"
+          if [[ ! -s "$out/vitest-results.json" ]]; then
+            echo "::error::shard $SHARD/$SHARDS wrote no vitest JSON report (vitest exit $status)"
+            exit 1
+          fi
+
+      # On every outcome: the comparison reads these, and a lost report is
+      # itself a finding.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-nightly-results-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-nightly-results
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # The verdict. It fails when the run differs from the baseline in any way
+  # (a new failure, a row to remove, an incomplete run, a refused baseline), so
+  # a red run is the same fact the tracking issue states.
+  windows-compare:
+    name: Compare with the known-red baseline
+    needs: windows-suite
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      # One folder per shard artifact. No `merge-multiple`: the comparison
+      # tells shards apart by folder.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-nightly-results-*
+          path: ${{ runner.temp }}/windows-nightly-results
+      # 1900 of the tree's ~1990 test files: a floor that a shard silently
+      # running nothing cannot meet, with room for files added or removed.
+      - name: Compare with the baseline
+        id: compare
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          report="$RUNNER_TEMP/windows-nightly-report"
+          mkdir -p "$report"
+          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --min-files 1900 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
+          status=$?
+          if [[ -f "$report/report.md" ]]; then
+            { echo "## Windows full suite against the known-red baseline"; cat "$report/report.md"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      # The hand-off to `windows-nightly-notify`, staged on every outcome.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-nightly-report
+          path: ${{ runner.temp }}/windows-nightly-report
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
+  # The tracking-issue writer, the only job here with `issues: write`. A night
+  # that differs from the baseline files or refreshes ONE `nightly-drift` issue
+  # with the current new-failure set (not one per night), and a clean night
+  # closes it. A cancelled or skipped comparison leaves the issue as it is.
+  # Best-effort like every tracker writer: it never changes the run's own
+  # conclusion.
+  windows-nightly-notify:
+    name: Notify on Windows nightly drift
+    needs: windows-compare
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write # file/update/close the Windows nightly tracking issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      # A comparison that died before staging leaves no artifact; the issue is
+      # still filed, without the failure list.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: windows-nightly-report
+          path: ${{ runner.temp }}/windows-nightly-report
+      - name: Notify on Windows nightly drift (file/update/close tracking issue)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPARE_RESULT: ${{ needs.windows-compare.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: Windows full suite differs from its known-red baseline'
+          if [ "$COMPARE_RESULT" = failure ]; then
+            body="$RUNNER_TEMP/windows-nightly-body.md"
+            if [ -s "$RUNNER_TEMP/windows-nightly-report/report.md" ]; then
+              cp "$RUNNER_TEMP/windows-nightly-report/report.md" "$body"
+            else
+              printf 'The nightly Windows full-suite comparison failed before it wrote a report: %s\n' "$RUN_URL" > "$body"
+            fi
+            gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
+          elif [ "$COMPARE_RESULT" = success ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+          fi

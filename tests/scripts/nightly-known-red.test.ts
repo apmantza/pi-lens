@@ -1,0 +1,642 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+	baselinePath,
+	compareToBaseline,
+	parseBaseline,
+	renderReport,
+} from "../../scripts/lib/nightly-known-red.mjs";
+import { main } from "../../scripts/nightly-known-red.mjs";
+import {
+	setupTestEnvironment,
+	useTrackedTempDirs,
+} from "../clients/test-utils.js";
+
+// #5981: the nightly full-suite run on windows-latest is advisory, so its only
+// value is the comparison with the committed known-red baseline. Every case
+// below drives that comparison over vitest JSON reports shaped like the real
+// reporter's (the probe of 2026-12-09 produced the three file shapes used here:
+// a failing assertion, a file that never loads, and a file whose only red is a
+// hook error with every assertion passed).
+
+useTrackedTempDirs("pi-lens-nightly-red-");
+
+const ROOT = resolve(import.meta.dirname, "../..");
+
+type Assertion = {
+	ancestorTitles: string[];
+	title: string;
+	status: "passed" | "failed" | "skipped";
+	failureMessages?: string[];
+};
+
+/** One vitest JSON file result; `winPath` spells the name the way a runner does. */
+function fileResult(
+	file: string,
+	assertions: Assertion[],
+	extra: { status?: "passed" | "failed"; message?: string } = {},
+) {
+	return {
+		name: `D:\\a\\pi-lens\\pi-lens\\${file.replaceAll("/", "\\")}`,
+		status:
+			extra.status ??
+			(assertions.some((a) => a.status === "failed") ? "failed" : "passed"),
+		message: extra.message ?? "",
+		assertionResults: assertions.map((a) => ({
+			...a,
+			fullName: [...a.ancestorTitles, a.title].join(" "),
+			failureMessages: a.failureMessages ?? [],
+		})),
+	};
+}
+
+const pass = (title: string, ancestors: string[] = []): Assertion => ({
+	ancestorTitles: ancestors,
+	title,
+	status: "passed",
+});
+const fail = (
+	title: string,
+	ancestors: string[] = [],
+	message = "AssertionError: expected 1 to be 2",
+): Assertion => ({
+	ancestorTitles: ancestors,
+	title,
+	status: "failed",
+	failureMessages: [message],
+});
+const skip = (title: string, ancestors: string[] = []): Assertion => ({
+	ancestorTitles: ancestors,
+	title,
+	status: "skipped",
+});
+
+const report = (...results: ReturnType<typeof fileResult>[]) => ({
+	testResults: results,
+});
+const shard = (
+	name: string,
+	rep: unknown,
+	exitCode = 0,
+): { name: string; report: unknown; exitCode: number } => ({
+	name,
+	report: rep,
+	exitCode,
+});
+
+const baseline = (rows: unknown[], platform = "windows") => ({
+	platform,
+	rows,
+});
+
+function compare(
+	rows: unknown[],
+	shards: ReturnType<typeof shard>[],
+	extra: { expectShards?: number; minFiles?: number } = {},
+) {
+	const parsed = parseBaseline(baseline(rows), { platform: "windows" });
+	expect(parsed.errors).toEqual([]);
+	return compareToBaseline({
+		platform: "windows",
+		baseline: parsed.rows,
+		shards,
+		expectShards: extra.expectShards ?? shards.length,
+		minFiles: extra.minFiles ?? 0,
+	});
+}
+
+describe("parseBaseline", () => {
+	// Recurrence prevented: a baseline row with no owner. The point of the file
+	// is that it only shrinks on purpose; a row nobody has to explain is a red
+	// that is waved through for good (#5981 acceptance: "an issue or a reason").
+	it("refuses a row with neither an issue nor a reason", () => {
+		const { errors } = parseBaseline(
+			baseline([{ file: "tests/clients/a.test.ts" }]),
+			{ platform: "windows" },
+		);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain("tests/clients/a.test.ts");
+		expect(errors[0]).toMatch(/issue|reason/);
+	});
+
+	// Recurrence prevented: the #4519 body-lint lesson, a placeholder that
+	// satisfies a presence check and carries no information.
+	it.each(["tbd", "unknown", "n/a", "?", "   ", "flaky"])(
+		"refuses the placeholder reason %j",
+		(reason) => {
+			const { errors } = parseBaseline(
+				baseline([{ file: "tests/clients/a.test.ts", reason }]),
+				{ platform: "windows" },
+			);
+			expect(errors).toHaveLength(1);
+		},
+	);
+
+	it.each([0, -3, 5.5, "5972", null])("refuses the issue value %j", (issue) => {
+		const { errors } = parseBaseline(
+			baseline([{ file: "tests/clients/a.test.ts", issue }]),
+			{ platform: "windows" },
+		);
+		expect(errors).toHaveLength(1);
+	});
+
+	it("accepts a file row and a test row, each with an issue or a reason", () => {
+		const { rows, errors } = parseBaseline(
+			baseline([
+				{ file: "tests/clients/a.test.ts", issue: 5972 },
+				{
+					file: "tests/clients/b.test.ts",
+					test: "outer > inner > works",
+					reason: "asserts a POSIX path separator that Windows never emits",
+				},
+			]),
+			{ platform: "windows" },
+		);
+		expect(errors).toEqual([]);
+		expect(rows.map((r: { id: string }) => r.id)).toEqual([
+			"tests/clients/a.test.ts",
+			"tests/clients/b.test.ts > outer > inner > works",
+		]);
+	});
+
+	// Recurrence prevented: gates fail closed on what they do not recognize. A
+	// misspelt key (`issues`, `why`) is an unowned row, not a harmless extra.
+	it("refuses an unknown key, a duplicate row, and a path that is not repo-relative posix", () => {
+		const { errors } = parseBaseline(
+			baseline([
+				{ file: "tests/clients/a.test.ts", issues: 5972 },
+				{ file: "tests/clients/c.test.ts", issue: 1 },
+				{ file: "tests/clients/c.test.ts", issue: 2 },
+				{ file: "tests\\clients\\d.test.ts", issue: 3 },
+				{ file: "/abs/e.test.ts", issue: 4 },
+				{ file: "tests/../x.test.ts", issue: 5 },
+				{ file: "tests/clients/f.ts", issue: 6 },
+			]),
+			{ platform: "windows" },
+		);
+		expect(errors).toHaveLength(6);
+	});
+
+	// Recurrence prevented: #5982 (macOS) reuses this mechanism. A windows file
+	// read as the macOS baseline would excuse the wrong failures silently.
+	it("refuses a baseline whose platform is not the requested one", () => {
+		expect(
+			parseBaseline(baseline([], "macos"), { platform: "windows" }).errors,
+		).toHaveLength(1);
+		expect(
+			parseBaseline({ rows: [] }, { platform: "windows" }).errors,
+		).toHaveLength(1);
+		expect(
+			parseBaseline(baseline([], "macos"), { platform: "macos" }).errors,
+		).toEqual([]);
+	});
+
+	it("keys the baseline file by platform and refuses a platform with no lane", () => {
+		expect(baselinePath("windows")).toBe(
+			"tests/support/windows-nightly-known-red.json",
+		);
+		expect(baselinePath("macos")).toBe(
+			"tests/support/macos-nightly-known-red.json",
+		);
+		expect(() => baselinePath("linux")).toThrow(/platform/);
+		expect(() => baselinePath("../x")).toThrow(/platform/);
+	});
+});
+
+describe("compareToBaseline", () => {
+	it("is clean when every failure is baselined and nothing else changed", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/a.test.ts", test: "s > fails", issue: 1 }],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [
+							pass("passes", ["s"]),
+							fail("fails", ["s"]),
+						]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.status).toBe("clean");
+		expect(verdict.newFailures).toEqual([]);
+		expect(verdict.removable).toEqual([]);
+		expect(verdict.stillRed).toBe(1);
+	});
+
+	// Recurrence prevented: the headline of the lane, a Windows-only red nobody
+	// baselined (the #5943/#5954/#5972/#5973 class) must surface the night it lands.
+	it("reports a failure the baseline does not name, with its file, test and first message line", () => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [
+							fail("breaks", ["s"], "AssertionError: x\n    at stack"),
+						]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.newFailures).toEqual([
+			{
+				file: "tests/clients/a.test.ts",
+				test: "s > breaks",
+				message: "AssertionError: x",
+			},
+		]);
+	});
+
+	// Recurrence prevented: a test row must not become a whole-file excuse. Two
+	// tests in one file failing for different reasons stay separate rows.
+	it("does not let a test row excuse a different test of the same file", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/a.test.ts", test: "one", issue: 1 }],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [fail("one"), fail("two")]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.newFailures.map((f) => f.test)).toEqual(["two"]);
+	});
+
+	it("lets a file row excuse every failure in that file, load failures included", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/a.test.ts", issue: 1 }],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [fail("one"), fail("two")]),
+						fileResult("tests/clients/b.test.ts", [pass("ok")]),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.status).toBe("clean");
+	});
+
+	// Recurrence prevented: a file that never loads has no assertions, so a
+	// reader that walks assertions alone reads it as green (vitest-summary
+	// #4074-#4087 shape: red that carries no assertion).
+	it("reports a file that fails to load, and a file whose only red is a hook error", () => {
+		const verdict = compare(
+			[],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/load.test.ts", [], {
+							status: "failed",
+							message: "Cannot find module './gone.js'",
+						}),
+						fileResult("tests/clients/hook.test.ts", [pass("ok")], {
+							status: "failed",
+							message: "hook boom",
+						}),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.newFailures).toEqual([
+			{
+				file: "tests/clients/hook.test.ts",
+				test: null,
+				message: "hook boom",
+			},
+			{
+				file: "tests/clients/load.test.ts",
+				test: null,
+				message: "Cannot find module './gone.js'",
+			},
+		]);
+	});
+
+	// Recurrence prevented: a baseline that only grows. A fixed test must come
+	// out of the file, so the baseline shrinks on purpose.
+	it("reports a baselined test that now passes for removal", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/a.test.ts", test: "s > was red", issue: 7 }],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [pass("was red", ["s"])]),
+					),
+				),
+			],
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.removable).toEqual([
+			{
+				id: "tests/clients/a.test.ts > s > was red",
+				issue: 7,
+				reason: undefined,
+				why: "passed",
+			},
+		]);
+	});
+
+	it("reports a baselined file whose every test now passes, and one that now only skips", () => {
+		const verdict = compare(
+			[
+				{ file: "tests/clients/a.test.ts", issue: 7 },
+				{ file: "tests/clients/b.test.ts", issue: 8 },
+			],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [pass("one"), pass("two")]),
+						fileResult("tests/clients/b.test.ts", [skip("one")]),
+					),
+				),
+			],
+		);
+		expect(
+			verdict.removable.map((r: { id: string; why: string }) => [r.id, r.why]),
+		).toEqual([
+			["tests/clients/a.test.ts", "passed"],
+			["tests/clients/b.test.ts", "skipped"],
+		]);
+	});
+
+	// Recurrence prevented: a row whose test was renamed or deleted excuses
+	// nothing and would never come out (the test-timeout-headroom baseline's
+	// stale-row rule, #5981 "baseline only shrinks").
+	it("reports a test row whose test is gone from a file that ran, and a file row whose file is gone", () => {
+		const verdict = compare(
+			[
+				{ file: "tests/clients/a.test.ts", test: "renamed away", issue: 7 },
+				{ file: "tests/clients/deleted.test.ts", issue: 8 },
+			],
+			[
+				shard(
+					"1",
+					report(fileResult("tests/clients/a.test.ts", [pass("other")])),
+				),
+			],
+		);
+		expect(
+			verdict.removable.map((r: { id: string; why: string }) => [r.id, r.why]),
+		).toEqual([
+			["tests/clients/a.test.ts > renamed away", "not-found"],
+			["tests/clients/deleted.test.ts", "not-found"],
+		]);
+	});
+
+	// Recurrence prevented: a lost shard must not read as "the baseline rows in
+	// it are all gone". Absence is evidence only when every shard reported.
+	it("never calls a row stale while a shard is missing", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/in-lost-shard.test.ts", issue: 8 }],
+			[shard("1", report(fileResult("tests/clients/a.test.ts", [pass("ok")])))],
+			{ expectShards: 2 },
+		);
+		expect(verdict.removable).toEqual([]);
+		expect(verdict.incomplete).toEqual([
+			expect.stringContaining("1 of 2 shard results"),
+		]);
+		expect(verdict.status).toBe("attention");
+	});
+
+	// Recurrence prevented: a baselined test in a file that no longer loads is
+	// not fixed; it must stay baselined and the load failure is the new red.
+	it("keeps a test row when its file stopped loading", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/a.test.ts", test: "was red", issue: 7 }],
+			[
+				shard(
+					"1",
+					report(
+						fileResult("tests/clients/a.test.ts", [], {
+							status: "failed",
+							message: "SyntaxError",
+						}),
+					),
+					1,
+				),
+			],
+		);
+		expect(verdict.removable).toEqual([]);
+		expect(verdict.newFailures).toHaveLength(1);
+	});
+
+	// Recurrence prevented: a shard that died (OOM, worker crash, timeout) with
+	// results written for only part of its files, or a non-zero exit with no
+	// failing test. Both read clean from the assertions alone.
+	it("flags a shard that exited non-zero with no failing test, an unreadable report, and a run below the file floor", () => {
+		const verdict = compare(
+			[],
+			[
+				shard("1", report(fileResult("tests/a.test.ts", [pass("ok")])), 137),
+				shard("2", { nope: true }),
+			],
+			{ minFiles: 5 },
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.incomplete).toEqual([
+			expect.stringContaining("shard 1 exited 137"),
+			expect.stringContaining("shard 2"),
+			expect.stringContaining("1 test files observed, below the floor of 5"),
+		]);
+	});
+
+	it("normalizes the runner's backslash paths to the repo-relative posix file", () => {
+		const verdict = compare(
+			[{ file: "tests/clients/lsp/a.test.ts", issue: 1 }],
+			[
+				shard(
+					"1",
+					report(fileResult("tests/clients/lsp/a.test.ts", [fail("x")])),
+					1,
+				),
+			],
+		);
+		expect(verdict.status).toBe("clean");
+		expect(verdict.stillRed).toBe(1);
+	});
+
+	it("is not clean when a refused baseline is passed", () => {
+		const parsed = parseBaseline(baseline([{ file: "tests/a.test.ts" }]), {
+			platform: "windows",
+		});
+		expect(parsed.errors).toHaveLength(1);
+		expect(
+			compareToBaseline({
+				platform: "windows",
+				baseline: parsed.rows,
+				baselineErrors: parsed.errors,
+				shards: [],
+				expectShards: 0,
+				minFiles: 0,
+			}).status,
+		).toBe("refused");
+	});
+});
+
+describe("renderReport", () => {
+	it("names each section, caps long lists, and says nothing for a clean run", () => {
+		const many = Array.from({ length: 30 }, (_, i) => `tests/f${i}.test.ts`);
+		const verdict = compare(
+			[{ file: "tests/gone.test.ts", issue: 1 }],
+			[shard("1", report(...many.map((f) => fileResult(f, [fail("x")]))), 1)],
+		);
+		const text = renderReport(verdict, {
+			runUrl: "https://example.test/run/1",
+			limit: 10,
+		});
+		expect(text).toContain("https://example.test/run/1");
+		expect(text).toContain("New failures (30)");
+		expect(text).toContain("20 more not listed");
+		expect(text).toContain("Baseline rows to remove (1)");
+		expect(
+			renderReport(
+				compare(
+					[],
+					[shard("1", report(fileResult("tests/a.test.ts", [pass("ok")])))],
+				),
+				{ runUrl: "u" },
+			),
+		).toContain("clean");
+	});
+});
+
+describe("nightly-known-red.mjs CLI", () => {
+	function layout(
+		shards: Record<string, { report: unknown; exit: number }>,
+		baselineDoc: unknown,
+	) {
+		const dir = setupTestEnvironment("pi-lens-nightly-red-").tmpDir;
+		const results = join(dir, "results");
+		for (const [name, { report: rep, exit }] of Object.entries(shards)) {
+			// The workflow downloads one artifact per shard into its own folder.
+			const folder = join(results, `windows-nightly-results-${name}`);
+			mkdirSync(folder, { recursive: true });
+			writeFileSync(join(folder, "vitest-results.json"), JSON.stringify(rep));
+			writeFileSync(join(folder, "vitest-exit-code.txt"), `${exit}\n`);
+		}
+		const baselineFile = join(dir, "baseline.json");
+		writeFileSync(baselineFile, JSON.stringify(baselineDoc));
+		return {
+			results,
+			baselineFile,
+			out: join(dir, "report.md"),
+			json: join(dir, "verdict.json"),
+		};
+	}
+
+	const argv = (l: ReturnType<typeof layout>, extra: string[] = []) => [
+		"--platform",
+		"windows",
+		"--baseline",
+		l.baselineFile,
+		"--results-dir",
+		l.results,
+		"--expect-shards",
+		"2",
+		"--report",
+		l.out,
+		"--json",
+		l.json,
+		...extra,
+	];
+
+	const quiet = { log: () => {}, error: () => {} };
+
+	it("exits 0 and writes a clean verdict for a run that matches the baseline", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(fileResult("tests/a.test.ts", [fail("x")])),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/b.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([{ file: "tests/a.test.ts", test: "x", issue: 3 }]),
+		);
+		expect(main(argv(l), quiet)).toBe(0);
+		expect(JSON.parse(readFileSync(l.json, "utf8")).status).toBe("clean");
+	});
+
+	it("exits 1 and writes the report for a new failure, and for a lost shard", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(fileResult("tests/a.test.ts", [fail("x")])),
+					exit: 1,
+				},
+			},
+			baseline([]),
+		);
+		expect(main(argv(l), quiet)).toBe(1);
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("tests/a.test.ts");
+		expect(text).toContain("1 of 2 shard results");
+	});
+
+	// Recurrence prevented: a refused baseline must stop the comparison, not
+	// quietly judge the run against whatever rows parsed.
+	it("exits 2 for a refused baseline and writes the refusal", () => {
+		const l = layout(
+			{ "1": { report: report(), exit: 0 } },
+			baseline([{ file: "tests/a.test.ts" }]),
+		);
+		expect(main(argv(l), quiet)).toBe(2);
+		expect(JSON.parse(readFileSync(l.json, "utf8")).status).toBe("refused");
+	});
+
+	it("exits 2 for an unknown platform and for a results dir that is not there", () => {
+		const l = layout({ "1": { report: report(), exit: 0 } }, baseline([]));
+		const errors: string[] = [];
+		const io = { log: () => {}, error: (line: string) => errors.push(line) };
+		expect(main(["--platform", "linux"], io)).toBe(2);
+		expect(
+			main(
+				argv(l).map((arg) =>
+					arg === l.results ? join(l.results, "nope") : arg,
+				),
+				io,
+			),
+		).toBe(2);
+		expect(errors.join("\n")).toContain("is not a directory");
+	});
+});
+
+describe("committed baselines", () => {
+	// Recurrence prevented: a hand-edited baseline that stops parsing, or a row
+	// naming a file that no longer exists, would make the nightly refuse or
+	// report on every run instead of at review time.
+	it.each(["windows"])(
+		"%s baseline parses clean and names files that exist",
+		(platform) => {
+			const file = resolve(ROOT, baselinePath(platform));
+			const doc = JSON.parse(readFileSync(file, "utf8"));
+			const parsed = parseBaseline(doc, { platform });
+			expect(parsed.errors).toEqual([]);
+			for (const row of parsed.rows as { file: string }[]) {
+				expect(
+					() => readFileSync(resolve(ROOT, row.file)),
+					`${row.file} is named by a baseline row but not in the tree`,
+				).not.toThrow();
+			}
+		},
+	);
+});

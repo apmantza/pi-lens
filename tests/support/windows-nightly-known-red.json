@@ -1,0 +1,5 @@
+{
+	"platform": "windows",
+	"comment": "Known-red baseline of the nightly full Vitest run on windows-latest (#5981).",
+	"rows": []
+}

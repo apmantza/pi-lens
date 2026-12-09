@@ -1,0 +1,355 @@
+// The comparison behind the nightly full-suite runs on a non-Linux host (#5981
+// windows-latest; #5982 macos-latest reuses it). Those lanes are advisory: a
+// red there gates nothing, so the committed known-red baseline is what makes
+// the run a signal. A failure the baseline does not name is NEW and is
+// reported; a baselined test that no longer fails is reported for removal, so
+// the baseline only shrinks on purpose.
+//
+// Pure: no fs, git, network or process access. scripts/nightly-known-red.mjs
+// reads the files and calls in here, so this module is not a workflow writer
+// and a test drives it over plain objects.
+//
+// The input is vitest's JSON report (`--reporter=json`), the same shape
+// scripts/lib/test-timeout-headroom.mjs and scripts/test-history-rollup.mjs
+// read, never the console log: a log needs the ANSI/timestamp/CRLF stripping
+// vitest-summary.mjs owns and carries no per-test identity for a skipped test.
+//
+// Row identity: a row names a test file (`file`) or one test of it (`file` +
+// `test`, the suite titles and the test title joined by " > "). A file row
+// covers every red in that file, a test row only that test. Every row carries
+// an `issue` number or a `reason` of at least REASON_MIN_LENGTH characters; a
+// row without either is refused, and so is any key this reader does not know
+// (a misspelt `issues` is an unowned row, not an extra).
+
+import { normalizeTestFile } from "../test-history-rollup.mjs";
+
+/** Platforms that have a nightly full-suite lane and so a baseline file. */
+export const NIGHTLY_PLATFORMS = ["windows", "macos"];
+
+export const REASON_MIN_LENGTH = 12;
+
+const ROW_KEYS = new Set(["file", "test", "issue", "reason"]);
+const TOP_KEYS = new Set(["platform", "rows", "comment"]);
+
+/** The baseline file of one platform, repo-relative. Throws for a platform with no lane. */
+export function baselinePath(platform) {
+	if (!NIGHTLY_PLATFORMS.includes(platform))
+		throw new Error(
+			`unknown nightly platform ${JSON.stringify(platform)} (expected one of ${NIGHTLY_PLATFORMS.join(", ")})`,
+		);
+	return `tests/support/${platform}-nightly-known-red.json`;
+}
+
+const FILE_PATTERN = /^tests\/(?:[\w.-]+\/)*[\w.-]+\.test\.tsx?$/;
+
+function validFile(file) {
+	return (
+		typeof file === "string" &&
+		FILE_PATTERN.test(file) &&
+		!file.split("/").some((segment) => segment === "." || segment === "..")
+	);
+}
+
+/**
+ * Validate a baseline document. Never throws: `errors` lists every refusal and
+ * `rows` holds the rows that parsed, each as `{ id, file, test, issue, reason }`.
+ */
+export function parseBaseline(value, { platform }) {
+	const errors = [];
+	const rows = [];
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		return { rows, errors: ["baseline is not a JSON object"] };
+	for (const key of Object.keys(value))
+		if (!TOP_KEYS.has(key)) errors.push(`unknown top-level key "${key}"`);
+	if (value.platform !== platform)
+		errors.push(
+			`baseline platform is ${JSON.stringify(value.platform)}, expected ${JSON.stringify(platform)}`,
+		);
+	if (!Array.isArray(value.rows)) {
+		errors.push("baseline `rows` is not an array");
+		return { rows, errors };
+	}
+	const seen = new Set();
+	for (const [index, row] of value.rows.entries()) {
+		const label = `row ${index + 1}`;
+		if (!row || typeof row !== "object" || Array.isArray(row)) {
+			errors.push(`${label}: not an object`);
+			continue;
+		}
+		const name = typeof row.file === "string" ? row.file : label;
+		const problems = [];
+		for (const key of Object.keys(row))
+			if (!ROW_KEYS.has(key)) problems.push(`unknown key "${key}"`);
+		if (!validFile(row.file))
+			problems.push(
+				"`file` must be a repo-relative posix path to a tests/**/*.test.ts file",
+			);
+		if (row.test !== undefined && (typeof row.test !== "string" || !row.test))
+			problems.push("`test` must be a non-empty string when present");
+		const hasIssue = row.issue !== undefined;
+		const hasReason = row.reason !== undefined;
+		if (!hasIssue && !hasReason)
+			problems.push("needs an `issue` number or a `reason`");
+		if (hasIssue && !(Number.isInteger(row.issue) && row.issue > 0))
+			problems.push("`issue` must be a positive integer");
+		if (
+			hasReason &&
+			!(
+				typeof row.reason === "string" &&
+				row.reason.trim().length >= REASON_MIN_LENGTH
+			)
+		)
+			problems.push(
+				`\`reason\` must be at least ${REASON_MIN_LENGTH} characters of text`,
+			);
+		const id = row.test === undefined ? row.file : `${row.file} > ${row.test}`;
+		if (problems.length === 0 && seen.has(id)) problems.push("duplicate row");
+		if (problems.length > 0) {
+			errors.push(`${name}: ${problems.join("; ")}`);
+			continue;
+		}
+		seen.add(id);
+		rows.push({
+			id,
+			file: row.file,
+			test: row.test,
+			issue: row.issue,
+			reason: row.reason,
+		});
+	}
+	return { rows, errors };
+}
+
+const testLabel = (assertion) =>
+	[...(assertion.ancestorTitles ?? []), assertion.title].join(" > ");
+
+const firstLine = (text) =>
+	String(text ?? "")
+		.split(/\r?\n/, 1)[0]
+		.trim()
+		.slice(0, 300);
+
+/**
+ * Fold one shard's report into `files` (file -> what ran) and return the
+ * failures it carries. A file whose result is `failed` while no assertion of
+ * it failed (it never loaded, or a hook threw after every test passed) is a
+ * file-level failure: walking assertions alone reads it green.
+ */
+function observe(report, files) {
+	const failures = [];
+	for (const result of report.testResults) {
+		if (!result || typeof result !== "object") continue;
+		const file = normalizeTestFile(String(result.name ?? ""));
+		const entry = files.get(file) ?? {
+			tests: new Map(),
+			fileFailed: false,
+			loaded: false,
+		};
+		files.set(file, entry);
+		const assertions = Array.isArray(result.assertionResults)
+			? result.assertionResults
+			: [];
+		if (assertions.length > 0) entry.loaded = true;
+		let anyFailed = false;
+		for (const assertion of assertions) {
+			if (!assertion || typeof assertion.title !== "string") continue;
+			const label = testLabel(assertion);
+			entry.tests.set(label, assertion.status);
+			if (assertion.status !== "failed") continue;
+			anyFailed = true;
+			failures.push({
+				file,
+				test: label,
+				message: firstLine(assertion.failureMessages?.[0]),
+			});
+		}
+		if (result.status === "failed" && !anyFailed) {
+			entry.fileFailed = true;
+			failures.push({ file, test: null, message: firstLine(result.message) });
+		}
+	}
+	return failures;
+}
+
+/**
+ * Judge one run against the baseline.
+ *
+ * `shards` is `[{ name, report, exitCode }]` (`report` the parsed vitest JSON,
+ * `exitCode` the vitest process status, null when it was not recorded).
+ * `expectShards` is how many the workflow started; fewer reports than that, an
+ * unreadable report, a non-zero exit with no failing test behind it, and fewer
+ * than `minFiles` observed test files are all `incomplete`: the run did not
+ * prove what a clean read would claim, and a row is only called gone while
+ * nothing is incomplete (a lost shard must not read as "every row in it is
+ * fixed").
+ *
+ * Statuses: `refused` (the baseline did not parse), `attention` (a new
+ * failure, a row to remove, or an incomplete run) and `clean`.
+ */
+export function compareToBaseline({
+	platform,
+	baseline,
+	baselineErrors = [],
+	shards,
+	expectShards,
+	minFiles = 0,
+}) {
+	const verdict = {
+		platform,
+		status: "clean",
+		refused: [...baselineErrors],
+		incomplete: [],
+		newFailures: [],
+		removable: [],
+		stillRed: 0,
+		observed: { files: 0, tests: 0, failed: 0 },
+	};
+	if (baselineErrors.length > 0) {
+		verdict.status = "refused";
+		return verdict;
+	}
+
+	const files = new Map();
+	const failures = [];
+	for (const shard of shards) {
+		const report = shard.report;
+		if (
+			!report ||
+			typeof report !== "object" ||
+			!Array.isArray(report.testResults)
+		) {
+			verdict.incomplete.push(
+				`shard ${shard.name}: no readable vitest JSON report`,
+			);
+			continue;
+		}
+		const own = observe(report, files);
+		failures.push(...own);
+		if (shard.exitCode === null || shard.exitCode === undefined)
+			verdict.incomplete.push(`shard ${shard.name}: no exit code recorded`);
+		else if (shard.exitCode !== 0 && own.length === 0)
+			verdict.incomplete.push(
+				`shard ${shard.name} exited ${shard.exitCode} with no failing test in its report`,
+			);
+	}
+	if (shards.length < expectShards)
+		verdict.incomplete.unshift(
+			`${shards.length} of ${expectShards} shard results present`,
+		);
+	if (files.size < minFiles)
+		verdict.incomplete.push(
+			`${files.size} test files observed, below the floor of ${minFiles}`,
+		);
+	const complete = verdict.incomplete.length === 0;
+
+	verdict.observed = {
+		files: files.size,
+		tests: [...files.values()].reduce((n, f) => n + f.tests.size, 0),
+		failed: failures.length,
+	};
+
+	const fileRows = new Set(
+		baseline.filter((r) => r.test === undefined).map((r) => r.file),
+	);
+	const testRows = new Set(
+		baseline.filter((r) => r.test !== undefined).map((r) => r.id),
+	);
+	for (const failure of failures) {
+		const covered =
+			fileRows.has(failure.file) ||
+			(failure.test !== null &&
+				testRows.has(`${failure.file} > ${failure.test}`));
+		if (covered) verdict.stillRed += 1;
+		else verdict.newFailures.push(failure);
+	}
+	verdict.newFailures.sort(
+		(a, b) =>
+			a.file.localeCompare(b.file) ||
+			(a.test ?? "").localeCompare(b.test ?? ""),
+	);
+
+	for (const row of baseline) {
+		const why = removalReason(row, files.get(row.file), complete);
+		if (why)
+			verdict.removable.push({
+				id: row.id,
+				issue: row.issue,
+				reason: row.reason,
+				why,
+			});
+	}
+
+	if (
+		verdict.newFailures.length > 0 ||
+		verdict.removable.length > 0 ||
+		verdict.incomplete.length > 0
+	)
+		verdict.status = "attention";
+	return verdict;
+}
+
+/** Why a row no longer excuses anything, or undefined while it still does (or cannot be judged). */
+function removalReason(row, entry, complete) {
+	if (!entry) return complete ? "not-found" : undefined;
+	if (row.test === undefined) {
+		if (entry.fileFailed) return undefined;
+		const statuses = [...entry.tests.values()];
+		if (statuses.includes("failed")) return undefined;
+		return statuses.includes("passed") ? "passed" : "skipped";
+	}
+	const status = entry.tests.get(row.test);
+	if (status === undefined)
+		// A file that never loaded says nothing about its tests.
+		return entry.loaded && complete ? "not-found" : undefined;
+	if (status === "failed") return undefined;
+	return status === "passed" ? "passed" : "skipped";
+}
+
+const WHY = {
+	passed: "now passes",
+	skipped: "now only skips",
+	"not-found": "is not in the run (renamed or deleted)",
+};
+
+/** The Markdown body of the tracking issue and the job summary. */
+export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
+	const lines = [];
+	const head =
+		verdict.status === "clean"
+			? `The ${verdict.platform} full-suite run matches its known-red baseline: clean.`
+			: `The ${verdict.platform} full-suite run differs from its known-red baseline.`;
+	lines.push(head);
+	if (runUrl) lines.push("", `Run: ${runUrl}`);
+	const { files, tests, failed } = verdict.observed;
+	lines.push(
+		"",
+		`Observed ${files} test files, ${tests} tests, ${failed} failures (${verdict.stillRed} baselined).`,
+	);
+	const section = (title, items, render) => {
+		if (items.length === 0) return;
+		lines.push("", `### ${title} (${items.length})`, "");
+		for (const item of items.slice(0, limit)) lines.push(render(item));
+		if (items.length > limit)
+			lines.push(`- ... ${items.length - limit} more not listed`);
+	};
+	section("Baseline refused", verdict.refused, (e) => `- ${e}`);
+	section("Incomplete run", verdict.incomplete, (e) => `- ${e}`);
+	section(
+		"New failures",
+		verdict.newFailures,
+		(f) =>
+			`- \`${f.file}\`${f.test === null ? " (file level)" : ` > ${f.test}`}${f.message ? `: ${f.message}` : ""}`,
+	);
+	section(
+		"Baseline rows to remove",
+		verdict.removable,
+		(r) =>
+			`- \`${r.id}\` ${WHY[r.why]} (${r.issue === undefined ? r.reason : `#${r.issue}`})`,
+	);
+	if (verdict.status !== "clean")
+		lines.push(
+			"",
+			"Fix a new failure, or baseline it with an issue or a reason in the platform's known-red file. Remove each listed row in the same change that fixes it.",
+		);
+	return `${lines.join("\n")}\n`;
+}
