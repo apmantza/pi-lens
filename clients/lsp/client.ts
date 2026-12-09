@@ -14,7 +14,6 @@ import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { emitBounded } from "../bounded-telemetry.js";
 import {
 	combineAbortSignals,
@@ -117,6 +116,7 @@ import {
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
 } from "./workspace-diagnostics-cache.js";
 import {
+	decodeFileUri,
 	pathToUri,
 	realpathOrResolve,
 	relativeInside,
@@ -3760,7 +3760,7 @@ export function setupIncomingHandlers(
 	);
 
 	state.connection.onRequest("workspace/workspaceFolders", () => [
-		{ name: "workspace", uri: pathToFileURL(state.root).href },
+		{ name: "workspace", uri: pathToUri(state.root) },
 	]);
 	state.connection.onRequest(
 		"client/registerCapability",
@@ -8337,10 +8337,8 @@ export async function createLSPClient(options: {
 		initResult = await withDeadline(
 			safeSendRequest(connection, "initialize", {
 				processId: process.pid,
-				rootUri: pathToFileURL(root).href,
-				workspaceFolders: [
-					{ name: "workspace", uri: pathToFileURL(root).href },
-				],
+				rootUri: pathToUri(root),
+				workspaceFolders: [{ name: "workspace", uri: pathToUri(root) }],
 				capabilities: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
@@ -8890,8 +8888,8 @@ export async function createLSPClient(options: {
 			// #1971 review: the server registered WHICH paths it cares about.
 			// Sending outside those filters asks a question the server never
 			// signed up to answer.
-			const oldUri = pathToFileURL(oldFilePath).href;
-			const newUri = pathToFileURL(newFilePath).href;
+			const oldUri = pathToUri(oldFilePath);
+			const newUri = pathToUri(newFilePath);
 			if (
 				!(await fileOperationFiltersMatch(
 					state.fileOperationFilters?.willRename,
@@ -8932,8 +8930,8 @@ export async function createLSPClient(options: {
 			// point for aggregated dispatch.
 			// #1971 review: same registration-filter discipline as willRename —
 			// the server only signed up to hear about matching paths.
-			const wireOldUri = oldUri ?? pathToFileURL(oldFilePath).href;
-			const wireNewUri = newUri ?? pathToFileURL(newFilePath).href;
+			const wireOldUri = oldUri ?? pathToUri(oldFilePath);
+			const wireNewUri = newUri ?? pathToUri(newFilePath);
 			if (
 				!(await fileOperationFiltersMatch(
 					state.fileOperationFilters?.didRename,
@@ -9578,22 +9576,12 @@ async function fileOperationFiltersMatch(
 }
 
 function fileOperationUriCandidates(uri: string): string[] {
-	let parsed: URL;
-	try {
-		parsed = new URL(uri);
-	} catch {
-		return [];
-	}
 	// pi-lens performs local filesystem renames only. Even when a caller supplies
-	// preserved URI spelling, another scheme cannot describe that operation.
-	if (parsed.protocol.toLowerCase() !== "file:") return [];
-	let uriPath: string;
-	try {
-		uriPath = toPosix(decodeURIComponent(parsed.pathname));
-	} catch {
-		return [];
-	}
-	return [uriPath];
+	// preserved URI spelling, another scheme cannot describe that operation, and
+	// a file URI no path can name matches nothing (#5970: the seam decodes a
+	// drive or UNC URI with Windows rules on every host).
+	const filePath = decodeFileUri(uri);
+	return filePath === undefined ? [] : [toPosix(filePath)];
 }
 
 async function probeRenameEntityKind(

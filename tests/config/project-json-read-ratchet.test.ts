@@ -57,11 +57,6 @@ const NOT_A_FILE = "parses process output, a network body or a stream line";
 
 const ROWS: readonly Row[] = [
 	{
-		file: "clients/actionable-warnings.ts",
-		uses: 1,
-		reason: OWN + " (the suppression state, handed in as text)",
-	},
-	{
 		file: "clients/ast-grep-client.ts",
 		uses: 1,
 		reason: NOT_A_FILE + " (ast-grep outline stdout)",
@@ -92,11 +87,6 @@ const ROWS: readonly Row[] = [
 		reason: NOT_A_FILE + " (madge stdout)",
 	},
 	{
-		file: "clients/diagnostic-dispositions.ts",
-		uses: 2,
-		reason: OWN + " (the disposition state file)",
-	},
-	{
 		file: "clients/dispatch/runners/helm-render.ts",
 		uses: 1,
 		reason: NOT_A_FILE + " (trivy stdout over a rendered chart)",
@@ -115,6 +105,12 @@ const ROWS: readonly Row[] = [
 		file: "clients/dispatch/runners/trivy-config.ts",
 		uses: 1,
 		reason: NOT_A_FILE + " (trivy config stdout)",
+	},
+	{
+		file: "clients/durable-store.ts",
+		uses: 1,
+		reason:
+			OWN + " (the disposition and suppression stores, handed in as text)",
 	},
 	{
 		file: "clients/fix-worklog.ts",

@@ -5,6 +5,7 @@ import {
 	fetchTsserverProjectIdentity,
 	probeTsserverProjectIdentity,
 	TSSERVER_REQUEST_COMMAND,
+	type TsserverFileRequestArgs,
 } from "../../../clients/lsp/tsserver-sync.js";
 
 describe("tsserver-sync file URI encoding (#5943)", () => {
@@ -107,5 +108,66 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 			"projectInfo",
 			{ file: expectedWinUri, needFileNameList: false },
 		]);
+	});
+});
+
+/**
+ * #5970: every Windows path shape reaches the three tsserverRequest builders
+ * as a Windows file URI on Linux CI, and the `file` field refuses a raw path
+ * at compile time (`TsserverFileRequestArgs`). Recurrence: #5943, where a raw
+ * `C:\x\a.ts` in this field read as scheme `c` and only a Windows host saw it.
+ */
+describe("tsserverRequest file arguments for every Windows path shape (#5970)", () => {
+	const shapes = [
+		[
+			"a UNC path",
+			"\\\\server\\share\\repo\\app.ts",
+			"file://server/share/repo/app.ts",
+		],
+		[
+			"an 8.3 short name",
+			"C:\\Users\\RUNNER~1\\repo\\app.ts",
+			"file:///C:/Users/RUNNER%7E1/repo/app.ts",
+		],
+	] as const;
+
+	it.each(shapes)(
+		"sends %s as a Windows file URI through all three builders",
+		async (_name, file, uri) => {
+			const sent: unknown[] = [];
+			const answer = async (...args: unknown[]) => {
+				sent.push(args.at(-1));
+				return { executed: true, result: { success: true, body: [] } };
+			};
+			await attemptTsserverSyncDiagnostics(file, {
+				getAdvertisedCommands: async () => [TSSERVER_REQUEST_COMMAND],
+				executeCommand: answer,
+			});
+			await fetchTsserverProjectIdentity(
+				{ executeReadOnlyCommandOnLiveClient: answer },
+				file,
+			);
+			await probeTsserverProjectIdentity({
+				serverId: "typescript",
+				launchVariant: "classic",
+				clientRoot: "C:\\Users\\dev\\repo",
+				file,
+				normalizedFile: file,
+				probedFiles: new Set(),
+				commandChannel: { executeCommand: answer },
+			});
+			expect(
+				sent.map((args) => (args as [string, { file: string }])[1].file),
+			).toEqual([uri, uri, uri, uri]);
+		},
+	);
+
+	it("refuses a raw path in the file field at compile time", () => {
+		const raw: TsserverFileRequestArgs = [
+			"projectInfo",
+			// @ts-expect-error a raw path is not a FileUri: only pathToUri builds one
+			{ file: "C:\\Users\\dev\\repo\\app.ts" },
+		];
+		expect(raw[1].file).toBe("C:\\Users\\dev\\repo\\app.ts");
 	});
 });
