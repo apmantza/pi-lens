@@ -25,7 +25,8 @@ type Fault =
 	| "createdStale"
 	| "secondSilent"
 	| "neverConfirm"
-	| "noFinding";
+	| "noFinding"
+	| "fixUnconfirmed";
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const SEED = '"not a number"';
@@ -60,6 +61,9 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 				file.includes(`${path.sep}${name}${path.sep}`);
 			const isMain = file === absFile();
 			let message: string | undefined;
+			// #5784's shape: a carried finding re-announced in the answer while the
+			// record was already retired, so only the render shows it.
+			let renderOnly = false;
 			if (content.includes(SEED) && !faults.has("noFinding")) {
 				if (!(faults.has("secondSilent") && nested("second-project")))
 					message = "Type 'string' is not assignable to type 'number'.";
@@ -69,13 +73,23 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 				message = "Type 'string' is not assignable to type 'number'.";
 			} else if (isMain && faults.has("repeatReplays") && cleanAnswers > 0) {
 				message = "Type 'string' is not assignable to type 'number'.";
+				renderOnly = true;
 			}
 			if (message) {
-				widgetState.reconcileScanDiagnostics(
-					file,
-					[{ tool: "lsp", severity: "error", message, line: 3, rule: "2322" }],
-					true,
-				);
+				if (!renderOnly)
+					widgetState.reconcileScanDiagnostics(
+						file,
+						[
+							{
+								tool: "lsp",
+								severity: "error",
+								message,
+								line: 3,
+								rule: "2322",
+							},
+						],
+						true,
+					);
 				return {
 					content: [
 						{ text: `Primary LSP (typescript): 1 finding\n${message}` },
@@ -94,6 +108,20 @@ function scriptedTool(faults: Set<Fault>, absFile: () => string) {
 				};
 			}
 			if (isMain) cleanAnswers += 1;
+			if (isMain && faults.has("fixUnconfirmed")) {
+				// The store retires and the hook fires, but the rendered verdict
+				// the agent reads is not a confirmed clean.
+				widgetState.reconcileScanDiagnostics(file, [], true);
+				onConfirmedNoBlockers?.({ filePath: file });
+				return {
+					content: [
+						{
+							text: "Primary LSP (typescript): unconfirmed — check timed out. NOT the same as 0 diagnostics.",
+						},
+					],
+					details: { primaryDiagnosticsCount: 0, totalDiagnostics: 0 },
+				};
+			}
 			if (!faults.has("recordKept"))
 				widgetState.reconcileScanDiagnostics(file, [], true);
 			if (!faults.has("noRetire")) onConfirmedNoBlockers?.({ filePath: file });
@@ -192,6 +220,14 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(state("fixToClean")).toBe("✗");
 		expect(state("repeatWriteSilent")).toBe("✓");
 		expect(text).toContain("retire hook did not fire");
+	});
+
+	// #5784: the agent reads the verdict, not the store: a retired record
+	// behind an answer that never says "confirmed clean" leaves it re-checking.
+	it("reds fixToClean when the answer never renders a confirmed clean", async () => {
+		const { state, text } = await runRow(["fixUnconfirmed"]);
+		expect(state("fixToClean")).toBe("✗");
+		expect(text).toContain("never confirmed clean");
 	});
 
 	// #5784: a repeat write replays the finding the fix retired.
