@@ -4629,7 +4629,6 @@ describe("#5910 witness: a promoted warning stays pending until it is fixed", ()
 describe("#5932 witness: a pending blocker and its own file's change", () => {
 	const RECORD_HELD = "no check has retired";
 	const RETIRED = "inline-blocker-file-changed";
-	const UNKNOWN = "inline-blocker-freshness-unknown";
 	/** The single-file re-check's words for a check with no verdict. */
 	const INCONCLUSIVE = "NOT the same as 0 diagnostics";
 	/** An edit pi-lens never saw: new bytes, with an mtime past the read stamp. */
@@ -4713,28 +4712,29 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		await fixAndDrain(s);
 	}, 120_000);
 
-	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-		"S5: a file whose state cannot be read keeps its blocker, with one record",
-		async () => {
-			const s = await heldAfterInconclusiveRecheck(
-				"s5",
-				"s5-locked/unreadable.ts",
-			);
-			const dir = path.dirname(s.target);
-			fs.chmodSync(dir, 0o000);
-			try {
-				expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
-				expect(await s.commitBlocked()).toBe(true);
-				expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
-				// One record per file per session, however many reads judged it.
-				expect(await rowsFor(UNKNOWN, "unreadable.ts")).toBe(1);
-				expect(await rowsFor(RETIRED, "unreadable.ts")).toBe(0);
-			} finally {
-				fs.chmodSync(dir, 0o755);
-			}
-			boundary.lsp.mode = "answer";
-			await fixAndDrain(s);
-		},
-		120_000,
-	);
+	// POSIX only: `chmod` cannot make a path unreadable on Windows, and root
+	// reads through it.
+	it("S5: a file whose state cannot be read keeps its blocker, with one record", async (cell) => {
+		if (process.platform === "win32" || process.getuid?.() === 0) cell.skip();
+		const s = await heldAfterInconclusiveRecheck(
+			"s5",
+			"s5-locked/unreadable.ts",
+		);
+		const dir = path.dirname(s.target);
+		fs.chmodSync(dir, 0o000);
+		try {
+			expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+			expect(await s.commitBlocked()).toBe(true);
+			expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+			// One record per file per session, however many reads judged it.
+			expect(
+				await rowsFor("inline-blocker-freshness-unknown", "unreadable.ts"),
+			).toBe(1);
+			expect(await rowsFor(RETIRED, "unreadable.ts")).toBe(0);
+		} finally {
+			fs.chmodSync(dir, 0o755);
+		}
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
 });
