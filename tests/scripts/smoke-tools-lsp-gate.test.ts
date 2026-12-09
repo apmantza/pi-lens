@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	classifyLspGateResult,
 	classifyOfficialDockerGateResult,
+	clientRootsDetail,
 	LSP_FIXTURES,
 	runCreatedModuleWitness,
 	runLspGate,
@@ -684,5 +685,28 @@ describe("smoke-tools venv install witness (#4532 gap 3)", () => {
 		});
 		expect(rows.map((row) => row.state)).toEqual(["fail"]);
 		expect(rows[0].detail).toContain("witness error");
+	});
+});
+
+// #5974: the Windows smoke printed every client root as
+// `..\..\..\runneradmin\...`, relative to the 8.3 spelling of a workspace
+// whose roots are its real path. A symlinked workspace is the same shape here.
+describe("clientRootsDetail", () => {
+	it("prints roots relative to the workspace's real path, not its spelling", () => {
+		const base = fs.realpathSync.native(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-roots-5974-")),
+		);
+		tempHomes.push(base);
+		const real = path.join(base, "real");
+		fs.mkdirSync(path.join(real, "sub"), { recursive: true });
+		const link = path.join(base, "link");
+		fs.symlinkSync(real, link, "junction");
+
+		expect(
+			clientRootsDetail(link, [
+				{ root: real },
+				{ root: path.join(real, "sub") },
+			]),
+		).toEqual([".", "sub"]);
 	});
 });

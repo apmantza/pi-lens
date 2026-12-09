@@ -2614,6 +2614,17 @@ function diagnoseFile(execute, workspace, lang, file, before, cwd = workspace) {
 	};
 }
 
+/**
+ * The live client roots as a witness row prints them: relative to the
+ * workspace's real path, which the roots are (#5954). Relative to its spelling,
+ * an 8.3 or linked workspace printed every root climbing out of it
+ * (`..\..\..\runneradmin\...`, #5974).
+ */
+export function clientRootsDetail(workspace, entries) {
+	const real = fs.realpathSync.native(workspace);
+	return entries.map((entry) => path.relative(real, entry.root) || ".");
+}
+
 /** Call `probe` until it returns true or `deadlineMs` passes. */
 export async function pollUntil(probe, { deadlineMs, intervalMs }) {
 	const startedAt = Date.now();
@@ -3252,16 +3263,11 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 						execute: (...args) => createLspDiagnosticsTool().execute(...args),
 						look: (root) => lookForOutOfBandChanges(root, "tool_call"),
 						// #4532 gap 14: the row names the live primary roots, so a pass
-						// also shows the subdirectory's own client being hosted. Relative
-						// to the workspace's real path, which the roots are (#5954): from
-						// its 8.3 or linked spelling they climbed out of it (#5974).
+						// also shows the subdirectory's own client being hosted.
 						clientRoots: () =>
-							(getLSPService?.()?.livePrimaryClientRoots?.() ?? []).map(
-								(entry) =>
-									path.relative(
-										fs.realpathSync.native(workspace),
-										entry.root,
-									) || ".",
+							clientRootsDetail(
+								workspace,
+								getLSPService?.()?.livePrimaryClientRoots?.() ?? [],
 							),
 						...deps?.createdModulePoll,
 					})),
