@@ -83,7 +83,10 @@ import {
 	runSessionStart,
 	runTurnEnd,
 	runTurnEndForIpc,
+	turnEndReply,
 } from "../../../clients/mcp/session.js";
+import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
+import { MCP_TURN_STATE_OWNER_ID } from "../../../clients/cache-manager.js";
 
 let tmpDir: string;
 let previousDataDir: string | undefined;
@@ -263,6 +266,56 @@ describe("runTurnEnd", () => {
 	// RECURRENCE GUARDED: #5987. A second MCP server beside a live one that
 	// held the project worklist answered `Turn-end over 0 file(s)`: its file
 	// was refused. The holder is a real live process (`process.ppid`).
+	// RECURRENCE GUARDED: #5987 (review F2). The tool counted the `files`
+	// argument, so a no-argument turn end over the worklist the server had
+	// registered itself answered `Turn-end over 0 file(s)`.
+	it("counts the worklist a no-argument turn end covers (#5987)", async () => {
+		const file = path.join(tmpDir, "auto.ts");
+		fs.writeFileSync(file, "export const auto = 1;\n");
+		new CacheManager(false).addModifiedRange(
+			file,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+
+		const outcome = await runTurnEnd(tmpDir, []);
+
+		expect(outcome.filesRegistered).toBe(0);
+		expect(outcome.filesCovered).toBe(1);
+		expect(turnEndReply(outcome)).toEqual({
+			text: "Turn-end over 1 file(s).\nTURN ADVISORY\n\nTests:\nTESTS FAILED",
+			isError: false,
+		});
+	});
+
+	// RECURRENCE GUARDED: #5987 acceptance. The 3 s wall answered with the
+	// degraded outcome, which the tool printed as `Turn-end over 0 file(s)`
+	// under `result ok` while the pass was still running.
+	it("says the wall cut the pass and how many files it did not cover (#5987)", async () => {
+		const file = path.join(tmpDir, "slow.ts");
+		fs.writeFileSync(file, "export const slow = 1;\n");
+		const gate = gatedPromise<undefined>();
+		handleTurnEnd.mockImplementationOnce(() => gate.promise);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+		const pending = runTurnEnd(tmpDir, [file]);
+		await vi.advanceTimersByTimeAsync(HOOK_WALL_BUDGET_MS.turn_end + 1);
+		const outcome = await pending;
+		gate.resolve(undefined);
+
+		expect(outcome.cut).toEqual({
+			budgetMs: HOOK_WALL_BUDGET_MS.turn_end,
+			filesNotCovered: 1,
+		});
+		expect(turnEndReply(outcome)).toEqual({
+			text: "Turn-end cut by its 3 s wall before it covered 1 file(s); the pass keeps running in the background.\nNo turn-end advisory.",
+			isError: true,
+		});
+	});
+
 	it("registers its file beside a live foreign worklist owner (#5987)", async () => {
 		const cache = new CacheManager(false);
 		const held = path.join(tmpDir, "held.ts");
@@ -493,7 +546,7 @@ describe("runTurnEndForIpc in-flight ABA release (#1968)", () => {
 		expect(third).toBe(successor.promise);
 
 		successor.resolve({
-			outcome: { turnEnd: "", tests: "", filesRegistered: 0 },
+			outcome: { turnEnd: "", tests: "", filesRegistered: 0, filesCovered: 0 },
 		});
 		await third;
 	});

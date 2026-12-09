@@ -341,7 +341,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`handleTurnEnd` sits beneath it.",
 		owner: "#2523 slice 2",
 	},
-	"clients/mcp/session.ts#runTurnEndNowImpl:e40e5ae4~fdec1c2f": {
+	"clients/mcp/session.ts#runTurnEndNowImpl:e40e5ae4~fa5d8081": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -1985,7 +1985,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"names it in the session_start list of unbounded awaits.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:09e7e2f1~960fbcc1": {
+	"mcp/server.ts#callTool:09e7e2f1~3e02ffec": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
