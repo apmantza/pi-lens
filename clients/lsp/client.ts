@@ -4097,14 +4097,13 @@ export function setupIncomingHandlers(
 		// here erased the errors it had just reported (a borrow error read
 		// `✓ Rust clean`) and cancelled the receipt still in its quiet window.
 		// The publish path alone owns push state. The binding and the publication
-		// stamp are written by both paths: they go only when no push findings
-		// remain for the path, i.e. when they described pull findings alone.
+		// stamp are written by both paths (a full pull sets them too), so they go
+		// on every refresh, as they did before: a kept pair could describe the
+		// pull answer just dropped.
 		for (const normalizedPath of state.openDocuments) {
 			invalidatePullStateForPath(state, normalizedPath);
-			if (!state.pushDiagnostics?.has(normalizedPath)) {
-				state.diagnosticBindings?.delete(normalizedPath);
-				state.diagnosticsVersionsByPath?.delete(normalizedPath);
-			}
+			state.diagnosticBindings?.delete(normalizedPath);
+			state.diagnosticsVersionsByPath?.delete(normalizedPath);
 		}
 		// #1669 review N2: reply to the PROTOCOL request now — every clear
 		// above is synchronous and already complete, so there is nothing left

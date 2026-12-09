@@ -2088,5 +2088,9 @@ describe("a workspace/diagnostic/refresh keeps the findings the server pushed (#
 	it("the verdict carries a versioned push that a refresh followed, on the open and on the warm edit", async () => {
 		const verdicts = await touchTwice();
 		expect(verdicts.map((v) => v.codes)).toEqual([["E0382"], ["E0382"]]);
+		expect(verdicts.map((v) => v.confirmation)).toEqual([
+			"confirmed",
+			"confirmed",
+		]);
 	}, 30_000);
 });

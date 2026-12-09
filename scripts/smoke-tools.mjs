@@ -1240,11 +1240,11 @@ const LSP_FIXTURES = [
 		lang: "rust-borrow",
 		phases: {
 			appears: RUN,
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:

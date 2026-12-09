@@ -82,7 +82,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 
 	// Recurrence: #6012. Mixed server: the pull holds nothing, the push holds
 	// the cargo-check error, and the refresh behind it left a merge of 0.
-	it("keeps the stored push findings, their version and stamp, and drops only the pull state", async () => {
+	it("keeps the stored push findings, their timestamp and version, and drops the pull state, the binding and the stamp", async () => {
 		const { state, publish, refresh } = wire("pull");
 		publish({
 			uri: URI,
@@ -91,7 +91,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		});
 		vi.advanceTimersByTime(5000);
 		expect(state.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
-		const stamp = state.diagnosticsVersionsByPath.get(TEST_KEY);
+		expect(state.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(true);
+		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(true);
 		const pushedAt = state.pushDiagnosticTimestamps.get(TEST_KEY);
 		state.documentPullDiagnostics.set(TEST_KEY, [finding("stale pull")]);
 		state.pullResultIds.set(TEST_KEY, "stale-result-id");
@@ -103,8 +104,11 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		]);
 		expect(state.pushDiagnosticTimestamps.get(TEST_KEY)).toBe(pushedAt);
 		expect(state.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
-		expect(state.diagnosticsVersionsByPath.get(TEST_KEY)).toBe(stamp);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(true);
+		// Recurrence: CR2 on #6017. A full pull writes the binding and the stamp
+		// too, so a kept pair could describe the pull answer just dropped; the
+		// refresh drops both, as master did.
+		expect(state.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(false);
+		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
 		expect(state.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
 		expect(state.pullResultIds.has(TEST_KEY)).toBe(false);
 	});
