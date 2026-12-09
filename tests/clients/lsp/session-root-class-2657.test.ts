@@ -42,6 +42,7 @@ import {
 	isSessionRootRegistered,
 	resetSessionRootsForTests,
 } from "../../../clients/lsp/session-roots.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { resolveGitCheckout } from "../../../clients/review-graph/git-identity.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { resetSessionScopedState } from "../../../clients/runtime-session.js";
@@ -167,7 +168,7 @@ describe("the analysis-root class decides what a session registers (#2657, #4242
 			runtime.projectRoot = session;
 			await initLSPConfig(session);
 			const before = getSessionRootsForTelemetry(200);
-			expect(before).toEqual([session]);
+			expect(before).toEqual([normalizeMapKey(session)]);
 			// The classification this case is about, before any edit.
 			expect(resolveAnalysisRoot(adoptedFile, session)).toBe("adopted");
 
@@ -225,14 +226,14 @@ describe("the analysis-root class decides what a session registers (#2657, #4242
 		try {
 			runtime.projectRoot = repo;
 			await initLSPConfig(repo);
-			expect(getSessionRootsForTelemetry(200)).toEqual([repo]);
+			expect(getSessionRootsForTelemetry(200)).toEqual([normalizeMapKey(repo)]);
 			expect(resolveAnalysisRoot(worktreeFile, repo)).toBe("linked-worktree");
 
 			await readCall(worktreeFile, repo, 2);
 
 			// Exactly two roots: the session's own, and the worktree's.
 			expect([...getSessionRootsForTelemetry(200)].sort()).toEqual(
-				[repo, worktree].sort(),
+				[normalizeMapKey(repo), normalizeMapKey(worktree)].sort(),
 			);
 			expect(isSessionRootRegistered(worktree)).toBe(true);
 			// The edited file's own directory is NOT a root: that was the #2657
@@ -406,7 +407,9 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 
 		const registry = registryFor(session);
 		if (expected === undefined) {
-			expect(getSessionRootsForTelemetry(200)).toEqual([session]);
+			expect(getSessionRootsForTelemetry(200)).toEqual([
+				normalizeMapKey(session),
+			]);
 			return;
 		}
 		expect(isSessionRootRegistered(expected)).toBe(true);
@@ -447,7 +450,7 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 		});
 		await readCall(file, session, 4691);
 		expect([...getSessionRootsForTelemetry(200)].sort()).toEqual(
-			[session, entry].sort(),
+			[normalizeMapKey(session), normalizeMapKey(entry)].sort(),
 		);
 		const registry = registryFor(session);
 		expect(registry.fileIsOutsideRegisteredRoots(file)).toBe(false);
@@ -486,9 +489,11 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 			mode: "session",
 		});
 		await readCall(fileLink, fx.aliasRoot, 4693);
-		expect([...getSessionRootsForTelemetry(200)].sort()).toEqual(
-			[fx.aliasRoot, fx.repo].sort(),
-		);
+		// #5954: session-roots canonicalises via normalizeMapKey, so fx.aliasRoot
+		// and fx.repo share one canonical registry entry.
+		expect(getSessionRootsForTelemetry(200)).toEqual([
+			normalizeMapKey(fx.repo),
+		]);
 		expect(isSessionRootRegistered(ext)).toBe(false);
 	});
 
@@ -534,7 +539,7 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 			await readCall(wt.worktreeLink, fx.repo, 4694);
 			expect(
 				getSessionRootsForTelemetry(200).filter((root) => !before.has(root)),
-			).toEqual([wt.worktree]);
+			).toEqual([normalizeMapKey(wt.worktree)]);
 			// The #2052 gate admits the file the class resolved.
 			expect(
 				registryFor(fx.repo).fileIsOutsideRegisteredRoots(wt.worktreeFile),
@@ -576,7 +581,7 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 			const before = [...getSessionRootsForTelemetry(200)];
 			await readCall(other.unrelatedLink, fx.repo, 4695);
 			expect(getSessionRootsForTelemetry(200)).toEqual(before);
-			expect(before).toEqual([fx.repo]);
+			expect(before).toEqual([normalizeMapKey(fx.repo)]);
 			expect(isSessionRootRegistered(other.unrelatedRepo)).toBe(false);
 		} finally {
 			fs.rmSync(base, { recursive: true, force: true });
@@ -652,7 +657,7 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 			await readCall(file, repo, 4690);
 
 			expect([...getSessionRootsForTelemetry(200)].sort()).toEqual(
-				[repo, worktreeAlias].sort(),
+				[normalizeMapKey(repo), normalizeMapKey(worktreeAlias)].sort(),
 			);
 			const registry = registryFor(repo);
 			expect(registry.fileIsOutsideRegisteredRoots(file)).toBe(false);

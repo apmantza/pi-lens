@@ -76,8 +76,8 @@ Registration follows the class, not a directory, through
 holding any file the config loader layers (`PROJECT_CONFIG_LOCATIONS`, else
 the session root), a `linked-worktree` file the
 same below the worktree root, spelled as the file spells it (the session-root
-registry contains lexically; the class compares identities, #4689), and an
-`adopted` or `none` file registers nothing —
+registry canonicalises keys through `normalizeMapKey`; the class
+compares identities, #4689), and an `adopted` or `none` file registers nothing —
 an adopted root reaches LSP only through `resolveServerRoot`'s adopted branch
 and `ClientRegistry.admitAdoptedRoot`. A linked worktree is its own workspace,
 so its edits take the same dispatch, formatting, autofix and LSP treatment as a

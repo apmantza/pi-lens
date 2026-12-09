@@ -1095,7 +1095,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 12 -> 13 (#5378 R2 F4): the basename split moved into
 		// `basenameForOperand`, which reads a Windows-SHAPED operand with
 		// `path.win32`, so the module gains a second `path` identifier use.
-		"clients/bash-file-access.ts": 13,
+		"clients/bash-file-access.ts": 11,
 		// 10 -> 7 (#4268): the hand-built `path.join` candidate list folds onto the
 		// shared `findLocalBinAt` trust seam, one construction site for the shim.
 		// 7 -> 3 (#5410 r2): the managed `.bin` join (`path.join` x4) moved to the
@@ -1294,7 +1294,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/generation-lock.ts": 7,
 		// 7 -> 8 (#5553): the staged-delta planner follows a literal `cd` with
 		// `path.resolve`, as bash resolves it against the directory before it.
-		"clients/git-guard.ts": 8,
+		"clients/git-guard.ts": 6,
 		"clients/git-tracked-ignore.ts": 3,
 		// 20 -> 19 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/gitleaks-client.ts": 18,
@@ -1437,8 +1437,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 110 -> 116 (#5937): `csharpSolutionRoot` and `solutionDeclaresAnyProject`
 		// use `node:path` (`join`, `sep`, `resolve`, `parse`) to resolve
 		// `.sln`/`.slnx` project entries and walk ancestors.
-		"clients/lsp/server.ts": 116,
-		"clients/lsp/session-roots.ts": 7,
+		// 116 -> 115 (#5954): `sessionHoistCeiling` returns the cwd's identity
+		// through `realpathOrResolve`, not `path.resolve`.
+		"clients/lsp/server.ts": 115,
+		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
+		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
 		// scope test (Go package directory, created-file stem/directory names).
 		// 12 -> 11 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
