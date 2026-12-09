@@ -520,7 +520,6 @@
 			"\"no-read-guard\"": 1,
 			"`${bridge}-bridge`": 1,
 			"\".tsbuildinfo\"": 1,
-			"\"utf-8\"": 1,
 			"`activation-${++_nextTestRunnerDeliveryOwnerId}`": 1,
 			"`secondary:${randomUUID()}`": 1,
 			"\"disposed\"": 1,
