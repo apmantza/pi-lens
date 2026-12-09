@@ -56,6 +56,7 @@ import {
 	fileMatchReason,
 	registeredServers,
 } from "./file-server-match.js";
+import { isAbsoluteFilePath, normalizeMapKey } from "../path-utils.js";
 import { isSameOrWithin, LSP_SERVERS, type LSPServerInfo } from "./server.js";
 import { isAuxiliary } from "./server-traits.js";
 import path from "node:path";
@@ -118,11 +119,27 @@ function noteEvictedRoots(
 }
 
 /**
+ * Canonical key for a session root or file path (#5954). Reuses
+ * `normalizeMapKey` so 8.3 Windows short names (`C:\Users\RUNNER~1\...`) and
+ * POSIX symlinks match the `normalizeMapKey`-derived file keys from
+ * `tools/lsp-diagnostics.ts` and `clients/pipeline.ts`. Already-absolute inputs
+ * skip `path.resolve` so a symlink + `..` reaches `realpathSync.native`
+ * unfolded (AGENTS.md shape 1); relative inputs resolve against `process.cwd()`
+ * first. Realpath failures (deleted root, `EACCES`) fall back inside
+ * `normalizeMapKey` without widening the root.
+ */
+function canonicalSessionRoot(input: string): string {
+	return normalizeMapKey(
+		isAbsoluteFilePath(input) ? input : path.resolve(input),
+	);
+}
+
+/**
  * Record a session cwd as served. Idempotent; re-registering refreshes nothing.
  * Returns the roots this insertion dropped at the cap, oldest first.
  */
 export function registerSessionRoot(cwd: string): string[] {
-	const root = path.resolve(cwd);
+	const root = canonicalSessionRoot(cwd);
 	// Present already: leave the entry alone. Writing the `undefined`
 	// placeholder over a loaded config would blank a served root's denial for
 	// the length of the re-initializing load — the #2518 window in miniature.
@@ -145,7 +162,7 @@ export function setSessionRootConfig(
 	cwd: string,
 	config: RegisteredLSPConfig,
 ): string[] {
-	return noteEvictedRoots(sessionRoots.set(path.resolve(cwd), config));
+	return noteEvictedRoots(sessionRoots.set(canonicalSessionRoot(cwd), config));
 }
 
 /**
@@ -161,7 +178,7 @@ export function setSessionRootConfig(
 export function sessionRootConfigForFile(
 	filePath: string,
 ): RegisteredLSPConfig | undefined {
-	const resolvedFilePath = path.resolve(filePath);
+	const resolvedFilePath = canonicalSessionRoot(filePath);
 	let bestMatch: { root: string; config: RegisteredLSPConfig } | undefined;
 	// #2518: the per-root configs ARE this registry's values, so this walk sees
 	// a config for exactly the roots the registry still serves.
@@ -229,7 +246,7 @@ export function disabledPrimaries(filePath: string): {
 
 /** Return whether this exact root is still served after cap eviction. */
 export function isSessionRootRegistered(cwd: string): boolean {
-	return sessionRoots.has(path.resolve(cwd));
+	return sessionRoots.has(canonicalSessionRoot(cwd));
 }
 
 /**
@@ -246,7 +263,7 @@ export function shouldInitializeSessionRoot(
 	readyRoots: { readonly has: (root: string) => boolean },
 ): boolean {
 	const normalized = path.resolve(cwd);
-	return !readyRoots.has(normalized) || !isSessionRootRegistered(normalized);
+	return !readyRoots.has(normalized) || !isSessionRootRegistered(cwd);
 }
 
 /**
@@ -259,7 +276,7 @@ export function shouldInitializeSessionRoot(
  */
 export function isOutsideAllSessionRoots(filePath: string): boolean {
 	if (sessionRoots.size === 0) return false;
-	const resolved = path.resolve(filePath);
+	const resolved = canonicalSessionRoot(filePath);
 	for (const root of sessionRoots.keys()) {
 		if (isSameOrWithin(root, resolved)) return false;
 	}

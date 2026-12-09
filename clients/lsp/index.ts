@@ -7784,6 +7784,10 @@ export class LSPService {
 	 * discriminating identity a bounded record has to preserve. The ledger's
 	 * rising edge is keyed on the root, so many files under one foreign root
 	 * still collapse to a single detailed row.
+	 *
+	 * #5954: the record shows the path and the roots as the gate held them,
+	 * never re-normalised for display. Normalising both sides here once printed
+	 * two equal paths while the gate, comparing other spellings, declined.
 	 */
 	private recordOutsideRootDecline(
 		filePath: string,
@@ -7791,19 +7795,16 @@ export class LSPService {
 		operation: "touchFile" | "getDiagnostics",
 	): void {
 		const root = normalizeMapKey(nearestRoot);
-		const sessionRoots = getSessionRootsForTelemetry()
-			.map((sessionRoot) => normalizeMapKey(sessionRoot))
-			.join(", ");
 		emitBounded(
 			"lsp_capability_skip",
 			root,
 			{
-				filePath: normalizeMapKey(filePath),
+				filePath,
 				durationMs: 0,
 				metadata: {
 					operation,
-					nearestMarkerRoot: root,
-					sessionRoots,
+					nearestMarkerRoot: nearestRoot,
+					sessionRoots: getSessionRootsForTelemetry().join(", "),
 					identity: root,
 				},
 			},
