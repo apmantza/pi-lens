@@ -2825,11 +2825,12 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// and its file read, the `.git` probe) with no bound of their own: its one
 	// caller, `CSharpWorkspaceRoot`, awaits the whole climb under a single
 	// bounded() call and keeps the nearest `.csproj` root when it fires.
-	// #5978: 148 -> 152, four awaits in the Python root's `outranks` answer:
-	// `NearestRoot` awaits it, it awaits the `pyproject.toml` check and the venv
-	// probe, and the check awaits the file read. None is bounded: the walk's own
-	// marker probes and file reads carry no bound either (only its directory-mtime
-	// reads run under `rootMtimeBound`), and no hook signal reaches the walk.
+	// #5978: 148 -> 152, four awaits on the Python root's walk: `NearestRoot`
+	// awaits `outranks` and `keepsOwnRoot` (the venv probe), `outranks` awaits
+	// the `pyproject.toml` check, and the check awaits the file read. None is
+	// bounded: the walk's own marker probes and file reads carry no bound either
+	// (only its directory-mtime reads run under `rootMtimeBound`), and no hook
+	// signal reaches the walk.
 	"clients/lsp/server.ts": 152,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,

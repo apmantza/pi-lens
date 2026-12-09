@@ -692,8 +692,15 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 		});
 
 		it("gives an adopted sibling project the candidate the classifier names, and a client", async () => {
-			// The pinned fixture home (AGENTS.md): HOME and USERPROFILE move
-			// together and are restored by the harness even when the case throws.
+			// The sibling must sit under the pinned home: the classifier refuses a
+			// `pi-` temp path (`isPiOwnedTempPath`), so this case's tmp root cannot
+			// hold it. pinFixtureHome lands in the checkout's gitignored
+			// `.probe-home`; with the session cwd below `work`, the walk then never
+			// returned `work`, so the case passed with the ceiling removed (#5978 r4
+			// W1). `work/.git` makes `work` its own git boundary, and the walk
+			// returns it, so the case reds under that mutation. The pinned HOME
+			// (AGENTS.md) moves together and is restored by the harness even when
+			// the case throws.
 			const { home, restore: restoreHome } = pinFixtureHome(
 				"py-root-5978-adopted",
 			);
@@ -701,13 +708,20 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 				const work = path.join(home, "work");
 				const cwd = path.join(work, "a");
 				const sibling = path.join(work, "b");
+				fs.mkdirSync(path.join(work, ".git"), { recursive: true });
 				fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
 				fs.mkdirSync(path.join(sibling, ".git"), { recursive: true });
 				fs.mkdirSync(path.join(sibling, "pkg"), { recursive: true });
 				fs.writeFileSync(path.join(work, "pyrightconfig.json"), "{}\n");
 				const file = path.join(sibling, "pkg", "mod.py");
 				fs.writeFileSync(file, "x = 1\n");
-				vi.spyOn(process, "cwd").mockReturnValue(cwd);
+				const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(work);
+				// Precondition: from its own directory the walk takes the root config,
+				// so a config the walk cannot see at all fails here. It does not cover
+				// the above-cwd case: the adopted assertion below does, and it reds
+				// under the ceiling mutation.
+				expect(await rootOf(work, "pre/mod.py")).toBe(work);
+				cwdSpy.mockReturnValue(cwd);
 
 				expect(resolveAnalysisRootPath(file, cwd)).toBe(sibling);
 				const registry = new ClientRegistry(
