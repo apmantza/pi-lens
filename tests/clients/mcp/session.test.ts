@@ -361,6 +361,46 @@ describe("runTurnEnd", () => {
 		expect(Object.keys(cache.readTurnState(tmpDir).files)).toEqual(["held.ts"]);
 	});
 
+	// RECURRENCE GUARDED: #5994 r2 verify V3 (Greptile PRRT_kwDORt8rec7B_PjQ).
+	// Once the envelope's holder exited, the access read `available` and the
+	// reply said `Turn-end over 0 file(s)`, though the pass ran over and
+	// cleared this server's own partition.
+	it("counts its own partition after the envelope holder exited (#5987)", async () => {
+		const cache = new CacheManager(false);
+		const held = path.join(tmpDir, "held.ts");
+		const mine = path.join(tmpDir, "mine.ts");
+		fs.writeFileSync(held, "export const held = 1;\n");
+		fs.writeFileSync(mine, "export const mine = 1;\n");
+		cache.addModifiedRange(
+			held,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			`mcp-${process.ppid}`,
+			"mcp",
+		);
+		const state = cache.readTurnState(tmpDir);
+		state.owner!.pid = process.ppid;
+		cache.writeTurnState(state, tmpDir);
+		cache.addModifiedRange(
+			mine,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+		// The holder's process ends.
+		const ended = cache.readTurnState(tmpDir);
+		ended.owner!.pid = 2_147_483_000;
+		cache.writeTurnState(ended, tmpDir);
+
+		const outcome = await runTurnEnd(tmpDir, []);
+
+		expect(outcome.filesCovered).toBe(1);
+		expect(turnEndReply(outcome).text).toMatch(/^Turn-end over 1 file\(s\)\./);
+	});
+
 	// #2535 F2: both MCP entry points share runTurnEndNowImpl, so both must
 	// carry host:"mcp" into handleTurnEnd — the Stop-hook IPC route included.
 	it("forwards host mcp on the tool and the Stop-hook IPC routes", async () => {

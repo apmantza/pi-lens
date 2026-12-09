@@ -540,10 +540,11 @@ async function runTurnEndNowImpl(
 		lastSeen: new Date().toISOString(),
 	};
 	// #5987: the worklist this turn end runs over, as handleTurnEnd selects it.
-	// An ended owner's envelope is evicted there, not covered.
+	// An ended owner's envelope is evicted there, not covered; this server's
+	// own partition is covered whatever the envelope's access (#5994 r2 V3).
 	const selection = ctx.cacheManager.selectTurnStateWorklist(cwd, owner);
 	const covered =
-		selection.access === "available"
+		selection.access === "available" && selection.partition === undefined
 			? 0
 			: Object.keys(selection.worklist.files).length;
 	progress.worklist = covered;
