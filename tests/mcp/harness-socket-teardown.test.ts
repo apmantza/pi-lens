@@ -367,7 +367,7 @@ describe.skipIf(
 			}
 		}, 90_000);
 
-		it("a killed server's socket is reclaimed by the next start, and a socket the dial cannot judge is kept", async () => {
+		it("a killed server's socket is reclaimed by the next start", async () => {
 			const { tmpDir } = setupTestEnvironment("pi-lens-own-");
 			const workspace = path.join(tmpDir, "ws");
 			fs.mkdirSync(workspace, { recursive: true });
@@ -389,48 +389,68 @@ describe.skipIf(
 					`warm side-channel listening at ${bound}\n`,
 				);
 				expect(await connectOutcome(bound)).toBe("connected");
-				await restarted.kill();
-
-				// A dial that fails with anything but a no-listener errno cannot
-				// prove the socket stale, so the start keeps it. A socket with no
-				// permission bits refuses the dial with EACCES (root ignores the
-				// bits, so the dial would land; skip the half there).
-				if (process.getuid?.() === 0) return;
-				fs.chmodSync(bound, 0o000);
-				const judged = new McpHarness({ cwd: workspace });
-				harnesses.push(judged);
-				await initialize(judged);
-				await judged.waitForStderr("[pi-lens-mcp] warm side-channel ");
-				// The mode, not the inode: an unlinked file's inode number can come
-				// back for the socket bound in its place (seen on this path).
-				expect(
-					fs.lstatSync(bound).mode & 0o777,
-					"the unjudged socket was replaced",
-				).toBe(0);
-				expect(judged.stderrText()).toContain(
-					`warm side-channel not bound: ${bound} is held (listener probe: indeterminate)`,
-				);
-				expect(
-					(await health(judged, 2)).degradations.filter(
-						(group) => group.kind === "mcp-warm-socket-held",
-					),
-				).toMatchObject([
-					{
-						count: 1,
-						latestReasons: [
-							{ subject: bound, reason: "listener probe: indeterminate" },
-						],
-					},
-				]);
 			} finally {
-				try {
-					fs.chmodSync(bound, 0o600);
-				} catch {
-					// Already gone.
-				}
 				for (const harness of harnesses.reverse()) harness.dispose();
 			}
 		}, 90_000);
+
+		// A dial that fails with anything but a no-listener errno cannot prove
+		// the socket stale, so the start keeps it. A socket with no permission
+		// bits refuses the dial with EACCES; root ignores the bits, so the dial
+		// would land and the case cannot run there.
+		it.skipIf(process.getuid?.() === 0)(
+			"a socket the dial cannot judge is kept",
+			async () => {
+				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+				const workspace = path.join(tmpDir, "ws");
+				fs.mkdirSync(workspace, { recursive: true });
+				const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+				const harnesses: McpHarness[] = [];
+				try {
+					const killed = new McpHarness({ cwd: workspace });
+					harnesses.push(killed);
+					await initialize(killed);
+					await killed.waitForStderr(
+						`warm side-channel listening at ${bound}\n`,
+					);
+					await killed.kill();
+					fs.chmodSync(bound, 0o000);
+					const judged = new McpHarness({ cwd: workspace });
+					harnesses.push(judged);
+					await initialize(judged);
+					await judged.waitForStderr("[pi-lens-mcp] warm side-channel ");
+					// The mode, not the inode: an unlinked file's inode number can
+					// come back for the socket bound in its place (seen on this path).
+					expect(
+						fs.lstatSync(bound).mode & 0o777,
+						"the unjudged socket was replaced",
+					).toBe(0);
+					expect(judged.stderrText()).toContain(
+						`warm side-channel not bound: ${bound} is held (listener probe: indeterminate)`,
+					);
+					expect(
+						(await health(judged, 2)).degradations.filter(
+							(group) => group.kind === "mcp-warm-socket-held",
+						),
+					).toMatchObject([
+						{
+							count: 1,
+							latestReasons: [
+								{ subject: bound, reason: "listener probe: indeterminate" },
+							],
+						},
+					]);
+				} finally {
+					try {
+						fs.chmodSync(bound, 0o600);
+					} catch {
+						// Already gone.
+					}
+					for (const harness of harnesses.reverse()) harness.dispose();
+				}
+			},
+			90_000,
+		);
 
 		it("a start over a killed server's socket reclaims it only under the claim lock", async () => {
 			// Recurrence prevented (#5995 review F1): two starts over one stale
