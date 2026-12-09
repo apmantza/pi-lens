@@ -30,6 +30,7 @@ import {
 } from "../../scripts/capture-runner-fixtures.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { listCapturedOutputs } from "../helpers/captured-runner-output.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 type Envelope = Record<string, unknown> & {
 	provenance: Record<string, unknown>;
@@ -241,7 +242,7 @@ describe("volatile measurements are not drift", () => {
 		const leftovers: string[] = [];
 		let normalised = 0;
 		const fixtures = listCapturedOutputs();
-		expect(fixtures.length).toBeGreaterThan(40);
+		assertNonEmptyScan("committed runner fixtures", fixtures.length, 40);
 		for (const fixture of fixtures) {
 			const records = [
 				fixture,
@@ -258,7 +259,11 @@ describe("volatile measurements are not drift", () => {
 				}
 			}
 		}
-		expect(normalised).toBeGreaterThan(10);
+		assertNonEmptyScan(
+			"fixture streams the normaliser rewrote",
+			normalised,
+			10,
+		);
 		expect([...new Set(leftovers)].sort()).toEqual([
 			// detekt's technical-debt estimate is a property of the rule, not a measurement.
 			"tests/fixtures/runner-output/detekt/real.captured.json: 10min",
