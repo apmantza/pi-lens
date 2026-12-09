@@ -510,6 +510,9 @@ const lspSpawnHeavyInclude = [
 	// initialize handshake plus a pull round trip per case -- the same
 	// #1022/#2332 contention class as its lane siblings.
 	"tests/tools/lsp-diagnostics-root-fallback-3750.test.ts",
+	// #5954: the same RustServer PATH shim under a session rooted at a link;
+	// waits on a real initialize handshake plus a pull round trip like #3750's.
+	"tests/tools/lsp-diagnostics-symlink-root-5954.test.ts",
 	// #4532 gap 13: the production lsp_diagnostics handler and LSPService over
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
