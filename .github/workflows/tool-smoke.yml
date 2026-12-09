@@ -244,8 +244,10 @@ jobs:
     runs-on: ubuntu-24.04
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 855s (14m15s); sized at
-    # ~2x + margin.
-    timeout-minutes: 35
+    # ~2x + margin. #5949: the phase grid took the clean-gate step from about
+    # 70 s to 12m12s (run 48260700687), which puts a full night near 26 min,
+    # so the bound moves to ~2x of that.
+    timeout-minutes: 55
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.

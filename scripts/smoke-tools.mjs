@@ -1034,10 +1034,19 @@ const LSP_FIXTURES = [
 		lang: "dockerfile-official",
 		phases: {
 			appears: RUN,
-			fixToClean: RUN,
-			repeatWriteSilent: RUN,
+			fixToClean: {
+				knownRed:
+					"the fixed file answers check timed out and the record keeps the finding #5961",
+			},
+			repeatWriteSilent: {
+				knownRed:
+					"the fixed file answers check timed out and the record keeps the finding #5961",
+			},
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
+			secondProject: {
+				knownRed:
+					"the fixed file answers check timed out and the record keeps the finding #5961",
+			},
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1132,7 +1141,10 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: RUN,
+			confirmedClean: {
+				knownRed:
+					"a never-dirty file answers check timed out at every call #5960",
+			},
 		},
 		kit: {
 			cleanText: "package smoke\n\na: {}\n",
@@ -1389,11 +1401,20 @@ const LSP_FIXTURES = [
 		lang: "kotlin",
 		phases: {
 			appears: RUN,
-			fixToClean: RUN,
-			repeatWriteSilent: RUN,
+			fixToClean: {
+				knownRed: "the fixed finding stays reported for 20 s #5962",
+			},
+			repeatWriteSilent: {
+				knownRed: "the fixed finding stays reported for 20 s #5962",
+			},
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
-			confirmedClean: RUN,
+			secondProject: {
+				knownRed: "the second project's finding never appears #5962",
+			},
+			confirmedClean: {
+				knownRed:
+					"a never-dirty file answers check timed out at every call #5962",
+			},
 		},
 		kit: {
 			cleanText: 'fun main() {\n    println("hello")\n}\n',
@@ -1462,7 +1483,10 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: RUN,
+			confirmedClean: {
+				knownRed:
+					"a never-dirty file answers check timed out at every call #5960",
+			},
 		},
 		kit: {
 			cleanText: "void main() {\n  print(1);\n}\n",
@@ -1626,7 +1650,10 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: RUN,
+			confirmedClean: {
+				knownRed:
+					"a never-dirty file answers check timed out at every call #5960",
+			},
 		},
 		kit: {
 			cleanText: "defmodule Smoke do\n  def greet do\n    :ok\n  end\nend\n",
@@ -1643,11 +1670,20 @@ const LSP_FIXTURES = [
 		lang: "gleam",
 		phases: {
 			appears: RUN,
-			fixToClean: RUN,
-			repeatWriteSilent: RUN,
+			fixToClean: {
+				knownRed:
+					"the fixed file answers check timed out and the record keeps the finding #5961",
+			},
+			repeatWriteSilent: {
+				knownRed:
+					"the fixed file answers check timed out and the record keeps the finding #5961",
+			},
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: RUN,
+			confirmedClean: {
+				knownRed:
+					"a never-dirty file answers check timed out at every call #5960",
+			},
 		},
 		kit: {
 			cleanText: "pub fn main() -> Int {\n  1\n}\n",
@@ -1666,7 +1702,10 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: RUN,
+			confirmedClean: {
+				knownRed:
+					"a never-dirty file answers check timed out at every call #5960",
+			},
 		},
 		kit: {
 			cleanText:
