@@ -85,14 +85,17 @@ const FULLY_PINNED = [
  * `DEFERRED_COUNT` as pins land, and a reviewer judges every rise of either.
  */
 // #5700: +1, `BudgetClose` (lsp-document-lifecycle), whose pass configs set
-// it both ways until the rename-only configs name the cap close.
-const DEFERRED_COUNT = 146;
+// it both ways until the rename-only configs name the cap close. #5986: +1,
+// ipc-endpoint-identity `GuardLiveOwner`, whose only witness sits in a
+// conditional (POSIX, path-room) suite the pin reader excludes.
+const DEFERRED_COUNT = 147;
 // #5699: +1, instance-reaper `Stubborn` (a server that ignores EOF and
 // SIGTERM is environment, not a code choice). #5733: +1, instance-reaper
 // `Descendant` (a group member that outlives its leader is environment too).
 // #5804: +1, cascade-delivery `PiWriteAnswers` (which pi writes of a neighbour
-// the scenario allows, a bound like `OutsideKinds`).
-const NOT_CODE_CHOICE_COUNT = 269;
+// the scenario allows, a bound like `OutsideKinds`). #5986: +1,
+// ipc-endpoint-identity `Servers` (the process population, a bound).
+const NOT_CODE_CHOICE_COUNT = 270;
 
 interface PinTest {
 	test: string;

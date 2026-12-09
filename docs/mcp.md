@@ -441,7 +441,15 @@ be exercised + debugged directly through Claude Code without running pi.
   the warm process (LSP-COMPLETE) and the bin never loads the dispatch graph;
   otherwise it falls back to cold no-LSP local analysis. Both server + hook
   derive the same endpoint from the resolved cwd hash, so they meet for the same
-  project. 5 IPC unit tests (path stability, named-pipe round-trip, no-server +
+  project. One server per project holds it (#5986): a server that finds the
+  endpoint taken dials it, reclaims only a socket nothing answers on (a killed
+  server's file), and otherwise runs without the side-channel and records
+  `mcp-warm-socket-held` once in `pilens_health`. Hooks address the project,
+  not a server, so every client's hooks on that project reach the holder,
+  which stages its turn-end message to the shared `MCP_DELIVERY_ADDRESS`. A
+  server that did not bind does not take the endpoint over when the holder
+  exits: PostToolUse then analyzes cold and Stop reports no-listener until a
+  server starts. 5 IPC unit tests (path stability, named-pipe round-trip, no-server +
   error → undefined fallback); live-proven (server "warm analyze" log fired,
   bin returned the diagnostic). Removes the one real weakness of the push half.
 - [x] **Stop hook → per-turn pass** (#538) — the `pi-lens-analyze` bin gains a
