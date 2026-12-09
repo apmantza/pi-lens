@@ -1579,7 +1579,9 @@ export type DegradationKind =
 	 * its owner and runs without the warm side-channel: hooks for the project
 	 * reach the owner. Subject is the bound socket path, the reason the probe
 	 * verdict, or `claim lock busy` / `claim lock failed: <code>` when the
-	 * claim lock (#5995) was not taken. Process state: re-recorded after every
+	 * claim lock (#5995) was not taken. `claim lock failed: <code>` (EACCES,
+	 * EROFS) also names a server that bound anyway, without the lock, since no
+	 * holder was involved. Process state: re-recorded after every
 	 * session start's reset, so once per session for the server's life.
 	 */
 	| "mcp-warm-socket-held"

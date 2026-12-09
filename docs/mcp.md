@@ -446,9 +446,11 @@ be exercised + debugged directly through Claude Code without running pi.
   server's file), and otherwise runs without the side-channel and records
   `mcp-warm-socket-held` in `pilens_health`, once per session for as long as
   it runs. On POSIX the listen, dial, unlink and re-listen run under one lock
-  (`pi-lens-mcp-claim.lock` beside the sockets), so two servers that start
-  over one killed server's file cannot both bind, and a server's exit removes
-  the socket file only while it is the one it bound. Hooks address the project,
+  (`pi-lens-mcp-claim-<uid>.lock` beside the sockets, one per user), so two
+  servers that start over one killed server's file cannot both bind, and a
+  server's exit removes the socket file only while it is the one it bound. A
+  lock that cannot be written (EACCES, EROFS) does not stop a server binding a
+  free socket: it binds without the lock and records the reason. Hooks address the project,
   not a server, so every client's hooks on that project reach the holder,
   which stages its turn-end message to the shared `MCP_DELIVERY_ADDRESS`. A
   server that did not bind does not take the endpoint over when the holder

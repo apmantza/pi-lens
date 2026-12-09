@@ -595,8 +595,17 @@ function startIpcServer(): void {
 		namedPipe
 			? claim().then(reportClaim)
 			: withIpcClaimLock(bound, claim).then((outcome) => {
-					if (outcome.held) reportClaim(outcome.value);
-					else keepHeld(outcome.reason);
+					if (outcome.held) return reportClaim(outcome.value);
+					if (outcome.busy) return keepHeld(outcome.reason);
+					// The lock itself failed (EACCES, EROFS): no holder is
+					// involved, so bind as r1 did, without the lock, and record
+					// why it was skipped (#5995 verify V1).
+					warmSocketHeld = { subject: bound, reason: outcome.reason };
+					recordWarmSocketHeld();
+					console.error(
+						`[pi-lens-mcp] warm side-channel claimed without the lock (${outcome.reason})`,
+					);
+					return claim().then(reportClaim);
 				})
 	).finally(() => {
 		ipc.on("error", (err) => {

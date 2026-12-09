@@ -578,7 +578,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 36 -> 37 (#4353): the warm side-channel's shared-name skip line.
 		// 37 -> 38 (#5986): the line for a workspace socket another server holds.
 		// 38 -> 39 (#5995 F1): the claim's one-listen `error` listener.
-		"mcp/server.ts": 39,
+		// 39 -> 40 (#5995 V1): the line for a claim lock that could not be written.
+		"mcp/server.ts": 40,
 	},
 	filter: {
 		"clients/actionable-warnings.ts": 10,

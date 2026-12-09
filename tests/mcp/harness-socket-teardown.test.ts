@@ -30,6 +30,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	boundUnixSocketKeepsIdentity,
 	boundUnixSocketPath,
+	ipcClaimLockPath,
 	ipcPathForCwd,
 	requestWarmAnalyze,
 	requestWarmTurnEnd,
@@ -505,6 +506,95 @@ describe.skipIf(
 				for (const harness of harnesses.reverse()) harness.dispose();
 			}
 		}, 90_000);
+
+		// Recurrence prevented (#5995 verify V1): the claim lock had one fixed name
+		// in the shared socket directory, so on a host where users share /tmp the
+		// first user's 0755 lock directory refused every other user's server
+		// (EACCES) and that server never bound even a free socket. An unwritable
+		// directory stands for another user's; root ignores the mode bits.
+		it.skipIf(process.getuid?.() === 0)(
+			"another user's claim lock directory does not stop a server binding a free socket",
+			async () => {
+				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+				const workspace = path.join(tmpDir, "ws");
+				fs.mkdirSync(workspace, { recursive: true });
+				// Its own socket directory: the shared one holds every other case's
+				// lock directory, and an unwritable one there would reach them.
+				const socketDir = tmpRootOfLength(minTmpRootLength());
+				vi.stubEnv("TMPDIR", socketDir);
+				const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+				const uid = process.getuid?.() ?? 0;
+				// The fixed name the first release candidate used, and the
+				// directory a peer user's own server leaves.
+				const foreign = [
+					"pi-lens-mcp-claim.locks",
+					`pi-lens-mcp-claim-${uid + 1}.locks`,
+				].map((name) => path.join(socketDir, name));
+				for (const dir of foreign) fs.mkdirSync(dir, { mode: 0o555 });
+				const harnesses: McpHarness[] = [];
+				try {
+					const server = new McpHarness({ cwd: workspace });
+					harnesses.push(server);
+					await initialize(server);
+					await server.waitForStderr(
+						`warm side-channel listening at ${bound}\n`,
+					);
+					expect(await connectOutcome(bound)).toBe("connected");
+				} finally {
+					for (const dir of foreign) fs.chmodSync(dir, 0o755);
+					for (const harness of harnesses.reverse()) harness.dispose();
+					vi.unstubAllEnvs();
+				}
+			},
+			90_000,
+		);
+
+		// Recurrence prevented (#5995 verify V1): a lock that cannot be written at
+		// all (EACCES, EROFS) is not contention, so the server binds a free socket
+		// as r1 did and records why the lock was skipped.
+		it.skipIf(process.getuid?.() === 0)(
+			"a claim lock that cannot be written still binds a free socket and records the failure",
+			async () => {
+				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+				const workspace = path.join(tmpDir, "ws");
+				fs.mkdirSync(workspace, { recursive: true });
+				const socketDir = tmpRootOfLength(minTmpRootLength());
+				vi.stubEnv("TMPDIR", socketDir);
+				const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+				const lockDir = `${ipcClaimLockPath(bound)}s`;
+				fs.mkdirSync(lockDir, { mode: 0o555 });
+				const harnesses: McpHarness[] = [];
+				try {
+					const server = new McpHarness({ cwd: workspace });
+					harnesses.push(server);
+					await initialize(server);
+					await server.waitForStderr(
+						`warm side-channel listening at ${bound}\n`,
+					);
+					expect(await connectOutcome(bound)).toBe("connected");
+					expect(server.stderrText()).toContain(
+						"claimed without the lock (claim lock failed: EACCES)",
+					);
+					expect(
+						(await health(server, 2)).degradations.filter(
+							(group) => group.kind === "mcp-warm-socket-held",
+						),
+					).toMatchObject([
+						{
+							count: 1,
+							latestReasons: [
+								{ subject: bound, reason: "claim lock failed: EACCES" },
+							],
+						},
+					]);
+				} finally {
+					fs.chmodSync(lockDir, 0o755);
+					for (const harness of harnesses.reverse()) harness.dispose();
+					vi.unstubAllEnvs();
+				}
+			},
+			90_000,
+		);
 
 		it("a server's clean exit leaves a socket file it did not bind", async () => {
 			// Recurrence prevented (#5995 review F1): `ipc.close()` unlinks the
