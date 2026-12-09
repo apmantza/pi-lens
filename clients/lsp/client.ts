@@ -540,8 +540,9 @@ export interface LSPClientInfo {
 			cancelSignal?: AbortSignal;
 			/** #5911: the caller's own abort (the turn's Escape, a tool call's
 			 *  cancel), as the caller captured it. Ends the wait "aborted". Omitted,
-			 *  the wait reads the ambient slot at this call. */
-			abortSignal?: AbortSignal;
+			 *  the wait reads the ambient slot at this call. #5940 F12: present as
+			 *  undefined, the caller captured none and the wait has no abort. */
+			abortSignal?: AbortSignal | undefined;
 		},
 		/** #5895 r9: "cancelled" means another answer won the race (the caller
 		 *  aborted the loser); "client-died" means nobody can answer (the client
@@ -4004,7 +4005,13 @@ export function setupIncomingHandlers(
 						async (normalizedPath) => {
 							const uri = state.openDocumentUris?.get(normalizedPath);
 							const filePath = uri ? uriToPath(uri) : normalizedPath;
-							await clientRequestPullDiagnostics(state, filePath);
+							// The pool's own scope: an abort nobody holds (#5097).
+							await clientRequestPullDiagnostics(
+								state,
+								filePath,
+								undefined,
+								getAmbientAbortSignal(),
+							);
 						},
 					);
 				} catch (err) {
@@ -4255,11 +4262,16 @@ const PULL_RACE_BACKSTOP_MARGIN_MS = 25;
  *
  * The race runs inside the existing `raceToCompletion` primitive rather than a
  * second first-wins helper.
+ *
+ * #5940 (F8): `abortSignal` is the caller's own, with no ambient default. A
+ * wait that captured none would otherwise read the slot after a readiness
+ * wait or a retry sleep, and take another hook's Escape as its own.
  */
 async function clientRequestPullDiagnostics(
 	state: LSPClientState,
 	filePath: string,
 	budgetMs: number = PULL_REQUEST_TIMEOUT_MS,
+	abortSignal: AbortSignal | undefined,
 ): Promise<PullDiagnosticsOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
 	const sources = pullDiagnosticSources(state);
@@ -4267,12 +4279,18 @@ async function clientRequestPullDiagnostics(
 		// The overwhelmingly common case: no named sources registered. Skip the
 		// race entirely so a single-source server pays nothing for this feature.
 		return aggregatePullOutcomes(state, filePath, [
-			await pullDiagnosticSource(state, filePath, budgetMs, undefined),
+			await pullDiagnosticSource(
+				state,
+				filePath,
+				budgetMs,
+				undefined,
+				abortSignal,
+			),
 		]);
 	}
 
 	const attempts = sources.map((identifier) =>
-		pullDiagnosticSource(state, filePath, budgetMs, identifier),
+		pullDiagnosticSource(state, filePath, budgetMs, identifier, abortSignal),
 	);
 	const settled = await raceToCompletion(
 		attempts,
@@ -4338,13 +4356,12 @@ async function pullDiagnosticSource(
 	filePath: string,
 	budgetMs: number,
 	identifier: string | undefined,
+	abortSignal: AbortSignal | undefined,
 ): Promise<PullSourceOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
-	// #5097: the abort of the call or bound this pull runs under. Read here, in
-	// the caller's own async context, and never captured by a long-lived handler
-	// (the server-initiated re-pull runs under a scope that never aborts, see
-	// `workspace/diagnostic/refresh`). An abort before the send claims and sends nothing.
-	const abortSignal = getAmbientAbortSignal();
+	// #5911: the request owner supplies its captured signal. Background refresh
+	// callers capture their own scope in clientRequestPullDiagnostics. An abort
+	// before the send claims and sends nothing.
 	if (abortSignal?.aborted) return { status: "unavailable" };
 	const normalizedPath = normalizeMapKey(filePath);
 	// #1773: a budget at or below the usable floor cannot complete a real
@@ -4993,6 +5010,7 @@ export async function clientRequestWorkspaceDiagnostics(
 						state,
 						filePath,
 						remainingMs,
+						abortSignal,
 					);
 					if (outcome.status === "found") {
 						out.push({
@@ -5240,6 +5258,7 @@ async function pullDiagnosticsWhenReady(
 			state,
 			filePath,
 			requestBudgetMs,
+			readinessSignal,
 		);
 		if (outcome.status === "found") return outcome;
 		const settled = pullAnswerIsSettled(state, sentAt);
@@ -5254,6 +5273,10 @@ async function pullDiagnosticsWhenReady(
 			outcome.status === "unavailable" &&
 			isClientAlive(state);
 		if (settled && !retryAfterBeat) return outcome;
+		// #5940 (F7): a caller that left, or a race that cancelled, ends the
+		// loop before any retry. The pass after a sleep reaches this check too:
+		// its pull sent nothing on the aborted signal.
+		if (readinessSignal?.aborted) return PULL_UNSETTLED;
 		// A workspace that failed to load stays failed until the user fixes it:
 		// waiting out the budget for it would charge every touch the whole wait
 		// for nothing. The caller reports it at once (`readinessBlock`).
@@ -5276,8 +5299,8 @@ async function pullDiagnosticsWhenReady(
 }
 
 /**
- * #5487: one `latency.log` record per server per session when a pull is held
- * to the server's announced readiness; the ledger counts every occurrence under
+ * #5487: one `latency.log` record per server per session when diagnostics are gated
+ * by the server's announced readiness; the ledger counts every occurrence under
  * `lsp-server-loading-gated`, so a server that keeps reloading is visible
  * without a record per touch.
  */
@@ -5338,15 +5361,18 @@ export async function clientWaitForDiagnostics(
 		/** See the client interface's `cancelSignal` (#5895 r6). */
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
-		abortSignal?: AbortSignal;
+		abortSignal?: AbortSignal | undefined;
 	} = {},
 ): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
 	// #5911: the caller's abort, read once for every phase of this wait. A
 	// caller that captured its signal hands it over: the ambient slot is cleared
 	// by the hook's `finally` once an Escape resolves the hook, so a read at arm
-	// time can find it empty for a caller that did abort.
-	const callerSignal = options.abortSignal ?? getAmbientAbortSignal();
+	// time can find it empty for a caller that did abort. #5940 F12: a caller
+	// that passes the key, even as undefined, owns the answer: a touch that
+	// captured no signal must not adopt another hook's Escape from the slot.
+	const callerSignal =
+		"abortSignal" in options ? options.abortSignal : getAmbientAbortSignal();
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
@@ -5457,6 +5483,7 @@ export async function clientWaitForDiagnostics(
 				state,
 				filePath,
 				Math.max(0, retryBudgetMs - (Date.now() - startedAt)),
+				callerSignal,
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}
@@ -5542,6 +5569,9 @@ export async function clientWaitForDiagnostics(
 		);
 
 		const finish = (outcome: PushWaitOutcome = "answered"): void => {
+			// #5940 F2: push-only failures use the same bounded readiness record.
+			if (readinessBlockOf(state)?.reason === "server-load-failed")
+				noteReadinessGate(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
