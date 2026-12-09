@@ -1342,8 +1342,14 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
-			confirmedClean: RUN,
+			secondProject: {
+				exempt:
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+			},
+			confirmedClean: {
+				exempt:
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+			},
 		},
 		kit: {
 			cleanText: "module Program\nlet main = 0\n",
@@ -1671,12 +1677,12 @@ const LSP_FIXTURES = [
 		phases: {
 			appears: RUN,
 			fixToClean: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
+				exempt:
+					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
 			},
 			repeatWriteSilent: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
+				exempt:
+					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
 			},
 			createdModule: NOT_BUILT,
 			secondProject: RUN,

@@ -850,7 +850,10 @@ jobs:
       # the layers above installed under PI_LENS_HOME, named as the classic
       # compiler. A missing compiler reds the step rather than letting the
       # suites skip. It runs whenever the handshake layer ran, so a red gate or
-      # cascade does not hide it, and the notifier reads its outcome.
+      # cascade does not hide it, and the notifier reads its outcome. It builds
+      # the in-place twins itself: on a red gate the census build above is
+      # skipped, and vitest's freshness guard aborts on a missing twin (run
+      # 48265220584).
       - name: Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)
         id: live_suites
         if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
@@ -863,6 +866,7 @@ jobs:
           {
             test -f "$PI_LENS_CLASSIC_TSC" || { echo "no managed classic tsc at $PI_LENS_CLASSIC_TSC"; exit 1; }
             echo "classic tsc: $(node "$PI_LENS_CLASSIC_TSC" --version)"
+            npm run build || exit 1
             node_modules/.bin/vitest run \
               tests/clients/installer/registry-resolve.integration.test.ts \
               tests/clients/lsp/typescript-classic-repair.integration.test.ts \
