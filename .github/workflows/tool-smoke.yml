@@ -872,21 +872,6 @@ jobs:
           mode: save
           prefix: tool-smoke-tools
 
-      # #3319: PR analyses cover only their diff, so a master-only SonarCloud
-      # quality regression otherwise stays invisible to the merge train. Keep
-      # this as a real gate, but let the script classify SonarCloud transport
-      # outages as visible fail-open warnings. `always()` ensures the master
-      # read happens even when an earlier smoke layer already failed; the
-      # final notifier job still runs after either result.
-      # Reads MASTER's gate, so it is meaningful only on the schedule and on
-      # master itself: a branch dispatch (a PR's exact-head nightly) must not
-      # go red on master's Sonar state. Same scoping as the drift notifier
-      # job below (#3346/#3352).
-      - name: SonarCloud master quality gate
-        id: sonar_master_gate
-        if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
-        run: node scripts/sonar-master-gate.mjs
-
       # The hand-off to `tool-smoke-notify` (#4077). Staged on every ref and
       # outcome so a branch dispatch proves the hand-off too; only the writer
       # job's guard keeps a branch from acting on it.
@@ -919,6 +904,48 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
+
+  # #5944: the SonarCloud master quality gate, in its own job. It was the last
+  # step of `tool-smoke` and reddened the whole LSP job whenever master's gate
+  # was ERROR (15 of the 30 runs before the split, every night 2026-12-04 to
+  # 2026-12-08, while every LSP row passed), so a real LSP red read the same as
+  # a Sonar red. Nothing `needs` this job: `tool-smoke`'s conclusion, the
+  # notifier's `JOB_STATUS` and the refresh PRs depend only on the smoke rows.
+  # The gate stays visible: an ERROR still reds this job, and with it the run,
+  # as it did before the split. #3319: PR analyses cover only their diff, so a
+  # master-only quality regression otherwise stays invisible to the merge
+  # train; the script classifies SonarCloud transport outages as visible
+  # fail-open warnings. No tracking issue exists for it today (a Sonar-only red
+  # read `close-if-open` in `tool-smoke-notify`, measured with
+  # `node scripts/notify-tool-smoke-red.mjs --dry-run`), so none is added here.
+  # Reads MASTER's gate, so it is meaningful only on the schedule and on master
+  # itself: a branch dispatch (a PR's exact-head nightly) must not go red on
+  # master's Sonar state. Same scoping as the drift notifier job below
+  # (#3346/#3352). One unauthenticated fetch, no install: the script needs
+  # only Node, so the job skips `npm ci`.
+  sonar-master-gate:
+    name: SonarCloud master quality gate
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
+    # the 2026-12-08 scheduled run: job setup 6 s, checkout 9 s, setup-node
+    # 10 s, the gate under 1 s (0.4 s locally), about 30 s in all; the script
+    # also aborts its own fetch at 20 s. Sized at the 10-minute floor the
+    # sibling small jobs use.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: SonarCloud master quality gate
+        id: sonar_master_gate
+        run: node scripts/sonar-master-gate.mjs
 
   # The refresh PRs (#4077): the only job with `contents: write` and
   # `pull-requests: write`. It overlays the artifact's files on a fresh checkout
