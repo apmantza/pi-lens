@@ -616,36 +616,43 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		const cache = new CacheManager(false);
 		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
 		const shared = source("a.ts");
-		cache.addModifiedRange(
-			shared,
-			{ start: 20, end: 20 },
-			true,
-			env.tmpDir,
-			"pi-p",
-			"pi",
-		);
+		const plain = source("b.ts");
+		for (const [file, imports] of [
+			[shared, true],
+			[plain, false],
+		] as const)
+			cache.addModifiedRange(
+				file,
+				{ start: 20, end: 20 },
+				imports,
+				env.tmpDir,
+				"pi-p",
+				"pi",
+			);
 		cache.departTurnStatePartition(env.tmpDir, "pi-p");
-		cache.addModifiedRange(
-			shared,
-			{ start: 10, end: 10 },
-			false,
-			env.tmpDir,
-			"pi-n",
-			"pi",
-		);
+		for (const file of [shared, plain])
+			cache.addModifiedRange(
+				file,
+				{ start: 10, end: 10 },
+				false,
+				env.tmpDir,
+				"pi-n",
+				"pi",
+			);
 
 		expect(cache.claimPrimaryTurnState(env.tmpDir, "pi-n")).toMatchObject({
 			from: "pi-p",
 			arm: "partition",
 		});
-		expect(
-			cache.readTurnState(env.tmpDir, "pi-n").files["src/a.ts"],
-		).toMatchObject({
+		const files = cache.readTurnState(env.tmpDir, "pi-n").files;
+		expect(files["src/a.ts"]).toMatchObject({
 			modifiedRanges: [
 				{ start: 10, end: 10 },
 				{ start: 20, end: 20 },
 			],
 			importsChanged: true,
 		});
+		// Neither side changed b.ts's imports, so the merge does not either.
+		expect(files["src/b.ts"]?.importsChanged).toBe(false);
 	});
 });

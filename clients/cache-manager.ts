@@ -647,15 +647,12 @@ export class CacheManager {
 				prior === undefined
 					? entry
 					: {
+							...entry,
 							modifiedRanges: this.mergeRanges([
 								...prior.modifiedRanges,
 								...entry.modifiedRanges,
 							]),
 							importsChanged: prior.importsChanged || entry.importsChanged,
-							lastEdit:
-								prior.lastEdit > entry.lastEdit
-									? prior.lastEdit
-									: entry.lastEdit,
 						};
 		}
 		return merged;
