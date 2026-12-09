@@ -606,14 +606,14 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 		}
 	});
 
-	it("does not touch a latch this pass has no verdict about", async () => {
-		// Scope pin for the recompute. The blocker map's snapshot drops entries
-		// whose file no longer exists (#1245 `reconcileInlineBlockers`), so a
-		// turn end can run with an EMPTY candidate set while the latch is still
-		// set from the dispatch that raised the blocker. The policy suppressed
-		// nothing and changed no verdict, so it must write nothing: re-deriving
-		// the latch from a map that no longer represents that blocker would
-		// open the gate on a turn that never judged it.
+	it("releases a deleted file's latch at the delete, and a turn end judging nothing writes nothing", async () => {
+		// The blocker map's snapshot drops entries whose file no longer exists
+		// (#1245 `reconcileInlineBlockers`). Before #5950's B1 the commit gate's
+		// latch kept such a blocker, so `git commit` stayed refused for a file
+		// with nothing left to fix, and this cell pinned that the turn end left
+		// it set. A deleted file unblocks (maintainer, 2026-12-09): the drop
+		// re-derives the latch itself. The turn end, which then judges an empty
+		// candidate set, still writes no row (#4698).
 		const env = setupTestEnvironment("pi-lens-3248-no-verdict-");
 		try {
 			const cwd = env.tmpDir;
@@ -636,21 +636,20 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			);
 			fs.rmSync(filePath);
 			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.gitGuardHasBlockers).toBe(false);
 
 			registerEdit(cacheManager, cwd, other);
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
-			expect(runtime.gitGuardHasBlockers).toBe(true);
+			expect(runtime.gitGuardHasBlockers).toBe(false);
 
-			// #4698: the read-only turn shares the pin. The map holds no record for
-			// the deleted file, so the quiet turn judges nothing — it must not
-			// re-derive a latch whose population is gone, and writes no row.
+			// #4698: the read-only turn judges nothing either and writes no row.
 			logLatency.mockClear();
 			runtime.beginTurn();
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
 			expect(inlinePolicyRows()).toHaveLength(0);
-			expect(runtime.gitGuardHasBlockers).toBe(true);
+			expect(runtime.gitGuardHasBlockers).toBe(false);
 		} finally {
 			env.cleanup();
 		}
@@ -687,8 +686,12 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				block: false,
 			});
 
-			// No dispatch, no turn end: just different bytes on disk.
+			// No dispatch, no turn end: just different bytes on disk. The writer's
+			// mtime sits 60 s behind the verdict's read, so the write reaches only
+			// the content check, whatever the clock gap to the read (#5932).
 			fs.writeFileSync(filePath, "alpha();\nbeta();\n");
+			const behind = new Date(Date.now() - 60_000);
+			fs.utimesSync(filePath, behind, behind);
 
 			expect(evaluateGitGuard(runtime, cacheManager, cwd)).toMatchObject({
 				block: true,
