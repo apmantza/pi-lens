@@ -610,10 +610,13 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// fsharp/expert/vue deliberately have NO entry: the same two runs show
 		// `touched=0` at BOTH 1500 and 8000, so the budget is not what stops them
 		// publishing and an 8000 entry would buy nothing while costing every
-		// uncapped production call 6.5 extra seconds. Their fixture rows carry the
-		// observed-behavior exemption instead (`scripts/smoke-tools.mjs`), and a
-		// probe that wants a long window sets `PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS`
-		// — a flat harness override that needs no production budget.
+		// uncapped production call 6.5 extra seconds. fsharp's cause was the
+		// missing `AutomaticWorkspaceInit` option (#5904, fixed by #5916), and
+		// expert's a project that boots after the cold call (#3405); both gate
+		// rows poll to a readiness deadline instead (`lspGateReadiness` in
+		// `scripts/smoke-tools.mjs`). A probe that wants a long window sets
+		// `PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS` — a flat harness override that
+		// needs no production budget.
 		csharp: {
 			seedFirstPush: false,
 			pullRetryBudgetMs: 250,

@@ -1199,24 +1199,21 @@ const LSP_FIXTURES = [
 	{
 		lang: "rust",
 		phases: {
-			appears: {
-				exempt:
-					"rustup PATH proxy for rust-analyzer never finished initialize; re-measure on the managed binary #5949",
-			},
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:
 				'fn main() {\n    let v: Vec<i32> = Vec::new();\n    println!("{}", v.len());\n}\n',
 		},
-		// The lane-C runner measurement found a rustup proxy on PATH; before the
-		// PATH-rung fix it shadowed the managed binary and never completed
-		// initialize. The server is pull-mode tier 1 once the real binary runs,
-		// but this lane does not carry the independent availability fix (#3396).
+		// The lane-C runner measurement found a rustup proxy on PATH that never
+		// completed initialize (#3311). #5949 re-measured the real binary on
+		// 2026-12-09: every phase passes (fix confirmed clean on call 1).
+		lspGateMarker: '"not a vector"',
 		dir: "tests/fixtures/tool-smoke/rust",
 		file: "src/main.rs",
 		serverHint: "rust-analyzer",
@@ -1329,20 +1326,23 @@ const LSP_FIXTURES = [
 	{
 		lang: "fsharp",
 		phases: {
-			appears: {
-				exempt:
-					"fsautocomplete read 0 diagnostics until its workspace load was fixed; re-measure and ungate #5949",
-			},
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: "module Program\nlet main = 0\n",
 		},
 		setup: "dotnet restore",
+		// #5904 (fixed by #5916): fsautocomplete loads its project only with
+		// AutomaticWorkspaceInit, and the load lands about 5 s after spawn
+		// (measured 2026-12-03, fsautocomplete 0.87.0), so a cold call can
+		// answer before the project is loaded. Poll the real handler to a
+		// deadline, as expert does (#3405).
+		lspGateReadiness: { deadlineMs: 60_000, intervalMs: 1000 },
 		lspGateMarker: 'let gateSeed : int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/fsharp",
 		file: "Program.fs",
