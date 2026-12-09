@@ -1203,11 +1203,12 @@ jobs:
           gh workflow run lint.yml --ref bot/lsp-idle-evict-promote
 
       # #5951: opened with GITHUB_TOKEN like the promotion PR, so it needs the
-      # same dispatch. Its opener sits before the promotion opener (every opener
-      # precedes the first dispatch), so a step follows it and the dispatch keeps
-      # the implicit `success()` (tests/config/bot-pr-ci-start.test.ts).
+      # same dispatch. The promotion opener sits between this opener and this
+      # dispatch, but it opens another PR, so it is no failsafe for this one: the
+      # dispatch runs under `!cancelled()` like the promotion dispatch, and a
+      # failed dispatch above does not skip it (#5951 r5; tests/config/bot-pr-ci-start.test.ts).
       - name: Start required CI on the runner-fixture drift branch
-        if: ${{ (steps.runner_drift_pr.outputs.pull-request-operation == 'created' || steps.runner_drift_pr.outputs.pull-request-operation == 'updated') }}
+        if: ${{ !cancelled() && (steps.runner_drift_pr.outputs.pull-request-operation == 'created' || steps.runner_drift_pr.outputs.pull-request-operation == 'updated') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

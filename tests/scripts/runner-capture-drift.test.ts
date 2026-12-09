@@ -118,69 +118,82 @@ describe("envelopeChanges", () => {
 // restore duration, so an unchanged tool staged a refresh PR every night, the
 // "a PR every night, so it is ignored" failure the script header names.
 describe("volatile measurements are not drift", () => {
-	/** A committed fixture as an envelope, so the bytes under test are the corpus's own. */
-	function committed(runner: string, name = "real"): Envelope {
-		const found = listCapturedOutputs().find(
-			(fixture) =>
-				fixture.provenance.runner === runner && fixture.caseName === name,
-		);
-		if (!found) throw new Error(`no committed fixture ${runner}/${name}`);
-		return structuredClone(found) as unknown as Envelope;
-	}
+	// Each case carries its own inline input. A case that read its timing token
+	// from a committed fixture would red on the nightly refresh that moves that
+	// token (defect shape 59), so the value a case pins is the case's own.
 
 	it("reads a wall-clock stamp that moved as no drift (ktlint)", () => {
-		const before = committed("ktlint");
-		expect(before.stdout).toContain("00:55:35.632");
-		const after = structuredClone(before);
-		after.stdout = String(before.stdout).replace(
-			"00:55:35.632",
-			"08:23:11.584",
-		);
+		const stdout =
+			"00:55:35.632 [main] WARN com.pinterest.ktlint.cli.internal.KtlintCommandLine -- Lint has found errors\n";
+		const before = envelope({ stdout });
+		const after = envelope({
+			stdout: stdout.replace("00:55:35.632", "08:23:11.584"),
+		});
+		expect(after.stdout).not.toBe(before.stdout);
 		expect(envelopeChanges(before, after)).toEqual([]);
 	});
 
 	it("reads a restore duration and an elapsed time that moved as no drift (dotnet-build, stdout and clean run)", () => {
-		const before = committed("dotnet-build");
-		const after = structuredClone(before) as Envelope & {
-			clean: { stdout: string };
-		};
-		after.stdout = String(before.stdout)
-			.replace("(in 1.92 sec)", "(in 1 ms)")
-			.replace("00:00:03.28", "00:00:00.51");
-		after.clean.stdout = String(
-			(before as Envelope & { clean: { stdout: string } }).clean.stdout,
-		).replace("(in 44 ms)", "(in 2.5 sec)");
+		const stdout =
+			"  Determining projects to restore...\n  Restored toolsmoke.csproj (in 1.92 sec).\nBuild FAILED.\n\nTime Elapsed 00:00:03.28\n";
+		const clean =
+			"  Determining projects to restore...\n  Restored toolsmoke.csproj (in 44 ms).\nBuild succeeded.\n\nTime Elapsed 00:00:00.75\n";
+		const before = envelope({
+			stdout,
+			clean: { exitCode: 0, stdout: clean, stderr: "" },
+		});
+		const after = envelope({
+			stdout: stdout
+				.replace("(in 1.92 sec)", "(in 1 ms)")
+				.replace("00:00:03.28", "00:00:00.51"),
+			clean: {
+				exitCode: 0,
+				stdout: clean.replace("(in 44 ms)", "(in 2.5 sec)"),
+				stderr: "",
+			},
+		});
 		expect(after.stdout).not.toBe(before.stdout);
 		expect(envelopeChanges(before, after)).toEqual([]);
 	});
 
 	it("reads a compile time in the clean run that moved as no drift (gleam-check)", () => {
-		const before = committed("gleam-check") as Envelope & {
-			clean: { stderr: string };
-		};
-		const after = structuredClone(before);
-		after.clean.stderr = before.clean.stderr.replace("0.27s", "0.31s");
-		expect(after.clean.stderr).not.toBe(before.clean.stderr);
+		const stderr =
+			"  Resolving versions\n   Checking smoke\n   Compiled in 0.27s\n";
+		const before = envelope({ clean: { exitCode: 0, stdout: "", stderr } });
+		const after = envelope({
+			clean: {
+				exitCode: 0,
+				stdout: "",
+				stderr: stderr.replace("0.27s", "0.31s"),
+			},
+		});
+		expect(after.clean).not.toEqual(before.clean);
 		expect(envelopeChanges(before, after)).toEqual([]);
 	});
 
 	it("reads ISO timestamps in JSON output and probes that moved as no drift (trivy-config)", () => {
-		const before = committed("trivy-config");
-		const after = structuredClone(before);
-		after.stdout = String(before.stdout).replace(
-			/\d{4}-\d{2}-\d{2}T[\d:.]+\+03:00/g,
-			"2026-12-09T08:23:11.584123456+00:00",
-		);
+		const stdout =
+			'{"Results":[],"CreatedAt":"2026-10-18T01:25:59.688160453+03:00"}\n';
+		const before = envelope({ stdout });
+		const after = envelope({
+			stdout: stdout.replace(
+				/\d{4}-\d{2}-\d{2}T[\d:.]+\+03:00/g,
+				"2026-12-09T08:23:11.584123456+00:00",
+			),
+		});
 		expect(after.stdout).not.toBe(before.stdout);
 		expect(envelopeChanges(before, after)).toEqual([]);
 	});
 
 	it("still reports a real change on the line that carries a timestamp", () => {
-		const before = committed("ktlint");
-		const after = structuredClone(before);
-		after.stdout = String(before.stdout)
-			.replace("00:55:35.632", "08:23:11.584")
-			.replace("Lint has found errors", "Lint found problems");
+		const stdout =
+			"00:55:35.632 [main] WARN com.pinterest.ktlint.cli.internal.KtlintCommandLine -- Lint has found errors\n";
+		const before = envelope({ stdout });
+		const after = envelope({
+			stdout: stdout
+				.replace("00:55:35.632", "08:23:11.584")
+				.replace("Lint has found errors", "Lint found problems"),
+		});
 		const changes = envelopeChanges(before, after);
 		expect(changes).toHaveLength(1);
 		expect(changes[0]).toMatch(/^stdout /);
@@ -188,14 +201,19 @@ describe("volatile measurements are not drift", () => {
 	});
 
 	it("still reports a changed exit code or a changed diagnostic next to a duration", () => {
-		const before = committed("gleam-check") as Envelope & {
-			clean: { stderr: string };
-		};
-		const after = structuredClone(before);
-		after.clean.stderr = before.clean.stderr.replace(
-			"Compiled in 0.27s",
-			"Compiled with warnings in 0.31s",
-		);
+		const stderr =
+			"  Resolving versions\n   Checking smoke\n   Compiled in 0.27s\n";
+		const before = envelope({ clean: { exitCode: 0, stdout: "", stderr } });
+		const after = envelope({
+			clean: {
+				exitCode: 0,
+				stdout: "",
+				stderr: stderr.replace(
+					"Compiled in 0.27s",
+					"Compiled with warnings in 0.31s",
+				),
+			},
+		});
 		expect(envelopeChanges(before, after)).toEqual(["clean run"]);
 	});
 
