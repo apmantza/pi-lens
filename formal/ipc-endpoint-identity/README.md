@@ -41,8 +41,9 @@ reclaim; a server whose lock is refused can claim only a free name).
 is refused, since the latter never unlinks. `FixedClaimRace.cfg` checks the
 same with three servers, so two can race a killed one's file.
 `FixedLockRefused.cfg` refuses the lock to two of the three: with `Probe`
-allowed to them (the #5995 r3 fallback) it violates `NoLiveSteal`, a refused
-server's unlink removing the locked server's new socket.
+allowed to them (the #5995 r3 fallback) it violates `NoLiveSteal`, since a
+refused server reclaims the killed file while another server is mid-claim,
+and one's unlink removes the other's new socket.
 `PreFixServer.cfg` removes workspace admission and reproduces replacement.
 `PreFixClients.cfg` removes client admission and reproduces a cross-session
 answer through a shared PID name.
