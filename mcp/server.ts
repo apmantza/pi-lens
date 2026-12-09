@@ -522,7 +522,7 @@ function startIpcServer(): void {
 		socket.on("error", () => {});
 	});
 
-	const win32 = process.platform === "win32";
+	const namedPipe = process.platform === "win32";
 	/** One listen: `undefined` once bound, else the error it failed with. */
 	const listenOnce = (): Promise<NodeJS.ErrnoException | undefined> =>
 		new Promise((resolve) => {
@@ -576,12 +576,13 @@ function startIpcServer(): void {
 			return;
 		}
 		if (!ipc.listening) return;
-		if (!win32) {
+		if (!namedPipe) {
 			try {
 				const stat = fs.lstatSync(bound, { bigint: true });
 				ownFile = { dev: stat.dev, ino: stat.ino };
 			} catch {
-				// No file to own: the exit then removes nothing.
+				// none: no file to own, so the exit removes nothing; the server
+				// still listens and logs below.
 			}
 		}
 		console.error(`[pi-lens-mcp] warm side-channel listening at ${bound}`);
@@ -591,7 +592,7 @@ function startIpcServer(): void {
 	// server's file as dead both unlinked and bound. Named pipes leave no file
 	// to reclaim, so win32 claims without it.
 	void (
-		win32
+		namedPipe
 			? claim().then(reportClaim)
 			: withIpcClaimLock(bound, claim).then((outcome) => {
 					if (outcome.held) reportClaim(outcome.value);
@@ -604,7 +605,7 @@ function startIpcServer(): void {
 	});
 
 	const cleanup = () => {
-		if (win32) {
+		if (namedPipe) {
 			try {
 				ipc.close();
 			} catch {
@@ -622,7 +623,7 @@ function startIpcServer(): void {
 			if (stat.dev === ownFile.dev && stat.ino === ownFile.ino)
 				fs.unlinkSync(bound);
 		} catch {
-			// Already gone.
+			// none: the file is already gone, and the process is exiting.
 		}
 	};
 	process.on("exit", cleanup);

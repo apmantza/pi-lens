@@ -339,6 +339,7 @@ export async function withIpcClaimLock<T>(
 			},
 		);
 	} catch (cause) {
+		// none: the caller records the reason as mcp-warm-socket-held.
 		return {
 			held: false,
 			reason: `claim lock failed: ${(cause as NodeJS.ErrnoException).code ?? String(cause)}`,
