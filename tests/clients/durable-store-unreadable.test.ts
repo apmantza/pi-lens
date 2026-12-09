@@ -1,0 +1,548 @@
+/**
+ * #5983: an unreadable or corrupt gate store was read as empty and the next
+ * commit overwrote it, so every earlier mark was lost and nothing recorded it.
+ *
+ * Both gate stores that commit through `commitDurableStore` run the same
+ * fixture matrix through their production writer: the diagnostic-disposition
+ * store through the real `lens_diagnostic_mark` tool, the actionable-warning
+ * suppression store through the real `buildActionableWarningsReport`. Each
+ * broken state must (a) leave the file's bytes alone, (b) apply none of its
+ * marks, (c) record one `durable-store-unreadable` row per store per session,
+ * however many reads and commits meet it.
+ *
+ * Recurrence these guard: the audit probe (seed 5 marks, break the store,
+ * mark one more) ended at `persisted 1`, findings 0-4 shown again, ledger `[]`.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	buildActionableWarningsReport,
+	recordFromDispatchDiagnostic,
+} from "../../clients/actionable-warnings.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
+	_resetDeferredForTests,
+	_resetStateCacheForTests,
+	_setDispositionStatForTests,
+	applyDispositions,
+	hasAnyDispositionMarks,
+} from "../../clients/diagnostic-dispositions.js";
+import type { Diagnostic } from "../../clients/dispatch/types.js";
+import {
+	commitDurableStore,
+	commitDurableStoreAsync,
+} from "../../clients/durable-store.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
+import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import { removeTempDirSync } from "./test-utils.js";
+
+const SEEDED = [0, 1, 2];
+const FILE_LINES = Array.from({ length: 8 }, (_, i) => `line ${i}`);
+const FILE_TEXT = FILE_LINES.join("\n");
+
+let tmpDir: string;
+let previousDataDir: string | undefined;
+
+beforeEach(async () => {
+	tmpDir = fs.realpathSync.native(
+		fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-store-5983-")),
+	);
+	previousDataDir = process.env.PILENS_DATA_DIR;
+	process.env.PILENS_DATA_DIR = path.join(tmpDir, "data");
+	_resetDeferredForTests();
+	_resetStateCacheForTests();
+	_setDispositionStatForTests(null);
+	resetDegradationLedger();
+	await installLspServiceDouble({ supportsLSP: () => false });
+	fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+	fs.writeFileSync(path.join(tmpDir, "src", "a.ts"), FILE_TEXT);
+});
+
+afterEach(() => {
+	_setDispositionStatForTests(null);
+	if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+	else process.env.PILENS_DATA_DIR = previousDataDir;
+	removeTempDirSync(tmpDir);
+});
+
+function ledgerRows(): { count: number; reasons: string[] } {
+	const group = getDegradationSummary().find(
+		(g) => g.kind === "durable-store-unreadable",
+	);
+	return {
+		count: group?.count ?? 0,
+		reasons: (group?.latestReasons ?? []).map((r) => r.reason),
+	};
+}
+
+/** A store state the matrix can put a seeded store into. */
+interface BrokenState {
+	name: string;
+	/**
+	 * Replaces the store at `p`, whose valid bytes are `valid`, and returns what
+	 * `snapshot` must read once the state's own repair (if any) has run, so the
+	 * test can prove the refusal left it byte for byte.
+	 */
+	apply(p: string, valid: string): string;
+	/** The state is only reachable on this host. */
+	available?: () => boolean;
+	/** Undoes a state that hides the bytes from the test itself (mode 000). */
+	repair?: (p: string) => void;
+}
+
+const canChmod = (): boolean =>
+	process.platform !== "win32" && process.getuid?.() !== 0;
+
+function writeBroken(p: string, bytes: string): string {
+	fs.writeFileSync(p, bytes);
+	return bytes;
+}
+
+const BROKEN: BrokenState[] = [
+	{
+		name: "truncated",
+		apply: (p, valid) =>
+			writeBroken(p, valid.slice(0, Math.floor(valid.length / 2))),
+	},
+	{
+		name: "trailing comma",
+		apply: (p, valid) => writeBroken(p, valid.replace(/\}\s*\}\s*$/, "},}")),
+	},
+	{ name: "top-level array", apply: (p) => writeBroken(p, "[]") },
+	{ name: "top-level null", apply: (p) => writeBroken(p, "null") },
+	{ name: "top-level string", apply: (p) => writeBroken(p, '"marks"') },
+	{
+		name: "record field of the wrong type",
+		apply: (p) => writeBroken(p, '{"dispositions":[],"warnings":"none","x":1}'),
+	},
+	{
+		// EISDIR: a read error that is not ENOENT on every platform.
+		name: "a directory in the store's place",
+		apply: (p) => {
+			fs.rmSync(p, { force: true });
+			fs.mkdirSync(p);
+			return "<dir>";
+		},
+	},
+	{
+		name: "mode 000 (EACCES)",
+		available: canChmod,
+		apply: (p, valid) => {
+			fs.chmodSync(p, 0o000);
+			return valid;
+		},
+		repair: (p) => fs.chmodSync(p, 0o644),
+	},
+];
+
+/** States that hold nothing a publish could destroy. */
+const NOTHING_TO_LOSE = [
+	{ name: "absent", apply: (p: string) => fs.rmSync(p, { force: true }) },
+	{ name: "empty", apply: (p: string) => fs.writeFileSync(p, "") },
+	{ name: "blank", apply: (p: string) => fs.writeFileSync(p, " \n\t\n") },
+	{ name: "an empty object", apply: (p: string) => fs.writeFileSync(p, "{}") },
+];
+
+interface StoreAdapter {
+	name: string;
+	storePath(): string;
+	/** Writes `SEEDED` marks through the store's production writer. */
+	seed(): Promise<void>;
+	/** One more production write; resolves whether or not the store refused. */
+	commitOnce(): Promise<void>;
+	/** How many of `SEEDED` the production reader applies right now. */
+	applied(): number;
+	/** How many entries the store file holds, or undefined when unreadable. */
+	persisted(): number | undefined;
+}
+
+const NEW_INDEX = 5;
+
+function diagnostic(i: number): Diagnostic {
+	return {
+		id: `tree:no-console:${i}`,
+		message: `console.log in test block ${i}`,
+		filePath: path.join(tmpDir, "src", "a.ts"),
+		line: i + 1,
+		column: 2,
+		severity: "warning",
+		semantic: "warning",
+		tool: "tree-sitter",
+		rule: "no-console-in-tests",
+		fixable: true,
+		fixKind: "suggestion",
+		fixSuggestion: "remove this statement",
+	};
+}
+
+function countKeys(p: string, field: string): number | undefined {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Record<
+			string,
+			Record<string, unknown> | undefined
+		>;
+		return Object.keys(parsed[field] ?? {}).length;
+	} catch {
+		return undefined;
+	}
+}
+
+const markTool = createLensDiagnosticMarkTool(() => tmpDir);
+
+function markParams(i: number): Record<string, unknown> {
+	return {
+		filePath: "src/a.ts",
+		line: i + 1,
+		message: `msg ${i}`,
+		rule: "r",
+		tool: "t",
+		disposition: "false-positive",
+	};
+}
+
+const dispositions: StoreAdapter = {
+	name: "diagnostic dispositions",
+	storePath: () =>
+		path.join(
+			getProjectDataDir(tmpDir),
+			"cache",
+			"diagnostic-dispositions.json",
+		),
+	async seed() {
+		for (const i of SEEDED) {
+			const result = await markTool.execute(
+				"seed",
+				markParams(i),
+				undefined,
+				() => {},
+				{ cwd: tmpDir },
+			);
+			expect(result.isError).toBeFalsy();
+		}
+	},
+	async commitOnce() {
+		await markTool.execute("more", markParams(NEW_INDEX), undefined, () => {}, {
+			cwd: tmpDir,
+		});
+	},
+	applied() {
+		const file = path.join(tmpDir, "src", "a.ts");
+		const candidates = SEEDED.map((i) => ({
+			tool: "t",
+			rule: "r",
+			message: `msg ${i}`,
+			line: i + 1,
+			semantic: "blocking",
+		}));
+		const kept = applyDispositions(candidates, tmpDir, file, FILE_TEXT);
+		return candidates.length - kept.length;
+	},
+	persisted() {
+		return countKeys(this.storePath(), "dispositions");
+	},
+};
+
+let turn = 0;
+
+async function reportWarnings(indices: number[]): Promise<void> {
+	turn += 1;
+	await buildActionableWarningsReport({
+		cwd: tmpDir,
+		sessionId: "s",
+		turnIndex: turn,
+		files: [path.join(tmpDir, "src", "a.ts")],
+		modifiedRangesByFile: new Map(),
+		dispatchWarnings: indices.flatMap((i) => {
+			const record = recordFromDispatchDiagnostic(diagnostic(i), tmpDir);
+			return record ? [record] : [];
+		}),
+		includeLspCodeActions: false,
+	});
+}
+
+const warnings: StoreAdapter = {
+	name: "actionable warnings",
+	storePath: () =>
+		path.join(
+			getProjectDataDir(tmpDir),
+			"cache",
+			"actionable-warning-state.json",
+		),
+	async seed() {
+		await reportWarnings(SEEDED);
+		// There is no verb that writes `suppressed`: hand-editing the store is
+		// the only way, which is also how it most often breaks.
+		const p = this.storePath();
+		const seeded = JSON.parse(fs.readFileSync(p, "utf8")) as {
+			warnings: Record<string, { status?: string; reason?: string }>;
+		};
+		for (const entry of Object.values(seeded.warnings)) {
+			entry.status = "suppressed";
+			entry.reason = "hand mark";
+		}
+		fs.writeFileSync(p, JSON.stringify(seeded, null, 2));
+	},
+	async commitOnce() {
+		await reportWarnings([NEW_INDEX]);
+	},
+	applied() {
+		return SEEDED.filter(
+			(i) => recordFromDispatchDiagnostic(diagnostic(i), tmpDir)?.suppressed,
+		).length;
+	},
+	persisted() {
+		return countKeys(this.storePath(), "warnings");
+	},
+};
+
+function snapshot(p: string): string {
+	const stat = fs.statSync(p);
+	return stat.isDirectory() ? "<dir>" : fs.readFileSync(p, "utf8");
+}
+
+describe.each([dispositions, warnings])("$name store (#5983)", (adapter) => {
+	it("applies every seeded mark before anything breaks (the control)", async () => {
+		await adapter.seed();
+		expect(adapter.applied()).toBe(SEEDED.length);
+		expect(ledgerRows().count).toBe(0);
+	});
+
+	describe.each(BROKEN)("when the store is $name", (state) => {
+		it("refuses, keeps its bytes, records once", async (ctx) => {
+			ctx.skip(state.available?.() === false, "not reachable on this host");
+			await adapter.seed();
+			const p = adapter.storePath();
+			const expected = state.apply(p, fs.readFileSync(p, "utf8"));
+			_resetStateCacheForTests();
+
+			await adapter.commitOnce();
+			await adapter.commitOnce();
+
+			state.repair?.(p);
+			expect(snapshot(p)).toBe(expected);
+			expect(ledgerRows().count).toBe(1);
+		});
+
+		it("applies no marks, records the read once", async (ctx) => {
+			ctx.skip(state.available?.() === false, "not reachable on this host");
+			await adapter.seed();
+			const p = adapter.storePath();
+			const valid = fs.readFileSync(p, "utf8");
+			state.apply(p, valid);
+			_resetStateCacheForTests();
+
+			expect(adapter.applied()).toBe(0);
+			expect(adapter.applied()).toBe(0);
+			expect(adapter.applied()).toBe(0);
+
+			state.repair?.(p);
+			expect(ledgerRows().count).toBe(1);
+			expect(ledgerRows().reasons[0]).toMatch(/^read (unparseable|unreadable)/);
+		});
+
+		it("re-arms the record at session reset", async (ctx) => {
+			ctx.skip(state.available?.() === false, "not reachable on this host");
+			await adapter.seed();
+			const p = adapter.storePath();
+			state.apply(p, fs.readFileSync(p, "utf8"));
+			_resetStateCacheForTests();
+			adapter.applied();
+			expect(ledgerRows().count).toBe(1);
+
+			resetDegradationLedger();
+			_resetStateCacheForTests();
+			adapter.applied();
+			adapter.applied();
+			state.repair?.(p);
+			expect(ledgerRows().count).toBe(1);
+		});
+	});
+
+	describe.each(NOTHING_TO_LOSE)("when the store is $name", (state) => {
+		it("commits and records nothing", async () => {
+			await adapter.seed();
+			const p = adapter.storePath();
+			state.apply(p);
+			_resetStateCacheForTests();
+
+			await adapter.commitOnce();
+
+			expect(adapter.persisted()).toBe(1);
+			expect(ledgerRows().count).toBe(0);
+		});
+	});
+
+	it("serves the marks again once the file is rewritten valid, with no restart", async () => {
+		await adapter.seed();
+		const p = adapter.storePath();
+		const valid = fs.readFileSync(p, "utf8");
+		fs.writeFileSync(p, valid.slice(0, 10));
+		_resetStateCacheForTests();
+		expect(adapter.applied()).toBe(0);
+
+		fs.writeFileSync(p, valid);
+		expect(adapter.applied()).toBe(SEEDED.length);
+
+		await adapter.commitOnce();
+		expect(adapter.persisted()).toBe(SEEDED.length + 1);
+	});
+
+	it("sees a chmod repair that rewrites nothing", async (ctx) => {
+		ctx.skip(!canChmod(), "chmod 000 is not effective on this host");
+		// A chmod moves ctime and nothing else: a cache keyed on mtime and size
+		// alone keeps serving the empty verdict it took while the file was 000.
+		await adapter.seed();
+		const p = adapter.storePath();
+		fs.chmodSync(p, 0o000);
+		_resetStateCacheForTests();
+		expect(adapter.applied()).toBe(0);
+
+		fs.chmodSync(p, 0o644);
+		expect(adapter.applied()).toBe(SEEDED.length);
+	});
+});
+
+describe("the refusal's surface (#5983)", () => {
+	it("returns an error naming the file when the mark is refused", async () => {
+		await dispositions.seed();
+		const p = dispositions.storePath();
+		const valid = fs.readFileSync(p, "utf8");
+		fs.writeFileSync(p, valid.slice(0, 20));
+		_resetStateCacheForTests();
+
+		const result = await markTool.execute(
+			"call",
+			markParams(NEW_INDEX),
+			undefined,
+			() => {},
+			{ cwd: tmpDir },
+		);
+
+		expect(result.isError).toBe(true);
+		const text = (result.content[0] as { text: string }).text;
+		expect(text).toContain("false-positive was not recorded");
+		expect(text).toContain(p);
+		expect(text).toContain("left unchanged");
+		expect(fs.readFileSync(p, "utf8")).toBe(valid.slice(0, 20));
+	});
+
+	it("says a refused suppress kept its inline comment", async () => {
+		await dispositions.seed();
+		const p = dispositions.storePath();
+		fs.writeFileSync(p, "{ not json");
+		_resetStateCacheForTests();
+
+		const result = await markTool.execute(
+			"call",
+			{ ...markParams(NEW_INDEX), disposition: "suppress" },
+			undefined,
+			() => {},
+			{ cwd: tmpDir },
+		);
+
+		expect(result.isError).toBe(true);
+		expect((result.content[0] as { text: string }).text).toContain(
+			"inline pi-lens-ignore comment was already written",
+		);
+		expect(fs.readFileSync(path.join(tmpDir, "src", "a.ts"), "utf8")).toContain(
+			"pi-lens-ignore: r",
+		);
+		expect(fs.readFileSync(p, "utf8")).toBe("{ not json");
+	});
+
+	it("records a stat error that is not ENOENT", () => {
+		const eacces = Object.assign(new Error("denied"), { code: "EACCES" });
+		const enoent = Object.assign(new Error("none"), { code: "ENOENT" });
+		_setDispositionStatForTests((() => {
+			throw enoent;
+		}) as unknown as typeof fs.statSync);
+		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(ledgerRows().count).toBe(0);
+
+		_resetStateCacheForTests();
+		_setDispositionStatForTests((() => {
+			throw eacces;
+		}) as unknown as typeof fs.statSync);
+		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(hasAnyDispositionMarks(tmpDir)).toBe(false);
+		expect(ledgerRows().count).toBe(1);
+		expect(ledgerRows().reasons[0]).toContain("EACCES");
+	});
+});
+
+describe("commitDurableStore, the seam itself (#5983)", () => {
+	// A strict deserializer: absent is the empty store, anything unparseable
+	// throws. The seam, not the store, decides what a refusal looks like.
+	const options = (p: string) => ({
+		path: p,
+		deserialize: (contents: string | undefined): { n?: number } =>
+			contents === undefined ? {} : (JSON.parse(contents) as { n?: number }),
+		merge: (current: { n?: number }) => ({ n: (current.n ?? 0) + 1 }),
+		serialize: (value: { n?: number }) => JSON.stringify(value),
+		waitMs: 500,
+		retryMs: 5,
+		timeoutMessage: "lock",
+	});
+
+	function commitCatching(p: string): unknown {
+		try {
+			commitDurableStore(options(p));
+		} catch (err) {
+			return err;
+		}
+		return undefined;
+	}
+
+	it("hands deserialize undefined for ENOENT only, and publishes", () => {
+		const p = path.join(tmpDir, "seam-absent.json");
+		expect(commitDurableStore(options(p))).toEqual({ n: 1 });
+		expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+	});
+
+	it("refuses unparseable content and releases the lock", () => {
+		const p = path.join(tmpDir, "seam-bad.json");
+		fs.writeFileSync(p, '{"n":1,}');
+		const caught = commitCatching(p);
+		expect(caught).toMatchObject({
+			name: "DurableStoreUnreadableError",
+			fault: "unparseable",
+			storePath: p,
+		});
+		expect(fs.readFileSync(p, "utf8")).toBe('{"n":1,}');
+
+		// The lock was released by the refusal: a repaired store commits at once.
+		fs.writeFileSync(p, '{"n":4}');
+		expect(commitDurableStore(options(p))).toEqual({ n: 5 });
+	});
+
+	it("refuses a read error that is not ENOENT as unreadable", () => {
+		const p = path.join(tmpDir, "seam-dir.json");
+		fs.mkdirSync(p);
+		expect(commitCatching(p)).toMatchObject({
+			name: "DurableStoreUnreadableError",
+			fault: "unreadable",
+			storePath: p,
+		});
+		expect(fs.statSync(p).isDirectory()).toBe(true);
+	});
+
+	it.skipIf(!canChmod())(
+		"keeps the async variant's raw read error: its callers read `.code`",
+		async () => {
+			// writeProbeCache logs `err.code`; wrapping the async read would blank it.
+			const p = path.join(tmpDir, "seam-async.json");
+			fs.writeFileSync(p, '{"n":1}');
+			fs.chmodSync(p, 0o000);
+			await expect(
+				commitDurableStoreAsync({ ...options(p), staleMs: 60_000 }),
+			).rejects.toMatchObject({ code: "EACCES" });
+			fs.chmodSync(p, 0o644);
+		},
+	);
+});

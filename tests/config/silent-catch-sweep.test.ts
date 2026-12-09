@@ -141,10 +141,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #5258 re-pins the identity, count unchanged: the codeAction catch (:1363)
 	// now records the lookup as unanswered, which the persistent re-verify reads.
 	"clients/actionable-warnings.ts": {
-		silent: 6,
-		identities: "cda88059e5e00d3d",
+		silent: 4,
+		identities: "406d94374fb07496",
 		reason: PRE_RULE,
-	}, // :352, :365, :1184, :1363, :2085, :2299
+	}, // :1178, :1357, :2086, :2300 (#5983 removed the two catch-to-empty readers)
 	"clients/advisory-provenance.ts": {
 		silent: 4,
 		identities: "4be1802a08b42400",
@@ -341,10 +341,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :26
 	"clients/diagnostic-dispositions.ts": {
-		silent: 5,
-		identities: "7578e0c38034b277",
+		silent: 3,
+		identities: "bdd0a0ce79565416",
 		reason: PRE_RULE,
-	}, // :391, :421, :449, :564, :811
+	}, // :446, :610, :988 (#5983 removed the parse-to-empty readers)
 	"clients/diagnostic-line-freshness.ts": {
 		silent: 5,
 		identities: "809dfcb662f6df93",
@@ -547,10 +547,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :159, :183, :223, :261, :357
 	"clients/durable-store.ts": {
-		silent: 2,
-		identities: "d8fb5fd4d9ec3e87",
+		silent: 1,
+		identities: "3edf6f5a9ef48acc",
 		reason: PRE_RULE,
-	}, // :49, :103
+	}, // :232 (#5983 removed readLocked's read-error-to-undefined catch)
 	"clients/event-loop-hold.ts": {
 		silent: 2,
 		identities: "255f028624add8ac",
