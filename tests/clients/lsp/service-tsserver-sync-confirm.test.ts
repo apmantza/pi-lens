@@ -2504,7 +2504,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// publication for it. A declined latch now answers for the server, and
 	// each reader runs its own per-file check (round 3 rule 1).
 	it("a sharer stays unconfirmed when only a third file publishes during the probe (#5940 F18)", async () => {
-		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "600");
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
 		const files = ["a.ts", "b.ts", "c.ts"].map((f) => path.join(root, f));
@@ -2538,14 +2538,19 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				collectDiagnostics: true,
 				source: "test-5940-f18",
 			});
+		const startedAt = Date.now();
 		const first = touch(0);
 		await waitFor(
 			() => wire.emitter.listenerCount("diagnostics"),
 			(n) => n > 0,
 		);
-		// The sharer joins late, so its own clock has not lapsed when the
-		// probe ends: only evidence can make it inconclusive.
-		await new Promise<void>((resolve) => setTimeout(resolve, 350));
+		// The sharer joins once the probe has run a fifth of its budget, so its
+		// own clock has not lapsed when the probe ends: only evidence can make
+		// it inconclusive.
+		await waitFor(
+			() => Date.now() - startedAt,
+			(ms) => ms >= 300,
+		);
 		const second = touch(1);
 		await waitFor(() => wire.sent(files[1]!), Boolean);
 		await new Promise<void>((resolve) => setImmediate(resolve));
