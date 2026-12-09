@@ -263,9 +263,6 @@ describe("runTurnEnd", () => {
 		}
 	});
 
-	// RECURRENCE GUARDED: #5987. A second MCP server beside a live one that
-	// held the project worklist answered `Turn-end over 0 file(s)`: its file
-	// was refused. The holder is a real live process (`process.ppid`).
 	// RECURRENCE GUARDED: #5987 (review F2). The tool counted the `files`
 	// argument, so a no-argument turn end over the worklist the server had
 	// registered itself answered `Turn-end over 0 file(s)`.
@@ -316,6 +313,30 @@ describe("runTurnEnd", () => {
 		});
 	});
 
+	// RECURRENCE GUARDED: #5994 r2. The Stop-hook route builds its outcome on
+	// its own branch; it counts the covered worklist too.
+	it("counts the covered worklist on the Stop-hook route (#5987)", async () => {
+		const file = path.join(tmpDir, "auto.ts");
+		fs.writeFileSync(file, "export const auto = 1;\n");
+		new CacheManager(false).addModifiedRange(
+			file,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+		runtimeContext.peekTurnEndFindings.mockReturnValueOnce({ messages: [] });
+		runtimeContext.peekTestFindings.mockReturnValueOnce({ messages: [] });
+
+		const delivery = await runTurnEndForIpc(tmpDir);
+
+		expect(delivery.outcome.filesCovered).toBe(1);
+	});
+
+	// RECURRENCE GUARDED: #5987. A second MCP server beside a live one that
+	// held the project worklist answered `Turn-end over 0 file(s)`: its file
+	// was refused. The holder is a real live process (`process.ppid`).
 	it("registers its file beside a live foreign worklist owner (#5987)", async () => {
 		const cache = new CacheManager(false);
 		const held = path.join(tmpDir, "held.ts");
