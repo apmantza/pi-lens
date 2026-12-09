@@ -537,13 +537,10 @@ export class CacheManager {
 		const envelope = this.readTurnStateEnvelope(cwd);
 		const persistedSecondary =
 			sessionId === undefined ? undefined : envelope.sessions?.[sessionId];
-		// #5987: a session's own partition, once written, is its worklist until
-		// its own clear removes it, even after it could hold the envelope.
 		const primary =
 			sessionId === undefined ||
-			(persistedSecondary === undefined &&
-				(envelope.owner === undefined ||
-					(envelope.owner.kind === "pi" && envelope.owner.id === sessionId)));
+			(envelope.owner === undefined && persistedSecondary === undefined) ||
+			(envelope.owner?.kind === "pi" && envelope.owner.id === sessionId);
 		const isSecondary =
 			!primary &&
 			(persistedSecondary !== undefined ||
