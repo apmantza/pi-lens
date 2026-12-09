@@ -7639,28 +7639,38 @@ describe("--lint-local resolves the closed issue label through gh (#4288)", () =
 		expect(run.status).toBe(1);
 	});
 
-	posix("enforces the smoke gap through gh (#5953)", () => {
-		const run = runLint(
-			closing +
-				"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
-			"smoke",
-		);
-		expect(run.calls).toContain("issues/5949");
-		expect(run.status).toBe(1);
-		// The state came from gh, so the refusal is the closed-issue one, not
-		// the offline fail-closed one.
-		expect(run.output).toContain("state: closed");
-	});
+	// The options-key skip (not the file's `posix` alias) keeps the title in
+	// the test corpus the body lint reads back (#5953).
+	it(
+		"enforces the smoke gap through gh (#5953)",
+		{ skip: process.platform === "win32" },
+		() => {
+			const run = runLint(
+				closing +
+					"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
+				"smoke",
+			);
+			expect(run.calls).toContain("issues/5949");
+			expect(run.status).toBe(1);
+			// The state came from gh, so the refusal is the closed-issue one, not
+			// the offline fail-closed one.
+			expect(run.output).toContain("state: closed");
+		},
+	);
 
-	posix("fails closed when gh cannot read the Gap issue (#5953)", () => {
-		const run = runLint(
-			closing +
-				"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
-			"fail",
-		);
-		expect(run.status).toBe(1);
-		expect(run.output).toContain("fails closed");
-	});
+	it(
+		"fails closed when gh cannot read the Gap issue (#5953)",
+		{ skip: process.platform === "win32" },
+		() => {
+			const run = runLint(
+				closing +
+					"\n\n## Detection\n\nCaught by: external user\nShould have been caught by: smoke\nGap: #5949\nShape: new: stale mirror\nEnforcer: none: judgment-only, no tree-wide scan exists yet\n",
+				"fail",
+			);
+			expect(run.status).toBe(1);
+			expect(run.output).toContain("fails closed");
+		},
+	);
 
 	posix("requires the section when the resolved label is bug", () => {
 		const run = runLint(closing, "bug");
