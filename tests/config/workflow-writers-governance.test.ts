@@ -434,6 +434,9 @@ const DISPATCHABLE_WORKFLOWS = 20;
 // and the stale-cell tracking-issue upsert in `tool-smoke-notify`.
 // #5944: the weekly Windows smoke is a new dispatchable workflow with one
 // writer step, the tracking-issue upsert in its `windows-smoke-notify` job.
+// #5949: tool-smoke.yml +1: the live-suites tracking-issue upsert in
+// `tool-smoke-notify` (that job already held `issues: write`), while the step
+// it reports stays advisory until #5965.
 const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/codeql.yml": 1,
 	".github/workflows/compat-smoke.yml": 1,
@@ -444,7 +447,7 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
 	".github/workflows/tool-smoke-windows.yml": 1,
-	".github/workflows/tool-smoke.yml": 15,
+	".github/workflows/tool-smoke.yml": 16,
 };
 
 // Every dispatchable job that holds a write scope, with the scopes it holds.
