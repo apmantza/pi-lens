@@ -624,7 +624,7 @@ const FIXTURES = [
  * yet. Every row carries a cell for every phase (`scripts/lib/lsp-phase-grid.mjs`).
  */
 const NOT_BUILT = {
-	exempt: "the phase runner is not built for this row yet #5949",
+	exempt: "the phase runner is not built for this row yet #5956",
 };
 
 /**
@@ -635,7 +635,7 @@ const NOT_BUILT = {
  */
 const PRISMA_NESTED = {
 	exempt:
-		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5949",
+		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5956",
 };
 
 /**
@@ -1227,7 +1227,7 @@ const LSP_FIXTURES = [
 		phases: {
 			appears: {
 				exempt:
-					"PowerShell Editor Services lands its PSScriptAnalyzer pass inside the wait only intermittently #5949",
+					"PowerShell Editor Services lands its PSScriptAnalyzer pass inside the wait only intermittently #5958",
 			},
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
@@ -1747,7 +1747,7 @@ const LSP_FIXTURES = [
 		lang: "cmake",
 		phases: {
 			appears: {
-				exempt: "cmake-language-server documents no diagnostics provider #5949",
+				exempt: "cmake-language-server documents no diagnostics provider #5956",
 			},
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
@@ -1790,7 +1790,7 @@ const LSP_FIXTURES = [
 		phases: {
 			appears: {
 				exempt:
-					"Volar returned 0 diagnostics at every budget, cause unmeasured #5949",
+					"Volar returned 0 diagnostics at every budget, cause unmeasured #5957",
 			},
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
