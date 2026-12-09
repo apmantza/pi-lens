@@ -686,8 +686,12 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				block: false,
 			});
 
-			// No dispatch, no turn end: just different bytes on disk.
+			// No dispatch, no turn end: just different bytes on disk. The writer's
+			// mtime sits 60 s behind the verdict's read, so the write reaches only
+			// the content check, whatever the clock gap to the read (#5932).
 			fs.writeFileSync(filePath, "alpha();\nbeta();\n");
+			const behind = new Date(Date.now() - 60_000);
+			fs.utimesSync(filePath, behind, behind);
 
 			expect(evaluateGitGuard(runtime, cacheManager, cwd)).toMatchObject({
 				block: true,

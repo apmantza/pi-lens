@@ -392,6 +392,45 @@ describe("#4632 s4: a blocked tool_call reaches the model (git guard)", () => {
 		expectRefused(verdict, "inline_policy_stale");
 		expect(handle.errors).toEqual([]);
 	});
+
+	it("allows the commit after an external change to a marked file whose mtime shows it (#5932)", async () => {
+		// The opened gate, pinned as a contract. A marked file is a disposition,
+		// not a source, so the maintainer's rule (2026-12-09: every source retires
+		// its record once its own file changed) reaches it through its mtime: an
+		// outside write that lands after the verdict's read retires the record at
+		// the commit gate, and the commit runs. master refused this same commit
+		// (`inline_policy_stale`: the stored verdict spoke for older bytes). The
+		// cell above keeps the write whose mtime does not show, which still
+		// refuses.
+		const { proj, target } = seed(
+			fixture.root,
+			"gate-external-shown",
+			CLEAN_FILE,
+		);
+		const notes = path.join(proj, "src", "notes.ts");
+		const handle = await openGuardedSession(fixture.root, proj, [
+			...raiseThenMark(target),
+			step(writeTarget(notes, "export const note = 1;\n"), "writing notes"),
+			endTurn("turn 3 done"),
+			step(commitAttempt(), "committing"),
+			endTurn("turn 4 done"),
+		]);
+		await handle.prompt("write the file");
+		await handle.prompt("mark the blocker");
+		await handle.prompt("write the notes");
+		// The outside writer's mtime is 2 s past the verdict's read: the write's
+		// own time, not a copy's, and well past the 50 ms drift tolerance.
+		fs.writeFileSync(target, `${MARKED_FILE}// external writer\n`);
+		const later = new Date(Date.now() + 2_000);
+		fs.utimesSync(target, later, later);
+		await handle.prompt("commit it");
+
+		const commit = bashResults(handle.requests).at(-1);
+		expect(commit?.text).not.toContain(GATE_BLOCK);
+		expect(commit?.text).toContain(RAN_MARKER);
+		expect(commit?.isError).toBe(false);
+		expect(handle.errors).toEqual([]);
+	});
 });
 
 describe("#4632 s4: a record written in one session answers the next one", () => {
