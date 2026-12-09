@@ -123,6 +123,18 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 	it("treats a red test as data but a missing report as a failed shard, and uploads on every outcome", () => {
 		const suite = job("windows-suite");
 		const run = runOf(suite, "vitest");
+		// GitHub runs `shell: bash` with -e and pipefail (run 48351755906: the
+		// pipeline's own red status ended the step before the exit code was
+		// written, and the shard read as failed although its report existed).
+		// `set +e` must come before the pipeline, in the shard step and in the
+		// comparison.
+		expect(run.indexOf("set +e")).toBeGreaterThan(-1);
+		expect(run.indexOf("set +e")).toBeLessThan(run.indexOf("vitest run"));
+		const compareRun = runOf(job("windows-compare"), "compare");
+		expect(compareRun.indexOf("set +e")).toBeGreaterThan(-1);
+		expect(compareRun.indexOf("set +e")).toBeLessThan(
+			compareRun.indexOf("nightly-known-red.mjs"),
+		);
 		expect(run).toContain('status="${PIPESTATUS[0]}"');
 		expect(run).toContain('echo "$status" > "$out/vitest-exit-code.txt"');
 		expect(run).toMatch(/-s "\$out\/vitest-results\.json"[\s\S]*exit 1/);

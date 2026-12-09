@@ -98,7 +98,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
-          set -uo pipefail
+          # `shell: bash` runs with -e and pipefail: without `set +e` a red test
+          # would end the step at the pipeline, before the exit code is recorded.
+          set -u
+          set +e
           out="$RUNNER_TEMP/windows-nightly-results"
           mkdir -p "$out"
           node_modules/.bin/vitest run --shard="$SHARD/$SHARDS" --configLoader runner --reporter=default --reporter=json --outputFile="$out/vitest-results.json" 2>&1 | tee "$out/vitest.log"
@@ -154,7 +157,9 @@ jobs:
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -uo pipefail
+          # -e is on by default: the summary below must run on a red verdict.
+          set -u
+          set +e
           report="$RUNNER_TEMP/windows-nightly-report"
           mkdir -p "$report"
           node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --min-files 1900 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
