@@ -107,3 +107,78 @@ describe("#5987: pi's turn end beside a live worklist holder", () => {
 		SESSION_TIMEOUT_MS,
 	);
 });
+
+describe("#5987: a primary's pending partition passes to its newSession successor", () => {
+	// RECURRENCE GUARDED: #5994 Greptile PRRT_kwDORt8rec7B93vF. A primary that
+	// wrote beside a live MCP holder kept its files in its own partition. It
+	// left with them pending (a turn cut before its turn end), and its
+	// successor's claim checked only the envelope, so they were never replayed.
+	it(
+		"hands the departed primary's partition to the successor's claim",
+		async () => {
+			const { proj } = seed(fixture.root, "handoff", CLEAN_FILE);
+			const held = path.join(proj, "src", "held.ts");
+			const pending = path.join(proj, "src", "pending.ts");
+			fs.writeFileSync(held, CLEAN_FILE);
+			fs.writeFileSync(pending, CLEAN_FILE);
+			const first = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [],
+			});
+			const firstId = first.session.sessionManager.getSessionId();
+			holdWorklist(proj, held);
+			const statePath = path.join(getProjectDataDir(proj), "turn-state.json");
+			const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+			const now = new Date().toISOString();
+			state.sessions = {
+				[firstId]: {
+					files: {
+						"src/pending.ts": {
+							modifiedRanges: [{ start: 1, end: 1 }],
+							importsChanged: false,
+							lastEdit: now,
+						},
+					},
+					turnCycles: 0,
+					maxCycles: 3,
+					lastUpdated: now,
+					sessionId: firstId,
+					owner: { kind: "pi", id: firstId, pid: process.pid, lastSeen: now },
+				},
+			};
+			fs.writeFileSync(statePath, JSON.stringify(state));
+
+			const second = await first.restart({ reason: "new" }, [
+				endTurn("nothing to do"),
+			]);
+			await second.prompt("carry on");
+
+			const secondId = second.session.sessionManager.getSessionId();
+			const { rows } = await second.latencyRows();
+			const claims = rows.filter(
+				(row) =>
+					row.phase === "session_handoff_turn_state" && row.filePath === proj,
+			);
+			expect(claims).toContainEqual(
+				expect.objectContaining({
+					metadata: {
+						from: firstId,
+						arm: "partition",
+						filesKept: 1,
+						to: secondId,
+					},
+				}),
+			);
+			const after = JSON.parse(fs.readFileSync(statePath, "utf8")) as {
+				files: Record<string, unknown>;
+				sessions?: Record<string, unknown>;
+			};
+			expect(after.sessions?.[firstId]).toBeUndefined();
+			expect(Object.keys(after.files)).toEqual(["src/held.ts"]);
+			expect(second.errors).toEqual([]);
+		},
+		SESSION_TIMEOUT_MS,
+	);
+});
