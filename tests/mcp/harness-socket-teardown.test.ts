@@ -263,12 +263,27 @@ function servedLines(harness: McpHarness): string[] {
 		.filter((line) => /warm (analyze|turn-end):/.test(line));
 }
 
-async function healthText(harness: McpHarness, id: number): Promise<string> {
+interface HealthDegradation {
+	kind: string;
+	count: number;
+	latestReasons: Array<{ subject: string; reason: string }>;
+}
+
+/** `pilens_health`'s rendered text and its structured degradation groups. */
+async function health(
+	harness: McpHarness,
+	id: number,
+): Promise<{ text: string; degradations: HealthDegradation[] }> {
 	const response = await harness.request(id, "tools/call", {
 		name: "pilens_health",
 		arguments: {},
 	});
-	return (response.result as { content: { text: string }[] }).content[0].text;
+	const text = (response.result as { content: { text: string }[] }).content[0]
+		.text;
+	const json = JSON.parse(
+		text.match(/```json\n([\s\S]*)\n```/)?.[1] ?? "{}",
+	) as { degradations?: HealthDegradation[] };
+	return { text, degradations: json.degradations ?? [] };
 }
 
 // lane: Unit tests (POSIX). The name keeps the workspace hash under CI's
@@ -322,9 +337,18 @@ describe.skipIf(
 				expect(second.stderrText()).toContain(
 					`warm side-channel not bound: ${bound} is held (listener probe: live)`,
 				);
-				expect(await healthText(second, 2)).toContain(
-					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: live`,
-				);
+				const secondHealth = await health(second, 2);
+				expect(
+					secondHealth.degradations.filter(
+						(group) => group.kind === "mcp-warm-socket-held",
+					),
+				).toMatchObject([
+					{
+						count: 1,
+						latestReasons: [{ subject: bound, reason: "listener probe: live" }],
+					},
+				]);
+				expect(secondHealth.text).toContain("⚠ mcp-warm-socket-held: 1");
 
 				// A graceful end of the refused server runs its exit cleanup, which
 				// must not remove the owner's file.
@@ -384,9 +408,18 @@ describe.skipIf(
 				expect(judged.stderrText()).toContain(
 					`warm side-channel not bound: ${bound} is held (listener probe: indeterminate)`,
 				);
-				expect(await healthText(judged, 2)).toContain(
-					`⚠ mcp-warm-socket-held: 1 — ${bound}: listener probe: indeterminate`,
-				);
+				expect(
+					(await health(judged, 2)).degradations.filter(
+						(group) => group.kind === "mcp-warm-socket-held",
+					),
+				).toMatchObject([
+					{
+						count: 1,
+						latestReasons: [
+							{ subject: bound, reason: "listener probe: indeterminate" },
+						],
+					},
+				]);
 			} finally {
 				try {
 					fs.chmodSync(bound, 0o600);
