@@ -284,12 +284,13 @@ is a server property: having read `z.ts`'s change, the server publishes
 `Clear` (`MaxClears`, #4785 F4) is a clear of `a.ts`'s stored state while its
 wait is open: `clearDiagnosticsForPath` (`clients/lsp/client.ts:2169`) empties
 the stored answer and cancels the receipt in the slot in one tick. Production
-reaches it from a `workspace/diagnostic/refresh`
-(`clients/lsp/client.ts:3587`) and from a later `didChange`
-(`clients/lsp/client.ts:5050`); `tests/clients/lsp/touch-cleared-deferred-wait-4785.test.ts`
-drives it mid-wait. The wait's own state is untouched, so the quiet window
-fires on an emptied cache, and the answer guard (`answerStored`,
-`clients/lsp/client.ts:4689`) makes it keep waiting instead of resolving. The
+reaches it from a later `didChange` (`clients/lsp/client.ts:5050`);
+`tests/clients/lsp/touch-cleared-deferred-wait-4785.test.ts` drives it
+mid-wait. A `workspace/diagnostic/refresh` no longer reaches it: the handler
+drops pull state only and leaves push state to the publish path (#6012). The
+wait's own state is untouched, so the quiet window fires on an emptied cache,
+and the answer guard (`answerStored`, `clients/lsp/client.ts:4689`) makes it
+keep waiting instead of resolving. The
 touch reads "no answer" only from a wait that ran to its budget, so an early
 resolve on an emptied cache reads as a confirmed clean. `MaxClears = 0` is the
 model before this action: nothing empties the cache after a store.
@@ -436,9 +437,11 @@ A clear after the wait resolved (`touchFile` reads a few awaits later) is not
 modelled, and `Clear` is restricted to an open wait. In the code the window is
 open on a touch with auxiliaries: the primary's wait resolves, the aux waits
 run (`clients/lsp/index.ts:5431-5434`), and a refresh handled in that gap
-empties the primary's cache before the merge. `SettleNeedsAnswer` cannot
-express it, because it needs a read-time ghost on the cache `touchFile` reads.
-Unreproduced.
+emptied the primary's cache before the merge. That was live (#6012:
+rust-analyzer's cargo-check errors read clean) and is closed at the handler,
+not in the model: a refresh no longer clears push state. `SettleNeedsAnswer` cannot express a
+clear between the settle and the read, because it needs a read-time ghost on
+the cache `touchFile` reads.
 
 ### The re-send (#4782 item 1)
 
