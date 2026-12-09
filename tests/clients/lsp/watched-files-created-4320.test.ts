@@ -52,15 +52,15 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	 */
 	const OLD_FILE = fileURLToPath(import.meta.url);
 
-	const startClient = async (): Promise<void> => {
+	const startClient = async (root = dir): Promise<void> => {
 		proc = await spawnFakeLspServer({
-			cwd: dir,
+			cwd: root,
 			env: { ...process.env, FAKE_LSP_ECHO_WATCHED_FILES: "1" },
 		});
 		client = await createLSPClient({
 			serverId: "fake-watch-4320",
 			process: proc,
-			root: dir,
+			root,
 		});
 		client.connection.onNotification(
 			"$/test/watchedFilesReceived",
@@ -324,5 +324,101 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 
 		// the sentinel's frame is the only one: the silent open sent none
 		expect(received).toHaveLength(1);
+	});
+
+	/**
+	 * #5974: the client root is a path identity (#5954), while pi's own write
+	 * and the out-of-band look can spell a file through a link to it (on
+	 * Windows, the 8.3 `RUNNER~1` TEMP). pyright left a missing import in place
+	 * for a module pi-lens created, and ignored a `pyrightconfig.json` created
+	 * after start, because the watched-files events named the link spelling,
+	 * outside its workspace (Windows smoke run 48298666749). Built as
+	 * `<dir>/ws` (the root) and `<dir>/ws-link` pointing at it.
+	 */
+	describe("a file spelled outside the root it lives in (#5974)", () => {
+		let root: string;
+		let link: string;
+
+		beforeEach((ctx) => {
+			root = path.join(dir, "ws");
+			link = path.join(dir, "ws-link");
+			fs.mkdirSync(root);
+			try {
+				fs.symlinkSync(root, link, "junction");
+			} catch {
+				ctx.skip("cannot create a directory link here");
+			}
+		});
+
+		it("names a file pi-lens opens through the link by its root spelling", async () => {
+			await startClient(root);
+			const spelled = path.join(link, "created_mod.ts");
+			fs.writeFileSync(spelled, "export const m = 1;\n");
+
+			await client!.notify.open(spelled, "export const m = 1;\n", "typescript");
+
+			const expected = pathToFileURL(path.join(root, "created_mod.ts")).href;
+			expect((await framesReceived(1))[0].map((c) => c.uri)).toEqual([
+				expected,
+			]);
+			// the didOpen went out under the same URI the open recorded
+			expect(client!.getDocumentUri(spelled)).toBe(expected);
+		});
+
+		it("names an out-of-band change spelled through the link by its root spelling", async () => {
+			await startClient(root);
+			const config = path.join(link, "pyrightconfig.json");
+			fs.writeFileSync(config, "{}\n");
+
+			client!.notify.watchedFileChange(config, 1);
+			client!.notify.watchedFileChange(path.join(link, "gone.py"), 3);
+			client!.notify.flushWatched!();
+
+			expect((await framesReceived(1))[0]).toEqual([
+				{
+					uri: pathToFileURL(path.join(root, "pyrightconfig.json")).href,
+					type: 1,
+				},
+				{ uri: pathToFileURL(path.join(root, "gone.py")).href, type: 3 },
+			]);
+		});
+
+		// Recurrence guarded: re-spelling every path through its real directory
+		// would move an in-tree linked directory's files to their target's name
+		// (and pay a realpath per touch), where master named them as spelled.
+		it("keeps the spelling of a file already inside the root", async () => {
+			fs.mkdirSync(path.join(root, "real"));
+			fs.symlinkSync(
+				path.join(root, "real"),
+				path.join(root, "linked"),
+				"junction",
+			);
+			await startClient(root);
+			const spelled = path.join(root, "linked", "inside.ts");
+
+			client!.notify.watchedFileChange(spelled, 2);
+			client!.notify.flushWatched!();
+
+			expect((await framesReceived(1))[0]).toEqual([
+				{ uri: pathToFileURL(spelled).href, type: 2 },
+			]);
+		});
+
+		// Recurrence guarded: a file outside the root in every spelling keeps
+		// the caller's spelling, as on master, rather than its target's.
+		it("keeps the spelling of a file outside the root either way", async () => {
+			const other = path.join(dir, "other");
+			fs.mkdirSync(other);
+			fs.symlinkSync(other, path.join(dir, "other-link"), "junction");
+			await startClient(root);
+			const spelled = path.join(dir, "other-link", "outside.ts");
+
+			client!.notify.watchedFileChange(spelled, 2);
+			client!.notify.flushWatched!();
+
+			expect((await framesReceived(1))[0]).toEqual([
+				{ uri: pathToFileURL(spelled).href, type: 2 },
+			]);
+		});
 	});
 });

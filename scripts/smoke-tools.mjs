@@ -3232,10 +3232,16 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 						execute: (...args) => createLspDiagnosticsTool().execute(...args),
 						look: (root) => lookForOutOfBandChanges(root, "tool_call"),
 						// #4532 gap 14: the row names the live primary roots, so a pass
-						// also shows the subdirectory's own client being hosted.
+						// also shows the subdirectory's own client being hosted. Relative
+						// to the workspace's real path, which the roots are (#5954): from
+						// its 8.3 or linked spelling they climbed out of it (#5974).
 						clientRoots: () =>
 							(getLSPService?.()?.livePrimaryClientRoots?.() ?? []).map(
-								(entry) => path.relative(workspace, entry.root) || ".",
+								(entry) =>
+									path.relative(
+										fs.realpathSync.native(workspace),
+										entry.root,
+									) || ".",
 							),
 						...deps?.createdModulePoll,
 					})),

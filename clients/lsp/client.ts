@@ -13,6 +13,7 @@ import { EventEmitter } from "node:events";
 import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { emitBounded } from "../bounded-telemetry.js";
 import {
@@ -115,7 +116,12 @@ import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
 } from "./workspace-diagnostics-cache.js";
-import { toPosix } from "../path-utils.js";
+import {
+	pathToUri,
+	realpathOrResolve,
+	relativeInside,
+	toPosix,
+} from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
 
@@ -4375,7 +4381,7 @@ async function pullDiagnosticSource(
 		);
 		return { status: "unavailable" };
 	}
-	const uri = pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 	// #1104: echo the last resultId we hold for this document so a server that
 	// hasn't changed its view can answer `kind: "unchanged"` instead of
 	// recomputing — see the `kind === "unchanged"` branch below for how that's
@@ -5627,6 +5633,36 @@ export async function clientWaitForDiagnostics(
 }
 
 /**
+ * #5974: the URI this client names `filePath` by: the URI it was opened under,
+ * else the path spelled under the client's root. The root is a path identity
+ * (#5954), while a caller may spell the file through a link or an 8.3 short
+ * name (`C:\Users\RUNNER~1\...`). Sent as spelled, a module created
+ * through pi-lens and a `pyrightconfig.json` created after start never cleared
+ * pyright's missing-import finding: its watched-files events named a path
+ * outside the workspace (Windows smoke run 48298666749, and a symlinked
+ * workspace on Linux). A spelling already inside the root is kept, so an
+ * in-tree link still names the file where the project sees it; a file outside
+ * the root either way keeps its spelling too.
+ */
+function documentUri(
+	state: LSPClientState,
+	filePath: string,
+	normalizedPath = normalizeMapKey(filePath),
+): string {
+	const open = state.openDocumentUris?.get(normalizedPath);
+	if (open !== undefined) return open;
+	if (relativeInside(state.root, filePath) !== undefined)
+		return pathToUri(filePath);
+	const underRoot = join(
+		realpathOrResolve(dirname(filePath)),
+		basename(filePath),
+	);
+	return pathToUri(
+		relativeInside(state.root, underRoot) !== undefined ? underRoot : filePath,
+	);
+}
+
+/**
  * Queue a watched-files change for a file this client did not learn about
  * through textDocument/didOpen or didChange — an external bash write/delete,
  * or any other disk change outside the open-document sync path (#1668).
@@ -5641,8 +5677,7 @@ export function handleNotifyExternalChange(
 ): void {
 	if (!isClientAlive(state)) return;
 	const normalizedPath = normalizeMapKey(filePath);
-	const uri =
-		state.openDocumentUris?.get(normalizedPath) ?? pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 	enqueueWatchedChange(state, normalizedPath, uri, type);
 }
 
@@ -5920,9 +5955,7 @@ async function handleAnnounceCreated(
 		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
 			continue;
 		}
-		const uri =
-			state.openDocumentUris?.get(normalizedPath) ??
-			pathToFileURL(filePath).href;
+		const uri = documentUri(state, filePath, normalizedPath);
 		enqueueWatchedChange(
 			state,
 			normalizedPath,
@@ -6176,8 +6209,7 @@ async function handleNotifyOpenOnce(
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
 	const normalizedPath = normalizeMapKey(filePath);
-	const uri =
-		state.openDocumentUris?.get(normalizedPath) ?? pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 
 	if (
 		state.openDocuments.has(normalizedPath) ||
@@ -6642,8 +6674,7 @@ async function handleNotifyChangeOnce(
 	contentHash?: string,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
-	const uri =
-		state.openDocumentUris?.get(normalizedPath) ?? pathToFileURL(filePath).href;
+	const uri = documentUri(state, filePath, normalizedPath);
 
 	if (!state.openDocuments.has(normalizedPath)) {
 		if (await closedAndGone(state, filePath, normalizedPath)) return false;
@@ -6883,9 +6914,7 @@ async function closeDocumentOnce(
 	}
 	await safeSendNotification(state.connection, "textDocument/didClose", {
 		textDocument: {
-			uri:
-				state.openDocumentUris?.get(normalizedPath) ??
-				pathToFileURL(filePath).href,
+			uri: documentUri(state, filePath, normalizedPath),
 		},
 	});
 	state.openDocuments.delete(normalizedPath);
@@ -8648,7 +8677,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/definition",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8662,7 +8691,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/typeDefinition",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8676,7 +8705,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/declaration",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8690,7 +8719,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/references",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 					context: { includeDeclaration },
 				},
@@ -8704,7 +8733,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/hover",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8717,7 +8746,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/signatureHelp",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8729,7 +8758,7 @@ export async function createLSPClient(options: {
 			const result = await navRequest<LSPSymbol[]>(
 				state,
 				"textDocument/documentSymbol",
-				{ textDocument: { uri: pathToFileURL(filePath).href } },
+				{ textDocument: { uri: documentUri(state, filePath) } },
 				filePath,
 			);
 			return result ?? [];
@@ -8772,7 +8801,7 @@ export async function createLSPClient(options: {
 
 		async codeAction(filePath, line, character, endLine, endCharacter) {
 			if (!isClientAlive(state)) return undefined;
-			const uri = pathToFileURL(filePath).href;
+			const uri = documentUri(state, filePath);
 			// navRequest adds the sender's shared ceiling + single-file
 			// stale-drop (matches documentSymbol); a hung server no longer awaits
 			// forever, and code actions computed against superseded content drop.
@@ -8815,7 +8844,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/rename",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 					newName,
 				},
@@ -8906,7 +8935,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/implementation",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
@@ -8922,7 +8951,7 @@ export async function createLSPClient(options: {
 				state,
 				"textDocument/prepareCallHierarchy",
 				{
-					textDocument: { uri: pathToFileURL(filePath).href },
+					textDocument: { uri: documentUri(state, filePath) },
 					position: await toWirePosition(state, filePath, line, character),
 				},
 				filePath,
