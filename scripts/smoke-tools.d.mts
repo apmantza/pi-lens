@@ -211,6 +211,11 @@ export interface VenvInstallWitness {
 	/** A file whose presence makes the witness directory a project root. */
 	rootMarker: string;
 }
+/** The live client roots relative to the workspace's real path (#5974). */
+export function clientRootsDetail(
+	workspace: string,
+	entries: ReadonlyArray<{ root: string }>,
+): string[];
 /** Call `probe` until it returns true or `deadlineMs` passes (the phases' poll). */
 export function pollUntil(
 	probe: () => Promise<boolean>,
