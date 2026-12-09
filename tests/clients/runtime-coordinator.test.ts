@@ -1405,7 +1405,7 @@ describe("RuntimeCoordinator", () => {
 		// Recurrence: a write pi-lens analysed and still found blocked (its
 		// blocker line withheld, so nothing re-recorded) read as a change since
 		// the record, and the next commit gate let the blocked file through.
-		it("takes a refused clear's later read as the record's, never an earlier one", () => {
+		it("takes a refused clear's later read, never an earlier one", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime);
 			writeFileSync(file, "debugger; // still blocked\n");
@@ -1421,6 +1421,85 @@ describe("RuntimeCoordinator", () => {
 			expect(refuse(t0 + 1)).toBe(false);
 			expect(retire(runtime)).toEqual([]);
 			expect(runtime.hasInlineBlocker(file)).toBe(true);
+		});
+
+		// Recurrence: PR #5948 review F1. The refused clear moved the read stamp
+		// but kept the verdict's byte baseline, so a touch of the still-blocked
+		// bytes compared them against the old ones and retired a live blocker.
+		it("judges a touch after a refused clear against the bytes that clear read", () => {
+			const runtime = new RuntimeCoordinator();
+			record(runtime, baseline(BYTES));
+			const v2 = "debugger; // still blocked\n";
+			writeFileSync(file, v2);
+			setMtime(t0 + 2_000);
+			expect(
+				runtime.clearInlineBlockers(file, 2, undefined, {
+					authored: false,
+					sha256: baseline(v2).sha256,
+					size: baseline(v2).size,
+					blocking: 1,
+					readAtMs: t0 + 5_000,
+				}),
+			).toBe(false);
+			setMtime(t0 + 9_000);
+			expect(retire(runtime)).toEqual([]);
+			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			// Bytes neither read held are a change.
+			writeFileSync(file, "export const fixed = 1;\n");
+			setMtime(t0 + 12_000);
+			expect(retire(runtime)).toEqual([file]);
+		});
+
+		// Recurrence: the reviewer's remedy for F1 moved the verdict's own
+		// baseline to the refused run's bytes. The record's rows and marks are
+		// still about the bytes the verdict read, so the commit gate's
+		// suppression check then accepted new bytes for a mark made on old ones.
+		it("keeps the verdict's own read stamp and baseline through a refused clear", () => {
+			const runtime = new RuntimeCoordinator();
+			const held: Diagnostic = {
+				id: "biome:debugger",
+				message: "debugger",
+				filePath: file,
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+				tool: "biome",
+				rule: "biome:noDebugger",
+				runnerId: "biome",
+			};
+			runtime.recordInlineBlockers(
+				file,
+				"🔴 STOP L1",
+				1,
+				["biome"],
+				[1],
+				baseline(BYTES),
+				[held],
+				undefined,
+				t0,
+			);
+			const v2 = "// moved down\ndebugger;\n";
+			writeFileSync(file, v2);
+			runtime.clearInlineBlockers(file, 2, undefined, {
+				authored: false,
+				sha256: baseline(v2).sha256,
+				size: baseline(v2).size,
+				blocking: 1,
+				readAtMs: t0 + 5_000,
+			});
+			// The record's row is still at the verdict's line, so a settled run
+			// about the new bytes, which finds the blocker one line down, is not
+			// about the record's bytes and retires nothing.
+			expect(
+				runtime.retireUnobservedRunnerBlockers(file, {
+					runnerId: "biome",
+					observed: [{ ...held, line: 2 }],
+					markedAtMs: t0 + 6_000,
+					sha256: baseline(v2).sha256,
+				}),
+			).toBe(0);
+			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.getInlineBlockersSnapshot()[0]?.recordedAtMs).toBe(t0);
 		});
 	});
 

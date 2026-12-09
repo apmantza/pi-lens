@@ -365,6 +365,15 @@ export interface InlineBlockerRecord {
 	 */
 	recordedHash?: string;
 	/**
+	 * #5932: the newest read of the file by a clear that still found it
+	 * blocked (`clearInlineBlockers`), as one observation: its read time and the
+	 * size and hash of the bytes it read (both absent when that read had no
+	 * bounded baseline). Only `retireInlineBlockersChangedOnDisk` reads it. The
+	 * verdict's own `recordedAtMs`, `recordedSize` and `recordedHash` stay the
+	 * verdict's, because its rows, lines and anchor are about those bytes.
+	 */
+	reobserved?: { atMs: number; size?: number; sha256?: string };
+	/**
 	 * #1641: the 1-based cited lines of the diagnostics behind `summary`,
 	 * captured at write time (`dispatchResult.blockers[].line` in
 	 * `pipeline.ts`) rather than re-parsed from the rendered text — see
@@ -623,27 +632,24 @@ function recordBlockerFreshnessUnknown(filePath: string): void {
 }
 
 /**
- * #5932: whether a record's file, whose mtime moved past the verdict's read,
- * still holds the bytes that verdict read. The record's own baseline decides
- * (`recordedSize`, then `recordedHash`, the same pair the turn-end self-drift
- * tier and the commit gate's suppression check read); a record with no
- * baseline has only the mtime, which says changed. A size change answers
- * without reading the file, and a record has a hash only for a file within
- * `CONTENT_HASH_MAX_BYTES` when it was read. A stat or read that fails is
- * unknown, never changed, and leaves the once-per-file record.
+ * #5932: whether a file whose mtime moved past an observation still holds the
+ * bytes that observation read: its size, then its hash, the pair the turn-end
+ * self-drift tier and the commit gate's suppression check read. An observation
+ * with no baseline has only the mtime, which says changed. A size change
+ * answers without reading the file, and an observation has a hash only for a
+ * file within `CONTENT_HASH_MAX_BYTES` when it was read. A stat or read that
+ * fails is unknown, never changed, and leaves the once-per-file record.
  */
-function bytesSinceRecord(
-	held: InlineBlockerRecord,
+function bytesSince(
+	filePath: string,
+	read: { size?: number | undefined; sha256?: string | undefined },
 ): "same" | "changed" | "unknown" {
-	if (held.recordedHash === undefined || held.recordedSize === undefined)
-		return "changed";
+	if (read.sha256 === undefined || read.size === undefined) return "changed";
 	try {
-		if (fs.statSync(held.filePath).size !== held.recordedSize) return "changed";
-		return hashFileBytes(held.filePath) === held.recordedHash
-			? "same"
-			: "changed";
+		if (fs.statSync(filePath).size !== read.size) return "changed";
+		return hashFileBytes(filePath) === read.sha256 ? "same" : "changed";
 	} catch {
-		recordBlockerFreshnessUnknown(held.filePath);
+		recordBlockerFreshnessUnknown(filePath);
 		return "unknown";
 	}
 }
@@ -2333,9 +2339,10 @@ export class RuntimeCoordinator {
 	 * so a run whose own observation still holds `analysis.blocking` blockers
 	 * never clears the record, whatever its authorship or its delta said; it
 	 * is refused and counted the same way. #5932: that observation is also a
-	 * fresh read of the file that finds it blocked, so the record takes the
-	 * run's read time (`analysis.readAtMs`, never moved back) and its file no
-	 * longer reads as changed since the record (`retireInlineBlockersChangedOnDisk`).
+	 * fresh read of the file that finds it blocked, so the record keeps it as
+	 * `reobserved` (its read time `analysis.readAtMs` with the size and hash of
+	 * the bytes it read, never an older read), and those bytes do not read as
+	 * changed since the record (`retireInlineBlockersChangedOnDisk`).
 	 */
 	clearInlineBlockers(
 		filePath: string,
@@ -2344,6 +2351,8 @@ export class RuntimeCoordinator {
 		analysis?: {
 			authored: boolean;
 			sha256: string | undefined;
+			/** #5932: the size of the bytes `sha256` is of. */
+			size?: number | undefined;
 			blocking?: number;
 			/** #5932: when the clearing run read the file (`analysisReadAtMs`). */
 			readAtMs?: number | undefined;
@@ -2358,10 +2367,15 @@ export class RuntimeCoordinator {
 					"the clearing run still observed a blocker on the file; the record stays until an observation holds none (#4484)",
 			});
 			const readAtMs = analysis?.readAtMs;
-			if (readAtMs !== undefined && readAtMs > (existing.recordedAtMs ?? 0))
+			const newest = existing.reobserved?.atMs ?? existing.recordedAtMs ?? 0;
+			if (readAtMs !== undefined && readAtMs > newest)
 				this._pendingInlineBlockers.set(filePath, {
 					...existing,
-					recordedAtMs: readAtMs,
+					reobserved: {
+						atMs: readAtMs,
+						size: analysis?.size,
+						sha256: analysis?.sha256,
+					},
 				});
 			return false;
 		}
@@ -2911,16 +2925,18 @@ export class RuntimeCoordinator {
 
 	/**
 	 * #5932: retire `of`'s records whose own file changed on disk after the
-	 * verdict read it: the freshness kernel finds the file's mtime past the
-	 * record's read stamp (`recordedAtMs`). Such a record is no longer evidence
-	 * of a live blocker. The widget store drops its entries for the same file
-	 * by the same rule (`reconcileStaleWidgetFiles`), so the two stores agree,
-	 * and the file reads as not checked there, never as clean.
+	 * newest read that found it blocked: the freshness kernel finds the file's
+	 * mtime past that read (`reobserved.atMs`, else the verdict's
+	 * `recordedAtMs`), and the bytes are none that a read found blocked. Such a
+	 * record is no longer evidence of a live blocker, and the file reads as not
+	 * checked, never as clean.
 	 *
-	 * A file whose bytes are still the ones the verdict read (`recordedHash`)
-	 * did not change, whatever its mtime, and keeps its blocker. A refused clear
-	 * restamps the record (`clearInlineBlockers`), so a write pi-lens analysed
-	 * and still found blocked is not a change since the record either.
+	 * The two stores agree on a file whose bytes changed: the widget store
+	 * drops its entries for it too (`reconcileStaleWidgetFiles`). A write that
+	 * put back bytes a read found blocked (the verdict's `recordedHash`, or a
+	 * refused clear's `reobserved` bytes: an aborted write, a revert, a touch)
+	 * is no change, and the blocker holds. The widget, which keeps no byte
+	 * baseline, sheds its rows on such a touch by mtime alone.
 	 *
 	 * Only the file's own change retires. A re-check that is inconclusive or
 	 * silent never reaches here, and a record whose file pi-lens cannot judge
@@ -2940,22 +2956,31 @@ export class RuntimeCoordinator {
 		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
 		for (const existing of this.getInlineBlockersSnapshot(of)) {
 			const facts = statFindingPath(existing.filePath);
+			const readAtMs = existing.reobserved?.atMs ?? existing.recordedAtMs;
 			const freshness =
-				existing.recordedAtMs === undefined
+				readAtMs === undefined
 					? "indeterminate"
 					: freshnessFromMtime({
 							mtimeMs: facts.state === "present" ? facts.mtimeMs : undefined,
-							referenceMs: existing.recordedAtMs,
+							referenceMs: readAtMs,
 						}).verdict;
 			if (freshness === "fresh") continue;
 			if (freshness === "indeterminate") {
 				recordBlockerFreshnessUnknown(existing.filePath);
 				continue;
 			}
-			// A write that put back the very bytes the verdict read (an aborted
-			// write, a revert) is no change of the file: the blocker still holds.
-			// An unreadable file is unknown, recorded where the read failed.
-			if (bytesSinceRecord(existing) !== "changed") continue;
+			// Bytes a read found blocked are no change of the file. An unreadable
+			// file is unknown, recorded where the read failed.
+			const verdictRead = {
+				size: existing.recordedSize,
+				sha256: existing.recordedHash,
+			};
+			if (bytesSince(existing.filePath, verdictRead) !== "changed") continue;
+			if (
+				existing.reobserved &&
+				bytesSince(existing.filePath, existing.reobserved) !== "changed"
+			)
+				continue;
 			this._pendingInlineBlockers.delete(existing.filePath);
 			retired.push({
 				filePath: existing.filePath,
@@ -3041,6 +3066,13 @@ export class RuntimeCoordinator {
 			for (const [displayPath, value] of survivors) {
 				this._pendingInlineBlockers.set(displayPath, value);
 			}
+			// #5950 B1: a deleted file unblocks (maintainer, 2026-12-09). The
+			// commit gate's memo still held the dropped record, and no write of
+			// the file would ever re-derive it, so it is re-derived here, as
+			// every retire does (`resyncGitGuardAfterRetire`). The persisted
+			// record needs no write: the gate resolves a section whose file is
+			// gone (`affected_files_resolved`).
+			this.updateGitGuardStatus(false, "");
 		}
 	}
 

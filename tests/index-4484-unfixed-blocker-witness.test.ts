@@ -812,17 +812,21 @@ async function openSession(
 				(injected?.messages ?? []).map((m) => m.content).join("\n\n"),
 			);
 		},
-		/** `sessionId`: the read of another session on this activation (#5788 N3). */
-		async sessionDiagnostics(sessionId?: string): Promise<string> {
+		/**
+		 * `sessionId`: the read of another session on this activation (#5788 N3).
+		 * `cwd`: a read whose working directory is not the project root (#5932).
+		 */
+		async sessionDiagnostics(
+			sessionId?: string,
+			cwd: string = tmpDir,
+		): Promise<string> {
 			const lens = pi.tools.get("lens_diagnostics") as Tool;
 			const out = await lens.execute(
 				`zz-${name}`,
 				{ source: "session", mode: "all" },
 				undefined,
 				null,
-				sessionId === undefined
-					? { cwd: tmpDir }
-					: makeCtx({ cwd: tmpDir, sessionId }),
+				sessionId === undefined ? { cwd } : makeCtx({ cwd, sessionId }),
 			);
 			return scrub((out.content ?? []).map((p) => p.text ?? "").join("\n"));
 		},
@@ -4681,6 +4685,22 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		await fixAndDrain(s);
 	}, 120_000);
 
+	// Recurrence: PR #5948 review CR3. A session read whose working directory
+	// is not the project root wrote the retire into that directory's guard
+	// record, and the root's record, which the file's own write had made,
+	// still named the file, so the commit stayed refused.
+	it("S1 (session read from below the root): the retire reaches the root's guard record", async () => {
+		const s = await heldAfterInconclusiveRecheck("s1c", "src/s1-cwd.ts");
+		editOutside(s.target, V_FIXED);
+		expect(
+			await s.sessionDiagnostics(undefined, path.dirname(s.target)),
+		).not.toContain(RECORD_HELD);
+		expect(await rowsFor(RETIRED, "s1-cwd.ts")).toBe(1);
+		expect(await s.commitReason()).toBe("");
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
 	it("S2: an inconclusive re-check of an untouched file retires nothing", async () => {
 		const s = await heldAfterInconclusiveRecheck("s2", "src/s2-untouched.ts");
 		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toContain(
@@ -4703,10 +4723,34 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		await fixAndDrain(s);
 	}, 120_000);
 
-	it("S4: a deleted file's record leaves the session read, as #1245 decides", async () => {
+	// Recurrence: PR #5948 review F1 and F4. A write pi-lens analysed without
+	// authorship still found the blocker, so the record stayed; a later touch of
+	// those bytes was judged against the verdict's older bytes and retired the
+	// live blocker, opening the commit gate.
+	it("S3 (withheld write): bytes pi-lens read and found blocked hold the blocker through a touch", async () => {
+		const s = await heldAfterInconclusiveRecheck("s3w", "src/s3-withheld.ts");
+		boundary.lsp.mode = "answer";
+		expect(
+			await s.bash(V2_OTHER_LINE, "node tools/gen.js > src/s3-withheld.ts"),
+		).toContain("withheld");
+		const later = new Date(Date.now() + 2_000);
+		fs.utimesSync(s.target, later, later);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+		expect(await rowsFor(RETIRED, "s3-withheld.ts")).toBe(0);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence: #5950's grid (B1). The session read dropped a deleted file's
+	// record, the commit gate's memo still held it, and `git commit` stayed
+	// refused for a file with nothing left to fix. A deleted file unblocks
+	// (maintainer, 2026-12-09).
+	it("S4: a deleted file's record leaves the session read and the commit gate, as #1245 decides", async () => {
 		const s = await heldAfterInconclusiveRecheck("s4", "src/s4-deleted.ts");
+		expect(await s.commitBlocked()).toBe(true);
 		fs.rmSync(s.target);
 		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);
+		expect(await s.commitBlocked()).toBe(false);
 		expect(await rowsFor(RETIRED, "s4-deleted.ts")).toBe(0);
 		boundary.lsp.mode = "answer";
 		await fixAndDrain(s);

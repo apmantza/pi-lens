@@ -1604,6 +1604,7 @@ function publishInlineVerdict(args: {
 							{
 								authored,
 								sha256: result.inlineBlockerFileContent?.sha256,
+								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
 								readAtMs: result.analysisReadAtMs,
 							},

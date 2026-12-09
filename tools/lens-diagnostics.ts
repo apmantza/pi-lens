@@ -892,10 +892,13 @@ export function createLensDiagnosticsTool(
 				for (const retired of sessionRuntime.retireInlineBlockersChangedOnDisk({
 					sessionId: ctx.sessionManager?.getSessionId?.(),
 				})) {
+					// The write that recorded the blocker persisted it in the
+					// project root's guard record (`turnStateCwd`), which this read's
+					// cwd need not be (PR #5948 review CR3).
 					resyncGitGuardAfterRetire({
 						runtime: sessionRuntime,
 						cacheManager,
-						cwd,
+						cwd: sessionRuntime.projectRoot || cwd,
 						filePath: retired.filePath,
 						owner: retired.owner,
 						lensGuardEnabled: isLensGuardEnabled(),
