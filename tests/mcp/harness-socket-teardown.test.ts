@@ -22,6 +22,7 @@
  * the rest of its life.
  */
 
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -435,35 +436,48 @@ describe.skipIf(
 // lane: Unit tests, every platform (no skipIf). The block above skips on win32
 // and when the TMPDIR leaves no socket-name room, so the held-socket record
 // (#5986) had no read-back that ran everywhere (the #4597 body check counts no
-// skipped read). Here the live listener sits at the endpoint the server
-// derives: a Unix socket under os.tmpdir() (the cut keeps the workspace hash
-// up to ~79 bytes of TMPDIR; the precondition below fails loudly past that, it
-// never skips), a named pipe on win32 (no length limit).
+// skipped read). Here a live listener holds the endpoint a spawned server
+// derives: a named pipe on win32 (no length limit), else a Unix socket whose
+// path is RELATIVE to the working directory. The server child gets TMPDIR
+// `.tmp/ps-<hex>` (the repo's gitignored scratch root, resolved against the
+// cwd both processes share), so the name is about 40 bytes under any ambient
+// TMPDIR, including the 95+ byte pre-push and prove-diff run dirs where an
+// absolute path has no room.
 describe("a server whose workspace endpoint is already held records it (#5986)", () => {
 	it("keeps the live listener and reports mcp-warm-socket-held from pilens_health", async () => {
 		const { tmpDir } = setupTestEnvironment("pi-lens-held-");
 		const workspace = path.join(tmpDir, "ws");
 		fs.mkdirSync(workspace, { recursive: true });
-		const endpoint = ipcPathForCwd(workspace);
-		const bound = boundUnixSocketPath(endpoint);
-		expect(
-			boundUnixSocketKeepsIdentity(endpoint),
-			`TMPDIR ${path.dirname(endpoint)} leaves no room for a workspace socket name; run with a TMPDIR of at most 79 bytes`,
-		).toBe(true);
-		// A foreign live listener at the derived name, standing in for the
-		// session that started first.
+		const win32 = process.platform === "win32";
+		const socketDir = path.join(
+			".tmp",
+			`ps-${crypto.randomBytes(3).toString("hex")}`,
+		);
+		const bound = win32
+			? ipcPathForCwd(workspace)
+			: path.join(socketDir, path.basename(ipcPathForCwd(workspace)));
+		if (!win32) fs.mkdirSync(socketDir, { recursive: true });
 		let reached = 0;
 		const owner = net.createServer((socket) => {
 			reached += 1;
 			socket.destroy();
 		});
-		await new Promise<void>((resolve, reject) => {
-			owner.once("error", reject);
-			owner.listen(bound, resolve);
-		});
 		const harnesses: McpHarness[] = [];
 		try {
-			const second = new McpHarness({ cwd: workspace });
+			expect(
+				boundUnixSocketKeepsIdentity(bound),
+				`no socket-name room at ${bound}`,
+			).toBe(true);
+			// A foreign live listener at the derived name, standing in for the
+			// session that started first.
+			await new Promise<void>((resolve, reject) => {
+				owner.once("error", reject);
+				owner.listen(bound, resolve);
+			});
+			const second = new McpHarness({
+				cwd: workspace,
+				env: win32 ? {} : { TMPDIR: socketDir },
+			});
 			harnesses.push(second);
 			await initialize(second);
 			await second.waitForStderr("[pi-lens-mcp] warm side-channel ");
@@ -489,6 +503,7 @@ describe("a server whose workspace endpoint is already held records it (#5986)",
 				owner as net.Server & { closeAllConnections?: () => void }
 			).closeAllConnections?.();
 			await new Promise<void>((resolve) => owner.close(() => resolve()));
+			if (!win32) fs.rmSync(socketDir, { recursive: true, force: true });
 		}
 	}, 90_000);
 });
