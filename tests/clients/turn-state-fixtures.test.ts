@@ -181,7 +181,10 @@ describe("#3613 turn-state durable record corpus", () => {
 					JSON.stringify(parsed),
 				);
 				const cache = new CacheManager(false);
-				const id = cache.ownTurnStatePartition(cwd, { kind: "pi", id: owner });
+				const id = cache.selectTurnStateWorklist(cwd, {
+					kind: "pi",
+					id: owner,
+				}).partition;
 				expect(id).toBe(partition);
 				expect(Object.keys(cache.readTurnState(cwd, id).files)).toEqual(files);
 				// The envelope a pre-partition reader projects is unchanged.

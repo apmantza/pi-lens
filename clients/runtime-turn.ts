@@ -1354,7 +1354,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// any other caller reads the envelope, or its own partition when another
 	// live owner holds the envelope (#5987, below).
 	let turnStateSessionId = isSecondarySession ? sessionId : undefined;
-	let turnState = cacheManager.readTurnState(cwd, turnStateSessionId);
 
 	// A live foreign writer owns the envelope. Do not clear or consume another
 	// pi/MCP session's files; a dead/aged owner is safely evicted instead.
@@ -1370,9 +1369,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}),
 		sessionStartedAt: owner?.sessionStartedAt ?? runtime.sessionStartedAt,
 	};
-	const access = isSecondarySession
-		? "owned"
-		: cacheManager.getTurnStateAccess(cwd, currentOwner);
+	// #5987: one read of the file selects this turn end's worklist (#5994 C3).
+	const selection = isSecondarySession
+		? undefined
+		: cacheManager.selectTurnStateWorklist(cwd, currentOwner);
+	let turnState =
+		selection?.envelope ?? cacheManager.readTurnState(cwd, turnStateSessionId);
+	const access = selection?.access ?? "owned";
 	// Captured BEFORE the eviction below rewrites the file: the owner the gate
 	// actually judged. This pair is what would have settled #2504 from the
 	// debug log alone.
@@ -1391,13 +1394,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// while another live owner holds the envelope. Its turn end runs over that
 	// partition and leaves the envelope to its owner. It used to return here
 	// with no record, and its edits had been refused from the worklist.
-	const ownPartition =
-		isSecondarySession || sameProcessPiSessionHandoff
-			? undefined
-			: cacheManager.ownTurnStatePartition(cwd, currentOwner);
-	if (ownPartition !== undefined) {
+	const ownPartition = sameProcessPiSessionHandoff
+		? undefined
+		: selection?.partition;
+	if (selection !== undefined && ownPartition !== undefined) {
 		turnStateSessionId = ownPartition;
-		turnState = cacheManager.readTurnState(cwd, ownPartition);
+		turnState = selection.worklist;
 		if (access === "foreign-live")
 			logLatency({
 				type: "phase",

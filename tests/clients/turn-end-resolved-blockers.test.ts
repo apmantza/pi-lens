@@ -719,11 +719,13 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			}
 		});
 
-		it("carries an entry across a foreign-owner turn_end", async () => {
+		// #5987 re-pin: a turn end beside a live foreign worklist owner used to
+		// return early, so this test carried the entry to a later turn. It now
+		// runs over the session's own (empty) partition and delivers its own
+		// resolved entry there, once. The holder is a real live process other
+		// than this one (`process.ppid`), so liveness is the real probe.
+		it("delivers its own entry once beside a live foreign worklist owner", async () => {
 			const env = setupTestEnvironment("pi-lens-3218-foreign-");
-			const killSpy = vi
-				.spyOn(process, "kill")
-				.mockImplementation(() => true as never);
 			try {
 				const runtime = new RuntimeCoordinator();
 				runtime.setTelemetryIdentity({ sessionId: "session-3218" });
@@ -750,30 +752,22 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					"mcp",
 				);
 				const foreign = cacheManager.readTurnState(env.tmpDir);
-				foreign.owner!.pid = process.pid + 1;
+				foreign.owner!.pid = process.ppid;
 				cacheManager.writeTurnState(foreign, env.tmpDir);
 
 				const first = await runTurnEnd(runtime, cacheManager, env.tmpDir);
-				expect(first).toBe("");
-				expect(resolvedBlockerFileCounts()).toEqual([]);
+				expect(first).toContain(
+					"Resolved this turn: a.ts (2 blocker(s) cleared by the 5th write)",
+				);
+				expect(resolvedBlockerFileCounts()).toEqual([1]);
+				// The holder's worklist is not this session's to clear.
+				expect(
+					Object.keys(cacheManager.readTurnState(env.tmpDir).files),
+				).toEqual(["a.ts"]);
 
-				killSpy.mockRestore();
-				cacheManager.writeTurnState(
-					{ files: {}, turnCycles: 0, maxCycles: 3, lastUpdated: "" },
-					env.tmpDir,
-				);
-				const later = await laterTurn(
-					runtime,
-					cacheManager,
-					env.tmpDir,
-					target,
-				);
-				expect(later).toContain(
-					"Resolved since the last report: a.ts (2 blocker(s) cleared by the 5th write)",
-				);
-				expect(later).not.toContain("Resolved this turn");
+				const later = await runTurnEnd(runtime, cacheManager, env.tmpDir);
+				expect(later).not.toContain("Resolved");
 			} finally {
-				killSpy.mockRestore();
 				env.cleanup();
 			}
 		});

@@ -245,7 +245,8 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		);
 
 		expect(
-			cache.ownTurnStatePartition(env.tmpDir, { kind: "mcp", id: "mcp-b" }),
+			cache.selectTurnStateWorklist(env.tmpDir, { kind: "mcp", id: "mcp-b" })
+				.partition,
 		).toBe("mcp-b");
 		expect(
 			Object.keys(cache.readTurnState(env.tmpDir, "mcp-b").files).sort(),
@@ -270,5 +271,142 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		const raw = rawTurnState();
 		expect(Object.keys(raw.files)).toEqual(["src/mine.ts"]);
 		expect(raw.owner?.id).toBe("pi-session");
+	});
+
+	// RECURRENCE GUARDED: #5987 r2 (F1). The TTL counted from the partition's
+	// FIRST edit, so a live writer whose turn ran past 30 minutes lost every
+	// earlier edit on its next write (t+0 a, t+20 b, t+31 c left only c).
+	it("keeps a live writer's partition past 30 minutes of edits", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const t0 = Date.parse("2026-12-09T10:00:00.000Z");
+			vi.setSystemTime(t0);
+			const cache = new CacheManager(false);
+			holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+			for (const [minute, name] of [
+				[0, "a.ts"],
+				[20, "b.ts"],
+				[31, "c.ts"],
+			] as const) {
+				vi.setSystemTime(t0 + minute * 60_000);
+				cache.addModifiedRange(
+					source(name),
+					{ start: 1, end: 1 },
+					false,
+					env.tmpDir,
+					"mcp-b",
+					"mcp",
+				);
+			}
+			expect(
+				Object.keys(rawTurnState().sessions?.["mcp-b"]?.files ?? {}).sort(),
+			).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+			// A read 29 minutes after the last write (60 after the first) keeps it:
+			// the stamp is the last write, not the first (#5994 Greptile thread).
+			vi.setSystemTime(t0 + 60 * 60_000);
+			expect(
+				Object.keys(cache.readTurnState(env.tmpDir, "mcp-b").files).sort(),
+			).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// RECURRENCE GUARDED: #5987 r2 (F1). The prune drops a partition only when
+	// its owner has ended AND its last write is past the TTL: a live owner's
+	// idle partition is still owed, and an ended owner's recent one waits for
+	// a resume under the same id.
+	it("prunes only an ended owner's partition past the TTL", () => {
+		const cache = new CacheManager(false);
+		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+		const old = new Date(Date.now() - 31 * 60_000).toISOString();
+		const recent = new Date().toISOString();
+		const partition = (pid: number, at: string) => ({
+			files: {
+				"src/x.ts": {
+					modifiedRanges: [{ start: 1, end: 1 }],
+					importsChanged: false,
+					lastEdit: at,
+				},
+			},
+			turnCycles: 0,
+			maxCycles: 3,
+			lastUpdated: at,
+			sessionId: "p-" + pid,
+			owner: { kind: "mcp", id: "p-" + pid, pid, lastSeen: at },
+		});
+		const raw = rawTurnState();
+		fs.writeFileSync(
+			path.join(getProjectDataDir(env.tmpDir), "turn-state.json"),
+			JSON.stringify({
+				...raw,
+				sessions: {
+					"ended-old": partition(DEAD_PID, old),
+					"ended-recent": partition(DEAD_PID, recent),
+					"live-old": partition(LIVE_FOREIGN_PID, old),
+				},
+			}),
+		);
+		cache.readTurnState(env.tmpDir);
+		expect(Object.keys(rawTurnState().sessions ?? {}).sort()).toEqual([
+			"ended-recent",
+			"live-old",
+		]);
+	});
+
+	// RECURRENCE GUARDED: #5994 Greptile PRRT_kwDORt8rec7B93vF. A primary that
+	// wrote beside a live holder kept its files in its own partition; it left
+	// with them pending, and its in-process successor's claim checked only the
+	// envelope, so its turn end read an empty partition and the files were
+	// never replayed.
+	it("hands a departed primary's partition to its in-process successor", () => {
+		const cache = new CacheManager(false);
+		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+		cache.addModifiedRange(
+			source("a.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-a",
+			"pi",
+		);
+		cache.departTurnStatePartition(env.tmpDir, "pi-a");
+
+		expect(cache.claimPrimaryTurnState(env.tmpDir, "pi-b")).toEqual({
+			from: "pi-a",
+			arm: "partition",
+			filesKept: 1,
+		});
+		const selection = cache.selectTurnStateWorklist(env.tmpDir, {
+			kind: "pi",
+			id: "pi-b",
+		});
+		expect(selection.partition).toBe("pi-b");
+		expect(Object.keys(selection.worklist.files)).toEqual(["src/a.ts"]);
+		const raw = rawTurnState();
+		expect(Object.keys(raw.files)).toEqual(["src/held.ts"]);
+		expect(raw.owner?.id).toBe("mcp-" + LIVE_FOREIGN_PID);
+		expect(raw.sessions?.["pi-a"]).toBeUndefined();
+	});
+
+	// RECURRENCE GUARDED: #5994 r2. The successor takes only a DEPARTED
+	// primary's partition: a live concurrent secondary of the same process
+	// keeps its own worklist.
+	it("leaves a live same-process secondary's partition to that secondary", () => {
+		const cache = new CacheManager(false);
+		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+		cache.addModifiedRange(
+			source("s.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-s",
+			"pi",
+		);
+
+		expect(cache.claimPrimaryTurnState(env.tmpDir, "pi-b")).toBeUndefined();
+		expect(Object.keys(rawTurnState().sessions?.["pi-s"]?.files ?? {})).toEqual(
+			["src/s.ts"],
+		);
 	});
 });

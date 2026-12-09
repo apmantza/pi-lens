@@ -62,8 +62,12 @@
   clear. Each turn end reads and clears only its own worklist. The envelope
   owner's clear leaves every partition in place. An owner whose process ended
   loses its envelope to the next writer or turn end, which starts from no
-  files. Its partition ages out with the 30-minute TTL. A cold
-  `pi-lens-analyze` process registers nothing.
+  files. Its partition goes once its last write is 30 minutes old; a live
+  owner's partition never ages out. A pi primary that leaves with its own
+  partition pending marks it, and its in-process successor takes those files
+  at turn_start into the worklist it holds. A turn end selects its worklist
+  from one read of the file. A cold `pi-lens-analyze` process registers
+  nothing.
 - The project's session-start guidance record (`session-start-guidance`) is
   stamped with the writing session's id (#5792), the coordinator's
   `telemetrySessionId`: only a full start writes it, and a declined

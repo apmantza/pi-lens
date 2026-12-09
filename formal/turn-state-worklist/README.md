@@ -24,7 +24,9 @@ its turn end covered 0 files).
   evicts that envelope. The envelope owner's clear keeps every partition
   (`ClearKeepsPartitions`).
 - **Crash.** A process exits with no turn end. Its edits are no longer owed.
-- **Prune.** The 30-minute TTL drops an ended owner's partition.
+- **Prune.** An ended owner's partition goes once its last write is past
+  the 30-minute TTL. A live owner's partition never does: every partition
+  write restamps it (#5994 F1).
 
 ## Invariants
 
@@ -44,8 +46,16 @@ its turn end covered 0 files).
 
 ## Not modelled
 
-The same-process pi handoff and the concurrent-secondary partition
-(`session-lifecycle`), the 16-partition cap, and the unlocked cross-process
-read-modify-write of the file: two processes writing within one read and
-write can lose one of the writes. That window is a hypothesis with no
-reproduction (#5987 hand-back).
+- The same-process pi handoff and the concurrent-secondary partition
+  (`session-lifecycle`), including a departed primary's partition that its
+  in-process successor takes at turn_start (`claimPrimaryTurnState`).
+- The 16-partition cap: a 17th owner evicts the partition with the oldest
+  last write.
+- The MCP turn-end wall (3 s). The tool answers that the wall cut the pass
+  and how many files the reply did not cover; the abandoned pass keeps
+  running and still covers and clears the worklist afterwards, so for the
+  model it is a late `TurnEnd(o)`.
+- The unlocked cross-process read-modify-write of the file. Two processes
+  writing within one read and write can lose one of the writes. The review
+  of #5994 measured it (an accepted residual there); the planned fix moves
+  turn-state onto `commitDurableStore`.
