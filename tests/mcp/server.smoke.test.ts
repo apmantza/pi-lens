@@ -1224,6 +1224,20 @@ describe("pi-lens MCP unknown arguments (#3749)", { retry: 2 }, () => {
 		expect(result.structuredContent).toBeUndefined();
 	}, 25_000);
 
+	// RECURRENCE GUARDED: #5987. The tool printed `Turn-end over 0 file(s)`
+	// under `result ok` when its 3 s wall cut the pass. Its lead line is the
+	// covered count, or the cut; only a cut answers as an error. A cold server
+	// may take either branch, so the case admits both and ties the error flag
+	// to the line.
+	it("answers a turn end with its covered count or the wall cut (#5987)", async () => {
+		const result = await call("pilens_turn_end", {});
+		const lead = firstLine(result);
+		expect(lead).toMatch(
+			/^Turn-end (over \d+ file\(s\)\.|cut by its 3 s wall before it covered \d+ file\(s\); the pass keeps running in the background\.)$/,
+		);
+		expect(result.isError === true).toBe(lead.startsWith("Turn-end cut"));
+	}, 25_000);
+
 	it("keeps a warning for a spelling that is not a declared alias", async () => {
 		const result = await call("pilens_diagnostics", {
 			file_path: "/tmp/x/bad.ts",
