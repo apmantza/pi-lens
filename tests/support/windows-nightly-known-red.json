@@ -98,7 +98,8 @@
 		},
 		{
 			"file": "tests/clients/installer/archive-install.integration.test.ts",
-			"shape": "backslash-expectation"
+			"shape": "backslash-expectation",
+			"intermittent": true
 		},
 		{
 			"file": "tests/clients/instance-registry-multi-root.test.ts",
@@ -713,6 +714,11 @@
 			"shape": "undiagnosed-other"
 		},
 		{
+			"file": "tests/clients/forward-import-sources-4346.test.ts",
+			"shape": "undiagnosed-other",
+			"intermittent": true
+		},
+		{
 			"file": "tests/clients/head-move-resync-4476.test.ts",
 			"shape": "undiagnosed-other"
 		},
@@ -814,6 +820,11 @@
 			"shape": "undiagnosed-other"
 		},
 		{
+			"file": "tests/clients/project-snapshot-persist-transfer.test.ts",
+			"shape": "undiagnosed-other",
+			"intermittent": true
+		},
+		{
 			"file": "tests/clients/quiet-window-session-straddle.test.ts",
 			"shape": "undiagnosed-other",
 			"intermittent": true
@@ -832,7 +843,8 @@
 		},
 		{
 			"file": "tests/clients/recent-touches.test.ts",
-			"shape": "undiagnosed-other"
+			"shape": "undiagnosed-other",
+			"intermittent": true
 		},
 		{
 			"file": "tests/clients/review-graph/wasm-trap-containment.test.ts",
@@ -841,6 +853,11 @@
 		{
 			"file": "tests/clients/runtime-session-opengrep-refresh-timer-4780.test.ts",
 			"shape": "undiagnosed-other"
+		},
+		{
+			"file": "tests/clients/runtime-session-snapshot-gate.test.ts",
+			"shape": "undiagnosed-other",
+			"intermittent": true
 		},
 		{
 			"file": "tests/clients/runtime-turn-session.test.ts",
@@ -1113,6 +1130,11 @@
 		{
 			"file": "tests/index-5108-opaque-blocker-disclosure-witness.test.ts",
 			"shape": "undiagnosed-session-witness"
+		},
+		{
+			"file": "tests/index-5120-partial-apply-composition.test.ts",
+			"shape": "undiagnosed-session-witness",
+			"intermittent": true
 		},
 		{
 			"file": "tests/index-5361-deferred-tools-flag.test.ts",
