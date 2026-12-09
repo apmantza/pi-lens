@@ -240,9 +240,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// reads and maps each to a matrix route; a new route must arm it. The whole
 	// file, matrix included, measured ~28 s alone (2026-10-14).
 	"tests/tools/diagnostics-route-switch-matrix.test.ts",
-	// #4689: walks clients/ for raw realpath calls and raw path.resolve keys
-	// outside the path identity seam.
-	"tests/config/path-identity-sweep.test.ts",
+	// #6001: walks clients/, tools/, mcp/ and index.ts for every kernel registry
+	// primitive (path identity, project JSON reads) outside its owner.
+	"tests/config/kernel-registry-sweep.test.ts",
 	// #2556: walks clients/, tools/, mcp/, index.ts AND tests/support/ for a
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.
