@@ -1,0 +1,308 @@
+#!/usr/bin/env node
+/**
+ * Nightly re-capture of the real-bytes runner fixtures, with a drift diff
+ * (#5951).
+ *
+ * The committed fixtures under `tests/fixtures/runner-output/` hold the bytes a
+ * real tool printed on the day it was captured. The replay suite proves the
+ * parser reads those bytes, and says nothing about what the tool prints today:
+ * helm 4 (#4453), golangci-lint v2 (#4455), vitest 5 (#5257), ast-grep 0.51.1
+ * (#5424) and credo's exit bitmask (#5608) each reached users while the replay
+ * stayed green on frozen bytes.
+ *
+ * This script runs `capture-runner-fixtures.mjs` over the tools installed on
+ * the host, compares every rewritten fixture with the committed one, and stages
+ * only the fixtures whose content moved. `capturedAt` is the one volatile
+ * field: a fixture that differs only by its date is not drift, so a quiet night
+ * stages nothing. A fixture committed from another platform (23 of the 51 came
+ * from Windows, where paths and line endings differ) is not compared: its bytes
+ * would differ on a Linux host whatever the tool did. The working tree is
+ * restored to the committed fixtures before the script exits, so a later
+ * workflow step never sees the recapture.
+ *
+ * The staged files and a PR body go to `--stage <dir>` (`files/` at their
+ * repository paths, and `body.md`), the shape `tool-smoke-prs` overlays and
+ * opens as the refresh PR (the path the LSP capability docs use). Its CI then
+ * replays the new bytes through each parser: a red there is the drift.
+ *
+ * Usage:
+ *   node scripts/runner-capture-drift.mjs --stage <dir> [--bin-dir <dir>]
+ *
+ * Exit 0: the run completed (drifted or not). Exit 1: nothing was captured, so
+ * the night proved nothing (no installed tool resolved). Exit 2: usage.
+ * `drifted=true|false` and `drift_count=N` go to `$GITHUB_OUTPUT` when set.
+ */
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isMainModule } from "./lib/is-main-module.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+
+/** Repository-relative root of the committed fixtures. */
+export const FIXTURE_ROOT = "tests/fixtures/runner-output";
+
+const MAX_TABLE_ROWS = 40;
+const MAX_LINE = 100;
+
+/** `*.captured.json` files under `root`, as paths relative to it. */
+function listFixtures(root) {
+	const out = [];
+	if (!fs.existsSync(root)) return out;
+	for (const runner of fs.readdirSync(root).sort()) {
+		const dir = path.join(root, runner);
+		if (!fs.statSync(dir).isDirectory()) continue;
+		for (const name of fs.readdirSync(dir).sort()) {
+			if (name.endsWith(".captured.json")) out.push(path.join(runner, name));
+		}
+	}
+	return out;
+}
+
+function readEnvelope(file) {
+	return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+const clip = (text) =>
+	text.length > MAX_LINE ? `${text.slice(0, MAX_LINE - 1)}…` : text;
+
+/** The first line where two byte streams differ, as `old → new`, or "". */
+function firstDifference(before, after) {
+	const a = String(before ?? "").split("\n");
+	const b = String(after ?? "").split("\n");
+	for (let i = 0; i < Math.max(a.length, b.length); i++) {
+		if (a[i] !== b[i])
+			return `${JSON.stringify(clip(a[i] ?? ""))} → ${JSON.stringify(clip(b[i] ?? ""))}`;
+	}
+	return "";
+}
+
+/**
+ * What differs between two envelopes of one fixture, as short lines. `capturedAt`
+ * is ignored: it moves on every capture and is not a change in the tool.
+ */
+export function envelopeChanges(before, after) {
+	const changes = [];
+	const bp = before.provenance ?? {};
+	const ap = after.provenance ?? {};
+	if (bp.version !== ap.version)
+		changes.push(`version ${bp.version ?? "?"} → ${ap.version ?? "?"}`);
+	if (before.exitCode !== after.exitCode)
+		changes.push(`exit ${before.exitCode} → ${after.exitCode}`);
+	for (const stream of ["stdout", "stderr"]) {
+		if (before[stream] !== after[stream])
+			changes.push(
+				`${stream} ${firstDifference(before[stream], after[stream])}`,
+			);
+	}
+	if (
+		JSON.stringify(before.availability) !== JSON.stringify(after.availability)
+	)
+		changes.push("availability probe answers");
+	if (JSON.stringify(before.clean) !== JSON.stringify(after.clean))
+		changes.push("clean run");
+	// Anything else that moved, `capturedAt` aside, still counts as drift.
+	const rest = (envelope) => {
+		const copy = structuredClone(envelope);
+		for (const key of ["exitCode", "stdout", "stderr", "availability", "clean"])
+			delete copy[key];
+		if (copy.provenance) {
+			delete copy.provenance.capturedAt;
+			delete copy.provenance.version;
+		}
+		return JSON.stringify(copy);
+	};
+	if (changes.length === 0 && rest(before) !== rest(after))
+		changes.push("provenance or file");
+	return changes;
+}
+
+/**
+ * Every fixture under `currentRoot` whose content differs from `baselineRoot`,
+ * or that the baseline lacks. A fixture whose only difference is `capturedAt`
+ * is not listed, and a fixture the baseline holds from another platform is
+ * counted in `otherPlatform` and never compared.
+ *
+ * @returns {{ drifted: Array<{ rel: string, kind: "changed" | "added", tool: string, changes: string[] }>, otherPlatform: string[], total: number }}
+ */
+export function diffFixtureTrees(baselineRoot, currentRoot) {
+	const drifted = [];
+	const otherPlatform = [];
+	const files = listFixtures(currentRoot);
+	for (const rel of files) {
+		const after = readEnvelope(path.join(currentRoot, rel));
+		const tool = after.provenance?.tool ?? path.dirname(rel);
+		const baseline = path.join(baselineRoot, rel);
+		if (!fs.existsSync(baseline)) {
+			drifted.push({ rel, kind: "added", tool, changes: ["new fixture"] });
+			continue;
+		}
+		const before = readEnvelope(baseline);
+		if (before.provenance?.platform !== after.provenance?.platform) {
+			otherPlatform.push(rel);
+			continue;
+		}
+		const changes = envelopeChanges(before, after);
+		if (changes.length > 0)
+			drifted.push({ rel, kind: "changed", tool, changes });
+	}
+	return { drifted, otherPlatform, total: files.length };
+}
+
+/** The refresh PR's body. */
+export function renderDriftBody(drifted, skipped, total, otherPlatform = []) {
+	const rows = drifted
+		.slice(0, MAX_TABLE_ROWS)
+		.map(
+			({ rel, tool, changes }) =>
+				`| \`${rel}\` | ${tool} | ${changes.join("; ").replace(/\|/g, "\\|")} |`,
+		);
+	return [
+		"## Runner fixture drift (nightly re-capture)",
+		"",
+		`The nightly re-captured the runner fixtures against the tools installed on the tool-smoke runner. ${drifted.length} of ${total - otherPlatform.length} comparable fixture(s) differ from the committed bytes; a fixture that differs only by its capture date is not listed. ${otherPlatform.length} fixture(s) were committed from another platform and are not compared.`,
+		"",
+		"CI on this PR replays the new bytes through each runner's parser. A red replay is the tool's output drifting from what the parser reads: fix the parser (a user would hit it next). A green replay means the parser already reads the new bytes, and merging only refreshes the corpus.",
+		"",
+		"| Fixture | Tool | What moved |",
+		"| --- | --- | --- |",
+		...rows,
+		...(drifted.length > MAX_TABLE_ROWS
+			? [`| … | | ${drifted.length - MAX_TABLE_ROWS} more |`]
+			: []),
+		"",
+		skipped.length > 0
+			? `Not re-captured tonight (tool not installed, the capture refused, or the row is frozen): ${skipped.length}. They keep their committed bytes.\n\n${skipped
+					.slice(0, MAX_TABLE_ROWS)
+					.map((line) => `- ${clip(line)}`)
+					.join("\n")}`
+			: "Every fixture was re-captured.",
+		"",
+		"Refs #5951",
+		"",
+	].join("\n");
+}
+
+/**
+ * The runner (and case) of each `  skipped <runner>[/<case>]: <reason>` line the
+ * capture printed, once each, with `(frozen)` for a frozen row. The reason is
+ * dropped: it is a spawn error carrying the host's own paths, and the body only
+ * needs to say what kept its committed bytes.
+ */
+function skippedLabels(output) {
+	const labels = new Set();
+	for (const match of output.matchAll(/^\s+skipped ([^:\s]+):\s*(.*)$/gm)) {
+		labels.add(
+			match[2].startsWith("frozen:") ? `${match[1]} (frozen)` : match[1],
+		);
+	}
+	return [...labels].sort();
+}
+
+function copyTree(from, to) {
+	fs.rmSync(to, { recursive: true, force: true });
+	fs.cpSync(from, to, { recursive: true });
+}
+
+/**
+ * Run `capture`, stage the drift under `stageDir`, restore the fixtures.
+ *
+ * @param {{ root: string, stageDir: string, capture: (root: string) => { status: number, output: string } }} options
+ */
+export function runCaptureDrift({ root, stageDir, capture }) {
+	const fixtures = path.join(root, FIXTURE_ROOT);
+	const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-drift-"));
+	try {
+		copyTree(fixtures, snapshot);
+		const run = capture(root);
+		const { drifted, otherPlatform, total } = diffFixtureTrees(
+			snapshot,
+			fixtures,
+		);
+		const skipped = skippedLabels(run.output);
+		if (drifted.length > 0) {
+			for (const { rel } of drifted) {
+				const dest = path.join(stageDir, "files", FIXTURE_ROOT, rel);
+				fs.mkdirSync(path.dirname(dest), { recursive: true });
+				fs.copyFileSync(path.join(fixtures, rel), dest);
+			}
+			fs.writeFileSync(
+				path.join(stageDir, "body.md"),
+				renderDriftBody(drifted, skipped, total, otherPlatform),
+			);
+		}
+		return {
+			drifted,
+			otherPlatform,
+			total,
+			skipped,
+			captureStatus: run.status,
+		};
+	} finally {
+		// The recapture never survives into a later step's tree.
+		copyTree(snapshot, fixtures);
+		fs.rmSync(snapshot, { recursive: true, force: true });
+	}
+}
+
+function captureWithScript(binDir) {
+	return (root) => {
+		const result = spawnSync(
+			process.execPath,
+			[
+				path.join(root, "scripts", "capture-runner-fixtures.mjs"),
+				...(binDir ? ["--bin-dir", binDir] : []),
+			],
+			{ cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+		);
+		const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+		process.stdout.write(output);
+		return { status: result.status ?? 1, output };
+	};
+}
+
+function main() {
+	const argv = process.argv.slice(2);
+	let stageDir = "";
+	let binDir = "";
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === "--stage") stageDir = argv[++i] ?? "";
+		else if (argv[i] === "--bin-dir") binDir = argv[++i] ?? "";
+		else {
+			console.error(`unknown argument ${argv[i]}`);
+			process.exit(2);
+		}
+	}
+	if (!stageDir) {
+		console.error(
+			"usage: runner-capture-drift.mjs --stage <dir> [--bin-dir <dir>]",
+		);
+		process.exit(2);
+	}
+	const result = runCaptureDrift({
+		root: repoRoot,
+		stageDir: path.resolve(stageDir),
+		capture: captureWithScript(binDir || undefined),
+	});
+	console.log(
+		`runner-capture-drift: ${result.drifted.length} of ${result.total - result.otherPlatform.length} comparable fixture(s) drifted, ${result.otherPlatform.length} from another platform, ${result.skipped.length} not re-captured`,
+	);
+	for (const { rel, changes } of result.drifted)
+		console.log(`  drift ${rel}: ${changes.join("; ")}`);
+	if (process.env.GITHUB_OUTPUT) {
+		fs.appendFileSync(
+			process.env.GITHUB_OUTPUT,
+			`drifted=${result.drifted.length > 0}\ndrift_count=${result.drifted.length}\n`,
+		);
+	}
+	// A night that captured nothing proved nothing: say so, do not read it as quiet.
+	process.exit(result.captureStatus === 0 ? 0 : 1);
+}
+
+if (isMainModule(import.meta.url)) {
+	main();
+}
