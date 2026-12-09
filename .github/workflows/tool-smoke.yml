@@ -254,6 +254,7 @@ jobs:
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
       lsp_gate: ${{ steps.lsp_gate.outcome }}
       lsp_cascade: ${{ steps.lsp_cascade.outcome }}
+      live_suites: ${{ steps.live_suites.outcome }}
       lens_full: ${{ steps.lens_full.outcome }}
       format_layer: ${{ steps.format_layer.outcome }}
       resolution_layer: ${{ steps.resolution_layer.outcome }}
@@ -833,6 +834,34 @@ jobs:
           overwrite: true
           retention-days: 90
 
+      # #5949: the live suites behind PI_LENS_INTEGRATION=1 ran nowhere, so they
+      # rotted unseen (the #4495 shape the cascade lane above fixed for one
+      # suite). This step runs them every night against the managed TypeScript
+      # the layers above installed under PI_LENS_HOME, named as the classic
+      # compiler. A missing compiler reds the step rather than letting the
+      # suites skip. It runs whenever the handshake layer ran, so a red gate or
+      # cascade does not hide it, and the notifier reads its outcome.
+      - name: Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)
+        id: live_suites
+        if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
+        timeout-minutes: 15
+        env:
+          PI_LENS_INTEGRATION: "1"
+        run: |
+          set -o pipefail
+          export PI_LENS_CLASSIC_TSC="$PI_LENS_HOME/tools/node_modules/typescript/bin/tsc"
+          {
+            test -f "$PI_LENS_CLASSIC_TSC" || { echo "no managed classic tsc at $PI_LENS_CLASSIC_TSC"; exit 1; }
+            echo "classic tsc: $("$PI_LENS_CLASSIC_TSC" --version)"
+            node_modules/.bin/vitest run \
+              tests/clients/installer/registry-resolve.integration.test.ts \
+              tests/clients/lsp/typescript-classic-repair.integration.test.ts \
+              tests/clients/lsp/created-module-classic-ts-live.test.ts \
+              tests/clients/lsp/crossfile-classic-ts-live.test.ts \
+              tests/clients/lsp/typescript-native-vitest.integration.test.ts \
+              tests/clients/cascade-classic-ts-live.test.ts
+          } 2>&1 | tee "$RUNNER_TEMP/tool-smoke-live-suites.log"
+
       # #4514: the four LSP producers above (characterize, clean-signal,
       # capabilities, idle-eviction) exit 0 by design under continue-on-error,
       # so a night that evaluated almost nothing read green for six days
@@ -1233,8 +1262,8 @@ jobs:
       # independent notifier scoped to the job's actual pass/fail verdict,
       # placed last and gated on `if: always()` so it runs on every outcome,
       # mirroring install-smoke.yml's `Notify install drift` step. Reads the
-      # eight gating layers' outcomes + captured logs (the only eight steps
-      # above without `continue-on-error`, so the only eight whose outcome
+      # ten gating layers' outcomes + captured logs (the only ten steps
+      # above without `continue-on-error`, so the only ten whose outcome
       # can turn the job red) — see scripts/lib/tool-smoke-drift.mjs's module
       # doc. GITHUB_TOKEN is inherited from this job's own env (`issues:
       # write` already granted at job level, #529/#594). Best-effort:
@@ -1252,6 +1281,8 @@ jobs:
           LSP_GATE_LOG: ${{ runner.temp }}/tool-smoke-lsp-gate.log
           LSP_CASCADE_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_cascade }}
           LSP_CASCADE_LOG: ${{ runner.temp }}/tool-smoke-lsp-cascade.log
+          LIVE_SUITES_OUTCOME: ${{ needs.tool-smoke.outputs.live_suites }}
+          LIVE_SUITES_LOG: ${{ runner.temp }}/tool-smoke-live-suites.log
           LENS_FULL_OUTCOME: ${{ needs.tool-smoke.outputs.lens_full }}
           LENS_FULL_LOG: ${{ runner.temp }}/tool-smoke-lens-full.log
           FORMAT_LAYER_OUTCOME: ${{ needs.tool-smoke.outputs.format_layer }}

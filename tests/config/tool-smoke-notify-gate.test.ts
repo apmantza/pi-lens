@@ -156,7 +156,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 	});
 
-	it("reads all nine gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
+	it("reads all ten gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
 		const env = notifyStep.env ?? {};
 		expect(env.TOOL_LAYER_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.tool_layer }}",
@@ -174,6 +174,10 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 		expect(env.LSP_CASCADE_LOG).toBe(
 			"${{ runner.temp }}/tool-smoke-lsp-cascade.log",
+		);
+		// #5949: the live suites behind PI_LENS_INTEGRATION=1, run nightly.
+		expect(env.LIVE_SUITES_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.live_suites }}",
 		);
 		expect(env.LENS_FULL_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.lens_full }}",
@@ -210,6 +214,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"lsp_handshake",
 			"lsp_gate",
 			"lsp_cascade",
+			"live_suites",
 			"lens_full",
 			"format_layer",
 			"resolution_layer",
@@ -227,6 +232,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"lsp_gate",
 		);
 		expect(findStep(workflow, "LSP cascade layer").id).toBe("lsp_cascade");
+		expect(findStep(workflow, "Live LSP suites").id).toBe("live_suites");
 		expect(findStep(workflow, "lens_diagnostics mode=full row").id).toBe(
 			"lens_full",
 		);
@@ -267,6 +273,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"LSP handshake layer",
 			"LSP diagnostics clean-gate",
 			"LSP cascade layer",
+			"Live LSP suites",
 			"lens_diagnostics mode=full row",
 			"Format layer",
 			"Resolution layer",
@@ -519,6 +526,7 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		["LSP handshake layer", "LSP_HANDSHAKE_LOG"],
 		["LSP diagnostics clean-gate", "LSP_GATE_LOG"],
 		["LSP cascade layer", "LSP_CASCADE_LOG"],
+		["Live LSP suites", "LIVE_SUITES_LOG"],
 		["lens_diagnostics mode=full row", "LENS_FULL_LOG"],
 		["Format layer", "FORMAT_LAYER_LOG"],
 		["Resolution layer", "RESOLUTION_LAYER_LOG"],
