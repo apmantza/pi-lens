@@ -39,6 +39,50 @@ useTrackedTempDirs("pi-lens-4320-");
 
 type Frame = Array<{ uri: string; type: number }>;
 
+type LSPTestClient = NonNullable<Awaited<ReturnType<typeof createLSPClient>>>;
+
+/**
+ * #5974 F1 (review of #5977): the requests `documentUri` names, each sent for a
+ * file spelled through the link. `method` is the wire method the fake server
+ * traces; `send` makes the call.
+ */
+const LINK_REQUESTS: Array<{
+	name: string;
+	method: string;
+	send: (client: LSPTestClient, file: string) => Promise<unknown>;
+}> = [
+	{
+		name: "definition",
+		method: "textDocument/definition",
+		send: (c, f) => c.definition(f, 0, 0),
+	},
+	{
+		name: "hover",
+		method: "textDocument/hover",
+		send: (c, f) => c.hover(f, 0, 0),
+	},
+	{
+		name: "documentSymbol",
+		method: "textDocument/documentSymbol",
+		send: (c, f) => c.documentSymbol(f),
+	},
+	{
+		name: "rename",
+		method: "textDocument/rename",
+		send: (c, f) => c.rename(f, 0, 0, "renamed"),
+	},
+	{
+		name: "codeAction",
+		method: "textDocument/codeAction",
+		send: (c, f) => c.codeAction(f, 0, 0, 0, 1),
+	},
+	{
+		name: "pull diagnostics",
+		method: "textDocument/diagnostic",
+		send: (c, f) => c.waitForDiagnostics(f, 2_000),
+	},
+];
+
 describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
 	let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
@@ -52,10 +96,13 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	 */
 	const OLD_FILE = fileURLToPath(import.meta.url);
 
-	const startClient = async (root = dir): Promise<void> => {
+	const startClient = async (
+		root = dir,
+		env: Record<string, string> = {},
+	): Promise<void> => {
 		proc = await spawnFakeLspServer({
 			cwd: root,
-			env: { ...process.env, FAKE_LSP_ECHO_WATCHED_FILES: "1" },
+			env: { ...process.env, FAKE_LSP_ECHO_WATCHED_FILES: "1", ...env },
 		});
 		client = await createLSPClient({
 			serverId: "fake-watch-4320",
@@ -420,5 +467,42 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 				{ uri: pathToFileURL(spelled).href, type: 2 },
 			]);
 		});
+
+		// #5974 F1 (review of #5977): a request for a file opened through the
+		// link must name the URI didOpen sent. Reverting one request's site to a
+		// raw pathToFileURL names the link spelling and reds that row alone; the
+		// suite stayed green without these rows. Each row reads both URIs off the
+		// fake server's wire.
+		it.each(LINK_REQUESTS)(
+			"$name names the file by the URI didOpen sent (#5974)",
+			async ({ method, send }) => {
+				const trace = path.join(dir, "wire.log");
+				await startClient(root, {
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_RENAME: "1",
+				});
+				const real = path.join(root, "nav_mod.ts");
+				fs.writeFileSync(real, "export const n = 1;\n");
+				const spelled = path.join(link, "nav_mod.ts");
+
+				await client!.notify.open(
+					spelled,
+					"export const n = 1;\n",
+					"typescript",
+				);
+				await send(client!, spelled);
+
+				const wire = fs.readFileSync(trace, "utf8").split("\n");
+				const sentWith = (what: string): string[] =>
+					wire
+						.filter((line) => line.startsWith(`recv ${what} `))
+						.map((line) => line.slice(`recv ${what} `.length));
+				const [opened] = sentWith("textDocument/didOpen");
+				expect(opened).toBe(pathToFileURL(real).href);
+				const requested = sentWith(method);
+				expect(requested.length).toBeGreaterThan(0);
+				expect(requested.filter((uri) => uri !== opened)).toEqual([]);
+			},
+		);
 	});
 });
