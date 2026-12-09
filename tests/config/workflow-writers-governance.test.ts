@@ -437,6 +437,9 @@ const DISPATCHABLE_WORKFLOWS = 20;
 // #5949: tool-smoke.yml +1: the live-suites tracking-issue upsert in
 // `tool-smoke-notify` (that job already held `issues: write`), while the step
 // it reports stays advisory until #5965.
+// #5951: tool-smoke.yml +2: the runner-fixture drift PR opener
+// (`create-pull-request`) and its CI-start dispatch, both in `tool-smoke-prs`,
+// which already holds the write scopes.
 const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/codeql.yml": 1,
 	".github/workflows/compat-smoke.yml": 1,
@@ -447,7 +450,7 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
 	".github/workflows/tool-smoke-windows.yml": 1,
-	".github/workflows/tool-smoke.yml": 16,
+	".github/workflows/tool-smoke.yml": 18,
 };
 
 // Every dispatchable job that holds a write scope, with the scopes it holds.

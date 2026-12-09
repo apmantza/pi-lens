@@ -46,6 +46,7 @@ import { readFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { logExtension } from "./extension-log.js";
+import { stripBom } from "./host-edit-normalize.js";
 import {
 	findNearestMarkerRoot,
 	realpathOrResolve,
@@ -120,9 +121,8 @@ function stripTomlLineComment(line: string): string {
  * 2, F4).
  */
 export function normalizeToml(content: string): string {
-	return content
-		.replace(/^\uFEFF/, "")
-		.replace(/\r\n/g, "\n")
+	return stripBom(content)
+		.text.replace(/\r\n/g, "\n")
 		.split("\n")
 		.map(stripTomlLineComment)
 		.join("\n");
