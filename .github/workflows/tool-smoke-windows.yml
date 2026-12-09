@@ -1,0 +1,199 @@
+name: Tool smoke Windows subset (weekly)
+
+# #5944: the live tool + LSP smoke (`tool-smoke.yml`) runs on ubuntu-24.04 only,
+# so nothing drove a real language server on a Windows host. #5943 (a raw
+# `C:\` path sent to `typescript.tsserverRequest`, so Windows TypeScript
+# re-checks never confirmed clean) reached a user for that reason.
+#
+# This workflow runs a NAMED SUBSET of `scripts/smoke-tools.mjs` rows on
+# windows-latest, weekly and on demand: the rows whose server pi-lens installs
+# or launches itself and whose outcome depends on the host's paths, `.cmd`
+# shims or drive letters. The subset is one list with a reason per row,
+# `scripts/lib/tool-smoke-windows-rows.json`; the harness already selects rows
+# by their `lang` key (`node scripts/smoke-tools.mjs --lsp <lang>...`), so this
+# file holds no second copy. tests/config/tool-smoke-windows-subset.test.ts
+# reds when a listed key stops naming a row, because the harness ignores an
+# unknown name as long as one other row matches.
+#
+# Separate from `tool-smoke.yml` on purpose: a second cron in that file would
+# start every job there (the Sonar gate, the refresh PRs, the notifiers) at the
+# weekly time, and each job's `if:` would need a schedule discriminator.
+#
+# Write scopes (#4077): the smoke job holds read scopes only and runs on a
+# dispatch from ANY ref; the tracking issue is `windows-smoke-notify`'s, from
+# the logs the smoke job stages, guarded to the schedule or master. A red here
+# is a tracking issue, never silent. It is not a per-PR gate.
+
+on:
+  schedule:
+    - cron: '20 7 * * 0' # Sundays 07:20 UTC, offset from the 04:00-06:30 daily band
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# #5420: one transient registry 5xx must not red npm ci or npx; npm's default
+# is 2 retries. The gate (workflow-level, literal, floored) is
+# tests/config/release-download-helper-workflow.test.ts.
+env:
+  npm_config_fetch_retries: 5
+  npm_config_fetch_retry_maxtimeout: 120000
+
+jobs:
+  windows-smoke:
+    name: Windows subset of the live tool + LSP smoke
+    runs-on: windows-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. PROVISIONAL
+    # until the first branch dispatch is measured; the PR body quotes the run.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    # The installer hits the GitHub REST API to resolve release assets;
+    # unauthenticated is 60 req/hr per IP, exhausted on shared-IP runners (the
+    # same token tool-smoke.yml passes).
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # One managed tool tree for both layers, as tool-smoke.yml shares one
+      # across its `--install` steps: the gate reads the handshake's census from
+      # PI_LENS_HOME, and a per-step scratch home would reinstall every server
+      # twice. Under the runner temp dir, never the runner's real home (the
+      # same pin windows-repeat-probe.yml uses).
+      - name: Pin the managed tool tree under the runner temp dir
+        shell: bash
+        run: |
+          echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
+          echo "PILENS_DATA_DIR=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Build dist
+        run: npm run build:dist
+
+      # The row list is read from the one place that owns it. Passed to the
+      # layers through the environment, never interpolated into a `run:`.
+      - name: Read the Windows row subset
+        id: rows
+        shell: bash
+        run: |
+          set -euo pipefail
+          rows="$(node -p "Object.keys(JSON.parse(require('fs').readFileSync('scripts/lib/tool-smoke-windows-rows.json', 'utf8'))).join(' ')")"
+          echo "Windows rows: $rows"
+          echo "list=$rows" >> "$GITHUB_OUTPUT"
+
+      # `set -o pipefail` is load-bearing here as in tool-smoke.yml: without it
+      # the step's status is `tee`'s, and a red layer would read as success.
+      # The handshake installs and spawns each server; the gate then drives the
+      # real `lsp_diagnostics` handler against every row that passed the
+      # handshake (its census is in PI_LENS_HOME). `--min-pass` keeps a night
+      # where every install failed from reading green (#4514).
+      - name: LSP handshake layer (install + spawn + initialize each server)
+        id: lsp_handshake
+        shell: bash
+        env:
+          ROWS: ${{ steps.rows.outputs.list }}
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086  # ROWS is a space-separated row list
+          node scripts/smoke-tools.mjs --lsp --install --verbose $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-handshake.log"
+
+      # Runs after a red handshake too, so one night reports both layers.
+      - name: LSP diagnostics clean-gate (primary finding per installed server)
+        id: lsp_gate
+        if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
+        shell: bash
+        env:
+          ROWS: ${{ steps.rows.outputs.list }}
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086  # ROWS is a space-separated row list
+          node scripts/smoke-tools.mjs --lsp-gate --install --verbose $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-gate.log"
+
+      # The hand-off to `windows-smoke-notify`, staged on every outcome.
+      # `staged.txt` keeps the artifact non-empty when the job failed before
+      # any layer wrote a log.
+      - name: Stage the notifier inputs
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          stage="$RUNNER_TEMP/windows-notify-inputs"
+          mkdir -p "$stage"
+          cp -f "$RUNNER_TEMP"/tool-smoke-windows-*.log "$stage/" 2>/dev/null || true
+          echo "staged by ${GITHUB_JOB}" > "$stage/staged.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tool-smoke-windows-notify-inputs
+          path: ${{ runner.temp }}/windows-notify-inputs
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The tracking-issue writer, the only job here with `issues: write`. A red
+  # Windows night files or refreshes ONE `nightly-drift` issue with the failing
+  # rows, and a green one closes it, the way the snapshot-persist and
+  # test-history notifiers in tool-smoke.yml do (the daily tool-smoke notifier
+  # reads that workflow's job outputs, which a second workflow cannot). A
+  # cancelled or skipped job leaves the issue as it is. Best-effort like every
+  # tracker writer: it never changes the run's own conclusion.
+  windows-smoke-notify:
+    name: Notify on Windows smoke drift
+    needs: windows-smoke
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write # file/update/close the Windows drift tracking issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      # A job that died before staging leaves no artifact; the issue is still
+      # filed, without the row list.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: tool-smoke-windows-notify-inputs
+          path: ${{ runner.temp }}/windows-notify-inputs
+      - name: Notify on Windows smoke drift (file/update/close tracking issue)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_RESULT: ${{ needs.windows-smoke.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: tool-smoke Windows subset red'
+          if [ "$SMOKE_RESULT" = failure ]; then
+            body="$RUNNER_TEMP/tool-smoke-windows-drift.md"
+            {
+              # shellcheck disable=SC2016  # backticks are literal Markdown in the issue body
+              printf 'The weekly `Windows subset of the live tool + LSP smoke` job failed: %s\n\n' "$RUN_URL"
+              echo 'Failing rows, marked with a cross, from the layer logs in the run:'
+              echo
+              echo '```'
+              grep -h '^✗' "$RUNNER_TEMP"/windows-notify-inputs/tool-smoke-windows-*.log 2>/dev/null | head -60 || echo '(no row logs: the job failed before a layer wrote one)'
+              echo '```'
+            } > "$body"
+            gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
+          elif [ "$SMOKE_RESULT" = success ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+          fi

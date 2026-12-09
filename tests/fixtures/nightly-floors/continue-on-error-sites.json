@@ -105,6 +105,18 @@
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save). The graded step above it carries --min-pass=11, and losing the cache costs a cold install on the next run, not a verdict."
 		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance, not a producer: the windows-smoke job's own result is the verdict, and this job only files, refreshes or closes the Windows drift tracking issue by fixed title (#5944). A cancelled or skipped smoke job leaves the issue untouched rather than reading clean."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify#Notify on Windows smoke drift (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance over the windows-smoke job's result: a failure files the failing rows, a success closes the issue, and any other result leaves it as it is."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify#actions/download-artifact": {
+			"status": "no-floor",
+			"reason": "A job that died before staging leaves no artifact; the notifier still files the issue, without the row list, so a missing artifact never hides a red night."
+		},
 		".github/workflows/tool-smoke.yml#snapshot-persist-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: snapshot-persist-bench's own step outcome and drift state are the verdict, and this job only files, refreshes or closes the tracking issue by fixed title."
