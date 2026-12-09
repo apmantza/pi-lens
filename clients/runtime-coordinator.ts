@@ -372,7 +372,11 @@ export interface InlineBlockerRecord {
 	 * verdict's own `recordedAtMs`, `recordedSize` and `recordedHash` stay the
 	 * verdict's, because its rows, lines and anchor are about those bytes.
 	 */
-	reobserved?: { atMs: number; size?: number; sha256?: string };
+	reobserved?: {
+		atMs: number;
+		size?: number | undefined;
+		sha256?: string | undefined;
+	};
 	/**
 	 * #1641: the 1-based cited lines of the diagnostics behind `summary`,
 	 * captured at write time (`dispatchResult.blockers[].line` in
