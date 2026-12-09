@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
 	attemptTsserverSyncDiagnostics,
@@ -10,7 +11,15 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 	const winPath = "C:\\Users\\dev\\repo\\src\\app.ts";
 	const expectedWinUri = "file:///C:/Users/dev/repo/src/app.ts";
 	const posixPath = "/repo/src/app.ts";
-	const expectedPosixUri = "file:///repo/src/app.ts";
+	// #5943 CR1 (CodeRabbit PRRT_kwDORt8rec7Bnsi_): a POSIX-shaped path is NOT
+	// windows-shaped, so `pathToUri` hands it to `pathToFileURL` with the host's
+	// default semantics. On a win32 host that resolves the root-relative path
+	// against the CURRENT DRIVE (`C:\work` + `/repo/src/app.ts` →
+	// `C:\repo\src\app.ts` → `file:///C:/repo/src/app.ts`), so a hardcoded
+	// POSIX literal would fail on Windows. Derive the expectation from Node's
+	// own URL builder instead — the same seam the production branch reaches —
+	// so the test pins "no mangling beyond the host's own answer" on both hosts.
+	const expectedPosixUri = pathToFileURL(posixPath).href;
 
 	it("attemptTsserverSyncDiagnostics sends a file:// URI for Windows-shaped and POSIX paths", async () => {
 		const calls: Array<{

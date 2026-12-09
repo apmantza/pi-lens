@@ -2597,13 +2597,11 @@ function unconfirmedReasonClause(
 			? `${head} The other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, undefined, auxiliaryUnconfirmed)}`
 			: head;
 	}
-	// #3750: a third, disjoint reason — the file's server root fell back, so its
-	// empty answer was demoted (`primaryRootFallback`). Named per server.
-	if (rootFallbackReasons.length > 0) {
-		return `${rootFallbackReasons.join("; ")} (${unconfirmed} unconfirmed in all).`;
-	}
-	// #5943: primary confirmed clean, only auxiliary server(s) did not confirm.
-	// Name the auxiliary server(s) instead of blaming a silent primary.
+	// #5943 (CR2): primary confirmed clean, only auxiliary server(s) did not
+	// confirm. Name the auxiliary server(s) instead of blaming a silent
+	// primary. This branch is checked BEFORE the #3750 root-fallback one so a
+	// mixed batch names both: the recursion below passes the root-fallback
+	// reasons on, and an earlier return here would swallow them the other way.
 	if (auxiliaryUnconfirmed.count > 0) {
 		const names = auxiliaryUnconfirmed.serverIds.join(", ");
 		const label =
@@ -2618,6 +2616,11 @@ function unconfirmedReasonClause(
 		return rest > 0
 			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`
 			: `${head}.`;
+	}
+	// #3750: a third, disjoint reason — the file's server root fell back, so its
+	// empty answer was demoted (`primaryRootFallback`). Named per server.
+	if (rootFallbackReasons.length > 0) {
+		return `${rootFallbackReasons.join("; ")} (${unconfirmed} unconfirmed in all).`;
 	}
 	const silent = unconfirmed - timedOut;
 	if (timedOut > 0 && silent > 0) {
