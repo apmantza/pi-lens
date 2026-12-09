@@ -529,4 +529,123 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 			["src/s.ts"],
 		);
 	});
+
+	// RECURRENCE GUARDED: #5994 r3 T-CB5yt (CodeRabbit). A session resumed
+	// in a new process claimed that process's envelope while its partition
+	// from the exited process was still on file. Its later writes went to
+	// that partition and its turn end read and cleared the envelope, so
+	// nothing it edited after the resume was covered.
+	it("folds a resumed session's partition into the envelope it claims", () => {
+		const cache = new CacheManager(false);
+		// Process 1: S writes beside a live holder and leaves, then both exit.
+		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+		cache.addModifiedRange(
+			source("old.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-s",
+			"pi",
+		);
+		cache.departTurnStatePartition(env.tmpDir, "pi-s");
+		const exited = rawTurnState() as unknown as {
+			owner: { pid: number };
+			sessions: Record<string, { owner: { pid: number } }>;
+		};
+		exited.owner.pid = DEAD_PID;
+		exited.sessions["pi-s"]!.owner.pid = DEAD_PID;
+		fs.writeFileSync(
+			path.join(getProjectDataDir(env.tmpDir), "turn-state.json"),
+			JSON.stringify(exited),
+		);
+		// Process 2 (this one): R holds the envelope beside a concurrent
+		// secondary C, then the user resumes S.
+		cache.addModifiedRange(
+			source("r.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-r",
+			"pi",
+		);
+		cache.ensureSecondaryTurnStatePartition(env.tmpDir, "pi-c");
+		cache.addModifiedRange(
+			source("c.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-c",
+			"pi",
+		);
+		expect(cache.claimPrimaryTurnState(env.tmpDir, "pi-s")).toEqual({
+			from: "pi-r",
+			arm: "predecessor",
+			filesKept: 1,
+		});
+		cache.addModifiedRange(
+			source("new.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"pi-s",
+			"pi",
+		);
+
+		const owner = { kind: "pi", id: "pi-s" } as const;
+		const selection = cache.selectTurnStateWorklist(env.tmpDir, owner);
+		expect(Object.keys(selection.worklist.files).sort()).toEqual([
+			"src/new.ts",
+			"src/old.ts",
+			"src/r.ts",
+		]);
+		cache.clearTurnState(env.tmpDir, owner, selection.partition);
+		const raw = rawTurnState();
+		expect(raw.files).toEqual({});
+		expect(raw.sessions?.["pi-s"]).toBeUndefined();
+		// The fold takes only the claimant's partition.
+		expect(Object.keys(raw.sessions?.["pi-c"]?.files ?? {})).toEqual([
+			"src/c.ts",
+		]);
+	});
+
+	// RECURRENCE GUARDED: #5994 r3 T-CB5ya (CodeRabbit). The claim spread the
+	// successor's own partition over the departed one's files, so a path both
+	// held kept only the successor's ranges and import flag, and the turn end
+	// skipped the import-graph pass the departed edit needed.
+	it("merges a path both partitions hold when the successor adopts it", () => {
+		const cache = new CacheManager(false);
+		holdEnvelope(cache, source("held.ts"), LIVE_FOREIGN_PID);
+		const shared = source("a.ts");
+		cache.addModifiedRange(
+			shared,
+			{ start: 20, end: 20 },
+			true,
+			env.tmpDir,
+			"pi-p",
+			"pi",
+		);
+		cache.departTurnStatePartition(env.tmpDir, "pi-p");
+		cache.addModifiedRange(
+			shared,
+			{ start: 10, end: 10 },
+			false,
+			env.tmpDir,
+			"pi-n",
+			"pi",
+		);
+
+		expect(cache.claimPrimaryTurnState(env.tmpDir, "pi-n")).toMatchObject({
+			from: "pi-p",
+			arm: "partition",
+		});
+		expect(
+			cache.readTurnState(env.tmpDir, "pi-n").files["src/a.ts"],
+		).toMatchObject({
+			modifiedRanges: [
+				{ start: 10, end: 10 },
+				{ start: 20, end: 20 },
+			],
+			importsChanged: true,
+		});
+	});
 });

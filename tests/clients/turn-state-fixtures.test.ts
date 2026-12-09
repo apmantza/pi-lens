@@ -196,4 +196,48 @@ describe("#3613 turn-state durable record corpus", () => {
 			}
 		},
 	);
+
+	// RECURRENCE GUARDED: #5994 r4 (T-CB5yt). A pre-PR build's claim left the
+	// claimant's secondary partition beside the envelope it took (this record
+	// is what 9b0ce22c1 wrote). This build's writer preferred that partition,
+	// while the holder's turn end selects the envelope, so the holder's next
+	// edit was never covered.
+	it("writes a holder's edit to the envelope its turn end selects", () => {
+		const parsed = JSON.parse(
+			fs.readFileSync(path.join(fixtures, "v2-claimed-secondary.json"), "utf8"),
+		);
+		const cwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-5994-"),
+		);
+		try {
+			const dataDir = fixtureDataDir(cwd);
+			fs.mkdirSync(dataDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(dataDir, "turn-state.json"),
+				JSON.stringify(parsed),
+			);
+			const edited = path.join(cwd, "src", "new.ts");
+			fs.mkdirSync(path.dirname(edited), { recursive: true });
+			fs.writeFileSync(edited, "export const x = 1;\n");
+			const cache = new CacheManager(false);
+			cache.addModifiedRange(
+				edited,
+				{ start: 1, end: 1 },
+				false,
+				cwd,
+				"pi-s",
+				"pi",
+			);
+			const selection = cache.selectTurnStateWorklist(cwd, {
+				kind: "pi",
+				id: "pi-s",
+			});
+			expect(Object.keys(selection.worklist.files).sort()).toEqual([
+				"src/new.ts",
+				"src/primary.ts",
+			]);
+		} finally {
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	});
 });

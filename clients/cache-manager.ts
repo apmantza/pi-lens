@@ -531,7 +531,7 @@ export class CacheManager {
 				{
 					...DEFAULT_TURN_STATE,
 					...own,
-					files: { ...adopted.files, ...own?.files },
+					files: this.mergeTurnFiles(adopted.files, own?.files),
 					lastUpdated: new Date().toISOString(),
 					sessionId,
 					owner: {
@@ -552,14 +552,20 @@ export class CacheManager {
 			arm === "evicted"
 				? { ...envelope, ...DEFAULT_TURN_STATE, files: {} }
 				: envelope;
-		const base =
-			adopted === undefined
-				? kept
-				: {
-						...kept,
-						files: { ...adopted.files, ...kept.files },
-						sessions: adopted.sessions,
-					};
+		// #5994 r4 (T-CB5yt): the envelope becomes this id's one worklist, so
+		// its own partition folds in and goes. Its writes, its turn end's
+		// selection and its clear all take the envelope of a pi id that holds
+		// it; a partition left beside it was written and never read again.
+		const { [sessionId]: own, ...others } =
+			adopted?.sessions ?? envelope.sessions ?? {};
+		const base = {
+			...kept,
+			files: this.mergeTurnFiles(
+				this.mergeTurnFiles(adopted?.files, own?.files),
+				kept.files,
+			),
+			...(envelope.sessions === undefined ? {} : { sessions: others }),
+		};
 		this.writeTurnState(
 			{
 				...base,
@@ -606,7 +612,7 @@ export class CacheManager {
 		  }
 		| undefined {
 		let from: string | undefined;
-		const files: Record<string, TurnFileState> = {};
+		let files: Record<string, TurnFileState> = {};
 		const sessions: Record<string, TurnStatePartition> = {};
 		for (const [id, partition] of Object.entries(envelope.sessions ?? {})) {
 			const departed =
@@ -620,9 +626,39 @@ export class CacheManager {
 			}
 			from ??= id;
 			if (!this.isTurnStateOwnerStale(partition.owner!))
-				Object.assign(files, partition.files);
+				files = this.mergeTurnFiles(files, partition.files);
 		}
 		return from === undefined ? undefined : { from, files, sessions };
+	}
+
+	/**
+	 * #5994 r4 (T-CB5ya): two worklists as one. A path both hold keeps every
+	 * range and the import flag of either side, as `addModifiedRange` merges
+	 * a second edit of one path.
+	 */
+	private mergeTurnFiles(
+		left: Record<string, TurnFileState> | undefined,
+		right: Record<string, TurnFileState> | undefined,
+	): Record<string, TurnFileState> {
+		const merged = { ...left };
+		for (const [file, entry] of Object.entries(right ?? {})) {
+			const prior = merged[file];
+			merged[file] =
+				prior === undefined
+					? entry
+					: {
+							modifiedRanges: this.mergeRanges([
+								...prior.modifiedRanges,
+								...entry.modifiedRanges,
+							]),
+							importsChanged: prior.importsChanged || entry.importsChanged,
+							lastEdit:
+								prior.lastEdit > entry.lastEdit
+									? prior.lastEdit
+									: entry.lastEdit,
+						};
+		}
+		return merged;
 	}
 
 	/**
@@ -960,7 +996,13 @@ export class CacheManager {
 			if (!useSessionPartition) {
 				const own = partition.envelope.sessions?.[sessionId];
 				const access = this.turnStateAccessOf(partition.envelope, owner);
-				if (own !== undefined || access === "foreign-live") {
+				// #5994 r4 (T-CB5yt): a pi id that holds the envelope writes it,
+				// as its turn end selects and clears it, even with a partition on
+				// file (a pre-PR claim left one beside the envelope it took).
+				const holds =
+					partition.envelope.owner?.kind === "pi" &&
+					partition.envelope.owner.id === sessionId;
+				if ((own !== undefined && !holds) || access === "foreign-live") {
 					// #5987: another live owner holds the envelope, so this writer's
 					// edit goes to its own partition, which its own turn end reads.
 					// The envelope refused it outright before, and that turn end
