@@ -292,7 +292,10 @@ async function health(
 // lane: Unit tests (POSIX). The name keeps the workspace hash under CI's
 // TMPDIR and under an orchestrator lane's (the `.sock` tail cut only); a
 // TMPDIR long enough to cut into the hash gets no warm channel at all, so the
-// block skips there. The hash does not change the name's length.
+// block skips there. The hash does not change the name's length. The claim
+// lock cases bind one `pi-lens-XXXX` level deeper, so they also skip where
+// that root cuts the hash (`canPlaceSockOnlyCut`), as under the pre-push
+// hook's TMPDIR.
 describe.skipIf(
 	process.platform === "win32" ||
 		!boundUnixSocketKeepsIdentity(ipcPathForCwd(process.cwd())),
@@ -512,7 +515,7 @@ describe.skipIf(
 		// first user's 0755 lock directory refused every other user's server
 		// (EACCES) and that server never bound even a free socket. An unwritable
 		// directory stands for another user's; root ignores the mode bits.
-		it.skipIf(process.getuid?.() === 0)(
+		it.skipIf(process.getuid?.() === 0 || !canPlaceSockOnlyCut)(
 			"another user's claim lock directory does not stop a server binding a free socket",
 			async () => {
 				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
@@ -560,7 +563,7 @@ describe.skipIf(
 		// Recurrence prevented (#5995 verify V1): a lock that cannot be written at
 		// all (EACCES, EROFS) is not contention, so the server binds a free socket
 		// as r1 did and records why the lock was skipped.
-		it.skipIf(process.getuid?.() === 0)(
+		it.skipIf(process.getuid?.() === 0 || !canPlaceSockOnlyCut)(
 			"a claim lock that cannot be written still binds a free socket and records the failure",
 			async () => {
 				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
@@ -609,7 +612,7 @@ describe.skipIf(
 		// such starters both dialed it dead, both unlinked and both bound (6 of
 		// 60 runs), and the first one's exit removed the other's live socket.
 		// Without the lock a server only listens on a free path.
-		it.skipIf(process.getuid?.() === 0)(
+		it.skipIf(process.getuid?.() === 0 || !canPlaceSockOnlyCut)(
 			"a claim lock that cannot be written leaves a killed server's socket unreclaimed",
 			async () => {
 				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
