@@ -682,6 +682,14 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 1500, {
 			pullSettleSource: "pull-warmup",
 		});
+		// #5940 F19 (CodeRabbit BtTwb): the call above reads an undefined key as
+		// absent; objectContaining needs the key, so a warm-up wait that drops
+		// the touch's abort (and reads the ambient slot) reds here.
+		expect(client.waitForDiagnostics).toHaveBeenCalledWith(
+			FILE,
+			1500,
+			expect.objectContaining({ abortSignal: undefined }),
+		);
 	});
 
 	it("does not hang when notify.open backpressures — bounded by PI_LENS_LSP_NOTIFY_BUDGET_MS", async () => {

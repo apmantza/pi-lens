@@ -5957,13 +5957,24 @@ export class LSPService {
 									)
 										return "unmeasured" as const;
 									if (answeredForThisTouch(entry)) return "answered" as const;
+									// #5940 (F16): a failed workspace load measured nothing about
+									// publishing, so it latches nothing.
+									if (
+										entry.client.readinessBlock?.()?.reason ===
+										"server-load-failed"
+									)
+										return "unmeasured" as const;
 									// #5940 (F10): a replacement process re-armed first contact
 									// while this probe ran. Its silence measured the process it
 									// replaced, so it latches nothing for the new one.
 									if (this.firstContactWaits.get(entry.info.id) !== probe)
 										return "unmeasured" as const;
-									this.latchDiagnosticsUnsupported(entry.info.id);
-									return "silent" as const;
+									// #5940 (F18): a declined latch means the server publishes
+									// (another file's publication), so the probe answers for the
+									// server and each reader runs its own per-file check.
+									return this.latchDiagnosticsUnsupported(entry.info.id)
+										? ("silent" as const)
+										: ("answered" as const);
 								})
 								.catch(() => {
 									logLatency({
