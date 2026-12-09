@@ -66,6 +66,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertEvaluated } from "./lib/assert-evaluated.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import {
+	githubHeaders,
+	parseOwnerRepoFromGitRemote,
+} from "./lib/github-rest.mjs";
+import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
 	launchVariantMismatch,
@@ -5728,19 +5732,15 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 async function githubIssueState(n) {
 	const slug =
 		process.env.GITHUB_REPOSITORY ??
-		/github\.com\/([^/]+\/[^/.]+)/.exec(
+		parseOwnerRepoFromGitRemote(
 			JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"))
-				.repository?.url ?? "",
-		)?.[1];
+				.repository?.url,
+		);
 	if (!slug) throw new Error("no repository slug");
-	const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
 	const response = await fetch(
 		`https://api.github.com/repos/${slug}/issues/${n}`,
 		{
-			headers: {
-				accept: "application/vnd.github+json",
-				...(token ? { authorization: `Bearer ${token}` } : {}),
-			},
+			headers: githubHeaders(process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN),
 			signal: AbortSignal.timeout(30_000),
 		},
 	);
