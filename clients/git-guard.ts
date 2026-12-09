@@ -3156,9 +3156,13 @@ export function evaluateGitGuard(
 		// cache, which holds that session's records and no other's, so another
 		// session's row is left to its own gate or turn end, which writes the
 		// owner's cache (PR #5033 round 3 item 4).
-		for (const retired of runtime.retireForeignRowsOfMissingFiles({
-			sessionId,
-		})) {
+		// #5932: a record whose own file changed on disk after its verdict read
+		// it is no longer a live blocker, and nothing else would retire it while
+		// the file's re-check cannot confirm clean. Same session, same resync.
+		for (const retired of [
+			...runtime.retireForeignRowsOfMissingFiles({ sessionId }),
+			...runtime.retireInlineBlockersChangedOnDisk({ sessionId }),
+		]) {
 			resyncGitGuardAfterRetire({
 				runtime,
 				cacheManager,

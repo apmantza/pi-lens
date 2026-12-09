@@ -97,6 +97,7 @@ import {
 	type SourceTier,
 } from "./config-core/provenance.js";
 import { PI_LENS_CONFIG_SCHEMA } from "./config-schema.js";
+import { parseProjectJsonBytes } from "./json-cache-read.js";
 import {
 	type IgnoredConfigSubsystem,
 	normalizeParseErrorReason,
@@ -154,12 +155,18 @@ function readRawConfigBytes(file: string): Buffer | ConfigReadOutcome {
 	}
 }
 
-function parseConfigJson(text: string): ConfigReadOutcome {
-	try {
-		return { status: "ok", value: JSON.parse(text) as unknown };
-	} catch (error) {
-		return { status: "error", error, sourceText: text };
-	}
+/**
+ * The outcome of parsing one config file's bytes. A UTF-16 file is an `error`
+ * whose reason names the encoding (#5980): it never carries `sourceText`,
+ * which exists only to locate a `SyntaxError` in text that was decoded.
+ */
+function parseConfigJson(bytes: Buffer, file: string): ConfigReadOutcome {
+	const read = parseProjectJsonBytes(bytes, file);
+	if (read.kind === "ok") return { status: "ok", value: read.value };
+	const sourceText = read.kind === "error" ? read.sourceText : undefined;
+	return sourceText === undefined
+		? { status: "error", error: read.error }
+		: { status: "error", error: read.error, sourceText };
 }
 
 /**
@@ -356,7 +363,7 @@ function readConfigDocumentAndDigest(
 					: { file, tier, state: "absent" },
 		};
 	}
-	const outcome = parseConfigJson(raw.toString("utf-8"));
+	const outcome = parseConfigJson(raw, file);
 	const digest: ConfigSourceDigest = {
 		file,
 		tier,
