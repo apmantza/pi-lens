@@ -2251,6 +2251,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
 	},
+	"mcp/server.ts#startIpcServer:5ab112f3~8d6d7cef": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"Server-start claim of the workspace socket (#5986): one dial of " +
+			"a path another server holds, once per process, before this " +
+			"server has a hook channel at all. No hook is waiting on it, and " +
+			"`probeIpcSocketListener` bounds it with its own 250 ms timer.",
+		owner: "#5986",
+	},
 	"mcp/server.ts#startIpcServer:69da6a7d~346d0967": {
 		family: "hook-await",
 		site: "turn_end",

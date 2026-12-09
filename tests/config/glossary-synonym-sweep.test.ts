@@ -568,7 +568,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 32 -> 36 (#5138): the read_symbol handler renders `result.error` as the
 		// pi tool does (condition test, message, structured `error` field).
 		// 36 -> 37 (#4353): the warm side-channel's shared-name skip line.
-		"mcp/server.ts": 37,
+		// 37 -> 38 (#5986): the line for a workspace socket another server holds.
+		"mcp/server.ts": 38,
 	},
 	filter: {
 		"clients/actionable-warnings.ts": 10,
