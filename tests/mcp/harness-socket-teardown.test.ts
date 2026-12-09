@@ -587,6 +587,48 @@ describe("a server whose workspace endpoint is already held records it (#5986)",
 			]);
 			// The server's own probe and ours both landed on the owner.
 			expect(reached).toBeGreaterThanOrEqual(2);
+			// Recurrence prevented (#5995 review F2): pilens_session_start resets
+			// the degradation ledger, and the record vanished from health while
+			// the server still had no socket.
+			await second.request(3, "tools/call", {
+				name: "pilens_session_start",
+				arguments: {},
+			});
+			expect(
+				(await health(second, 4)).degradations.filter(
+					(group) => group.kind === "mcp-warm-socket-held",
+				),
+				"the held record was lost at session start",
+			).toMatchObject([
+				{
+					count: 1,
+					latestReasons: [{ subject: bound, reason: "listener probe: live" }],
+				},
+			]);
+			// The same reset runs in the auto session start, which `initialize`
+			// fires: initialize only once the server has recorded the held socket.
+			const auto = new McpHarness({
+				cwd: workspace,
+				env: {
+					...(win32 ? {} : { TMPDIR: socketDir }),
+					PI_LENS_MCP_AUTO_SESSION: "1",
+				},
+			});
+			harnesses.push(auto);
+			await auto.waitForStderr("[pi-lens-mcp] warm side-channel ");
+			await initialize(auto);
+			await auto.waitForStderr("[pi-lens-mcp] auto session_start ");
+			expect(
+				(await health(auto, 2)).degradations.filter(
+					(group) => group.kind === "mcp-warm-socket-held",
+				),
+				"the held record was lost at the auto session start",
+			).toMatchObject([
+				{
+					count: 1,
+					latestReasons: [{ subject: bound, reason: "listener probe: live" }],
+				},
+			]);
 		} finally {
 			for (const harness of harnesses.reverse()) harness.dispose();
 			(

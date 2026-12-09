@@ -328,6 +328,8 @@ function maybeAutoSessionStart(): void {
 			console.error(`[pi-lens-mcp] auto session_start failed: ${err}`);
 		})
 		.finally(() => {
+			// The session start cleared the ledger; a held endpoint outlives it.
+			recordWarmSocketHeld();
 			autoSessionInFlight = null;
 		});
 }
@@ -1729,6 +1731,8 @@ async function callTool(
 		const cwd = typeof args.cwd === "string" ? args.cwd : DEFAULT_CWD;
 		await ensureReady(cwd);
 		const outcome = await runSessionStart(cwd);
+		// The session start cleared the ledger; a held endpoint outlives it.
+		recordWarmSocketHeld();
 		const lines = [
 			`Session started for ${cwd}.`,
 			`LSP: ${outcome.aliveLspClients} alive client(s) (warming continues in background).`,
