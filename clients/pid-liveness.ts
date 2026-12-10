@@ -46,7 +46,6 @@ export function realIsPidAlive(pid: number): boolean {
  * record. The safe-spawn held store and the reaper's group kill both ask it.
  */
 export function realIsProcessGroupGone(pgid: number): boolean {
-	if (!Number.isInteger(pgid) || pgid <= 0) return false;
 	try {
 		process.kill(-pgid, 0);
 		return false;
