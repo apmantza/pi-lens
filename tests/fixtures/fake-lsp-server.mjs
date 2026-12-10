@@ -2395,7 +2395,8 @@ function handle(raw) {
 				}
 				if (
 					sub === "semanticDiagnosticsSync" ||
-					sub === "syntacticDiagnosticsSync"
+					sub === "syntacticDiagnosticsSync" ||
+					sub === "suggestionDiagnosticsSync"
 				) {
 					send({
 						jsonrpc: "2.0",

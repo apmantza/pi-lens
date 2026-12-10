@@ -18,7 +18,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectDataDir } from "./file-utils.js";
 import { writeFileAtomic } from "./atomic-write.js";
-import { readJsonCache, readJsonCacheAsync } from "./json-cache-read.js";
+import {
+	type OwnJsonFault,
+	readJsonCache,
+	readJsonCacheAsync,
+	readOwnJson,
+	recordOwnJsonFault,
+} from "./json-cache-read.js";
 import { isUnderDir, normalizeMapKey, relativeInside } from "./path-utils.js";
 import { realIsPidAlive } from "./pid-liveness.js";
 import type { AnalysisRootMode } from "./analysis-root.js";
@@ -48,6 +54,17 @@ export type CacheInspection =
 	| "stale"
 	| "malformed"
 	| "unreadable";
+
+/**
+ * What {@link CacheManager.inspectCacheDetail} found. `dataFault` is the data
+ * file's own fault, whatever the meta says: `unreadable` (EACCES, a directory
+ * in its place, UTF-16 text) or `unparseable` (not JSON, or no content). Absent
+ * when the data parses (whatever its shape), or the entry is missing.
+ */
+export interface CacheInspectionDetail {
+	inspection: CacheInspection;
+	dataFault?: OwnJsonFault;
+}
 
 export interface ModifiedRange {
 	start: number;
@@ -355,31 +372,82 @@ export class CacheManager {
 		cwd: string,
 		maxAgeMs = DEFAULT_MAX_AGE_MS,
 	): CacheInspection {
-		const cachePath = path.join(getCacheDir(cwd), `${scanner}.json`);
+		return this.inspectCacheDetail(scanner, cwd, maxAgeMs).inspection;
+	}
+
+	/**
+	 * {@link inspectCache} with the data file's own fault (#5997), for a caller
+	 * that may replace a record nothing can read. Both files read through
+	 * `readOwnJson`, so an unreadable file (EACCES) is `unreadable`, apart from
+	 * one that does not parse (`malformed`), and each fault leaves one
+	 * `own-store-unreadable` row per file per session, ending in `consequence`.
+	 * The data file is read whatever the meta says, so its fault is known for a
+	 * stale or meta-damaged entry too.
+	 */
+	inspectCacheDetail(
+		scanner: string,
+		cwd: string,
+		maxAgeMs = DEFAULT_MAX_AGE_MS,
+		consequence = "the entry is read as absent",
+	): CacheInspectionDetail {
+		const dataPath = path.join(getCacheDir(cwd), `${scanner}.json`);
 		const metaPath = path.join(getCacheDir(cwd), `${scanner}.meta.json`);
-		for (const cachePathname of [cachePath, metaPath]) {
+		const answer = (
+			inspection: CacheInspection,
+			dataFault?: OwnJsonFault,
+		): CacheInspectionDetail => ({
+			inspection,
+			...(dataFault ? { dataFault } : {}),
+		});
+		for (const cachePathname of [dataPath, metaPath]) {
 			try {
 				fs.statSync(cachePathname);
 			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
-				return "unreadable";
+				if ((err as NodeJS.ErrnoException).code === "ENOENT")
+					return answer("missing");
+				// A data file that cannot be stat'd is the data file's own fault (EACCES,
+				// or a file in the cache directory's place), as readOwnJson reports it.
+				return answer(
+					"unreadable",
+					cachePathname === dataPath ? "unreadable" : undefined,
+				);
 			}
 		}
-		try {
-			const meta = readJsonCache<CacheMeta>(
-				metaPath,
-				(parsed) => parsed as CacheMeta,
+		const meta = readOwnJson<CacheMeta>(
+			metaPath,
+			(parsed) =>
+				typeof (parsed as CacheMeta | null)?.timestamp === "string"
+					? (parsed as CacheMeta)
+					: undefined,
+			consequence,
+		);
+		const data = readOwnJson<unknown>(
+			dataPath,
+			(parsed) => parsed,
+			consequence,
+		);
+		let dataFault: OwnJsonFault | undefined;
+		if (data.kind === "missing") {
+			// Both files stat, so the data holds no content: a write cut short.
+			recordOwnJsonFault(
+				dataPath,
+				"unparseable",
+				new Error("no content"),
+				consequence,
 			);
-			if (!meta || typeof meta.timestamp !== "string") return "malformed";
-			const timestamp = new Date(meta.timestamp).getTime();
-			if (!Number.isFinite(timestamp)) return "malformed";
-			const age = Date.now() - timestamp;
-			if (age < 0 || age > maxAgeMs) return age < 0 ? "malformed" : "stale";
-			const data = readJsonCache<unknown>(cachePath, (parsed) => parsed);
-			return data === undefined ? "malformed" : "fresh";
-		} catch {
-			return "unreadable";
+			dataFault = "unparseable";
+		} else if (data.kind !== "ok") {
+			dataFault = data.kind;
 		}
+		if (meta.kind === "unreadable") return answer("unreadable", dataFault);
+		if (meta.kind !== "ok") return answer("malformed", dataFault);
+		const timestamp = new Date(meta.value.timestamp).getTime();
+		if (!Number.isFinite(timestamp)) return answer("malformed", dataFault);
+		const age = Date.now() - timestamp;
+		if (age < 0) return answer("malformed", dataFault);
+		if (age > maxAgeMs) return answer("stale", dataFault);
+		if (data.kind === "unreadable") return answer("unreadable", dataFault);
+		return answer(data.kind === "ok" ? "fresh" : "malformed", dataFault);
 	}
 
 	/**
