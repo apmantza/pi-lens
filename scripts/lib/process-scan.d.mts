@@ -87,7 +87,9 @@ export function readLinuxEnvironmentVariable(
 	| { status: "gone" }
 	| { status: "unreadable" };
 
-export function readLinuxGroupMembers(pgid: number): number[];
+export function readLinuxGroupMembers(
+	pgid: number,
+): { ok: true; members: number[] } | { ok: false; code: string };
 
 export function buildEnvironmentQuery(pids: readonly number[]): {
 	command: string;

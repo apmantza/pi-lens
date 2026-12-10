@@ -25,6 +25,9 @@
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+// The CJS object scripts/lib/process-scan.mjs reads, so a spy on it sees the
+// group walk's directory reads (the namespace above cannot be spied).
+import nodeFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -41,6 +44,7 @@ import {
 	endHeldChildren,
 	releaseWhenGroupGone,
 } from "../../../clients/held-children.js";
+import { getProcessSingleton } from "../../../clients/process-singletons.js";
 import { killProcessTree } from "../../../clients/lsp/client.js";
 import { launchLSP, type LSPProcess } from "../../../clients/lsp/launch.js";
 import {
@@ -600,5 +604,62 @@ describe.skipIf(process.platform !== "linux")(
 				await reapAll(held);
 			}
 		}, 60_000);
+
+		// Recurrence (#5985 r2, PRRT_kwDORt8rec7CRuIq): each eviction walked
+		// /proc once per live group evicted before it, a cost quadratic in the
+		// groups past the ceiling (400 runners: 91 s of spawn loop), and no
+		// case pinned the prune that keeps the set to groups still running.
+		it("an eviction walks no /proc for earlier evicted groups and drops the ones that ended", async () => {
+			const held = await fillHeldCeiling();
+			try {
+				held.push(await launchLspGroup("exec sleep 60"));
+				const walks = vi.spyOn(nodeFs, "readdirSync");
+				held.push(await launchLspGroup("exec sleep 60"));
+				const procWalks = walks.mock.calls.filter(
+					([target]) => target === "/proc",
+				).length;
+				walks.mockRestore();
+				const whileLive = evictedGroups();
+
+				const first = held[0]!;
+				first.process.kill("SIGKILL");
+				await exited(first.process);
+				held.push(await launchLspGroup("exec sleep 60"));
+				const afterEnd = evictedGroups();
+
+				expect({
+					procWalks,
+					whileLive: whileLive.length,
+					firstEvicted: whileLive.includes(first.pid),
+					afterEnd: afterEnd.length,
+					firstDropped: !afterEnd.includes(first.pid),
+					liveKept: whileLive
+						.filter((pid) => pid !== first.pid)
+						.every((pid) => afterEnd.includes(pid)),
+				}).toEqual({
+					procWalks: 0,
+					whileLive: 2,
+					firstEvicted: true,
+					afterEnd: 2,
+					firstDropped: true,
+					liveKept: true,
+				});
+			} finally {
+				await reapAll(held);
+			}
+		}, 60_000);
 	},
 );
+
+/** The live groups safe-spawn evicted at the ceiling (its lifetime cell). */
+function evictedGroups(): number[] {
+	const state = getProcessSingleton<{
+		pids: Set<number>;
+		installed: boolean;
+		evicted?: Set<number>;
+	}>("safe-spawn-lifetime", 1, () => ({
+		pids: new Set<number>(),
+		installed: false,
+	}));
+	return [...(state.evicted ?? [])];
+}

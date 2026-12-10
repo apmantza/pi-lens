@@ -30,6 +30,7 @@ import {
 	type SpawnTimeoutKill,
 	spawnCollectStdoutResult,
 } from "./child-unref.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	buildEnvironmentQuery,
 	buildProcessQuery,
@@ -347,13 +348,24 @@ export function judgeGroupOwner(
  * group `pgid` is, by `judgeGroupOwner` over its running members, or "empty"
  * when none runs (a zombie runs nothing and takes no signal). With no `owner`
  * (this process's start could not be read, so its children carry no tag)
- * nothing is proven.
+ * nothing is proven. A walk of /proc that could not read every entry proves
+ * nothing either (#5985 r3): "unconfirmed", so the caller holds the group
+ * and sends no signal, with one record per session.
  */
 export function judgeLinuxGroup(
 	pgid: number,
 	owner: OwnerTag | undefined,
 ): "owned" | "foreign" | "unconfirmed" | "empty" {
-	const members = readLinuxGroupMembers(pgid);
+	const walk = readLinuxGroupMembers(pgid);
+	if (!walk.ok) {
+		recordDegradationOnce({
+			kind: "process-group-walk-failed",
+			subject: "linux-proc",
+			reason: `the /proc walk for process group ${pgid} failed (${walk.code}); the group is held and not signalled`,
+		});
+		return "unconfirmed";
+	}
+	const { members } = walk;
 	if (members.length === 0) return "empty";
 	if (owner === undefined) return "unconfirmed";
 	return judgeGroupOwner({ members, ...readLinuxOwnerTags(members) }, owner);

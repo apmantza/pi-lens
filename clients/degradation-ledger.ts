@@ -1859,6 +1859,15 @@ export type DegradationKind =
 	/** `process-bridge-unavailable`: A mounted process bridge refused calls during a primary-session gap. */
 	| "process-bridge-unavailable"
 	/**
+	 * `process-group-walk-failed`: #5985 r3: the Linux /proc walk that lists a
+	 * process group's running members could not read every entry (the
+	 * listing failed, EMFILE under descriptor exhaustion, or a stat read
+	 * failed other than with ENOENT/ESRCH). `judgeLinuxGroup` answers
+	 * "unconfirmed": the group stays held and is not signalled. Once per
+	 * session (subject `linux-proc`); the errno is in the reason.
+	 */
+	| "process-group-walk-failed"
+	/**
 	 * `process-singleton-reset`: #2146, #3140: an incompatible process-singleton cell was discarded and
 	 * replaced with a fresh value (`clients/process-singletons.ts`,
 	 * `PROCESS_SINGLETON_RESET_KIND`) — same read-time fold as

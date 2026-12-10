@@ -478,8 +478,10 @@ interface LifetimeCleanupState {
 	 *  See `releaseWhenGroupGone`. */
 	onGroupGone?: WeakMap<HeldChild, () => void>;
 	/** Live groups evicted at the cap (#5985 F7): the exit kill cannot reach
-	 *  them, so the exit verdict is unclean while one still runs. Pruned of
-	 *  ended groups on each eviction, so it holds only running groups. */
+	 *  them, so the exit verdict is unclean while one still runs. Each
+	 *  eviction prunes the groups the kernel no longer lists, by one
+	 *  `kill(-pgid, 0)` each and no /proc walk (r3), so it holds only groups
+	 *  that exist; one left with only zombies goes once they are reaped. */
 	evicted?: Set<number>;
 }
 
@@ -718,7 +720,8 @@ function holdGroup(pid: number, child: HeldChild, site: string): void {
 		.map(([dropped]) => dropped);
 	if (evicted.length > 0) {
 		const unreached = evictedGroups();
-		for (const pid of unreached) if (!groupLingers(pid)) unreached.delete(pid);
+		for (const pid of unreached)
+			if (realIsProcessGroupGone(pid)) unreached.delete(pid);
 		for (const dropped of evicted) unreached.add(dropped);
 		incrementDegradationCount({
 			kind: "held-own-pid-evicted",

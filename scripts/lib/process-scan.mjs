@@ -482,28 +482,40 @@ export function readLinuxEnvironmentVariable(pid, name) {
  * Linux: the running members of process group `pgid`, read from
  * `/proc/<pid>/stat` with no spawn, so an exit handler may call it (#5985).
  * A zombie is left out: it holds the group's number but runs nothing, and no
- * signal reaches it. A pid that ends mid-walk is skipped.
+ * signal reaches it. A pid whose stat read fails with ENOENT or ESRCH ended
+ * mid-walk and is in no group.
+ *
+ * The walk answers only when it read every entry (#5985 r3): a listing that
+ * fails (EMFILE under descriptor exhaustion, EACCES) or any other failed stat
+ * read is `ok: false`, never a shorter member list, and never a throw into the
+ * exit or signal handler that asked.
  *
  * @param {number} pgid
- * @returns {number[]}
+ * @returns {{ ok: true, members: number[] } | { ok: false, code: string }}
  */
 export function readLinuxGroupMembers(pgid) {
 	const group = assertPid(pgid);
 	const members = [];
-	for (const name of fs.readdirSync("/proc")) {
-		if (!/^\d+$/.test(name)) continue;
-		let stat;
-		try {
-			stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
-		} catch {
-			// none: the process ended mid-walk, so it is in no group.
-			continue;
+	try {
+		for (const name of fs.readdirSync("/proc")) {
+			if (!/^\d+$/.test(name)) continue;
+			let stat;
+			try {
+				stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+			} catch (error) {
+				const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+				if (code === "ENOENT" || code === "ESRCH") continue;
+				throw error;
+			}
+			// After the command's closing parenthesis: state, ppid, pgrp.
+			const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+			if (Number(pgrp) === group && state !== "Z") members.push(Number(name));
 		}
-		// After the command's closing parenthesis: state, ppid, pgrp.
-		const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-		if (Number(pgrp) === group && state !== "Z") members.push(Number(name));
+	} catch (error) {
+		const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
+		return { ok: false, code: code ?? String(error) };
 	}
-	return members;
+	return { ok: true, members };
 }
 
 /**

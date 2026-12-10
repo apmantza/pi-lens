@@ -34,6 +34,14 @@
 //   one more command (any spawn retires the held groups that are gone),
 //   settles, writes `done` with the row's state again, and exits.
 // - `sweep`: the next host's start: run `sweepOrphans` once, then exit.
+// - `walk-fails-leader`, `walk-fails-exit`, `walk-fails-sigterm` (#5985 r3):
+//   register the host and run the `success-exit` runner while
+//   `fs.readdirSync("/proc")` fails with EMFILE, as under descriptor
+//   exhaustion: from the start (the runner's exit listener walks), or only
+//   once the group is held, before `process.exit(0)` or a SIGTERM to itself
+//   (the exit and signal handlers walk). `ready` carries the run's records.
+//   The last two then launch a language server through `launchLSP`, a
+//   second held group whose leader runs, and write `server.pid`.
 //
 // Every member exits by itself after 60 s (120 s for the LSP one), so a
 // failed case cannot leave it running for longer.
@@ -68,7 +76,9 @@ function ready(extra = {}) {
 	);
 }
 
-if (mode === "sweep") {
+if (mode.startsWith("walk-fails-")) {
+	await runWithFailingWalk(mode.slice("walk-fails-".length));
+} else if (mode === "sweep") {
 	// A real host outlives its start-time sweep; the reaper's own timers and
 	// probe children are unref'd, so hold the loop open until it is done.
 	const hold = setInterval(() => {}, 1000);
@@ -120,6 +130,56 @@ async function runLanguageServer() {
 		path.join(dir, "done"),
 		JSON.stringify({ rowListed: rowListed(handle.pid) }),
 	);
+	process.exit(0);
+}
+
+async function runWithFailingWalk(at) {
+	const listProc = fs.readdirSync;
+	const failWalk = () => {
+		fs.readdirSync = (target, ...rest) => {
+			if (target !== "/proc") return listProc.call(fs, target, ...rest);
+			const error = new Error("EMFILE: too many open files, scandir '/proc'");
+			error.code = "EMFILE";
+			throw error;
+		};
+	};
+	await registry.registerInstance(root);
+	if (at === "leader") failWalk();
+	const result = await safeSpawnAsync(
+		"/bin/sh",
+		["-c", `echo $$ > "$1/leader.pid"; ${member}; echo ok`, "sh", dir],
+		{ timeout: 30_000, resourceLabel: "owned-group-5985", cooldown: false },
+	);
+	await registry.settleRegistryWritesBeforeExit();
+	const { getDegradationSummary } = await import(
+		new URL("degradation-ledger.js", clients).href
+	);
+	ready({
+		status: result.status,
+		records: Object.fromEntries(
+			getDegradationSummary()
+				.filter((row) =>
+					["held-group-outlived-leader", "process-group-walk-failed"].includes(
+						row.kind,
+					),
+				)
+				.map((row) => [row.kind, row.count]),
+		),
+	});
+	if (at === "leader") process.exit(0);
+	// A second held group, whose leader runs: the handlers judge it by its
+	// own /proc entry, after the runner's group, with no walk.
+	const { launchLSP } = await import(new URL("lsp/launch.js", clients).href);
+	const server = await launchLSP("/bin/sh", ["-c", "exec sleep 60"], {
+		cwd: root,
+	});
+	fs.writeFileSync(path.join(dir, "server.pid"), String(server.pid));
+	failWalk();
+	if (at === "sigterm") {
+		process.kill(process.pid, "SIGTERM");
+		setInterval(() => {}, 1000);
+		return;
+	}
 	process.exit(0);
 }
 

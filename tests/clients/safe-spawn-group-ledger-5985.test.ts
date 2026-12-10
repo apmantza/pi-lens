@@ -88,6 +88,10 @@ afterEach(() => {
 	for (const pid of members.splice(0))
 		spawnSync("/bin/sh", ["-c", `kill -9 ${pid} 2>/dev/null; true`]);
 	for (const dir of dirs.splice(0)) removeTempDirSync(dir);
+	// The F4 case's doMock is undone here, not in the case: a timed-out case
+	// would leave it for the next shuffled one (AGENTS.md).
+	vi.doUnmock("../../clients/lsp/client.js");
+	vi.resetModules();
 });
 
 function workspace() {
@@ -463,43 +467,105 @@ describe("a group signal past a dead leader is refused or recorded (#5985)", () 
 			throw new Error("client.js load failure");
 		});
 		vi.resetModules();
-		try {
-			const { resolveAndLaunch, resetLspLaunchAvailabilityGeneration } =
-				await import("../../clients/lsp/server-launch.js");
-			const ledger = await import("../../clients/degradation-ledger.js");
-			const ws = workspace();
-			let leader: ChildProcess | undefined;
-			launchHook.afterLaunch = async () => {
-				resetLspLaunchAvailabilityGeneration();
-			};
-			launchHook.onLaunched = (handle) => {
-				leader = handle.process;
-			};
+		const { resolveAndLaunch, resetLspLaunchAvailabilityGeneration } =
+			await import("../../clients/lsp/server-launch.js");
+		const ledger = await import("../../clients/degradation-ledger.js");
+		const ws = workspace();
+		let leader: ChildProcess | undefined;
+		launchHook.afterLaunch = async () => {
+			resetLspLaunchAvailabilityGeneration();
+		};
+		launchHook.onLaunched = (handle) => {
+			leader = handle.process;
+		};
 
-			await resolveAndLaunch(
-				{
-					candidates: ["/bin/sh"],
-					args: ["-c", "trap '' TERM; exec sleep 60"],
-					cwd: ws.project,
+		await resolveAndLaunch(
+			{
+				candidates: ["/bin/sh"],
+				args: ["-c", "trap '' TERM; exec sleep 60"],
+				cwd: ws.project,
+			},
+			false,
+		);
+		const stale = leader as ChildProcess;
+		await exited(stale);
+
+		expect({
+			signal: stale.signalCode,
+			records: ledger
+				.getDegradationSummary()
+				.filter((row) => row.kind.startsWith("lsp-stale-launch"))
+				.map((row) => [row.kind, row.count]),
+		}).toEqual({
+			signal: "SIGKILL",
+			records: [["lsp-stale-launch-kill-failed", 1]],
+		});
+	}, 60_000);
+
+	// Recurrence (#5985 r2, PRRT_kwDORt8rec7CRuIi): the group walk let a
+	// failed readdirSync('/proc') (EMFILE under descriptor exhaustion) throw
+	// out of the runner's exit listener, so the run never settled and the
+	// host died of an uncaught exception.
+	it("a runner whose group walk fails settles, holds its group unsignalled and records it once", async (ctx) => {
+		// /proc and real process groups are the evidence; Linux only.
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		const ws = workspace();
+		const host = startHost(ws, "walk-fails-leader");
+		const member = await readPid(ws, "member.pid");
+		members.push(member);
+		const result = await ready(ws);
+		await exited(host);
+
+		expect({
+			result,
+			hostExit: host.exitCode,
+			memberSurvives: await survives(member, 3_000),
+			entryKept: entryPids(ws).includes(host.pid as number),
+		}).toEqual({
+			result: {
+				host: host.pid,
+				status: 0,
+				records: {
+					"held-group-outlived-leader": 1,
+					"process-group-walk-failed": 1,
 				},
-				false,
-			);
-			const stale = leader as ChildProcess;
-			await exited(stale);
+			},
+			hostExit: 0,
+			memberSurvives: true,
+			entryKept: true,
+		});
+	}, 60_000);
+
+	// Recurrence (#5985 r2, PRRT_kwDORt8rec7CRuIi): the same throw escaped the
+	// exit and signal handlers through endHeldChildren, so the held groups
+	// after it went unsignalled and the SIGTERM handler never re-raised the
+	// signal.
+	for (const [mode, how] of [
+		["walk-fails-exit", { code: 0, signal: null }],
+		["walk-fails-sigterm", { code: null, signal: "SIGTERM" }],
+	] as const) {
+		it(`a host whose group walk fails at ${mode.slice(11)} still ends its other groups and keeps its entry`, async (ctx) => {
+			// /proc and real process groups are the evidence; Linux only.
+			if (process.platform !== "linux") return ctx.skip("reads /proc");
+			const ws = workspace();
+			const host = startHost(ws, mode);
+			const member = await readPid(ws, "member.pid");
+			members.push(member);
+			const server = await readPid(ws, "server.pid");
+			members.push(server);
+			await exited(host);
 
 			expect({
-				signal: stale.signalCode,
-				records: ledger
-					.getDegradationSummary()
-					.filter((row) => row.kind.startsWith("lsp-stale-launch"))
-					.map((row) => [row.kind, row.count]),
+				end: { code: host.exitCode, signal: host.signalCode },
+				memberSurvives: await survives(member, 3_000),
+				serverSurvives: await survives(server, DEATH_WAIT_MS),
+				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({
-				signal: "SIGKILL",
-				records: [["lsp-stale-launch-kill-failed", 1]],
+				end: how,
+				memberSurvives: true,
+				serverSurvives: false,
+				entryKept: true,
 			});
-		} finally {
-			vi.doUnmock("../../clients/lsp/client.js");
-			vi.resetModules();
-		}
-	}, 60_000);
+		}, 60_000);
+	}
 });
