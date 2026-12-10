@@ -274,6 +274,9 @@ describe("compareToBaseline", () => {
 				message: "AssertionError: x",
 			},
 		]);
+		expect(renderReport(verdict)).toContain(
+			"- `tests/clients/a.test.ts` > s > breaks: AssertionError: x",
+		);
 	});
 
 	// Recurrence prevented: a test row must not become a whole-file excuse. Two
@@ -340,6 +343,10 @@ describe("compareToBaseline", () => {
 							status: "failed",
 							message: "hook boom",
 						}),
+						// Failed with no message and no failed test: still red.
+						fileResult("tests/clients/mute.test.ts", [pass("ok")], {
+							status: "failed",
+						}),
 					),
 					1,
 				),
@@ -356,6 +363,7 @@ describe("compareToBaseline", () => {
 				test: null,
 				message: "Cannot find module './gone.js'",
 			},
+			{ file: "tests/clients/mute.test.ts", test: null, message: "" },
 		]);
 	});
 
@@ -832,7 +840,7 @@ describe("timeouts and intermittent rows", () => {
 		]);
 		expect(verdict.status).toBe("clean");
 		expect(renderReport(verdict)).toContain(
-			"### Timed out (not counted as new) (1)",
+			"### Timed out (not counted as new) (1)\n\n- `tests/clients/slow.test.ts` > suite > budget\n",
 		);
 	});
 

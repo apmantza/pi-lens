@@ -172,6 +172,15 @@ describe("parseVitestUnhandledErrors (#6018)", () => {
 			{ file: null, message: "the log printed 1 of 3 unhandled errors" },
 			{ file: null, message: "the log printed 1 of 3 unhandled errors" },
 		]);
+		// A summary count with no section at all, and a two-digit count.
+		const unprinted = parseVitestUnhandledErrors(
+			`${SUMMARY}     Errors  12 errors\n`,
+		);
+		expect(unprinted).toHaveLength(12);
+		expect(unprinted?.[0]).toEqual({
+			file: null,
+			message: "the log printed 0 of 12 unhandled errors",
+		});
 	});
 
 	// Recurrence prevented: a failing test that quotes a nested vitest
