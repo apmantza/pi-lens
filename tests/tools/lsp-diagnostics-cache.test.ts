@@ -89,10 +89,27 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 		touchFile = vi.fn().mockResolvedValue({ diags: [] });
 		mocked.service = installLspService(
 			makeLspServiceDouble({
-				touchFile,
+				// #5258: the real service's rule — a collecting touch that is not
+				// inconclusive and has no diagnostics-unsupported primary completes
+				// its policy and says so (clients/lsp/index.ts). Cases that set a
+				// kind of their own keep it.
+				touchFile: async (...args: unknown[]) => {
+					const result = await (
+						touchFile as unknown as (...a: unknown[]) => Promise<any>
+					)(...args);
+					return result &&
+						!result.inconclusive &&
+						result.confirmation === undefined &&
+						!result.diagnosticsUnsupportedServerIds?.length
+						? { ...result, confirmation: "confirmed" }
+						: result;
+				},
 				getDiagnostics: vi.fn().mockResolvedValue([]),
 				getDiagnosticsHealth: vi.fn().mockReturnValue(undefined),
-				getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+				// The live TypeScript client's snapshot (no pull support: `waits`).
+				getCapabilitySnapshots: vi
+					.fn()
+					.mockResolvedValue([{ serverId: "typescript" }]),
 				ensureWarmForSweep: vi
 					.fn()
 					.mockResolvedValue({ performedWarmup: false }),
@@ -725,6 +742,7 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			fs.writeFileSync(file, "describe('x', () => {});\n");
 			touchFile.mockResolvedValue({
 				diags: rows.map((row) => ({ ...(row as object) })),
+				confirmation: "confirmed",
 			});
 			probe.mockResolvedValue(serve);
 			await runBatch([file]);
@@ -752,7 +770,9 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 					touchFile,
 					getDiagnostics: vi.fn().mockResolvedValue([]),
 					getDiagnosticsHealth: vi.fn().mockReturnValue(undefined),
-					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					getCapabilitySnapshots: vi
+						.fn()
+						.mockResolvedValue([{ serverId: "typescript" }]),
 					ensureWarmForSweep: vi
 						.fn()
 						.mockResolvedValue({ performedWarmup: false }),
@@ -812,6 +832,7 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			fs.writeFileSync(file, "describe('x', () => {});\n");
 			touchFile.mockResolvedValue({
 				diags: [{ ...declaredGap }, { ...inferredError }],
+				confirmation: "confirmed",
 			});
 			probe.mockResolvedValue(inferred);
 			await runBatch([file]);

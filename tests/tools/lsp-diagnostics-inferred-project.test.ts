@@ -34,7 +34,7 @@ import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
 const INFERRED_BODY = { configFileName: "/dev/null/inferredProject1*" };
 
 function makeService() {
-	return makeLspServiceDouble({
+	const service = makeLspServiceDouble({
 		getDiagnostics: vi.fn(async () => [
 			{
 				severity: 1,
@@ -48,19 +48,27 @@ function makeService() {
 			},
 		]),
 		getDiagnosticsHealth: vi.fn().mockReturnValue(undefined),
-		getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+		// The live TypeScript client's snapshot (no pull support: `waits`).
+		getCapabilitySnapshots: vi
+			.fn()
+			.mockResolvedValue([{ serverId: "typescript" }]),
 		runWorkspaceDiagnostics: vi.fn(),
 		executeReadOnlyCommandOnLiveClient: vi.fn(async () => ({
 			executed: true,
 			result: { success: true, body: INFERRED_BODY },
 		})),
-		// #2598: the tool touches unconditionally now. `undefined` is the real
-		// `touchFile`'s answer when it resolves no client for the file
-		// (clients/lsp/index.ts, `no_clients`), which is what routes this case
-		// through `getDiagnostics` — the source of the demotable TS error the
-		// demotion under test has to rewrite.
-		touchFile: vi.fn(async () => undefined),
 	});
+	// #5258: the touch answers these bytes the way a live client does, with
+	// a confirmation kind; the demotable TS error comes from the same fixture.
+	// A touch that resolved no client is a read nothing answered, which never
+	// reaches the widget store.
+	service.touchFile = vi.fn(async (file: string) => ({
+		diags: await (
+			service.getDiagnostics as (file: string) => Promise<unknown[]>
+		)(file),
+		confirmation: "confirmed" as const,
+	}));
+	return service;
 }
 
 describe("lsp_diagnostics — inferred-project demotion (#1645 F3)", () => {
