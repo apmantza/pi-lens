@@ -144,6 +144,7 @@ function compare(
 		expectShards?: number;
 		minFiles?: number;
 		maxTimedOut?: number;
+		expectPopulation?: boolean;
 	} = {},
 ) {
 	const parsed = parseBaseline(baseline(rows), { platform: "windows" });
@@ -157,6 +158,7 @@ function compare(
 		// Generous unless a cell is about the budget: the cells that sort a
 		// timeout apart are not about how many a night may carry.
 		maxTimedOut: extra.maxTimedOut ?? 100,
+		expectPopulation: extra.expectPopulation ?? false,
 	});
 }
 
@@ -638,6 +640,164 @@ describe("compareToBaseline", () => {
 				minFiles: 0,
 			}).status,
 		).toBe("refused");
+	});
+});
+
+describe("the weekly run's population (#5981)", () => {
+	const withPopulation = (
+		name: string,
+		files: string[],
+		runFiles: unknown,
+		exitCode = 0,
+	) => ({
+		...shard(
+			name,
+			report(...files.map((file) => fileResult(file, [pass("ok")]))),
+			exitCode,
+		),
+		population: runFiles === undefined ? null : { runFiles },
+	});
+
+	// Recurrence prevented: the weekly run leaves files out by a list, so the
+	// old floor (a fixed 1900) no longer says what a whole run observes. A run
+	// that observed fewer files than its own list left to run lost a shard or
+	// died part-way, and must not read as clean.
+	it("is clean when the observed files equal what the skip lists left to run", () => {
+		const verdict = compare(
+			[],
+			[
+				withPopulation("1", ["tests/a.test.ts", "tests/b.test.ts"], 4),
+				withPopulation("2", ["tests/c.test.ts", "tests/d.test.ts"], 4),
+			],
+			{ expectPopulation: true },
+		);
+		expect(verdict.incomplete).toEqual([]);
+		expect(verdict.status).toBe("clean");
+	});
+
+	it("is incomplete when fewer files ran than the population left to run", () => {
+		const verdict = compare(
+			[],
+			[
+				withPopulation("1", ["tests/a.test.ts", "tests/b.test.ts"], 5),
+				withPopulation("2", ["tests/c.test.ts", "tests/d.test.ts"], 5),
+			],
+			{ expectPopulation: true },
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.incomplete).toEqual([
+			"4 test files observed, the population holds 5",
+		]);
+	});
+
+	// Recurrence prevented: a skip list that did not take effect on a shard (an
+	// unset PI_LENS_SHARD_SKIP_FILE) runs the whole tree and shows as MORE files
+	// than the population, which a floor alone never sees.
+	it("is incomplete when more files ran than the population left to run", () => {
+		const verdict = compare(
+			[],
+			[
+				withPopulation("1", ["tests/a.test.ts", "tests/b.test.ts"], 3),
+				withPopulation("2", ["tests/c.test.ts", "tests/d.test.ts"], 3),
+			],
+			{ expectPopulation: true },
+		);
+		expect(verdict.incomplete).toEqual([
+			"4 test files observed, the population holds 3",
+		]);
+	});
+
+	// Recurrence prevented: each shard computes its own list, so two shards on
+	// different lists would run a file twice or never. Absent or malformed
+	// records fail closed the same way.
+	it("is incomplete when the shards disagree, or one carries no population record", () => {
+		const disagree = compare(
+			[],
+			[
+				withPopulation("1", ["tests/a.test.ts"], 2),
+				withPopulation("2", ["tests/b.test.ts"], 3),
+			],
+			{ expectPopulation: true },
+		);
+		expect(disagree.incomplete).toEqual([
+			"shards disagree on the population: 2 and 3 files",
+		]);
+		for (const broken of [undefined, "4", -1, 1.5]) {
+			const verdict = compare(
+				[],
+				[
+					withPopulation("1", ["tests/a.test.ts"], 2),
+					withPopulation("2", ["tests/b.test.ts"], broken),
+				],
+				{ expectPopulation: true },
+			);
+			expect(verdict.incomplete, String(broken)).toEqual([
+				"shard 2: no population record with a run file count",
+			]);
+			expect(verdict.status).toBe("attention");
+		}
+	});
+
+	// Recurrence prevented: a row whose file the weekly run no longer collects
+	// (the per-PR lane runs it, or the classifier proved it platform-free) is
+	// reported for removal, and the report says why the file is absent.
+	it("reports a baseline row for a file the run leaves out as a row to remove", () => {
+		const verdict = compare(
+			[{ file: "tests/left-out.test.ts", issue: 9 }],
+			[
+				withPopulation("1", ["tests/a.test.ts"], 2),
+				withPopulation("2", ["tests/b.test.ts"], 2),
+			],
+			{ expectPopulation: true },
+		);
+		expect(verdict.removable.map((r: { why: string }) => r.why)).toEqual([
+			"not-found",
+		]);
+		expect(renderReport(verdict)).toContain("left out of the run's population");
+	});
+
+	// Recurrence prevented: the workflow reaches the check only through this
+	// flag, which names the file each shard folder holds.
+	it("is switched on by the CLI's --population, and off without it", () => {
+		const dir = setupTestEnvironment("pi-lens-nightly-red-").tmpDir;
+		const results = join(dir, "results");
+		const baselineFile = join(dir, "baseline.json");
+		writeFileSync(baselineFile, JSON.stringify(baseline([])));
+		const rep = (file: string) => report(fileResult(file, [pass("ok")]));
+		for (const [name, file, runFiles] of [
+			["1", "tests/a.test.ts", 3],
+			["2", "tests/b.test.ts", 3],
+		] as const) {
+			const folder = join(results, `windows-nightly-results-${name}`);
+			mkdirSync(folder, { recursive: true });
+			writeFileSync(
+				join(folder, "vitest-results.json"),
+				JSON.stringify(rep(file)),
+			);
+			writeFileSync(join(folder, "vitest-exit-code.txt"), "0\n");
+			writeFileSync(
+				join(folder, "vitest.log"),
+				" Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  10:00:00\n   Duration  1.00s\n",
+			);
+			writeFileSync(
+				join(folder, "population.json"),
+				JSON.stringify({ runFiles }),
+			);
+		}
+		const args = [
+			"--platform",
+			"windows",
+			"--baseline",
+			baselineFile,
+			"--results-dir",
+			results,
+			"--expect-shards",
+			"2",
+		];
+		const quiet = { log: () => {}, error: () => {} };
+		expect(main(args, quiet)).toBe(0);
+		expect(main([...args, "--population", "population.json"], quiet)).toBe(1);
+		expect(main([...args, "--population", "absent.json"], quiet)).toBe(1);
 	});
 });
 

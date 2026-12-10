@@ -1,11 +1,19 @@
-name: Windows full unit suite (nightly, advisory)
+name: Windows full unit suite (weekly, advisory)
 
 # #5981: the Windows unit leg in ci.yml runs the files an author already knew
 # were Windows-shaped (a `process.platform` gate or an admission), so a
 # Windows-only defect in a file nobody marked reaches a user first (#5943,
 # #5954, #5972, #5973). This workflow runs the WHOLE Vitest suite on
-# windows-latest every night, on the runner's real 8.3 temp roots, sharded the
+# windows-latest every week, on the runner's real 8.3 temp roots, sharded the
 # way the Linux unit shards are.
+#
+# Weekly, not nightly (maintainer decision 2026-12-10): the first four full
+# runs took 264 runner-minutes. It leaves out the files the per-PR `Unit tests
+# Windows` lane already runs and the files scripts/lib/platform-touch.mjs proves
+# platform-free; both are computed from the checkout at run time
+# (scripts/windows-weekly-population.mjs), never listed here. The file and the
+# workflow id keep their `nightly` name: renaming either moves the workflow's
+# run history and its notifier's guard.
 #
 # Advisory, never a PR gate: it has no pull_request trigger, so no pull request
 # carries a row for it and nothing requires it. Its signal is the comparison
@@ -13,7 +21,7 @@ name: Windows full unit suite (nightly, advisory)
 # (scripts/nightly-known-red.mjs): a failure the baseline does not name is
 # reported, and so is a baselined test that now passes, so the baseline only
 # shrinks on purpose. A test that only hit its 5 s budget is listed apart and
-# never new (the set of those moves between nights on a shared runner), but
+# never new (the set of those moves between runs on a shared runner), but
 # their COUNT is judged: more than `--max-timeouts` is attention, because a
 # hang or deadlock shows as a jump in it (tests/support/windows-nightly-
 # timeouts.json holds the measured counts). An `intermittent` row stays while
@@ -31,7 +39,10 @@ name: Windows full unit suite (nightly, advisory)
 
 on:
   schedule:
-    - cron: '45 1 * * *' # 01:45 UTC, ahead of the 04:00-06:30 daily band
+    # Saturday 01:45 UTC: outside the 04:00-06:30 daily band, and on the one day
+    # no other Windows job starts (tool-smoke-windows.yml is Sunday 07:20). The
+    # run takes about an hour, so it is done before the band opens.
+    - cron: '45 1 * * 6'
   workflow_dispatch:
 
 permissions:
@@ -84,7 +95,19 @@ jobs:
       - name: Build
         run: npm run build
 
-      # No file list: every test file of every project, the shard cut being the
+      # What this run leaves out, computed here and kept in the shard's results
+      # (skip-files.txt, population.json): the files the per-PR Windows lane runs
+      # and the files the platform-touch classifier proves platform-free.
+      - name: Select the files this run leaves out
+        id: population
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/windows-nightly-results"
+          mkdir -p "$out"
+          node scripts/windows-weekly-population.mjs --skip-file "$out/skip-files.txt" --json "$out/population.json"
+
+      # No file list: every test file of every project, less the skip list the
+      # step above wrote (the sequencer reads it), the shard cut being the
       # balanced sequencer's (scripts/lib/balanced-shard-sequencer.mjs). A red
       # test is DATA here, judged by the comparison job against the baseline, so
       # the step does not fail on vitest's own status; a shard that wrote no
@@ -108,6 +131,7 @@ jobs:
           set +e
           out="$RUNNER_TEMP/windows-nightly-results"
           mkdir -p "$out"
+          export PI_LENS_SHARD_SKIP_FILE="$out/skip-files.txt"
           node_modules/.bin/vitest run --shard="$SHARD/$SHARDS" --configLoader runner --reporter=default --reporter=json --outputFile="$out/vitest-results.json" 2>&1 | tee "$out/vitest.log"
           status="${PIPESTATUS[0]}"
           echo "$status" > "$out/vitest-exit-code.txt"
@@ -153,8 +177,10 @@ jobs:
         with:
           pattern: windows-nightly-results-*
           path: ${{ runner.temp }}/windows-nightly-results
-      # 1900 of the tree's ~1990 test files: a floor that a shard silently
-      # running nothing cannot meet, with room for files added or removed.
+      # `--population`: each shard's own population.json holds the file count
+      # the run must observe, and the comparison holds the run to exactly it (a
+      # shard that ran too few files, or one that disagrees with its siblings,
+      # is an incomplete run).
       # 95 timed-out tests: the four probe runs carried 48 to 65 outside the
       # baselined files; see tests/support/windows-nightly-timeouts.json.
       - name: Compare with the baseline
@@ -168,7 +194,7 @@ jobs:
           set +e
           report="$RUNNER_TEMP/windows-nightly-report"
           mkdir -p "$report"
-          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --min-files 1900 --max-timeouts 95 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
+          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --population population.json --max-timeouts 95 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
           status=$?
           if [[ -f "$report/report.md" ]]; then
             { echo "## Windows full suite against the known-red baseline"; cat "$report/report.md"; } >> "$GITHUB_STEP_SUMMARY"
@@ -184,14 +210,14 @@ jobs:
           overwrite: true
           retention-days: 14
 
-  # The tracking-issue writer, the only job here with `issues: write`. A night
+  # The tracking-issue writer, the only job here with `issues: write`. A run
   # that differs from the baseline files or refreshes ONE `nightly-drift` issue
-  # with the current new-failure set (not one per night), and a clean night
+  # with the current new-failure set (not one per run), and a clean run
   # closes it. A cancelled or skipped comparison leaves the issue as it is.
   # Best-effort like every tracker writer: it never changes the run's own
   # conclusion.
   windows-nightly-notify:
-    name: Notify on Windows nightly drift
+    name: Notify on Windows weekly drift
     needs: windows-compare
     if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
@@ -199,7 +225,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-      issues: write # file/update/close the Windows nightly tracking issue
+      issues: write # file/update/close the Windows weekly tracking issue
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -215,7 +241,7 @@ jobs:
         with:
           name: windows-nightly-report
           path: ${{ runner.temp }}/windows-nightly-report
-      - name: Notify on Windows nightly drift (file/update/close tracking issue)
+      - name: Notify on Windows weekly drift (file/update/close tracking issue)
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -223,13 +249,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          TITLE='nightly: Windows full suite differs from its known-red baseline'
+          TITLE='weekly: Windows full suite differs from its known-red baseline'
           if [ "$COMPARE_RESULT" = failure ]; then
             body="$RUNNER_TEMP/windows-nightly-body.md"
             if [ -s "$RUNNER_TEMP/windows-nightly-report/report.md" ]; then
               cp "$RUNNER_TEMP/windows-nightly-report/report.md" "$body"
             else
-              printf 'The nightly Windows full-suite comparison failed before it wrote a report: %s\n' "$RUN_URL" > "$body"
+              printf 'The weekly Windows full-suite comparison failed before it wrote a report: %s\n' "$RUN_URL" > "$body"
             fi
             gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
             node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"

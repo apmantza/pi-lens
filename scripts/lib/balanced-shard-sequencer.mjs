@@ -7,8 +7,16 @@
  * vitest already resolved across ALL projects and hands shard k its LPT
  * slice from scripts/lib/test-shard-assignment.mjs. The assignment is
  * recomputed, never communicated, by each of the N shard jobs.
+ *
+ * `PI_LENS_SHARD_SKIP_FILE` names a list of repo-relative posix paths (one per
+ * line) the run leaves out BEFORE the cut, so the shards balance the files that
+ * run (#5981: the weekly Windows full-suite run skips what the per-PR Windows
+ * lane runs and what scripts/lib/platform-touch.mjs proves platform-free). An
+ * unreadable list throws: a shard that guessed would run a different set than
+ * its siblings.
  */
 
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { BaseSequencer } from "vitest/node";
 import {
@@ -25,10 +33,29 @@ function relativeId(root, moduleId) {
 	return path.relative(root, moduleId).split(path.sep).join("/");
 }
 
+/** The paths `PI_LENS_SHARD_SKIP_FILE` names, empty when it is not set. */
+function loadSkipSet(root) {
+	const named = process.env.PI_LENS_SHARD_SKIP_FILE;
+	if (!named) return new Set();
+	return new Set(
+		readFileSync(path.resolve(root, named), "utf8")
+			.split(/\r?\n/)
+			.filter(Boolean),
+	);
+}
+
 export class BalancedShardSequencer extends BaseSequencer {
-	async shard(files) {
+	async shard(allFiles) {
 		const { config } = this.ctx;
 		const { index, count } = config.shard;
+		const skip = loadSkipSet(config.root);
+		const files = allFiles.filter(
+			(spec) => !skip.has(relativeId(config.root, spec.moduleId)),
+		);
+		if (skip.size > 0)
+			this.ctx.logger?.log?.(
+				`[shard-balance] ${allFiles.length - files.length} of ${allFiles.length} files skipped by PI_LENS_SHARD_SKIP_FILE`,
+			);
 		const weights = loadShardWeights(
 			path.resolve(config.root, SHARD_WEIGHTS_FILE),
 		);
