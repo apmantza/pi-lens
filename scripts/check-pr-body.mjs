@@ -26,6 +26,7 @@ import {
 	loadCoverageMap,
 	matchGlob,
 	parseChangedFiles,
+	parserLoadError,
 	parsePostImageFiles,
 	withoutDeclaredFamilies,
 } from "./lib/tla-coverage.mjs";
@@ -669,6 +670,8 @@ export function parseRuntimeHunks(diff) {
 				// post-image state that needs no read: there is nothing to classify
 				// (#4605 V2).
 				deletedFile: false,
+				// A `new mode` header: the file's mode changed (#3878 B8).
+				modeChanged: false,
 			};
 			files.push(current);
 			inHunk = false;
@@ -678,6 +681,7 @@ export function parseRuntimeHunks(diff) {
 		if (!inHunk) {
 			if (line.startsWith("deleted file mode ") || line === "+++ /dev/null")
 				current.deletedFile = true;
+			if (line.startsWith("new mode ")) current.modeChanged = true;
 			const rename = /^rename to (.+)$/.exec(line);
 			if (rename) {
 				current.post = unquoteGitPath(rename[1]);
@@ -5580,6 +5584,9 @@ function anchorsFromDiff(diff, map, options) {
 		}
 		const row = rowOf(file.post);
 		if (!row?.anchors) continue;
+		// A mode change alone (no `index` line, no hunk) leaves the content as
+		// it was (#3878 B8).
+		if (file.modeChanged && !file.postBlob && !file.hunks.length) continue;
 		const post = headFileSource(file.post, {
 			headFiles: options.headFiles,
 			workingTree: true,
@@ -5596,7 +5603,12 @@ function anchorsFromDiff(diff, map, options) {
 			removed: file.removed,
 			removedLines: file.removedLines,
 		});
-		if (anchors === null)
+		const loadError = anchors === null ? parserLoadError() : null;
+		if (loadError)
+			notes.push(
+				`TLA+ note: ${file.post} could not be placed: oxc-parser did not load (${loadError}), so every family on its row counts as changed.`,
+			);
+		else if (anchors === null)
 			notes.push(
 				`TLA+ note: ${file.post} could not be placed: its pre- or post-image is unreadable, does not parse, or does not carry the diff's lines, so every family on its row counts as changed.`,
 			);

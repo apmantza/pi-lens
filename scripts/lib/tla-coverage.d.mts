@@ -3,20 +3,11 @@ export declare function matchGlob(glob: string, filePath: string): boolean;
 export declare function loadCoverageMap(rootDir?: string): TlaCoverageMap;
 export declare function parseChangedFiles(diff?: string): string[];
 export declare function parsePostImageFiles(diff?: string): string[];
-export interface TlaAnchorGeometry {
-	ranges: Array<{
-		name: string;
-		kind: "symbol" | "member" | "hook";
-		lines: [number, number];
-		exported: boolean;
-	}>;
-	admitted: Array<[number, number]>;
-	code: boolean[];
-}
-export declare function findAnchorRanges(
+export declare function findAnchorNames(
 	source: string,
 	file?: string,
-): TlaAnchorGeometry | null;
+): { names: string[]; hooks: string[] } | null;
+export declare function parserLoadError(): string | null;
 export declare function anchorsForFileChange(input: {
 	path: string;
 	anchorNames: readonly string[];

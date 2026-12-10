@@ -12,9 +12,10 @@
 // model families must also change a `.tla`/`.cfg` under ANY ONE of the row's
 // families' `formal/<family>/`, or carry a `TLA+ unaffected: <family> —
 // <reason>` line in the PR body for any one of them. A row written as
-// `{ families, anchors }` gates only on the families of the anchors (symbols,
-// class members, lifecycle hook sections) its changed lines land in, by AST;
-// a line the gate cannot attribute gates on every family of the row (#3878).
+// `{ families, anchors }` compares the two images' ASTs (#3878): a change
+// inside an unanchored named function passes, one inside an anchored symbol,
+// class member or lifecycle hook gates on that anchor's families, and every
+// other change gates on every family of the row (`anchorsForFileChange`).
 // `unmodelled` entries are advisory and never fail. #3802.
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -225,14 +226,26 @@ function splitHeaderSides(rest) {
 // the `PR body (advisory)` job installs it beside `marked` by lockfile
 // integrity. It is loaded on the first anchored row, so a caller that never
 // places a hunk (`workflow-run-evidence.mjs`, the scaffold) never resolves it.
-// A missing install is not a pass: the image counts as unplaceable.
+// A missing install is not a pass: the image counts as unplaceable, and
+// `parserLoadError` names the load failure for the lint's note.
 const require = createRequire(import.meta.url);
 let parseSyncImpl = null;
+let loadError = null;
+
+/** Why `oxc-parser` did not load (its first message line), or null. */
+export function parserLoadError() {
+	return loadError;
+}
 
 /** The oxc program of `source`, or `null` when it does not parse cleanly. */
 function parseModule(source, file) {
 	try {
 		parseSyncImpl ??= require("oxc-parser").parseSync;
+	} catch (error) {
+		loadError = String(error?.message ?? error).split("\n")[0];
+		return null;
+	}
+	try {
 		const result = parseSyncImpl(file, source);
 		return result.errors.length ? null : result;
 	} catch {
@@ -240,21 +253,27 @@ function parseModule(source, file) {
 	}
 }
 
-// Top-level forms erased at runtime or that only wire modules together. A
-// changed line inside one moves no modelled behaviour (STATE_TABLE residual
-// R1: an import retarget with no symbol change passes).
-const ADMITTED_STATEMENTS = new Set([
-	"ImportDeclaration",
-	"ExportAllDeclaration",
-	"TSImportEqualsDeclaration",
-	"TSExportAssignment",
-	"TSNamespaceExportDeclaration",
-]);
+// Top-level statements the compiler erases. A change confined to one runs no
+// code, so it never reaches the module skeleton the gate compares.
 const TYPE_ONLY_DECLARATIONS = new Set([
 	"TSInterfaceDeclaration",
 	"TSTypeAliasDeclaration",
 	"TSDeclareFunction",
 ]);
+
+function typeOnlyStatement(statement) {
+	if (statement.importKind === "type" || statement.exportKind === "type")
+		return true;
+	const declaration =
+		statement.type === "ExportNamedDeclaration" ||
+		statement.type === "ExportDefaultDeclaration"
+			? statement.declaration
+			: statement;
+	return (
+		TYPE_ONLY_DECLARATIONS.has(declaration?.type) ||
+		declaration?.declare === true
+	);
+}
 
 /** Every identifier a pattern binds (`const { a, b: [c] } = …`). */
 function boundNames(pattern, names = []) {
@@ -314,24 +333,29 @@ function unwrapExpression(node) {
 	return current;
 }
 
-/** The hook name of a `pi.on("hook", …)` call, or null. */
-function hookRegistration(node) {
-	if (node?.type !== "CallExpression") return null;
-	const callee = node.callee;
+/** `x.on` or `x["on"]` on any receiver (`hostPi.on`, `(pi as any).on`). */
+function isOnMember(node) {
+	if (node?.type !== "MemberExpression") return false;
+	const property = node.property;
+	return node.computed
+		? property?.type === "Literal" && property.value === "on"
+		: property?.type === "Identifier" && property.name === "on";
+}
+
+/**
+ * The hook of a `<receiver>.on(<hook>, …)` call: its string literal, `?` for
+ * any other first argument, or null when the call is no registration.
+ */
+function registrationHook(node) {
 	if (
-		callee?.type !== "MemberExpression" ||
-		callee.computed ||
-		callee.property?.name !== "on"
+		node?.type !== "CallExpression" ||
+		!isOnMember(unwrapExpression(node.callee))
 	)
 		return null;
-	const target = unwrapExpression(callee.object);
-	if (target?.type !== "Identifier" || target.name !== "pi") return null;
 	const first = node.arguments?.[0];
-	return first?.type === "Literal" &&
-		typeof first.value === "string" &&
-		/^[a-z_]+$/.test(first.value)
+	return first?.type === "Literal" && typeof first.value === "string"
 		? first.value
-		: null;
+		: "?";
 }
 
 function visitNodes(node, visit) {
@@ -346,183 +370,216 @@ function visitNodes(node, visit) {
 			visitNodes(node[key], visit);
 }
 
+const FUNCTION_TYPES = new Set([
+	"FunctionDeclaration",
+	"FunctionExpression",
+	"ArrowFunctionExpression",
+]);
+// Offsets differ between any two images; the AST without them is the program.
+const POSITION_KEYS = new Set(["start", "end", "range", "loc"]);
+
 /**
- * The anchor geometry of one TypeScript image, read from its AST
- * (`oxc-parser`), or `null` when it does not parse:
+ * The shape of one parsed image, as the gate compares it (#3878):
  *
- * - `ranges`: every named range (`name`, 1-based inclusive `lines`). A range
- *   is a top-level symbol (a function, class, enum, namespace, each name a
- *   variable statement binds, `default` for an unnamed default export), a
- *   class member (`Class.member`), or a lifecycle hook section, named by the
- *   hook: the `pi.on("hook", …)` call and the top-level declaration of each
- *   handler it passes by name.
- * - `admitted`: top-level import, re-export and type-only statements.
- * - `code`: per line, whether it carries a token outside every comment.
+ * - `root`: the module skeleton, every top-level statement except the
+ *   type-only ones, with each named function's parameters and body cut out
+ *   and replaced by its unit name. Comments are not in the AST.
+ * - `units`: each named function by unit name (`/outer/inner#2`): its own
+ *   code with the units inside it cut out (`text`), the anchor keys it
+ *   carries (`keys`: the top-level symbol, `Class` and `Class.member` it sits
+ *   in, and the hook of each registration that passes it inline or by name),
+ *   and whether its own code holds a `.on` member (`registers`).
  *
- * #3878: the gate maps a changed line to the named ranges around it; a code
- * line no range or admitted form covers cannot be attributed.
+ * A named function is a function declaration, a function or arrow a variable
+ * declarator binds, a class method or function-valued property, and a
+ * function passed inline to a registration (`hook:<name>`). Any other
+ * function stays in the code of the unit around it.
  */
-export function findAnchorRanges(source, file = "anchor.ts") {
-	const text = String(source);
-	const parsed = parseModule(text, file);
-	if (!parsed) return null;
-	const lineStarts = [0];
-	for (let index = 0; index < text.length; index += 1)
-		if (text[index] === "\n") lineStarts.push(index + 1);
-	const lineOf = (offset) => {
-		let low = 0;
-		let high = lineStarts.length - 1;
-		while (low < high) {
-			const mid = (low + high + 1) >> 1;
-			if (lineStarts[mid] <= offset) low = mid;
-			else high = mid - 1;
-		}
-		return low + 1;
-	};
-	// A node's last line is the line of its last character, not of `end`.
-	const span = (node) => [
-		lineOf(node.start),
-		lineOf(Math.max(node.start, node.end - 1)),
-	];
-	const ranges = [];
-	const admitted = [];
-	// Top-level function and variable statements by name, for hook handlers.
-	const declared = new Map();
-	// Names a local `export { … }` list exports.
-	const exportList = new Set();
-	const add = (name, node, exported = false, kind = "symbol") =>
-		ranges.push({ name, kind, lines: span(node), exported });
-	for (const statement of parsed.program.body) {
-		const exported =
-			statement.type === "ExportNamedDeclaration" ||
-			statement.type === "ExportDefaultDeclaration";
-		const declaration = exported ? statement.declaration : statement;
-		if (
-			ADMITTED_STATEMENTS.has(statement.type) ||
-			(statement.type === "ExportNamedDeclaration" && !declaration) ||
-			TYPE_ONLY_DECLARATIONS.has(declaration?.type) ||
-			declaration?.declare === true
-		) {
-			if (statement.type === "ExportNamedDeclaration" && !statement.source)
-				for (const specifier of statement.specifiers ?? [])
-					if (specifier.local?.type === "Identifier")
-						exportList.add(specifier.local.name);
-			admitted.push(span(statement));
-			continue;
-		}
-		switch (declaration?.type) {
-			case "FunctionDeclaration":
-			case "TSEnumDeclaration":
-			case "TSModuleDeclaration": {
-				const name = declaration.id?.name ?? declaration.id?.value ?? "default";
-				add(name, statement, exported);
-				declared.set(name, statement);
-				break;
+function moduleShape(program) {
+	// Every handler name a registration passes, to its hooks. A name matches
+	// each function so named, so a shadowing declaration fires more, not less.
+	const handlerHooks = new Map();
+	visitNodes(program, (node) => {
+		const hook = registrationHook(node);
+		if (hook)
+			for (const name of handlerIdentifiers(node)) {
+				const hooks = handlerHooks.get(name) ?? new Set();
+				hooks.add(hook);
+				handlerHooks.set(name, hooks);
 			}
-			case "ClassDeclaration": {
-				const name = declaration.id?.name ?? "default";
-				add(name, statement, exported);
-				for (const member of declaration.body.body) {
-					if (member.type === "TSIndexSignature") continue;
-					const key = memberName(member);
-					if (key === null) continue;
-					const visible =
-						member.accessibility !== "private" && !key.startsWith("#");
-					add(`${name}.${key}`, member, exported && visible, "member");
-				}
-				break;
-			}
-			case "VariableDeclaration":
-				for (const declarator of declaration.declarations)
-					for (const name of boundNames(declarator.id)) {
-						add(name, statement, exported);
-						declared.set(name, statement);
-					}
-				break;
-			default:
-				// An unnamed default export (`export default x;`) is the module's
-				// `default`; any other top-level statement has no name, so a line
-				// in it cannot be attributed.
-				if (statement.type === "ExportDefaultDeclaration")
-					add("default", statement, true);
-		}
-	}
-	for (const range of ranges)
-		if (exportList.has(range.name)) range.exported = true;
-	// A handler passed by name is declared at any depth (index.ts declares
-	// `const onTurnEnd = …` inside its activation function).
-	const hooks = [];
-	visitNodes(parsed.program, (node) => {
-		if (node.type === "FunctionDeclaration" && node.id?.name)
-			if (!declared.has(node.id.name)) declared.set(node.id.name, node);
-		if (node.type === "VariableDeclarator" && node.id?.type === "Identifier")
-			if (!declared.has(node.id.name)) declared.set(node.id.name, node);
-		const hook = hookRegistration(node);
-		if (hook) hooks.push([hook, node]);
 	});
-	for (const [hook, node] of hooks) {
-		add(hook, node, false, "hook");
-		for (const name of handlerIdentifiers(node)) {
-			const handler = declared.get(name);
-			if (handler) add(hook, handler, false, "hook");
+	const units = new Map();
+	const scope = (prefix, keys) => ({
+		prefix,
+		keys,
+		registers: false,
+		seen: new Map(),
+	});
+	const root = scope("", new Set());
+	// Cut `fn` (its parameters and body) out of `parent` as a unit named
+	// `base`, numbered when `parent` already holds one of that name.
+	const carve = (fn, base, ownKeys, leaf, parent) => {
+		const count = (parent.seen.get(base) ?? 0) + 1;
+		parent.seen.set(base, count);
+		const name = `${parent.prefix}/${count === 1 ? base : `${base}#${count}`}`;
+		const unit = scope(
+			name,
+			new Set([...parent.keys, ...ownKeys, ...(handlerHooks.get(leaf) ?? [])]),
+		);
+		const text = JSON.stringify(copy(fn, unit));
+		units.set(name, { text, keys: unit.keys, registers: unit.registers });
+		return { unit: name };
+	};
+	const named = (fn, base, unit) =>
+		carve(fn, base, unit === root ? [base] : [], base, unit);
+	const classShape = (node, unit, hint) => {
+		const name = node.id?.name ?? hint ?? "default";
+		const members = node.body.body.map((member) => {
+			const key = memberName(member);
+			if (key === null || !FUNCTION_TYPES.has(member.value?.type))
+				return strip(member, unit, null);
+			const qualified = `${name}.${key}`;
+			return {
+				...copy({ ...member, value: null }, unit),
+				value: carve(
+					member.value,
+					qualified,
+					unit === root ? [name, qualified] : [],
+					key,
+					unit,
+				),
+			};
+		});
+		return {
+			...copy({ ...node, body: null }, unit),
+			body: { type: "ClassBody", body: members },
+		};
+	};
+	// `hook` is the hook of the registration whose arguments `node` sits in.
+	function strip(node, unit, hook) {
+		if (Array.isArray(node))
+			return node.map((child) => strip(child, unit, hook));
+		if (typeof node === "bigint") return `${node}n`;
+		if (!node || typeof node !== "object") return node;
+		if (isOnMember(node)) unit.registers = true;
+		switch (node.type) {
+			case "CallExpression": {
+				const argumentsHook = registrationHook(node) ?? hook;
+				return {
+					...copy({ ...node, arguments: null }, unit),
+					arguments: node.arguments.map((argument) =>
+						strip(argument, unit, argumentsHook),
+					),
+				};
+			}
+			case "FunctionDeclaration":
+				return named(node, node.id?.name ?? "default", unit);
+			case "FunctionExpression":
+			case "ArrowFunctionExpression":
+				return hook
+					? carve(node, `hook:${hook}`, [hook], "", unit)
+					: copy(node, unit);
+			case "VariableDeclarator":
+				if (node.id?.type !== "Identifier") return copy(node, unit);
+				if (FUNCTION_TYPES.has(node.init?.type))
+					return {
+						...copy({ ...node, init: null }, unit),
+						init: named(node.init, node.id.name, unit),
+					};
+				if (node.init?.type === "ClassExpression")
+					return {
+						...copy({ ...node, init: null }, unit),
+						init: classShape(node.init, unit, node.id.name),
+					};
+				return copy(node, unit);
+			case "ExportDefaultDeclaration":
+				return FUNCTION_TYPES.has(node.declaration?.type)
+					? {
+							type: node.type,
+							declaration: named(node.declaration, "default", unit),
+						}
+					: copy(node, unit);
+			case "ClassDeclaration":
+			case "ClassExpression":
+				return classShape(node, unit, null);
+			default:
+				return copy(node, unit);
 		}
 	}
-	const code = Array.from({ length: lineStarts.length + 1 }, () => false);
-	const masked = text.split("");
-	for (const comment of parsed.comments ?? [])
-		for (let index = comment.start; index < comment.end; index += 1)
-			if (masked[index] !== "\n") masked[index] = " ";
-	for (let index = 0; index < masked.length; index += 1)
-		if (!/\s/.test(masked[index])) code[lineOf(index)] = true;
-	return { ranges, admitted, code };
+	function copy(node, unit) {
+		const out = {};
+		for (const key in node)
+			if (!POSITION_KEYS.has(key)) out[key] = strip(node[key], unit, null);
+		return out;
+	}
+	const body = program.body.filter(
+		(statement) => !typeOnlyStatement(statement),
+	);
+	return { root: JSON.stringify(strip(body, root, null)), units };
 }
 
 /**
- * The anchors (from `anchorNames`) that the changed `lines` of one image
- * fire, or `["*"]` when a line cannot be attributed.
- *
- * A line fires anchor A when a range named A lies around it (a listed class
- * covers its members, a listed hook its handler). A blank or comment-only
- * line fires nothing, and so does a line whose ranges name no anchor and that
- * the map has judged: it lies outside every family symbol. Two kinds of line
- * cannot be attributed (fail closed, #3878): a code line with no named range
- * around it outside every admitted form, and a line in an exported symbol the
- * pre-image lacks (`knownSymbols`). A new in-file helper is reached only
- * through a call site, which is itself a changed line; a new export can be
- * called from any file, so the map must judge it first (#5568 added the
- * exported `flightTail` to the collect-later flight with no anchor to hit).
+ * The names an anchor may use in one TypeScript image, or `null` when it does
+ * not parse: every top-level binding (`default` for an unnamed default
+ * export), every `Class.member` of a top-level class, and every hook a
+ * `<receiver>.on("<hook>", …)` call registers (also listed in `hooks`).
  */
-function anchorsForLines(geometry, lines, anchorNames, knownSymbols) {
-	const fired = new Set();
-	const inside = ([start, end], line) => line >= start && line <= end;
-	for (const line of lines) {
-		if (!geometry.code[line]) continue;
-		const around = geometry.ranges.filter((range) => inside(range.lines, line));
-		if (!around.length) {
-			if (geometry.admitted.some((span) => inside(span, line))) continue;
-			return ["*"];
+export function findAnchorNames(source, file = "anchor.ts") {
+	const parsed = parseModule(String(source), file);
+	if (!parsed) return null;
+	const names = new Set();
+	const hooks = new Set();
+	for (const statement of parsed.program.body) {
+		const declaration =
+			statement.type === "ExportNamedDeclaration" ||
+			statement.type === "ExportDefaultDeclaration"
+				? statement.declaration
+				: statement;
+		if (!declaration) continue;
+		if (statement.type === "ExportDefaultDeclaration" && !declaration.id)
+			names.add("default");
+		if (declaration.type === "VariableDeclaration")
+			for (const declarator of declaration.declarations)
+				for (const name of boundNames(declarator.id)) names.add(name);
+		else if (declaration.id?.name) names.add(declaration.id.name);
+		if (declaration.type === "ClassDeclaration") {
+			const owner = declaration.id?.name ?? "default";
+			for (const member of declaration.body.body) {
+				const key = memberName(member);
+				if (key !== null) names.add(`${owner}.${key}`);
+			}
 		}
-		const hit = around.filter((range) => anchorNames.includes(range.name));
-		for (const range of hit) fired.add(range.name);
-		if (
-			!hit.length &&
-			around.some((range) => range.exported && !knownSymbols.has(range.name))
-		)
-			return ["*"];
 	}
-	return [...fired];
+	visitNodes(parsed.program, (node) => {
+		const hook = registrationHook(node);
+		if (hook && hook !== "?") hooks.add(hook);
+	});
+	return {
+		names: [...new Set([...names, ...hooks])].sort(compareStrings),
+		hooks: [...hooks].sort(compareStrings),
+	};
 }
 
 /**
- * The anchors one changed file of an anchored row fires (`["*"]` for a line
- * no symbol holds), or `null` when its images cannot place the change: an
- * image unreadable (`null`), unparseable, or not carrying the diff's own
- * lines (drifted or misnamed). The caller gates on every family of the row
- * for both. Added lines (`added`, post-image line to text, as
- * `git diff --unified=0` gives them) are placed in `post`; removed lines
- * (`removed`, with their pre-image lines in `removedLines`) in `pre`, which
- * is `""` for a file the diff creates. The pre-image's names are the symbols
- * the map has judged.
+ * The anchors (from `anchorNames`) one changed file of an anchored row fires,
+ * `["*"]` when the change gates the whole row, or `null` when its images
+ * cannot place it: an image unreadable (`null`), unparseable, or not carrying
+ * the diff's own lines (drifted or misnamed). The caller gates on every family
+ * of the row for `null` too. `added` (post-image line to text, as
+ * `git diff --unified=0` gives them) must match `post`, and `removed` (at
+ * `removedLines`) must match `pre`, which is `""` for a file the diff creates.
+ *
+ * The gate compares the shapes of the two images (`moduleShape`), never
+ * lines, and admits a short list of known-good changes (#3878; the
+ * principles' "Gates fail closed"). A difference only in comments, whitespace
+ * or a type-only statement fires nothing. So does a difference inside the
+ * function of a named function both images hold, that no anchor names, and
+ * whose own code holds no `.on` member in either image. A difference inside
+ * an anchored function fires that function's anchors. Every other difference
+ * gates the whole row: a change to the module skeleton (an import, an export,
+ * a binding or its initializer, a class body, a new, moved or renamed
+ * top-level function or method), or one in an unanchored function that
+ * registers.
  */
 export function anchorsForFileChange({
 	path: file,
@@ -533,28 +590,32 @@ export function anchorsForFileChange({
 	removed,
 	removedLines,
 }) {
-	if (typeof pre !== "string") return null;
-	const before = findAnchorRanges(pre, file);
-	if (!before) return null;
-	const known = new Set(before.ranges.map((range) => range.name));
-	const fired = new Set();
-	const place = (source, geometry, lines, expected) => {
-		if (!lines.length) return true;
-		if (typeof source !== "string" || !geometry) return false;
+	if (typeof pre !== "string" || typeof post !== "string") return null;
+	const carries = (source, lines, expected) => {
 		const text = source.split(/\r?\n/);
-		if (lines.some((line, index) => text[line - 1] !== expected[index]))
-			return false;
-		for (const anchor of anchorsForLines(geometry, lines, anchorNames, known))
-			fired.add(anchor);
-		return true;
+		return lines.every((line, index) => text[line - 1] === expected[index]);
 	};
-	const after =
-		added.size && typeof post === "string"
-			? findAnchorRanges(post, file)
-			: null;
-	if (!place(post, after, [...added.keys()], [...added.values()])) return null;
-	if (!place(pre, before, removedLines, removed)) return null;
-	return fired.has("*") ? ["*"] : [...fired].sort(compareStrings);
+	if (!carries(post, [...added.keys()], [...added.values()])) return null;
+	if (!carries(pre, removedLines, removed)) return null;
+	const before = parseModule(pre, file);
+	const after = before && parseModule(post, file);
+	if (!after) return null;
+	const was = moduleShape(before.program);
+	const now = moduleShape(after.program);
+	if (was.root !== now.root) return ["*"];
+	const anchors = new Set(anchorNames);
+	const fired = new Set();
+	for (const name of new Set([...was.units.keys(), ...now.units.keys()])) {
+		const old = was.units.get(name);
+		const current = now.units.get(name);
+		if (old?.text === current?.text) continue;
+		const hit = [...(old?.keys ?? []), ...(current?.keys ?? [])].filter((key) =>
+			anchors.has(key),
+		);
+		for (const key of hit) fired.add(key);
+		if (!hit.length && (old?.registers || current?.registers)) return ["*"];
+	}
+	return [...fired].sort(compareStrings);
 }
 
 /** Directory a glob is rooted at, or `null` when it is a literal path. */
@@ -604,12 +665,12 @@ function anchoredRow(value) {
 }
 
 /**
- * An anchored row names a literal file whose AST (`findAnchorRanges`) carries
- * a range for every anchor key: a top-level symbol, a `Class.member`, or a
- * lifecycle hook section. Each anchor's families are a non-empty subset of the
+ * An anchored row names a literal file whose AST (`findAnchorNames`) holds
+ * every anchor key: a top-level symbol, a `Class.member`, or a lifecycle hook
+ * a registration names. Each anchor's families are a non-empty subset of the
  * row's, and every row family sits on at least one anchor. A key the file
  * never declares would never fire (#3878 F11), and a family on no anchor
- * could only fire through an unattributable line.
+ * could only fire through a whole-row change.
  */
 function validateAnchors(glob, row, rootDir) {
 	const errors = [];
@@ -618,11 +679,11 @@ function validateAnchors(glob, row, rootDir) {
 		return [`map.${glob} has no anchors object`];
 	let names = null;
 	try {
-		const geometry = findAnchorRanges(
+		const found = findAnchorNames(
 			fs.readFileSync(path.join(rootDir, toPosix(glob)), "utf8"),
 			toPosix(glob),
 		);
-		if (geometry) names = new Set(geometry.ranges.map((range) => range.name));
+		if (found) names = new Set(found.names);
 		else errors.push(`map.${glob} anchors need a file that parses`);
 	} catch {
 		errors.push(`map.${glob} anchors need a readable literal file`);
@@ -753,12 +814,13 @@ export function withoutDeclaredFamilies(text = "", families = []) {
  * `.tla`/`.cfg` under `formal/<family>/`) or is declared unaffected in the
  * body; otherwise the verdict is `gate-unmet`, whatever the row's family count.
  * An anchored row (`{ families, anchors }`) is judged on the families of the
- * anchors in `changedAnchors` (`<file>#<anchor>`, from `anchorsForLines`);
- * `<file>#*` stands for a line the placement could not attribute and gates on
- * every family of the row. An anchored row whose changed lines fired nothing
- * yields no verdict. A caller that places no hunks (`changedAnchors`
- * undefined: the scaffold) gets `unplaced`, so it can say it cannot judge the
- * row instead of claiming a pass (#5861).
+ * anchors in `changedAnchors` (`<file>#<anchor>`, from `anchorsForFileChange`);
+ * `<file>#*` stands for a change that gates on every family of the row. An
+ * anchored row whose change fired nothing yields no verdict. A caller that
+ * places no change (`changedAnchors` undefined: the scaffold) gets
+ * `unplaced` even when a row family's model moved, because the moved family
+ * may not be the one the change fires; it can then say it cannot judge the
+ * row instead of claiming a pass (#5861, #3878 B9).
  * `unmodelled` seams carry their advisory; a row the map cannot classify is
  * `malformed` or `unknown-family` and carries no line to write.
  */
@@ -839,7 +901,7 @@ export function classifyTlaCoverage({
 		verdicts.push({
 			glob,
 			matched,
-			kind: satisfied ? "satisfied" : unplaced ? "unplaced" : "gate-unmet",
+			kind: unplaced ? "unplaced" : satisfied ? "satisfied" : "gate-unmet",
 			families: list,
 		});
 	}

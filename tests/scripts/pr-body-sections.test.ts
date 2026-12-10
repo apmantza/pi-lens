@@ -214,8 +214,8 @@ const PR_5865: Fixture[] = [
 	{ path: ".changelog/fix-5827-pip-less-venv.md", status: "A", lines: ["- x"] },
 	{ path: "clients/degradation-ledger.ts" },
 	{ path: "clients/installer/index.ts" },
-	// The anchored row: #5865 added no symbol a family models, so it adds a
-	// local helper (an exported one would gate the whole row).
+	// The anchored row. The fixture adds the file whole, a new module skeleton,
+	// so the lint gates its whole row (#3878) and the body owes INDEX_LINE.
 	{ path: "index.ts", lines: ["const lensToolsReason = 1;"] },
 	{ path: "tests/clients/clean-claim-census.json", lines: ["{}"] },
 	{ path: "tests/clients/flake-shape-ratchet.test.ts" },
@@ -268,6 +268,10 @@ const RED_5865 = vitestJson([
 // this line (#5861 remainder).
 const TLA_LINE =
 	"TLA+ unaffected: file-locks — the change sits outside the lock path the family models.";
+// The declaration the anchored index.ts row owes when the lint gates its whole
+// row (#3878): any one family of the row satisfies it.
+const INDEX_LINE =
+	"TLA+ unaffected: session-lifecycle — the change adds a helper no hook calls.";
 
 describe("a scaffolded body for a real recent PR (#5865) passes the body lint", () => {
 	const reads = { "red.json": RED_5865 };
@@ -284,7 +288,7 @@ describe("a scaffolded body for a real recent PR (#5865) passes the body lint", 
 		expect(errors).toEqual([
 			expect.stringContaining("index.ts is an anchored coverage-map row"),
 		]);
-		const filled = fillJudgement(body, "Closes #5827");
+		const filled = `${fillJudgement(body, "Closes #5827")}\n${INDEX_LINE}\n`;
 		expect(lint(filled, PR_5865, TITLE_5865).errors).toEqual([]);
 	});
 
@@ -1052,10 +1056,14 @@ describe("TLA+ unaffected line", () => {
 		const { body, errors } = scaffold(files, { flags: ["--fold-none"] });
 		expect(body).not.toContain("TLA+ unaffected");
 		expect(errors.join("\n")).toContain("anchored coverage-map row");
-		// The lint does place hunks: a new local helper fires no family symbol,
-		// so the filled body passes.
+		// The lint does judge the change: a new module-scope binding gates the
+		// whole row (#3878), and one declaration naming a row family clears it.
+		const filled = fillJudgement(body, "Closes #5861");
+		expect(lint(filled, files, "fix: x (#5861)").errors).toEqual([
+			expect.stringContaining("Changed file index.ts is modelled by"),
+		]);
 		expect(
-			lint(fillJudgement(body, "Closes #5861"), files, "fix: x (#5861)").errors,
+			lint(`${filled}\n${INDEX_LINE}\n`, files, "fix: x (#5861)").errors,
 		).toEqual([]);
 	});
 

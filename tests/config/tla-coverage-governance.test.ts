@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import Module, { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import {
 	anchorsForFileChange,
 	classifyTlaCoverage,
 	evaluateTlaCoverage,
-	findAnchorRanges,
+	findAnchorNames,
 	loadCoverageMap,
 	matchGlob,
 	parseChangedFiles,
@@ -1324,72 +1325,132 @@ describe("dispatcher seam row (#3906 AC2, #4484)", () => {
 	});
 });
 
-// #3803 F4 / #3878: an anchored row is judged per symbol, from the symbol a
-// changed line lands in. `git diff --unified=0` (the lint's diff) names no
-// symbol for a hunk, so the lint places each added line in the post-image and
-// each removed line in the pre-image, by AST (oxc-parser).
+// #3803 F4 / #3878: an anchored row is judged by comparing the pre- and
+// post-image ASTs the diff names (oxc-parser), never by line placement. A
+// short list of shapes passes; every other change gates (the principles'
+// "Gates fail closed").
 const INDEX_SOURCE = fs.readFileSync(path.join(REPO_ROOT, "index.ts"), "utf8");
 type AnchoredRow = { families: string[]; anchors: Record<string, string[]> };
 const anchoredRow = (glob: string) => map.map?.[glob] as AnchoredRow;
 const INDEX_ROW = anchoredRow("index.ts");
-const INDEX_GEOMETRY = findAnchorRanges(INDEX_SOURCE, "index.ts");
+const INDEX_HOOKS = findAnchorNames(INDEX_SOURCE, "index.ts")?.hooks ?? [];
 const HOOKS = Object.keys(INDEX_ROW.anchors).filter((name) =>
-	INDEX_GEOMETRY?.ranges.some(
-		(range) => range.name === name && range.kind === "hook",
-	),
+	INDEX_HOOKS.includes(name),
 );
 
-// The widest range of `name` in `source`, and a code line inside it.
-function codeLineOf(source: string, file: string, name: string) {
-	const geometry = findAnchorRanges(source, file);
-	const [start, end] = (geometry?.ranges ?? [])
-		.filter((range) => range.name === name)
-		.map((range) => range.lines)
-		.sort((a, b) => b[1] - b[0] - (a[1] - a[0]))[0] ?? [0, 0];
-	for (let line = start; line <= end; line += 1)
-		if (geometry?.code[line] && source.split("\n")[line - 1].trim())
-			return line;
-	throw new Error(`no code line inside ${name}`);
-}
+// The families one lint error names, sorted.
+const familiesOf = (error: string) =>
+	[...error.matchAll(/formal\/([a-z0-9-]+)\//g)]
+		.map((match) => match[1])
+		.sort();
 
-// A U0 diff that appends a space to line `line` of `file`, as git prints it,
-// with the pre- and post-image the lint reads in place of the named blobs.
-function plant(file: string, source: string, line: number) {
+// A U0 diff that inserts `statement` after the first line at or after each
+// marker line that closes a parameter list and opens a body (`) {`, `) => {`,
+// `): T {`), with the images the lint reads in place of the
+// blobs. The markers are source text, never the reader under test (#3878
+// B10: a plant placed by the gate's own ranges hides a swapped label).
+function plantAfter(
+	file: string,
+	source: string,
+	markers: Array<string | RegExp>,
+	statement = "void 0;",
+) {
 	const lines = source.split("\n");
-	const before = lines[line - 1];
+	const opens = markers
+		.map((marker) => {
+			const at = lines.findIndex((text) =>
+				typeof marker === "string" ? text.includes(marker) : marker.test(text),
+			);
+			if (at < 0) throw new Error(`no line matches ${String(marker)}`);
+			let open = at;
+			while (
+				open < lines.length &&
+				!/\)(\s*:.*)?\s*(=>)?\s*\{\s*$/.test(lines[open])
+			)
+				open += 1;
+			return open;
+		})
+		.sort((a, b) => a - b);
 	const post = [...lines];
-	post[line - 1] = `${before} `;
+	const hunks: string[] = [];
+	opens.forEach((open, index) => {
+		post.splice(open + 1 + index, 0, statement);
+		hunks.push(`@@ -${open + 1},0 +${open + 2 + index} @@`, `+${statement}`);
+	});
 	return {
 		diff: [
 			`diff --git a/${file} b/${file}`,
 			"index 1111111..2222222 100644",
-			`@@ -${line} +${line} @@`,
-			`-${before}`,
-			`+${before} `,
+			...hunks,
 		].join("\n"),
 		headFiles: new Map([[file, post.join("\n")]]),
 		baseFiles: new Map([[file, source]]),
 	};
 }
 
-function lintPlant(file: string, source: string, line: number, body = "") {
-	const { diff, headFiles, baseFiles } = plant(file, source, line);
-	return lintTlaCoverage(body, { diff, headFiles, baseFiles });
+function lintAt(
+	file: string,
+	source: string,
+	markers: Array<string | RegExp>,
+	body = "",
+) {
+	return lintTlaCoverage(body, plantAfter(file, source, markers));
 }
+
+// The source marker of a hook's handler: the declaration of the handler its
+// registration passes by name (`onTurnEnd`), else the registration itself.
+function hookMarker(hook: string) {
+	const lines = INDEX_SOURCE.split("\n");
+	const at = lines.findIndex(
+		(text, index) =>
+			!/^\s*(\/\/|\*)/.test(text) &&
+			(text.includes(`.on("${hook}"`) ||
+				text.includes(`.on?.("${hook}"`) ||
+				(text.trim() === `"${hook}",` &&
+					/\.on\??\.?\($/.test(lines[index - 1]))),
+	);
+	if (at < 0) throw new Error(`no registration of ${hook}`);
+	const named = /\b(on[A-Z]\w*)\b/.exec(lines.slice(at, at + 3).join("\n"));
+	return named ? `const ${named[1]} = ` : lines[at];
+}
+
+// The lint over a one-line rewrite of the only line holding `from`.
+function lintRewrite(file: string, source: string, from: string, to: string) {
+	const lines = source.split("\n");
+	expect(lines.filter((text) => text.includes(from))).toHaveLength(1);
+	const at = lines.findIndex((text) => text.includes(from));
+	const post = [...lines];
+	post[at] = lines[at].replace(from, to);
+	return lintTlaCoverage("", {
+		diff: [
+			`diff --git a/${file} b/${file}`,
+			"index 1111111..2222222 100644",
+			`@@ -${at + 1} +${at + 1} @@`,
+			`-${lines[at]}`,
+			`+${post[at]}`,
+		].join("\n"),
+		headFiles: new Map([[file, post.join("\n")]]),
+		baseFiles: new Map([[file, source]]),
+	});
+}
+
+// A handler with an expression body has no statement slot; its plant
+// rewrites the expression instead.
+const EXPRESSION_HANDLERS: Record<string, [string, string]> = {
+	context_with_system: [
+		'injectIntoRequest(event, ctx, "context_with_system")',
+		'injectIntoRequest(event, ctx as never, "context_with_system")',
+	],
+};
 
 describe("symbol anchors on index.ts (#3878)", () => {
 	// Recurrence: a hook list kept both in the map keys and in a regex drifted
 	// (agent_end was in neither), and an anchor key the file never registers
 	// would never fire. The registered hooks are read from the file's AST.
-	it("finds a hook section for every anchored hook and no other lifecycle hook", () => {
-		const hooks = new Set(
-			INDEX_GEOMETRY?.ranges
-				.filter((range) => range.kind === "hook")
-				.map((range) => range.name),
-		);
+	it("finds every anchored hook among the registered hooks", () => {
 		// `message_end` (an optional call, `(pi as any).on?.(…)`) and
 		// `resources_discover` are registered and no family models them.
-		expect([...hooks].sort()).toEqual(
+		expect([...INDEX_HOOKS].sort()).toEqual(
 			[...HOOKS, "message_end", "resources_discover"].sort(),
 		);
 		expect(HOOKS).toHaveLength(13);
@@ -1399,26 +1460,22 @@ describe("symbol anchors on index.ts (#3878)", () => {
 	// "turn_end", onTurnEnd, …)`) owns that handler's declaration too; the first
 	// AST version saw only the call and passed an edit inside `onTurnEnd`.
 	it("places the named handler of a registration inside its hook", () => {
-		const declaration =
-			INDEX_SOURCE.split("\n").findIndex((text) =>
-				text.includes("const onTurnEnd = "),
-			) + 1;
-		expect(declaration).toBeGreaterThan(0);
-		const result = lintPlant("index.ts", INDEX_SOURCE, declaration + 1);
-		expect(result.errors).toEqual([
-			expect.stringContaining("formal/late-aux-drain/"),
-		]);
+		const result = lintAt("index.ts", INDEX_SOURCE, ["const onTurnEnd = "]);
+		expect(result.errors).toHaveLength(1);
+		expect(familiesOf(result.errors[0])).toEqual(
+			[...INDEX_ROW.anchors.turn_end].sort(),
+		);
 	});
 
 	it.each(HOOKS)("gates an edit inside %s on that hook's families", (hook) => {
-		const result = lintPlant(
-			"index.ts",
-			INDEX_SOURCE,
-			codeLineOf(INDEX_SOURCE, "index.ts", hook),
-		);
+		const rewrite = EXPRESSION_HANDLERS[hook];
+		const result = rewrite
+			? lintRewrite("index.ts", INDEX_SOURCE, ...rewrite)
+			: lintAt("index.ts", INDEX_SOURCE, [hookMarker(hook)]);
 		expect(result.errors).toHaveLength(1);
-		for (const family of INDEX_ROW.anchors[hook])
-			expect(result.errors[0], family).toContain(`formal/${family}/`);
+		expect(familiesOf(result.errors[0])).toEqual(
+			[...INDEX_ROW.anchors[hook]].sort(),
+		);
 		expect(result.advisories).toEqual([]);
 	});
 
@@ -1426,65 +1483,78 @@ describe("symbol anchors on index.ts (#3878)", () => {
 		// Recurrence: the first anchor table dropped format-drain's index.ts link
 		// (the old 7-family row named it) and had no agent_end anchor.
 		expect(INDEX_ROW.anchors.agent_end).toContain("format-drain");
-		const result = lintPlant(
+		const result = lintAt(
 			"index.ts",
 			INDEX_SOURCE,
-			codeLineOf(INDEX_SOURCE, "index.ts", "agent_end"),
+			[hookMarker("agent_end")],
 			"TLA+ unaffected: format-drain — the drain order is unchanged.",
 		);
 		expect(result).toEqual({ errors: [], advisories: [] });
 	});
 
-	it("passes an import edit and an edit to a helper no anchor names, with no note", () => {
+	it("passes an edit to a helper no anchor names, with no note", () => {
+		expect(
+			lintAt("index.ts", INDEX_SOURCE, ["function cleanStaleTsBuildInfo("]),
+		).toEqual({ errors: [], advisories: [] });
+	});
+
+	// Recurrence (#3878 review A14, F2): activation setup registers the hooks,
+	// so a statement added there, or a registration on another receiver
+	// (`hostPi.on`), gates the whole row instead of passing as a helper edit.
+	it("gates the whole row for an edit to activation setup or an import", () => {
+		const activation = lintAt("index.ts", INDEX_SOURCE, [
+			"function activateExtension(",
+		]);
+		const hostPi = lintTlaCoverage(
+			"",
+			plantAfter(
+				"index.ts",
+				INDEX_SOURCE,
+				["function activateExtension("],
+				'hostPi.on("turn_end", async () => {});',
+			),
+		);
+		expect(familiesOf(activation.errors[0])).toEqual(
+			[...INDEX_ROW.families].sort(),
+		);
+		expect(hostPi.errors).toEqual(activation.errors);
 		const lines = INDEX_SOURCE.split("\n");
 		const importLine =
 			lines.findIndex((line) => line.startsWith("import ")) + 1;
-		expect(lintPlant("index.ts", INDEX_SOURCE, importLine)).toEqual({
-			errors: [],
-			advisories: [],
+		const post = [...lines];
+		post.splice(importLine, 0, 'import "./index-side-effect.js";');
+		const result = lintTlaCoverage("", {
+			diff: [
+				"diff --git a/index.ts b/index.ts",
+				"index 1111111..2222222 100644",
+				`@@ -${importLine},0 +${importLine + 1} @@`,
+				'+import "./index-side-effect.js";',
+			].join("\n"),
+			headFiles: new Map([["index.ts", post.join("\n")]]),
+			baseFiles: new Map([["index.ts", INDEX_SOURCE]]),
 		});
-		const helper = codeLineOf(
-			INDEX_SOURCE,
-			"index.ts",
-			"cleanStaleTsBuildInfo",
+		expect(familiesOf(result.errors[0])).toEqual(
+			[...INDEX_ROW.families].sort(),
 		);
-		expect(lintPlant("index.ts", INDEX_SOURCE, helper)).toEqual({
-			errors: [],
-			advisories: [],
-		});
 	});
 
 	it("gates a diff that fires two hooks on the union of their families", () => {
 		// Recurrence: a fired anchored row must never fall into the 4+ family hub
 		// note; session_start + turn_end reach 5 families and still gate.
-		const first = plant(
-			"index.ts",
-			INDEX_SOURCE,
-			codeLineOf(INDEX_SOURCE, "index.ts", "session_start"),
-		);
-		const secondLine = codeLineOf(INDEX_SOURCE, "index.ts", "turn_end");
-		const post = (first.headFiles.get("index.ts") ?? "").split("\n");
-		const before = post[secondLine - 1];
-		post[secondLine - 1] = `${before} `;
-		const diff = [
-			first.diff,
-			`@@ -${secondLine} +${secondLine} @@`,
-			`-${before}`,
-			`+${before} `,
-		].join("\n");
-		const result = lintTlaCoverage("", {
-			diff,
-			headFiles: new Map([["index.ts", post.join("\n")]]),
-			baseFiles: first.baseFiles,
-		});
+		const result = lintAt("index.ts", INDEX_SOURCE, [
+			hookMarker("session_start"),
+			hookMarker("turn_end"),
+		]);
 		expect(result.advisories).toEqual([]);
 		expect(result.errors).toHaveLength(1);
-		for (const family of [
-			"session-registry",
-			"late-aux-drain",
-			"dispatch-pipeline",
-		])
-			expect(result.errors[0]).toContain(`formal/${family}/`);
+		expect(familiesOf(result.errors[0])).toEqual(
+			[
+				...new Set([
+					...INDEX_ROW.anchors.session_start,
+					...INDEX_ROW.anchors.turn_end,
+				]),
+			].sort(),
+		);
 	});
 
 	it("gates a real turn_end handler diff end to end, and a declaration clears it", () => {
@@ -1516,25 +1586,23 @@ describe("symbol anchors on index.ts (#3878)", () => {
 describe("symbol anchors on hub rows (#3878)", () => {
 	// Recurrence: 4a8f94835 changed clients/instance-reaper.ts (4 families) with
 	// no model move and passed, and #5570/#5568 changed rows of 4+ families
-	// while only a note printed. A hub row now gates on the symbol a line lands
-	// in; a line outside every family symbol passes without a note.
+	// while only a note printed. A hub row now gates on the symbol a change
+	// lands in; a change inside an unanchored function passes without a note.
 	const reaper = fs.readFileSync(
 		path.join(REPO_ROOT, "clients/instance-reaper.ts"),
 		"utf8",
 	);
+	const REAPER = "clients/instance-reaper.ts";
 
 	it("gates an edit inside an instance-reaper family symbol as an error", () => {
-		expect(
-			anchoredRow("clients/instance-reaper.ts").anchors.sweepOrphans,
-		).toEqual(["instance-reaper"]);
-		const result = lintPlant(
-			"clients/instance-reaper.ts",
-			reaper,
-			codeLineOf(reaper, "clients/instance-reaper.ts", "sweepOrphans"),
-		);
+		expect(anchoredRow(REAPER).anchors.sweepOrphans).toEqual([
+			"instance-reaper",
+		]);
+		const result = lintAt(REAPER, reaper, [/function sweepOrphans\(/]);
 		expect(result.errors).toEqual([
 			expect.stringContaining("formal/instance-reaper/"),
 		]);
+		expect(familiesOf(result.errors[0])).toEqual(["instance-reaper"]);
 		expect(result.advisories).toEqual([]);
 	});
 
@@ -1544,12 +1612,11 @@ describe("symbol anchors on hub rows (#3878)", () => {
 				path.join(REPO_ROOT, "tests/fixtures/tla-hook-anchors", name),
 				"utf8",
 			);
-		const file = "clients/instance-reaper.ts";
 		const options = {
 			diff: fixture("instance-reaper-4a8f94835.diff"),
-			headFiles: new Map([[file, fixture("instance-reaper-4a8f94835.txt")]]),
+			headFiles: new Map([[REAPER, fixture("instance-reaper-4a8f94835.txt")]]),
 			baseFiles: new Map([
-				[file, fixture("instance-reaper-4a8f94835-base.txt")],
+				[REAPER, fixture("instance-reaper-4a8f94835-base.txt")],
 			]),
 		};
 		expect(lintTlaCoverage("", options)).toEqual({
@@ -1565,16 +1632,59 @@ describe("symbol anchors on hub rows (#3878)", () => {
 	});
 
 	it("passes an edit to an instance-reaper symbol no family anchors", () => {
-		expect(
-			anchoredRow("clients/instance-reaper.ts").anchors.logBackstopOutcome,
-		).toBeUndefined();
-		expect(
-			lintPlant(
-				"clients/instance-reaper.ts",
-				reaper,
-				codeLineOf(reaper, "clients/instance-reaper.ts", "logBackstopOutcome"),
-			),
-		).toEqual({ errors: [], advisories: [] });
+		expect(anchoredRow(REAPER).anchors.logBackstopOutcome).toBeUndefined();
+		expect(lintAt(REAPER, reaper, [/^function logBackstopOutcome\(/])).toEqual({
+			errors: [],
+			advisories: [],
+		});
+	});
+
+	// Recurrence (#3878 B1, B2): exporting an existing local passed, because
+	// the old placement compared symbol names, not what the module exports.
+	it("gates the whole row for exporting an existing local", () => {
+		const families = [...anchoredRow(REAPER).families].sort();
+		const exported = reaper.replace(
+			"\nfunction logBackstopOutcome(",
+			"\nexport function logBackstopOutcome(",
+		);
+		const listed = `${reaper}export { logBackstopOutcome };\n`;
+		for (const post of [exported, listed]) {
+			expect(post).not.toBe(reaper);
+			const pre = reaper.split("\n");
+			const now = post.split("\n");
+			const line = now.findIndex((text, index) => text !== pre[index]);
+			const diff = [
+				`diff --git a/${REAPER} b/${REAPER}`,
+				"index 1111111..2222222 100644",
+				post === exported
+					? `@@ -${line + 1} +${line + 1} @@`
+					: `@@ -${line},0 +${line + 1} @@`,
+				...(post === exported ? [`-${pre[line]}`] : []),
+				`+${now[line]}`,
+			].join("\n");
+			const result = lintTlaCoverage("", {
+				diff,
+				headFiles: new Map([[REAPER, post]]),
+				baseFiles: new Map([[REAPER, reaper]]),
+			});
+			expect(familiesOf(result.errors[0] ?? "")).toEqual(families);
+		}
+	});
+
+	// Recurrence (#3878 B4): turn-end-late-scan models `joinedEarlierScan`
+	// (`JoinedScanStale`) and the park, and the runtime-turn row named neither.
+	it("gates a late-scan edit in runtime-turn on turn-end-late-scan", () => {
+		const file = "clients/runtime-turn.ts";
+		const source = fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+		for (const marker of [
+			/^function joinedEarlierScan\(/,
+			/^function parkLateDeadCodeScan\(/,
+		]) {
+			const result = lintAt(file, source, [marker]);
+			expect(familiesOf(result.errors[0] ?? "")).toEqual([
+				"turn-end-late-scan",
+			]);
+		}
 	});
 
 	it("anchors every row of 4 or more families", () => {
@@ -1585,12 +1695,26 @@ describe("symbol anchors on hub rows (#3878)", () => {
 	});
 });
 
-describe("anchorsForFileChange placement (#3878)", () => {
-	const ANCHORS = ["modelled", "Owner.step", "Holder", "turn_end"];
+// The admission rule of `anchorsForFileChange`, one row per shape. Every row
+// names the shape it admits or the escape it closes (#3878 round 2: F1 a new
+// local with load-time code or a static block, F2 another receiver or a new
+// hook, B3 comment delimiters around code, B1/B2 exporting an existing
+// local).
+describe("anchorsForFileChange admission (#3878)", () => {
+	const ANCHORS = [
+		"modelled",
+		"Owner.step",
+		"Holder",
+		"turn_end",
+		"session_start",
+	];
 	const BASE = [
 		'import { x } from "./x";',
+		'import type { T } from "./t";',
+		"const LIMIT = 1;",
 		"export function modelled() {",
-		"\treturn 1;",
+		"\tconst step = () => LIMIT;",
+		"\treturn step();",
 		"}",
 		"function helper() {",
 		"\treturn 2;",
@@ -1609,95 +1733,250 @@ describe("anchorsForFileChange placement (#3878)", () => {
 		"\t}",
 		"}",
 		"export type Shape = { a: number };",
-		"export default function (pi: any) {",
-		'\tpi.on("turn_end", async () => {',
+		"function activate(pi: any) {",
+		"\tconst onTurnEnd = async () => {",
 		"\t\treturn 6;",
+		"\t};",
+		'\tpi.on("turn_end", onTurnEnd);',
+		'\tpi.on("session_start", async () => {',
+		"\t\treturn 7;",
 		"\t});",
+		"\treturn 8;",
+		"}",
+		"export default function (pi: any) {",
+		"\treturn activate(pi);",
 		"}",
 		"",
 	].join("\n");
-	// Rewrite post line `line` to `text` (or insert it when `insert`).
-	const change = (line: number, text: string, insert = false) => {
-		const lines = BASE.split("\n");
-		if (insert) lines.splice(line - 1, 0, text);
-		else lines[line - 1] = text;
+
+	// The `--unified=0` view of `pre` to `post`: a longest-common-subsequence
+	// line diff, so the images carry the lines the gate checks.
+	function judge(post: string, pre = BASE) {
+		const a = pre.split("\n");
+		const b = post.split("\n");
+		const lcs = Array.from({ length: a.length + 1 }, () =>
+			new Array<number>(b.length + 1).fill(0),
+		);
+		for (let i = a.length - 1; i >= 0; i -= 1)
+			for (let j = b.length - 1; j >= 0; j -= 1)
+				lcs[i][j] =
+					a[i] === b[j]
+						? lcs[i + 1][j + 1] + 1
+						: Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+		const added = new Map<number, string>();
+		const removed: string[] = [];
+		const removedLines: number[] = [];
+		let i = 0;
+		let j = 0;
+		while (i < a.length || j < b.length) {
+			if (i < a.length && j < b.length && a[i] === b[j]) {
+				i += 1;
+				j += 1;
+			} else if (
+				j < b.length &&
+				(i >= a.length || lcs[i][j + 1] >= lcs[i + 1][j])
+			) {
+				added.set(j + 1, b[j]);
+				j += 1;
+			} else {
+				removed.push(a[i]);
+				removedLines.push(i + 1);
+				i += 1;
+			}
+		}
 		return anchorsForFileChange({
 			path: "fixture.ts",
 			anchorNames: ANCHORS,
-			pre: BASE,
-			post: lines.join("\n"),
-			added: new Map([[line, text]]),
-			removed: insert ? [] : [BASE.split("\n")[line - 1]],
-			removedLines: insert ? [] : [line],
+			pre,
+			post,
+			added,
+			removed,
+			removedLines,
 		});
+	}
+	const swap = (from: string, to: string) => {
+		expect(BASE).toContain(from);
+		return BASE.replace(from, to);
 	};
 
 	it.each([
-		["a top-level family function", 3, "\treturn 7;", ["modelled"]],
-		["a listed class member", 10, "\t\treturn 7;", ["Owner.step"]],
-		["a member of a listed class", 18, "\t\treturn 7;", ["Holder"]],
-		["a hook section", 24, "\t\treturn 7;", ["turn_end"]],
-		["an unlisted helper", 6, "\t\treturn 7;", []],
-		["an unlisted member", 13, "\t\treturn 7;", []],
-		["an import", 1, 'import { y } from "./x";', []],
-		["a type-only declaration", 21, "export type Shape = { b: number };", []],
-		["a comment-only line in a family symbol", 3, "\t// note", ["modelled"]],
-	])("places a line in %s", (_label, line, text, expected) => {
-		const result = change(line as number, text as string);
-		// A comment-only replacement still removes the code line it replaced.
-		expect(result).toEqual(expected);
+		// Admitted: the program is unchanged.
+		[
+			"a comment line in a family symbol",
+			swap("\treturn step();", "\t// note\n\treturn step();"),
+		],
+		[
+			"whitespace in a family symbol",
+			swap("\treturn step();", "\treturn  step();"),
+		],
+		["a type alias", swap("{ a: number }", "{ b: number }")],
+		["a type-only import", swap("import type { T }", "import type { T, U }")],
+		// Admitted: inside an existing unanchored function that registers nothing.
+		["an unanchored helper's body", swap("\treturn 2;", "\treturn 9;")],
+		[
+			"an unanchored helper's parameters",
+			swap("function helper() {", "function helper(n = 1) {"),
+		],
+		["a member of an unanchored class", swap("\t\treturn 4;", "\t\treturn 9;")],
+		[
+			"a new function nested in an unanchored helper",
+			swap("\treturn 2;", "\tconst inner = () => 2;\n\treturn inner();"),
+		],
+		[
+			"the unanchored default export",
+			swap("\treturn activate(pi);", "\treturn activate(pi as any);"),
+		],
+	])("fires nothing for %s", (_label, post) => {
+		expect(judge(post)).toEqual([]);
 	});
 
-	it("fires nothing for an added comment-only or blank line", () => {
-		expect(change(3, "\t// only a note", true)).toEqual([]);
-		expect(change(5, "", true)).toEqual([]);
+	it.each([
+		[
+			"a top-level family function",
+			swap("\treturn step();", "\treturn step() + 1;"),
+			["modelled"],
+		],
+		[
+			"a function nested in a family function",
+			swap("() => LIMIT", "() => LIMIT + 1"),
+			["modelled"],
+		],
+		[
+			"a listed class member",
+			swap("\t\treturn 3;", "\t\treturn 9;"),
+			["Owner.step"],
+		],
+		[
+			"a member of a listed class",
+			swap("\t\treturn 5;", "\t\treturn 9;"),
+			["Holder"],
+		],
+		[
+			"a handler passed by name",
+			swap("\t\treturn 6;", "\t\treturn 9;"),
+			["turn_end"],
+		],
+		[
+			"an inline handler",
+			swap("\t\treturn 7;", "\t\treturn 9;"),
+			["session_start"],
+		],
+		// B3: comment delimiters on their own lines disable the code between.
+		[
+			"code wrapped in added block-comment lines",
+			swap("\treturn step();", "\t/*\n\treturn step();\n\t*/"),
+			["modelled"],
+		],
+	])("fires the anchor of %s", (_label, post, expected) => {
+		expect(judge(post as string)).toEqual(expected);
 	});
 
-	it("gates the whole row for a top-level statement with no name", () => {
-		expect(change(21, 'console.log("side effect");', true)).toEqual(["*"]);
-	});
-
-	// Recurrence: #5568 added the exported `flightTail` to
-	// clients/dispatch/collect-later-tier.ts, which the collect-later flight
-	// model lacks (#6003); no anchor named it, so only the new-export rule
-	// fires.
-	it("gates the whole row for a new exported symbol, and passes a new local helper", () => {
-		expect(change(5, "export function added() { return 8; }", true)).toEqual([
-			"*",
-		]);
-		expect(change(5, "function added() { return 8; }", true)).toEqual([]);
-	});
-
-	it("places a removed line in the pre-image", () => {
-		const lines = BASE.split("\n");
-		lines.splice(2, 1);
+	// B6: a declaration that shadows a handler's name took the handler's range
+	// in the line placement and the real handler's edit fired nothing.
+	it("fires a handler's hook beside a declaration that shadows its name", () => {
+		const shadowed = swap(
+			"\treturn 2;",
+			"\tconst onTurnEnd = 0;\n\treturn onTurnEnd;",
+		);
 		expect(
-			anchorsForFileChange({
-				path: "fixture.ts",
-				anchorNames: ANCHORS,
-				pre: BASE,
-				post: lines.join("\n"),
-				added: new Map(),
-				removed: ["\treturn 1;"],
-				removedLines: [3],
-			}),
-		).toEqual(["modelled"]);
+			judge(shadowed.replace("\t\treturn 6;", "\t\treturn 9;"), shadowed),
+		).toEqual(["turn_end"]);
+	});
+
+	it.each([
+		// F1: load-time code in a new local, or a static block.
+		[
+			"a new local bound to a call",
+			swap(
+				"const LIMIT = 1;",
+				"const LIMIT = 1;\nconst tick = setInterval(() => modelled(), 1000);",
+			),
+		],
+		[
+			"a new class with a static block",
+			swap(
+				"const LIMIT = 1;",
+				"const LIMIT = 1;\nclass Boot { static { modelled(); } }",
+			),
+		],
+		[
+			"an existing binding's initializer",
+			swap("const LIMIT = 1;", "const LIMIT = 2;"),
+		],
+		[
+			"a bare top-level statement",
+			swap("const LIMIT = 1;", 'const LIMIT = 1;\nconsole.log("side effect");'),
+		],
+		// F2: a new hook, another receiver, and setup outside every handler.
+		[
+			"a new hook registration",
+			swap("\treturn 8;", '\tpi.on("session_compact", () => {});\n\treturn 8;'),
+		],
+		[
+			"a registration on another receiver",
+			swap(
+				"\treturn 8;",
+				'\thost.on("turn_end", async () => {});\n\treturn 8;',
+			),
+		],
+		[
+			"an aliased registration",
+			swap(
+				"\treturn 8;",
+				'\tconst on = pi.on.bind(pi);\n\ton("turn_end", () => {});\n\treturn 8;',
+			),
+		],
+		[
+			"setup code in the registering function",
+			swap("\treturn 8;", "\treturn 9;"),
+		],
+		// B1, B2: exporting an existing local.
+		[
+			"an export added to a local function",
+			swap("function helper() {", "export function helper() {"),
+		],
+		["a local export list", `${BASE}export { helper };\n`],
+		[
+			"a value import",
+			swap('import { x } from "./x";', 'import { x, y } from "./x";'),
+		],
+		[
+			"a new local function",
+			swap(
+				"const LIMIT = 1;",
+				"const LIMIT = 1;\nfunction added() {\n\treturn 8;\n}",
+			),
+		],
+		[
+			"a new method on an unanchored class",
+			swap("\tother() {", "\tadded() {}\n\tother() {"),
+		],
+		[
+			"a renamed local function",
+			swap("function helper() {", "function helper2() {"),
+		],
+	])("gates the whole row for %s", (_label, post) => {
+		expect(judge(post)).toEqual(["*"]);
 	});
 
 	it("cannot place a change whose image is unreadable, drifted or unparseable", () => {
 		const base = {
 			path: "fixture.ts",
 			anchorNames: ANCHORS,
-			added: new Map([[3, "\treturn 7;"]]),
-			removed: ["\treturn 1;"],
-			removedLines: [3],
+			added: new Map([[6, "\treturn 7;"]]),
+			removed: ["\treturn step();"],
+			removedLines: [6],
 		};
-		const post = BASE.replace("\treturn 1;", "\treturn 7;");
+		const post = BASE.replace("\treturn step();", "\treturn 7;");
 		expect(anchorsForFileChange({ ...base, pre: null, post })).toBeNull();
+		expect(anchorsForFileChange({ ...base, pre: BASE, post: null })).toBeNull();
 		expect(anchorsForFileChange({ ...base, pre: BASE, post: BASE })).toBeNull();
 		expect(
 			anchorsForFileChange({ ...base, pre: "function (", post }),
 		).toBeNull();
+		expect(anchorsForFileChange({ ...base, pre: BASE, post })).toEqual([
+			"modelled",
+		]);
 	});
 });
 
@@ -1741,6 +2020,83 @@ describe("anchored rows through the PR-body lint (#3878)", () => {
 			expect(result.errors, diff).toHaveLength(1);
 			expect(result.errors[0]).toContain("formal/session-registry/");
 		}
+	});
+
+	// Recurrence (#3878 B8): an executable-bit change has no `index` line and
+	// no hunk, so no image was read and the whole row gated with a misleading
+	// note. The content is unchanged; a content change beside it still gates.
+	it("passes a mode-only change of an anchored file", () => {
+		const modeOnly = [
+			"diff --git a/index.ts b/index.ts",
+			"old mode 100644",
+			"new mode 100755",
+		].join("\n");
+		expect(lintTlaCoverage("", { diff: modeOnly })).toEqual({
+			errors: [],
+			advisories: [],
+		});
+		const withContent = [
+			modeOnly,
+			"index 1111111..2222222",
+			"@@ -1 +1 @@",
+			"-// old",
+			"+// new",
+		].join("\n");
+		expect(lintTlaCoverage("", { diff: withContent }).errors).toHaveLength(1);
+	});
+
+	// Recurrence (#3878 F4): with oxc-parser missing, the note blamed the
+	// images, so a reader chased a drifted diff instead of the install.
+	it("names a parser that did not load in the note", async () => {
+		const resolve = createRequire(
+			path.join(REPO_ROOT, "scripts/lib/tla-coverage.mjs"),
+		).resolve("oxc-parser");
+		const loader = Module as unknown as {
+			_cache: Record<string, unknown>;
+			_resolveFilename: (request: string, ...rest: unknown[]) => string;
+		};
+		const cached = loader._cache[resolve];
+		const original = loader._resolveFilename;
+		delete loader._cache[resolve];
+		loader._resolveFilename = function (request, ...rest) {
+			if (request === "oxc-parser")
+				throw new Error("Cannot find module 'oxc-parser'\nRequire stack: -");
+			return original.call(this, request, ...rest);
+		};
+		try {
+			vi.resetModules();
+			const fresh = await import("../../scripts/check-pr-body.mjs");
+			const result = fresh.lintTlaCoverage(
+				"",
+				plantAfter("index.ts", INDEX_SOURCE, [
+					"function cleanStaleTsBuildInfo(",
+				]),
+			);
+			expect(result.advisories).toEqual([
+				"TLA+ note: index.ts could not be placed: oxc-parser did not load (Cannot find module 'oxc-parser'), so every family on its row counts as changed.",
+			]);
+			expect(familiesOf(result.errors[0] ?? "")).toEqual(
+				[...INDEX_ROW.families].sort(),
+			);
+		} finally {
+			loader._resolveFilename = original;
+			loader._cache[resolve] = cached;
+			vi.resetModules();
+		}
+	});
+
+	// Recurrence (#3878 B9): the scaffold places no change, yet it credited a
+	// model move in any row family, while the lint gates the family the change
+	// fires (an idle-reset edit with a cascade-delivery .cfg moved).
+	it("never reads an unplaced anchored row as satisfied", () => {
+		const verdicts = classifyTlaCoverage({
+			map,
+			changedFiles: [
+				"clients/runtime-turn.ts",
+				"formal/cascade-delivery/AsBuilt.cfg",
+			],
+		});
+		expect(verdicts.map((verdict) => verdict.kind)).toEqual(["unplaced"]);
 	});
 
 	it("still parses and classifies every row of the pre-#3878 map", () => {

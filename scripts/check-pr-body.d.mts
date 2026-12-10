@@ -205,6 +205,7 @@ export declare function parseRuntimeHunks(diff: string): Array<{
 	removed: string[];
 	removedLines: number[];
 	deletedFile: boolean;
+	modeChanged: boolean;
 }>;
 export declare function lintTlaCoverage(
 	body?: string,
