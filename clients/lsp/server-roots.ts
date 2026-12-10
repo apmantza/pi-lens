@@ -8,7 +8,11 @@ import { STAGE_TMP_PATTERN } from "../atomic-write-staging.js";
 import { bounded } from "../deadline-utils.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { ephemeralStagingRoot } from "../ephemeral-root.js";
-import { DOTNET_CSHARP_ROOT_MARKERS } from "../file-kinds.js";
+import {
+	DOTNET_CSHARP_ROOT_MARKERS,
+	DOTNET_FSHARP_ROOT_MARKERS,
+	LEAN_ROOT_MARKERS,
+} from "../file-kinds.js";
 import {
 	getProjectIgnoreGlobs,
 	isExcludedDirName,
@@ -311,6 +315,12 @@ export const PYTHON_CHECKER_PYPROJECT_TABLE = String.raw`tool\.(?:pyright|basedp
  * Python or .NET project, while a TypeScript, YAML or Markdown client in the
  * same directory still shares its ancestor's client (#4548, #5937). A server
  * is in scope when it handles one of the language's extensions.
+ *
+ * A server whose project must root it (`requiresProjectRoot`) has every root
+ * marker of its own here or in the generic list, or a nested project of that
+ * language shares its ancestor's client (the Ruby `Gemfile`, F# and Lean
+ * rows, #5964). `tests/clients/lsp/root-coalescing.test.ts` derives that
+ * population from the server table.
  */
 const LANGUAGE_BOUNDARY_MARKERS: ReadonlyArray<
 	readonly [language: string, markers: readonly string[]]
@@ -325,6 +335,9 @@ const LANGUAGE_BOUNDARY_MARKERS: ReadonlyArray<
 		],
 	],
 	["csharp", DOTNET_CSHARP_ROOT_MARKERS],
+	["fsharp", DOTNET_FSHARP_ROOT_MARKERS],
+	["lean", LEAN_ROOT_MARKERS],
+	["ruby", ["Gemfile"]],
 ];
 
 // This is process-global state, so each candidate pair is logged once per
