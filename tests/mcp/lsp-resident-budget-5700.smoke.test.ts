@@ -1,4 +1,5 @@
 // flake-shape: real-process-spawn — the claim is what the real MCP host's language server receives (didOpen/didClose, shutdown); only the real child and its trace can show it
+// flake-shape: raw-timer-wait — the second call must start inside the last seconds of a real idle window that runs on a timer inside the MCP child; only a real wait of that length reaches the boundary, and no fake clock reaches a child process's timers
 // flake-shape: ungoverned-wait-for — the idle release lands on the server's own timer in the MCP child, so the read waits on the shutdown line with a real-clock deadline (shape 86), never a turn count
 /**
  * #5700 through the real MCP host.
@@ -24,9 +25,12 @@
  * idle window are the registry's two env knobs, lowered for the test.
  */
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { boundUnixSocketPath, ipcPathForCwd } from "../../clients/mcp/ipc.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
+import { ambientSocketNameIsShared } from "../support/socket-identity.js";
 import { McpHarness } from "./harness.js";
 
 const IDLE_MS = 1_500;
@@ -40,7 +44,7 @@ const untilShutdown = (wire: () => string[], timeoutMs: number) =>
 	});
 
 /** The fake server behind a node entry point that traces what it receives. */
-function fakeServerShim(dir: string) {
+function fakeServerShim(dir: string, serverEnv: readonly string[] = []) {
 	const trace = path.join(dir, "server.trace");
 	const shim = path.join(dir, "server.mjs");
 	fs.writeFileSync(
@@ -48,6 +52,7 @@ function fakeServerShim(dir: string) {
 		[
 			'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
 			'process.env.FAKE_LSP_PUSH_DIAGNOSTIC = "1";',
+			...serverEnv,
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(trace)};`,
 			`await import(${JSON.stringify(new URL("../fixtures/fake-lsp-server.mjs", import.meta.url).href)});`,
 			"",
@@ -96,9 +101,12 @@ function luaWorkspace(prefix: string) {
  *  two knobs below leave, on the subagent (shortened) path. */
 const IDLE_WINDOW_MS = 61_000;
 
-function residentRustWorkspace(prefix: string) {
+function residentRustWorkspace(
+	prefix: string,
+	serverEnv: readonly string[] = [],
+) {
 	const env = setupTestEnvironment(prefix);
-	const { shim, wire } = fakeServerShim(env.tmpDir);
+	const { shim, wire } = fakeServerShim(env.tmpDir, serverEnv);
 	const binDir = path.join(env.tmpDir, "shim-bin");
 	fs.mkdirSync(binDir);
 	const bin = path.join(binDir, "rust-analyzer");
@@ -160,34 +168,67 @@ describe("LSP resident budget through the MCP host (#5700)", () => {
 	}, 60_000);
 });
 
+/** The MCP child over a resident-rust workspace, on the shortened (subagent)
+ *  idle window. */
+function residentChild(
+	workspace: ReturnType<typeof residentRustWorkspace>,
+	extraEnv: Record<string, string> = {},
+) {
+	return new McpHarness({
+		cwd: workspace.env.tmpDir,
+		env: {
+			PATH: [workspace.binDir, process.env.PATH ?? ""].join(path.delimiter),
+			PI_SUBAGENT_CHILD: "1",
+			PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS: "1000",
+			PI_LENS_LSP_BUDGET_IDLE_TIMEOUT_MS: "1000",
+			...extraEnv,
+		},
+	});
+}
+
+const diagnoseParams = (file: string, waitMs: number) => ({
+	name: "pilens_diagnostics",
+	arguments: {
+		source: "lsp",
+		scope: "paths",
+		paths: [file],
+		serverScope: "primary",
+		waitMs,
+		severity: "all",
+	},
+});
+
+/** One `analyze` request over the workspace socket, the way the PostToolUse
+ *  hook bin sends it; resolves with the reply line. */
+function askWarmAnalyze(
+	endpoint: string,
+	file: string,
+	cwd: string,
+): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const socket = net.createConnection(boundUnixSocketPath(endpoint));
+		socket.setEncoding("utf8");
+		let reply = "";
+		socket.on("connect", () =>
+			socket.write(JSON.stringify({ file, cwd }) + "\n"),
+		);
+		socket.on("data", (chunk: string) => {
+			reply += chunk;
+		});
+		socket.on("end", () => resolve(reply));
+		socket.on("error", reject);
+	});
+}
+
 describe.skipIf(process.platform === "win32")(
 	"resident indexer release through the MCP host (#5700)",
 	() => {
 		it("releases a resident server after the session idles, with no turn end ever sent", async () => {
-			const { env, file, binDir, wire } = residentRustWorkspace(
-				"pi-lens-mcp-5700-idle-",
-			);
-			const child = new McpHarness({
-				cwd: env.tmpDir,
-				env: {
-					PATH: [binDir, process.env.PATH ?? ""].join(path.delimiter),
-					PI_SUBAGENT_CHILD: "1",
-					PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS: "1000",
-					PI_LENS_LSP_BUDGET_IDLE_TIMEOUT_MS: "1000",
-				},
-			});
+			const workspace = residentRustWorkspace("pi-lens-mcp-5700-idle-");
+			const { env, file, wire } = workspace;
+			const child = residentChild(workspace);
 			const diagnose = (id: number) =>
-				child.request(id, "tools/call", {
-					name: "pilens_diagnostics",
-					arguments: {
-						source: "lsp",
-						scope: "paths",
-						paths: [file],
-						serverScope: "primary",
-						waitMs: 3000,
-						severity: "all",
-					},
-				});
+				child.request(id, "tools/call", diagnoseParams(file, 3000));
 			try {
 				await diagnose(5701);
 				// The resident server is up and nothing has released it.
@@ -202,6 +243,80 @@ describe.skipIf(process.platform === "win32")(
 				// The next call finds a cold service and spawns the server again.
 				await diagnose(5702);
 				expect(wire().filter((m) => m === "initialize")).toHaveLength(2);
+			} finally {
+				child.dispose();
+				env.cleanup();
+			}
+		}, 150_000);
+
+		// Recurrence (review r1 F6): the window was armed only when a call settled,
+		// so a call that started inside its last seconds had the service reset under
+		// it and returned `inconclusive` where the same call alone returns the
+		// finding. The first call arms the window at once (a text file reaches no
+		// server); the second starts 9 s before the window ends and holds 12 s.
+		it("does not reset the service under a call that starts inside the idle window", async () => {
+			const workspace = residentRustWorkspace("pi-lens-mcp-5700-mid-", [
+				'process.env.FAKE_LSP_PUSH_DIAGNOSTIC = "0";',
+				'process.env.FAKE_LSP_PUBLISH_SEQUENCE = "dirty";',
+				'process.env.FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS = "12000";',
+			]);
+			const { env, file } = workspace;
+			const notes = path.join(env.tmpDir, "notes.txt");
+			fs.writeFileSync(notes, "no language server reads this\n");
+			const child = residentChild(workspace);
+			try {
+				await child.request(5711, "tools/call", diagnoseParams(notes, 3000));
+				await new Promise((resolve) =>
+					setTimeout(resolve, IDLE_WINDOW_MS - 9_000),
+				);
+				const reply = await child.request(
+					5712,
+					"tools/call",
+					diagnoseParams(file, 30_000),
+					60_000,
+				);
+				const text = JSON.stringify(reply);
+				// Pre-fix: the reset landed 9 s into the call and it returned
+				// "inconclusive: no language server answer arrived".
+				expect(text).toContain("fake-indexing");
+				expect(text).toContain("findings=1");
+				expect(text).toContain("inconclusive=0");
+			} finally {
+				child.dispose();
+				env.cleanup();
+			}
+		}, 150_000);
+	},
+);
+
+// Recurrence (review r1 F1): the PostToolUse hook's warm `analyze` route
+// spawns the same resident server, and only `tools/call` and the turn-end route
+// armed the window. A host that edits through the hook and never sends a tool
+// call or a turn end kept the server for the life of the process.
+describe.skipIf(process.platform === "win32" || ambientSocketNameIsShared())(
+	"resident indexer release through the warm analyze route (#5700)",
+	() => {
+		it("releases a server the hook's analyze request spawned, with no tool call or turn end", async () => {
+			const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-");
+			const { env, file, wire } = workspace;
+			const child = residentChild(workspace, {
+				// The staleness gate answers an error when the build trails its source,
+				// which would mask the route.
+				PI_LENS_WARM_STALENESS_CHECK: "0",
+			});
+			try {
+				await child.waitForStderr("warm side-channel listening at", 20_000);
+				const reply = await askWarmAnalyze(
+					ipcPathForCwd(env.tmpDir),
+					file,
+					env.tmpDir,
+				);
+				expect(reply).toContain('"result"');
+				expect(wire().filter((m) => m === "initialize")).toHaveLength(1);
+				expect(wire()).not.toContain("shutdown");
+
+				// Pre-fix: no shutdown, ever.
+				await untilShutdown(wire, IDLE_WINDOW_MS + 20_000);
 			} finally {
 				child.dispose();
 				env.cleanup();

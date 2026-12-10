@@ -785,6 +785,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the read-only host bound is a live wall deadline racing a held handler; the inner pipeline-bound unit witness uses fake timers, so it adds no real wait",
 	},
+	// #5700 r2 (review r1 F6): the second call must start 9 s before the MCP
+	// child's idle window ends, so the test waits the window's first 52 s.
+	"raw-timer-wait:mcp/lsp-resident-budget-5700.smoke.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#5700: the call must start inside the last seconds of an idle window that runs on a timer inside the MCP child; a fake clock in this process cannot advance that child's timers, so the test waits the window's first 52 s on the real clock",
+	},
 	// #5150 R2: the parity smoke waits for the real MCP child's background
 	// review-graph build before it can compare the two surfaces' text; the wait
 	// is a poll of that live child's own build, not a fixed sleep.

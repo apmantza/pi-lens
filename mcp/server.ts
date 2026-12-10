@@ -497,10 +497,13 @@ function startIpcServer(): void {
 							}
 							const req = parsed as WarmAnalyzeRequest;
 							console.error(`[pi-lens-mcp] warm analyze: ${req.file}`);
+							// #5700: the hook route spawns the same resident server, so it
+							// restarts the same idle window as a tool call, at start and end.
+							armMcpLspIdleReset();
 							const result = await analyzeFile(req.file, req.cwd, {
 								registerTurnState: true,
 								updateGraph: true,
-							});
+							}).finally(armMcpLspIdleReset);
 							socket.end(`${JSON.stringify({ result })}\n`);
 						} catch (err) {
 							socket.end(`${JSON.stringify({ error: String(err) })}\n`);
@@ -1991,6 +1994,9 @@ async function handleRequest(request: JsonRpcRequest): Promise<void> {
 			// inside maybeAutoSessionStart), so this does NOT re-run session_start
 			// on every tool call, only until the connection's first success.
 			maybeAutoSessionStart();
+			// #5700: restart the idle window as the call starts too, so a call that
+			// begins inside its last seconds is not reset under itself.
+			armMcpLspIdleReset();
 			try {
 				let result = await callTool(name, args);
 				// #535: pilens_analyze already self-routes (fresh-fork) when stale —
@@ -2032,7 +2038,8 @@ async function handleRequest(request: JsonRpcRequest): Promise<void> {
 				);
 			} finally {
 				// #5700: a call that threw, and one that never meets a turn end, still
-				// restart the session idle window (the sole release of a resident server).
+				// restart the session idle window when it settles (the sole release of
+				// a resident server).
 				armMcpLspIdleReset();
 			}
 			return;

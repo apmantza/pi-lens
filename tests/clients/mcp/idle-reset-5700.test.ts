@@ -44,6 +44,11 @@ describe("MCP session idle reset (#5700)", () => {
 
 	afterEach(() => {
 		cancelLSPIdleReset();
+		// Review r1 F5: the next case's install resets the service through THIS
+		// lifecycle first, so the throwing implementation the last case set must not
+		// outlive it (`--sequence.shuffle --sequence.seed=202` failed with
+		// "teardown refused" in whichever case ran after it).
+		released.mockReset();
 		vi.useRealTimers();
 	});
 

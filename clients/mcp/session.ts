@@ -237,16 +237,19 @@ export function _resetMcpSessionContext(): void {
 const noop = (): void => {};
 
 /**
- * #5700: restart the session idle window after a tool call, so a client that
- * never sends `pilens_turn_end` still releases the language-server fleet,
- * including the five `resident` indexers (the per-client timer skips them).
- * It reuses the pi host's one idle-reset timer: an arm replaces the pending
- * one, so a call re-arms rather than stacking. A tool call that threw arms it
- * too (the caller calls this from a `finally`). The reset is not guarded by a
- * session generation or a primary-session check: the MCP host has one session
- * and one service, and a service reset while idle only costs a cold respawn.
- * A reset that throws leaves one `lsp-idle-reset-failed` row; the next call
- * arms the timer again.
+ * #5700: restart the session idle window around a unit of LSP work, so a
+ * client that never sends `pilens_turn_end` still releases the language-server
+ * fleet, including the five `resident` indexers (the per-client timer skips
+ * them). The caller arms it when the work starts (a call that begins in the
+ * last seconds of the window is not reset under itself) and again when it
+ * settles, from a `finally`, so a call that threw arms it too. The entries are
+ * `tools/call` and the warm `analyze` route in `mcp/server.ts`; the turn-end
+ * route arms inside `handleTurnEnd`. It reuses the pi host's one idle-reset
+ * timer: an arm replaces the pending one, so calls re-arm rather than stack.
+ * The reset is not guarded by a session generation or a primary-session
+ * check: the MCP host has one session and one service, and a service reset
+ * while idle only costs a cold respawn. A reset that throws leaves one
+ * `lsp-idle-reset-failed` row; the next call arms the timer again.
  */
 export function armMcpLspIdleReset(): void {
 	scheduleLSPIdleReset(resetLSPService, getEffectiveLspIdleResetMs(), {
@@ -254,7 +257,7 @@ export function armMcpLspIdleReset(): void {
 			recordDegradationOnce({
 				kind: "lsp-idle-reset-failed",
 				subject: "mcp-host",
-				reason: `the idle reset threw; the servers stay up until the next tool call re-arms it: ${err instanceof Error ? err.message : String(err)}`,
+				reason: `the idle reset threw; the servers stay up until the next call re-arms it: ${err instanceof Error ? err.message : String(err)}`,
 			}),
 	});
 }
