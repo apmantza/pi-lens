@@ -312,6 +312,10 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 
 		expect(warm.failedServerIds).toEqual([]);
 		expect(warm.performedWarmup).toBe(true);
+		// #6055: the warm-up starts this client and collects nothing, so the
+		// gate certifies it on attempt 1. Refusing it as a cold client would
+		// pass only on the retry, after a failed attempt and a second wait.
+		expect(latencyRows("lsp_sweep_warmup_failed")).toEqual([]);
 		const second = await service.ensureWarmForSweep(filePath, {
 			timeoutMs: 1000,
 		});
