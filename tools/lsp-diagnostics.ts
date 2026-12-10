@@ -881,7 +881,8 @@ function serverNotReadyText(notReady: ServerNotReady): string {
  *     primary-scope touch (it runs the primary's own confirmation, TypeScript's
  *     sync request included), a touch whose primary is not TypeScript, or the
  *     warm incumbent's answer (its `with-auxiliary` touch confirms TypeScript
- *     on a publication, or on the judged silence the per-edit path accepts).
+ *     on a publication, on the judged silence the per-edit path accepts, or
+ *     on a lapsed wait its gate does not retire, which #6026 owns).
  *   - `aggregate`: a recognized kind from a local all-scope TypeScript touch.
  *     The aggregate gate can settle on silence plus a liveness ping, so the
  *     primary's own answer is a row it published, a capability tier that is
@@ -1077,9 +1078,11 @@ async function collectDiagnosticsForFile(
 					// fall through to a local classification that found no snapshot
 					// and read clean whatever the incumbent sent; an answer with no
 					// recognized kind now reads unconfirmed. The incumbent touches
-					// `with-auxiliary`, whose gate confirms TypeScript on a
-					// publication or on the cascade class's judged silence
-					// (clients/lsp/index.ts), never on the all-scope liveness gate.
+					// `with-auxiliary`, never the all-scope liveness gate; it
+					// confirms TypeScript on a publication, on the cascade class's
+					// judged silence, or on a lapsed wait its gate does not retire
+					// (#6026 owns that last path), so a confirmed kind is the
+					// incumbent's word, not proof of a publication.
 					answer: touchCompletedConfirmationPolicy(attached.response)
 						? "trusted"
 						: "none",
@@ -2426,7 +2429,9 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 			tooLarge += 1;
 			continue;
 		}
-		if (result.diagnostics.length > 0) continue;
+		// #5258: an unanswered read is counted even when auxiliaries gave it
+		// findings, so the directory scan says the primary did not answer.
+		if (result.diagnostics.length > 0 && !result.unanswered) continue;
 		// #5258: an unanswered file with a more specific outcome (no language
 		// server handles it, or its server is unavailable) is not counted as an
 		// unconfirmed check; `classifyBatchFileOutcome` owns that split.
@@ -2548,7 +2553,11 @@ function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 		result.tooLargeReason ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
-		result.inconclusiveReason ??
+		// #5258: only an inconclusive file carries the no-answer wording; an
+		// unsupported or unavailable one keeps its specific reason below.
+		(result.outcome === "inconclusive"
+			? result.inconclusiveReason
+			: undefined) ??
 		result.error ??
 		result.unavailable
 	);

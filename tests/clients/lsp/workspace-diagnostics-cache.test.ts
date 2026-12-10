@@ -120,7 +120,8 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 			"lsp-workspace-diagnostics.json",
 		);
 		fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-		// Literal v4 record shape from master: no content stamp was required.
+		// Literal record shape from master (unchanged since v4): no content
+		// stamp was required.
 		fs.writeFileSync(
 			cachePath,
 			JSON.stringify({
@@ -279,6 +280,47 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 		expect(group?.count).toBe(1);
 		expect(group?.latestReasons[0]?.reason).toContain("v3");
 		expect(group?.latestReasons[0]?.reason).toContain("1 entries");
+	});
+
+	// Recurrence: PR #6027 review F5. A v4 writer recorded a clean entry for a
+	// read no server answered (the getDiagnostics fallback); the shape is
+	// current, so only the version guard keeps it from replaying clean.
+	it("rejects a v4 cache, whose clean entries may rest on an unanswered read (#5258)", () => {
+		const filePath = path.join(tmp, "a.ts");
+		fs.writeFileSync(filePath, "const a = 1;\n");
+		const stat = fs.statSync(filePath);
+		const key = cacheKeyFor(filePath);
+		const cachePath = path.join(
+			getProjectDataDir(tmp),
+			"cache",
+			"lsp-workspace-diagnostics.json",
+		);
+		fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+		fs.writeFileSync(
+			cachePath,
+			JSON.stringify({
+				version: 4,
+				entries: {
+					[key]: {
+						diagnostics: [],
+						count: 0,
+						mtimeMs: stat.mtimeMs,
+						scannedAt: Date.now(),
+						scopeKey: "all|",
+						depIndexAtScan: false,
+						sizeBytes: stat.size,
+					},
+				},
+			}),
+		);
+		expect(loadWorkspaceDiagnosticsCache(tmp)).toBeUndefined();
+		expect(
+			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, "all|"),
+		).toBeUndefined();
+		const group = getDegradationSummary().find(
+			(entry) => entry.kind === "lsp-workspace-cache-migration",
+		);
+		expect(group?.latestReasons[0]?.reason).toContain("v4");
 	});
 });
 

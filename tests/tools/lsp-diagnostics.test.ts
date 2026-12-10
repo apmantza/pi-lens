@@ -1079,6 +1079,9 @@ describe("lsp_diagnostics tool", () => {
 
 		it("batch: mixed found/clean/unconfirmed never collapses to a bare '0 diagnostics'", async () => {
 			mocked.cascadeTier = "tier3-silent";
+			// Every touch answers: the unconfirmed files are the silent tier's, not
+			// unanswered reads (an unanswered read with findings is counted too).
+			answerTouches();
 			const tool = createLspDiagnosticsTool();
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-diag-batch-mixed-"),
@@ -3165,39 +3168,44 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 
 	// The fallback's rows are the last known answer, not a view of these
 	// bytes: they neither reach the footer nor retire a recorded blocker.
-	it.each([{}, { paths: true }])(
-		"an unanswered read with findings writes no footer row and retires nothing",
-		async (mode) => {
-			const onConfirmedNoBlockers = vi.fn();
-			// A warning: a non-blocking view is what would retire a blocker.
-			(mocked.service as any).getDiagnostics = vi
-				.fn()
-				.mockResolvedValue([{ ...auxRow, message: "stale warning" }]);
-			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
-			const file = path.join(tmpDir, "stale.ts");
-			fs.writeFileSync(file, "export const value = 1;\n");
-			try {
-				const result = (await createLspDiagnosticsTool(
-					() => 1,
-					onConfirmedNoBlockers,
-				).execute(
-					"diag-5258-rows",
-					{
-						severity: "all",
-						...("paths" in mode ? { paths: [file] } : { path: file }),
-					},
-					new AbortController().signal,
-					null,
-					{ cwd: tmpDir },
-				)) as any;
-				expect(String(result.content[0]?.text)).toContain("stale warning");
-				expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
-				expect(onConfirmedNoBlockers).not.toHaveBeenCalled();
-			} finally {
-				removeTempDirSync(tmpDir);
-			}
-		},
-	);
+	async function staleFallbackRows(mode: "path" | "paths") {
+		const onConfirmedNoBlockers = vi.fn();
+		// A warning: a non-blocking view is what would retire a blocker.
+		(mocked.service as any).getDiagnostics = vi
+			.fn()
+			.mockResolvedValue([{ ...auxRow, message: "stale warning" }]);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		const file = path.join(tmpDir, "stale.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			const result = (await createLspDiagnosticsTool(
+				() => 1,
+				onConfirmedNoBlockers,
+			).execute(
+				"diag-5258-rows",
+				{
+					severity: "all",
+					...(mode === "paths" ? { paths: [file] } : { path: file }),
+				},
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			expect(String(result.content[0]?.text)).toContain("stale warning");
+			expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+			expect(onConfirmedNoBlockers).not.toHaveBeenCalled();
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	}
+
+	it("an unanswered single-file read with findings writes no footer row and retires nothing", async () => {
+		await staleFallbackRows("path");
+	});
+
+	it("an unanswered batch read with findings writes no footer row and retires nothing", async () => {
+		await staleFallbackRows("paths");
+	});
 
 	// The unanswered rule must not turn a file no server handles into an
 	// unconfirmed check: its outcome stays unsupported, and the unconfirmed
@@ -3212,6 +3220,65 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 			inconclusive: 0,
 		});
 		expect(result.text).not.toContain("unconfirmed");
+	});
+
+	// Recurrence (PR #6027 review G1): `tallyConfirmation` skipped every result
+	// with findings before its unanswered branch, so a directory scan of a file
+	// that only an auxiliary answered printed its rows and never said the
+	// primary did not answer.
+	it("a directory scan of an unanswered read with only an auxiliary finding says the primary did not answer", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		fs.writeFileSync(path.join(tmpDir, "probe.ts"), "export const v = 1;\n");
+		// No confirmation kind: nothing answered for this content.
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow] });
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-5258-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("aux finding");
+			expect(text).toContain("1 unconfirmed");
+			expect(text).toContain(
+				"no language server answer for this file's current content arrived",
+			);
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Recurrence (PR #6027 review F3): an unsupported or unavailable file's
+	// reason degraded to the generic "no answer arrived" wording, hiding the
+	// specific cause the base reported.
+	it("an unsupported file keeps no generic no-answer reason", async () => {
+		const result = await check(
+			{ paths: true, severity: "all" },
+			"notes.unserved",
+		);
+		const [outcome] = result.details?.outcomes ?? [];
+		expect(outcome?.outcome).toBe("unsupported");
+		expect(String(outcome?.reason ?? "")).not.toContain(
+			"no language server answer",
+		);
+	});
+
+	it("an unavailable file keeps its health reason, not the generic no-answer reason", async () => {
+		(mocked.service as any).getDiagnosticsHealth = vi.fn().mockReturnValue({
+			health: "no_clients",
+			serverCountAttempted: 0,
+			serverCountReady: 0,
+		});
+		const result = await check({ paths: true, severity: "all" });
+		const [outcome] = result.details?.outcomes ?? [];
+		expect(outcome?.outcome).toBe("unavailable");
+		expect(outcome?.reason).toContain("LSP unavailable");
+		expect(String(outcome?.reason)).not.toContain("no language server answer");
 	});
 
 	// Gates fail closed: `touchCompletedConfirmationPolicy` admits the two
@@ -3243,6 +3310,21 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		(mocked.service as any).getCapabilitySnapshots = vi
 			.fn()
 			.mockResolvedValue([]);
+		syncAnswers(undefined);
+		answerTouches();
+		const result = await check({ severity: "all" });
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.details?.unconfirmed).toBe(true);
+	});
+
+	// Recurrence (PR #6027 review F4): the shared classifier reads a primary
+	// with no snapshot of its own as `waits`, which proves clean. A live
+	// auxiliary snapshot must not stand for the primary's.
+	it("an aggregate TypeScript answer with only an auxiliary snapshot is unconfirmed", async () => {
+		(mocked.service as any).getCapabilitySnapshots = vi
+			.fn()
+			.mockResolvedValue([{ serverId: "ast-grep" }]);
+		mocked.cascadeTier = "waits";
 		syncAnswers(undefined);
 		answerTouches();
 		const result = await check({ severity: "all" });
