@@ -1276,6 +1276,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #5410: walks clients/, tools/ and mcp/ for client-owned binary lookups.
 			"tests/config/client-ladder-census.test.ts",
 			"tests/scripts/dist-freshness.test.ts",
+			// #277: reads the clients/lsp/servers/ definition modules.
+			"tests/scripts/lsp-idle-eviction-promote.test.ts",
 			"tests/config/turn-state-partition-owner-sweep.test.ts",
 			"tests/config/project-trust-seam-ratchet.test.ts",
 			"tests/config/pr-smoke-paths.test.ts",

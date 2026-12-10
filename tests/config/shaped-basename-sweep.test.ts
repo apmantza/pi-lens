@@ -69,8 +69,10 @@ const ADMITTED_SHAPE_PICKS: Readonly<Record<string, string>> = {
 	"clients/lsp/implicit-scope.ts": "path.posix.dirname of two slug paths",
 	"clients/lsp/launch.ts":
 		"normalizes a PATH entry by platform; its basename calls name a shim file for a message",
-	"clients/lsp/server.ts":
-		"picks a shape for the root-ceiling containment test; its basename calls are host-default on a resolved host path",
+	"clients/lsp/server-launch.ts":
+		"picks the host platform's executable spelling for a host-native bin dir; its basename calls are host-default on a resolved host path (moved from clients/lsp/server.ts, #277)",
+	"clients/lsp/server-roots.ts":
+		"picks a shape for the root-ceiling containment test (moved from clients/lsp/server.ts, #277)",
 	"clients/mcp/ipc.ts": "a socket endpoint name, always POSIX text",
 	"clients/runtime-tool-result.ts":
 		"the executable word of a shell command, read by either separator and stripped of .cmd/.exe: a Windows launcher spelled in bash",

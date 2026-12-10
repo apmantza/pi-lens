@@ -333,7 +333,7 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["LSPService:66ddea34"],
 			reason: LSP_RESYNC_TARGETS,
 		}, // :3707
-		"clients/lsp/server.ts#path-resolve-keyed": {
+		"clients/lsp/server-roots.ts#path-resolve-keyed": {
 			sites: [
 				"posixFilesystemIsCaseInsensitive:b6ba9f07",
 				"posixFilesystemIsCaseInsensitive:f3043b86",
@@ -341,16 +341,16 @@ const PATH_IDENTITY: Kernel = {
 				"isSameOrWithin:f180b3a7",
 			],
 			reason: LSP_SERVER_PROBE_MEMO,
-		}, // :319, :339, :374, :377
-		"clients/lsp/server.ts#raw-realpath": {
+		}, // :343, :363, :398, :401 (#277: from clients/lsp/server.ts)
+		"clients/lsp/servers/typescript.ts#raw-realpath": {
 			sites: [
-				"38d7d283",
+				"f4d8f0f8",
 				"absoluteCommandPath:0e57c34b",
 				"findTsserverPath:f1a49cd2",
 				"findTsserverPath:003b7fd4",
 			],
 			reason: LSP_BINARY_PROVENANCE,
-		}, // :11, :2211, :2229, :2237
+		}, // :55, :222, :240, :248 (#277: from clients/lsp/server.ts)
 		"clients/lsp/session-roots.ts#path-resolve-keyed": {
 			sites: ["shouldInitializeSessionRoot:af644c7f"],
 			reason: SPELLING_MEMO,

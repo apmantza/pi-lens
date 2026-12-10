@@ -66,7 +66,7 @@ formatter enters pi's queue after its command resolution), #3599 and #3728
 - **A retire without a session bump** (`IdleRetire`, #3576): `session_shutdown`
   and the idle reset call `resetLSPService` but not `resetForSession`
   (`Retire`). Both bump the LSP service generation (`lsp-launch-availability`,
-  `clients/lsp/server.ts`), as `NewSession` does.
+  `clients/lsp/server-launch.ts`), as `NewSession` does.
 - **Another pi-lens process** can format F. Its formatter runs outside this
   process's queue (`ExtWrites`).
 
