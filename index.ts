@@ -1501,6 +1501,38 @@ function activateExtension(hostPi: ExtensionAPI) {
 		globalConfig?.widget?.position ?? "belowEditor";
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
 
+	/** True when a mouse event is the widget's collapse toggle: an unmodified
+	 * left `click` on row 0, or on row 1 while collapsed. A one-line frame has no
+	 * body to hide, so it takes no toggle at all (#6049 review). */
+	function isWidgetCollapseClick(
+		event: LensWidgetMouseEvent,
+		collapsed: boolean,
+		contentLines: number,
+	): boolean {
+		if (contentLines <= 1) return false;
+		if (event.type !== "click" || event.button !== "left") return false;
+		if (event.shift || event.alt || event.ctrl) return false;
+		return event.y === 0 || (collapsed && event.y === 1);
+	}
+
+	/** Flip the widget's collapsed state for one event. Kept beside the mount
+	 * rather than inside it so its branches do not raise that function's
+	 * complexity (#6049 review). */
+	function toggleWidgetCollapsed(
+		event: LensWidgetMouseEvent,
+		tui: LensWidgetTui,
+		contentLines: number,
+	): { handled: true } | undefined {
+		if (!isWidgetCollapseClick(event, lensWidgetCollapsed, contentLines)) {
+			return undefined;
+		}
+		lensWidgetCollapsed = !lensWidgetCollapsed;
+		// The collapsed↔expanded step changes the widget's height, so the host
+		// needs a forced repaint, not a plain invalidation.
+		tui.requestRender(true);
+		return { handled: true as const };
+	}
+
 	/**
 	 * #1334 S2: the widget is a terminal-only custom component. The host's own
 	 * types say so — *"Use `"tui"` to guard terminal-only UI such as custom
@@ -1534,28 +1566,22 @@ function activateExtension(hostPi: ExtensionAPI) {
 			(tui: LensWidgetTui, theme: LensWidgetTheme) => {
 				// #3959: read once per mount, like the other session-scoped flags.
 				const compactWidget = getLensFlag("lens-compact-widget") === true;
+				// The CONTENT lines this component drew last, separator excluded. A
+				// click on a one-line widget (an LSP-only session's header) has no body
+				// to hide, and flipping the state unseen would make the next blocker
+				// frame open collapsed (#6049 review).
+				let renderedLines = 0;
 				renderInvalidator = () => tui.requestRender();
 				setRenderCallback(() => {
 					scheduleStaleReconcile();
 					hostPorts.render.invalidate();
 				});
 				// `ui.compactWidget` already draws the header alone, so there is no
-				// body left to collapse there. Every other click keeps its transcript
-				// meaning: only an unmodified left click on the header row counts.
+				// body left to collapse there.
 				const handleMouse = compactWidget
 					? undefined
-					: (event: LensWidgetMouseEvent) => {
-							if (event.type !== "click" || event.button !== "left") {
-								return undefined;
-							}
-							if (event.shift || event.alt || event.ctrl) return undefined;
-							if (event.y !== 0) return undefined;
-							lensWidgetCollapsed = !lensWidgetCollapsed;
-							// The collapsed↔expanded step changes the widget's height, so
-							// the host needs a forced repaint, not a plain invalidation.
-							tui.requestRender(true);
-							return { handled: true as const };
-						};
+					: (event: LensWidgetMouseEvent) =>
+							toggleWidgetCollapsed(event, tui, renderedLines);
 				return {
 					render: (width: number) => {
 						scheduleStaleReconcile();
@@ -1564,6 +1590,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 							hideWhenClean: widgetHideWhenClean,
 							collapsed: lensWidgetCollapsed,
 						});
+						renderedLines = lines.length;
 						// Above the editor, a trailing blank line separates the
 						// widget from the next widget stacked beneath it.
 						return widgetPlacement === "aboveEditor" && lines.length > 0
@@ -1574,7 +1601,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 						renderInvalidator = undefined;
 						setRenderCallback(() => {});
 					},
-					handleMouse,
+					// exactOptionalPropertyTypes: only present when it exists, so the
+					// strict-optional ratchet sees no new `undefined` assignment.
+					...(handleMouse ? { handleMouse } : {}),
 				};
 			},
 			{ placement: widgetPlacement },

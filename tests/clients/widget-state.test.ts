@@ -3383,6 +3383,36 @@ describe("renderWidget collapsed body", () => {
 	it("draws nothing for an empty store", () => {
 		expect(renderWidget(120, theme, { collapsed: true })).toEqual([]);
 	});
+
+	// #6049 review 1: the #2275 delivery cap charges rows the human actually saw,
+	// so a collapsed frame must not mark a drift row as delivered.
+	it("does not charge a hidden dependency-drift row to the delivery cap", () => {
+		const filePath = `${process.cwd()}/collapsed-drift.ts`;
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "drift-demoted row",
+					line: 12,
+					tool: "lsp",
+				},
+			],
+			1,
+		);
+		markWidgetFileBlockersStale(filePath, "dependency-drift");
+		drainRenderedDependencyDriftFilePaths();
+
+		expect(visibleFrame(renderWidget(120, theme))).toContain(
+			"drift-demoted row",
+		);
+		expect(drainRenderedDependencyDriftFilePaths()).toHaveLength(1);
+
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+		expect(visibleFrame(collapsed)).not.toContain("drift-demoted row");
+		expect(drainRenderedDependencyDriftFilePaths()).toEqual([]);
+	});
 });
 
 // Recurrence prevented: #5258. The footer's `✓ clean` gated only on a stored

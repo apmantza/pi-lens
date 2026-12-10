@@ -9,6 +9,7 @@ import { useGlobalConfig } from "./support/global-config.js";
 import {
 	clearWidgetState,
 	recordDiagnostics,
+	recordLsp,
 	recordRunner,
 	setSessionLanguages,
 	WIDGET_CLEAR_HIDE_DELAY_MS,
@@ -481,6 +482,40 @@ describe("widget header click collapses the body", () => {
 		const reExpanded = component.render(120);
 		expect(reExpanded).toHaveLength(expanded.length);
 		expect(reExpanded.join("\n")).toContain("collapse-widget.ts");
+	});
+
+	it("expands again when the hint row is clicked", async () => {
+		const forcedRepaints: boolean[] = [];
+		const component = await mountWidget(forcedRepaints);
+		seedBodyFixture();
+		const expanded = component.render(120);
+		component.handleMouse?.(leftClick());
+		const collapsed = component.render(120);
+		expect(collapsed.join("\n")).toContain("click to expand");
+
+		// The hint says "click to expand", so the row it draws is a target too.
+		expect(component.handleMouse?.(leftClick({ y: 1 }))).toEqual({
+			handled: true,
+		});
+		expect(component.render(120)).toHaveLength(expanded.length);
+	});
+
+	it("ignores the click while the widget draws one line", async () => {
+		const forcedRepaints: boolean[] = [];
+		const component = await mountWidget(forcedRepaints);
+		// An LSP-only session at wide width is the header alone: there is no body
+		// to hide, and flipping the state unseen would make the NEXT frame (a
+		// blocker arriving later) open collapsed.
+		recordLsp("typescript", "/repo", "spawn_start");
+		expect(component.render(120)).toHaveLength(1);
+
+		expect(component.handleMouse?.(leftClick())).toBeUndefined();
+		expect(forcedRepaints).toEqual([]);
+
+		seedBodyFixture();
+		const next = component.render(120);
+		expect(next.length).toBeGreaterThan(1);
+		expect(next.join("\n")).toContain("collapse-widget.ts");
 	});
 
 	it("leaves every other click alone", async () => {

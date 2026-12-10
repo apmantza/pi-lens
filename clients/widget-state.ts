@@ -2780,7 +2780,9 @@ export function renderWidget(
 		// than five demoted rows delivers the visible ones and counts the batch,
 		// which is the conservative direction — it retires no LATER than the rows
 		// the agent actually read.
-		if (blockers.some(isDependencyDriftDemoted)) {
+		// #6049 review: a collapsed frame draws none of these rows, so marking them
+		// delivered would spend the #2275 per-turn cap on a row nobody saw.
+		if (!opts?.collapsed && blockers.some(isDependencyDriftDemoted)) {
 			renderedDependencyDriftFiles.add(rec.filePath);
 		}
 		for (const d of blockers) {
