@@ -66,6 +66,7 @@
  * those modules: this one is the classifier, not the observer.
  */
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	type HashlineAnchorFailure,
 	resolveHashlineAnchor,
@@ -722,6 +723,122 @@ const hashlineEditProAdapter: ShapeAdapter = (input, ctx) => {
 };
 
 // ---------------------------------------------------------------------------
+// Adapter: pi-better-edit resolved ranges (#5920)
+// ---------------------------------------------------------------------------
+
+/**
+ * The widest span one resolved range may name. The read guard walks a range
+ * line by line (`currentLinesMatchReadSnapshot`, `validateRangeSnapshot`), so
+ * its cost is the span. `range` is input from another extension: an unbounded
+ * `to` would turn one edit item into a loop over that many lines. A wider
+ * span is refused as a signal and the call is judged as it was before this
+ * adapter existed.
+ */
+const RESOLVED_RANGE_MAX_SPAN_LINES = 10_000;
+
+/** Why a present, non-null `range` was refused as a signal. */
+type ResolvedRangeRefusal =
+	| "not-an-object"
+	| "unexpected-keys"
+	| "bad-bounds"
+	| "span-too-wide";
+
+/**
+ * One `range` as pi-better-edit's `prepareArguments` writes it:
+ * `{ from, to }`, 1-based inclusive, in the lines of the read snapshot the
+ * item's anchors came from. The gate admits that one form and refuses every
+ * other: a missing or extra key, a non-integer, a value below 1, `from > to`,
+ * a native-reader `{ start, end }`, an array, a string.
+ */
+function readResolvedRange(
+	value: unknown,
+): { range: [number, number] } | { refusal: ResolvedRangeRefusal } {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		return { refusal: "not-an-object" };
+	const keys = Object.keys(value);
+	if (keys.length !== 2 || !keys.includes("from") || !keys.includes("to"))
+		return { refusal: "unexpected-keys" };
+	const { from, to } = value as { from: unknown; to: unknown };
+	const pair: unknown = [from, to];
+	if (!isValidRange(pair)) return { refusal: "bad-bounds" };
+	if (pair[1] - pair[0] + 1 > RESOLVED_RANGE_MAX_SPAN_LINES)
+		return { refusal: "span-too-wide" };
+	return { range: pair };
+}
+
+/** An `edits[]` item in pi-better-edit's wire: both anchors are strings. */
+function isAnchoredEditItem(value: unknown): value is Record<string, unknown> {
+	const item = asRecord(value);
+	return (
+		typeof item.anchor_from === "string" && typeof item.anchor_to === "string"
+	);
+}
+
+/**
+ * `pi-better-edit` addresses edits by anchor, never by line:
+ * `{ file, edits: [{ anchor_from, anchor_to, text | text_ref, range? }] }`.
+ * Anchors are opaque to pi-lens, so the read guard used to see no line
+ * information and could clear a stale disk binding only by a whole-file
+ * re-read (#5920). The extension resolves each item to its served line range
+ * in `prepareArguments` (synchronous, before pi validates the call and emits
+ * the `tool_call` this classifies) and writes it on the item as `range`. This
+ * adapter turns those into `editRanges`, and the guard then asks, per range,
+ * whether a newer read delivered those exact lines with hashes that still
+ * match disk.
+ *
+ * It claims the call only when every item carries a valid range (I2): the
+ * ranges are a signal that narrows what the guard checks, so a partial one
+ * would let the items that carried it speak for the items that did not. Every
+ * other outcome returns `undefined` and the call is classified and judged as
+ * before: an input that is not this shape, a `null` or absent `range` (the
+ * contract's "no signal": a mixed-snapshot batch, `dry_run`), and a malformed
+ * one, which also leaves one record per reason per session.
+ *
+ * The `tool_result` side (`recognizeOnly`) never reads it: the ranges are a
+ * read-guard signal, in the read snapshot's lines, not post-edit lines for
+ * turn-state attribution.
+ */
+const piBetterEditAdapter: ShapeAdapter = (input, ctx) => {
+	if (ctx.recognizeOnly) return undefined;
+	const edits = input.edits;
+	if (!Array.isArray(edits) || edits.length === 0) return undefined;
+	if (!edits.every(isAnchoredEditItem)) return undefined;
+	const ranges: [number, number][] = [];
+	let refused: { reason: ResolvedRangeRefusal; item: number } | undefined;
+	let unsignalled = false;
+	for (const [index, entry] of edits.entries()) {
+		const value = (entry as Record<string, unknown>).range;
+		if (value === undefined || value === null) {
+			unsignalled = true;
+			continue;
+		}
+		const read = readResolvedRange(value);
+		if ("refusal" in read) refused ??= { reason: read.refusal, item: index };
+		else ranges.push(read.range);
+	}
+	if (refused !== undefined) {
+		// Silent without a path, like every adapter: the path-less asks
+		// (`getToolCallRawFilePath` and friends) must not count as the event.
+		if (ctx.filePath)
+			recordDegradationOnce({
+				kind: "read-guard-edit-range-malformed",
+				subject: refused.reason,
+				reason: `edits[].range refused (); the call is judged as if it named no range`,
+			});
+		return undefined;
+	}
+	if (unsignalled) return undefined;
+	const result = combineRanges(ranges);
+	logTouchedLines({
+		adapterSource: "pi_better_edit_ranges",
+		result,
+		operationCount: edits.length,
+		ctx,
+	});
+	return result;
+};
+
+// ---------------------------------------------------------------------------
 // Carrying a tool_call resolution to its tool_result
 // ---------------------------------------------------------------------------
 
@@ -799,6 +916,7 @@ export const RESOLVED_RANGE_CARRY_LIMIT_FOR_TESTS = RESOLVED_RANGE_CARRY_LIMIT;
 export const MUTATION_SHAPE_ADAPTERS: readonly MutationShapeAdapter[] = [
 	{ name: "hashline-readmap", kind: "edit", resolve: hashlineReadmapAdapter },
 	{ name: "hashline-edit-pro", kind: "edit", resolve: hashlineEditProAdapter },
+	{ name: "pi-better-edit", kind: "edit", resolve: piBetterEditAdapter },
 ];
 
 function readToolName(event: unknown): string | undefined {

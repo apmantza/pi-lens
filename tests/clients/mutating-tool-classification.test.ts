@@ -509,6 +509,7 @@ describe("#2423 — classification contract", () => {
 		expect(MUTATION_SHAPE_ADAPTERS.map((a) => a.name)).toEqual([
 			"hashline-readmap",
 			"hashline-edit-pro",
+			"pi-better-edit",
 		]);
 	});
 

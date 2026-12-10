@@ -1976,6 +1976,14 @@ export type DegradationKind =
 	 */
 	| "read-guard-binding-capture-failed"
 	/**
+	 * `read-guard-edit-range-malformed`: #5920: a pi-better-edit `edits[].range` was present, not
+	 * null, and not exactly `{ from, to }` over 1 <= from <= to within the span cap, so the
+	 * resolved-range adapter refused it and the call was judged as if it named no range. Subject
+	 * is the refusal reason (`not-an-object`, `unexpected-keys`, `bad-bounds`, `span-too-wide`);
+	 * once per reason per session.
+	 */
+	| "read-guard-edit-range-malformed"
+	/**
 	 * `read-guard-edits-cap-trim`: `read-guard.ts`'s per-file edits-cap splice (`READ_GUARD_MAX_EDITS_PER_FILE`)
 	 * trimmed a file's edit history (#1918). The in-repo doc comment on that
 	 * cap argues the trim is inert in practice, but this kind gives it a
