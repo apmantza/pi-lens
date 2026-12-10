@@ -58,6 +58,11 @@ import {
 	it,
 	vi,
 } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { adoptProcessTree } from "../support/kill-guard.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 let previousHome: string | undefined;
@@ -70,6 +75,13 @@ const h = vi.hoisted(() => ({
 	afterFirstIdentityQuery: undefined as undefined | (() => Promise<void>),
 	/** The next identity query times out (one shot). */
 	failNextIdentityQuery: false,
+	/** The next process-group member listing times out (one shot, #5985). */
+	failNextGroupListing: false,
+	/** The next owner-tag read times out (one shot, #5985 F3). */
+	failNextTagRead: false,
+	/** A group SIGKILL to this negative pid is refused once with EPERM, as for
+	 *  a member another user owns (#5985). */
+	refuseGroupKill: 0,
 	/** Runs once, after the first owner-tag read returns. */
 	afterFirstTagRead: undefined as undefined | (() => Promise<void>),
 	latency: [] as Array<{ phase?: string; metadata?: Record<string, unknown> }>,
@@ -119,6 +131,14 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 					status: "timeout" as const,
 					serverSideFiltered: true,
 				};
+			if (request.fields.includes("pgid") && h.failNextGroupListing) {
+				h.failNextGroupListing = false;
+				return {
+					rows: [],
+					status: "timeout" as const,
+					serverSideFiltered: false,
+				};
+			}
 			const result = await real.queryProcessTable(request, options);
 			const identity = request.filter?.column === "ProcessId";
 			const rows = identity
@@ -141,6 +161,12 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 			pids: readonly number[],
 			options: Parameters<typeof real.readOwnerTags>[1],
 		) => {
+			// The macOS `ps -E` read timing out, the one way a tag read itself
+			// fails (#5985 F3).
+			if (h.failNextTagRead) {
+				h.failNextTagRead = false;
+				return { tags: new Map(), status: "timeout" as const };
+			}
 			const result = await real.readOwnerTags(pids, options);
 			const hook = h.afterFirstTagRead;
 			h.afterFirstTagRead = undefined;
@@ -167,6 +193,10 @@ function recordSignals(): void {
 	process.kill = ((pid: number, signal?: string | number) => {
 		if (signal !== 0 && signal !== "0")
 			signals.push(`${String(signal ?? "SIGTERM")}->${pid}`);
+		if (pid !== 0 && pid === h.refuseGroupKill && signal === "SIGKILL") {
+			h.refuseGroupKill = 0;
+			throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+		}
 		return inner(pid, signal as never);
 	}) as typeof process.kill;
 }
@@ -1177,5 +1207,279 @@ describe.skipIf(process.platform !== "linux")(
 			// pid 1 never reaps an adopted orphan, so a killed server is a zombie.
 			expect(result.dead).toMatch(/^(Z|gone)$/);
 		}, 60_000);
+	},
+);
+
+/** Members of the groups below, ended by the describe's `afterEach`. */
+const groupMembers: number[] = [];
+
+/**
+ * #5985 L4: a recorded child's process group whose leader is gone. `sh`
+ * leads its own group (`detached`), starts one member that ignores SIGTERM
+ * and has its stdio closed, prints the member's pid, and exits once this test
+ * has adopted the pair for the kill guard (the group id outlives the leader,
+ * which the guard can no longer prove from /proc). `owner` is the tag the
+ * pair inherits, or none. An `announces` member keeps the leader's stdout
+ * and prints one line once it is set up; the pair is returned after it.
+ */
+async function spawnLeaderlessGroup(
+	owner?: string,
+	memberCommand = "sleep 60",
+	announces = false,
+): Promise<{ leader: number; member: number }> {
+	const env = { ...process.env };
+	delete env.PI_LENS_OWNER;
+	if (owner !== undefined) env.PI_LENS_OWNER = owner;
+	const memberOut = announces ? "2>/dev/null" : ">/dev/null 2>&1";
+	const sh = track(
+		spawn(
+			"/bin/sh",
+			[
+				"-c",
+				`(trap '' TERM; exec ${memberCommand}) </dev/null ${memberOut} & echo $!; read _`,
+			],
+			{ stdio: ["pipe", "pipe", "ignore"], detached: true, env },
+		),
+	);
+	const leader = sh.pid as number;
+	let text = "";
+	for await (const chunk of sh.stdout as AsyncIterable<Buffer>) {
+		text += String(chunk);
+		if (text.split("\n").length > (announces ? 2 : 1)) break;
+	}
+	const member = Number(text.split("\n")[0]?.trim());
+	h.mine.add(member);
+	groupMembers.push(member);
+	adoptProcessTree(leader, [leader, member]);
+	const leaderExited = once(sh, "exit");
+	sh.stdin?.end("\n");
+	await leaderExited;
+	return { leader, member };
+}
+
+/** Running: not gone and not a zombie. */
+function isRunning(pid: number): boolean {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+	} catch {
+		return false;
+	}
+}
+
+describe.skipIf(process.platform !== "linux")(
+	"#5985 L4: a dead host's group whose leader is gone is judged whole",
+	() => {
+		afterEach(() => {
+			h.failNextGroupListing = false;
+			h.failNextTagRead = false;
+			h.refuseGroupKill = 0;
+			// The cases that must not signal leave their member running, and its
+			// leader is gone, so `children` cannot reach it.
+			for (const pid of groupMembers.splice(0))
+				spawnSync("/bin/sh", ["-c", `kill -9 ${pid} 2>/dev/null; true`]);
+		});
+
+		// Recurrence: the sweep judged the row by `isPidAlive(leader)`, found it
+		// dead, and pruned the row, so the member outlived every later sweep.
+		it("[PosixDescendantGroupReap] reaps the group through a member's owner tag and prunes the entry", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signals).toContain(`SIGKILL->-${leader}`);
+			// The sweep confirmed the group gone (`kill(-pgid, 0)` is ESRCH):
+			// no member runs, at most a zombie waits for its reaper.
+			expect(isRunning(member)).toBe(false);
+			expect(registryEntries()).toEqual([]);
+			expect(sweepRecord()).toMatchObject({ killed: 1 });
+		});
+
+		it("never signals a group whose members carry another owner's tag", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(deadPid(), OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signalledPids().has(leader)).toBe(false);
+			expect(isRunning(member)).toBe(true);
+			expect(registryEntries()).toEqual([]);
+		});
+
+		it("never signals an untagged group on a recorded number", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup();
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signalledPids().has(leader)).toBe(false);
+			expect(isRunning(member)).toBe(true);
+		});
+
+		it("keeps the dead entry when the member listing fails, records it, and reaps on the next sweep", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+			resetDegradationLedger();
+
+			h.failNextGroupListing = true;
+			await sweepOrphans();
+			expect(signals).toEqual([]);
+			expect(registryEntries().map((e) => e.pid)).toEqual([host]);
+			expect(
+				getDegradationSummary().filter(
+					(row) => row.kind === "orphan-backstop-scan-failed",
+				),
+			).toMatchObject([{ latestReasons: [{ subject: "group-members" }] }]);
+
+			await sweepOrphans();
+			expect(signals).toContain(`SIGKILL->-${leader}`);
+			// The sweep confirmed the group gone (`kill(-pgid, 0)` is ESRCH):
+			// no member runs, at most a zombie waits for its reaper.
+			expect(isRunning(member)).toBe(false);
+			expect(registryEntries()).toEqual([]);
+		});
+
+		// Recurrence: the sweep pruned a dead entry whose kill it could not
+		// confirm, so the one record of a still-running group was gone.
+		it("keeps the dead entry when the group kill is not confirmed, and reaps on the next sweep", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			h.refuseGroupKill = -leader;
+			await sweepOrphans();
+			expect(isRunning(member)).toBe(true);
+			expect(registryEntries().map((e) => e.pid)).toEqual([host]);
+
+			await sweepOrphans();
+			expect(isRunning(member)).toBe(false);
+			expect(registryEntries()).toEqual([]);
+		});
+
+		// Recurrence (#5985 F3): a tag read that failed read as "no member is
+		// the dead host's", so the entry went and the group outlived it.
+		it("keeps the dead entry when the owner-tag read fails, records it, and reaps on the next sweep", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+			resetDegradationLedger();
+
+			h.failNextTagRead = true;
+			await sweepOrphans();
+			expect(signals).toEqual([]);
+			expect(registryEntries().map((e) => e.pid)).toEqual([host]);
+			expect(
+				getDegradationSummary().filter(
+					(row) => row.kind === "orphan-backstop-scan-failed",
+				),
+			).toMatchObject([{ latestReasons: [{ subject: "group-owner-tags" }] }]);
+
+			await sweepOrphans();
+			expect(signals).toContain(`SIGKILL->-${leader}`);
+			expect(isRunning(member)).toBe(false);
+		});
+
+		// Recurrence (#5985 F3): a group tagged with the dead host's pid under
+		// another incarnation's start is not that host's; matching the pid
+		// alone would kill it.
+		it("never signals a group tagged with the dead host's pid under another start", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, `2${OTHER_START}`),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signalledPids().has(leader)).toBe(false);
+			expect(isRunning(member)).toBe(true);
+		});
+
+		// Recurrence (#5985 B2): on Linux a member whose environment could not
+		// be read was left out of the tags and the read still answered "ok", so
+		// the group read as foreign and the entry went with no kill.
+		// Root reads any process's environ, so only a non-root run can build an
+		// unreadable member.
+		it.skipIf(
+			process.getuid?.() === 0 ||
+				spawnSync("python3", ["-c", "1"]).status !== 0,
+		)(
+			"keeps the dead entry when a member's tag cannot be read, and never signals the group",
+			async () => {
+				const host = deadPid();
+				// A non-dumpable process: its /proc environ is the kernel's, not
+				// ours. It prints once prctl has returned.
+				const { leader, member } = await spawnLeaderlessGroup(
+					tag(host, OTHER_START),
+					`python3 -c "import ctypes,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print('ready', flush=True); time.sleep(60)"`,
+					true,
+				);
+				writeRegistry([
+					entry(host, [{ pid: leader, processStart: OTHER_START }], {
+						processStart: OTHER_START,
+					}),
+				]);
+				resetDegradationLedger();
+
+				await sweepOrphans();
+
+				expect({
+					signalled: signalledPids().has(leader),
+					memberRuns: isRunning(member),
+					entries: registryEntries().map((e) => e.pid),
+					records: getDegradationSummary()
+						.filter((row) => row.kind === "orphan-backstop-scan-failed")
+						.map((row) => row.latestReasons[0]?.subject),
+				}).toEqual({
+					signalled: false,
+					memberRuns: true,
+					entries: [host],
+					records: ["group-owner-tags"],
+				});
+			},
+		);
 	},
 );

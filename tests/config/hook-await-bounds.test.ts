@@ -2741,7 +2741,11 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// synchronous /proc read on Linux; none can take the hook's signal until
 	// #2523 AC4 threads it. Review round 1 (F2) adds one more in the reaper:
 	// the re-check also re-reads the owner tag, the same bounded query.
-	"clients/instance-reaper.ts": 32,
+	// #5985 adds four: the sweep's group search lists a dead entry's group
+	// members and reads their owner tags (each the same bounded process-table
+	// query), then kills the group and polls its end (KILL_VERIFY_ATTEMPTS
+	// bounded sleeps).
+	"clients/instance-reaper.ts": 36,
 	// 28 → 33 (#3498): the removal deregisterInstance queues when its sync
 	// wait cannot take the lock adds four (this process's start, the lock, the
 	// read, the write), and writeRegistryWithRetry's read and write now sit on

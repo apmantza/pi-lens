@@ -532,7 +532,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// not a local `value.error` test.
 		"clients/runtime-turn.ts": 9,
 		// 52 -> 53 (#4530): a lookup refusal builds its SpawnResult's `error`.
-		"clients/safe-spawn.ts": 53,
+		"clients/safe-spawn.ts": 51,
 		// 2 -> 6: the report-scan seam (`runReportScan`) carries the `result.error` reads
 		// gitleaks (3) and trivy (3) each had, plus the failure record; net 8 -> 6.
 		// 6 -> 2 (#5411): the seam itself moved to `clients/report-scan.ts`, so what
@@ -752,7 +752,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `filter` use left to pin.
 		"clients/installer/index.ts": 4,
 		"clients/installer/managed-tool-refresh.ts": 2,
-		"clients/instance-reaper.ts": 3,
+		// 3 → 5 (#5985): two `.filter(` calls, the group's members by pgid
+		// and the dead entries whose group kill is unconfirmed; neither is a
+		// delivery filter.
+		"clients/instance-reaper.ts": 5,
 		// 11 → 10 (#3587): deregisterInstanceRootNow's whole-entry removal now
 		// shares withoutOwnEntry's own `.filter(` instead of inlining a second
 		// one; the net `.filter(` count in the file drops by one.
@@ -2139,7 +2142,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// discriminant: host fields, not a pi-lens status vocabulary. 14 -> 13
 		// (#5701): replacing the buffered fetch removes that fetch `res.status`.
 		"clients/installer/managed-tool-refresh.ts": 13,
-		"clients/instance-reaper.ts": 15,
+		// 15 -> 20 (#5985): the group search reads the process-table query's
+		// and the owner-tag read's own `status` field, as the backstop does.
+		// 20 -> 21 (#5985 B2): a failed owner-tag read keeps the dead entry.
+		"clients/instance-reaper.ts": 21,
 		"clients/knip-client.ts": 4,
 		"clients/latency-logger.ts": 1,
 		"clients/lens-config.ts": 2,
@@ -2180,7 +2186,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/opengrep-client.ts": 6,
 		"clients/package-manager.ts": 2,
 		"clients/pipeline.ts": 3,
-		"clients/process-snapshot.ts": 14,
+		// 14 -> 16 (#5985 B2): the Linux owner-tag read answers its own
+		// `status` (ok, gone, unreadable) per member.
+		"clients/process-snapshot.ts": 16,
 		"clients/project-diagnostics/runner-adapters/runner-findings.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 1,
 		"clients/project-lens-config.ts": 4,

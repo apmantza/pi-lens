@@ -136,10 +136,31 @@ function staleLaunch(
 	proc?: LSPProcess,
 ): boolean {
 	if (generation.isCurrent()) return false;
-	try {
-		proc?.process?.kill();
-	} catch {
-		// Best-effort cleanup for a process returned after service retirement.
+	// #5985 L1: a process returned after the service retired goes down the
+	// shutdown ladder, which ends its whole process group and escalates to
+	// SIGKILL; one SIGTERM to the leader left a hardy server running. Loaded
+	// on use: client.js reaches server.js, whose server rows import this
+	// module, so a static import would close a load-order cycle.
+	if (proc?.process) {
+		const { process: child, pid } = proc;
+		void import("./client.js")
+			.then(({ killProcessTree }) =>
+				killProcessTree(child, pid, { fast: true }),
+			)
+			.catch((cause: unknown) => {
+				// #5985 F4: no ladder ran. End the leader through its own handle;
+				// its group stays held, so host exit still ends the rest.
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					// none: the record below is the answer.
+				}
+				recordDegradationOnce({
+					kind: "lsp-stale-launch-kill-failed",
+					subject,
+					reason: `shutdown ladder for a stale launch failed (${String(cause)}); leader sent SIGKILL, its group is left to host exit`,
+				});
+			});
 	}
 	generation.guardedWrite(subject, () => undefined);
 	return true;
