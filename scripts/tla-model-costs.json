@@ -1231,7 +1231,7 @@
 		"formal/instance-reaper/PosixDescendantConfirm.cfg": 4363,
 		"formal/instance-reaper/PosixDescendantCrash.cfg": 502,
 		"formal/instance-reaper/PosixDescendantGroupReap.cfg": 7501,
-		"formal/instance-reaper/PosixDescendantGroupReuse.cfg": 904560,
+		"formal/instance-reaper/PosixDescendantGroupReuse.cfg": 1940953,
 		"formal/instance-reaper/PosixDescendantGroupScanFail.cfg": 7981,
 		"formal/instance-reaper/PosixHeldGroupReuseNoProof.cfg": 84471,
 		"formal/instance-reaper/PosixDescendantHeld.cfg": 991,
