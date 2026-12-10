@@ -3340,7 +3340,17 @@ export class LSPService {
 				const client = this.state.clients.get(
 					`${server.id}:${normalizeMapKey(root)}`,
 				);
-				if (client?.isAlive()) return { client, info: server };
+				if (client?.isAlive()) {
+					const acquired = await this.clientRegistry.ensureClientForServer(
+						filePath,
+						server,
+						resolvedRoots,
+						undefined,
+						undefined,
+						rootMemo,
+					);
+					if (acquired) return acquired;
+				}
 			}
 			waitSkipReasons?.add("budget_skipped_known_slow");
 			logLatency({
@@ -3591,7 +3601,10 @@ export class LSPService {
 			if (!root) continue;
 			const key = `${server.id}:${normalizeMapKey(root)}`;
 			const existing = this.state.clients.get(key);
-			if (existing?.isAlive()) {
+			if (
+				existing?.isAlive() &&
+				this.clientRegistry.servesDocument(server, filePath, existing)
+			) {
 				return { client: existing, info: server };
 			}
 			missed.push(key);

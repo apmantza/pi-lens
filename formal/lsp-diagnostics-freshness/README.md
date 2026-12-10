@@ -553,3 +553,38 @@ These verdicts were not run through TLC on the authoring host (no JVM); the
 `TLA+ models` CI job checks them. A Python breadth-first mirror of the spec
 gave the same six verdicts. Reached states: 75 for the pass, and 12 to 54 at
 the first violation.
+
+## Declined primary (#5957)
+
+`DeclinedPrimary.tla` is a separate, tiny module: one `.vue` document, the
+TypeScript primary, and the Vue fallback. It owns the one transition the
+answers above never reach, a primary that declines the document. The
+primary's launch is known only once it initialized: `served` is a classic
+launch whose initialization names `@vue/typescript-plugin`; any other launch
+is `declined` (`servesDocument`, `clients/lsp/servers/typescript.ts`,
+enforced at every acquisition exit by `ClientRegistry.servesDocument`).
+
+- `OpenOnlyServed` (I1): `didOpen` reaches the primary only on a served
+  launch. The declined pair never sends the document, so the server-content
+  family's quiescence (server = disk) has no new pair to cover.
+- `DeclinedNeverAnswered` (#5014): a settled declined-primary verdict is
+  `primary-unavailable`; the fallback cannot substitute its answer
+  (`unansweredPrimaries`, `clients/lsp/index.ts`). The model admits `pending`
+  too: the code awaits the fallback's acquisition before it settles.
+- `FallbackOnlyDeclined`: Vue receives the document only as the fallback of
+  a declined primary.
+
+Its constant is `Mutant`, classified `notCodeChoice` in
+`formal/switch-pins.json`. Tests: `tests/clients/lsp/vue-primary-5957.test.ts`
+(T3, T4, T6, U1, A1).
+
+| Config | Expect | Distinct states |
+|---|---|---|
+| `DeclinedPrimary` | pass | 15 |
+| `MutDeclinedPrimaryOpen` | violated `OpenOnlyServed` (fail-open: the declined primary still gets `didOpen`) | 5 |
+| `MutDeclinedPrimaryFallbackClean` | violated `DeclinedNeverAnswered` (the fallback stands in) | 12 |
+| `MutDeclinedPrimaryFallbackAlways` | violated `FallbackOnlyDeclined` (Vue opens beside a serving primary) | 5 |
+
+TLC 1.7.4, `-workers 1`, 0.6 s each. Not modelled: freshness of an answer,
+the bytes a server holds, crash and respawn, and a disabled TypeScript
+(R1 in the #5957 PR body).
