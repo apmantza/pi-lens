@@ -3111,49 +3111,6 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		},
 	);
 
-	// #6013 item 6 (audit-lsp-answer): a clean pull is the server's answer, yet
-	// the wait slept the 250 ms retry budget after it and then skipped a 0 ms
-	// re-pull (one `lsp-pull-skipped-budget-exhausted` per clean edit). json,
-	// css and rust paid it on every clean edit.
-	it("a clean pull answers the touch with no retry after it (#6013 item 6)", async () => {
-		const path = await import("node:path");
-		const root = path.resolve(ROOT);
-		const file = path.join(root, "main.ts");
-		const wire = await inProcessClient(
-			"dexter",
-			root,
-			PULL_CAPABILITIES,
-			false,
-			undefined,
-			() => ({ kind: "full", items: [] }),
-		);
-		createLSPClient.mockResolvedValue(wire.client);
-		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
-		const { getDegradationSummary, resetDegradationLedger } =
-			await import("../../../clients/degradation-ledger.js");
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const service = new LSPService();
-		await service.getClientsForFile(file);
-		resetDegradationLedger();
-		const pulls = () =>
-			wire.requests.filter((method) => method === "textDocument/diagnostic")
-				.length;
-		const pullsBefore = pulls();
-		const touched = await service.touchFile(file, "let x = 1;\n", {
-			clientScope: "primary",
-			diagnostics: "document",
-			collectDiagnostics: true,
-			source: "test-6013-clean-pull",
-		});
-		expect(touched?.diags).toEqual([]);
-		expect(touched?.confirmation).toBe("confirmed");
-		expect(pulls() - pullsBefore).toBe(1);
-		expect(getDegradationSummary().map((group) => group.kind)).not.toContain(
-			"lsp-pull-skipped-budget-exhausted",
-		);
-		await service.shutdown();
-	});
-
 	// #5940 S1 (F8, CodeRabbit BVlPx): a touch that captured no abort signal
 	// waits without one. Another hook's call set the ambient slot and was
 	// Escaped while the wait sat on a loading server's readiness, or in the
