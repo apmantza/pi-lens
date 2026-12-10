@@ -8,10 +8,19 @@
  * primitive outside the owner unless its `<file>#<primitive>` row admits it:
  *
  * - a site in a file with no row is red;
- * - a row's count is a ceiling (one-sided, `auditSymbolCounts`): a fix that
- *   removes a site needs no edit here, and a rise is red;
+ * - a row pins each site's {@link stableOccurrenceKey} (the enclosing
+ *   declaration and a hash of the flagged line), as a multiset: the live keys
+ *   must be a sub-multiset of the pinned ones (one-sided, `auditSymbolCounts`
+ *   per key). A fix that removes a site needs no edit here; a new key, a swap
+ *   (one pinned site out, another in) and a key live more times than pinned
+ *   are red, so a row whose file fell to zero admits only its old lines. An
+ *   edit to a flagged line, or a rename of the declaration above it, re-keys
+ *   the site and asks for a re-pin, as the #4689 sweep's identity hash did;
  * - a row whose file left the scanned tree is red, so it cannot pre-admit a
  *   file that comes back;
+ * - each primitive's live population must clear {@link floorOf}, four fifths
+ *   of its pinned keys, so a matcher that went partly blind is red, and so are
+ *   fallen keys left unpruned past a fifth;
  * - every row needs a reason of at least {@link MIN_REASON_LENGTH} characters.
  *
  * The exception list only shrinks: a new row is a new bypass, and its PR body
@@ -27,7 +36,7 @@
 
 import { scanPathIdentitySites } from "./path-identity-scan.js";
 import { isUnadmittedShape, scanFileSource } from "./project-json-read-scan.js";
-import { auditSymbolCounts } from "./sweep-kit.js";
+import { auditSymbolCounts, stableOccurrenceKey } from "./sweep-kit.js";
 
 /** One site of a primitive, as a matcher reports it. */
 export interface KernelSite {
@@ -38,9 +47,20 @@ export interface KernelSite {
 	readonly form: string;
 }
 
+/** A site the census read, with its key inside its row. */
+export interface CensusSite extends KernelSite {
+	/** {@link stableOccurrenceKey} without its `<file>#` prefix. */
+	readonly key: string;
+}
+
 export interface KernelException {
-	/** The most sites of this primitive the file may hold (a ceiling). */
-	readonly count: number;
+	/**
+	 * Each admitted site's key (`<enclosing declaration>:<line hash>`, or the
+	 * hash alone at module scope), once per site: two identical lines in one
+	 * declaration share a key and list it twice. Print the live keys with
+	 * `PI_LENS_PRINT_PINS=1`.
+	 */
+	readonly sites: readonly string[];
 	/** Why these sites are not owed to the owner. */
 	readonly reason: string;
 }
@@ -49,8 +69,8 @@ export interface Kernel {
 	readonly id: string;
 	/** Repo-relative posix path of the module that owns the kernel; never scanned. */
 	readonly owner: string;
-	/** Each primitive's id, with the floor its live population must clear. */
-	readonly primitives: Readonly<Record<string, number>>;
+	/** Each primitive's id. */
+	readonly primitives: readonly string[];
 	/** Every site of a primitive in one source text. Pure: no file access. */
 	readonly match: (source: string) => readonly KernelSite[];
 	/** `<file>#<primitive>` → the pinned exception, sorted by key. */
@@ -143,12 +163,12 @@ const PATH_IDENTITY: Kernel = {
 	// Live populations on the authoring head (2026-12-10): 17 raw-realpath,
 	// 95 path-resolve-keyed, 4 hand-rolled-upward-walk and 8 raw-file-uri
 	// sites, every one on a row.
-	primitives: {
-		"hand-rolled-upward-walk": 1,
-		"path-resolve-keyed": 5,
-		"raw-file-uri": 5,
-		"raw-realpath": 5,
-	},
+	primitives: [
+		"hand-rolled-upward-walk",
+		"path-resolve-keyed",
+		"raw-file-uri",
+		"raw-realpath",
+	],
 	match: (source) =>
 		scanPathIdentitySites(source).map((site) => ({
 			primitive: site.needle,
@@ -159,189 +179,309 @@ const PATH_IDENTITY: Kernel = {
 		"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity, walkUpDirs for an upward climb; pathToUri to build a file URI, uriToPath, uriToDiskPath or decodeFileUri to read one), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path, a module's own location). Refs #4689, #4966, #5970.",
 	exceptions: {
 		"clients/build-identity.ts#raw-file-uri": {
-			count: 1,
+			sites: ["statEntryMtime:544e105c"],
 			reason: MODULE_LOCATION,
 		}, // :80 (`entryImportMetaUrl`)
 		"clients/config-resolve.ts#hand-rolled-upward-walk": {
-			count: 1,
+			sites: ["ignoreBaseDir:966ec349"],
 			reason: ANCHOR_PREFIX_COUNTED_CLIMB,
 		}, // :293 (moved from rule-policy.ts, #5871)
 		"clients/dead-code-client.ts#path-resolve-keyed": {
-			count: 4,
+			sites: [
+				"PythonDeadCodeClient:971e1a36",
+				"PythonDeadCodeClient:fea3fb33",
+				"PythonDeadCodeClient:fea3fb33",
+				"PythonDeadCodeClient:c6c813a4",
+			],
 			reason: SPELLING_MEMO,
 		}, // :460, :471, :473
 		"clients/dependency-checker.ts#path-resolve-keyed": {
-			count: 9,
+			sites: [
+				"DependencyChecker:1901fba4",
+				"DependencyChecker:a37db0f4",
+				"DependencyChecker:e11eca45",
+				"DependencyChecker:bf90d488",
+				"DependencyChecker:00fc9128",
+				"DependencyChecker:9a155165",
+				"DependencyChecker:84804b98",
+				"DependencyChecker:07a516a3",
+				"DependencyChecker:975d87f7",
+			],
 			reason: DEPENDENCY_CHECKER_KEYS,
 		}, // :563, :622, :627, :644, :688, :1093, :1105, :1106, :1109
 		"clients/deps/ast-grep-napi.ts#raw-file-uri": {
-			count: 1,
+			sites: ["loadAstGrepNapi:4f92022c"],
 			reason: DYNAMIC_IMPORT_SPECIFIER,
 		}, // :23
 		"clients/deps/web-tree-sitter.ts#raw-file-uri": {
-			count: 1,
+			sites: ["loadWebTreeSitter:7d0413a7"],
 			reason: DYNAMIC_IMPORT_SPECIFIER,
 		}, // :25
 		"clients/dispatch/runners/helm-lint.ts#path-resolve-keyed": {
-			count: 4,
+			sites: [
+				"helmLintRunner:61ba40be",
+				"helmLintRunner:f422e6dc",
+				"helmLintRunner:440e218c",
+				"helmLintRunner:770c1b94",
+			],
 			reason: SPELLING_MEMO,
 		}, // :225, :228, :229, :231
 		"clients/dispatch/runners/helm-render.ts#path-resolve-keyed": {
-			count: 5,
+			sites: [
+				"runIacPass:8fd36f8c",
+				"helmRenderRunner:61ba40be",
+				"helmRenderRunner:f422e6dc",
+				"helmRenderRunner:440e218c",
+				"helmRenderRunner:770c1b94",
+			],
 			reason: HELM_RENDER_KEYS,
 		}, // :845, :1151, :1155, :1156, :1159
 		"clients/dispatch/runners/helm-render.ts#raw-realpath": {
-			count: 3,
+			sites: [
+				"resolveTemplateSource:bc943df6",
+				"resolveTemplateSource:ca8adba7",
+				"canonicalChartRoot:895033de",
+			],
 			reason: HELM_CONTAINMENT,
 		}, // :216, :217, :231
 		"clients/dispatch/runners/utils/runner-helpers.ts#path-resolve-keyed": {
-			count: 12,
+			sites: [
+				"createAvailabilityChecker:6f45396a",
+				"createAvailabilityChecker:4fc57373",
+				"createAvailabilityChecker:ac379c61",
+				"createAvailabilityChecker:ebea8983",
+				"createAvailabilityChecker:917aef0b",
+				"createAvailabilityChecker:aea1a785",
+				"createAvailabilityChecker:ac379c61",
+				"createAvailabilityChecker:e10a19e5",
+				"createCwdCachedProbe:ebea8983",
+				"createCwdCachedProbe:6859e999",
+				"createCwdCachedProbe:ac379c61",
+				"createCwdCachedProbe:3c2f7961",
+			],
 			reason: SPELLING_MEMO,
 		}, // :1402, :1409, :1502, :1527, :1545, :1753, :1755, :1758, :1943, :2017, :2019, :2022
 		"clients/dispatch/runners/utils/runner-helpers.ts#raw-realpath": {
-			count: 2,
+			sites: [
+				"resolveAdoptedRootCommand:3df8f725",
+				"resolveAdoptedRootCommand:e937eba2",
+			],
 			reason: BIN_CONTAINMENT,
 		}, // :514, :519
 		"clients/file-time.ts#path-resolve-keyed": {
-			count: 5,
+			sites: [
+				"FileTime:ac58cba7",
+				"FileTime:5ba3e085",
+				"FileTime:26801b45",
+				"FileTime:26801b45",
+				"FileTime:440663a4",
+			],
 			reason: FILE_TIME_ONE_FORM,
 		}, // :56, :66, :76, :110, :135 (9 -> 5, #5120: withLock's four lock-map keys went with it)
 		"clients/file-utils.ts#path-resolve-keyed": {
-			count: 2,
+			sites: [
+				"getProjectIgnoreGlobs:c14a6fab",
+				"getProjectIgnoreGlobs:2e4823d0",
+			],
 			reason: SPELLING_MEMO,
 		}, // :1524, :1535 (#4689 batch 7 moved them; count and identity unchanged)
 		"clients/install-diagnostics.ts#hand-rolled-upward-walk": {
-			count: 1,
+			sites: ["collectInstallDiagnostics:6f90ceed"],
 			reason: INSTALL_ANCHOR_WALK,
 		}, // :135
 		"clients/install-diagnostics.ts#raw-realpath": {
-			count: 1,
+			sites: ["collectInstallDiagnostics:a27aee4b"],
 			reason: INSTALL_SELF_CONTAINED,
 		}, // :157
 		"clients/installer/index.ts#path-resolve-keyed": {
-			count: 2,
+			sites: [
+				"getNpmGlobalBinCandidates:4e4da8ed",
+				"getNpmGlobalBinCandidates:72ae6f90",
+			],
 			reason: LOCAL_DEDUPE,
 		}, // :3622, :3623
 		"clients/knip-client.ts#path-resolve-keyed": {
-			count: 8,
+			sites: [
+				"KnipClient:894bd942",
+				"KnipClient:971e1a36",
+				"KnipClient:9fdd17f5",
+				"KnipClient:3f117265",
+				"KnipClient:00870078",
+				"KnipClient:fea3fb33",
+				"KnipClient:fea3fb33",
+				"KnipClient:c6c813a4",
+			],
 			reason: SPELLING_MEMO,
 		}, // :565, :591, :601, :602, :608, :621, :623
 		"clients/lsp/created-import-targets.ts#path-resolve-keyed": {
-			count: 1,
+			sites: ["goPackageFilesToAnnounce:0d7ac883"],
 			reason: LOCAL_DEDUPE,
 		}, // :254
 		"clients/lsp/edits.ts#hand-rolled-upward-walk": {
-			count: 1,
+			sites: ["planWorkspaceEdit:e897a1aa"],
 			reason: URI_KEY_INDEX_WALK,
 		},
 		"clients/lsp/edits.ts#raw-realpath": {
-			count: 3,
+			sites: [
+				"35f7afe3",
+				"captureRenameExpectedContent:f74ad27b",
+				"captureRenameExpectedContent:63a8311c",
+			],
 			reason: RENAME_EXPECTED_CONTENT,
 		}, // :6, :879, :891
 		"clients/lsp/index.ts#path-resolve-keyed": {
-			count: 1,
+			sites: ["LSPService:66ddea34"],
 			reason: LSP_RESYNC_TARGETS,
 		}, // :3707
 		"clients/lsp/server.ts#path-resolve-keyed": {
-			count: 4,
+			sites: [
+				"posixFilesystemIsCaseInsensitive:b6ba9f07",
+				"posixFilesystemIsCaseInsensitive:f3043b86",
+				"isSameOrWithin:477fef4e",
+				"isSameOrWithin:f180b3a7",
+			],
 			reason: LSP_SERVER_PROBE_MEMO,
 		}, // :319, :339, :374, :377
 		"clients/lsp/server.ts#raw-realpath": {
-			count: 4,
+			sites: [
+				"38d7d283",
+				"absoluteCommandPath:0e57c34b",
+				"findTsserverPath:f1a49cd2",
+				"findTsserverPath:003b7fd4",
+			],
 			reason: LSP_BINARY_PROVENANCE,
 		}, // :11, :2211, :2229, :2237
 		"clients/lsp/session-roots.ts#path-resolve-keyed": {
-			count: 1,
+			sites: ["shouldInitializeSessionRoot:af644c7f"],
 			reason: SPELLING_MEMO,
 		}, // :268 (5 -> 1, #5954: sessionRoots moved to normalizeMapKey; only readyRoots.has memo remains)
 		"clients/lsp/tsserver-sync.ts#raw-file-uri": {
-			count: 1,
+			sites: ["6813747a"],
 			reason: FILE_URI_CARRIER,
 		}, // :85 `TsserverFileRequestArgs`
 		"clients/lsp/workspace-diagnostics-cache.ts#path-resolve-keyed": {
-			count: 2,
+			sites: [
+				"createWorkspaceDiagnosticsCacheContext:5799bc37",
+				"createWorkspaceDiagnosticsCacheContext:d3f63168",
+			],
 			reason: LSP_REGISTERED_CACHE_ROOTS,
 		}, // :748, :749
 		"clients/mcp/analyze.ts#path-resolve-keyed": {
-			count: 4,
+			sites: [
+				"acquireWarmWordIndex:af7516a1",
+				"acquireWarmWordIndex:13b8f995",
+				"acquireWarmWordIndex:2aaf0654",
+				"adoptPublishedWarmWordIndex:08d1808b",
+			],
 			reason: SPELLING_MEMO,
 		}, // :174, :187, :201, :226
 		"clients/ndjson-logger.ts#path-resolve-keyed": {
-			count: 2,
+			sites: ["createNdjsonLogger:7bde783f", "createNdjsonLogger:e4866438"],
 			reason: LOCAL_DEDUPE,
 		}, // :945, :948
 		"clients/package-manager.ts#path-resolve-keyed": {
-			count: 2,
+			sites: [
+				"allAvailableGlobalBinDirs:160de7d8",
+				"allAvailableGlobalBinDirs:72ae6f90",
+			],
 			reason: LOCAL_DEDUPE,
 		}, // :435, :436
 		"clients/package-root.ts#raw-file-uri": {
-			count: 1,
+			sites: ["getPackageRoot:aaccb5c9"],
 			reason: MODULE_LOCATION,
 		}, // :29 (`importMetaUrl`)
 		"clients/pipeline.ts#path-resolve-keyed": {
-			count: 2,
+			sites: ["snapshotDirInto:9d0b3964", "runAutofix:7e0619f6"],
 			reason: PIPELINE_ONE_FORM,
 		}, // :215, :1054
 		"clients/project-lens-config.ts#path-resolve-keyed": {
-			count: 2,
+			sites: ["discoveryEntryFor:529933ac", "discoveryEntryFor:306730e2"],
 			reason: SPELLING_MEMO,
 		}, // :469, :472
 		"clients/project-snapshot.ts#raw-file-uri": {
-			count: 1,
+			sites: ["resolveSnapshotPersistWorkerPath:4de06f5d"],
 			reason: MODULE_LOCATION,
 		}, // :2005 (persist worker beside the module)
 		"clients/review-graph/builder.ts#raw-file-uri": {
-			count: 1,
+			sites: ["resolvePersistWorkerPath:4de06f5d"],
 			reason: MODULE_LOCATION,
 		}, // :2744 (persist worker beside the module)
 		"clients/review-graph/import-resolvers.ts#hand-rolled-upward-walk": {
-			count: 1,
+			sites: ["resolvePython:e21a9e15"],
 			reason: PYTHON_RELATIVE_LEVELS,
 		}, // :415
 		"clients/review-graph/import-resolvers.ts#path-resolve-keyed": {
-			count: 1,
+			sites: ["pythonRoots:d4b34bc8"],
 			reason: LOCAL_DEDUPE,
 		}, // :401
 		"clients/review-graph/tsconfig-paths.ts#path-resolve-keyed": {
-			count: 6,
+			sites: [
+				"configDependencyPaths:07fa2e22",
+				"configDependencyPaths:a63d08fb",
+				"readConfig:f228f881",
+				"readConfig:72ae6f90",
+				"collectReferencedProjects:37f72ad4",
+				"collectReferencedProjects:733dbf5d",
+			],
 			reason: LOCAL_DEDUPE,
 		}, // :93, :94, :134, :135, :243, :244
 		"clients/runtime-agent-end.ts#path-resolve-keyed": {
-			count: 2,
+			sites: ["handleAgentEnd:1ade65b2", "handleAgentEnd:bcfa813a"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :562, :812
 		"clients/runtime-coordinator.ts#path-resolve-keyed": {
-			count: 2,
+			sites: ["RuntimeCoordinator:c27a685a", "RuntimeCoordinator:c3438b3e"],
 			reason: LOCAL_DEDUPE,
 		}, // :997, :1002 (8 -> 2: the read-warm map and the crash counters moved to `PathKeyedMap`; `applyInlineBlockerPolicyVerdicts` builds its set and probes it from the same record's `filePath` in one call)
 		"clients/runtime-tool-result.ts#path-resolve-keyed": {
-			count: 2,
+			sites: [
+				"dispatchPipelineAnalysis:dbde9bdc",
+				"dispatchPipelineAnalysis:d76d0243",
+			],
 			reason: LOCAL_DEDUPE,
 		}, // :1652, :1654
 		"clients/runtime-turn.ts#path-resolve-keyed": {
-			count: 1,
+			sites: ["handleTurnEnd:0adf6aff"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :3811
 		"clients/skills-resolver.ts#raw-file-uri": {
-			count: 1,
+			sites: ["resolveSkillPaths:fa7b3f76"],
 			reason: MODULE_LOCATION,
 		}, // :102 (`importMetaUrl`)
 		"clients/test-runner-client.ts#path-resolve-keyed": {
-			count: 2,
+			sites: ["TestRunnerClient:b80606c1", "TestRunnerClient:142e9aef"],
 			reason: LOCAL_DEDUPE,
 		}, // :2144, :2145
 		"clients/test-runner-client.ts#raw-realpath": {
-			count: 4,
+			sites: [
+				"recordCheckoutIdentityGap:b6f59c09",
+				"foreignGitRoot:9aabf13a",
+				"foreignGitRoot:84da9c11",
+				"foreignGitRoot:3ba52dbd",
+			],
 			reason: FOREIGN_CHECKOUT_FAIL_CLOSED,
 		}, // :306, :327, :328, :343 (:327 and :328 are the calls; :306 and :343 are the gap record's `realpath` label)
 		"clients/workspace-topology.ts#path-resolve-keyed": {
-			count: 3,
+			sites: [
+				"getDirectoryMarkers:25f07579",
+				"getDirectoryMarkers:effcbd8d",
+				"getDirectoryMarkers:1296c921",
+			],
 			reason: SPELLING_MEMO,
 		}, // :219, :267, :272
-		"index.ts#path-resolve-keyed": { count: 1, reason: SPELLING_MEMO }, // :696
-		"mcp/server.ts#path-resolve-keyed": { count: 1, reason: SPELLING_MEMO }, // :243
+		"index.ts#path-resolve-keyed": {
+			sites: ["ensureLSPConfigInitialized:7f1edc74"],
+			reason: SPELLING_MEMO,
+		}, // :696
+		"mcp/server.ts#path-resolve-keyed": {
+			sites: ["ensureReady:a427573e"],
+			reason: SPELLING_MEMO,
+		}, // :243
 		"tools/lens-diagnostics.ts#path-resolve-keyed": {
-			count: 2,
+			sites: [
+				"appendProjectDiagnosticsDeltaLines:39ed1843",
+				"appendProjectDiagnosticsDeltaLines:79bc3595",
+			],
 			reason: LOCAL_DEDUPE,
 		}, // :895, :897 (a per-call bucket; `getDeltaFileGroup` keys the group by identity)
 	},
@@ -374,7 +514,7 @@ const PROJECT_JSON_READ: Kernel = {
 	id: "project-json-read",
 	owner: "clients/json-cache-read.ts",
 	// 56 sites in 38 files on the authoring head (2026-12-10).
-	primitives: { "json-parse-of-file-text": 5 },
+	primitives: ["json-parse-of-file-text"],
 	match: (source) => {
 		const scan = scanFileSource(source);
 		if (!isUnadmittedShape(scan)) return [];
@@ -388,164 +528,191 @@ const PROJECT_JSON_READ: Kernel = {
 		"Read a user-owned JSON file through clients/json-cache-read.ts (readProjectJson, readJsonCache), which strips a BOM and refuses UTF-16; pin a row only for a file pi-lens writes itself or for text that is not a file. Refs #5980.",
 	exceptions: {
 		"clients/ast-grep-client.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["AstGrepClient:d63156d7"],
 			reason: NOT_A_FILE + " (ast-grep outline stdout)",
 		},
 		"clients/bounded-pid-file-lock.ts#json-parse-of-file-text": {
-			count: 3,
+			sites: [
+				"releaseQuarantineLock:fb642f7b",
+				"reclaimQuarantineLock:fb642f7b",
+				"tryAcquireQuarantineLock:e3014465",
+			],
 			reason: OWN + " (the lock owner record)",
 		},
 		"clients/build-identity.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["readPackageVersion:0410b7c8"],
 			reason:
 				OWN + " (pi-lens's own shipped package.json, never the project's)",
 		},
 		"clients/call-graph.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["loadCallGraph:cc4b96c6"],
 			reason: OWN + " (the call-graph cache)",
 		},
 		"clients/codebase-model.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["loadCodebaseModel:cc4b96c6"],
 			reason: OWN + " (the codebase-model cache)",
 		},
 		"clients/dependency-checker.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseMadgeCycles:9f317b5b"],
 			reason: NOT_A_FILE + " (madge stdout)",
 		},
 		"clients/dispatch/runners/helm-render.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseRenderedTrivyOutput:1dde079a"],
 			reason: NOT_A_FILE + " (trivy stdout over a rendered chart)",
 		},
 		"clients/dispatch/runners/phpstan.ts#json-parse-of-file-text": {
-			count: 2,
+			sites: ["parsePhpstanJson:66ecf3fc", "anchorPhpstanConfig:029eb495"],
 			reason: NOT_A_FILE + " (phpstan analyse and dump-parameters stdout)",
 		},
 		"clients/dispatch/runners/psscriptanalyzer.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parsePSAnalyzerOutput:6c8a6016"],
 			reason: NOT_A_FILE + " (PSScriptAnalyzer stdout)",
 		},
 		"clients/dispatch/runners/trivy-config.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseTrivyConfigOutput:1dde079a"],
 			reason: NOT_A_FILE + " (trivy config stdout)",
 		},
 		"clients/durable-store.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseJsonObjectStore:26fd7127"],
 			reason:
 				OWN + " (the disposition and suppression stores, handed in as text)",
 		},
 		"clients/fix-worklog.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["readWorklog:3eb0f3c9"],
 			reason: OWN + " (the fix worklog, one JSON object per line)",
 		},
 		"clients/govulncheck-client.ts#json-parse-of-file-text": {
-			count: 2,
+			sites: ["splitJsonStream:6e84c195", "extractBalancedObjects:746b5fab"],
 			reason: NOT_A_FILE + " (govulncheck JSON stream on stdout)",
 		},
 		"clients/grammar-source.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["resolveGrammarManifest:3502b7de"],
 			reason: OWN + " (the grammar manifest shipped inside the package)",
 		},
 		"clients/install-diagnostics.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["collectInstallDiagnostics:f60fc01e"],
 			reason:
 				OWN + " (pi-lens's own shipped package.json, never the project's)",
 		},
 		"clients/installer/index.ts#json-parse-of-file-text": {
-			count: 7,
+			sites: [
+				"legacyInstallLockIsStale:fb642f7b",
+				"installLockOwner:fb642f7b",
+				"readProbeCache:86de79f1",
+				"deserializeProbeCache:26fd7127",
+				"verifyNpmPackageEntry:712638bc",
+				"installGitHubTool:40dcf246",
+				"refreshGitHubManagedTool:8ca04986",
+			],
 			reason:
 				"pi-lens writes it itself (install lock, probe cache, managed package.json) or not a file (GitHub release JSON)",
 		},
 		"clients/installer/managed-tool-refresh.ts#json-parse-of-file-text": {
-			count: 2,
+			sites: ["parseState:26fd7127", "readInstalledVersion:86de79f1"],
 			reason: OWN + " (the refresh state and the managed tool's package.json)",
 		},
 		"clients/instance-reaper.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["readBackstopStamp:86de79f1"],
 			reason: OWN + " (the orphan-backstop stamp)",
 		},
 		"clients/instance-registry.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseRegistryText:1b70f5f2"],
 			reason: OWN + " (the instance registry)",
 		},
 		"clients/knip-client.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["KnipClient:115bcd91"],
 			reason: NOT_A_FILE + " (knip stdout)",
 		},
 		"clients/mcp/ipc.ts#json-parse-of-file-text": {
-			count: 3,
+			sites: [
+				"requestOverWarmIpc:20aef469",
+				"readTurnEndStatus:356cf105",
+				"requestWarmAnalyze:20aef469",
+			],
 			reason:
 				"pi-lens writes it itself (the turn-end status file) or not a file (warm socket lines)",
 		},
 		"clients/mcp/review.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["analyzeFileFresh:c86b6aae"],
 			reason: NOT_A_FILE + " (the analyze CLI's stdout)",
 		},
 		"clients/metrics-history.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["loadHistory:af881e25"],
 			reason: OWN + " (the metrics history)",
 		},
 		"clients/mutation-attribution.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["readPersisted:16790564"],
 			reason: OWN + " (the mutation attribution file)",
 		},
 		"clients/performance-report.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["readPhaseLogTail:94a4d955"],
 			reason: OWN + " (one line of pi-lens's latency log)",
 		},
 		"clients/project-changes.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseChangeLine:5934d29d"],
 			reason: OWN + " (one line of the change log)",
 		},
 		"clients/project-snapshot.ts#json-parse-of-file-text": {
-			count: 3,
+			sites: [
+				"readSnapshotBody:3e1bb1b9",
+				"stripTopLevelJsonKeys:caf02f93",
+				"parseExportsAndRulesOnly:4aaa9921",
+			],
 			reason: OWN + " (the project snapshot, gzip body and narrowed text)",
 		},
 		"clients/read-guard-branch.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["readSessionHeaderId:04ad1830"],
 			reason:
 				"the host writes this file: the header line of a pi session JSONL, UTF-8 by construction",
 		},
 		"clients/recent-touches.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseRecentTouchesRecord:66f0a045"],
 			reason: OWN + " (the recent-touches record)",
 		},
 		"clients/report-scan.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseReportJson:373c239e"],
 			reason:
 				"a scanner report pi-lens asks the tool to write into its own scratch directory, per run",
 		},
 		"clients/review-graph/builder.ts#json-parse-of-file-text": {
-			count: 2,
+			sites: [
+				"loadPersistedGraph:44089edf",
+				"loadReviewGraphCheckpoint:9fc76269",
+			],
 			reason: OWN + " (the gzip graph cache and checkpoint)",
 		},
 		"clients/review-graph/tsconfig-paths.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["parseJsonc:2ca1bec4"],
 			reason:
 				"parseJsonc, the JSONC text decoder: it takes text, never a path, and strips a BOM itself; each file read reaches it through readProjectJson",
 		},
 		"clients/ruff-client.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["RuffClient:50cf4f43"],
 			reason: NOT_A_FILE + " (ruff stdout)",
 		},
 		"clients/sg-runner.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["tryParseSgMatches:c49b644e"],
 			reason: NOT_A_FILE + " (ast-grep stdout)",
 		},
 		"clients/smells-rollup.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["countMatchingLines:58000ba9"],
 			reason: OWN + " (one line of pi-lens's smell log)",
 		},
 		"clients/test-runner-client.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["TestRunnerClient:4317d0d0"],
 			reason: NOT_A_FILE + " (a test runner's JSON stdout)",
 		},
 		"index.ts#json-parse-of-file-text": {
-			count: 1,
+			sites: ["cleanStaleTsBuildInfo:53113920"],
 			reason:
 				"the .tsbuildinfo tsc wrote: a build artifact, never hand-authored, and tsc writes it without a byte order mark",
 		},
 		"mcp/server.ts#json-parse-of-file-text": {
-			count: 3,
+			sites: [
+				"findRepoRoot:b09e715d",
+				"startIpcServer:4446aaa5",
+				"handleRequest:2b8c5d26",
+			],
 			reason:
 				NOT_A_FILE +
 				" (JSON-RPC and warm-socket lines on stdin and sockets) or pi-lens's own shipped package.json, never the project's",
@@ -566,43 +733,57 @@ export interface KernelCensus {
 	/** Files the matcher read (the owner excluded). */
 	readonly scanned: number;
 	/** `<file>#<primitive>` → its sites, for every row with one. */
-	readonly sites: ReadonlyMap<string, readonly KernelSite[]>;
+	readonly sites: ReadonlyMap<string, readonly CensusSite[]>;
 }
 
 export function censusKernel(
 	kernel: Kernel,
 	files: readonly ScannedFile[],
 ): KernelCensus {
-	const sites = new Map<string, KernelSite[]>();
+	const sites = new Map<string, CensusSite[]>();
 	let scanned = 0;
 	for (const file of files) {
 		if (file.rel === kernel.owner) continue;
 		scanned += 1;
-		for (const site of kernel.match(file.source)) {
+		const found = kernel.match(file.source);
+		if (found.length === 0) continue;
+		const lines = file.source.split("\n");
+		for (const site of found) {
 			const row = `${file.rel}#${site.primitive}`;
-			sites.set(row, [...(sites.get(row) ?? []), site]);
+			const key = stableOccurrenceKey(file.rel, lines, site.line - 1).slice(
+				file.rel.length + 1,
+			);
+			sites.set(row, [...(sites.get(row) ?? []), { ...site, key }]);
 		}
 	}
 	return { scanned, sites };
 }
 
 /**
- * Every site the kernel's rows do not admit, and every row that names a file
- * the scan did not read. Empty means clean.
+ * Every site whose key its row does not admit, and every row that names a
+ * file the scan did not read. Empty means clean.
  */
 export function auditKernel(
 	kernel: Kernel,
 	files: readonly ScannedFile[],
 	census: KernelCensus = censusKernel(kernel, files),
 ): string[] {
+	// One audited item per `<row> <key>`, its count the key's multiplicity.
+	const item = (row: string, key: string) => `${row} ${key}`;
 	const counts: Record<string, number> = {};
+	const pinned: Record<string, number> = {};
 	const read = new Set(files.map((file) => file.rel));
-	for (const row of Object.keys(kernel.exceptions))
-		if (read.has(row.slice(0, row.lastIndexOf("#")))) counts[row] = 0;
-	for (const [row, sites] of census.sites) counts[row] = sites.length;
-	const pinned = Object.fromEntries(
-		Object.entries(kernel.exceptions).map(([row, pin]) => [row, pin.count]),
-	);
+	for (const [row, pin] of Object.entries(kernel.exceptions))
+		for (const key of pin.sites) {
+			const at = item(row, key);
+			pinned[at] = (pinned[at] ?? 0) + 1;
+			if (read.has(row.slice(0, row.lastIndexOf("#")))) counts[at] = 0;
+		}
+	for (const [row, sites] of census.sites)
+		for (const site of sites) {
+			const at = item(row, site.key);
+			counts[at] = (counts[at] ?? 0) + 1;
+		}
 	const audit = auditSymbolCounts({
 		sweepName: `kernel ${kernel.id} (owner ${kernel.owner})`,
 		counts,
@@ -610,26 +791,52 @@ export function auditKernel(
 		oneSided: true,
 		remediation: kernel.remedy,
 	});
-	const where = audit.unaccounted.map((item) => {
-		const row = item.slice(0, item.indexOf("@"));
+	const rows = new Set(
+		audit.unaccounted.map((at) => at.slice(0, at.indexOf(" "))),
+	);
+	const where = [...rows].map((row) => {
 		const lines = (census.sites.get(row) ?? []).map(
-			(site) => `:${site.line} ${site.form}`,
+			(site) => `:${site.line} ${site.key} ${site.form}`,
 		);
 		return `  ${row} sites: ${lines.join(" | ")}`;
 	});
 	return where.length === 0 ? audit.problems : [...audit.problems, ...where];
 }
 
-/**
- * The live sites of one primitive, pinned or not. A one-sided audit passes a
- * matcher that stopped matching (every count fell), so this population and
- * its floor are what catch a dead matcher.
- */
-export function population(census: KernelCensus, primitive: string): number {
+/** The live sites of one primitive, pinned or not. */
+function population(census: KernelCensus, primitive: string): number {
 	let live = 0;
 	for (const [row, sites] of census.sites)
 		if (row.endsWith(`#${primitive}`)) live += sites.length;
 	return live;
+}
+
+/**
+ * The live population one primitive must clear: four fifths of its pinned
+ * keys, and at least one. A one-sided audit passes every fall, so this floor
+ * is what catches a matcher that stopped matching some of its sites (#6019
+ * review F2: a matcher blind on files over 20,000 characters fell from 95
+ * path-resolve-keyed sites to 17). A fifth of the pinned keys may fall before
+ * the floor asks for the fallen keys to be pruned.
+ */
+export function floorOf(kernel: Kernel, primitive: string): number {
+	let pinned = 0;
+	for (const [row, pin] of Object.entries(kernel.exceptions))
+		if (row.endsWith(`#${primitive}`)) pinned += pin.sites.length;
+	return Math.max(1, Math.floor((pinned * 4) / 5));
+}
+
+/** Each primitive whose live population is under {@link floorOf}. */
+export function floorProblems(kernel: Kernel, census: KernelCensus): string[] {
+	return kernel.primitives.flatMap((primitive) => {
+		const live = population(census, primitive);
+		const floor = floorOf(kernel, primitive);
+		return live >= floor
+			? []
+			: [
+					`kernel ${kernel.id}: ${primitive} has ${live} live sites, under its floor of ${floor} (four fifths of its pinned keys). Either the matcher went blind on some sites, or the fallen keys need pruning: print the live keys with PI_LENS_PRINT_PINS=1 and delete the pinned keys no site has.`,
+				];
+	});
 }
 
 /** Rows that cannot mean what they say. Pure: reads no file. */
@@ -643,12 +850,14 @@ export function rowProblems(kernel: Kernel): string[] {
 		const at = row.lastIndexOf("#");
 		const file = row.slice(0, at);
 		const primitive = row.slice(at + 1);
-		if (!Object.hasOwn(kernel.primitives, primitive))
+		if (!kernel.primitives.includes(primitive))
 			problems.push(`${row}: ${kernel.id} has no primitive ${primitive}`);
 		if (file === kernel.owner)
 			problems.push(`${row}: the owner needs no row; it is never scanned`);
-		if (!Number.isInteger(pin.count) || pin.count < 1)
-			problems.push(`${row}: count ${pin.count} is not a positive integer`);
+		if (pin.sites.length === 0) problems.push(`${row}: the row pins no site`);
+		for (const key of pin.sites)
+			if (!SITE_KEY.test(key))
+				problems.push(`${row}: ${JSON.stringify(key)} is not a site key`);
 		if (pin.reason.trim().length < MIN_REASON_LENGTH)
 			problems.push(
 				`${row}: the reason is under ${MIN_REASON_LENGTH} characters`,
@@ -656,3 +865,6 @@ export function rowProblems(kernel: Kernel): string[] {
 	}
 	return problems;
 }
+
+/** `<declaration>:<8 hex>` or `<8 hex>`, as {@link stableOccurrenceKey} ends. */
+const SITE_KEY = /^(?:[^\s#]+:)?[0-9a-f]{8}$/;

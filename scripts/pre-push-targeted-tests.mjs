@@ -372,6 +372,15 @@ const SOURCE_OWN_TESTS = {
 		"tests/support/source-walkers-vanished-dir.test.ts",
 		"tests/support/sweep-kit.test.ts",
 	],
+	// #6019 (Greptile P2): the kernel registry imports both matchers and the
+	// sweep imports only the registry, so the import index selects no sweep
+	// for a matcher-only edit.
+	"tests/support/path-identity-scan.ts": [
+		"tests/config/kernel-registry-sweep.test.ts",
+	],
+	"tests/support/project-json-read-scan.ts": [
+		"tests/config/kernel-registry-sweep.test.ts",
+	],
 };
 
 export function changesTestTreeFile(file) {

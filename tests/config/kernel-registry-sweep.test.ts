@@ -18,12 +18,12 @@ import { describe, expect, it } from "vitest";
 import {
 	auditKernel,
 	censusKernel,
+	floorOf,
+	floorProblems,
 	type Kernel,
-	type KernelCensus,
 	type KernelException,
 	KERNELS,
 	MIN_SCANNED_FILES,
-	population,
 	rowProblems,
 	SCAN_ROOT_FILES,
 	SCAN_ROOTS,
@@ -75,21 +75,6 @@ const PATH_IDENTITY = withRows(kernel("path-identity"), {});
 const JSON_READ = withRows(kernel("project-json-read"), {});
 const REASON = "a planted row's reason, long enough to count as one";
 
-/** Throws when the walk or a primitive's live population is under its floor. */
-function assertFloors(entry: Kernel, census: KernelCensus): void {
-	assertNonEmptyScan(
-		`kernel ${entry.id}: runtime files read`,
-		census.scanned,
-		MIN_SCANNED_FILES,
-	);
-	for (const [primitive, floor] of Object.entries(entry.primitives))
-		assertNonEmptyScan(
-			`kernel ${entry.id}: ${primitive} sites`,
-			population(census, primitive),
-			floor,
-		);
-}
-
 /** The problems one planted file raises against a kernel with no rows. */
 function plant(base: Kernel, ...lines: string[]): string[] {
 	return auditKernel(base, [
@@ -110,10 +95,17 @@ describe("kernel registry sweep (#6001)", () => {
 				if (process.env.PI_LENS_PRINT_PINS === "1")
 					for (const [row, sites] of census.sites)
 						process.stderr.write(
-							`PIN\t${JSON.stringify(row)}: { count: ${sites.length} }\n`,
+							`PIN\t${JSON.stringify(row)}: { sites: ${JSON.stringify(sites.map((site) => site.key))} }\n`,
 						);
-				assertFloors(entry, census);
-				problems.push(...auditKernel(entry, files, census));
+				assertNonEmptyScan(
+					`kernel ${entry.id}: runtime files read`,
+					census.scanned,
+					MIN_SCANNED_FILES,
+				);
+				problems.push(
+					...floorProblems(entry, census),
+					...auditKernel(entry, files, census),
+				);
 			}
 			// Each kernel's problems carry its own remedy, so one run names them all.
 			expect(problems).toEqual([]);
@@ -121,7 +113,7 @@ describe("kernel registry sweep (#6001)", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	it("gives every row a known primitive, a count, a reason and an order", () => {
+	it("gives every row a known primitive, its site keys, a reason and an order", () => {
 		expect(KERNELS.flatMap(rowProblems)).toEqual([]);
 		expect(new Set(KERNELS.map((entry) => entry.id)).size).toBe(KERNELS.length);
 	});
@@ -146,10 +138,10 @@ describe("kernel registry sweep: planted bypasses", () => {
 			"}",
 			"export const uri = (p: string) => pathToFileURL(p).href;",
 		).join("\n");
-		for (const primitive of Object.keys(PATH_IDENTITY.primitives))
+		for (const primitive of PATH_IDENTITY.primitives)
 			expect(problems).toMatch(
 				new RegExp(
-					`clients/planted\\.ts#${primitive}@\\d+ \\(pinned nothing\\)`,
+					`clients/planted\\.ts#${primitive} \\S+@\\d+ \\(pinned nothing\\)`,
 				),
 			);
 	});
@@ -161,8 +153,8 @@ describe("kernel registry sweep: planted bypasses", () => {
 				'import * as fs from "node:fs";',
 				'export const load = (p: string) => JSON.parse(fs.readFileSync(p, "utf8"));',
 			).join("\n"),
-		).toContain(
-			"clients/planted.ts#json-parse-of-file-text@1 (pinned nothing)",
+		).toMatch(
+			/clients\/planted\.ts#json-parse-of-file-text \S+@1 \(pinned nothing\)/,
 		);
 	});
 
@@ -174,7 +166,7 @@ describe("kernel registry sweep: planted bypasses", () => {
 				"const canon = fs.realpathSync;",
 				"export const real = (p: string) => canon(p);",
 			).join("\n"),
-		).toContain("clients/planted.ts#raw-realpath@1 (pinned nothing)");
+		).toMatch(/clients\/planted\.ts#raw-realpath \S+@1 \(pinned nothing\)/);
 		expect(
 			plant(
 				JSON_READ,
@@ -182,8 +174,8 @@ describe("kernel registry sweep: planted bypasses", () => {
 				"const parse = JSON.parse;",
 				'export const load = (p: string) => parse(readFileSync(p, "utf8"));',
 			).join("\n"),
-		).toContain(
-			"clients/planted.ts#json-parse-of-file-text@1 (pinned nothing)",
+		).toMatch(
+			/clients\/planted\.ts#json-parse-of-file-text \S+@1 \(pinned nothing\)/,
 		);
 	});
 
@@ -194,15 +186,15 @@ describe("kernel registry sweep: planted bypasses", () => {
 				'import * as fs from "node:fs";',
 				'export const real = (p: string) => fs["realpathSync"](p);',
 			).join("\n"),
-		).toContain("clients/planted.ts#raw-realpath@1 (pinned nothing)");
+		).toMatch(/clients\/planted\.ts#raw-realpath \S+@1 \(pinned nothing\)/);
 		expect(
 			plant(
 				JSON_READ,
 				'import * as fs from "node:fs";',
 				'export const load = (p: string) => JSON["parse"](fs.readFileSync(p, "utf8"));',
 			).join("\n"),
-		).toContain(
-			"clients/planted.ts#json-parse-of-file-text@1 (pinned nothing)",
+		).toMatch(
+			/clients\/planted\.ts#json-parse-of-file-text \S+@1 \(pinned nothing\)/,
 		);
 	});
 
@@ -241,41 +233,74 @@ describe("kernel registry sweep: planted bypasses", () => {
 	});
 });
 
-// The one-sided count mode on a real kernel: a pinned file may lose sites
-// without an edit here, and only a rise reds (#6001, the census's 47% re-pins).
+// Pinned rows on a real kernel: a pinned file may lose sites without an edit
+// here (#6001, the census's 47% re-pins), and every live site's key must be
+// one of the row's pinned keys (#6019 review F1).
 describe("kernel registry sweep: pinned rows", () => {
-	const TWO_REALPATHS = [
-		'import * as fs from "node:fs";',
-		"export const a = (p: string) => fs.realpathSync(p);",
-		"export const b = (p: string) => fs.realpathSync.native(p);",
-	].join("\n");
-	const pinned = withRows(PATH_IDENTITY, {
-		"clients/pinned.ts#raw-realpath": { count: 2, reason: REASON },
+	const rel = "clients/pinned.ts";
+	// Each site sits in its own function, which names its key.
+	const A = "export function a(p: string) {\n\treturn fs.realpathSync(p);\n}";
+	const B =
+		"export function b(p: string) {\n\treturn fs.realpathSync.native(p);\n}";
+	const C = "export function c(p: string) {\n\treturn fs.realpath(p);\n}";
+	const source = (...lines: string[]) =>
+		['import * as fs from "node:fs";', ...lines].join("\n");
+	/** The keys the census gives one source: the pins a re-pin would write. */
+	const keysOf = (text: string): string[] =>
+		(
+			censusKernel(PATH_IDENTITY, [{ rel, source: text }]).sites.get(
+				`${rel}#raw-realpath`,
+			) ?? []
+		).map((site) => site.key);
+	const pinnedTo = (text: string) =>
+		withRows(PATH_IDENTITY, {
+			[`${rel}#raw-realpath`]: { sites: keysOf(text), reason: REASON },
+		});
+	const pinned = pinnedTo(source(A, B));
+	const audit = (text: string, kernelRows = pinned) =>
+		auditKernel(kernelRows, [{ rel, source: text }]);
+
+	it("passes a pinned file at its keys, below them and at zero", () => {
+		expect(keysOf(source(A, B))).toHaveLength(2);
+		expect(audit(source(A, B))).toEqual([]);
+		expect(audit(source(B))).toEqual([]);
+		expect(audit("export const none = 1;")).toEqual([]);
 	});
 
-	it("passes a pinned file at its count and below it", () => {
-		expect(
-			auditKernel(pinned, [
-				{ rel: "clients/pinned.ts", source: TWO_REALPATHS },
-			]),
-		).toEqual([]);
-		expect(
-			auditKernel(pinned, [
-				{ rel: "clients/pinned.ts", source: "export const none = 1;" },
-			]),
-		).toEqual([]);
+	it("reds a swap: one pinned site out and a new one in, at the same count", () => {
+		expect(audit(source(A, C)).join("\n")).toMatch(
+			/clients\/pinned\.ts#raw-realpath c:[0-9a-f]{8}@1 \(pinned nothing\)/,
+		);
 	});
 
-	it("reds a pinned file whose count rose, and names the sites", () => {
-		const problems = auditKernel(pinned, [
-			{
-				rel: "clients/pinned.ts",
-				source: `${TWO_REALPATHS}\nexport const c = fs.realpath;`,
-			},
-		]).join("\n");
-		expect(problems).toContain("clients/pinned.ts#raw-realpath@3 (pinned 2)");
-		expect(problems).toMatch(
-			/clients\/pinned\.ts#raw-realpath sites: :2 .*\| :3 .*\| :4 /,
+	it("reds a new site in a row that fell to zero, and admits its old lines", () => {
+		expect(audit(source(C))).not.toEqual([]);
+		expect(audit(source(A))).toEqual([]);
+	});
+
+	it("reds an identical line live more times than it is pinned", () => {
+		const twice = source(
+			"export function f(p: string) {",
+			"\tfs.realpathSync(p);",
+			"\tfs.realpathSync(p);",
+			"}",
+		);
+		const once = source(
+			"export function f(p: string) {",
+			"\tfs.realpathSync(p);",
+			"}",
+		);
+		// Both lines share one key: the row is a multiset, not a set.
+		expect(new Set(keysOf(twice)).size).toBe(1);
+		expect(audit(twice, pinnedTo(once)).join("\n")).toMatch(
+			/#raw-realpath f:[0-9a-f]{8}@2 \(pinned 1\)/,
+		);
+		expect(audit(twice, pinnedTo(twice))).toEqual([]);
+	});
+
+	it("names every live site of a red row with its line and key", () => {
+		expect(audit(source(A, B, C)).join("\n")).toMatch(
+			/clients\/pinned\.ts#raw-realpath sites: :3 a:[0-9a-f]{8} .*\| :6 b:.*\| :9 c:/,
 		);
 	});
 
@@ -284,23 +309,26 @@ describe("kernel registry sweep: pinned rows", () => {
 			auditKernel(pinned, [
 				{ rel: "clients/other.ts", source: "export const none = 1;" },
 			]).join("\n"),
-		).toContain("clients/pinned.ts#raw-realpath");
+		).toContain(`${rel}#raw-realpath`);
 	});
 
-	it("reds a row with an unknown primitive, the owner, no count or no reason", () => {
+	it("reds a row with an unknown primitive, the owner, no keys, a bad key or no reason", () => {
+		const key = ["a:0123abcd"];
 		expect(
 			rowProblems(
 				withRows(PATH_IDENTITY, {
-					"clients/a.ts#raw-realpth": { count: 1, reason: REASON },
-					"clients/b.ts#raw-realpath": { count: 0, reason: REASON },
-					"clients/c.ts#raw-realpath": { count: 1, reason: "spelling memo" },
-					"clients/path-utils.ts#raw-realpath": { count: 1, reason: REASON },
+					"clients/a.ts#raw-realpth": { sites: key, reason: REASON },
+					"clients/b.ts#raw-realpath": { sites: [], reason: REASON },
+					"clients/c.ts#raw-realpath": { sites: key, reason: "spelling memo" },
+					"clients/d.ts#raw-realpath": { sites: ["a:12"], reason: REASON },
+					"clients/path-utils.ts#raw-realpath": { sites: key, reason: REASON },
 				}),
 			),
 		).toEqual([
 			"clients/a.ts#raw-realpth: path-identity has no primitive raw-realpth",
-			"clients/b.ts#raw-realpath: count 0 is not a positive integer",
+			"clients/b.ts#raw-realpath: the row pins no site",
 			"clients/c.ts#raw-realpath: the reason is under 30 characters",
+			'clients/d.ts#raw-realpath: "a:12" is not a site key',
 			"clients/path-utils.ts#raw-realpath: the owner needs no row; it is never scanned",
 		]);
 	});
@@ -309,33 +337,105 @@ describe("kernel registry sweep: pinned rows", () => {
 		expect(
 			rowProblems(
 				withRows(PATH_IDENTITY, {
-					"clients/b.ts#raw-realpath": { count: 1, reason: REASON },
-					"clients/a.ts#raw-realpath": { count: 1, reason: REASON },
+					"clients/b.ts#raw-realpath": { sites: ["0123abcd"], reason: REASON },
+					"clients/a.ts#raw-realpath": { sites: ["0123abcd"], reason: REASON },
 				}),
 			),
 		).toEqual(["kernel path-identity: rows are not sorted by key"]);
 	});
+});
 
-	it("reds a walk or a primitive population under its floor", () => {
-		const realpaths = Array.from({ length: MIN_SCANNED_FILES }, (_, index) => ({
+// #6019 review F2: fixed floors (5 against a live 95) passed a matcher blind
+// on files over 20,000 characters, which fell from 95 path-resolve-keyed
+// sites to 17. Each floor is now four fifths of the primitive's pinned keys.
+describe("kernel registry sweep: floors derived from the pinned rows", () => {
+	const rows = (count: number) =>
+		withRows(PATH_IDENTITY, {
+			"clients/a.ts#raw-realpath": {
+				sites: Array.from({ length: count }, () => "0123abcd"),
+				reason: REASON,
+			},
+		});
+	const realpaths = (count: number) =>
+		Array.from({ length: count }, (_, index) => ({
 			rel: `clients/f${index}.ts`,
 			source: "export const r = fs.realpathSync;",
 		}));
-		expect(() =>
-			assertFloors(
-				PATH_IDENTITY,
-				censusKernel(PATH_IDENTITY, realpaths.slice(1)),
-			),
-		).toThrow("kernel path-identity: runtime files read: scanned/matched 264");
-		// Enough files, but only one primitive matches: the next one is short.
-		expect(() =>
-			assertFloors(PATH_IDENTITY, censusKernel(PATH_IDENTITY, realpaths)),
-		).toThrow(
-			"kernel path-identity: hand-rolled-upward-walk sites: scanned/matched 0",
+	const floorRed = (kernelRows: Kernel, live: number) =>
+		floorProblems(kernelRows, censusKernel(kernelRows, realpaths(live))).filter(
+			(problem) => problem.includes("raw-realpath"),
 		);
-		expect(
-			population(censusKernel(PATH_IDENTITY, realpaths), "raw-realpath"),
-		).toBe(MIN_SCANNED_FILES);
+
+	it("takes four fifths of the pinned keys, and at least one", () => {
+		expect(floorOf(rows(5), "raw-realpath")).toBe(4);
+		expect(floorOf(rows(95), "raw-realpath")).toBe(76);
+		expect(floorOf(rows(1), "raw-realpath")).toBe(1);
+		expect(floorOf(rows(1), "raw-file-uri")).toBe(1);
+	});
+
+	it("reds a population under the floor and passes one at it", () => {
+		expect(floorRed(rows(5), 3)).toEqual([
+			expect.stringContaining(
+				"kernel path-identity: raw-realpath has 3 live sites, under its floor of 4",
+			),
+		]);
+		expect(floorRed(rows(5), 4)).toEqual([]);
+	});
+
+	it(
+		"reds the live tree when a matcher goes blind on large files",
+		() => {
+			const files = runtimeFiles();
+			const real = kernel("path-identity");
+			expect(floorProblems(real, censusKernel(real, files))).toEqual([]);
+			const blind: Kernel = {
+				...real,
+				match: (source) => {
+					const sites = real.match(source);
+					return source.length > 20_000
+						? sites.filter((site) => site.primitive !== "path-resolve-keyed")
+						: sites;
+				},
+			};
+			expect(floorProblems(blind, censusKernel(blind, files))).toEqual([
+				expect.stringContaining("path-resolve-keyed has 17 live sites"),
+			]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+});
+
+// #6019 review F1: a ceiling on a count passed a swap (one pinned site out,
+// one new site in, same count), which master's path-identity sweep had redded
+// through its identity hash (AGENTS.md shape 36). The rows pin each site's
+// key, so the swap is a new key. Run on the live file with its real rows.
+describe("kernel registry sweep: a swap in a live pinned row", () => {
+	const rel = "clients/dispatch/runners/helm-render.ts";
+	const real = kernel("path-identity");
+	const rows = withRows(
+		real,
+		Object.fromEntries(
+			Object.entries(real.exceptions).filter(([row]) =>
+				row.startsWith(`${rel}#`),
+			),
+		),
+	);
+	const base = readWalkedFile(path.join(REPO_ROOT, rel)) ?? "";
+	const fallen = base.replace(
+		"\t\treturn fs.realpathSync(chartRoot);",
+		"\t\treturn chartRoot;",
+	);
+	const audit = (source: string) => auditKernel(rows, [{ rel, source }]);
+
+	it("passes the file as it is and with a pinned site removed", () => {
+		expect(fallen).not.toBe(base);
+		expect(audit(base)).toEqual([]);
+		expect(audit(fallen)).toEqual([]);
+	});
+
+	it("reds a new site that takes the removed site's place", () => {
+		const swapped = `${fallen}\nexport const plantedIdentity = (p: string): string => fs.realpathSync(p);\n`;
+		expect(audit(swapped).join("\n")).toContain(`${rel}#raw-realpath`);
 	});
 });
 
