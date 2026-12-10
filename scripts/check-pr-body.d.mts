@@ -206,9 +206,6 @@ export declare function lintTlaCoverage(
 	options?: {
 		diff?: string;
 		cwd?: string;
-		sourceCwd?: string;
-		headFiles?: Map<string, string>;
-		git?: (args: string[], options?: Record<string, unknown>) => string;
 	},
 ): { errors: string[]; advisories: string[] };
 export declare function lintWorkflowRunEvidence(

@@ -360,7 +360,7 @@ describe("nightly wiring of the idle-eviction document (#3645)", () => {
 		const stage = stageRun("Stage the refresh-PR inputs");
 		for (const doc of GENERATED_LSP_DOCS) expect(stage).toContain(doc);
 		for (const path of [
-			"clients/lsp/server.ts",
+			"clients/lsp/servers/*.ts",
 			"tests/config/lsp-idle-eviction-reasons.json",
 			"tests/config/lsp-idle-eviction-registry.test.ts",
 			".changelog/3989-lsp-idle-eviction-promote.md",
@@ -490,7 +490,7 @@ describe("nightly wiring of the idle-eviction document (#3645)", () => {
 				.sort(),
 		).toEqual([
 			".changelog/3989-lsp-idle-eviction-promote.md",
-			"clients/lsp/server.ts",
+			"clients/lsp/servers/*.ts",
 			"tests/config/lsp-idle-eviction-reasons.json",
 			"tests/config/lsp-idle-eviction-registry.test.ts",
 		]);
