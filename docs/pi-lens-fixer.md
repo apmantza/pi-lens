@@ -84,20 +84,10 @@ registry; other doubles only as `AGENTS.md` admits them.
   `rg -l 'statSync|mtimeMs|createHash|readdir|projectSeq' clients`, never by
   your own seam's call names. The consolidation verdict cites that list
   (#4536).
-- A change on a lifecycle, timing, or identity seam extends or adds a TLA+
-  model in this step (#3802; the rule itself is in `AGENTS.md`). Find the
-  family in `formal/coverage-map.json`, write the invariant the change
-  preserves or tightens, and show the violating config red on the pre-fix model
-  and green after, or carry `TLA+ unaffected: <family> — <reason>` in the PR
-  body. The unaffected line is wrong when the change alters a behaviour an
-  as-built config constant encodes: flip that constant, its configs and its
-  `formal/switch-pins.json` value instead, and keep its pin test red on the old
-  behaviour (#4387, #4393). A row is any-of (one listed family's model move or declaration
-  satisfies it); a row of 4+ families only prints a note, except `index.ts`,
-  whose row gates on the lifecycle hook handler a hunk lands in (#3878). The
-  map owner is the lane that adds a `formal/<family>/`: it adds the family and
-  its map row in the same PR, and `validateCoverageMap` reds the Unit tests lane
-  otherwise.
+- Apply the TLA+ design-time and per-PR rules in `AGENTS.md` "Issue and PR
+  design contract". A lifecycle seam created or redesigned needs its model in
+  the same PR. For retained families, show the model verdict or explain the
+  unaffected claim. A changed as-built switch still moves its config and pin.
 
 ## Scope
 

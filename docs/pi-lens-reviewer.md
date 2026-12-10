@@ -266,11 +266,10 @@ instead of rebuilding the probe.
   unsafe-to-fold reason, and the issue link, and plumbing with no consumer,
   unless the PR names its forcing function. Name the skipped rung; some seams
   are wide on purpose (`HISTORY.md` "SDK-reuse boundaries").
-- **Model covers the change, not only TLC green (#3802).** When the diff
-  touches a file mapped in `formal/coverage-map.json`, require a `.tla`/`.cfg`
-  change under any one of the row's families or a `TLA+ unaffected: <family> —
-  <reason>` line for any one of them; rows of 4+ families only print a note,
-  except `index.ts`, which gates on the lifecycle hook handler a hunk lands in.
+- **Model covers the change, not only TLC green (#3802, #3878).** Apply
+  `AGENTS.md` "Issue and PR design contract": a lifecycle seam created or
+  redesigned needs a model in the same PR. Attack every unaffected claim for
+  retained families; note-only families remain design-time review concerns.
   A green `TLA+ models` run over an unchanged model proves nothing about the
   new code.
   For a `TLA+ unaffected` line, read the family's as-built config constants:

@@ -1,0 +1,19 @@
+import type { TlaCoverageMap } from "./lib/tla-coverage.mjs";
+export interface DriftPr {
+	number: number;
+	merged_at: string | null;
+	updated_at: string;
+	base: { ref: string };
+}
+export function driftForFiles(
+	map: TlaCoverageMap,
+	files: string[],
+): Array<[string, string[]]>;
+export function collectDrift(input: {
+	map: TlaCoverageMap;
+	since: string;
+	until: string;
+	listPage: (page: number) => DriftPr[];
+	filesForPr: (number: number) => string[];
+}): string[];
+export function run(env?: NodeJS.ProcessEnv): string;

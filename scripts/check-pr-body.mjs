@@ -21,7 +21,6 @@ import {
 import { splitMarkdownRow } from "./lib/markdown-cell.mjs";
 import { githubGet, parseOwnerRepoFromGitRemote } from "./lib/github-rest.mjs";
 import {
-	changedHookAnchors,
 	evaluateTlaCoverage,
 	loadCoverageMap,
 	matchGlob,
@@ -5499,16 +5498,10 @@ export function localDiff(cwd = process.cwd(), git = gitExecFileSync) {
 }
 
 /**
- * #3802 rule 2: a PR that changes a file the checked-in
- * `formal/coverage-map.json` maps to a model family must move that family's
- * `.tla`/`.cfg`, or say `TLA+ unaffected: <family> — <reason>`. `unmodelled`
- * rows stay advisory. The map logic is dependency-free because this script
- * runs with no `npm install` in the PR-body lane.
+ * #3878: enforce the retained families' declarations through the shared
+ * coverage policy. Other known families emit notes; unknown families refuse.
  */
-export function lintTlaCoverage(
-	body,
-	{ diff, cwd = REPO_ROOT, sourceCwd, headFiles, git } = {},
-) {
+export function lintTlaCoverage(body, { diff, cwd = REPO_ROOT } = {}) {
 	if (!diff) return { errors: [], advisories: [] };
 	let map;
 	try {
@@ -5521,61 +5514,11 @@ export function lintTlaCoverage(
 			advisories: [],
 		};
 	}
-	const anchors = hookAnchorsFromDiff(diff, map, {
-		cwd: sourceCwd,
-		headFiles,
-		git,
-	});
-	const result = evaluateTlaCoverage({
+	return evaluateTlaCoverage({
 		map,
 		changedFiles: parseChangedFiles(diff),
-		changedAnchors: anchors.fired,
 		body,
 	});
-	return {
-		errors: result.errors,
-		advisories: [...result.advisories, ...anchors.notes].sort(),
-	};
-}
-
-/**
- * The `<file>#<hook>` anchors an anchored map row (index.ts, #3878) sees
- * changed. `git diff --unified=0` carries no hook name for a hunk inside a
- * handler, so the hunk's post-image lines are placed against the handler ranges
- * of the post-image the diff names. A post-image that is unreadable or does not
- * carry the diff's added lines cannot place a hunk: every hook of that file
- * counts as changed (the any-of declaration still satisfies it) and one note
- * says so, never a silent pass.
- */
-function hookAnchorsFromDiff(diff, map, options) {
-	const fired = [];
-	const notes = [];
-	const rows = Object.entries(map?.map ?? {}).filter(
-		([, row]) => row && typeof row === "object" && !Array.isArray(row),
-	);
-	if (!rows.length) return { fired, notes };
-	for (const file of parseRuntimeHunks(diff)) {
-		const row = rows.find(([glob]) => matchGlob(glob, file.post))?.[1];
-		if (!row?.anchors) continue;
-		const names = Object.keys(row.anchors);
-		const source = headFileSource(file.post, {
-			headFiles: options.headFiles,
-			workingTree: true,
-			cwd: options.cwd,
-			git: options.git,
-			postBlob: file.postBlob,
-		});
-		const hooks =
-			typeof source === "string"
-				? changedHookAnchors(source, file, names)
-				: null;
-		if (hooks === null)
-			notes.push(
-				`TLA+ note: the post-image of ${file.post} could not be read against the diff, so every lifecycle hook counts as changed.`,
-			);
-		for (const hook of hooks ?? names) fired.push(`${file.post}#${hook}`);
-	}
-	return { fired, notes };
 }
 
 // `owner/repo` of the checkout's `origin`, or `undefined` when it has none or

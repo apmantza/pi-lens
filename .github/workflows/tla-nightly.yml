@@ -1,0 +1,96 @@
+name: TLA+ models (nightly)
+
+on:
+  schedule:
+    - cron: '20 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tla-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tla-shards:
+    name: TLA+ nightly (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    # Same 20-minute cap and cost-weighted partition as ci.yml.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '22'
+
+      # #5409: the jar comes through the fetch-verified helper (cache, --fail,
+      # retries) before the checker runs. The checker keeps its own sha256 check
+      # and its Node fetch, which only a run with no jar at .cache/ reaches.
+      - name: Fetch and verify tla2tools.jar (pinned like scripts/check-tla-models.mjs)
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: tla2tools
+          version: v1.7.4
+          url: https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          sha256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+          path: .cache/tla2tools.jar
+
+      # The runner image ships a JDK on PATH; the checker reads the jar and
+      # verifies its sha256 before running it.
+      - name: Model-check formal/ against each config's expected verdict
+        run: |
+          java -version
+          node scripts/check-tla-models.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  report:
+    name: TLA+ nightly report
+    needs: tla-shards
+    if: always() && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Print note-only model drift since the last nightly
+        id: drift
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/tla-nightly-drift.mjs
+      - name: File, update or close the nightly tracking issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS_RESULT: ${{ needs.tla-shards.result }}
+          DRIFT_RESULT: ${{ steps.drift.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: TLA+ models or drift reporting failed'
+          if [ "$SHARDS_RESULT" = success ] && [ "$DRIFT_RESULT" = success ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+          else
+            body="$RUNNER_TEMP/tla-nightly-body.md"
+            printf 'TLA+ nightly needs attention. Models: %s. Drift report: %s. Run: %s\n' "$SHARDS_RESULT" "$DRIFT_RESULT" "$RUN_URL" > "$body"
+            gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
+          fi
