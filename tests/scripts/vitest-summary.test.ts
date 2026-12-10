@@ -246,6 +246,53 @@ describe("parseVitestRunRecord (#6018)", () => {
 		).toMatchObject({ files: 2, failedFiles: 0, failedTests: 0, errors: 0 });
 	});
 
+	// Recurrence prevented (N1, #6018 verify round 4): vitest prints a throwing
+	// globalSetup teardown's `error during close` AFTER `Duration`, outside
+	// every count, and exits 1, which a night with baselined reds always does.
+	// tests-tree-write-guard-setup.ts and git-config-guard-setup.ts throw
+	// there by design, so a night that tripped one read clean. The tail after
+	// `Duration` admits only the json reporter's line and blanks.
+	it("answers null when anything but the json reporter's line follows Duration", () => {
+		const jsonLine = "JSON report written to /work/run/vitest-results.json";
+		// A real coloured vitest 5.1.2 log whose teardown threw.
+		const closeLog = fixture("vitest-close-error-color.txt");
+		expect(closeLog).toContain("error during close");
+		expect(parseVitestRunRecord(closeLog)).toBeNull();
+		// The same run before the teardown printed anything: a whole record.
+		const upToJson = closeLog.slice(0, closeLog.indexOf("error during close"));
+		expect(parseVitestRunRecord(upToJson)).toMatchObject({
+			files: 2,
+			failedFiles: 1,
+			failedTests: 1,
+		});
+		// Known-good tails: the one line, blanks around it, and no line at all.
+		for (const tail of [
+			"",
+			"\n" + jsonLine + "\n",
+			"\n\n" + jsonLine + "\n\n  \n",
+			"\n" + jsonLine + "\n" + jsonLine + "\n",
+		])
+			expect(
+				parseVitestRunRecord(SUMMARY + tail),
+				JSON.stringify(tail),
+			).not.toBeNull();
+		// Everything else is unrecognised: a close error, a stray word, a
+		// second `Duration`, a line before or after the known one, a near
+		// miss of the known spelling, and text indented under it.
+		for (const tail of [
+			"error during close Error: x\n",
+			jsonLine + "\nerror during close Error: x\n    at teardown (a.ts:1:1)\n",
+			"error during close Error: x\n" + jsonLine + "\n",
+			"done\n",
+			"   Duration  2.00s\n",
+			"JSON report written\n",
+			"JSON report written to\n",
+			"  " + jsonLine + "\nx\n",
+			jsonLine + "\n\u0000\n",
+		])
+			expect(parseVitestRunRecord(SUMMARY + "\n" + tail), tail).toBeNull();
+	});
+
 	// The lines vitest prints for a failed suite: with its project label
 	// (coloured, which leaves the bare name, or `|name|` without colour), grouped
 	// under one shared error, a suite with two errors (two blocks, counted

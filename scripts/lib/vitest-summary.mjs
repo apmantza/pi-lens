@@ -103,7 +103,9 @@ const ERROR_ORIGIN = /^This error originated in "([^"]+)" test file\./;
 const FILES_TOTAL = /\((\d+)\)\s*$/;
 const TESTS_LINE = /^[ \t]*Tests[ \t]+(.*)$/m;
 const ERRORS_LINE = /^[ \t]*Errors[ \t]+(\d+)[ \t]+errors?\b/m;
-const DURATION_LINE = /^[ \t]*Duration[ \t]+\S/m;
+const DURATION_LINE = /^[ \t]*Duration[ \t]+\S.*$/m;
+// The only line a whole run prints after `Duration`: the json reporter's.
+const KNOWN_TAIL_LINE = /^JSON report written to \S/;
 
 /** The failed suites of the run's own `Failed Suites` section, one per suite. */
 function failedSuites(before) {
@@ -165,8 +167,10 @@ function unhandledErrors(before) {
  *
  * Null unless the transcript ends in a whole summary: the last `Test Files`
  * line with its total, a `Tests` line, and the closing `Duration` line, so a
- * log cut anywhere before that has no counts (#6018 CR14). Every count and
- * section is read from the run's own summary and the text before it, so a
+ * log cut anywhere before that has no counts (#6018 CR14), followed by
+ * nothing but blank lines and the json reporter's `JSON report written to`
+ * line: any other tail line is a failure printed after the counts (#6018 N1).
+ * Every count and section is read from the run's own summary and the text before it, so a
  * transcript a failing test quoted cannot set them. A count the summary
  * omits is zero (vitest prints no `Errors` line and no `N failed` for none).
  * The lists are what was printed: a caller compares their length with the
@@ -189,7 +193,19 @@ export function parseVitestRunRecord(output) {
 	const files = FILES_TOTAL.exec(filesLine[1])?.[1];
 	const testsLine = TESTS_LINE.exec(summary)?.[1];
 	if (files === undefined || testsLine === undefined) return null;
-	if (!DURATION_LINE.test(summary)) return null;
+	const duration = DURATION_LINE.exec(summary);
+	if (duration === null) return null;
+	// Vitest closes after `Duration`: a throwing globalSetup teardown prints
+	// `error during close` there and exits 1, outside every count above. The
+	// tail admits only the known line and blanks; anything else is a failure
+	// this record does not hold, so the log has no whole summary (#6018 N1).
+	const tail = summary.slice(duration.index + duration[0].length);
+	if (
+		tail
+			.split("\n")
+			.some((line) => line.trim() !== "" && !KNOWN_TAIL_LINE.test(line))
+	)
+		return null;
 	const failed = (line) => Number(/(\d+) failed\b/.exec(line)?.[1] ?? 0);
 	const before = text.slice(0, filesLine.index);
 	const errors = Number(ERRORS_LINE.exec(summary)?.[1] ?? 0);

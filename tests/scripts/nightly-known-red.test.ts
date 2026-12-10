@@ -898,6 +898,50 @@ describe("nightly-known-red.mjs CLI", () => {
 		);
 	});
 
+	// Recurrence prevented (N1, #6018 verify round 4): a globalSetup teardown
+	// that throws (the repo's tests-tree and git-config guards do, by design)
+	// prints `error during close` after `Duration` and sets vitest's exit 1,
+	// which a night of baselined reds already has, so the night read clean
+	// (rc 0 at 61c607367). The tail is real vitest 5.1.2 output.
+	it("calls a shard incomplete when vitest printed an error after its summary", () => {
+		const fixture = (name: string) =>
+			readFileSync(
+				join(ROOT, "tests/scripts/fixtures", name),
+				"utf8",
+			).replaceAll("<ESC>", "\u001b");
+		const realLog = fixture("vitest-nested-suite-color.txt");
+		const closeLog = fixture("vitest-close-error-color.txt");
+		const closeError = closeLog.slice(closeLog.indexOf("error during close"));
+		const rows = [
+			{ file: "tests/top.test.ts", reason: "file-level afterAll throws" },
+			{ file: "tests/nested2.test.ts", reason: "nested afterAll throws" },
+			{ file: "tests/nested.test.ts", reason: "nested afterAll throws" },
+		];
+		const other = {
+			report: report(fileResult("tests/b.test.ts", [pass("ok")])),
+			exit: 0,
+		};
+		const night = (log: string) =>
+			layout(
+				{
+					"1": {
+						report: JSON.parse(fixture("vitest-nested-suite-report.json")),
+						exit: 1,
+						log,
+					},
+					"2": other,
+				},
+				baseline(rows),
+			);
+		const whole = night(realLog);
+		expect(main(argv(whole, ["--max-timeouts", "95"]), quiet)).toBe(0);
+		const torn = night(realLog + closeError);
+		expect(main(argv(torn, ["--max-timeouts", "95"]), quiet)).toBe(1);
+		expect(readFileSync(torn.out, "utf8")).toContain(
+			"shard windows-nightly-results-1: no vitest log with a whole run summary",
+		);
+	});
+
 	// Recurrence prevented: a refused baseline must stop the comparison, not
 	// quietly judge the run against whatever rows parsed.
 	it("exits 2 for a refused baseline and writes the refusal", () => {
