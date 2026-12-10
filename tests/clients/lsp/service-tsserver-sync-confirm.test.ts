@@ -184,6 +184,8 @@ async function inProcessClient(
 	onDiagnosticsPublished?: (serverId: string) => void,
 	/** #5940 S1: the report the nth pull (from 1) answers with; null when omitted. */
 	pullReport: (n: number) => unknown = () => null,
+	/** #6015 r3: the client's initialization options (its sent settings). */
+	initialization?: Record<string, unknown>,
 ) {
 	const actual = await vi.importActual<
 		typeof import("../../../clients/lsp/client.js")
@@ -213,6 +215,8 @@ async function inProcessClient(
 	const versions = new Map<string, number>();
 	/** Every request method the server received, in order. */
 	const requests: string[] = [];
+	/** The settings of every `workspace/didChangeConfiguration` received. */
+	const configurations: unknown[] = [];
 	let pulls = 0;
 	let pending = Buffer.alloc(0);
 	toServer.on("data", (chunk: Buffer) => {
@@ -235,6 +239,11 @@ async function inProcessClient(
 				params?: { textDocument?: { uri?: string; version?: number } };
 			};
 			pending = pending.subarray(bodyStart + length);
+			if (message.method === "workspace/didChangeConfiguration") {
+				configurations.push(
+					(message.params as { settings?: unknown } | undefined)?.settings,
+				);
+			}
 			const doc = message.params?.textDocument;
 			if (doc?.uri && typeof doc.version === "number") {
 				versions.set(doc.uri, doc.version);
@@ -271,6 +280,7 @@ async function inProcessClient(
 		},
 		root,
 		onDiagnosticsPublished,
+		initialization,
 	});
 	const emitters = setMaxListeners.mock.contexts.filter(
 		(_, index) => setMaxListeners.mock.calls[index]?.[0] === 50,
@@ -302,6 +312,7 @@ async function inProcessClient(
 		crash,
 		emitter,
 		requests,
+		configurations,
 		/** #5911: an `experimental/serverStatus` notice (#5487 readiness). */
 		status: (quiescent: boolean, health = "ok"): void => {
 			send({
@@ -1303,6 +1314,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			aux: ReturnType<typeof makeClient>,
 			source: string,
 			file = FILE,
+			content = "export const a: number = 1;\n",
 		) {
 			createLSPClient.mockImplementation(
 				async (options: { serverId: string }) =>
@@ -1314,7 +1326,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			]);
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
-			const touch = service.touchFile(file, "export const a: number = 1;\n", {
+			const touch = service.touchFile(file, content, {
 				clientScope: "with-auxiliary",
 				auxiliaryServerIds: ["typos"],
 				collectDiagnostics: true,
@@ -1467,10 +1479,16 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			]);
 		});
 
-		// #6015 r2 (F1, state-table row L2): the sync answered the previous edit
-		// and cancelled its wait, so tsserver's version-less publish for that
-		// edit lands after this touch's didChange and settles this wait first.
-		// It is the previous edit's answer, not this one's.
+		// #6015 r2 (F1, state-table row F1b): the sync answered the previous
+		// edit and cancelled its wait, so tsserver's version-less publish for
+		// that edit lands after this touch's didChange and settles this wait
+		// first. It is the previous edit's answer, not this one's.
+		//
+		// r3 (CodeRabbit CMzPm): the publish goes through the real client's
+		// store, over the in-process wire, right after this touch's
+		// notification, so it advances the per-path stamp past the touch's
+		// baseline as tsserver's late publish does. Each edit sends its own
+		// bytes.
 		const STALE_ERROR = {
 			severity: 1 as const,
 			message: "the previous edit's error",
@@ -1479,26 +1497,66 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				end: { line: 0, character: 5 },
 			},
 		};
+		async function lateStalePublish(
+			stale: unknown[],
+			sync: ReturnType<typeof makeSyncResponse>,
+		) {
+			vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+			const path = await import("node:path");
+			const root = path.resolve("/repo-6015-r3-late");
+			const file = path.join(root, "main.ts");
+			// The client's initialize handshake runs on the real clock; the
+			// touch runs on the fake one, as the rest of this block does.
+			vi.useRealTimers();
+			const wire = await inProcessClient("typescript", root);
+			vi.useFakeTimers();
+			const stampBefore = wire.client.getDiagnosticsVersionForPath(file);
+			const primary = makeClient({
+				executeReadOnlyCommand: sync,
+				getDiagnosticsVersionForPath: (filePath: string) =>
+					wire.client.getDiagnosticsVersionForPath(filePath),
+				getDiagnostics: (filePath: string) =>
+					wire.client.getDiagnostics(filePath),
+				waitForDiagnostics: (
+					...args: Parameters<typeof wire.client.waitForDiagnostics>
+				) => wire.client.waitForDiagnostics(...args),
+				notify: {
+					// The touch's notification, then the previous edit's publish.
+					// The wire never saw this document, so it carries no version,
+					// as typescript-language-server's never does.
+					open: vi.fn(async () => {
+						wire.publish(file, stale);
+					}),
+					announceCreated: vi.fn(),
+				},
+			});
+			return { wire, file, primary, stampBefore };
+		}
+
 		it("a dirty edit is not read clean from the previous edit's late empty publish", async () => {
-			const primary = tsPrimary(
-				vi.fn(
-					() =>
-						new Promise<PushWaitOutcome>((resolve) => {
-							setTimeout(() => resolve("answered"), 50);
-						}),
-				),
-				makeSyncResponse({ semanticDiagnosticsSync: [SYNC_FINDING] }),
+			const sync = makeSyncResponse({
+				semanticDiagnosticsSync: [SYNC_FINDING],
+			});
+			const { wire, file, primary, stampBefore } = await lateStalePublish(
+				[],
+				sync,
 			);
-			// The previous (clean) edit's publish: empty.
-			Object.assign(primary, { getDiagnostics: vi.fn(() => []) });
-			const aux = typosAux([], 40);
 
 			const result = await touchWithAuxiliary(
 				primary,
-				aux,
+				typosAux([], 40),
 				"test-6015-r2-false-clean",
+				file,
+				'export const a: number = "s";\n',
 			);
 
+			// The previous edit's empty answer reached the store and moved its
+			// stamp; the sync was still asked, and its finding is the answer.
+			expect(wire.client.getDiagnosticsVersionForPath(file)).toBeGreaterThan(
+				stampBefore,
+			);
+			expect(wire.client.getDiagnostics(file)).toEqual([]);
+			expect(sync).toHaveBeenCalled();
 			expect(result?.diags.map((d) => d.message).sort()).toEqual([
 				"Type 'string' is not assignable to type 'number'.",
 				"aux finding",
@@ -1507,27 +1565,108 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		});
 
 		it("a clean edit does not read the previous edit's error from its late publish", async () => {
-			const primary = tsPrimary(
-				vi.fn(
-					() =>
-						new Promise<PushWaitOutcome>((resolve) => {
-							setTimeout(() => resolve("answered"), 50);
-						}),
-				),
-				makeSyncResponse({}),
+			const sync = makeSyncResponse({});
+			const { wire, file, primary, stampBefore } = await lateStalePublish(
+				[STALE_ERROR],
+				sync,
 			);
-			Object.assign(primary, { getDiagnostics: vi.fn(() => [STALE_ERROR]) });
-			const aux = typosAux([], 40);
 
 			const result = await touchWithAuxiliary(
 				primary,
-				aux,
+				typosAux([], 40),
 				"test-6015-r2-stale-error",
+				file,
+				"export const a: number = 1;\n",
 			);
 
+			expect(wire.client.getDiagnosticsVersionForPath(file)).toBeGreaterThan(
+				stampBefore,
+			);
+			expect(wire.client.getDiagnostics(file).map((d) => d.message)).toEqual([
+				"the previous edit's error",
+			]);
+			expect(sync).toHaveBeenCalled();
 			expect(result?.diags.map((d) => d.message)).toEqual(["aux finding"]);
 			expect(result?.confirmation).toBe("confirmed");
 		});
+
+		// #6015 r3 (CodeRabbit CMzPW): typescript-language-server leaves the
+		// codes in its settings' `diagnostics.ignoredCodes` out of what it
+		// publishes, but passes a tsserverRequest reply through unfiltered. The
+		// operator sets them through lsp.serverOverrides; the sync answer that
+		// replaces the publication must leave them out too, and keep the rest.
+		const UNEXCLUDED_FINDING = {
+			message: "Cannot find name 'b'.",
+			category: "error",
+			code: 2304,
+			startLocation: { line: 1, offset: 1 },
+			endLocation: { line: 1, offset: 2 },
+		};
+		it.each(["race", "end-of-wait"] as const)(
+			"a code the operator excluded in the server's settings stays out of the %s sync answer",
+			async (attempt) => {
+				process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+				process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+				vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+				const path = await import("node:path");
+				const settings = { diagnostics: { ignoredCodes: [2322] } };
+				vi.useRealTimers();
+				const wire = await inProcessClient(
+					"typescript",
+					path.resolve("/repo-6015-r3-ignored"),
+					undefined,
+					false,
+					undefined,
+					undefined,
+					settings,
+				);
+				vi.useFakeTimers();
+				let lapsed = false;
+				const answer = makeSyncResponse({
+					semanticDiagnosticsSync: [SYNC_FINDING, UNEXCLUDED_FINDING],
+				});
+				// The race's request fails on the end-of-wait case; the one
+				// after the lapse answers.
+				const sync = vi.fn(async (command: string, args: unknown[]) => {
+					if (attempt === "end-of-wait" && !lapsed) {
+						throw new Error("tsserver busy");
+					}
+					return answer(command, args);
+				});
+				const primary = tsPrimary(
+					lapsingWait(
+						[],
+						() => "deadline-expired",
+						() => {
+							lapsed = true;
+						},
+					),
+					sync,
+				);
+				Object.assign(primary, {
+					getSentSettings: () => wire.client.getSentSettings?.(),
+				});
+
+				const result = await touchWithAuxiliary(
+					primary,
+					typosAux([], 40),
+					"test-6015-r3-ignored-codes",
+				);
+
+				// The server was sent the exclusion; the sync answered both codes.
+				expect(wire.configurations).toEqual([settings]);
+				expect(lapsed).toBe(attempt === "end-of-wait");
+				expect(sync).toHaveBeenCalled();
+				expect(result?.diags.map((d) => d.code).sort()).toEqual([
+					2304,
+					undefined,
+				]);
+				expect(result?.diags.map((d) => d.message).sort()).toEqual([
+					"Cannot find name 'b'.",
+					"aux finding",
+				]);
+			},
+		);
 
 		// #6015 r2 (CodeRabbit WU): the confirm runs on every default-path TS
 		// edit. The mutation channel opened the workspace/applyEdit window for
@@ -1745,6 +1884,56 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(ends.slice(0, 2)).toEqual(["timeout:75", "timeout:75"]);
 			expect(ends.slice(2)).toEqual(["timeout:9900", "timeout:9900"]);
 		});
+
+		// #6015 r3 (CodeRabbit CMzPf): the warm-attach incumbent names no hook,
+		// so the end-of-wait requests ran on the 2.5 s read-only ceiling past
+		// the moment its IPC reply window closed. Its reply deadline bounds both
+		// attempts, alone or beside a later hook deadline.
+		it.each([undefined, "tool_result_edit"] as const)(
+			"the caller's reply deadline ends both sync requests (hook %s)",
+			async (hook) => {
+				process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+				process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+				const ends: string[] = [];
+				const primary = tsPrimary(
+					lapsingWait([]),
+					unansweredSyncCommand(ends, () => true),
+				);
+				createLSPClient.mockImplementation(
+					async (options: { serverId: string }) =>
+						options.serverId === "typos" ? typosAux([], 40) : primary,
+				);
+				getServersForFileWithConfig.mockReturnValue([
+					makeServer("typescript"),
+					makeServer("typos", [".ts"], "auxiliary"),
+				]);
+				const { LSPService } = await import("../../../clients/lsp/index.js");
+				const touch = new LSPService().touchFile(
+					FILE,
+					"export const a = 1;\n",
+					{
+						clientScope: "with-auxiliary",
+						auxiliaryServerIds: ["typos"],
+						collectDiagnostics: true,
+						diagnostics: "document",
+						...(hook && { hook }),
+						replyDeadlineAt: Date.now() + 3_000,
+						source: "test-6015-r3-reply-deadline",
+					},
+				);
+				await vi.advanceTimersByTimeAsync(20_000);
+				await touch;
+
+				// The race's pair ends at the primary's budget, the earlier one;
+				// the end-of-wait pair at the reply deadline, 100 ms later.
+				expect(ends).toEqual([
+					"timeout:75",
+					"timeout:75",
+					"timeout:2900",
+					"timeout:2900",
+				]);
+			},
+		);
 
 		// #6015 r2 (CodeRabbit WK): the end-of-wait retry merged again after its
 		// sync await and re-read each auxiliary's cache, while the auxiliary's

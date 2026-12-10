@@ -479,6 +479,15 @@ export interface LSPClientInfo {
 	 */
 	getConfigLoadFailure?(): string | undefined;
 	/**
+	 * #6015 r3: the settings tree this client sent in
+	 * `workspace/didChangeConfiguration`, or `undefined` when it sent none. A
+	 * filter a server applies to its publications from these settings (the
+	 * typescript-language-server's `diagnostics.ignoredCodes`) does not reach
+	 * the replies to its commands, so a caller that reads a command reply as
+	 * diagnostics applies it itself.
+	 */
+	getSentSettings?(): Readonly<Record<string, unknown>> | undefined;
+	/**
 	 * #1095: the stored content binding for the diagnostics currently tracked
 	 * for `filePath` — {version?, contentHash?} of the document version those
 	 * diagnostics were computed against. `undefined` when nothing is tracked or
@@ -8671,6 +8680,10 @@ export async function createLSPClient(options: {
 
 		getConfigLoadFailure() {
 			return state.configLoadFailure?.message;
+		},
+
+		getSentSettings() {
+			return settings;
 		},
 
 		getDiagnosticBinding(filePath) {

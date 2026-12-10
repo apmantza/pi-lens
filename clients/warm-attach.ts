@@ -196,6 +196,9 @@ async function serveRequest(
 		clientScope: "with-auxiliary",
 		maxClientWaitMs: Math.max(1, req.deadlineAt - Date.now()),
 		maxDiagnosticsWaitMs: Math.max(1, req.deadlineAt - Date.now()),
+		// #6015 r3: the tsserver sync requests end when the reply must go out,
+		// as the membership ask below does.
+		replyDeadlineAt: req.deadlineAt - WARM_REPLY_SEND_RESERVE_MS,
 		source: "warm-attach-incumbent",
 	});
 	// #4645: the membership verdict needs this process's live tsserver, so it

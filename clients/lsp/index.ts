@@ -238,7 +238,10 @@ import {
 	createWorkspaceDiagnosticsCacheContext,
 } from "./workspace-diagnostics-cache.js";
 import { demoteInferredProjectDiagnostics } from "./inferred-project.js";
-import { attemptTsserverSyncDiagnostics } from "./tsserver-sync.js";
+import {
+	attemptTsserverSyncDiagnostics,
+	tsserverIgnoredDiagnosticCodes,
+} from "./tsserver-sync.js";
 import { isWarmAttached, tryWarmAttachedDiagnostics } from "../warm-attach.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
 
@@ -454,6 +457,10 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
  * it and held it on a 30 s backstop with no abort. Each request ends at the
  * touch's `deadlineAt` (the read-only probe ceiling when undefined) or on its
  * abort, is cancelled on the wire, and none goes out once the deadline passed.
+ *
+ * #6015 r3 (CodeRabbit CMzPW): the reply carries the codes the server drops
+ * from its publications through the settings this client sent, so the answer
+ * leaves out what the operator excluded, as the publication it replaces did.
  */
 function tsserverSyncChannel(
 	client: LSPClientInfo,
@@ -477,6 +484,9 @@ function tsserverSyncChannel(
 				abortSignal,
 			});
 		},
+		ignoredDiagnosticCodes: tsserverIgnoredDiagnosticCodes(
+			client.getSentSettings?.(),
+		),
 	};
 }
 
@@ -755,6 +765,14 @@ export interface LSPTouchFileOptions {
 	resendUnchanged?: boolean;
 	/** Hook identity for bounded abandonment attribution (defaults to tool_result_edit). */
 	hook?: LedgerHookKey;
+	/**
+	 * #6015 r3 (CodeRabbit CMzPf): the `Date.now()` instant after which the
+	 * caller no longer reads this touch's answer, for a caller with a clock of
+	 * its own (the warm-attach incumbent's IPC reply window). It bounds the
+	 * tsserver sync requests the way a hook's wall budget does; the waits keep
+	 * the caller's relative caps.
+	 */
+	replyDeadlineAt?: number;
 	/**
 	 * Budget for waiting on `textDocument/publishDiagnostics` after the notify
 	 * lands. The dispatch-lsp-runner sets this to a tighter value so a slow
@@ -4565,6 +4583,12 @@ export class LSPService {
 				? startedAt +
 					HOOK_WALL_BUDGET_MS[options.hook as keyof typeof HOOK_WALL_BUDGET_MS]
 				: undefined;
+		// #6015 r3: the tsserver sync requests end at the earlier of the hook's
+		// budget and the caller's own reply deadline.
+		const syncDeadlineAt =
+			options.replyDeadlineAt === undefined
+				? hookDeadlineAt
+				: Math.min(options.replyDeadlineAt, hookDeadlineAt ?? Infinity);
 		const normalizedPath = normalizeMapKey(filePath);
 		const outsideRoot = await this.findOutsideProjectRoot(filePath);
 		if (outsideRoot) {
@@ -6146,7 +6170,8 @@ export class LSPService {
 							try {
 								await withBudget(primaryPhase, readTsserverSyncGraceMs());
 								// Bounded by the raced primary's own budget (the touch takes no
-								// longer than it would have waited) and the hook's deadline.
+								// longer than it would have waited) and the hook's or the
+								// caller's reply deadline.
 								const primaryDeadlineAt =
 									waitArmedAt +
 									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
@@ -6157,9 +6182,9 @@ export class LSPService {
 												filePath,
 												tsserverSyncChannel(
 													primaryClient,
-													hookDeadlineAt === undefined
+													syncDeadlineAt === undefined
 														? primaryDeadlineAt
-														: Math.min(primaryDeadlineAt, hookDeadlineAt),
+														: Math.min(primaryDeadlineAt, syncDeadlineAt),
 													touchAbortSignal,
 												),
 											);
@@ -7211,11 +7236,12 @@ export class LSPService {
 				syncClient.getDiagnostics(filePath).length === 0
 			) {
 				try {
-					// #6015 (WQ): ends at the hook's deadline (the read-only probe
-					// ceiling outside a hook) or on the touch's own abort.
+					// #6015 (WQ): ends at the hook's deadline or the caller's reply
+					// deadline (r3), the read-only probe ceiling when neither is
+					// set, or on the touch's own abort.
 					const syncResult = await attemptTsserverSyncDiagnostics(
 						filePath,
-						tsserverSyncChannel(syncClient, hookDeadlineAt, touchAbortSignal),
+						tsserverSyncChannel(syncClient, syncDeadlineAt, touchAbortSignal),
 					);
 					if (syncResult !== undefined) {
 						// Sync answered — confirmed result (clean or with diagnostics).
