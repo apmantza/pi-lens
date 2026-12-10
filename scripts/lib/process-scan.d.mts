@@ -79,10 +79,15 @@ export function parseLinuxStatStart(stat: string): string | undefined;
 
 export function readLinuxPidNamespace(pid: number): string | undefined;
 
-export function readLinuxProcessEnvironmentVariable(
+export function readLinuxEnvironmentVariable(
 	pid: number,
 	name: string,
-): string | undefined;
+):
+	| { status: "ok"; value: string | undefined }
+	| { status: "gone" }
+	| { status: "unreadable" };
+
+export function readLinuxGroupMembers(pgid: number): number[];
 
 export function buildEnvironmentQuery(pids: readonly number[]): {
 	command: string;

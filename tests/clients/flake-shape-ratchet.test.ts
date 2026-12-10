@@ -571,6 +571,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"runPipeline spawns every configured linter; the double decides only the blocker axis, and the handler, the complexity store and the re-measure are real",
 		},
+	// 2026-12-10 (#5985 F4): the stale launch's shutdown ladder fails to load.
+	"in-process-mock:clients/safe-spawn-group-ledger-5985.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the case is a failed dynamic import of client.js inside staleLaunch, which no real module graph produces on demand; the factory throws so the import rejects, and the launch, the reset, the leader's SIGKILL and the degradation record are real",
+		},
 	// 2026-12-10 (#5985 L1): a pass-through around the real launchLSP times a
 	// service reset into the launch's window.
 	"in-process-mock:clients/safe-spawn-group-ledger-5985.test.ts::clients/lsp/launch":

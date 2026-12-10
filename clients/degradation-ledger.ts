@@ -1504,6 +1504,13 @@ export type DegradationKind =
 	 */
 	| "lsp-sibling-announcement"
 	/**
+	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
+	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
+	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own
+	 * handle and its group is left to the host-exit kill. Once per server id.
+	 */
+	| "lsp-stale-launch-kill-failed"
+	/**
 	 * `lsp-unheld-dependency-unreadable`: #4532 gap 13: a module a diagnostics call's target imports, open in no
 	 * server, could not be read to compare its bytes with the ones last seen
 	 * (clients/lsp/index.ts `unheldBytesMoved`). Its stat alone is compared, so

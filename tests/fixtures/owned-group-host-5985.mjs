@@ -15,6 +15,9 @@
 // - `timeout-exit`: the leader runs until the 300 ms timeout's SIGTERM ends
 //   it; the host exits as soon as the result arrives, inside the 1 s
 //   escalation window (L3).
+// - `untagged-exit`: registers the host; the member drops the owner tag, and
+//   the host exits once the result arrives and its writes settle (F1: a group
+//   no member of which carries this host's tag is never signalled).
 // - `success-wait`: registers the host, the leader exits 0, the registry
 //   writes settle, then the host waits to be SIGKILLed (L4, leader gone
 //   before the host dies).
@@ -47,8 +50,12 @@ const { sweepOrphans } = await import(
 );
 
 const member = `(trap '' TERM; exec sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"`;
+// F1: the member drops the owner tag, as a foreign group on the reused
+// number of an emptied held group carries none of this host's.
+const untaggedMember = `(trap '' TERM; exec env -u PI_LENS_OWNER sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"`;
 const LEADERS = {
 	"success-exit": "echo ok",
+	"untagged-exit": "echo ok",
 	"timeout-exit": "exec sleep 60",
 	"success-wait": "echo ok",
 	"inflight-wait": "sleep 1.5",
@@ -124,8 +131,9 @@ function rowListed(pid) {
 
 async function runRunner(leader) {
 	if (leader === undefined) throw new Error(`unknown mode ${mode}`);
-	if (mode.endsWith("-wait")) await registry.registerInstance(root);
-	const script = `echo $$ > "$1/leader.pid"; ${member}; ${leader}`;
+	const untagged = mode === "untagged-exit";
+	if (mode.endsWith("-wait") || untagged) await registry.registerInstance(root);
+	const script = `echo $$ > "$1/leader.pid"; ${untagged ? untaggedMember : member}; ${leader}`;
 	const run = safeSpawnAsync("/bin/sh", ["-c", script, "sh", dir], {
 		timeout: mode === "timeout-exit" ? 300 : 30_000,
 		resourceLabel: "owned-group-5985",
@@ -145,6 +153,7 @@ async function runRunner(leader) {
 		ready({ status: result.status });
 		setInterval(() => {}, 1000);
 	} else {
+		if (untagged) await registry.settleRegistryWritesBeforeExit();
 		ready({ status: result.status, failure: result.failure ?? null });
 		process.exit(0);
 	}

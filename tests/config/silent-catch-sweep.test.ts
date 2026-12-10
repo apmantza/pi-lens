@@ -1169,11 +1169,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
+	// 19 -> 18 (#5985 F9): runner teardown's own `kill(pgid, 0)` probe and its
+	// handler went; it reads `realIsProcessGroupGone`.
 	"clients/safe-spawn.ts": {
-		silent: 19,
-		identities: "d83847e546678027",
+		silent: 18,
+		identities: "2139b7e437472fab",
 		reason: PRE_RULE,
-	}, // :255, :264, :292, :545, :840, :897, :911, :914, :1408, :1897, :2402, :2472, :2505, :2517, :2560, :2606, :2640, :2787, :2844
+	}, // :257, :266, :294, :553, :883, :951, :965, :968, :1462, :1951, :2452, :2522, :2555, :2567, :2610, :2656, :2838, :2895
 	"clients/search-read-registration.ts": {
 		silent: 1,
 		identities: "a37a1b3a1638df7c",

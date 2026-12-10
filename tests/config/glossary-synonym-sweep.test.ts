@@ -2137,7 +2137,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/installer/managed-tool-refresh.ts": 13,
 		// 15 -> 20 (#5985): the group search reads the process-table query's
 		// and the owner-tag read's own `status` field, as the backstop does.
-		"clients/instance-reaper.ts": 20,
+		// 20 -> 21 (#5985 B2): a failed owner-tag read keeps the dead entry.
+		"clients/instance-reaper.ts": 21,
 		"clients/knip-client.ts": 4,
 		"clients/latency-logger.ts": 1,
 		"clients/lens-config.ts": 2,
@@ -2178,7 +2179,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/opengrep-client.ts": 6,
 		"clients/package-manager.ts": 2,
 		"clients/pipeline.ts": 3,
-		"clients/process-snapshot.ts": 14,
+		// 14 -> 16 (#5985 B2): the Linux owner-tag read answers its own
+		// `status` (ok, gone, unreadable) per member.
+		"clients/process-snapshot.ts": 16,
 		"clients/project-diagnostics/runner-adapters/runner-findings.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 1,
 		"clients/project-lens-config.ts": 4,

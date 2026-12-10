@@ -47,7 +47,7 @@ export interface OwnedChildLedger {
 
 const FAMILY = "held-children.ledger";
 /** Bump when the cell's shape changes. */
-const VERSION = 1;
+const VERSION = 2; // 2: releaseWhenGroupGone (#5985 B4)
 
 function cell(): {
 	ledger: HeldChildrenLedger | undefined;

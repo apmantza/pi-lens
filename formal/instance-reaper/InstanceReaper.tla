@@ -78,6 +78,11 @@ Confirm == "confirm" \in FixParts
 \* tag names the dead entry's host (`killOwnedGroup`). A failed listing keeps
 \* the entry for the next sweep.
 Group   == "group"   \in FixParts
+\* #5985 F1: the exit kill proves a held group is still this host's at
+\* signal time (a running member carries its owner tag). Without it the
+\* exit kill trusted the held number, which a foreign group may have taken
+\* once the held group went empty unseen (GroupVanish).
+ExitProof == "exitproof" \in FixParts
 
 Kinds == {"free", "host", "lsp", "other"}
 Toks  == {"node", "ts"}
@@ -283,6 +288,27 @@ GroupEnd(p) ==
        /\ pend' = [pend EXCEPT ![i] = {x \in @ : x.p # p}]
     /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, rpc, rkill, rprune, bpc, bkill, wrong>>
 
+\* #5985 F1: the last member of a leaderless group ends (by itself, or by
+\* another hand), and the host does not see it: its hold and its record
+\* keep naming the number, which the allocator may now hand out.
+GroupVanish(p) ==
+    /\ Group /\ Descendant
+    /\ procs[p].k = "lsp" /\ procs[p].t = {}
+    /\ st[procs[p].i] \in {"live", "quitting"}
+    /\ procs' = [procs EXCEPT ![p] = Free]
+    /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, pend, reg, rpc, rkill, rprune, bpc, bkill, wrong>>
+
+\* The numbers instance i's exit kill reaches: every child it recorded or is
+\* about to record (the held store holds at least these).
+HeldPids(i) ==
+    {k.p : k \in pend[i] \cup UNION {e.kids : e \in {x \in reg : Mine(x, i)}}}
+
+\* A held number of instance i that names a live process not i's child.
+ForeignHeld(i) ==
+    \E p \in HeldPids(i) :
+        /\ p # hp[i] /\ procs[p].k # "free"
+        /\ ~(procs[p].k = "lsp" /\ procs[p].i = i)
+
 \* Crash: the host dies without shutdown, or (#5699) is SIGKILLed during
 \* one; its LSP children live on.
 Crash(i) ==
@@ -323,9 +349,13 @@ QuitBegin(i) ==
 \* The host process exits. With the ledger its exit handler SIGKILLs every
 \* held child, then drops the entry; before it the children outlive it.
 \* #5733: a group whose leader exited is still held only with `confirm`.
+\* #5985 F1: with the ledger and without `exitproof` the kill reaches
+\* whatever a held number names now; one that is not this host's child is a
+\* wrong kill. With it, only this host's children are signalled.
 QuitEnd(i) ==
     /\ st[i] = "quitting"
     /\ st' = [st EXCEPT ![i] = "dead"]
+    /\ wrong' = (wrong \/ (Ledger /\ ~ExitProof /\ ForeignHeld(i)))
     /\ procs' = [p \in Pids |->
                    IF p = hp[i] \/ (Ledger /\ procs[p].k = "lsp" /\ procs[p].i = i
                                        /\ (Confirm \/ procs[p].t # {}))
@@ -334,7 +364,7 @@ QuitEnd(i) ==
                         THEN [procs[p] EXCEPT !.pp = 0]
                         ELSE procs[p]]
     /\ reg' = IF Ledger THEN {e \in reg : ~Mine(e, i)} ELSE reg
-    /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, rpc, rkill, rprune, bpc, bkill, wrong>>
+    /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, rpc, rkill, rprune, bpc, bkill>>
 
 \* ---- the environment ------------------------------------------------------
 OtherStart ==
@@ -453,7 +483,7 @@ Next ==
     \/ \E i \in Insts : Start(i) \/ Register(i) \/ Spawn(i) \/ Record(i) \/ Crash(i) \/ Exit(i)
                         \/ QuitBegin(i) \/ QuitEnd(i)
     \/ \E p \in Pids \ {0} : LspExit(p) \/ OtherExit(p) \/ Age(p)
-                             \/ LeaderExit(p) \/ GroupEnd(p)
+                             \/ LeaderExit(p) \/ GroupEnd(p) \/ GroupVanish(p)
     \/ OtherStart \/ GoStale \/ Footprint
     \/ \E r \in Reapers : RDecide(r) \/ RKill(r) \/ RPrune(r)
     \/ \E b \in Backstops : BDecide(b) \/ BKill(b) \/ BDone(b)

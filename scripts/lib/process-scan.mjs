@@ -451,24 +451,59 @@ export function readLinuxPidNamespace(pid) {
 }
 
 /**
- * Linux: one variable from a process's initial environment
- * (`/proc/<pid>/environ`). Undefined when the variable is absent or the file
- * cannot be read (another user's process, a pid that is gone).
+ * Linux: one variable from a process's initial environment, telling a pid
+ * that is gone from one whose environment this process may not read
+ * (#5985 B2): another user's process, or one that made itself non-dumpable.
+ * "ok" carries the value, undefined when the variable is absent.
  *
  * @param {number} pid
  * @param {string} name
- * @returns {string|undefined}
+ * @returns {{ status: "ok", value: string | undefined } | { status: "gone" } | { status: "unreadable" }}
  */
-export function readLinuxProcessEnvironmentVariable(pid, name) {
+export function readLinuxEnvironmentVariable(pid, name) {
 	let environ;
 	try {
 		environ = fs.readFileSync(`/proc/${assertPid(pid)}/environ`, "utf8");
-	} catch {
-		return undefined;
+	} catch (error) {
+		const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+		return code === "ENOENT" || code === "ESRCH"
+			? { status: "gone" }
+			: { status: "unreadable" };
 	}
 	const prefix = `${name}=`;
 	const entry = environ.split("\0").find((item) => item.startsWith(prefix));
-	return entry === undefined ? undefined : entry.slice(prefix.length);
+	return {
+		status: "ok",
+		value: entry === undefined ? undefined : entry.slice(prefix.length),
+	};
+}
+
+/**
+ * Linux: the running members of process group `pgid`, read from
+ * `/proc/<pid>/stat` with no spawn, so an exit handler may call it (#5985).
+ * A zombie is left out: it holds the group's number but runs nothing, and no
+ * signal reaches it. A pid that ends mid-walk is skipped.
+ *
+ * @param {number} pgid
+ * @returns {number[]}
+ */
+export function readLinuxGroupMembers(pgid) {
+	const group = assertPid(pgid);
+	const members = [];
+	for (const name of fs.readdirSync("/proc")) {
+		if (!/^\d+$/.test(name)) continue;
+		let stat;
+		try {
+			stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+		} catch {
+			// none: the process ended mid-walk, so it is in no group.
+			continue;
+		}
+		// After the command's closing parenthesis: state, ppid, pgrp.
+		const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		if (Number(pgrp) === group && state !== "Z") members.push(Number(name));
+	}
+	return members;
 }
 
 /**

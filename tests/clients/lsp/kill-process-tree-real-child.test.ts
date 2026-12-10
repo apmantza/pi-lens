@@ -37,6 +37,10 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import {
+	endHeldChildren,
+	releaseWhenGroupGone,
+} from "../../../clients/held-children.js";
 import { killProcessTree } from "../../../clients/lsp/client.js";
 import { launchLSP, type LSPProcess } from "../../../clients/lsp/launch.js";
 import {
@@ -564,6 +568,34 @@ describe.skipIf(process.platform !== "linux")(
 				held[0]!.process.kill("SIGKILL");
 				await exited(held[0]!.process);
 				expect(isOwnLiveChild(held[0]!.pid, "after-sweep")).toBe(true);
+			} finally {
+				await reapAll(held);
+			}
+		}, 60_000);
+
+		// Recurrence (#5985 B3/B8, F7): an evicted live group read as gone, so
+		// its row went at once, and the exit verdict came back clean, so the
+		// host's entry went too, while the group the exit kill never reached
+		// still ran.
+		it("an evicted live group keeps its row and an unclean exit verdict until it ends", async () => {
+			const held = await fillHeldCeiling();
+			try {
+				held.push(await launchLspGroup("exec sleep 60"));
+				const evicted = held[0]!;
+				const released: string[] = [];
+
+				releaseWhenGroupGone(evicted.pid, () => released.push("live"));
+				const whileLive = endHeldChildren();
+
+				evicted.process.kill("SIGKILL");
+				await exited(evicted.process);
+				releaseWhenGroupGone(evicted.pid, () => released.push("gone"));
+
+				expect({
+					released,
+					whileLive,
+					afterEnd: endHeldChildren(),
+				}).toEqual({ released: ["gone"], whileLive: false, afterEnd: true });
 			} finally {
 				await reapAll(held);
 			}

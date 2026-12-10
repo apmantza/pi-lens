@@ -48,6 +48,8 @@ import {
 import {
 	OWNER_TAG_ENV,
 	formatOwnerTag,
+	judgeLinuxGroup,
+	type OwnerTag,
 	ownProcessStartIfKnown,
 	readProcessStart,
 	windowsExe,
@@ -471,8 +473,14 @@ interface LifetimeCleanupState {
 	/** Long-lived children held for host exit (#5699); see `heldChildren`. */
 	held?: BoundedFifoMap<number, HeldChild>;
 	/** What a held group's owner releases once the group is gone (#5985):
-	 *  its registry row's removal. See `releaseWhenGroupGone`. */
-	onGroupGone?: Map<number, () => void>;
+	 *  its registry row's removal, keyed by the held child's handle so an
+	 *  evicted entry's release can never run for a later child on its pid.
+	 *  See `releaseWhenGroupGone`. */
+	onGroupGone?: WeakMap<HeldChild, () => void>;
+	/** Live groups evicted at the cap (#5985 F7): the exit kill cannot reach
+	 *  them, so the exit verdict is unclean while one still runs. Pruned of
+	 *  ended groups on each eviction, so it holds only running groups. */
+	evicted?: Set<number>;
 }
 
 /** What the exit kill reads from a held child's handle (a `ChildProcess`). */
@@ -602,20 +610,45 @@ function heldChildren(): BoundedFifoMap<number, HeldChild> {
 
 /** #5985: the release each held group's owner registered, created lazily
  *  for the same reason as `held` above. */
-function groupReleases(): Map<number, () => void> {
+function groupReleases(): WeakMap<HeldChild, () => void> {
 	const state = lifetimeState();
-	state.onGroupGone ??= new Map<number, () => void>();
+	state.onGroupGone ??= new WeakMap<HeldChild, () => void>();
 	return state.onGroupGone;
+}
+
+/** See `LifetimeCleanupState.evicted`; created lazily as `held` is. */
+function evictedGroups(): Set<number> {
+	const state = lifetimeState();
+	state.evicted ??= new Set<number>();
+	return state.evicted;
+}
+
+/** This process's owner tag, the one every child it spawns carries
+ *  (#5703); undefined when its start cannot be read. */
+function ownOwnerTag(): OwnerTag | undefined {
+	const start = ownProcessStartIfKnown();
+	return start === undefined ? undefined : { pid: process.pid, start };
+}
+
+/**
+ * Whether process group `pid` still runs a process (#5985). A group the
+ * kernel still lists may hold only zombies, which run nothing: on Linux its
+ * members are read, so a leader that exits beside a helper that is ending
+ * too is not taken for a lingering group (F6). Windows has no groups.
+ */
+function groupLingers(pid: number): boolean {
+	if (process.platform === "win32" || realIsProcessGroupGone(pid)) return false;
+	return !PROC_PPID_READABLE || judgeLinuxGroup(pid, undefined) !== "empty";
 }
 
 /**
  * Drop a held group whose death is confirmed, and run what its owner asked to
  * release then (#5985): the owner record goes with the group, never before.
  */
-function retireHeld(pid: number): void {
+function retireHeld(pid: number, child: HeldChild): void {
 	heldChildren().delete(pid);
-	const release = groupReleases().get(pid);
-	groupReleases().delete(pid);
+	const release = groupReleases().get(child);
+	groupReleases().delete(child);
 	release?.();
 }
 
@@ -631,7 +664,7 @@ function sweepHeldOwnPids(): void {
 	const full = held.size >= HELD_OWN_PID_SWEEP_AT;
 	for (const [pid, child] of held.entriesArray()) {
 		if (!full && child.exitCode === null && child.signalCode === null) continue;
-		if (realIsProcessGroupGone(pid)) retireHeld(pid);
+		if (realIsProcessGroupGone(pid)) retireHeld(pid, child);
 	}
 	// No hand-rolled "drop the oldest" block (#2442 / #3091 round 4): the
 	// last-resort eviction, for the case where every held group is still alive
@@ -668,9 +701,11 @@ export function holdOwnChildPid(
 
 /**
  * Hold `pid`'s group for the host-exit kill, on an ownership verdict the
- * caller already has. An evicted group keeps its owner record (no release
- * runs): its kill after the leader dies is refused, so its row is left for the
- * next session's reaper.
+ * caller already has. An evicted live group (#5985 F7) keeps its owner
+ * record: its release never runs (it is keyed by the evicted handle), the
+ * row stays while the group runs (`releaseWhenGroupGone`), and the exit
+ * verdict turns unclean so the host entry stays for the next session's
+ * reaper, which ends the group by its tag.
  */
 function holdGroup(pid: number, child: HeldChild, site: string): void {
 	// Exactly one home: the caller's verification filed the verdict in the
@@ -682,7 +717,9 @@ function holdGroup(pid: number, child: HeldChild, site: string): void {
 		.set(pid, child)
 		.map(([dropped]) => dropped);
 	if (evicted.length > 0) {
-		for (const dropped of evicted) groupReleases().delete(dropped);
+		const unreached = evictedGroups();
+		for (const pid of unreached) if (!groupLingers(pid)) unreached.delete(pid);
+		for (const dropped of evicted) unreached.add(dropped);
 		incrementDegradationCount({
 			kind: "held-own-pid-evicted",
 			subject: site,
@@ -695,19 +732,22 @@ function holdGroup(pid: number, child: HeldChild, site: string): void {
 
 /**
  * The owner rule (#5985): a child's owner record is released only when its
- * process group is gone. `release` (a registry row's removal) runs now when
- * `pid` is not held or its group is gone; otherwise it runs when the held
- * group is confirmed ended: at the shutdown ladder's end, at host exit, or on
- * a later sweep.
+ * process group is gone. For a held group `release` (a registry row's
+ * removal) runs when the group is confirmed ended: now, at the shutdown
+ * ladder's end, at host exit, or on a later sweep. A group evicted at the cap
+ * while it ran (B3) is released only once nothing runs in it; else the row
+ * stays for the next session's reaper. Any other unheld group ended with its
+ * leader and is released now.
  */
 function releaseWhenGroupGone(pid: number, release: () => void): void {
 	sweepHeldOwnPids();
-	if (!heldChildren().has(pid)) {
-		release();
+	const child = heldChildren().get(pid);
+	if (child === undefined) {
+		if (!evictedGroups().has(pid) || !groupLingers(pid)) release();
 		return;
 	}
-	groupReleases().set(pid, release);
-	if (realIsProcessGroupGone(pid)) retireHeld(pid);
+	groupReleases().set(child, release);
+	if (realIsProcessGroupGone(pid)) retireHeld(pid, child);
 }
 
 /**
@@ -715,14 +755,14 @@ function releaseWhenGroupGone(pid: number, release: () => void): void {
  * outlives it (a build server, a SIGTERM-hardy helper after a timeout) stays
  * held for the host-exit kill, on the spawn-time ownership verdict, with one
  * counted record. It is not killed mid-session: build servers are the tool's
- * design (MSBuild node reuse).
+ * design (MSBuild node reuse). A group left with only zombies is gone.
  */
 function holdOutlivingGroup(
 	pid: number,
 	child: HeldChild,
 	label: string,
 ): void {
-	if (realIsProcessGroupGone(pid)) return;
+	if (!groupLingers(pid)) return;
 	holdGroup(pid, child, "safe-spawn");
 	incrementDegradationCount({
 		kind: "held-group-outlived-leader",
@@ -756,15 +796,16 @@ export function releaseOwnChildPid(pid: number | undefined): void {
 			});
 		if (!endHeldGroup(pid, child, "lsp-shutdown")) return;
 	}
-	retireHeld(pid);
+	retireHeld(pid, child);
 }
 
 /**
  * SIGKILL every held child's process group now (#5699) and report whether
  * each one is confirmed gone: its group no longer exists, or the kernel
  * accepted the SIGKILL for it. A confirmed child leaves the store. One whose
- * kill was refused (ownership no longer provable, EPERM) stays, and the
- * caller keeps the record the next session's reaper reads.
+ * kill was refused (ownership no longer provable, EPERM) stays, and so does
+ * the verdict for a session that evicted a live group: the caller keeps the
+ * record the next session's reaper reads.
  *
  * Synchronous and spawn-free, so it is safe in an `exit` or signal handler.
  * Idempotent: a second call finds only what the first could not end.
@@ -773,10 +814,11 @@ function endHeldChildren(): boolean {
 	const held = heldChildren();
 	let allEnded = true;
 	for (const [pid, child] of held.entriesArray()) {
-		if (endHeldGroup(pid, child, "lsp-host-exit")) retireHeld(pid);
+		if (endHeldGroup(pid, child, "lsp-host-exit")) retireHeld(pid, child);
 		else allEnded = false;
 	}
-	return allEnded;
+	// A live group evicted at the cap is not signalled here (#5985 F7).
+	return allEnded && ![...evictedGroups()].some(groupLingers);
 }
 
 function endHeldGroup(pid: number, child: HeldChild, site: string): boolean {
@@ -843,9 +885,20 @@ export function isOwnLiveChild(
 		// refusal either: a POSIX process GROUP outlives its leader, and #2026's
 		// whole point is that the escalation must still reach a SIGTERM-hardy
 		// grandchild after the direct child has died. Ownership verified while
-		// the leader was alive is what answers that; a pid this process never
+		// the leader was alive admits the question; a pid this process never
 		// owned is still refused.
-		return heldChildren().has(pid) || verifiedOwnPids.has(pid);
+		if (!heldChildren().has(pid) && !verifiedOwnPids.has(pid)) return false;
+		// #5985 F1: the verdict is not the answer. The group's number outlives
+		// its last member, and a foreign process may lead a new group on it, so
+		// the group is read now: a running member must carry this host's tag.
+		const verdict = judgeLinuxGroup(pid, ownOwnerTag());
+		if (verdict === "owned" || verdict === "empty") return true;
+		incrementDegradationCount({
+			kind: "kill-foreign-pid-refused",
+			subject: site,
+			reason: `process group ${pid} has no running member carrying this host's tag (${verdict}) — signal refused`,
+		});
+		return false;
 	}
 	const parent = /^PPid:\s*(\d+)$/m.exec(status);
 	if (!parent) return true;
@@ -2028,12 +2081,8 @@ export async function safeSpawnAsync(
 	// shared orphan reaper can verify after this host crashes. This is derived
 	// once per call, before the child exists, and is not inherited from a
 	// possibly stale PI_LENS_OWNER supplied by a parent host.
-	const ownerStart =
-		process.platform === "win32" ? undefined : ownProcessStartIfKnown();
-	const ownerTag =
-		ownerStart === undefined
-			? undefined
-			: formatOwnerTag({ pid: process.pid, start: ownerStart });
+	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
+	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
 
 	const result = await new Promise<SpawnResult>((resolve) => {
 		// Check for early abort
@@ -2634,13 +2683,14 @@ export async function safeSpawnAsync(
 					// The WHOLE body, not just the signal: this runs in a bare
 					// timer callback, where any throw is an uncaught exception.
 					const escalated = trySend(() => {
-						let groupAlive = true;
-						try {
-							process.kill(pgid, 0);
-						} catch {
-							groupAlive = false;
-						}
-						if (!groupAlive) return;
+						// One group probe (#5985 F9): only ESRCH reads gone. Past
+						// a dead leader the group must still prove it is ours
+						// (F1), as every group signal must.
+						if (
+							realIsProcessGroupGone(-pgid) ||
+							!isOwnLiveChild(-pgid, "safe-spawn-escalation")
+						)
+							return;
 						teardownEscalated = true;
 						logLatency({
 							type: "phase",

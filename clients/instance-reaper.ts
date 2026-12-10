@@ -97,6 +97,7 @@ import { logLatency } from "./latency-logger.js";
 import { realIsPidAlive, realIsProcessGroupGone } from "./pid-liveness.js";
 import {
 	isInPidNamespace,
+	judgeGroupOwner,
 	type OwnerTag,
 	ownPidNamespace,
 	type ProcessIdentity,
@@ -1831,11 +1832,12 @@ export function groupSearches(
 }
 
 /**
- * Whether a live member of group `pgid` carries `owner`'s tag (#5985): the
- * proof that the group is the dead host's child's, whatever its leader's pid
- * names now. A group on a reused number carries another owner's tag or none,
- * so it is never taken. Undefined when the members or their tags could not
- * be read, recorded once per sweep kind.
+ * Whether group `pgid` is the dead host's child's (#5985), by
+ * `judgeGroupOwner`: a member carries `owner`'s tag. A group on a reused
+ * number carries another owner's tag or none, and a group the sweeper itself
+ * belongs to would take the sweeper with it (F2): neither is taken.
+ * Undefined when the members could not be listed, or none proves it and
+ * some member's tag could not be read (B2), recorded once per kind.
  */
 async function groupOwnedBy(
 	pgid: number,
@@ -1862,19 +1864,24 @@ async function groupOwnedBy(
 		.filter((row) => row.pgid === pgid)
 		.map((row) => row.pid);
 	if (members.length === 0) return false;
-	const { tags, status } = await readOwnerTags(members, options);
-	if (status !== "ok") {
+	const {
+		tags,
+		status,
+		unreadable = [],
+	} = await readOwnerTags(members, options);
+	const verdict =
+		status === "ok"
+			? judgeGroupOwner({ members, tags, unreadable }, owner)
+			: "unconfirmed";
+	if (verdict === "unconfirmed") {
 		recordDegradationOnce({
 			kind: "orphan-backstop-scan-failed",
 			subject: "group-owner-tags",
-			reason: `owner-tag read ${status}; the dead instance's entry is kept`,
+			reason: `owner-tag read ${status === "ok" ? "could not read a member" : status}; the dead instance's entry is kept`,
 		});
 		return undefined;
 	}
-	return members.some((pid) => {
-		const tag = tags.get(pid);
-		return tag?.pid === owner.pid && tag.start === owner.start;
-	});
+	return verdict === "owned";
 }
 
 /**

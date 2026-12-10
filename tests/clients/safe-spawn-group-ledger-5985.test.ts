@@ -1,6 +1,6 @@
 // flake-shape: real-process-spawn — the subject is which processes outlive a real host process: its exit handler, a runner's real process group whose leader is gone, and the next host's start-time reaper, none of which an in-process double has.
 // flake-shape: ungoverned-wait-for — the group member is no child of this process: its start is visible only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout.
-// flake-shape: in-process-mock — #5985 L1: a pass-through around the real launchLSP resets the service once the real process is up; the reset, the stale-launch kill and the process group are real, and a real session's reset from another hook cannot be timed into that window.
+// flake-shape: in-process-mock — #5985 L1: a pass-through around the real launchLSP resets the service once the real process is up; the reset, the stale-launch kill and the process group are real, and a real session's reset from another hook cannot be timed into that window. #5985 F4: one case makes client.js fail to load, which no real module graph does on demand, to prove the stale launch still ends its leader and records it.
 /**
  * #5985 L2-L4: a runner's process group outlives its leader, and the owner
  * record must not end with the leader.
@@ -45,6 +45,11 @@ import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
  */
 const launchHook = vi.hoisted(() => ({
 	afterLaunch: undefined as undefined | (() => Promise<void>),
+	onLaunched: undefined as
+		| undefined
+		| ((handle: {
+				process: import("node:child_process").ChildProcess;
+		  }) => void),
 }));
 vi.mock("../../clients/lsp/launch.js", async (importOriginal) => {
 	const actual =
@@ -53,6 +58,8 @@ vi.mock("../../clients/lsp/launch.js", async (importOriginal) => {
 		...actual,
 		launchLSP: async (...args: Parameters<typeof actual.launchLSP>) => {
 			const launched = await actual.launchLSP(...args);
+			launchHook.onLaunched?.(launched);
+			launchHook.onLaunched = undefined;
 			const hook = launchHook.afterLaunch;
 			launchHook.afterLaunch = undefined;
 			await hook?.();
@@ -280,6 +287,86 @@ describe.skipIf(process.platform !== "linux")(
 			});
 		});
 
+		// Recurrence (#5985 F1): a held group that went empty kept its number,
+		// and the host-exit kill SIGKILLed the foreign group that took it.
+		it("[F1] the host-exit kill spares a leaderless group no member of which carries this host's tag, and keeps the host's entry", async () => {
+			const ws = workspace();
+			const host = startHost(ws, "untagged-exit");
+			const member = await readPid(ws, "member.pid");
+			members.push(member);
+			await exited(host);
+
+			expect({
+				result: await ready(ws),
+				memberSurvives: await survives(member, 3_000),
+				entryKept: entryPids(ws).includes(host.pid as number),
+			}).toEqual({
+				result: { host: host.pid, status: 0, failure: null },
+				memberSurvives: true,
+				entryKept: true,
+			});
+		}, 60_000);
+
+		// Recurrence (#5985 F6): a leader that exited beside a helper already
+		// ending left a group of zombies, held and counted as a leftover.
+		it("neither holds nor counts a group left with only a zombie", async () => {
+			const ws = workspace();
+			resetDegradationLedger();
+			// The subshell starts `sleep 0` in the group, then leaves the group
+			// (setsid) as a parent that never reaps it: once the leader exits,
+			// the group holds only that zombie.
+			const result = await safeSpawnAsync(
+				"/bin/sh",
+				[
+					"-c",
+					`(sleep 0 & exec setsid sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"; sleep 0.5`,
+					"sh",
+					ws.run,
+				],
+				{ timeout: 30_000, resourceLabel: "owned-group-5985", cooldown: false },
+			);
+			members.push(await readPid(ws, "member.pid"));
+
+			expect({
+				status: result.status,
+				outlived: getDegradationSummary().filter(
+					(row) => row.kind === "held-group-outlived-leader",
+				),
+			}).toEqual({ status: 0, outlived: [] });
+		});
+
+		// Recurrence (#5985 F1, runner escalation): the timeout's SIGKILL a
+		// second after the SIGTERM trusted the group number once its leader
+		// was gone, so it reached a group no member of which is this host's.
+		it("the timeout's group SIGKILL spares a leaderless group carrying no tag of this host", async () => {
+			const ws = workspace();
+			resetDegradationLedger();
+			const result = await safeSpawnAsync(
+				"/bin/sh",
+				[
+					"-c",
+					`(trap '' TERM; exec env -u PI_LENS_OWNER sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"; exec sleep 60`,
+					"sh",
+					ws.run,
+				],
+				{ timeout: 300, resourceLabel: "owned-group-5985", cooldown: false },
+			);
+			const member = await readPid(ws, "member.pid");
+			members.push(member);
+
+			expect({
+				timedOut: result.status !== 0,
+				memberSurvives: await survives(member, 3_000),
+				refused: getDegradationSummary()
+					.filter((row) => row.kind === "kill-foreign-pid-refused")
+					.flatMap((row) => row.latestReasons.map((r) => r.subject)),
+			}).toEqual({
+				timedOut: true,
+				memberSurvives: true,
+				refused: ["safe-spawn-escalation"],
+			});
+		}, 60_000);
+
 		// Recurrence: a row kept for a group that outlived its leader is never
 		// released once the group ends, so a live host lists a dead server for
 		// the rest of its session.
@@ -314,6 +401,7 @@ describe.skipIf(process.platform !== "linux")(
 	() => {
 		afterEach(() => {
 			launchHook.afterLaunch = undefined;
+			launchHook.onLaunched = undefined;
 		});
 
 		// Recurrence: `staleLaunch` sent one SIGTERM to the leader of a process
@@ -349,6 +437,51 @@ describe.skipIf(process.platform !== "linux")(
 				launched,
 				memberSurvives: await survives(members[0], DEATH_WAIT_MS),
 			}).toEqual({ launched: undefined, memberSurvives: false });
+		}, 60_000);
+
+		// Recurrence (#5985 F4): the stale launch's ladder is loaded on use, and
+		// a failed load left the leader running with no record, as an
+		// unhandled rejection.
+		it("a stale launch whose ladder cannot load still ends its leader and records it", async () => {
+			vi.doMock("../../clients/lsp/client.js", () => {
+				throw new Error("client.js load failure");
+			});
+			vi.resetModules();
+			try {
+				const { resolveAndLaunch, resetLspLaunchAvailabilityGeneration } =
+					await import("../../clients/lsp/server-launch.js");
+				const ledger = await import("../../clients/degradation-ledger.js");
+				const ws = workspace();
+				let leader: ChildProcess | undefined;
+				launchHook.afterLaunch = async () => {
+					resetLspLaunchAvailabilityGeneration();
+				};
+				launchHook.onLaunched = (handle) => {
+					leader = handle.process;
+				};
+
+				await resolveAndLaunch(
+					{
+						candidates: ["/bin/sh"],
+						args: ["-c", "trap '' TERM; exec sleep 60"],
+						cwd: ws.project,
+					},
+					false,
+				);
+				const stale = leader as ChildProcess;
+				await exited(stale);
+
+				expect({
+					signal: stale.signalCode,
+					records: ledger
+						.getDegradationSummary()
+						.filter((row) => row.kind === "lsp-stale-launch-kill-failed")
+						.map((row) => row.count),
+				}).toEqual({ signal: "SIGKILL", records: [1] });
+			} finally {
+				vi.doUnmock("../../clients/lsp/client.js");
+				vi.resetModules();
+			}
 		}, 60_000);
 	},
 );
