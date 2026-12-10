@@ -55,6 +55,7 @@ import {
 	bounded,
 	combineAbortSignals,
 	untilAborted,
+	withBudget,
 	withDeadline,
 } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
@@ -6138,25 +6139,17 @@ export class LSPService {
 							//
 							// The grace (default 300 ms, PI_LENS_TSSERVER_SYNC_GRACE_MS) only
 							// spaces the request from the didChange now: it ends early once
-							// the primary's wait settles, and its timer is cleared when the
-							// confirm decides, so it never outlives the touch (#4907).
-							const graceMs = readTsserverSyncGraceMs();
+							// the primary's wait settles, which clears its timer, so the
+							// timer never holds this closure past the wait (#4907). A
+							// rejected phase rejects the touch, as awaiting it would.
 							const primaryClient = primaryEntries[0].client;
-							let graceTimer: ReturnType<typeof setTimeout> | undefined;
 							try {
-								await Promise.race([
-									new Promise<void>((resolve) => {
-										graceTimer = setTimeout(resolve, graceMs);
-										graceTimer.unref?.();
-									}),
-									// A rejected phase rejects the touch, as awaiting it would.
-									primaryPhase,
-								]);
+								await withBudget(primaryPhase, readTsserverSyncGraceMs());
 								// Bounded by the raced primary's own budget (the touch takes no
 								// longer than it would have waited) and the hook's deadline.
 								const primaryDeadlineAt =
 									waitArmedAt +
-									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0])]!;
+									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined
@@ -6201,7 +6194,6 @@ export class LSPService {
 									},
 								});
 							} finally {
-								clearTimeout(graceTimer);
 								// #5895 r6: the primary's wait is cancelled once the confirm
 								// decided, so its deadline timer and listeners go with it. After
 								// a failed sync it has settled already; the wait's own listener

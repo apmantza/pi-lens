@@ -653,7 +653,10 @@ export interface LSPClientInfo {
 	executeReadOnlyCommand(
 		command: string,
 		args?: unknown[],
-		bound?: { timeoutMs?: number; abortSignal: AbortSignal | undefined },
+		bound?: {
+			timeoutMs?: number | undefined;
+			abortSignal: AbortSignal | undefined;
+		},
 	): Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 	/** Go to definition — returns Location[] */
 	definition(
