@@ -1437,6 +1437,32 @@ export function isWithinForm(child: string, parent: string): boolean {
 }
 
 /**
+ * Fold one value onto the form {@link isWithinForm} compares on. A
+ * Windows-shaped value folds its separators AND its case, because win32
+ * compares both that way; a POSIX value is already the form the caller holds.
+ *
+ * `isWindowsPath` owns "is this value Windows-shaped", and the SHAPE selects
+ * the fold, not the host (AGENTS shapes 2 and 35): a POSIX filename may
+ * legally contain a backslash, so folding separators unconditionally turned a
+ * sibling directory literally named `<root>\outside` into the child
+ * `<root>/outside` of the root (#4876 review r2 F1). `path.win32.relative` —
+ * the predicate this batch replaced — folded exactly these two axes on win32
+ * and neither on POSIX.
+ */
+function containmentForm(value: string): string {
+	return isWindowsPath(value) ? toPosix(value).toLowerCase() : value;
+}
+
+/**
+ * `child` at or under `parent`, after folding both sides onto ONE containment
+ * form. The one form is the point: `isWithinForm` asks callers to fold both
+ * sides "the same way", and this is that way (#4876 review r2 F1/F4).
+ */
+export function isWithinPathForm(child: string, parent: string): boolean {
+	return isWithinForm(containmentForm(child), containmentForm(parent));
+}
+
+/**
  * The same directory, or one contains the other, on segment boundaries
  * (`/repo-backup` never overlaps `/repo`): {@link isWithinForm} both ways, for
  * two paths already in one form. The live clients an install at a root

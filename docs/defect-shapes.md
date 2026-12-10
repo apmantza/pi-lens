@@ -42,6 +42,16 @@ fixes its members says so instead of quoting a before and after.
     capturing only the path the tool's renderer emits. Enforced by
     `tests/config/reported-path-attribution-sweep.test.ts` (shrink-only census).
     ADR: docs/adr/0009-reported-path-attribution.md
+    Consolidation verdict: folded onto `clients/path-utils.ts`
+    (`isUnderDir` for two spellings, `isWithinIdentity`, `isWithinForm` and
+    `isWithinPathForm` for paths in one form, `relativeInside` and
+    `toProjectRelativePath` for relative text); deleting that module would send
+    ten runtime copies back to hand-rolling a `..` test. A file's identity in a
+    keyed set or an equality goes through `normalizeMapKey` or `pathsEqual`.
+    Stays distributed: the four bare-Node `scripts/` rows that cannot import
+    the TypeScript seam, the frozen `legacyActionableWarningId`, and the
+    prefix-spelled copies in `clients/lsp/` and `tree-sitter-query-loader.ts`
+    until their lanes land.
 
 39. **Walk-up result used as eligibility:** return ownership and start-directory
     identity separately; enumerate root-position by ambient-input cells.

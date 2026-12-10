@@ -75,13 +75,11 @@ import {
 	readPathsArgument,
 } from "./shared.js";
 import { combineAbortSignals } from "../clients/deadline-utils.js";
-import {
-	getProjectIgnoreMatcher,
-	isWithinPathForm,
-} from "../clients/file-utils.js";
+import { getProjectIgnoreMatcher } from "../clients/file-utils.js";
 import {
 	isAtOrAboveHomeDir,
 	isWithinForm,
+	isWithinPathForm,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
 	normalizeMapKey,
