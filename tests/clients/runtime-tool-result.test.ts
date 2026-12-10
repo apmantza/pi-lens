@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { captureReadContentBinding } from "../../clients/read-guard.js";
 // lane: windows-vitest — #3294's case-spelling cell asserts the host
 // filesystem's own answer; no external toolchain is required because the
@@ -396,8 +397,8 @@ it("announces a linked-worktree edit the pipeline found nothing in (#2050 AC3)",
 			(entry) => entry.kind === "tool-result-linked-worktree",
 		);
 		expect(worktreeRows).toHaveLength(1);
-		expect(worktreeRows[0]?.latestReasons[0]?.subject).toContain(
-			path.basename(worktree),
+		expect(worktreeRows[0]?.latestReasons[0]?.subject).toBe(
+			truncateForLedger(worktree),
 		);
 		// The advisory is gated by its own once-per-root row, and that record is
 		// what a reader can count: one clean run, one row.
@@ -513,8 +514,8 @@ it("records the linked-worktree row for a worktree under a pi-owned temp dir", a
 		expect(
 			getDegradationSummary()
 				.filter((entry) => entry.kind === "tool-result-linked-worktree")
-				.map((entry) => path.basename(entry.latestReasons[0]?.subject ?? "")),
-		).toEqual([path.basename(worktree)]);
+				.map((entry) => entry.latestReasons[0]?.subject ?? ""),
+		).toEqual([truncateForLedger(worktree)]);
 	} finally {
 		vi.mocked(runPipeline).mockReset();
 		env.cleanup();
@@ -3170,9 +3171,11 @@ describe("monorepo turn-state cwd alignment", () => {
 				expect(delivered).toEqual(ownRuns.map((r) => r.filePath).sort());
 				// Dropped at admission, under the edited file's subject: the
 				// overflow `.then`, whose subject is the run's file, never sees it.
-				expect(staleWrites).toContain(`runtime-session:${filePath}`);
+				expect(staleWrites).toContain(
+					truncateForLedger(`runtime-session:${filePath}`),
+				);
 				expect(staleWrites).not.toContain(
-					`runtime-session:${sessionOneRun.filePath}`,
+					truncateForLedger(`runtime-session:${sessionOneRun.filePath}`),
 				);
 			} finally {
 				env.cleanup();
@@ -3250,7 +3253,7 @@ describe("monorepo turn-state cwd alignment", () => {
 				getDegradationSummary()
 					.find((e) => e.kind === "generation-guard-stale-write")
 					?.latestReasons.map((e) => e.subject),
-			).toContain(`runtime-session:${filePath}`);
+			).toContain(truncateForLedger(`runtime-session:${filePath}`));
 		} finally {
 			env.cleanup();
 		}

@@ -436,9 +436,8 @@ const DISPATCHABLE_WORKFLOWS = 22;
 // and the stale-cell tracking-issue upsert in `tool-smoke-notify`.
 // #5944: the weekly Windows smoke is a new dispatchable workflow with one
 // writer step, the tracking-issue upsert in its `windows-smoke-notify` job.
-// #5949: tool-smoke.yml +1: the live-suites tracking-issue upsert in
-// `tool-smoke-notify` (that job already held `issues: write`), while the step
-// it reports stays advisory until #5965.
+// #5949/#5965: the temporary live-suites advisory notifier (+1 in #5949) was
+// retired when Live LSP suites flipped to gating (-1 in #5965).
 // #5951: tool-smoke.yml +2: the runner-fixture drift PR opener
 // (`create-pull-request`) and its CI-start dispatch, both in `tool-smoke-prs`,
 // which already holds the write scopes.
@@ -456,7 +455,7 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
 	".github/workflows/tool-smoke-windows.yml": 1,
-	".github/workflows/tool-smoke.yml": 18,
+	".github/workflows/tool-smoke.yml": 17,
 	".github/workflows/unit-windows-nightly.yml": 1,
 };
 

@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import { getEventListeners } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -2013,7 +2014,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		);
 		expect(group?.count).toBe(1);
 		expect(group?.latestReasons[0]?.subject).toBe(
-			`opengrep:${realpathOrResolve(tmp)}`,
+			truncateForLedger(`opengrep:${realpathOrResolve(tmp)}`),
 		);
 	});
 

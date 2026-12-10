@@ -382,6 +382,70 @@ describe("LSP phase grid phases (#5949)", () => {
 		);
 	});
 
+	// #6039: kotlin's confirmedClean cell runs under the existing workspace
+	// client rather than cutting a fresh Git root under clean-project.
+	it("runs kotlin confirmedClean under the existing workspace client without initRepo", async () => {
+		const kotlin = LSP_FIXTURES.find((f) => f.lang === "kotlin");
+		expect(kotlin).toBeDefined();
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-grid-kt-h-"));
+		const workspace = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-grid-kt-w-"),
+		);
+		temps.push(home, workspace);
+		process.env.PI_LENS_HOME = home;
+		fs.writeFileSync(
+			path.join(home, "lsp-handshake-census.json"),
+			JSON.stringify({ kotlin: { state: "pass" } }),
+		);
+		fs.cpSync(path.resolve(kotlin!.dir), workspace, { recursive: true });
+		const absFile = path.join(workspace, kotlin!.file);
+		const roots = new Set<string>();
+		const calls: string[] = [];
+		const initRepoCalls: string[] = [];
+		const output: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args) =>
+			output.push(args.join(" ")),
+		);
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const failures = await runLspGate({
+			langs: ["kotlin"],
+			install: false,
+			verbose: false,
+			deps: {
+				population: { eligible: [kotlin!], gated: [kotlin!], exempt: [] },
+				ensureTool: vi.fn(async () => "/mock/tool"),
+				getInstallAttempt: vi.fn(),
+				initLSPConfig: vi.fn(async () => undefined),
+				bootstrapFixtureWorkspace: vi.fn(async () => ({
+					workspace,
+					absFile,
+					cleanup: vi.fn(),
+				})),
+				createLspDiagnosticsTool: scriptedTool(
+					new Set(),
+					() => absFile,
+					workspace,
+					roots,
+					calls,
+				),
+				adoptProjectTrustFromContext: vi.fn(),
+				getLSPService: () =>
+					makeLspServiceDouble({
+						livePrimaryClientRoots: () =>
+							[...roots].map((root) => ({ root, spawnedAt: 0 })),
+					}),
+				createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
+				initRepo: (dir: string) => {
+					initRepoCalls.push(dir);
+					fs.mkdirSync(path.join(dir, ".git"));
+				},
+				widgetState,
+			},
+		});
+		expect(failures, output.join("\n")).toBe(0);
+		expect(initRepoCalls).toEqual([path.join(workspace, "second-project")]);
+	});
+
 	it("reports every later phase as not reached when appears fails, and counts only appears", async () => {
 		const { state, failures } = await runRow(["noFinding"]);
 		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠"]);
