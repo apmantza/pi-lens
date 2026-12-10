@@ -817,7 +817,7 @@
 		"neutral": {
 			"\"widget-disposition-reconcile-fallback\"": 2,
 			"\"utf8\"": 2,
-			"\"\"": 27,
+			"\"\"": 28,
 			"\"pilens:diagnostic:disposition\"": 1,
 			"\"false-positive\"": 1,
 			"\"suppress\"": 1,
@@ -873,7 +873,9 @@
 			"\"/\"": 1,
 			"\"widget-change-listener-failed\"": 2,
 			"\"widget-hide-timer\"": 1,
-			"`hide-timer repaint threw: ${err instanceof Error ? err.message : String(err)}`": 1
+			"`hide-timer repaint threw: ${err instanceof Error ? err.message : String(err)}`": 1,
+			"`└─ ${hidden} more line${hidden === 1 ? \"\" : \"s\"} (click to expand)`": 1,
+			"` ${dim(hint)}`": 1
 		}
 	},
 	"mcp/analyze-cli.ts": {

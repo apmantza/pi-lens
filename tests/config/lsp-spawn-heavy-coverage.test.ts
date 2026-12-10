@@ -170,6 +170,8 @@ const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 		"#5258: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/request-sender-5097.test.ts":
 		"#5097: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+	"tests/clients/lsp/silence-verdict-6055.test.ts":
+		"#6055: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/integration.test.ts":
 		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	["tests/clients/lsp/fake-lsp-" + "server-parent-watchdog.test.ts"]:
