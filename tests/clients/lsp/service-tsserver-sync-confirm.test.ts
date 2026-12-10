@@ -5250,7 +5250,8 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	it.each(["before", "after"] as const)(
 		"after a reported lost send, a touch every 20 s takes its own findings (report %s touch 2's send)",
 		async (when) => {
-			vi.useFakeTimers({ toFake: ["Date"] });
+			// The faked clock still runs, so waitFor's deadline passes.
+			vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
 			onTestFinished(() => {
 				vi.useRealTimers();
 			});
@@ -5276,11 +5277,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 						vi.setSystemTime(Date.now() + 20_000);
 						if (touch !== 2 || when !== "before") return;
 						wire.report();
-						// Bounded by real timers (waitFor's budget reads the faked
-						// clock). A client that never counts the report goes on, and
-						// the outcome assertion below names the defect.
-						for (let i = 0; i < 100 && wire.owedSends() !== 0; i++)
-							await new Promise((resolve) => setTimeout(resolve, 10));
+						await waitFor(wire.owedSends, (owed) => owed === 0);
 					},
 				},
 			);
@@ -5297,6 +5294,8 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			).toContainEqual(["opengrep-aux", "eval is dangerous"]);
 			expect(results.at(-1)?.confirmation).toBe("confirmed");
 		},
+		// Past waitFor's 10 s, so an uncounted report fails there, by name.
+		15_000,
 	);
 
 	// #6060 review F7: each touch's late answer lands in the next touch. Touch
