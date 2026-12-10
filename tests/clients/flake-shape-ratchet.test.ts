@@ -1310,6 +1310,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real child exit, timeout, and kill outcomes supply taxonomy facts unavailable from a stub",
 	},
+	// 2026-12-10 (#5985): which processes outlive a real host is the subject.
+	"real-process-spawn:clients/safe-spawn-group-ledger-5985.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5985: a runner's or language server's group that outlives its leader must end with a real host's exit, or be reaped by the next real host's start after a SIGKILL; no in-process double has an exit handler, a process group or a second host",
+	},
 	"real-process-spawn:clients/safe-spawn-input.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2259,7 +2265,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5733 F1: the descendant that outlives its leader is no child of this process; its start shows only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout",
+			"#5733 F1: the descendant that outlives its leader is no child of this process; its start shows only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout. #5985 L1 adds two: a launch's entry into the server's spawn and a group member's death after the aborted launch",
 	},
 	// 2026-10-23 (#4776 review H1): a formatter selection written after a trust
 	// change is observable only while a real detection is held open in its
@@ -2284,6 +2290,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"the deferred sweep runs on a setImmediate the hook does not await; the wiring pin joins its effect with vi.waitFor and the phase-record case ticks the real queue",
+	},
+	// 2026-12-10 (#5985): the group member is no child of the test.
+	"ungoverned-wait-for:clients/safe-spawn-group-ledger-5985.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#5985: the group member and the host's state show only as files the runner and the host write, and the member's death only as its pid leaving /proc; none exposes an awaitable, and each poll is bounded by its own timeout",
 	},
 	// #5745 r4: the owned-child ledger record read-back runs on every lane.
 	"ungoverned-wait-for:clients/safe-spawn-kill-ownership.test.ts": {

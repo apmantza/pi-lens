@@ -26,6 +26,7 @@ export type ProcessField =
 	| "cpuKernel100ns"
 	| "cpuUser100ns"
 	| "startedAt"
+	| "pgid"
 	| "command";
 
 export interface ProcRow {
@@ -39,6 +40,8 @@ export interface ProcRow {
 	cpuKernel100ns?: number;
 	cpuUser100ns?: number;
 	startedAt?: string;
+	/** POSIX only (#5985): the process group; Windows has none. */
+	pgid?: number;
 	cwd?: string;
 }
 

@@ -29,6 +29,10 @@ export interface HeldChildrenLedger {
 	 *  registry tail, so a tail join alone can return before such a removal
 	 *  is queued. It reads the providing evaluation's work only. */
 	settleOwnedRows(): Promise<unknown>;
+	/** Run `release` (a registry row's removal) once `pid`'s process group is
+	 *  gone: now when it is gone or not held, else when the held group ends
+	 *  (#5985). */
+	releaseWhenGroupGone(pid: number, release: () => void): void;
 }
 
 export interface OwnedChildLedger {
@@ -87,4 +91,14 @@ export function endHeldChildren(): boolean {
 
 export function settleOwnedChildRows(): Promise<unknown> {
 	return cell().ledger?.settleOwnedRows() ?? Promise.resolve();
+}
+
+/**
+ * The owner rule (#5985): `release` runs once `pid`'s process group is gone.
+ * With no provider the process holds no child, so it runs now.
+ */
+export function releaseWhenGroupGone(pid: number, release: () => void): void {
+	const ledger = cell().ledger;
+	if (ledger) ledger.releaseWhenGroupGone(pid, release);
+	else release();
 }

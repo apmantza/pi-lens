@@ -390,6 +390,74 @@ describe("killProcessTree, a group that outlives its leader (#5733)", () => {
 	});
 });
 
+describe.skipIf(process.platform !== "linux")(
+	"a launch aborted by a service reset ends its whole group (#5985 L1)",
+	() => {
+		afterEach(async () => {
+			const { _setServersForFileForTests } =
+				await import("../../../clients/lsp/config.js");
+			_setServersForFileForTests(undefined);
+		});
+
+		// Recurrence: `abortSpawn` sent one SIGTERM to the leader and nothing
+		// else, so a member of its group that ignores SIGTERM ran on for the rest
+		// of the session, and after a host SIGKILL for good (audit probe a3/a4).
+		it("a reset mid-spawn leaves no group member of the raw process alive", async () => {
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const { _setServersForFileForTests } =
+				await import("../../../clients/lsp/config.js");
+			let launched: Awaited<
+				ReturnType<typeof launchGroupOutlivingItsLeader>
+			> | null = null;
+			let releaseSpawn!: () => void;
+			const spawnGate = new Promise<void>((resolve) => {
+				releaseSpawn = resolve;
+			});
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-l1-5985-"));
+			_setServersForFileForTests(() => [
+				{
+					id: "rust",
+					name: "Rust",
+					extensions: [".rs"],
+					idleEviction: "unmeasured",
+					role: "language",
+					root: async () => root,
+					spawn: async () => {
+						launched = await launchGroupOutlivingItsLeader();
+						await spawnGate;
+						return { process: launched.handle };
+					},
+				},
+			]);
+			const service = new LSPService();
+			const request = service.getClientForFile(path.join(root, "main.rs"));
+			const started = await vi.waitFor(
+				() => {
+					if (!launched) throw new Error("spawn not entered");
+					return launched;
+				},
+				{ timeout: 10_000, interval: 20 },
+			);
+			const shutdown = service.shutdown();
+			releaseSpawn();
+			await shutdown;
+			expect(await request).toBeUndefined();
+
+			// The leader honours SIGTERM, its group member does not: only a
+			// group SIGKILL ends the member.
+			await vi.waitFor(
+				() => {
+					if (!isGone(started.descendant))
+						throw new Error("group member alive");
+				},
+				{ timeout: 5_000, interval: 50 },
+			);
+			expect(isOwnLiveChild(started.handle.pid, "after-abort")).toBe(false);
+			fs.rmSync(root, { recursive: true, force: true });
+		}, 30_000);
+	},
+);
+
 // `HELD_OWN_PID_SWEEP_AT` in clients/safe-spawn.ts, restated: the issue's own
 // number, so a changed ceiling reds these cases instead of following it.
 const HELD_CEILING = 256;

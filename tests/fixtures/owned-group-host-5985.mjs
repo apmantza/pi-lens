@@ -1,0 +1,157 @@
+// #5985: a host process for the owned-group ledger cases.
+//
+// It runs one runner through the built `safeSpawnAsync`, the production seam.
+// The runner is a shell that starts one group member and then behaves as
+// `mode` says. The member ignores SIGTERM and has its stdio closed, so only a
+// group SIGKILL ends it: it stands for an MSBuild node or a build server that
+// outlives the tool that started it.
+//
+// argv: mode, dir, [projectRoot]. The runner writes `leader.pid` and
+// `member.pid` into `dir`; the host writes `ready` once the case's state is
+// set, then exits or waits as the mode says.
+//
+// - `success-exit`: the leader exits 0 at once; the host exits when the
+//   result arrives (L2).
+// - `timeout-exit`: the leader runs until the 300 ms timeout's SIGTERM ends
+//   it; the host exits as soon as the result arrives, inside the 1 s
+//   escalation window (L3).
+// - `success-wait`: registers the host, the leader exits 0, the registry
+//   writes settle, then the host waits to be SIGKILLed (L4, leader gone
+//   before the host dies).
+// - `inflight-wait`: registers the host; the leader is still running when the
+//   host waits to be SIGKILLed, and exits by itself 1.5 s later (L4, leader
+//   gone after the host dies).
+// - `lsp-wait`: registers the host and starts a language server through the
+//   built `launchLSP` and `createLSPClient`: `stubborn-lsp-server.mjs`, which
+//   answers `initialize`, leaves a deaf member in its group and exits. Once
+//   the leader's exit is seen and the registry writes settle, the host waits
+//   to be SIGKILLed (L4 for an LSP child: the row outlives the leader).
+// - `sweep`: the next host's start: run `sweepOrphans` once, then exit.
+//
+// Every member exits by itself after 60 s (120 s for the LSP one), so a
+// failed case cannot leave it running for longer.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const [mode, dir, root] = process.argv.slice(2);
+const clients = new URL("../../clients/", import.meta.url);
+const { safeSpawnAsync } = await import(new URL("safe-spawn.js", clients).href);
+const registry = await import(new URL("instance-registry.js", clients).href);
+const { sweepOrphans } = await import(
+	new URL("instance-reaper.js", clients).href
+);
+
+const member = `(trap '' TERM; exec sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"`;
+const LEADERS = {
+	"success-exit": "echo ok",
+	"timeout-exit": "exec sleep 60",
+	"success-wait": "echo ok",
+	"inflight-wait": "sleep 1.5",
+};
+
+function ready(extra = {}) {
+	fs.writeFileSync(
+		path.join(dir, "ready"),
+		JSON.stringify({ host: process.pid, ...extra }),
+	);
+}
+
+if (mode === "sweep") {
+	// A real host outlives its start-time sweep; the reaper's own timers and
+	// probe children are unref'd, so hold the loop open until it is done.
+	const hold = setInterval(() => {}, 1000);
+	await sweepOrphans();
+	clearInterval(hold);
+	ready();
+	process.exit(0);
+} else if (mode === "lsp-wait") {
+	await runLanguageServer();
+} else {
+	await runRunner(LEADERS[mode]);
+}
+
+async function runLanguageServer() {
+	// The client unrefs its child and pipes; a host runs on regardless.
+	setInterval(() => {}, 1000);
+	const { launchLSP } = await import(new URL("lsp/launch.js", clients).href);
+	const { createLSPClient } = await import(
+		new URL("lsp/client.js", clients).href
+	);
+	await registry.registerInstance(root);
+	const server = fileURLToPath(
+		new URL("./stubborn-lsp-server.mjs", import.meta.url),
+	);
+	const handle = await launchLSP(
+		process.execPath,
+		[
+			server,
+			path.join(dir, "server.pid"),
+			"--orphan-member",
+			path.join(dir, "member.pid"),
+		],
+		{ cwd: root },
+	);
+	fs.writeFileSync(path.join(dir, "leader.pid"), String(handle.pid));
+	const exited = new Promise((resolve) => handle.process.once("exit", resolve));
+	await createLSPClient({ serverId: "rust", process: handle, root });
+	await exited;
+	await registry.settleRegistryWritesBeforeExit();
+	ready();
+}
+
+async function runRunner(leader) {
+	if (leader === undefined) throw new Error(`unknown mode ${mode}`);
+	if (mode.endsWith("-wait")) await registry.registerInstance(root);
+	const script = `echo $$ > "$1/leader.pid"; ${member}; ${leader}`;
+	const run = safeSpawnAsync("/bin/sh", ["-c", script, "sh", dir], {
+		timeout: mode === "timeout-exit" ? 300 : 30_000,
+		resourceLabel: "owned-group-5985",
+		cooldown: false,
+	});
+	if (mode === "inflight-wait") {
+		// The row lands while the leader runs; the host dies before it exits.
+		const leaderPid = await waitForFile(path.join(dir, "leader.pid"));
+		await waitForRow(Number(leaderPid));
+		ready();
+		setInterval(() => {}, 1000);
+		return;
+	}
+	const result = await run;
+	if (mode === "success-wait") {
+		await registry.settleRegistryWritesBeforeExit();
+		ready({ status: result.status });
+		setInterval(() => {}, 1000);
+	} else {
+		ready({ status: result.status, failure: result.failure ?? null });
+		process.exit(0);
+	}
+}
+
+async function waitForFile(file) {
+	for (let i = 0; i < 400; i++) {
+		try {
+			const text = fs.readFileSync(file, "utf8").trim();
+			if (text) return text;
+		} catch {
+			// not written yet
+		}
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	throw new Error(`${file} never appeared`);
+}
+
+async function waitForRow(pid) {
+	const file = path.join(process.env.PI_LENS_HOME, "instances.json");
+	for (let i = 0; i < 400; i++) {
+		try {
+			const { instances } = JSON.parse(fs.readFileSync(file, "utf8"));
+			if (instances.some((e) => e.lspChildren.some((c) => c.pid === pid)))
+				return;
+		} catch {
+			// not written yet
+		}
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	throw new Error(`row for ${pid} never landed`);
+}

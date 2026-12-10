@@ -58,6 +58,11 @@ import {
 	it,
 	vi,
 } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { adoptProcessTree } from "../support/kill-guard.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 let previousHome: string | undefined;
@@ -70,6 +75,8 @@ const h = vi.hoisted(() => ({
 	afterFirstIdentityQuery: undefined as undefined | (() => Promise<void>),
 	/** The next identity query times out (one shot). */
 	failNextIdentityQuery: false,
+	/** The next process-group member listing times out (one shot, #5985). */
+	failNextGroupListing: false,
 	/** Runs once, after the first owner-tag read returns. */
 	afterFirstTagRead: undefined as undefined | (() => Promise<void>),
 	latency: [] as Array<{ phase?: string; metadata?: Record<string, unknown> }>,
@@ -119,6 +126,14 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 					status: "timeout" as const,
 					serverSideFiltered: true,
 				};
+			if (request.fields.includes("pgid") && h.failNextGroupListing) {
+				h.failNextGroupListing = false;
+				return {
+					rows: [],
+					status: "timeout" as const,
+					serverSideFiltered: false,
+				};
+			}
 			const result = await real.queryProcessTable(request, options);
 			const identity = request.filter?.column === "ProcessId";
 			const rows = identity
@@ -1177,5 +1192,153 @@ describe.skipIf(process.platform !== "linux")(
 			// pid 1 never reaps an adopted orphan, so a killed server is a zombie.
 			expect(result.dead).toMatch(/^(Z|gone)$/);
 		}, 60_000);
+	},
+);
+
+/** Members of the groups below, ended by the describe's `afterEach`. */
+const groupMembers: number[] = [];
+
+/**
+ * #5985 L4: a recorded child's process group whose leader is gone. `sh`
+ * leads its own group (`detached`), starts one member that ignores SIGTERM
+ * and has its stdio closed, prints the member's pid, and exits once this test
+ * has adopted the pair for the kill guard (the group id outlives the leader,
+ * which the guard can no longer prove from /proc). `owner` is the tag the
+ * pair inherits, or none.
+ */
+async function spawnLeaderlessGroup(
+	owner?: string,
+): Promise<{ leader: number; member: number }> {
+	const env = { ...process.env };
+	delete env.PI_LENS_OWNER;
+	if (owner !== undefined) env.PI_LENS_OWNER = owner;
+	const sh = track(
+		spawn(
+			"/bin/sh",
+			[
+				"-c",
+				"(trap '' TERM; exec sleep 60) </dev/null >/dev/null 2>&1 & echo $!; read _",
+			],
+			{ stdio: ["pipe", "pipe", "ignore"], detached: true, env },
+		),
+	);
+	const leader = sh.pid as number;
+	const [line] = await once(sh.stdout as NodeJS.ReadableStream, "data");
+	const member = Number(String(line).trim());
+	h.mine.add(member);
+	groupMembers.push(member);
+	adoptProcessTree(leader, [leader, member]);
+	const leaderExited = once(sh, "exit");
+	sh.stdin?.end("\n");
+	await leaderExited;
+	return { leader, member };
+}
+
+/** Running: not gone and not a zombie. */
+function isRunning(pid: number): boolean {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+	} catch {
+		return false;
+	}
+}
+
+describe.skipIf(process.platform !== "linux")(
+	"#5985 L4: a dead host's group whose leader is gone is judged whole",
+	() => {
+		afterEach(() => {
+			h.failNextGroupListing = false;
+			// The cases that must not signal leave their member running, and its
+			// leader is gone, so `children` cannot reach it.
+			for (const pid of groupMembers.splice(0))
+				spawnSync("/bin/sh", ["-c", `kill -9 ${pid} 2>/dev/null; true`]);
+		});
+
+		// Recurrence: the sweep judged the row by `isPidAlive(leader)`, found it
+		// dead, and pruned the row, so the member outlived every later sweep.
+		it("[PosixDescendantGroupReap] reaps the group through a member's owner tag and prunes the entry", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signals).toContain(`SIGKILL->-${leader}`);
+			// The sweep confirmed the group gone (`kill(-pgid, 0)` is ESRCH):
+			// no member runs, at most a zombie waits for its reaper.
+			expect(isRunning(member)).toBe(false);
+			expect(registryEntries()).toEqual([]);
+			expect(sweepRecord()).toMatchObject({ killed: 1 });
+		});
+
+		it("never signals a group whose members carry another owner's tag", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(deadPid(), OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signalledPids().has(leader)).toBe(false);
+			expect(isRunning(member)).toBe(true);
+			expect(registryEntries()).toEqual([]);
+		});
+
+		it("never signals an untagged group on a recorded number", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup();
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			await sweepOrphans();
+
+			expect(signalledPids().has(leader)).toBe(false);
+			expect(isRunning(member)).toBe(true);
+		});
+
+		it("keeps the dead entry when the member listing fails, records it, and reaps on the next sweep", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+			resetDegradationLedger();
+
+			h.failNextGroupListing = true;
+			await sweepOrphans();
+			expect(signals).toEqual([]);
+			expect(registryEntries().map((e) => e.pid)).toEqual([host]);
+			expect(
+				getDegradationSummary().filter(
+					(row) => row.kind === "orphan-backstop-scan-failed",
+				),
+			).toMatchObject([{ latestReasons: [{ subject: "group-members" }] }]);
+
+			await sweepOrphans();
+			expect(signals).toContain(`SIGKILL->-${leader}`);
+			// The sweep confirmed the group gone (`kill(-pgid, 0)` is ESRCH):
+			// no member runs, at most a zombie waits for its reaper.
+			expect(isRunning(member)).toBe(false);
+			expect(registryEntries()).toEqual([]);
+		});
 	},
 );

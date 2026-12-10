@@ -671,3 +671,28 @@ describe("snapshotProcesses", () => {
 		expect(rows).toEqual([]);
 	}, 30_000);
 });
+
+describe("the pgid column (#5985: a group judged by its members)", () => {
+	// Recurrence: a group whose leader is gone is found only through its
+	// members' pgid, and Windows has no process groups. A Windows query that
+	// dropped the column silently would answer "no members", and the reaper
+	// would read that as a group already gone.
+	it("asks ps for pgid and parses it as an integer", () => {
+		const query = withPlatform("linux", () =>
+			buildProcessQuery(["pid", "pgid"]),
+		);
+		expect(query.args).toEqual(["-eo", "pid=,pgid="]);
+		expect(
+			parseProcessTable("  12    10\n  13    13\n", false, ["pid", "pgid"]),
+		).toEqual([
+			{ pid: 12, ppid: 0, command: "", pgid: 10 },
+			{ pid: 13, ppid: 0, command: "", pgid: 13 },
+		]);
+	});
+
+	it("refuses a Windows query that names it, never drops it", () => {
+		expect(() =>
+			withPlatform("win32", () => buildProcessQuery(["pid", "pgid"])),
+		).toThrow("process query: pgid has no Windows CIM column");
+	});
+});

@@ -469,6 +469,9 @@ interface LifetimeCleanupState {
 	installed: boolean;
 	/** Long-lived children held for host exit (#5699); see `heldChildren`. */
 	held?: BoundedFifoMap<number, HeldChild>;
+	/** What a held group's owner releases once the group is gone (#5985):
+	 *  its registry row's removal. See `releaseWhenGroupGone`. */
+	onGroupGone?: Map<number, () => void>;
 }
 
 /** What the exit kill reads from a held child's handle (a `ChildProcess`). */
@@ -606,13 +609,38 @@ function groupIsGone(pid: number): boolean {
 	}
 }
 
+/** #5985: the release each held group's owner registered, created lazily
+ *  for the same reason as `held` above. */
+function groupReleases(): Map<number, () => void> {
+	const state = lifetimeState();
+	state.onGroupGone ??= new Map<number, () => void>();
+	return state.onGroupGone;
+}
+
+/**
+ * Drop a held group whose death is confirmed, and run what its owner asked to
+ * release then (#5985): the owner record goes with the group, never before.
+ */
+function retireHeld(pid: number): void {
+	heldChildren().delete(pid);
+	const release = groupReleases().get(pid);
+	groupReleases().delete(pid);
+	release?.();
+}
+
+/**
+ * Retire every held group that is gone. Below the ceiling only the groups
+ * whose leader has exited are asked: a group whose leader runs exists. At the
+ * ceiling every entry is asked, as before (#3091 F1-r2b). It runs on every
+ * hold and every `releaseWhenGroupGone`, so a group that outlived its leader
+ * leaves the store, and its row the registry, once a later spawn sees it gone.
+ */
 function sweepHeldOwnPids(): void {
 	const held = heldChildren();
-	if (held.size < HELD_OWN_PID_SWEEP_AT) return;
-	// Deleting the current entry mid-iteration is well-defined for a Map, so
-	// no snapshot copy is needed.
-	for (const pid of held.keys()) {
-		if (groupIsGone(pid)) held.delete(pid);
+	const full = held.size >= HELD_OWN_PID_SWEEP_AT;
+	for (const [pid, child] of held.entriesArray()) {
+		if (!full && child.exitCode === null && child.signalCode === null) continue;
+		if (groupIsGone(pid)) retireHeld(pid);
 	}
 	// No hand-rolled "drop the oldest" block (#2442 / #3091 round 4): the
 	// last-resort eviction, for the case where every held group is still alive
@@ -643,7 +671,18 @@ export function holdOwnChildPid(
 	// in the exit handler.
 	if (!owned || process.platform === "win32" || typeof pid !== "number")
 		return owned;
-	// Exactly one home: the verification above filed the verdict in the
+	holdGroup(pid, child, site);
+	return true;
+}
+
+/**
+ * Hold `pid`'s group for the host-exit kill, on an ownership verdict the
+ * caller already has. An evicted group keeps its owner record (no release
+ * runs): its kill after the leader dies is refused, so its row is left for the
+ * next session's reaper.
+ */
+function holdGroup(pid: number, child: HeldChild, site: string): void {
+	// Exactly one home: the caller's verification filed the verdict in the
 	// age-bounded FIFO, and leaving a copy there would make BOTH the held set
 	// and its release mutation-inert — the FIFO copy would answer for them.
 	verifiedOwnPids.delete(pid);
@@ -652,6 +691,7 @@ export function holdOwnChildPid(
 		.set(pid, child)
 		.map(([dropped]) => dropped);
 	if (evicted.length > 0) {
+		for (const dropped of evicted) groupReleases().delete(dropped);
 		incrementDegradationCount({
 			kind: "held-own-pid-evicted",
 			subject: site,
@@ -660,7 +700,44 @@ export function holdOwnChildPid(
 		});
 	}
 	installLifetimeCleanup();
-	return true;
+}
+
+/**
+ * The owner rule (#5985): a child's owner record is released only when its
+ * process group is gone. `release` (a registry row's removal) runs now when
+ * `pid` is not held or its group is gone; otherwise it runs when the held
+ * group is confirmed ended: at the shutdown ladder's end, at host exit, or on
+ * a later sweep.
+ */
+function releaseWhenGroupGone(pid: number, release: () => void): void {
+	sweepHeldOwnPids();
+	if (!heldChildren().has(pid)) {
+		release();
+		return;
+	}
+	groupReleases().set(pid, release);
+	if (groupIsGone(pid)) retireHeld(pid);
+}
+
+/**
+ * #5985 L2/L3: a runner leader's exit does not end its group. A group that
+ * outlives it (a build server, a SIGTERM-hardy helper after a timeout) stays
+ * held for the host-exit kill, on the spawn-time ownership verdict, with one
+ * counted record. It is not killed mid-session: build servers are the tool's
+ * design (MSBuild node reuse).
+ */
+function holdOutlivingGroup(
+	pid: number,
+	child: HeldChild,
+	label: string,
+): void {
+	if (groupIsGone(pid)) return;
+	holdGroup(pid, child, "safe-spawn");
+	incrementDegradationCount({
+		kind: "held-group-outlived-leader",
+		subject: "safe-spawn",
+		reason: `${label}: process group ${pid} outlived its leader; held until it is gone and ended at host exit`,
+	});
 }
 
 /**
@@ -688,7 +765,7 @@ export function releaseOwnChildPid(pid: number | undefined): void {
 			});
 		if (!endHeldGroup(pid, child, "lsp-shutdown")) return;
 	}
-	held.delete(pid);
+	retireHeld(pid);
 }
 
 /**
@@ -705,7 +782,7 @@ function endHeldChildren(): boolean {
 	const held = heldChildren();
 	let allEnded = true;
 	for (const [pid, child] of held.entriesArray()) {
-		if (endHeldGroup(pid, child, "lsp-host-exit")) held.delete(pid);
+		if (endHeldGroup(pid, child, "lsp-host-exit")) retireHeld(pid);
 		else allEnded = false;
 	}
 	return allEnded;
@@ -734,6 +811,7 @@ provideHeldChildrenLedger({
 	holds: () => heldChildren().size > 0,
 	end: endHeldChildren,
 	settleOwnedRows: settleOwnedChildLedger,
+	releaseWhenGroupGone,
 });
 
 /** Once per session: a Linux host whose `/proc` cannot answer the question. */
@@ -2448,6 +2526,20 @@ export async function safeSpawnAsync(
 					.catch((err) => noteOwnedChildLedgerFailure("remove", err)),
 			);
 		};
+		// #5985: the row goes once the child's process group is gone: at once
+		// for a group that ended with its leader, else when the held group ends.
+		const releaseRegistryChild = (): void => {
+			if (registryChildPid === undefined) return;
+			releaseWhenGroupGone(registryChildPid, removeRegistryChild);
+		};
+		// #5985 L2/L3: the leader leaves the exit ledger on its exit; a group
+		// that outlives it is held there instead, until it is gone.
+		const settleOwnership = (): void => {
+			if (!child.pid) return;
+			lifetimeState().pids.delete(child.pid);
+			if (posixProcessGroup && ownsChildPid)
+				holdOutlivingGroup(child.pid, child, resourceLabel);
+		};
 
 		// #3375 round 2 (H3384-1). `killTree`'s promise is AWAITED by `finalize`
 		// from a `void finalize(...)` callback, FIRED AND FORGOTTEN by `onAbort`
@@ -2544,8 +2636,9 @@ export async function safeSpawnAsync(
 				// not direct-child death - a tool can exit instantly on SIGTERM
 				// while a SIGTERM-hardy grandchild keeps the group alive. The
 				// timer stays REF'D for group mode (max 1s tail after resolve):
-				// it is the only backstop for this group once finalize deletes
-				// the pid from lifetimeState.
+				// it ends the group while the host lives. A group still alive at
+				// the leader's exit is held, so a host exit inside this window
+				// still kills it (#5985 L3).
 				escalationTimer = setTimeout(() => {
 					// The WHOLE body, not just the signal: this runs in a bare
 					// timer callback, where any throw is an uncaught exception.
@@ -2861,7 +2954,7 @@ export async function safeSpawnAsync(
 			closed = true;
 			clearTimeout(timeoutId);
 			abortSignal?.removeEventListener("abort", onAbort);
-			if (child.pid) lifetimeState().pids.delete(child.pid);
+			settleOwnership();
 			void finalize(code, signal);
 		};
 
@@ -2899,7 +2992,7 @@ export async function safeSpawnAsync(
 			// widening it to the whole wait.
 			resolved = true;
 			await waitForPipeIdle();
-			removeRegistryChild();
+			releaseRegistryChild();
 			const resourceUsage = finishResourceUsage();
 
 			const outputInfo = {
@@ -3011,7 +3104,7 @@ export async function safeSpawnAsync(
 		// An asynchronous spawn failure emits `error` before `close`, and the
 		// error callback resolves the public result immediately. Keep its row
 		// until `close` proves the child handle has terminated.
-		child.once("close", removeRegistryChild);
+		child.once("close", releaseRegistryChild);
 
 		child.on("error", (err) => {
 			// Capture unconditionally — even when `close` already resolved, this
@@ -3030,7 +3123,7 @@ export async function safeSpawnAsync(
 			if (escalationTimer && !posixProcessGroup) {
 				clearTimeout(escalationTimer);
 			}
-			if (child.pid) lifetimeState().pids.delete(child.pid);
+			settleOwnership();
 			const resourceUsage = finishResourceUsage();
 			let failure: SpawnFailureKind = "spawn";
 			if (aborted) failure = "aborted";

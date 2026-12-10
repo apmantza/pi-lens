@@ -1,0 +1,219 @@
+// flake-shape: real-process-spawn — the subject is which processes outlive a real host process: its exit handler, a runner's real process group whose leader is gone, and the next host's start-time reaper, none of which an in-process double has.
+// flake-shape: ungoverned-wait-for — the group member is no child of this process: its start is visible only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout.
+/**
+ * #5985 L2-L4: a runner's process group outlives its leader, and the owner
+ * record must not end with the leader.
+ *
+ * Each case runs `tests/fixtures/owned-group-host-5985.mjs` as a real host
+ * process. The host runs one runner through the built `safeSpawnAsync`; the
+ * runner starts a group member that ignores SIGTERM, then its leader exits.
+ *
+ * - L2: the leader exits 0 and the host exits. Before the fix the leader's
+ *   exit dropped the pid from the exit ledger and the member outlived the
+ *   host.
+ * - L3: the 300 ms timeout's SIGTERM ends the leader, the member ignores it,
+ *   and the host exits inside the 1 s escalation window, which was the only
+ *   owner of the group left.
+ * - L4: the host is SIGKILLed with the member alive and its leader gone,
+ *   before or after the kill, and a second host runs the start-time sweep.
+ *   Before the fix the row was dropped on the leader's exit, or the sweep
+ *   judged it by the dead leader and pruned it, so nothing reaped the member.
+ *   The same holds for a language server started through `launchLSP` and
+ *   `createLSPClient`, whose row left on the leader's exit.
+ *
+ * Linux only: /proc is the liveness evidence and the kill guard's oracle.
+ * Windows has no process groups (its runner tree is #5729's), and macOS has no
+ * lane here. lane: Unit tests (ubuntu).
+ */
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
+
+const HOST = fileURLToPath(
+	new URL("../fixtures/owned-group-host-5985.mjs", import.meta.url),
+);
+/** A SIGKILL from the host's exit handler lands at once; the margin is a
+ *  loaded box. */
+const DEATH_WAIT_MS = 10_000;
+
+const hosts: ChildProcess[] = [];
+const members: number[] = [];
+const dirs: string[] = [];
+
+afterEach(() => {
+	for (const host of hosts.splice(0))
+		if (host.exitCode === null && host.signalCode === null)
+			host.kill("SIGKILL");
+	// A member that outlived its host (the defect) is no child of this
+	// process, so the kill guard refuses it from here; a child issues it.
+	for (const pid of members.splice(0))
+		spawnSync("/bin/sh", ["-c", `kill -9 ${pid} 2>/dev/null; true`]);
+	for (const dir of dirs.splice(0)) removeTempDirSync(dir);
+});
+
+function workspace() {
+	const env = setupTestEnvironment("pi-lens-group-ledger-5985-");
+	dirs.push(env.tmpDir);
+	const home = path.join(env.tmpDir, "home");
+	const run = path.join(env.tmpDir, "run");
+	const project = path.join(env.tmpDir, "project");
+	for (const dir of [home, run, project]) fs.mkdirSync(dir);
+	return { home, run, project };
+}
+
+type Workspace = ReturnType<typeof workspace>;
+
+function startHost(ws: Workspace, mode: string): ChildProcess {
+	fs.rmSync(path.join(ws.run, "ready"), { force: true });
+	const host = spawn(process.execPath, [HOST, mode, ws.run, ws.project], {
+		stdio: "ignore",
+		env: {
+			...process.env,
+			HOME: ws.home,
+			PI_LENS_HOME: path.join(ws.home, ".pi-lens"),
+			PILENS_DATA_DIR: path.join(ws.home, "data"),
+			PI_LENS_TEST_MODE: "0",
+		},
+	});
+	hosts.push(host);
+	return host;
+}
+
+function exited(child: ChildProcess): Promise<void> {
+	return new Promise((resolve) => {
+		if (child.exitCode !== null || child.signalCode !== null) resolve();
+		else child.once("exit", () => resolve());
+	});
+}
+
+async function readPid(ws: Workspace, name: string): Promise<number> {
+	return vi.waitFor(
+		() => {
+			const pid = Number(fs.readFileSync(path.join(ws.run, name), "utf8"));
+			if (!(pid > 0)) throw new Error(`${name} not written`);
+			return pid;
+		},
+		{ timeout: 15_000, interval: 20 },
+	);
+}
+
+async function ready(ws: Workspace): Promise<Record<string, unknown>> {
+	return vi.waitFor(
+		() => JSON.parse(fs.readFileSync(path.join(ws.run, "ready"), "utf8")),
+		{ timeout: 20_000, interval: 25 },
+	);
+}
+
+/** Gone, or a zombie nobody will run again. */
+function isGone(pid: number): boolean {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+	} catch {
+		return true;
+	}
+}
+
+/** Whether `pid` is still running after `waitMs`. */
+async function survives(pid: number, waitMs: number): Promise<boolean> {
+	try {
+		await vi.waitFor(
+			() => {
+				if (!isGone(pid)) throw new Error(`pid ${pid} is alive`);
+			},
+			{ timeout: waitMs, interval: 50 },
+		);
+		return false;
+	} catch {
+		return true;
+	}
+}
+
+function entryPids(ws: Workspace): number[] {
+	const file = path.join(ws.home, ".pi-lens", "instances.json");
+	if (!fs.existsSync(file)) return [];
+	return (
+		JSON.parse(fs.readFileSync(file, "utf8")) as {
+			instances: Array<{ pid: number }>;
+		}
+	).instances.map((entry) => entry.pid);
+}
+
+describe.skipIf(process.platform !== "linux")(
+	"a runner's process group stays owned after its leader exits (#5985)",
+	() => {
+		it("[L2] a runner that exits 0 leaves no group member when its host exits", async () => {
+			const ws = workspace();
+			const host = startHost(ws, "success-exit");
+			const member = await readPid(ws, "member.pid");
+			members.push(member);
+			await exited(host);
+
+			expect({
+				result: await ready(ws),
+				memberSurvives: await survives(member, DEATH_WAIT_MS),
+			}).toEqual({
+				result: { host: host.pid, status: 0, failure: null },
+				memberSurvives: false,
+			});
+		}, 60_000);
+
+		it("[L3] a timed-out runner's SIGTERM-hardy member ends with a host that exits inside the escalation window", async () => {
+			const ws = workspace();
+			const host = startHost(ws, "timeout-exit");
+			const member = await readPid(ws, "member.pid");
+			members.push(member);
+			await exited(host);
+
+			expect({
+				result: await ready(ws),
+				memberSurvives: await survives(member, DEATH_WAIT_MS),
+			}).toEqual({
+				result: { host: host.pid, status: null, failure: "timeout" },
+				memberSurvives: false,
+			});
+		}, 60_000);
+
+		for (const [mode, what] of [
+			["success-wait", "runner group whose leader exited before"],
+			["inflight-wait", "runner group whose leader exited after"],
+			["lsp-wait", "language server group whose leader exited before"],
+		] as const) {
+			it(`[L4] the next start reaps a SIGKILLed host's ${what} the host died`, async () => {
+				const ws = workspace();
+				const first = startHost(ws, mode);
+				const leader = await readPid(ws, "leader.pid");
+				const member = await readPid(ws, "member.pid");
+				members.push(member);
+				const { host } = await ready(ws);
+				first.kill("SIGKILL");
+				await exited(first);
+				// The leader is gone (it exited by itself), its member is not.
+				await vi.waitFor(
+					() => {
+						if (!isGone(leader)) throw new Error("leader alive");
+					},
+					{ timeout: 15_000, interval: 50 },
+				);
+				expect(isGone(member)).toBe(false);
+				expect(entryPids(ws)).toContain(host);
+
+				const second = startHost(ws, "sweep");
+				await exited(second);
+
+				expect({
+					sweepExit: second.exitCode,
+					memberSurvives: await survives(member, DEATH_WAIT_MS),
+					deadEntryLeft: entryPids(ws).includes(host as number),
+				}).toEqual({
+					sweepExit: 0,
+					memberSurvives: false,
+					deadEntryLeft: false,
+				});
+			}, 90_000);
+		}
+	},
+);

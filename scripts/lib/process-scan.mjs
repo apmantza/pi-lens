@@ -52,8 +52,8 @@ function runningOnWindows() {
 const DEFAULT_SNAPSHOT_TIMEOUT_MS = 4_000;
 
 /**
- * @typedef {"pid" | "ppid" | "ageMs" | "rssBytes" | "cpuKernel100ns" | "cpuUser100ns" | "startedAt" | "command"} ProcessField
- * @typedef {{ pid: number, ppid: number, command: string, ageMs?: number, rssBytes?: number, cpuKernel100ns?: number, cpuUser100ns?: number, startedAt?: string, cwd?: string }} ProcRow
+ * @typedef {"pid" | "ppid" | "ageMs" | "rssBytes" | "cpuKernel100ns" | "cpuUser100ns" | "startedAt" | "pgid" | "command"} ProcessField
+ * @typedef {{ pid: number, ppid: number, command: string, ageMs?: number, rssBytes?: number, cpuKernel100ns?: number, cpuUser100ns?: number, startedAt?: string, pgid?: number, cwd?: string }} ProcRow
  * @typedef {{ column: "ProcessId" | "Name" | "CommandLine", op: "eq" | "like", values: ReadonlyArray<string|number> }} ProcessFilter
  */
 
@@ -67,7 +67,9 @@ const DEFAULT_SNAPSHOT_TIMEOUT_MS = 4_000;
  * POSIX THROWS rather than yielding a silently absent column — the callers
  * that need those fields (the resource sampler's CPU/RSS query) are
  * Windows-only by construction, and a wrong-shaped `ps` invocation would
- * return zero rows, which reads exactly like "no such process".
+ * return zero rows, which reads exactly like "no such process". `wmi: null`
+ * is the same refusal the other way round: Windows has no process groups, so
+ * `pgid` (#5985, the reaper's group-member lookup) throws there.
  */
 const FIELD_COLUMNS = Object.freeze({
 	pid: { wmi: "ProcessId", ps: "pid", token: "int" },
@@ -77,6 +79,7 @@ const FIELD_COLUMNS = Object.freeze({
 	cpuKernel100ns: { wmi: "KernelModeTime", ps: null, token: "int" },
 	cpuUser100ns: { wmi: "UserModeTime", ps: null, token: "int" },
 	startedAt: { wmi: "CreationDate", ps: "lstart", token: "lstart" },
+	pgid: { wmi: null, ps: "pgid", token: "int" },
 	command: { wmi: "CommandLine", ps: "args", token: "tail" },
 });
 
@@ -263,6 +266,12 @@ export function buildProcessQuery(fields = ALL_PROCESS_FIELDS, options = {}) {
 	const layout = normalizeProcessFields(fields);
 	const filter = options.filter;
 	if (runningOnWindows()) {
+		const windowsless = layout.filter((field) => !FIELD_COLUMNS[field].wmi);
+		if (windowsless.length > 0) {
+			throw new Error(
+				`process query: ${windowsless.join(", ")} has no Windows CIM column`,
+			);
+		}
 		const columns = [
 			...new Set(layout.map((field) => FIELD_COLUMNS[field].wmi)),
 		];
