@@ -741,7 +741,7 @@ describe.skipIf(
 			90_000,
 		);
 
-		// Recurrence prevented (#5995 r4 F8, CodeRabbit CDUeU): a name the server
+		// Recurrence prevented (#5995 r4 F8, a CodeRabbit thread): a name the server
 		// could not reclaim (a regular file, a socket it cannot unlink) failed
 		// the re-listen with EADDRINUSE and left pilens_health with no
 		// mcp-warm-socket-held line, though the server runs without its
