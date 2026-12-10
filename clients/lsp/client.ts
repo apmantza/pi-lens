@@ -112,6 +112,7 @@ import {
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
+import { readLateAuxRearmTtlMs } from "./pending-aux-coverage.js";
 import {
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCacheAtAndAbove,
@@ -529,6 +530,12 @@ export interface LSPClientInfo {
 		sent: number;
 		published: number;
 	};
+	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
+	 *  that predates it keeps the stamp rule. */
+	getAnswerBacklogForPath?(
+		filePath: string,
+		contentHash: string,
+	): AnswerBacklog;
 	/** #5775: whether this server pushed findings for the path that it has not
 	 *  withdrawn with an empty push since (see
 	 *  {@link LSPClientState.unwithdrawnPushFindings}). Optional; a caller that
@@ -1337,6 +1344,10 @@ export interface LSPClientState {
 	 *  lifetimes expected, since their queued scans still publish. Set at
 	 *  close, kept across the reopen. */
 	readonly expectedPublicationsBeyondSends: Map<string, number>;
+	/** #6041: per path, the sends a version-less publication may still answer
+	 *  ({@link noteAnswerableSend}). Kept across a close and reopen, as the
+	 *  counts are. */
+	readonly answerableSends: Map<string, AnswerableSends>;
 	readonly documentVersions: Map<string, number>;
 	/** #2113/#2357: latest-pending same-path document sends; different paths stay parallel. */
 	readonly notifyChangeQueues: Map<string, DocumentNotifyQueue>;
@@ -2453,6 +2464,89 @@ export function publicationCountsForPath(
 	};
 }
 
+/** #6041: see {@link LSPClientState.answerableSends}. */
+export interface AnswerableSends {
+	/** Content hash of each send since the path's backlog last cleared, to
+	 *  when it went out (the latest send of those bytes). */
+	readonly sentAtByHash: Map<string, number>;
+	/** Owed publications presumed never to come: every send that could owe
+	 *  them is older than the late-auxiliary re-arm TTL. Opengrep skips a scan
+	 *  it superseded, so such a send stays owed for good (#6060 review F1). */
+	presumedLost: number;
+}
+
+/** #6041: what a touch with `contentHash` reads before its own send. */
+export interface AnswerBacklog {
+	/** Sends still owed a publication (`sent - published`). */
+	owedSends: number;
+	/** A version-less publication landing now may answer a send of other
+	 *  bytes: one is owed, younger than the re-arm TTL, and not presumed
+	 *  lost. */
+	mayAnswerOtherContent: boolean;
+}
+
+/**
+ * #6041: record a content send a version-less publication may answer, once it
+ * left and is counted in `sent`. A didSave rescan or a rules-refresh republish
+ * scans the bytes last sent, which are recorded while they are young. Sends older
+ * than the late-auxiliary re-arm TTL leave the record: the drain gives up on
+ * a late answer after that TTL, and so does the touch. When none is left,
+ * whatever is still owed is presumed lost, and a backlog of only lost sends
+ * starts the record over, so one skipped scan does not taint every later
+ * edit (#6060 review F1).
+ */
+function noteAnswerableSend(
+	state: LSPClientState,
+	normalizedPath: string,
+	hash: string,
+): void {
+	const records = state.answerableSends;
+	if (!records) return;
+	const now = Date.now();
+	const horizon = now - readLateAuxRearmTtlMs();
+	const { sent, published } = publicationCountsForPath(state, normalizedPath);
+	const owedBefore = Math.max(0, sent - published - 1);
+	let record = records.get(normalizedPath);
+	if (!record) {
+		record = { sentAtByHash: new Map(), presumedLost: 0 };
+		records.set(normalizedPath, record);
+	}
+	for (const [sentHash, sentAt] of record.sentAtByHash) {
+		if (sentAt <= horizon) record.sentAtByHash.delete(sentHash);
+	}
+	record.presumedLost =
+		record.sentAtByHash.size === 0
+			? owedBefore
+			: Math.min(record.presumedLost, owedBefore);
+	if (owedBefore <= record.presumedLost) record.sentAtByHash.clear();
+	record.sentAtByHash.set(hash, now);
+}
+
+/**
+ * #6041: a version-less publication names no send, and opengrep answers
+ * concurrent scans out of order, so a touch takes one as its own only when no
+ * owed send it may answer carried other bytes. A send of the same bytes
+ * answers for them whichever it is (#6060 review F6, the drift sweep's resend
+ * before the touch).
+ */
+export function answerBacklogForPath(
+	state: LSPClientState,
+	normalizedPath: string,
+	contentHash: string,
+): AnswerBacklog {
+	const { sent, published } = publicationCountsForPath(state, normalizedPath);
+	const owedSends = Math.max(0, sent - published);
+	const record = state.answerableSends?.get(normalizedPath);
+	if (!record || owedSends <= record.presumedLost)
+		return { owedSends, mayAnswerOtherContent: false };
+	const horizon = Date.now() - readLateAuxRearmTtlMs();
+	for (const [sentHash, sentAt] of record.sentAtByHash) {
+		if (sentAt > horizon && sentHash !== contentHash)
+			return { owedSends, mayAnswerOtherContent: true };
+	}
+	return { owedSends, mayAnswerOtherContent: false };
+}
+
 /** #1531: the global counter's value when diagnostics were last stored for
  * `normalizedPath`, or 0 when nothing is stored. 0 is a safe floor because the
  * counter starts at 0 and only ever increases, so any later publication for the
@@ -2771,6 +2865,9 @@ function recordSentContent(
 ): void {
 	const scan = scanDocumentContent(content);
 	const previous = state.documentContentHashes.get(normalizedPath);
+	const hash = contentHash ?? hashDiagnosticContent(content);
+	// #6041: the send left, so its answer may land, recorded or not below.
+	noteAnswerableSend(state, normalizedPath, hash);
 	if (previous && previous.version > version) {
 		incrementDegradationCount({
 			kind: "lsp-document-send-order",
@@ -2803,7 +2900,6 @@ function recordSentContent(
 	// this map in insertion order still reads "most recently sent last",
 	// matching the aux set it mirrors, rather than a stale mixed order.
 	state.documentContentHashes.delete(normalizedPath);
-	const hash = contentHash ?? hashDiagnosticContent(content);
 	state.documentContentHashes.set(normalizedPath, {
 		version,
 		hash,
@@ -8381,6 +8477,7 @@ export async function createLSPClient(options: {
 		diagnosticsVersionsByPath: new Map(),
 		publicationStoreCountsByPath: new Map(),
 		expectedPublicationsBeyondSends: new Map(),
+		answerableSends: new Map(),
 		documentVersions: new Map(),
 		notifyChangeQueues: new Map(),
 		sentReadStamps: new Map(),
@@ -8724,6 +8821,14 @@ export async function createLSPClient(options: {
 
 		getPublicationCountsForPath(filePath) {
 			return publicationCountsForPath(state, normalizeMapKey(filePath));
+		},
+
+		getAnswerBacklogForPath(filePath, contentHash) {
+			return answerBacklogForPath(
+				state,
+				normalizeMapKey(filePath),
+				contentHash,
+			);
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {

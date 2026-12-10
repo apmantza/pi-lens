@@ -4829,8 +4829,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	 * n's primary wait is called (after every send of the touch), the
 	 * auxiliary does what `aux` says; the primary then answers clean, at once
 	 * or, when `primaryAfterAux(n)`, once the auxiliary's publication is
-	 * stored. Returns the last touch's result and the outcome its
-	 * auxiliary row logged.
+	 * stored. `primaryDiagnostics(n)` replaces the clean answer (undefined:
+	 * the primary stays silent), and `beforeTouch(n)` runs before touch n.
+	 * Returns the last touch's result and the auxiliary row it logged.
 	 */
 	async function touches(
 		clientScope: "with-auxiliary" | "all",
@@ -4840,8 +4841,19 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			publish: (diagnostics: unknown[], unversioned?: boolean) => void,
 		) => void,
 		primaryAfterAux: (touch: number) => boolean = () => false,
+		{
+			primaryDiagnostics = () => [],
+			beforeTouch = () => {},
+		}: {
+			primaryDiagnostics?: (touch: number) => unknown[] | undefined;
+			beforeTouch?: (touch: number) => void;
+		} = {},
 	) {
-		const auxRows: { serverId: string; outcome: string }[][] = [];
+		const auxRows: {
+			serverId: string;
+			outcome: string;
+			owedSends?: number;
+		}[][] = [];
 		vi.doMock("../../../clients/latency-logger.js", async (importOriginal) => {
 			const actual =
 				await importOriginal<
@@ -4880,7 +4892,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 					aux(touch, (diagnostics, unversioned = true) =>
 						auxWire.publish(file, diagnostics, { unversioned }),
 					);
-					const answer = () => primaryWire.publish(file, []);
+					const diagnostics = primaryDiagnostics(touch);
+					const answer = () => {
+						if (diagnostics) primaryWire.publish(file, diagnostics);
+					};
 					if (primaryAfterAux(touch))
 						auxWire.emitter.once("diagnostics", answer);
 					else answer();
@@ -4900,6 +4915,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		const results = [];
 		for (const content of contents) {
 			touch += 1;
+			beforeTouch(touch);
 			results.push(
 				await service.touchFile(file, content, {
 					clientScope,
@@ -4916,6 +4932,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		}
 		const last = results.at(-1);
 		return {
+			results,
 			first: results[0],
 			last,
 			auxMessages: (last?.diags ?? [])
@@ -4923,13 +4940,17 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				.map((d) => d.message),
 			lastAuxOutcome: auxRows.at(-1)?.find((r) => r.serverId === "opengrep-aux")
 				?.outcome,
+			lastAuxRow: auxRows.at(-1)?.find((r) => r.serverId === "opengrep-aux"),
+			primaryMessages: (last?.diags ?? [])
+				.filter((d) => d.serverId === "dexter")
+				.map((d) => d.message),
 		};
 	}
 
 	it.each(["with-auxiliary", "all"] as const)(
 		"a late publication for touch 1 does not confirm touch 2 (%s)",
 		async (clientScope) => {
-			const { first, last, auxMessages, lastAuxOutcome } = await touches(
+			const { first, last, auxMessages, lastAuxRow } = await touches(
 				clientScope,
 				[DIRTY, CLEAN],
 				(touch, publish) => {
@@ -4941,7 +4962,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			expect(auxMessages).toEqual([]);
 			expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 			expect(last?.confirmation).toBe("partial");
-			expect(lastAuxOutcome).toBe("unbound");
+			// The row carries the backlog, so a monitor tells a path that drains
+			// on the next touch from one whose backlog stays (#6060 review F3).
+			expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
 		},
 	);
 
@@ -4989,7 +5012,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// touches demote the auxiliary, and touch 1's answer lands during touch 6.
 	it("a demoted auxiliary's late publication does not cover touch 6", async () => {
 		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
-		const { last, auxMessages, lastAuxOutcome } = await touches(
+		const { last, auxMessages, lastAuxRow } = await touches(
 			"with-auxiliary",
 			[DIRTY, DIRTY, DIRTY, DIRTY, DIRTY, CLEAN],
 			(touch, publish) => {
@@ -4998,8 +5021,102 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			// On touch 6 the primary answers after the auxiliary's debounced store.
 			(touch) => touch === 6,
 		);
-		expect(lastAuxOutcome).toBe("demoted");
+		expect(lastAuxRow?.outcome).toBe("demoted");
+		// The cut touches' sends are still owed, and the demoted row says so.
+		expect(lastAuxRow?.owedSends).toBeGreaterThan(0);
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 	}, 15_000);
+
+	// #6060 review F6: the drift sweep resent the edited bytes, then the
+	// lsp_diagnostics touch read the same bytes while that send was owed. Any
+	// answer to it describes these bytes, so it is this touch's answer.
+	it("an owed send of the same bytes still answers the touch", async () => {
+		const { last, auxMessages, lastAuxRow } = await touches(
+			"with-auxiliary",
+			[DIRTY, DIRTY],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING]);
+			},
+		);
+		expect(auxMessages).toEqual(["eval is dangerous"]);
+		expect(last?.unconfirmedServerIds).toBeUndefined();
+		expect(lastAuxRow).toMatchObject({ outcome: "answered", owedSends: 1 });
+	});
+
+	// #6060 review F1: real opengrep skips a scan it superseded, so that send
+	// is owed for good. Once it is older than the late-auxiliary re-arm TTL it
+	// is presumed lost: the next touch takes its own answer, and so does the
+	// one after it, whose predecessor answered while the lost send stays
+	// counted.
+	it("a send never answered stops binding once older than the re-arm TTL", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const OTHER = "eval(y);\n";
+		const third = await touches(
+			"with-auxiliary",
+			[DIRTY, OTHER, CLEAN],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING]);
+				if (touch === 3) publish([]);
+			},
+			() => false,
+			{
+				beforeTouch: (touch) => {
+					// Touch 1's send never answers; the clock passes the TTL.
+					if (touch === 2) vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+				},
+			},
+		);
+		// Touch 2 took its own findings; touch 3 its own clean answer.
+		expect(
+			third.results[1]?.diags?.map((d) => [d.serverId, d.message]),
+		).toContainEqual(["opengrep-aux", "eval is dangerous"]);
+		expect(third.lastAuxRow).toMatchObject({
+			outcome: "answered",
+			owedSends: 1,
+		});
+		expect(third.last?.unconfirmedServerIds).toBeUndefined();
+		expect(third.last?.confirmation).toBe("confirmed");
+	});
+
+	it("a send owed for less than the re-arm TTL still binds", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const { auxMessages, lastAuxRow } = await touches(
+			"with-auxiliary",
+			[DIRTY, CLEAN],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING]);
+			},
+			() => false,
+			{
+				beforeTouch: (touch) => {
+					if (touch === 2) vi.setSystemTime(Date.now() + 5 * 60_000 - 1);
+				},
+			},
+		);
+		expect(auxMessages).toEqual([]);
+		expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
+	});
+
+	// #6060 review F2: the backlog is an auxiliary's. A primary that owes a
+	// send keeps its findings.
+	it("a primary behind one unanswered send keeps its findings", async () => {
+		const { primaryMessages } = await touches(
+			"with-auxiliary",
+			[DIRTY, CLEAN],
+			(_touch, publish) => publish([]),
+			() => false,
+			{
+				primaryDiagnostics: (touch) =>
+					touch === 1 ? undefined : [{ ...AUX_FINDING, message: "primary" }],
+			},
+		);
+		expect(primaryMessages).toEqual(["primary"]);
+	});
 });

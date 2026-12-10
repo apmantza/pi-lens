@@ -90,6 +90,7 @@ import {
 	uriToPath,
 } from "../path-utils.js";
 import type {
+	AnswerBacklog,
 	LSPClientInfo,
 	LSPOperationSupport,
 	LSPShutdownOptions,
@@ -4908,19 +4909,25 @@ export class LSPService {
 			);
 			// #6041: what each auxiliary still owed for earlier sends of this path,
 			// read with the stamps above, before this touch's own send. A
-			// version-less publication names no send, so while one is owed a stamp
-			// that moves may be that send's late answer (opengrep answers out of
-			// order). The evidence predicate refuses the stamp then, and the merge
-			// drops what the cache holds unless a content binding covers it.
-			const auxUnansweredEarlierSends = new Map(
-				spawned.flatMap((entry): [string, number][] => {
+			// version-less publication names no send, so while a send of other
+			// bytes is owed a stamp that moves may be that send's late answer
+			// (opengrep answers out of order). The evidence predicate refuses the
+			// stamp then, and the merge drops what the cache holds unless a content
+			// binding covers it. The client owns the rule (`answerBacklogForPath`).
+			const auxAnswerBacklogs = new Map(
+				spawned.flatMap((entry): [string, AnswerBacklog][] => {
 					if (!isAuxiliary(entry.info)) return [];
-					const counts = entry.client.getPublicationCountsForPath?.(filePath);
-					return counts
-						? [[entry.info.id, Math.max(0, counts.sent - counts.published)]]
-						: [];
+					const backlog = entry.client.getAnswerBacklogForPath?.(
+						filePath,
+						contentHash,
+					);
+					return backlog ? [[entry.info.id, backlog]] : [];
 				}),
 			);
+			const auxEarlierSendMayAnswer = (serverId: string): boolean =>
+				auxAnswerBacklogs.get(serverId)?.mayAnswerOtherContent === true;
+			const auxOwedSends = (serverId: string): number | undefined =>
+				auxAnswerBacklogs.get(serverId)?.owedSends;
 			// #1458: read a late auxiliary publication BEFORE the ordinary resync
 			// clears its client cache. Carry it only when the publication's exact
 			// sent-content fingerprint matches this touch's content. A changed edit,
@@ -6322,7 +6329,7 @@ export class LSPService {
 												),
 												baseline: aux.baseline,
 												currentPathVersion: readPathVersion(aux.client),
-												unansweredEarlierSends: auxUnansweredEarlierSends.get(
+												earlierSendMayAnswer: auxEarlierSendMayAnswer(
 													aux.serverId,
 												),
 											});
@@ -6336,6 +6343,7 @@ export class LSPService {
 													aux.client,
 													demotedPublished,
 												),
+												owedSends: auxOwedSends(aux.serverId),
 												budgetMs,
 												elapsedMs: 0,
 												elapsedSinceNotifyMs: 0,
@@ -6390,7 +6398,7 @@ export class LSPService {
 										};
 										const publishedEvidence = auxiliaryPublicationEvidence({
 											...stampEvidence,
-											unansweredEarlierSends: auxUnansweredEarlierSends.get(
+											earlierSendMayAnswer: auxEarlierSendMayAnswer(
 												aux.serverId,
 											),
 										});
@@ -6452,6 +6460,9 @@ export class LSPService {
 												aux.client,
 												publishedEvidence || auxCoversThisContent(aux.serverId),
 											),
+											// #6060 review F3: the backlog at the send, so a path
+											// whose backlog stays is told from one that drains.
+											owedSends: auxOwedSends(aux.serverId),
 											budgetMs,
 											elapsedMs,
 											// #1458 S3: elapsed measured from BEFORE the primary wait
@@ -6667,9 +6678,7 @@ export class LSPService {
 							};
 							const publishedEvidence = auxiliaryPublicationEvidence({
 								...stampEvidence,
-								unansweredEarlierSends: auxUnansweredEarlierSends.get(
-									entry.info.id,
-								),
+								earlierSendMayAnswer: auxEarlierSendMayAnswer(entry.info.id),
 							});
 							// #6041: as on the grace path.
 							const stampUnbound =
@@ -6698,6 +6707,7 @@ export class LSPService {
 									entry.client,
 									publishedEvidence || auxCoversThisContent(entry.info.id),
 								),
+								owedSends: auxOwedSends(entry.info.id),
 								budgetMs: timeoutFor(entry.client.serverId),
 								elapsedMs: waitedMs,
 								elapsedSinceNotifyMs: waitedMs,
@@ -7185,13 +7195,13 @@ export class LSPService {
 			// the merge had just kept) — a dropped contributor must lose its findings and
 			// its binding together, or the merged `boundToCurrentDisk` describes bytes the
 			// result no longer contains.
-			// #6041: an auxiliary that still owed an earlier send when this touch sent
-			// holds a cache no version ties to these bytes; whatever landed may be
-			// that send's answer. Named a gap by its outcome row, so it loses its
+			// #6041: an auxiliary that still owed an earlier send of other bytes when
+			// this touch sent holds a cache no version ties to these bytes; whatever
+			// landed may be that send's answer. Named a gap by its outcome row, so it loses its
 			// findings here too.
-			const unboundAuxiliaryServerIds = [...auxUnansweredEarlierSends].flatMap(
-				([serverId, owed]) =>
-					owed > 0 && !auxCoveredAtMerge.has(serverId) ? [serverId] : [],
+			const unboundAuxiliaryServerIds = [...auxAnswerBacklogs.keys()].filter(
+				(serverId) =>
+					auxEarlierSendMayAnswer(serverId) && !auxCoveredAtMerge.has(serverId),
 			);
 			const droppedAuxiliaryServerIds = new Set([
 				...uncoveredDeferredServerIds,
