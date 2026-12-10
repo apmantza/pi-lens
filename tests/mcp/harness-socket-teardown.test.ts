@@ -682,6 +682,110 @@ describe.skipIf(
 			90_000,
 		);
 
+		// Recurrence prevented (#5995 r4 F7, CodeRabbit CDUel): a lockless server
+		// whose listen failed for a reason other than a taken name (an unwritable
+		// socket directory) recorded the bare `claim lock failed: EACCES`, the
+		// reason that names a server which bound a free socket.
+		it.skipIf(process.getuid?.() === 0 || !canPlaceSockOnlyCut)(
+			"a lockless server whose listen fails records the listen failure in its reason",
+			async () => {
+				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+				const workspace = path.join(tmpDir, "ws");
+				fs.mkdirSync(workspace, { recursive: true });
+				const socketDir = tmpRootOfLength(minTmpRootLength());
+				// The stub only derives the server's names; the harness itself keeps
+				// the test's own TMPDIR.
+				vi.stubEnv("TMPDIR", socketDir);
+				let bound: string;
+				try {
+					bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+				} finally {
+					vi.unstubAllEnvs();
+				}
+				const lockDir = `${ipcClaimLockPath(bound)}s`;
+				fs.mkdirSync(lockDir, { mode: 0o555 });
+				// A directory nobody can bind in: the lock and the listen both fail.
+				// Only the server's TMPDIR is cut off; the harness keeps writing to
+				// the test's own.
+				fs.chmodSync(socketDir, 0o555);
+				const harnesses: McpHarness[] = [];
+				try {
+					const server = new McpHarness({
+						cwd: workspace,
+						env: { TMPDIR: socketDir },
+					});
+					harnesses.push(server);
+					await initialize(server);
+					await server.waitForStderr("IPC listener unavailable: ");
+					expect(
+						(await health(server, 2)).degradations.filter(
+							(group) => group.kind === "mcp-warm-socket-held",
+						),
+					).toMatchObject([
+						{
+							count: 1,
+							latestReasons: [
+								{
+									subject: bound,
+									reason: "claim lock failed: EACCES; listen failed: EACCES",
+								},
+							],
+						},
+					]);
+				} finally {
+					fs.chmodSync(socketDir, 0o755);
+					fs.chmodSync(lockDir, 0o755);
+					for (const harness of harnesses.reverse()) harness.dispose();
+				}
+			},
+			90_000,
+		);
+
+		// Recurrence prevented (#5995 r4 F8, CodeRabbit CDUeU): a name the server
+		// could not reclaim (a regular file, a socket it cannot unlink) failed
+		// the re-listen with EADDRINUSE and left pilens_health with no
+		// mcp-warm-socket-held line, though the server runs without its
+		// side-channel exactly as a held-endpoint server does.
+		it.skipIf(!canPlaceSockOnlyCut)(
+			"a taken name the server cannot reclaim is recorded as held",
+			async () => {
+				const { tmpDir } = setupTestEnvironment("pi-lens-own-");
+				const workspace = path.join(tmpDir, "ws");
+				fs.mkdirSync(workspace, { recursive: true });
+				const socketDir = tmpRootOfLength(minTmpRootLength());
+				vi.stubEnv("TMPDIR", socketDir);
+				const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
+				fs.writeFileSync(bound, "not a socket");
+				const harnesses: McpHarness[] = [];
+				try {
+					const server = new McpHarness({ cwd: workspace });
+					harnesses.push(server);
+					await initialize(server);
+					await server.waitForStderr("IPC listener unavailable: ");
+					expect(fs.lstatSync(bound).isFile()).toBe(true);
+					expect(
+						(await health(server, 2)).degradations.filter(
+							(group) => group.kind === "mcp-warm-socket-held",
+						),
+					).toMatchObject([
+						{
+							count: 1,
+							latestReasons: [
+								{
+									subject: bound,
+									reason: "listener probe: dead; re-listen failed: EADDRINUSE",
+								},
+							],
+						},
+					]);
+				} finally {
+					for (const harness of harnesses.reverse()) harness.dispose();
+					vi.unstubAllEnvs();
+				}
+			},
+			90_000,
+		);
+
 		it("a server's clean exit leaves a socket file it did not bind", async () => {
 			// Recurrence prevented (#5995 review F1): `ipc.close()` unlinks the
 			// bound path by name, so a server whose file had been replaced (the

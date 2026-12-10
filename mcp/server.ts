@@ -564,7 +564,19 @@ function startIpcServer(): void {
 		}
 		// Removes only a socket at the bound name, never an unrelated file.
 		unlinkStaleUnixSocket(IPC_PATH);
-		return listenOnce();
+		return listenOnce().then((retry) => {
+			if (retry?.code === "EADDRINUSE") {
+				// A name the unlink left (a file that is not a socket, or one this
+				// user cannot remove): the server runs without the side-channel,
+				// as a held endpoint does, so health says so (#5995 r4 F8).
+				warmSocketHeld = {
+					subject: bound,
+					reason: "listener probe: dead; re-listen failed: EADDRINUSE",
+				};
+				recordWarmSocketHeld();
+			}
+			return retry;
+		});
 	};
 	// The dev and inode this server bound: its exit removes the name only
 	// while it is still that file (#5986 r2).
@@ -613,7 +625,9 @@ function startIpcServer(): void {
 							reason:
 								failure?.code === "EADDRINUSE"
 									? `${outcome.reason}; the socket is taken and is not reclaimed without the lock`
-									: outcome.reason,
+									: failure
+										? `${outcome.reason}; listen failed: ${failure.code}`
+										: outcome.reason,
 						};
 						recordWarmSocketHeld();
 						reportClaim(failure);
