@@ -71,14 +71,38 @@ function api(path) {
 	);
 }
 
+/** The workflow's report job; its success is what advances the window. */
+export const REPORT_JOB = "TLA+ nightly report (advisory)";
+
+/**
+ * Newest earlier run whose report job succeeded. A run that failed, was
+ * cancelled or never reported must not advance the window, or the PRs merged
+ * before it are never listed (#3878). The run's own conclusion is the wrong
+ * test: a failing TLC shard fails the run while the report still succeeded.
+ */
+function lastReportedRun(runs, current, jobsFor) {
+	return runs
+		.filter(
+			(run) => run.id !== current.id && run.created_at < current.created_at,
+		)
+		.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+		.find((run) =>
+			jobsFor(run.id).some(
+				(job) => job.name === REPORT_JOB && job.conclusion === "success",
+			),
+		);
+}
+
 export function run(env = process.env) {
 	const repo = env.GITHUB_REPOSITORY;
 	const current = api(`repos/${repo}/actions/runs/${env.GITHUB_RUN_ID}`);
 	const runs = api(
 		`repos/${repo}/actions/workflows/tla-nightly.yml/runs?branch=master&status=completed&per_page=100`,
 	).workflow_runs;
-	const previous = runs.find(
-		(run) => run.id !== current.id && run.created_at < current.created_at,
+	const previous = lastReportedRun(
+		runs,
+		current,
+		(id) => api(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`).jobs,
 	);
 	const since =
 		previous?.created_at ??

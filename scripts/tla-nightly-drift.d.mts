@@ -17,3 +17,4 @@ export function collectDrift(input: {
 	filesForPr: (number: number) => string[];
 }): string[];
 export function run(env?: NodeJS.ProcessEnv): string;
+export const REPORT_JOB: string;

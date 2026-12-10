@@ -7,6 +7,7 @@ import {
 	useTrackedTempDirs,
 } from "../clients/test-utils.js";
 import {
+	REPORT_JOB,
 	run,
 	driftForFiles,
 	collectDrift,
@@ -98,54 +99,89 @@ afterEach(() => {
 });
 useTrackedTempDirs("pi-lens-tla-nightly-");
 
-function githubReplies(previous: boolean, cap = false) {
+type NightlyRun = {
+	id: number;
+	created_at: string;
+	/** Conclusion of the run's report job; the run's own conclusion is unused. */
+	report: "success" | "failure" | "cancelled" | "skipped";
+	/** A failing TLC shard fails the run, whatever the report did. */
+	runConclusion?: string;
+};
+const merged = (number: number, merged_at: string) => ({
+	number,
+	merged_at,
+	updated_at: merged_at,
+	base: { ref: "master" },
+});
+function githubReplies(
+	runs: NightlyRun[],
+	prs = [merged(1, "2026-12-10T01:00:00Z")],
+	cap = false,
+) {
 	gh.exec.mockImplementation((_command: string, args: string[]) => {
 		const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
-		if (endpoint.includes("/actions/runs/2"))
-			return JSON.stringify({ id: 2, created_at: "2026-12-10T02:00:00Z" });
+		if (endpoint.includes("/actions/runs/9/"))
+			throw new Error("the current run is never asked for its jobs");
+		if (endpoint.endsWith("/actions/runs/9"))
+			return JSON.stringify({ id: 9, created_at: "2026-12-10T02:00:00Z" });
+		const jobs = /\/actions\/runs\/(\d+)\/jobs/.exec(endpoint);
+		if (jobs)
+			return JSON.stringify({
+				jobs: [
+					{
+						name: "TLA+ nightly (shard 1/4) (advisory)",
+						conclusion: "success",
+					},
+					{
+						name: REPORT_JOB,
+						conclusion: runs.find((run) => run.id === Number(jobs[1]))?.report,
+					},
+				],
+			});
 		if (endpoint.includes("/actions/workflows/"))
 			return JSON.stringify({
-				workflow_runs: previous
-					? [{ id: 1, created_at: "2026-12-09T02:00:00Z" }]
-					: [],
+				workflow_runs: runs.map((run) => ({
+					id: run.id,
+					created_at: run.created_at,
+					conclusion: run.runConclusion ?? run.report,
+				})),
 			});
-		if (endpoint.includes("/pulls/1/files"))
+		if (/\/pulls\/\d+\/files/.test(endpoint))
 			return Array.from({ length: cap ? 3000 : 1 }, () =>
 				JSON.stringify({ filename: "clients/installer/index.ts" }),
 			).join("\n");
 		if (endpoint.includes("/pulls?"))
-			return JSON.stringify(
-				endpoint.endsWith("page=1")
-					? [
-							{
-								number: 1,
-								merged_at: "2026-12-10T01:00:00Z",
-								updated_at: "2026-12-10T01:00:00Z",
-								base: { ref: "master" },
-							},
-						]
-					: [],
-			);
+			return JSON.stringify(endpoint.endsWith("page=1") ? prs : []);
 		throw new Error(`unexpected gh endpoint: ${endpoint}`);
 	});
+}
+
+function nightly() {
+	const summary = join(
+		setupTestEnvironment("pi-lens-tla-nightly-").tmpDir,
+		"summary.md",
+	);
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+	run({
+		GITHUB_REPOSITORY: "owner/repo",
+		GITHUB_RUN_ID: "9",
+		GITHUB_STEP_SUMMARY: summary,
+	});
+	const output = readFileSync(summary, "utf8");
+	expect(log).toHaveBeenCalledWith(output);
+	return output;
 }
 
 describe("nightly CLI reports through its real output sinks", () => {
 	it.each([true, false])(
 		"prints and stores the drift window (previous run: %s)",
 		(previous) => {
-			githubReplies(previous);
-			const summary = join(
-				setupTestEnvironment("pi-lens-tla-nightly-").tmpDir,
-				"summary.md",
+			githubReplies(
+				previous
+					? [{ id: 1, created_at: "2026-12-09T02:00:00Z", report: "success" }]
+					: [],
 			);
-			const log = vi.spyOn(console, "log").mockImplementation(() => {});
-			run({
-				GITHUB_REPOSITORY: "owner/repo",
-				GITHUB_RUN_ID: "2",
-				GITHUB_STEP_SUMMARY: summary,
-			});
-			const output = readFileSync(summary, "utf8");
+			const output = nightly();
 			expect(output).toContain(
 				"#1: file-locks (model: formal/file-locks/); clients/installer/index.ts",
 			);
@@ -154,14 +190,77 @@ describe("nightly CLI reports through its real output sinks", () => {
 					? "(2026-12-09T02:00:00Z, 2026-12-10T02:00:00Z]"
 					: "(2026-12-09T02:00:00.000Z, 2026-12-10T02:00:00Z] (bootstrap: previous UTC day)",
 			);
-			expect(log).toHaveBeenCalledWith(output);
 		},
 	);
+	// Recurrence: Greptile P1 and CodeRabbit on PR #6036. The window began at the
+	// previous run whatever its outcome, so a PR merged during a failed night was
+	// never listed by any later run (fake-gh probe: #11 lost).
+	it.each(["failure", "cancelled", "skipped"] as const)(
+		"starts the window at the last successful report, not at a %s run",
+		(report) => {
+			githubReplies(
+				[
+					{ id: 2, created_at: "2026-12-09T02:00:00Z", report },
+					{ id: 1, created_at: "2026-12-08T02:00:00Z", report: "success" },
+				],
+				[
+					merged(12, "2026-12-09T12:00:00Z"),
+					merged(11, "2026-12-08T12:00:00Z"),
+					merged(10, "2026-12-08T01:00:00Z"),
+				],
+			);
+			const output = nightly();
+			expect(output).toContain("Window: (2026-12-08T02:00:00Z,");
+			expect(output).toContain("- #12:");
+			expect(output).toContain("- #11:");
+			expect(output).not.toContain("- #10:");
+		},
+	);
+	// A failing TLC shard fails the run while the report job still succeeds. The
+	// run's conclusion would widen the window for as long as a model stays red.
+	it("advances the window past a run whose models failed but whose report succeeded", () => {
+		githubReplies(
+			[
+				{
+					id: 2,
+					created_at: "2026-12-09T02:00:00Z",
+					report: "success",
+					runConclusion: "failure",
+				},
+				{ id: 1, created_at: "2026-12-08T02:00:00Z", report: "success" },
+			],
+			[merged(12, "2026-12-09T12:00:00Z"), merged(11, "2026-12-08T12:00:00Z")],
+		);
+		const output = nightly();
+		expect(output).toContain("Window: (2026-12-09T02:00:00Z,");
+		expect(output).toContain("- #12:");
+		expect(output).not.toContain("- #11:");
+	});
+	it("bootstraps one day back when no earlier report ever succeeded", () => {
+		githubReplies([
+			{ id: 1, created_at: "2026-12-08T02:00:00Z", report: "failure" },
+		]);
+		expect(nightly()).toContain("(bootstrap: previous UTC day)");
+	});
+	// Recurrence: renaming the workflow's report job would make every run look
+	// unreported and silently restart each window one day back (the PRs of a
+	// failed night lost again).
+	it("names the report job the workflow declares", () => {
+		const workflow = readFileSync(
+			join(import.meta.dirname, "../../.github/workflows/tla-nightly.yml"),
+			"utf8",
+		);
+		expect(workflow).toContain(`name: ${REPORT_JOB}`);
+	});
 	it("refuses a capped file listing instead of printing clean drift", () => {
-		githubReplies(true, true);
+		githubReplies(
+			[{ id: 1, created_at: "2026-12-09T02:00:00Z", report: "success" }],
+			undefined,
+			true,
+		);
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		expect(() =>
-			run({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "2" }),
+			run({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "9" }),
 		).toThrow("PR #1 reaches the file API cap");
 		expect(log).not.toHaveBeenCalled();
 	});
@@ -171,7 +270,7 @@ describe("nightly CLI reports through its real output sinks", () => {
 		});
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		expect(() =>
-			run({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "2" }),
+			run({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "9" }),
 		).toThrow("gh unavailable");
 		expect(log).not.toHaveBeenCalled();
 	});
