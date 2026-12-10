@@ -84,8 +84,9 @@ export interface DiagnosticStrategy {
 	/** Seed the push cache on the very first publishDiagnostics notification.
 	 *  True for servers whose first push is known to be complete. */
 	seedFirstPush: boolean;
-	/** Maximum ms to spend retrying pull diagnostics when the first pull returns
-	 *  empty. 0 = skip pull retry entirely, rely on push. */
+	/** Maximum ms to spend retrying pull diagnostics when the first pull does
+	 *  not answer. A clean report ends the wait at once (#6013). 0 = skip pull
+	 *  retry entirely, rely on push. */
 	pullRetryBudgetMs: number;
 	/** Debounce window for push diagnostics (ms). Applied in both the notification
 	 *  handler and the waitForDiagnostics listener. */
@@ -320,7 +321,8 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// touch seam), and the retry loop cannot tell a clean file from a loading
 		// one, so every clean touch then pays the whole budget (6.7-6.9 s vs 0.9 s
 		// on the touch seam; 12.6-12.8 s vs 1.1-1.7 s on `lsp_diagnostics`). That
-		// trade is a maintainer decision, not a key rename. #5487 closed the false
+		// trade is a maintainer decision, not a key rename. #6013 since ends the
+		// wait on a clean report, so no retry budget re-asks one. #5487 closed the false
 		// clean without it: the client asks rust-analyzer for
 		// `experimental/serverStatus` and holds a pull to its `quiescent` flag, so
 		// a cold touch is inconclusive (`server-loading`), never clean. Raw numbers:

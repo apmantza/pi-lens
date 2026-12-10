@@ -416,7 +416,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 	// `nameUnansweredPrimaries` touchFile).
 	it(
 		"a cascade-shaped waiting touch gets the sync answer for a classic tsserver neighbour",
-		{ timeout: 3_000 },
+		{
+			timeout: 3_000,
+		},
 		async () => {
 			const syncDiag = {
 				message: "Type 'number' is not assignable to type 'string'.",
@@ -1228,6 +1230,290 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(executeCommand).not.toHaveBeenCalled();
 			expect(graceTimers).toHaveLength(1);
 			expect(cleared.has(graceTimers[0])).toBe(true);
+		});
+	});
+
+	// #6015 (audit-lsp-answer LIVE-4): the dispatch runner touches every edit
+	// with `clientScope: "with-auxiliary"` once an auxiliary is enabled, which
+	// is the default. The race's gate wanted primary scope, so a clean TS edit
+	// read 1000 ms of silence as its confirm and wrote no confirm row.
+	describe("#6015: the sync confirm on the with-auxiliary scope", () => {
+		const AUX_FINDING = {
+			severity: 2 as const,
+			message: "aux finding",
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 5 },
+			},
+		};
+		const SYNC_FINDING = {
+			message: "Type 'string' is not assignable to type 'number'.",
+			category: "error",
+			code: 2322,
+			startLocation: { line: 1, offset: 7 },
+			endLocation: { line: 1, offset: 8 },
+		};
+
+		/** Rows of the named phases, read through the real logger: the timeout
+		 * and auxiliary rows stay out of the recent-phase ring. */
+		function captureRows(phases: string[]) {
+			const rows: { phase: string; metadata: Record<string, unknown> }[] = [];
+			vi.doMock(
+				"../../../clients/latency-logger.js",
+				async (importOriginal) => {
+					const actual =
+						await importOriginal<
+							typeof import("../../../clients/latency-logger.js")
+						>();
+					return {
+						...actual,
+						logLatency: (
+							entry: Parameters<typeof actual.logLatency>[0],
+						): void => {
+							const phase = entry.type === "phase" ? entry.phase : undefined;
+							if (phase !== undefined && phases.includes(phase)) {
+								rows.push({
+									phase,
+									metadata: entry.metadata ?? {},
+								});
+							}
+							actual.logLatency(entry);
+						},
+					};
+				},
+			);
+			onTestFinished(() => {
+				vi.doUnmock("../../../clients/latency-logger.js");
+			});
+			return rows;
+		}
+
+		/** A wait that lapses at its own budget, or settles cancelled on the
+		 * signal it was handed. Every signal is kept for the assertions. */
+		function lapsingWait(
+			signals: AbortSignal[],
+			outcome: () => PushWaitOutcome = () => "deadline-expired",
+			onLapse?: () => void,
+		) {
+			return vi.fn(
+				(
+					_filePath: string,
+					timeoutMs: number,
+					options?: { cancelSignal?: AbortSignal },
+				) =>
+					new Promise<PushWaitOutcome>((resolve) => {
+						const signal = options?.cancelSignal;
+						if (signal) signals.push(signal);
+						const timer = setTimeout(() => {
+							onLapse?.();
+							resolve(outcome());
+						}, timeoutMs);
+						signal?.addEventListener(
+							"abort",
+							() => {
+								clearTimeout(timer);
+								resolve("cancelled");
+							},
+							{ once: true },
+						);
+					}),
+			);
+		}
+
+		/** An auxiliary that publishes AUX_FINDING `afterMs` after its wait
+		 * arms, as a real client's per-path version and cache would show it. */
+		function auxPublishingAfter(afterMs: number, signals: AbortSignal[]) {
+			let version = 0;
+			let published = false;
+			return makeClient({
+				serverId: "typos",
+				getDiagnosticsVersionForPath: () => version,
+				getDiagnostics: vi.fn(() => (published ? [AUX_FINDING] : [])),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+				waitForDiagnostics: vi.fn(
+					(
+						_filePath: string,
+						_timeoutMs: number,
+						options?: { cancelSignal?: AbortSignal },
+					) =>
+						new Promise<PushWaitOutcome>((resolve) => {
+							const signal = options?.cancelSignal;
+							if (signal) signals.push(signal);
+							const timer = setTimeout(() => {
+								published = true;
+								version++;
+								resolve("answered");
+							}, afterMs);
+							signal?.addEventListener(
+								"abort",
+								() => {
+									clearTimeout(timer);
+									resolve("cancelled");
+								},
+								{ once: true },
+							);
+						}),
+				),
+			});
+		}
+
+		async function touchWithAuxiliary(
+			primary: ReturnType<typeof makeClient>,
+			aux: ReturnType<typeof makeClient>,
+			source: string,
+		) {
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "typos" ? aux : primary,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("typos", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			return service.touchFile(FILE, "export const a: number = 1;\n", {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["typos"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+				source,
+			});
+		}
+
+		it("a clean edit is confirmed by the sync answer; only the primary's wait is cancelled", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			const rows = captureRows(["lsp_tsserver_sync_confirm"]);
+			const primarySignals: AbortSignal[] = [];
+			const auxSignals: AbortSignal[] = [];
+			const executeCommand = makeSyncResponse({});
+			const primary = makeClient({
+				executeCommand,
+				// A silent-on-clean server publishes nothing on a clean file: left
+				// alone, this wait runs to typescript's 1000 ms budget.
+				waitForDiagnostics: lapsingWait(primarySignals),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+			});
+			// The auxiliary answers after the sync confirm, so a sync cancel that
+			// reached its wait would end it before it published.
+			const aux = auxPublishingAfter(150, auxSignals);
+
+			const result = await touchWithAuxiliary(
+				primary,
+				aux,
+				"test-6015-with-aux-clean",
+			);
+
+			expect(executeCommand).toHaveBeenCalled();
+			expect(rows).toHaveLength(1);
+			expect(rows[0]!.metadata).toMatchObject({
+				clientScope: "with-auxiliary",
+				serverId: "typescript",
+				mode: "race",
+				confirmedDiagnosticCount: 0,
+				budgetMs: 1000,
+			});
+			expect(rows[0]!.metadata.savedVsBudgetMs).toBeGreaterThan(0);
+			expect(primarySignals.map((signal) => signal.aborted)).toEqual([true]);
+			expect(auxSignals.some((signal) => signal.aborted)).toBe(false);
+			expect(result?.diags.map((d) => d.message)).toEqual(["aux finding"]);
+			expect(result?.inconclusive).toBeFalsy();
+			expect(result?.confirmation).toBe("confirmed");
+		});
+
+		it("an auxiliary that lapses beside a won confirm writes its timeout row; the touch stays conclusive", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+			const rows = captureRows([
+				"lsp_tsserver_sync_confirm",
+				"lsp_diagnostics_timeout",
+			]);
+			const primary = makeClient({
+				executeCommand: makeSyncResponse({}),
+				waitForDiagnostics: lapsingWait([]),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+			});
+			// Never publishes: its wait lapses at its own 100 ms budget.
+			const aux = makeClient({
+				serverId: "typos",
+				getDiagnosticsVersionForPath: () => 0,
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+				waitForDiagnostics: lapsingWait([]),
+			});
+
+			const result = await touchWithAuxiliary(
+				primary,
+				aux,
+				"test-6015-with-aux-lapse",
+			);
+
+			expect(rows.map((row) => row.phase)).toEqual([
+				"lsp_tsserver_sync_confirm",
+				"lsp_diagnostics_timeout",
+			]);
+			expect(rows[1]!.metadata).toMatchObject({
+				unansweredServerIds: ["typos"],
+				attributedToPrimary: false,
+			});
+			expect(result?.inconclusive).toBeFalsy();
+			expect(result?.confirmation).toBe("partial");
+			expect(result?.unconfirmedServerIds).toEqual(["typos"]);
+		});
+
+		it("a race that failed and a wait that lapsed get the end-of-wait sync, which keeps the auxiliary's finding", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+			const rows = captureRows(["lsp_tsserver_sync_confirm"]);
+			let lapsed = false;
+			const answer = makeSyncResponse({
+				semanticDiagnosticsSync: [SYNC_FINDING],
+			});
+			// The race's request fails; the one after the lapse answers.
+			const executeCommand = vi.fn(async (command: string, args: unknown[]) => {
+				if (!lapsed) throw new Error("tsserver busy");
+				return answer(command, args);
+			});
+			const primary = makeClient({
+				executeCommand,
+				waitForDiagnostics: lapsingWait(
+					[],
+					() => "deadline-expired",
+					() => {
+						lapsed = true;
+					},
+				),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+			});
+			const aux = auxPublishingAfter(40, []);
+
+			const result = await touchWithAuxiliary(
+				primary,
+				aux,
+				"test-6015-with-aux-end-of-wait",
+			);
+
+			expect(rows.map((row) => row.metadata.mode)).toEqual(["end-of-wait"]);
+			expect(rows[0]!.metadata.confirmedDiagnosticCount).toBe(1);
+			expect(result?.inconclusive).toBeFalsy();
+			expect(result?.diags.map((d) => d.message).sort()).toEqual([
+				"Type 'string' is not assignable to type 'number'.",
+				"aux finding",
+			]);
 		});
 	});
 });
@@ -2779,6 +3065,49 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			await service.shutdown();
 		},
 	);
+
+	// #6013 item 6 (audit-lsp-answer): a clean pull is the server's answer, yet
+	// the wait slept the 250 ms retry budget after it and then skipped a 0 ms
+	// re-pull (one `lsp-pull-skipped-budget-exhausted` per clean edit). json,
+	// css and rust paid it on every clean edit.
+	it("a clean pull answers the touch with no retry after it (#6013 item 6)", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient(
+			"dexter",
+			root,
+			PULL_CAPABILITIES,
+			false,
+			undefined,
+			() => ({ kind: "full", items: [] }),
+		);
+		createLSPClient.mockResolvedValue(wire.client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { getDegradationSummary, resetDegradationLedger } =
+			await import("../../../clients/degradation-ledger.js");
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.getClientsForFile(file);
+		resetDegradationLedger();
+		const pulls = () =>
+			wire.requests.filter((method) => method === "textDocument/diagnostic")
+				.length;
+		const pullsBefore = pulls();
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-6013-clean-pull",
+		});
+		expect(touched?.diags).toEqual([]);
+		expect(touched?.confirmation).toBe("confirmed");
+		expect(pulls() - pullsBefore).toBe(1);
+		expect(getDegradationSummary().map((group) => group.kind)).not.toContain(
+			"lsp-pull-skipped-budget-exhausted",
+		);
+		await service.shutdown();
+	});
 
 	// #5940 S1 (F8, CodeRabbit BVlPx): a touch that captured no abort signal
 	// waits without one. Another hook's call set the ambient slot and was

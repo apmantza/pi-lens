@@ -5548,15 +5548,18 @@ export async function clientWaitForDiagnostics(
 				: 0;
 		const startedAt = Date.now();
 
-		// Retry within budget to catch incremental servers whose first pull is
-		// empty while analysis is still running (rust-analyzer). A `clean` seen at
-		// any point is a valid affirmative answer for this touch. #5911 r2: a
-		// caller that left stops the retries (a sleep already running ends on
-		// its own, within one retry interval). A death or a race cancel runs to
-		// the retry budget, which sends nothing to a dead client and is settled
-		// by the push wait's arm.
+		// Retry within budget a pull that did not answer. A `clean` seen at any
+		// point is a valid affirmative answer for this touch, and ends it (#6013
+		// item 6): a still-loading server is held by the readiness gate above
+		// (#5487), and at the default interval (equal to the 250 ms budget) the
+		// retry slept the whole budget and then skipped a 0 ms pull, so it never
+		// changed a clean answer. #5911 r2: a caller that left stops the retries
+		// (a sleep already running ends on its own, within one retry interval).
+		// A death or a race cancel runs to the retry budget, which sends nothing
+		// to a dead client and is settled by the push wait's arm.
 		while (
 			outcome.status !== "found" &&
+			!sawClean &&
 			// #6014: a refused pull made the server push-only
 			// (`recordPullFailure`): no re-pull, the push wait below takes its
 			// publishes.
