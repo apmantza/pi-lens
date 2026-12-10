@@ -101,7 +101,9 @@ const DEFERRED_COUNT = 147;
 // `Owners` and `None` (the actor set and the no-owner marker).
 // #6014: +1, lsp-diagnostics-freshness `StaleClean` (which answer the dependent
 // starts with, a scenario bound like `SkippedWait`).
-const NOT_CODE_CHOICE_COUNT = 274;
+// #6055: +3, lsp-diagnostics-freshness `MaxEdits` (a scenario bound) and
+// `PublishesChanges`, `Late` (server and host behaviour, environment).
+const NOT_CODE_CHOICE_COUNT = 277;
 
 interface PinTest {
 	test: string;
