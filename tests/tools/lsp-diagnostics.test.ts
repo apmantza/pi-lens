@@ -1085,10 +1085,12 @@ describe("lsp_diagnostics tool", () => {
 			// unanswered read with findings would be counted too).
 			const service = mocked.service as any;
 			service.touchFile = vi.fn(async (file: string) => ({
-				diags: (await service.getDiagnostics(file)).map((row: object) => ({
-					...row,
-					serverId: "typescript",
-				})),
+				diags: (await service.getDiagnostics(file)).map(
+					(row: Record<string, unknown>) => ({
+						...row,
+						serverId: "typescript",
+					}),
+				),
 				confirmation: "confirmed",
 			}));
 			const tool = createLspDiagnosticsTool();
