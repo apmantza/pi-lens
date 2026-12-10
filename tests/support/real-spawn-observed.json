@@ -159,6 +159,14 @@
       "execFile:getconf via tests/clients/dispatch/runners/oxlint-config-cwd.test.ts:82"
     ]
   },
+  "clients/effective-config-launch-not-found-6051.test.ts": {
+    "reason": "#6051: the launch record `effective_config` overlays is made only by the production launcher's typed `tool-not-found` from a real spawn of an absent binary (`fsautocomplete`, and `which` for its PATH probe); the install kill switch is on and PATH is one empty directory, so every spawn fails ENOENT. A mocked spawn would seed the record the case asserts.",
+    "routes": [
+      "spawn:fsautocomplete.exe via tests/clients/effective-config-launch-not-found-6051.test.ts:117",
+      "spawn:fsautocomplete via tests/clients/effective-config-launch-not-found-6051.test.ts:117",
+      "spawn:which via tests/clients/effective-config-launch-not-found-6051.test.ts:117"
+    ]
+  },
   "clients/export-rules-5599.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/export-rules-5599.test.ts:327), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

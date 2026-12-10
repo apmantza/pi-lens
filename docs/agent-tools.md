@@ -259,8 +259,12 @@ alone.
   in `.pi-lens.json` instead of retrying.
 - **`effective_config`** — Explains the resolved configuration and its
   provenance. Pass `path` to add that file's language and the per-server and
-  per-runner selection decisions. A runner's decision is `selected`,
-  `disabled-by-config`, `no-project-config` (a runner that declares it needs
+  per-runner selection decisions. A server's decision is `selected`,
+  `disabled-by-config`, one of the language-policy reasons, or
+  `tool-not-found` (not selected): a launch this session found no binary at
+  any candidate path, and `tried` lists the paths, as `lsp_diagnostics` names
+  them. A server not launched yet carries no such record.
+  A runner's decision is `selected`, `disabled-by-config`, `no-project-config` (a runner that declares it needs
   project config and would skip without it), the runner's own skip reason
   (`not-preferred` or `configured-non-biome-linter`) when the project's lint
   policy makes it skip the file, `not-enabled` for an opt-in runner the
