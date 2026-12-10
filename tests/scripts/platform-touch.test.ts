@@ -5,7 +5,7 @@
 // differ on Windows left out of the run), because that is the only direction
 // that loses coverage. A mutation that classifies everything as free reds the
 // "reaches ..." and "cannot be resolved" cells and the real-tree census.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../../scripts/lib/platform-touch.mjs";
 import {
 	listWeeklyTestFiles,
+	main,
 	weeklyPopulation,
 } from "../../scripts/windows-weekly-population.mjs";
 import { getWin32LaneFiles } from "../../scripts/lib/win32-gate-population.mjs";
@@ -32,17 +33,27 @@ const ROOT = resolve(import.meta.dirname, "../..");
 let computed: ReturnType<typeof weeklyPopulation> | undefined;
 const population = () => (computed ??= weeklyPopulation(ROOT));
 
-/** Plant `files` (relative path to source) and classify `entry`. */
-async function classify(files: Record<string, string>, entry = "a.test.ts") {
+/** Plant `files` (relative path to source) under a fresh tracked directory. */
+function plant(files: Record<string, string>): string {
 	const dir = setupTestEnvironment("pi-lens-platform-touch-").tmpDir;
 	for (const [rel, source] of Object.entries(files)) {
 		mkdirSync(dirname(join(dir, rel)), { recursive: true });
 		writeFileSync(join(dir, rel), source);
 	}
-	const result = (await classifyPlatformTouch([join(dir, entry)])) as Map<
-		string,
-		{ verdict: "free" | "touch" | "unknown"; reason: string }
-	>;
+	return dir;
+}
+
+/** Plant `files` and classify `entry`. */
+async function classify(
+	files: Record<string, string>,
+	entry = "a.test.ts",
+	options?: { readFile?: (file: string, encoding: "utf8") => string },
+) {
+	const dir = plant(files);
+	const result = (await classifyPlatformTouch(
+		[join(dir, entry)],
+		options,
+	)) as Map<string, { verdict: "free" | "touch" | "unknown"; reason: string }>;
 	return result.get(join(dir, entry)) as {
 		verdict: "free" | "touch" | "unknown";
 		reason: string;
@@ -180,6 +191,16 @@ describe("a test file the classifier cannot resolve runs (fail closed)", () => {
 		["eval", `eval("1");`],
 		["Function", `new Function("return 1");`],
 		["globalThis", `globalThis.process;`],
+		// Recurrence prevented: review r1 of #6031 (F1, Greptile B1). `process` is
+		// flagged only as a bare identifier, so a route through Node's `global`
+		// alias read platform-free; vitest runs each spelling and reads the real
+		// platform.
+		["global.process", `expect(global.process.platform).toBe("linux");`],
+		["a cast global", `expect((global as any).process.cwd()).toBe("/");`],
+		[
+			"a computed key on global",
+			`expect((global as any)["pro" + "cess"].platform).toBe("linux");`,
+		],
 		["vi.importActual", `vi.importActual("./util.js");`],
 		["a computed vi.mock specifier", `vi.mock(name, () => ({}));`],
 		["an escaped string that can spell a module", `const m = "\\u006ee";`],
@@ -227,10 +248,71 @@ describe("a test file the classifier cannot resolve runs (fail closed)", () => {
 		).toBe("unknown");
 	});
 
+	// Recurrence prevented: review r1 of #6031 (F4). The cell above plants a
+	// readable helper with bad syntax, so the parser supplied the verdict and the
+	// read-error branch could return "free" unseen. Here the helper is valid and
+	// only the read fails.
+	it("runs a file whose valid helper cannot be read", async () => {
+		const verdict = await classify(
+			{
+				"a.test.ts": TEST(`import { add } from "./util.js";`, "add(1, 2);"),
+				"util.ts": PURE,
+			},
+			"a.test.ts",
+			{
+				readFile: (file, encoding) => {
+					if (file.endsWith("util.ts"))
+						throw Object.assign(new Error("denied"), { code: "EACCES" });
+					return readFileSync(file, encoding);
+				},
+			},
+		);
+		expect(verdict).toMatchObject({
+			verdict: "unknown",
+			reason: expect.stringContaining("unreadable"),
+		});
+	});
+
 	it("keeps the safe list short and free of any host surface", () => {
 		expect(SAFE_SPECIFIERS.length).toBeLessThanOrEqual(10);
 		for (const name of SAFE_SPECIFIERS)
 			expect(name).not.toMatch(/^(?:node:)?(?:fs|path|os|child_process)\b/);
+	});
+});
+
+describe("the weekly population on a planted tree", () => {
+	// Recurrence prevented: review r1 of #6031 (F4). The collected population is
+	// `tests/**` outside `tests/fixtures/`; a fixture left in would be counted and
+	// classified though vitest never collects it, and the exact count check would
+	// then red every run.
+	it("leaves a test-named file under tests/fixtures/ out of the population", () => {
+		const dir = plant({
+			"tests/a.test.ts": TEST(""),
+			"tests/fixtures/x.test.ts": TEST(""),
+			"tests/fixtures/deep/y.test.ts": TEST(""),
+			"tests/sub/b.test.ts": TEST(""),
+		});
+		expect(listWeeklyTestFiles(dir)).toEqual([
+			"tests/a.test.ts",
+			"tests/sub/b.test.ts",
+		]);
+	});
+
+	// Recurrence prevented: review r1 of #6031 (F4). A run from a directory that
+	// is not the repository (a wrong cwd, a sparse checkout) would write a skip
+	// list for a handful of files and the comparison would hold the run to that
+	// shrunken population, reading clean.
+	it("refuses to select from a tree with too few test files, writing nothing", async () => {
+		const dir = plant({ "tests/a.test.ts": TEST("") });
+		const skipFile = join(dir, "skip.txt");
+		const errors: string[] = [];
+		const code = await main(["--skip-file", skipFile], dir, {
+			log: () => {},
+			error: (line: string) => errors.push(line),
+		});
+		expect(code).toBe(1);
+		expect(errors.join("\n")).toContain("only 1 test files found");
+		expect(existsSync(skipFile)).toBe(false);
 	});
 });
 

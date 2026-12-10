@@ -20,7 +20,7 @@
  *   one of {@link SAFE_SPECIFIERS}. Any other package, builtin, alias or absolute
  *   path is unrecognized and the test file runs;
  * - `process` is admitted only as `process.env`;
- * - a dynamic `import()`, a `require`, `eval`, `Function`, `globalThis`, a
+ * - a dynamic `import()`, a `require`, `eval`, `Function`, `globalThis`, `global`, a
  *   `vi.importActual` and a computed `vi.mock` specifier are unresolvable, so
  *   the test file runs; so does a file the parser cannot read whole.
  *
@@ -57,6 +57,7 @@ const UNRESOLVABLE_IDENTIFIERS = new Set([
 	"eval",
 	"Function",
 	"globalThis",
+	"global",
 	"createRequire",
 	"__dirname",
 	"__filename",
@@ -91,7 +92,7 @@ function nodeKinds(source) {
 	if (/["'`](?:node:)?(?:fs|path|os|child_process)\b|\\[ux0-7]/.test(source))
 		kinds.push("string", "template_string");
 	if (
-		/\b(?:process|require|eval|Function|globalThis|createRequire|__dirname|__filename)\b|[Ss]pawn|\bexec|\bfork/.test(
+		/\b(?:process|require|eval|Function|globalThis|global|createRequire|__dirname|__filename)\b|[Ss]pawn|\bexec|\bfork/.test(
 			source,
 		)
 	)

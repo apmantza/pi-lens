@@ -37,7 +37,13 @@ export function listWeeklyTestFiles(root) {
 			entry.isFile() &&
 			entry.name.endsWith(".test.ts") &&
 			!absolute.startsWith(fixtures),
-		() => {},
+		(directory) => {
+			// The population is a count the comparison holds the run to: a
+			// directory that vanished mid-walk would shrink it without a record.
+			throw new Error(
+				`a tests directory vanished during the population walk: ${directory}`,
+			);
+		},
 	).map((absolute) => path.relative(root, absolute).split(path.sep).join("/"));
 }
 
@@ -78,21 +84,25 @@ export async function weeklyPopulation(root = process.cwd()) {
 	};
 }
 
-async function main(argv = process.argv.slice(2)) {
+export async function main(
+	argv = process.argv.slice(2),
+	root = process.cwd(),
+	io = console,
+) {
 	const flag = (name) => {
 		const at = argv.indexOf(name);
 		return at >= 0 ? argv[at + 1] : undefined;
 	};
 	const skipFile = flag("--skip-file");
 	if (skipFile === undefined || skipFile.startsWith("--")) {
-		console.error(
+		io.error(
 			"usage: windows-weekly-population.mjs --skip-file FILE [--json FILE]",
 		);
 		return 2;
 	}
-	const { skipped, counts } = await weeklyPopulation(process.cwd());
+	const { skipped, counts } = await weeklyPopulation(root);
 	if (counts.testFiles < 1500) {
-		console.error(
+		io.error(
 			`[windows-weekly-population] only ${counts.testFiles} test files found: refusing to select from a tree that is not the repository`,
 		);
 		return 1;
@@ -101,7 +111,7 @@ async function main(argv = process.argv.slice(2)) {
 	const json = flag("--json");
 	if (json !== undefined)
 		writeFileSync(json, `${JSON.stringify(counts, null, 2)}\n`);
-	console.log(
+	io.log(
 		`windows weekly population: ${counts.testFiles} test files, ${counts.prLane} left to the per-PR Windows lane, ${counts.platformFree} proven platform-free (${counts.touch} reach a host surface, ${counts.unknown} unresolvable and run), ${counts.runFiles} run`,
 	);
 	return 0;
