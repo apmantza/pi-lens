@@ -2292,7 +2292,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5733 F1: the descendant that outlives its leader is no child of this process; its start shows only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout. #5985 L1 adds two: a launch's entry into the server's spawn and a group member's death after the aborted launch",
+			"#5733 F1: the descendant that outlives its leader is no child of this process; its start shows only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout. #5985 L1 adds two: a launch's entry into the server's spawn and a group member's death after the aborted launch; #6038 r5 adds one: the wait ends on the spawn-failure record the real latency sink writes, under a 5 s real-clock deadline",
 	},
 	// 2026-10-23 (#4776 review H1): a formatter selection written after a trust
 	// change is observable only while a real detection is held open in its

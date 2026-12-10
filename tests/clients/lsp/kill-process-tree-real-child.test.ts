@@ -52,6 +52,7 @@ import {
 	releaseOwnChildPid,
 	VERIFIED_OWN_PID_CAP,
 } from "../../../clients/safe-spawn.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { withEnv } from "../../support/with-env.js";
 
 const children: ChildProcess[] = [];
@@ -650,6 +651,75 @@ describe.skipIf(process.platform !== "linux")(
 		}, 60_000);
 	},
 );
+
+/**
+ * #6038 r5 (PRRT_kwDORt8rec7CUpW9). A fast kill on Windows spawns `taskkill`
+ * and returns before it listens for that child's 'error'. When the spawn
+ * fails (no taskkill.exe, a damaged SystemRoot), the unlistened event kills
+ * the host (shape 53). abortSpawn and staleLaunch both call with `fast: true`.
+ * The platform is forced to win32 and SystemRoot unset, so the real spawn of
+ * C:\Windows\System32\taskkill.exe fails with ENOENT. The child is a real
+ * process, not a double.
+ *
+ * lane: ubuntu Unit tests (`describe.skipIf(process.platform !== "linux")`, as
+ * the cases above).
+ */
+describe.skipIf(process.platform !== "linux")(
+	"killProcessTree fast Windows kill with taskkill.exe absent (#6038 r5)",
+	() => {
+		it("attaches the taskkill error listener before the fast return and records the failed spawn once", async () => {
+			const child = spawnDetachedSleeper();
+			const pid = child.pid as number;
+			const restoreEnv = withEnv({
+				PI_LENS_TEST_MODE: "0",
+				SystemRoot: undefined,
+			});
+			const realPlatform = process.platform;
+			Object.defineProperty(process, "platform", {
+				value: "win32",
+				configurable: true,
+			});
+			try {
+				await killProcessTree(child, pid, { fast: true });
+				// The spawn error arrives after the call returns; wait on the record
+				// it writes to the real latency sink, not on a turn count.
+				await vi.waitFor(
+					async () => {
+						await flushLatencyLog();
+						expect(escalationRows(pid)).toHaveLength(1);
+					},
+					{ timeout: 5_000, interval: 20 },
+				);
+			} finally {
+				Object.defineProperty(process, "platform", {
+					value: realPlatform,
+					configurable: true,
+				});
+				restoreEnv();
+			}
+			const [row] = escalationRows(pid);
+			expect(row?.metadata).toMatchObject({
+				pid,
+				platform: "win32",
+				taskkillError: expect.stringContaining("ENOENT"),
+			});
+		}, 15_000);
+	},
+);
+
+type EscalationRow = {
+	phase?: string;
+	metadata?: { pid?: number; taskkillError?: string };
+};
+
+/** The lsp_kill_escalation rows the latency sink wrote for `pid`. */
+function escalationRows(pid: number): EscalationRow[] {
+	const { rows, skipped } = readNdjsonRows<EscalationRow>(getLatencyLogPath());
+	expect(skipped).toBe(0);
+	return rows.filter(
+		(row) => row.phase === "lsp_kill_escalation" && row.metadata?.pid === pid,
+	);
+}
 
 /** The live groups safe-spawn evicted at the ceiling (its lifetime cell). */
 function evictedGroups(): number[] {

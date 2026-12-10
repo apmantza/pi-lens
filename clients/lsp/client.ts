@@ -1935,12 +1935,11 @@ export async function killProcessTree(
 				stdio: "ignore",
 				detached: !!options.fast,
 			});
-			if (options.fast) {
-				killer.unref();
-				proc.unref?.();
-				return;
-			}
-			await new Promise<void>((resolve) => {
+			// One 'error' listener serves both branches. An unlistened 'error' is
+			// thrown into the host (shape 53). The fast branch returns before any
+			// await, so the listener must attach first. The promise never rejects;
+			// the fast path does not await it.
+			const killerDone = new Promise<void>((resolve) => {
 				killer.once("close", () => resolve());
 				killer.once("error", (err) => {
 					logLatency({
@@ -1953,6 +1952,12 @@ export async function killProcessTree(
 					resolve();
 				});
 			});
+			if (options.fast) {
+				killer.unref();
+				proc.unref?.();
+				return;
+			}
+			await killerDone;
 		} catch (err) {
 			logLatency({
 				type: "phase",

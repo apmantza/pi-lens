@@ -423,7 +423,7 @@
     "clients/lsp/client-retention-process-scope.test.ts": 1,
     "clients/lsp/created-module-classic-ts-live.test.ts": 1,
     "clients/lsp/created-module-project-refresh-5835.test.ts": 1,
-    "clients/lsp/kill-process-tree-real-child.test.ts": 5,
+    "clients/lsp/kill-process-tree-real-child.test.ts": 6,
     "clients/lsp/open-document-budget-5700.test.ts": 2,
     "clients/lsp/refresh-and-sync-kind.test.ts": 3,
     "clients/lsp/request-sender-5097.test.ts": 7,
