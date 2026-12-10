@@ -79,18 +79,16 @@ export const REPORT_JOB = "TLA+ nightly report (advisory)";
  * cancelled or never reported must not advance the window, or the PRs merged
  * before it are never listed (#3878). The run's own conclusion is the wrong
  * test: a failing TLC shard fails the run while the report still succeeded.
- * The runs endpoint lists newest first.
+ * The endpoint lists completed runs newest first; this run is still in
+ * progress, and the workflow's concurrency group runs one at a time, so every
+ * listed run is earlier.
  */
-function lastReportedRun(runs, current, jobsFor) {
-	return runs
-		.filter(
-			(run) => run.id !== current.id && run.created_at < current.created_at,
-		)
-		.find((run) =>
-			jobsFor(run.id).some(
-				(job) => job.name === REPORT_JOB && job.conclusion === "success",
-			),
-		);
+function lastReportedRun(runs, jobsFor) {
+	return runs.find((run) =>
+		jobsFor(run.id).some(
+			(job) => job.name === REPORT_JOB && job.conclusion === "success",
+		),
+	);
 }
 
 export function run(env = process.env) {
@@ -101,7 +99,6 @@ export function run(env = process.env) {
 	).workflow_runs;
 	const previous = lastReportedRun(
 		runs,
-		current,
 		(id) => api(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`).jobs,
 	);
 	const since =
