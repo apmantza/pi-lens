@@ -19,7 +19,8 @@
 		"local-5834 (formal/cascade-delivery: LateWriteAnswer and MutLateWriteAnswer, TLC 2.19 local runs)",
 		"local-5920 (formal/read-guard/5920-binding-measurements.txt; bounded binding gate models, TLC 1.7.4)",
 		"local-5932 (formal/store-freshness PendingOwnGate and MutPendingOwnNoGate: seconds of their CI-measured siblings WidgetOwnLateStamp and MutWidgetOwnLateStamp; states from a local TLC run)",
-		"local-5911 (formal/lsp-crash/5911-wait-measurements.txt; reference-counted probes, captured pull signal, failed-load cause and deferred snapshot)"
+		"local-5911 (formal/lsp-crash/5911-wait-measurements.txt; reference-counted probes, captured pull signal, failed-load cause and deferred snapshot)",
+		"local-5987 (formal/turn-state-worklist: TLC 1.7.4, -workers 1, local wall seconds)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -963,7 +964,14 @@
 		"formal/lsp-crash/MutFailedLoadTimeout.cfg": 0.691,
 		"formal/lsp-crash/SharedProbe.cfg": 0.616,
 		"formal/session-straddle/DeferredSnapshot.cfg": 0.591,
-		"formal/session-straddle/MutDeferredSnapshot.cfg": 0.58
+		"formal/session-straddle/MutDeferredSnapshot.cfg": 0.58,
+		"formal/turn-state-worklist/AdoptOnClaim.cfg": 0.616,
+		"formal/turn-state-worklist/ClaimKeepsPartition.cfg": 0.694,
+		"formal/turn-state-worklist/ClearDropsPartitions.cfg": 0.623,
+		"formal/turn-state-worklist/NoPartition.cfg": 0.58,
+		"formal/turn-state-worklist/PreFix.cfg": 0.597,
+		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
+		"formal/turn-state-worklist/Shipped.cfg": 0.633
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1891,6 +1899,13 @@
 		"formal/lsp-crash/MutFailedLoadTimeout.cfg": 30,
 		"formal/lsp-crash/SharedProbe.cfg": 138,
 		"formal/session-straddle/DeferredSnapshot.cfg": 5,
-		"formal/session-straddle/MutDeferredSnapshot.cfg": 4
+		"formal/session-straddle/MutDeferredSnapshot.cfg": 4,
+		"formal/turn-state-worklist/AdoptOnClaim.cfg": 143,
+		"formal/turn-state-worklist/ClaimKeepsPartition.cfg": 145,
+		"formal/turn-state-worklist/ClearDropsPartitions.cfg": 51,
+		"formal/turn-state-worklist/NoPartition.cfg": 13,
+		"formal/turn-state-worklist/PreFix.cfg": 13,
+		"formal/turn-state-worklist/PruneByLastWrite.cfg": 55,
+		"formal/turn-state-worklist/Shipped.cfg": 1400
 	}
 }
