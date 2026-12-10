@@ -3,7 +3,7 @@
 // scripts/windows-weekly-population.mjs, and nothing else. The planted-tree
 // cells pin the walk (what the full run collects and how it fails); the
 // real-tree cell pins the one skip rule against the lane's own population call.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -59,10 +59,12 @@ describe("the weekly population on a planted tree", () => {
 	// Recurrence prevented: review r1 of #6031 (F4). The collected population is
 	// `tests/**` outside `tests/fixtures/`; a fixture left in would be counted
 	// though vitest never collects it, and the exact count check would then red
-	// every run.
+	// every run. A non-test file beside them is never a member either.
 	it("leaves a test-named file under tests/fixtures/ out of the population", () => {
 		const dir = plant({
 			"tests/a.test.ts": TEST,
+			"tests/notes.md": "not a test\n",
+			"tests/a.test.ts.bak": TEST,
 			"tests/fixtures/x.test.ts": TEST,
 			"tests/fixtures/deep/y.test.ts": TEST,
 			"tests/sub/b.test.ts": TEST,
@@ -71,6 +73,23 @@ describe("the weekly population on a planted tree", () => {
 			"tests/a.test.ts",
 			"tests/sub/b.test.ts",
 		]);
+	});
+
+	// Recurrence prevented: the workflow step names `--skip-file` and a shard
+	// that ran without it would compare against a skip list nothing wrote. A
+	// missing value (the next flag read as the path) must not write one either.
+	it("answers a missing --skip-file with the usage line and exit 2", () => {
+		for (const argv of [[], ["--skip-file"], ["--skip-file", "--json"]]) {
+			const errors: string[] = [];
+			const code = main(argv, ROOT, {
+				log: () => {},
+				error: (line: string) => errors.push(line),
+			});
+			expect(code, argv.join(" ")).toBe(2);
+			expect(errors.join("\n")).toContain(
+				"usage: windows-weekly-population.mjs",
+			);
+		}
 	});
 
 	// Recurrence prevented: review r1 of #6031 (F4). A run from a directory that
@@ -133,6 +152,30 @@ describe("the weekly population over the real tree", () => {
 				prLane: expected.length,
 				runFiles: all.length - expected.length,
 			});
+		},
+		TREE_WALK_TIMEOUT_MS * 2,
+	);
+
+	// Recurrence prevented: the shard step hands the sequencer the file this
+	// writes and the comparison the counts; a skip list that is empty, unsorted
+	// or lacks its final newline reads differently per shard, and `--json`
+	// written when it was not asked for lands beside the results the comparison
+	// reads.
+	it(
+		"writes the skip list the sequencer reads and the counts the comparison reads",
+		() => {
+			const { skipped, counts } = weeklyPopulation(ROOT);
+			const dir = plant({});
+			const skipFile = join(dir, "skip-files.txt");
+			const json = join(dir, "population.json");
+			const io = { log: () => {}, error: () => {} };
+			expect(main(["--skip-file", skipFile], ROOT, io)).toBe(0);
+			expect(readFileSync(skipFile, "utf8")).toBe(
+				`${[...skipped].sort().join("\n")}\n`,
+			);
+			expect(existsSync(json)).toBe(false);
+			expect(main(["--skip-file", skipFile, "--json", json], ROOT, io)).toBe(0);
+			expect(JSON.parse(readFileSync(json, "utf8"))).toEqual(counts);
 		},
 		TREE_WALK_TIMEOUT_MS * 2,
 	);

@@ -78,7 +78,8 @@ dispatch. It is advisory: no pull request carries a row for it. A failure the
 known-red baseline (`tests/support/windows-nightly-known-red.json`) does not
 name, or a baselined test that now passes, files or refreshes one tracking
 issue (`weekly: Windows full suite differs from its known-red baseline`, label
-`nightly-drift`).
+`nightly-drift`) when the run is scheduled or on `master`; a dispatch from
+another branch runs the comparison and leaves the tracker alone.
 
 It leaves out the test files the `Unit tests Windows` leg already runs
 (`scripts/lib/win32-gate-population.mjs`, `--files`), computed from the
@@ -90,9 +91,12 @@ close every spelling of a host access and the skip saved under 0.1% of worker
 time.
 
 Each shard records its own `skip-files.txt` and `population.json` beside its
-results, and the comparison holds the observed file count to exactly the
-population's `runFiles`, so a shard that ran too few or too many files, or two
-shards that disagree on the population, read as an incomplete run.
+results. The comparison counts the distinct test files observed across all
+shards and holds that count to exactly the population's `runFiles`, so a run
+that lost files, or ran files the skip list should have left out, or whose
+shards disagree on the population, reads as incomplete. It checks the union,
+not each shard's slice: a shard that ran another shard's files too is not
+caught.
 
 ## Smoke paths and shard weights
 
