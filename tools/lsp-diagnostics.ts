@@ -1310,7 +1310,8 @@ async function readPrimaryTier(
  * recognized confirmation kind that speaks for the primary, a row the primary
  * published on an aggregate touch, a capability tier that is not
  * silent-on-clean, or the tsserver sync request (#611). A missing or unknown
- * confirmation is `unanswered`; a timeout, a skip, a custom server that has
+ * confirmation is `unanswered`, and so is an aggregate touch whose primary
+ * gave none of those three; a timeout, a skip, a custom server that has
  * not published (#5128) and a missing primary (#4322) are unproven too.
  *
  * `confirmation` is then `"clean"` (proven, nothing at this severity),
@@ -1374,7 +1375,9 @@ async function resolvePrimaryVerdict(
 			// answers only through the sync request. Its rows are the primary's,
 			// so they carry its id beside any auxiliary rows.
 			const sync = await attemptTsserverSyncDiagnostics(file, lspService);
-			if (sync === undefined) return unproven(false);
+			// PR #6027 review B3: without the sync the primary never answered,
+			// so any rows here are auxiliary-only, as for an unanswered read.
+			if (sync === undefined) return unproven(true);
 			return proven([
 				...raw,
 				...sync.map((row) =>
@@ -2173,7 +2176,17 @@ async function runFileDiagnostics(
 	const filtered = applySeverityFilter(effectiveRawDiags, severity);
 	const total = filtered.length;
 	const truncated = total > MAX_DIAGNOSTICS;
-	const limited = truncated ? filtered.slice(0, MAX_DIAGNOSTICS) : filtered;
+	const primaryId = primaryServerId(absPath);
+	// PR #6027 review B4: the primary's verdict and count read every primary
+	// row, and the cap drops auxiliary rows first: sync rows arrive last, so a
+	// plain slice hid the primary's error behind a "confirmed clean" line.
+	const primaryRows = filtered.filter((d) => d.serverId === primaryId);
+	const limited = truncated
+		? [
+				...primaryRows,
+				...filtered.filter((d) => d.serverId !== primaryId),
+			].slice(0, MAX_DIAGNOSTICS)
+		: filtered;
 	const unconfirmed = confirmation === "unconfirmed";
 	const verdict = reconcileWidgetFromLspResult(
 		absPath,
@@ -2206,7 +2219,6 @@ async function runFileDiagnostics(
 		});
 	}
 
-	const primaryId = primaryServerId(absPath);
 	const primaryDiags = limited.filter((d) => d.serverId === primaryId);
 	const auxiliaryDiags = limited.filter((d) => d.serverId !== primaryId);
 	const noAnswerLine =
@@ -2260,7 +2272,7 @@ async function runFileDiagnostics(
 			// A file no primary handles has no primary verdict to prove.
 			scope: primaryId ? 1 : 0,
 			proven: !unconfirmed || primaryCoverageGapOnly ? 1 : 0,
-			findings: primaryDiags.length,
+			findings: primaryRows.length,
 		});
 		const notCleanLine =
 			unconfirmed && !primaryCoverageGapOnly
@@ -2269,8 +2281,8 @@ async function runFileDiagnostics(
 					"typescript-language-server never publishes on a clean re-check). " +
 					"NOT the same as 0 diagnostics; re-check after an edit, or use " +
 					"waitMs to wait longer."
-				: primaryDiags.length > 0
-					? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryDiags.length} diagnostic${primaryDiags.length === 1 ? "" : "s"}.`
+				: primaryRows.length > 0
+					? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}.`
 					: noAnswerLine;
 		return primaryClean
 			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`
@@ -2351,7 +2363,7 @@ async function runFileDiagnostics(
 			serverScope,
 			...(unavailable ? { unavailable } : {}),
 			primaryServerId: primaryId,
-			primaryDiagnosticsCount: primaryDiags.length,
+			primaryDiagnosticsCount: primaryRows.length,
 			auxiliaryDiagnosticsCount: auxiliaryDiags.length,
 			diagnostics: limited.map((d) => ({
 				line: d.range?.start?.line,

@@ -1079,9 +1079,18 @@ describe("lsp_diagnostics tool", () => {
 
 		it("batch: mixed found/clean/unconfirmed never collapses to a bare '0 diagnostics'", async () => {
 			mocked.cascadeTier = "tier3-silent";
-			// Every touch answers: the unconfirmed files are the silent tier's, not
-			// unanswered reads (an unanswered read with findings is counted too).
-			answerTouches();
+			// Every touch answers, and the real service tags each row with the
+			// server that published it, so bad.ts's error is the primary's
+			// answer. The silent primary's empty files are unconfirmed (an
+			// unanswered read with findings would be counted too).
+			const service = mocked.service as any;
+			service.touchFile = vi.fn(async (file: string) => ({
+				diags: (await service.getDiagnostics(file)).map((row: object) => ({
+					...row,
+					serverId: "typescript",
+				})),
+				confirmation: "confirmed",
+			}));
 			const tool = createLspDiagnosticsTool();
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-diag-batch-mixed-"),
@@ -3363,6 +3372,94 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 			"Primary LSP (typescript): confirmed clean.",
 		);
 		expect(answered.text).toContain("aux finding");
+	});
+
+	// Recurrence (PR #6027 review B3): a failed tsserver sync left the view
+	// auxiliary-only, yet the non-empty shortcut wrote it to the footer. The
+	// blocker retire reads the same reconcile verdict; the real-stack proof
+	// that an auxiliary-only view retires nothing is the #4322 case "does not
+	// retire a language-server blocker or replace its footer rows on typos'
+	// finding alone" (this file's widget-state mock has no `isBlocking`).
+	async function failedSyncBesideAuxRow(paths: boolean) {
+		mocked.cascadeTier = "tier3-silent";
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow], confirmation: "confirmed" });
+		syncAnswers(undefined);
+		const result = await check({
+			severity: "all",
+			...(paths && { paths: true }),
+		});
+		expect(result.text).toContain("aux finding");
+		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+		return result;
+	}
+
+	// The empty half of B3: a failed sync is the same missing answer, so the
+	// batch names it the way it names every other unanswered read.
+	it("an empty failed sync is not checked, single file and batch", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		syncAnswers(undefined);
+		answerTouches();
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain(
+			"Primary LSP (typescript): unconfirmed — no language server answer",
+		);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+		expect(batch.text).toContain(
+			"1 not checked: no language server answer for this file's current content arrived.",
+		);
+	});
+
+	it("a failed sync beside an auxiliary row writes no footer row", async () => {
+		const result = await failedSyncBesideAuxRow(false);
+		expect(result.text).toContain(
+			"Primary LSP (typescript): unconfirmed — no language server answer",
+		);
+	});
+
+	// Recurrence (PR #6027 review B5): the same file in a batch was
+	// inconclusive, but the tally skipped it for its findings, so no line said
+	// the primary check was incomplete.
+	it("a batch counts a failed sync beside an auxiliary row as not checked", async () => {
+		const result = await failedSyncBesideAuxRow(true);
+		expect(result.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+		expect(result.text).toContain(
+			"1 not checked: no language server answer for this file's current content arrived.",
+		);
+	});
+
+	// Recurrence (PR #6027 review B4): the primary line counted the capped
+	// rows, and the sync rows come last, so 200 auxiliary rows pushed the
+	// primary's error out and the line read "confirmed clean".
+	it("the display cap never hides a primary error behind a clean line", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		const auxRows = Array.from({ length: 200 }, (_, index) => ({
+			...auxRow,
+			message: `aux finding ${index}`,
+		}));
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: auxRows, confirmation: "confirmed" });
+		syncAnswers([tsError]);
+		const result = await check({ severity: "all" });
+		expect(result.text).toContain("Found 201 diagnostics (showing first 200)");
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.text).toContain("Primary LSP (typescript): 1 diagnostic.");
+		expect(result.text).toContain(tsError.message);
+		expect(result.details?.primaryDiagnosticsCount).toBe(1);
+	});
+
+	// The other half of B4: the primary line and its count read every
+	// primary row, not the 200 the cap shows.
+	it("the primary count is the uncapped one", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		syncAnswers(Array.from({ length: 201 }, () => tsError));
+		answerTouches();
+		const result = await check({ severity: "all" });
+		expect(result.text).toContain("Primary LSP (typescript): 201 diagnostics.");
+		expect(result.details?.primaryDiagnosticsCount).toBe(201);
 	});
 });
 
