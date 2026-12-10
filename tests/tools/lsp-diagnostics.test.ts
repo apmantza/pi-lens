@@ -3199,6 +3199,21 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		},
 	);
 
+	// The unanswered rule must not turn a file no server handles into an
+	// unconfirmed check: its outcome stays unsupported, and the unconfirmed
+	// tally does not count it under a cause it does not have.
+	it("a file no language server handles stays unsupported and out of the unconfirmed tally", async () => {
+		const result = await check(
+			{ paths: true, severity: "all" },
+			"notes.unserved",
+		);
+		expect(result.details?.outcomeCounts).toMatchObject({
+			unsupported: 1,
+			inconclusive: 0,
+		});
+		expect(result.text).not.toContain("unconfirmed");
+	});
+
 	// Gates fail closed: `touchCompletedConfirmationPolicy` admits the two
 	// kinds by name.
 	it("a local touch with an unrecognized confirmation kind is unconfirmed", async () => {
