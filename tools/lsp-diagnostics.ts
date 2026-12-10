@@ -2245,33 +2245,29 @@ async function runFileDiagnostics(
 		// answered for this content; the silent-on-clean wording would name a
 		// cause this file does not have.
 		if (primaryVerdict.unanswered) return noAnswerLine;
-		// #1470: a file demoted ONLY because an auxiliary was cut off must not render
-		// the silent-on-clean text — the primary did confirm, and saying otherwise is
-		// the same overclaim in the opposite direction. The coverage line below names
-		// what is actually missing.
-		if (unconfirmed && !primaryCoverageGapOnly) {
-			return (
-				`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
-				"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
-				"typescript-language-server never publishes on a clean re-check). " +
-				"NOT the same as 0 diagnostics; re-check after an edit, or use " +
-				"waitMs to wait longer."
-			);
-		}
 		// #5258: the clean line reads the predicate's proof, never the absence
-		// of an unconfirmed marker.
+		// of an unconfirmed marker. #1470: a file demoted ONLY because an
+		// auxiliary was cut off keeps its primary's proof; the coverage line
+		// below names what is actually missing.
 		const primaryClean = cleanVerdict({
 			// A file no primary handles has no primary verdict to prove.
 			scope: primaryId ? 1 : 0,
 			proven: !unconfirmed || primaryCoverageGapOnly ? 1 : 0,
 			findings: primaryDiags.length,
 		});
-		if (primaryDiags.length > 0) {
-			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryDiags.length} diagnostic${primaryDiags.length === 1 ? "" : "s"}.`;
-		}
+		const notCleanLine =
+			unconfirmed && !primaryCoverageGapOnly
+				? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
+					"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
+					"typescript-language-server never publishes on a clean re-check). " +
+					"NOT the same as 0 diagnostics; re-check after an edit, or use " +
+					"waitMs to wait longer."
+				: primaryDiags.length > 0
+					? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryDiags.length} diagnostic${primaryDiags.length === 1 ? "" : "s"}.`
+					: noAnswerLine;
 		return primaryClean
 			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`
-			: noAnswerLine;
+			: notCleanLine;
 	})();
 
 	// #1470: this is the narrowing made readable. It states exactly which servers

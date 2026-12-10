@@ -3174,6 +3174,18 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(result.details?.unconfirmed).toBe(true);
 	});
 
+	// Recurrence: a file no primary server handles read "Primary LSP:
+	// confirmed clean." on an auxiliary-only touch that confirmed: there was
+	// no primary to answer.
+	it("a confirmed touch for a file no primary handles never reads confirmed clean", async () => {
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		const result = await check({ severity: "all" }, "notes.unserved");
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.text).toContain("Primary LSP: unconfirmed — no language");
+	});
+
 	// Recurrence: an all-scope TypeScript touch confirmed on the aggregate
 	// gate, and a primary with no live snapshot was read as `waits`, so clean.
 	it("an aggregate TypeScript answer with no live primary snapshot is unconfirmed", async () => {
