@@ -8529,3 +8529,127 @@ describe("cachedExports compares files by identity, not spelling (#2556)", () =>
 		}
 	});
 });
+
+// RECURRENCE GUARDED: shape 32 / #2556. The read-guard refresh after an edit
+// kept the edited file and the pipeline's `changedFiles` in one `Set` of
+// `path.resolve` spellings and told the file apart from a side effect with
+// `===`. The pipeline reports a changed file in the spelling its tool printed
+// (a link, or on win32 another drive-letter case), so the edited file came back
+// as a second, "other" file: the native-edit credit guard (#4387) did not skip
+// it, and its whole-file stamp erased the edit's read-range scope.
+describe("the read-guard refresh tells the edited file by identity (#2556)", () => {
+	const editWithChangedFile = async (
+		editedPath: string,
+		changedFile: string,
+		projectRoot: string,
+	) => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		vi.mocked(runPipeline).mockReset();
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+			changedFiles: [changedFile],
+		});
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = projectRoot;
+		runtime.beginTurn();
+		const recordWritten = vi.spyOn(runtime.readGuard, "recordWritten");
+		await handleToolResult({
+			event: {
+				toolName: "edit",
+				input: { path: editedPath },
+				details: { diff: "+  1 export const kept = 1;" },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			biomeClient: {},
+			ruffClient: {},
+			resetLSPService: () => {},
+			readGuard: runtime.readGuard,
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+		} as any);
+		return recordWritten.mock.calls.filter(
+			([, options]) => options?.authorship === "whole-file",
+		);
+	};
+
+	it("does not whole-file stamp the edited file when changedFiles names it through a link", async () => {
+		const env = setupTestEnvironment("pi-lens-2556-own-link-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const real = createTempFile(
+				env.tmpDir,
+				"real/src/a.ts",
+				"export const kept = 1;\n",
+			);
+			fs.symlinkSync(
+				path.join(env.tmpDir, "real"),
+				path.join(env.tmpDir, "link"),
+			);
+			const stamped = await editWithChangedFile(
+				real,
+				path.join(env.tmpDir, "link", "src", "a.ts"),
+				env.tmpDir,
+			);
+			expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	it("still stamps a genuine side-effect file named beside the edited one", async () => {
+		// The other direction of the same guard: identity must not swallow a
+		// different file, or a formatter's neighbour loses its stamp.
+		const env = setupTestEnvironment("pi-lens-2556-own-neighbour-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const real = createTempFile(
+				env.tmpDir,
+				"real/src/a.ts",
+				"export const kept = 1;\n",
+			);
+			const neighbour = createTempFile(
+				env.tmpDir,
+				"real/src/b.ts",
+				"export const other = 1;\n",
+			);
+			const stamped = await editWithChangedFile(real, neighbour, env.tmpDir);
+			expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([neighbour]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	// lane: windows-vitest — #2556: changedFiles that spells the edited file's drive letter in lower case; only a real Windows host folds that case. The pipeline boundary is in-process, so no toolchain is required.
+	it.skipIf(process.platform !== "win32")(
+		"does not whole-file stamp the edited file when changedFiles spells its drive in lower case",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-2556-own-drive-");
+			try {
+				const real = createTempFile(
+					env.tmpDir,
+					"src/a.ts",
+					"export const kept = 1;\n",
+				);
+				const lowerDrive = real.slice(0, 1).toLowerCase() + real.slice(1);
+				const stamped = await editWithChangedFile(real, lowerDrive, env.tmpDir);
+				expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+});

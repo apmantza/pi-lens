@@ -279,6 +279,54 @@ describe("DependencyChecker.scanProject reads madge's cycle array (#3428)", () =
 		expect(result.analyzed).toBeUndefined();
 	});
 
+	// RECURRENCE GUARDED: shape 32 / #2556. The whole-project scan keys the
+	// shared circular-file set by madge's members resolved under the SCANNED
+	// root's spelling, while the cache-hit read (`checkFile`, `isInCircular`)
+	// looks a file up by the spelling the caller edited it under. A root reached
+	// through a link (or, on win32, with another drive-letter case) therefore
+	// missed every cycle it had just found.
+	it("finds a scanned cycle for a file spelled outside the scanned root's spelling (#2556)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		replay(loadCapture("circular-two-file"));
+		const alias = tmp + "-alias";
+		fs.symlinkSync(tmp, alias, "dir");
+		try {
+			const checker = new DependencyChecker();
+			await checker.scanProject(alias);
+
+			// The production consumer: an edit whose imports did not change is
+			// answered from the published state, by the file's own spelling.
+			const a = path.join(tmp, "src", "a.ts");
+			checker.importsChanged(a);
+			const hit = await checker.checkFile(a, tmp);
+			expect(hit).toMatchObject({ cacheHit: true, hasCircular: true });
+			expect(hit.circular).toHaveLength(1);
+			expect(checker.isInCircular(a)).toBe(true);
+			expect(checker.getCircularForFile(a)).toEqual([
+				path.relative(process.cwd(), path.join(alias, "src", "b.ts")),
+			]);
+		} finally {
+			fs.rmSync(alias, { force: true });
+		}
+	});
+
+	// lane: windows-vitest — #2556: the scanned root spells its drive letter in lower case; only a real Windows host folds drive-letter case in path identity. Madge and the installer are mocked process boundaries, so no toolchain is required.
+	it.skipIf(process.platform !== "win32")(
+		"finds a scanned cycle when the scanned root spells its drive letter in lower case (#2556)",
+		async () => {
+			const { DependencyChecker } =
+				await import("../../clients/dependency-checker.js");
+			writeCapturedWorkspace();
+			replay(loadCapture("circular-two-file"));
+			const lowerRoot = tmp.slice(0, 1).toLowerCase() + tmp.slice(1);
+			const checker = new DependencyChecker();
+			await checker.scanProject(lowerRoot);
+			expect(checker.isInCircular(path.join(tmp, "src", "a.ts"))).toBe(true);
+		},
+	);
+
 	// #3600: the widget's stale gate judges a folded madge row against the time
 	// the scan READ the import graph. `runScanProject` stamps at its top, before
 	// the spawn; advancing the faked clock inside the scan spawn proves the stamp

@@ -15,7 +15,7 @@
 
 import { basename, dirname, join, resolve } from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeFilePath, normalizeMapKey } from "./path-utils.js";
 import {
 	GLOBAL_CONFIG_LOCATIONS,
 	getPiLensGlobalConfigPath,
@@ -101,11 +101,16 @@ const PROJECT_CONFIG_BASENAMES: ReadonlySet<string> = new Set(
 /** True when `filePath` is a location a resolution reads config from. */
 function isConfigLocation(filePath: string): boolean {
 	if (PROJECT_CONFIG_BASENAMES.has(basename(filePath))) return true;
-	const absolute = resolve(filePath);
-	if (absolute === resolve(getPiLensGlobalConfigPath())) return true;
+	// Path identity, not a spelling compare: a write that names the global
+	// config through a link, or on win32 with another drive-letter case, is
+	// still that config (#2556). The written path's identity is derived once.
+	const written = normalizeFilePath(resolve(filePath));
+	const isWritten = (candidate: string): boolean =>
+		normalizeFilePath(resolve(candidate)) === written;
+	if (isWritten(getPiLensGlobalConfigPath())) return true;
 	const globalDir = getGlobalPiLensDir();
-	return GLOBAL_CONFIG_LOCATIONS.some(
-		(location) => absolute === resolve(join(globalDir, location.relativePath)),
+	return GLOBAL_CONFIG_LOCATIONS.some((location) =>
+		isWritten(join(globalDir, location.relativePath)),
 	);
 }
 

@@ -630,7 +630,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 7 (#3436): deleting `parseMadgeSkips` removed its two
 		// `Array.prototype.filter` uses; `localSkips`/the skip channel it served
 		// were structurally always zero under `--json`.
-		"clients/dependency-checker.ts": 7,
+		// 7 -> 4 (#2556): the cycle-membership filters (one per cache-hit, spawn
+		// and batch-fold read) are `cyclesInvolving`'s one.
+		"clients/dependency-checker.ts": 4,
 		"clients/diagnostic-dispositions.ts": 3,
 		"clients/diagnostic-tracker.ts": 1,
 		"clients/diagnostics-publish.ts": 2,
@@ -1171,7 +1173,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 28 -> 29 (#5446): the root gate reads the extension with `path.extname`.
 		// 29 -> 30 (#5898): `importsChanged` reads the extension with
 		// `path.extname`, a path operation like the rest.
-		"clients/dependency-checker.ts": 30,
+		// 30 -> 26 (#2556): the cycle lookups hold their path identity in one
+		// `cyclesInvolving` and no longer resolve or compare a spelling per site.
+		"clients/dependency-checker.ts": 26,
 		"clients/diagnostic-dispositions.ts": 10,
 		"clients/diagnostic-logger.ts": 3,
 		"clients/diagnostics-publish.ts": 6,
