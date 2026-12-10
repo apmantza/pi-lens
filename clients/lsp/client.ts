@@ -5549,11 +5549,8 @@ export async function clientWaitForDiagnostics(
 		// its own, within one retry interval). A death or a race cancel runs to
 		// the retry budget, which sends nothing to a dead client and is settled
 		// by the push wait's arm.
-		// #6014: a refused pull made the server push-only (`recordPullFailure`):
-		// no re-pull, the push wait below takes its publishes.
 		while (
 			outcome.status !== "found" &&
-			state.workspaceDiagnosticsSupport.mode === "pull" &&
 			Date.now() - startedAt < retryBudgetMs &&
 			!callerSignal?.aborted
 		) {
