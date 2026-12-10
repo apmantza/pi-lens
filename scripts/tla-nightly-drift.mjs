@@ -125,4 +125,70 @@ export function run(env = process.env) {
 	return report;
 }
 
-if (isMainModule(import.meta.url)) run();
+const DAY_MS = 86400000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const dateMs = (value, what) => {
+	if (typeof value !== "string" || !DATE.test(value))
+		throw new Error(`sunset: ${what} is not a YYYY-MM-DD date`);
+	const ms = Date.parse(`${value}T00:00:00Z`);
+	if (Number.isNaN(ms)) throw new Error(`sunset: ${what} is not a real date`);
+	return ms;
+};
+
+/**
+ * Retained families past their sunset (#3878 decision 4): a family that kept
+ * its per-PR gate drops to a note after `afterDays` days with no model move
+ * that found a defect. The clock for a family starts at the record's
+ * `startedOn` or at that family's latest recorded move, whichever is later.
+ * A record this cannot read throws, so a bad edit files the tracking issue
+ * instead of passing as "nothing due".
+ *
+ * @param {{ sunset?: unknown }} map
+ * @param {Date} today
+ * @returns {string[]} one report row per due family
+ */
+export function sunsetDue(map, today) {
+	const sunset = map.sunset;
+	if (!sunset || typeof sunset !== "object")
+		throw new Error("sunset: the coverage map has no sunset record");
+	const { startedOn, afterDays, owner, defectFindingMoves } = sunset;
+	if (!Number.isInteger(afterDays) || afterDays < 1)
+		throw new Error("sunset: afterDays is not a positive integer");
+	if (typeof owner !== "string" || !owner)
+		throw new Error("sunset: the record names no owner");
+	if (!Array.isArray(defectFindingMoves))
+		throw new Error("sunset: defectFindingMoves is not a list");
+	const started = dateMs(startedOn, "startedOn");
+	const latest = new Map();
+	for (const move of defectFindingMoves) {
+		if (!GATED_FAMILIES.has(move?.family))
+			throw new Error(`sunset: move names no retained family: ${move?.family}`);
+		const at = dateMs(move.date, `the ${move.family} move date`);
+		latest.set(move.family, Math.max(at, latest.get(move.family) ?? 0));
+	}
+	const rows = [];
+	for (const family of [...GATED_FAMILIES].sort()) {
+		const since = Math.max(started, latest.get(family) ?? 0);
+		const due = since + afterDays * DAY_MS;
+		if (today.getTime() < due) continue;
+		const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+		rows.push(
+			`- ${family}: no model move found a defect since ${iso(since)} (due ${iso(due)}); owner ${owner}: record the move in formal/coverage-map.json sunset.defectFindingMoves, or drop ${family} from GATED_FAMILIES`,
+		);
+	}
+	return rows;
+}
+
+/** The sunset step of the nightly: prints due families, exit 1 when any. */
+export function runSunset(env = process.env, today = new Date()) {
+	const rows = sunsetDue(loadCoverageMap(), today);
+	const report = `## TLA+ family sunset\n\n${rows.join("\n") || "No retained family is past its sunset."}\n`;
+	console.log(report);
+	if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, report);
+	return rows.length ? 1 : 0;
+}
+
+if (isMainModule(import.meta.url)) {
+	if (process.argv.includes("--sunset")) process.exitCode = runSunset();
+	else run();
+}

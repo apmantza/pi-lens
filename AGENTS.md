@@ -145,11 +145,16 @@ The principles govern building, testing, and closes-versus-refs. pi-lens adds:
   `TLA+ unaffected: <family> — <reason>` line for any retained family on it.
   Other known families print notes naming their models; unknown families fail
   closed. A kept family drops to note-only after 60 days with no model move
-  that found a defect; maintainers apply this sunset manually. TLC runs on
-  model changes in PRs and master pushes, and in `tla-nightly.yml`; the nightly
-  prints note-only drift and maintains one failure tracking issue. A changed
-  as-built config constant still moves its configs and switch pin in the same PR.
-  A new family adds its coverage-map row in the same PR.
+  that found a defect. The clock started 2026-12-10 (the commit date of #6036;
+  owner apmantza). A PR whose model move found a defect adds
+  `{family, pr, date}` to `sunset.defectFindingMoves` in the map, taken from
+  its `### Detection` section. The nightly's sunset step files the tracking
+  issue when a family passes 60 days without one, and the maintainer then
+  drops it from `GATED_FAMILIES`. TLC runs on model changes in PRs and master
+  pushes, and in `tla-nightly.yml`; the nightly prints note-only drift and
+  maintains one tracking issue. A changed as-built config constant still moves
+  its configs and switch pin in the same PR. A new family adds its coverage-map
+  row in the same PR.
 
 <important if="delegating work or coordinating a lane">
 

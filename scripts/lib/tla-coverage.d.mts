@@ -48,4 +48,11 @@ export interface TlaCoverageMap {
 	families?: string[];
 	map?: Record<string, string | string[]>;
 	notes?: Record<string, string>;
+	/** #3878: the retained families' 60-day sunset record. */
+	sunset?: {
+		startedOn: string;
+		afterDays: number;
+		owner: string;
+		defectFindingMoves: Array<{ family: string; pr: number; date: string }>;
+	};
 }

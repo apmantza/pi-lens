@@ -18,6 +18,7 @@ type Step = {
 	if?: string;
 	run?: string;
 	env?: Record<string, string>;
+	"continue-on-error"?: boolean;
 };
 type Job = {
 	name?: string;
@@ -163,14 +164,28 @@ describe("tla-nightly.yml report job (#3878)", () => {
 	describe("the tracking-issue step", () => {
 		const step = report.steps?.find((s) => s.run?.includes("upsert")) as Step;
 		const drift = report.steps?.find((s) => s.id === "drift") as Step;
+		const sunset = report.steps?.find((s) => s.id === "sunset") as Step;
 
 		// Recurrence: the writer reading something other than the shard job's
-		// result or the drift step's outcome, so a red night files nothing.
-		it("reads the shard job's result and the drift step's outcome", () => {
+		// result, the drift step's outcome or the sunset step's outcome, so a red
+		// night, or a family past its sunset, files nothing.
+		it("reads the shard job's result and the drift and sunset steps' outcomes", () => {
 			expect(drift.run).toBe("node scripts/tla-nightly-drift.mjs");
+			expect(sunset.run).toBe("node scripts/tla-nightly-drift.mjs --sunset");
 			expect(step.if).toBe("always()");
 			expect(step.env?.SHARDS_RESULT).toBe("${{ needs.tla-shards.result }}");
 			expect(step.env?.DRIFT_RESULT).toBe("${{ steps.drift.outcome }}");
+			expect(step.env?.SUNSET_RESULT).toBe("${{ steps.sunset.outcome }}");
+		});
+
+		// Recurrence: a due sunset must not fail the job. The drift window starts
+		// at the last run whose report job succeeded (scripts/tla-nightly-drift.mjs
+		// lastReportedRun), so a sunset that failed the job would also re-list a
+		// night's drift. The drift step carries no such flag: its failure must hold
+		// the window back.
+		it("lets the sunset step fail without failing the report job, and the drift step not", () => {
+			expect(sunset["continue-on-error"]).toBe(true);
+			expect(drift["continue-on-error"]).toBeUndefined();
 		});
 
 		// The branch is read out of the real script text and evaluated for every
@@ -195,30 +210,37 @@ describe("tla-nightly.yml report job (#3878)", () => {
 
 		// Recurrence: the reviewer reduced the condition to the drift outcome and
 		// the suite stayed green, so a night whose TLC shard failed closed the
-		// open tracking issue as clean.
-		it.each([
-			["success", "success", "clean"],
-			["failure", "success", "failed"],
-			["cancelled", "success", "failed"],
-			["skipped", "success", "failed"],
-			["success", "failure", "failed"],
-			["success", "cancelled", "failed"],
-			["success", "skipped", "failed"],
-			["failure", "failure", "failed"],
-		])(
-			"with shards %s and drift %s takes the %s branch",
-			(SHARDS_RESULT, DRIFT_RESULT, expected) => {
-				expect(branchTaken({ SHARDS_RESULT, DRIFT_RESULT })).toBe(expected);
+		// open tracking issue as clean. Every non-success result of any of the
+		// three inputs, in every combination, must file it.
+		const RESULTS = ["success", "failure", "cancelled", "skipped"];
+		const combinations = RESULTS.flatMap((SHARDS_RESULT) =>
+			RESULTS.flatMap((DRIFT_RESULT) =>
+				RESULTS.map((SUNSET_RESULT) => ({
+					SHARDS_RESULT,
+					DRIFT_RESULT,
+					SUNSET_RESULT,
+				})),
+			),
+		);
+		it.each(combinations)(
+			"takes one branch for shards $SHARDS_RESULT, drift $DRIFT_RESULT, sunset $SUNSET_RESULT",
+			(env) => {
+				const allGreen = Object.values(env).every((r) => r === "success");
+				expect(branchTaken(env)).toBe(allGreen ? "clean" : "failed");
 			},
 		);
 
-		it("closes the issue only on the clean branch and files it, with both outcomes, on the other", () => {
+		it("closes the issue only on the clean branch and files it, with every outcome, on the other", () => {
 			expect(clean?.[2]).toContain("--clean --close-when-clean");
 			expect(clean?.[3]).not.toContain("--clean");
 			expect(clean?.[3]).toContain("--body-file");
-			// The body names both results so the issue says which half failed.
-			expect(clean?.[3]).toContain("Models: %s. Drift report: %s.");
-			expect(clean?.[3]).toContain('"$SHARDS_RESULT" "$DRIFT_RESULT"');
+			// The body names every result so the issue says which part failed.
+			expect(clean?.[3]).toContain(
+				"Models: %s. Drift report: %s. Family sunset: %s.",
+			);
+			expect(clean?.[3]).toContain(
+				'"$SHARDS_RESULT" "$DRIFT_RESULT" "$SUNSET_RESULT"',
+			);
 		});
 	});
 });

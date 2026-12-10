@@ -76,6 +76,15 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      # #3878 decision 4: a retained family drops to a note after 60 days with
+      # no model move that found a defect. A due family fails this step; it
+      # carries continue-on-error so the job still succeeds, which is what lets
+      # the drift window advance (the drift step is the one whose failure must
+      # not), and the issue step below reads its outcome.
+      - name: Check the retained families' sunset
+        id: sunset
+        continue-on-error: true
+        run: node scripts/tla-nightly-drift.mjs --sunset
       - name: Print note-only model drift since the last nightly
         id: drift
         env:
@@ -87,15 +96,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHARDS_RESULT: ${{ needs.tla-shards.result }}
           DRIFT_RESULT: ${{ steps.drift.outcome }}
+          SUNSET_RESULT: ${{ steps.sunset.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          TITLE='nightly: TLA+ models or drift reporting failed'
-          if [ "$SHARDS_RESULT" = success ] && [ "$DRIFT_RESULT" = success ]; then
+          TITLE='nightly: TLA+ models, drift report or family sunset needs attention'
+          if [ "$SHARDS_RESULT" = success ] && [ "$DRIFT_RESULT" = success ] && [ "$SUNSET_RESULT" = success ]; then
             node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
           else
             body="$RUNNER_TEMP/tla-nightly-body.md"
-            printf 'TLA+ nightly needs attention. Models: %s. Drift report: %s. Run: %s\n' "$SHARDS_RESULT" "$DRIFT_RESULT" "$RUN_URL" > "$body"
+            printf 'TLA+ nightly needs attention. Models: %s. Drift report: %s. Family sunset: %s. Run: %s\n' "$SHARDS_RESULT" "$DRIFT_RESULT" "$SUNSET_RESULT" "$RUN_URL" > "$body"
             gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
             node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
           fi

@@ -39,6 +39,12 @@
     "ipc-endpoint-identity",
     "turn-state-worklist"
   ],
+  "sunset": {
+    "startedOn": "2026-12-10",
+    "afterDays": 60,
+    "owner": "apmantza",
+    "defectFindingMoves": []
+  },
   "map": {
     "clients/cache-manager.ts": [
       "turn-state-worklist"

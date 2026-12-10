@@ -9,6 +9,8 @@ import {
 import {
 	REPORT_JOB,
 	run,
+	runSunset,
+	sunsetDue,
 	driftForFiles,
 	collectDrift,
 } from "../../scripts/tla-nightly-drift.mjs";
@@ -273,5 +275,123 @@ describe("nightly CLI reports through its real output sinks", () => {
 			run({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "9" }),
 		).toThrow("gh unavailable");
 		expect(log).not.toHaveBeenCalled();
+	});
+});
+
+// #3878 decision 4: a retained family drops to a note after 60 days with no
+// model move that found a defect. The record lives in the coverage map and the
+// nightly's sunset step reads it; before this the sunset was prose with no date.
+describe("retained-family sunset", () => {
+	const RETAINED = [
+		"blocker-pending",
+		"cascade-delivery",
+		"lsp-diagnostics-freshness",
+		"lsp-server-content",
+		"read-guard",
+		"session-lifecycle",
+	];
+	const record = (moves: unknown[] = []) => ({
+		sunset: {
+			startedOn: "2026-12-10",
+			afterDays: 60,
+			owner: "maintainer",
+			defectFindingMoves: moves,
+		},
+	});
+	const day = (iso: string) => new Date(iso + "T12:00:00Z");
+
+	// Recurrence: review F4 of PR #6036. The sunset had no start date, owner or
+	// record, so no run could ever find it due. The real map's record starts it.
+	it("starts the real map's clock today and finds nothing due until day 60", () => {
+		const real = loadCoverageMap();
+		expect(real.sunset?.startedOn).toBe("2026-12-10");
+		expect(sunsetDue(real, day("2026-12-10"))).toEqual([]);
+		expect(sunsetDue(real, day("2027-02-07"))).toEqual([]);
+		const due = sunsetDue(real, day("2027-02-08"));
+		expect(due.map((row) => row.split(":")[0].slice(2))).toEqual(RETAINED);
+		expect(due[0]).toContain("owner apmantza");
+	});
+
+	// Recurrence: a family whose model keeps finding defects must stay gated; a
+	// recorded move restarts only that family's clock.
+	it("restarts only the family whose model move found a defect", () => {
+		const map = record([
+			{ family: "read-guard", pr: 6100, date: "2027-01-15" },
+		]);
+		const due = sunsetDue(map, day("2027-02-08"));
+		expect(due.map((row) => row.split(":")[0].slice(2))).toEqual(
+			RETAINED.filter((family) => family !== "read-guard"),
+		);
+		expect(sunsetDue(map, day("2027-03-16")).join("\n")).toContain(
+			"read-guard: no model move found a defect since 2027-01-15 (due 2027-03-16)",
+		);
+	});
+
+	it("never starts a family's clock before the record's own start", () => {
+		const map = record([{ family: "read-guard", pr: 5, date: "2026-10-01" }]);
+		expect(sunsetDue(map, day("2027-02-07"))).toEqual([]);
+	});
+
+	// Recurrence: gates fail closed. A record this cannot read must file the
+	// tracking issue, not pass as "nothing due".
+	const base = record().sunset;
+	const move = (family: string, date: string) => ({ family, pr: 1, date });
+	it.each([
+		["no record", {}, "no sunset record"],
+		[
+			"a bad start date",
+			{ sunset: { ...base, startedOn: "2026-13-45" } },
+			"startedOn",
+		],
+		[
+			"a start date in another format",
+			{ sunset: { ...base, startedOn: "12/10/2026" } },
+			"startedOn",
+		],
+		["a zero window", { sunset: { ...base, afterDays: 0 } }, "afterDays"],
+		["no owner", { sunset: { ...base, owner: "" } }, "no owner"],
+		[
+			"moves that are no list",
+			{ sunset: { ...base, defectFindingMoves: {} } },
+			"not a list",
+		],
+		[
+			"a move for a note-only family",
+			{
+				sunset: {
+					...base,
+					defectFindingMoves: [move("file-locks", "2027-01-01")],
+				},
+			},
+			"no retained family",
+		],
+		[
+			"a move with a bad date",
+			{ sunset: { ...base, defectFindingMoves: [move("read-guard", "soon")] } },
+			"read-guard move date",
+		],
+	])("refuses %s", (_label, map, message) => {
+		expect(() => sunsetDue(map, day("2027-02-08"))).toThrow(message);
+	});
+
+	it("exits 1 and prints the due families when one is past its sunset, 0 otherwise", () => {
+		const summary = join(
+			setupTestEnvironment("pi-lens-tla-nightly-").tmpDir,
+			"summary.md",
+		);
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const env = { GITHUB_STEP_SUMMARY: summary };
+		expect(runSunset(env, day("2026-12-11"))).toBe(0);
+		expect(readFileSync(summary, "utf8")).toContain(
+			"No retained family is past its sunset.",
+		);
+		expect(runSunset(env, day("2027-02-08"))).toBe(1);
+		const output = readFileSync(summary, "utf8");
+		expect(output).toContain(
+			"- session-lifecycle: no model move found a defect since 2026-12-10",
+		);
+		expect(log).toHaveBeenLastCalledWith(
+			output.slice(output.lastIndexOf("## TLA+ family sunset")),
+		);
 	});
 });
