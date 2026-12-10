@@ -181,6 +181,26 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 			).toContain("UTF-16LE");
 		});
 
+		// The YAML parser (js-yaml) drops a BOM itself, so a BOM YAML rules file
+		// applies its globs without the JSON reader.
+		it("applies the globs rule of a .markdownlint-cli2.yaml that starts with a UTF-8 BOM (#5980)", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.yaml");
+			fs.writeFileSync(cfg, "\uFEFF" + "globs:\n  - '**/*.md'\n  - '!x.md'\n");
+			expect(markdownlintCli2DeclineReason(cfg)).toBe(
+				"the markdownlint config cannot be used without its globs",
+			);
+		});
+
+		// A rules file the reader cannot open (here a directory) keeps the read
+		// reason, not "cannot be parsed": the decline names which stage failed.
+		it("keeps the read reason when the JSON rules file cannot be opened (#5980)", () => {
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.mkdirSync(cfg);
+			expect(markdownlintCli2DeclineReason(cfg)).toMatch(
+				/^failed to read markdownlint-cli2 config: /,
+			);
+		});
+
 		// Recurrence: #5891 r4 (Greptile P1). The parser was chosen by a
 		// fallback, so a JavaScript rules file reached the JSON parser. A name
 		// outside the parser allowlist now declines with its own reason, even

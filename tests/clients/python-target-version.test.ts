@@ -461,6 +461,26 @@ describe("detectPythonTargetVersion reductions", () => {
 		expect(rows[0]?.latestReasons[0]?.reason).toContain("UTF-16LE");
 	});
 
+	// A pyrightconfig.json the reader cannot open (here a directory) is recorded
+	// once as an unreadable config and does not own the directory, so the
+	// `[tool.pyright]` table beside it still declares.
+	it("records an unopenable pyrightconfig.json and falls through to [tool.pyright] (#5980)", async () => {
+		fs.mkdirSync(project("pyrightconfig.json"), { recursive: true });
+		write("pyproject.toml", '[tool.pyright]\npythonVersion = "3.14"\n');
+		await expect(resolveFor()).resolves.toMatchObject({
+			minor: 14,
+			source: "pyright-python-version",
+			file: project("pyproject.toml"),
+		});
+		const rows = getDegradationSummary().filter(
+			(entry) => entry.kind === "python-target-version-unreadable",
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.latestReasons[0]?.subject).toBe(
+			project("pyrightconfig.json"),
+		);
+	});
+
 	it("still reads a declaration inside the nested project", async () => {
 		write("pyproject.toml", '[project]\nrequires-python = ">=3.12"\n');
 		write(
