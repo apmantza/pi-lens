@@ -55,6 +55,14 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 					{ file: expectedWinUri, includeLinePosition: true },
 				],
 			},
+			{
+				file: winPath,
+				cmd: TSSERVER_REQUEST_COMMAND,
+				args: [
+					"suggestionDiagnosticsSync",
+					{ file: expectedWinUri, includeLinePosition: true },
+				],
+			},
 		]);
 
 		calls.length = 0;
@@ -62,7 +70,7 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 		expect(posixResult).toEqual([]);
 		expect(
 			calls.map((c) => (c.args?.[1] as { file?: string } | undefined)?.file),
-		).toEqual([expectedPosixUri, expectedPosixUri]);
+		).toEqual([expectedPosixUri, expectedPosixUri, expectedPosixUri]);
 	});
 
 	it("fetchTsserverProjectIdentity sends a file:// URI for Windows-shaped paths", async () => {
@@ -158,7 +166,7 @@ describe("tsserverRequest file arguments for every Windows path shape (#5970)", 
 			});
 			expect(
 				sent.map((args) => (args as [string, { file: string }])[1].file),
-			).toEqual([uri, uri, uri, uri]);
+			).toEqual([uri, uri, uri, uri, uri]);
 		},
 	);
 

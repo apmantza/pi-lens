@@ -550,9 +550,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			source: "test-707-push-wins",
 		});
 
-		// The settled wait ends the grace and the sync is asked once (its two
-		// sub-commands); no timeout, so no end-of-wait retry.
-		expect(executeReadOnlyCommand).toHaveBeenCalledTimes(2);
+		// The settled wait ends the grace and the sync is asked once (its three
+		// sub-commands, #6043); no timeout, so no end-of-wait retry.
+		expect(executeReadOnlyCommand).toHaveBeenCalledTimes(3);
 		expect(result?.diags.map((d) => d.message)).toEqual(["error from push"]);
 		expect(result?.inconclusive).toBeFalsy();
 	});
@@ -608,6 +608,63 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		if (result !== undefined) {
 			expect(result?.inconclusive).toBe(true);
 		}
+	});
+
+	// #6043 (V3 of #6026 verify round 4): the tool path hands the seam the
+	// service itself, so the exclusions the file's client sent reach the answer
+	// only through the service's per-file settings lookup. Before, the seam read
+	// none and an explicit `lsp_diagnostics` fallback listed codes the operator
+	// excluded through lsp.serverOverrides.
+	it("a sync answer routed through the service leaves out the codes the file's client sent as excluded (#6043)", async () => {
+		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+		const path = await import("node:path");
+		const settings = { diagnostics: { ignoredCodes: [2322] } };
+		const wire = await inProcessClient(
+			"typescript",
+			path.resolve("/repo-6043-service"),
+			undefined,
+			false,
+			undefined,
+			undefined,
+			settings,
+		);
+		const client = makeClient({
+			executeCommand: makeSyncResponse({
+				semanticDiagnosticsSync: [
+					{
+						message: "Type 'string' is not assignable to type 'number'.",
+						category: "error",
+						code: 2322,
+						startLocation: { line: 1, offset: 7 },
+						endLocation: { line: 1, offset: 8 },
+					},
+					{
+						message: "Cannot find name 'b'.",
+						category: "error",
+						code: 2304,
+						startLocation: { line: 1, offset: 1 },
+						endLocation: { line: 1, offset: 2 },
+					},
+				],
+			}),
+			getSentSettings: () => wire.client.getSentSettings?.(),
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { attemptTsserverSyncDiagnostics } =
+			await import("../../../clients/lsp/tsserver-sync.js");
+		const service = new LSPService();
+
+		const answer = await attemptTsserverSyncDiagnostics(FILE, service);
+
+		// The server was sent the exclusion; the sync answered both codes.
+		expect(wire.configurations).toEqual([settings]);
+		expect(answer?.map((row) => row.code)).toEqual([2304]);
+		// A file no client serves has no settings to apply.
+		getServersForFileWithConfig.mockReturnValue([]);
+		expect(await service.getSentSettings("C:/repo/other.md")).toBeUndefined();
 	});
 
 	// --- Racing variant (#707 upgrade): the sync confirm races the push wait ---
@@ -1775,7 +1832,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(settled).toBe(true);
-			expect(ends).toEqual(["aborted", "aborted"]);
+			expect(ends).toEqual(["aborted", "aborted", "aborted"]);
 			expect((await touch)?.inconclusive).toBe(true);
 		});
 
@@ -1815,13 +1872,13 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 
 			controller.abort();
 			await vi.advanceTimersByTimeAsync(0);
-			expect(ends).toEqual(["aborted", "aborted"]);
+			expect(ends).toEqual(["aborted", "aborted", "aborted"]);
 
 			// This double's wait ignores the abort and lapses at its budget; the
 			// verdict after an Escape is the r11 cases' to pin.
 			await vi.advanceTimersByTimeAsync(5_000);
 			await touch;
-			expect(ends).toEqual(["aborted", "aborted"]);
+			expect(ends).toEqual(["aborted", "aborted", "aborted"]);
 		});
 
 		// #6015 r2: a request bounded by a budget that has already passed is
@@ -1842,8 +1899,12 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				"test-6015-r2-grace-past-budget",
 			);
 
-			// The two end-of-wait requests, on the read-only ceiling (no hook).
-			expect(ends).toEqual(["timeout:default", "timeout:default"]);
+			// The three end-of-wait requests, on the read-only ceiling (no hook).
+			expect(ends).toEqual([
+				"timeout:default",
+				"timeout:default",
+				"timeout:default",
+			]);
 			expect(result?.inconclusive).toBe(true);
 		});
 
@@ -1879,10 +1940,18 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			await vi.advanceTimersByTimeAsync(20_000);
 			await touch;
 
-			// Two requests cut at the primary's remaining budget (100 ms less the
-			// grace), then two end-of-wait ones cut at the hook's 10 s deadline.
-			expect(ends.slice(0, 2)).toEqual(["timeout:75", "timeout:75"]);
-			expect(ends.slice(2)).toEqual(["timeout:9900", "timeout:9900"]);
+			// Three requests cut at the primary's remaining budget (100 ms less the
+			// grace), then three end-of-wait ones cut at the hook's 10 s deadline.
+			expect(ends.slice(0, 3)).toEqual([
+				"timeout:75",
+				"timeout:75",
+				"timeout:75",
+			]);
+			expect(ends.slice(3)).toEqual([
+				"timeout:9900",
+				"timeout:9900",
+				"timeout:9900",
+			]);
 		});
 
 		// #6015 r3 (CodeRabbit CMzPf): the warm-attach incumbent names no hook,
@@ -1924,11 +1993,13 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				await vi.advanceTimersByTimeAsync(20_000);
 				await touch;
 
-				// The race's pair ends at the primary's budget, the earlier one;
-				// the end-of-wait pair at the reply deadline, 100 ms later.
+				// The race's three end at the primary's budget, the earlier one;
+				// the end-of-wait three at the reply deadline, 100 ms later.
 				expect(ends).toEqual([
 					"timeout:75",
 					"timeout:75",
+					"timeout:75",
+					"timeout:2900",
 					"timeout:2900",
 					"timeout:2900",
 				]);
@@ -1969,9 +2040,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			await vi.advanceTimersByTimeAsync(20_000);
 			await touch;
 
-			// Both racing requests end at the reply deadline: 75 ms after the
+			// All three racing requests end at the reply deadline: 75 ms after the
 			// touch, less the 25 ms grace. No request follows it.
-			expect(ends).toEqual(["timeout:50", "timeout:50"]);
+			expect(ends).toEqual(["timeout:50", "timeout:50", "timeout:50"]);
 		});
 
 		// #6015 r2 (CodeRabbit WK): the end-of-wait retry merged again after its
@@ -2646,9 +2717,10 @@ describe("#5895 r11: the end-of-wait sync fallback after an unanswered wait", ()
 		const { second, outcomes, executed, requests, kept } =
 			await touchTypeScript("death");
 		expect(outcomes).toEqual(["answered", "client-died"]);
-		// The semantic and the syntactic request, each refused twice.
+		// The semantic, the syntactic and the suggestion request, each refused
+		// twice.
 		const refused = { executed: false, reason: "lsp client not alive" };
-		expect(executed).toEqual([refused, refused, refused, refused]);
+		expect(executed).toEqual(Array(6).fill(refused));
 		expect(requests).not.toContain(EXECUTE);
 		expect(second?.confirmation).toBeUndefined();
 		expect(second?.inconclusive).toBe(true);
