@@ -2585,10 +2585,7 @@ function answerBacklogForPath(
  * counts as the answer of the one path that owes one; with none or several
  * owing it counts for none. Any other shape is not this report.
  */
-export function noteScanReplyFailure(
-	state: LSPClientState,
-	params: unknown,
-): void {
+function noteScanReplyFailure(state: LSPClientState, params: unknown): void {
 	const { message, stack } = (params ?? {}) as {
 		message?: unknown;
 		stack?: unknown;
@@ -2599,12 +2596,12 @@ export function noteScanReplyFailure(
 		!stack.includes("Scan_helpers.scan_file.get_diagnostics")
 	)
 		return;
-	const owing = new Set(
-		[
-			...state.documentVersions.keys(),
-			...(state.expectedPublicationsBeyondSends?.keys() ?? []),
-		].filter((path) => owedSendsForPath(state, path) > 0),
-	);
+	const owing = new Set<string>();
+	for (const normalizedPath of [
+		...state.documentVersions.keys(),
+		...(state.expectedPublicationsBeyondSends?.keys() ?? []),
+	])
+		if (owedSendsForPath(state, normalizedPath) > 0) owing.add(normalizedPath);
 	const [only] = owing;
 	if (owing.size === 1 && only !== undefined) {
 		countPublication(state, only);
