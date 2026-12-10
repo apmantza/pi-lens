@@ -31,6 +31,14 @@ import { McpHarness } from "./harness.js";
 
 const IDLE_MS = 1_500;
 
+/** The server's trace is the only place a release shows (the MCP child's idle
+ *  timers expose no awaitable), so the read polls it to a real-clock deadline. */
+const untilShutdown = (wire: () => string[], timeoutMs: number) =>
+	vi.waitFor(() => expect(wire()).toContain("shutdown"), {
+		timeout: timeoutMs,
+		interval: 250,
+	});
+
 /** The fake server behind a node entry point that traces what it receives. */
 function fakeServerShim(dir: string) {
 	const trace = path.join(dir, "server.trace");
@@ -144,10 +152,7 @@ describe("LSP resident budget through the MCP host (#5700)", () => {
 			);
 
 			// Pre-#5700 the server was never released: no shutdown, ever.
-			await vi.waitFor(() => expect(wire()).toContain("shutdown"), {
-				timeout: IDLE_MS + 15_000,
-				interval: 250,
-			});
+			await untilShutdown(wire, IDLE_MS + 15_000);
 		} finally {
 			child.dispose();
 			env.cleanup();
@@ -192,10 +197,7 @@ describe.skipIf(process.platform === "win32")(
 				expect(wire()).not.toContain("shutdown");
 
 				// Pre-fix: no shutdown, ever; the server lived as long as the process.
-				await vi.waitFor(() => expect(wire()).toContain("shutdown"), {
-					timeout: IDLE_WINDOW_MS + 20_000,
-					interval: 500,
-				});
+				await untilShutdown(wire, IDLE_WINDOW_MS + 20_000);
 
 				// The next call finds a cold service and spawns the server again.
 				await diagnose(5702);

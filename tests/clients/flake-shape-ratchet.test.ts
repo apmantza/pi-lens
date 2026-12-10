@@ -2388,7 +2388,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:mcp/lsp-resident-budget-5700.smoke.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5700: the idle release lands on the language server's own registry timer inside the MCP child, which exposes no awaitable; the poll reads the server's trace for its shutdown and is bounded by its own timeout",
+			"#5700: the idle release lands on a timer inside the MCP child (the registry's per-client timer or the session idle reset), which exposes no awaitable; the poll reads the server's trace for its shutdown and is bounded by its own timeout",
 	},
 	"ungoverned-wait-for:real-harness/lsp-host-exit-5699.test.ts": {
 		detector: "ungoverned-wait-for",
