@@ -45,7 +45,10 @@
   read bridge is credited to the coordinator's guard, even when the
   mutation entry names a session (`BridgeMutationEntry.sessionId` routes
   only the turn state and the change log, #4955 review F11). A concurrent
-  secondary still shares the turn-end worklist. State `turn_end` parks
+  secondary keeps its own turn-end worklist: an id-keyed partition of
+  `turn-state.json` (`sessions[<id>]`, reserved at its turn start by
+  `ensureSecondaryTurnStatePartition`), which only its own turn end reads
+  and clears (#4435). State `turn_end` parks
   in a scope cell for a later turn lives on the activation's own scope
   (`TurnEndDeps.sessionScope`, passed by `index.ts`), never on
   `runtime.sessionScope`, which is the primary's during a secondary's turn
@@ -54,6 +57,26 @@
   the coordinator's for the coordinator and module stores a secondary
   shares, the activation's for its own scope cell. One store never answers
   to two scopes, and a secondary's end fences only its cell.
+- The project worklist (`turn-state.json`) is owner-keyed (#5987,
+  `formal/turn-state-worklist`). Its owner is the writing session's stable id:
+  the pi session id, or `mcp-<pid>` for an MCP server. The envelope is the
+  worklist of the owner that holds it. Any other live writer keeps its own
+  `sessions[<id>]` partition, which it uses from its first write until its own
+  clear. Each turn end reads and clears only its own worklist. The envelope
+  owner's clear leaves every partition in place. An owner whose process ended
+  loses its envelope to the next writer or turn end, which starts from no
+  files. Its partition goes once its last write is 30 minutes old; a live
+  owner's partition never ages out. An owner lives while its process does
+  (its pid is this process, or another pid found alive), whatever its kind
+  and however long since its last write. A pi primary that leaves with its own
+  partition pending marks it, and its in-process successor takes those files
+  at turn_start into the worklist it holds. The owner's next write drops the
+  mark, so a resumed session keeps its partition. A pi id that holds the
+  envelope has no other worklist: the claim that hands it the envelope folds
+  its own partition in, and its writes, its turn end and its clear all take
+  the envelope (#5994 r4). A turn end selects its worklist
+  from one read of the file. A cold `pi-lens-analyze` process registers
+  nothing.
 - The project's session-start guidance record (`session-start-guidance`) is
   stamped with the writing session's id (#5792), the coordinator's
   `telemetrySessionId`: only a full start writes it, and a declined
@@ -83,9 +106,12 @@
   a later `pilens_session_start`) skips it and leaves it in place (accepted
   residual, #4973).
   A staged message another writer replaces before its owner asks is not
-  kept; the owner's next turn end composes its unresolved blockers again,
-  since the dedupe's last writer was the other session, but a one-shot
-  advisory is not composed again.
+  kept. The owner's blocker section survives as a carried partition, so its
+  commit gate still blocks. Its message is composed again only by a turn end
+  of its own that edits a file: a read-only turn returns early, because the
+  one `turn-end-findings-last` record names the other session (the remedy,
+  keying the slot by addressee, is recorded on #5999). A one-shot advisory
+  is not composed again.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):
   `session_handoff_slot`, `session_handoff_adopt`, `session_store_action`
