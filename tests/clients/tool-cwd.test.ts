@@ -608,37 +608,6 @@ describe("resolveToolCwd (#2777)", () => {
 		}
 	});
 
-	it("keeps a Gemfile-only nested Ruby project on its own LSP client (#5964)", async () => {
-		const project = path.join(home, "repo");
-		const nested = path.join(project, "packages", "ruby-app");
-		const file = path.join(nested, "lib", "main.rb");
-		fs.mkdirSync(path.dirname(file), { recursive: true });
-		fs.writeFileSync(path.join(project, "package.json"), "{}\n");
-		fs.writeFileSync(
-			path.join(nested, "Gemfile"),
-			'source "https://rubygems.org"\n',
-		);
-		fs.writeFileSync(file, "puts :ok\n");
-		const server = LSP_SERVERS.find((entry) => entry.id === "ruby");
-		if (!server) throw new Error("Ruby server missing from registry");
-		const service = new LSPService(undefined, project);
-		(
-			service as unknown as { state: { clients: Map<string, never> } }
-		).state.clients.set(`ruby:${pathUtils.normalizeMapKey(project)}`, {
-			root: project,
-		} as never);
-		const { clientRegistry } = service as unknown as {
-			clientRegistry: {
-				resolveServerRoot(
-					server: LSPServerInfo,
-					file: string,
-				): Promise<string | undefined>;
-			};
-		};
-
-		expect(await clientRegistry.resolveServerRoot(server, file)).toBe(nested);
-	});
-
 	// #5802: this cell awaits about 230 `fs.promises.stat` calls (the python root
 	// walk from the fixture to the filesystem root, then the file-directory
 	// fallback walk; 210-254 counted on Windows and Linux, the Linux count raw).

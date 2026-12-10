@@ -1323,7 +1323,10 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
+			secondProject: {
+				exempt:
+					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
+			},
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1438,20 +1441,18 @@ const LSP_FIXTURES = [
 		lang: "kotlin",
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				knownRed: "the fixed finding stays reported for 20 s #5962",
-			},
-			repeatWriteSilent: {
-				knownRed: "the fixed finding stays reported for 20 s #5962",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
-			// No build file means kotlin-language-server has no kotlin-stdlib on its
-			// classpath; keep the clean phase to compiler built-ins (#5962).
-			cleanText: "fun main() {\n    val answer: Int = 1\n}\n",
+			// #5962: with the old `println` text the fixed file kept one finding in
+			// a workspace with no build file (record 2 -> 1 row, CI run
+			// 48471103150). The text now needs no stdlib call and no local the
+			// compiler can flag as unused; the cause was not read from a live server.
+			cleanText: "val answer: Int = 1\n",
 		},
 		lspGateMarker: 'val gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/kotlin",
@@ -3837,6 +3838,10 @@ const GRID_PHASE_RUNNERS = {
 	async confirmedClean(fx, ctx) {
 		const project = path.join(ctx.workspace, "clean-project");
 		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
+		// #5962: kotlin-language-server publishes nothing for a file created after
+		// startup under an existing client's root (check timed out at every call,
+		// run 48471103150), so its never-dirty copy gets a root of its own, as
+		// `secondProject` does.
 		if (fx.lang === "kotlin") ctx.initRepo(project);
 		fs.writeFileSync(file, fx.kit.cleanText);
 		return ctx.untilClean(file);
