@@ -454,10 +454,12 @@ describe("detectPythonTargetVersion reductions", () => {
 			]),
 		);
 		await expect(resolveFor("services/api/app.py")).resolves.toBeUndefined();
+		await expect(resolveFor("services/api/app.py")).resolves.toBeUndefined();
 		const rows = getDegradationSummary().filter(
 			(entry) => entry.kind === "project-json-unreadable-encoding",
 		);
 		expect(rows).toHaveLength(1);
+		expect(rows[0]?.count).toBe(1);
 		expect(rows[0]?.latestReasons[0]?.subject).toBe(truncateForLedger(nested));
 		expect(rows[0]?.latestReasons[0]?.reason).toContain("UTF-16LE");
 	});
@@ -480,6 +482,15 @@ describe("detectPythonTargetVersion reductions", () => {
 		expect(rows[0]?.latestReasons[0]?.subject).toBe(
 			truncateForLedger(project("pyrightconfig.json")),
 		);
+	});
+
+	// Recurrence (#5980 r1 review, F2): a pyrightconfig.json whose text does not
+	// parse is no declaration, yet it still owns its directory. If the parse-error
+	// arm fell through, the `[tool.pyright]` table beside it would declare 3.13.
+	it("keeps a malformed pyrightconfig.json owning its directory over [tool.pyright] (#5980)", async () => {
+		write("pyrightconfig.json", '{ "pythonVersion": "3.14"\n');
+		write("pyproject.toml", '[tool.pyright]\npythonVersion = "3.13"\n');
+		await expect(resolveFor()).resolves.toBeUndefined();
 	});
 
 	it("still reads a declaration inside the nested project", async () => {
