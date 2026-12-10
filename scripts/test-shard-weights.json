@@ -1334,7 +1334,7 @@
 		"tests/config/install-smoke-pnpm-global-config.test.ts": 0.01,
 		"tests/config/installer-dev-dependency-pin.test.ts": 0,
 		"tests/config/jsonc-parser-sweep.test.ts": 1.03,
-		"tests/config/kernel-registry-sweep.test.ts": 0.01,
+		"tests/config/kernel-registry-sweep.test.ts": 7,
 		"tests/config/knip-entry-coverage.test.ts": 2.04,
 		"tests/config/label-manifest-coverage.test.ts": 0.01,
 		"tests/config/label-sync-validation.test.ts": 0.01,

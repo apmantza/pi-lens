@@ -684,7 +684,7 @@ const PROJECT_JSON_READ: Kernel = {
 		"clients/review-graph/tsconfig-paths.ts#json-parse-of-file-text": {
 			sites: ["parseJsonc:2ca1bec4"],
 			reason:
-				"parseJsonc, the JSONC text decoder: it takes text, never a path, and strips a BOM itself; each file read reaches it through readProjectJson",
+				"parseJsonc, the JSONC text decoder: it takes text, never a path, and strips a BOM itself; readProjectJson is one caller, and tool-config-presence.ts and python-environment.ts read their own text and hand it over",
 		},
 		"clients/ruff-client.ts#json-parse-of-file-text": {
 			sites: ["RuffClient:50cf4f43"],
@@ -736,16 +736,23 @@ export interface KernelCensus {
 	readonly sites: ReadonlyMap<string, readonly CensusSite[]>;
 }
 
-export function censusKernel(
+/**
+ * The live census of `files`. Each file's tree is parsed inside the matcher and
+ * dropped when it returns, then the loop turns the event loop once: the native
+ * finalizer that frees a dropped tree runs only when the loop turns, so a loop
+ * that never turns holds every tree (AGENTS.md shape 81; #6019 review F1).
+ */
+export async function censusKernel(
 	kernel: Kernel,
 	files: readonly ScannedFile[],
-): KernelCensus {
+): Promise<KernelCensus> {
 	const sites = new Map<string, CensusSite[]>();
 	let scanned = 0;
 	for (const file of files) {
 		if (file.rel === kernel.owner) continue;
 		scanned += 1;
 		const found = kernel.match(file.source);
+		await new Promise<void>((resolve) => setImmediate(resolve));
 		if (found.length === 0) continue;
 		const lines = file.source.split("\n");
 		for (const site of found) {
@@ -763,11 +770,12 @@ export function censusKernel(
  * Every site whose key its row does not admit, and every row that names a
  * file the scan did not read. Empty means clean.
  */
-export function auditKernel(
+export async function auditKernel(
 	kernel: Kernel,
 	files: readonly ScannedFile[],
-	census: KernelCensus = censusKernel(kernel, files),
-): string[] {
+	census?: KernelCensus,
+): Promise<string[]> {
+	census ??= await censusKernel(kernel, files);
 	// One audited item per `<row> <key>`, its count the key's multiplicity.
 	const item = (row: string, key: string) => `${row} ${key}`;
 	const counts: Record<string, number> = {};
@@ -816,14 +824,16 @@ function population(census: KernelCensus, primitive: string): number {
  * keys, and at least one. A one-sided audit passes every fall, so this floor
  * is what catches a matcher that stopped matching some of its sites (#6019
  * review F2: a matcher blind on files over 20,000 characters fell from 95
- * path-resolve-keyed sites to 17). A fifth of the pinned keys may fall before
- * the floor asks for the fallen keys to be pruned.
+ * path-resolve-keyed sites to 17). At most a fifth of the pinned keys may fall
+ * before the floor asks for the fallen keys to be pruned; the floor rounds up,
+ * so four pinned keys give 4, never the 3 (75%) that rounding down gave (#6019
+ * review T6).
  */
 export function floorOf(kernel: Kernel, primitive: string): number {
 	let pinned = 0;
 	for (const [row, pin] of Object.entries(kernel.exceptions))
 		if (row.endsWith(`#${primitive}`)) pinned += pin.sites.length;
-	return Math.max(1, Math.floor((pinned * 4) / 5));
+	return Math.max(1, Math.ceil((pinned * 4) / 5));
 }
 
 /** Each primitive whose live population is under {@link floorOf}. */
