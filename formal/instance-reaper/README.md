@@ -66,9 +66,17 @@ group lives on with no identity a record or the backstop can match, and the
 reaper, which signals only a live leader pid, cannot reach it. With
 `confirm` the ladder's end SIGKILLs it (`GroupEnd`) and the exit kill
 reaches it until then. A host SIGKILLed between the leader's exit and that
-end still leaks it (`PosixDescendantCrash`, the accepted residual). With
-`Descendant = FALSE` neither action is enabled, so the older configs keep
-their states.
+end leaks it without `group` (`PosixDescendantCrash`).
+
+`group` is the #5985 fix to that residual. The owner record of a group
+outlives its leader: a live owner keeps the child's record until the group
+is gone, so `LeaderExit` no longer drops it and `GroupEnd` does. The sweep
+judges a dead entry's leaderless group whole: it lists the group's members,
+reads their owner tag, and SIGKILLs the group when the tag names the dead
+entry's host (`GroupOf`, `killOwnedGroup` in the code), re-reading the tag
+just before the kill. A failed scan keeps the dead entry for the next sweep.
+With `Descendant = FALSE` none of these actions is enabled, so the older
+configs keep their states.
 
 ## Invariants
 
@@ -151,7 +159,10 @@ the exit ledger; `PosixQuitStubborn` is the same scenario without `ledger`,
 the code before #5699, and its trace is the audit's probe: a quit removes
 the entry, then the host is killed before its children are. `PosixDescendantHeld` is
 the ledger before #5733 (`FixParts` without `confirm`); `PosixDescendantConfirm`
-is the same scenario with it.
+is the same scenario with it. `PosixDescendantGroupReap` is
+`PosixDescendantCrash` with `group`; `PosixDescendantGroupScanFail` adds a
+failing scan and `PosixDescendantGroupReuse` pid reuse and unrelated
+processes.
 
 `node scripts/check-tla-models.mjs`, TLC 1.7.4, on a shared 4-core box at
 load 20-26. The 27 configs took 479 s of wall time there; the whole
@@ -180,6 +191,9 @@ load 20-26. The 27 configs took 479 s of wall time there; the whole
 | `PosixLateRecord` | pass | pass | 4.1 s |
 | `PosixDescendantConfirm` | pass | pass | 1 s (#5733, local) |
 | `PosixDescendantCrash` | violated OrphanReachable | violated OrphanReachable | 1 s (#5733, local) |
+| `PosixDescendantGroupReap` | pass | pass | 1 s (#5985, local) |
+| `PosixDescendantGroupReuse` | pass | pass | 11 s (#5985, local) |
+| `PosixDescendantGroupScanFail` | pass | pass | 1 s (#5985, local) |
 | `PosixDescendantHeld` | violated OrphanReachable | violated OrphanReachable | 1 s (#5733, local) |
 | `PosixQuitLedger` | pass | pass | 1 s (#5699, local) |
 | `PosixQuitStubborn` | violated OrphanReachable | violated OrphanReachable | 1 s (#5699, local) |
