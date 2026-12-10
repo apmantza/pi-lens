@@ -511,4 +511,104 @@ describe("#3750 an empty result under a server-root fallback", () => {
 		);
 		expect(text).not.toContain("silent-on-clean");
 	});
+	// Recurrence guarded (#6051): fsautocomplete absent at every candidate path
+	// read as "no project root found (looked for *.fsproj / *.sln)", so the
+	// reader went looking for a project file when the missing thing was the
+	// binary. The launcher's typed `tool-not-found` never reached the report.
+	describe("#6051 a server whose every launch path came back tool-not-found", () => {
+		async function triedPaths(): Promise<string[]> {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			return launch.dotnetToolCandidates("fsautocomplete");
+		}
+
+		it("names the missing binary and the paths tried, not a missing project root (single file)", async () => {
+			answerWith("empty");
+			const dir = workspace();
+			const file = source(dir, "Program.fs");
+
+			const { text, details } = await runTool(dir, { path: file });
+
+			expect(text).toMatch(
+				/Primary LSP \(fsharp\): not available — no primary language server answered for this file/,
+			);
+			expect(text).toContain("FSAutocomplete was not found at any launch path");
+			for (const tried of await triedPaths()) expect(text).toContain(tried);
+			expect(text).not.toContain("no project root found");
+			expect(text).not.toContain("*.fsproj");
+			expect(text).not.toContain("started at the file's directory");
+			expect(details.unconfirmed).toBe(true);
+		}, 30_000);
+
+		it("names the binary where a project root exists too (no root sentence is involved)", async () => {
+			answerWith("empty");
+			const dir = workspace({ "App.fsproj": "<Project />\n" });
+			const file = source(dir, "Program.fs");
+
+			const { text } = await runTool(dir, { path: file });
+
+			expect(text).toContain("FSAutocomplete was not found at any launch path");
+			expect(text).not.toContain("no project root found");
+		}, 30_000);
+
+		it("names the binary in a batch tally", async () => {
+			answerWith("empty");
+			const dir = workspace();
+			const one = source(dir, "One.fs");
+			const two = source(dir, "Two.fs");
+
+			const { text } = await runTool(dir, { paths: [one, two] });
+
+			expect(text).toContain("0 files confirmed clean, 2 unconfirmed");
+			expect(text).toContain(
+				"2 with no primary language server answer (it could not be started, or was still starting): FSAutocomplete was not found at any launch path",
+			);
+			expect(text).not.toContain("no project root found");
+		}, 30_000);
+
+		// Recurrence guarded (#6051): the fix must not retire the root sentence for
+		// a server that DID run at a directory it cannot analyse; this one is
+		// hosted (a client answered empty), so the binary was found.
+		it("keeps the root sentence for a fsautocomplete that ran at a project-less directory", async () => {
+			writeShim("fsautocomplete");
+			try {
+				answerWith("empty");
+				const dir = workspace();
+				const file = source(dir, "Hosted.fs");
+
+				const { text } = await runTool(dir, { path: file });
+
+				expect(text).toContain(
+					"FSAutocomplete: no project root found for this file (looked for *.fsproj / *.sln); the server was started at the file's directory and may not have analysed it",
+				);
+				expect(text).not.toContain("was not found at any launch path");
+			} finally {
+				fs.rmSync(path.join(shimDir, "fsautocomplete"), { force: true });
+			}
+		}, 30_000);
+
+		it("clears the record when a later launch succeeds, and at the session re-arm", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { FSharpServer } = await import("../../clients/lsp/server.js");
+			const dir = workspace();
+
+			expect(await FSharpServer.spawn(dir)).toBeUndefined();
+			expect(launch.getLspLaunchNotFound("fsharp")?.tried).toEqual(
+				await triedPaths(),
+			);
+
+			launch.resetDirectLspCommandAvailability();
+			expect(launch.getLspLaunchNotFound("fsharp")).toBeUndefined();
+
+			expect(await FSharpServer.spawn(dir)).toBeUndefined();
+			writeShim("fsautocomplete");
+			try {
+				const launched = await FSharpServer.spawn(dir);
+				expect(launched?.process).toBeDefined();
+				launched?.process.process.kill();
+				expect(launch.getLspLaunchNotFound("fsharp")).toBeUndefined();
+			} finally {
+				fs.rmSync(path.join(shimDir, "fsautocomplete"), { force: true });
+			}
+		}, 30_000);
+	});
 });

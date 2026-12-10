@@ -840,9 +840,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// modules split from it (7 + 4 + 1 + 10).
 	"clients/lsp/server-launch.ts": {
 		silent: 7,
-		identities: "3ec5c0cbab5ad0cc",
+		identities: "19e68a9becfbaedb",
 		reason: PRE_RULE,
-	}, // :141, :172, :476, :657, :798, :930, :1102
+	}, // :142, :173, :517, :706, :847, :979, :1218
 	"clients/lsp/server-roots.ts": {
 		silent: 4,
 		identities: "63101103e0002c3c",
