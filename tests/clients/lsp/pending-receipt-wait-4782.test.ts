@@ -294,7 +294,8 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 		publish({ uri: URI, diagnostics: [], version: 1 });
 
 		const { wait, settled } = startWaitFrom(state, baseline);
-		await vi.advanceTimersByTimeAsync(0);
+		// The clock runs past the deadline, so the pre-fix wait reads 1500.
+		await vi.advanceTimersByTimeAsync(1_500);
 		await wait;
 
 		expect(settled).toEqual({ at: 0, outcome: "answered" });
