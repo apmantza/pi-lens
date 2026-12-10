@@ -1707,6 +1707,7 @@ describe("anchorsForFileChange admission (#3878)", () => {
 		"Holder",
 		"turn_end",
 		"session_start",
+		"Boxed",
 	];
 	const BASE = [
 		'import { x } from "./x";',
@@ -1746,6 +1747,11 @@ describe("anchorsForFileChange admission (#3878)", () => {
 		"export default function (pi: any) {",
 		"\treturn activate(pi);",
 		"}",
+		"const Boxed = class {",
+		"\trun() {",
+		"\t\treturn 10;",
+		"\t}",
+		"};",
 		"",
 	].join("\n");
 
@@ -1810,7 +1816,18 @@ describe("anchorsForFileChange admission (#3878)", () => {
 			swap("\treturn step();", "\treturn  step();"),
 		],
 		["a type alias", swap("{ a: number }", "{ b: number }")],
+		[
+			"a local interface",
+			swap(
+				"const LIMIT = 1;",
+				"interface Local {\n\ta: number;\n}\nconst LIMIT = 1;",
+			),
+		],
 		["a type-only import", swap("import type { T }", "import type { T, U }")],
+		[
+			"a declare statement",
+			swap("const LIMIT = 1;", "declare const G: number;\nconst LIMIT = 1;"),
+		],
 		// Admitted: inside an existing unanchored function that registers nothing.
 		["an unanchored helper's body", swap("\treturn 2;", "\treturn 9;")],
 		[
@@ -1860,6 +1877,11 @@ describe("anchorsForFileChange admission (#3878)", () => {
 			"an inline handler",
 			swap("\t\treturn 7;", "\t\treturn 9;"),
 			["session_start"],
+		],
+		[
+			"a method of a listed class expression",
+			swap("\t\treturn 10;", "\t\treturn 9;"),
+			["Boxed"],
 		],
 		// B3: comment delimiters on their own lines disable the code between.
 		[
@@ -1912,18 +1934,24 @@ describe("anchorsForFileChange admission (#3878)", () => {
 			"a new hook registration",
 			swap("\treturn 8;", '\tpi.on("session_compact", () => {});\n\treturn 8;'),
 		],
+		// A helper that registered nothing before: the registration itself is
+		// the change, whatever the receiver or spelling.
 		[
 			"a registration on another receiver",
 			swap(
-				"\treturn 8;",
-				'\thost.on("turn_end", async () => {});\n\treturn 8;',
+				"\treturn 2;",
+				'\thost.on("turn_end", async () => {});\n\treturn 2;',
 			),
+		],
+		[
+			"a computed registration",
+			swap("\treturn 2;", '\thost["on"]("turn_end", () => {});\n\treturn 2;'),
 		],
 		[
 			"an aliased registration",
 			swap(
-				"\treturn 8;",
-				'\tconst on = pi.on.bind(pi);\n\ton("turn_end", () => {});\n\treturn 8;',
+				"\treturn 2;",
+				'\tconst on = host.on.bind(host);\n\ton("turn_end", () => {});\n\treturn 2;',
 			),
 		],
 		[
@@ -1971,6 +1999,13 @@ describe("anchorsForFileChange admission (#3878)", () => {
 		expect(anchorsForFileChange({ ...base, pre: null, post })).toBeNull();
 		expect(anchorsForFileChange({ ...base, pre: BASE, post: null })).toBeNull();
 		expect(anchorsForFileChange({ ...base, pre: BASE, post: BASE })).toBeNull();
+		expect(
+			anchorsForFileChange({
+				...base,
+				pre: BASE.replace("\treturn step();", "\treturn 0;"),
+				post,
+			}),
+		).toBeNull();
 		expect(
 			anchorsForFileChange({ ...base, pre: "function (", post }),
 		).toBeNull();
@@ -2035,14 +2070,33 @@ describe("anchored rows through the PR-body lint (#3878)", () => {
 			errors: [],
 			advisories: [],
 		});
+		const noGit = (() => {
+			throw new Error("git is not available in this test");
+		}) as never;
 		const withContent = [
 			modeOnly,
 			"index 1111111..2222222",
 			"@@ -1 +1 @@",
-			"-// old",
-			"+// new",
+			"-const a = 1;",
+			"+const a = 2;",
 		].join("\n");
-		expect(lintTlaCoverage("", { diff: withContent }).errors).toHaveLength(1);
+		expect(
+			lintTlaCoverage("", {
+				diff: withContent,
+				headFiles: new Map([["index.ts", "const a = 2;\n"]]),
+				baseFiles: new Map([["index.ts", "const a = 1;\n"]]),
+			}).errors,
+		).toHaveLength(1);
+		// No hunk is not enough: a binary change names new blobs, and a bare
+		// header names no mode change.
+		for (const diff of [
+			`${modeOnly}\nindex 1111111..2222222\nBinary files a/index.ts and b/index.ts differ`,
+			"diff --git a/index.ts b/index.ts",
+		])
+			expect(
+				lintTlaCoverage("", { diff, git: noGit }).errors,
+				diff,
+			).toHaveLength(1);
 	});
 
 	// Recurrence (#3878 F4): with oxc-parser missing, the note blamed the

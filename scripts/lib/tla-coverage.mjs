@@ -492,13 +492,6 @@ function moduleShape(program) {
 						init: classShape(node.init, unit, node.id.name),
 					};
 				return copy(node, unit);
-			case "ExportDefaultDeclaration":
-				return FUNCTION_TYPES.has(node.declaration?.type)
-					? {
-							type: node.type,
-							declaration: named(node.declaration, "default", unit),
-						}
-					: copy(node, unit);
 			case "ClassDeclaration":
 			case "ClassExpression":
 				return classShape(node, unit, null);
