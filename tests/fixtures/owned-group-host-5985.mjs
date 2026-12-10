@@ -192,7 +192,14 @@ function rowListed(pid) {
 async function runRunner(leader) {
 	if (leader === undefined) throw new Error(`unknown mode ${mode}`);
 	const untagged = mode === "untagged-exit";
-	if (mode.endsWith("-wait") || untagged) await registry.registerInstance(root);
+	if (mode.endsWith("-wait") || untagged) {
+		// A host runs on regardless. On macOS nothing here kept the loop alive
+		// while the registration was pending, so the process exited with its
+		// top-level await unsettled, before any runner started (#5699, the
+		// macOS leg of `Install test`; the LSP path holds the loop the same way).
+		setInterval(() => {}, 1000);
+		await registry.registerInstance(root);
+	}
 	const script = `echo $$ > "$1/leader.pid"; ${untagged ? untaggedMember : member}; ${leader}`;
 	const run = safeSpawnAsync("/bin/sh", ["-c", script, "sh", dir], {
 		timeout: mode === "timeout-exit" ? 300 : 30_000,
