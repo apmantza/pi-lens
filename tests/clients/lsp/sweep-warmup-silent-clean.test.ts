@@ -146,7 +146,10 @@ function makeTier3SilentTsClient(
 				mode: "push-only" as const,
 				diagnosticProviderKind: "none",
 			}),
-			getOperationSupport: () => ({}),
+			// #6055: a real client answers the clean-confirm probe and its push-finding
+			// record; this one never published, so it has nothing to withdraw.
+			getOperationSupport: () => ({ workspaceSymbol: true }),
+			hasUnwithdrawnPushFindings: () => false,
 			getAdvertisedCommands: () =>
 				options.advertisedCommands ?? ["typescript.tsserverRequest"],
 			getRawCapabilityKeys: () => [],
@@ -309,6 +312,10 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 
 		expect(warm.failedServerIds).toEqual([]);
 		expect(warm.performedWarmup).toBe(true);
+		// #6055: the warm-up starts this client and collects nothing, so the
+		// gate certifies it on attempt 1. Refusing it as a cold client would
+		// pass only on the retry, after a failed attempt and a second wait.
+		expect(latencyRows("lsp_sweep_warmup_failed")).toEqual([]);
 		const second = await service.ensureWarmForSweep(filePath, {
 			timeoutMs: 1000,
 		});
