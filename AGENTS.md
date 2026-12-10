@@ -138,19 +138,23 @@ The principles govern building, testing, and closes-versus-refs. pi-lens adds:
 - A core-domain rule lives in its owning module; every other caller asks that
   owner. A fix that re-derives an owned rule at a consumer is wrong: extend the
   owner, or create a new one only with a stated reason (#3781, #3794, #3796).
-- A change on a lifecycle, timing, or identity seam extends or adds a TLA+
-  model in step with the code (#3802, #3878). `formal/coverage-map.json` maps
-  source globs to model families; `scripts/check-pr-body.mjs` requires a
-  `.tla`/`.cfg` change under any one of a mapped row's families, or a
-  `TLA+ unaffected: <family> — <reason>` line, and `validateCoverageMap` reds a
-  family without its map row. `unmodelled` rows and rows of 4+ families stay
-  advisory, except the `index.ts` row (`docs/pi-lens-fixer.md` "Before code").
-  The unaffected line never covers a change to behaviour an as-built config
-  constant encodes: flip the constant and its configs in the same PR. A round
-  that writes a state-space table for a seam whose row is `unmodelled`, or that
-  no row maps, adds a model family and its map row in the same PR; the only
-  alternative is a `TLA+ deferred: <reason>` line that the maintainer accepts.
-  Screen: does this round's state table have a model that runs in CI?
+- A lifecycle seam created or redesigned needs its model in the same PR
+  (#3878, maintainer decision 2026-12-10). `formal/coverage-map.json` maps
+  source globs to families; `scripts/lib/tla-coverage.mjs` owns the six-family
+  per-PR gate. A retained row needs a `.tla`/`.cfg` move or a
+  `TLA+ unaffected: <family> — <reason>` line for any retained family on it.
+  Other known families print notes naming their models; unknown families fail
+  closed. A kept family drops to note-only after 60 days with no model move
+  that found a defect. The clock started 2026-12-10 (the commit date of #6036;
+  owner apmantza). A PR whose model move found a defect adds
+  `{family, pr, date}` to `sunset.defectFindingMoves` in the map, taken from
+  its `### Detection` section. The nightly's sunset step files the tracking
+  issue when a family passes 60 days without one, and the maintainer then
+  drops it from `GATED_FAMILIES`. TLC runs on model changes in PRs and master
+  pushes, and in `tla-nightly.yml`; the nightly prints note-only drift and
+  maintains one tracking issue. A changed as-built config constant still moves
+  its configs and switch pin in the same PR. A new family adds its coverage-map
+  row in the same PR.
 
 <important if="delegating work or coordinating a lane">
 

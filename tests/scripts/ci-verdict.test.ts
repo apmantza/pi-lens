@@ -1623,6 +1623,14 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 		// #4363: the head-against-base latency lane. It is not a required check
 		// and keeps a truthful run conclusion, so only the suffix marks it advisory.
 		"Hot-path latency (advisory)",
+		// #3878: the nightly runner validates its own workflow edit on PRs;
+		// the issue writer remains restricted to scheduled/manual master runs.
+		...[1, 2, 3, 4].map(
+			(shard) =>
+				`TLA+ nightly (shard ${shard}/\${{ strategy.job-total }}) (advisory)`,
+		),
+		"TLA+ nightly report (advisory)",
+
 		"host latest nightly (advisory)",
 		// #4077: its tracking-issue writer job, same suffix rule.
 		"host latest notify (advisory)",

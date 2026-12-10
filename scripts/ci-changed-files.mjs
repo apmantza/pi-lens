@@ -3,7 +3,8 @@
  * scripts/ci-changed-files.mjs (#3801)
  *
  *   node scripts/ci-changed-files.mjs --event <github event name> \
- *     [--repo <owner/repo> --pr <number>] [--labels <csv>]
+ *     [--repo <owner/repo> --pr <number>] [--labels <csv>] \
+ *     [--before <sha> --after <sha>]
  *
  * The `changes` job of ci.yml, the `scope` job of install-smoke.yml, the
  * first step of hot-path-latency.yml and the classify step of ci.yml's
@@ -40,6 +41,11 @@
  *                      classified (unreadable, empty, API-capped, or a path
  *                      outside the known repo layout; #5855). A docs-only diff
  *                      without `area:security` is false.
+ *
+ * One exception to "every non-PR event runs everything" (#3878): a `push`
+ * given `--before` and `--after` classifies that range and sets only `formal`
+ * from it, so master model-checks on a model or tooling change and otherwise
+ * leaves full TLC to the nightly. Every other output stays true.
  *
  * Direction of every doubt is FULL SUITE (AGENTS.md shape 48): a non-PR event
  * (push to master, merge_group), an unreadable file list,
@@ -458,7 +464,14 @@ export function classifyChangedFiles(paths, options = {}) {
 
 /** @param {string[]} argv */
 export function parseArgs(argv) {
-	const options = { event: null, repo: null, pr: null, labels: [] };
+	const options = {
+		event: null,
+		repo: null,
+		pr: null,
+		labels: [],
+		before: null,
+		after: null,
+	};
 	for (let index = 0; index < argv.length; index += 1) {
 		const flag = argv[index];
 		const value = argv[++index];
@@ -466,6 +479,8 @@ export function parseArgs(argv) {
 		if (flag === "--event") options.event = value;
 		else if (flag === "--repo") options.repo = value;
 		else if (flag === "--pr") options.pr = value;
+		else if (flag === "--before") options.before = value;
+		else if (flag === "--after") options.after = value;
 		else if (flag === "--labels")
 			options.labels.push(
 				...value
@@ -544,12 +559,41 @@ export function ghPrFiles(repo, pr, exec = execFileSync) {
 }
 
 /**
+ * Every path a push touches, from `git diff -z`: NUL-separated output keeps a
+ * non-ASCII name unquoted, where the newline form prints it as an escaped
+ * string no classifier rule matches (#3878). A rename contributes both paths.
+ * A ref that is not a full object id throws, so an option-shaped value never
+ * reaches git and `run()` falls back to the full suite.
+ *
+ * @param {string} before
+ * @param {string} after
+ * @param {(file: string, args: string[], options: { encoding: string; timeout: number; maxBuffer: number }) => string} [exec]
+ * @returns {string[]}
+ */
+export function gitPushFiles(before, after, exec = execFileSync) {
+	for (const ref of [before, after])
+		if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(ref ?? ""))
+			throw new Error(`not a full commit id: ${String(ref).slice(0, 80)}`);
+	const raw = exec(
+		"git",
+		["diff", "-z", "--no-renames", "--name-only", before, after],
+		{ encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
+	);
+	return raw.split("\0").filter((path) => path !== "");
+}
+
+/**
  * @param {string[]} argv
- * @param {{ env?: NodeJS.ProcessEnv, fetchFiles?: (repo: string, pr: string) => string[], log?: (line: string) => void }} [io]
+ * @param {{ env?: NodeJS.ProcessEnv, fetchFiles?: (repo: string, pr: string) => string[], fetchPushFiles?: (before: string, after: string) => string[], log?: (line: string) => void }} [io]
  * @returns {number} exit code
  */
 export function run(argv, io = {}) {
-	const { env = process.env, fetchFiles = ghPrFiles, log = console.log } = io;
+	const {
+		env = process.env,
+		fetchFiles = ghPrFiles,
+		fetchPushFiles = gitPushFiles,
+		log = console.log,
+	} = io;
 	let options;
 	try {
 		options = parseArgs(argv);
@@ -568,6 +612,23 @@ export function run(argv, io = {}) {
 			trust: true,
 			reason: `${options.event} runs the full suite`,
 		};
+		// #3878: only `formal` narrows, and only on a range this run could read.
+		// An unreadable, empty or capped list leaves formal=true (full TLC).
+		if (options.event === "push" && options.before && options.after) {
+			try {
+				const { formal, reason } = classifyChangedFiles(
+					fetchPushFiles(options.before, options.after),
+				);
+				result = {
+					...result,
+					formal,
+					reason: `push runs the full suite; TLA+ ${formal ? "runs" : "waits for the nightly"} (${reason})`,
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				result.reason = `push runs the full suite (push range unreadable: ${message.split("\n")[0]})`;
+			}
+		}
 	} else {
 		try {
 			result = classifyChangedFiles(fetchFiles(options.repo, options.pr), {
