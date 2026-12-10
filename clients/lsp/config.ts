@@ -1289,6 +1289,10 @@ interface OverrideTraitDecision {
 export const OVERRIDE_COPY_TRAITS: {
 	readonly [K in keyof LSPServerInfo]-?: OverrideTraitDecision;
 } = {
+	servesDocument: {
+		keep: true,
+		why: "Protective: a command override cannot widen document admission beyond its initialized launch.",
+	},
 	orphanProcess: {
 		keep: false,
 		why: "Reset: built-in process markers cannot describe an overridden command.",

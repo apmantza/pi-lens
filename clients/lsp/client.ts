@@ -49,6 +49,7 @@ import {
 	type LspMutationContext,
 	newLspMutationCorrelationId,
 } from "../lsp-mutation.js";
+import { releaseWhenGroupGone } from "../held-children.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import { windowsExe } from "../process-snapshot.js";
 import {
@@ -1934,12 +1935,11 @@ export async function killProcessTree(
 				stdio: "ignore",
 				detached: !!options.fast,
 			});
-			if (options.fast) {
-				killer.unref();
-				proc.unref?.();
-				return;
-			}
-			await new Promise<void>((resolve) => {
+			// One 'error' listener serves both branches. An unlistened 'error' is
+			// thrown into the host (shape 53). The fast branch returns before any
+			// await, so the listener must attach first. The promise never rejects;
+			// the fast path does not await it.
+			const killerDone = new Promise<void>((resolve) => {
 				killer.once("close", () => resolve());
 				killer.once("error", (err) => {
 					logLatency({
@@ -1952,6 +1952,12 @@ export async function killProcessTree(
 					resolve();
 				});
 			});
+			if (options.fast) {
+				killer.unref();
+				proc.unref?.();
+				return;
+			}
+			await killerDone;
 		} catch (err) {
 			logLatency({
 				type: "phase",
@@ -8200,9 +8206,12 @@ export async function createLSPClient(options: {
 	});
 	// #5699: the entry leaves when the leader is observed dead, never when a
 	// teardown starts. A host killed between the two then keeps the record the
-	// next session's reaper reads. #1724: the spawn's marker guards the
-	// pid-recycling window, so a NEW child that claimed this pid stays listed.
-	const forgetChild = (): void => {
+	// next session's reaper reads. #5985: and only once the leader's process
+	// group is gone too: a member that outlived the leader keeps the row, so a
+	// host killed before the group ends leaves its reaper a record. #1724: the
+	// spawn's marker guards the pid-recycling window, so a NEW child that
+	// claimed this pid stays listed.
+	const removeRow = (): void => {
 		void removeLspChild(
 			lspProcess.pid,
 			extractSpawnMarker(lspProcess.args),
@@ -8215,6 +8224,9 @@ export async function createLSPClient(options: {
 				metadata: { op: "remove", pid: lspProcess.pid, error: String(err) },
 			});
 		});
+	};
+	const forgetChild = (): void => {
+		releaseWhenGroupGone(lspProcess.pid, removeRow);
 	};
 	if (
 		lspProcess.process.exitCode != null ||

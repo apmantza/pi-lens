@@ -571,6 +571,21 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"runPipeline spawns every configured linter; the double decides only the blocker axis, and the handler, the complexity store and the re-measure are real",
 		},
+	// 2026-12-10 (#5985 F4): the stale launch's shutdown ladder fails to load.
+	"in-process-mock:clients/safe-spawn-group-ledger-5985.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the case is a failed dynamic import of client.js inside staleLaunch, which no real module graph produces on demand; the factory throws so the import rejects, and the launch, the reset, the leader's SIGKILL and the degradation record are real",
+		},
+	// 2026-12-10 (#5985 L1): a pass-through around the real launchLSP times a
+	// service reset into the launch's window.
+	"in-process-mock:clients/safe-spawn-group-ledger-5985.test.ts::clients/lsp/launch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the real launchLSP runs and its real process is returned; the wrapper only resets the service once the process is up, which a real session does from another hook in a window no test can hit on time. The reset, the stale-launch kill and the process group are real",
+		},
 	// 2026-10-17 (#4504): the witness runs the real session_start / tool_call /
 	// tool_result handlers and only the per-file dispatch is stood in for, so
 	// the run observes what the opaque prescan recorded and recovered, not a
@@ -1201,6 +1216,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a clean-tree HEAD move needs a real git checkout and a closed module's stale bytes live only in a real pyright-langserver child; no double reproduces what the server kept",
 		},
+	"real-process-spawn:clients/lsp/vue-primary-5957.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5957 requires real service acquisition, initialize and didOpen wire; the fake server replaces only the external process, in the serialized LSP lane",
+	},
 	"real-process-spawn:clients/lsp/watched-clear-5131.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1317,6 +1337,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"real child exit, timeout, and kill outcomes supply taxonomy facts unavailable from a stub",
+	},
+	// 2026-12-10 (#5985): which processes outlive a real host is the subject.
+	"real-process-spawn:clients/safe-spawn-group-ledger-5985.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5985: a runner's or language server's group that outlives its leader must end with a real host's exit, or be reaped by the next real host's start after a SIGKILL; no in-process double has an exit handler, a process group or a second host",
 	},
 	"real-process-spawn:clients/safe-spawn-input.test.ts": {
 		detector: "real-process-spawn",
@@ -2271,7 +2297,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5733 F1: the descendant that outlives its leader is no child of this process; its start shows only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout",
+			"#5733 F1: the descendant that outlives its leader is no child of this process; its start shows only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout. #5985 L1 adds two: a launch's entry into the server's spawn and a group member's death after the aborted launch; #6038 r5 adds one: the wait ends on the spawn-failure record the real latency sink writes, under a 5 s real-clock deadline",
 	},
 	// 2026-10-23 (#4776 review H1): a formatter selection written after a trust
 	// change is observable only while a real detection is held open in its
@@ -2296,6 +2322,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"the deferred sweep runs on a setImmediate the hook does not await; the wiring pin joins its effect with vi.waitFor and the phase-record case ticks the real queue",
+	},
+	// 2026-12-10 (#5985): the group member is no child of the test.
+	"ungoverned-wait-for:clients/safe-spawn-group-ledger-5985.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#5985: the group member and the host's state show only as files the runner and the host write, and the member's death only as its pid leaving /proc; none exposes an awaitable, and each poll is bounded by its own timeout",
 	},
 	// #5745 r4: the owned-child ledger record read-back runs on every lane.
 	"ungoverned-wait-for:clients/safe-spawn-kill-ownership.test.ts": {

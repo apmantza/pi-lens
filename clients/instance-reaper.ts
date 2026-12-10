@@ -94,9 +94,10 @@ import {
 } from "./instance-registry.js";
 import type { LspOrphanProcess } from "./lsp/server-traits.js";
 import { logLatency } from "./latency-logger.js";
-import { realIsPidAlive } from "./pid-liveness.js";
+import { realIsPidAlive, realIsProcessGroupGone } from "./pid-liveness.js";
 import {
 	isInPidNamespace,
+	judgeGroupOwner,
 	type OwnerTag,
 	ownPidNamespace,
 	type ProcessIdentity,
@@ -1793,6 +1794,119 @@ async function writeBackstopStamp(at: number): Promise<void> {
 	}
 }
 
+/** #5985 L4: a dead instance's recorded child the leader kill did not take. */
+export interface GroupSearch {
+	pgid: number;
+	serverId: string;
+	instance: InstanceEntry;
+	owner: OwnerTag;
+}
+
+/**
+ * The process groups a sweep asks about (#5985 L4): every recorded child of a
+ * dead instance whose leader is gone. A child spawned `detached` leads its
+ * own group under its pid, and the group outlives the leader under that
+ * number. A live leader is judged by its recorded start, as before, never
+ * here. An instance with no recorded start has no incarnation a tag can name:
+ * no proof, so no search. Pure.
+ */
+export function groupSearches(
+	decision: OrphanReapDecision,
+	isPidAlive: (pid: number) => boolean,
+): GroupSearch[] {
+	const searches: GroupSearch[] = [];
+	for (const instance of decision.deadInstances) {
+		const start = instance.processStart;
+		if (start === undefined) continue;
+		for (const child of instance.lspChildren) {
+			if (isPidAlive(child.pid)) continue;
+			searches.push({
+				pgid: child.pid,
+				serverId: child.serverId,
+				instance,
+				owner: { pid: instance.pid, start },
+			});
+		}
+	}
+	return searches;
+}
+
+/**
+ * Whether group `pgid` is the dead host's child's (#5985), by
+ * `judgeGroupOwner`: a member carries `owner`'s tag. A group on a reused
+ * number carries another owner's tag or none, and a group the sweeper itself
+ * belongs to would take the sweeper with it (F2): neither is taken.
+ * Undefined when the members could not be listed, or none proves it and
+ * some member's tag could not be read (B2), recorded once per kind.
+ */
+async function groupOwnedBy(
+	pgid: number,
+	owner: OwnerTag,
+): Promise<boolean | undefined> {
+	const options = {
+		timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
+		onTimeout: (child: ChildProcess) =>
+			terminateScannerChild(child, {
+				kind: "orphan-backstop-scanner-escalated",
+				timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
+			}),
+	};
+	const listing = await queryProcessTable({ fields: ["pid", "pgid"] }, options);
+	if (listing.status !== "ok") {
+		recordDegradationOnce({
+			kind: "orphan-backstop-scan-failed",
+			subject: "group-members",
+			reason: `process-group member listing ${listing.status}; the dead instance's entry is kept`,
+		});
+		return undefined;
+	}
+	const members = listing.rows
+		.filter((row) => row.pgid === pgid)
+		.map((row) => row.pid);
+	if (members.length === 0) return false;
+	const {
+		tags,
+		status,
+		unreadable = [],
+	} = await readOwnerTags(members, options);
+	const verdict =
+		status === "ok"
+			? judgeGroupOwner({ members, tags, unreadable }, owner)
+			: "unconfirmed";
+	if (verdict === "unconfirmed") {
+		recordDegradationOnce({
+			kind: "orphan-backstop-scan-failed",
+			subject: "group-owner-tags",
+			reason: `owner-tag read ${status === "ok" ? "could not read a member" : status}; the dead instance's entry is kept`,
+		});
+		return undefined;
+	}
+	return verdict === "owned";
+}
+
+/**
+ * End a dead host's group whose leader is gone (#5985 L4). The proof is read
+ * immediately before the signal, as #3538's re-check asks. The signal goes to
+ * the group only: the leader's pid may name another process now, so there is
+ * no direct-pid fallback. Verified by the group's absence.
+ */
+async function killOwnedGroup(
+	search: GroupSearch,
+): Promise<KillOutcome | "absent" | "foreign" | "unreadable"> {
+	if (realIsProcessGroupGone(search.pgid)) return "absent";
+	const owned = await groupOwnedBy(search.pgid, search.owner);
+	if (owned === undefined) return "unreadable";
+	if (!owned) return "foreign";
+	try {
+		process.kill(-search.pgid, "SIGKILL");
+	} catch {
+		// none: the group may have ended first; the verify below reads it.
+	}
+	return verifyPidGone(search.pgid, {
+		isPidAlive: (pgid) => !realIsProcessGroupGone(pgid),
+	});
+}
+
 /**
  * Fire-and-forget orphan sweep: reads the registry, decides what's dead via
  * `decideOrphanReaping`, kills orphaned LSP children (by pid, with a
@@ -1847,6 +1961,38 @@ export async function sweepOrphans(): Promise<void> {
 		let identityChangedCount = 0;
 		const killedServerIds: string[] = [];
 
+		// #5985: a dead instance keeps its entry while a kill of one of its
+		// children's groups is unconfirmed: the entry is the only record the
+		// next sweep can act on.
+		const unconfirmed = new Set<InstanceEntry>();
+		const ownerOf = new Map<number, InstanceEntry>();
+		for (const instance of decision.deadInstances)
+			for (const child of instance.lspChildren)
+				ownerOf.set(child.pid, instance);
+
+		const account = (
+			pid: number,
+			serverId: string,
+			outcome: KillOutcome,
+			owner: InstanceEntry | undefined,
+		) => {
+			if (outcome === "changed") {
+				identityChangedCount++;
+				return;
+			}
+			if (outcome === "gone") {
+				killedCount++;
+				killedServerIds.push(serverId);
+				return;
+			}
+			if (owner && outcome === "alive") unconfirmed.add(owner);
+			unverifiedCount++;
+			incrementDegradationCount({
+				kind: "orphan-reap-kill-unverified",
+				subject: `${serverId}#${pid}`,
+				reason: `kill attempted, process still ${outcome === "alive" ? "alive" : "unresolvable"}`,
+			});
+		};
 		// #3538: the decision above is one query old by the time each kill
 		// runs, so every kill asks again, immediately before its signal.
 		const killAndAccount = async (
@@ -1858,27 +2004,30 @@ export async function sweepOrphans(): Promise<void> {
 				confirmIdentity: async () =>
 					stillSame((await queryIdentities([pid])).identities),
 			});
-			if (outcome === "changed") {
-				identityChangedCount++;
-				return;
-			}
-			if (outcome === "gone") {
-				killedCount++;
-				killedServerIds.push(serverId);
-				return;
-			}
-			unverifiedCount++;
-			incrementDegradationCount({
-				kind: "orphan-reap-kill-unverified",
-				subject: `${serverId}#${pid}`,
-				reason: `kill attempted, process still ${outcome === "alive" ? "alive" : "unresolvable"}`,
-			});
+			account(pid, serverId, outcome, ownerOf.get(pid));
 		};
 
 		for (const child of decision.childrenToKill) {
 			await killAndAccount(child.pid, child.serverId, (now) =>
 				buildIdentityMatcher(now)(child.pid, child),
 			);
+		}
+
+		// #5985 L4: a recorded child whose leader is gone (or is another
+		// process now) may have left its process group alive. Its owner record
+		// names the group, and a member carrying the dead host's owner tag
+		// proves the group is that host's, so the group is killed and the
+		// entry kept until it is gone. POSIX only: Windows has no groups.
+		if (!isWindows) {
+			for (const search of groupSearches(decision, realIsPidAlive)) {
+				const outcome = await killOwnedGroup(search);
+				if (outcome === "absent" || outcome === "foreign") continue;
+				if (outcome === "unreadable") {
+					unconfirmed.add(search.instance);
+					continue;
+				}
+				account(search.pgid, search.serverId, outcome, search.instance);
+			}
 		}
 
 		for (const search of decision.markerSearches) {
@@ -1903,8 +2052,11 @@ export async function sweepOrphans(): Promise<void> {
 		// that shares the pid. #3539: a dead instance whose children could not
 		// be judged, because the identity query failed, keeps its entry for the
 		// next sweep. Dropping it lost the only record of those children.
+		// #5985: so does one whose group kill is unconfirmed.
 		const pruneTargets: InstanceIdentity[] = [
-			...(failed ? [] : decision.deadInstances),
+			...(failed
+				? []
+				: decision.deadInstances.filter((dead) => !unconfirmed.has(dead))),
 			...decision.staleInstances,
 		].map((instance) => ({
 			pid: instance.pid,

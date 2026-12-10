@@ -238,10 +238,7 @@ import {
 	createWorkspaceDiagnosticsCacheContext,
 } from "./workspace-diagnostics-cache.js";
 import { demoteInferredProjectDiagnostics } from "./inferred-project.js";
-import {
-	attemptTsserverSyncDiagnostics,
-	tsserverIgnoredDiagnosticCodes,
-} from "./tsserver-sync.js";
+import { attemptTsserverSyncDiagnostics } from "./tsserver-sync.js";
 import { isWarmAttached, tryWarmAttachedDiagnostics } from "../warm-attach.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
 
@@ -458,9 +455,9 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
  * touch's `deadlineAt` (the read-only probe ceiling when undefined) or on its
  * abort, is cancelled on the wire, and none goes out once the deadline passed.
  *
- * #6015 r3 (CodeRabbit CMzPW): the reply carries the codes the server drops
- * from its publications through the settings this client sent, so the answer
- * leaves out what the operator excluded, as the publication it replaces did.
+ * #6015 r3 (CodeRabbit CMzPW): the channel names the settings this client
+ * sent, so the sync answer leaves out what the operator excluded, as the
+ * publication it replaces did (#6043: the seam applies them).
  */
 function tsserverSyncChannel(
 	client: LSPClientInfo,
@@ -484,9 +481,7 @@ function tsserverSyncChannel(
 				abortSignal,
 			});
 		},
-		ignoredDiagnosticCodes: tsserverIgnoredDiagnosticCodes(
-			client.getSentSettings?.(),
-		),
+		getSentSettings: () => client.getSentSettings?.(),
 	};
 }
 
@@ -3338,7 +3333,17 @@ export class LSPService {
 				const client = this.state.clients.get(
 					`${server.id}:${normalizeMapKey(root)}`,
 				);
-				if (client?.isAlive()) return { client, info: server };
+				if (client?.isAlive()) {
+					const acquired = await this.clientRegistry.ensureClientForServer(
+						filePath,
+						server,
+						resolvedRoots,
+						undefined,
+						undefined,
+						rootMemo,
+					);
+					if (acquired) return acquired;
+				}
 			}
 			waitSkipReasons?.add("budget_skipped_known_slow");
 			logLatency({
@@ -3589,7 +3594,10 @@ export class LSPService {
 			if (!root) continue;
 			const key = `${server.id}:${normalizeMapKey(root)}`;
 			const existing = this.state.clients.get(key);
-			if (existing?.isAlive()) {
+			if (
+				existing?.isAlive() &&
+				this.clientRegistry.servesDocument(server, filePath, existing)
+			) {
 				return { client: existing, info: server };
 			}
 			missed.push(key);
@@ -8714,6 +8722,23 @@ export class LSPService {
 		if (!first) return [];
 		if (attribution) attribution.getAdvertisedCommands = first.serverId;
 		return first.client.getAdvertisedCommands();
+	}
+
+	/**
+	 * #6043: the settings tree the server for `filePath` was sent in
+	 * `workspace/didChangeConfiguration`, so a caller that reads a command reply
+	 * as diagnostics (`attemptTsserverSyncDiagnostics`) leaves out the codes the
+	 * operator excluded. Routed as `executeCommand` routes, to the file's own
+	 * client; `undefined` when there is none or it sent none.
+	 */
+	async getSentSettings(
+		filePath: string,
+	): Promise<Readonly<Record<string, unknown>> | undefined> {
+		const spawned = await this.getClientForFile(
+			filePath,
+			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		);
+		return spawned?.client.getSentSettings?.();
 	}
 
 	/**

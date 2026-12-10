@@ -30,6 +30,7 @@ import {
 	type SpawnTimeoutKill,
 	spawnCollectStdoutResult,
 } from "./child-unref.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	buildEnvironmentQuery,
 	buildProcessQuery,
@@ -39,7 +40,8 @@ import {
 	type ProcessFilter,
 	type ProcRow,
 	readLinuxPidNamespace,
-	readLinuxProcessEnvironmentVariable,
+	readLinuxEnvironmentVariable,
+	readLinuxGroupMembers,
 	readLinuxProcessStart,
 } from "../scripts/lib/process-scan.mjs";
 /**
@@ -253,23 +255,18 @@ export async function ownerTagForChildren(
 export async function readOwnerTags(
 	pids: readonly number[],
 	options: ProcessTableOptions,
-): Promise<{ tags: Map<number, OwnerTag>; status: SpawnCollectStatus }> {
+): Promise<{
+	tags: Map<number, OwnerTag>;
+	status: SpawnCollectStatus;
+	/** Linux: the pids whose environment could not be read (#5985 B2). */
+	unreadable?: readonly number[];
+}> {
 	const tags = new Map<number, OwnerTag>();
 	const valid = validPids(pids);
 	if (valid.length === 0 || process.platform === "win32")
 		return { tags, status: "ok" };
-	if (process.platform === "linux") {
-		const own = ownPidNamespace();
-		for (const pid of valid) {
-			const namespace = readLinuxPidNamespace(pid);
-			if (namespace === undefined || namespace !== own) continue;
-			const tag = parseOwnerTag(
-				readLinuxProcessEnvironmentVariable(pid, OWNER_TAG_ENV),
-			);
-			if (tag) tags.set(pid, tag);
-		}
-		return { tags, status: "ok" };
-	}
+	if (process.platform === "linux")
+		return { ...readLinuxOwnerTags(valid), status: "ok" };
 	const query = buildEnvironmentQuery(valid);
 	const result = await spawnCollectStdoutResult(
 		query.command,
@@ -290,6 +287,88 @@ export async function readOwnerTags(
 		tags,
 		status: result.status === "exit-error" ? "ok" : result.status,
 	};
+}
+
+/**
+ * Linux, synchronous, spawn-free (an exit handler may call it): the owner tag
+ * each pid carries, and the pids whose environment this process may not read
+ * (another user's, or a non-dumpable process, #5985 B2). A pid that is gone
+ * or lives in another pid namespace carries no tag here (#3539 review F1).
+ */
+export function readLinuxOwnerTags(pids: readonly number[]): {
+	tags: Map<number, OwnerTag>;
+	unreadable: number[];
+} {
+	const tags = new Map<number, OwnerTag>();
+	const unreadable: number[] = [];
+	const own = ownPidNamespace();
+	for (const pid of pids) {
+		const read = readLinuxEnvironmentVariable(pid, OWNER_TAG_ENV);
+		if (read.status === "unreadable") unreadable.push(pid);
+		if (read.status !== "ok") continue;
+		const namespace = readLinuxPidNamespace(pid);
+		if (namespace === undefined || namespace !== own) continue;
+		const tag = parseOwnerTag(read.value);
+		if (tag) tags.set(pid, tag);
+	}
+	return { tags, unreadable };
+}
+
+/**
+ * Whose a process group is, judged from its members (#5985): the one owner
+ * rule every group signal past a dead leader uses. "owned" when a member
+ * carries `owner`'s tag; "foreign" when every member was read and none does,
+ * or when `self` (the judging process) is a member, since a signal would
+ * reach it; "unconfirmed" when none proves it and some member could not be
+ * read. Only "owned" may be signalled.
+ */
+export function judgeGroupOwner(
+	group: {
+		members: readonly number[];
+		tags: ReadonlyMap<number, OwnerTag>;
+		unreadable: readonly number[];
+	},
+	owner: OwnerTag,
+	self: number = process.pid,
+): "owned" | "foreign" | "unconfirmed" {
+	const { members, tags, unreadable } = group;
+	if (members.includes(self)) return "foreign";
+	const proven = members.some((pid) => {
+		const tag = tags.get(pid);
+		return tag?.pid === owner.pid && tag.start === owner.start;
+	});
+	if (proven) return "owned";
+	return members.some((pid) => unreadable.includes(pid))
+		? "unconfirmed"
+		: "foreign";
+}
+
+/**
+ * Linux, synchronous, spawn-free (an exit handler may call it): whose process
+ * group `pgid` is, by `judgeGroupOwner` over its running members, or "empty"
+ * when none runs (a zombie runs nothing and takes no signal). With no `owner`
+ * (this process's start could not be read, so its children carry no tag)
+ * nothing is proven. A walk of /proc that could not read every entry proves
+ * nothing either (#5985 r3): "unconfirmed", so the caller holds the group
+ * and sends no signal, with one record per session.
+ */
+export function judgeLinuxGroup(
+	pgid: number,
+	owner: OwnerTag | undefined,
+): "owned" | "foreign" | "unconfirmed" | "empty" {
+	const walk = readLinuxGroupMembers(pgid);
+	if (!walk.ok) {
+		recordDegradationOnce({
+			kind: "process-group-walk-failed",
+			subject: "linux-proc",
+			reason: `the /proc walk for process group ${pgid} failed (${walk.code}); the group is held and not signalled`,
+		});
+		return "unconfirmed";
+	}
+	const { members } = walk;
+	if (members.length === 0) return "empty";
+	if (owner === undefined) return "unconfirmed";
+	return judgeGroupOwner({ members, ...readLinuxOwnerTags(members) }, owner);
 }
 
 /**

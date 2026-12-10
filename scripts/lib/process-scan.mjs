@@ -52,8 +52,8 @@ function runningOnWindows() {
 const DEFAULT_SNAPSHOT_TIMEOUT_MS = 4_000;
 
 /**
- * @typedef {"pid" | "ppid" | "ageMs" | "rssBytes" | "cpuKernel100ns" | "cpuUser100ns" | "startedAt" | "command"} ProcessField
- * @typedef {{ pid: number, ppid: number, command: string, ageMs?: number, rssBytes?: number, cpuKernel100ns?: number, cpuUser100ns?: number, startedAt?: string, cwd?: string }} ProcRow
+ * @typedef {"pid" | "ppid" | "ageMs" | "rssBytes" | "cpuKernel100ns" | "cpuUser100ns" | "startedAt" | "pgid" | "command"} ProcessField
+ * @typedef {{ pid: number, ppid: number, command: string, ageMs?: number, rssBytes?: number, cpuKernel100ns?: number, cpuUser100ns?: number, startedAt?: string, pgid?: number, cwd?: string }} ProcRow
  * @typedef {{ column: "ProcessId" | "Name" | "CommandLine", op: "eq" | "like", values: ReadonlyArray<string|number> }} ProcessFilter
  */
 
@@ -67,7 +67,9 @@ const DEFAULT_SNAPSHOT_TIMEOUT_MS = 4_000;
  * POSIX THROWS rather than yielding a silently absent column — the callers
  * that need those fields (the resource sampler's CPU/RSS query) are
  * Windows-only by construction, and a wrong-shaped `ps` invocation would
- * return zero rows, which reads exactly like "no such process".
+ * return zero rows, which reads exactly like "no such process". `wmi: null`
+ * is the same refusal the other way round: Windows has no process groups, so
+ * `pgid` (#5985, the reaper's group-member lookup) throws there.
  */
 const FIELD_COLUMNS = Object.freeze({
 	pid: { wmi: "ProcessId", ps: "pid", token: "int" },
@@ -77,6 +79,7 @@ const FIELD_COLUMNS = Object.freeze({
 	cpuKernel100ns: { wmi: "KernelModeTime", ps: null, token: "int" },
 	cpuUser100ns: { wmi: "UserModeTime", ps: null, token: "int" },
 	startedAt: { wmi: "CreationDate", ps: "lstart", token: "lstart" },
+	pgid: { wmi: null, ps: "pgid", token: "int" },
 	command: { wmi: "CommandLine", ps: "args", token: "tail" },
 });
 
@@ -263,6 +266,12 @@ export function buildProcessQuery(fields = ALL_PROCESS_FIELDS, options = {}) {
 	const layout = normalizeProcessFields(fields);
 	const filter = options.filter;
 	if (runningOnWindows()) {
+		const windowsless = layout.filter((field) => !FIELD_COLUMNS[field].wmi);
+		if (windowsless.length > 0) {
+			throw new Error(
+				`process query: ${windowsless.join(", ")} has no Windows CIM column`,
+			);
+		}
 		const columns = [
 			...new Set(layout.map((field) => FIELD_COLUMNS[field].wmi)),
 		];
@@ -442,24 +451,71 @@ export function readLinuxPidNamespace(pid) {
 }
 
 /**
- * Linux: one variable from a process's initial environment
- * (`/proc/<pid>/environ`). Undefined when the variable is absent or the file
- * cannot be read (another user's process, a pid that is gone).
+ * Linux: one variable from a process's initial environment, telling a pid
+ * that is gone from one whose environment this process may not read
+ * (#5985 B2): another user's process, or one that made itself non-dumpable.
+ * "ok" carries the value, undefined when the variable is absent.
  *
  * @param {number} pid
  * @param {string} name
- * @returns {string|undefined}
+ * @returns {{ status: "ok", value: string | undefined } | { status: "gone" } | { status: "unreadable" }}
  */
-export function readLinuxProcessEnvironmentVariable(pid, name) {
+export function readLinuxEnvironmentVariable(pid, name) {
 	let environ;
 	try {
 		environ = fs.readFileSync(`/proc/${assertPid(pid)}/environ`, "utf8");
-	} catch {
-		return undefined;
+	} catch (error) {
+		const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+		return code === "ENOENT" || code === "ESRCH"
+			? { status: "gone" }
+			: { status: "unreadable" };
 	}
 	const prefix = `${name}=`;
 	const entry = environ.split("\0").find((item) => item.startsWith(prefix));
-	return entry === undefined ? undefined : entry.slice(prefix.length);
+	return {
+		status: "ok",
+		value: entry === undefined ? undefined : entry.slice(prefix.length),
+	};
+}
+
+/**
+ * Linux: the running members of process group `pgid`, read from
+ * `/proc/<pid>/stat` with no spawn, so an exit handler may call it (#5985).
+ * A zombie is left out: it holds the group's number but runs nothing, and no
+ * signal reaches it. A pid whose stat read fails with ENOENT or ESRCH ended
+ * mid-walk and is in no group.
+ *
+ * The walk answers only when it read every entry (#5985 r3): a listing that
+ * fails (EMFILE under descriptor exhaustion, EACCES) or any other failed stat
+ * read is `ok: false`, never a shorter member list, and never a throw into the
+ * exit or signal handler that asked.
+ *
+ * @param {number} pgid
+ * @returns {{ ok: true, members: number[] } | { ok: false, code: string }}
+ */
+export function readLinuxGroupMembers(pgid) {
+	const group = assertPid(pgid);
+	const members = [];
+	try {
+		for (const name of fs.readdirSync("/proc")) {
+			if (!/^\d+$/.test(name)) continue;
+			let stat;
+			try {
+				stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+			} catch (error) {
+				const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+				if (code === "ENOENT" || code === "ESRCH") continue;
+				throw error;
+			}
+			// After the command's closing parenthesis: state, ppid, pgrp.
+			const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+			if (Number(pgrp) === group && state !== "Z") members.push(Number(name));
+		}
+	} catch (error) {
+		const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
+		return { ok: false, code: code ?? String(error) };
+	}
+	return { ok: true, members };
 }
 
 /**

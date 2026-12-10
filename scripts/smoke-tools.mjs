@@ -703,7 +703,7 @@ const LSP_FIXTURES = [
 		file: "bad.ts",
 		serverHint: "typescript-language-server",
 		tools: ["typescript-language-server"],
-		disableServers: ["deno"],
+		disableServers: ["deno", "vue"],
 		expectServerId: "typescript",
 		lspGateMarker: '"not a number"',
 		expectedMessage: "Type 'string' is not assignable to type 'number'.",
@@ -1866,26 +1866,24 @@ const LSP_FIXTURES = [
 	{
 		lang: "vue",
 		phases: {
-			appears: {
-				exempt:
-					"Volar returned 0 diagnostics at every budget, cause unmeasured #5957",
-			},
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:
-				'<template><div /></template>\n<script setup lang="ts">\nconst count: number = 1;\n</script>\n',
+				'<template><div>{{ count }}</div></template>\n<script setup lang="ts">\nconst count: number = 1;\n</script>\n',
 		},
-		setup: "npm i vue typescript --no-audit --no-fund",
+		setup: "npm i vue typescript@5.9.3 --no-audit --no-fund",
 		lspGateMarker: 'const count: number = "not a number";',
 		dir: "tests/fixtures/tool-smoke/vue",
 		file: "App.vue",
 		serverHint: "@vue/language-server",
-		tools: ["@vue/language-server"],
+		tools: ["@vue/language-server", "typescript-language-server"],
+		expectLaunchVariant: "classic",
 	},
 	{
 		lang: "svelte",

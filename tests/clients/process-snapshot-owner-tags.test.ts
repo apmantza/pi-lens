@@ -16,7 +16,12 @@
  *   is a clean answer for that pid, not a failed read of the rest.
  */
 
+import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import { setPlatform } from "../support/platform-stub.js";
 
 const h = vi.hoisted(() => ({
@@ -31,7 +36,10 @@ vi.mock("../../scripts/lib/process-scan.mjs", async (importOriginal) => ({
 	>()),
 	readLinuxPidNamespace: (pid: number) =>
 		pid === process.pid ? "pid:[own]" : h.namespaces.get(pid),
-	readLinuxProcessEnvironmentVariable: (pid: number) => h.environ.get(pid),
+	readLinuxEnvironmentVariable: (pid: number) =>
+		h.environ.has(pid)
+			? { status: "ok", value: h.environ.get(pid) }
+			: { status: "gone" },
 }));
 
 vi.mock("../../clients/child-unref.js", async (importOriginal) => ({
@@ -39,11 +47,12 @@ vi.mock("../../clients/child-unref.js", async (importOriginal) => ({
 	spawnCollectStdoutResult: async () => ({ ...h.collected }),
 }));
 
-const { parseOwnerTag, readOwnerTags } =
+const { judgeGroupOwner, judgeLinuxGroup, parseOwnerTag, readOwnerTags } =
 	await import("../../clients/process-snapshot.js");
 
 const realPlatform = process.platform;
 afterEach(() => {
+	vi.restoreAllMocks();
 	setPlatform(realPlatform);
 	h.namespaces.clear();
 	h.environ.clear();
@@ -141,5 +150,143 @@ describe("readOwnerTags on macOS: ps -E (F5)", () => {
 		const result = await readOwnerTags([7], { timeoutMs: 1_000 });
 
 		expect(result.status).toBe("timeout");
+	});
+});
+
+// #5985: the one verdict every group signal past a dead leader takes. Each
+// case names the kill it prevents.
+describe("judgeGroupOwner", () => {
+	const owner = { pid: 5, start: "100@0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9" };
+	const tagged = new Map([[7, owner]]);
+
+	it("owns a group a member of which carries the owner's tag", () => {
+		expect(
+			judgeGroupOwner(
+				{ members: [7, 8], tags: tagged, unreadable: [8] },
+				owner,
+				1,
+			),
+		).toBe("owned");
+	});
+
+	// F3/M22: a tag naming the owner's pid under another start is another
+	// incarnation's group.
+	it("reads a tag with the owner's pid and another start as foreign", () => {
+		const other = new Map([
+			[7, { pid: 5, start: "200@0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9" }],
+		]);
+		expect(
+			judgeGroupOwner({ members: [7], tags: other, unreadable: [] }, owner, 1),
+		).toBe("foreign");
+	});
+
+	// F2: the judge inside the group would SIGKILL itself with it.
+	it("reads a group the judging process belongs to as foreign, tag or not", () => {
+		expect(
+			judgeGroupOwner(
+				{ members: [7, 1], tags: tagged, unreadable: [] },
+				owner,
+				1,
+			),
+		).toBe("foreign");
+	});
+
+	// B2: an unreadable member may be the owner's, so the group is not
+	// foreign; it is unconfirmed and its record is kept.
+	it("reads a group with an unreadable member and no proof as unconfirmed", () => {
+		expect(
+			judgeGroupOwner(
+				{ members: [8, 9], tags: new Map(), unreadable: [9] },
+				owner,
+				1,
+			),
+		).toBe("unconfirmed");
+		expect(
+			judgeGroupOwner(
+				{ members: [8], tags: new Map(), unreadable: [] },
+				owner,
+				1,
+			),
+		).toBe("foreign");
+	});
+});
+
+// #5985 r3: the /proc walk under every Linux group verdict, run against this
+// process's own group (it runs at least this process). A walk that cannot
+// answer reads as unconfirmed: no signal, the record kept. Plain cases with
+// an in-body skip, so the body lint sees the record read back (#4597).
+describe("judgeLinuxGroup", () => {
+	const owner = { pid: 5, start: "100@0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9" };
+	const ownGroup = (): number => {
+		const stat = fs.readFileSync("/proc/self/stat", "utf8");
+		return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+	};
+	const errno = (code: string) =>
+		Object.assign(new Error(`${code}: test`), { code });
+	const realReadFile = fs.readFileSync;
+	/** Fail every `/proc/<pid>/stat` read `which` names with `code`. */
+	const failStat = (code: string, which: (pid: number) => boolean) =>
+		vi.spyOn(fs, "readFileSync").mockImplementation(((
+			file: fs.PathOrFileDescriptor,
+			...rest: unknown[]
+		) => {
+			const match =
+				typeof file === "string" ? /^\/proc\/(\d+)\/stat$/.exec(file) : null;
+			if (match && which(Number(match[1]))) throw errno(code);
+			return (realReadFile as (...args: unknown[]) => unknown)(file, ...rest);
+		}) as typeof fs.readFileSync);
+
+	// Recurrence (PRRT_kwDORt8rec7CRuIi): readdirSync('/proc') threw out of
+	// the runner's exit listener and the exit and signal handlers.
+	it("reads a group whose /proc listing fails as unconfirmed, and records it once", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		resetDegradationLedger();
+		const group = ownGroup();
+		const realList = fs.readdirSync;
+		vi.spyOn(fs, "readdirSync").mockImplementation(((
+			target: fs.PathLike,
+			...rest: unknown[]
+		) => {
+			if (target === "/proc") throw errno("EMFILE");
+			return (realList as (...args: unknown[]) => unknown)(target, ...rest);
+		}) as typeof fs.readdirSync);
+
+		expect({
+			first: judgeLinuxGroup(group, owner),
+			second: judgeLinuxGroup(group, owner),
+			records: getDegradationSummary()
+				.filter((row) => row.kind === "process-group-walk-failed")
+				.map((row) => [row.kind, row.count]),
+		}).toEqual({
+			first: "unconfirmed",
+			second: "unconfirmed",
+			records: [["process-group-walk-failed", 1]],
+		});
+	});
+
+	// Recurrence (#5985 r3 class sweep): the walk skipped a member whose stat
+	// read failed for any reason, so an unreadable member read as no member
+	// and the group as someone else's or empty.
+	it("reads a member whose stat cannot be read as unconfirmed", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		const group = ownGroup();
+		failStat("EACCES", (pid) => pid === process.pid);
+		expect(judgeLinuxGroup(group, owner)).toBe("unconfirmed");
+	});
+
+	// The allowlist's other side: a process that ended mid-walk runs nothing
+	// and is in no group, so a group of only such members is empty.
+	it("reads members that ended mid-walk as no members", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		const group = ownGroup();
+		failStat("ENOENT", () => true);
+		expect(judgeLinuxGroup(group, owner)).toBe("empty");
+	});
+
+	// V1 (#5985 r2 verify): with this process's start unreadable its children
+	// carry no tag, so a running group past a dead leader proves nothing.
+	it("reads a running group as unconfirmed when this process's start is unknown", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		expect(judgeLinuxGroup(ownGroup(), undefined)).toBe("unconfirmed");
 	});
 });
