@@ -60,6 +60,7 @@ import {
 	generatedSkipNotice,
 	ipcPathForCwd,
 	isEffectiveFileViewError,
+	probeIpcSocketListener,
 	lspStatus,
 	type McpAnalyzeResult,
 	moduleReport,
@@ -86,6 +87,7 @@ import {
 	symbolSearch,
 	treeSitterRuntimeStatus,
 	unlinkStaleUnixSocket,
+	withIpcClaimLock,
 	WARM_TURN_END_SCHEMA_VERSION,
 	type WarmAnalyzeRequest,
 	type WarmTurnEndRequest,
@@ -327,6 +329,8 @@ function maybeAutoSessionStart(): void {
 			console.error(`[pi-lens-mcp] auto session_start failed: ${err}`);
 		})
 		.finally(() => {
+			// The session start cleared the ledger; a held endpoint outlives it.
+			recordWarmSocketHeld();
 			autoSessionInFlight = null;
 		});
 }
@@ -372,6 +376,18 @@ function isWithinServerWorkspace(cwd: string): boolean {
 	return isUnderDir(path.resolve(cwd), DEFAULT_CWD);
 }
 
+/**
+ * #5986: this process's held-endpoint verdict. Process state, not session
+ * state: the server stays unbound for its life, so the record is re-armed
+ * after every session start's ledger reset (review F2).
+ */
+let warmSocketHeld: { subject: string; reason: string } | undefined;
+
+function recordWarmSocketHeld(): void {
+	if (!warmSocketHeld) return;
+	recordDegradationOnce({ kind: "mcp-warm-socket-held", ...warmSocketHeld });
+}
+
 function startIpcServer(): void {
 	const bound = boundUnixSocketPath(IPC_PATH);
 	// A cut into the workspace hash leaves a name every long-TMPDIR workspace
@@ -383,11 +399,6 @@ function startIpcServer(): void {
 		);
 		return;
 	}
-	// POSIX: a stale socket file blocks listen; remove it first. (Named pipes on
-	// Windows don't need this; the helper is a no-op there.) It names the bound
-	// file and removes only a socket, never an unrelated file the cut lands on.
-	unlinkStaleUnixSocket(IPC_PATH);
-
 	const requestQueue = createWarmIpcRequestQueue();
 	const ipc = net.createServer((socket) => {
 		socket.setEncoding("utf8");
@@ -512,25 +523,143 @@ function startIpcServer(): void {
 		socket.on("error", () => {});
 	});
 
-	ipc.on("error", (err) => {
-		// Listener failure must not take down the MCP server — warm channel is an
-		// optimization; the hook falls back to cold analysis.
-		console.error(`[pi-lens-mcp] IPC listener unavailable: ${err}`);
-	});
-
-	ipc.listen(bound, () => {
+	const namedPipe = process.platform === "win32";
+	/** One listen: `undefined` once bound, else the error it failed with. */
+	const listenOnce = (): Promise<NodeJS.ErrnoException | undefined> =>
+		new Promise((resolve) => {
+			const onError = (err: NodeJS.ErrnoException): void => {
+				ipc.off("listening", onListening);
+				resolve(err);
+			};
+			const onListening = (): void => {
+				ipc.off("error", onError);
+				resolve(undefined);
+			};
+			ipc.once("error", onError);
+			ipc.once("listening", onListening);
+			ipc.listen(bound);
+		});
+	const keepHeld = (reason: string): void => {
+		warmSocketHeld = { subject: bound, reason };
+		recordWarmSocketHeld();
+		console.error(
+			`[pi-lens-mcp] warm side-channel not bound: ${bound} is held (${reason}); this project's hooks reach the server that holds it`,
+		);
+	};
+	// #5986: every server on a project derives this one path, and the hooks
+	// dial it, so whoever holds it answers every session's hooks. Listen first;
+	// when the path is taken, reclaim it only if a connect proves nothing
+	// answers there (a killed server's file). A live owner, or a dial that
+	// cannot tell, keeps the path: unlinking a live socket handed the owner's
+	// hooks to this server, and the owner lost them for good once this one
+	// exited. A second EADDRINUSE (a file that is not a socket) is reported
+	// like any listener failure.
+	const claim = async (): Promise<NodeJS.ErrnoException | undefined> => {
+		const failure = await listenOnce();
+		if (failure?.code !== "EADDRINUSE") return failure;
+		const verdict = await probeIpcSocketListener(bound);
+		if (verdict !== "dead") {
+			keepHeld(`listener probe: ${verdict}`);
+			return undefined;
+		}
+		// Removes only a socket at the bound name, never an unrelated file.
+		unlinkStaleUnixSocket(IPC_PATH);
+		return listenOnce().then((retry) => {
+			if (retry?.code === "EADDRINUSE") {
+				// A name the unlink left (a file that is not a socket, or one this
+				// user cannot remove): the server runs without the side-channel,
+				// as a held endpoint does, so health says so (#5995 r4 F8).
+				warmSocketHeld = {
+					subject: bound,
+					reason: "listener probe: dead; re-listen failed: EADDRINUSE",
+				};
+				recordWarmSocketHeld();
+			}
+			return retry;
+		});
+	};
+	// The dev and inode this server bound: its exit removes the name only
+	// while it is still that file (#5986 r2).
+	let ownFile: { dev: bigint; ino: bigint } | undefined;
+	const reportClaim = (failure: NodeJS.ErrnoException | undefined): void => {
+		if (failure) {
+			// Listener failure must not take down the MCP server — warm channel
+			// is an optimization; the hook falls back to cold analysis.
+			console.error(`[pi-lens-mcp] IPC listener unavailable: ${failure}`);
+			return;
+		}
+		if (!ipc.listening) return;
+		if (!namedPipe) {
+			try {
+				const stat = fs.lstatSync(bound, { bigint: true });
+				ownFile = { dev: stat.dev, ino: stat.ino };
+			} catch {
+				// none: no file to own, so the exit removes nothing; the server
+				// still listens and logs below.
+			}
+		}
 		console.error(`[pi-lens-mcp] warm side-channel listening at ${bound}`);
+	};
+	// POSIX: the listen, dial, stale unlink and re-listen run under one
+	// cross-process lock (#5986 r2): two servers that both dialed a killed
+	// server's file as dead both unlinked and bound. Named pipes leave no file
+	// to reclaim, so win32 claims without it.
+	void (
+		namedPipe
+			? claim().then(reportClaim)
+			: withIpcClaimLock(bound, claim).then((outcome) => {
+					if (outcome.held) return reportClaim(outcome.value);
+					if (outcome.busy) return keepHeld(outcome.reason);
+					// The lock itself failed (EACCES, EROFS): no holder is
+					// involved, so a free path still binds (#5995 verify V1).
+					// Without the lock a server only listens: it never dials or
+					// unlinks a taken path, since two lockless starters that
+					// both reclaimed one killed server's file both bound (#5995
+					// r4). A taken path stays unavailable, with the reason.
+					console.error(
+						`[pi-lens-mcp] warm side-channel runs without the lock (${outcome.reason}) and binds only a free socket`,
+					);
+					return listenOnce().then((failure) => {
+						warmSocketHeld = {
+							subject: bound,
+							reason:
+								failure?.code === "EADDRINUSE"
+									? `${outcome.reason}; the socket is taken and is not reclaimed without the lock`
+									: failure
+										? `${outcome.reason}; listen failed: ${failure.code}`
+										: outcome.reason,
+						};
+						recordWarmSocketHeld();
+						reportClaim(failure);
+					});
+				})
+	).finally(() => {
+		ipc.on("error", (err) => {
+			console.error(`[pi-lens-mcp] IPC listener unavailable: ${err}`);
+		});
 	});
 
 	const cleanup = () => {
-		try {
-			ipc.close();
-		} catch {
-			// ignore
+		if (namedPipe) {
+			try {
+				ipc.close();
+			} catch {
+				// ignore
+			}
+			return;
 		}
-		// No unlink here: `ipc.close()` removes the file it bound. An explicit
-		// unlink of the shared name would also delete a LIVE sibling's socket when
-		// this server never bound (its `listen` failed EADDRINUSE).
+		// POSIX: no `ipc.close()`. It unlinks the bound path by NAME, so a
+		// server whose file was replaced (a lockless older starter) removed the
+		// replacement. The exiting process drops its listener with its fds; the
+		// name goes only while it is still this server's own file.
+		if (!ownFile) return;
+		try {
+			const stat = fs.lstatSync(bound, { bigint: true });
+			if (stat.dev === ownFile.dev && stat.ino === ownFile.ino)
+				fs.unlinkSync(bound);
+		} catch {
+			// none: the file is already gone, and the process is exiting.
+		}
 	};
 	process.on("exit", cleanup);
 }
@@ -1638,6 +1767,8 @@ async function callTool(
 		const cwd = typeof args.cwd === "string" ? args.cwd : DEFAULT_CWD;
 		await ensureReady(cwd);
 		const outcome = await runSessionStart(cwd);
+		// The session start cleared the ledger; a held endpoint outlives it.
+		recordWarmSocketHeld();
 		const lines = [
 			`Session started for ${cwd}.`,
 			`LSP: ${outcome.aliveLspClients} alive client(s) (warming continues in background).`,
