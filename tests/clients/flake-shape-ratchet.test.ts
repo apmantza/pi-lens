@@ -1213,6 +1213,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	"real-process-spawn:clients/lsp/silence-verdict-6055.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6055: the defect is the client's push-finding record after a real publish stream from a server that publishes only when its diagnostic set changes, read by the clean-confirm gates through touchFile and the lsp_diagnostics tool; the record lives in the client's publish handler, so a stub of the child cannot hold it",
+	},
 	"real-process-spawn:clients/lsp/teardown-logging.test.ts": {
 		detector: "real-process-spawn",
 		reason:

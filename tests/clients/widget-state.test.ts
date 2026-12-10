@@ -3310,6 +3310,129 @@ describe("renderWidget compact summary (#3959)", () => {
 	});
 });
 
+// A left click on the widget's header row collapses the body. The header is the
+// click target, so it stays byte-identical in both states and one dim hint line
+// stands in for every row below it.
+describe("renderWidget collapsed body", () => {
+	const bodyFixture = () => {
+		const filePath = `${process.cwd()}/collapsed-widget.ts`;
+		setSessionLanguages(["jsts"]);
+		recordRunner(filePath, "type-safety", "failed", 1);
+		recordDiagnostics(filePath, [
+			{
+				severity: "error",
+				semantic: "blocking",
+				message: "blocking detail that collapsing hides",
+				line: 2278,
+				rule: "typescript:2451",
+			},
+		]);
+	};
+
+	// Both layouts: wide packs the file rows into one line, narrow stacks them
+	// under the header, and the collapse has to answer for either body.
+	for (const width of [120, 50] as const) {
+		it(`keeps the header plus one hint line at width ${width}`, () => {
+			bodyFixture();
+			const expanded = renderWidget(width, theme);
+			expect(expanded.length).toBeGreaterThan(1);
+
+			const collapsed = renderWidget(width, theme, { collapsed: true });
+
+			expect(collapsed).toHaveLength(2);
+			expect(collapsed[0]).toBe(expanded[0]);
+			const hint = visibleLine(collapsed[1] ?? "");
+			expect(hint).toContain(`${expanded.length - 1} more line`);
+			expect(hint).toContain("click to expand");
+			expect(visibleWidth(collapsed[1] ?? "")).toBeLessThanOrEqual(width);
+			// Nothing the expanded body showed survives the collapse.
+			expect(visibleFrame(collapsed)).not.toContain("collapsed-widget.ts");
+			expect(visibleFrame(collapsed)).not.toContain(
+				"blocking detail that collapsing hides",
+			);
+		});
+	}
+
+	// Recurrence prevented: a plural-only hint, `1 more lines`. The width cases
+	// above check `more line`, a prefix of `more lines`, so they pass on both
+	// spellings. Only a body with exactly one hidden row pins the singular.
+	it("reads the singular hint when one row is hidden", () => {
+		const filePath = `${process.cwd()}/collapsed-warning.ts`;
+		recordDiagnostics(filePath, [
+			{ severity: "warning", line: 4, rule: "no-console", message: "w" },
+		]);
+		expect(renderWidget(120, theme)).toHaveLength(2);
+
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+
+		expect(collapsed).toHaveLength(2);
+		const hint = visibleLine(collapsed[1] ?? "");
+		expect(hint).toContain("1 more line (click to expand)");
+		expect(hint).not.toContain("1 more lines");
+	});
+
+	// #3959's one-line summary already answers "show me only the header"; a
+	// collapse state on top of it must not add a second line back.
+	it("leaves the compact summary as one line when compact is on", () => {
+		bodyFixture();
+
+		const lines = renderWidget(120, theme, {
+			compact: true,
+			collapsed: true,
+		});
+
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("1E");
+		expect(visibleFrame(lines)).not.toContain("click to expand");
+	});
+
+	// An LSP-only session at wide width renders the header alone. A hint line
+	// there would make a collapse GROW the widget.
+	it("adds no hint line when the header is the whole body", () => {
+		recordLsp("typescript", "/repo", "spawn_start");
+
+		const lines = renderWidget(120, theme, { collapsed: true });
+
+		expect(lines).toHaveLength(1);
+		expect(visibleFrame(lines)).toContain("LSP↑");
+		expect(visibleFrame(lines)).not.toContain("click to expand");
+	});
+
+	it("draws nothing for an empty store", () => {
+		expect(renderWidget(120, theme, { collapsed: true })).toEqual([]);
+	});
+
+	// #6049 review 1: the #2275 delivery cap charges rows the human actually saw,
+	// so a collapsed frame must not mark a drift row as delivered.
+	it("does not charge a hidden dependency-drift row to the delivery cap", () => {
+		const filePath = `${process.cwd()}/collapsed-drift.ts`;
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "drift-demoted row",
+					line: 12,
+					tool: "lsp",
+				},
+			],
+			1,
+		);
+		markWidgetFileBlockersStale(filePath, "dependency-drift");
+		drainRenderedDependencyDriftFilePaths();
+
+		expect(visibleFrame(renderWidget(120, theme))).toContain(
+			"drift-demoted row",
+		);
+		expect(drainRenderedDependencyDriftFilePaths()).toHaveLength(1);
+
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+		expect(visibleFrame(collapsed)).not.toContain("drift-demoted row");
+		expect(drainRenderedDependencyDriftFilePaths()).toEqual([]);
+	});
+});
+
 // Recurrence prevented: #5258. The footer's `✓ clean` gated only on a stored
 // final snapshot, and a final snapshot of "no findings" is also what a file no
 // check completed on leaves behind (`--no-lsp` TypeScript, a generated file),
