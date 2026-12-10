@@ -77,6 +77,9 @@ const h = vi.hoisted(() => ({
 	failNextIdentityQuery: false,
 	/** The next process-group member listing times out (one shot, #5985). */
 	failNextGroupListing: false,
+	/** A group SIGKILL to this negative pid is refused once with EPERM, as for
+	 *  a member another user owns (#5985). */
+	refuseGroupKill: 0,
 	/** Runs once, after the first owner-tag read returns. */
 	afterFirstTagRead: undefined as undefined | (() => Promise<void>),
 	latency: [] as Array<{ phase?: string; metadata?: Record<string, unknown> }>,
@@ -182,6 +185,10 @@ function recordSignals(): void {
 	process.kill = ((pid: number, signal?: string | number) => {
 		if (signal !== 0 && signal !== "0")
 			signals.push(`${String(signal ?? "SIGTERM")}->${pid}`);
+		if (pid !== 0 && pid === h.refuseGroupKill && signal === "SIGKILL") {
+			h.refuseGroupKill = 0;
+			throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+		}
 		return inner(pid, signal as never);
 	}) as typeof process.kill;
 }
@@ -1249,6 +1256,7 @@ describe.skipIf(process.platform !== "linux")(
 	() => {
 		afterEach(() => {
 			h.failNextGroupListing = false;
+			h.refuseGroupKill = 0;
 			// The cases that must not signal leave their member running, and its
 			// leader is gone, so `children` cannot reach it.
 			for (const pid of groupMembers.splice(0))
@@ -1337,6 +1345,29 @@ describe.skipIf(process.platform !== "linux")(
 			expect(signals).toContain(`SIGKILL->-${leader}`);
 			// The sweep confirmed the group gone (`kill(-pgid, 0)` is ESRCH):
 			// no member runs, at most a zombie waits for its reaper.
+			expect(isRunning(member)).toBe(false);
+			expect(registryEntries()).toEqual([]);
+		});
+
+		// Recurrence: the sweep pruned a dead entry whose kill it could not
+		// confirm, so the one record of a still-running group was gone.
+		it("keeps the dead entry when the group kill is not confirmed, and reaps on the next sweep", async () => {
+			const host = deadPid();
+			const { leader, member } = await spawnLeaderlessGroup(
+				tag(host, OTHER_START),
+			);
+			writeRegistry([
+				entry(host, [{ pid: leader, processStart: OTHER_START }], {
+					processStart: OTHER_START,
+				}),
+			]);
+
+			h.refuseGroupKill = -leader;
+			await sweepOrphans();
+			expect(isRunning(member)).toBe(true);
+			expect(registryEntries().map((e) => e.pid)).toEqual([host]);
+
+			await sweepOrphans();
 			expect(isRunning(member)).toBe(false);
 			expect(registryEntries()).toEqual([]);
 		});
