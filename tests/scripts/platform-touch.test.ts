@@ -7,7 +7,7 @@
 // "reaches ..." and "cannot be resolved" cells and the real-tree census.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	classifyPlatformTouch,
 	SAFE_SPECIFIERS,
@@ -24,6 +24,27 @@ import {
 } from "../clients/test-utils.js";
 import { stripSource } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+
+// The one host call the population walk makes that a real run cannot schedule:
+// `readdirSync` of a directory that vanished between its parent's listing and
+// its own. `vanish.dir` names that directory for one cell; every other call
+// passes through to the real module.
+const vanish = vi.hoisted(() => ({ dir: undefined as string | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		readdirSync: (dir: string, options: { withFileTypes: true }) => {
+			if (dir === vanish.dir) {
+				throw Object.assign(
+					new Error(`ENOENT: no such file or directory, scandir '${dir}'`),
+					{ code: "ENOENT" },
+				);
+			}
+			return actual.readdirSync(dir, options);
+		},
+	};
+});
 
 useTrackedTempDirs("pi-lens-platform-touch-");
 
@@ -313,6 +334,26 @@ describe("the weekly population on a planted tree", () => {
 		expect(code).toBe(1);
 		expect(errors.join("\n")).toContain("only 1 test files found");
 		expect(existsSync(skipFile)).toBe(false);
+	});
+
+	// Recurrence prevented: verify round 2 of #6031 (B7). The walk's vanished-
+	// directory callback throws, so a directory that disappears mid-walk fails the
+	// run. A no-op callback shrinks the population with no record, and the exact
+	// population check cannot see it because runFiles comes from the same walk.
+	it("fails the walk when a tests directory vanishes mid-walk instead of shrinking the population", () => {
+		const dir = plant({
+			"tests/a.test.ts": TEST(""),
+			"tests/vanish/b.test.ts": TEST(""),
+		});
+		const vanished = join(dir, "tests", "vanish");
+		vanish.dir = vanished;
+		try {
+			expect(() => listWeeklyTestFiles(dir)).toThrow(
+				`a tests directory vanished during the population walk: ${vanished}`,
+			);
+		} finally {
+			vanish.dir = undefined;
+		}
 	});
 });
 

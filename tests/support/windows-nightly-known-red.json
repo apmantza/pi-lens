@@ -724,10 +724,6 @@
 			"shape": "undiagnosed-other"
 		},
 		{
-			"file": "tests/clients/dependency-checker-scan-project-cycles.test.ts",
-			"shape": "undiagnosed-other"
-		},
-		{
 			"file": "tests/clients/dependency-checker-single-file-cycle-base.test.ts",
 			"shape": "undiagnosed-other"
 		},
