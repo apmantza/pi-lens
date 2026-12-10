@@ -4862,9 +4862,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		primaryAfterAux: (touch: number) => boolean = () => false,
 		{
 			primaryDiagnostics = () => [],
+			primaryUnversioned = false,
 			beforeTouch = () => {},
 		}: {
 			primaryDiagnostics?: (touch: number) => unknown[] | undefined;
+			primaryUnversioned?: boolean;
 			beforeTouch?: (
 				touch: number,
 				wire: { report: () => void; owedSends: () => number | undefined },
@@ -4922,7 +4924,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 					);
 					const diagnostics = primaryDiagnostics(touch);
 					const answer = () => {
-						if (diagnostics) primaryWire.publish(file, diagnostics);
+						if (diagnostics)
+							primaryWire.publish(file, diagnostics, {
+								unversioned: primaryUnversioned,
+							});
 					};
 					if (primaryAfterAux(touch))
 						auxWire.emitter.once("diagnostics", answer);
@@ -5027,7 +5032,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	});
 
 	it("with a backlog, a publication bound to touch 2's version still answers it", async () => {
-		const { last, auxMessages, lastAuxOutcome } = await touches(
+		const { service, file, last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
 			(touch, publish) => {
@@ -5037,6 +5042,16 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(auxMessages).toEqual(["eval is dangerous"]);
 		expect(last?.unconfirmedServerIds).toBeUndefined();
 		expect(lastAuxOutcome).toBe("answered");
+		// Its version names its send, so the turn-end drain reads it too: the
+		// owed send of other bytes leaves it attributed.
+		const cached = await service.readCachedDiagnosticsForServers(
+			file,
+			new Set(["opengrep-aux"]),
+		);
+		expect(cached.get("opengrep-aux")?.diags.map((d) => d.message)).toEqual([
+			"eval is dangerous",
+		]);
+		expect(cached.get("opengrep-aux")?.publishedAt).toBeDefined();
 	});
 
 	// The demoted row skips the wait and reads the stamp alone: five cut
@@ -5187,7 +5202,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 	});
 
-	it("a send owed for less than the re-arm TTL still binds", async () => {
+	it("a send owed for less than the re-arm TTL is still owed", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		onTestFinished(() => {
 			vi.useRealTimers();
@@ -5210,7 +5225,8 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	});
 
 	// #6060 review F2: the backlog is an auxiliary's. A primary that owes a
-	// send keeps its findings.
+	// send keeps its findings, version-less ones too: its client marks them
+	// unattributed, and only auxiliaries read that mark.
 	it("a primary behind one unanswered send keeps its findings", async () => {
 		const { primaryMessages } = await touches(
 			"with-auxiliary",
@@ -5220,6 +5236,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			{
 				primaryDiagnostics: (touch) =>
 					touch === 1 ? undefined : [{ ...AUX_FINDING, message: "primary" }],
+				primaryUnversioned: true,
 			},
 		);
 		expect(primaryMessages).toEqual(["primary"]);
