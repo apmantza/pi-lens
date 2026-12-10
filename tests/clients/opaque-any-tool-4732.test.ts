@@ -1066,17 +1066,22 @@ describe("which calls pay for git status (#4732)", () => {
 			const rejected = getDegradationSummary()
 				.filter((group) => group.kind === "config-ignored")
 				.flatMap((group) => group.latestReasons)
-				.map((entry) => entry.subject);
-			// Each rejected member's stored subject is `<file>\0<pointer>`, capped to
-			// the ledger's field bound. Compare the capped form of each exact pointer.
-			// A TMPDIR longer than about 130 bytes cuts the pointer off the end, and
-			// then both calls match the file's own row: the ledger keeps no member
-			// identity there, which the PR body records as a residual (#6040).
-			expect(rejected).toContain(
-				truncateForLedger(`${file}\0/opaqueScan/nonWriterTools/0`),
-			);
-			expect(rejected).toContain(
-				truncateForLedger(`${file}\0/opaqueScan/nonWriterTool`),
+				.map(({ subject, reason }) => ({ subject, reason }));
+			// Each dropped member is pinned by its own reason, so one dropped warning
+			// fails at every TMPDIR length. Its stored subject is `<file>\0<pointer>`,
+			// capped to the ledger's field bound. Past about 130 bytes the cap cuts
+			// off the pointer index (`/0` or `/1`); that residual is in the PR body.
+			expect(rejected).toEqual(
+				expect.arrayContaining([
+					{
+						subject: truncateForLedger(`${file}\0/opaqueScan/nonWriterTools/0`),
+						reason: "expected string, got number; ignored",
+					},
+					{
+						subject: truncateForLedger(`${file}\0/opaqueScan/nonWriterTool`),
+						reason: "unknown config field; ignored",
+					},
+				]),
 			);
 		});
 	});
