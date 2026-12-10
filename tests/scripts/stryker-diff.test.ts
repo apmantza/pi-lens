@@ -2326,6 +2326,11 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					120_000,
 				);
 				expect(result.status).toBe(1);
+				// Both failure sites, the measuring dry run and the real run, print
+				// the run's own words before the reason line (#6062 review F4).
+				expect(`${result.stdout}${result.stderr}`).toMatch(
+					/the dry run's own output, from its first failure:\n.*ERROR DryRunExecutor One or more tests failed/,
+				);
 				const meta = JSON.parse(
 					readFileSync(
 						join(fixture.root, "reports", "mutation", "mutation.json"),

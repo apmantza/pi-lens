@@ -769,6 +769,15 @@ function measureDryRun() {
 	console.log(output);
 	return { result, output };
 }
+
+// The excerpt goes before the reason line: prove-diff keeps the tail of this
+// console, and the job log carries nothing else of Stryker's words (#6062).
+function printFailureExcerpt(output) {
+	console.error(
+		"mutation diff: the dry run's own output, from its first failure:\n" +
+			failureExcerpt(output),
+	);
+}
 let { result: measureResult, output: measureOutput } = measureDryRun();
 
 // #6062: a dry run that failed on tests the diff does not reach says nothing
@@ -859,10 +868,7 @@ if (measureResult.error || measureResult.status !== 0) {
 		output: measureOutput,
 		dryRunTimeoutMinutes: base.dryRunTimeoutMinutes,
 	});
-	// The excerpt first, the reason last: prove-diff keeps the tail of this console.
-	console.error(
-		`mutation diff: the dry run's own output, from its first failure:\n${failureExcerpt(measureOutput)}`,
-	);
+	printFailureExcerpt(measureOutput);
 	console.error(reason);
 	writeReport(
 		null,
@@ -1210,6 +1216,7 @@ for (;;) {
 				}),
 			);
 		} else {
+			printFailureExcerpt(strykerLog);
 			console.error(
 				describeStrykerFailure(result, budgetMinutes, failureDetails),
 			);
