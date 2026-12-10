@@ -2242,7 +2242,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"hash moved when the stale-warning block was hoisted above it.)",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#startIpcServer:3c5e37d1~30036a6f": {
+	"mcp/server.ts#startIpcServer:3c5e37d1~71118152": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:

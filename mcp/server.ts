@@ -500,11 +500,15 @@ function startIpcServer(): void {
 							// #5700: the hook route spawns the same resident server, so it
 							// restarts the same idle window as a tool call, at start and end.
 							armMcpLspIdleReset();
-							const result = await analyzeFile(req.file, req.cwd, {
-								registerTurnState: true,
-								updateGraph: true,
-							}).finally(armMcpLspIdleReset);
-							socket.end(`${JSON.stringify({ result })}\n`);
+							try {
+								const result = await analyzeFile(req.file, req.cwd, {
+									registerTurnState: true,
+									updateGraph: true,
+								});
+								socket.end(`${JSON.stringify({ result })}\n`);
+							} finally {
+								armMcpLspIdleReset();
+							}
 						} catch (err) {
 							socket.end(`${JSON.stringify({ error: String(err) })}\n`);
 						}

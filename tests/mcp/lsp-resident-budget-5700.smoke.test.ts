@@ -170,10 +170,7 @@ describe("LSP resident budget through the MCP host (#5700)", () => {
 
 /** The MCP child over a resident-rust workspace, on the shortened (subagent)
  *  idle window. */
-function residentChild(
-	workspace: ReturnType<typeof residentRustWorkspace>,
-	extraEnv: Record<string, string> = {},
-) {
+function residentChild(workspace: ReturnType<typeof residentRustWorkspace>) {
 	return new McpHarness({
 		cwd: workspace.env.tmpDir,
 		env: {
@@ -181,7 +178,9 @@ function residentChild(
 			PI_SUBAGENT_CHILD: "1",
 			PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS: "1000",
 			PI_LENS_LSP_BUDGET_IDLE_TIMEOUT_MS: "1000",
-			...extraEnv,
+			// The warm route's staleness gate answers an error when the build trails
+			// its source, which would mask the route the analyze case drives.
+			PI_LENS_WARM_STALENESS_CHECK: "0",
 		},
 	});
 }
@@ -305,11 +304,7 @@ describe.skipIf(process.platform === "win32" || ambientSocketNameIsShared())(
 			const { env, file, wire } = workspace;
 			const notes = path.join(env.tmpDir, "notes.txt");
 			fs.writeFileSync(notes, "no language server reads this\n");
-			const child = residentChild(workspace, {
-				// The staleness gate answers an error when the build trails its source,
-				// which would mask the route.
-				PI_LENS_WARM_STALENESS_CHECK: "0",
-			});
+			const child = residentChild(workspace);
 			try {
 				await child.waitForStderr("warm side-channel listening at", 20_000);
 				await child.request(5721, "tools/call", diagnoseParams(notes, 3000));
