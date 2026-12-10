@@ -20,7 +20,7 @@ const COVERAGE_MAP_PATH = "formal/coverage-map.json";
 const UNMODELLED = "unmodelled";
 
 /** A coverage file whose change proves the family's model moved with the code. */
-const MODEL_FILE = /\.(?:tla|cfg)$/;
+export const MODEL_FILE = /\.(?:tla|cfg)$/;
 
 /** The maintainer's retained per-PR families (#3878, 2026-12-10). */
 export const GATED_FAMILIES = new Set([

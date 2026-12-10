@@ -4,10 +4,11 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import {
 	GATED_FAMILIES,
+	MODEL_FILE,
 	loadCoverageMap,
 	matchGlob,
 } from "./lib/tla-coverage.mjs";
-import { ghPrFiles } from "./ci-changed-files.mjs";
+import { ghPrFiles, PR_FILES_API_CAP } from "./ci-changed-files.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 export function driftForFiles(map, files) {
@@ -25,7 +26,7 @@ export function driftForFiles(map, files) {
 				!matched.length ||
 				files.some(
 					(file) =>
-						file.startsWith(`formal/${family}/`) && /\.(tla|cfg)$/.test(file),
+						file.startsWith(`formal/${family}/`) && MODEL_FILE.test(file),
 				)
 			)
 				continue;
@@ -92,7 +93,7 @@ export function run(env = process.env) {
 			),
 		filesForPr: (number) => {
 			const files = ghPrFiles(repo, String(number));
-			if (files.length >= 3000)
+			if (files.length >= PR_FILES_API_CAP)
 				throw new Error(`PR #${number} reaches the file API cap`);
 			return files;
 		},

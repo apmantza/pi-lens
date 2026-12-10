@@ -3,6 +3,7 @@ export declare function matchGlob(glob: string, filePath: string): boolean;
 export declare function loadCoverageMap(rootDir?: string): TlaCoverageMap;
 export declare function parseChangedFiles(diff?: string): string[];
 export declare function parsePostImageFiles(diff?: string): string[];
+export declare const MODEL_FILE: RegExp;
 export declare const GATED_FAMILIES: ReadonlySet<string>;
 export declare function validateCoverageMap(
 	map: TlaCoverageMap,
