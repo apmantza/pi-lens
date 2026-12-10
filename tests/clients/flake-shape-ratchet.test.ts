@@ -723,6 +723,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"unhandledRejection is delivered on a real macrotask; one real setImmediate drain, assertion on the captured list",
 	},
+	// #6014 r2 (review r1 F1, F7): the probe's own settle sleeps and its poll for
+	// the pull outcome run on the real clock against a fixture server whose
+	// loading window is wall-clock.
+	"raw-timer-wait:clients/lsp/server-status-readiness-5487.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the clean-signal probe's settle sleeps and its poll for a pull that lands after the touch run on the real clock against a fixture server whose loading window is wall-clock; the assertion is on the mode the probe wrote, never on elapsed time, and a fake clock cannot advance a child process's loading phase",
+	},
 	// 2026-09-08 (#2765 round 3): the hook remainder is the subject; fake timers
 	// drive the delayed pre-snapshot work and the bounded lookup.
 	"raw-timer-wait:clients/lsp/service-inconclusive-per-server.test.ts": {

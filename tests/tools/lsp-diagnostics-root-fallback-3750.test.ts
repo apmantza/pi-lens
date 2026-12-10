@@ -21,7 +21,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	resetProjectTrust,
@@ -510,5 +518,284 @@ describe("#3750 an empty result under a server-root fallback", () => {
 			"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
 		);
 		expect(text).not.toContain("silent-on-clean");
+	});
+	// Recurrence guarded (#6051): fsautocomplete absent at every candidate path
+	// read as "no project root found (looked for *.fsproj / *.sln)", so the
+	// reader went looking for a project file when the missing thing was the
+	// binary. The launcher's typed `tool-not-found` never reached the report.
+	describe("#6051 a server whose every launch path came back tool-not-found", () => {
+		// Recurrence guarded (#6051 F1): with installs enabled, a host that has a
+		// .NET SDK runs a real `dotnet tool install fsautocomplete`, launches the
+		// real server and reds the "binary absent" cases (CI, run 48585478895).
+		// These cases state an absent binary, so no installer may run.
+		let savedInstallKillSwitch: string | undefined;
+		beforeAll(() => {
+			savedInstallKillSwitch = process.env.PI_LENS_DISABLE_LSP_INSTALL;
+			process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
+		});
+		afterAll(() => {
+			if (savedInstallKillSwitch === undefined)
+				delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
+			else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedInstallKillSwitch;
+		});
+
+		async function triedPaths(): Promise<string[]> {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			return launch.dotnetToolCandidates("fsautocomplete");
+		}
+
+		it("names the missing binary and the paths tried, not a missing project root (single file)", async () => {
+			answerWith("empty");
+			const dir = workspace();
+			const file = source(dir, "Program.fs");
+
+			const { text, details } = await runTool(dir, { path: file });
+
+			expect(text).toMatch(
+				/Primary LSP \(fsharp\): not available — no primary language server answered for this file/,
+			);
+			expect(text).toContain("FSAutocomplete was not found at any launch path");
+			for (const tried of await triedPaths()) expect(text).toContain(tried);
+			expect(text).not.toContain("no project root found");
+			expect(text).not.toContain("*.fsproj");
+			expect(text).not.toContain("started at the file's directory");
+			expect(details.unconfirmed).toBe(true);
+		}, 30_000);
+
+		it("names the binary where a project root exists too (no root sentence is involved)", async () => {
+			answerWith("empty");
+			const dir = workspace({ "App.fsproj": "<Project />\n" });
+			const file = source(dir, "Program.fs");
+
+			const { text } = await runTool(dir, { path: file });
+
+			expect(text).toContain("FSAutocomplete was not found at any launch path");
+			expect(text).not.toContain("no project root found");
+		}, 30_000);
+
+		it("names the binary in a batch tally, for a project-less file and one under a project root", async () => {
+			answerWith("empty");
+			const one = source(workspace(), "One.fs");
+			const two = source(
+				workspace({ "App.fsproj": "<Project />\n" }),
+				"Two.fs",
+			);
+
+			const { text } = await runTool(root, { paths: [one, two] });
+
+			expect(text).toContain("0 files confirmed clean, 2 unconfirmed");
+			expect(text).toContain(
+				"2 with no primary language server answer (it could not be started, or was still starting): FSAutocomplete was not found at any launch path",
+			);
+			expect(text).not.toContain("no project root found");
+		}, 30_000);
+
+		// Recurrence guarded (#6051): the all-candidates rule. One candidate that
+		// failed for another reason (here a directory, EACCES) means the binary is
+		// not shown absent, so no not-found record may be made.
+		it("collects the candidates only when every one came back tool-not-found", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const dir = workspace();
+			const missing = path.join(dir, "no-such-server");
+			const second = path.join(dir, "no-such-server-2");
+			const unlaunchable = path.join(dir, "a-directory");
+			fs.mkdirSync(unlaunchable);
+			const spec = (candidates: string[], toolNotFound: string[]) => ({
+				candidates,
+				args: [],
+				cwd: dir,
+				toolNotFound,
+			});
+
+			const allMissing: string[] = [];
+			await expect(
+				launch.resolveAndLaunch(spec([missing, second], allMissing), false),
+			).resolves.toBeUndefined();
+			expect(allMissing).toEqual([missing, second]);
+
+			const mixed: string[] = [];
+			await launch
+				.resolveAndLaunch(spec([missing, unlaunchable], mixed), false)
+				.catch(() => undefined);
+			expect(mixed).toEqual([]);
+		}, 30_000);
+
+		it("records an interactive server's command too (lean, the other project-requiring family)", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { LeanServer } = await import("../../clients/lsp/server.js");
+			launch.resetDirectLspCommandAvailability();
+			const dir = workspace();
+			const savedPath = process.env.PATH;
+			// Only the shim directory: `lake` is absent whatever the host installs.
+			process.env.PATH = shimDir;
+			try {
+				expect(await LeanServer.spawn(dir)).toBeUndefined();
+				expect(launch.getLspLaunchNotFound("lean")).toEqual({
+					serverName: "Lean 4 Language Server",
+					tried: ["lake"],
+				});
+			} finally {
+				process.env.PATH = savedPath;
+				launch.resetDirectLspCommandAvailability();
+			}
+		}, 30_000);
+
+		// Recurrence guarded (#6051): the fix must not retire the root sentence for
+		// a server that DID run at a directory it cannot analyse; this one is
+		// hosted (a client answered empty), so the binary was found.
+		it("keeps the root sentence for a fsautocomplete that ran at a project-less directory", async () => {
+			writeShim("fsautocomplete");
+			try {
+				answerWith("empty");
+				const dir = workspace();
+				const file = source(dir, "Hosted.fs");
+
+				const { text } = await runTool(dir, { path: file });
+
+				expect(text).toContain(
+					"FSAutocomplete: no project root found for this file (looked for *.fsproj / *.sln); the server was started at the file's directory and may not have analysed it",
+				);
+				expect(text).not.toContain("was not found at any launch path");
+			} finally {
+				fs.rmSync(path.join(shimDir, "fsautocomplete"), { force: true });
+			}
+		}, 30_000);
+
+		it("clears the record when a later launch succeeds, and at the session re-arm", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { FSharpServer } = await import("../../clients/lsp/server.js");
+			const dir = workspace();
+
+			expect(await FSharpServer.spawn(dir)).toBeUndefined();
+			expect(launch.getLspLaunchNotFound("fsharp")?.tried).toEqual(
+				await triedPaths(),
+			);
+
+			launch.resetDirectLspCommandAvailability();
+			expect(launch.getLspLaunchNotFound("fsharp")).toBeUndefined();
+
+			expect(await FSharpServer.spawn(dir)).toBeUndefined();
+			writeShim("fsautocomplete");
+			try {
+				const launched = await FSharpServer.spawn(dir);
+				expect(launched?.process).toBeDefined();
+				launched?.process.process.kill();
+				expect(launch.getLspLaunchNotFound("fsharp")).toBeUndefined();
+			} finally {
+				fs.rmSync(path.join(shimDir, "fsautocomplete"), { force: true });
+			}
+		}, 30_000);
+
+		// Recurrence guarded (#6051 F2/F10): a launch in flight when the service
+		// re-arms (`resetLSPService` bumps the generation and clears the record)
+		// published its paths afterwards, so the stale record stood until the
+		// server's next spawn attempt. The fsharp launch is held inside the real
+		// `dotnet tool install` stage by a `dotnet` shim, the host boundary.
+		it("does not publish a record from a launch that was in flight at the session re-arm", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { FSharpServer } = await import("../../clients/lsp/server.js");
+			const dir = workspace();
+			const started = path.join(dir, "dotnet-started");
+			const release = path.join(dir, "dotnet-release");
+			const gate = path.join(shimDir, "dotnet");
+			fs.mkdirSync(shimDir, { recursive: true });
+			fs.writeFileSync(
+				gate,
+				[
+					"#!/usr/bin/env node",
+					'const fs = process.getBuiltinModule("node:fs");',
+					"fs.writeFileSync(" + JSON.stringify(started) + ', "1");',
+					"const wait = new Int32Array(new SharedArrayBuffer(4));",
+					"while (!fs.existsSync(" +
+						JSON.stringify(release) +
+						")) Atomics.wait(wait, 0, 0, 20);",
+					"process.exit(1);",
+					"",
+				].join("\n"),
+			);
+			fs.chmodSync(gate, 0o755);
+			if (process.platform === "win32")
+				fs.writeFileSync(gate + ".cmd", '@node "%~dp0dotnet" %*\r\n');
+			delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
+			try {
+				// Event-driven, no polling: the watcher is armed before the spawn.
+				const installRunning = new Promise<void>((resolve) => {
+					const watcher = fs.watch(dir, (_event, name) => {
+						if (name !== "dotnet-started") return;
+						watcher.close();
+						resolve();
+					});
+				});
+				const inFlight = FSharpServer.spawn(dir);
+				await installRunning;
+				// The service retires while the install stage is running.
+				launch.resetLspLaunchAvailabilityGeneration();
+				launch.resetDirectLspCommandAvailability();
+				fs.writeFileSync(release, "1");
+
+				expect(await inFlight).toBeUndefined();
+				expect(launch.getLspLaunchNotFound("fsharp")).toBeUndefined();
+			} finally {
+				fs.writeFileSync(release, "1");
+				process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
+				fs.rmSync(gate, { force: true });
+				fs.rmSync(gate + ".cmd", { force: true });
+				launch.resetDirectLspCommandAvailability();
+			}
+		}, 60_000);
+
+		// Recurrence guarded (#6051 F2/F10): the same stale publication from the
+		// interactive spawn, whose record is made after the launch settles.
+		it("does not publish an interactive server's record after the session re-arm", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { LeanServer } = await import("../../clients/lsp/server.js");
+			launch.resetDirectLspCommandAvailability();
+			const dir = workspace();
+			const savedPath = process.env.PATH;
+			process.env.PATH = shimDir;
+			try {
+				// The launch is started, not yet settled, when the service re-arms.
+				const inFlight = LeanServer.spawn(dir);
+				launch.resetLspLaunchAvailabilityGeneration();
+				launch.resetDirectLspCommandAvailability();
+
+				expect(await inFlight).toBeUndefined();
+				expect(launch.getLspLaunchNotFound("lean")).toBeUndefined();
+			} finally {
+				process.env.PATH = savedPath;
+				launch.resetDirectLspCommandAvailability();
+			}
+		}, 30_000);
+
+		// Recurrence guarded (#6051 F4): an interactive launch that succeeds after
+		// an earlier not-found attempt must clear that attempt's record; only the
+		// attempt-start clear does it (the success return does not). The negative
+		// cache skips a retry for ten minutes, so the clock moves past it.
+		it("clears an interactive server's record when a later attempt launches", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { LeanServer } = await import("../../clients/lsp/server.js");
+			launch.resetDirectLspCommandAvailability();
+			const dir = workspace();
+			const savedPath = process.env.PATH;
+			process.env.PATH = shimDir;
+			try {
+				expect(await LeanServer.spawn(dir)).toBeUndefined();
+				expect(launch.getLspLaunchNotFound("lean")?.tried).toEqual(["lake"]);
+
+				writeShim("lake");
+				vi.useFakeTimers({ toFake: ["Date"] });
+				vi.setSystemTime(Date.now() + 60 * 60_000);
+				const launched = await LeanServer.spawn(dir);
+				launched?.process.process.kill();
+
+				expect(launched?.process).toBeDefined();
+				expect(launch.getLspLaunchNotFound("lean")).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+				fs.rmSync(path.join(shimDir, "lake"), { force: true });
+				process.env.PATH = savedPath;
+				launch.resetDirectLspCommandAvailability();
+			}
+		}, 30_000);
 	});
 });

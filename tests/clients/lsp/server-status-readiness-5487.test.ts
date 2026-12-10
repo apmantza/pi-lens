@@ -1,5 +1,6 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
 // flake-shape: elapsed-time-assertion — two cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
+// flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
  * loading.
@@ -38,7 +39,9 @@ import {
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
+import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -523,5 +526,87 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// The budget is 60 s; the shutdown, not the budget, ends the touch.
 		await waitFor(() => settled, Boolean, { timeoutMs: 10_000 });
 		expect((await pending)?.confirmation).not.toBe("confirmed");
+	}, 40_000);
+
+	/**
+	 * The clean-signal probe's per-fixture step (`createProbeFixture`) over the
+	 * real service and the fixture server, its touch budget capped at 400 ms so
+	 * a pull still in flight outlives the touch, as rust-analyzer's does.
+	 */
+	async function probeRow(filePath: string) {
+		fs.writeFileSync(filePath, DIRTY);
+		const lsp = makeLspServiceDouble({
+			supportsLSP: (file: string) => service.supportsLSP(file),
+			touchFile: (
+				file: string,
+				content: string,
+				options: Parameters<typeof service.touchFile>[2],
+			) =>
+				service.touchFile(file, content, {
+					...options,
+					maxDiagnosticsWaitMs: 400,
+				}),
+			getWorkspaceDiagnosticsSupport: (file: string) =>
+				service.getWorkspaceDiagnosticsSupport(file),
+		});
+		const probeFixture = createProbeFixture({
+			lsp: lsp as never,
+			repoRoot: process.cwd(),
+			install: false,
+			initLSPConfig: undefined,
+			getServersForFileWithConfig: () => [{ id: "fake-rust" }],
+			bootstrapFixtureWorkspace: async () => ({ absFile: filePath }),
+			drainPublishTrace: Object.assign(
+				(sink: Array<Record<string, unknown>>) => {
+					// The server publishes once, on the dirty touch, then is silent.
+					if (sink.length === 0)
+						sink.push({ server: "fake-rust", diags: 1, versioned: false });
+				},
+				{ reset: () => undefined },
+			),
+			pubLogSize: () => 0,
+			sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+		});
+		const row = {
+			lang: "fake-rust",
+			behavior: "unknown",
+			tier: 0,
+			tierLabel: "",
+			mode: "?",
+			detail: "",
+			firstPublish: "unknown",
+			cleanFixture: false,
+		};
+		await probeFixture({ lang: "fake-rust", file: "main.fkr" }, tmp, row);
+		return row;
+	}
+
+	// Recurrence: #6014 review r1 F1. rust-analyzer loads for seconds: its
+	// pulls answer empty (no answer) until it is quiescent, and the real answer
+	// lands after the touch returned inconclusive. The probe read the mode once,
+	// found no pull outcome, and classified the server as a push server (clean
+	// transition silent, tier 3, a false `silent-not-marked` drift).
+	it("the clean-signal probe waits for a pull that lands after the touch", async () => {
+		const filePath = register({
+			FAKE_LSP_LOADING_MS: "3500",
+			FAKE_LSP_LOADING_REFRESH_AT_END: "1",
+			FAKE_LSP_LOADING_PUSH_EMPTY: "1",
+		});
+
+		const row = await probeRow(filePath);
+
+		expect(row.mode).toBe("pull");
+		expect(row.behavior).toBe("n/a (pull)");
+	}, 40_000);
+
+	// Recurrence: #6014 review r1 F7. The first pull errors (-32603) and the
+	// second answers: the one read after the second touch says `pull`.
+	it("the clean-signal probe reads pull for a first pull that errors and a second that answers", async () => {
+		const filePath = register({ FAKE_LSP_ERROR_FIRST_PULL: "1" });
+
+		const row = await probeRow(filePath);
+
+		expect(row.mode).toBe("pull");
+		expect(row.behavior).toBe("n/a (pull)");
 	}, 40_000);
 });

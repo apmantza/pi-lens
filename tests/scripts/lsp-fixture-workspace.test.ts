@@ -690,3 +690,135 @@ describe("launchVariantMismatch (#5348)", () => {
 		);
 	});
 });
+
+describe("measuredDiagnosticMode (#6014)", () => {
+	// Recurrence it prevents: `mode` reads the advertised `diagnosticProvider`,
+	// so characterize-lsp wrote `pull` (Tier 1, `n/a (pull)`) for a server whose
+	// pulls only ever timed out. A `pull` claim needs a pull that answered.
+	let measuredDiagnosticMode: (
+		support: { mode: string; pullOutcome?: "answered" | "failed" } | null,
+	) => string | undefined;
+	beforeAll(async () => {
+		({ measuredDiagnosticMode } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "scripts", "lib", "lsp-fixture-workspace.mjs"),
+			).href
+		));
+	});
+
+	it("claims pull only after a pull answered", () => {
+		expect(
+			measuredDiagnosticMode({ mode: "pull", pullOutcome: "answered" }),
+		).toBe("pull");
+	});
+
+	it("reads a server whose pulls all failed as push-only", () => {
+		expect(
+			measuredDiagnosticMode({ mode: "pull", pullOutcome: "failed" }),
+		).toBe("push-only");
+	});
+
+	it("claims nothing for an advertised pull that was never sent", () => {
+		expect(measuredDiagnosticMode({ mode: "pull" })).toBe("unknown");
+	});
+
+	it("passes a push server and a missing client through", () => {
+		expect(measuredDiagnosticMode({ mode: "push-only" })).toBe("push-only");
+		expect(measuredDiagnosticMode(null)).toBeUndefined();
+	});
+});
+
+describe("readMeasuredDiagnosticMode (#6014 review r1 F1, F2, F7)", () => {
+	// Recurrence it prevents: characterize-lsp and probe-fixture read the
+	// capability once, at the touch. rust-analyzer's pull answers about 3 s
+	// later, so the read said `unknown` on every run: the curated rust row was
+	// never re-measured and the probe classified it as a push server. The read
+	// waits, bounded, for the outcome, then takes what it has.
+	type Support = { mode: string; pullOutcome?: "answered" | "failed" } | null;
+	let readMeasuredDiagnosticMode: (
+		readSupport: () => Promise<Support>,
+		opts?: {
+			waitMs?: number;
+			pollMs?: number;
+			sleep?: (ms: number) => Promise<unknown>;
+		},
+	) => Promise<{ mode: string | undefined; pullOutcome?: string }>;
+	beforeAll(async () => {
+		({ readMeasuredDiagnosticMode } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "scripts", "lib", "lsp-fixture-workspace.mjs"),
+			).href
+		));
+	});
+
+	/** A support reader that settles on read number `settleAt` (1-based). */
+	const reader = (
+		settleAt: number | undefined,
+		outcome: "answered" | "failed" = "answered",
+	) => {
+		let reads = 0;
+		return {
+			reads: () => reads,
+			read: async (): Promise<Support> => {
+				reads += 1;
+				return settleAt !== undefined && reads >= settleAt
+					? { mode: "pull", pullOutcome: outcome }
+					: { mode: "pull" };
+			},
+		};
+	};
+	const polls: number[] = [];
+	const sleep = async (ms: number) => {
+		polls.push(ms);
+	};
+	const opts = { waitMs: 1000, pollMs: 250, sleep };
+	beforeEach(() => {
+		polls.length = 0;
+	});
+
+	it("waits for a pull that answers after the first read", async () => {
+		const support = reader(4);
+
+		const read = await readMeasuredDiagnosticMode(support.read, opts);
+
+		expect(read).toEqual({ mode: "pull", pullOutcome: "answered" });
+		expect(support.reads()).toBe(4);
+		expect(polls).toEqual([250, 250, 250]);
+	});
+
+	it("reads push-only when the awaited pull fails", async () => {
+		const support = reader(3, "failed");
+
+		const read = await readMeasuredDiagnosticMode(support.read, opts);
+
+		expect(read).toEqual({ mode: "push-only", pullOutcome: "failed" });
+		expect(polls).toEqual([250, 250]);
+	});
+
+	it("reads unknown, after a bounded wait, when no pull ever settles", async () => {
+		const support = reader(undefined);
+
+		const read = await readMeasuredDiagnosticMode(support.read, opts);
+
+		expect(read.mode).toBe("unknown");
+		expect(polls).toEqual([250, 250, 250, 250]);
+		expect(support.reads()).toBe(5);
+	});
+
+	it("does not wait for a push server, a settled pull or a missing client", async () => {
+		const settled = await readMeasuredDiagnosticMode(
+			async () => ({ mode: "pull", pullOutcome: "answered" }),
+			opts,
+		);
+		const push = await readMeasuredDiagnosticMode(
+			async () => ({ mode: "push-only" }),
+			opts,
+		);
+		const none = await readMeasuredDiagnosticMode(async () => null, opts);
+
+		expect(settled.mode).toBe("pull");
+		expect(push.mode).toBe("push-only");
+		expect(none.mode).toBeUndefined();
+		expect(polls).toEqual([]);
+	});
+});

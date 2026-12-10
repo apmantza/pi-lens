@@ -1033,7 +1033,8 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "lsp-server:directCommandUnavailable",
 		module: "lsp/server-launch.ts",
-		state: "directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil",
+		state:
+			"directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil, lspLaunchNotFoundByServer",
 		policy: "session_start",
 		ownerKey:
 			"process-wide: shared LSP pool: a negative launch cooldown keyed by server command",
@@ -2694,7 +2695,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts.
-	"lsp/server-launch.ts": 2,
+	"lsp/server-launch.ts": 3,
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
