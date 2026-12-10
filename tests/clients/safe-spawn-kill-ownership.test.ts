@@ -392,6 +392,42 @@ describe("kill-by-pid ownership (#2042)", () => {
 				await settle();
 			});
 		});
+
+		// Recurrence (#5985 B4, verify V2): the held-children cell gained
+		// `releaseWhenGroupGone` without a version bump, so a graph adopting an
+		// older build's cell called a three-method ledger and threw a TypeError
+		// on the next row release.
+		it("discards an older build's held-children cell instead of calling its ledger", async () => {
+			const held = await import("../../clients/held-children.js");
+			const cells = (globalThis as Record<symbol, unknown>)[
+				Symbol.for("pi-lens.process-singletons.v1")
+			] as Map<string, { schema: string; version: number; value: unknown }>;
+			const current = cells.get("held-children.ledger");
+			const older = {
+				holds: vi.fn(() => true),
+				end: vi.fn(() => true),
+				settleOwnedRows: vi.fn(async () => undefined),
+			};
+			_seedProcessSingletonCellForTests("held-children.ledger", {
+				schema: "pi-lens.process-singletons",
+				version: 1,
+				value: { ledger: older, owned: undefined },
+			});
+			const released: string[] = [];
+			try {
+				held.releaseWhenGroupGone(2_147_483_000, () => released.push("row"));
+				expect({
+					released,
+					olderCalled:
+						older.holds.mock.calls.length +
+						older.end.mock.calls.length +
+						older.settleOwnedRows.mock.calls.length,
+				}).toEqual({ released: ["row"], olderCalled: 0 });
+			} finally {
+				if (current)
+					_seedProcessSingletonCellForTests("held-children.ledger", current);
+			}
+		});
 	});
 
 	it("refuses a malformed pid at every site", () => {

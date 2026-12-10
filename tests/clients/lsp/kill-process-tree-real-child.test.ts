@@ -25,6 +25,9 @@
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+// The CJS object scripts/lib/process-scan.mjs reads, so a spy on it sees the
+// group walk's directory reads (the namespace above cannot be spied).
+import nodeFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +40,11 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import {
+	endHeldChildren,
+	releaseWhenGroupGone,
+} from "../../../clients/held-children.js";
+import { getProcessSingleton } from "../../../clients/process-singletons.js";
 import { killProcessTree } from "../../../clients/lsp/client.js";
 import { launchLSP, type LSPProcess } from "../../../clients/lsp/launch.js";
 import {
@@ -44,6 +52,7 @@ import {
 	releaseOwnChildPid,
 	VERIFIED_OWN_PID_CAP,
 } from "../../../clients/safe-spawn.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { withEnv } from "../../support/with-env.js";
 
 const children: ChildProcess[] = [];
@@ -390,6 +399,74 @@ describe("killProcessTree, a group that outlives its leader (#5733)", () => {
 	});
 });
 
+describe.skipIf(process.platform !== "linux")(
+	"a launch aborted by a service reset ends its whole group (#5985 L1)",
+	() => {
+		afterEach(async () => {
+			const { _setServersForFileForTests } =
+				await import("../../../clients/lsp/config.js");
+			_setServersForFileForTests(undefined);
+		});
+
+		// Recurrence: `abortSpawn` sent one SIGTERM to the leader and nothing
+		// else, so a member of its group that ignores SIGTERM ran on for the rest
+		// of the session, and after a host SIGKILL for good (audit probe a3/a4).
+		it("a reset mid-spawn leaves no group member of the raw process alive", async () => {
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const { _setServersForFileForTests } =
+				await import("../../../clients/lsp/config.js");
+			let launched: Awaited<
+				ReturnType<typeof launchGroupOutlivingItsLeader>
+			> | null = null;
+			let releaseSpawn!: () => void;
+			const spawnGate = new Promise<void>((resolve) => {
+				releaseSpawn = resolve;
+			});
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-l1-5985-"));
+			_setServersForFileForTests(() => [
+				{
+					id: "rust",
+					name: "Rust",
+					extensions: [".rs"],
+					idleEviction: "unmeasured",
+					role: "language",
+					root: async () => root,
+					spawn: async () => {
+						launched = await launchGroupOutlivingItsLeader();
+						await spawnGate;
+						return { process: launched.handle };
+					},
+				},
+			]);
+			const service = new LSPService();
+			const request = service.getClientForFile(path.join(root, "main.rs"));
+			const started = await vi.waitFor(
+				() => {
+					if (!launched) throw new Error("spawn not entered");
+					return launched;
+				},
+				{ timeout: 10_000, interval: 20 },
+			);
+			const shutdown = service.shutdown();
+			releaseSpawn();
+			await shutdown;
+			expect(await request).toBeUndefined();
+
+			// The leader honours SIGTERM, its group member does not: only a
+			// group SIGKILL ends the member.
+			await vi.waitFor(
+				() => {
+					if (!isGone(started.descendant))
+						throw new Error("group member alive");
+				},
+				{ timeout: 5_000, interval: 50 },
+			);
+			expect(isOwnLiveChild(started.handle.pid, "after-abort")).toBe(false);
+			fs.rmSync(root, { recursive: true, force: true });
+		}, 30_000);
+	},
+);
+
 // `HELD_OWN_PID_SWEEP_AT` in clients/safe-spawn.ts, restated: the issue's own
 // number, so a changed ceiling reds these cases instead of following it.
 const HELD_CEILING = 256;
@@ -500,5 +577,159 @@ describe.skipIf(process.platform !== "linux")(
 				await reapAll(held);
 			}
 		}, 60_000);
+
+		// Recurrence (#5985 B3/B8, F7): an evicted live group read as gone, so
+		// its row went at once, and the exit verdict came back clean, so the
+		// host's entry went too, while the group the exit kill never reached
+		// still ran.
+		it("an evicted live group keeps its row and an unclean exit verdict until it ends", async () => {
+			const held = await fillHeldCeiling();
+			try {
+				held.push(await launchLspGroup("exec sleep 60"));
+				const evicted = held[0]!;
+				const released: string[] = [];
+
+				releaseWhenGroupGone(evicted.pid, () => released.push("live"));
+				const whileLive = endHeldChildren();
+
+				evicted.process.kill("SIGKILL");
+				await exited(evicted.process);
+				releaseWhenGroupGone(evicted.pid, () => released.push("gone"));
+
+				expect({
+					released,
+					whileLive,
+					afterEnd: endHeldChildren(),
+				}).toEqual({ released: ["gone"], whileLive: false, afterEnd: true });
+			} finally {
+				await reapAll(held);
+			}
+		}, 60_000);
+
+		// Recurrence (#5985 r2, PRRT_kwDORt8rec7CRuIq): each eviction walked
+		// /proc once per live group evicted before it, a cost quadratic in the
+		// groups past the ceiling (400 runners: 91 s of spawn loop), and no
+		// case pinned the prune that keeps the set to groups still running.
+		it("an eviction walks no /proc for earlier evicted groups and drops the ones that ended", async () => {
+			const held = await fillHeldCeiling();
+			try {
+				held.push(await launchLspGroup("exec sleep 60"));
+				const walks = vi.spyOn(nodeFs, "readdirSync");
+				held.push(await launchLspGroup("exec sleep 60"));
+				const procWalks = walks.mock.calls.filter(
+					([target]) => target === "/proc",
+				).length;
+				walks.mockRestore();
+				const whileLive = evictedGroups();
+
+				const first = held[0]!;
+				first.process.kill("SIGKILL");
+				await exited(first.process);
+				held.push(await launchLspGroup("exec sleep 60"));
+				const afterEnd = evictedGroups();
+
+				expect({
+					procWalks,
+					whileLive: whileLive.length,
+					firstEvicted: whileLive.includes(first.pid),
+					afterEnd: afterEnd.length,
+					firstDropped: !afterEnd.includes(first.pid),
+					liveKept: whileLive
+						.filter((pid) => pid !== first.pid)
+						.every((pid) => afterEnd.includes(pid)),
+				}).toEqual({
+					procWalks: 0,
+					whileLive: 2,
+					firstEvicted: true,
+					afterEnd: 2,
+					firstDropped: true,
+					liveKept: true,
+				});
+			} finally {
+				await reapAll(held);
+			}
+		}, 60_000);
 	},
 );
+
+/**
+ * #6038 r5 (PRRT_kwDORt8rec7CUpW9). A fast kill on Windows spawns `taskkill`
+ * and returns before it listens for that child's 'error'. When the spawn
+ * fails (no taskkill.exe, a damaged SystemRoot), the unlistened event kills
+ * the host (shape 53). abortSpawn and staleLaunch both call with `fast: true`.
+ * The platform is forced to win32 and SystemRoot unset, so the real spawn of
+ * C:\Windows\System32\taskkill.exe fails with ENOENT. The child is a real
+ * process, not a double.
+ *
+ * lane: ubuntu Unit tests (`describe.skipIf(process.platform !== "linux")`, as
+ * the cases above).
+ */
+describe.skipIf(process.platform !== "linux")(
+	"killProcessTree fast Windows kill with taskkill.exe absent (#6038 r5)",
+	() => {
+		it("attaches the taskkill error listener before the fast return and records the failed spawn once", async () => {
+			const child = spawnDetachedSleeper();
+			const pid = child.pid as number;
+			const restoreEnv = withEnv({
+				PI_LENS_TEST_MODE: "0",
+				SystemRoot: undefined,
+			});
+			const realPlatform = process.platform;
+			Object.defineProperty(process, "platform", {
+				value: "win32",
+				configurable: true,
+			});
+			try {
+				await killProcessTree(child, pid, { fast: true });
+				// The spawn error arrives after the call returns; wait on the record
+				// it writes to the real latency sink, not on a turn count.
+				await vi.waitFor(
+					async () => {
+						await flushLatencyLog();
+						expect(escalationRows(pid)).toHaveLength(1);
+					},
+					{ timeout: 5_000, interval: 20 },
+				);
+			} finally {
+				Object.defineProperty(process, "platform", {
+					value: realPlatform,
+					configurable: true,
+				});
+				restoreEnv();
+			}
+			const [row] = escalationRows(pid);
+			expect(row?.metadata).toMatchObject({
+				pid,
+				platform: "win32",
+				taskkillError: expect.stringContaining("ENOENT"),
+			});
+		}, 15_000);
+	},
+);
+
+type EscalationRow = {
+	phase?: string;
+	metadata?: { pid?: number; taskkillError?: string };
+};
+
+/** The lsp_kill_escalation rows the latency sink wrote for `pid`. */
+function escalationRows(pid: number): EscalationRow[] {
+	const { rows, skipped } = readNdjsonRows<EscalationRow>(getLatencyLogPath());
+	expect(skipped).toBe(0);
+	return rows.filter(
+		(row) => row.phase === "lsp_kill_escalation" && row.metadata?.pid === pid,
+	);
+}
+
+/** The live groups safe-spawn evicted at the ceiling (its lifetime cell). */
+function evictedGroups(): number[] {
+	const state = getProcessSingleton<{
+		pids: Set<number>;
+		installed: boolean;
+		evicted?: Set<number>;
+	}>("safe-spawn-lifetime", 1, () => ({
+		pids: new Set<number>(),
+		installed: false,
+	}));
+	return [...(state.evicted ?? [])];
+}
