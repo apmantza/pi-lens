@@ -335,38 +335,6 @@ describe.skipIf(process.platform !== "linux")(
 			}).toEqual({ status: 0, outlived: [] });
 		});
 
-		// Recurrence (#5985 F1, runner escalation): the timeout's SIGKILL a
-		// second after the SIGTERM trusted the group number once its leader
-		// was gone, so it reached a group no member of which is this host's.
-		it("the timeout's group SIGKILL spares a leaderless group carrying no tag of this host", async () => {
-			const ws = workspace();
-			resetDegradationLedger();
-			const result = await safeSpawnAsync(
-				"/bin/sh",
-				[
-					"-c",
-					`(trap '' TERM; exec env -u PI_LENS_OWNER sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"; exec sleep 60`,
-					"sh",
-					ws.run,
-				],
-				{ timeout: 300, resourceLabel: "owned-group-5985", cooldown: false },
-			);
-			const member = await readPid(ws, "member.pid");
-			members.push(member);
-
-			expect({
-				timedOut: result.status !== 0,
-				memberSurvives: await survives(member, 3_000),
-				refused: getDegradationSummary()
-					.filter((row) => row.kind === "kill-foreign-pid-refused")
-					.flatMap((row) => row.latestReasons.map((r) => r.subject)),
-			}).toEqual({
-				timedOut: true,
-				memberSurvives: true,
-				refused: ["safe-spawn-escalation"],
-			});
-		}, 60_000);
-
 		// Recurrence: a row kept for a group that outlived its leader is never
 		// released once the group ends, so a live host lists a dead server for
 		// the rest of its session.
@@ -438,50 +406,100 @@ describe.skipIf(process.platform !== "linux")(
 				memberSurvives: await survives(members[0], DEATH_WAIT_MS),
 			}).toEqual({ launched: undefined, memberSurvives: false });
 		}, 60_000);
-
-		// Recurrence (#5985 F4): the stale launch's ladder is loaded on use, and
-		// a failed load left the leader running with no record, as an
-		// unhandled rejection.
-		it("a stale launch whose ladder cannot load still ends its leader and records it", async () => {
-			vi.doMock("../../clients/lsp/client.js", () => {
-				throw new Error("client.js load failure");
-			});
-			vi.resetModules();
-			try {
-				const { resolveAndLaunch, resetLspLaunchAvailabilityGeneration } =
-					await import("../../clients/lsp/server-launch.js");
-				const ledger = await import("../../clients/degradation-ledger.js");
-				const ws = workspace();
-				let leader: ChildProcess | undefined;
-				launchHook.afterLaunch = async () => {
-					resetLspLaunchAvailabilityGeneration();
-				};
-				launchHook.onLaunched = (handle) => {
-					leader = handle.process;
-				};
-
-				await resolveAndLaunch(
-					{
-						candidates: ["/bin/sh"],
-						args: ["-c", "trap '' TERM; exec sleep 60"],
-						cwd: ws.project,
-					},
-					false,
-				);
-				const stale = leader as ChildProcess;
-				await exited(stale);
-
-				expect({
-					signal: stale.signalCode,
-					records: ledger
-						.getDegradationSummary()
-						.filter((row) => row.kind === "lsp-stale-launch-kill-failed")
-						.map((row) => row.count),
-				}).toEqual({ signal: "SIGKILL", records: [1] });
-			} finally {
-				vi.doUnmock("../../clients/lsp/client.js");
-				vi.resetModules();
-			}
-		}, 60_000);
 	},
 );
+
+// Plain declarations with an in-body skip, not `describe.skipIf`: the body
+// lint reads a record back only from a declaration it can prove runs, and
+// these cases read `kill-foreign-pid-refused` and
+// `lsp-stale-launch-kill-failed` back (#4597).
+describe("a group signal past a dead leader is refused or recorded (#5985)", () => {
+	afterEach(() => {
+		launchHook.afterLaunch = undefined;
+		launchHook.onLaunched = undefined;
+	});
+
+	// Recurrence (#5985 F1, runner escalation): the timeout's SIGKILL a
+	// second after the SIGTERM trusted the group number once its leader
+	// was gone, so it reached a group no member of which is this host's.
+	it("the timeout's group SIGKILL spares a leaderless group carrying no tag of this host", async (ctx) => {
+		// /proc and real process groups are the evidence; Linux only.
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		const ws = workspace();
+		resetDegradationLedger();
+		const result = await safeSpawnAsync(
+			"/bin/sh",
+			[
+				"-c",
+				`(trap '' TERM; exec env -u PI_LENS_OWNER sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"; exec sleep 60`,
+				"sh",
+				ws.run,
+			],
+			{ timeout: 300, resourceLabel: "owned-group-5985", cooldown: false },
+		);
+		const member = await readPid(ws, "member.pid");
+		members.push(member);
+
+		expect({
+			timedOut: result.status !== 0,
+			memberSurvives: await survives(member, 3_000),
+			refused: getDegradationSummary()
+				.filter((row) => row.kind.startsWith("kill-foreign"))
+				.flatMap((row) => row.latestReasons.map((r) => [row.kind, r.subject])),
+		}).toEqual({
+			timedOut: true,
+			memberSurvives: true,
+			refused: [["kill-foreign-pid-refused", "safe-spawn-escalation"]],
+		});
+	}, 60_000);
+
+	// Recurrence (#5985 F4): the stale launch's ladder is loaded on use, and
+	// a failed load left the leader running with no record, as an
+	// unhandled rejection.
+	it("a stale launch whose ladder cannot load still ends its leader and records it", async (ctx) => {
+		// /proc and real process groups are the evidence; Linux only.
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		vi.doMock("../../clients/lsp/client.js", () => {
+			throw new Error("client.js load failure");
+		});
+		vi.resetModules();
+		try {
+			const { resolveAndLaunch, resetLspLaunchAvailabilityGeneration } =
+				await import("../../clients/lsp/server-launch.js");
+			const ledger = await import("../../clients/degradation-ledger.js");
+			const ws = workspace();
+			let leader: ChildProcess | undefined;
+			launchHook.afterLaunch = async () => {
+				resetLspLaunchAvailabilityGeneration();
+			};
+			launchHook.onLaunched = (handle) => {
+				leader = handle.process;
+			};
+
+			await resolveAndLaunch(
+				{
+					candidates: ["/bin/sh"],
+					args: ["-c", "trap '' TERM; exec sleep 60"],
+					cwd: ws.project,
+				},
+				false,
+			);
+			const stale = leader as ChildProcess;
+			await exited(stale);
+
+			expect({
+				signal: stale.signalCode,
+				records: ledger
+					.getDegradationSummary()
+					.filter((row) => row.kind.startsWith("lsp-stale-launch"))
+					.map((row) => [row.kind, row.count]),
+			}).toEqual({
+				signal: "SIGKILL",
+				records: [["lsp-stale-launch-kill-failed", 1]],
+			});
+		} finally {
+			vi.doUnmock("../../clients/lsp/client.js");
+			vi.resetModules();
+		}
+	}, 60_000);
+});
