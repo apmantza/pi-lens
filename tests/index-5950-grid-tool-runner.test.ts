@@ -128,8 +128,8 @@ describe("#5950 grid row 1: tool runner blocker, fixed or gone", () => {
 	// session). Pinned as master answers it today, "allowed at once". D1 of
 	// #5999 replaces that with one refusal that names the re-check and then
 	// allows. The cell has ONE checkpoint, so S4 rewrites it to expect one
-	// refusal then clear (a change of expectation, not a flip to `it`; CI does
-	// not force it, so S4's list names it).
+	// refusal then clear (a change of expectation, not a flip to `it`). S4's PR
+	// reds on this cell until it is rewritten to the D1 outcome.
 	it(
 		"X2 fixed outside pi, same session: allowed at once today (D1 turns it into one refusal in S4)",
 		async () => {
