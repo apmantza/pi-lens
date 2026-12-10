@@ -802,11 +802,15 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// touchFile's `isSilentOnCleanServer` closure and now declares `none:`.
 	// #5911 folds the probe's separate rejection arm into its existing catch.
 	// R2 records rejected probe ends; its catch leaves the silent population.
+	// 37 (#6015 r2): the #707 sync racer is gone, and with it its catch that
+	// parked on a failure and the settle mark that took the phase's rejection.
+	// The confirm awaits the sync, then on a failure the push wait, whose
+	// rejection now reaches the touch as `await pushWait` did before #707.
 	"clients/lsp/index.ts": {
-		silent: 39,
-		identities: "7d144f22839de33d",
+		silent: 37,
+		identities: "16409e7f01f25397",
 		reason: SHARP_DID_SAVE,
-	}, // :280, :397, :426, :1251, :1914, :2172, :2470, :2504, :2740, :2916, :3035, :3826, :4037, :4094, :4532, :5127, :5526, :5589, :5600, :5657, :5767, :5771, :5794, :6087, :6150, :6516, :6540, :6860, :6940, :6959, :8606, :9193, :9429, :9497, :9618, :9712, :9772, :10003, :10132, :10517, :10572
+	}, // :286, :409, :438, :1293, :1960, :2218, :2516, :2550, :2786, :2962, :3081, :3872, :4083, :4140, :4583, :5174, :5580, :5643, :5654, :5744, :5948, :6857, :6881, :7250, :7328, :7347, :8997, :9584, :9820, :9890, :10011, :10105, :10165, :10396, :10525, :10910, :10965
 	"clients/lsp/jvm-runtime.ts": {
 		silent: 1,
 		identities: "53f0ed4e5a760b9e",

@@ -84,7 +84,10 @@ function makeService(diags: Array<Record<string, unknown>>) {
 	return {
 		announceCreatedFiles: vi.fn(),
 		sweepDocumentDrift: vi.fn(async () => undefined),
-		touchFile: vi.fn(async () => ({ diags })),
+		touchFile: vi.fn(async () => ({
+			diags,
+			confirmation: "confirmed" as const,
+		})),
 		getDiagnostics: vi.fn(async () => []),
 		getCapabilitySnapshots: vi.fn(async () => []),
 	};

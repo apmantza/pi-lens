@@ -71,6 +71,12 @@ export interface TsserverSyncCapableService {
 		command: string,
 		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
+	/**
+	 * #6015 r3: the codes the server leaves out of its publications
+	 * ({@link tsserverIgnoredDiagnosticCodes}). A sync reply is not filtered by
+	 * the server, so {@link attemptTsserverSyncDiagnostics} leaves them out.
+	 */
+	ignoredDiagnosticCodes?: ReadonlySet<number | string>;
 }
 
 /**
@@ -410,6 +416,30 @@ async function runTsserverSyncCommand(
 }
 
 /**
+ * #6015 r3 (CodeRabbit CMzPW): the codes typescript-language-server drops
+ * from its publications, read as it reads them: `diagnostics.ignoredCodes` of
+ * the settings its client sent in `workspace/didChangeConfiguration`, matched
+ * by exact `code` (5.3.0 `didChangeConfiguration` and
+ * `DiagnosticsManager.isDiagnosticIgnored`). The operator sets them through
+ * `lsp.serverOverrides.typescript.initializationOptions`, which the client
+ * sends as those settings. Its `typescript.tsserverRequest` passes tsserver's
+ * reply through unfiltered.
+ */
+export function tsserverIgnoredDiagnosticCodes(
+	settings: Readonly<Record<string, unknown>> | undefined,
+): ReadonlySet<number | string> {
+	const codes = (
+		settings?.diagnostics as { ignoredCodes?: unknown } | undefined
+	)?.ignoredCodes;
+	return new Set(
+		(Array.isArray(codes) ? codes : []).filter(
+			(code): code is number | string =>
+				typeof code === "number" || typeof code === "string",
+		),
+	);
+}
+
+/**
  * #611/#707: attempt classic typescript-language-server's
  * `typescript.tsserverRequest` escape hatch — a genuine synchronous
  * request/response tsserver command, not push/timing-dependent — to get a
@@ -459,7 +489,13 @@ export async function attemptTsserverSyncDiagnostics(
 		]);
 		if (semantic === undefined || syntactic === undefined) return undefined;
 
-		return [...syntactic, ...semantic].map(tsserverSyncDiagnosticToLsp);
+		const ignored = svc.ignoredDiagnosticCodes;
+		return [...syntactic, ...semantic]
+			.map(tsserverSyncDiagnosticToLsp)
+			.filter(
+				(diagnostic) =>
+					diagnostic.code === undefined || !ignored?.has(diagnostic.code),
+			);
 	} catch {
 		return undefined;
 	}

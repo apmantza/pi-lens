@@ -1,5 +1,5 @@
 {
-  "$comment": "Checked-in coverage map for #3802 rule 2, produced by the #3803 phase-1 audit (2026-09-30, master 1f41157ca), landed by #3802. Key = source glob relative to the repo root. Value = the formal/ families whose spec models behaviour in that file, or the string \"unmodelled\" for a lifecycle/timing/identity/concurrency file that no family models yet. A row is ANY-OF: a PR touching a mapped file must also touch a formal/<family>/*.tla or *.cfg file for ANY ONE of the row's families, or carry a `TLA+ unaffected: <family> — <reason>` line in the PR body for any one of them. A row listing 4 or more families (a hub file such as the LSP client) is too coarse for file-level matching, so an unmet hub row prints a note and never fails; a row written as {families, anchors} (index.ts) instead gates only on the families of a lifecycle hook handler a changed hunk lands in, and prints a note for a change outside every handler (#3878). `unmodelled` entries print an advisory and never gate; they keep the gap visible. Every formal/<dir> must be listed in `families` and named by at least one row; a TLA lane that adds a family adds its row in the same PR. `notes` explains the non-obvious rows and the hot files deliberately left out. Paths were checked to exist on master at audit time.",
+  "$comment": "Coverage map for #3802 and #3878. Keys are source globs; values are family arrays or unmodelled. scripts/lib/tla-coverage.mjs owns the six-family per-PR policy. Other known families print notes naming their model; unknown families fail closed. Retained families use any-of model moves or unaffected declarations. Every family must have a map row.",
   "version": 0,
   "families": [
     "adopted-root-trust",
@@ -39,9 +39,20 @@
     "ipc-endpoint-identity",
     "turn-state-worklist"
   ],
+  "sunset": {
+    "startedOn": "2026-12-10",
+    "afterDays": 60,
+    "owner": "apmantza",
+    "defectFindingMoves": []
+  },
   "map": {
-    "clients/cache-manager.ts": ["turn-state-worklist"],
-    "clients/package-manager.ts": ["availability-latch", "adopted-root-trust"],
+    "clients/cache-manager.ts": [
+      "turn-state-worklist"
+    ],
+    "clients/package-manager.ts": [
+      "availability-latch",
+      "adopted-root-trust"
+    ],
     "clients/read-guard.ts": [
       "read-guard",
       "session-lifecycle"
@@ -159,7 +170,9 @@
     "clients/safe-spawn.ts": "unmodelled",
     "clients/installer/managed-tool-refresh.ts": "unmodelled",
     "clients/bootstrap.ts": "unmodelled",
-    "clients/project-trust.ts": ["adopted-root-trust"],
+    "clients/project-trust.ts": [
+      "adopted-root-trust"
+    ],
     "clients/deferred-lsp-work.ts": "unmodelled",
     "clients/event-loop-hold.ts": "unmodelled",
     "clients/recent-touches.ts": "unmodelled",
@@ -192,7 +205,8 @@
     "clients/dispatch/integration.ts": [
       "session-straddle",
       "lsp-idle-reset",
-      "store-freshness"
+      "store-freshness",
+      "cascade-delivery"
     ],
     "clients/pipeline.ts": [
       "dispatch-pipeline",
@@ -318,7 +332,9 @@
       "lsp-idle-reset",
       "late-aux-drain",
       "session-straddle",
-      "blocker-pending"
+      "blocker-pending",
+      "session-lifecycle",
+      "cascade-delivery"
     ],
     "clients/turn-end/delivery-holds.ts": [
       "turn-end-delivery-holds"
@@ -425,33 +441,16 @@
       "snapshot-promotion"
     ],
     "clients/memory-sampler.ts": "unmodelled",
-    "index.ts": {
-      "families": [
-        "session-lifecycle",
-        "session-straddle",
-        "session-registry",
-        "format-drain",
-        "read-guard",
-        "late-aux-drain",
-        "dispatch-pipeline",
-        "opaque-baseline-slot"
-      ],
-      "anchors": {
-        "session_start": ["session-lifecycle", "session-straddle", "session-registry"],
-        "session_shutdown": ["session-lifecycle", "session-straddle", "session-registry"],
-        "session_tree": ["session-lifecycle", "session-straddle"],
-        "turn_start": ["session-lifecycle", "late-aux-drain", "dispatch-pipeline"],
-        "turn_end": ["session-lifecycle", "late-aux-drain", "dispatch-pipeline"],
-        "agent_end": ["format-drain", "read-guard", "session-lifecycle"],
-        "agent_settled": ["late-aux-drain", "session-straddle"],
-        "tool_call": ["dispatch-pipeline", "read-guard", "opaque-baseline-slot"],
-        "tool_result": ["dispatch-pipeline", "read-guard", "session-straddle"],
-        "tool_execution_end": ["read-guard"],
-        "context": ["read-guard", "session-lifecycle"],
-        "context_with_system": ["read-guard", "session-lifecycle"],
-        "model_select": ["session-lifecycle"]
-      }
-    },
+    "index.ts": [
+      "session-lifecycle",
+      "session-straddle",
+      "session-registry",
+      "format-drain",
+      "read-guard",
+      "late-aux-drain",
+      "dispatch-pipeline",
+      "opaque-baseline-slot"
+    ],
     "clients/opaque-mutation-scan.ts": [
       "opaque-baseline-slot",
       "lsp-server-content"
@@ -511,10 +510,10 @@
     "clients/dispatch/dispatcher.ts": "The delta split of a dispatch (`filterDelta` keyed on `d.id`, and since #4629 on a cross-tool `findingKey` too, which the model leaves out: what is new, what is held back, what is fixed) is modelled by blocker-pending (#4484): its `heldBackBlockers` is the observation's blocking set that the delta calls not new, which the pipeline's record, clean text and clear read. The rest of this note is about the coverage notice, which no family models. `buildCoverageNotice` decides per dispatch whether the synthetic model-facing coverage notice is emitted; the decision is the session-scoped `coverageNoticeSeen` latch (kind + file + sorted server sets) with the `dedupe` push/pull axis. No formal family models a model-facing coverage-notice dedupe: `dispatch-pipeline`'s `latch` is the `(file, hash)` analysed/in-flight dedupe in `clients/pipeline.ts`, and `session-lifecycle`'s `dedupe` is the #2890 duplicate-start gate. The coverage notice is unmodelled at the TLA axis.",
     "clients/dispatch/pending-runner-findings.ts": "The deferred collect-later runner store (#3758/#3813): both readers (drain, commit gate's non-draining peek) apply the owned-admission fence (ownedByLiveSession), and requeueRunnerFindings carries entry.session, so a requeued answer stays fenced to its producer scope. Modelled by pending-runner-store (#3814, #3824); the producer's captured-scope fence composed with the real lifecycle transitions is session-lifecycle's `StoreRunner` writer (SessionLifecycleF1, F1 of #3803).",
     "clients/knip-client.ts": "The four heavyweight analyzers stamp scannedAt at the top of their run body, before the first read (#3690); a joined run inherits the initiator's read stamp. That is store-freshness' Stamp = \"start\" rule. The knip lane drops a late result by design and its two-sample floor and memo are not modelled (turn-end-late-scan README, \"What the model cannot see\"); only the shared `HardFailureStamps` is.",
-    "clients/dead-code-client.ts": "The turn_end dead-code lane's late scan (#4117 round 2, #4120): the client's single flight `inFlight` is process-wide, so a scan parked by one session is joined by the next session's analyze (J1, `JoinedScanStale`); `HardFailureStamps` is set where a scan settles and never cleared at a session boundary. The lane itself is in clients/runtime-turn.ts, which stays at its three families: a fourth would make the row a hub (4 or more) and silence the gate for the whole file. Modelled by turn-end-late-scan; store-freshness keeps the Stamp rule.",
+    "clients/dead-code-client.ts": "The turn_end dead-code lane's late scan (#4117 round 2, #4120): the client's single flight `inFlight` is process-wide, so a scan parked by one session is joined by the next session's analyze (J1, `JoinedScanStale`); `HardFailureStamps` is set where a scan settles and never cleared at a session boundary. The lane itself is in clients/runtime-turn.ts. Modelled by turn-end-late-scan; store-freshness keeps the Stamp rule.",
     "clients/hard-failure-summary.ts": "`HardFailureStamps` (stamp where a scan settles, 30 minute expiry, success lifts), shared by the knip and dead-code clients. Modelled by turn-end-late-scan (`NoRespawnWhileStamped`, `StampAtTurn`, `BackoffUnread`).",
     "unlisted": "Runtime files touched by the 151 audited PRs and deliberately not mapped (no lifecycle, timing, identity or concurrency behaviour): bounded-telemetry, cache-observability, complexity-client, dispatch/types, dispatch/utils/format-utils, install-diagnostics, lens-config, lsp/config, lsp/session-roots, lsp/wait-policy/capability-snapshot, module-report, path-utils, persistent-reverify, probe-home-state, project-diagnostics/types, project-lens-config, python-environment, read-expansion, review-graph-logger, tool-agreement, tools/module-report. Also deliberately unmapped because nearly every PR touches them for non-lifecycle reasons: clients/degradation-ledger.ts (the DegradationKind registry; touched by most runtime PRs for a record kind, never lifecycle behaviour); clients/latency-logger.ts (telemetry sink); clients/hook-budgets.ts (budget table (data); #2523 governs it); clients/dispatch/runners/** except its utils/availability-policy.ts and utils/runner-helpers.ts, which have rows (runner outcome parsing; the fix-run restore seam is mapped at clients/fix-run-restore.ts); clients/dispatch/facts/** (pure extractors; their tree-sitter trap accounting lives in clients/tree-sitter-client.ts).",
-    "clients/turn-end/delivery-holds.ts": "The turn-end delivery holds (#3813): peek-then-commit, drain-then-restore and park-then-recheck, settled once after the cap against the kept prefix (the reach rule), fenced by isCurrentSession, with the cut-advisory park keyed by session (#4112). Modelled by turn-end-delivery-holds. The producers register their holds in clients/runtime-turn.ts (handleTurnEnd), which is deliberately not given this family: that row would reach four families and its gate would turn advisory (#3878).",
+    "clients/turn-end/delivery-holds.ts": "The turn-end delivery holds (#3813): peek-then-commit, drain-then-restore and park-then-recheck, settled once after the cap against the kept prefix (the reach rule), fenced by isCurrentSession, with the cut-advisory park keyed by session (#4112). Modelled by turn-end-delivery-holds. The producers register their holds in clients/runtime-turn.ts (handleTurnEnd), whose row does not list this family.",
     "clients/test-runner-delivery.ts": "Automatic test-runner delivery (#2366): the in-memory pending delivery, the persisted deliveryEligible marker and the record's generations. A delivery's identity is the generation that published the record's content, not the testRunGeneration launch high-water mark (#5259), and it is eligible once its host reports idle, at agent_settled or at a publish after it. Modelled by test-runner-delivery; the idle rechecks and provenance validation are not.",
     "clients/opaque-mutation-scan.ts": "The pending opaque baseline of bash calls (OpaqueBaselineStore: one entry per tool-call id, retirement of an entry whose turn is over, the pending cap and its counted loss; #4137). Modelled by opaque-baseline-slot, together with the authority-ranked dispatch dedupe its recoveries feed (claimPipelineDispatch). The record site is clients/runtime-tool-call.ts and the take site and the dedupe are in clients/runtime-tool-result.ts, so those rows list the family too; the recovery itself (recoverOpaqueChangesViaGit, captureFileStats) is a stat or git read, not lifecycle. The per-session HEAD records and their serialized looks (headRecords, observeGitHead, serializeHeadLook; #4493) are modelled by lsp-server-content HeadMoveResync, with the resync of held documents they drive; HeadMoveHookBound models the hook bound around a look, the primary-first send and the join of every tool_call (#4493 r2).",
     "clients/deferred-runner-blockers.ts": "The commit gate's judgement of settled collect-later runner answers (`judgeDeferredRunnerFindings`). The file only reads the store through the non-draining `peekSettledRunnerFindings`, which is pending-runner-store's `PeekRead`; admission and drain live in clients/dispatch/pending-runner-findings.ts. Freshness-then-policy is not modelled.",
@@ -529,12 +528,12 @@
     "clients/memory-sampler.ts": "The sessionCell turn-end sample (`recordMemoryTurnEnd`; `takeMemoryIdleGapMs` takes it) and its session reset. The nearest family is session-lifecycle, which models the session-key index (#4965, `LastMemberOwnership`), not this cell's write and take. Process-wide sampling cadence remains telemetry-only.",
     "tools/ast-grep-replace.ts": "`ast_grep_replace` captures the coordinator's session at `execute` entry and hands it to the apply, which sends it as the bridge entry's lineage (#3763 item 4, #3824). Modelled as session-lifecycle's `bridge` writer (`BridgeLineage`).",
     "clients/turn-summary.ts": "The run's turn summary collector: a session-scoped store `resetForSession` clears, written by `handleToolResult` and the deferred-format drain behind the handle each captured at entry (#3759 row 14). Modelled as the `summary` kind of session-lifecycle's `stateW` and `debounce` writers (`StateWLate`, `Pre3759StateWUncaptured`); the collector's content is not.",
-    "clients/dispatch/integration.ts": "The in-lane cascade (`computeCascadeForFile`: the passive snapshot's post-edit gate, the tier branch, the bounded silent-push wait, the fallbacks, the unconfirmed marker) is modelled by cascade-delivery's `Compute`. The row stays at three families: a fourth would make it a hub and silence its gate (#3878).",
-    "clients/runtime-turn.ts": "`handleTurnEnd`'s drains and the park of a cut advisory: modelled by session-lifecycle's `TurnEnd` (a turn_end drains only its own scope's work: `SecondaryTurnEnd` is master's open half of #3613 and #3758, `SecondaryTurnEndScoped` the proposed shape) and `park`/`ParkTake` (`ParkMerged`, `Pre4112ParkNoSessionKey`, `Mut4112ParkNoResetClear`, `MutParkNoFence`; the key and fence are also turn-end-delivery-holds'). The row is deliberately not given session-lifecycle: a fourth family would make it a hub and silence its gate (#3878). Its cascade sections (the registry peek, the pending and unresolved lines, the pending record) are cascade-delivery's `TurnEnd`, left off the row for the same reason. The edited-file settle (`settleCascadePendingAfterWrite`: an answered pi write forgets the record, an unanswered one keeps it and stamps it, and the record the same turn_end builds for it, at the settle, #5804, #5812 verify F4) is cascade-delivery's `PiWrite` with `WriteSettle` and `CheckStamp = \"settle\"`; the model's worklist (`pq`) is kept or cleared after a blocker, as the repeat, duplicate and max-cycles clears do. The forced max-cycles turn_end is not a model action; its settle is pinned by a cascade-turn-merge test.",
+    "clients/dispatch/integration.ts": "The in-lane cascade (`computeCascadeForFile`: the passive snapshot's post-edit gate, the tier branch, the bounded silent-push wait, the fallbacks, the unconfirmed marker) is modelled by cascade-delivery's `Compute`.",
+    "clients/runtime-turn.ts": "`handleTurnEnd`'s drains and the park of a cut advisory: modelled by session-lifecycle's `TurnEnd` (a turn_end drains only its own scope's work: `SecondaryTurnEnd` is master's open half of #3613 and #3758, `SecondaryTurnEndScoped` the proposed shape) and `park`/`ParkTake` (`ParkMerged`, `Pre4112ParkNoSessionKey`, `Mut4112ParkNoResetClear`, `MutParkNoFence`; the key and fence are also turn-end-delivery-holds'). Its cascade sections (the registry peek, the pending and unresolved lines, the pending record) are cascade-delivery's `TurnEnd`; The edited-file settle (`settleCascadePendingAfterWrite`: an answered pi write forgets the record, an unanswered one keeps it and stamps it, and the record the same turn_end builds for it, at the settle, #5804, #5812 verify F4) is cascade-delivery's `PiWrite` with `WriteSettle` and `CheckStamp = \"settle\"`; the model's worklist (`pq`) is kept or cleared after a blocker, as the repeat, duplicate and max-cycles clears do. The forced max-cycles turn_end is not a model action; its settle is pinned by a cascade-turn-merge test.",
     "clients/cascade-format.ts": "The pending neighbour-error record and its write notes: `recordDeliveredCascadeNeighbor`, `forgetCascadePendingNeighbor` and, for a file pi itself wrote, `noteCascadeWrite` and `settleCascadePendingAfterWrite` (#5804) are modelled by cascade-delivery (`TurnEnd`'s record update, `PiWrite`; `NoForgetAfterUnansweredWrite`). Not modelled: the record cap and its eviction, and the write notes' own cap.",
-    "index.ts": "The hook handlers in index.ts: an edit inside one (session_start, session_shutdown, session_tree, turn_start, turn_end, agent_end, agent_settled, tool_call, tool_result, context, context_with_system) gates on that hook's families only, found by `findHookRanges` in scripts/lib/tla-coverage.mjs from the post-image the diff names (#3878). An edit outside every handler (activation setup, helpers) prints a note and never gates. `context_with_system` is the pi 0.87+ request hook that sees the full transcript; `context` injects on a pre-0.87 host and defers on 0.87+ (#4631). `model_select` re-plans the active tool set for the new model (#4687); it maps to session-lifecycle, whose LZ memory store is what the plan reads.",
+    "index.ts": "File-level policy; hook anchors retired by maintainer decision 2026-12-10 (#3878).",
     "clients/dispatch/runners/utils/availability-policy.ts": "The latch (`createAvailabilityLatch`): verdict, cooldowns, install attempts and the exhausted verdict, the trust stamp (#4530, #4776) and the install-generation sync, written by a probe's settle and read by a caller. Modelled as availability-latch's `Call`, `Settle`, `SessionStart`, `TrustAdopt` and `ExpireCooldown`. The transient cooldown ladder's lengths, the host-stall shortcut, the probe classification and the message split are not modelled.",
-    "clients/dispatch/runners/utils/runner-helpers.ts": "The probe flights that write the latch: `createCwdCachedProbe` and `createAvailabilityChecker` (a per-cwd latch replaced per generation: `CwdProbe`; the checker held a trust-blind cache until #5410, the `Pre4530ReadNoTrust` shape). The sg sweep (`isSgAvailableAsync`) was deleted in #5345 — no production caller, and it carried B1 — so the `SgSweep*` configs stand as the as-built record of that knob shape, not of live code. The latched-unavailable bookkeeping memo, the managed-shim verdict flights (`guardedWrite`) and the installer-backed resolvers are not modelled.",
+    "clients/dispatch/runners/utils/runner-helpers.ts": "The probe flights that write the latch: `createCwdCachedProbe` and `createAvailabilityChecker` (a per-cwd latch replaced per generation: `CwdProbe`; the checker held a trust-blind cache until #5410, the `Pre4530ReadNoTrust` shape). The sg sweep (`isSgAvailableAsync`) was deleted in #5345 \u2014 no production caller, and it carried B1 \u2014 so the `SgSweep*` configs stand as the as-built record of that knob shape, not of live code. The latched-unavailable bookkeeping memo, the managed-shim verdict flights (`guardedWrite`) and the installer-backed resolvers are not modelled.",
     "clients/out-of-band-changes.ts": "The look's per-root records and owed walks (both `BoundedFifoMap(MAX_ROOTS)`), the coalesced flight and its trailing pass, and the commit-before-publish order are modelled by disk-change-publisher (`Begin`, `Read`, `Commit`, `Next`; `NoLostChange`, `DemandServed`, `OneRestartPerInstall`), as are the epochs a first look names, a client root's for installs and configs and the session side's `liveClients` for configs only (`Closure`, `SessionFirstLookNoRestart`, #5501). The FIFO eviction that loses a change is the accepted p3 B2a (`B2aEvictedInstall`, `B2aEvictedDeclaration`). Declaration-walk caps, unreadable subtrees, the HEAD baseline and the abort signal are not modelled.",
     "clients/disk-changes.ts": "The publisher's sequence allocation before fan-out, awaited and isolated fan-out, the once-per-consumer failure record and the agent-only authorship write set are modelled by disk-change-publisher (`Alloc`, `FanOk`, `FanThrow`, `PubDone`; I2 to I5). The registry of subscribers and the per-origin policy are not modelled.",
     "clients/disk-change-subscribers.ts": "Registration order (the diagnostics cache, then the LSP consumer) is the fan-out order of disk-change-publisher's `FanOk`; what a subscriber does with a change (the cache clock, the client restart, the watched-files events) and its settled-sweep drain latch are not modelled.",

@@ -105,6 +105,10 @@
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save). The graded step above it carries --min-pass=11, and losing the cache costs a cold install on the next run, not a verdict."
 		},
+		".github/workflows/tla-nightly.yml#report#Check the retained families' sunset": {
+			"status": "no-floor",
+			"reason": "A check, not a producer: the step exits 1 when a retained family is past its 60-day sunset and 0 when none is. The report job's issue step reads its outcome as SUNSET_RESULT and files the tracking issue for any result but success, so a failed, cancelled or skipped check never reads clean. continue-on-error keeps the job green so the drift window advances (tests/config/tla-nightly-workflow.test.ts pins both)."
+		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: the windows-smoke job's own result is the verdict, and this job only files, refreshes or closes the Windows drift tracking issue by fixed title (#5944). A cancelled or skipped smoke job leaves the issue untouched rather than reading clean."
@@ -121,7 +125,7 @@
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: the windows-compare job's own result is the verdict, and this job only files, refreshes or closes the Windows nightly tracking issue by fixed title (#5981). A cancelled or skipped comparison leaves the issue untouched rather than reading clean."
 		},
-		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#Notify on Windows nightly drift (file/update/close tracking issue)": {
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#Notify on Windows weekly drift (file/update/close tracking issue)": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance over the comparison's result: a failure files the report, a success closes the issue, and any other result leaves it as it is."
 		},

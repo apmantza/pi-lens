@@ -57,6 +57,12 @@ import {
  * `LSPWorkspaceDiagnosticResult.timedOut` in `./index.ts`) into
  * `WorkspaceDiagnosticsCacheEntry`.
  */
+// v5 (#5258): a v4 writer recorded a clean entry for any empty result it
+// took as confirmed, including a read no server answered for the file's
+// content (the `getDiagnostics` fallback) and a silent-on-clean primary's
+// empty aggregate. Those entries look like any confirmed clean and replay
+// while the file is unchanged, so v4 caches are rejected and their files
+// re-checked once.
 // v4 (#4322): a v3 writer could record a clean entry that only auxiliaries
 // answered for, while the file's language server never started (invalid JSON
 // cached clean on typos' answer). The entry looks like any confirmed clean and
@@ -72,9 +78,11 @@ import {
 // surface a content `binding` (boundToCurrentDisk) beyond the mtime proxy.
 // Legacy v1 entries are rejected by the version guard and re-scanned — a
 // deliberately clean break so no entry lacking the field is ever served.
-export const WORKSPACE_DIAGNOSTICS_CACHE_VERSION = 4;
-/** Versions a released pi-lens wrote before this one (v1-v3). */
-const RELEASED_OLDER_CACHE_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3]);
+export const WORKSPACE_DIAGNOSTICS_CACHE_VERSION = 5;
+/** Versions a released pi-lens wrote before this one (v1-v4). */
+const RELEASED_OLDER_CACHE_VERSIONS: ReadonlySet<number> = new Set([
+	1, 2, 3, 4,
+]);
 const CACHE_FILE = "lsp-workspace-diagnostics.json";
 
 export interface WorkspaceDiagnosticsCacheEntry {

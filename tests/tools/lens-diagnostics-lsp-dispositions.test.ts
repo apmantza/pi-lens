@@ -56,6 +56,7 @@ let previousDataDir: string | undefined;
  */
 function makeService(severity = 2) {
 	const touchFile = vi.fn(async () => ({
+		confirmation: "confirmed" as const,
 		diags: [
 			{
 				severity,
@@ -89,6 +90,7 @@ function makeTwoFindingService(severity = 2, otherSeverity = severity) {
 		announceCreatedFiles: vi.fn(),
 		sweepDocumentDrift: vi.fn(async () => undefined),
 		touchFile: vi.fn(async () => ({
+			confirmation: "confirmed" as const,
 			diags: [
 				{
 					severity,
@@ -391,6 +393,7 @@ describe("lens_diagnostics source=lsp honors dispositions (#3088)", () => {
 		const OTHER = "Cannot find name 'other'.";
 		const service = makeService();
 		service.touchFile = vi.fn(async () => ({
+			confirmation: "confirmed" as const,
 			diags: [
 				{
 					severity: 2,
@@ -465,6 +468,7 @@ describe("lens_diagnostics source=lsp honors dispositions (#3088)", () => {
 		const OTHER = "Cannot find name 'other'.";
 		const service = makeService();
 		service.touchFile = vi.fn(async () => ({
+			confirmation: "confirmed" as const,
 			diags: [
 				{
 					severity: 2,
@@ -570,6 +574,7 @@ describe("lens_diagnostics source=lsp honors inline pi-lens-ignore (#3088)", () 
 			`// pi-lens-ignore: typescript:2322\n${FILE_BODY}`,
 		);
 		service.touchFile = vi.fn(async () => ({
+			confirmation: "confirmed" as const,
 			diags: [
 				{
 					severity: 2,
@@ -838,6 +843,7 @@ describe("lens_diagnostics source=lsp scope=paths / legacy lsp_diagnostics paths
 			announceCreatedFiles: vi.fn(),
 			sweepDocumentDrift: vi.fn(async () => undefined),
 			touchFile: vi.fn(async () => ({
+				confirmation: "confirmed" as const,
 				diags: [
 					{
 						severity: 1,

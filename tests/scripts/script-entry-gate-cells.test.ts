@@ -133,6 +133,8 @@ const CELLS: Record<string, Cell> = {
 	"test-smells/check-test-smells.mjs": {},
 	"update-contributors.mjs": {},
 	"upsert-tracking-issue.mjs": {},
+	// No --skip-file: the usage line and exit 2, no write.
+	"windows-weekly-population.mjs": {},
 };
 
 /**
@@ -159,6 +161,8 @@ const NO_CELL: Record<string, string> = {
 	"seed-matrix-from-bot-branch.mjs": "runs `git` over the checkout on any argv",
 	"stamp-package-lock.mjs": "writes the install stamp and prints nothing",
 	"strictness-report.mjs": "runs a tree-wide type analysis on any argv",
+	"tla-nightly-drift.mjs":
+		"reads workflow runs and PRs through `gh` on any argv",
 };
 
 /**

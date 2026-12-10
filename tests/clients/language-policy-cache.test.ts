@@ -69,6 +69,86 @@ describe("language policy cache", () => {
 		expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
 	});
 
+	// RECURRENCE GUARDED: shape 32 / #2556. `isConfigLocation` compared the
+	// written path with the global config's path by `path.resolve` equality, so a
+	// write that named the global config through a link (or, on win32, with a
+	// lower-case drive letter) was not a config write: the cache kept serving the
+	// policy the edit had just replaced.
+	it("re-resolves after pi writes the global config through a linked directory (#2556)", () => {
+		fx.writeProject(python("python-jedi"));
+		fx.writeGlobal({});
+		const file = fx.writeFile("a.py", "x = 1\n");
+		const link = path.join(fx.home, "linked-global");
+		fs.symlinkSync(fx.globalDir, link, "dir");
+		expect(serverFor(file)).toBe("python-jedi");
+		fx.writeProject(python("python"));
+		invalidateLanguagePolicyCacheForPath(path.join(link, "config.json"));
+		expect(serverFor(file)).toBe("python");
+		expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+	});
+
+	// RECURRENCE GUARDED: #2556 r1 F2 (shape 1). The fold put `path.resolve` in
+	// front of the identity key, and `resolve` folds `<link>/..` lexically, to the
+	// link's parent, where the kernel opens the link target's parent: the global
+	// config written as `<link>/../config.json` was a different file to the
+	// compare. Windows folds `..` before the kernel sees the path, so the two
+	// readings agree there and the cell is POSIX-only.
+	it.skipIf(process.platform === "win32")(
+		"re-resolves after pi writes the global config through a link and a dot-dot segment (#2556)",
+		() => {
+			fx.writeProject(python("python-jedi"));
+			fx.writeGlobal({});
+			const file = fx.writeFile("a.py", "x = 1\n");
+			const sub = path.join(fx.globalDir, "sub");
+			fs.mkdirSync(sub, { recursive: true });
+			const link = path.join(fx.home, "link-to-sub");
+			fs.symlinkSync(sub, link, "dir");
+			expect(serverFor(file)).toBe("python-jedi");
+			fx.writeProject(python("python"));
+			// Spelled by concatenation: `path.join` would fold the `..` itself. The
+			// kernel opens `<globalDir>/config.json`; a lexical fold names
+			// `<home>/config.json`.
+			invalidateLanguagePolicyCacheForPath(
+				[link, "..", "config.json"].join(path.sep),
+			);
+			expect(serverFor(file)).toBe("python");
+			expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+		},
+	);
+
+	// RECURRENCE GUARDED: #2556 r2 F2 fold. Keeping an absolute spelling out of
+	// `resolve` must leave a relative one resolved against the cwd, as before.
+	it("re-resolves after pi writes the global config by a relative path (#2556)", () => {
+		fx.writeProject(python("python-jedi"));
+		fx.writeGlobal({});
+		const file = fx.writeFile("a.py", "x = 1\n");
+		expect(serverFor(file)).toBe("python-jedi");
+		fx.writeProject(python("python"));
+		invalidateLanguagePolicyCacheForPath(
+			path.relative(process.cwd(), path.join(fx.globalDir, "config.json")),
+		);
+		expect(serverFor(file)).toBe("python");
+		expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+	});
+
+	// lane: windows-vitest — #2556: a config write that spells its drive letter in lower case; only a real Windows host folds that case. Pure in-process, so no toolchain is required.
+	it.skipIf(process.platform !== "win32")(
+		"re-resolves after pi writes the global config with a lower-case drive letter (#2556)",
+		() => {
+			fx.writeProject(python("python-jedi"));
+			fx.writeGlobal({});
+			const file = fx.writeFile("a.py", "x = 1\n");
+			const configPath = path.join(fx.globalDir, "config.json");
+			const lowerDrive =
+				configPath.slice(0, 1).toLowerCase() + configPath.slice(1);
+			expect(serverFor(file)).toBe("python-jedi");
+			fx.writeProject(python("python"));
+			invalidateLanguagePolicyCacheForPath(lowerDrive);
+			expect(serverFor(file)).toBe("python");
+			expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+		},
+	);
+
 	it("keeps its entries when pi writes a file that is not config", () => {
 		fx.writeProject(python("python-jedi"));
 		const file = fx.writeFile("a.py", "x = 1\n");
