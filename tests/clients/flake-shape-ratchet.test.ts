@@ -2198,6 +2198,10 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// (createLSPClient) two more cases drive, over the REAL
 	// `clientWaitForDiagnostics` push phase: the #707 sync-confirm race's
 	// loser-wait cancel and the R8 aux-grace race's grace-cut cancel.
+	// 2026-12-10 (#6015 r3): one more, the late-publish pair's primary. Its
+	// store, stamp and wait are the real client's over the in-process wire;
+	// only the sync reply and the notification are scripted. The file is at 8,
+	// under master's 9.
 	"service-double:clients/lsp/service-tsserver-sync-confirm.test.ts::LSPClientInfo":
 		{
 			detector: "service-double",

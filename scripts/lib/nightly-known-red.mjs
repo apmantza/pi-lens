@@ -313,6 +313,13 @@ function unhandled(errors, files) {
  * what a clean read would claim, and a row is only called gone while nothing
  * is incomplete (a lost shard must not read as "every row in it is fixed").
  *
+ * `expectPopulation` (the weekly run, #5981) turns on the population check:
+ * each shard carries `population` (`{ runFiles }`, what its own skip list left
+ * to run), every shard must carry one, the shards must agree, and the files
+ * observed must equal it exactly. A run that leaves files out by a list is
+ * only as honest as the count of what it did run: fewer files than the list
+ * left is a lost shard, more is a skip list that did not take effect.
+ *
  * `maxTimedOut` is the most timed-out tests a clean night may carry (zero
  * when the caller names none): a timeout is never a new failure, so the count
  * is the only thing a hang can move.
@@ -329,6 +336,7 @@ export function compareToBaseline({
 	expectShards,
 	minFiles = 0,
 	maxTimedOut = 0,
+	expectPopulation = false,
 }) {
 	const verdict = {
 		platform,
@@ -402,6 +410,28 @@ export function compareToBaseline({
 		verdict.incomplete.push(
 			`${files.size} test files observed, below the floor of ${minFiles}`,
 		);
+	if (expectPopulation) {
+		const counts = new Set();
+		for (const shard of shards) {
+			const runFiles = shard.population?.runFiles;
+			if (Number.isInteger(runFiles) && runFiles >= 0) counts.add(runFiles);
+			else
+				verdict.incomplete.push(
+					`shard ${shard.name}: no population record with a run file count`,
+				);
+		}
+		if (counts.size > 1)
+			verdict.incomplete.push(
+				`shards disagree on the population: ${[...counts].sort((a, b) => a - b).join(" and ")} files`,
+			);
+		else if (counts.size === 1) {
+			const [runFiles] = counts;
+			if (files.size !== runFiles)
+				verdict.incomplete.push(
+					`${files.size} test files observed, the population holds ${runFiles}`,
+				);
+		}
+	}
 	const complete = verdict.incomplete.length === 0;
 
 	verdict.observed = {
@@ -487,7 +517,8 @@ function removalReason(row, entry) {
 const WHY = {
 	passed: "now passes",
 	skipped: "now only skips",
-	"not-found": "is not in the run (renamed or deleted)",
+	"not-found":
+		"is not in the run (renamed, deleted, or left out of the run's population)",
 };
 
 /** The Markdown body of the tracking issue and the job summary. */

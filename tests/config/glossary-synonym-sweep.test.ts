@@ -809,7 +809,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// primaries once, then splits them into disabled ones and the
 		// `fallbackFor` alternates standing in for a disabled owner.
 		"clients/lsp/session-roots.ts": 3,
-		"clients/lsp/tsserver-sync.ts": 1,
+		// 1 -> 3 (#6015 r3): two `Array.prototype.filter` calls, one keeping the
+		// numeric and string codes of the operator's `ignoredCodes`, one leaving
+		// those codes out of a sync reply. Neither is a delivery filter.
+		"clients/lsp/tsserver-sync.ts": 3,
 		"clients/lsp/wait-policy/classification.ts": 1,
 		// 1 -> 2 (#3752): the count-vs-list merge adds one `result.warnings.filter`
 		// to fold the dispatcher's warnings bucket into the serialized list.

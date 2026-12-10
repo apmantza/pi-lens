@@ -8,8 +8,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
-import { assertNonEmptyScan, listSourceFiles } from "../support/sweep-kit.js";
-import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW = ".github/workflows/unit-windows-nightly.yml";
@@ -25,6 +23,7 @@ type Step = {
 	with?: Record<string, unknown>;
 };
 type Job = {
+	name?: string;
 	"runs-on"?: string;
 	if?: string;
 	needs?: string;
@@ -75,10 +74,50 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(load().permissions).toEqual({ contents: "read" });
 	});
 
+	// Recurrence prevented (maintainer decision 2026-12-10): the first four full
+	// runs cost 264 runner-minutes, so the run is weekly. A cron that drifts
+	// back to a daily field (`* * *`) spends that every night again; one inside
+	// the 04:00-06:30 UTC band starts beside the daily smoke lanes.
+	it("starts once a week, outside the 04:00-06:30 UTC daily band", () => {
+		const schedule = (load().on?.schedule ?? []) as { cron: string }[];
+		expect(schedule).toHaveLength(1);
+		const [minute, hour, dayOfMonth, month, dayOfWeek] = schedule[0].cron
+			.trim()
+			.split(/\s+/);
+		expect([dayOfMonth, month]).toEqual(["*", "*"]);
+		expect(dayOfWeek).toMatch(/^[0-6]$/);
+		expect(minute).toMatch(/^\d+$/);
+		expect(hour).toMatch(/^\d+$/);
+		const minuteOfDay = Number(hour) * 60 + Number(minute);
+		expect(
+			minuteOfDay < 4 * 60 || minuteOfDay > 6 * 60 + 30,
+			`cron ${schedule[0].cron} starts inside the 04:00-06:30 UTC band`,
+		).toBe(true);
+	});
+
+	// Recurrence prevented: "nightly" in the words a maintainer reads (the
+	// workflow name, the tracker title, the notifier step) said the run was
+	// nightly after it became weekly. The file and workflow id keep their name.
+	it("says weekly in the workflow name, the tracker title and the notifier step", () => {
+		const raw = readFileSync(resolve(ROOT, WORKFLOW), "utf8");
+		expect(raw).toMatch(/^name: .*\(weekly, advisory\)$/m);
+		const notify = commands(
+			String(
+				job("windows-nightly-notify").steps?.find((s) =>
+					String(s.run).includes("upsert-tracking-issue"),
+				)?.run ?? "",
+			),
+		);
+		expect(notify).toContain("TITLE='weekly: Windows full suite differs");
+		expect(job("windows-nightly-notify").name).toBe(
+			"Notify on Windows weekly drift",
+		);
+	});
+
 	// Recurrence prevented: the lane's reason to exist is that the 183-file
 	// subset cannot find what nobody marked as Windows-shaped. A positional file
 	// list, or a project filter, would quietly turn it back into a subset.
-	it("runs every test file of every project, sharded, on windows-latest", () => {
+	it("runs every test file of every project, sharded, on windows-latest, less the computed skip list", () => {
 		const suite = job("windows-suite");
 		expect(suite["runs-on"]).toBe("windows-latest");
 		const run = runOf(suite, "vitest");
@@ -89,6 +128,37 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(suite.strategy?.["fail-fast"]).toBe(false);
 		const shell = suite.steps?.find((s) => s.id === "vitest")?.shell;
 		expect(shell).toBe("bash");
+	});
+
+	// Recurrence prevented (#5981, maintainer decision 2026-12-10): the weekly
+	// run leaves out the per-PR Windows lane's files, COMPUTED at run time. A checked-in list drifts from the lane
+	// it mirrors; a skip list the vitest step does not read is a full run that
+	// the comparison then holds to a population it did not run.
+	it("computes the skip list in the shard, before vitest, and hands it to the sequencer", () => {
+		const steps = job("windows-suite").steps ?? [];
+		const population = steps.findIndex((s) => s.id === "population");
+		const vitest = steps.findIndex((s) => s.id === "vitest");
+		expect(population).toBeGreaterThan(-1);
+		expect(population).toBeLessThan(vitest);
+		const select = commands(runOf(job("windows-suite"), "population"));
+		expect(select).toContain(
+			'node scripts/windows-weekly-population.mjs --skip-file "$out/skip-files.txt" --json "$out/population.json"',
+		);
+		// The population record lands in the folder the shard uploads and the
+		// comparison reads, beside vitest-results.json.
+		expect(select).toContain('out="$RUNNER_TEMP/windows-nightly-results"');
+		const run = commands(runOf(job("windows-suite"), "vitest"));
+		expect(run).toContain('out="$RUNNER_TEMP/windows-nightly-results"');
+		expect(run).toContain(
+			'export PI_LENS_SHARD_SKIP_FILE="$out/skip-files.txt"',
+		);
+		expect(run.indexOf("PI_LENS_SHARD_SKIP_FILE")).toBeLessThan(
+			run.indexOf("vitest run"),
+		);
+		// No checked-in copy of either set: nothing under scripts/ or tests/
+		// support carries the per-PR lane's files as a list for this run.
+		const raw = readFileSync(resolve(ROOT, WORKFLOW), "utf8");
+		expect(commands(raw)).not.toMatch(/tests\/[\w/.-]+\.test\.ts/);
 	});
 
 	// Recurrence prevented: the comparison expects NIGHTLY_SHARDS results. A
@@ -103,23 +173,15 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(compare).toContain("--platform windows");
 	});
 
-	// Recurrence prevented: a floor above the real tree reds the comparison
-	// every night; a floor far below it lets a shard that ran nothing read green.
-	it(
-		"floors the observed file count under the population and near it",
-		() => {
-			const compare = runOf(job("windows-compare"), "compare");
-			const floor = Number(/--min-files (\d+)/.exec(compare)?.[1]);
-			const population = listSourceFiles(resolve(ROOT, "tests"), {
-				extensions: [".test.ts"],
-				exclude: (relative) => relative.startsWith("fixtures/"),
-			}).length;
-			assertNonEmptyScan("test files under tests/", population, 1500);
-			expect(floor).toBeLessThanOrEqual(population);
-			expect(floor).toBeGreaterThanOrEqual(population * 0.9);
-		},
-		TREE_WALK_TIMEOUT_MS,
-	);
+	// Recurrence prevented: the old fixed floor (1900) says nothing about a run
+	// that leaves files out by a list. The comparison holds the observed count
+	// to exactly the population each shard recorded; a floor copied back in, or
+	// the flag dropped, lets a shard that ran nothing read as complete.
+	it("holds the observed file count to the shards' own population record", () => {
+		const compare = commands(runOf(job("windows-compare"), "compare"));
+		expect(compare).toContain("--population population.json");
+		expect(compare).not.toMatch(/--min-files/);
+	});
 
 	// Recurrence prevented: a red test must reach the comparison as data. A
 	// shard step that fails on vitest's own status would leave its report

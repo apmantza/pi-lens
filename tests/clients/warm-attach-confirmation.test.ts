@@ -488,6 +488,23 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 		});
 	});
 
+	// #6015 r3 (CodeRabbit CMzPf): the incumbent's touch names no hook, so its
+	// tsserver sync requests had no deadline of their own and could be sent
+	// and held after the client closed the socket. They end when the reply
+	// must go out, the instant the membership ask below the touch ends at.
+	it("bounds the touch's sync requests by the moment the reply must go out", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		const deadlineAt = Date.now() + 60_000;
+
+		await serve(FILE, deadlineAt);
+
+		expect(touchFile).toHaveBeenCalledWith(
+			FILE,
+			CONTENT,
+			expect.objectContaining({ replyDeadlineAt: deadlineAt - 100 }),
+		);
+	});
+
 	it("survives the JSON round trip the socket actually performs", async () => {
 		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
 

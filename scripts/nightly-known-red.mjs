@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node scripts/nightly-known-red.mjs --platform windows|macos \
- *     --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--baseline FILE] \
+ *     --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] \
  *     [--report FILE] [--json FILE] [--run-url URL]
  *
  * DIR holds one folder per shard (what `actions/download-artifact` makes of
@@ -38,7 +38,7 @@ import {
 import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
 
 const USAGE =
-	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
+	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
 
 const VALUE_FLAGS = new Set([
 	"--platform",
@@ -46,6 +46,7 @@ const VALUE_FLAGS = new Set([
 	"--expect-shards",
 	"--min-files",
 	"--max-timeouts",
+	"--population",
 	"--baseline",
 	"--report",
 	"--json",
@@ -84,7 +85,7 @@ function readJsonOrNull(file) {
 }
 
 /** One shard per sub-folder; a folder with no report is still a shard, and incomplete. */
-function readShards(dir) {
+function readShards(dir, populationName) {
 	if (!existsSync(dir) || !statSync(dir).isDirectory())
 		throw new Error(`--results-dir ${dir} is not a directory`);
 	return readdirSync(dir, { withFileTypes: true })
@@ -102,6 +103,10 @@ function readShards(dir) {
 				name,
 				report: readJsonOrNull(join(folder, "vitest-results.json")),
 				exitCode: /^\d+$/.test(exitText) ? Number(exitText) : null,
+				population:
+					populationName === undefined
+						? undefined
+						: readJsonOrNull(join(folder, populationName)),
 				log: existsSync(logFile)
 					? parseVitestRunRecord(readFileSync(logFile, "utf8"))
 					: null,
@@ -143,7 +148,11 @@ export function main(argv = process.argv.slice(2), io = console) {
 			platform: args.platform,
 			baseline: parsed.rows,
 			baselineErrors: parsed.errors,
-			shards: parsed.errors.length > 0 ? [] : readShards(args["results-dir"]),
+			shards:
+				parsed.errors.length > 0
+					? []
+					: readShards(args["results-dir"], args.population),
+			expectPopulation: args.population !== undefined,
 			expectShards,
 			minFiles,
 			maxTimedOut,
