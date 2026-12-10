@@ -253,26 +253,31 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 	// range (the control case above), and one record per distinct refusal per
 	// session says why.
 	it.each([
-		["string endpoints", { from: "5", to: "6" }],
-		["fractional from", { from: 5.5, to: 6 }],
-		["from below 1", { from: 0, to: 6 }],
-		["negative from", { from: -3, to: 6 }],
-		["from after to", { from: 6, to: 5 }],
-		["missing to", { from: 5 }],
-		["missing from", { to: 6 }],
-		["extra key", { from: 5, to: 6, source: "model" }],
-		["array form", [5, 6]],
-		["bare number", 5],
-		["string", "5-6"],
-		["boolean", true],
-		["NaN endpoint", { from: Number.NaN, to: 6 }],
-		["infinite endpoint", { from: 5, to: Number.POSITIVE_INFINITY }],
-		["unsafe integer endpoint", { from: 5, to: 2 ** 60 }],
-		["span past the cap", { from: 1, to: 1_000_000 }],
-		["empty object", {}],
+		["string endpoints", { from: "5", to: "6" }, "bad-bounds"],
+		["fractional from", { from: 5.5, to: 6 }, "bad-bounds"],
+		["from below 1", { from: 0, to: 6 }, "bad-bounds"],
+		["negative from", { from: -3, to: 6 }, "bad-bounds"],
+		["from after to", { from: 6, to: 5 }, "bad-bounds"],
+		["NaN endpoint", { from: Number.NaN, to: 6 }, "bad-bounds"],
+		[
+			"infinite endpoint",
+			{ from: 5, to: Number.POSITIVE_INFINITY },
+			"bad-bounds",
+		],
+		["span past the cap", { from: 1, to: 1_000_000 }, "span-too-wide"],
+		["unsafe integer endpoint", { from: 5, to: 2 ** 60 }, "span-too-wide"],
+		["missing to", { from: 5 }, "unexpected-keys"],
+		["missing from", { to: 6 }, "unexpected-keys"],
+		["misspelt key", { from: 5, too: 6 }, "unexpected-keys"],
+		["extra key", { from: 5, to: 6, source: "model" }, "unexpected-keys"],
+		["empty object", {}, "unexpected-keys"],
+		["array form", [5, 6], "not-an-object"],
+		["bare number", 5, "not-an-object"],
+		["string", "5-6", "not-an-object"],
+		["boolean", true, "not-an-object"],
 	] as const)(
 		"refuses a malformed range (%s) and records it once",
-		async (_name, range) => {
+		async (_name, range, reason) => {
 			const fixture = staleBindingFixture("malformed", {
 				offset: 1,
 				limit: 20,
@@ -282,12 +287,33 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 				expect(first?.block).toBe(true);
 				expect(first?.reason).toContain("File modified since read");
 				await betterEdit(fixture, [item(range)]);
-				expect(malformedRows()).toHaveLength(1);
+				expect(malformedRows().map((row) => row.subject)).toEqual([reason]);
 			} finally {
 				fixture.cleanup();
 			}
 		},
 	);
+
+	it("claims no call with an empty edits list, and a path-less ask records nothing", () => {
+		// Recurrence guard for combineRanges([]): Math.min() of nothing is
+		// Infinity, so an empty batch must never reach it. The record is the
+		// path-bearing read-guard ask's alone (`ctx.filePath`), like every adapter's
+		// telemetry; the several path-less asks per tool_call stay silent.
+		const empty = classifyMutatingTool(
+			{ toolName: "edit", input: { file: "/x/t.ts", edits: [] } },
+			{ filePath: "/x/t.ts" },
+		);
+		expect(empty?.source).toBeUndefined();
+		expect(empty?.touchedLines).toBeUndefined();
+		const malformed = {
+			toolName: "edit",
+			input: { file: "/x/t.ts", edits: [item({ from: 9, to: 4 })] },
+		};
+		classifyMutatingTool(malformed);
+		expect(malformedRows()).toEqual([]);
+		classifyMutatingTool(malformed, { filePath: "/x/t.ts" });
+		expect(malformedRows()).toHaveLength(1);
+	});
 
 	it("refuses the whole call when one item of a batch is malformed", async () => {
 		// A partial signal must not narrow the check to the items that carried it.
