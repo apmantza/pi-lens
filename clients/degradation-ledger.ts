@@ -528,17 +528,6 @@ export type DegradationKind =
 	 */
 	| "dispatch-non-absolute-baseline-path"
 	/**
-	 * `durable-store-unreadable`: #5983: a behavior-gating JSON store (the diagnostic-disposition store,
-	 * the actionable-warning suppression store) could not be read as itself: a
-	 * read error other than ENOENT (EACCES, a directory in its place), or
-	 * content its deserializer refused (a trailing comma, a truncated write, the
-	 * wrong shape). Readers see no marks, so the findings it would have hidden
-	 * are shown, and the commit REFUSES to overwrite it. Subject is the store's
-	 * path; once per store per session, whichever read or commit met the fault
-	 * first (`clients/durable-store.ts`, the only writer).
-	 */
-	| "durable-store-unreadable"
-	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
 	 * skipped (#1925). Subject is the EVENT NAME, so the ledger still answers
@@ -1747,6 +1736,19 @@ export type DegradationKind =
 	 * (#1857 class sweep).
 	 */
 	| "orphan-reap-kill-unverified"
+	/**
+	 * `own-store-unreadable`: #1741 (first #5983): a file pi-lens writes itself
+	 * could not be read as itself through `readOwnJson`
+	 * (`clients/json-cache-read.ts`): `unreadable` (a read error other than a
+	 * missing file, such as EACCES or a directory in its place, or UTF-16
+	 * text), `unparseable` (a truncated write, a trailing comma) or
+	 * `wrong-shape` (JSON the store's validator refused), in
+	 * `metadata.fault`. The reason's tail is what the store does about it: the
+	 * disposition and warning stores read as no marks and a commit refuses to
+	 * overwrite the file (`clients/durable-store.ts`). Subject is the file
+	 * path; once per file per session.
+	 */
+	| "own-store-unreadable"
 	/**
 	 * `path-attribution-orphan-unresolved`: A deferred-format record's origin (the cwd/worktree it was queued
 	 * under) does not match the flush attempting to claim it as an orphan,

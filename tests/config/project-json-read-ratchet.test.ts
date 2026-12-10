@@ -107,12 +107,6 @@ const ROWS: readonly Row[] = [
 		reason: NOT_A_FILE + " (trivy config stdout)",
 	},
 	{
-		file: "clients/durable-store.ts",
-		uses: 1,
-		reason:
-			OWN + " (the disposition and suppression stores, handed in as text)",
-	},
-	{
 		file: "clients/fix-worklog.ts",
 		uses: 1,
 		reason: OWN + " (the fix worklog, one JSON object per line)",

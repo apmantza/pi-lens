@@ -474,7 +474,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/instance-registry-lock.ts": 3,
 		// New (#5980): the reader's own `error` is the thrown value and the `error`
 		// field of its `ProjectJsonRead` status, not a delivery tier.
-		"clients/json-cache-read.ts": 20,
+		// 20 -> 23 (#1741): `readOwnJson` maps that status's `error` field to
+		// its own kinds' `cause`, three reads, not a delivery tier.
+		"clients/json-cache-read.ts": 23,
 		"clients/knip-client.ts": 3,
 		"clients/lens-config.ts": 4,
 		"clients/live-bus-emitter.ts": 4,
