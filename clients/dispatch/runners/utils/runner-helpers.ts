@@ -664,9 +664,9 @@ export function resolveAdoptedRootCommand(
  * made this an unbounded ancestor walk and round 4 F2 reverted it, because
  * `~/code/app` with no venv of its own would resolve `~/code/.venv/bin/ruff`
  * (an unrelated SIBLING project's interpreter) ahead of PATH. The trusted
- * root is the bound that keeps that sibling out: a `cwd` outside the session
- * has no known root and is checked exactly, and nothing above the session
- * root is read.
+ * root (`trustedProjectRoot`, the file's own git checkout) is the bound
+ * that keeps that sibling out; a `cwd` outside the session's repository keeps
+ * the exact lookup.
  */
 export function createVenvFinder(
 	command: string,

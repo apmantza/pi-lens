@@ -803,8 +803,9 @@ export interface LocalBinWalkOptions {
  * the walk suspends there, so no ancestor above the hit is ever stat'd, which
  * is what a per-edit resolver needs.
  * `ceiling: false` opts a walk out of the HOME stop entirely (own-install
- * trees only, see {@link LocalBinWalkOptions.ceiling}). Inside the session the
- * walk also stops at the trusted project root ({@link trustedProjectRoot}),
+ * trees only, see {@link LocalBinWalkOptions.ceiling}). For the session's
+ * repository the walk also stops at the trusted project root
+ * ({@link trustedProjectRoot}),
  * and {@link findLocalBinsAt} / {@link findLocalBinAt} below are the same walk
  * for callers that want every tool's match in the nearest directory
  * (`createVenvFinder`, vulture's `venvCandidates`).
@@ -978,11 +979,11 @@ export function findLocalBinUpwards(
 
 /**
  * EVERY `<dir>/<binDir>/<tool>` that exists in the nearest directory holding
- * one, walking from `dir` up to the trusted project root (the session root,
- * {@link trustedProjectRoot}) and never past it (#5410 D10): a monorepo
+ * one, walking from `dir` up to the trusted project root (its git checkout
+ * root, {@link trustedProjectRoot}) and never past it (#5410 D10): a monorepo
  * package finds its hoisted root venv or `node_modules`, and nothing above the
- * project. A `dir` outside the session has no known root, so it is checked
- * exactly, with no climb at all.
+ * project. A `dir` outside the session's repository has no trusted root, so
+ * it is checked exactly, with no climb at all.
  *
  * For the "project's own venv/vendor-bin first" resolvers (`createVenvFinder`,
  * vulture's `venvCandidates`). #2544 round 3 made them unbounded ancestor

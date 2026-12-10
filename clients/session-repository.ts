@@ -40,7 +40,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
 	isAtOrAboveHomeDir,
-	isUnderDir,
 	isWithinForm,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
@@ -114,17 +113,23 @@ function sessionRoot(home: string): string | undefined {
 
 /**
  * The trusted project root a tool-binary lookup from `dir` stops at (#5410
- * D10): the session root, the one root pi's trust answer is about, when `dir`
- * is at or under it. `undefined` when `dir` lies outside the session (an
- * adopted or linked root, a sibling project), where no root is known and the
- * caller keeps its own bound. It is a bound only: whether a hit may run is
- * still the trust answer's (`findLocalBinsAt`, `findLocalBinUpwards`).
+ * D10, maintainer decision on #5410): for a `dir` that is the session
+ * repository's own bytes ({@link sessionRepositoryJudge}), the root of its git
+ * checkout, so a session started in a monorepo package still reaches the
+ * repo's hoisted bins and a repo nested under a parent-folder session stops at
+ * its own root. A checkout rooted at HOME or above is no project (module
+ * header), and a `dir` in no checkout stops at the session root. `undefined`
+ * for any other `dir`, where the caller keeps master's bound. It is a bound
+ * only: whether a hit may run is still the trust answer's.
  */
 export function trustedProjectRoot(dir: string): string | undefined {
-	const session = sessionRoot(realpathOrResolve(os.homedir()));
-	return session !== undefined && isUnderDir(dir, session)
-		? session
-		: undefined;
+	const home = realpathOrResolve(os.homedir());
+	const session = sessionRoot(home);
+	if (session === undefined || !sessionRepositoryJudge()(dir)) return undefined;
+	const checkout = resolveGitCheckout(dir);
+	return checkout && !isAtOrAboveHomeDir(checkout.root, home)
+		? checkout.root
+		: session;
 }
 
 /** Every project-local bin dir of `dir` and of its ancestors below HOME. */

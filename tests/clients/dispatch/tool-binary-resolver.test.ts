@@ -34,7 +34,11 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
-import { findNodeToolBinary } from "../../../clients/package-manager.js";
+import {
+	findLocalBinAt,
+	findLocalBinUpwards,
+	findNodeToolBinary,
+} from "../../../clients/package-manager.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -371,6 +375,9 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
  * tool finder climbed past the project root to HOME instead.
  */
 describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", () => {
+	// The trusted root is the file's own git checkout root when the file is the
+	// session repository's, the session root when it is under the session in no
+	// checkout, and master's lookup otherwise (maintainer decision on #5410).
 	let pathEnv: ReturnType<typeof setupTestEnvironment>;
 	let outer: ReturnType<typeof setupTestEnvironment>;
 	let mono: string;
@@ -383,6 +390,11 @@ describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", (
 		fs.writeFileSync(bin, "#!/bin/sh\n");
 		fs.chmodSync(bin, 0o755);
 		return bin;
+	};
+	// `resolveGitCheckout` needs only a `.git` directory holding `HEAD`.
+	const gitInit = (dir: string): void => {
+		fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+		fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
 	};
 	const ctxFor = (file: string) =>
 		createDispatchContext(
@@ -413,11 +425,12 @@ describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", (
 	beforeEach(() => {
 		pathEnv = setupTestEnvironment("pi-lens-5410-d10-path-");
 		outer = setupTestEnvironment("pi-lens-5410-d10-");
-		// The session root is the monorepo root, the identity pi's trust answer
-		// is about; its parent stands for an unrelated project above it.
+		// The session starts at the monorepo root, a git checkout; its parent
+		// stands for a folder of unrelated projects above it.
 		mono = path.join(fs.realpathSync(outer.tmpDir), "mono");
 		pkg = path.join(mono, "packages", "a");
 		fs.mkdirSync(pkg, { recursive: true });
+		gitInit(mono);
 		fs.writeFileSync(path.join(mono, "package.json"), "{}");
 		fs.writeFileSync(path.join(pkg, "pyproject.toml"), "[project]\nname='a'\n");
 		fs.writeFileSync(path.join(pkg, "x.py"), "x = 1\n");
@@ -526,9 +539,96 @@ describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", (
 		expect(await findNodeToolBinary("madge", pkg)).toBe(hoisted);
 	});
 
-	it("stops a session started in a subpackage at that subpackage", async () => {
-		plant(path.join(mono, "node_modules", ".bin"), "madge");
+	// r1 bound the walk at the session root, so a session started in the
+	// subpackage lost the hoisted root master found (#6065 review F1).
+	it("finds the hoisted root from a session started in a subpackage", async () => {
+		const hoisted = plant(path.join(mono, "node_modules", ".bin"), "madge");
 		process.chdir(pkg);
-		expect(await findNodeToolBinary("madge", pkg)).toBeUndefined();
+		expect(await findNodeToolBinary("madge", pkg)).toBe(hoisted);
+	});
+
+	// #6065 review F2, the #2544 r4 F2 inversion: pi started in a folder of
+	// repositories made that folder's venv outrank PATH for a repo with none.
+	it("keeps a parent-folder session's venv out of a nested repo", async () => {
+		const parent = path.dirname(mono);
+		const app = path.join(parent, "app");
+		fs.mkdirSync(app, { recursive: true });
+		gitInit(app);
+		const parentRuff = plant(path.join(parent, ".venv", "bin"), "ruff");
+		process.chdir(parent);
+		expect(await resolveToolCommandWithInstallFallback(app, "ruff")).toBe(null);
+		expect(probed(parentRuff)).toBe(false);
+	});
+
+	// Stricter than master on purpose: master's HOME-ceiling walk let a parent
+	// folder's node_modules serve every repo below it.
+	it("keeps a parent folder's node_modules out of a nested repo", () => {
+		const parent = path.dirname(mono);
+		const app = path.join(parent, "app");
+		fs.mkdirSync(app, { recursive: true });
+		gitInit(app);
+		plant(path.join(parent, "node_modules", ".bin"), "madge");
+		process.chdir(parent);
+		expect(findLocalBinUpwards("madge", app)).toBeUndefined();
+	});
+
+	// The session repository reaches past the session root through its own
+	// checkout: a sibling package of a subpackage session is the same repo.
+	it("walks a sibling package of a subpackage session to the repo root", async () => {
+		const sibling = path.join(mono, "packages", "b");
+		fs.mkdirSync(sibling, { recursive: true });
+		const hoisted = plant(path.join(mono, ".venv", "bin"), "ruff");
+		process.chdir(pkg);
+		expect(await resolveToolCommandWithInstallFallback(sibling, "ruff")).toBe(
+			hoisted,
+		);
+	});
+
+	// A repo outside the session repository keeps master's exact lookup, even
+	// though it has a checkout root of its own to walk to.
+	it("checks a repo outside the session repository exactly", () => {
+		const other = path.join(path.dirname(mono), "other");
+		gitInit(other);
+		plant(path.join(other, ".venv", "bin"), "ruff");
+		fs.mkdirSync(path.join(other, "pkg"), { recursive: true });
+		expect(
+			findLocalBinAt("ruff", path.join(other, "pkg"), {
+				binDirs: [path.join(".venv", "bin")],
+			}),
+		).toBeUndefined();
+	});
+
+	// The decided fallback: a tree under the session in no git checkout walks
+	// to the session root and never past it.
+	it("walks a file in no git checkout to the session root", () => {
+		const plain = path.join(path.dirname(mono), "plain");
+		const own = plant(path.join(plain, ".venv", "bin"), "ruff");
+		plant(path.join(path.dirname(mono), "node_modules", ".bin"), "madge");
+		fs.mkdirSync(path.join(plain, "pkg"), { recursive: true });
+		process.chdir(plain);
+		const start = path.join(plain, "pkg");
+		expect(
+			findLocalBinAt("ruff", start, { binDirs: [path.join(".venv", "bin")] }),
+		).toBe(own);
+		expect(findLocalBinUpwards("madge", start)).toBeUndefined();
+	});
+
+	// A dotfiles repository at HOME is no project (session-repository.ts
+	// header): its checkout root must not stretch the walk to HOME's venv.
+	it("ignores a git checkout rooted at HOME", () => {
+		const home = path.dirname(mono);
+		gitInit(home);
+		plant(path.join(home, ".venv", "bin"), "ruff");
+		const proj = path.join(home, "proj");
+		fs.mkdirSync(path.join(proj, "pkg"), { recursive: true });
+		process.chdir(proj);
+		// `os.homedir()` reads these on every call; afterEach unstubs them.
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
+		expect(
+			findLocalBinAt("ruff", path.join(proj, "pkg"), {
+				binDirs: [path.join(".venv", "bin")],
+			}),
+		).toBeUndefined();
 	});
 });
