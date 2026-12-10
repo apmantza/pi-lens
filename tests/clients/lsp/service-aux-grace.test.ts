@@ -865,8 +865,14 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 			await import("../../../clients/degradation-ledger.js");
 		resetDegradationLedger();
 		const service = new LSPService();
+		// The snapshot stays open until the test releases it, 1400 ms into the
+		// touch on the fake clock.
+		const releaseSnapshot: Array<() => void> = [];
 		vi.spyOn(service, "getCapabilitySnapshots").mockImplementation(
-			() => new Promise((resolve) => setTimeout(() => resolve([]), 1400)),
+			() =>
+				new Promise((resolve) => {
+					releaseSnapshot.push(() => resolve([]));
+				}),
 		);
 		const primaryClient = makeClient(10, [makeDiagnostic("primary")], {
 			serverId: "ts-primary",
@@ -890,7 +896,9 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 				collectDiagnostics: true,
 				diagnostics: "document",
 			});
-			await vi.advanceTimersByTimeAsync(1600);
+			await vi.advanceTimersByTimeAsync(1400);
+			releaseSnapshot.shift()?.();
+			await vi.advanceTimersByTimeAsync(200);
 			await touch;
 		}
 
