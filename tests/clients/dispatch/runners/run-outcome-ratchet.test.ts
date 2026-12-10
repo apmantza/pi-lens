@@ -1902,6 +1902,9 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/stryker-diff.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@268 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:9]",
+	"scripts/tla-nightly-drift.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error; the nightly aborts and its writer reports the failed drift step instead of a clean empty list; #1737 [open-sites:1]",
+
 	"scripts/trace-validate-session-lifecycle.mjs":
 		"spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/update-contributors.mjs":

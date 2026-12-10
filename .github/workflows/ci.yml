@@ -95,7 +95,7 @@ jobs:
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
           import {classifyChangedFiles} from './scripts/ci-changed-files.mjs';
-          const paths = execFileSync('git', ['diff', '--name-only', process.env.BEFORE, process.env.AFTER], {encoding: 'utf8'}).trim().split('\n');
+          const paths = execFileSync('git', ['diff', '--no-renames', '--name-only', process.env.BEFORE, process.env.AFTER], {encoding: 'utf8'}).trim().split('\n');
           const {formal} = classifyChangedFiles(paths);
           appendFileSync(process.env.GITHUB_OUTPUT, `formal=${formal}\n`);
           NODE

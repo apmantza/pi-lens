@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '20 2 * * *'
   workflow_dispatch:
+  # New workflow files cannot be dispatched until they reach master (#3085).
+  # Exercise this runner on a PR that edits it; the writer remains master-only.
+  pull_request:
+    branches: [master]
+    paths: ['.github/workflows/tla-nightly.yml']
 
 permissions:
   contents: read
@@ -14,7 +19,7 @@ concurrency:
 
 jobs:
   tla-shards:
-    name: TLA+ nightly (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    name: TLA+ nightly (shard ${{ matrix.shard }}/${{ strategy.job-total }}) (advisory)
     runs-on: ubuntu-latest
     # Same 20-minute cap and cost-weighted partition as ci.yml.
     timeout-minutes: 20
@@ -53,9 +58,9 @@ jobs:
           node scripts/check-tla-models.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   report:
-    name: TLA+ nightly report
+    name: TLA+ nightly report (advisory)
     needs: tla-shards
-    if: always() && github.ref == 'refs/heads/master'
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
