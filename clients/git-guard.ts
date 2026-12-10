@@ -3,10 +3,14 @@ import * as path from "node:path";
 import {
 	DEFAULT_MAX_AGE_MS,
 	type CacheInspection,
+	type CacheInspectionDetail,
 	type CacheManager,
 } from "./cache-manager.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
-import { isPathIgnoredByProject } from "./file-utils.js";
+import {
+	displayProjectDataPath,
+	isPathIgnoredByProject,
+} from "./file-utils.js";
 import {
 	isOutsideProjectRoot,
 	isUnderDir,
@@ -2118,7 +2122,8 @@ function logRecordRetired(
 		| "no_claim"
 		| "rechecked"
 		| "file_gone"
-		| "no_file",
+		| "no_file"
+		| "damaged",
 ): void {
 	logLatency({
 		type: "phase",
@@ -2377,6 +2382,42 @@ export function logDecision(
  */
 const RECHECK_REMEDY =
 	"Write the affected files again so pi-lens re-checks them, then retry.";
+
+/**
+ * The tail of the `own-store-unreadable` row a damaged record leaves (#5997):
+ * what the gate does while it stays that way, and what clears it.
+ */
+const RECORD_FAULT_CONSEQUENCE =
+	"the commit gate refuses; a clean write replaces a record with no readable content, and an unreadable file needs a repair";
+
+/**
+ * A damaged record whose data is not JSON, or has no content (#5997). It holds
+ * no claim a gate could judge, so a clean write may replace it. A record that
+ * fails to read (EACCES) or whose data parses stays, whatever its shape: the
+ * gate cannot say it holds no blocker (#4725 keeps a non-record value refused).
+ */
+function holdsNoReadableRecord(detail: CacheInspectionDetail): boolean {
+	return detail.dataFault === "unparseable";
+}
+
+/**
+ * What clears a record `readCache` could not return (a damaged file), in the
+ * words of its state (#5997). `RECHECK_REMEDY` named a write that did nothing
+ * here; the repair states name the file because no write clears them.
+ */
+function damagedRecordRemedy(
+	detail: CacheInspectionDetail,
+	cwd: string,
+): string {
+	const record = displayProjectDataPath(cwd, "cache", "turn-end-findings.json");
+	if (holdsNoReadableRecord(detail)) {
+		return "The record holds nothing pi-lens can read. When this session holds no blocker, a clean check of a file you write replaces it: write a file again, then retry.";
+	}
+	if (detail.dataFault === "unreadable") {
+		return `pi-lens cannot read its record ${record} and does not replace a file it cannot read. Repair its permissions or delete it, then retry.`;
+	}
+	return `pi-lens cannot use its record ${record} or the .meta.json beside it, and does not replace a record whose content it can read. Repair or delete both files, then retry.`;
+}
 
 const MAX_REMEDY_FILES = 5;
 
@@ -2795,9 +2836,23 @@ export function syncGitGuardRecord(
 		return;
 	}
 	if (!existing && entries.length === 0) {
-		const inspection = cacheManager.inspectCache("turn-end-findings", cwd);
-		if (inspection !== "missing") {
-			markCacheUnknown(runtime, `cache_${inspection}`, cwd);
+		const detail = cacheManager.inspectCacheDetail(
+			"turn-end-findings",
+			cwd,
+			undefined,
+			RECORD_FAULT_CONSEQUENCE,
+		);
+		if (detail.inspection !== "missing") {
+			// #5997: a clean write by a session with no blocker replaces a record
+			// nothing can read, once. Any other write observes nothing about it,
+			// and a record that may hold a blocker keeps refusing.
+			if (editedCleanVerdict && holdsNoReadableRecord(detail)) {
+				cacheManager.clearCache("turn-end-findings", cwd);
+				runtime.clearGitGuardCacheUnknown(cwd);
+				logRecordRetired(cwd, "write", "damaged");
+				return;
+			}
+			markCacheUnknown(runtime, `cache_${detail.inspection}`, cwd);
 			return;
 		}
 	}
@@ -3205,14 +3260,30 @@ export function evaluateGitGuard(
 			tier: expired.tier,
 		});
 	}
-	const inspection = cacheManager.inspectCache("turn-end-findings", cwd);
+	const detail = cacheManager.inspectCacheDetail(
+		"turn-end-findings",
+		cwd,
+		undefined,
+		RECORD_FAULT_CONSEQUENCE,
+	);
+	const { inspection } = detail;
 	// #4725: the record is read whatever its age, so the refusal can name what
 	// clears it and a no-blocker claim never refuses for being old.
 	const stored =
 		inspection === "missing" ? undefined : storedRecord(cacheManager, cwd);
+	// A record `readCache` returns nothing for is damaged: the stored-record
+	// remedies below describe sections it does not hold (#5997).
+	const damaged = inspection !== "missing" && stored === undefined;
 	const recordRemedy = () =>
-		unconfirmedRecordRemedy(stored, inspection, me, cwd, diagnosticsTool) ??
-		RECHECK_REMEDY;
+		damaged
+			? damagedRecordRemedy(detail, cwd)
+			: (unconfirmedRecordRemedy(
+					stored,
+					inspection,
+					me,
+					cwd,
+					diagnosticsTool,
+				) ?? RECHECK_REMEDY);
 	// #4941: a reason latched about another tree's stored record is not this
 	// commit's; any form scoping does not read still refuses on every reason.
 	const latched = runtime.gitGuardCacheUnknownFor(latchInScope);
