@@ -9,7 +9,7 @@
  * commit gate, `lens_diagnostics source=session` and the footer say after the
  * mark, at the turn that marks and at the next one
  * (`tests/support/blocker-grid.ts`). The full-identity cell passes on master and
- * is pinned green. The two defects are `knownDefect` (`it.fails`), both #5967:
+ * is pinned green. The two defects are `knownDefect`, both #5967:
  * the STOP-form mark opens the gate while the session read and the footer keep
  * the blocker, and a mark that matches nothing answers "marked false-positive"
  * while the gate stays blocked. S3 of #5999 (one identity matcher, a match

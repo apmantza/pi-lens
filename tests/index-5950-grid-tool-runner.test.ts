@@ -8,10 +8,11 @@
  * commit gate, `lens_diagnostics source=session` and the footer say the same
  * thing about the file (`tests/support/blocker-grid.ts`). A cell that passes on
  * master is pinned green. A cell that is a known defect is `knownDefect`
- * (`it.fails`): it asserts the outcome the maintainer decided on #5999
+ * (it requires the decided outcome to fail today): it asserts the outcome
+ * the maintainer decided on #5999
  * (2026-12-10; D1 a one-time refusal replaces the gate-first retire, D2 no
  * count retires a gating entry), names its issue and the slice that flips it,
- * and fails today with the disagreement quoted in its diff.
+ * and its assertion fails today with the disagreement quoted in its diff.
  *
  * Exit columns follow the blocker audit's X-codes: X1 fixed by a tool, X2 fixed
  * outside pi, X4 changed but still broken, X6 deleted, X7 renamed, X12
@@ -126,7 +127,9 @@ describe("#5950 grid row 1: tool runner blocker, fixed or gone", () => {
 	// RECURRENCE GUARDED: #5932 (a file fixed outside pi kept gating its own
 	// session). Pinned as master answers it today, "allowed at once". D1 of
 	// #5999 replaces that with one refusal that names the re-check and then
-	// allows; S4 edits this cell's first checkpoint when it lands.
+	// allows. The cell has ONE checkpoint, so S4 rewrites it to expect one
+	// refusal then clear (a change of expectation, not a flip to `it`; CI does
+	// not force it, so S4's list names it).
 	it(
 		"X2 fixed outside pi, same session: allowed at once today (D1 turns it into one refusal in S4)",
 		async () => {

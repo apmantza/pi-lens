@@ -8,7 +8,7 @@
  * #4632), the model scripted at the provider boundary, and asserts what the
  * commit gate, `lens_diagnostics source=session` and the footer say
  * (`tests/support/blocker-grid.ts`). Green cells pass on master. The known
- * defect, #5968, is `knownDefect` (`it.fails`): a file fixed OUTSIDE pi keeps
+ * defect, #5968, is `knownDefect`: a file fixed OUTSIDE pi keeps
  * refusing another session's commit, quoting a blocker the file no longer
  * holds, because the record's owner is gone or elsewhere and nothing but a
  * pi-lens check by the committing session can retire its part.
@@ -190,6 +190,44 @@ describe("#5950 grid row 5: the record read by a successor session", () => {
 			GRID_TIMEOUT_MS,
 		);
 	}
+});
+
+describe("#5950 grid row 5: a record-affected file deleted outside pi", () => {
+	// RECURRENCE GUARDED: #5968, on the one case where `session_mismatch` is the
+	// ONLY refusal. The D3 cells above are refused by the record's blockers
+	// whether or not they stage, so nothing else reds that branch (removing it
+	// leaves them green). Here the file is gone outside pi and nothing is
+	// staged: the gate refuses (`session_mismatch`) while the successor's own
+	// readers hold nothing. S5 flips it.
+	knownDefect({
+		cell: "X8 /new: file deleted outside pi, commit stages nothing",
+		issue: "#5968",
+		slice: "S5",
+		run: async () => {
+			const {
+				proj,
+				target,
+				handle: owner,
+			} = await raisedSession(fixture.root, "x8-new-deleted", () => []);
+			const successor = await owner.restart(replacement("new", owner), [
+				...gateThenRead("c1"),
+			]);
+			fs.rmSync(target);
+			await successor.prompt("c1");
+			return {
+				owner: sessionId(owner),
+				successor: sessionId(successor),
+				out: readout(successor, proj),
+			};
+		},
+		holds: ({ owner, successor, out }) => {
+			expect(successor).not.toBe(owner);
+			expectReadersSilent(out);
+		},
+		agrees: ({ out }) => {
+			expectAgreement(out, "clear");
+		},
+	});
 });
 
 describe("#5950 grid row 5: the record read by a live secondary session", () => {

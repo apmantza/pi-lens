@@ -18,7 +18,7 @@
  * wrapper that keeps a known defect honest ({@link knownDefect}).
  */
 import { execFileSync } from "node:child_process";
-import { expect, it } from "vitest";
+import { chai, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	GATE_BLOCK,
@@ -261,21 +261,6 @@ export function expectAgreement(
 }
 
 /**
- * Exact per-reader verdicts, for the cell whose readers differ by pinned
- * design (it names the issue): `unverified` is distinct from `clear` here.
- */
-export function expectReaders(
-	out: Readout,
-	expected: Pick<Readout, "gate" | "session" | "footer">,
-	label = "",
-): void {
-	expect(
-		{ gate: out.gate, session: out.session, footer: out.footer },
-		label + readersMessage(out),
-	).toEqual(expected);
-}
-
-/**
  * The cell's starting state, asserted after the raise turn: the footer shows
  * the blocker and the persisted record names this session as its owner. A cell
  * whose raise silently failed would otherwise pass for the wrong reason (a
@@ -290,22 +275,24 @@ export function expectRaised(handle: PiSession, proj: string): void {
 }
 
 /**
- * A known defect, in the suite's `it.fails` form (as
- * `tests/clients/tool-agreement-node.test.ts`) with its setup kept honest.
+ * A known defect, with its setup kept honest on BOTH halves.
  *
- * `it.fails` passes on ANY throw, so a harness fault (the session never
- * started, the file never raised a blocker) would read as "defect still
- * open". The scenario therefore runs ONCE and feeds two tests: `holds`
- * asserts the facts that are true today and stay true after the fix (the
- * blocker was raised, the file really changed, the readers' non-defective
- * answers), and `agrees` asserts the outcome the maintainer decided, which
- * fails today. The slice that fixes the defect makes `agrees` pass, which
- * turns `it.fails` red until the slice replaces `knownDefect` with a plain
- * `it`: the flip is one edit per cell, forced by CI.
+ * The scenario runs ONCE and feeds two plain tests. `holds` asserts the facts
+ * that are true today and stay true after the fix (the blocker was raised, the
+ * file really changed, the readers' non-defective answers). `agrees` asserts
+ * the outcome the maintainer decided, which fails today: the defect twin
+ * requires it to throw an assertion failure (a chai `AssertionError`, what
+ * `expect` raises) and reds on anything else. `it.fails` would pass on any
+ * throw, so a typo in an `agrees` body read as "defect still open". It reds
+ * three ways: `run` rejects (its own error, not read as the defect), `agrees`
+ * throws a non-assertion error (rethrown), and `agrees` passes (the defect is
+ * fixed; the slice replaces `knownDefect` with a plain `it`, one edit per cell
+ * forced by CI).
  *
- * RECURRENCE GUARDED (by the form itself): a blocker reader that skips an exit
- * (#5967 mark, #5998 outside edit, #5968 other session) stays red against the
- * decided outcome instead of being re-pinned as today's behaviour.
+ * RECURRENCE GUARDED: a blocker reader that skips an exit (#5967 mark, #5998
+ * outside edit, #5968 other session) stays red against the decided outcome
+ * instead of being re-pinned as today's behaviour; and an `agrees` fault
+ * (#6068 review F1) can no longer pass as that defect.
  */
 export function knownDefect<T>(spec: {
 	/** The cell id, `<exit>: <what happens>`. */
@@ -330,9 +317,20 @@ export function knownDefect<T>(spec: {
 		async () => spec.holds(await once()),
 		GRID_TIMEOUT_MS,
 	);
-	it.skipIf(spec.skip === true).fails(
+	it.skipIf(spec.skip === true)(
 		`${spec.cell}: readers agree (${spec.issue}; ${spec.slice} flips this to it)`,
-		async () => spec.agrees(await once()),
+		async () => {
+			const out = await once();
+			try {
+				spec.agrees(out);
+			} catch (err) {
+				if (err instanceof chai.AssertionError) return;
+				throw err;
+			}
+			throw new Error(
+				`defect fixed: ${spec.cell} now agrees; replace knownDefect with it (${spec.slice})`,
+			);
+		},
 		GRID_TIMEOUT_MS,
 	);
 }
