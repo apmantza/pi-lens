@@ -20,6 +20,7 @@ import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
 	fixtureTrustRefusal,
+	measuredDiagnosticMode,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
 
@@ -95,7 +96,9 @@ for (const fx of fixtures) {
 		// #4514: a server trust kept from launching is `refused: <reason>`, never
 		// the "unknown" a slow or absent server also reads as.
 		const mode =
-			support?.mode ?? (await fixtureTrustRefusal(repoRoot)) ?? "unknown";
+			measuredDiagnosticMode(support) ??
+			(await fixtureTrustRefusal(repoRoot)) ??
+			"unknown";
 		rows.push({ lang: fx.lang, server: fx.serverHint, mode });
 		console.error(`[${fx.lang}] mode=${mode}`);
 	} catch (e) {

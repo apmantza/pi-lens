@@ -55,6 +55,24 @@ export async function fixtureTrustRefusal(repoRoot) {
 }
 
 /**
+ * #6014. The diagnostic mode a measurement may claim for a server, from the
+ * client's `getWorkspaceDiagnosticsSupport()`. `mode` reads the advertised
+ * `diagnosticProvider`, so a server whose pulls only time out still said
+ * `pull` and the matrix row, Tier 1 and `n/a (pull)` with it, rested on the
+ * capability. A `pull` claim needs a pull that answered: `failed` (every pull
+ * timed out or errored, the verdict came from a push) reads `push-only`, and
+ * no pull yet reads `unknown`, so the merge keeps the prior row and the
+ * clean-behavior probe does not skip it. Undefined when there is no support
+ * to read (no client), so the caller's own fallbacks stay in order.
+ */
+export function measuredDiagnosticMode(support) {
+	if (!support) return undefined;
+	if (support.mode !== "pull") return support.mode;
+	if (support.pullOutcome === "answered") return "pull";
+	return support.pullOutcome === "failed" ? "push-only" : "unknown";
+}
+
+/**
  * #2670 (folds #2658). The one "copy fixture → register session root →
  * optional `.pi-lens/lsp.json` disable + reload → optional `git init` →
  * assert registered" bootstrap every LSP dev-harness script needs, shared

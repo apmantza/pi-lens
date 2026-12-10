@@ -33,6 +33,7 @@ describe("a probe row names the launch it measured (#5348)", () => {
 		fx: (typeof LSP_FIXTURES)[number],
 		snapshots: Array<{ serverId: string; launchVariant?: string }>,
 		mode: string,
+		pullOutcome?: "answered" | "failed",
 	) => {
 		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-variant-row-"));
 		try {
@@ -52,7 +53,10 @@ describe("a probe row names the launch it measured (#5348)", () => {
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
 					touchFile: async () => ({ diags: [], inconclusive: false }),
-					getWorkspaceDiagnosticsSupport: async () => ({ mode }),
+					getWorkspaceDiagnosticsSupport: async () => ({
+						mode,
+						...(pullOutcome && { pullOutcome }),
+					}),
 					getCapabilitySnapshots: async () => snapshots,
 				}) as never,
 				repoRoot: process.cwd(),
@@ -115,9 +119,24 @@ describe("a probe row names the launch it measured (#5348)", () => {
 			typescript7,
 			[{ serverId: "typescript", launchVariant: "native-ts7" }],
 			"pull",
+			"answered",
 		);
 		expect(row.mode).toBe("pull");
 		expect(row.behavior).toBe("n/a (pull)");
+	});
+
+	// Recurrence: #6014. A native launch that advertises pull but whose pulls
+	// all failed was skipped as `n/a (pull)`, Tier 1; the probe now classifies
+	// its push behaviour, which is what answered.
+	it("measures push behaviour for a pull server whose pulls only failed", async () => {
+		const row = await measure(
+			typescript7,
+			[{ serverId: "typescript", launchVariant: "native-ts7" }],
+			"pull",
+			"failed",
+		);
+		expect(row.mode).toBe("push-only");
+		expect(row.behavior).not.toBe("n/a (pull)");
 	});
 
 	it("classifies a push-only native launch as before (the check refuses only a mismatch)", async () => {

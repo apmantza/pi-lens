@@ -588,4 +588,26 @@ describe("#6014 a failed pull is counted; a refused pull makes the server push-o
 		expect(state.workspaceDiagnosticsSupport.mode).toBe("pull");
 		expect(state.pullFailureHistory).toHaveLength(pulls);
 	});
+
+	// Recurrence: #6014 remainder. The matrix claims `pull` for a server that
+	// answered a pull once; a later error reply from a busy server must not
+	// take the claim back, and an error reply before any answer is `failed`.
+	it("an error reply after an answered pull keeps the outcome answered", async () => {
+		const state = pullState();
+		let answers = 0;
+		installSendRequest(state, (method) =>
+			method !== "textDocument/diagnostic"
+				? Promise.resolve(undefined)
+				: answers++ === 0
+					? Promise.resolve({ kind: "full", items: [] })
+					: Promise.reject({ code: -32603, message: "internal error" }),
+		);
+
+		await clientWaitForDiagnostics(state, TEST_FILE, 60, { pullOnly: true });
+		expect(state.documentPullOutcome).toBe("answered");
+		await clientWaitForDiagnostics(state, TEST_FILE, 60, { pullOnly: true });
+
+		expect(answers).toBeGreaterThanOrEqual(2);
+		expect(state.documentPullOutcome).toBe("answered");
+	});
 });

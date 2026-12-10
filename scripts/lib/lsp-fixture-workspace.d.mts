@@ -89,3 +89,11 @@ export function adoptFixtureProjectTrust(
 export function fixtureTrustRefusal(
 	repoRoot: string,
 ): Promise<string | undefined>;
+
+/** #6014: the mode a measurement may claim; `pull` only after an answered pull. */
+export function measuredDiagnosticMode(
+	support:
+		| { mode: string; pullOutcome?: "answered" | "failed" }
+		| null
+		| undefined,
+): string | undefined;

@@ -12,7 +12,10 @@ import {
 	resolveProbeServerId,
 } from "./clean-signal.mjs";
 import { isAuxiliary } from "../../dist/clients/lsp/server-traits.js";
-import { launchVariantMismatch } from "./lsp-fixture-workspace.mjs";
+import {
+	launchVariantMismatch,
+	measuredDiagnosticMode,
+} from "./lsp-fixture-workspace.mjs";
 import { touchAnsweredDiagnostics } from "./touch-result.mjs";
 
 // Budgets (reuse the original probe's generosity — this is off the hot path).
@@ -166,7 +169,7 @@ export function createProbeFixture(deps) {
 			return;
 		}
 
-		row.mode = support?.mode ?? "unknown";
+		row.mode = measuredDiagnosticMode(support) ?? "unknown";
 		if (row.mode === "pull") {
 			row.behavior = "n/a (pull)";
 			row.tier = 1;

@@ -690,3 +690,40 @@ describe("launchVariantMismatch (#5348)", () => {
 		);
 	});
 });
+
+describe("measuredDiagnosticMode (#6014)", () => {
+	// Recurrence it prevents: `mode` reads the advertised `diagnosticProvider`,
+	// so characterize-lsp wrote `pull` (Tier 1, `n/a (pull)`) for a server whose
+	// pulls only ever timed out. A `pull` claim needs a pull that answered.
+	let measuredDiagnosticMode: (
+		support: { mode: string; pullOutcome?: "answered" | "failed" } | null,
+	) => string | undefined;
+	beforeAll(async () => {
+		({ measuredDiagnosticMode } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "scripts", "lib", "lsp-fixture-workspace.mjs"),
+			).href
+		));
+	});
+
+	it("claims pull only after a pull answered", () => {
+		expect(
+			measuredDiagnosticMode({ mode: "pull", pullOutcome: "answered" }),
+		).toBe("pull");
+	});
+
+	it("reads a server whose pulls all failed as push-only", () => {
+		expect(
+			measuredDiagnosticMode({ mode: "pull", pullOutcome: "failed" }),
+		).toBe("push-only");
+	});
+
+	it("claims nothing for an advertised pull that was never sent", () => {
+		expect(measuredDiagnosticMode({ mode: "pull" })).toBe("unknown");
+	});
+
+	it("passes a push server and a missing client through", () => {
+		expect(measuredDiagnosticMode({ mode: "push-only" })).toBe("push-only");
+		expect(measuredDiagnosticMode(null)).toBeUndefined();
+	});
+});
