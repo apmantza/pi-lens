@@ -22,9 +22,12 @@
  *   The same holds for a language server started through `launchLSP` and
  *   `createLSPClient`, whose row left on the leader's exit.
  *
- * Linux only: /proc is the liveness evidence and the kill guard's oracle.
- * Windows has no process groups (its runner tree is #5729's), and macOS has no
- * lane here. lane: Unit tests (ubuntu).
+ * L2-L4 run on Linux and macOS (#5699: the macOS leg of `Install test` runs
+ * this file on a push to master or a dispatch, its "POSIX case-insensitive
+ * anchors" step); liveness is `/proc` on Linux and `ps` elsewhere. The cases
+ * after them read `/proc` for the tag or the walk, or pin the Linux held-store
+ * contract, and stay Linux only (lane: Unit tests (ubuntu)). Windows has no
+ * process groups (its runner tree is #5729's).
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -44,6 +47,7 @@ import {
 	deregisterInstance,
 	registerInstance,
 } from "../../clients/instance-registry.js";
+import { realIsPidAlive } from "../../clients/pid-liveness.js";
 import { holdOwnChildPid, safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -158,8 +162,11 @@ async function ready(ws: Workspace): Promise<Record<string, unknown>> {
 	);
 }
 
-/** Gone, or a zombie nobody will run again. */
+/** Gone, or a zombie nobody will run again. Linux reads `/proc`; macOS has
+ *  none, and every pid asked here is an orphan launchd reaps or a child of a
+ *  host that has exited, so a pid `kill(pid, 0)` cannot reach is gone. */
 function isGone(pid: number): boolean {
+	if (process.platform !== "linux") return !realIsPidAlive(pid);
 	try {
 		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
 		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
@@ -193,7 +200,9 @@ function entryPids(ws: Workspace): number[] {
 	).instances.map((entry) => entry.pid);
 }
 
-describe.skipIf(process.platform !== "linux")(
+// lane: Unit tests (ubuntu), `Install test` (macOS). The group and the exit
+// ledger are POSIX; Windows has no groups.
+describe.skipIf(process.platform === "win32")(
 	"a runner's process group stays owned after its leader exits (#5985)",
 	() => {
 		it("[L2] a runner that exits 0 leaves no group member when its host exits", async () => {
@@ -266,7 +275,12 @@ describe.skipIf(process.platform !== "linux")(
 				});
 			}, 90_000);
 		}
+	},
+);
 
+describe.skipIf(process.platform !== "linux")(
+	"a runner's process group ledger on Linux (#5985)",
+	() => {
 		// Recurrence: a runner whose group ended with its leader was held and
 		// counted as outliving it, so every command run filled the held store
 		// and the health record with groups that were already gone.

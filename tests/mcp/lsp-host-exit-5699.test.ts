@@ -36,10 +36,16 @@
  *   join's bound fires, and the abandoned join is a durable ledger row
  *   (#5745 r5).
  *
- * Linux only: the cases read process liveness and adopt the server for
- * cleanup through `/proc` (`tests/support/kill-guard.ts`). lane: unit (Linux).
- * Windows ends the direct child through libuv's job object (#5694), which
- * tests/clients/lsp/windows-server-containment-5694.test.ts pins.
+ * POSIX (Linux and macOS) runs every case. Liveness is `process.kill(pid, 0)`
+ * (`realIsPidAlive`) on both; the kill guard's `/proc` adoption of the server
+ * for cleanup is Linux only and inert elsewhere. Windows has no signals and no
+ * process groups: its host dies by TerminateProcess, and the kernel's
+ * kill-on-close job ends the direct child (#5694), so it has its own block
+ * below (stdin end, SIGTERM and SIGKILL, which Windows turns into the same
+ * TerminateProcess). Native macOS and Windows proof is #5699's remainder; the
+ * macOS leg of `Install test` runs this file on a push to master or a
+ * dispatch (`.github/workflows/ci.yml`, the "POSIX case-insensitive anchors" step).
+ * lane: unit (Linux), `Install test` (macOS), windows-vitest.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -48,6 +54,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { realIsPidAlive } from "../../clients/pid-liveness.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { adoptProcessTree } from "../support/kill-guard.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { McpHarness } from "./harness.js";
 
 const STUBBORN_SERVER = fileURLToPath(
@@ -64,10 +71,10 @@ const CRASH_PRELOAD = new URL(
 
 /** How long a server may take to die once its host is gone (a SIGKILL from
  *  the host's exit handler lands in microseconds; the margin is a loaded box). */
-const DEATH_WAIT_MS = 10_000;
+const DEATH_WAIT_MS = scaledTestTimeout(10_000);
 /** How long the next host's start-time reaper may take: it runs fire and
  *  forget after the host's start, and queries `ps` before each kill. */
-const REAP_WAIT_MS = 30_000;
+const REAP_WAIT_MS = scaledTestTimeout(30_000);
 
 const servers: number[] = [];
 const harnesses: McpHarness[] = [];
@@ -247,8 +254,8 @@ function exited(pid: number): Promise<void> {
 	);
 }
 
-// lane: unit (Linux); /proc is the liveness and ownership evidence.
-describe.runIf(process.platform === "linux")(
+// lane: unit (Linux), `Install test` (macOS).
+describe.runIf(process.platform !== "win32")(
 	"a language server that ignores EOF and SIGTERM ends with its MCP host (#5699)",
 	() => {
 		it("ends the server and drops the host's row when the client closes stdin", async () => {
@@ -470,5 +477,56 @@ describe.runIf(process.platform === "linux")(
 					),
 			}).toEqual({ serverSurvives: false, deadRowLeft: false });
 		}, 150_000);
+	},
+);
+
+// Windows has no process groups and no signal handlers: SIGTERM and SIGKILL
+// are both TerminateProcess on the host, so no host code runs on either, and
+// the server ends only because libuv's kill-on-close job holds it (#5694).
+// Recurrence: a server launched behind cmd.exe or detached from the job
+// (#5694's spaced path and npm shim) outlives the host here; the containment
+// file pins that per launch route, and this block drives the real MCP host
+// entry. Not proven here: a server that is not the host's direct child (the
+// containment file's routes).
+// lane: windows-vitest
+describe.runIf(process.platform === "win32")(
+	"a language server that ignores EOF ends with its MCP host on Windows (#5699)",
+	() => {
+		const caseTimeout = scaledTestTimeout(120_000);
+
+		it(
+			"ends the server and drops the host's row when the client closes stdin",
+			async () => {
+				const ws = stubbornRustProject();
+				const harness = startHost(ws);
+				const pids = await launchServer(harness, ws);
+				expect(registryRowPids(ws.home)).toContain(pids.host);
+
+				await harness.closeInput();
+
+				expect({
+					serverSurvives: await survives(pids.server, DEATH_WAIT_MS),
+					hostRowLeft: registryRowPids(ws.home).includes(pids.host),
+				}).toEqual({ serverSurvives: false, hostRowLeft: false });
+			},
+			caseTimeout,
+		);
+
+		for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+			it(
+				`ends the server when the host is sent `,
+				async () => {
+					const ws = stubbornRustProject();
+					const harness = startHost(ws);
+					const pids = await launchServer(harness, ws);
+
+					process.kill(pids.host, signal);
+					await exited(pids.host);
+
+					expect(await survives(pids.server, DEATH_WAIT_MS)).toBe(false);
+				},
+				caseTimeout,
+			);
+		}
 	},
 );
