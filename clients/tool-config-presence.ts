@@ -42,7 +42,11 @@ import * as path from "node:path";
 import { hasTomlTable, normalizeToml } from "./cargo-manifest.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
-import { readJsonCache, readProjectJson } from "./json-cache-read.js";
+import {
+	ProjectJsonEncodingError,
+	readJsonCache,
+	readProjectJson,
+} from "./json-cache-read.js";
 import {
 	findNearestMarkerRoot,
 	isAtOrAboveHomeDir,
@@ -811,16 +815,8 @@ function readMarkdownlintRulesConfig(
 	parse: "json" | "yaml" | "executable",
 ): MarkdownlintRulesAdmission {
 	const unparseable = "the markdownlint rules config cannot be parsed";
-	const decline = (reason: string): MarkdownlintRulesAdmission => {
-		recordDegradationOnce({
-			kind: "autofix-agreement-unavailable",
-			subject: "node:markdownlint",
-			reason,
-		});
-		return { ok: false, reason };
-	};
-	const readFailure = (err: unknown): string =>
-		`failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`;
+	let stage: "read" | "parse" = "read";
+	let parsed: unknown;
 	try {
 		if (fs.statSync(configPath).size > 1024 * 1024) {
 			return {
@@ -828,48 +824,50 @@ function readMarkdownlintRulesConfig(
 				reason: "the markdownlint rules config exceeds the 1 MiB admission cap",
 			};
 		}
+		if (parse === "executable") return { ok: true, parsed: undefined };
+		if (parse === "json") {
+			const read = readProjectJson<unknown>(configPath, (text) =>
+				parseJsonc<unknown>(text),
+			);
+			if (read.kind === "missing") {
+				throw new Error("the file was removed after the size check");
+			}
+			if (read.kind !== "ok") {
+				// The reader answers with a kind; the one handler below turns it into
+				// the decline, so a failure never reads as a clean parse.
+				stage =
+					read.kind === "error" && read.sourceText === undefined
+						? "read"
+						: "parse";
+				throw read.error;
+			}
+			parsed = read.value;
+		} else {
+			const content = fs.readFileSync(configPath, "utf8");
+			stage = "parse";
+			parsed = loadYaml(content);
+		}
 	} catch (err) {
-		return decline(readFailure(err));
-	}
-	if (parse === "executable") return { ok: true, parsed: undefined };
-	let parsed: unknown;
-	if (parse === "json") {
-		const read = readProjectJson<unknown>(configPath, (text) =>
-			parseJsonc<unknown>(text),
-		);
-		switch (read.kind) {
-			case "ok":
-				parsed = read.value;
-				break;
-			case "missing":
-				return decline(
-					readFailure(new Error("the file was removed after the size check")),
-				);
-			case "unreadable-encoding":
-				// The reader already recorded the encoding once; the decline says it too.
-				return decline(
-					`the markdownlint rules config is ${read.encoding}, not UTF-8; re-save it as UTF-8`,
-				);
-			case "error":
-				return decline(
-					read.sourceText === undefined ? readFailure(read.error) : unparseable,
-				);
-		}
-	} else {
-		let text: string;
-		try {
-			text = fs.readFileSync(configPath, "utf8");
-		} catch (err) {
-			return decline(readFailure(err));
-		}
-		try {
-			parsed = loadYaml(text);
-		} catch {
-			return decline(unparseable);
-		}
+		const reason =
+			err instanceof ProjectJsonEncodingError
+				? `the markdownlint rules config is ${err.encoding}, not UTF-8; re-save it as UTF-8`
+				: stage === "parse"
+					? unparseable
+					: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`;
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason,
+		});
+		return { ok: false, reason };
 	}
 	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-		return decline(unparseable);
+		recordDegradationOnce({
+			kind: "autofix-agreement-unavailable",
+			subject: "node:markdownlint",
+			reason: unparseable,
+		});
+		return { ok: false, reason: unparseable };
 	}
 	return { ok: true, parsed };
 }
