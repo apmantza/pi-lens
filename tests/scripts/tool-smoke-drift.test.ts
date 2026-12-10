@@ -214,6 +214,79 @@ describe("buildLayer (#2723)", () => {
 		expect(layer.summary).toBeNull();
 		expect(layer.failingRows).toEqual([]);
 	});
+
+	it("extracts Vitest failure details and summary counts for vitest-format layers (#5965)", () => {
+		const vitestLog = [
+			"\x1b[31mFAIL\x1b[39m  tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+			"AssertionError: expected undefined to be 'classic'",
+			" Test Files  1 failed | 5 passed (6)",
+			"      Tests  1 failed | 65 passed | 1 skipped (67)",
+		].join("\n");
+		const layer = buildLayer("Live LSP suites", "failure", vitestLog, {
+			format: "vitest",
+		});
+		expect(layer.summary).toEqual({
+			passed: 65,
+			failed: 1,
+			setupFailed: 0,
+			skipped: 1,
+		});
+		expect(layer.failureDetails).toContain(
+			"FAIL  tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+		);
+		expect(layer.failureDetails).toContain(
+			"AssertionError: expected undefined to be 'classic'",
+		);
+		const body = buildToolSmokeDriftBody({ layers: [layer] });
+		expect(body).toContain(
+			"| Live LSP suites | failure | 65 passed · 1 failed · 0 setup-failed · 1 skipped |",
+		);
+		expect(body).toContain("Failing details (**Live LSP suites**):");
+		expect(body).toContain(
+			"tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+		);
+	});
+
+	it("falls back to a bounded log tail when a failed vitest layer has no FAIL banner (#5965)", () => {
+		const giantLine = `err: ${"x".repeat(5000)}`;
+		const layer = buildLayer(
+			"Live LSP suites",
+			"failure",
+			`preamble\n${giantLine}\n`,
+			{ format: "vitest" },
+		);
+		expect(layer.summary).toBeNull();
+		expect(layer.failureDetails).toBeDefined();
+		expect(layer.failureDetails!.startsWith("...(truncated)\n")).toBe(true);
+		expect(layer.failureDetails!.length).toBeLessThanOrEqual(4020);
+		const body = buildToolSmokeDriftBody({ layers: [layer] });
+		expect(body).toContain(
+			"| Live LSP suites | failure | (failure log captured — see details below) |",
+		);
+	});
+
+	it("omits failureDetails for a passing vitest layer and catches pipefail-masked Vitest failures", () => {
+		const cleanLog =
+			" Test Files  6 passed (6)\n      Tests  66 passed | 1 skipped (67)\n";
+		const cleanLayer = buildLayer("Live LSP suites", "success", cleanLog, {
+			format: "vitest",
+		});
+		expect(cleanLayer.failureDetails).toBeUndefined();
+		expect(cleanLayer.summary).toEqual({
+			passed: 66,
+			failed: 0,
+			setupFailed: 0,
+			skipped: 1,
+		});
+		expect(layersGenuinelyClean([cleanLayer])).toBe(true);
+
+		const maskedRedLog =
+			"FAIL  tests/clients/lsp/typescript-classic-repair.integration.test.ts\n Test Files  1 failed | 5 passed (6)\n      Tests  1 failed | 65 passed (66)\n";
+		const maskedLayer = buildLayer("Live LSP suites", "success", maskedRedLog, {
+			format: "vitest",
+		});
+		expect(layersGenuinelyClean([maskedLayer])).toBe(false);
+	});
 });
 
 describe("parseConsecutiveRedCount / nextConsecutiveRedCount (#2723 acceptance #1)", () => {

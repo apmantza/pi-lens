@@ -185,12 +185,58 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LIVE_SUITES_LOG: writeLog(
 				dir,
 				"live-suites.log",
-				"FAIL  tests/clients/lsp/typescript-classic-repair.integration.test.ts\n",
+				[
+					"\x1b[31mFAIL\x1b[39m  tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+					"AssertionError: expected undefined to be 'classic'",
+					" Test Files  1 failed | 5 passed (6)",
+					"      Tests  1 failed | 65 passed (66)",
+				].join("\n") + "\n",
 			),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **Live LSP suites**");
+		expect(out).toContain(
+			"tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+		);
+		expect(out).toContain("65 passed · 1 failed · 0 setup-failed · 0 skipped");
+		expect(out).not.toContain(
+			"| Live LSP suites | failure | (no report — step did not run) |",
+		);
 		expect(out).not.toContain("outside the tracked layers");
+	});
+
+	it("falls back to a bounded log tail when Live LSP suites fails before Vitest prints FAIL (#5965)", () => {
+		const dir = mkTempDir("pi-lens-tool-smoke-live-suites-tail-");
+		const ok = (name: string) => ({
+			[`${name}_OUTCOME`]: "success",
+			[`${name}_LOG`]: writeLog(dir, `${name}.log`, ""),
+		});
+		const lines = Array.from({ length: 30 }, (_, i) => `setup line ${i + 1}`);
+		lines.push("no managed classic tsc at /tmp/missing/tsc");
+		const out = runDryRun({
+			...ok("TOOL_LAYER"),
+			...ok("LSP_HANDSHAKE"),
+			...ok("LSP_GATE"),
+			...ok("LSP_CASCADE"),
+			...ok("LENS_FULL"),
+			...ok("FORMAT_LAYER"),
+			...ok("RESOLUTION_LAYER"),
+			...ok("EVALUATED_FLOOR"),
+			...ok("SAVE_VERDICT"),
+			LIVE_SUITES_OUTCOME: "failure",
+			LIVE_SUITES_LOG: writeLog(
+				dir,
+				"live-suites.log",
+				`${lines.join("\n")}\n`,
+			),
+		});
+		expect(out).toContain("action=file-or-refresh");
+		expect(out).toContain("Failing layer: **Live LSP suites**");
+		expect(out).toContain("no managed classic tsc at /tmp/missing/tsc");
+		expect(out).not.toContain("setup line 1\n");
+		expect(out).not.toContain(
+			"| Live LSP suites | failure | (no report — step did not run) |",
+		);
 	});
 
 	// #3405/#4999 F5: the save-verdict probe is the eighth step outside

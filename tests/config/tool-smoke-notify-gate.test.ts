@@ -458,6 +458,7 @@ describe("each gating layer step's pipe keeps set -o pipefail (#2723 review F4)"
 		"LSP handshake layer",
 		"LSP diagnostics clean-gate",
 		"LSP cascade layer",
+		"Live LSP suites",
 		"lens_diagnostics mode=full row",
 		"Format layer",
 		"Resolution layer",

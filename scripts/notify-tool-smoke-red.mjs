@@ -73,7 +73,7 @@ const LAYERS = /** @type {const} */ ([
 	["LSP_HANDSHAKE_OUTCOME", "LSP_HANDSHAKE_LOG", "LSP handshake layer"],
 	["LSP_GATE_OUTCOME", "LSP_GATE_LOG", "LSP diagnostics clean-gate"],
 	["LSP_CASCADE_OUTCOME", "LSP_CASCADE_LOG", "LSP cascade layer"],
-	["LIVE_SUITES_OUTCOME", "LIVE_SUITES_LOG", "Live LSP suites"],
+	["LIVE_SUITES_OUTCOME", "LIVE_SUITES_LOG", "Live LSP suites", "vitest"],
 	["LENS_FULL_OUTCOME", "LENS_FULL_LOG", "lens_diagnostics mode=full row"],
 	["FORMAT_LAYER_OUTCOME", "FORMAT_LAYER_LOG", "Format layer"],
 	["RESOLUTION_LAYER_OUTCOME", "RESOLUTION_LAYER_LOG", "Resolution layer"],
@@ -109,8 +109,13 @@ function readLogFile(logPath) {
  * decideAction), never silently become "skipped".
  */
 function readReport(env) {
-	const layers = LAYERS.map(([outcomeVar, logVar, name]) =>
-		buildLayer(name, env[outcomeVar] ?? "", readLogFile(env[logVar])),
+	const layers = LAYERS.map(([outcomeVar, logVar, name, format]) =>
+		buildLayer(
+			name,
+			env[outcomeVar] ?? "",
+			readLogFile(env[logVar]),
+			format ? { format } : undefined,
+		),
 	);
 	return { layers };
 }
