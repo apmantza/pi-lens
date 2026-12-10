@@ -28,7 +28,7 @@ fixes its members says so instead of quoting a before and after.
    identity key: it folds `..` lexically before the link resolves, so
    `/repo/link/../f.ts` keys a different file than the kernel does. Screen: does
    any spelling reach `normalizeMapKey` or `realpathOrResolve` through a
-   `path.resolve` first? Enforced by `tests/config/path-identity-sweep.test.ts`
+   `path.resolve` first? Enforced by the `path-identity` row of `tests/support/kernel-registry.ts`
    (partial: a raw realpath or a raw `path.resolve` key outside
    `clients/path-utils.ts`).
 

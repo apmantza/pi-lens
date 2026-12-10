@@ -1280,7 +1280,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/project-trust-seam-ratchet.test.ts",
 			"tests/config/pr-smoke-paths.test.ts",
 			"tests/tools/diagnostics-route-switch-matrix.test.ts",
-			"tests/config/path-identity-sweep.test.ts",
+			"tests/config/kernel-registry-sweep.test.ts",
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",
@@ -1517,6 +1517,27 @@ describe("selectTargetedTests — path-mirror pass", () => {
 		]);
 		expect(result.unmatched).toEqual([]);
 		expect(result.capped).toBe(false);
+	});
+
+	// #6019 review F3: the kernel registry sweep imports neither matcher (the
+	// registry does), so a matcher-only edit selected no sweep before the push.
+	it("selects the kernel registry sweep for a change to either matcher", () => {
+		enterFixture();
+		write("tests/support/path-identity-scan.ts", "export const a = 1;\n");
+		write("tests/support/project-json-read-scan.ts", "export const b = 1;\n");
+		write(
+			"tests/config/kernel-registry-sweep.test.ts",
+			"it('sweep', () => {});\n",
+		);
+
+		const allTests = collectTestFiles("tests");
+		for (const matcher of [
+			"tests/support/path-identity-scan.ts",
+			"tests/support/project-json-read-scan.ts",
+		])
+			expect(selectTargetedTests([matcher], allTests).selected).toContain(
+				"tests/config/kernel-registry-sweep.test.ts",
+			);
 	});
 
 	it("always includes a changed test file itself", () => {

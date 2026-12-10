@@ -2,8 +2,8 @@
  * The one place JSON file text becomes a value (#676, #5980).
  *
  * Two families read through here, and nothing else in `clients/`, `tools/`,
- * `mcp/` or `index.ts` parses the text of a file it read
- * (`tests/config/project-json-read-ratchet.test.ts`):
+ * `mcp/` or `index.ts` parses the text of a file it read (the kernel
+ * registry's `project-json-read` row, `tests/support/kernel-registry.ts`):
  *
  * - {@link readJsonCache} and {@link readJsonCacheAsync}: pi-lens's own cache
  *   and state files (#676). At least 7 sites hand-duplicated
