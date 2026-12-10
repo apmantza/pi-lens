@@ -5,9 +5,8 @@
   names the symbol it sits in). It edits the `turn_end` handler through the
   named handler `onTurnEnd`.
 - `index-ts-2e4848dd5-base.txt` and `index-ts-2e4848dd5.txt`: that commit's
-  pre- and post-image of `index.ts`. The lint places added lines in the
-  post-image and removed lines in the pre-image, so the end-to-end case needs
-  both.
+  pre- and post-image of `index.ts`. The lint compares the two images' ASTs,
+  so the end-to-end case needs both.
 - `instance-reaper-4a8f94835.diff`, `instance-reaper-4a8f94835-base.txt` and
   `instance-reaper-4a8f94835.txt`: the same three for 4a8f94835, which edited
   `sweepUntrackedOrphans` in a 4-family row and passed the old hub note. It

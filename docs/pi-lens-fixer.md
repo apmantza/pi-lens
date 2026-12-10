@@ -93,10 +93,13 @@ registry; other doubles only as `AGENTS.md` admits them.
   as-built config constant encodes: flip that constant, its configs and its
   `formal/switch-pins.json` value instead, and keep its pin test red on the old
   behaviour (#4387, #4393). A row is any-of (one listed family's model move or declaration
-  satisfies it). A row with `anchors` gates only on the families of the
-  symbols, class members or hook sections a changed line lands in; a line the
-  lint cannot attribute, or one in a new exported symbol, gates the whole row
-  (#3878). A new symbol a family models gets its anchor in the same PR. The
+  satisfies it). A row with `anchors` compares the two images' ASTs (#3878).
+  A change only to comments, whitespace or a type-only statement passes, and
+  so does one inside an existing named function that no anchor names and that
+  registers no hook. A change inside an anchored symbol, class member or hook
+  section gates on its families. Every other change gates the whole row: an
+  import, an export, a top-level binding, a class body, a new or renamed
+  function. A new symbol a family models gets its anchor in the same PR. The
   map owner is the lane that adds a `formal/<family>/`: it adds the family and
   its map row in the same PR, and `validateCoverageMap` reds the Unit tests lane
   otherwise.

@@ -269,12 +269,12 @@ instead of rebuilding the probe.
 - **Model covers the change, not only TLC green (#3802).** When the diff
   touches a file mapped in `formal/coverage-map.json`, require a `.tla`/`.cfg`
   change under any one of the row's families or a `TLA+ unaffected: <family> —
-  <reason>` line for any one of them; an anchored row gates only on the
-  families of the symbols a changed line lands in (#3878). A green `TLA+
-  models` run over an unchanged model proves nothing about the new code.
-  Attack every `TLA+ unaffected` line and every anchor the diff adds to or
-  drops from the map: a symbol the model's actions cover that no anchor
-  names passes the gate silently.
+  <reason>` line for any one of them; an anchored row gates on the families
+  of the symbols a change lands in, and on the whole row outside its admitted
+  shapes (#3878). A green `TLA+ models` run over an unchanged model proves
+  nothing about the new code. Attack every `TLA+ unaffected` line and every
+  anchor the diff adds to or drops from the map: an edit inside a function
+  the model's actions cover that no anchor names passes the gate silently.
   For a `TLA+ unaffected` line, read the family's as-built config constants:
   a diff that changes a behaviour one of them encodes refutes the line and is
   a finding (#4387: #4235 changed read-guard authorship while the as-built

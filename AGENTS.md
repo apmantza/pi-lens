@@ -144,8 +144,8 @@ The principles govern building, testing, and closes-versus-refs. pi-lens adds:
   `.tla`/`.cfg` change under any one of a mapped row's families, or a
   `TLA+ unaffected: <family> — <reason>` line, and `validateCoverageMap` reds a
   family without its map row. `unmodelled` rows stay advisory; an anchored row
-  gates only on the family symbols a changed line lands in
-  (`docs/pi-lens-fixer.md` "Before code").
+  gates on the family symbols a change lands in, and on the whole row for any
+  change outside its admitted shapes (`docs/pi-lens-fixer.md` "Before code").
   The unaffected line never covers a change to behaviour an as-built config
   constant encodes: flip the constant and its configs in the same PR. A round
   that writes a state-space table for a seam whose row is `unmodelled`, or that
