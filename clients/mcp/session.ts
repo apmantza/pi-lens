@@ -57,7 +57,12 @@ import {
 } from "../runtime-context.js";
 import { RuntimeCoordinator } from "../runtime-coordinator.js";
 import { handleSessionStart } from "../runtime-session.js";
-import { handleTurnEnd } from "../runtime-turn.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
+import {
+	getEffectiveLspIdleResetMs,
+	handleTurnEnd,
+	scheduleLSPIdleReset,
+} from "../runtime-turn.js";
 import { createMcpHost } from "./host-shim.js";
 import { startSituationalToolTelemetrySession } from "../situational-tool-telemetry.js";
 import { createGenerationSource } from "../generation-guard.js";
@@ -230,6 +235,29 @@ export function _resetMcpSessionContext(): void {
 }
 
 const noop = (): void => {};
+
+/**
+ * #5700: restart the session idle window after a tool call, so a client that
+ * never sends `pilens_turn_end` still releases the language-server fleet,
+ * including the five `resident` indexers (the per-client timer skips them).
+ * It reuses the pi host's one idle-reset timer: an arm replaces the pending
+ * one, so a call re-arms rather than stacking. A tool call that threw arms it
+ * too (the caller calls this from a `finally`). The reset is not guarded by a
+ * session generation or a primary-session check: the MCP host has one session
+ * and one service, and a service reset while idle only costs a cold respawn.
+ * A reset that throws leaves one `lsp-idle-reset-failed` row; the next call
+ * arms the timer again.
+ */
+export function armMcpLspIdleReset(): void {
+	scheduleLSPIdleReset(resetLSPService, getEffectiveLspIdleResetMs(), {
+		onError: (err) =>
+			recordDegradationOnce({
+				kind: "lsp-idle-reset-failed",
+				subject: "mcp-host",
+				reason: `the idle reset threw; the servers stay up until the next tool call re-arms it: ${err instanceof Error ? err.message : String(err)}`,
+			}),
+	});
+}
 
 /**
  * #4943: the address an MCP turn end stages its message to (`deliverTo`), the

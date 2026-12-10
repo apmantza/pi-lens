@@ -109,6 +109,7 @@ import {
 } from "../tools/module-report.js";
 import { createSymbolSearchTool } from "../tools/symbol-search.js";
 import {
+	armMcpLspIdleReset,
 	captureMcpSessionGeneration,
 	invalidateMcpSessionIfConfigChanged,
 	peekMcpSessionRuntime,
@@ -2029,6 +2030,10 @@ async function handleRequest(request: JsonRpcRequest): Promise<void> {
 						}),
 					),
 				);
+			} finally {
+				// #5700: a call that threw, and one that never meets a turn end, still
+				// restart the session idle window (the sole release of a resident server).
+				armMcpLspIdleReset();
 			}
 			return;
 		}
