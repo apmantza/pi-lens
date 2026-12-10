@@ -1,5 +1,6 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
 // flake-shape: elapsed-time-assertion — two cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
+// flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
  * loading.
@@ -536,7 +537,11 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		fs.writeFileSync(filePath, DIRTY);
 		const lsp = makeLspServiceDouble({
 			supportsLSP: (file: string) => service.supportsLSP(file),
-			touchFile: (file: string, content: string, options: object) =>
+			touchFile: (
+				file: string,
+				content: string,
+				options: Parameters<typeof service.touchFile>[2],
+			) =>
 				service.touchFile(file, content, {
 					...options,
 					maxDiagnosticsWaitMs: 400,
