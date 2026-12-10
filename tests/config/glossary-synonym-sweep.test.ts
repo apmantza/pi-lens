@@ -480,7 +480,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/live-bus-emitter.ts": 4,
 		"clients/lsp/cascade-tier.ts": 1,
 		"clients/lsp/client-registry.ts": 4,
-		"clients/lsp/client.ts": 12,
+		// 12 -> 9 (#6014): `recordPullFailure` names its thrown value `failure`.
+		"clients/lsp/client.ts": 9,
 		"clients/lsp/index.ts": 24,
 		"clients/lsp/launch.ts": 1,
 		// 13 -> 11 (#5980): two package.json reads answer through `readProjectJsonAsync`.

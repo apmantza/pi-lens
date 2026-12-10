@@ -4865,9 +4865,9 @@ const PULL_FAILURE_HISTORY_LIMIT = 10;
 function recordPullFailure(
 	state: LSPClientState,
 	method: LSPPullFailure["method"],
-	error: unknown,
+	failure: unknown,
 ): void {
-	const candidate = error as { code?: unknown; message?: unknown };
+	const candidate = failure as { code?: unknown; message?: unknown };
 	const message =
 		typeof candidate.message === "string" ? candidate.message : "";
 	const unsupportedMessage =
@@ -4892,12 +4892,12 @@ function recordPullFailure(
 				refused,
 				...((typeof candidate.code === "number" ||
 					typeof candidate.code === "string") && { code: candidate.code }),
-				message: message || String(error),
+				message: message || String(failure),
 			},
 		},
 		{
 			ledgerKind: "lsp-pull-failed",
-			reason: `${method} ${refused ? "refused" : "failed"}: ${message || String(error)}`,
+			reason: `${method} ${refused ? "refused" : "failed"}: ${message || String(failure)}`,
 			risingEdgePer: "identity",
 		},
 	);
@@ -4924,7 +4924,9 @@ function recordPullFailure(
 			? { code: candidate.code }
 			: {}),
 		message:
-			typeof candidate.message === "string" ? candidate.message : String(error),
+			typeof candidate.message === "string"
+				? candidate.message
+				: String(failure),
 	});
 	if (state.pullFailureHistory.length > PULL_FAILURE_HISTORY_LIMIT) {
 		state.pullFailureHistory.splice(

@@ -6095,11 +6095,11 @@ export class LSPService {
 									isAuxiliary(spawned[i].info)
 										? {
 												promise: p,
-												// #6013: when this aux's own wait ended, so the
-												// demotion measures it from the notify.
-												settledAt: p.then(
-													() => Date.now(),
-													() => Date.now(),
+												// #6013: when this aux's own wait ended, settled
+												// either way, so the demotion measures it from the
+												// notify.
+												settledAt: Promise.allSettled([p]).then(() =>
+													Date.now(),
 												),
 												serverId: spawned[i].info.id,
 												client: spawned[i].client,
