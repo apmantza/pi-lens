@@ -1,5 +1,6 @@
 // flake-shape: real-process-spawn — the subject is which processes outlive a real host process: its exit handler, a runner's real process group whose leader is gone, and the next host's start-time reaper, none of which an in-process double has.
 // flake-shape: ungoverned-wait-for — the group member is no child of this process: its start is visible only as the pid file it writes and its death only as its pid leaving /proc, neither exposes an awaitable, and each poll is bounded by its own timeout.
+// flake-shape: in-process-mock — #5985 L1: a pass-through around the real launchLSP resets the service once the real process is up; the reset, the stale-launch kill and the process group are real, and a real session's reset from another hook cannot be timed into that window.
 /**
  * #5985 L2-L4: a runner's process group outlives its leader, and the owner
  * record must not end with the leader.
@@ -31,6 +32,29 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
+
+/**
+ * The one double in this file, and a pass-through: the real `launchLSP` runs,
+ * and `afterLaunch`, when set, runs once before the launch returns. It stands
+ * for a service reset that lands while a launch is in flight (#5985 L1).
+ */
+const launchHook = vi.hoisted(() => ({
+	afterLaunch: undefined as undefined | (() => Promise<void>),
+}));
+vi.mock("../../clients/lsp/launch.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/lsp/launch.js")>();
+	return {
+		...actual,
+		launchLSP: async (...args: Parameters<typeof actual.launchLSP>) => {
+			const launched = await actual.launchLSP(...args);
+			const hook = launchHook.afterLaunch;
+			launchHook.afterLaunch = undefined;
+			await hook?.();
+			return launched;
+		},
+	};
+});
 
 const HOST = fileURLToPath(
 	new URL("../fixtures/owned-group-host-5985.mjs", import.meta.url),
@@ -215,5 +239,49 @@ describe.skipIf(process.platform !== "linux")(
 				});
 			}, 90_000);
 		}
+	},
+);
+
+describe.skipIf(process.platform !== "linux")(
+	"a launch the service retired mid-spawn ends its whole group (#5985 L1)",
+	() => {
+		afterEach(() => {
+			launchHook.afterLaunch = undefined;
+		});
+
+		// Recurrence: `staleLaunch` sent one SIGTERM to the leader of a process
+		// returned after a reset, so a member of its group that ignores SIGTERM
+		// ran on for the rest of the session.
+		it("a launch returned after a reset leaves no group member alive", async () => {
+			const { resolveAndLaunch, resetLspLaunchAvailabilityGeneration } =
+				await import("../../clients/lsp/server-launch.js");
+			const ws = workspace();
+			const pidFile = path.join(ws.run, "member.pid");
+			// The member writes its pid only once SIGTERM is ignored, so no
+			// signal can reach it before it is hardy.
+			launchHook.afterLaunch = async () => {
+				members.push(await readPid(ws, "member.pid"));
+				resetLspLaunchAvailabilityGeneration();
+			};
+
+			const launched = await resolveAndLaunch(
+				{
+					candidates: ["/bin/sh"],
+					args: [
+						"-c",
+						`(trap '' TERM; exec /bin/sh -c 'echo $$ > "$0"; exec sleep 60' "$1") & wait`,
+						"sh",
+						pidFile,
+					],
+					cwd: ws.project,
+				},
+				false,
+			);
+
+			expect({
+				launched,
+				memberSurvives: await survives(members[0], DEATH_WAIT_MS),
+			}).toEqual({ launched: undefined, memberSurvives: false });
+		}, 60_000);
 	},
 );

@@ -571,6 +571,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"runPipeline spawns every configured linter; the double decides only the blocker axis, and the handler, the complexity store and the re-measure are real",
 		},
+	// 2026-12-10 (#5985 L1): a pass-through around the real launchLSP times a
+	// service reset into the launch's window.
+	"in-process-mock:clients/safe-spawn-group-ledger-5985.test.ts::clients/lsp/launch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the real launchLSP runs and its real process is returned; the wrapper only resets the service once the process is up, which a real session does from another hook in a window no test can hit on time. The reset, the stale-launch kill and the process group are real",
+		},
 	// 2026-10-17 (#4504): the witness runs the real session_start / tool_call /
 	// tool_result handlers and only the per-file dispatch is stood in for, so
 	// the run observes what the opaque prescan recorded and recovered, not a

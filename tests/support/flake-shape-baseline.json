@@ -1106,6 +1106,7 @@
     "clients/safe-spawn-close-before-error-race.test.ts::clients/resource-sampler": 1,
     "clients/safe-spawn-default-output-cap.test.ts::clients/resource-sampler": 1,
     "clients/safe-spawn-failure-taxonomy.test.ts::clients/extension-log": 1,
+    "clients/safe-spawn-group-ledger-5985.test.ts::clients/lsp/launch": 1,
     "clients/safe-spawn-kill-failure.test.ts::clients/resource-sampler": 1,
     "clients/safe-spawn-resource-usage.test.ts::clients/latency-logger": 1,
     "clients/safe-spawn-resource-usage.test.ts::clients/resource-sampler": 1,
