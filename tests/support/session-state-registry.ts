@@ -1847,7 +1847,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"dependency-checker.ts": {
 		ownerKey: "project",
 		reason:
-			"in-flight checks, import caches and the circular-dependency result are keyed by project root",
+			"in-flight checks, import caches and the circular-dependency result are keyed by project root; the cycle member-key memo is a WeakMap on the parsed cycles, dropped with them",
 	},
 	"diagnostic-line-freshness.ts": {
 		ownerKey: "project",
@@ -2500,7 +2500,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// resetting it would be meaningless; this file's real session state is
 	// still the ledger map, its once-keys, and the generation counter.
 	"degradation-ledger.ts": 3,
-	"dependency-checker.ts": 8,
+	"dependency-checker.ts": 9,
 	"diagnostic-dispositions.ts": 1,
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
