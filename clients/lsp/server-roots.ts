@@ -1066,7 +1066,10 @@ export function NearestRoot(
 	}, includePatterns);
 }
 
-/** Alias kept for backward compatibility */
+/**
+ * Alias kept for backward compatibility.
+ * @alias
+ */
 export const createRootDetector = NearestRoot;
 
 /**
