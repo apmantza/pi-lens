@@ -43,6 +43,7 @@ import {
 	describeStrykerFailure,
 	describeZeroMutantOutcome,
 	droppableFailedTests,
+	failureExcerpt,
 	failedTestFiles,
 	DEFAULT_MAX_RANGES,
 	DEFAULT_MAX_TESTS,
@@ -2049,6 +2050,10 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		expect(run.output).not.toContain("dropping");
 		expect(run.dryRuns).toHaveLength(1);
 		expect(run.meta.testsDroppedAfterFailure ?? []).toEqual([]);
+		// The job log of a tool failure carries the dry run's own words (#6062 F4).
+		expect(run.output).toContain(
+			"mutation diff: the dry run's own output, from its first failure:",
+		);
 	}, 150_000);
 
 	// One retry, then the failure it has: the run that still fails names the test
@@ -3613,6 +3618,32 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 				}),
 			).toEqual(["tests/c.test.ts"]);
 		});
+	});
+
+	// Recurrence (#6062 review F4): the failure's own text never reached the job log.
+	it("excerpts a failed dry run from its first failure line, colour stripped and bounded", () => {
+		const output = [
+			"Instrumented 4 mutant(s)",
+			"\u001b[31m FAIL \u001b[39m |default| tests/a.test.ts > case",
+			"AssertionError: expected 1 to be 2",
+			"    at tests/a.test.ts:3:9",
+			"x".repeat(50),
+		].join("\n");
+		expect(failureExcerpt(output)).toBe(
+			[
+				"FAIL  |default| tests/a.test.ts > case",
+				"AssertionError: expected 1 to be 2",
+				"    at tests/a.test.ts:3:9",
+				"x".repeat(50),
+			].join("\n"),
+		);
+		expect(failureExcerpt(output, { maxLines: 2 })).toBe(
+			"FAIL  |default| tests/a.test.ts > case\nAssertionError: expected 1 to be 2",
+		);
+		expect(failureExcerpt(output, { maxChars: 10 })).toHaveLength(10);
+		// No marker: the last lines stand in.
+		expect(failureExcerpt("a\nb\nc", { maxLines: 2 })).toBe("b\nc");
+		expect(failureExcerpt("")).toBe("");
 	});
 
 	it("names the related tests when the dry run fails", () => {

@@ -23,6 +23,7 @@ import {
 	describeSampledMutants,
 	describeStrykerFailure,
 	droppableFailedTests,
+	failureExcerpt,
 	estimateAffordableMutants,
 	fitSampleToMutantAllowance,
 	formatCapNotice,
@@ -858,6 +859,10 @@ if (measureResult.error || measureResult.status !== 0) {
 		output: measureOutput,
 		dryRunTimeoutMinutes: base.dryRunTimeoutMinutes,
 	});
+	// The excerpt first, the reason last: prove-diff keeps the tail of this console.
+	console.error(
+		`mutation diff: the dry run's own output, from its first failure:\n${failureExcerpt(measureOutput)}`,
+	);
 	console.error(reason);
 	writeReport(
 		null,

@@ -664,6 +664,32 @@ export function failedTestFiles(output = "") {
 }
 
 /**
+ * The first lines of a failed dry run's console that say why it failed: from
+ * the first failure marker or error line, colour codes stripped, bounded. The
+ * job log of a tool failure carries this and nothing of Stryker's own output
+ * (#6062). With no marker the last lines stand in.
+ *
+ * @param {string} [output]
+ * @param {{maxLines?: number, maxChars?: number}} [limits]
+ * @returns {string}
+ */
+export function failureExcerpt(
+	output = "",
+	{ maxLines = 30, maxChars = 2500 } = {},
+) {
+	const lines = output.replace(ANSI_CODES, "").split("\n");
+	const first = lines.findIndex((line) =>
+		/^\s*(?:FAIL|×|❯)\s|\b(?:\w*Error|ERROR)\b/.test(line),
+	);
+	return lines
+		.slice(first === -1 ? Math.max(0, lines.length - maxLines) : first)
+		.slice(0, maxLines)
+		.join("\n")
+		.trim()
+		.slice(0, maxChars);
+}
+
+/**
  * The tests a failed initial run may leave out of the mutation run (#6062): a
  * test the run's console names as failed, that is not one of the PR's own, that
  * no coverage probe showed executing a changed line, and that passes when run

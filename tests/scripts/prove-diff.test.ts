@@ -85,6 +85,7 @@ const BASE: Record<string, string> = {
 		"}",
 		"// A driver that outlives the backstop, after its results are on disk.",
 		"if (spec.hangMs) await new Promise((r) => setTimeout(r, spec.hangMs));",
+		"if (spec.say) console.error(spec.say);",
 		"process.exit(spec.exit ?? 0);",
 	].join("\n"),
 	"driver.json": "{}",
@@ -1868,6 +1869,30 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(none.status).toBe(1);
 		expect(readReport(silent).mutate.status).toBe("tool_failure");
 		expectCleanedUp(silent);
+	});
+
+	// Recurrence: this PR's own Prove diff ended `tool failure` at the 60-minute
+	// budget and the job log held the reason line alone; the dry run's failure was
+	// on the driver's console and went nowhere.
+	it("prints the driver's last output under a tool failure, and not under a clean run", () => {
+		const said = "FAIL  tests/scripts/x.test.ts > a case\nAssertionError: boom";
+		const failed = makeRepo(
+			driver({
+				exit: 1,
+				say: said,
+				report: report([], { zeroMutants: { reason: "dry run failed" } }),
+			}),
+		);
+		const out = run(failed, ["--base", "HEAD~1", "--mutate-only"]).stdout;
+		expect(out).toContain("driver output, last lines:");
+		expect(out).toContain("    FAIL  tests/scripts/x.test.ts > a case");
+		expect(out).toContain("    AssertionError: boom");
+		expectCleanedUp(failed);
+		const fine = makeRepo(driver({ say: said, report: report([]) }));
+		expect(
+			run(fine, ["--base", "HEAD~1", "--mutate-only"]).stdout,
+		).not.toContain("driver output");
+		expectCleanedUp(fine);
 	});
 });
 

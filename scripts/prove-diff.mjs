@@ -88,6 +88,9 @@ const TREE = "tree";
 const USAGE =
 	"usage: node scripts/prove-diff.mjs [--base ref] [--json file] [--revert-only|--mutate-only] [--accept <test file>=<reason>]... [--budget-minutes N] [--max-files N] [--test-timeout-minutes N] [--mutate-slack-minutes N]";
 const BUILD_TIMEOUT_MS = 20 * 60_000;
+// How much of a failed driver's console the report keeps (#6062): the runner
+// holds the last 4000 characters, and the dry-run failure excerpt is written last.
+const DRIVER_OUTPUT_CHARS = 3500;
 // The driver bounds itself by its own budget; the slack past it is the backstop.
 const MUTATE_SLACK_MINUTES = 15;
 const SURVIVOR_STATUSES = new Set(["Survived", "NoCoverage"]);
@@ -814,10 +817,18 @@ export async function main(argv = process.argv.slice(2)) {
 					reason: "the mutation driver outlived its budget and was killed",
 					survivors: [],
 				};
-			return summarizeMutation(
+			const section = summarizeMutation(
 				ran.status,
 				readJson(join(tree(), "reports", "mutation", "mutation.json")),
 			);
+			// The driver's console never reaches the job log; a tool failure whose
+			// cause was in it left a reader with the reason line alone (#6062).
+			return section.status === "tool_failure"
+				? {
+						...section,
+						driverOutput: ran.output.slice(-DRIVER_OUTPUT_CHARS).trim(),
+					}
+				: section;
 		};
 
 		if (args.revert) {
@@ -976,6 +987,11 @@ function print(report) {
 		lines.push(
 			`mutate: ${mutate.status}${mutate.reason ? ` (${mutate.reason})` : ""}${mutate.score ? `, score ${mutate.score}` : ""}${counted ? `, ${mutate.survivors.length} survivor(s)` : ""}${scope}`,
 		);
+		if (mutate.status === "tool_failure" && mutate.driverOutput) {
+			lines.push("  driver output, last lines:");
+			for (const row of mutate.driverOutput.split("\n"))
+				lines.push(`    ${row}`);
+		}
 		for (const limit of limits)
 			if (limit.items)
 				lines.push(`  ${limit.label}: ${limit.items.join(", ")}`);
