@@ -312,6 +312,27 @@ describe("DependencyChecker.scanProject reads madge's cycle array (#3428)", () =
 		}
 	});
 
+	it("finds a scanned cycle for a file named through a link when the scan used the real root (#2556)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		replay(loadCapture("circular-two-file"));
+		const alias = tmp + "-alias";
+		fs.symlinkSync(tmp, alias, "dir");
+		try {
+			const checker = new DependencyChecker();
+			await checker.scanProject(tmp);
+			const viaLink = path.join(alias, "src", "a.ts");
+			checker.importsChanged(viaLink);
+			const hit = await checker.checkFile(viaLink, alias);
+			expect(hit).toMatchObject({ cacheHit: true, hasCircular: true });
+			expect(hit.circular).toHaveLength(1);
+			expect(checker.isInCircular(viaLink)).toBe(true);
+		} finally {
+			fs.rmSync(alias, { force: true });
+		}
+	});
+
 	// lane: windows-vitest — #2556: the scanned root spells its drive letter in lower case; only a real Windows host folds drive-letter case in path identity. Madge and the installer are mocked process boundaries, so no toolchain is required.
 	it.skipIf(process.platform !== "win32")(
 		"finds a scanned cycle when the scanned root spells its drive letter in lower case (#2556)",
