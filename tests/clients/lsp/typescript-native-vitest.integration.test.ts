@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -22,9 +23,14 @@ import {
 	killProcessTree,
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
+import { withLspProjectCodePermission } from "../../../clients/lsp/launch.js";
 
 import { normalizeMapKey } from "../../../clients/lsp/path-utils.js";
 import { TypeScriptServer } from "../../../clients/lsp/server.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
 
 const runFile = promisify(execFile);
 const RUN_LIVE_NATIVE_TS7 = process.env.PI_LENS_INTEGRATION === "1";
@@ -38,18 +44,12 @@ const FIXTURE = path.join(
 describe.skipIf(!RUN_LIVE_NATIVE_TS7)(
 	"live native TS7 Vitest diagnostics",
 	() => {
-		// The copy lives INSIDE the repo deliberately (L2): the temp project has
-		// no node_modules, so native-TS7 detection and `types: ["vitest/globals"]`
-		// resolution work only because the ancestor walk reaches the repo's own
-		// node_modules. Moving this to os.tmpdir() breaks launchVariant detection
-		// (the assertion below fails loudly if that regresses).
-		const projectRoot = path.join(
-			process.cwd(),
-			"tests",
-			`native-ts7-live-${process.pid}-${Date.now()}`,
-		);
-		const providerFile = path.join(projectRoot, "provider-cache.test.ts");
-		const controlFile = path.join(projectRoot, "control.ts");
+		// Stage outside the repo (#3082 tests-tree-write-guard forbids writing
+		// source files under tests/) and link the repo's node_modules so
+		// native-TS7 detection and `types: ["vitest/globals"]` resolve the
+		// workspace's TypeScript 7 + Vitest packages without modifying the tree.
+		let projectRoot: string | undefined;
+		let linkedNodeModules: string | undefined;
 		let spawned: Awaited<ReturnType<typeof TypeScriptServer.spawn>>;
 		let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
 
@@ -60,11 +60,34 @@ describe.skipIf(!RUN_LIVE_NATIVE_TS7)(
 					spawned.process.process,
 					spawned.process.pid,
 				).catch(() => {});
-			fs.rmSync(projectRoot, { recursive: true, force: true });
+			resetProjectTrust();
+			// Unlink the node_modules symlink before recursive removal so a
+			// platform quirk can never traverse into the repo's install.
+			if (linkedNodeModules && fs.existsSync(linkedNodeModules)) {
+				try {
+					fs.unlinkSync(linkedNodeModules);
+				} catch {
+					/* ignore */
+				}
+			}
+			if (projectRoot) {
+				fs.rmSync(projectRoot, { recursive: true, force: true });
+			}
 		});
 
 		it("keeps Vitest Mock typing clean and surfaces the control error", async () => {
+			projectRoot = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-native-ts7-live-"),
+			);
+			linkedNodeModules = path.join(projectRoot, "node_modules");
+			const providerFile = path.join(projectRoot, "provider-cache.test.ts");
+			const controlFile = path.join(projectRoot, "control.ts");
 			fs.cpSync(FIXTURE, projectRoot, { recursive: true });
+			fs.symlinkSync(
+				path.join(process.cwd(), "node_modules"),
+				linkedNodeModules,
+				process.platform === "win32" ? "junction" : "dir",
+			);
 			const intentionalControl = fs.readFileSync(controlFile, "utf8");
 			fs.writeFileSync(
 				controlFile,
@@ -93,9 +116,18 @@ describe.skipIf(!RUN_LIVE_NATIVE_TS7)(
 			expect(cleanTsc.stdout.trim()).toBe("");
 			fs.writeFileSync(controlFile, intentionalControl);
 
-			spawned = await TypeScriptServer.spawn(projectRoot, {
-				allowInstall: false,
-			});
+			// #4296/#4299: native TS7 is a project-supplied compiler; direct
+			// TypeScriptServer.spawn outside ClientRegistry requires explicit
+			// trusted session ownership (both the AsyncLocalStorage permission
+			// scope used by launchLSP and projectCodeAllowed) to admit the
+			// project-local tsc binary.
+			setProjectTrustState("trusted");
+			spawned = await withLspProjectCodePermission(true, () =>
+				TypeScriptServer.spawn(projectRoot!, {
+					allowInstall: false,
+					projectCodeAllowed: true,
+				}),
+			);
 			expect(spawned?.launchVariant).toBe("native-ts7");
 			client = await createLSPClient({
 				serverId: TypeScriptServer.id,
