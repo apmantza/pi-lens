@@ -550,19 +550,71 @@ describe("#3750 an empty result under a server-root fallback", () => {
 			expect(text).not.toContain("no project root found");
 		}, 30_000);
 
-		it("names the binary in a batch tally", async () => {
+		it("names the binary in a batch tally, for a project-less file and one under a project root", async () => {
 			answerWith("empty");
-			const dir = workspace();
-			const one = source(dir, "One.fs");
-			const two = source(dir, "Two.fs");
+			const one = source(workspace(), "One.fs");
+			const two = source(
+				workspace({ "App.fsproj": "<Project />\n" }),
+				"Two.fs",
+			);
 
-			const { text } = await runTool(dir, { paths: [one, two] });
+			const { text } = await runTool(root, { paths: [one, two] });
 
 			expect(text).toContain("0 files confirmed clean, 2 unconfirmed");
 			expect(text).toContain(
 				"2 with no primary language server answer (it could not be started, or was still starting): FSAutocomplete was not found at any launch path",
 			);
 			expect(text).not.toContain("no project root found");
+		}, 30_000);
+
+		// Recurrence guarded (#6051): the all-candidates rule. One candidate that
+		// failed for another reason (here a directory, EACCES) means the binary is
+		// not shown absent, so no not-found record may be made.
+		it("collects the candidates only when every one came back tool-not-found", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const dir = workspace();
+			const missing = path.join(dir, "no-such-server");
+			const second = path.join(dir, "no-such-server-2");
+			const unlaunchable = path.join(dir, "a-directory");
+			fs.mkdirSync(unlaunchable);
+			const spec = (candidates: string[], toolNotFound: string[]) => ({
+				candidates,
+				args: [],
+				cwd: dir,
+				toolNotFound,
+			});
+
+			const allMissing: string[] = [];
+			await expect(
+				launch.resolveAndLaunch(spec([missing, second], allMissing), false),
+			).resolves.toBeUndefined();
+			expect(allMissing).toEqual([missing, second]);
+
+			const mixed: string[] = [];
+			await launch
+				.resolveAndLaunch(spec([missing, unlaunchable], mixed), false)
+				.catch(() => undefined);
+			expect(mixed).toEqual([]);
+		}, 30_000);
+
+		it("records an interactive server's command too (lean, the other project-requiring family)", async () => {
+			const launch = await import("../../clients/lsp/server-launch.js");
+			const { LeanServer } = await import("../../clients/lsp/server.js");
+			launch.resetDirectLspCommandAvailability();
+			const dir = workspace();
+			const savedPath = process.env.PATH;
+			// Only the shim directory: `lake` is absent whatever the host installs.
+			process.env.PATH = shimDir;
+			try {
+				expect(await LeanServer.spawn(dir)).toBeUndefined();
+				expect(launch.getLspLaunchNotFound("lean")).toEqual({
+					serverName: "Lean 4 Language Server",
+					tried: ["lake"],
+				});
+			} finally {
+				process.env.PATH = savedPath;
+				launch.resetDirectLspCommandAvailability();
+			}
 		}, 30_000);
 
 		// Recurrence guarded (#6051): the fix must not retire the root sentence for
