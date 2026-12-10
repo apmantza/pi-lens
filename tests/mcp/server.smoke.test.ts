@@ -1691,6 +1691,50 @@ describe("pi-lens MCP unknown arguments (#3749)", { retry: 2 }, () => {
 	}, 25_000);
 });
 
+// RECURRENCE GUARDED: #5987. The tool printed `Turn-end over 0 file(s)` under
+// `result ok` when its wall cut the pass. The preload sets the server's own
+// turn_end wall to 1 ms, so a cold turn end is always cut, and the case reads
+// what the real `callTool` answers then (#5994 r2 V6: the case before this
+// one admitted either branch and passed on the round-1 server).
+describe("pi-lens MCP turn end cut by its wall (#5987)", { retry: 2 }, () => {
+	it("answers the cut as an error that names the files it did not cover", async () => {
+		const workspace = setupTestEnvironment("pi-lens-mcp-5987-cut-");
+		const file = path.join(workspace.tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const preload = new URL(
+			"../fixtures/mcp-turn-end-wall-preload.mjs",
+			import.meta.url,
+		).href;
+		const child = new McpHarness({
+			cwd: workspace.tmpDir,
+			env: {
+				PI_LENS_HOME: path.join(workspace.tmpDir, "home"),
+				PILENS_DATA_DIR: path.join(workspace.tmpDir, "data"),
+				NODE_OPTIONS:
+					`${process.env.NODE_OPTIONS ?? ""} --import ${preload}`.trim(),
+			},
+		});
+		try {
+			const response = await child.request(598_700, "tools/call", {
+				name: "pilens_turn_end",
+				arguments: { cwd: workspace.tmpDir, files: [file] },
+			});
+			expect(response.error).toBeUndefined();
+			const result = response.result as {
+				isError?: boolean;
+				content: { text: string }[];
+			};
+			expect(result.content[0]?.text.split("\n")[0]).toBe(
+				"Turn-end cut by its 0.001 s wall before it covered 1 file(s); the pass keeps running in the background.",
+			);
+			expect(result.isError).toBe(true);
+		} finally {
+			child.dispose();
+			workspace.cleanup();
+		}
+	}, 25_000);
+});
+
 // Recurrence (#4081): dispose() SIGKILLed only the server, so a descendant it
 // had spawned (detached, as the real tools are) outlived it, kept writing under
 // PI_LENS_HOME, and failed the recursive removal. A preload makes the server

@@ -110,6 +110,7 @@ import {
 	captureMcpSessionGeneration,
 	invalidateMcpSessionIfConfigChanged,
 	peekMcpSessionRuntime,
+	turnEndReply,
 } from "../clients/mcp/session.js";
 import { isUnderDir, walkUpDirs } from "../clients/path-utils.js";
 import { loadPiLensGlobalConfig } from "../clients/lens-config.js";
@@ -1661,12 +1662,10 @@ async function callTool(
 			? args.files.filter((file): file is string => typeof file === "string")
 			: [];
 		const outcome = await runTurnEnd(cwd, files);
-		const parts = [
-			`Turn-end over ${outcome.filesRegistered} file(s).`,
-			outcome.turnEnd ?? "No turn-end advisory.",
-			outcome.tests ? `\nTests:\n${outcome.tests}` : "",
-		];
-		return toolText(parts.filter(Boolean).join("\n"), outcome);
+		// #5987: a pass the wall cut is an error reply, not a clean result.
+		const reply = turnEndReply(outcome);
+		const result = toolText(reply.text, outcome);
+		return reply.isError ? { ...result, isError: true } : result;
 	}
 
 	if (name === "pilens_ast_grep_search" || name === "pilens_ast_grep_replace") {

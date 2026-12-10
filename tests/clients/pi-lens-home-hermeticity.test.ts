@@ -1018,8 +1018,11 @@ describe("no tests/**/*.test.ts file drives a producer's registry against the ru
 	it("the post-#3048 file is caught by neither the reaper mock (still falls through) nor the read-mock fallback, only by its own PI_LENS_HOME pin", () => {
 		// Confirms the LIVE file, today, is isolated for the reason the module
 		// docstring above claims — not by accident of some OTHER idiom.
-		const file = testFiles.find((candidate) =>
-			candidate.endsWith("/index-vanished-instance-wiring.test.ts"),
+		// The basename, not a "/"-joined suffix: the walk's paths are raw, so a
+		// suffix never matches on Windows (#5994 r2 V1 sweep).
+		const file = testFiles.find(
+			(candidate) =>
+				path.basename(candidate) === "index-vanished-instance-wiring.test.ts",
 		);
 		expect(file, "fixture moved or renamed").toBeDefined();
 		// A REQUIRED, committed fixture, not a population member: read it raw so

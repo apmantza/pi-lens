@@ -36,9 +36,11 @@
     "test-runner-delivery",
     "finding-delivery",
     "collect-later-flight",
-    "ipc-endpoint-identity"
+    "ipc-endpoint-identity",
+    "turn-state-worklist"
   ],
   "map": {
+    "clients/cache-manager.ts": ["turn-state-worklist"],
     "clients/package-manager.ts": ["availability-latch", "adopted-root-trust"],
     "clients/read-guard.ts": [
       "read-guard",
@@ -661,6 +663,7 @@
     "clients/startup-scan.ts": "unmodelled"
   },
   "notes": {
+    "clients/cache-manager.ts": "The project turn-end worklist (`turn-state.json`): the envelope, its owner and the per-session partitions, and who may write, read, clear or evict each across processes (#5987). Modelled by turn-state-worklist (`Write`, `TurnEnd`, `Crash`, `Prune`; `NoLostEdit`, `NoForeignCover`). Not modelled: the same-process pi handoff (including a departed primary's partition its successor takes at turn_start) and the concurrent-secondary partition (session-lifecycle), the 16-partition cap, the scanner caches in the same file, and the unlocked cross-process read-modify-write.",
     "clients/installer/index.ts": "Only the install lock (tryAcquireInstallLock, acquireInstallLock, assertOwnsLock, the generation heartbeat) is modelled, and only partly: file-locks has no heartbeat or ownership recheck (#3553). The rest of the installer is not lifecycle.",
     "clients/lsp/server.ts": "The LSP service generation (captureLspServiceGeneration, lspServiceGenerationCell, #3755) is session-lifecycle's `svc` (one process counter; `perEvalSvc` is the pre-#3755 per-evaluation counter, `Mut3755GenPerEval`, caught by `FleetOwnersLive`), format-drain's ServiceGen and lsp-idle-reset's reset. The server registry table (idleEviction policy data, #3622) is not lifecycle.",
     "clients/lsp/client-registry.ts": "ClientRegistry (#2372 slice 3) holds what moved out of index.ts: per-client retirement (retireClient, #3672), capacity and idle eviction (#3622) map to lsp-crash `Evict`, the dead-client respawn and breaker to lsp-crash `Crash`/`Acquire`, and `markDestroyed` plus the client half of shutdown to lsp-idle-reset's reset. The per-generation derived state it drops through hooks stays in index.ts.",
