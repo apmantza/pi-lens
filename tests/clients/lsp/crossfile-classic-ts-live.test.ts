@@ -1,4 +1,5 @@
 // flake-shape: in-process-mock — #1712: the installer is the external tool boundary; it hands the real typescript-language-server 5.3.0 wrapper and a classic compiler to the real launcher, service, client, rename and watched-files paths.
+// flake-shape: real-process-spawn — #1712: workspace/willRenameFiles edits, didRenameFiles capability gating, and cross-file diagnostics exist only in a real typescript-language-server over a real classic tsserver.
 /**
  * #1712 live twins: cross-file behaviour over a real classic TypeScript server.
  *

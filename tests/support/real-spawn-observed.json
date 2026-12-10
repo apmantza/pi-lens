@@ -66,6 +66,14 @@
       "execFile:getconf via tests/clients/cascade-ambiguous-reference-5055.test.ts:158"
     ]
   },
+  "clients/cascade-classic-ts-live.test.ts": {
+    "reason": "#1712/#4485/#5965: whether classic typescript-language-server answers typescript.tsserverRequest in-lane across repeated cascades exists only in a real wrapper over a real classic tsserver; the suite is opt-in (PI_LENS_INTEGRATION=1), serialized in lsp-spawn-heavy, and reaches child spawns through the production LSP service.",
+    "routes": [
+      "spawn:cli.mjs via async tests/clients/cascade-classic-ts-live.test.ts:160",
+      "spawn:git via async tests/clients/cascade-classic-ts-live.test.ts:180",
+      "exec:getconf via async tests/clients/cascade-classic-ts-live.test.ts:180"
+    ]
+  },
   "clients/cascade-graph-occupancy.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/cascade-graph-occupancy.test.ts:171), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -341,6 +349,16 @@
     "reason": "#5835: which creation tsserver swallows, and what forgets the miss, exist only in a real typescript-language-server over a real tsserver; the case is opt-in (PI_LENS_INTEGRATION=1) and the static census names no spawn it reaches through the production LSP service.",
     "routes": [
       "spawn:typescript-language-server via tests/clients/lsp/created-module-classic-ts-live.test.ts:93"
+    ]
+  },
+  "clients/lsp/crossfile-classic-ts-live.test.ts": {
+    "reason": "#1712/#5965: workspace/willRenameFiles edits, didRenameFiles capability gating, and cross-file diagnostics over classic tsserver exist only in a real typescript-language-server over a real classic tsserver; the suite is opt-in (PI_LENS_INTEGRATION=1), serialized in lsp-spawn-heavy, and reaches child spawns through the production LSP service.",
+    "routes": [
+      "spawn:cli.mjs via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:211",
+      "spawn:which via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240",
+      "exec:getconf via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240",
+      "spawn:npm via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240",
+      "spawn:ast-grep via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240"
     ]
   },
   "clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts": {
