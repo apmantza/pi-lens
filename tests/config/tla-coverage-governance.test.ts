@@ -969,6 +969,31 @@ describe("six-family policy (#3878)", () => {
 	);
 });
 
+describe("retained families keep their own code on their rows (#3878)", () => {
+	// Recurrence: review F3 of PR #6036. Two rows left a retained family off
+	// to stay under the hub threshold this PR deletes: clients/dispatch/
+	// integration.ts (cascade-delivery's Compute; 7 of the last 200 merged PRs
+	// touched it) gated nothing, and clients/runtime-turn.ts lacked
+	// session-lifecycle and cascade-delivery. Each note says the family models
+	// the file's own code.
+	it.each([
+		["clients/dispatch/integration.ts", ["cascade-delivery"]],
+		["clients/runtime-turn.ts", ["session-lifecycle", "cascade-delivery"]],
+	])("gates a change to %s on %j", (file, families) => {
+		const result = evaluateTlaCoverage({ map, changedFiles: [file], body: "" });
+		for (const family of families)
+			expect(result.errors.join("\n"), family).toContain(family);
+	});
+
+	// Recurrence: the same review found the hub rationale still written into a
+	// note after the rule it explained was deleted.
+	it("keeps no note about a hub, a threshold or an advisory gate", () => {
+		expect(JSON.stringify(map.notes)).not.toMatch(
+			/\b(hub|threshold|turn advisory|silence its gate)\b/i,
+		);
+	});
+});
+
 describe("TLA+ coverage rule", () => {
 	it("errors on a mapped change with no model change and no body line", () => {
 		const result = evaluateTlaCoverage({
