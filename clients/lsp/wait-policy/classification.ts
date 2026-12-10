@@ -109,3 +109,61 @@ export function classifyCascadeWaitTier(
 	if (!primary) return "waits";
 	return classifyServerWaitTier(primary.serverId, primary.snapshot);
 }
+
+/** One still-outstanding primary whose wait lapsed with no publish. */
+export interface SilentServer {
+	/** Its gate classified it `tier3-silent` for this touch (push-only, `silentOnClean`). */
+	tier3Silent: boolean;
+	/**
+	 * The client was running before this touch, or the touch collects no
+	 * diagnostics. A client the touch started pays its handshake before it reads
+	 * the document (cold spawn then didOpen: p50 2.07 s, 8 of 8 over a 1500 ms
+	 * budget), so its silence may be a finding queued behind `initialize`. A
+	 * touch that collects nothing reads no file clean; its verdict proves only
+	 * that the server answers.
+	 */
+	heldBeforeTouch: boolean;
+	/** Its capability snapshot offers a method the liveness probe can send. */
+	probeable: boolean;
+	/**
+	 * The client's own record (`LSPClient.hasUnwithdrawnPushFindings`). Only
+	 * `false` is "nothing to withdraw"; `true` or unknown refuses.
+	 */
+	unwithdrawn: () => boolean | undefined;
+	/** One bounded liveness round trip; `false` for a wedged or probe-less server. */
+	ping: () => Promise<boolean>;
+}
+
+/**
+ * True when the silence of these still-outstanding primaries may read clean.
+ * The one answer for every clean-confirm gate in `LSPService.touchFile` (#799
+ * primary, #814 all, #5775 with-auxiliary); each gate passes a non-empty set.
+ *
+ * A silent-on-clean server (marksman, lua-language-server) publishes only when
+ * a document's diagnostic set CHANGES, the dirty set included (measured, #6055),
+ * so its silence means "unchanged". It reads clean only when the client's own
+ * record holds no finding the server has not withdrawn, the client was running
+ * before the touch, and the server answers a round trip after the window. The
+ * record is read again after the probe: the probe's await is a window in which
+ * the server can publish the finding the record would then name.
+ */
+export async function judgeSilence(
+	servers: readonly SilentServer[],
+): Promise<boolean> {
+	const noUnwithdrawn = () =>
+		servers.every((server) => server.unwithdrawn() === false);
+	if (
+		!servers.every((server) => server.tier3Silent && server.heldBeforeTouch) ||
+		!noUnwithdrawn()
+	) {
+		return false;
+	}
+	// The probe runs even for an unprobeable server, so the client's own
+	// `lsp-liveness-probe-unsupported` record is still written.
+	const liveness = await Promise.all(servers.map((server) => server.ping()));
+	return (
+		liveness.every(Boolean) &&
+		servers.every((server) => server.probeable) &&
+		noUnwithdrawn()
+	);
+}

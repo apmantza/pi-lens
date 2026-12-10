@@ -146,7 +146,10 @@ function makeTier3SilentTsClient(
 				mode: "push-only" as const,
 				diagnosticProviderKind: "none",
 			}),
-			getOperationSupport: () => ({}),
+			// #6055: a real client answers the clean-confirm probe and its push-finding
+			// record; this one never published, so it has nothing to withdraw.
+			getOperationSupport: () => ({ workspaceSymbol: true }),
+			hasUnwithdrawnPushFindings: () => false,
 			getAdvertisedCommands: () =>
 				options.advertisedCommands ?? ["typescript.tsserverRequest"],
 			getRawCapabilityKeys: () => [],

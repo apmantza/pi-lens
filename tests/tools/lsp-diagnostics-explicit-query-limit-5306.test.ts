@@ -147,7 +147,11 @@ function makeFakeServer(
 						mode: "pull" as const,
 						diagnosticProviderKind: "object",
 					},
-		getOperationSupport: () => ({}),
+		// #6055: a real client answers the clean-confirm probe and its push-finding
+		// record; this one never published, so it has nothing to withdraw.
+		getOperationSupport: () => ({ workspaceSymbol: true }),
+		hasUnwithdrawnPushFindings: () => false,
+		pingLiveness: async () => true,
 		getAdvertisedCommands: () => [],
 		getRawCapabilityKeys: () => [],
 		getLaunchVariant: () => undefined,
@@ -562,8 +566,9 @@ describe("#5306 explicit single-file lens_diagnostics query", () => {
 		// touch runs through the real `LSPService.touchFile` with the options its
 		// production caller passes. A primary's wait that returned
 		// "deadline-expired" is a timeout even when a larger budget beside it was
-		// still running, unless the primary is silent-on-clean, whose silence is
-		// its clean answer.
+		// still running. A silent-on-clean primary's silence reads clean only
+		// through the clean-confirm gate (#6055: a running client, no unwithdrawn
+		// finding, a live server).
 		// Recurrences: master read a lapsed clangd or a failed csharp pull
 		// beside opengrep as confirmed clean (rows 7, 12, 14, 15, 18, 21), and the
 		// r3 clause read a clean TypeScript, Markdown or Lua edit in the dispatch
@@ -616,6 +621,26 @@ describe("#5306 explicit single-file lens_diagnostics query", () => {
 			fs.writeFileSync(file, "x\n");
 			return drive(service.touchFile(file, "x\n", options as any));
 		}
+		/**
+		 * #6055: a silent primary's lapse is now recorded like any other, and the
+		 * with-auxiliary gate reads its silence clean only on a client the touch
+		 * did not start. These rows are about a clean edit on a running server, so
+		 * a touch that waits for nothing starts the clients first.
+		 */
+		async function touchStarted(
+			lang: Lang,
+			options: Record<string, unknown>,
+		): Promise<any> {
+			const file = path.join(tmp, `f${lang.ext}`);
+			fs.writeFileSync(file, "x\n");
+			await drive(
+				service.touchFile(file, "x\n", {
+					...options,
+					diagnostics: "none",
+				} as any),
+			);
+			return drive(service.touchFile(file, "x\n", options as any));
+		}
 
 		it("row 7: explicit query, clangd lapsed beside opengrep, reads timed out", async () => {
 			const fakes = useServers(NEVER, CLANGD, [OPENGREP]);
@@ -662,7 +687,7 @@ describe("#5306 explicit single-file lens_diagnostics query", () => {
 			"row 16: dispatch runner, a silent-on-clean $id beside opengrep reads clean",
 			async (lang) => {
 				useServers(NEVER, lang, [OPENGREP]);
-				const result = await touch(lang, {
+				const result = await touchStarted(lang, {
 					...DISPATCH,
 					auxiliaryServerIds: ["opengrep"],
 				});
@@ -687,7 +712,7 @@ describe("#5306 explicit single-file lens_diagnostics query", () => {
 				TYPOS_SILENT,
 				OPENGREP,
 			]);
-			const result = await touch(
+			const result = await touchStarted(
 				{ id: "typescript", ext: ".ts" },
 				{ ...DISPATCH, auxiliaryServerIds: ["typos", "opengrep"] },
 			);

@@ -740,6 +740,8 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/service-notify-inflight-throttle-real-stream.test.ts",
 	"tests/clients/lsp/service-rename-file.test.ts",
 	"tests/clients/lsp/shutdown-live-wedged-process.test.ts",
+	// #6055: the clean-confirm gates read the client's push-finding record after a real publish stream (flake-shape admission).
+	"tests/clients/lsp/silence-verdict-6055.test.ts",
 	// #5775: client doubles sleep their own 50 ms diagnostics budget (flake-shape
 	// admission, raw-timer-wait).
 	"tests/clients/lsp/silent-clean-auxiliary.test.ts",

@@ -55,6 +55,31 @@ function makeServer(id: string, ext: string, root: string) {
 }
 
 /**
+ * #6055: a collecting touch never reads the silence of a client it started
+ * itself as clean (its answer may be queued behind `initialize`). A case about
+ * the gate on a running client starts the client first with a touch that waits
+ * for nothing.
+ */
+async function startClients(
+	service: { touchFile: (...args: never[]) => Promise<unknown> },
+	filePath: string,
+	content: string,
+	clientScope: "primary" | "all",
+): Promise<void> {
+	await (
+		service.touchFile as (
+			filePath: string,
+			content: string,
+			options: Record<string, unknown>,
+		) => Promise<unknown>
+	)(filePath, content, {
+		diagnostics: "none",
+		clientScope,
+		source: "test-start",
+	});
+}
+
+/**
  * A push-only client that NEVER publishes diagnostics (mirrors a clean
  * markdown file against marksman) — `waitForDiagnostics` always resolves
  * `undefined` right at its deadline, exactly like a real client's wait
@@ -79,7 +104,10 @@ function makeSilentPushOnlyClient(serverId: string, root: string) {
 				mode: "push-only" as const,
 				diagnosticProviderKind: "none",
 			}),
-			getOperationSupport: () => ({}),
+			// #6055: a real client answers the gate's probe and its push-finding
+			// record; this one never published, so it has nothing to withdraw.
+			getOperationSupport: () => ({ workspaceSymbol: true }),
+			hasUnwithdrawnPushFindings: vi.fn(() => false),
 			getAdvertisedCommands: () => [],
 			getRawCapabilityKeys: () => [],
 			getLaunchVariant: () => undefined,
@@ -186,6 +214,7 @@ describe("touchFile silent-clean push-only confirm (#799)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "primary");
 
 		const result = await service.touchFile(filePath, "# hi\n", {
 			diagnostics: "document",
@@ -226,6 +255,7 @@ describe("touchFile silent-clean push-only confirm (#799)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "local value = 1\n", "primary");
 		const result = await service.touchFile(filePath, "local value = 1\n", {
 			diagnostics: "document",
 			collectDiagnostics: true,
@@ -261,6 +291,7 @@ describe("touchFile silent-clean push-only confirm (#799)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "primary");
 
 		const result = await service.touchFile(filePath, "# hi\n", {
 			diagnostics: "document",
@@ -358,6 +389,7 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "all");
 
 		const result = await service.touchFile(filePath, "# hi\n", {
 			diagnostics: "document",
@@ -403,6 +435,7 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "all");
 
 		const result = await service.touchFile(filePath, "# hi\n", {
 			diagnostics: "document",
@@ -449,6 +482,7 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
+			await startClients(service, filePath, "# hi\n", "all");
 
 			const result = await service.touchFile(filePath, "# hi\n", {
 				diagnostics: "document",
@@ -483,6 +517,7 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "all");
 
 		const result = await service.touchFile(filePath, "# hi\n", {
 			diagnostics: "document",
@@ -537,6 +572,7 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
+			await startClients(service, filePath, "const x = 1;\n", "all");
 
 			// The stubs' silent waits sleep on the faked setTimeout; setImmediate
 			// stays real so the touch's own file I/O can interleave with the pump.
@@ -631,6 +667,7 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "all");
 
 		const result = await service.touchFile(filePath, "# hi\n", {
 			diagnostics: "document",
@@ -742,6 +779,7 @@ describe("touch debounce after a failed notify write (#1253)", () => {
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "primary");
 
 		const options = {
 			diagnostics: "document" as const,
