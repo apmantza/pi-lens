@@ -514,7 +514,7 @@ describe.runIf(process.platform === "win32")(
 
 		for (const signal of ["SIGTERM", "SIGKILL"] as const) {
 			it(
-				`ends the server when the host is sent `,
+				"ends the server when the host is sent ".concat(signal),
 				async () => {
 					const ws = stubbornRustProject();
 					const harness = startHost(ws);

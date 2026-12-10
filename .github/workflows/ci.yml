@@ -1350,14 +1350,16 @@ jobs:
       # on its first outings. Promotion to gating is a separate decision after
       # several green legs (#3159 round 3).
       #
-      # #5699: the same step runs the three host-exit files on macOS, the only
+      # #5699: the same step runs the host-exit files on macOS, the only
       # place a real macOS host exit is observed (no unit leg runs there): a
       # server that ignores stdin EOF and SIGTERM must be gone after the MCP
       # host ends (stdin end, SIGTERM, SIGKILL then the next start), after a
-      # pi quit and crash, and a runner's group must end with its host (L2-L4).
-      # They count toward the floor below, so a recorded failure reds the leg
-      # with the others. Scale 3, as every other test leg: a macOS runner starts a real pi and an MCP
-      # host slower than the Linux shards these files were measured on.
+      # pi quit and crash; a runner's group must end with its host (L2-L4); and
+      # the next pi host must reap a SIGKILLed host's runner (#5703). They
+      # count toward the floor below, so a recorded failure reds the leg with
+      # the others. Scale 3, as every other test leg: a macOS runner starts a
+      # real pi and an MCP host slower than the Linux shards these files were
+      # measured on.
       - name: POSIX case-insensitive anchors (APFS)
         if: github.event_name != 'pull_request' && matrix.os == 'macos-latest'
         continue-on-error: true
@@ -1367,7 +1369,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run build
-          node_modules/.bin/vitest run tests/clients/path-utils.test.ts tests/clients/diagnostic-dispositions.test.ts tests/mcp/lsp-host-exit-5699.test.ts tests/real-harness/lsp-host-exit-5699.test.ts tests/clients/safe-spawn-group-ledger-5985.test.ts --configLoader runner --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/apfs-anchors.json"
+          node_modules/.bin/vitest run tests/clients/path-utils.test.ts tests/clients/diagnostic-dispositions.test.ts tests/mcp/lsp-host-exit-5699.test.ts tests/real-harness/lsp-host-exit-5699.test.ts tests/clients/safe-spawn-group-ledger-5985.test.ts tests/real-harness/runner-host-exit-5703.test.ts --configLoader runner --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/apfs-anchors.json"
 
       # #4518: the step above stays advisory about test RESULTS, but a run that
       # evaluated nothing (a build that did not compile, a file that did not
