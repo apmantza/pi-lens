@@ -275,6 +275,7 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"pom.xml",
 	"build.gradle",
 	"build.gradle.kts",
+	"Gemfile",
 	"settings.gradle",
 	"settings.gradle.kts",
 	"mix.exs",

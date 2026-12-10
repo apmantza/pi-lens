@@ -1323,10 +1323,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				exempt:
-					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
-			},
+			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1448,16 +1445,13 @@ const LSP_FIXTURES = [
 				knownRed: "the fixed finding stays reported for 20 s #5962",
 			},
 			createdModule: NOT_BUILT,
-			secondProject: {
-				knownRed: "the second project's finding never appears #5962",
-			},
-			confirmedClean: {
-				knownRed:
-					"a never-dirty file answers check timed out at every call #5962",
-			},
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText: 'fun main() {\n    println("hello")\n}\n',
+			// No build file means kotlin-language-server has no kotlin-stdlib on its
+			// classpath; keep the clean phase to compiler built-ins (#5962).
+			cleanText: "fun main() {\n    val answer: Int = 1\n}\n",
 		},
 		lspGateMarker: 'val gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/kotlin",
@@ -3841,7 +3835,9 @@ const GRID_PHASE_RUNNERS = {
 	// #5943: a file that was never dirty must read confirmed clean, not only
 	// complete a handshake.
 	async confirmedClean(fx, ctx) {
+		const project = path.join(ctx.workspace, "clean-project");
 		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
+		if (fx.lang === "kotlin") ctx.initRepo(project);
 		fs.writeFileSync(file, fx.kit.cleanText);
 		return ctx.untilClean(file);
 	},
