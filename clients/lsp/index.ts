@@ -6198,9 +6198,7 @@ export class LSPService {
 									// inconclusive. #6015: written when it answers, before any
 									// auxiliary grace, against the raced primary's own budget.
 									const syncWaitedMs = Date.now() - waitStartedAt;
-									const syncBudgetMs = timeoutFor(
-										primaryEntries[0].client.serverId,
-									);
+									const syncBudgetMs = timeoutFor(primaryClient.serverId);
 									logLatency({
 										type: "phase",
 										phase: "lsp_tsserver_sync_confirm",
@@ -6208,7 +6206,7 @@ export class LSPService {
 										durationMs: syncWaitedMs,
 										metadata: {
 											source,
-											serverId: primaryEntries[0].client.serverId,
+											serverId: primaryClient.serverId,
 											clientScope,
 											diagnosticsMode,
 											mode: "race",

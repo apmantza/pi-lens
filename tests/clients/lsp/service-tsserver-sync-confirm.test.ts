@@ -1238,6 +1238,13 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 	// is the default. The race's gate wanted primary scope, so a clean TS edit
 	// read 1000 ms of silence as its confirm and wrote no confirm row.
 	describe("#6015: the sync confirm on the with-auxiliary scope", () => {
+		// These cases run on the fake clock: the race's grace, the doubles'
+		// budgets and the auxiliary's publish all fire as `touchWithAuxiliary`
+		// advances it, so no case waits on a real timer.
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+
 		const AUX_FINDING = {
 			severity: 2 as const,
 			message: "aux finding",
@@ -1320,9 +1327,32 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			);
 		}
 
-		/** An auxiliary that publishes AUX_FINDING `afterMs` after its wait
-		 * arms, as a real client's per-path version and cache would show it. */
-		function auxPublishingAfter(afterMs: number, signals: AbortSignal[]) {
+		/** The classic tsserver primary; its sync command answers through
+		 * `executeCommand`. */
+		function tsPrimary(
+			waitForDiagnostics: ReturnType<typeof lapsingWait>,
+			executeCommand: (
+				command: string,
+				args: unknown[],
+			) => Promise<unknown> = makeSyncResponse({}),
+			binding?: { version: number; contentHash: string },
+		) {
+			return makeClient({
+				executeCommand,
+				waitForDiagnostics,
+				...(binding && { getDiagnosticBinding: () => binding }),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+			});
+		}
+
+		/** A typos auxiliary. With `afterMs` it publishes AUX_FINDING that long
+		 * after its wait arms, as a real client's per-path version and cache
+		 * would show it; without, it never publishes and its wait lapses at
+		 * its own budget. */
+		function typosAux(signals: AbortSignal[], afterMs?: number) {
 			let version = 0;
 			let published = false;
 			return makeClient({
@@ -1333,30 +1363,33 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					open: vi.fn().mockResolvedValue(undefined),
 					announceCreated: vi.fn(),
 				},
-				waitForDiagnostics: vi.fn(
-					(
-						_filePath: string,
-						_timeoutMs: number,
-						options?: { cancelSignal?: AbortSignal },
-					) =>
-						new Promise<PushWaitOutcome>((resolve) => {
-							const signal = options?.cancelSignal;
-							if (signal) signals.push(signal);
-							const timer = setTimeout(() => {
-								published = true;
-								version++;
-								resolve("answered");
-							}, afterMs);
-							signal?.addEventListener(
-								"abort",
-								() => {
-									clearTimeout(timer);
-									resolve("cancelled");
-								},
-								{ once: true },
-							);
-						}),
-				),
+				waitForDiagnostics:
+					afterMs === undefined
+						? lapsingWait(signals)
+						: vi.fn(
+								(
+									_filePath: string,
+									_timeoutMs: number,
+									options?: { cancelSignal?: AbortSignal },
+								) =>
+									new Promise<PushWaitOutcome>((resolve) => {
+										const signal = options?.cancelSignal;
+										if (signal) signals.push(signal);
+										const timer = setTimeout(() => {
+											published = true;
+											version++;
+											resolve("answered");
+										}, afterMs);
+										signal?.addEventListener(
+											"abort",
+											() => {
+												clearTimeout(timer);
+												resolve("cancelled");
+											},
+											{ once: true },
+										);
+									}),
+							),
 			});
 		}
 
@@ -1376,13 +1409,16 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			]);
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
-			return service.touchFile(file, "export const a: number = 1;\n", {
+			const touch = service.touchFile(file, "export const a: number = 1;\n", {
 				clientScope: "with-auxiliary",
 				auxiliaryServerIds: ["typos"],
 				collectDiagnostics: true,
 				diagnostics: "document",
 				source,
 			});
+			// Past every budget a case sets (typescript's is 1000 ms).
+			await vi.advanceTimersByTimeAsync(5_000);
+			return touch;
 		}
 
 		it("a clean edit is confirmed by the sync answer; only the primary's wait is cancelled", async () => {
@@ -1391,19 +1427,12 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const primarySignals: AbortSignal[] = [];
 			const auxSignals: AbortSignal[] = [];
 			const executeCommand = makeSyncResponse({});
-			const primary = makeClient({
-				executeCommand,
-				// A silent-on-clean server publishes nothing on a clean file: left
-				// alone, this wait runs to typescript's 1000 ms budget.
-				waitForDiagnostics: lapsingWait(primarySignals),
-				notify: {
-					open: vi.fn().mockResolvedValue(undefined),
-					announceCreated: vi.fn(),
-				},
-			});
+			// A silent-on-clean server publishes nothing on a clean file: left
+			// alone, this wait runs to typescript's 1000 ms budget.
+			const primary = tsPrimary(lapsingWait(primarySignals), executeCommand);
 			// The auxiliary answers after the sync confirm, so a sync cancel that
 			// reached its wait would end it before it published.
-			const aux = auxPublishingAfter(150, auxSignals);
+			const aux = typosAux(auxSignals, 150);
 
 			const result = await touchWithAuxiliary(
 				primary,
@@ -1440,17 +1469,12 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const fs = await import("node:fs");
 			const file = path.join(env.tmpDir, "main.ts");
 			fs.writeFileSync(file, "export const a: number = 1;\n");
-			const primary = makeClient({
-				executeCommand: makeSyncResponse({}),
-				waitForDiagnostics: lapsingWait([]),
-				// The previous edit's publish, bound to bytes no longer on disk.
-				getDiagnosticBinding: () => ({ version: 1, contentHash: "stale" }),
-				notify: {
-					open: vi.fn().mockResolvedValue(undefined),
-					announceCreated: vi.fn(),
-				},
+			// The previous edit's publish, bound to bytes no longer on disk.
+			const primary = tsPrimary(lapsingWait([]), undefined, {
+				version: 1,
+				contentHash: "stale",
 			});
-			const aux = auxPublishingAfter(40, []);
+			const aux = typosAux([], 40);
 
 			const result = await touchWithAuxiliary(
 				primary,
@@ -1470,24 +1494,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				"lsp_tsserver_sync_confirm",
 				"lsp_diagnostics_timeout",
 			]);
-			const primary = makeClient({
-				executeCommand: makeSyncResponse({}),
-				waitForDiagnostics: lapsingWait([]),
-				notify: {
-					open: vi.fn().mockResolvedValue(undefined),
-					announceCreated: vi.fn(),
-				},
-			});
+			const primary = tsPrimary(lapsingWait([]));
 			// Never publishes: its wait lapses at its own 100 ms budget.
-			const aux = makeClient({
-				serverId: "typos",
-				getDiagnosticsVersionForPath: () => 0,
-				notify: {
-					open: vi.fn().mockResolvedValue(undefined),
-					announceCreated: vi.fn(),
-				},
-				waitForDiagnostics: lapsingWait([]),
-			});
+			const aux = typosAux([]);
 
 			const result = await touchWithAuxiliary(
 				primary,
@@ -1521,21 +1530,17 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				if (!lapsed) throw new Error("tsserver busy");
 				return answer(command, args);
 			});
-			const primary = makeClient({
-				executeCommand,
-				waitForDiagnostics: lapsingWait(
+			const primary = tsPrimary(
+				lapsingWait(
 					[],
 					() => "deadline-expired",
 					() => {
 						lapsed = true;
 					},
 				),
-				notify: {
-					open: vi.fn().mockResolvedValue(undefined),
-					announceCreated: vi.fn(),
-				},
-			});
-			const aux = auxPublishingAfter(40, []);
+				executeCommand,
+			);
+			const aux = typosAux([], 40);
 
 			const result = await touchWithAuxiliary(
 				primary,
@@ -1550,6 +1555,10 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				"Type 'string' is not assignable to type 'number'.",
 				"aux finding",
 			]);
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
 		});
 	});
 });
