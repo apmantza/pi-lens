@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -772,7 +773,9 @@ describe("createNdjsonLogger", () => {
 			kind: "log-sink-option-conflict",
 			count: 1,
 			droppedCount: 0,
-			latestReasons: [expect.objectContaining({ subject: logFile })],
+			latestReasons: [
+				expect.objectContaining({ subject: truncateForLedger(logFile) }),
+			],
 		});
 	});
 
@@ -969,8 +972,8 @@ describe("createNdjsonLogger", () => {
 			expect(group).toBeDefined();
 			expect(group?.count).toBeGreaterThanOrEqual(1);
 			expect(
-				group?.latestReasons.some((entry) =>
-					entry.subject.includes("test.log"),
+				group?.latestReasons.some(
+					(entry) => entry.subject === truncateForLedger(logFile),
 				),
 			).toBe(true);
 
@@ -1152,8 +1155,8 @@ describe("createNdjsonLogger", () => {
 			expect(group).toBeDefined();
 			expect(group?.count).toBe(1);
 			expect(
-				group?.latestReasons.some((entry) =>
-					entry.subject.includes("test.log"),
+				group?.latestReasons.some(
+					(entry) => entry.subject === truncateForLedger(logFile),
 				),
 			).toBe(true);
 
@@ -1223,8 +1226,8 @@ describe("createNdjsonLogger", () => {
 			expect(failed).toBeDefined();
 			expect(failed?.count).toBeGreaterThan(0);
 			expect(
-				failed?.latestReasons.some((entry) =>
-					entry.subject.includes("test.log"),
+				failed?.latestReasons.some(
+					(entry) => entry.subject === truncateForLedger(logFile),
 				),
 			).toBe(true);
 			// A sink that never actually rotated must not also claim a rotation.
