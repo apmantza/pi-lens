@@ -68,7 +68,10 @@ beforeEach(() => {
 	resetDegradationLedger();
 	logOffset = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
 });
-afterEach(() => {
+afterEach(async () => {
+	// A filter's diagnostic is written after the case returns; drain it here so a
+	// shuffled order never reads it as the next case's row.
+	await flush();
 	vi.restoreAllMocks();
 	while (cleanups.length) cleanups.pop()?.();
 	resetDegradationLedger();
