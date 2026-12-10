@@ -540,10 +540,7 @@ export interface LSPClientInfo {
 	};
 	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
 	 *  that predates it keeps the stamp rule. */
-	getAnswerBacklogForPath?(
-		filePath: string,
-		contentHash: string,
-	): AnswerBacklog;
+	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
 	/** #5775: whether this server pushed findings for the path that it has not
 	 *  withdrawn with an empty push since (see
 	 *  {@link LSPClientState.unwithdrawnPushFindings}). Optional; a caller that
@@ -1355,7 +1352,8 @@ export interface LSPClientState {
 	 *  close, kept across the reopen. */
 	readonly expectedPublicationsBeyondSends: Map<string, number>;
 	/** #6041: per path, the sends a version-less publication may still answer
-	 *  ({@link noteAnswerableSend}). Kept across a close and reopen, as the
+	 *  and whether the stored one is attributed ({@link noteAnswerableSend},
+	 *  {@link noteStoredPublication}). Kept across a close and reopen, as the
 	 *  counts are. */
 	readonly answerableSends: Map<string, AnswerableSends>;
 	readonly documentVersions: Map<string, number>;
@@ -2476,34 +2474,47 @@ export function publicationCountsForPath(
 
 /** #6041: see {@link LSPClientState.answerableSends}. */
 export interface AnswerableSends {
-	/** Content hash of each send since the path's backlog last cleared, to
-	 *  when it went out (the latest send of those bytes). */
-	readonly sentAtByHash: Map<string, number>;
-	/** Owed publications presumed never to come: every send that could owe
-	 *  them is older than the late-auxiliary re-arm TTL. Opengrep skips a scan
-	 *  it superseded, so such a send stays owed for good (#6060 review F1). */
+	/** Content hashes of the path's sends since its backlog was last 0: the
+	 *  sends a version-less publication may still answer. */
+	readonly hashes: Set<string>;
+	/** When the path's latest send went out. */
+	lastSentAt: number;
+	/** Owed answers presumed never to come: they were owed when a send
+	 *  followed a quiet gap longer than the late-auxiliary re-arm TTL. */
 	presumedLost: number;
+	/** The path's stamp (`diagnosticsVersionsByPath`) of the last
+	 *  version-less publication stored while `hashes` held more than one hash. */
+	unattributedStamp?: number;
 }
 
-/** #6041: what a touch with `contentHash` reads before its own send. */
+/** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
-	/** Sends still owed a publication (`sent - published`). */
+	/** Sends still owed an answer: `sent - published`, where a reported scan
+	 *  failure counts as published, less the sends presumed lost. */
 	owedSends: number;
-	/** A version-less publication landing now may answer a send of other
-	 *  bytes: one is owed, younger than the re-arm TTL, and not presumed
-	 *  lost. */
-	mayAnswerOtherContent: boolean;
+	/** The stored publication may answer a send of other bytes than the last
+	 *  one sent, so it is no answer for them. */
+	unattributed: boolean;
+}
+
+function owedSendsForPath(
+	state: LSPClientState,
+	normalizedPath: string,
+	excludingLatest = 0,
+): number {
+	const { sent, published } = publicationCountsForPath(state, normalizedPath);
+	const owed = Math.max(0, sent - published - excludingLatest);
+	const presumedLost = state.answerableSends?.get(normalizedPath)?.presumedLost;
+	return owed - Math.min(presumedLost ?? 0, owed);
 }
 
 /**
- * #6041: record a content send a version-less publication may answer, once it
- * left and is counted in `sent`. A didSave rescan or a rules-refresh republish
- * scans the bytes last sent, which are recorded while they are young. Sends older
- * than the late-auxiliary re-arm TTL leave the record: the drain gives up on
- * a late answer after that TTL, and so does the touch. When none is left,
- * whatever is still owed is presumed lost, and a backlog of only lost sends
- * starts the record over, so one skipped scan does not taint every later
- * edit (#6060 review F1).
+ * #6041: record a send a version-less publication may answer, once it left and
+ * is counted in `sent`. The hashes start over when nothing was owed before it:
+ * every earlier send was answered or reported failed. Opengrep reports a scan
+ * it lost (`noteScanReplyFailure`), so that is exact for it. A loss nobody
+ * reports would keep the hashes for good; as a fallback, a send after a quiet
+ * gap longer than the late-auxiliary re-arm TTL presumes what is owed lost.
  */
 function noteAnswerableSend(
 	state: LSPClientState,
@@ -2513,48 +2524,96 @@ function noteAnswerableSend(
 	const byPath = state.answerableSends;
 	if (!byPath) return;
 	const now = Date.now();
-	const horizon = now - readLateAuxRearmTtlMs();
-	const { sent, published } = publicationCountsForPath(state, normalizedPath);
-	const owedBefore = Math.max(0, sent - published - 1);
 	let answerable = byPath.get(normalizedPath);
 	if (!answerable) {
-		answerable = { sentAtByHash: new Map(), presumedLost: 0 };
+		answerable = { hashes: new Set(), lastSentAt: now, presumedLost: 0 };
 		byPath.set(normalizedPath, answerable);
 	}
-	for (const [sentHash, sentAt] of answerable.sentAtByHash) {
-		if (sentAt <= horizon) answerable.sentAtByHash.delete(sentHash);
-	}
-	answerable.presumedLost =
-		answerable.sentAtByHash.size === 0
-			? owedBefore
-			: Math.min(answerable.presumedLost, owedBefore);
-	if (owedBefore <= answerable.presumedLost) answerable.sentAtByHash.clear();
-	answerable.sentAtByHash.set(hash, now);
+	// A presumed-lost send that answered after all leaves no credit behind.
+	const { sent, published } = publicationCountsForPath(state, normalizedPath);
+	answerable.presumedLost = Math.min(
+		answerable.presumedLost,
+		Math.max(0, sent - published - 1),
+	);
+	const owedBefore = owedSendsForPath(state, normalizedPath, 1);
+	const quietGap = now - answerable.lastSentAt > readLateAuxRearmTtlMs();
+	if (owedBefore > 0 && quietGap) answerable.presumedLost += owedBefore;
+	if (owedBefore === 0 || quietGap) answerable.hashes.clear();
+	answerable.hashes.add(hash);
+	answerable.lastSentAt = now;
 }
 
 /**
  * #6041: a version-less publication names no send, and opengrep answers
- * concurrent scans out of order, so a touch takes one as its own only when no
- * owed send it may answer carried other bytes. A send of the same bytes
- * answers for them whichever it is (#6060 review F6, the drift sweep's resend
- * before the touch).
+ * concurrent scans out of order, so a stored one is the answer for the last
+ * bytes sent only when every send it may answer carried those bytes. Decided
+ * when it is stored, against the sends recorded then; the stamp ties the
+ * verdict to that stored publication until the next store or clear.
  */
+function noteStoredPublication(
+	state: LSPClientState,
+	normalizedPath: string,
+	versionless: boolean,
+): void {
+	const answerable = state.answerableSends?.get(normalizedPath);
+	if (!answerable) return;
+	answerable.unattributedStamp =
+		versionless && answerable.hashes.size > 1
+			? state.diagnosticsVersionsByPath?.get(normalizedPath)
+			: undefined;
+}
+
 function answerBacklogForPath(
 	state: LSPClientState,
 	normalizedPath: string,
-	contentHash: string,
 ): AnswerBacklog {
-	const { sent, published } = publicationCountsForPath(state, normalizedPath);
-	const owedSends = Math.max(0, sent - published);
-	const answerable = state.answerableSends?.get(normalizedPath);
-	if (!answerable || owedSends <= answerable.presumedLost)
-		return { owedSends, mayAnswerOtherContent: false };
-	const horizon = Date.now() - readLateAuxRearmTtlMs();
-	for (const [sentHash, sentAt] of answerable.sentAtByHash) {
-		if (sentAt > horizon && sentHash !== contentHash)
-			return { owedSends, mayAnswerOtherContent: true };
+	const stamp = state.answerableSends?.get(normalizedPath)?.unattributedStamp;
+	return {
+		owedSends: owedSendsForPath(state, normalizedPath),
+		unattributed:
+			stamp !== undefined &&
+			stamp === state.diagnosticsVersionsByPath?.get(normalizedPath),
+	};
+}
+
+/**
+ * #6041: opengrep sends `telemetry/event` when a reply raised. For
+ * `Scan_helpers.scan_file` that is a scan that will never publish: the file
+ * was rewritten while it ran (opengrep 1.30.0, measured: every send it never
+ * answered had exactly one such report). The report names no file, so it
+ * counts as the answer of the one path that owes one; with none or several
+ * owing it counts for none. Any other shape is not this report.
+ */
+export function noteScanReplyFailure(
+	state: LSPClientState,
+	params: unknown,
+): void {
+	const { message, stack } = (params ?? {}) as {
+		message?: unknown;
+		stack?: unknown;
+	};
+	if (
+		message !== "Error resolving reply" ||
+		typeof stack !== "string" ||
+		!stack.includes("Scan_helpers.scan_file.get_diagnostics")
+	)
+		return;
+	const owing = new Set(
+		[
+			...state.documentVersions.keys(),
+			...(state.expectedPublicationsBeyondSends?.keys() ?? []),
+		].filter((path) => owedSendsForPath(state, path) > 0),
+	);
+	const [only] = owing;
+	if (owing.size === 1 && only !== undefined) {
+		countPublication(state, only);
+		return;
 	}
-	return { owedSends, mayAnswerOtherContent: false };
+	incrementDegradationCount({
+		kind: "lsp-scan-failure-unattributed",
+		subject: state.serverId,
+		reason: `a scan reported failed while ${String(owing.size)} paths owed an answer; counted for none`,
+	});
 }
 
 /** #1531: the global counter's value when diagnostics were last stored for
@@ -3869,6 +3928,7 @@ export function setupIncomingHandlers(
 				state.pushDiagnosticTimestamps.set(normalizedPath, Date.now());
 				recordDocVersion();
 				bumpDiagnosticsVersion(state, normalizedPath);
+				noteStoredPublication(state, normalizedPath, docVersion === undefined);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// Immediate settle — no debounce wait to measure.
 				logSequence(true, "first-push", 0);
@@ -3910,6 +3970,7 @@ export function setupIncomingHandlers(
 				state.pushDiagnosticTimestamps.set(normalizedPath, Date.now());
 				recordDocVersion();
 				bumpDiagnosticsVersion(state, normalizedPath);
+				noteStoredPublication(state, normalizedPath, docVersion === undefined);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// The real debounce wait, timed from THIS publish's own receipt.
 				logSequence(true, "quiet-window", Date.now() - publishReceivedAt);
@@ -4087,6 +4148,9 @@ export function setupIncomingHandlers(
 			noteServerShowMessage(state, params);
 		},
 	);
+	state.connection.onNotification("telemetry/event", (params: unknown) => {
+		noteScanReplyFailure(state, params);
+	});
 	state.connection.onNotification("semgrep/rulesRefreshed", () => {
 		state.rulesGeneration = (state.rulesGeneration ?? 0) + 1;
 		// The notification is sent only after the rules loaded (opengrep
@@ -8839,12 +8903,8 @@ export async function createLSPClient(options: {
 			return publicationCountsForPath(state, normalizeMapKey(filePath));
 		},
 
-		getAnswerBacklogForPath(filePath, contentHash) {
-			return answerBacklogForPath(
-				state,
-				normalizeMapKey(filePath),
-				contentHash,
-			);
+		getAnswerBacklogForPath(filePath) {
+			return answerBacklogForPath(state, normalizeMapKey(filePath));
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {

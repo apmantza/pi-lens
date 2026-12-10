@@ -523,11 +523,11 @@ export function touchCompletedConfirmationPolicy(
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
  *     scanner that HAD the content and published nothing, which is the whole
  *     subject of #1493 — recording a deferral there would corrupt it.
- *   - `unbound` (#6041) → a publication without a version landed, but the
- *     auxiliary still owed one for an earlier send of other bytes, so it may
- *     be that send's answer (opengrep answers out of order). Not an answer and
- *     no collect-later mark: once the backlog drains, the cache still cannot
- *     say which send it answers.
+ *   - `unbound` (#6041) → a publication without a version landed while the
+ *     auxiliary still owed an answer for a send of other bytes, so it may be
+ *     that send's answer (opengrep answers out of order). Not an answer and no
+ *     collect-later mark: the stored publication stays unattributed until the
+ *     next one is stored, so the drain could not deliver it either.
  */
 type AuxiliaryWaitOutcome =
 	| "answered"
@@ -570,12 +570,12 @@ export interface AuxiliaryWaitEvidence {
  * (#2914), while their `outcome` field still reads the stamp through this
  * predicate. Absent evidence fails closed.
  *
- * #6041: the stamp proves a publication landed, not which send it answers. It
- * is this touch's answer only when no earlier send of other bytes was still
- * owed at this touch's send; otherwise a late answer to that send moves it
- * just the same. `earlierSendMayAnswer` is the client's verdict
- * (`answerBacklogForPath`); undefined means the client cannot say (a double
- * that predates the accessor) and keeps the stamp rule.
+ * #6041: the stamp proves a publication landed, not which send it answers. A
+ * late answer to an earlier send of other bytes moves it just the same.
+ * `earlierSendMayAnswer` is the client's verdict on the stored publication
+ * (`answerBacklogForPath`: a send of other bytes was owed when it was stored);
+ * undefined means the client cannot say (a double that predates the
+ * accessor) and keeps the stamp rule.
  */
 export function auxiliaryPublicationEvidence({
 	bindingMatchesContent,

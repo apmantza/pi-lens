@@ -90,7 +90,6 @@ import {
 	uriToPath,
 } from "../path-utils.js";
 import type {
-	AnswerBacklog,
 	LSPClientInfo,
 	LSPOperationSupport,
 	LSPShutdownOptions,
@@ -3727,9 +3726,14 @@ export class LSPService {
 			// describes this client and must not make a later absence look transient.
 			this.notifyStallDemotions.delete(key);
 			const entry = client.getAllDiagnostics().get(normalizeMapKey(filePath));
+			// #6041: a publication the client could not attribute may be an
+			// earlier send's answer, so it is no answer for the marked bytes: the
+			// pair reads as still waiting (#6060 review F9).
+			const unattributed =
+				client.getAnswerBacklogForPath?.(filePath)?.unattributed === true;
 			out.set(server.id, {
-				diags: entry?.diags ?? [],
-				publishedAt: entry?.ts,
+				diags: unattributed ? [] : (entry?.diags ?? []),
+				publishedAt: unattributed ? undefined : entry?.ts,
 			});
 		}
 		return out;
@@ -4907,27 +4911,29 @@ export class LSPService {
 			const diagnosticBaselines = new Map(
 				spawned.map((entry) => [entry.client, readPathVersion(entry.client)]),
 			);
-			// #6041: what each auxiliary still owed for earlier sends of this path,
-			// read with the stamps above, before this touch's own send. A
-			// version-less publication names no send, so while a send of other
-			// bytes is owed a stamp that moves may be that send's late answer
-			// (opengrep answers out of order). The evidence predicate refuses the
-			// stamp then, and the merge drops what the cache holds unless a content
-			// binding covers it. The client owns the rule (`answerBacklogForPath`).
-			const auxAnswerBacklogs = new Map(
-				spawned.flatMap((entry): [string, AnswerBacklog][] => {
-					if (!isAuxiliary(entry.info)) return [];
-					const backlog = entry.client.getAnswerBacklogForPath?.(
-						filePath,
-						contentHash,
-					);
-					return backlog ? [[entry.info.id, backlog]] : [];
-				}),
+			// #6041: a version-less publication names no send, and opengrep answers
+			// out of order, so the client attributes each one when it stores it
+			// (`answerBacklogForPath`): it is no answer for this touch's bytes when a
+			// send of other bytes was still owed. Read live by the evidence
+			// predicate and the merge, which then drops the cached findings unless
+			// a content binding covers them. `owedSends` is the backlog at this
+			// touch's entry, for the outcome rows.
+			const auxAnswerBacklog = (serverId: string) => {
+				const entry = spawned.find((e) => e.info.id === serverId);
+				return entry && isAuxiliary(entry.info)
+					? entry.client.getAnswerBacklogForPath?.(filePath)
+					: undefined;
+			};
+			const auxOwedAtEntry = new Map(
+				spawned.map((entry) => [
+					entry.info.id,
+					auxAnswerBacklog(entry.info.id)?.owedSends,
+				]),
 			);
 			const auxEarlierSendMayAnswer = (serverId: string): boolean =>
-				auxAnswerBacklogs.get(serverId)?.mayAnswerOtherContent === true;
+				auxAnswerBacklog(serverId)?.unattributed === true;
 			const auxOwedSends = (serverId: string): number | undefined =>
-				auxAnswerBacklogs.get(serverId)?.owedSends;
+				auxOwedAtEntry.get(serverId);
 			// #1458: read a late auxiliary publication BEFORE the ordinary resync
 			// clears its client cache. Carry it only when the publication's exact
 			// sent-content fingerprint matches this touch's content. A changed edit,
@@ -7195,15 +7201,15 @@ export class LSPService {
 			// the merge had just kept) — a dropped contributor must lose its findings and
 			// its binding together, or the merged `boundToCurrentDisk` describes bytes the
 			// result no longer contains.
-			// #6041: an auxiliary that still owed an earlier send of other bytes when
-			// this touch sent holds a cache no version ties to these bytes; whatever
-			// landed may be that send's answer. Named a gap by its outcome row, so it loses its
-			// findings here too.
-			const unboundAuxiliaryServerIds = [...auxAnswerBacklogs.keys()].flatMap(
-				(serverId) =>
-					auxEarlierSendMayAnswer(serverId) && !auxCoveredAtMerge.has(serverId)
-						? [serverId]
-						: [],
+			// #6041: an auxiliary whose stored publication the client could not
+			// attribute (a send of other bytes was owed when it landed) holds findings
+			// no version ties to these bytes. It loses them here, this touch and every
+			// later one that reads the same stored publication (#6060 review F8).
+			const unboundAuxiliaryServerIds = spawned.flatMap((entry) =>
+				auxEarlierSendMayAnswer(entry.info.id) &&
+				!auxCoveredAtMerge.has(entry.info.id)
+					? [entry.info.id]
+					: [],
 			);
 			const droppedAuxiliaryServerIds = new Set([
 				...uncoveredDeferredServerIds,
