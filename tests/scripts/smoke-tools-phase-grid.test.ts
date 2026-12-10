@@ -503,3 +503,20 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(failures).toBe(0);
 	});
 });
+
+// #5957: a classic compiler and active cells must replace the Vue exemption.
+it("Vue smoke exercises classic TypeScript semantic diagnostics (#5957)", () => {
+	const vue = LSP_FIXTURES.find((f) => f.lang === "vue")!;
+	expect(vue.setup).toContain("typescript@5.9.3");
+	expect(vue.expectLaunchVariant).toBe("classic");
+	expect(vue.tools).toContain("typescript-language-server");
+	for (const phase of [
+		"appears",
+		"fixToClean",
+		"repeatWriteSilent",
+		"secondProject",
+		"confirmedClean",
+	]) {
+		expect(vue.phases?.[phase]).toBe("run");
+	}
+});

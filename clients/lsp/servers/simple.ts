@@ -806,6 +806,7 @@ export const PrismaServer: LSPServerInfo = launchedServer({
 export const VueServer: LSPServerInfo = {
 	orphanProcess: { names: ["vue-language-server"], images: ["node.exe"] },
 	id: "vue",
+	fallbackFor: "typescript",
 	executesProjectCode: true,
 	idleEviction: "unmeasured",
 	role: "language",
