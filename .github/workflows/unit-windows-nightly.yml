@@ -89,8 +89,9 @@ jobs:
       # test is DATA here, judged by the comparison job against the baseline, so
       # the step does not fail on vitest's own status; a shard that wrote no
       # report did not run, and does fail. The console log is evidence too:
-      # vitest's unhandled errors reach it and not the JSON report, and the
-      # comparison reads them from it.
+      # vitest's own counts, its failed suites and its unhandled errors reach
+      # it and not the JSON report, and the comparison holds what it read
+      # against those counts.
       - name: Run the full suite shard
         id: vitest
         shell: bash

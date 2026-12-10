@@ -7,6 +7,7 @@ import {
 	parseBaseline,
 	renderReport,
 } from "../../scripts/lib/nightly-known-red.mjs";
+import { parseVitestRunRecord } from "../../scripts/lib/vitest-summary.mjs";
 import { main } from "../../scripts/nightly-known-red.mjs";
 import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 import {
@@ -76,22 +77,59 @@ const skip = (title: string, ancestors: string[] = []): Assertion => ({
 const report = (...results: ReturnType<typeof fileResult>[]) => ({
 	testResults: results,
 });
-type Unhandled = { file: string | null; message: string };
+type RunRecord = NonNullable<ReturnType<typeof parseVitestRunRecord>>;
+type FileResult = ReturnType<typeof fileResult>;
+const posixFile = (name: string) =>
+	name.replaceAll("\\", "/").replace(/^.*?\/(?=tests\/)/, "");
+const fileLevel = (r: FileResult) =>
+	r.message !== "" ||
+	(r.status === "failed" &&
+		!r.assertionResults.some((a) => a.status === "failed"));
+
+/**
+ * What vitest's console says of a shard whose report is `rep`: its counts,
+ * and a file-level failed suite for each file the report marks with a message
+ * or as failed with no failed test. A cell overrides a part to make the log
+ * and the report disagree.
+ */
+function logOf(rep: unknown, extra: Partial<RunRecord> = {}): RunRecord {
+	const results = (rep as { testResults?: FileResult[] }).testResults ?? [];
+	const tests = results.flatMap((r) => r.assertionResults);
+	const failedSuites =
+		extra.failedSuites ??
+		results.filter(fileLevel).map((r) => ({
+			file: posixFile(r.name),
+			suite: null,
+			message: r.message,
+		}));
+	const unhandledErrors = extra.unhandledErrors ?? [];
+	return {
+		files: results.length,
+		failedFiles: results.filter((r) => r.status === "failed").length,
+		failedTests: tests.filter((t) => t.status === "failed").length,
+		suites: failedSuites.length,
+		errors: unhandledErrors.length,
+		...extra,
+		failedSuites,
+		unhandledErrors,
+	};
+}
+
 const shard = (
 	name: string,
 	rep: unknown,
 	exitCode = 0,
-	unhandledErrors: Unhandled[] | null = [],
+	log: Partial<RunRecord> | null = {},
 ): {
 	name: string;
 	report: unknown;
 	exitCode: number;
-	unhandledErrors: Unhandled[] | null;
+	log: RunRecord | null;
 } => ({
 	name,
 	report: rep,
 	exitCode,
-	unhandledErrors,
+	log: log === null ? null : logOf(rep, log),
 });
 
 const baseline = (rows: unknown[], platform = "windows") => ({
@@ -502,10 +540,8 @@ describe("compareToBaseline", () => {
 			[],
 			[
 				{
-					name: "1",
-					report: report(fileResult("tests/a.test.ts", [pass("ok")])),
+					...shard("1", report(fileResult("tests/a.test.ts", [pass("ok")]))),
 					exitCode: null as unknown as number,
-					unhandledErrors: [],
 				},
 			],
 		);
@@ -614,9 +650,35 @@ describe("renderReport", () => {
 });
 
 describe("nightly-known-red.mjs CLI", () => {
-	// The tail of a vitest console log with no unhandled error.
-	const SUMMARY_LOG =
-		" Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  10:00:00\n";
+	// The tail of the console log vitest prints for `rep`: a `Failed Suites`
+	// section for its file-level failures, then the counts, in 5.1.2's layout.
+	function consoleOf(rep: unknown, errors = 0) {
+		const record = logOf(rep);
+		const results = (rep as { testResults: FileResult[] }).testResults;
+		const tests = results.flatMap((r) => r.assertionResults);
+		const counts = (failed: number, all: number) =>
+			`${[failed > 0 ? `${failed} failed` : "", `${all - failed} passed`]
+				.filter(Boolean)
+				.join(" | ")} (${all})`;
+		const suites = record.failedSuites.flatMap((s) => [
+			` FAIL   default  ${s.file} [ ${s.file} ]`,
+			s.message || "Error: suite failed",
+			"",
+		]);
+		return [
+			...(suites.length > 0
+				? [`⎯⎯⎯⎯⎯⎯ Failed Suites ${record.suites} ⎯⎯⎯⎯⎯⎯⎯`, "", ...suites]
+				: []),
+			` Test Files  ${counts(record.failedFiles, results.length)}`,
+			`      Tests  ${counts(record.failedTests, tests.length)}`,
+			...(errors > 0
+				? [`     Errors  ${errors} error${errors > 1 ? "s" : ""}`]
+				: []),
+			"   Start at  10:00:00",
+			"   Duration  1.00s",
+			"",
+		].join("\n");
+	}
 
 	function layout(
 		shards: Record<
@@ -634,7 +696,7 @@ describe("nightly-known-red.mjs CLI", () => {
 			writeFileSync(join(folder, "vitest-results.json"), JSON.stringify(rep));
 			writeFileSync(join(folder, "vitest-exit-code.txt"), `${exit}\n`);
 			if (log !== null)
-				writeFileSync(join(folder, "vitest.log"), log ?? SUMMARY_LOG);
+				writeFileSync(join(folder, "vitest.log"), log ?? consoleOf(rep));
 		}
 		const baselineFile = join(dir, "baseline.json");
 		writeFileSync(baselineFile, JSON.stringify(baselineDoc));
@@ -746,11 +808,18 @@ describe("nightly-known-red.mjs CLI", () => {
 			"utf8",
 		).replaceAll("<ESC>", "\u001b");
 		const ipc = "tests/clients/mcp/ipc.test.ts";
+		const ipcReport = report(fileResult(ipc, [pass("ok")]));
+		// The real section, under counts in step with this one-file report (the
+		// fixture's own summary counts its whole shard of 378 files).
+		const section = realLog.slice(
+			0,
+			realLog.lastIndexOf("\n", realLog.indexOf("Test Files")),
+		);
 		const shards = {
 			"1": {
-				report: report(fileResult(ipc, [pass("ok")])),
+				report: ipcReport,
 				exit: 1,
-				log: realLog,
+				log: `${section}\n${consoleOf(ipcReport, 2)}`,
 			},
 			"2": {
 				report: report(fileResult("tests/b.test.ts", [pass("ok")])),
@@ -775,7 +844,57 @@ describe("nightly-known-red.mjs CLI", () => {
 		);
 		expect(main(argv(lost), quiet)).toBe(1);
 		expect(readFileSync(lost.out, "utf8")).toContain(
-			"shard windows-nightly-results-2: no vitest log with a run summary",
+			"shard windows-nightly-results-2: no vitest log with a whole run summary",
+		);
+	});
+
+	// Recurrence prevented (CR13, CR14, #6018 threads PRRT_kwDORt8rec7CFZTX and
+	// PRRT_kwDORt8rec7CFZTa): a real vitest 5.1.2 shard (its own JSON report
+	// and coloured log, in fixtures/) where a nested `describe`'s afterAll
+	// throws beside a timed-out test, its sibling files baselined. The JSON
+	// keeps no trace of that error, so it read clean (rc 0 at 3495797aa). The
+	// same log cut before its `Duration` line has no counts.
+	it("reports a real nested suite's hook error as new, and calls the shard incomplete once its log is cut", () => {
+		const fixture = (name: string) =>
+			readFileSync(join(ROOT, "tests/scripts/fixtures", name), "utf8");
+		const realReport = JSON.parse(fixture("vitest-nested-suite-report.json"));
+		const realLog = fixture("vitest-nested-suite-color.txt").replaceAll(
+			"<ESC>",
+			"\u001b",
+		);
+		const rows = [
+			{ file: "tests/top.test.ts", reason: "file-level afterAll throws" },
+			{ file: "tests/nested2.test.ts", reason: "nested afterAll throws" },
+		];
+		const nestedRow = {
+			file: "tests/nested.test.ts",
+			reason: "nested afterAll throws",
+		};
+		const other = {
+			report: report(fileResult("tests/b.test.ts", [pass("ok")])),
+			exit: 0,
+		};
+		const shards = (log: string) => ({
+			"1": { report: realReport, exit: 1, log },
+			"2": other,
+		});
+		const bare = layout(shards(realLog), baseline(rows));
+		expect(main(argv(bare, ["--max-timeouts", "95"]), quiet)).toBe(1);
+		const text = readFileSync(bare.out, "utf8");
+		expect(text).toContain("### New failures (1)");
+		expect(text).toContain(
+			"- `tests/nested.test.ts` > outer > inner (suite): Error: nested afterAll REAL failure",
+		);
+		expect(text).not.toContain("Incomplete run");
+		const rowed = layout(shards(realLog), baseline([...rows, nestedRow]));
+		expect(main(argv(rowed, ["--max-timeouts", "95"]), quiet)).toBe(0);
+		const cut = layout(
+			shards(realLog.slice(0, realLog.indexOf("Duration"))),
+			baseline([...rows, nestedRow]),
+		);
+		expect(main(argv(cut, ["--max-timeouts", "95"]), quiet)).toBe(1);
+		expect(readFileSync(cut.out, "utf8")).toContain(
+			"shard windows-nightly-results-1: no vitest log with a whole run summary",
 		);
 	});
 
@@ -1138,7 +1257,11 @@ describe("unhandled errors", () => {
 	it("reports an unhandled error as a new failure of the file vitest names", () => {
 		const verdict = compare(
 			[],
-			[shard("1", passing(), 1, [{ file: ipc, message: eacces }])],
+			[
+				shard("1", passing(), 1, {
+					unhandledErrors: [{ file: ipc, message: eacces }],
+				}),
+			],
 		);
 		expect(verdict.status).toBe("attention");
 		expect(verdict.incomplete).toEqual([]);
@@ -1155,12 +1278,14 @@ describe("unhandled errors", () => {
 	it("lets a file row cover its unhandled error, and reports the row once the error is gone", () => {
 		const row = [{ file: ipc, reason: "unhandled EACCES on its socket" }];
 		const red = compare(row, [
-			shard("1", passing(), 1, [{ file: ipc, message: eacces }]),
+			shard("1", passing(), 1, {
+				unhandledErrors: [{ file: ipc, message: eacces }],
+			}),
 		]);
 		expect(red.status).toBe("clean");
 		expect(red.stillRed).toBe(1);
 		expect(red.removable).toEqual([]);
-		const fixed = compare(row, [shard("1", passing(), 0, [])]);
+		const fixed = compare(row, [shard("1", passing())]);
 		expect(fixed.removable.map((r: { why: string }) => r.why)).toEqual([
 			"passed",
 		]);
@@ -1171,10 +1296,12 @@ describe("unhandled errors", () => {
 		const verdict = compare(
 			[{ file: ipc, reason: "unhandled EACCES on its socket" }],
 			[
-				shard("1", passing(), 1, [
-					{ file: "tests/clients/other.test.ts", message: "Error: two" },
-					{ file: null, message: "Error: boom" },
-				]),
+				shard("1", passing(), 1, {
+					unhandledErrors: [
+						{ file: "tests/clients/other.test.ts", message: "Error: two" },
+						{ file: null, message: "Error: boom" },
+					],
+				}),
 			],
 		);
 		// Sorted with the named ones, no file first.
@@ -1198,7 +1325,197 @@ describe("unhandled errors", () => {
 		const verdict = compare([], [shard("1", passing(), 0, null)]);
 		expect(verdict.status).toBe("attention");
 		expect(verdict.incomplete).toEqual([
-			"shard 1: no vitest log with a run summary, so its unhandled errors are unread",
+			"shard 1: no vitest log with a whole run summary, so vitest's own counts are unread",
+		]);
+	});
+});
+
+describe("reconciliation with vitest's own counts", () => {
+	const TIMEOUT_LINE = "TestTimeoutError: Test timed out in 5000ms.";
+	// Recurrence prevented (#6018 CR13, CR14, F3): three rounds each found one
+	// more failure channel the readers missed (a file message beside timeouts,
+	// an unhandled error, a nested suite's hook error). So the gate holds what
+	// it read against the counts vitest printed for the shard, and any
+	// difference, either way, is an incomplete run, never a clean one.
+	const rep = () =>
+		report(
+			fileResult("tests/a.test.ts", [fail("x"), pass("y")]),
+			fileResult("tests/b.test.ts", [pass("z")], {
+				status: "failed",
+				message: "Error: afterAll threw",
+			}),
+			fileResult("tests/c.test.ts", [pass("w")]),
+		);
+	const rows = [
+		{ file: "tests/a.test.ts", reason: "a known red for this cell" },
+		{ file: "tests/b.test.ts", reason: "a known red for this cell" },
+	];
+	const unhandled = [{ file: "tests/c.test.ts", message: "Error: late" }];
+	const suite = { file: "tests/b.test.ts", suite: null, message: "Error: x" };
+	// The gate reads 3 files, 2 failed files, 1 failed test, 1 suite, 1 error.
+	const counts: [string, keyof RunRecord, number][] = [
+		["test files", "files", 3],
+		["failed test files", "failedFiles", 2],
+		["failed tests", "failedTests", 1],
+		["failed suites", "suites", 1],
+		["unhandled errors", "errors", 1],
+	];
+	const at = (log: Partial<RunRecord>) =>
+		compare(
+			[
+				...rows,
+				{ file: "tests/c.test.ts", reason: "a known red for this cell" },
+			],
+			[
+				shard("1", rep(), 1, {
+					failedSuites: [suite],
+					suites: 1,
+					unhandledErrors: unhandled,
+					errors: 1,
+					...log,
+				}),
+			],
+		);
+
+	it("is clean when every count vitest printed equals what the gate read", () => {
+		const verdict = at({});
+		expect(verdict.incomplete).toEqual([]);
+		expect(verdict.status).toBe("clean");
+		expect(verdict.stillRed).toBe(3);
+	});
+
+	it("is incomplete when any count is one more or one less than the gate read", () => {
+		for (const [what, key, read] of counts)
+			for (const printed of [read + 1, read - 1]) {
+				const verdict = at({ [key]: printed });
+				expect(verdict.incomplete, `${what} ${printed}`).toEqual([
+					`shard 1: vitest counted ${printed} ${what}, the gate read ${read}`,
+				]);
+				expect(verdict.status).toBe("attention");
+			}
+	});
+
+	// F3: a file vitest ran that the JSON report never carried was invisible
+	// above the 1900-file floor (up to 93 files a night).
+	it("is incomplete when the report misses a file vitest ran, even a passing one", () => {
+		const full = rep();
+		const short = report(...full.testResults.slice(0, 2));
+		const verdict = compare(rows, [
+			shard("1", short, 1, { ...logOf(full), unhandledErrors: [] }),
+		]);
+		expect(verdict.incomplete).toEqual([
+			"shard 1: vitest counted 3 test files, the gate read 2",
+		]);
+	});
+
+	// CR13 through the gate: the log names a nested suite the report carries
+	// no trace of. It is a failure of its file, new unless the file has a row,
+	// never a timeout, and it keeps a file row from being called fixed.
+	it("reports a nested suite's error the log names as new, and lets a file row cover it", () => {
+		const nested = report(
+			fileResult("tests/n.test.ts", [
+				fail("hangs", ["outer", "inner"], TIMEOUT_LINE),
+				pass("ok", ["outer", "inner"]),
+			]),
+		);
+		const log = {
+			failedSuites: [
+				{
+					file: "tests/n.test.ts",
+					suite: "outer > inner",
+					message: "Error: nested afterAll threw",
+				},
+			],
+		};
+		const bare = compare([], [shard("1", nested, 1, log)]);
+		expect(bare.newFailures).toEqual([
+			{
+				file: "tests/n.test.ts",
+				test: null,
+				suite: "outer > inner",
+				message: "Error: nested afterAll threw",
+			},
+		]);
+		expect(bare.timedOut).toHaveLength(1);
+		expect(renderReport(bare)).toContain(
+			"- `tests/n.test.ts` > outer > inner (suite): Error: nested afterAll threw",
+		);
+		const passing = report(
+			fileResult("tests/n.test.ts", [pass("ok", ["outer", "inner"])], {
+				status: "failed",
+			}),
+		);
+		const row = [
+			{ file: "tests/n.test.ts", reason: "a known red for this cell" },
+		];
+		const covered = compare(row, [shard("1", passing, 1, log)]);
+		expect(covered.status).toBe("clean");
+		expect(covered.removable).toEqual([]);
+	});
+
+	// The log is the record of a file's suite errors; the report's own file
+	// message stands in only when the log names no suite of that file, so a
+	// log and a report that both carry it give one failure, not two.
+	it("takes the report's file message only for a file the log names no suite of", () => {
+		const r = report(
+			fileResult("tests/m.test.ts", [], {
+				status: "failed",
+				message: "Error: from the report",
+			}),
+			fileResult("tests/e.test.ts", [], { status: "failed" }),
+		);
+		const fromReport = compare([], [shard("1", r, 1, { failedSuites: [] })]);
+		expect(fromReport.newFailures).toEqual([
+			{ file: "tests/e.test.ts", test: null, message: "" },
+			{
+				file: "tests/m.test.ts",
+				test: null,
+				message: "Error: from the report",
+			},
+		]);
+		expect(fromReport.incomplete).toEqual([]);
+		const fromLog = compare(
+			[],
+			[
+				shard("1", r, 1, {
+					failedSuites: [
+						{
+							file: "tests/m.test.ts",
+							suite: null,
+							message: "Error: from the log",
+						},
+						{ file: "tests/e.test.ts", suite: "s", message: "Error: e" },
+					],
+				}),
+			],
+		);
+		expect(fromLog.newFailures).toEqual([
+			{ file: "tests/e.test.ts", test: null, suite: "s", message: "Error: e" },
+			{ file: "tests/m.test.ts", test: null, message: "Error: from the log" },
+		]);
+	});
+
+	// A FAIL line this reader cannot name a file for is still a failed suite:
+	// new (no row can cover it) and counted.
+	it("reports a failed suite with no file it could read as new", () => {
+		const verdict = compare(rows, [
+			shard("1", rep(), 1, {
+				failedSuites: [
+					suite,
+					{ file: null, suite: "a line we do not know", message: "Error: odd" },
+				],
+				suites: 2,
+				failedFiles: 3,
+			}),
+		]);
+		expect(verdict.incomplete).toEqual([]);
+		expect(verdict.newFailures).toEqual([
+			{
+				file: null,
+				test: null,
+				suite: "a line we do not know",
+				message: "Error: odd",
+			},
 		]);
 	});
 });

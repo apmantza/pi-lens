@@ -2,6 +2,8 @@
 // tests). The rule lives in the .mjs; these types describe what the CLI and
 // tests/scripts/nightly-known-red.test.ts read.
 
+import type { VitestRunRecord } from "./vitest-summary.mjs";
+
 export declare const NIGHTLY_PLATFORMS: string[];
 export declare const REASON_MIN_LENGTH: number;
 export declare function baselinePath(platform: string): string;
@@ -26,14 +28,11 @@ export interface NightlyFailure {
 	file: string | null;
 	/** `null` for a file-level failure (it never loaded, a hook threw, or an unhandled error). */
 	test: string | null;
+	/** The `describe` path of a failed suite the log names; absent for the file itself and for tests. */
+	suite?: string;
 	message: string;
 	/** Present (true) on an unhandled error read from the shard's log. */
 	unhandled?: true;
-}
-
-export interface UnhandledError {
-	file: string | null;
-	message: string;
 }
 
 export interface RemovableRow {
@@ -66,8 +65,8 @@ export declare function compareToBaseline(input: {
 		name: string;
 		report: unknown;
 		exitCode: number | null;
-		/** `null` when the shard's log is missing or has no run summary. */
-		unhandledErrors: UnhandledError[] | null;
+		/** `null` when the shard's log is missing or has no whole run summary. */
+		log: VitestRunRecord | null;
 	}[];
 	expectShards: number;
 	minFiles?: number;

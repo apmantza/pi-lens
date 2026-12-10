@@ -344,7 +344,7 @@
 		},
 		{
 			"file": "tests/clients/mcp/ipc.test.ts",
-			"reason": "its tests pass, but vitest catches an unhandled `listen EACCES` on the file's pi-lens-mcp socket on every probe run (and once a `write EPIPE`); the error reaches only the shard log"
+			"reason": "1 test times out on every probe run (does not reach a pre-upgrade server still listening on the legacy endpoint, the 5 s budget), and vitest catches an unhandled `listen EACCES` on the file's pi-lens-mcp socket on every run (and once a `write EPIPE`); the error reaches only the shard log"
 		},
 		{
 			"file": "tests/index-4689-path-identity-witness.test.ts",

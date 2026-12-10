@@ -3,8 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+	parseVitestRunRecord,
 	parseVitestSummary,
-	parseVitestUnhandledErrors,
 } from "../../scripts/lib/vitest-summary.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -116,16 +116,33 @@ describe("parseVitestSummary (#4087)", () => {
 	});
 });
 
-describe("parseVitestUnhandledErrors (#6018)", () => {
+describe("parseVitestRunRecord (#6018)", () => {
+	const fixture = (name: string) =>
+		readFileSync(join(here, "fixtures", name), "utf8").replaceAll(
+			"<ESC>",
+			"\u001b",
+		);
 	// The tail of a real coloured shard log, run 48372979558 shard 4 on
 	// windows-latest (vitest 5.1.2): two unhandled errors from one file.
-	const real = readFileSync(
-		join(here, "fixtures", "vitest-unhandled-windows-color.txt"),
-		"utf8",
-	).replaceAll("<ESC>", "\u001b");
-	const SUMMARY = " Test Files  1 failed (1)\n      Tests  1 failed (1)\n";
+	const unhandledLog = fixture("vitest-unhandled-windows-color.txt");
+	// A whole real coloured vitest 5.1.2 log: a nested `describe` whose afterAll
+	// throws beside a test that times out, a `describe` whose afterAll throws in
+	// a file whose tests pass, and a file-level afterAll that throws.
+	const nestedLog = fixture("vitest-nested-suite-color.txt");
+	const SUMMARY = [
+		" Test Files  1 failed (1)",
+		"      Tests  1 failed (1)",
+		"   Start at  10:00:00",
+		"   Duration  1.00s",
+		"",
+	].join("\n");
+	const withErrors = (n: number) =>
+		SUMMARY.replace(
+			"   Start at",
+			`     Errors  ${n} error${n > 1 ? "s" : ""}\n   Start at`,
+		);
 	const banner = (title: string) => `⎯⎯⎯⎯⎯ ${title} ⎯⎯⎯⎯⎯`;
-	const section = (...blocks: string[]) =>
+	const unhandledSection = (...blocks: string[]) =>
 		[
 			banner("Unhandled Errors"),
 			"",
@@ -133,53 +150,174 @@ describe("parseVitestUnhandledErrors (#6018)", () => {
 			...blocks,
 			"⎯⎯⎯⎯⎯⎯⎯⎯",
 		].join("\n");
+	const suitesSection = (count: number, ...lines: string[]) =>
+		[banner(`Failed Suites ${count}`), "", ...lines, ""].join("\n");
 
 	// Recurrence prevented (R5, #6018 thread PRRT_kwDORt8rec7CEiG3): vitest's
 	// JSON report leaves unhandled errors out, so 2 of 6 shards of every probe
-	// run carried one nobody read. The console log names each and its file.
-	it("names each unhandled error of a real coloured log and the file it came from", () => {
-		expect(real).toContain("\u001b[");
-		const errors = parseVitestUnhandledErrors(real);
-		expect(errors).toEqual([
-			{ file: "tests/clients/mcp/ipc.test.ts", message: "Error: write EPIPE" },
-			{
-				file: "tests/clients/mcp/ipc.test.ts",
-				message: expect.stringMatching(
-					/^Error: listen EACCES: permission denied /,
-				),
-			},
-		]);
+	// run carried one nobody read. The console log names each and its file,
+	// and its summary carries the shard's own counts.
+	it("reads the counts and each unhandled error of a real coloured log", () => {
+		expect(unhandledLog).toContain("\u001b[");
+		expect(parseVitestRunRecord(unhandledLog)).toEqual({
+			files: 378,
+			failedFiles: 64,
+			failedTests: 330,
+			suites: 0,
+			errors: 2,
+			failedSuites: [],
+			unhandledErrors: [
+				{
+					file: "tests/clients/mcp/ipc.test.ts",
+					message: "Error: write EPIPE",
+				},
+				{
+					file: "tests/clients/mcp/ipc.test.ts",
+					message: expect.stringMatching(
+						/^Error: listen EACCES: permission denied /,
+					),
+				},
+			],
+		});
 	});
 
-	// Recurrence prevented: a log cut before vitest's summary (a killed shard)
-	// cannot say it had no unhandled error; a summary with no `Errors` line can.
-	it("answers null for a log with no summary and none for a summary without errors", () => {
+	// Recurrence prevented (CR13, #6018 thread PRRT_kwDORt8rec7CFZTX): a
+	// `describe` whose hook threw leaves no trace in the JSON report (its file
+	// message is empty), so the error beside a timed-out test read clean. The
+	// console's `Failed Suites` section is its only record.
+	it("names each failed suite of a real log, nested ones with their describe path", () => {
+		expect(nestedLog).toContain("\u001b[");
+		expect(parseVitestRunRecord(nestedLog)).toEqual({
+			files: 3,
+			failedFiles: 3,
+			failedTests: 2,
+			suites: 3,
+			errors: 0,
+			failedSuites: [
+				{
+					file: "tests/nested.test.ts",
+					suite: "outer > inner",
+					message: "Error: nested afterAll REAL failure",
+				},
+				{
+					file: "tests/nested2.test.ts",
+					suite: "only-pass",
+					message: "Error: nested afterAll REAL failure 2",
+				},
+				{
+					file: "tests/top.test.ts",
+					suite: null,
+					message: "Error: file-level afterAll failure",
+				},
+			],
+			unhandledErrors: [],
+		});
+	});
+
+	// Recurrence prevented (CR14, #6018 thread PRRT_kwDORt8rec7CFZTa): a log
+	// cut between `Test Files` and `Errors` read as "no unhandled error". A
+	// summary is whole only once its `Duration` line is there; a log cut
+	// anywhere before that has no counts.
+	it("answers null for a log cut anywhere before the end of its summary", () => {
+		const whole = `${unhandledSection(banner("Uncaught Exception"), "Error: x")}\n${withErrors(1)}`;
+		expect(parseVitestRunRecord(whole)?.errors).toBe(1);
+		const summaryAt = whole.indexOf(" Test Files");
+		for (const marker of ["Test Files", "Tests ", "Errors", "Start at"]) {
+			const at = whole.indexOf("\n", whole.indexOf(marker, summaryAt));
+			expect(parseVitestRunRecord(whole.slice(0, at + 1)), marker).toBeNull();
+		}
+		expect(parseVitestRunRecord("RUN  v5.1.2\n ✓ a.test.ts\n")).toBeNull();
+		// A `Test Files` line with no total is not a count this reader knows.
 		expect(
-			parseVitestUnhandledErrors("RUN  v5.1.2\n ✓ a.test.ts\n"),
+			parseVitestRunRecord(SUMMARY.replace("1 failed (1)", "1 failed")),
 		).toBeNull();
-		expect(parseVitestUnhandledErrors(SUMMARY)).toEqual([]);
+		// No failure at all: every count zero.
+		expect(
+			parseVitestRunRecord(
+				SUMMARY.replace("1 failed (1)", "2 passed (2)").replace(
+					"1 failed (1)",
+					"5 passed (5)",
+				),
+			),
+		).toMatchObject({ files: 2, failedFiles: 0, failedTests: 0, errors: 0 });
 	});
 
-	// Recurrence prevented: gates fail closed. An error the section did not
-	// print in full, or printed with no origin, is still listed, never dropped.
-	it("lists an error with no origin, and every error the summary counts that the section did not print", () => {
+	// The lines vitest prints for a failed suite: with its project label
+	// (coloured, which leaves the bare name, or `|name|` without colour), grouped
+	// under one shared error, a suite with two errors (two blocks, counted
+	// once), a repeated error (`(2 times)`), and a name this reader does not
+	// know, which keeps a null file and still counts.
+	it("reads every FAIL line form of the section, counting a suite once", () => {
 		const log = [
-			section(banner("Unhandled Rejection"), "Error: boom", " ❯ x.js:1:1"),
-			SUMMARY + "     Errors  3 errors\n",
+			suitesSection(
+				5,
+				" FAIL   default  tests/a.test.ts [ tests/a.test.ts ]",
+				" FAIL  |unit| tests/b.test.ts > outer > inner",
+				"Error: shared",
+				" ❯ tests/b.test.ts:3:1",
+				"",
+				"⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯",
+				"",
+				" FAIL  tests/c.test.ts > census (#5231)",
+				"HookTimeoutError: Hook timed out in 180000ms.",
+				"",
+				" FAIL  tests/c.test.ts > census (#5231)",
+				"Error: second",
+				"",
+				" FAIL   wall-clock-budget  tests/d.test.ts > s (2 times)",
+				"Error: twice",
+				"",
+				" FAIL  something we do not know",
+				"Error: odd",
+			),
+			banner("Failed Tests 1"),
+			"",
+			" FAIL  tests/z.test.ts > a test",
+			"AssertionError: not a suite",
+			SUMMARY,
 		].join("\n");
-		expect(parseVitestUnhandledErrors(log)).toEqual([
-			{ file: null, message: "Error: boom" },
-			{ file: null, message: "the log printed 1 of 3 unhandled errors" },
-			{ file: null, message: "the log printed 1 of 3 unhandled errors" },
+		expect(parseVitestRunRecord(log)?.failedSuites).toEqual([
+			{ file: "tests/a.test.ts", suite: null, message: "Error: shared" },
+			{
+				file: "tests/b.test.ts",
+				suite: "outer > inner",
+				message: "Error: shared",
+			},
+			{
+				file: "tests/c.test.ts",
+				suite: "census (#5231)",
+				message: "HookTimeoutError: Hook timed out in 180000ms.",
+			},
+			{ file: "tests/d.test.ts", suite: "s", message: "Error: twice" },
+			{ file: null, suite: "something we do not know", message: "Error: odd" },
 		]);
-		// A summary count with no section at all, and a two-digit count.
-		const unprinted = parseVitestUnhandledErrors(
-			`${SUMMARY}     Errors  12 errors\n`,
-		);
-		expect(unprinted).toHaveLength(12);
-		expect(unprinted?.[0]).toEqual({
-			file: null,
-			message: "the log printed 0 of 12 unhandled errors",
+		expect(parseVitestRunRecord(log)?.suites).toBe(5);
+	});
+
+	// Recurrence prevented: gates fail closed. The lists are what was printed,
+	// never padded or trimmed to the counts, so a caller can see a section
+	// printed short.
+	it("lists what the sections printed, apart from the counts", () => {
+		const log = [
+			suitesSection(
+				2,
+				" FAIL  tests/a.test.ts [ tests/a.test.ts ]",
+				"Error: one",
+			),
+			unhandledSection(
+				banner("Unhandled Rejection"),
+				"Error: boom",
+				" ❯ x.js:1:1",
+			),
+			withErrors(3),
+		].join("\n");
+		expect(parseVitestRunRecord(log)).toMatchObject({
+			suites: 2,
+			errors: 3,
+			failedSuites: [
+				{ file: "tests/a.test.ts", suite: null, message: "Error: one" },
+			],
+			unhandledErrors: [{ file: null, message: "Error: boom" }],
 		});
 	});
 
@@ -188,23 +326,25 @@ describe("parseVitestUnhandledErrors (#6018)", () => {
 	// summary before the run's; only the run's own summary counts.
 	it("reads the run's own summary, not a transcript a failing test quoted", () => {
 		const quoted = [
-			section(
+			unhandledSection(
 				banner("Uncaught Exception"),
 				"Error: quoted",
 				'This error originated in "tests/q.test.ts" test file. It does not mean ...',
 			),
-			SUMMARY + "     Errors  1 error\n",
+			withErrors(1),
 		].join("\n");
-		expect(parseVitestUnhandledErrors(`${quoted}\n${SUMMARY}`)).toEqual([]);
-		expect(parseVitestUnhandledErrors(quoted)).toEqual([
+		expect(parseVitestRunRecord(`${quoted}\n${SUMMARY}`)).toMatchObject({
+			errors: 0,
+			unhandledErrors: [],
+		});
+		expect(parseVitestRunRecord(quoted)?.unhandledErrors).toEqual([
 			{ file: "tests/q.test.ts", message: "Error: quoted" },
 		]);
 		// The run's own section is the last one before its summary.
-		const own = section(banner("Uncaught Exception"), "Error: real");
+		const own = unhandledSection(banner("Uncaught Exception"), "Error: real");
 		expect(
-			parseVitestUnhandledErrors(
-				`${quoted}\n${own}\n${SUMMARY}     Errors  1 error\n`,
-			),
+			parseVitestRunRecord(`${quoted}\n${own}\n${withErrors(1)}`)
+				?.unhandledErrors,
 		).toEqual([{ file: null, message: "Error: real" }]);
 	});
 });

@@ -13,8 +13,9 @@
 // scripts/lib/test-timeout-headroom.mjs and scripts/test-history-rollup.mjs
 // read. The console log needs the ANSI/timestamp/CRLF stripping
 // vitest-summary.mjs owns and carries no per-test identity for a skipped test,
-// so it is read for one thing only: the unhandled errors the JSON report
-// leaves out, which the CLI parses there and passes in per shard.
+// so the CLI reads from it, per shard, only what the JSON report leaves out:
+// vitest's own counts, the failed suites and the unhandled errors
+// (parseVitestRunRecord). The counts are what the comparison reconciles with.
 //
 // Row identity: a row names a test file (`file`) or one test of it (`file` +
 // `test`, the suite titles and the test title joined by " > "). A file row
@@ -181,18 +182,42 @@ const firstLine = (text) =>
 		.slice(0, 300);
 
 /**
- * Fold one shard's report into `files` (file -> what ran) and return the
- * failures it carries. A file-level message (a file that never loaded, or a
- * file-level hook that threw) is a failure of its own, whether or not tests
+ * Fold one shard into `files` (file -> what ran) and return the failures it
+ * carries, with `counted`: how many test files, failed test files and failed
+ * tests the gate read, for the caller to hold against vitest's own counts.
+ *
+ * A failed suite named by the log (a file that never loaded, a file-level
+ * hook that threw, or a `describe` whose hook threw, which the JSON report
+ * never carries: #6018 CR13) is a failure of its file, whether or not tests
  * of the file failed too: a file whose tests timed out can still carry a real
- * afterAll error (#6018 CR4). It is never read as a timeout, because the
- * report keeps the file's first error only, so a second error behind a hook
- * timeout is out of sight (CR5).
+ * afterAll error (CR4). It is never read as a timeout: a hook timeout is a
+ * suite's error, not a test's budget (CR5). The report's own file message
+ * stands in only for a file the log names no suite of, and a file the report
+ * calls failed with nothing else read is a failure with an empty message.
  */
-function observe(report, files) {
+function observe(report, files, log) {
 	const failures = [];
+	const failedFiles = new Set();
+	const suiteFiles = new Set();
+	for (const suite of log?.failedSuites ?? []) {
+		const file =
+			typeof suite.file === "string" ? normalizeTestFile(suite.file) : null;
+		suiteFiles.add(file);
+		failedFiles.add(file);
+		// A file-level suite reads like the report's own file message: no `suite`.
+		failures.push({
+			file,
+			test: null,
+			...(suite.suite === null ? {} : { suite: suite.suite }),
+			message: firstLine(suite.message),
+			timeout: false,
+		});
+	}
+	let reportFiles = 0;
+	let failedTests = 0;
 	for (const result of report.testResults) {
 		if (!result || typeof result !== "object") continue;
+		reportFiles += 1;
 		const file = normalizeTestFile(String(result.name ?? ""));
 		const entry = files.get(file) ?? {
 			tests: new Map(),
@@ -211,6 +236,8 @@ function observe(report, files) {
 			entry.tests.set(label, assertion.status);
 			if (assertion.status !== "failed") continue;
 			anyFailed = true;
+			failedTests += 1;
+			failedFiles.add(file);
 			// A timeout is excused only when EVERY message of the failure is one:
 			// a test that times out and then throws in its cleanup carries a second,
 			// real error that the first message hides. The report shows the first
@@ -228,18 +255,23 @@ function observe(report, files) {
 			});
 		}
 		const message = firstLine(result.message);
-		if (message !== "" || (result.status === "failed" && !anyFailed)) {
+		if (suiteFiles.has(file)) entry.fileFailed = true;
+		else if (message !== "" || (result.status === "failed" && !anyFailed)) {
 			entry.fileFailed = true;
+			failedFiles.add(file);
 			failures.push({ file, test: null, message, timeout: false });
 		}
 	}
-	return failures;
+	return {
+		failures,
+		counted: { files: reportFiles, failedFiles: failedFiles.size, failedTests },
+	};
 }
 
 /**
  * The unhandled errors of one shard as failures (#6018 R5). Vitest's JSON
  * report leaves them out; the CLI reads them from the shard's console log
- * (parseVitestUnhandledErrors). Each is a file-level failure of the test file
+ * (parseVitestRunRecord). Each is a file-level failure of the test file
  * vitest names as its origin, so a file row covers it and the row is not
  * offered for removal while it lasts; one with no named file is always new.
  * Never a timeout.
@@ -263,14 +295,20 @@ function unhandled(errors, files) {
 /**
  * Judge one run against the baseline.
  *
- * `shards` is `[{ name, report, exitCode, unhandledErrors }]` (`report` the
- * parsed vitest JSON, `exitCode` the vitest process status, null when it was
- * not recorded, `unhandledErrors` the `{ file, message }` list read from the
- * shard's log, null when the log is missing or has no run summary).
+ * `shards` is `[{ name, report, exitCode, log }]` (`report` the parsed vitest
+ * JSON, `exitCode` the vitest process status, null when it was not recorded,
+ * `log` the shard console's run record from parseVitestRunRecord, null when
+ * the log is missing or has no whole summary).
+ *
+ * The gate does not trust its own readers to have seen every failure: it
+ * holds what it read against the counts vitest printed for the shard (test
+ * files, failed test files, failed tests, failed suites, unhandled errors),
+ * and any difference, either way, is `incomplete` (#6018 CR13, CR14, F3).
+ * So is a log with no whole summary, since it has no counts.
  * `expectShards` is how many the workflow started; fewer reports than that, an
- * unreadable report or log, an exit status vitest does not give (anything but
- * 0 or 1), a non-zero exit with no failing test behind it, and fewer than
- * `minFiles` observed test files are all `incomplete`: the run did not prove
+ * unreadable report, an exit status vitest does not give (anything but 0 or
+ * 1), a non-zero exit with no failing test behind it, and fewer than
+ * `minFiles` observed test files are `incomplete` too: the run did not prove
  * what a clean read would claim, and a row is only called gone while nothing
  * is incomplete (a lost shard must not read as "every row in it is fixed").
  *
@@ -322,13 +360,27 @@ export function compareToBaseline({
 			);
 			continue;
 		}
-		const own = observe(report, files);
-		if (Array.isArray(shard.unhandledErrors))
-			own.push(...unhandled(shard.unhandledErrors, files));
-		else
+		const log = shard.log ?? null;
+		const { failures: own, counted } = observe(report, files, log);
+		if (log === null)
 			verdict.incomplete.push(
-				`shard ${shard.name}: no vitest log with a run summary, so its unhandled errors are unread`,
+				`shard ${shard.name}: no vitest log with a whole run summary, so vitest's own counts are unread`,
 			);
+		else {
+			own.push(...unhandled(log.unhandledErrors, files));
+			const counts = [
+				["test files", log.files, counted.files],
+				["failed test files", log.failedFiles, counted.failedFiles],
+				["failed tests", log.failedTests, counted.failedTests],
+				["failed suites", log.suites, log.failedSuites.length],
+				["unhandled errors", log.errors, log.unhandledErrors.length],
+			];
+			for (const [what, printed, read] of counts)
+				if (printed !== read)
+					verdict.incomplete.push(
+						`shard ${shard.name}: vitest counted ${printed} ${what}, the gate read ${read}`,
+					);
+		}
 		failures.push(...own);
 		if (shard.exitCode === null || shard.exitCode === undefined)
 			verdict.incomplete.push(`shard ${shard.name}: no exit code recorded`);
@@ -458,7 +510,7 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 	section("Baseline refused", verdict.refused, (e) => `- ${e}`);
 	section("Incomplete run", verdict.incomplete, (e) => `- ${e}`);
 	const where = (f) =>
-		`${f.file === null ? "no test file named" : `\`${f.file}\``}${f.unhandled ? " (unhandled error)" : f.test === null ? " (file level)" : ` > ${f.test}`}`;
+		`${f.file === null ? "no test file named" : `\`${f.file}\``}${f.unhandled ? " (unhandled error)" : f.suite ? ` > ${f.suite} (suite)` : f.test === null ? " (file level)" : ` > ${f.test}`}`;
 	section(
 		"New failures",
 		verdict.newFailures,

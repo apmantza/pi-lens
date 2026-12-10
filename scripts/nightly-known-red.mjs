@@ -12,8 +12,9 @@
  *
  * DIR holds one folder per shard (what `actions/download-artifact` makes of
  * one artifact per shard), each with `vitest-results.json`,
- * `vitest-exit-code.txt` and `vitest.log` (the console transcript, the only
- * record of vitest's unhandled errors). Exit 0: the run matches the baseline. Exit 1: a new
+ * `vitest-exit-code.txt` and `vitest.log` (the console transcript: vitest's
+ * own counts, which the comparison reconciles with, and the only record of its
+ * failed suites and unhandled errors). Exit 0: the run matches the baseline. Exit 1: a new
  * failure, a row to remove, an incomplete run, or more timed-out tests than
  * `--max-timeouts` (0 when absent: a timeout is never a new failure, so the
  * count is what a hang moves). The report says which. Exit 2: usage error, an
@@ -34,7 +35,7 @@ import {
 	parseBaseline,
 	renderReport,
 } from "./lib/nightly-known-red.mjs";
-import { parseVitestUnhandledErrors } from "./lib/vitest-summary.mjs";
+import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
 
 const USAGE =
 	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
@@ -101,8 +102,8 @@ function readShards(dir) {
 				name,
 				report: readJsonOrNull(join(folder, "vitest-results.json")),
 				exitCode: /^\d+$/.test(exitText) ? Number(exitText) : null,
-				unhandledErrors: existsSync(logFile)
-					? parseVitestUnhandledErrors(readFileSync(logFile, "utf8"))
+				log: existsSync(logFile)
+					? parseVitestRunRecord(readFileSync(logFile, "utf8"))
 					: null,
 			};
 		});

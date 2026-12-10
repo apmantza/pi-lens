@@ -86,6 +86,10 @@ extend-ignore-re = [
   # credit (#5755). Ignore the anchor of the contribution types the table
   # uses, not the word, so a real `ody` typo elsewhere still reds.
   'href="#(?:bug|code|doc|ideas|maintenance|review|test|infra|tool|design|example|platform|security|research|question)-[A-Za-z0-9-]+"',
+  # Vitest log fixtures spell each ANSI escape as `<ESC>[1m`, glued to the word
+  # it colours: `<ESC>[1mdoes` split into the flagged `mdoes` (#6018). Ignore
+  # the escape, not a word.
+  '<ESC>\[[0-9;]*m',
 ]
 
 # Dictionary tuning — reaches BOTH lanes (typos-lsp and typos-cli).
