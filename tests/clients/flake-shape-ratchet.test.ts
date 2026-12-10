@@ -643,6 +643,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language server is a spawned process; the subject is the budget the real service hands waitForDiagnostics and a server that publishes only once given at least 3 s, which no real server can be asked to do on demand. Everything above the client (service, wait resolution, content bound, config loaders, tool) is real",
 		},
+	// 2026-12-10 (#5258): the follower's answer comes from another pi-lens
+	// process over the warm-attach socket.
+	"in-process-mock:tools/lsp-diagnostics-follower-clean-5258.test.ts::clients/warm-attach":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the incumbent is a second pi-lens process registered alive in the instance registry; tryWarmAttachedDiagnostics is the client end of its socket, so the double stands in for the reply only. The handler, LSPService and the confirmation policy are real",
+		},
 	"in-process-mock:tools/lsp-diagnostics-opengrep-pre-rules-4763.test.ts::clients/latency-logger":
 		{
 			detector: "in-process-mock",
