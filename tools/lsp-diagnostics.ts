@@ -2181,12 +2181,13 @@ async function runFileDiagnostics(
 	// row, and the cap drops auxiliary rows first: sync rows arrive last, so a
 	// plain slice hid the primary's error behind a "confirmed clean" line.
 	const primaryRows = filtered.filter((d) => d.serverId === primaryId);
-	const limited = truncated
-		? [
-				...primaryRows,
-				...filtered.filter((d) => d.serverId !== primaryId),
-			].slice(0, MAX_DIAGNOSTICS)
-		: filtered;
+	const auxiliaryRows = filtered.filter((d) => d.serverId !== primaryId);
+	const primaryDiags = primaryRows.slice(0, MAX_DIAGNOSTICS);
+	const auxiliaryDiags = auxiliaryRows.slice(
+		0,
+		MAX_DIAGNOSTICS - primaryDiags.length,
+	);
+	const limited = truncated ? [...primaryDiags, ...auxiliaryDiags] : filtered;
 	const unconfirmed = confirmation === "unconfirmed";
 	const verdict = reconcileWidgetFromLspResult(
 		absPath,
@@ -2219,8 +2220,6 @@ async function runFileDiagnostics(
 		});
 	}
 
-	const primaryDiags = limited.filter((d) => d.serverId === primaryId);
-	const auxiliaryDiags = limited.filter((d) => d.serverId !== primaryId);
 	const noAnswerLine =
 		`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
 		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +

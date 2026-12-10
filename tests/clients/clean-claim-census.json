@@ -409,7 +409,7 @@
 			"\"check the file from inside its project and re-run.\"": 1,
 			"\"typescript-language-server never publishes on a clean re-check). \"": 1,
 			"\"waitMs to wait longer.\"": 1,
-			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${primaryDiags.length} diagnostic${primaryDiags.length === 1 ? \"\" : \"s\"}.`": 1,
+			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}.`": 1,
 			"\" \"": 2,
 			"\"\\n\"": 5,
 			"`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}):`": 1,
