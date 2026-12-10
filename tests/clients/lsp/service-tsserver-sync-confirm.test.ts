@@ -1935,6 +1935,45 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			},
 		);
 
+		// #6015 r4 (CodeRabbit CR10, PRRT_kwDORt8rec7CQTm0): both reply-deadline
+		// rows above set 3 s, so no row could tell a racing branch that ignores
+		// the reply deadline from one that honors it. Here the reply deadline
+		// (75 ms) is earlier than the primary's 100 ms budget. Each racing request
+		// is cut at the reply deadline: 50 ms after the 25 ms grace. The expired
+		// deadline then sends no end-of-wait request.
+		it("a reply deadline earlier than the primary's budget ends the racing sync there", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+			const ends: string[] = [];
+			const primary = tsPrimary(
+				lapsingWait([]),
+				unansweredSyncCommand(ends, () => true),
+			);
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "typos" ? typosAux([], 40) : primary,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("typos", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const touch = new LSPService().touchFile(FILE, "export const a = 1;\n", {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["typos"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+				replyDeadlineAt: Date.now() + 75,
+				source: "test-6015-r4-reply-earlier-than-primary",
+			});
+			await vi.advanceTimersByTimeAsync(20_000);
+			await touch;
+
+			// Both racing requests end at the reply deadline: 75 ms after the
+			// touch, less the 25 ms grace. No request follows it.
+			expect(ends).toEqual(["timeout:50", "timeout:50"]);
+		});
+
 		// #6015 r2 (CodeRabbit WK): the end-of-wait retry merged again after its
 		// sync await and re-read each auxiliary's cache, while the auxiliary's
 		// coverage was frozen before it. A scanner publishing in that window
