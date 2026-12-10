@@ -1218,7 +1218,9 @@ describe("lsp_diagnostics tool", () => {
 		function mockExecuteCommand(
 			bodies: Partial<
 				Record<
-					"semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
+					| "semanticDiagnosticsSync"
+					| "syntacticDiagnosticsSync"
+					| "suggestionDiagnosticsSync",
 					unknown[]
 				>
 			>,
@@ -1229,7 +1231,8 @@ describe("lsp_diagnostics tool", () => {
 					async (_file: string, _command: string, args: unknown[]) => {
 						const sub = args[0] as
 							| "semanticDiagnosticsSync"
-							| "syntacticDiagnosticsSync";
+							| "syntacticDiagnosticsSync"
+							| "suggestionDiagnosticsSync";
 						return {
 							executed: true,
 							result: {
@@ -1322,6 +1325,69 @@ describe("lsp_diagnostics tool", () => {
 					line: 1,
 					character: 8,
 				});
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+
+		// #6043 (V3 of #6026 verify round 4): `resolveEmptyResult`'s fallback hands
+		// the seam the service, whose per-file settings carry the codes the
+		// operator excluded through lsp.serverOverrides. The push leaves them out;
+		// the fallback listed them. A suggestion the push would carry (TS6387) is
+		// listed with the rest.
+		it("the sync fallback lists the suggestions and leaves out the codes the file's client excluded (#6043)", async () => {
+			answerTouches();
+			mocked.cascadeTier = "tier3-silent";
+			(mocked.service as any).getAdvertisedCommands = vi
+				.fn()
+				.mockResolvedValue(["typescript.tsserverRequest"]);
+			(mocked.service as any).getSentSettings = vi
+				.fn()
+				.mockResolvedValue({ diagnostics: { ignoredCodes: [2322] } });
+			(mocked.service as any).executeCommand = mockExecuteCommand({
+				semanticDiagnosticsSync: [
+					{
+						message: "Type 'number' is not assignable to type 'string'.",
+						category: "error",
+						code: 2322,
+						startLocation: { line: 1, offset: 7 },
+						endLocation: { line: 1, offset: 12 },
+					},
+				],
+				suggestionDiagnosticsSync: [
+					{
+						message: "The signature '(): number' of 'old' is deprecated.",
+						category: "suggestion",
+						code: 6387,
+						startLocation: { line: 3, offset: 26 },
+						endLocation: { line: 3, offset: 29 },
+					},
+				],
+			});
+
+			const tool = createLspDiagnosticsTool();
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-lsp-diag-6043-"),
+			);
+			const file = path.join(tmpDir, "clean.ts");
+			fs.writeFileSync(file, "const value = 1;\n");
+
+			try {
+				const result = (await tool.execute(
+					"diag-6043",
+					{ path: file, severity: "all" },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				)) as any;
+
+				expect((mocked.service as any).getSentSettings).toHaveBeenCalledWith(
+					file,
+				);
+				expect(result.details?.totalDiagnostics).toBe(1);
+				const text = String(result.content[0]?.text);
+				expect(text).toContain("is deprecated");
+				expect(text).not.toContain("not assignable");
 			} finally {
 				removeTempDirSync(tmpDir);
 			}

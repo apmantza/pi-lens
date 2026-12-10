@@ -16,7 +16,8 @@
  *   workspace/executeCommand {
  *     command: "typescript.tsserverRequest",
  *     arguments: [
- *       "semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
+ *       "semanticDiagnosticsSync" | "syntacticDiagnosticsSync" |
+ *         "suggestionDiagnosticsSync",
  *       { file: "<file:// URI>", includeLinePosition: true }
  *     ]
  *   }
@@ -72,11 +73,18 @@ export interface TsserverSyncCapableService {
 		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 	/**
-	 * #6015 r3: the codes the server leaves out of its publications
-	 * ({@link tsserverIgnoredDiagnosticCodes}). A sync reply is not filtered by
-	 * the server, so {@link attemptTsserverSyncDiagnostics} leaves them out.
+	 * #6043: the settings tree the server's client sent for `file`
+	 * (`LSPClientInfo.getSentSettings`). A sync reply is not filtered by the
+	 * server, so {@link attemptTsserverSyncDiagnostics} reads the codes the
+	 * server leaves out of its publications from these (#6015 r3). Each caller
+	 * supplies how to reach the client; the exclusion rule stays in one place.
 	 */
-	ignoredDiagnosticCodes?: ReadonlySet<number | string>;
+	getSentSettings?: (
+		file: string,
+	) =>
+		| Readonly<Record<string, unknown>>
+		| undefined
+		| Promise<Readonly<Record<string, unknown>> | undefined>;
 }
 
 /**
@@ -398,7 +406,10 @@ function tsserverSyncDiagnosticToLsp(
 async function runTsserverSyncCommand(
 	svc: TsserverSyncCapableService,
 	file: string,
-	command: "semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
+	command:
+		| "semanticDiagnosticsSync"
+		| "syntacticDiagnosticsSync"
+		| "suggestionDiagnosticsSync",
 ): Promise<TsserverSyncRawDiagnostic[] | undefined> {
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
@@ -425,7 +436,7 @@ async function runTsserverSyncCommand(
  * sends as those settings. Its `typescript.tsserverRequest` passes tsserver's
  * reply through unfiltered.
  */
-export function tsserverIgnoredDiagnosticCodes(
+function tsserverIgnoredDiagnosticCodes(
 	settings: Readonly<Record<string, unknown>> | undefined,
 ): ReadonlySet<number | string> {
 	const codes = (
@@ -444,9 +455,15 @@ export function tsserverIgnoredDiagnosticCodes(
  * `typescript.tsserverRequest` escape hatch — a genuine synchronous
  * request/response tsserver command, not push/timing-dependent — to get a
  * definitive answer for a Tier-3 silent server's empty push-based result.
- * Runs BOTH `semanticDiagnosticsSync` and `syntacticDiagnosticsSync`
- * (mirroring what the server itself publishes on a dirty file) so a
- * syntax-only error isn't missed.
+ * Runs `semanticDiagnosticsSync`, `syntacticDiagnosticsSync` and
+ * `suggestionDiagnosticsSync`: the three kinds the server publishes on a dirty
+ * file, so a syntax-only error and an advisory hint (TS6387 deprecated, TS7027
+ * unreachable) are not missed (#6043). The answer leaves out the codes the
+ * server's own settings exclude, so it equals what the push would carry.
+ * This is the one seam of that contract: the touch path and the
+ * `lsp_diagnostics` tool both call it and supply only how to reach the
+ * server and its settings. Any one of the three requests failing is
+ * `undefined`: a partial answer does not certify the file.
  *
  * Returns `undefined` (never throws, never hangs beyond the existing
  * `executeCommand` anti-deadlock backstop) when: the command isn't advertised
@@ -483,18 +500,27 @@ export async function attemptTsserverSyncDiagnostics(
 		const advertised = await svc.getAdvertisedCommands(file);
 		if (!advertised.includes(TSSERVER_REQUEST_COMMAND)) return undefined;
 
-		const [semantic, syntactic] = await Promise.all([
+		const [semantic, syntactic, suggestion] = await Promise.all([
 			runTsserverSyncCommand(svc, file, "semanticDiagnosticsSync"),
 			runTsserverSyncCommand(svc, file, "syntacticDiagnosticsSync"),
+			runTsserverSyncCommand(svc, file, "suggestionDiagnosticsSync"),
 		]);
-		if (semantic === undefined || syntactic === undefined) return undefined;
+		if (
+			semantic === undefined ||
+			syntactic === undefined ||
+			suggestion === undefined
+		) {
+			return undefined;
+		}
 
-		const ignored = svc.ignoredDiagnosticCodes;
-		return [...syntactic, ...semantic]
+		const ignored = tsserverIgnoredDiagnosticCodes(
+			await svc.getSentSettings?.(file),
+		);
+		return [...syntactic, ...semantic, ...suggestion]
 			.map(tsserverSyncDiagnosticToLsp)
 			.filter(
 				(diagnostic) =>
-					diagnostic.code === undefined || !ignored?.has(diagnostic.code),
+					diagnostic.code === undefined || !ignored.has(diagnostic.code),
 			);
 	} catch {
 		return undefined;
