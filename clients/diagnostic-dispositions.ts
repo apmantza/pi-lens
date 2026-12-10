@@ -58,15 +58,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
 	commitDurableStore,
-	parseJsonObjectStore,
+	jsonObjectStore,
 	readDurableStore,
 	recordDurableStoreFault,
-	type DurableStoreFault,
 } from "./durable-store.js";
 import { logDispositionEvent } from "./disposition-logger.js";
 import { publishDisposition } from "./disposition-publish.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { freshnessFromMtime } from "./freshness.js";
+import type { OwnJsonFault } from "./json-cache-read.js";
 import {
 	displayedMessage,
 	messageIsCutWhenDisplayed,
@@ -366,7 +366,7 @@ interface StateCache {
 	fault: StoreFault | null;
 }
 interface StoreFault {
-	kind: DurableStoreFault;
+	kind: OwnJsonFault;
 	cause: unknown;
 }
 let stateCache: StateCache | null = null;
@@ -470,7 +470,7 @@ function readState(cwd: string): DispositionStateFile {
 		const fault: StoreFault | null = faulted
 			? { kind: "unreadable", cause: err }
 			: null;
-		if (fault) recordDurableStoreFault(p, fault.kind, fault.cause, "read");
+		if (fault) recordDurableStoreFault(p, fault.kind, fault.cause);
 		stateCache = {
 			path: p,
 			missing: true,
@@ -500,7 +500,7 @@ function readState(cwd: string): DispositionStateFile {
 	// permission repair changes ctime, either of which invalidates it on the
 	// next readState call.
 	let fault: StoreFault | null = null;
-	const state = readDurableStore(p, deserializeState, (err) => {
+	const state = readDurableStore(p, STATE_SHAPE, (err) => {
 		fault = { kind: err.fault, cause: err.cause };
 	});
 	stateCache = {
@@ -520,14 +520,12 @@ function readState(cwd: string): DispositionStateFile {
 // broken records no row in the second session and later (#5983).
 function servedFromCache(entry: StateCache, p: string): DispositionStateFile {
 	if (entry.fault) {
-		recordDurableStoreFault(p, entry.fault.kind, entry.fault.cause, "read");
+		recordDurableStoreFault(p, entry.fault.kind, entry.fault.cause);
 	}
 	return entry.state;
 }
 
-function deserializeState(contents: string | undefined): DispositionStateFile {
-	return parseJsonObjectStore<DispositionStateFile>(contents, ["dispositions"]);
-}
+const STATE_SHAPE = jsonObjectStore<DispositionStateFile>(["dispositions"]);
 
 // Atomic tmp+rename via clients/atomic-write.ts (#762; shared with
 // instance-registry.ts / recent-touches.ts / review-graph/builder.ts): a
@@ -568,7 +566,7 @@ function commitDisposition(
 	hook?.();
 	commitDurableStore({
 		path: p,
-		deserialize: deserializeState,
+		shape: STATE_SHAPE,
 		merge: (state) => {
 			state.dispositions ??= {};
 			state.dispositions[anchor] = entry;

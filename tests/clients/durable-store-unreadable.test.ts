@@ -7,15 +7,19 @@
  * store through the real `lens_diagnostic_mark` tool, the actionable-warning
  * suppression store through the real `buildActionableWarningsReport`. Each
  * broken state must (a) leave the file's bytes alone, (b) apply none of its
- * marks, (c) record one `durable-store-unreadable` row per store per session,
+ * marks, (c) record one `own-store-unreadable` row per store per session,
+ * naming the fault the one own-store read (`readOwnJson`, #1741) answered,
  * however many reads and commits meet it.
  *
  * Recurrence these guard: the audit probe (seed 5 marks, break the store,
  * mark one more) ended at `persisted 1`, findings 0-4 shown again, ledger `[]`.
+ * The #1741 rows guard the opposite error: a store saved with a UTF-8 BOM, or
+ * written by an older release, refused as broken (#5993's accepted p3).
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	buildActionableWarningsReport,
@@ -43,6 +47,7 @@ import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 const SEEDED = [0, 1, 2];
+const BOM = "﻿";
 const FILE_LINES = Array.from({ length: 8 }, (_, i) => `line ${i}`);
 const FILE_TEXT = FILE_LINES.join("\n");
 
@@ -73,7 +78,7 @@ afterEach(() => {
 
 function ledgerRows(): { count: number; reasons: string[] } {
 	const group = getDegradationSummary().find(
-		(g) => g.kind === "durable-store-unreadable",
+		(g) => g.kind === "own-store-unreadable",
 	);
 	return {
 		count: group?.count ?? 0,
@@ -84,6 +89,8 @@ function ledgerRows(): { count: number; reasons: string[] } {
 /** A store state the matrix can put a seeded store into. */
 interface BrokenState {
 	name: string;
+	/** The fault the kernel answers, which leads the ledger row's reason. */
+	fault: "unreadable" | "unparseable" | "wrong-shape";
 	/**
 	 * Replaces the store at `p`, whose valid bytes are `valid`, and returns what
 	 * `snapshot` must read once the state's own repair (if any) has run, so the
@@ -107,23 +114,39 @@ function writeBroken(p: string, bytes: string): string {
 const BROKEN: BrokenState[] = [
 	{
 		name: "truncated",
+		fault: "unparseable",
 		apply: (p, valid) =>
 			writeBroken(p, valid.slice(0, Math.floor(valid.length / 2))),
 	},
 	{
 		name: "trailing comma",
+		fault: "unparseable",
 		apply: (p, valid) => writeBroken(p, valid.replace(/\}\s*\}\s*$/, "},}")),
 	},
-	{ name: "top-level array", apply: (p) => writeBroken(p, "[]") },
-	{ name: "top-level null", apply: (p) => writeBroken(p, "null") },
-	{ name: "top-level string", apply: (p) => writeBroken(p, '"marks"') },
+	{
+		name: "top-level array",
+		fault: "wrong-shape",
+		apply: (p) => writeBroken(p, "[]"),
+	},
+	{
+		name: "top-level null",
+		fault: "wrong-shape",
+		apply: (p) => writeBroken(p, "null"),
+	},
+	{
+		name: "top-level string",
+		fault: "wrong-shape",
+		apply: (p) => writeBroken(p, '"marks"'),
+	},
 	{
 		name: "record field of the wrong type",
+		fault: "wrong-shape",
 		apply: (p) => writeBroken(p, '{"dispositions":[],"warnings":"none","x":1}'),
 	},
 	{
 		// EISDIR: a read error that is not ENOENT on every platform.
 		name: "a directory in the store's place",
+		fault: "unreadable",
 		apply: (p) => {
 			fs.rmSync(p, { force: true });
 			fs.mkdirSync(p);
@@ -132,6 +155,7 @@ const BROKEN: BrokenState[] = [
 	},
 	{
 		name: "mode 000 (EACCES)",
+		fault: "unreadable",
 		available: canChmod,
 		apply: (p, valid) => {
 			fs.chmodSync(p, 0o000);
@@ -343,7 +367,7 @@ describe.each([dispositions, warnings])("$name store (#5983)", (adapter) => {
 
 			state.repair?.(p);
 			expect(ledgerRows().count).toBe(1);
-			expect(ledgerRows().reasons[0]).toMatch(/^read (unparseable|unreadable)/);
+			expect(ledgerRows().reasons[0]?.split(" ")[0]).toBe(state.fault);
 		});
 
 		it("re-arms the record at session reset", async (ctx) => {
@@ -379,6 +403,23 @@ describe.each([dispositions, warnings])("$name store (#5983)", (adapter) => {
 			expect(adapter.persisted()).toBe(1);
 			expect(ledgerRows().count).toBe(0);
 		});
+	});
+
+	// #1741: the store read decodes like every other JSON read, so a store a
+	// hand edit saved with a BOM (Visual Studio, PowerShell 5.1) keeps its marks.
+	// Recurrence: #5993 read it with a bare `JSON.parse`, refused it as
+	// unparseable, and hid nothing it held.
+	it("reads a store saved with a UTF-8 BOM as itself and commits over it", async () => {
+		await adapter.seed();
+		const p = adapter.storePath();
+		fs.writeFileSync(p, BOM + fs.readFileSync(p, "utf8"));
+		_resetStateCacheForTests();
+
+		expect(adapter.applied()).toBe(SEEDED.length);
+		await adapter.commitOnce();
+		expect(adapter.persisted()).toBe(SEEDED.length + 1);
+		expect(adapter.applied()).toBe(SEEDED.length);
+		expect(ledgerRows().count).toBe(0);
 	});
 
 	it("serves the marks again once the file is rewritten valid, with no restart", async () => {
@@ -495,13 +536,66 @@ describe("the refusal's surface (#5983)", () => {
 	});
 });
 
+describe("a disposition store an older release wrote (#1741)", () => {
+	// Recurrence: a store read that refuses a shape an older writer produced
+	// hides every mark the upgrade carried (shape 57). The fixtures are the
+	// stores 4.1.6 and 4.4.4 wrote, copied verbatim (their READMEs).
+	const X_TEXT = "export const target = bad();";
+	const FIXTURES = path.join(
+		path.dirname(fileURLToPath(import.meta.url)),
+		"..",
+		"fixtures",
+	);
+	const OLD_STORES = [
+		{
+			version: "4.1.6",
+			file: path.join(FIXTURES, "data-dir-4.1.6", "alias-mark", "cache"),
+		},
+		{
+			version: "4.4.4",
+			file: path.join(FIXTURES, "data-dir-4.4.4", "dispatch-mark", "cache"),
+		},
+	];
+	const candidate = {
+		tool: "eslint",
+		rule: "no-bad",
+		message: "bad call",
+		line: 1,
+		semantic: "blocking",
+	};
+
+	it.each(OLD_STORES)(
+		"applies the $version store's mark and keeps it across a commit",
+		async ({ file }) => {
+			const xFile = path.join(tmpDir, "src", "x.ts");
+			fs.writeFileSync(xFile, X_TEXT);
+			const p = dispositions.storePath();
+			fs.mkdirSync(path.dirname(p), { recursive: true });
+			fs.copyFileSync(path.join(file, "diagnostic-dispositions.json"), p);
+			_resetStateCacheForTests();
+
+			expect(applyDispositions([candidate], tmpDir, xFile, X_TEXT)).toEqual([]);
+			await dispositions.commitOnce();
+			expect(dispositions.persisted()).toBe(2);
+			expect(applyDispositions([candidate], tmpDir, xFile, X_TEXT)).toEqual([]);
+			expect(ledgerRows().count).toBe(0);
+		},
+	);
+});
+
 describe("commitDurableStore, the seam itself (#5983)", () => {
-	// A strict deserializer: absent is the empty store, anything unparseable
-	// throws. The seam, not the store, decides what a refusal looks like.
+	// A strict shape: absent is the empty store, a non-object root is refused.
+	// The seam, not the store, decides what a refusal looks like.
+	const shape = {
+		validate: (parsed: unknown): { n?: number } | undefined =>
+			typeof parsed === "object" && parsed !== null
+				? (parsed as { n?: number })
+				: undefined,
+		empty: (): { n?: number } => ({}),
+	};
 	const options = (p: string) => ({
 		path: p,
-		deserialize: (contents: string | undefined): { n?: number } =>
-			contents === undefined ? {} : (JSON.parse(contents) as { n?: number }),
+		shape,
 		merge: (current: { n?: number }) => ({ n: (current.n ?? 0) + 1 }),
 		serialize: (value: { n?: number }) => JSON.stringify(value),
 		waitMs: 500,
@@ -518,10 +612,21 @@ describe("commitDurableStore, the seam itself (#5983)", () => {
 		return undefined;
 	}
 
-	it("hands deserialize undefined for ENOENT only, and publishes", () => {
+	it("reads a missing store as the shape's empty value, and publishes", () => {
 		const p = path.join(tmpDir, "seam-absent.json");
 		expect(commitDurableStore(options(p))).toEqual({ n: 1 });
 		expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+	});
+
+	it("refuses a value the shape rejects as wrong-shape", () => {
+		const p = path.join(tmpDir, "seam-shape.json");
+		fs.writeFileSync(p, "7");
+		expect(commitCatching(p)).toMatchObject({
+			name: "DurableStoreUnreadableError",
+			fault: "wrong-shape",
+			storePath: p,
+		});
+		expect(fs.readFileSync(p, "utf8")).toBe("7");
 	});
 
 	it("refuses unparseable content and releases the lock", () => {
@@ -559,7 +664,14 @@ describe("commitDurableStore, the seam itself (#5983)", () => {
 			fs.writeFileSync(p, '{"n":1}');
 			fs.chmodSync(p, 0o000);
 			await expect(
-				commitDurableStoreAsync({ ...options(p), staleMs: 60_000 }),
+				commitDurableStoreAsync({
+					...options(p),
+					deserialize: (contents: string | undefined) =>
+						contents === undefined
+							? {}
+							: (JSON.parse(contents) as { n?: number }),
+					staleMs: 60_000,
+				}),
 			).rejects.toMatchObject({ code: "EACCES" });
 			fs.chmodSync(p, 0o644);
 		},
