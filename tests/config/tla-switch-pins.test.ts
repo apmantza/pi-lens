@@ -99,7 +99,9 @@ const DEFERRED_COUNT = 147;
 // r4: +1, ipc-endpoint-identity `LockRefused` (servers whose filesystem
 // refuses the claim lock, an environment). #5987: +2, turn-state-worklist
 // `Owners` and `None` (the actor set and the no-owner marker).
-const NOT_CODE_CHOICE_COUNT = 273;
+// #6014: +1, lsp-diagnostics-freshness `StaleClean` (which answer the dependent
+// starts with, a scenario bound like `SkippedWait`).
+const NOT_CODE_CHOICE_COUNT = 274;
 
 interface PinTest {
 	test: string;

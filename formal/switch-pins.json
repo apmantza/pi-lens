@@ -1290,9 +1290,10 @@
 								"DependencyFix",
 								"DependencyMutAnswerGuardNoClear",
 								"DependencyMutDropAnswerBlind",
-								"DependencyMutRetainSlotBlind"
+								"DependencyMutRetainSlotBlind",
+								"DependencyBaselineGate"
 							],
-							"reason": "The phase as it runs for a server not declared to re-check unchanged bytes: the re-send is gated on resendRecheck (\"sends a dependent once when its primary is not declared to re-check unchanged bytes\" pins that branch). These configs check the read's guards against an in-order republish on a drained phase, where no re-send is sent."
+							"reason": "The phase as it runs for a server not declared to re-check unchanged bytes: the re-send is gated on resendRecheck (\"sends a dependent once when its primary is not declared to re-check unchanged bytes\" pins that branch). These configs check the read's guards against an in-order republish on a drained phase, where no re-send is sent. DependencyBaselineGate has no phase: a.ts is not rewritten, only its dependency changes."
 						}
 					}
 				}
@@ -1304,7 +1305,8 @@
 						"SkippedWait",
 						"Preserve",
 						"MaxPubs",
-						"MaxClears"
+						"MaxClears",
+						"StaleClean"
 					]
 				},
 				{

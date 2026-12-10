@@ -79,6 +79,9 @@ export const BOUNDED_TELEMETRY_PHASES = [
 	 *  `ContentModified`) rather than answering or staying silent forever —
 	 *  the third outcome late-answer telemetry previously could not see. */
 	"lsp_pull_late_rejection",
+	/** #6014: a pull failed or was refused (-32601); one record per server
+	 *  and method per session, every failure counted. */
+	"lsp_pull_failed",
 	/** #1716: a hover/definition/references/etc. request abandoned at budget. */
 	"lsp_nav_request_timeout",
 	/** #1716: that abandoned nav request answered anyway, after the caller left. */

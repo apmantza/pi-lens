@@ -11,7 +11,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 // SHUTDOWN_REQUEST_TIMEOUT_MS is read at MODULE LOAD in client.ts, so the env
 // override must land before the static import below evaluates — vi.hoisted
 // runs this ahead of every import in the file. Shrinks the "cold start
@@ -32,7 +40,10 @@ import { removeTempDirSync } from "../test-utils.js";
 import { waitFor } from "../interleaving-kit.js";
 import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
-import { getDegradationSummary } from "../../../clients/degradation-ledger.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { registerMutationBridge } from "../../../clients/mutation-bridge.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { readChangesSince } from "../../../clients/project-changes.js";
@@ -712,6 +723,104 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 			}
 		},
 	);
+});
+
+describe("LSP Client Integration — the pull capability (#6014)", () => {
+	// One spawned fake per case, with the shape's env; the client under test
+	// is the real one, over the real wire.
+	async function startClient(env: Record<string, string>) {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: { ...process.env, ...env },
+		});
+		const client = await createLSPClient({
+			serverId: "fake-pull-capability",
+			process: proc,
+			root: process.cwd(),
+		});
+		onTestFinished(async () => {
+			await client.shutdown().catch(() => undefined);
+			await killProcessTree(proc.process, proc.pid).catch(() => undefined);
+		});
+		return client;
+	}
+
+	// Recurrence: #6014. vscode-json-language-server 1.3.4 (and css, html and
+	// svelte-language-server) advertise `diagnosticProvider` and answer every
+	// pull with -32601 unless the client declares `textDocument.diagnostic`;
+	// the edit then waited on a push 500 ms later, or on the deadline.
+	it("a server that pulls only for a declared capability answers the wait by pull", async () => {
+		const client = await startClient({
+			FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY: "1",
+		});
+		const filePath = path.join(process.cwd(), "pull-capability.json");
+		await client.notify.open(filePath, '{ "a": }\n', "json");
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000);
+
+		expect(outcome).toBe("answered");
+		expect(client.getWorkspaceDiagnosticsSupport().mode).toBe("pull");
+		expect(client.getDiagnostics(filePath).map((d) => d.message)).toEqual([
+			"actual diagnostic",
+		]);
+	});
+
+	// Recurrence: pyright 1.1.414 registers `textDocument/diagnostic` only
+	// under `dynamicRegistration`; without it the server stays on its versioned
+	// publish 250 ms after the change.
+	it("a server that registers pull dynamically does so for the declared capability", async () => {
+		const client = await startClient({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_REGISTER_PULL_DYNAMICALLY: "1",
+		});
+
+		const support = await waitFor(
+			() => client.getWorkspaceDiagnosticsSupport(),
+			(s) => s.mode === "pull",
+			{ timeoutMs: 3_000 },
+		).catch(() => client.getWorkspaceDiagnosticsSupport());
+
+		expect(support).toMatchObject({
+			mode: "pull",
+			diagnosticProviderKind: "dynamic",
+		});
+	});
+
+	// Recurrence: #6014. A refusal was dropped without a trace and re-pulled on
+	// every edit: the server reads push-only after its first refusal, the next
+	// wait sends no pull, and the ledger counts it.
+	it("a server that refuses the pull is a push server after its first refusal", async () => {
+		resetDegradationLedger();
+		const client = await startClient({
+			FAKE_LSP_RESPOND_PULL_WITH: "-32601",
+			FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+		});
+		const received: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				received.push(params.method);
+			},
+		);
+		const filePath = path.join(process.cwd(), "pull-refused.json");
+		await client.notify.open(filePath, '{ "a": 1 }\n', "json");
+
+		const first = await client.waitForDiagnostics(filePath, 400);
+		const second = await client.waitForDiagnostics(filePath, 400);
+
+		expect([first, second]).toEqual(["deadline-expired", "deadline-expired"]);
+		expect(client.getWorkspaceDiagnosticsSupport()).toMatchObject({
+			mode: "push-only",
+			diagnosticProviderKind: "refused",
+		});
+		expect(
+			received.filter((method) => method === "textDocument/diagnostic"),
+		).toEqual(["textDocument/diagnostic"]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed")?.count,
+		).toBe(1);
+		resetDegradationLedger();
+	});
 });
 
 describe("LSP Client Integration — cold start", () => {

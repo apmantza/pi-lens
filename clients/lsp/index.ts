@@ -5755,6 +5755,9 @@ export class LSPService {
 						}
 					}
 				}
+				// #6013: the auxiliary demotion measures from here, where each wait
+				// arms, not from the capability-snapshot awaits above.
+				const waitArmedAt = Date.now();
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						hasTouchAuxiliaries &&
@@ -6095,6 +6098,12 @@ export class LSPService {
 									isAuxiliary(spawned[i].info)
 										? {
 												promise: p,
+												// #6013: when this aux's own wait ended, settled
+												// either way, so the demotion measures it from the
+												// notify.
+												settledAt: Promise.allSettled([p]).then(() =>
+													Date.now(),
+												),
 												serverId: spawned[i].info.id,
 												client: spawned[i].client,
 												baseline: diagnosticBaselines.get(spawned[i].client),
@@ -6114,6 +6123,7 @@ export class LSPService {
 										x,
 									): x is {
 										promise: Promise<void | undefined>;
+										settledAt: Promise<number>;
 										serverId: string;
 										root: string;
 										client: (typeof spawned)[number]["client"];
@@ -6228,10 +6238,16 @@ export class LSPService {
 															: ("silent" as const);
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 										if (outcome !== "deferred") {
+											// #6013: the aux's own wait, from the notify. Measured
+											// from the primaries' settle, an aux that ran to its
+											// own deadline read short whenever the primary was
+											// slow, and was never demoted (#2810). A cut-off aux
+											// is measured to the cut.
 											this.noteAuxiliaryWait(
 												`${aux.serverId}:${normalizeMapKey(aux.root)}`,
 												budgetMs,
-												elapsedMs,
+												(raced ? await aux.settledAt : Date.now()) -
+													waitArmedAt,
 											);
 										}
 										return {

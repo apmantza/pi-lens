@@ -31,9 +31,11 @@
 (*     replaces the pending one in the quiet-window slot                   *)
 (*     (`pendingDiagnostics`); the slot's timer stores it and emits;       *)
 (*   - the waiter, the skipped dispatch touch (no baseline):               *)
-(*     clientWaitForDiagnostics's early return (a non-empty cache), else a *)
-(*     listener whose quiet window settles on the cache; a timeout also    *)
-(*     resolves it; touchFile then reads the cache.                        *)
+(*     clientWaitForDiagnostics's early return (`storedAnswerSettles`: a   *)
+(*     non-empty cache; a versioned empty one only for a wait that sent a  *)
+(*     version, so not this one), else a listener whose quiet window       *)
+(*     settles on the cache; a timeout also resolves it; touchFile then    *)
+(*     reads the cache.                                                    *)
 (*                                                                         *)
 (* PendingGuard (the fix): neither the early return nor the quiet-window   *)
 (* settle takes the cache while the slot holds a later receipt; the        *)
@@ -66,6 +68,16 @@
 (* slot; the invariant says the cache never holds it. Mutant "retainSlot"  *)
 (* leaves the receipt in the slot, so its timer stores it.                 *)
 (*                                                                         *)
+(* The baseline clause (#6013, review of #6021 F1): a dependent's version  *)
+(* does not move when its dependency changes, so a stored versioned EMPTY  *)
+(* answer, computed against the dependency's old bytes, is not the answer  *)
+(* for the current ones. `StaleClean` starts the model there: the clean    *)
+(* answer is stored, the server re-checks only on the dependency's change  *)
+(* (it does not publish before reading it), and the new answer is a        *)
+(* finding, so a stale read is clean. A wait without a baseline settles on *)
+(* a stored answer only when it is non-empty; mutant "versionClause" lets  *)
+(* a versioned empty answer settle it at arm, which is head ab224c0db.     *)
+(*                                                                         *)
 (* Not modelled: a publish computed before the server read a.ts's own      *)
 (* change (that is DiagnosticsFreshness's #3484 shape: the server here     *)
 (* publishes only after reading it); the unstored exits of the slot other  *)
@@ -89,7 +101,13 @@ CONSTANTS
     Resend,       \* #4782 item 1: the phase re-sends a.ts after z.ts
     Versioned,    \* publishes carry the a.ts version the server read
     Drain,        \* the phase ends with the drain request (an ordered client)
+    StaleClean,   \* the dependent starts with a stored CLEAN answer computed against
+                  \* the old z.ts, the server re-checks it only on z.ts's change,
+                  \* and the answer after the change is a finding (without it: the
+                  \* #4782 shape, a finding before the change and clean after)
     Mutant        \* "none" | "noSettleGuard" (the guard on the early return only)
+                  \* | "versionClause" (the early return settles on a versioned empty
+                  \* answer although the wait has no baseline)
                   \* | "noAnswerGuard" (the quiet window settles on an emptied cache)
                   \* | "dropAnswer" (the quiet window rejects the only stored answer)
                   \* | "widenAnswerGuard" (the answer guard refuses a stored answer too)
@@ -128,21 +146,30 @@ vars == <<wire, srvA, srvZ, owed, pubs, npubs, rx, cache, slot, drained, w,
 \* ClientSend, so a receipt can land before or after the re-send's clear.
 DrainMsg == IF Drain THEN << "drain" >> ELSE << >>
 
+\* The answer for the z.ts version `z`: a finding before the change and clean
+\* after it, or (StaleClean) the reverse.
+NeAt(z) == IF StaleClean THEN z = 1 ELSE z = 0
+\* The seq of a receipt stored before the model starts; no receipt carries it.
+PRE == -2
+
 Empty == [has |-> FALSE, zv |-> NONE, ne |-> FALSE, seq |-> NONE]
 Off == [on |-> FALSE, zv |-> NONE, ne |-> FALSE, seq |-> NONE]
 
 Init ==
-    /\ wire = << "a", "z" >> \o (IF Resend THEN << >> ELSE DrainMsg)
+    /\ wire = IF StaleClean THEN << "z" >>
+                            ELSE << "a", "z" >> \o (IF Resend THEN << >> ELSE DrainMsg)
     /\ sendQ = IF Resend THEN << "a2" >> \o DrainMsg ELSE << >>
     /\ docVer = 1
-    /\ srvVer = 0
-    /\ srvA = FALSE
+    /\ srvVer = (IF StaleClean THEN 1 ELSE 0)
+    /\ srvA = StaleClean
     /\ srvZ = 0
     /\ owed = FALSE
     /\ pubs = << >>
-    /\ npubs = 0
+    /\ npubs = (IF StaleClean THEN 1 ELSE 0)
     /\ rx = 0
-    /\ cache = Empty
+    /\ cache = IF StaleClean
+                  THEN [has |-> TRUE, zv |-> 0, ne |-> NeAt(0), seq |-> PRE]
+                  ELSE Empty
     /\ slot = Off
     /\ drained = FALSE
     /\ w = "idle"
@@ -181,7 +208,10 @@ ServerRead ==
 ServerPublish ==
     /\ srvA
     /\ npubs < MaxPubs
-    /\ pubs' = Append(pubs, [k |-> "pub", zv |-> srvZ, ne |-> (srvZ = 0),
+    \* StaleClean: the server's answer for the old z.ts is already stored; it
+    \* re-checks a.ts only because z.ts changed.
+    /\ (StaleClean => srvZ = 1)
+    /\ pubs' = Append(pubs, [k |-> "pub", zv |-> srvZ, ne |-> NeAt(srvZ),
                               ver |-> srvVer])
     /\ npubs' = npubs + 1
     /\ owed' = FALSE
@@ -246,7 +276,8 @@ PhaseDone == IF Drain THEN drained ELSE sendQ = << >>
 WaitStart ==
     /\ w = "idle"
     /\ PhaseDone
-    /\ IF cache.has /\ cache.ne /\ ~(StartGuarded /\ slot.on)
+    /\ IF cache.has /\ (cache.ne \/ (Mutant = "versionClause" /\ Versioned))
+          /\ ~(StartGuarded /\ slot.on)
          THEN /\ w' = "resolved"
               /\ how' = "settled"
               /\ newest' = ~slot.on

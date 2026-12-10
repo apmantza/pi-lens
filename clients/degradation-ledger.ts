@@ -1378,6 +1378,14 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-diagnostic-timeout"
 	/**
+	 * `lsp-pull-failed`: A `textDocument/diagnostic` or `workspace/diagnostic` pull failed: a
+	 * timeout, an error reply, an empty reply, or a refusal (-32601, method not
+	 * found) (#6014). A refused document pull also makes the server push-only
+	 * for the session. One `lsp_pull_failed` record per server and method per
+	 * session; the count is every failure.
+	 */
+	| "lsp-pull-failed"
+	/**
 	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
