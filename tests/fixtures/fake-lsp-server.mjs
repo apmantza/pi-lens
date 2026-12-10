@@ -2266,58 +2266,67 @@ function handle(raw) {
 		return;
 	}
 
-	// Workspace symbol
+	// Workspace symbol. #6055 r2: FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS answers it
+	// late, the way an idle lua-language-server answers the liveness probe
+	// (up to about 1.1 s while its loop is parked).
 	if (data.method === "workspace/symbol") {
-		send({
-			jsonrpc: "2.0",
-			id: data.id,
-			result: [
-				{
-					name: "greet",
-					kind: 12,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+		const symbolDelay = Number.parseInt(
+			process.env.FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS ?? "0",
+			10,
+		);
+		const answer = () =>
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				result: [
+					{
+						name: "greet",
+						kind: 12,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "Person",
-					kind: 5,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "Person",
+						kind: 5,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "config",
-					kind: 13,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "config",
+						kind: 13,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "stringLiteral",
-					kind: 15,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "stringLiteral",
+						kind: 15,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-			],
-		});
+				],
+			});
+		if (symbolDelay > 0) setTimeout(answer, symbolDelay);
+		else answer();
 		return;
 	}
 

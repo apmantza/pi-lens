@@ -29,6 +29,10 @@ const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
 }));
 
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { getRecentLoggedPhases } from "../../../clients/latency-logger.js";
@@ -40,6 +44,22 @@ import { removeTempDirSync } from "../test-utils.js";
 const CLEAN = "# A\n\nSee b.\n";
 const DIRTY = "# A\n\nERROR [[nope]]\n";
 
+/**
+ * #6061 r2 F3: each refused silence confirm, by `<server>:<check>`, with the
+ * ledger's count for it. One entry per server and check, however many touches.
+ */
+function silenceRefusals(): Record<string, number> {
+	const group = getDegradationSummary().find(
+		(candidate) => candidate.kind === "lsp-silence-refused",
+	);
+	return Object.fromEntries(
+		(group?.latestReasons ?? []).map((entry) => [
+			entry.subject,
+			Number(/\(count: (\d+)\)$/.exec(entry.reason)?.[1]),
+		]),
+	);
+}
+
 describe("silence reads clean only when the client holds no unwithdrawn finding (#6055)", () => {
 	let tmp: string;
 	let service: LSPService;
@@ -50,6 +70,7 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-6055-")),
 		);
 		service = installLspService(new LSPService());
+		resetDegradationLedger();
 	});
 	afterEach(async () => {
 		_setServersForFileForTests(undefined);
@@ -66,6 +87,7 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 		ext: string,
 		withAuxiliary: boolean,
 		primaryLaunch: "default" | "override" = "default",
+		primaryEnv: Record<string, string> = {},
 	): string {
 		const filePath = path.join(tmp, `a${ext}`);
 		const fake = (id: string, policy: string, role?: "auxiliary") => ({
@@ -82,6 +104,7 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 						...process.env,
 						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 						FAKE_LSP_PUBLISH_ON_CHANGE: policy,
+						...(id === "marksman" && primaryEnv),
 					},
 				}),
 				source: "test",
@@ -120,6 +143,14 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 		expect(same?.inconclusive).toBe(true);
 		expect(same?.inconclusiveServerIds).toEqual(["marksman"]);
 		expect(same?.confirmation).toBeUndefined();
+		await service.touchFile(filePath, `${DIRTY}still more\n`, perEdit);
+		// #6061 r2 F3: each refusal names the check that refused it, once per
+		// server and check, counted: the cold first edit (`held`) and the two
+		// edits that kept the error (`unwithdrawn`).
+		expect(silenceRefusals()).toEqual({
+			"marksman:held": 1,
+			"marksman:unwithdrawn": 2,
+		});
 		// The fix publishes the empty set: an answer, not silence.
 		const fixed = await service.touchFile(filePath, CLEAN, perEdit);
 		expect(fixed?.inconclusive).toBeUndefined();
@@ -202,6 +233,56 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 		},
 		30_000,
 	);
+
+	// Recurrence: #6061 r2 F1. A live lua-language-server answers the liveness
+	// probe after its idle wake, up to 1087 ms (measured,
+	// tests/fixtures/lsp-wait-measurements/lua-liveness-ping-6055.json). The
+	// 300 ms bound read it dead, so lsp_diagnostics in all scope read 5 of 8
+	// clean Lua files inconclusive.
+	it.each(["primary", "all"] as const)(
+		"a held, live primary whose probe answers after an idle wake still confirms a clean %s-scope touch",
+		async (clientScope) => {
+			const filePath = register(".md", false, "default", {
+				FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS: "700",
+			});
+			fs.writeFileSync(filePath, CLEAN);
+			const options = {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope,
+				source: "lsp_diagnostics",
+			} as const;
+			await service.touchFile(filePath, CLEAN, options);
+			const warm = await service.touchFile(filePath, `${CLEAN}more\n`, options);
+			expect(warm?.inconclusive).toBeUndefined();
+			expect(warm?.confirmation).toBe("confirmed");
+			expect(silenceRefusals()).toEqual({ "marksman:held": 1 });
+		},
+		30_000,
+	);
+
+	// The longer wait must not admit a dead server: one that never answers the
+	// probe stays unconfirmed, and the refusal names the liveness check.
+	it("a held primary that never answers its probe stays unconfirmed, and the refusal names liveness", async () => {
+		const filePath = register(".md", false, "default", {
+			FAKE_LSP_HANG_METHODS: "workspace/symbol",
+		});
+		fs.writeFileSync(filePath, CLEAN);
+		const options = {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "all",
+			source: "lsp_diagnostics",
+		} as const;
+		await service.touchFile(filePath, CLEAN, options);
+		const warm = await service.touchFile(filePath, `${CLEAN}more\n`, options);
+		expect(warm?.inconclusive).toBe(true);
+		expect(warm?.confirmation).toBeUndefined();
+		expect(silenceRefusals()).toEqual({
+			"marksman:held": 1,
+			"marksman:liveness": 1,
+		});
+	}, 30_000);
 
 	// Maintainer decision (2026-12-10, #5960): a user-configured launch never
 	// reads silence as clean. The override resets `silentOnClean` (#4833), so

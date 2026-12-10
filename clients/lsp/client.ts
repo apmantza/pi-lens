@@ -1083,9 +1083,16 @@ const EXIT_NOTIFY_TIMEOUT_MS = positiveIntEnv(
 // short relative to NAV_REQUEST_TIMEOUT_MS: it only needs to prove the
 // connection round-trips SOMETHING before the touch reports clean, not
 // complete a real navigation request.
+//
+// #6055 r2: the bound must cover a live server's slowest answer, or that
+// server's clean silence reads inconclusive. An idle lua-language-server polls
+// in 100 ms slices and parks on a 1 s timer, so it answers in up to 1087 ms
+// (tests/fixtures/lsp-wait-measurements/lua-liveness-ping-6055.json); 300 ms
+// refused 8 of 8 clean all-scope `lsp_diagnostics` calls on a live server. Only
+// a wedged server pays the longer wait, and it still reads dead.
 const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS",
-	300,
+	1500,
 	MAX_TIMER_DELAY_MS,
 	"max",
 );

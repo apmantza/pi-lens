@@ -5370,6 +5370,15 @@ export class LSPService {
 						return false;
 					}
 				},
+				// #6061 r2 F3: which check refused, counted per server and check, so
+				// the cost of each refusal is visible without instrumenting the build.
+				refused: (check) => {
+					incrementDegradationCount({
+						kind: "lsp-silence-refused",
+						subject: `${entry.info.id}:${check}`,
+						reason: `silence not read clean: the ${check} check refused (${clientScope} scope)`,
+					});
+				},
 			});
 			// R8 (#714): server ids of aux-role servers whose push wait was cut off by
 			// the aux grace window. Undefined when no aux was cut off (primary-only
