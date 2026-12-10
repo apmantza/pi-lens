@@ -285,7 +285,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 	// Recurrence: PR #6027 review F5. A v4 writer recorded a clean entry for a
 	// read no server answered (the getDiagnostics fallback); the shape is
 	// current, so only the version guard keeps it from replaying clean.
-	it("rejects a v4 cache, whose clean entries may rest on an unanswered read (#5258)", () => {
+	it("rejects a v4 cache whose clean entries may be unanswered (#5258)", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		const stat = fs.statSync(filePath);

@@ -3199,11 +3199,11 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		}
 	}
 
-	it("an unanswered single-file read with findings writes no footer row and retires nothing", async () => {
+	it("an unanswered single-file read with findings writes no footer row", async () => {
 		await staleFallbackRows("path");
 	});
 
-	it("an unanswered batch read with findings writes no footer row and retires nothing", async () => {
+	it("an unanswered batch read with findings writes no footer row", async () => {
 		await staleFallbackRows("paths");
 	});
 
@@ -3226,7 +3226,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 	// with findings before its unanswered branch, so a directory scan of a file
 	// that only an auxiliary answered printed its rows and never said the
 	// primary did not answer.
-	it("a directory scan of an unanswered read with only an auxiliary finding says the primary did not answer", async () => {
+	it("a directory scan names an unanswered read that has auxiliary rows", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
 		fs.writeFileSync(path.join(tmpDir, "probe.ts"), "export const v = 1;\n");
 		// No confirmation kind: nothing answered for this content.
@@ -3256,7 +3256,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 	// Recurrence (PR #6027 review F3): an unsupported or unavailable file's
 	// reason degraded to the generic "no answer arrived" wording, hiding the
 	// specific cause the base reported.
-	it("an unsupported file keeps no generic no-answer reason", async () => {
+	it("an unsupported file gets no no-answer reason", async () => {
 		const result = await check(
 			{ paths: true, severity: "all" },
 			"notes.unserved",
@@ -3268,7 +3268,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		);
 	});
 
-	it("an unavailable file keeps its health reason, not the generic no-answer reason", async () => {
+	it("an unavailable file keeps its health reason", async () => {
 		(mocked.service as any).getDiagnosticsHealth = vi.fn().mockReturnValue({
 			health: "no_clients",
 			serverCountAttempted: 0,
@@ -3320,7 +3320,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 	// Recurrence (PR #6027 review F4): the shared classifier reads a primary
 	// with no snapshot of its own as `waits`, which proves clean. A live
 	// auxiliary snapshot must not stand for the primary's.
-	it("an aggregate TypeScript answer with only an auxiliary snapshot is unconfirmed", async () => {
+	it("an auxiliary-only snapshot does not prove TypeScript clean", async () => {
 		(mocked.service as any).getCapabilitySnapshots = vi
 			.fn()
 			.mockResolvedValue([{ serverId: "ast-grep" }]);
