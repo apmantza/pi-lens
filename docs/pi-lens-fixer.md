@@ -339,8 +339,7 @@ run `node scripts/check-prose.mjs --comment --body-file <f>`
   the family the lint's own error names: fill its reason (or name another
   family on the row), or delete the line and change a `.tla`/`.cfg` under the
   family instead. The script exits 2 when the map is unreadable or a row is
-  unclassifiable, and notes an anchored row (`index.ts`) it cannot place a
-  hunk in instead of claiming it unaffected.
+  unclassifiable.
   Read the script's stderr for a failing test file it could not place.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
