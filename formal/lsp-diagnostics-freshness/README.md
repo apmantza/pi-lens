@@ -538,21 +538,23 @@ lua-language-server publish only when a document's diagnostic set changes
   the touch and holds no unwithdrawn finding. Tier and liveness are fixed TRUE.
 
 `NoSilentFalseClean`: a clean verdict is only given for content whose true set
-is empty.
+is empty. `SilenceNeverClean` (a clean verdict only from a publish) is the
+witness for the other direction: `SilenceCleanReachable` expects it violated,
+so a guard that refuses every silence fails the check.
 
 | Config | Expect | What it is |
 |---|---|---|
 | `SilenceUnchanged` | pass | as built after #6055 |
-| `SilenceMutNoUnwithdrawn` | violated NoSilentFalseClean | the #799 and #814 gates before #6055 (F2) |
-| `SilenceMutExpiredExclusion` | violated NoSilentFalseClean | the #5306 exclusion before #6055 (F1) |
+| `SilenceCleanReachable` | violated SilenceNeverClean | witness: the shipped guard reads a clean silence clean |
+| `SilenceMutNoUnwithdrawn` | violated NoSilentFalseClean | the held check without the record check (F2's sibling patch) |
+| `SilenceMutExpiredExclusion` | violated NoSilentFalseClean | no guard: the #5306 exclusion (F1), and the #799 and #814 gates before #6055 (F2) |
 | `SilenceMutNoHeld` | violated NoSilentFalseClean | a gate that trusts a client the touch started |
 | `SilenceMutEveryScanMarked` | violated NoSilentFalseClean | the marker on a server that may skip a publish |
 | `SilenceLateResidual` | violated NoSilentFalseClean | accepted residual: a finding past the window under load |
 
 These verdicts were not run through TLC on the authoring host (no JVM); the
-`TLA+ models` CI job checks them. A Python breadth-first mirror of the spec
-gave the same six verdicts. Reached states: 75 for the pass, and 12 to 54 at
-the first violation.
+`TLA+ models` CI job checks them. CI's TLC (run 48594379687) reached 75 states
+for the pass and 7 to 44 at the first violation.
 
 ## Declined primary (#5957)
 

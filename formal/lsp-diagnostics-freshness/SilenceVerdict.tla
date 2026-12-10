@@ -24,9 +24,11 @@
 (*     are fixed TRUE here: the server is marked and answers its probe.    *)
 (*                                                                         *)
 (* Mutant: "none" is the shipped guard, a held client and no unwithdrawn   *)
-(* finding. "noUnwithdrawn" is the #799 and #814 gates before #6055 (F2),  *)
-(* "expiredExclusion" the #5306 exclusion that read the lapse clean with   *)
-(* no gate at all (F1), "noHeld" a gate that trusts a client the touch     *)
+(* finding. "noUnwithdrawn" keeps the held check and drops the record      *)
+(* check, the sibling patch that left F2 open. The #799 and #814 gates     *)
+(* before #6055 had neither check, so their guard is the same TRUE as      *)
+(* "expiredExclusion", the #5306 exclusion that read the lapse clean with  *)
+(* no gate at all (F1). "noHeld" is a gate that trusts a client the touch  *)
 (* started.                                                                *)
 (***************************************************************************)
 EXTENDS Naturals
@@ -141,5 +143,10 @@ TypeOK ==
 
 \* A clean verdict is only ever given for content whose true set is empty.
 NoSilentFalseClean == verdict = "clean" => ~dirty
+
+\* Witness, expected VIOLATED (#6061 r2): silence reads clean somewhere, so a
+\* guard that refuses every silence (Guard == FALSE) fails the check. A clean
+\* verdict with no publish for the touch came from SilenceSettle.
+SilenceNeverClean == verdict = "clean" => answered
 
 =============================================================================
