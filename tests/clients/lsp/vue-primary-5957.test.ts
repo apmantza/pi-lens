@@ -502,6 +502,22 @@ describe("Vue primary admission (#5957)", () => {
 			]);
 		});
 	});
+	// A malformed user entry (JSON `null`) must reach the wrapper as written,
+	// not throw inside the merge and fail the whole TypeScript launch.
+	it("a malformed user plugin entry does not break the Vue launch", async () => {
+		const { store, init } = await classicInit({
+			trust: "trusted",
+			copy: "managed",
+			userPlugins: [null as unknown as Record<string, unknown>],
+		});
+		expect(init.plugins).toEqual([
+			null,
+			expect.objectContaining({
+				name: "@vue/typescript-plugin",
+				location: path.join(store, "node_modules/@vue/typescript-plugin"),
+			}),
+		]);
+	});
 	it("unavailable TypeScript is primary-unavailable, never clean", async () => {
 		vi.spyOn(TypeScriptServer, "spawn").mockResolvedValue(undefined);
 		const result = await service.touchFile(file, "const n = 1;", options);

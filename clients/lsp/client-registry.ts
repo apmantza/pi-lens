@@ -156,7 +156,7 @@ function mergeClassicInitialization(
 	const launchedPlugins = launched?.plugins;
 	if (merged && Array.isArray(userPlugins) && Array.isArray(launchedPlugins)) {
 		const named = new Set(
-			launchedPlugins.map((plugin) => (plugin as { name?: unknown })?.name),
+			launchedPlugins.map((plugin) => (plugin as { name?: unknown }).name),
 		);
 		merged.plugins = [
 			...userPlugins.filter(
