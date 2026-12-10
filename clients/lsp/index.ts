@@ -55,6 +55,7 @@ import {
 	bounded,
 	combineAbortSignals,
 	untilAborted,
+	withBudget,
 	withDeadline,
 } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
@@ -237,7 +238,10 @@ import {
 	createWorkspaceDiagnosticsCacheContext,
 } from "./workspace-diagnostics-cache.js";
 import { demoteInferredProjectDiagnostics } from "./inferred-project.js";
-import { attemptTsserverSyncDiagnostics } from "./tsserver-sync.js";
+import {
+	attemptTsserverSyncDiagnostics,
+	tsserverIgnoredDiagnosticCodes,
+} from "./tsserver-sync.js";
 import { isWarmAttached, tryWarmAttachedDiagnostics } from "../warm-attach.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
 
@@ -445,17 +449,44 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
  * the touch wrote to. Routed through the service, the question went to whatever
  * client the registry held for the file by then; after a mid-wait crash that was
  * a replacement never sent this touch's content, answering from the file on
- * disk. A dead client does not execute (`runServerCommand`), so the confirm
- * then finds no answer and the touch stays inconclusive.
+ * disk. A dead client does not execute (`runReadOnlyServerCommand`), so the
+ * confirm then finds no answer and the touch stays inconclusive.
+ *
+ * #6015: the read-only channel. The confirm runs on every default-path TS
+ * edit, and the mutation channel opened the `workspace/applyEdit` window for
+ * it and held it on a 30 s backstop with no abort. Each request ends at the
+ * touch's `deadlineAt` (the read-only probe ceiling when undefined) or on its
+ * abort, is cancelled on the wire, and none goes out once the deadline passed.
+ *
+ * #6015 r3 (CodeRabbit CMzPW): the reply carries the codes the server drops
+ * from its publications through the settings this client sent, so the answer
+ * leaves out what the operator excluded, as the publication it replaces did.
  */
-function tsserverSyncChannel(client: LSPClientInfo) {
+function tsserverSyncChannel(
+	client: LSPClientInfo,
+	deadlineAt: number | undefined,
+	abortSignal: AbortSignal | undefined,
+) {
 	return {
 		getAdvertisedCommands: async () => client.getAdvertisedCommands(),
-		executeCommand: (
+		executeCommand: async (
 			_filePath: string | undefined,
 			command: string,
 			args?: unknown[],
-		) => client.executeCommand(command, args),
+		) => {
+			const timeoutMs =
+				deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+			if (timeoutMs !== undefined && timeoutMs <= 0) {
+				return { executed: false, reason: "touch deadline passed" };
+			}
+			return client.executeReadOnlyCommand(command, args, {
+				timeoutMs,
+				abortSignal,
+			});
+		},
+		ignoredDiagnosticCodes: tsserverIgnoredDiagnosticCodes(
+			client.getSentSettings?.(),
+		),
 	};
 }
 
@@ -734,6 +765,14 @@ export interface LSPTouchFileOptions {
 	resendUnchanged?: boolean;
 	/** Hook identity for bounded abandonment attribution (defaults to tool_result_edit). */
 	hook?: LedgerHookKey;
+	/**
+	 * #6015 r3 (CodeRabbit CMzPf): the `Date.now()` instant after which the
+	 * caller no longer reads this touch's answer, for a caller with a clock of
+	 * its own (the warm-attach incumbent's IPC reply window). It bounds the
+	 * tsserver sync requests the way a hook's wall budget does; the waits keep
+	 * the caller's relative caps.
+	 */
+	replyDeadlineAt?: number;
 	/**
 	 * Budget for waiting on `textDocument/publishDiagnostics` after the notify
 	 * lands. The dispatch-lsp-runner sets this to a tighter value so a slow
@@ -4544,6 +4583,12 @@ export class LSPService {
 				? startedAt +
 					HOOK_WALL_BUDGET_MS[options.hook as keyof typeof HOOK_WALL_BUDGET_MS]
 				: undefined;
+		// #6015 r3: the tsserver sync requests end at the earlier of the hook's
+		// budget and the caller's own reply deadline.
+		const syncDeadlineAt =
+			options.replyDeadlineAt === undefined
+				? hookDeadlineAt
+				: Math.min(options.replyDeadlineAt, hookDeadlineAt ?? Infinity);
 		const normalizedPath = normalizeMapKey(filePath);
 		const outsideRoot = await this.findOutsideProjectRoot(filePath);
 		if (outsideRoot) {
@@ -4853,10 +4898,6 @@ export class LSPService {
 			const diagnosticBaselines = new Map(
 				spawned.map((entry) => [entry.client, readPathVersion(entry.client)]),
 			);
-			// #2161: anchor publication evidence before this touch's notify. A
-			// later per-file cache entry, including an empty one, proves that the
-			// primary answered; an empty diagnostics result alone cannot.
-			const markedAtMs = Date.now();
 			// #1458: read a late auxiliary publication BEFORE the ordinary resync
 			// clears its client cache. Carry it only when the publication's exact
 			// sent-content fingerprint matches this touch's content. A changed edit,
@@ -5538,15 +5579,22 @@ export class LSPService {
 				// would write this file's `lastKnownDiagnostics` from primary-scope-only
 				// evidence — and an empty confirm would DELETE a previously confirmed
 				// record — which is the #1470/#1493 prime hazard from a new direction.
+				// #6015: the with-auxiliary scope races too. The dispatch runner uses
+				// it whenever an auxiliary is enabled, which is the default, so a clean
+				// edit read 1000 ms of silence as its confirm. The confirm answers for
+				// the touch's one primary (`primaryEntries[0]`); the auxiliaries keep
+				// their own waits and grace.
 				if (
 					!notifyWriteTimedOut &&
 					(options.collectDiagnostics === true || isWarmupTouch) &&
-					clientScope === "primary" &&
-					spawned.length === 1 &&
-					spawned[0].client.serverId === "typescript" &&
+					(clientScope === "primary"
+						? spawned.length === 1
+						: clientScope === "with-auxiliary") &&
+					primaryEntries.length === 1 &&
+					primaryEntries[0].client.serverId === "typescript" &&
 					getStrategy(
-						spawned[0].client.serverId,
-						spawned[0].client.getLaunchVariant?.(),
+						primaryEntries[0].client.serverId,
+						primaryEntries[0].client.getLaunchVariant?.(),
 					).silentOnClean === true
 				) {
 					try {
@@ -5573,9 +5621,9 @@ export class LSPService {
 				// the rest — but we use info.role rather than position so the logic is
 				// correct even if ordering shifts in the future.
 				//
-				// The #707 tsserver sync race operates exclusively on single-server
-				// primary-scope touches (guarded by `clientScope === "primary" &&
-				// spawned.length === 1`), so there is NO interaction with this path.
+				// #6015: the #707 tsserver sync confirm decides the primaries' phase
+				// (`primaryDecided` below); this grace starts once that phase is
+				// decided, by the confirm or, when it failed, the primaries' waits.
 				// #1458 S4: also gated on `collectDiagnostics` — a non-collecting
 				// with-auxiliary touch has nothing to carry the aux wait's result
 				// INTO (its diagnostics are discarded either way), so paying up to
@@ -5696,6 +5744,13 @@ export class LSPService {
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
+					// #6015: the sync confirm answered for the primary it raced, which
+					// published nothing.
+					if (
+						tsserverSyncConfirmed !== undefined &&
+						entry === primaryEntries[0]
+					)
+						return true;
 					const baseline = diagnosticBaselines.get(entry.client);
 					const currentPathVersion = readPathVersion(entry.client);
 					if (
@@ -5725,16 +5780,15 @@ export class LSPService {
 							)
 						: perServerDeclaredTimeouts[entryIndex];
 				});
-				// #5895 r6: when the #707 sync racer can win this touch's race, its
-				// signal cancels the losing push wait. Before the ceiling clamp an
+				// #5895 r6: when the #707 sync confirm answers this touch, its signal
+				// cancels the primary's push wait. Before the ceiling clamp an
 				// over-ceiling wait budget armed as 1 ms and died at once; clamped, an
-				// uncleared loser holds a referenced deadline timer (and its listeners)
-				// for up to 24.8 days. When the sync confirm fails the racer parks and
-				// the push wait decides on its own budget — the signal is never armed
-				// there, and it is aborted only once the race has settled, so an
-				// already-settled wait takes it as a no-op. The race is exclusive to
-				// the single-server primary-scope touch (`tsserverSyncEligible`'s
-				// gate), so every entry the lambda maps here IS the raced primary.
+				// uncleared wait holds a referenced deadline timer (and its listeners)
+				// for up to 24.8 days. When the sync confirm fails the push wait
+				// decides on its own budget, and the signal is aborted only once it
+				// has, so the settled wait takes it as a no-op. #6015: only the raced
+				// primary (`primaryEntries[0]`) takes it; on the with-auxiliary scope
+				// an auxiliary's wait keeps running into its grace.
 				const syncRaceCancel = tsserverSyncEligible
 					? new AbortController()
 					: undefined;
@@ -5792,8 +5846,9 @@ export class LSPService {
 					// budget lapsed with nothing published).
 					const baseline = diagnosticBaselines.get(entry.client);
 					const waitCancelSignal =
-						syncRaceSignalOptions?.cancelSignal ??
-						auxRaceCancels?.get(entryIndex)?.signal;
+						(entry === primaryEntries[0]
+							? syncRaceSignalOptions?.cancelSignal
+							: undefined) ?? auxRaceCancels?.get(entryIndex)?.signal;
 					// #5911: the caller's abort as this touch captured it at entry,
 					// handed to the wait so a hook that cleared the ambient slot before
 					// the arm cannot leave it on its full deadline.
@@ -6079,15 +6134,103 @@ export class LSPService {
 						});
 				});
 
-				// The push wait — same per-server budget composition as before #707;
-				// only the awaiting changed (assigned so it can be raced below).
-				let pushWaitSettled = false;
+				// #6015: the primaries' phase: every non-auxiliary wait (every wait
+				// when no auxiliary grace applies). The #707 sync confirm decides it
+				// on either scope, and the auxiliary grace starts once it is decided.
+				const primaryPhase: Promise<void> = Promise.all(
+					hasTouchAuxiliaries
+						? perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info))
+						: perServerWaits,
+				).then(() => {});
+				const primaryDecided: Promise<void> = tsserverSyncEligible
+					? (async () => {
+							// #707: a silent-on-clean server never answers a clean file, so
+							// rather than burning the push wait's whole budget, the raced
+							// primary is asked through tsserver's sync commands. They return
+							// the file's real syntactic and semantic state, so a dirty answer
+							// is surfaced, never discarded.
+							//
+							// #6015 r2, the identity rule: the sync's answer is the raced
+							// primary's whenever the sync answers, and the push decides only
+							// after the sync failed. The request is sent after this touch's
+							// didChange on the one ordered channel, so its answer is for these
+							// bytes or newer. A publish carries no version, and tsserver's
+							// publish for an earlier edit can land after this touch's
+							// didChange (the sync answered that edit and cancelled its wait,
+							// so nothing consumed it): it settled this push wait as the
+							// answer, a dirty edit read clean and a clean edit read the old
+							// error. So the push no longer wins a race.
+							//
+							// The grace (default 300 ms, PI_LENS_TSSERVER_SYNC_GRACE_MS) only
+							// spaces the request from the didChange now: it ends early once
+							// the primary's wait settles, which clears its timer, so the
+							// timer never holds this closure past the wait (#4907). A
+							// rejected phase rejects the touch, as awaiting it would.
+							const primaryClient = primaryEntries[0].client;
+							try {
+								await withBudget(primaryPhase, readTsserverSyncGraceMs());
+								// Bounded by the raced primary's own budget (the touch takes no
+								// longer than it would have waited) and the hook's or the
+								// caller's reply deadline.
+								const primaryDeadlineAt =
+									waitArmedAt +
+									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
+								const answer =
+									touchAbortSignal?.aborted === true
+										? undefined
+										: await attemptTsserverSyncDiagnostics(
+												filePath,
+												tsserverSyncChannel(
+													primaryClient,
+													syncDeadlineAt === undefined
+														? primaryDeadlineAt
+														: Math.min(primaryDeadlineAt, syncDeadlineAt),
+													touchAbortSignal,
+												),
+											);
+								if (answer === undefined) {
+									// Unavailable, failed, cut at the deadline or aborted: the push
+									// wait decides on its own budget, and the end-of-wait fallback
+									// below still gets its shot on a timed-out empty result.
+									await primaryPhase;
+									return;
+								}
+								tsserverSyncConfirmed = answer;
+								// #707: a definitive answer well under the push-wait budget.
+								// Not a timeout, not inconclusive. #6015: written when it
+								// answers, before any auxiliary grace, against the raced
+								// primary's own budget.
+								const syncWaitedMs = Date.now() - waitStartedAt;
+								const syncBudgetMs = timeoutFor(primaryClient.serverId);
+								logLatency({
+									type: "phase",
+									phase: "lsp_tsserver_sync_confirm",
+									filePath: normalizedPath,
+									durationMs: syncWaitedMs,
+									metadata: {
+										source,
+										serverId: primaryClient.serverId,
+										clientScope,
+										diagnosticsMode,
+										mode: "race",
+										confirmedDiagnosticCount: answer.length,
+										budgetMs: syncBudgetMs,
+										savedVsBudgetMs: Math.max(0, syncBudgetMs - syncWaitedMs),
+									},
+								});
+							} finally {
+								// #5895 r6: the primary's wait is cancelled once the confirm
+								// decided, so its deadline timer and listeners go with it. After
+								// a failed sync it has settled already; the wait's own listener
+								// removal makes the abort a no-op on a settled wait.
+								syncRaceCancel?.abort();
+							}
+						})()
+					: primaryPhase;
+
+				// The push wait — same per-server budget composition as before #707.
 				const pushWait: Promise<void> = hasTouchAuxiliaries
 					? (() => {
-							// Primary waits: all non-auxiliary servers.
-							const primaryWaits = perServerWaits.filter(
-								(_, i) => !isAuxiliary(spawned[i].info),
-							);
 							// Aux waits: auxiliary servers (advisory). `client` and the
 							// pre-notify `diagnosticsVersion` baseline travel alongside the
 							// promise so the outcome can be decided from EVIDENCE after the
@@ -6143,7 +6286,7 @@ export class LSPService {
 							// their waitForDiagnostics already resolved. The cut-off server ids
 							// are logged in the latency metadata (lsp_touch_file phase, field
 							// `auxCutOffServerIds`).
-							return Promise.all(primaryWaits).then(async () => {
+							return primaryDecided.then(async () => {
 								if (auxWaits.length === 0) return;
 								const auxWaitStartedAt = Date.now();
 								const outcomes = await Promise.all(
@@ -6367,108 +6510,8 @@ export class LSPService {
 								});
 							});
 						})()
-					: Promise.all(perServerWaits).then(() => {});
-				// Mark on BOTH paths: a rejected `pushWait` is settled too, and a
-				// resolve-only `.then` left a derived promise that rejected unhandled
-				// whenever a per-server wait failed (oxlint no-floating-promises,
-				// 2026-09-07). The rejection itself still reaches the awaiters below.
-				const markPushWaitSettled = (): void => {
-					pushWaitSettled = true;
-				};
-				void pushWait.then(markPushWaitSettled, markPushWaitSettled);
-
-				if (tsserverSyncEligible) {
-					// #707 racing variant: rather than burning the full push-wait budget
-					// on a silent-on-clean server (which by definition never answers on a
-					// clean file), race the push wait against a grace-delayed sync
-					// confirm. The grace (default 300ms, PI_LENS_TSSERVER_SYNC_GRACE_MS)
-					// gives a genuinely dirty file's push a head start: if diagnostics
-					// arrive before the grace elapses, the sync request never goes out —
-					// zero new latency or requests on the push-answers path.
-					//
-					// Race semantics:
-					//   - sync answers first → that's the confirmed result (clean OR
-					//     dirty — the sync commands return the file's real syntactic +
-					//     semantic state, so a dirty-file win is still correct and its
-					//     findings are surfaced, never discarded).
-					//   - push settles first → push wins; a still-in-flight sync outcome
-					//     is discarded (the racer checks `pushWaitSettled` after the
-					//     call returns and drops its own result).
-					//   - sync unavailable/fails → the racer parks on a never-resolving
-					//     promise so the race is decided by the push wait's own budget,
-					//     exactly today's behavior (the end-of-wait fallback below still
-					//     gets its shot on a timed-out empty result).
-					// The racer never rejects (every failure path is caught), so the
-					// losing promise can never surface as an unhandled rejection.
-					const graceMs = readTsserverSyncGraceMs();
-					const primaryClient = spawned[0].client;
-					// Resolves with the sync commands' diagnostics when the confirm
-					// succeeds; parks on a never-resolving promise on EVERY other path
-					// (push already answered, sync unavailable/failed, push won while
-					// in flight) so the race is then decided by the push wait's own
-					// budget — exactly today's behavior.
-					// Cleared once the race settles: when the push wins inside the
-					// grace, the timer would otherwise hold this closure (and the
-					// clients it reads) for the whole grace, up to 24.8 days at the
-					// ceiling (#4907). The racer then never resumes, which is what it
-					// would have decided anyway (push already answered).
-					let graceTimer: ReturnType<typeof setTimeout> | undefined;
-					const syncRacer = (async (): Promise<
-						import("./client.js").LSPDiagnostic[]
-					> => {
-						await new Promise<void>((resolve) => {
-							graceTimer = setTimeout(resolve, graceMs);
-							graceTimer.unref?.();
-						});
-						// Push already answered (settled, or published diagnostics that
-						// its wait is about to settle on) — nothing to confirm, no sync
-						// request goes out.
-						const publishedAt = primaryClient
-							.getAllDiagnostics?.()
-							.get(normalizedPath)?.ts;
-						if (
-							pushWaitSettled ||
-							(publishedAt !== undefined && publishedAt > markedAtMs)
-						) {
-							return new Promise<never>(() => {});
-						}
-						try {
-							const result = await attemptTsserverSyncDiagnostics(
-								filePath,
-								tsserverSyncChannel(primaryClient),
-							);
-							if (result === undefined || pushWaitSettled) {
-								// Sync unavailable/failed, or push won while the sync call
-								// was in flight — drop the sync outcome and let the push
-								// wait decide the race.
-								return new Promise<never>(() => {});
-							}
-							return result;
-						} catch {
-							return new Promise<never>(() => {});
-						}
-					})();
-					try {
-						const raceOutcome = await Promise.race([
-							pushWait.then((): undefined => undefined),
-							syncRacer,
-						]);
-						if (raceOutcome !== undefined) {
-							tsserverSyncConfirmed = raceOutcome;
-						}
-					} finally {
-						clearTimeout(graceTimer);
-						// #5895 r6: the loser wait is cancelled here, not on the sync-win
-						// branch, because every other race outcome already settled it:
-						// a push win IS the push wait settling, and a failed sync parks
-						// the racer on a never-resolving promise so the race only ends
-						// when the push wait ends. The wait's own listener removal makes
-						// the abort a no-op on a settled wait.
-						syncRaceCancel?.abort();
-					}
-				} else {
-					await pushWait;
-				}
+					: primaryDecided;
+				await pushWait;
 				const waitedMs = Date.now() - waitStartedAt;
 				const firstContactCustomServerIds = spawned
 					.filter(
@@ -6547,11 +6590,10 @@ export class LSPService {
 				//
 				// Written as `!hasTouchAuxiliaries` rather than `clientScope === "all"` so a
 				// future scope that spawns auxiliaries without entering the grace wait fails
-				// closed here by default instead of needing to be remembered. The #707
-				// tsserver sync race can reach here with `pushWait` still pending, but it is
-				// gated on `clientScope === "primary" && spawned.length === 1`, which spawns
-				// no auxiliaries at all — so the per-role filter below is empty and no
-				// evidence is read before its wait ends.
+				// closed here by default instead of needing to be remembered. #6015: an
+				// answered #707 tsserver sync confirm cancels the raced primary's wait,
+				// and every other wait has settled by here: the confirm only decides
+				// the primaries' phase that `pushWait` awaits.
 				//
 				// `elapsedMs` and `elapsedSinceNotifyMs` are equal by construction here:
 				// there is no separate post-primary aux phase to measure, so both describe
@@ -6616,26 +6658,11 @@ export class LSPService {
 						});
 					}
 				}
-				if (tsserverSyncConfirmed !== undefined) {
-					// #707: the racing sync confirm won — a definitive answer well under
-					// the push-wait budget. Not a timeout, not inconclusive.
-					logLatency({
-						type: "phase",
-						phase: "lsp_tsserver_sync_confirm",
-						filePath: normalizedPath,
-						durationMs: waitedMs,
-						metadata: {
-							source,
-							serverId: spawned[0]?.client.serverId,
-							clientScope,
-							diagnosticsMode,
-							mode: "race",
-							confirmedDiagnosticCount: tsserverSyncConfirmed.length,
-							budgetMs: timeoutMs,
-							savedVsBudgetMs: Math.max(0, timeoutMs - waitedMs),
-						},
-					});
-				} else if (
+				// #6015: a won sync confirm (its row is written in the race) does not
+				// skip this. On the with-auxiliary scope an auxiliary can still lapse
+				// beside it; its timeout is recorded as before, and the confirmed
+				// primary reads answered (`answeredForThisTouch`).
+				if (
 					waitedMs + 20 >= timeoutMs ||
 					firstContactErroredServerIds.size > 0 ||
 					expiredWaitServerIds.size > 0
@@ -7106,11 +7133,6 @@ export class LSPService {
 				...uncoveredDeferredServerIds,
 				...staleWriteAuxiliaryServerIds,
 			]);
-			// #707: when the racing sync confirm won the wait, its answer IS the
-			// collected result — the file's real syntactic + semantic state straight
-			// from tsserver (clean = [], dirty = real findings that a silentOnClean
-			// server had computed but never published). Otherwise merge the push
-			// diagnostics from the client cache as always.
 			// #5040: the version and publish stamp of each contributor, read in the
 			// SAME tick as the cache snapshot below. `reusedAnswer` describes what
 			// `collected` holds, so it must be decided from these, never from a read
@@ -7129,35 +7151,48 @@ export class LSPService {
 						]),
 					)
 				: undefined;
+			// #6015 (WK): each contributor's cache, read once, in the same tick as
+			// `answerAtMerge` and the frozen coverage above. The end-of-wait retry
+			// below merges again after its sync await; re-reading the caches then
+			// let an auxiliary that published meanwhile into a result whose
+			// coverage was decided without it.
+			const contributorDiags = spawned.map((entry) =>
+				options.collectDiagnostics ? entry.client.getDiagnostics(filePath) : [],
+			);
+			// #707: when the racing sync confirm won the wait, its answer IS the raced
+			// primary's contribution: the file's real syntactic + semantic state
+			// straight from tsserver (clean = [], dirty = real findings that a
+			// silentOnClean server had computed but never published). #6015: every
+			// other contributor (the auxiliaries of a with-auxiliary touch) merges
+			// from its cache as always.
+			const mergeCollected = (
+				syncAnswer: import("./client.js").LSPDiagnostic[] | undefined,
+			) =>
+				mergeLspDiagnostics([
+					// #1459: a DEFERRED server's cache still holds the PREVIOUS
+					// content's findings — the resync that would have cleared it never
+					// ran. Merging them would report another revision's findings (and
+					// its line numbers) as this touch's answer, the one hazard the
+					// gate itself creates. Drop them; the gap is reported instead.
+					// #1586: unless the scanner has since published for exactly these
+					// bytes — `droppedAuxiliaryServerIds` is the one frozen answer the
+					// coverage naming and the merged binding read too.
+					...spawned.flatMap((entry, entryIndex) =>
+						droppedAuxiliaryServerIds.has(entry.info.id)
+							? []
+							: attributeDiagnostics(
+									entry.info.id,
+									syncAnswer !== undefined && entry === primaryEntries[0]
+										? syncAnswer
+										: contributorDiags[entryIndex]!,
+								),
+					),
+					...carriedAuxiliary.flatMap((entry) =>
+						attributeDiagnostics(entry.serverId, entry.diags),
+					),
+				]);
 			let collected = options.collectDiagnostics
-				? tsserverSyncConfirmed !== undefined
-					? mergeLspDiagnostics(
-							attributeDiagnostics(
-								spawned[0]?.info.id ?? "unknown",
-								tsserverSyncConfirmed,
-							),
-						)
-					: mergeLspDiagnostics([
-							// #1459: a DEFERRED server's cache still holds the PREVIOUS
-							// content's findings — the resync that would have cleared it never
-							// ran. Merging them would report another revision's findings (and
-							// its line numbers) as this touch's answer, the one hazard the
-							// gate itself creates. Drop them; the gap is reported instead.
-							// #1586: unless the scanner has since published for exactly these
-							// bytes — `droppedAuxiliaryServerIds` is the one frozen answer the
-							// coverage naming and the merged binding read too.
-							...spawned.flatMap((entry) =>
-								droppedAuxiliaryServerIds.has(entry.info.id)
-									? []
-									: attributeDiagnostics(
-											entry.info.id,
-											entry.client.getDiagnostics(filePath),
-										),
-							),
-							...carriedAuxiliary.flatMap((entry) =>
-								attributeDiagnostics(entry.serverId, entry.diags),
-							),
-						])
+				? mergeCollected(tsserverSyncConfirmed)
 				: undefined;
 			// #1095 (P3-b): whether `collected` came from a tsserver sync confirm
 			// (`tsserverSyncRequest`) rather than the publish cache. A sync-confirmed
@@ -7174,7 +7209,7 @@ export class LSPService {
 			// timeout) and the wait timed out with an empty result on an eligible
 			// touch, give the sync clean-confirm one last shot before reporting
 			// inconclusive. `tsserverSyncEligible` already encodes every gate (notify
-			// succeeded, collecting, primary scope, tier3-silent classic typescript —
+			// succeeded, collecting, one primary, tier3-silent classic typescript —
 			// native-ts7 excluded by `classifyCascadeWaitTier`). If the sync call
 			// answers (even with an empty body, which is a confirmed clean), we use
 			// those diagnostics as the confirmed result and clear the
@@ -7184,25 +7219,29 @@ export class LSPService {
 			// today's behavior: `inconclusive` = true, `collected` unchanged. This
 			// turns "unconfirmed after ~1000ms" into "confirmed at ~wait+sync-RTT"
 			// even when the race path couldn't answer.
-			const syncClient = spawned[0]?.client;
+			const syncClient = primaryEntries[0]?.client;
 			if (
 				diagnosticsTimedOut &&
 				tsserverSyncEligible &&
 				// #5895 r11 (Greptile ALH-f): after the caller's abort no new wait
-				// starts on this touch. The sync request runs on its own budget (30 s,
-				// or the clamped ceiling) with no abort signal, so an Escape bought
-				// a second wait. A death still asks: the dead client refuses at once.
+				// starts on this touch: an Escape must not buy a second wait. A
+				// death still asks: the dead client refuses at once.
 				// r12: the touch's own captured signal, never the ambient slot, which
 				// the tool_result hook clears once the Escape resolves.
 				touchAbortSignal?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
-				collected.length === 0
+				// #6015: the primary contributed nothing; an auxiliary's findings
+				// beside it do not answer for the primary.
+				syncClient.getDiagnostics(filePath).length === 0
 			) {
 				try {
+					// #6015 (WQ): ends at the hook's deadline or the caller's reply
+					// deadline (r3), the read-only probe ceiling when neither is
+					// set, or on the touch's own abort.
 					const syncResult = await attemptTsserverSyncDiagnostics(
 						filePath,
-						tsserverSyncChannel(syncClient),
+						tsserverSyncChannel(syncClient, syncDeadlineAt, touchAbortSignal),
 					);
 					if (syncResult !== undefined) {
 						// Sync answered — confirmed result (clean or with diagnostics).
@@ -7210,15 +7249,8 @@ export class LSPService {
 						diagnosticsTimedOut = false;
 						retractPrimaryTimeoutAttribution(); // #1549
 						syncConfirmed = true;
-						collected =
-							syncResult.length > 0
-								? mergeLspDiagnostics(
-										attributeDiagnostics(
-											spawned[0]?.info.id ?? "unknown",
-											syncResult,
-										),
-									)
-								: [];
+						// #6015: the auxiliaries' findings stay in the result.
+						collected = mergeCollected(syncResult);
 						logLatency({
 							type: "phase",
 							phase: "lsp_tsserver_sync_confirm",
@@ -7229,7 +7261,7 @@ export class LSPService {
 								clientScope,
 								diagnosticsMode,
 								mode: "end-of-wait",
-								confirmedDiagnosticCount: collected.length,
+								confirmedDiagnosticCount: syncResult.length,
 							},
 						});
 					}
@@ -7666,35 +7698,35 @@ export class LSPService {
 			// (file, mtime).
 			let binding: DiagnosticBinding | undefined;
 			if (collected !== undefined) {
-				binding = syncConfirmed
-					? // #1095 (P3-b): a tsserver sync-confirmed result is authoritative for
-						// the current buffer but not tied to the publish-path fingerprint —
-						// surface "unknown" so a stale publish binding can't demote it.
-						{ boundToCurrentDisk: "unknown" }
-					: this.mergeBinding(
-							filePath,
-							// Optional-chain so a client without the getter (test doubles, a
-							// partially-mocked client) yields "unknown" rather than throwing —
-							// unknown preserves pre-#1095 behavior for that contributor.
-							[
-								// #1459/#1549: a contributor whose findings the merge DROPPED must
-								// not decide the merged verdict either — its binding describes
-								// bytes this result no longer contains.
-								// #1586: read off the same frozen set the drop used. Filtering the
-								// raw deferral set instead excluded the fingerprint of a
-								// deferred-but-COVERED scanner whose findings the merge had just
-								// kept, which diverges whenever the primary is version-less and
-								// that scanner is the only contributor with a fingerprint.
-								...spawned
-									.filter(
-										(entry) => !droppedAuxiliaryServerIds.has(entry.info.id),
-									)
-									.map((entry) =>
-										entry.client.getDiagnosticBinding?.(filePath),
-									),
-								...carriedAuxiliary.map((entry) => entry.binding),
-							],
-						);
+				binding = this.mergeBinding(
+					filePath,
+					// Optional-chain so a client without the getter (test doubles, a
+					// partially-mocked client) yields "unknown" rather than throwing —
+					// unknown preserves pre-#1095 behavior for that contributor.
+					[
+						// #1459/#1549: a contributor whose findings the merge DROPPED must
+						// not decide the merged verdict either — its binding describes
+						// bytes this result no longer contains.
+						// #1586: read off the same frozen set the drop used. Filtering the
+						// raw deferral set instead excluded the fingerprint of a
+						// deferred-but-COVERED scanner whose findings the merge had just
+						// kept, which diverges whenever the primary is version-less and
+						// that scanner is the only contributor with a fingerprint.
+						// #1095 (P3-b): a tsserver sync-confirmed answer is authoritative
+						// for the current buffer but not tied to the publish-path
+						// fingerprint, so the raced primary's publish binding is left out
+						// ("unknown") and a stale one cannot demote it. #6015: the
+						// auxiliaries beside it still compose.
+						...spawned
+							.filter(
+								(entry) =>
+									!droppedAuxiliaryServerIds.has(entry.info.id) &&
+									!(syncConfirmed && entry === primaryEntries[0]),
+							)
+							.map((entry) => entry.client.getDiagnosticBinding?.(filePath)),
+						...carriedAuxiliary.map((entry) => entry.binding),
+					],
+				);
 				result.binding = binding;
 			}
 
