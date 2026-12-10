@@ -776,7 +776,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lens-map.ts": 2,
 		"clients/lsp-budget.ts": 1,
 		"clients/lsp/aggregation.ts": 6,
-		"clients/lsp/client-registry.ts": 2,
+		// 2 -> 3 (#5957 r2): `mergeClassicInitialization` drops the user's plugin
+		// entries the launch names again, one `Array.prototype.filter`, not a
+		// delivery filter.
+		"clients/lsp/client-registry.ts": 3,
 		"clients/lsp/client.ts": 18,
 		"clients/lsp/config.ts": 3,
 		"clients/lsp/diagnostic-binding.ts": 1,
@@ -1489,7 +1492,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/servers/python.ts": 6,
 		"clients/lsp/servers/rust.ts": 4,
 		"clients/lsp/servers/simple.ts": 10,
-		"clients/lsp/servers/typescript.ts": 30,
+		// 30 -> 31 (#5957): the Vue served-document check reads the extension
+		// as `path.extname(...).toLowerCase()`, the form extension-case-fold-sweep requires.
+		"clients/lsp/servers/typescript.ts": 31,
 		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
 		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency

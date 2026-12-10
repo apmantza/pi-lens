@@ -9,13 +9,17 @@ import {
 	recordDegradationOnce,
 } from "../../degradation-ledger.js";
 import { KIND_EXTENSIONS } from "../../file-kinds.js";
-import { getToolEnvironment } from "../../installer/index.js";
+import {
+	getManagedToolsDir,
+	getToolEnvironment,
+} from "../../installer/index.js";
 import { readProjectJsonAsync } from "../../json-cache-read.js";
 import { isTypeScriptFile } from "../../language-registry.js";
 import {
 	isAtOrAboveHomeDir,
 	isUnderDir,
 	normalizeEphemeralMapKey,
+	normalizeMapKey,
 	realpathOrResolve,
 	walkUpDirs,
 } from "../../path-utils.js";
@@ -54,7 +58,7 @@ import type {
 } from "../server.js";
 import { access, realpath, stat } from "node:fs/promises";
 import os from "node:os";
-import path from "node:path";
+import path, { dirname, join } from "node:path";
 
 /**
  * #1412 M1: walk up from `startDir` (inclusive) looking for a file at
@@ -928,6 +932,66 @@ async function launchClassicTypeScript(
 	}
 	if (tsserverPath) source = "managed";
 
+	// #5957: the Vue plugin also loads vueCompilerOptions.plugins from the
+	// project, so even the managed copy requires project-code admission.
+	let plugins: Record<string, unknown>[] = [];
+	const vueManifest = await findAncestorFile(
+		root,
+		"node_modules",
+		"vue",
+		"package.json",
+	);
+	if (vueManifest) {
+		await lookupManagedTool("@vue/language-server", root, undefined, {
+			allowInstall: canInstall(options?.allowInstall),
+		});
+		const managedManifest = join(
+			getManagedToolsDir(),
+			"node_modules",
+			"@vue",
+			"typescript-plugin",
+			"package.json",
+		);
+		let pluginManifest: string | undefined;
+		try {
+			await access(managedManifest);
+			pluginManifest = managedManifest;
+		} catch {
+			/* none: a missing managed plugin falls back to an admitted local copy. */
+		}
+		pluginManifest ??= await findAncestorFile(
+			root,
+			"node_modules",
+			"@vue",
+			"typescript-plugin",
+			"package.json",
+		);
+		const pluginDir =
+			pluginManifest &&
+			admitProjectSuppliedTsserver(
+				dirname(pluginManifest),
+				root,
+				true,
+				options?.projectCodeAllowed,
+			);
+		if (!pluginDir)
+			recordDegradationOnce({
+				kind: "lsp-registry-decision",
+				subject: `document-declined:typescript:${normalizeMapKey(root)}`,
+				reason: pluginManifest
+					? "Vue plugin not admitted for project code"
+					: "Vue plugin not installed",
+			});
+		if (pluginDir)
+			plugins = [
+				{
+					name: "@vue/typescript-plugin",
+					location: pluginDir,
+					languages: ["vue"],
+				},
+			];
+	}
+
 	// The installed wrapper selects its child from the
 	// `initialization.tsserver.path` returned below; the legacy
 	// `TSSERVER_PATH` variable is set too, but this wrapper version does not
@@ -945,7 +1009,12 @@ async function launchClassicTypeScript(
 	return {
 		process: proc,
 		source,
-		initialization: { tsserver: { path: tsserverPath } },
+		initialization: {
+			tsserver: { path: tsserverPath },
+			// Nothing admitted sends no key: an empty array would replace the
+			// plugins the user configured (#5957 r2 F8).
+			...(plugins.length > 0 ? { plugins } : {}),
+		},
 		launchVariant: "classic",
 	};
 }
@@ -965,7 +1034,16 @@ export const TypeScriptServer: LSPServerInfo = {
 	resendRecheck: "rechecks",
 	name: "TypeScript Language Server",
 	projectLocalCommand: "typescript-language-server",
-	extensions: JS_TS_LSP_EXTENSIONS,
+	extensions: [...JS_TS_LSP_EXTENSIONS, ".vue"],
+	servesDocument(filePath, launch) {
+		if (path.extname(filePath).toLowerCase() !== ".vue") return true;
+		const plugins = launch.initialization?.plugins;
+		return (
+			launch.launchVariant === "classic" &&
+			Array.isArray(plugins) &&
+			plugins.some((plugin) => plugin?.name === "@vue/typescript-plugin")
+		);
+	},
 	autoPropagateDiagnostics: true,
 	root: TypeScriptRoot,
 	rootMarkers: TypeScriptRoot.rootMarkers,

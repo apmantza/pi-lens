@@ -225,6 +225,11 @@ export interface LSPServerInfo {
 	id: string;
 	name: string;
 	extensions: readonly string[];
+	/** #5957: admission of a document depends on the concrete initialized launch. */
+	servesDocument?(
+		filePath: string,
+		launch: Pick<LSPSpawnResult, "launchVariant" | "initialization">,
+	): boolean;
 	/**
 	 * Idle-eviction policy for this server's clients. #5700: every client is
 	 * released after the shared idle window and rebuilds on the next request,

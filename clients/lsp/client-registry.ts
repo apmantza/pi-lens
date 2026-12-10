@@ -141,6 +141,33 @@ export function mergeInitializationOptions(
 	return deepMergeObjects(base, override);
 }
 
+/**
+ * #5957: the classic launch merges over the user's options, so its `plugins`
+ * array would replace the user's. The launch's admitted plugins append to the
+ * user's list instead, and a user entry the launch names again yields to the
+ * launch's admitted one; every other key keeps "the launch wins".
+ */
+function mergeClassicInitialization(
+	user: Record<string, unknown> | undefined,
+	launched: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+	const merged = mergeInitializationOptions(user, launched);
+	const userPlugins = user?.plugins;
+	const launchedPlugins = launched?.plugins;
+	if (merged && Array.isArray(userPlugins) && Array.isArray(launchedPlugins)) {
+		const named = new Set(
+			launchedPlugins.map((plugin) => (plugin as { name?: unknown }).name),
+		);
+		merged.plugins = [
+			...userPlugins.filter(
+				(plugin) => !named.has((plugin as { name?: unknown })?.name),
+			),
+			...launchedPlugins,
+		];
+	}
+	return merged;
+}
+
 export const BROKEN_BASE_COOLDOWN_MS = 15_000;
 const BROKEN_MAX_COOLDOWN_MS = 5 * 60_000; // cap at 5 minutes
 const BROKEN_PERMANENT_AFTER = 5; // disable for session after N consecutive failures
@@ -950,6 +977,52 @@ export class ClientRegistry {
 		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
 		rootMemo?: Map<string, Promise<string | undefined>>,
 	): Promise<SpawnedServer | undefined> {
+		const acquired = await this.acquireClientForServer(
+			filePath,
+			server,
+			resolvedRoots,
+			onSpawnInFlight,
+			onOutcome,
+			rootMemo,
+		);
+		return acquired && this.servesDocument(server, filePath, acquired.client)
+			? acquired
+			: undefined;
+	}
+
+	/** #5957: warm readers and acquisitions ask the same initialized-launch predicate. */
+	servesDocument(
+		server: LSPServerInfo,
+		filePath: string,
+		client: LSPClientInfo,
+	): boolean {
+		const served =
+			server.servesDocument?.(
+				filePath,
+				this.documentLaunches.get(client) ?? {},
+			) ?? true;
+		if (!served)
+			recordDegradationOnce({
+				kind: "lsp-registry-decision",
+				subject: `document-declined:${server.id}:${normalizeMapKey(client.root)}`,
+				reason: `document declined: ${server.id} launch ${client.getLaunchVariant() ?? "unknown"} does not serve this document without its plugin`,
+			});
+		return served;
+	}
+
+	private readonly documentLaunches = new WeakMap<
+		LSPClientInfo,
+		Pick<LSPSpawnResult, "launchVariant" | "initialization">
+	>();
+
+	private async acquireClientForServer(
+		filePath: string,
+		server: LSPServerInfo,
+		resolvedRoots?: Map<string, string>,
+		onSpawnInFlight?: (serverId: string) => void,
+		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
+		rootMemo?: Map<string, Promise<string | undefined>>,
+	): Promise<SpawnedServer | undefined> {
 		const handoff = this.generationHandoff;
 		if (handoff) {
 			await handoff;
@@ -1552,13 +1625,13 @@ export class ClientRegistry {
 				return undefined;
 			}
 
-			const connect = (launched: LSPSpawnResult) => {
+			const connect = async (launched: LSPSpawnResult) => {
 				const override = getServerInitOverride(server.id, filePath);
 				// #4299: the compiler owner's admitted path must survive config
 				// merging; otherwise the wrapper can fork a different compiler.
 				const mergedInit =
 					launched.launchVariant === "classic"
-						? mergeInitializationOptions(
+						? mergeClassicInitialization(
 								override?.initializationOptions,
 								launched.initialization,
 							)
@@ -1571,7 +1644,7 @@ export class ClientRegistry {
 				// the replacement can publish a snapshot.
 				this.hooks.rearmFirstContact(server.id);
 
-				return createLSPClient({
+				const client = await createLSPClient({
 					serverId: server.id,
 					process: launched.process,
 					root,
@@ -1593,6 +1666,13 @@ export class ClientRegistry {
 					// #5700: the registry's resident budget, read per spawn.
 					openDocumentCap: getLspOpenDocumentCap(),
 				});
+				this.documentLaunches.set(client, {
+					...(launched.launchVariant
+						? { launchVariant: launched.launchVariant }
+						: {}),
+					...(mergedInit ? { initialization: mergedInit } : {}),
+				});
+				return client;
 			};
 
 			let client: Awaited<ReturnType<typeof createLSPClient>>;
