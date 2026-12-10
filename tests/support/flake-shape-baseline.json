@@ -98,7 +98,7 @@
     "clients/runtime-turn-test-worktree-root.test.ts": 1,
     "clients/safe-spawn-ambient-signal.test.ts": 12,
     "clients/safe-spawn-failure-taxonomy.test.ts": 4,
-    "clients/safe-spawn-group-ledger-5985.test.ts": 3,
+    "clients/safe-spawn-group-ledger-5985.test.ts": 4,
     "clients/safe-spawn-input.test.ts": 4,
     "clients/safe-spawn-kill-ownership.test.ts": 1,
     "clients/safe-spawn-resource-usage.test.ts": 8,

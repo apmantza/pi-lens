@@ -31,6 +31,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
 /**
@@ -239,6 +244,41 @@ describe.skipIf(process.platform !== "linux")(
 				});
 			}, 90_000);
 		}
+
+		// Recurrence: a runner whose group ended with its leader was held and
+		// counted as outliving it, so every command run filled the held store
+		// and the health record with groups that were already gone.
+		it("holds and counts only a group that outlives its leader", async () => {
+			const ws = workspace();
+			resetDegradationLedger();
+			const outlived = () =>
+				getDegradationSummary().filter(
+					(row) => row.kind === "held-group-outlived-leader",
+				);
+			const run = (script: string) =>
+				safeSpawnAsync("/bin/sh", ["-c", script, "sh", ws.run], {
+					timeout: 30_000,
+					resourceLabel: "owned-group-5985",
+					cooldown: false,
+				});
+
+			expect((await run("echo ok")).status).toBe(0);
+			const afterClean = outlived();
+
+			expect(
+				(
+					await run(
+						`(trap '' TERM; exec sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1/member.pid"`,
+					)
+				).status,
+			).toBe(0);
+			members.push(await readPid(ws, "member.pid"));
+
+			expect({ afterClean, afterLinger: outlived() }).toMatchObject({
+				afterClean: [],
+				afterLinger: [{ count: 1, latestReasons: [{ subject: "safe-spawn" }] }],
+			});
+		});
 
 		// Recurrence: a row kept for a group that outlived its leader is never
 		// released once the group ends, so a live host lists a dead server for
