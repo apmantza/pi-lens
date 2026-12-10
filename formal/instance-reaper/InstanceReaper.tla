@@ -50,10 +50,11 @@ CONSTANTS
     RecCmd,         \* the command token recordLspChild records ("ts" | "node")
     LateRecord,     \* a host may die before its fire-and-forget record lands
     FootprintPrune, \* the MCP health read prunes dead-pid entries
-    ScanFail,       \* the identity query may fail (empty map)
+    ScanFail,       \* the identity query may fail (empty map); with `group`
+                    \* the host's /proc group walk may fail too (#5985 r3)
     StalePrune,     \* heartbeat staleness removes the entry (pid alive)
     Guards,         \* existing guards, subset of {"parentDead","identity","ppid","tracked","lock"}
-    FixParts,       \* candidate fix, subset of {"birth","recheck","tag","retain","ledger","confirm","group"}
+    FixParts,       \* candidate fix, subset of {"birth","recheck","tag","retain","ledger","confirm","group","exitproof","walkclosed"}
     Stubborn,       \* #5699: LSP children ignore EOF and SIGTERM and name no
                     \* managed binary, so only SIGKILL or a registry kill ends them
     Descendant      \* #5733: an LSP child's leader may exit while a descendant
@@ -83,8 +84,18 @@ Group   == "group"   \in FixParts
 \* exit kill trusted the held number, which a foreign group may have taken
 \* once the held group went empty unseen (GroupVanish).
 ExitProof == "exitproof" \in FixParts
+\* #5985 r3: the host's /proc walk of a leaderless group (judgeLinuxGroup)
+\* may fail: the listing throws (EMFILE under descriptor exhaustion) or an
+\* entry cannot be read. Only `group` reads the walk, at the leader's exit
+\* (is the group still running?) and in the exit kill (is it still ours?).
+WalkFail == ScanFail /\ Group
+\* #5985 r3 fix: a walk that cannot answer is "unconfirmed": the group stays
+\* held with its record, and the exit kill does not signal it. Without it a
+\* failed walk reads as "no running member", the fail-open catch: the leader's
+\* exit drops the record of a group that still runs.
+WalkClosed == "walkclosed" \in FixParts
 
-Kinds == {"free", "host", "lsp", "other"}
+Kinds =={"free", "host", "lsp", "other"}
 Toks  == {"node", "ts"}
 NoInst == "-"
 Free == [k |-> "free", i |-> NoInst, b |-> 0, pp |-> 0, t |-> {}, old |-> FALSE]
@@ -263,16 +274,19 @@ LspExit(p) ==
 \* group lives on. The group is what pid p names now: its leader's identity
 \* is gone (t = {}), so neither a registry record nor the backstop can match
 \* it, and the reaper signals only a live leader pid. The record leaves on
-\* the leader's observed exit, as in the code.
+\* the leader's observed exit, as in the code. With `group` it stays while
+\* the group runs; a walk that fails open (WalkFail without `walkclosed`)
+\* may read the running group as empty and drop it anyway.
 LeaderExit(p) ==
     /\ Descendant
     /\ procs[p].k = "lsp" /\ procs[p].t # {}
     /\ LET i == procs[p].i IN
        /\ st[i] \in {"live", "quitting"}
        /\ procs' = [procs EXCEPT ![p].t = {}]
-       /\ IF Group THEN UNCHANGED <<reg, pend>>
-          ELSE /\ reg' = {IF Mine(e, i) THEN [e EXCEPT !.kids = {x \in e.kids : x.p # p}] ELSE e : e \in reg}
-               /\ pend' = [pend EXCEPT ![i] = {x \in @ : x.p # p}]
+       /\ \/ Group /\ UNCHANGED <<reg, pend>>
+          \/ /\ ~Group \/ (WalkFail /\ ~WalkClosed)
+             /\ reg' = {IF Mine(e, i) THEN [e EXCEPT !.kids = {x \in e.kids : x.p # p}] ELSE e : e \in reg}
+             /\ pend' = [pend EXCEPT ![i] = {x \in @ : x.p # p}]
     /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, rpc, rkill, rprune, bpc, bkill, wrong>>
 
 \* #5733 F1 fix: the ladder's end SIGKILLs a group that outlived its leader,
@@ -352,10 +366,13 @@ QuitBegin(i) ==
 \* #5985 F1: with the ledger and without `exitproof` the kill reaches
 \* whatever a held number names now; one that is not this host's child is a
 \* wrong kill. With it, only this host's children are signalled.
+\* #5985 r3: a walk that fails open reads every held group as empty, so the
+\* kill trusts the held number as it did without `exitproof`.
 QuitEnd(i) ==
     /\ st[i] = "quitting"
     /\ st' = [st EXCEPT ![i] = "dead"]
-    /\ wrong' = (wrong \/ (Ledger /\ ~ExitProof /\ ForeignHeld(i)))
+    /\ wrong' = (wrong \/ (Ledger /\ (~ExitProof \/ (WalkFail /\ ~WalkClosed))
+                               /\ ForeignHeld(i)))
     /\ procs' = [p \in Pids |->
                    IF p = hp[i] \/ (Ledger /\ procs[p].k = "lsp" /\ procs[p].i = i
                                        /\ (Confirm \/ procs[p].t # {}))
@@ -365,6 +382,23 @@ QuitEnd(i) ==
                         ELSE procs[p]]
     /\ reg' = IF Ledger THEN {e \in reg : ~Mine(e, i)} ELSE reg
     /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, rpc, rkill, rprune, bpc, bkill>>
+
+\* #5985 r3: the host exits while its /proc walk fails, and `walkclosed`
+\* reads that as "unconfirmed". A live leader is still proven by its own
+\* /proc entry and killed with its group; a leaderless group is not
+\* signalled, so the exit verdict is unclean and the entry stays for the
+\* next start's reaper (`endHeldChildren` false, `removeOwnEntryAtExit`).
+QuitEndUnconfirmed(i) ==
+    /\ WalkFail /\ WalkClosed /\ Ledger
+    /\ st[i] = "quitting"
+    /\ st' = [st EXCEPT ![i] = "dead"]
+    /\ procs' = [p \in Pids |->
+                   IF p = hp[i] \/ (procs[p].k = "lsp" /\ procs[p].i = i /\ procs[p].t # {})
+                   THEN Free
+                   ELSE IF procs[p].k = "lsp" /\ procs[p].i = i /\ Posix
+                        THEN [procs[p] EXCEPT !.pp = 0]
+                        ELSE procs[p]]
+    /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, reg, rpc, rkill, rprune, bpc, bkill, wrong>>
 
 \* ---- the environment ------------------------------------------------------
 OtherStart ==
@@ -481,7 +515,7 @@ BDone(b) ==
 
 Next ==
     \/ \E i \in Insts : Start(i) \/ Register(i) \/ Spawn(i) \/ Record(i) \/ Crash(i) \/ Exit(i)
-                        \/ QuitBegin(i) \/ QuitEnd(i)
+                        \/ QuitBegin(i) \/ QuitEnd(i) \/ QuitEndUnconfirmed(i)
     \/ \E p \in Pids \ {0} : LspExit(p) \/ OtherExit(p) \/ Age(p)
                              \/ LeaderExit(p) \/ GroupEnd(p) \/ GroupVanish(p)
     \/ OtherStart \/ GoStale \/ Footprint
