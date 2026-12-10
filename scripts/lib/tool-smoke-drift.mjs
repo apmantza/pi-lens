@@ -157,6 +157,12 @@ const LOG_TAIL_MAX_CHARS = 4_000;
 function parseVitestLayerSummary(text) {
 	if (!text) return null;
 	const s = parseVitestSummary(text);
+	const testsFailed = s.testsFailed ?? 0;
+	const filesFailed = s.filesFailed ?? 0;
+	const suitesFailed = s.suitesFailed ?? 0;
+	const unhandledErrors = s.unhandledErrors ?? 0;
+	const setupFailed =
+		(testsFailed === 0 ? filesFailed : 0) + suitesFailed + unhandledErrors;
 	if (
 		s.testsPassed !== null ||
 		s.testsFailed !== null ||
@@ -164,16 +170,16 @@ function parseVitestLayerSummary(text) {
 	) {
 		return {
 			passed: s.testsPassed ?? 0,
-			failed: s.testsFailed ?? 0,
-			setupFailed: 0,
+			failed: testsFailed,
+			setupFailed,
 			skipped: s.testsSkipped ?? 0,
 		};
 	}
-	if (s.filesFailed !== null && s.filesFailed > 0) {
+	if (setupFailed > 0) {
 		return {
 			passed: 0,
-			failed: s.filesFailed,
-			setupFailed: 0,
+			failed: 0,
+			setupFailed,
 			skipped: 0,
 		};
 	}
@@ -318,12 +324,12 @@ export function decideToolSmokeAction(report, jobStatus) {
 }
 
 /**
- * True only when every layer's PARSED summary (where one was captured)
- * shows zero failed AND zero setup-failed. A layer with no summary at all
- * (never ran / crashed before `report()`) is not itself evidence of
- * dirtiness here — `decideAction`'s outcome-based check already covers a
- * step that didn't run cleanly; this function exists solely to catch the
- * PIPEFAIL-loss scenario where the outcome lies (see F4 above).
+ * True only when no layer has a `"failure"` outcome and every layer's PARSED
+ * summary (where one was captured) shows zero failed AND zero setup-failed
+ * (and is not an all-skipped run). A `"success"` layer with no summary at all
+ * is not itself evidence of dirtiness here — `decideAction`'s outcome-based
+ * check already covers a step that didn't run cleanly — while a `"failure"`
+ * layer with an unparseable summary fails closed.
  *
  * @param {ToolSmokeLayer[]} layers
  * @returns {boolean}
@@ -331,10 +337,11 @@ export function decideToolSmokeAction(report, jobStatus) {
 export function layersGenuinelyClean(layers) {
 	return layers.every(
 		(l) =>
-			!l.summary ||
-			(l.summary.failed === 0 &&
-				l.summary.setupFailed === 0 &&
-				!(l.summary.passed === 0 && l.summary.skipped > 0)),
+			l.outcome !== "failure" &&
+			(!l.summary ||
+				(l.summary.failed === 0 &&
+					l.summary.setupFailed === 0 &&
+					!(l.summary.passed === 0 && l.summary.skipped > 0))),
 	);
 }
 

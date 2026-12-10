@@ -287,6 +287,129 @@ describe("buildLayer (#2723)", () => {
 		});
 		expect(layersGenuinelyClean([maskedLayer])).toBe(false);
 	});
+
+	it("counts failed files, failed suites, and unhandled errors into setupFailed when Tests prints 0 failed (#5965)", () => {
+		const hookFailLog = [
+			" Test Files  1 failed | 5 passed (6)",
+			"      Tests  65 passed | 1 skipped (66)",
+			"     Errors  1 error",
+		].join("\n");
+		const failedLayer = buildLayer("Live LSP suites", "failure", hookFailLog, {
+			format: "vitest",
+		});
+		expect(failedLayer.summary).toEqual({
+			passed: 65,
+			failed: 0,
+			setupFailed: 2,
+			skipped: 1,
+		});
+		expect(layersGenuinelyClean([failedLayer])).toBe(false);
+		expect(buildToolSmokeDriftBody({ layers: [failedLayer] })).toContain(
+			"| Live LSP suites | failure | 65 passed · 0 failed · 2 setup-failed · 1 skipped |",
+		);
+		const maskedLayer = buildLayer("Live LSP suites", "success", hookFailLog, {
+			format: "vitest",
+		});
+		expect(layersGenuinelyClean([maskedLayer])).toBe(false);
+		expect(decideToolSmokeAction({ layers: [maskedLayer] }, "success")).toEqual(
+			{ action: "no-action", outsideTrackedLayers: false },
+		);
+	});
+
+	it("counts failed test files with passing tests (mixed run) as setupFailed (#5965)", () => {
+		const mixedLog = [
+			" Test Files  1 failed | 5 passed (6)",
+			"      Tests  65 passed | 1 skipped (66)",
+		].join("\n");
+		const layer = buildLayer("Live LSP suites", "success", mixedLog, {
+			format: "vitest",
+		});
+		expect(layer.summary).toEqual({
+			passed: 65,
+			failed: 0,
+			setupFailed: 1,
+			skipped: 1,
+		});
+		expect(layersGenuinelyClean([layer])).toBe(false);
+	});
+
+	it("counts failed suites and unhandled errors individually into setupFailed (#5965)", () => {
+		const suiteFailLog = [
+			"⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯",
+			" Test Files  6 passed (6)",
+			"      Tests  65 passed (65)",
+		].join("\n");
+		const suiteLayer = buildLayer("Live LSP suites", "success", suiteFailLog, {
+			format: "vitest",
+		});
+		expect(suiteLayer.summary).toEqual({
+			passed: 65,
+			failed: 0,
+			setupFailed: 1,
+			skipped: 0,
+		});
+		expect(layersGenuinelyClean([suiteLayer])).toBe(false);
+
+		const errorOnlyLog = [
+			" Test Files  6 passed (6)",
+			"      Tests  66 passed | 1 skipped (67)",
+			"     Errors  1 error",
+		].join("\n");
+		const errorLayer = buildLayer("Live LSP suites", "success", errorOnlyLog, {
+			format: "vitest",
+		});
+		expect(errorLayer.summary).toEqual({
+			passed: 66,
+			failed: 0,
+			setupFailed: 1,
+			skipped: 1,
+		});
+		expect(layersGenuinelyClean([errorLayer])).toBe(false);
+	});
+
+	it("counts file, suite, and unhandled errors into setupFailed when no Tests line prints (#5965)", () => {
+		const fileCrash = buildLayer(
+			"Live LSP suites",
+			"success",
+			" Test Files  1 failed (1)\n",
+			{ format: "vitest" },
+		);
+		expect(fileCrash.summary).toEqual({
+			passed: 0,
+			failed: 0,
+			setupFailed: 1,
+			skipped: 0,
+		});
+		expect(layersGenuinelyClean([fileCrash])).toBe(false);
+
+		const suiteCrash = buildLayer(
+			"Live LSP suites",
+			"success",
+			"⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯\n",
+			{ format: "vitest" },
+		);
+		expect(suiteCrash.summary).toEqual({
+			passed: 0,
+			failed: 0,
+			setupFailed: 1,
+			skipped: 0,
+		});
+		expect(layersGenuinelyClean([suiteCrash])).toBe(false);
+
+		const unhandledCrash = buildLayer(
+			"Live LSP suites",
+			"success",
+			"     Errors  2 errors\n",
+			{ format: "vitest" },
+		);
+		expect(unhandledCrash.summary).toEqual({
+			passed: 0,
+			failed: 0,
+			setupFailed: 2,
+			skipped: 0,
+		});
+		expect(layersGenuinelyClean([unhandledCrash])).toBe(false);
+	});
 });
 
 describe("parseConsecutiveRedCount / nextConsecutiveRedCount (#2723 acceptance #1)", () => {
@@ -562,6 +685,17 @@ describe("layersGenuinelyClean (#2723 review F4)", () => {
 	it("treats a layer with NO captured summary as not itself disqualifying (outcome already covers that case)", () => {
 		const layers = [buildLayer("Format layer", "success", null)];
 		expect(layersGenuinelyClean(layers)).toBe(true);
+	});
+
+	it("treats an unparseable summary on a failed outcome as not clean (#5965)", () => {
+		const failedVitest = buildLayer(
+			"Live LSP suites",
+			"failure",
+			"unparseable crash output\n",
+			{ format: "vitest" },
+		);
+		expect(failedVitest.summary).toBeNull();
+		expect(layersGenuinelyClean([failedVitest])).toBe(false);
 	});
 
 	// Mutation-proof, dangerous direction: a check that only looks at
