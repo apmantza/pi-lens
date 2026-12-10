@@ -290,15 +290,21 @@ describe.skipIf(process.platform === "win32")(
 );
 
 // Recurrence (review r1 F1): the PostToolUse hook's warm `analyze` route
-// spawns the same resident server, and only `tools/call` and the turn-end route
-// armed the window. A host that edits through the hook and never sends a tool
-// call or a turn end kept the server for the life of the process.
+// spawns the same resident server but never armed the window. A tool call
+// opened it, the hook's analyze requests kept using the server, and the server
+// was shut down and respawned under an analyze in flight, 61 s after the last
+// tool call. The server starts 12 s late, so the request holds ~13 s and
+// straddles the end of the window.
 describe.skipIf(process.platform === "win32" || ambientSocketNameIsShared())(
-	"resident indexer release through the warm analyze route (#5700)",
+	"resident indexer through the warm analyze route (#5700)",
 	() => {
-		it("releases a server the hook's analyze request spawned, with no tool call or turn end", async () => {
-			const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-");
+		it("does not reset the service under a hook analyze that spans the idle window", async () => {
+			const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-", [
+				"await new Promise((resolve) => setTimeout(resolve, 12000));",
+			]);
 			const { env, file, wire } = workspace;
+			const notes = path.join(env.tmpDir, "notes.txt");
+			fs.writeFileSync(notes, "no language server reads this\n");
 			const child = residentChild(workspace, {
 				// The staleness gate answers an error when the build trails its source,
 				// which would mask the route.
@@ -306,17 +312,19 @@ describe.skipIf(process.platform === "win32" || ambientSocketNameIsShared())(
 			});
 			try {
 				await child.waitForStderr("warm side-channel listening at", 20_000);
+				await child.request(5721, "tools/call", diagnoseParams(notes, 3000));
+				await new Promise((resolve) =>
+					setTimeout(resolve, IDLE_WINDOW_MS - 11_000),
+				);
 				const reply = await askWarmAnalyze(
 					ipcPathForCwd(env.tmpDir),
 					file,
 					env.tmpDir,
 				);
-				expect(reply).toContain('"result"');
-				expect(wire().filter((m) => m === "initialize")).toHaveLength(1);
+				// Pre-fix: the reset landed 11 s into the request, the server received
+				// `shutdown` and the request found no diagnostic.
 				expect(wire()).not.toContain("shutdown");
-
-				// Pre-fix: no shutdown, ever.
-				await untilShutdown(wire, IDLE_WINDOW_MS + 20_000);
+				expect(reply).toContain('"hasBlockers":true');
 			} finally {
 				child.dispose();
 				env.cleanup();
