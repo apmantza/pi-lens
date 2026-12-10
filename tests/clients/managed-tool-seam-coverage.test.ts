@@ -17,7 +17,10 @@ const ENSURE_WRAPPERS = new Set([
 	"dispatch/runners/utils/runner-helpers.ts",
 	"formatters.ts",
 	"installer/index.ts",
-	"lsp/server.ts",
+	// #277: the LSP registry's launch resolution and its definitions' autoInstall.
+	"lsp/server-launch.ts",
+	"lsp/servers/auxiliary.ts",
+	"lsp/servers/simple.ts",
 	"mcp/session.ts",
 	"runtime-session.ts",
 	"security-scan-client.ts",

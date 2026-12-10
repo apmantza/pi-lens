@@ -597,7 +597,7 @@ jobs:
         run: node scripts/server-capabilities.mjs --install
 
       # #3645: per-server idle-eviction cost and safety, so each server's
-      # `idleEviction` declaration in clients/lsp/server.ts is made from
+      # `idleEviction` declaration in clients/lsp/servers/*.ts is made from
       # evidence. Spawns every registry server on its smoke fixture, lets the
       # real idle timer release it, respawns it, and regenerates
       # docs/lsp-idle-eviction.md (stable columns only, so the refresh PR below
@@ -655,7 +655,7 @@ jobs:
       # (tests/support/check-build-freshness.ts). This job installs with
       # `npm install` and builds `build:dist`, which emit only `dist/`, so the
       # tree reaches the census with no in-place twins at all; and the
-      # idle-eviction promotion step above edits clients/lsp/server.ts, so an
+      # idle-eviction promotion step above edits clients/lsp/servers/*.ts, so an
       # earlier build would be stale for the census anyway. Build in place
       # here, after every source-mutating step and immediately before the
       # census, so the census tests read the fresh twins (including a night's
@@ -699,7 +699,7 @@ jobs:
             cp --parents docs/lsp-capability-matrix.md docs/servercapabilities.md docs/lsp-idle-eviction.md "$stage/files/"
           fi
           if [ "$PROMOTED" = true ]; then
-            cp --parents clients/lsp/server.ts tests/config/lsp-idle-eviction-reasons.json tests/config/lsp-idle-eviction-registry.test.ts .changelog/3989-lsp-idle-eviction-promote.md "$stage/files/"
+            cp --parents clients/lsp/servers/*.ts tests/config/lsp-idle-eviction-reasons.json tests/config/lsp-idle-eviction-registry.test.ts .changelog/3989-lsp-idle-eviction-promote.md "$stage/files/"
             cp "$RUNNER_TEMP/lsp-idle-eviction-promote.md" "$stage/idle-eviction-promote.md"
           fi
       # `include-hidden-files`: the promotion fragment lands under `.changelog/`,
@@ -1204,7 +1204,7 @@ jobs:
           base: master
           draft: true
           add-paths: |
-            clients/lsp/server.ts
+            clients/lsp/servers/*.ts
             tests/config/lsp-idle-eviction-reasons.json
             tests/config/lsp-idle-eviction-registry.test.ts
             .changelog/3989-lsp-idle-eviction-promote.md

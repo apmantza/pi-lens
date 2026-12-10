@@ -8,7 +8,8 @@
  * existing docs-refresh PR carries the state forward and the existing seed step
  * restores it each night), and, for every server that now satisfies the rule in
  * scripts/lib/lsp-idle-eviction-promote.mjs, flips its `idleEviction:
- * "unmeasured"` line to `"transparent"` in clients/lsp/server.ts and adds its
+ * "unmeasured"` line to `"transparent"` in its definition module under
+ * clients/lsp/servers/ (#277) and adds its
  * reason row to tests/config/lsp-idle-eviction-reasons.json, in the working
  * tree. The workflow's second create-pull-request step commits those edits and
  * the generated user-facing changelog fragment to `bot/lsp-idle-evict-promote`
@@ -16,7 +17,7 @@
  * It also emits one user-facing changelog fragment naming the promoted servers.
  *
  *   node scripts/promote-lsp-idle-eviction.mjs --summary <path> [--body <path>]
- *       [--matrix <path>] [--server-src <path>] [--reasons <path>] [--today <YYYY-MM-DD>]
+ *       [--matrix <path>] [--server-src <file-or-dir>] [--reasons <path>] [--today <YYYY-MM-DD>]
  *
  * Fail closed and best-effort: a missing or unparsable summary clears partial
  * night memory while keeping settled pairs (a night that measured nothing is
@@ -54,7 +55,45 @@ function readRejected(file) {
 }
 
 /**
+ * #277: the definitions are one module per language family, so the source the
+ * plan edits is a corpus of files. A directory names every `.ts` module in it;
+ * a file names itself.
+ */
+function serverSourceFiles(target) {
+	if (!fs.statSync(target).isDirectory()) return [target];
+	return fs
+		.readdirSync(target)
+		.filter((name) => name.endsWith(".ts") && !name.endsWith(".d.ts"))
+		.sort()
+		.map((name) => path.join(target, name));
+}
+
+/**
+ * The plan edits one text, located by its unique `id:` line. The files are
+ * joined with a NUL-delimited separator line, which no definition line can
+ * match (tracked sources hold no raw control bytes), and split back after.
+ */
+const CORPUS_SEPARATOR = /\n\0\d+\0\n/;
+
+function joinServerCorpus(texts) {
+	return texts
+		.map((text, i) => (i === 0 ? text : `\n\0${i}\0\n${text}`))
+		.join("");
+}
+
+function splitServerCorpus(corpus, count) {
+	const parts = corpus.split(CORPUS_SEPARATOR);
+	if (parts.length !== count)
+		throw new Error(
+			`server corpus split into ${parts.length} parts, expected ${count}`,
+		);
+	return parts;
+}
+
+/**
  * One nightly run. Returns the promoted server ids; never throws.
+ *
+ * `serverPath` is one definition file or a directory of them (#277).
  *
  * @param {{ summaryPath?: string, bodyPath?: string, changelogPath?: string, matrixPath: string, serverPath: string, reasonsPath: string, registryPath: string, rejectedPath?: string, today: string, runUrl?: string | null, log?: (line: string) => void }} opts
  * @returns {string[]}
@@ -86,11 +125,15 @@ export function promoteFromSummary(opts) {
 			);
 			return [];
 		}
+		const serverFiles = serverSourceFiles(opts.serverPath);
+		const serverTexts = serverFiles.map((file) =>
+			fs.readFileSync(file, "utf8"),
+		);
 		const plan = planPromotions({
 			rows,
 			prior,
 			today: opts.today,
-			serverSource: fs.readFileSync(opts.serverPath, "utf8"),
+			serverSource: joinServerCorpus(serverTexts),
 			reasonsText: fs.readFileSync(opts.reasonsPath, "utf8"),
 			registrySource: fs.readFileSync(opts.registryPath, "utf8"),
 			rejected: readRejected(opts.rejectedPath),
@@ -107,7 +150,9 @@ export function promoteFromSummary(opts) {
 				`idle-eviction promotion: promote ${p.serverId} (rss ${p.minRssMb} MB, cold start ${p.worstColdMs} ms)`,
 			);
 		if (plan.promoted.length === 0) return [];
-		fs.writeFileSync(opts.serverPath, plan.serverSource);
+		const edited = splitServerCorpus(plan.serverSource, serverFiles.length);
+		for (const [i, file] of serverFiles.entries())
+			if (edited[i] !== serverTexts[i]) fs.writeFileSync(file, edited[i]);
 		fs.writeFileSync(opts.reasonsPath, plan.reasonsText);
 		fs.writeFileSync(opts.registryPath, plan.registrySource);
 		if (opts.bodyPath && plan.body) fs.writeFileSync(opts.bodyPath, plan.body);
@@ -153,7 +198,7 @@ if (isMainModule(import.meta.url)) {
 		),
 		serverPath: flag(
 			"--server-src",
-			path.join(repoRoot, "clients", "lsp", "server.ts"),
+			path.join(repoRoot, "clients", "lsp", "servers"),
 		),
 		reasonsPath: flag(
 			"--reasons",

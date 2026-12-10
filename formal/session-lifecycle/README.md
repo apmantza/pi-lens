@@ -133,7 +133,7 @@ the host allows.
 - `secRead`: the same in a subagent.
 - `heartbeat`: the registry heartbeat's repair.
 - `lsp`: LSP work that can spawn a server (#3576), fenced by
-  `captureLspServiceGeneration` (`clients/lsp/server.ts`).
+  `captureLspServiceGeneration` (`clients/lsp/server-launch.ts`).
 - `widget`: a pipeline verdict write to the widget in the current turn.
 - `advisory`: the `agent_end` drain's lost-edit notice, tagged with the
   drain's captured scope (#3757).

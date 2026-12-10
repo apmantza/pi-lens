@@ -977,14 +977,15 @@ describe("SCAN_LANGUAGE_PRIORITY (#2434 fold)", () => {
 		expect(missing).toEqual([]);
 	});
 
-	// #2434 scope item 3: clients/lsp/server.ts's AST_GREP_KINDS carried a dead
+	// #2434 scope item 3: AST_GREP_KINDS (clients/lsp/server.ts then,
+	// clients/lsp/servers/auxiliary.ts since #277) carried a dead
 	// "solidity" entry — not a FileKind, so KIND_EXTENSIONS never had a row for
 	// it and it contributed zero extensions before or after removal (the
 	// deletion is a no-op on AstGrepServer.extensions, which is why a runtime
 	// assertion on that list can't guard the regression). Source-grep instead.
-	it("clients/lsp/server.ts's AST_GREP_KINDS names no phantom 'solidity' entry", () => {
+	it("clients/lsp/servers/auxiliary.ts's AST_GREP_KINDS names no phantom 'solidity' entry", () => {
 		const source = readFileSync(
-			new URL("../../clients/lsp/server.ts", import.meta.url),
+			new URL("../../clients/lsp/servers/auxiliary.ts", import.meta.url),
 			"utf8",
 		);
 		const match = source.match(

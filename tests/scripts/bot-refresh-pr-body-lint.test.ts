@@ -33,7 +33,7 @@ const REFRESH_DIFF = [
 	.map(fileDiff)
 	.join("");
 const PROMOTE_DIFF = [
-	"clients/lsp/server.ts",
+	"clients/lsp/servers/simple.ts",
 	"tests/config/lsp-idle-eviction-reasons.json",
 	"tests/config/lsp-idle-eviction-registry.test.ts",
 	".changelog/3989-lsp-idle-eviction-promote.md",

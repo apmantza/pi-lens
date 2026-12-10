@@ -296,16 +296,16 @@ const PINS: Readonly<Record<string, Pin>> = {
 		identities: "3d0caf4f32bd7a68",
 		reason: LSP_RESYNC_TARGETS,
 	}, // :3707
-	"clients/lsp/server.ts#raw-realpath": {
+	"clients/lsp/server-roots.ts#path-resolve-keyed": {
 		sites: 4,
-		identities: "287d24f1b5122ae6",
-		reason: LSP_BINARY_PROVENANCE,
-	}, // :11, :2211, :2229, :2237
-	"clients/lsp/server.ts#path-resolve-keyed": {
-		sites: 4,
-		identities: "324907f5e6d967e3",
+		identities: "795940e01ffaf9cb",
 		reason: LSP_SERVER_PROBE_MEMO,
-	}, // :319, :339, :374, :377
+	}, // :343, :363, :398, :401
+	"clients/lsp/servers/typescript.ts#raw-realpath": {
+		sites: 4,
+		identities: "2b232db3fe30c774",
+		reason: LSP_BINARY_PROVENANCE,
+	}, // :55, :222, :240, :248
 	"clients/lsp/session-roots.ts#path-resolve-keyed": {
 		sites: 1,
 		identities: "cce90c92bc5fca5e",

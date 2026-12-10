@@ -378,19 +378,19 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"the analysis root reaches runAnalyze as `key` (path.resolve(targetDir)); the name carries no `cwd`, so the wrapper rule reads it as unsupplied. Same #2894 verdict as dead-code-client: the input is a directory, and `resolveToolCwd` dirnames its `file` argument",
 	],
 	[
-		"clients/lsp/server.ts#tryGoInstallGopls:a28791c7",
+		"clients/lsp/server-launch.ts#tryGoInstallGopls:a28791c7",
 		"`go install golang.org/x/tools/gopls@latest` — installs into the Go tool directory",
 	],
 	[
-		"clients/lsp/server.ts#tryDotnetToolInstall:408e7057",
+		"clients/lsp/server-launch.ts#tryDotnetToolInstall:408e7057",
 		"`dotnet tool install --tool-path <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
-		"clients/lsp/server.ts#tryDotnetToolInstall:f9b474e8",
+		"clients/lsp/server-launch.ts#tryDotnetToolInstall:f9b474e8",
 		"`dotnet tool update --tool-path <pi-lens bin>` — the update half of the same install",
 	],
 	[
-		"clients/lsp/server.ts#tryGemInstall:b2e61c88",
+		"clients/lsp/server-launch.ts#tryGemInstall:b2e61c88",
 		"`gem install <gem> --bindir <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[

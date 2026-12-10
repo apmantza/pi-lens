@@ -1021,7 +1021,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:classicTsRepairGuard",
-		module: "lsp/server.ts",
+		module: "lsp/servers/typescript.ts",
 		state: "the classic-tsserver repair guard",
 		policy: "session_start",
 		ownerKey:
@@ -1032,7 +1032,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:directCommandUnavailable",
-		module: "lsp/server.ts",
+		module: "lsp/server-launch.ts",
 		state: "directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil",
 		policy: "session_start",
 		ownerKey:
@@ -1043,7 +1043,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:launchAvailabilityGeneration",
-		module: "lsp/server.ts",
+		module: "lsp/server-launch.ts",
 		state: "lspLaunchAvailabilityGeneration",
 		policy: "session_start",
 		ownerKey:
@@ -1054,7 +1054,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:posixCaseSensitivityProbe",
-		module: "lsp/server.ts",
+		module: "lsp/server-roots.ts",
 		state: "posixCaseInsensitiveByPath",
 		policy: "session_start",
 		ownerKey:
@@ -2686,10 +2686,11 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `resetPendingAuxiliaryCoverage`.
 	"lsp/pending-aux-coverage.ts": 2,
 	"lsp/ruby-drive-dirs.ts": 1,
-	// #4547: 6 -> 8. `PYTHON_BOUNDARY_MARKERS` and `PYTHON_EXTENSIONS` are
-	// import-time constant sets that nothing writes after load
-	// (SWEEP_HEURISTIC_LIMITS item 5); a session boundary cannot change them.
-	"lsp/server.ts": 4,
+	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
+	// 2 to server-launch.ts and 2 to server-roots.ts.
+	"lsp/server-launch.ts": 2,
+	"lsp/server-roots.ts": 2,
+	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
 	"lsp/session-roots.ts": 1,
 	"lsp/spawn-history.ts": 1,

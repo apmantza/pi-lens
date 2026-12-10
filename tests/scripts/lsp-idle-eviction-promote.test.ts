@@ -47,6 +47,7 @@ import {
 } from "../../scripts/lib/md-matrix.mjs";
 import { promoteFromSummary } from "../../scripts/promote-lsp-idle-eviction.mjs";
 import { checkChangelogFragments } from "../../scripts/check-changelog-fragments.mjs";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -319,6 +320,29 @@ describe("RSS floor, cold-start cap and hold list (#3989)", () => {
 	});
 });
 
+/**
+ * The shipped definitions as one text (#277: one module per language family
+ * under clients/lsp/servers/). `promoteDeclaration` is line-based, so a plain
+ * newline join is enough to locate and edit a real row.
+ */
+function realServerCorpus(): string {
+	const dir = path.join(repoRoot, "clients/lsp/servers");
+	const files = fs
+		.readdirSync(dir)
+		.filter((name) => name.endsWith(".ts"))
+		.sort();
+	// Seven modules at #277; a walk that found none would hand the witnesses
+	// an empty corpus.
+	assertNonEmptyScan(
+		"lsp-idle-eviction-promote: definition modules",
+		files.length,
+		7,
+	);
+	return files
+		.map((name) => fs.readFileSync(path.join(dir, name), "utf8"))
+		.join("\n");
+}
+
 const FIXTURE_SERVER_TS = `export const RustServer: LSPServerInfo = {
 \tid: "json",
 \tidleEviction: "unmeasured",
@@ -414,10 +438,7 @@ describe("the structured declaration edit (#3989)", () => {
 	// not only the fixture, so a reshaped definition cannot silently turn every
 	// promotion into a skip.
 	it("locates a real direct definition, and refuses a real factory-built one", () => {
-		const real = fs.readFileSync(
-			path.join(repoRoot, "clients/lsp/server.ts"),
-			"utf8",
-		);
+		const real = realServerCorpus();
 		// An id the nightly does not promote (UNPROVEN class, declared with its
 		// own line), so the witness cannot go stale when the promotion PR flips
 		// NEXT_PHASE servers (#3994 r3: a hard-coded json here went red after a
@@ -731,6 +752,45 @@ describe("the nightly driver, end to end on files (#3989)", () => {
 		expect(changelog.valid).toBe(true);
 		expect(fs.readFileSync(ws.changelogPath, "utf8")).toContain(
 			"**Measured language servers now shut down when they are idle.**",
+		);
+	});
+
+	// Recurrence (#277): the definitions left clients/lsp/server.ts for one
+	// module per language family, so a driver that reads one file finds no
+	// `id:` line and every promotion becomes a skip. A directory is the corpus:
+	// the edit lands in the module that declares the id, and no other file is
+	// rewritten.
+	it("promotes a server declared in any module of a definitions directory", () => {
+		const ws = workspace();
+		const defs = path.join(ws.dir, "servers");
+		fs.mkdirSync(defs);
+		const first = `export const MarksmanServer: LSPServerInfo = {\n\tid: "marksman",\n\tidleEviction: "transparent",\n};\n`;
+		fs.writeFileSync(path.join(defs, "a.ts"), first);
+		fs.writeFileSync(path.join(defs, "b.ts"), FIXTURE_SERVER_TS);
+		fs.writeFileSync(path.join(defs, "b.js"), "compiled twin, never read\n");
+		const run = (today: string) =>
+			promoteFromSummary({
+				summaryPath: ws.summary([row("json")]),
+				bodyPath: ws.bodyPath,
+				matrixPath: ws.matrixPath,
+				serverPath: defs,
+				reasonsPath: ws.reasonsPath,
+				registryPath: ws.registryPath,
+				changelogPath: ws.changelogPath,
+				today,
+				log: () => {},
+			});
+		expect(run(D1)).toEqual([]);
+		expect(run(D2)).toEqual(["json"]);
+		expect(fs.readFileSync(path.join(defs, "a.ts"), "utf8")).toBe(first);
+		expect(fs.readFileSync(path.join(defs, "b.ts"), "utf8")).toBe(
+			FIXTURE_SERVER_TS.replace(
+				'\tid: "json",\n\tidleEviction: "unmeasured",',
+				'\tid: "json",\n\tidleEviction: "transparent",',
+			),
+		);
+		expect(fs.readFileSync(path.join(defs, "b.js"), "utf8")).toBe(
+			"compiled twin, never read\n",
 		);
 	});
 
@@ -1085,7 +1145,7 @@ describe("the registry test's class pin (#3989 F1)", () => {
 	it("keeps the real registry consistent after an all-eligible plan", () => {
 		const read = (rel: string) =>
 			fs.readFileSync(path.join(repoRoot, rel), "utf8");
-		const realServer = read("clients/lsp/server.ts");
+		const realServer = realServerCorpus();
 		const nextPhase = realClass("NEXT_PHASE_ELIGIBLE_IDS");
 		const holds = realClass("HOLD_INDEXER_IDS");
 		const qualifying = [...nextPhase, ...holds];

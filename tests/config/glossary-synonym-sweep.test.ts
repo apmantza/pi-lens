@@ -323,7 +323,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/cache-observability.ts": 10,
 		"clients/lsp/diagnostic-binding.ts": 4,
 		"clients/lsp/index.ts": 13,
-		"clients/lsp/server.ts": 3,
+		"clients/lsp/servers/auxiliary.ts": 3,
 		"clients/mcp/session.ts": 4,
 		"clients/observed-mutation.ts": 7,
 		// 12 -> 11 (#2050): the prescan's `let baseline` local moved into
@@ -353,7 +353,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
-		"clients/lsp/server.ts": 3,
+		"clients/lsp/server-roots.ts": 3,
 		"clients/lsp/workspace-diagnostics-cache.ts": 13,
 		"clients/project-diagnostics/runner-adapters/runner-findings.ts": 8,
 		"clients/review-graph/builder.ts": 4,
@@ -484,7 +484,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/index.ts": 24,
 		"clients/lsp/launch.ts": 1,
 		// 13 -> 11 (#5980): two package.json reads answer through `readProjectJsonAsync`.
-		"clients/lsp/server.ts": 11,
+		"clients/lsp/server-launch.ts": 7,
+		"clients/lsp/server-roots.ts": 4,
 		"clients/mcp/ipc.ts": 8,
 		"clients/mcp/review.ts": 8,
 		"clients/mcp/session.ts": 1,
@@ -791,7 +792,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `Array.prototype.filter` call, not a delivery filter.
 		"clients/lsp/launch.ts": 2,
 		"clients/lsp/ruby-drive-dirs.ts": 1,
-		"clients/lsp/server.ts": 5,
+		"clients/lsp/server-launch.ts": 1,
+		"clients/lsp/server-roots.ts": 2,
+		"clients/lsp/server.ts": 1,
+		"clients/lsp/servers/typescript.ts": 1,
 		// 1 (#4403): `disabledPrimaryServerIds` is an `Array.prototype.filter`
 		// over registered servers, not a delivery filter.
 		// 1 -> 3 (#4403 round 4): `disabledPrimaries` selects the file's
@@ -1458,7 +1462,17 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// through `realpathOrResolve`, not `path.resolve`.
 		// 115 -> 116 (#5978): `pyprojectDeclaresChecker` joins `node:path` to name
 		// the directory's `pyproject.toml`.
-		"clients/lsp/server.ts": 116,
+		// #277: 116 -> 124. clients/lsp/server.ts split into nine modules;
+		// each of the eight new ones imports `node:path` as `path`, one use each.
+		"clients/lsp/server-launch.ts": 24,
+		"clients/lsp/server-roots.ts": 34,
+		"clients/lsp/server.ts": 2,
+		"clients/lsp/servers/dotnet.ts": 7,
+		"clients/lsp/servers/jvm.ts": 7,
+		"clients/lsp/servers/python.ts": 6,
+		"clients/lsp/servers/rust.ts": 4,
+		"clients/lsp/servers/simple.ts": 10,
+		"clients/lsp/servers/typescript.ts": 30,
 		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
 		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
@@ -2128,7 +2142,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 4,
 		"clients/lsp/launch.ts": 1,
-		"clients/lsp/server.ts": 4,
+		"clients/lsp/server-launch.ts": 4,
 		"clients/mcp/analyze.ts": 9,
 		// 1 -> 3 (fresh-analyze fork on the spawn seam): the worker's exit
 		// check and its error text read `SpawnResult.status`.
@@ -2250,7 +2264,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// line; none is a pi-lens generation identity.
 		// 27 -> 26 (#5980): the two manifest reads drop their `let version`
 		// declarations; `findTsserverPath`'s `{ version?: unknown }` type adds one.
-		"clients/lsp/server.ts": 26,
+		"clients/lsp/servers/typescript.ts": 26,
 		"clients/lsp/workspace-diagnostics-cache.ts": 6,
 		"clients/mcp/ipc.ts": 15,
 		"clients/metrics-history.ts": 3,

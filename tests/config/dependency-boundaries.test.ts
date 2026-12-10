@@ -249,6 +249,12 @@ describe("dependency boundary governance", () => {
 		// seven dropped entries carry a dynamic-import edge; two were already
 		// stale. This is what lets clients/lsp-lazy.ts keep the literal
 		// `import("./lsp/capabilities.js")` that esbuild has to see.
+		//
+		// #277: 5 -> 4, ZERO entries added. The ast-grep definition (split from
+		// clients/lsp/server.ts into clients/lsp/servers/auxiliary.ts) imports
+		// `resolveAstGrepNativeExe` from the wait-policy strategies leaf instead
+		// of the barrel, whose classification module reaches lsp/config.ts and
+		// so the registry again.
 		const baseline = parseJson5(
 			readFileSync(
 				resolve(repoRoot, ".dependency-cruiser-known-violations.json"),
@@ -256,6 +262,6 @@ describe("dependency boundary governance", () => {
 			),
 		) as unknown[];
 
-		expect(baseline).toHaveLength(5);
+		expect(baseline).toHaveLength(4);
 	}, 30_000);
 });

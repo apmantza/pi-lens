@@ -32,7 +32,7 @@ import {
 	getGlobalActionableWarningMaxFixes,
 	type PiLensFlagSource,
 } from "./lens-config.js";
-import { captureLspServiceGeneration } from "./lsp/server.js";
+import { captureLspServiceGeneration } from "./lsp/server-launch.js";
 import {
 	type LspResyncOutcome,
 	chainLateFormatResync,

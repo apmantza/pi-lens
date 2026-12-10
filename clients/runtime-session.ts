@@ -56,10 +56,8 @@ import { resetCascadeTierSessionState } from "./lsp/cascade-tier.js";
 import type { LSPShutdownOptions } from "./lsp/client.js";
 import { initLSPConfig, loadLSPConfig } from "./lsp/config.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "./lsp/workspace-diagnostics-session.js";
-import {
-	resetDirectLspCommandAvailability,
-	resetLSPCaseSensitivityState,
-} from "./lsp/server.js";
+import { resetDirectLspCommandAvailability } from "./lsp/server-launch.js";
+import { resetLSPCaseSensitivityState } from "./lsp/server-roots.js";
 import { loadLspService } from "./lsp-lazy.js";
 import type { OpengrepResult } from "./opengrep-client.js";
 import { resetManagedToolRefreshSession } from "./installer/managed-tool-refresh-session.js";

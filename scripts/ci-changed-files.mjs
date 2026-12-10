@@ -107,7 +107,11 @@ export const PR_SMOKE_PATHS = [
 	"clients/lsp/client-registry.ts",
 	"clients/lsp/jvm-runtime.ts",
 	"clients/lsp/launch.ts",
+	// #277: the registry, its launch and root resolution, and its definitions.
 	"clients/lsp/server.ts",
+	"clients/lsp/server-launch.ts",
+	"clients/lsp/server-roots.ts",
+	"clients/lsp/servers/**",
 	"clients/lsp/config.ts",
 	"clients/lsp/resolved-config.ts",
 	"clients/safe-spawn.ts",
@@ -216,6 +220,9 @@ export const TRUST_BOUNDARY_PATHS = [
 	"clients/lsp/client-registry.ts",
 	"clients/lsp/launch.ts",
 	"clients/lsp/server.ts",
+	"clients/lsp/server-launch.ts",
+	"clients/lsp/server-roots.ts",
+	"clients/lsp/servers/**",
 	// 2. Process execution chokepoint & installer/lookup trust.
 	"clients/safe-spawn.ts",
 	"clients/config-core/process-spec.ts",

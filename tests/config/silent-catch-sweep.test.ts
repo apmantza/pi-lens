@@ -830,8 +830,25 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "143b096dfc935397",
 		reason: PRE_RULE,
 	}, // :57, :79
-	"clients/lsp/server.ts": {
-		silent: 22,
+	// #277: clients/lsp/server.ts's 22 rows moved, unchanged, into the four
+	// modules split from it (7 + 4 + 1 + 10).
+	"clients/lsp/server-launch.ts": {
+		silent: 7,
+		identities: "3ec5c0cbab5ad0cc",
+		reason: PRE_RULE,
+	}, // :141, :172, :476, :657, :798, :930, :1102
+	"clients/lsp/server-roots.ts": {
+		silent: 4,
+		identities: "63101103e0002c3c",
+		reason: PRE_RULE,
+	}, // :168, :359, :751, :773
+	"clients/lsp/servers/jvm.ts": {
+		silent: 1,
+		identities: "7b52b635719a3045",
+		reason: PRE_RULE,
+	}, // :47
+	"clients/lsp/servers/typescript.ts": {
+		silent: 10,
 		// 27 -> 22 (#5980): the five package.json reads (`typescriptVersionForTsc`,
 		// `findTsserverPath`, `findTypeScriptNativeAlias`, `findNativeTypeScriptLsp`,
 		// `findEffectTsgoLsp`) answer through `readProjectJsonAsync`'s status.
@@ -841,9 +858,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		// unreadable `@effect/tsgo` manifest and skips a missing bin candidate, the
 		// same shape as `findNativeTypeScriptLsp`'s probe; either way the launch
 		// falls back to the native `tsc`, whose own session-start line names it.
-		identities: "99d47b01274518f8",
+		// (Counts before #277 are of clients/lsp/server.ts.)
+		identities: "791d87321e41d489",
 		reason: PRE_RULE,
-	}, // :265, :423, :964, :995, :1299, :1480, :1621, :1753, :1951, :2100, :2122, :2458, :2564, :2581, :2599, :2630, :2657, :2670, :2825, :2867, :3007, :4006
+	}, // :98, :205, :222, :240, :271, :298, :311, :466, :508, :648
 	"clients/lsp/service-singleton.ts": {
 		silent: 1,
 		identities: "f88b642322d541aa",

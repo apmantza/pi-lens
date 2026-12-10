@@ -2851,7 +2851,14 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// bounded: the walk's own marker probes and file reads carry no bound either
 	// (only its directory-mtime reads run under `rootMtimeBound`), and no hook
 	// signal reaches the walk.
-	"clients/lsp/server.ts": 152,
+	// #277: 152 -> 30 + 22. clients/lsp/server.ts split; the hook handlers
+	// (`runtime-session`, `runtime-agent-end`) now import the resets and the
+	// generation from their owners, so those two modules are the one-hop set.
+	// The other 100 awaits sit in `clients/lsp/servers/*`, the definitions'
+	// spawn and root paths, which no hook handler imports (they are reached
+	// through `clients/lsp/index.ts`), so they leave this one-hop pin.
+	"clients/lsp/server-launch.ts": 30,
+	"clients/lsp/server-roots.ts": 22,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,
 	// #4493: 10 -> 12, the `git rev-parse` in readGitHead and the `git diff`
@@ -3241,17 +3248,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"ambient signal on the touchFile with-auxiliary path. LSP_SPAWN_BUDGET_MS wall-clock " +
 			"bound is live per server.",
 	},
-	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~fdacc8ec": {
-		work: "pure-read",
-		signal:
-			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. One bound covers the whole solution climb (`csharpSolutionRoot`); a fired bound keeps the nearest `.csproj` root, so an unanswered probe never extends the root upward (#5937).",
-	},
-	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:7c579b88~baf5023d": {
-		work: "pure-read",
-		signal:
-			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound returns `undefined` from the nearest-root lookup (#5937).",
-	},
-	"call:clients/lsp/server.ts#NearestRoot:1969971c~30941cd1": {
+	"call:clients/lsp/server-roots.ts#NearestRoot:1969971c~30941cd1": {
 		work: "pure-read",
 		signal:
 			"`undefined`, and that is the whole decision: `RootFunction` is " +
@@ -3263,7 +3260,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"resolves `undefined`, which the caller treats as NOT fresh, so the worst " +
 			"case is the marker walk it was trying to skip (#3412 review round 1).",
 	},
-	"call:clients/lsp/server.ts#NearestRoot:7cc367bc~c3bf473d": {
+	"call:clients/lsp/server-roots.ts#NearestRoot:7cc367bc~c3bf473d": {
 		work: "pure-read",
 		signal:
 			"Same `undefined` signal and the same edit `tool_result` budget as the " +
@@ -3272,6 +3269,16 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"unreadable rather than dropping them, so the walk still answers and its " +
 			"answer is simply not memoized — never a partial signature that would hide " +
 			"a later change in the missing directory (#3412 review round 1).",
+	},
+	"call:clients/lsp/servers/dotnet.ts#CSharpWorkspaceRoot:1969971c~fdacc8ec": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. One bound covers the whole solution climb (`csharpSolutionRoot`); a fired bound keeps the nearest `.csproj` root, so an unanswered probe never extends the root upward (#5937).",
+	},
+	"call:clients/lsp/servers/dotnet.ts#CSharpWorkspaceRoot:7c579b88~baf5023d": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound returns `undefined` from the nearest-root lookup (#5937).",
 	},
 	"call:clients/mcp/session.ts#runSessionStart:8d9498e9~c78f4265": {
 		work: "outlives:handleSessionStart handler (UNPROVEN leak; MCP has no host abort signal and the handler owns background scans and deferred delivery)",

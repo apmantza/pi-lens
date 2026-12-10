@@ -836,7 +836,7 @@ const PM =
 const REVIEW =
 	"the repo's rebuild script through its package manager (not an install verb), and the fresh-analyze worker: the running node on pi-lens's own worker file, which installs nothing";
 const LSP =
-	"language-server launch and install code: its installs follow PI_LENS_DISABLE_LSP_INSTALL (canInstall in clients/lsp/server.ts, a separate switch), and its probes (java finder, --version) install nothing";
+	"language-server launch and install code: its installs follow PI_LENS_DISABLE_LSP_INSTALL (canInstall in clients/lsp/server-launch.ts, a separate switch), and its probes (java finder, --version) install nothing";
 const OPERAND =
 	"a known-good command and literal words plus one computed operand the census cannot fold: mix credo's file argument is path.resolve(cwd, file), an absolute path that cannot read as an option, and its `...config` spread is either nothing or the literal `--config-file <generated overlay path>` of the same runner's two call sites (#5594), git diff's two operands are commit ids readGitHead read from git rev-parse, and the complexity baseline's git for-each-ref lists fixed ref names and its git show names `<ref>:./<path>`, a revision spec that cannot read as an option; no tool here installs anything. Each call's words and options are pinned by text";
 const STAGED_REPLAY =
@@ -856,7 +856,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 	// -- the rest: classified, each count pinned --
 	...because(LSP, {
 		"clients/lsp/launch.ts#safeSpawn": 1,
-		"clients/lsp/server.ts#safeSpawnAsync": {
+		"clients/lsp/server-launch.ts#safeSpawnAsync": {
 			sites: 4,
 			pins: [
 				`"dotnet" ["tool", "install", "--tool-path", PI_LENS_BIN_DIR, tool] {timeout: 180000, ignoreAmbientSignal: true}`,
