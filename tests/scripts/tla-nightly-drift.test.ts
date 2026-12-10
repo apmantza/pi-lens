@@ -8,6 +8,7 @@ import {
 } from "../clients/test-utils.js";
 import {
 	REPORT_JOB,
+	main,
 	run,
 	runSunset,
 	sunsetDue,
@@ -372,6 +373,20 @@ describe("retained-family sunset", () => {
 		],
 	])("refuses %s", (_label, map, message) => {
 		expect(() => sunsetDue(map, day("2027-02-08"))).toThrow(message);
+	});
+
+	// Recurrence: the workflow's sunset step is the same script as the drift
+	// step. A `--sunset` the entry ignored would run the drift report in its
+	// place and pass, so a due family would never file the issue.
+	it("routes --sunset to the sunset check and anything else to the drift report", () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		expect(main(["--sunset"], {}, day("2027-02-08"))).toBe(1);
+		expect(log.mock.calls.join("\n")).toContain("## TLA+ family sunset");
+		log.mockClear();
+		githubReplies([]);
+		expect(main([], { GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "9" })).toBe(0);
+		expect(log.mock.calls.join("\n")).toContain("## TLA+ nightly drift");
+		expect(log.mock.calls.join("\n")).not.toContain("family sunset");
 	});
 
 	it("exits 1 and prints the due families when one is past its sunset, 0 otherwise", () => {

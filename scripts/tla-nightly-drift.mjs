@@ -188,7 +188,12 @@ export function runSunset(env = process.env, today = new Date()) {
 	return rows.length ? 1 : 0;
 }
 
-if (isMainModule(import.meta.url)) {
-	if (process.argv.includes("--sunset")) process.exitCode = runSunset();
-	else run();
+/** The nightly's two steps share this entry; `--sunset` picks the second. */
+export function main(argv, env = process.env, today = new Date()) {
+	if (argv.includes("--sunset")) return runSunset(env, today);
+	run(env);
+	return 0;
 }
+
+if (isMainModule(import.meta.url))
+	process.exitCode = main(process.argv.slice(2));

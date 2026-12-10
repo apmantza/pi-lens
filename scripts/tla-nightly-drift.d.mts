@@ -20,3 +20,8 @@ export function run(env?: NodeJS.ProcessEnv): string;
 export const REPORT_JOB: string;
 export function sunsetDue(map: { sunset?: unknown }, today: Date): string[];
 export function runSunset(env?: NodeJS.ProcessEnv, today?: Date): number;
+export function main(
+	argv: string[],
+	env?: NodeJS.ProcessEnv,
+	today?: Date,
+): number;
