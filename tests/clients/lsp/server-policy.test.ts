@@ -1550,6 +1550,24 @@ describe("lsp server policy", () => {
 		expect(spawned?.initialization).toEqual({ AutomaticWorkspaceInit: true });
 	});
 
+	// #277: rust-analyzer's startup options moved into a declarative launch
+	// field and no test read them, so a dropped `procMacro` (macro-generated
+	// items then report as unresolved) or `buildScripts` flag would ship.
+	it("RustServer starts rust-analyzer with build scripts, proc macros and diagnostics on (#277)", async () => {
+		const { RustServer } = await import("../../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-rust-init-"));
+		dirs.push(tmp);
+		mockLaunchedProcess(6679);
+
+		const spawned = await RustServer.spawn(tmp, { allowInstall: false });
+
+		expect(spawned?.initialization).toEqual({
+			cargo: { buildScripts: { enable: true } },
+			procMacro: { enable: true },
+			diagnostics: { enable: true },
+		});
+	});
+
 	// The same option must not fabricate a launch result: a failed launch still
 	// returns undefined, exactly as before the option existed.
 	it("FSharpServer.spawn still returns undefined when the launch fails (#5904)", async () => {
