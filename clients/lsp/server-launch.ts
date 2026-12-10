@@ -824,6 +824,9 @@ export async function resolveAndLaunch(
 							logSessionStart(
 								`lsp launch managed force-reinstall failed tool=${spec.managedToolId} error=${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
 							);
+							// #6051: a reinstalled binary that fails to run is no longer
+							// "not found"; surface it as the first-install branch does.
+							trackRuntimeFailure(retryErr);
 						}
 					}
 				}
@@ -1129,6 +1132,9 @@ export function launchedServer(
 					: [...launch.candidates];
 			// A throw below must not leave the previous attempt's record standing.
 			noteLspLaunchNotFound(info.id, info.name, []);
+			// #6051: a launch that outlives the service must not publish into the
+			// record the re-arm cleared.
+			const generation = captureLspServiceGeneration();
 			const toolNotFound: string[] = [];
 			const launched = await resolveAndLaunch(
 				{
@@ -1145,7 +1151,10 @@ export function launchedServer(
 				},
 				options?.allowInstall,
 			);
-			if (!launched) noteLspLaunchNotFound(info.id, info.name, toolNotFound);
+			if (!launched)
+				generation.guardedWrite(info.id + ":launch-not-found", () =>
+					noteLspLaunchNotFound(info.id, info.name, toolNotFound),
+				);
 			if (!launched || launch.initialization === undefined) return launched;
 			const initialization = launch.initialization(root);
 			return initialization === undefined
@@ -1212,6 +1221,8 @@ export function createInteractiveServer(
 				typeof spec.command === "function" ? spec.command(root) : spec.command;
 			const args =
 				typeof spec.args === "function" ? spec.args(root) : spec.args || [];
+			// #6051: captured before any await, so a re-arm during the launch is seen.
+			const generation = captureLspServiceGeneration();
 			// Try to launch directly — no auto-install for language-runtime tools
 			// (C#, Java, Swift, etc. require their SDK; cannot npm/pip install them)
 			if (
@@ -1239,7 +1250,9 @@ export function createInteractiveServer(
 			} catch (err) {
 				if (hasSpawnFailureKind(err, "tool-not-found")) {
 					markDirectLspCommandUnavailable(command);
-					noteLspLaunchNotFound(spec.id, spec.name, [command]);
+					generation.guardedWrite(spec.id + ":launch-not-found", () =>
+						noteLspLaunchNotFound(spec.id, spec.name, [command]),
+					);
 				}
 				return undefined;
 			}
