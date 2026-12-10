@@ -26,6 +26,10 @@
 //   answers `initialize`, leaves a deaf member in its group and exits. Once
 //   the leader's exit is seen and the registry writes settle, the host waits
 //   to be SIGKILLed (L4 for an LSP child: the row outlives the leader).
+// - `lsp-release`: as `lsp-wait`, and `ready` says whether the server's row
+//   is listed. The test then ends the member and writes `go`; the host runs
+//   one more command (any spawn retires the held groups that are gone),
+//   settles, writes `done` with the row's state again, and exits.
 // - `sweep`: the next host's start: run `sweepOrphans` once, then exit.
 //
 // Every member exits by itself after 60 s (120 s for the LSP one), so a
@@ -65,7 +69,7 @@ if (mode === "sweep") {
 	clearInterval(hold);
 	ready();
 	process.exit(0);
-} else if (mode === "lsp-wait") {
+} else if (mode === "lsp-wait" || mode === "lsp-release") {
 	await runLanguageServer();
 } else {
 	await runRunner(LEADERS[mode]);
@@ -97,7 +101,25 @@ async function runLanguageServer() {
 	await createLSPClient({ serverId: "rust", process: handle, root });
 	await exited;
 	await registry.settleRegistryWritesBeforeExit();
-	ready();
+	ready({ rowListed: rowListed(handle.pid) });
+	if (mode !== "lsp-release") return;
+	await waitForFile(path.join(dir, "go"));
+	await safeSpawnAsync("/bin/true", [], {
+		resourceLabel: "owned-group-5985",
+		cooldown: false,
+	});
+	await registry.settleRegistryWritesBeforeExit();
+	fs.writeFileSync(
+		path.join(dir, "done"),
+		JSON.stringify({ rowListed: rowListed(handle.pid) }),
+	);
+	process.exit(0);
+}
+
+function rowListed(pid) {
+	const file = path.join(process.env.PI_LENS_HOME, "instances.json");
+	const { instances } = JSON.parse(fs.readFileSync(file, "utf8"));
+	return instances.some((e) => e.lspChildren.some((c) => c.pid === pid));
 }
 
 async function runRunner(leader) {

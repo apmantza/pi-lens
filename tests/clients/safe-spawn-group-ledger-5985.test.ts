@@ -239,6 +239,33 @@ describe.skipIf(process.platform !== "linux")(
 				});
 			}, 90_000);
 		}
+
+		// Recurrence: a row kept for a group that outlived its leader is never
+		// released once the group ends, so a live host lists a dead server for
+		// the rest of its session.
+		it("a live host drops the server's row once its leaderless group is gone", async () => {
+			const ws = workspace();
+			const host = startHost(ws, "lsp-release");
+			const member = await readPid(ws, "member.pid");
+			members.push(member);
+			const held = await ready(ws);
+			spawnSync("/bin/sh", ["-c", `kill -9 ${member}`]);
+			await vi.waitFor(
+				() => {
+					if (!isGone(member)) throw new Error("member alive");
+				},
+				{ timeout: DEATH_WAIT_MS, interval: 20 },
+			);
+			fs.writeFileSync(path.join(ws.run, "go"), "1");
+			await exited(host);
+
+			expect({
+				held: held.rowListed,
+				afterGroupEnd: JSON.parse(
+					fs.readFileSync(path.join(ws.run, "done"), "utf8"),
+				).rowListed,
+			}).toEqual({ held: true, afterGroupEnd: false });
+		}, 60_000);
 	},
 );
 
