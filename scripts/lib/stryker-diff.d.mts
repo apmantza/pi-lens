@@ -63,6 +63,7 @@ export declare function droppableFailedTests(args: {
 	tests: string[];
 	ownTests: string[];
 	lines: Map<string, number | null>;
+	passesAlone?: (test: string) => boolean;
 }): string[];
 export declare function describeStrykerFailure(
 	result: {

@@ -260,6 +260,10 @@ const META_FIELDS = {
 	filesUncovered: listed("file(s) with no covering test"),
 	filesNoSourceMap: listed("file(s) with no source map"),
 	testsExcluded: listed("test file(s) excluded"),
+	// A failure drop, not a registry exclusion: the reader must tell them apart.
+	testsDroppedAfterFailure: listed(
+		"test file(s) dropped after failing the dry run",
+	),
 	testSelection: (selection) => {
 		const dropped = selection?.dropped;
 		const overBudget = selection?.overBudget ?? 0;

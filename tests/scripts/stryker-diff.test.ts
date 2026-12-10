@@ -662,17 +662,24 @@ const BROKEN = "tests/scripts/broken.test.ts";
  * A real driver run whose fake Stryker fails the measuring dry run on the files
  * `control.dryRunFailsOn` names while they are still in the run's command
  * (#6062). `broken.test.ts` fails its real coverage probe, so its coverage is
- * unanswered; `own` commits it, which makes it one of the PR's own tests.
+ * unanswered, and then passes every later run: a test that fails under load
+ * and passes alone. With `regression` it fails every run, as a test the PR
+ * broke does. `own` commits it, which makes it one of the PR's own tests.
  */
 function runFailingDryRun(
 	control: Record<string, unknown>,
-	{ own = false }: { own?: boolean } = {},
+	{
+		own = false,
+		regression = false,
+	}: { own?: boolean; regression?: boolean } = {},
 ) {
 	const fixture = buildDriverFixture({ covering: true, includeCompiled: true });
 	try {
 		writeFileSync(
 			join(fixture.root, BROKEN),
-			'import { it } from "vitest";\nimport { changed } from "../../scripts/thing.mjs";\nit("fails its probe", () => {\n\tthrow new Error("probe fails");\n});\n',
+			regression
+				? 'import { it } from "vitest";\nimport { changed } from "../../scripts/thing.mjs";\nit("fails every run", () => {\n\tthrow new Error("regression");\n});\n'
+				: 'import { it } from "vitest";\nimport { existsSync, writeFileSync } from "node:fs";\nimport { changed } from "../../scripts/thing.mjs";\nconst marker = new URL("../../.broken-ran", import.meta.url);\nit("fails only its first run", () => {\n\tconst ran = existsSync(marker);\n\twriteFileSync(marker, String(changed));\n\tif (!ran) throw new Error("first run fails");\n});\n',
 		);
 		if (own)
 			(fixture.git(["add", BROKEN]), fixture.git(["commit", "-qm", "own"]));
@@ -1991,13 +1998,18 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		expect(run.realRuns[0].command).not.toContain(BROKEN);
 		expect(run.meta.testsRun).not.toContain(BROKEN);
 		expect(run.meta.testsRun.length).toBeGreaterThan(0);
-		expect(run.meta.testsExcluded).toContainEqual({
-			file: BROKEN,
-			reason: expect.stringContaining("initial test run"),
-		});
-		// Beside the registry's own exclusion, not instead of it.
+		// Under its own field, so the registry's exclusions stay what they were.
+		expect(run.meta.testsDroppedAfterFailure).toEqual([
+			{
+				file: BROKEN,
+				reason: expect.stringContaining("passes when run alone"),
+			},
+		]);
 		expect(run.meta.testsExcluded).toContainEqual(
 			expect.objectContaining({ file: "tests/scripts/own.test.ts" }),
+		);
+		expect(run.meta.testsExcluded).not.toContainEqual(
+			expect.objectContaining({ file: BROKEN }),
 		);
 		expect(run.meta.zeroMutants).toBeNull();
 	}, 150_000);
@@ -2018,12 +2030,26 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 			expect(run.output).toContain("mutation diff: dry run failed");
 			expect(run.output).not.toContain("dropping");
 			expect(run.dryRuns).toHaveLength(1);
-			expect(run.meta.testsExcluded).not.toContainEqual(
-				expect.objectContaining({ file: failing }),
-			);
+			expect(run.meta.testsDroppedAfterFailure ?? []).toEqual([]);
 		},
 		150_000,
 	);
+
+	// Recurrence (#6062 review F1): the gate admitted every test whose probe went
+	// unanswered, and a test the PR breaks fails its own probe, so a real
+	// regression was dropped and the run closed `exit 0 (not clean)`. A test is
+	// dropped only when it also passes alone on the tree.
+	it("keeps a failing test whose probe went unanswered and that fails alone: a regression is not dropped (#6062)", () => {
+		const run = runFailingDryRun(
+			{ dryRunFailsOn: [BROKEN] },
+			{ regression: true },
+		);
+		expect(run.result.status).toBe(1);
+		expect(run.output).toContain("mutation diff: dry run failed");
+		expect(run.output).not.toContain("dropping");
+		expect(run.dryRuns).toHaveLength(1);
+		expect(run.meta.testsDroppedAfterFailure ?? []).toEqual([]);
+	}, 150_000);
 
 	// One retry, then the failure it has: the run that still fails names the test
 	// it dropped, so the report never hides a drop behind the failure.
@@ -2035,7 +2061,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		expect(run.dryRuns).toHaveLength(2);
 		expect(run.output).toContain("mutation diff: dry run failed");
 		expect(run.meta.zeroMutants.reason).toContain("dry run failed");
-		expect(run.meta.testsExcluded).toContainEqual(
+		expect(run.meta.testsDroppedAfterFailure).toContainEqual(
 			expect.objectContaining({ file: BROKEN }),
 		);
 	}, 150_000);
@@ -2052,9 +2078,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 			expect(run.result.status).toBe(1);
 			expect(run.dryRuns).toHaveLength(1);
 			expect(run.output).not.toContain("dropping");
-			expect(run.meta.testsExcluded).not.toContainEqual(
-				expect.objectContaining({ file: BROKEN }),
-			);
+			expect(run.meta.testsDroppedAfterFailure ?? []).toEqual([]);
 		},
 		150_000,
 	);
@@ -3508,15 +3532,50 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 			"tests/ok.test.ts",
 		];
 
-		it("drops a failing test with no probe answer, keeps own, covering and passing tests", () => {
+		const alone = (...passing: string[]) => {
+			const asked: string[] = [];
+			return {
+				asked,
+				passesAlone: (test: string) => (
+					asked.push(test),
+					passing.includes(test)
+				),
+			};
+		};
+
+		it("drops a failing test with no probe answer that passes alone; keeps own, covering, failing-alone and passing tests", () => {
+			const { passesAlone, asked } = alone(
+				"tests/a.test.ts",
+				"tests/c.test.ts",
+			);
+			expect(
+				droppableFailedTests({
+					output,
+					tests: [...tests, "tests/d.test.ts"],
+					ownTests: ["tests/c.test.ts"],
+					lines: new Map([...lines, ["tests/d.test.ts", null]]),
+					passesAlone,
+				}),
+			).toEqual(["tests/a.test.ts"]);
+			// Only a test that could be dropped is run alone.
+			expect(asked).toEqual(["tests/a.test.ts"]);
+		});
+
+		// Recurrence (#6062 review F1): an unanswered probe is not evidence the
+		// failure is unrelated, because a test the PR breaks fails its own probe.
+		it("keeps a failing test with no probe answer that fails alone, and one nobody asked about", () => {
 			expect(
 				droppableFailedTests({
 					output,
 					tests,
-					ownTests: ["tests/c.test.ts"],
+					ownTests: [],
 					lines,
+					passesAlone: () => false,
 				}),
-			).toEqual(["tests/a.test.ts"]);
+			).toEqual([]);
+			expect(
+				droppableFailedTests({ output, tests, ownTests: [], lines }),
+			).toEqual([]);
 		});
 
 		it("a failing file outside the run's tests is not droppable", () => {
@@ -3526,6 +3585,7 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 					tests: ["tests/ok.test.ts"],
 					ownTests: [],
 					lines,
+					passesAlone: () => true,
 				}),
 			).toEqual([]);
 		});
@@ -3537,6 +3597,7 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 					tests: ["tests/a.test.ts", "tests/c.test.ts"],
 					ownTests: [],
 					lines,
+					passesAlone: () => true,
 				}),
 			).toEqual([]);
 		});
@@ -3548,6 +3609,7 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 					tests,
 					ownTests: [],
 					lines: new Map([...lines, ["tests/a.test.ts", 1]]),
+					passesAlone: () => true,
 				}),
 			).toEqual(["tests/c.test.ts"]);
 		});

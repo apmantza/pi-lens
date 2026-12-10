@@ -370,9 +370,9 @@ function baseMeta(extra) {
 		filesSelected: files,
 		...extra,
 	};
-	// Every report that follows a drop names it, whichever path writes it.
-	if (droppedForFailure.length > 0)
-		meta.testsExcluded = [...(extra.testsExcluded ?? []), ...droppedForFailure];
+	// Every report that follows a drop names it, whichever path writes it, under
+	// its own field: a registry exclusion is a choice, a failure drop a finding.
+	meta.testsDroppedAfterFailure = droppedForFailure;
 	return meta;
 }
 
@@ -771,11 +771,32 @@ function measureDryRun() {
 let { result: measureResult, output: measureOutput } = measureDryRun();
 
 // #6062: a dry run that failed on tests the diff does not reach says nothing
-// about the diff, so those tests leave the run and the report names them. One
+// about the diff, so those tests leave the run and the report names them. A test
+// leaves only when it also passes alone on this tree: an unanswered coverage
+// probe proves nothing, because a test the PR breaks fails its own probe. One
 // retry: a run that still fails reports the failure it has. Only Stryker's own
 // failed-initial-run exit (status 1) qualifies: a kill, a crash or a dry-run
 // timeout, a failure naming no droppable test, or one that would empty the run
 // keeps the failure it was.
+function passesAloneOnTree(test) {
+	const alone = spawnSync(
+		"node_modules/.bin/vitest",
+		[
+			"run",
+			"--configLoader",
+			"runner",
+			"--testTimeout",
+			String(MUTATION_TEST_TIMEOUT_MS),
+			test,
+		],
+		{
+			stdio: "ignore",
+			timeout: Math.min(PROBE_TIMEOUT_MS, childBudgetMs()),
+			killSignal: "SIGTERM",
+		},
+	);
+	return alone.status === 0;
+}
 const retryDrop =
 	measureResult.status === 1 && !isDryRunTimeout(measureOutput)
 		? droppableFailedTests({
@@ -783,11 +804,12 @@ const retryDrop =
 				tests,
 				ownTests,
 				lines: probeLines,
+				passesAlone: passesAloneOnTree,
 			})
 		: [];
 if (retryDrop.length > 0) {
 	const reason =
-		"failed Stryker's initial test run, and no coverage probe showed it executing a changed line";
+		"failed Stryker's initial test run, passes when run alone, and no coverage probe showed it executing a changed line";
 	droppedForFailure = retryDrop.map((file) => ({ file, reason }));
 	for (const file of retryDrop)
 		console.log(`mutation diff: dropping ${file} from the run: ${reason}`);

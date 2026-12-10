@@ -587,6 +587,7 @@ describe("prove-diff closes `clean` only from conclusive states (#5870 r5)", () 
 				filesUncovered: [],
 				filesNoSourceMap: [],
 				testsExcluded: [],
+				testsDroppedAfterFailure: [],
 				rangesSampled: false,
 				shardCount: 1,
 				dryRunTimeout: null,
@@ -605,6 +606,16 @@ describe("prove-diff closes `clean` only from conclusive states (#5870 r5)", () 
 		[
 			{ testsExcluded: [{ file: "tests/a.test.ts", reason: "spawns" }] },
 			"mutate 1 test file(s) excluded",
+		],
+		// Recurrence (#6062 review F2): a failure drop printed under the registry's
+		// label, and a reader of the job log could not tell a choice from a finding.
+		[
+			{
+				testsDroppedAfterFailure: [
+					{ file: "tests/a.test.ts", reason: "passes alone" },
+				],
+			},
+			"mutate 1 test file(s) dropped after failing the dry run",
 		],
 		[
 			{ testSelection: { ...selection, dropped: 2 } },
@@ -1435,6 +1446,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			filesUncovered: [],
 			filesNoSourceMap: [],
 			testsExcluded: [],
+			testsDroppedAfterFailure: [],
 			shardCount: 1,
 			testSelection: { dropped: 0, overBudget: 0 },
 			...meta,
@@ -1676,13 +1688,14 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					"filesNoSourceMap",
 					"filesNoMutableLines",
 					"testsExcluded",
+					"testsDroppedAfterFailure",
 					"testSelection",
 					"shardCount",
 					"incremental",
 				])
 					delete meta[field];
 			},
-			"mutate 10 coverage field(s) missing from the report",
+			"mutate 11 coverage field(s) missing from the report",
 		],
 		[
 			"P3: 1 of 22 ranges evaluated, unsampled",

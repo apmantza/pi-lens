@@ -665,21 +665,35 @@ export function failedTestFiles(output = "") {
 
 /**
  * The tests a failed initial run may leave out of the mutation run (#6062): a
- * test the run's console names as failed, that is not one of the PR's own, and
- * that no coverage probe showed executing a changed line. Its failure says
- * nothing about the diff. A failing test that does execute a changed line may
- * be the diff's doing and stays, so the run still fails there. When every test
- * would go, nothing would be measured, and the answer is empty.
+ * test the run's console names as failed, that is not one of the PR's own, that
+ * no coverage probe showed executing a changed line, and that passes when run
+ * alone on the same tree. Only that last answer admits a test: a probe that
+ * went unanswered says nothing, because a test the PR breaks fails its own
+ * probe, and a failing test that executes a changed line may be the diff's
+ * doing. A test nobody could run alone, or that fails alone, stays and the run
+ * keeps the failure. When every test would go, nothing would be measured, and
+ * the answer is empty.
  *
- * @param {{output: string, tests: string[], ownTests: string[], lines: Map<string, number | null>}} args
- *   `lines` is the probe's changed-line count per test, null when unanswered
+ * @param {{output: string, tests: string[], ownTests: string[], lines: Map<string, number | null>, passesAlone?: (test: string) => boolean}} args
+ *   `lines` is the probe's changed-line count per test, null when unanswered;
+ *   `passesAlone` runs one test file alone on the tree (absent: none passes)
  * @returns {string[]}
  */
-export function droppableFailedTests({ output, tests, ownTests, lines }) {
+export function droppableFailedTests({
+	output,
+	tests,
+	ownTests,
+	lines,
+	passesAlone = () => false,
+}) {
 	const failed = new Set(failedTestFiles(output));
 	const own = new Set(ownTests);
 	const droppable = tests.filter(
-		(test) => failed.has(test) && !own.has(test) && !(lines.get(test) > 0),
+		(test) =>
+			failed.has(test) &&
+			!own.has(test) &&
+			!(lines.get(test) > 0) &&
+			passesAlone(test),
 	);
 	return droppable.length < tests.length ? droppable : [];
 }
