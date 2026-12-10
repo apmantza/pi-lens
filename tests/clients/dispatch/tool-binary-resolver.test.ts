@@ -34,6 +34,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import { findNodeToolBinary } from "../../../clients/package-manager.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -218,7 +219,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 	});
 	// The memo-less fallback the double probe used to run looked for an npm
 	// tool's shim in the project's own `node_modules/.bin`; the resolver keeps
-	// that rung (trusted, exactly the runner cwd) so folding the pair onto one
+	// that rung (trusted, the runner cwd up to the trusted root) so folding the pair onto one
 	// probe does not drop a project-installed stylelint.
 	it("runs a trusted project's node_modules stylelint through the one resolver", async () => {
 		setProjectTrustState("trusted");
@@ -357,4 +358,177 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 			}
 		},
 	);
+});
+
+/**
+ * D10 (#5410): a trusted monorepo whose dependencies are hoisted to the root,
+ * dispatched from a subpackage. `createDispatchContext` sets `ctx.cwd` to the
+ * file's nearest language root (`packages/a`), so every runner resolves its
+ * tool from the subpackage. Recurrence pinned: the shared resolver looked at
+ * exactly `<cwd>/node_modules/.bin` and `<cwd>/.venv/bin`, so the project's own
+ * hoisted pyright or ruff was skipped (and, with installs off, the runner
+ * reported the tool absent) while the same file at the root used it; the Node
+ * tool finder climbed past the project root to HOME instead.
+ */
+describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", () => {
+	let pathEnv: ReturnType<typeof setupTestEnvironment>;
+	let outer: ReturnType<typeof setupTestEnvironment>;
+	let mono: string;
+	let pkg: string;
+	const originalCwd = process.cwd();
+
+	const plant = (dir: string, name: string): string => {
+		fs.mkdirSync(dir, { recursive: true });
+		const bin = path.join(dir, name);
+		fs.writeFileSync(bin, "#!/bin/sh\n");
+		fs.chmodSync(bin, 0o755);
+		return bin;
+	};
+	const ctxFor = (file: string) =>
+		createDispatchContext(
+			file,
+			mono,
+			{ getFlag: (flag: string) => flag === "no-lsp" },
+			new FactStore(),
+			undefined,
+			undefined,
+			mono,
+		);
+	const dispatch = async (file: string, runnerId: string, module: string) => {
+		const registry = new RunnerRegistry();
+		registry.register((await import(module)).default);
+		const ctx = ctxFor(file);
+		await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: [runnerId] }],
+			registry,
+		);
+		return ctx;
+	};
+	const probed = (shim: string) =>
+		spawnCalls.some(
+			(call) => call.cmd === shim && call.args.includes("--version"),
+		);
+
+	beforeEach(() => {
+		pathEnv = setupTestEnvironment("pi-lens-5410-d10-path-");
+		outer = setupTestEnvironment("pi-lens-5410-d10-");
+		// The session root is the monorepo root, the identity pi's trust answer
+		// is about; its parent stands for an unrelated project above it.
+		mono = path.join(fs.realpathSync(outer.tmpDir), "mono");
+		pkg = path.join(mono, "packages", "a");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(path.join(mono, "package.json"), "{}");
+		fs.writeFileSync(path.join(pkg, "pyproject.toml"), "[project]\nname='a'\n");
+		fs.writeFileSync(path.join(pkg, "x.py"), "x = 1\n");
+		process.chdir(mono);
+		vi.stubEnv("PATH", pathEnv.tmpDir);
+		setProjectTrustState("trusted");
+		resetDispatchAvailabilityState();
+		spawnCalls.length = 0;
+		safeSpawnAsync.mockClear();
+		clearCoverageNoticeState();
+		clearLatencyReports();
+	});
+	afterEach(() => {
+		process.chdir(originalCwd);
+		pathEnv.cleanup();
+		outer.cleanup();
+		resetProjectTrust();
+		resetDispatchAvailabilityState();
+		vi.unstubAllEnvs();
+	});
+
+	it("runs the hoisted root node_modules pyright for a file in a subpackage", async () => {
+		const shim = plant(path.join(mono, "node_modules", ".bin"), "pyright");
+		const ctx = await dispatch(
+			path.join(pkg, "x.py"),
+			"pyright",
+			"../../../clients/dispatch/runners/pyright.js",
+		);
+		// The premise: production dispatch really runs this runner from the subpackage.
+		expect(path.relative(mono, ctx.cwd)).toBe(path.join("packages", "a"));
+		expect(probed(shim)).toBe(true);
+	});
+
+	it("runs the hoisted root .venv ruff for a file in a subpackage", async () => {
+		const shim = plant(path.join(mono, ".venv", "bin"), "ruff");
+		await dispatch(
+			path.join(pkg, "x.py"),
+			"ruff-lint",
+			"../../../clients/dispatch/runners/ruff.js",
+		);
+		expect(probed(shim)).toBe(true);
+	});
+
+	it("prefers the subpackage's own shim over the hoisted root's", async () => {
+		const own = plant(path.join(pkg, "node_modules", ".bin"), "pyright");
+		const hoisted = plant(path.join(mono, "node_modules", ".bin"), "pyright");
+		await dispatch(
+			path.join(pkg, "x.py"),
+			"pyright",
+			"../../../clients/dispatch/runners/pyright.js",
+		);
+		expect(probed(own)).toBe(true);
+		expect(probed(hoisted)).toBe(false);
+	});
+
+	it("never uses a shim above the session root", async () => {
+		const above = plant(
+			path.join(path.dirname(mono), "node_modules", ".bin"),
+			"pyright",
+		);
+		await dispatch(
+			path.join(pkg, "x.py"),
+			"pyright",
+			"../../../clients/dispatch/runners/pyright.js",
+		);
+		expect(probed(above)).toBe(false);
+	});
+
+	it("refuses the hoisted root shim under untrusted pi trust", async () => {
+		const shim = plant(path.join(mono, "node_modules", ".bin"), "pyright");
+		setProjectTrustState("untrusted");
+		await dispatch(
+			path.join(pkg, "x.py"),
+			"pyright",
+			"../../../clients/dispatch/runners/pyright.js",
+		);
+		expect(spawnCalls.some((call) => call.cmd === shim)).toBe(false);
+	});
+
+	it("checks a cwd outside the session root exactly, with no climb", async () => {
+		// A sibling project: its parent holds a venv ruff, which is not its own.
+		const sibling = path.join(path.dirname(mono), "sibling");
+		const parentRuff = plant(
+			path.join(path.dirname(mono), ".venv", "bin"),
+			"ruff",
+		);
+		fs.mkdirSync(sibling, { recursive: true });
+		expect(await resolveToolCommandWithInstallFallback(sibling, "ruff")).toBe(
+			null,
+		);
+		expect(probed(parentRuff)).toBe(false);
+		const ownRuff = plant(path.join(sibling, ".venv", "bin"), "ruff");
+		resetDispatchAvailabilityState();
+		expect(await resolveToolCommandWithInstallFallback(sibling, "ruff")).toBe(
+			ownRuff,
+		);
+	});
+
+	it("finds a hoisted node tool from a subpackage and none above the session root", async () => {
+		const above = plant(
+			path.join(path.dirname(mono), "node_modules", ".bin"),
+			"madge",
+		);
+		expect(await findNodeToolBinary("madge", pkg)).not.toBe(above);
+		const hoisted = plant(path.join(mono, "node_modules", ".bin"), "madge");
+		expect(await findNodeToolBinary("madge", pkg)).toBe(hoisted);
+	});
+
+	it("stops a session started in a subpackage at that subpackage", async () => {
+		plant(path.join(mono, "node_modules", ".bin"), "madge");
+		process.chdir(pkg);
+		expect(await findNodeToolBinary("madge", pkg)).toBeUndefined();
+	});
 });

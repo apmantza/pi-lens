@@ -40,6 +40,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
 	isAtOrAboveHomeDir,
+	isUnderDir,
 	isWithinForm,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
@@ -102,6 +103,30 @@ export const PROJECT_LOCAL_BIN_DIRS: readonly string[] = [
 	...VENV_BIN_DIRS,
 ];
 
+/**
+ * The session root (this process's cwd, real path), or `undefined` when it sits
+ * at or above HOME: a session started there owns nothing (module header).
+ */
+function sessionRoot(home: string): string | undefined {
+	const session = realpathOrResolve(process.cwd());
+	return isAtOrAboveHomeDir(session, home) ? undefined : session;
+}
+
+/**
+ * The trusted project root a tool-binary lookup from `dir` stops at (#5410
+ * D10): the session root, the one root pi's trust answer is about, when `dir`
+ * is at or under it. `undefined` when `dir` lies outside the session (an
+ * adopted or linked root, a sibling project), where no root is known and the
+ * caller keeps its own bound. It is a bound only: whether a hit may run is
+ * still the trust answer's (`findLocalBinsAt`, `findLocalBinUpwards`).
+ */
+export function trustedProjectRoot(dir: string): string | undefined {
+	const session = sessionRoot(realpathOrResolve(os.homedir()));
+	return session !== undefined && isUnderDir(dir, session)
+		? session
+		: undefined;
+}
+
 /** Every project-local bin dir of `dir` and of its ancestors below HOME. */
 export function* projectLocalBinDirs(
 	dir: string,
@@ -127,8 +152,8 @@ export function* projectLocalBinDirs(
  */
 export function sessionRepositoryJudge(): (target: string) => boolean {
 	const home = realpathOrResolve(os.homedir());
-	const session = realpathOrResolve(process.cwd());
-	if (isAtOrAboveHomeDir(session, home)) return () => false;
+	const session = sessionRoot(home);
+	if (session === undefined) return () => false;
 	const sessionForm = pathForm(session);
 	const dataDirForm = pathForm(realpathOrResolve(machineStateDir()));
 	// Only bin dirs that exist can hold a file; resolving the missing ones

@@ -48,6 +48,7 @@ import {
 	projectSearchJudge,
 	recordProjectCommandRefusal,
 	sessionRepositoryJudge,
+	trustedProjectRoot,
 	withUnadmittedRootSpawns,
 	unadmittedSpawnRoot,
 } from "./session-repository.js";
@@ -802,10 +803,11 @@ export interface LocalBinWalkOptions {
  * the walk suspends there, so no ancestor above the hit is ever stat'd, which
  * is what a per-edit resolver needs.
  * `ceiling: false` opts a walk out of the HOME stop entirely (own-install
- * trees only, see {@link LocalBinWalkOptions.ceiling}); {@link findLocalBinsAt}
- * / {@link findLocalBinAt} below are the non-walking sibling for callers that
- * must check exactly one directory and never climb (`createVenvFinder`,
- * vulture's `venvCandidates`).
+ * trees only, see {@link LocalBinWalkOptions.ceiling}). Inside the session the
+ * walk also stops at the trusted project root ({@link trustedProjectRoot}),
+ * and {@link findLocalBinsAt} / {@link findLocalBinAt} below are the same walk
+ * for callers that want every tool's match in the nearest directory
+ * (`createVenvFinder`, vulture's `venvCandidates`).
  *
  * `tools` is a LIST and the preference order is per-directory: all of a
  * directory's candidates, in `tools` order, before the parent directory is
@@ -871,19 +873,18 @@ function* matchesInDir(
 	}
 }
 
-function* localBinMatches(
-	tools: readonly string[],
+/**
+ * The directories a project-local bin lookup visits, nearest first: `startDir`
+ * up to `root` (inclusive) when given, else up to the HOME ceiling (never past
+ * the filesystem root). `root` is the trusted project root a lookup never
+ * climbs past (#5410 D10); it is judged by containment, so a start reached
+ * through a link, or outside `root`, ends the climb instead of skipping it.
+ */
+function* localBinDirs(
 	startDir: string,
-	options: LocalBinWalkOptions,
+	options: { homeDir?: string; ceiling: boolean; root?: string },
 ): Generator<string, undefined> {
-	const {
-		windowsExt = ".cmd",
-		homeDir = os.homedir(),
-		binDirs = NODE_MODULES_BIN_DIRS,
-		binDirWindowsExt,
-		isWindows = onWindows(),
-		ceiling = true,
-	} = options;
+	const { homeDir = os.homedir(), ceiling, root } = options;
 	// The ceiling compares real paths (#4911): a HOME or an ancestor spelled
 	// through a link is still the home folder. A start whose spelling is its
 	// real path has no link in it, so neither has any ancestor the walk yields:
@@ -912,6 +913,32 @@ function* localBinMatches(
 			isAtOrAboveHomeDir(startIsReal ? dir : realpathOrResolve(dir), home)
 		)
 			return;
+		// The trusted root is the project: a bin above it is another project's
+		// (a sibling's `.venv`, a parent manifest), however trusted pi is.
+		if (root !== undefined && !isUnderDir(dir, root)) return;
+		yield dir;
+	}
+}
+
+function* localBinMatches(
+	tools: readonly string[],
+	startDir: string,
+	options: LocalBinWalkOptions,
+): Generator<string, undefined> {
+	const {
+		windowsExt = ".cmd",
+		homeDir,
+		binDirs = NODE_MODULES_BIN_DIRS,
+		binDirWindowsExt,
+		isWindows = onWindows(),
+		ceiling = true,
+	} = options;
+	const root = ceiling ? trustedProjectRoot(startDir) : undefined;
+	for (const dir of localBinDirs(startDir, {
+		...(homeDir !== undefined && { homeDir }),
+		ceiling,
+		...(root !== undefined && { root }),
+	})) {
 		yield* matchesInDir(
 			dir,
 			tools,
@@ -950,18 +977,20 @@ export function findLocalBinUpwards(
 }
 
 /**
- * EVERY `<dir>/<binDir>/<tool>` that exists for exactly `dir` — no ancestor
- * walk, so the HOME ceiling is moot (a single directory can never climb past
- * it).
+ * EVERY `<dir>/<binDir>/<tool>` that exists in the nearest directory holding
+ * one, walking from `dir` up to the trusted project root (the session root,
+ * {@link trustedProjectRoot}) and never past it (#5410 D10): a monorepo
+ * package finds its hoisted root venv or `node_modules`, and nothing above the
+ * project. A `dir` outside the session has no known root, so it is checked
+ * exactly, with no climb at all.
  *
- * For the "project's own venv/vendor-bin first" resolvers that must NOT climb
- * to a parent project (#2544 round 4 F2): `createVenvFinder` and vulture's
- * `venvCandidates` were fixed `cwd`/`root` lookups before #2544 review round 3
- * converted them into ancestor walks with no reported defect behind the
- * conversion (an unrelated sibling project's interpreter at `~/code/.venv`
- * could then outrank PATH for `~/code/app`, which has no venv of its own).
- * Reverted here; `binDirs`/`windowsExt` stay shared with the walking helpers
- * above so the three directory shapes have exactly one spelling.
+ * For the "project's own venv/vendor-bin first" resolvers (`createVenvFinder`,
+ * vulture's `venvCandidates`). #2544 round 3 made them unbounded ancestor
+ * walks, and round 4 F2 reverted that: an unrelated sibling project's
+ * interpreter at `~/code/.venv` outranked PATH for `~/code/app`. The trusted
+ * root is the bound that keeps that sibling out. The HOME ceiling is moot: the
+ * root sits below HOME. `binDirs`/`windowsExt` stay shared with the walk above
+ * so the directory shapes have exactly one spelling.
  */
 export function findLocalBinsAt(
 	tools: readonly string[],
@@ -977,19 +1006,25 @@ export function findLocalBinsAt(
 		binDirWindowsExt,
 		isWindows = onWindows(),
 	} = options;
-	const matches = [
-		...matchesInDir(
-			path.resolve(dir),
-			tools,
-			binDirs,
-			windowsExt,
-			binDirWindowsExt,
-			isWindows,
-		),
-	];
-	if (matches.length === 0 || getProjectTrustState() === "trusted")
-		return matches;
-	return [refuseLocalBin(tools.join(","), dir)];
+	const start = path.resolve(dir);
+	const root = trustedProjectRoot(start) ?? start;
+	for (const candidate of localBinDirs(start, { ceiling: false, root })) {
+		const matches = [
+			...matchesInDir(
+				candidate,
+				tools,
+				binDirs,
+				windowsExt,
+				binDirWindowsExt,
+				isWindows,
+			),
+		];
+		if (matches.length === 0) continue;
+		return getProjectTrustState() === "trusted"
+			? matches
+			: [refuseLocalBin(tools.join(","), dir)];
+	}
+	return [];
 }
 
 /** The nearest — i.e. first-listed — `<dir>/<binDir>/<tool>` match, or `undefined`. */

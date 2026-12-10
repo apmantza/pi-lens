@@ -658,15 +658,15 @@ export function resolveAdoptedRootCommand(
  * `resolveInstalledToolCommand`, every formatter — three independent spellings
  * of the same four directories before #2544 review F1.
  *
- * Resolution is a fixed lookup at `cwd` ONLY (`findLocalBinAt`, no ancestor
- * walk). #2544 review round 3 folded this onto the shared ANCESTOR walker,
- * on the reasoning that a monorepo package should find its repo-root venv —
- * but that was an unrequested behaviour change with no #2514 defect behind
- * it (#2514 is about the HOME ceiling, not about climbing at all), and the
- * inversion is real: `~/code/app` with no venv of its own would resolve
- * `~/code/.venv/bin/ruff` — an unrelated SIBLING project's interpreter —
- * ahead of PATH. Reverted in round 4 F2. The HOME ceiling is moot here: a
- * lookup at exactly `cwd` can never climb past it.
+ * Resolution walks from `cwd` up to the trusted project root and never past
+ * it (`findLocalBinAt`, #5410 D10): a monorepo package finds the venv or
+ * `node_modules` hoisted to its root, nearest first. #2544 review round 3
+ * made this an unbounded ancestor walk and round 4 F2 reverted it, because
+ * `~/code/app` with no venv of its own would resolve `~/code/.venv/bin/ruff`
+ * (an unrelated SIBLING project's interpreter) ahead of PATH. The trusted
+ * root is the bound that keeps that sibling out: a `cwd` outside the session
+ * has no known root and is checked exactly, and nothing above the session
+ * root is read.
  */
 export function createVenvFinder(
 	command: string,
@@ -679,7 +679,8 @@ export function createVenvFinder(
 	 */
 	allowProjectLocal = true,
 	/**
-	 * The project-local bin dirs looked up at exactly `cwd`, in order (#5410).
+	 * The project-local bin dirs looked up from `cwd` to the trusted root, in
+	 * order (#5410).
 	 * The registry-driven resolver passes the venv dirs then
 	 * `node_modules/.bin`, so an npm-strategy tool's project shim is found
 	 * without the memo-less second probe that used to look for it.
@@ -830,7 +831,7 @@ export interface AvailabilityCheckerOptions {
 	 * never a project-local `.venv` one. Omitted keeps the session default.
 	 */
 	allowProjectLocal?: boolean;
-	/** Project-local bin dirs at exactly `cwd`; see `createVenvFinder`. */
+	/** Project-local bin dirs, `cwd` up to the trusted root; see `createVenvFinder`. */
 	projectBinDirs?: readonly string[];
 	/**
 	 * The Windows launcher extension of each of those dirs, so one spec
@@ -1335,7 +1336,8 @@ export function createAvailabilityChecker(
 		options.boundPath && resolution.rung === "path"
 			? { path: findBoundPathCommand(command, cwd) ?? command, rung: "path" }
 			: resolution;
-	// The project rung at exactly `cwd`, the same lookup `createVenvFinder` makes.
+	// The project rung, `cwd` up to the trusted root: the same lookup
+	// `createVenvFinder` makes.
 	const projectRung = (cwd: string) =>
 		findLocalBinAt(command, cwd, {
 			windowsExt,
@@ -2186,8 +2188,8 @@ function toolBinaryChecker(
 
 /**
  * THE tool-binary resolver for a registry tool id (#5410): the project's own
- * venv or `node_modules/.bin` at exactly `cwd` (trust-gated, never an
- * ancestor, #2544 r4 F2), then the managed installs, then PATH, each answer
+ * venv or `node_modules/.bin`, from `cwd` up to the trusted project root and
+ * never past it (trust-gated, #2544 r4 F2, #5410 D10), then the managed installs, then PATH, each answer
  * proven by a version probe, the verdict held in the shared latch (#4530), and
  * an install only for a typed `missing` verdict. Runners and autofix lanes
  * call this once; a second probe of their own is the double probe #5410
@@ -2306,13 +2308,13 @@ export interface InstalledToolResolution {
 
 /**
  * The formatter ladder without the install (#5410, #5492 r2): the project's
- * own venv or `node_modules/.bin` at exactly `cwd`, then PATH with a version
+ * own venv or `node_modules/.bin` from `cwd` up to the trusted root, then PATH with a version
  * check, then the managed installs. The formatter's version decides the bytes
  * it writes, so a working PATH binary outranks the managed copy; the runners
  * keep managed before PATH in `resolveToolCommandWithInstallFallback`. A
  * formatter calls this where `shouldAutoInstallTool` decides the install
  * separately. BiomeClient supplies its auto-installed command (or null) to
- * select its historical presence-only ladder: exact-cwd project, install
+ * select its historical presence-only ladder: project (cwd to the trusted root), install
  * result, managed Node shim, package-manager global bins. An omitted third
  * argument retains the formatter's version-checked PATH-first ladder.
  */
@@ -2323,7 +2325,7 @@ export async function resolveInstalledToolCommand(
 ): Promise<InstalledToolResolution> {
 	// Biome's established presence ladder differs from the version-checked
 	// formatter ladder. An install result is its second rung, after the
-	// project's own exact-cwd shim, and must not be memoized above trust.
+	// project's own shim (cwd to the trusted root), and must not be memoized above trust.
 	if (toolId === "biome" && autoInstalledCommand) {
 		const project = localBinPath(
 			findLocalBinAt("biome", cwd, { windowsExt: ".cmd" }),
