@@ -9,8 +9,7 @@ name: Windows full unit suite (weekly, advisory)
 #
 # Weekly, not nightly (maintainer decision 2026-12-10): the first four full
 # runs took 264 runner-minutes. It leaves out the files the per-PR `Unit tests
-# Windows` lane already runs and the files scripts/lib/platform-touch.mjs proves
-# platform-free; both are computed from the checkout at run time
+# Windows` lane already runs, computed from the checkout at run time
 # (scripts/windows-weekly-population.mjs), never listed here. The file and the
 # workflow id keep their `nightly` name: renaming either moves the workflow's
 # run history and its notifier's guard.
@@ -96,8 +95,7 @@ jobs:
         run: npm run build
 
       # What this run leaves out, computed here and kept in the shard's results
-      # (skip-files.txt, population.json): the files the per-PR Windows lane runs
-      # and the files the platform-touch classifier proves platform-free.
+      # (skip-files.txt, population.json): the files the per-PR Windows lane runs.
       - name: Select the files this run leaves out
         id: population
         shell: bash

@@ -739,7 +739,7 @@ describe("the weekly run's population (#5981)", () => {
 	});
 
 	// Recurrence prevented: a row whose file the weekly run no longer collects
-	// (the per-PR lane runs it, or the classifier proved it platform-free) is
+	// (the per-PR lane runs it) is
 	// reported for removal, and the report says why the file is absent.
 	it("reports a baseline row for a file the run leaves out as a row to remove", () => {
 		const verdict = compare(

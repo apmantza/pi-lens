@@ -80,18 +80,14 @@ name, or a baselined test that now passes, files or refreshes one tracking
 issue (`weekly: Windows full suite differs from its known-red baseline`, label
 `nightly-drift`).
 
-It leaves out two sets of test files, both computed from the checkout at run
-time (`scripts/windows-weekly-population.mjs`), so neither can drift:
-
-- the files the `Unit tests Windows` leg already runs
-  (`scripts/lib/win32-gate-population.mjs`, `--files`): a file that leaves
-  that leg rejoins the weekly run on the next one;
-- the files `scripts/lib/platform-touch.mjs` proves platform-free: the whole
-  import closure was read and reaches no `node:fs`, `node:path`, `node:os`,
-  `node:child_process`, `process.platform` (any use of `process` but
-  `process.env`) or spawn helper. The classifier is fail-closed: a dynamic
-  `import()`, a computed specifier, `require`, a package outside its short safe
-  list or a parse error means the file runs.
+It leaves out the test files the `Unit tests Windows` leg already runs
+(`scripts/lib/win32-gate-population.mjs`, `--files`), computed from the
+checkout at run time (`scripts/windows-weekly-population.mjs`) so the two
+cannot drift: a file that leaves that leg rejoins the weekly run on the next
+one. Every other test file runs: a classifier that also left out the files it
+proved platform-free was tried and removed, because source-text rules cannot
+close every spelling of a host access and the skip saved under 0.1% of worker
+time.
 
 Each shard records its own `skip-files.txt` and `population.json` beside its
 results, and the comparison holds the observed file count to exactly the

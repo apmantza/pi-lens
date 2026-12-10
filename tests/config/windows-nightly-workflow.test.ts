@@ -131,8 +131,7 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 	});
 
 	// Recurrence prevented (#5981, maintainer decision 2026-12-10): the weekly
-	// run leaves out the per-PR Windows lane's files and the platform-free
-	// ones, both COMPUTED at run time. A checked-in list drifts from the lane
+	// run leaves out the per-PR Windows lane's files, COMPUTED at run time. A checked-in list drifts from the lane
 	// it mirrors; a skip list the vitest step does not read is a full run that
 	// the comparison then holds to a population it did not run.
 	it("computes the skip list in the shard, before vitest, and hands it to the sequencer", () => {
