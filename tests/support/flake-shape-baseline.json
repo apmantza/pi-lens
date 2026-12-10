@@ -1285,6 +1285,7 @@
     "tools/lsp-diagnostics-cache.test.ts::clients/widget-state": 1,
     "tools/lsp-diagnostics-did-save-payload.test.ts::clients/lsp/client": 1,
     "tools/lsp-diagnostics-explicit-query-limit-5306.test.ts::clients/lsp/client": 1,
+    "tools/lsp-diagnostics-follower-clean-5258.test.ts::clients/warm-attach": 1,
     "tools/lsp-diagnostics-inferred-project.test.ts::clients/lsp/wait-policy/index": 1,
     "tools/lsp-diagnostics-inline-blocker-retire.test.ts::clients/lsp/client": 1,
     "tools/lsp-diagnostics-inline-blocker-retire.test.ts::clients/widget-state": 1,

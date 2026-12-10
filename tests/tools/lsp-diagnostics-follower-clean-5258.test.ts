@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — the incumbent is another pi-lens process; the double stands in for its warm-attach socket reply only, while the handler, LSPService and confirmation policy are real.
 /**
  * #5258 (the #5658 review, F1): a warm-attached follower read
  * "Primary LSP (typescript): confirmed clean." when the incumbent answered

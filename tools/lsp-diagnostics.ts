@@ -1285,12 +1285,12 @@ async function readPrimaryTier(
 	lspService: NonNullable<ReturnType<typeof getLSPService>>,
 ): Promise<ReturnType<typeof classifyCascadeWaitTier> | undefined> {
 	try {
-		const snapshots = await lspService.getCapabilitySnapshots(file);
+		const capabilities = await lspService.getCapabilitySnapshots(file);
 		const primaryId = primaryServerId(file);
-		if (!snapshots.some((snapshot) => snapshot.serverId === primaryId)) {
+		if (!capabilities.some((entry) => entry.serverId === primaryId)) {
 			return undefined;
 		}
-		return classifyCascadeWaitTier(lspService, file, snapshots);
+		return classifyCascadeWaitTier(lspService, file, capabilities);
 	} catch (cause) {
 		recordDegradationOnce({
 			kind: "lsp-empty-classification-failed",
@@ -1374,7 +1374,11 @@ async function resolvePrimaryVerdict(
 			if (sync === undefined) return unproven(false);
 			return proven([
 				...raw,
-				...sync.map((row) => ({ ...row, serverId: row.serverId ?? primaryId })),
+				...sync.map((row) =>
+					row.serverId === undefined && primaryId !== undefined
+						? { ...row, serverId: primaryId }
+						: row,
+				),
 			]);
 		}
 		default:
