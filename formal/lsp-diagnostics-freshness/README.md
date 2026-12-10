@@ -516,3 +516,40 @@ superseded drop (config-failure refusal; the unit file pins it),
 seed-first-push strategies, and a parallel tool's send of `a.ts` during the
 phase (the `#3481` read stamps; `tests/clients/head-move-resync-4493.test.ts`
 pins it).
+
+## The silence verdict (#6055)
+
+`SilenceVerdict.tla` models when a silent-on-clean server's silence may read
+clean. The models above treat a lapse as "an empty cache is not a result" and
+never model the conversion of that lapse into a clean verdict, which the
+clean-confirm gates in `LSPService.touchFile` make. marksman and
+lua-language-server publish only when a document's diagnostic set changes
+(measured on 9 servers), so their silence means "unchanged".
+
+- **The server**: with `PublishesChanges` it publishes exactly when its set
+  differs from the set it last published; without it, it may skip a publish
+  (kotlin before #6046). A server the touch started may analyze after the
+  window (its handshake comes first); with `Late` a running one may too.
+- **The record**: `hasUnwithdrawnPushFindings`, set by each receipt to whether
+  the set was non-empty, and dropped with the client on a restart.
+- **`SilenceSettle`**: the wait lapsed with no publish for this touch, and the
+  touch reads clean only if the guard holds. The guard is `judgeSilence`
+  (`clients/lsp/wait-policy/classification.ts`): the client was running before
+  the touch and holds no unwithdrawn finding. Tier and liveness are fixed TRUE.
+
+`NoSilentFalseClean`: a clean verdict is only given for content whose true set
+is empty.
+
+| Config | Expect | What it is |
+|---|---|---|
+| `SilenceUnchanged` | pass | as built after #6055 |
+| `SilenceMutNoUnwithdrawn` | violated NoSilentFalseClean | the #799 and #814 gates before #6055 (F2) |
+| `SilenceMutExpiredExclusion` | violated NoSilentFalseClean | the #5306 exclusion before #6055 (F1) |
+| `SilenceMutNoHeld` | violated NoSilentFalseClean | a gate that trusts a client the touch started |
+| `SilenceMutEveryScanMarked` | violated NoSilentFalseClean | the marker on a server that may skip a publish |
+| `SilenceLateResidual` | violated NoSilentFalseClean | accepted residual: a finding past the window under load |
+
+These verdicts were not run through TLC on the authoring host (no JVM); the
+`TLA+ models` CI job checks them. A Python breadth-first mirror of the spec
+gave the same six verdicts. Reached states: 75 for the pass, and 12 to 54 at
+the first violation.
