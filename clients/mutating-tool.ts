@@ -345,6 +345,25 @@ function combineRanges(ranges: [number, number][]): MutationLineResult {
 }
 
 /**
+ * A 1-indexed closed `[start, end]` line range. The one range check every
+ * producer shares: `clients/mutation-bridge.ts`'s v1 entries,
+ * `clients/io-bridge.ts`'s v2 facets (#3654), and the resolved-range adapter
+ * below (#5920). It lives here because the bridge imports this module.
+ */
+export function isValidRange(value: unknown): value is [number, number] {
+	if (!Array.isArray(value) || value.length !== 2) return false;
+	const [start, end] = value;
+	return (
+		typeof start === "number" &&
+		typeof end === "number" &&
+		Number.isInteger(start) &&
+		Number.isInteger(end) &&
+		start >= 1 &&
+		end >= start
+	);
+}
+
+/**
  * Shared blocking result for an adapter that recognized its shape but could not
  * resolve every operation to a range. Blocking is the safe outcome: an edit
  * whose target lines are unknown cannot be checked against what the agent read.

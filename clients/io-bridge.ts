@@ -39,8 +39,8 @@ import {
 	type RecordReason,
 	type RecordResult,
 } from "./io-bridge-contract.js";
+import { isValidRange } from "./mutating-tool.js";
 import {
-	isValidRange,
 	recordMutationOutcome,
 	type MutationBridgeDeps,
 } from "./mutation-bridge.js";
