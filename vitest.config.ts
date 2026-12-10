@@ -840,6 +840,10 @@ export const wallClockBudgetInclude = [
 	"tests/clients/runtime-turn-test-worktree-root.test.ts",
 	"tests/clients/safe-spawn-ambient-signal.test.ts",
 	"tests/clients/safe-spawn-failure-taxonomy.test.ts",
+	// #5985 L2-L4: real host processes, a runner group that outlives its
+	// leader, and a next host's start-time sweep; the member's death is polled
+	// on real time (flake-shape admission).
+	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
 	"tests/clients/safe-spawn-input.test.ts",
 	// #5064: a real node child is started through vi.importActual beside the
 	// same file's child_process mock (flake-shape admission).

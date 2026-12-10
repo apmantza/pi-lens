@@ -51,7 +51,7 @@ import type {
 	LSPPullFailure,
 	LSPShutdownOptions,
 } from "./client.js";
-import { createLSPClient } from "./client.js";
+import { createLSPClient, killProcessTree } from "./client.js";
 import { getServerInitOverride } from "./config.js";
 import {
 	refuseUntrustedLspExecution,
@@ -1480,15 +1480,15 @@ export class ClientRegistry {
 					}),
 				);
 
-			// The service was shut down while a launch was in flight. Kill the raw
+			// The service was shut down while a launch was in flight. End the raw
 			// process — no LSPClient exists yet — and bail out without marking the
-			// key broken (this is not a server failure).
+			// key broken (this is not a server failure). #5985 L1: through the
+			// shutdown ladder, which ends the whole process group and escalates to
+			// SIGKILL; a bare SIGTERM to the leader left a hardy server running.
 			const abortSpawn = (launched: LSPSpawnResult | undefined): undefined => {
-				try {
-					launched?.process?.process?.kill();
-				} catch {
-					// pi-lens-ignore: missing-error-propagation — best-effort kill on aborted spawn
-				}
+				const raw = launched?.process;
+				if (raw?.process)
+					void killProcessTree(raw.process, raw.pid, { fast: true });
 				logSessionStart(
 					`lsp spawn ${server.id}: aborted (service shut down mid-spawn)`,
 				);
