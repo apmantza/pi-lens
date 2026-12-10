@@ -30,6 +30,10 @@ import {
 } from "../../clients/lsp/server-launch.js";
 import { FSharpServer, LeanServer } from "../../clients/lsp/server.js";
 import { homeRelativePath } from "../../clients/path-utils.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { createEffectiveConfigTool } from "../../tools/effective-config.js";
 import { useConfigPath } from "../support/global-config.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -55,6 +59,7 @@ afterAll(() => {
 
 afterEach(() => {
 	process.env.PATH = savedPath;
+	resetProjectTrust();
 	resetDirectLspCommandAvailability();
 	while (tempRoots.length > 0) {
 		const root = tempRoots.pop();
@@ -199,6 +204,46 @@ describe("#6051 effective_config names a server whose launch found no binary", (
 		expect(denied.reason).toBe("disabled-by-config");
 		expect(denied.selected).toBe(false);
 		expect(denied).not.toHaveProperty("tried");
+	}, 30_000);
+
+	// Recurrence guarded (#6066 review F4): the launch record is keyed by server
+	// id and written only by the catalog launcher. A trusted project whose
+	// `serverOverrides.fsharp.command` replaces that launcher runs the override,
+	// which never touches the record, so a catalog launch that failed elsewhere
+	// (another root, or before the override was configured) must not turn the
+	// override's row into tool-not-found with the catalog's paths.
+	it("does not apply the catalog's launch record to a command-overridden server", async () => {
+		const fx = fixture({
+			lsp: { serverOverrides: { fsharp: { command: ["my-fsac", "--stdio"] } } },
+		});
+		setProjectTrustState("trusted");
+		// The catalog launcher failed (another root with no override).
+		await launchAbsent(FSharpServer, fx.project);
+
+		const overridden = server((await viewOf(fx, fx.fsFile)).file, "fsharp");
+
+		expect(overridden).toMatchObject({ selected: true, reason: "selected" });
+		expect(overridden).not.toHaveProperty("tried");
+	}, 30_000);
+
+	// The override's presence is not the identity: an untrusted project's
+	// repo-tier `command` is refused (#5147), so the catalog launcher is what
+	// runs and its record is the right answer. Only the gate's entry being the
+	// catalog object says which launcher the record belongs to.
+	it("keeps the catalog's record when the project's command override is refused", async () => {
+		const fx = fixture({
+			lsp: { serverOverrides: { fsharp: { command: ["my-fsac", "--stdio"] } } },
+		});
+		setProjectTrustState("untrusted");
+		await launchAbsent(FSharpServer, fx.project);
+
+		const refused = server((await viewOf(fx, fx.fsFile)).file, "fsharp");
+
+		expect(refused).toMatchObject({
+			selected: false,
+			reason: "tool-not-found",
+		});
+		expect(refused.tried?.length).toBeGreaterThan(0);
 	}, 30_000);
 
 	it("counts the server in the tool summary and renders the paths", async () => {

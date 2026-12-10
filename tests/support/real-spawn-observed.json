@@ -1640,6 +1640,13 @@
       "spawn:node via tests/mcp/harness.ts:98"
     ]
   },
+  "mcp/effective-config-launch-not-found-6051.smoke.test.ts": {
+    "reason": "#6051: the text a host agent reads is rendered by the MCP server child, in whose process the launch record lives, so the case needs the real stdio server (the harness's `node`) and a real failed spawn of an absent binary in that child (empty PATH, install kill switch on). A mocked server would seed the record the line renders.",
+    "routes": [
+      "spawn:node via tests/mcp/harness.ts:98",
+      "spawnSync:ps via tests/support/process-tree.ts:87"
+    ]
+  },
   "mcp/harness-socket-teardown.test.ts": {
     "reason": "drives the in-place-compiled MCP stdio server as a real child through McpHarness (tests/mcp/harness.ts): the server process, its stdio framing and its teardown are the subject, so a mocked child_process would test nothing.",
     "routes": [

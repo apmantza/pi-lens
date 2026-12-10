@@ -86,7 +86,7 @@ import {
 // (`clients/lsp/session-roots.ts`) gates enrollment with. A second
 // hand-rolled `path.relative`/prefix check here is how the two would drift
 // apart on a Windows-shaped path (AGENTS.md defect shape 2).
-import { isSameOrWithin } from "./lsp/server.js";
+import { isSameOrWithin, LSP_SERVERS } from "./lsp/server.js";
 import { getLspLaunchNotFound } from "./lsp/server-launch.js";
 import {
 	homeRelativePath,
@@ -1026,10 +1026,15 @@ async function fileView(
 		// #6051: a server the gate attaches, whose latest launch found no binary,
 		// would not run: the launcher's record (the one `lsp_diagnostics` names)
 		// replaces the green light. A denied or non-matching server keeps the
-		// gate's own answer, which is the fact the asker can act on.
-		const notFound = entry.selected
-			? getLspLaunchNotFound(entry.server.id)
-			: undefined;
+		// gate's own answer, which is the fact the asker can act on. The record
+		// belongs to the catalog launcher, keyed by server id: a command override
+		// (a trusted project's copy, `compileLspRegistry`) or a custom server runs
+		// a launcher that never writes it, so only the catalog object itself is
+		// read against it (#6066 review F4).
+		const notFound =
+			entry.selected && LSP_SERVERS.includes(entry.server)
+				? getLspLaunchNotFound(entry.server.id)
+				: undefined;
 		return {
 			id: entry.server.id,
 			selected: entry.selected && notFound === undefined,
