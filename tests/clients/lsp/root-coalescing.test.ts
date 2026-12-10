@@ -736,17 +736,26 @@ describe("LSP per-server nested-root coalescing (#1373)", () => {
 
 	// A Jekyll site or a fastlane directory carries a Gemfile inside a project
 	// that is not Ruby: the marker is Ruby-scoped, like the Python manifests
-	// above (#4548).
-	it("does not treat a Ruby Gemfile as a TypeScript or Markdown project boundary", async () => {
-		for (const server of [TypeScriptServer, markerServer("marksman")]) {
-			const { project, root } = await resolveNestedRoot(
-				server,
-				"Gemfile",
-				(dir) => path.join(dir, `main${server.extensions[0]}`),
-			);
-			expect(root, server.id).toBe(project);
-		}
-	});
+	// above (#4548). The F# and Lake markers are scoped the same way (#5964). A
+	// marker moved into the generic list would split a TypeScript or Markdown
+	// file out of its ancestor's client, so each language row is pinned here.
+	it.each([
+		{ language: "ruby", marker: "Gemfile" },
+		{ language: "fsharp", marker: "*.fsproj" },
+		{ language: "lean", marker: "lakefile.lean" },
+	])(
+		"does not treat a $language marker ($marker) as a TypeScript or Markdown project boundary",
+		async ({ marker }) => {
+			for (const server of [TypeScriptServer, markerServer("marksman")]) {
+				const { project, root } = await resolveNestedRoot(
+					server,
+					marker,
+					(dir) => path.join(dir, `main${server.extensions[0]}`),
+				);
+				expect(root, `${server.id} beside ${marker}`).toBe(project);
+			}
+		},
+	);
 
 	it("collapses the observed nested-marker fixture below ceiling pressure", async () => {
 		const project = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-pressure-"));

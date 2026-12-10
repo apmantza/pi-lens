@@ -3838,10 +3838,11 @@ const GRID_PHASE_RUNNERS = {
 	async confirmedClean(fx, ctx) {
 		const project = path.join(ctx.workspace, "clean-project");
 		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
-		// #5962: kotlin-language-server publishes nothing for a file created after
-		// startup under an existing client's root (check timed out at every call,
-		// run 48471103150), so its never-dirty copy gets a root of its own, as
-		// `secondProject` does.
+		// #5962: kotlin's never-dirty copy gets its own Git root, so a fresh
+		// client opens the file. On run 48471103150 the copy shared the workspace
+		// client, and the check timed out at every call. kotlin-language-server
+		// publishing nothing for a file created after startup under a running
+		// client is tracked in #6039; this cell does not cover that case.
 		if (fx.lang === "kotlin") ctx.initRepo(project);
 		fs.writeFileSync(file, fx.kit.cleanText);
 		return ctx.untilClean(file);
