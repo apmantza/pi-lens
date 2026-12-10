@@ -141,6 +141,33 @@ export function mergeInitializationOptions(
 	return deepMergeObjects(base, override);
 }
 
+/**
+ * #5957: the classic launch merges over the user's options, so its `plugins`
+ * array would replace the user's. The launch's admitted plugins append to the
+ * user's list instead, and a user entry the launch names again yields to the
+ * launch's admitted one; every other key keeps "the launch wins".
+ */
+function mergeClassicInitialization(
+	user: Record<string, unknown> | undefined,
+	launched: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+	const merged = mergeInitializationOptions(user, launched);
+	const userPlugins = user?.plugins;
+	const launchedPlugins = launched?.plugins;
+	if (merged && Array.isArray(userPlugins) && Array.isArray(launchedPlugins)) {
+		const named = new Set(
+			launchedPlugins.map((plugin) => (plugin as { name?: unknown })?.name),
+		);
+		merged.plugins = [
+			...userPlugins.filter(
+				(plugin) => !named.has((plugin as { name?: unknown })?.name),
+			),
+			...launchedPlugins,
+		];
+	}
+	return merged;
+}
+
 export const BROKEN_BASE_COOLDOWN_MS = 15_000;
 const BROKEN_MAX_COOLDOWN_MS = 5 * 60_000; // cap at 5 minutes
 const BROKEN_PERMANENT_AFTER = 5; // disable for session after N consecutive failures
@@ -950,28 +977,17 @@ export class ClientRegistry {
 		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
 		rootMemo?: Map<string, Promise<string | undefined>>,
 	): Promise<SpawnedServer | undefined> {
-		let outcome: LSPClientAcquisitionOutcome | undefined;
-		let acquired: SpawnedServer | undefined;
-		let served: SpawnedServer | undefined;
-		try {
-			acquired = await this.acquireClientForServer(
-				filePath,
-				server,
-				resolvedRoots,
-				onSpawnInFlight,
-				(value) => {
-					outcome = value;
-				},
-				rootMemo,
-			);
-			served =
-				acquired && this.servesDocument(server, filePath, acquired.client)
-					? acquired
-					: undefined;
-			return served;
-		} finally {
-			if (outcome) onOutcome?.(acquired && !served ? "declined" : outcome);
-		}
+		const acquired = await this.acquireClientForServer(
+			filePath,
+			server,
+			resolvedRoots,
+			onSpawnInFlight,
+			onOutcome,
+			rootMemo,
+		);
+		return acquired && this.servesDocument(server, filePath, acquired.client)
+			? acquired
+			: undefined;
 	}
 
 	/** #5957: warm readers and acquisitions ask the same initialized-launch predicate. */
@@ -1615,7 +1631,7 @@ export class ClientRegistry {
 				// merging; otherwise the wrapper can fork a different compiler.
 				const mergedInit =
 					launched.launchVariant === "classic"
-						? mergeInitializationOptions(
+						? mergeClassicInitialization(
 								override?.initializationOptions,
 								launched.initialization,
 							)

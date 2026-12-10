@@ -530,9 +530,10 @@ enforced at every acquisition exit by `ClientRegistry.servesDocument`).
 - `OpenOnlyServed` (I1): `didOpen` reaches the primary only on a served
   launch. The declined pair never sends the document, so the server-content
   family's quiescence (server = disk) has no new pair to cover.
-- `DeclinedNeverAnswered` (#5014): a declined primary's verdict is
-  `primary-unavailable`, settled at once with no wait. The fallback never
-  stands in for the owner (`unansweredPrimaries`, `clients/lsp/index.ts`).
+- `DeclinedNeverAnswered` (#5014): a settled declined-primary verdict is
+  `primary-unavailable`; the fallback cannot substitute its answer
+  (`unansweredPrimaries`, `clients/lsp/index.ts`). The model admits `pending`
+  too: the code awaits the fallback's acquisition before it settles.
 - `FallbackOnlyDeclined`: Vue receives the document only as the fallback of
   a declined primary.
 

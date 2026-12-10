@@ -73,17 +73,12 @@ describe("Vue primary admission (#5957)", () => {
 		plugin: boolean | string = true,
 	) {
 		return vi.spyOn(TypeScriptServer, "spawn").mockImplementation(async () => ({
-			process: await spawnFakeLspServer({
-				cwd: env.tmpDir,
-				env: {
-					...process.env,
-					FAKE_LSP_TRACE_FILE: trace,
-					FAKE_LSP_TRACE_LANGUAGE_ID: "1",
-					FAKE_LSP_DIAGNOSTIC_SOURCE: "typescript",
-					FAKE_LSP_DIAGNOSTIC_CODE: "2322",
-					FAKE_LSP_DIAGNOSTIC_MESSAGE:
-						"Type 'string' is not assignable to type 'number'.",
-				},
+			process: await fakeServer(trace, {
+				FAKE_LSP_TRACE_LANGUAGE_ID: "1",
+				FAKE_LSP_DIAGNOSTIC_SOURCE: "typescript",
+				FAKE_LSP_DIAGNOSTIC_CODE: "2322",
+				FAKE_LSP_DIAGNOSTIC_MESSAGE:
+					"Type 'string' is not assignable to type 'number'.",
 			}),
 			launchVariant: variant,
 			initialization: plugin
@@ -110,6 +105,12 @@ describe("Vue primary admission (#5957)", () => {
 	};
 	const wire = () =>
 		fs.existsSync(trace) ? fs.readFileSync(trace, "utf8") : "";
+	// The one child-process double: the fake server, tracing to `traceFile`.
+	const fakeServer = (traceFile: string, extra: Record<string, string> = {}) =>
+		spawnFakeLspServer({
+			cwd: env.tmpDir,
+			env: { ...process.env, FAKE_LSP_TRACE_FILE: traceFile, ...extra },
+		});
 	it("T1 opens Vue on TypeScript and returns its finding", async () => {
 		launch();
 		const result = await service.touchFile(
@@ -238,13 +239,29 @@ describe("Vue primary admission (#5957)", () => {
 		expect(result?.inconclusive).not.toBe(true);
 		expect(vueSpawn).not.toHaveBeenCalled();
 	});
+	// #5957 r2 F3/F11: a Vue fallback that is acquired and answers clean beside
+	// a declined (plugin-less classic) TypeScript must not read as the file's
+	// primary answer. Recurrence it prevents: the #5014 stand-in rule
+	// (`unansweredPrimaries`) neutered with every other vue case still green.
 	it("T6 aggregate fallback cannot answer for declined TypeScript", async () => {
 		launch("classic", false);
-		const result = await service.touchFile(file, "const n = 1;", {
+		const vueTrace = path.join(env.tmpDir, "vue-wire.log");
+		vueSpawn.mockImplementation(async () => ({
+			process: await fakeServer(vueTrace, { FAKE_LSP_TRACE_LANGUAGE_ID: "1" }),
+		}));
+		const result = await service.touchFile(file, "// fake-lsp-clean", {
 			...options,
 			clientScope: "all",
 		});
 		expect(vueSpawn).toHaveBeenCalled();
+		expect(fs.readFileSync(vueTrace, "utf8")).toContain(
+			`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+		);
+		expect(wire()).not.toContain(
+			`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+		);
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveReason).toBe("primary-unavailable");
 		expect(result?.inconclusiveServerIds).toContain("typescript");
 	});
 	it("T7 reuses TypeScript started before the first Vue file", async () => {
@@ -276,6 +293,100 @@ describe("Vue primary admission (#5957)", () => {
 			]),
 		);
 	});
+	// The real classic launch (launchClassicTypeScript) against a provisioned
+	// project; only the child process is doubled, and it records the
+	// initializationOptions the wrapper would have received.
+	async function classicInit(opts: {
+		trust: "trusted" | "unknown";
+		copy: "managed" | "local";
+		vueRoot?: boolean;
+		userPlugins?: Record<string, unknown>[];
+	}) {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		// #4296: the managed plugin can load the project's vueCompilerOptions.plugins.
+		const store = getManagedToolsDir();
+		const write = (p: string, text: string) => {
+			fs.mkdirSync(path.dirname(p), { recursive: true });
+			fs.writeFileSync(p, text, { mode: 0o755 });
+		};
+		write(
+			path.join(store, "node_modules/typescript/package.json"),
+			'{"version":"5.9.3"}',
+		);
+		write(
+			path.join(store, "node_modules/typescript/lib/tsserver.js"),
+			"// managed compiler fixture",
+		);
+		write(
+			path.join(store, "node_modules/.bin/tsc"),
+			'#!/usr/bin/env node\nconsole.log("Version 5.9.3");\n',
+		);
+		write(
+			path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
+			"{}",
+		);
+		write(
+			path.join(env.tmpDir, "node_modules/.bin/typescript-language-server"),
+			"#!/usr/bin/env node\n",
+		);
+		if (opts.vueRoot !== false)
+			write(
+				path.join(env.tmpDir, "node_modules/vue/package.json"),
+				'{"version":"3.5.47"}',
+			);
+		if (opts.copy === "local") {
+			fs.unlinkSync(
+				path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
+			);
+			write(
+				path.join(
+					env.tmpDir,
+					"node_modules/@vue/typescript-plugin/package.json",
+				),
+				"{}",
+			);
+		} else
+			write(
+				path.join(
+					env.tmpDir,
+					"node_modules/@vue/typescript-plugin/package.json",
+				),
+				"{}",
+			);
+		if (opts.userPlugins)
+			setSessionRootConfig(
+				env.tmpDir,
+				registerLSPConfig({
+					disabledServers: ["biome", "oxlint", "eslint", "opengrep", "fallow"],
+					serverOverrides: {
+						typescript: {
+							initializationOptions: { plugins: opts.userPlugins },
+						},
+					},
+				}),
+			);
+		setProjectTrustState(opts.trust);
+		vi.spyOn(process, "cwd").mockReturnValue(env.tmpDir);
+		const original = launchBoundary.launchLSP;
+		vi.spyOn(launchBoundary, "launchLSP").mockImplementation(
+			async (command, args, o) => {
+				if (command === process.execPath) return original(command, args, o);
+				return fakeServer(trace, { FAKE_LSP_TRACE_CONFIG: "1" });
+			},
+		);
+		const ts = path.join(env.tmpDir, "main.ts");
+		fs.writeFileSync(ts, "const n = 1;");
+		const acquired = await service.getClientForFile(ts);
+		expect(acquired?.client.getLaunchVariant()).toBe("classic");
+		const line = wire()
+			.split("\n")
+			.find((l) => l.startsWith("init-options "));
+		expect(line).toBeDefined();
+		return {
+			store,
+			init: JSON.parse(line!.slice("init-options ".length)),
+		};
+	}
 	it.each([
 		{ trust: "trusted", copy: "managed" },
 		{ trust: "trusted", copy: "local" },
@@ -284,82 +395,7 @@ describe("Vue primary admission (#5957)", () => {
 	] as const)(
 		"T5 $trust $copy Vue plugin admission reaches initialize",
 		async ({ trust, copy }) => {
-			vi.stubEnv("PI_LENS_TEST_MODE", "0");
-			// #4296: the managed plugin can load the project's vueCompilerOptions.plugins.
-			const store = getManagedToolsDir();
-			const write = (p: string, text: string) => {
-				fs.mkdirSync(path.dirname(p), { recursive: true });
-				fs.writeFileSync(p, text, { mode: 0o755 });
-			};
-			write(
-				path.join(store, "node_modules/typescript/package.json"),
-				'{"version":"5.9.3"}',
-			);
-			write(
-				path.join(store, "node_modules/typescript/lib/tsserver.js"),
-				"// managed compiler fixture",
-			);
-			write(
-				path.join(store, "node_modules/.bin/tsc"),
-				'#!/usr/bin/env node\nconsole.log("Version 5.9.3");\n',
-			);
-			write(
-				path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
-				"{}",
-			);
-			write(
-				path.join(env.tmpDir, "node_modules/.bin/typescript-language-server"),
-				"#!/usr/bin/env node\n",
-			);
-			write(
-				path.join(env.tmpDir, "node_modules/vue/package.json"),
-				'{"version":"3.5.47"}',
-			);
-			if (copy === "local") {
-				fs.unlinkSync(
-					path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
-				);
-				write(
-					path.join(
-						env.tmpDir,
-						"node_modules/@vue/typescript-plugin/package.json",
-					),
-					"{}",
-				);
-			} else
-				write(
-					path.join(
-						env.tmpDir,
-						"node_modules/@vue/typescript-plugin/package.json",
-					),
-					"{}",
-				);
-			setProjectTrustState(trust);
-			vi.spyOn(process, "cwd").mockReturnValue(env.tmpDir);
-			const original = launchBoundary.launchLSP;
-			vi.spyOn(launchBoundary, "launchLSP").mockImplementation(
-				async (command, args, opts) => {
-					if (command === process.execPath)
-						return original(command, args, opts);
-					return spawnFakeLspServer({
-						cwd: env.tmpDir,
-						env: {
-							...process.env,
-							FAKE_LSP_TRACE_FILE: trace,
-							FAKE_LSP_TRACE_CONFIG: "1",
-						},
-					});
-				},
-			);
-			const ts = path.join(env.tmpDir, "main.ts");
-			fs.writeFileSync(ts, "const n = 1;");
-			const acquired = await service.getClientForFile(ts);
-			expect(acquired?.client.getLaunchVariant()).toBe("classic");
-			const line = wire()
-				.split("\n")
-				.find((l) => l.startsWith("init-options "));
-			expect(line).toBeDefined();
-			const init = JSON.parse(line!.slice("init-options ".length));
+			const { store, init } = await classicInit({ trust, copy });
 			if (trust === "trusted")
 				expect(init.plugins).toEqual([
 					expect.objectContaining({
@@ -371,7 +407,9 @@ describe("Vue primary admission (#5957)", () => {
 					}),
 				]);
 			else {
-				expect(init.plugins).toEqual([]);
+				// A launch with nothing admitted sends no `plugins` key at all, so it
+				// cannot override anything the user configured (#5957 r2 F8).
+				expect(init).not.toHaveProperty("plugins");
 				expect(
 					getDegradationSummary().find(
 						(group) => group.kind === "lsp-registry-decision",
@@ -406,6 +444,64 @@ describe("Vue primary admission (#5957)", () => {
 			}
 		},
 	);
+	// #5957 r2 F1/F7/F8: the classic merge replaces arrays and the launch comes
+	// last, so a Vue root's launch `plugins` erased the user's
+	// serverOverrides.typescript.initializationOptions.plugins (the not-admitted
+	// arm sent `[]`). The Vue plugin appends to the user's list.
+	describe("user-configured TypeScript plugins survive the Vue launch", () => {
+		const userPlugin = {
+			name: "user-plugin",
+			location: "/opt/user-plugin",
+		};
+		it("a Vue root sends the user plugin then the Vue plugin", async () => {
+			const { store, init } = await classicInit({
+				trust: "trusted",
+				copy: "managed",
+				userPlugins: [userPlugin],
+			});
+			expect(init.plugins).toEqual([
+				userPlugin,
+				expect.objectContaining({
+					name: "@vue/typescript-plugin",
+					location: path.join(store, "node_modules/@vue/typescript-plugin"),
+				}),
+			]);
+		});
+		it("a Vue root whose plugin is not admitted keeps the user plugin", async () => {
+			const { init } = await classicInit({
+				trust: "unknown",
+				copy: "managed",
+				userPlugins: [userPlugin],
+			});
+			expect(init.plugins).toEqual([userPlugin]);
+		});
+		it("a non-Vue root is unchanged", async () => {
+			const { init } = await classicInit({
+				trust: "trusted",
+				copy: "managed",
+				vueRoot: false,
+				userPlugins: [userPlugin],
+			});
+			expect(init.plugins).toEqual([userPlugin]);
+		});
+		it("a user entry named like the Vue plugin yields to the admitted one", async () => {
+			const { store, init } = await classicInit({
+				trust: "trusted",
+				copy: "managed",
+				userPlugins: [
+					userPlugin,
+					{ name: "@vue/typescript-plugin", location: "/elsewhere" },
+				],
+			});
+			expect(init.plugins).toEqual([
+				userPlugin,
+				expect.objectContaining({
+					name: "@vue/typescript-plugin",
+					location: path.join(store, "node_modules/@vue/typescript-plugin"),
+				}),
+			]);
+		});
+	});
 	it("unavailable TypeScript is primary-unavailable, never clean", async () => {
 		vi.spyOn(TypeScriptServer, "spawn").mockResolvedValue(undefined);
 		const result = await service.touchFile(file, "const n = 1;", options);

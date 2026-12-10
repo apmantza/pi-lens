@@ -1011,7 +1011,9 @@ async function launchClassicTypeScript(
 		source,
 		initialization: {
 			tsserver: { path: tsserverPath },
-			...(vueManifest ? { plugins } : {}),
+			// Nothing admitted sends no key: an empty array would replace the
+			// plugins the user configured (#5957 r2 F8).
+			...(plugins.length > 0 ? { plugins } : {}),
 		},
 		launchVariant: "classic",
 	};

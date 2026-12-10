@@ -773,7 +773,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lens-map.ts": 2,
 		"clients/lsp-budget.ts": 1,
 		"clients/lsp/aggregation.ts": 6,
-		"clients/lsp/client-registry.ts": 2,
+		// 2 -> 3 (#5957 r2): `mergeClassicInitialization` drops the user's plugin
+		// entries the launch names again, one `Array.prototype.filter`, not a
+		// delivery filter.
+		"clients/lsp/client-registry.ts": 3,
 		"clients/lsp/client.ts": 18,
 		"clients/lsp/config.ts": 3,
 		"clients/lsp/diagnostic-binding.ts": 1,
