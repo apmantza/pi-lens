@@ -636,6 +636,54 @@ const DRY_RUN_TESTS_FAILED_RE =
 export const isDryRunTimeout = (output = "") =>
 	DRY_RUN_TIMEOUT_RE.test(output) && !DRY_RUN_TESTS_FAILED_RE.test(output);
 
+// A failing vitest file as the default reporter prints it, colour codes
+// stripped: ` FAIL  |project| tests/x.test.ts > case`, ` ❯ |project| tests/x.test.ts
+// (3 tests | 1 failed)`, ` × tests/x.test.ts`, and a stack frame ` ❯ tests/x.test.ts:4:1`.
+// The project tag sits between the marker and the path; the first reading of
+// this line missed it, so a dry run's `tests involved` list named only the
+// files that happened to appear as stack frames (#6062).
+const ANSI_CODES = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
+const FAILED_TEST_LINE =
+	/^\s*(?:FAIL|×|❯)\s+(?:\|[^|\s]*\|\s+)?(tests\/[^\s:]+)/gm;
+
+/**
+ * The test files a vitest run's console text names as failed, in first-seen
+ * order. Text only: a file the text does not name is not in the answer.
+ *
+ * @param {string} [output]
+ * @returns {string[]}
+ */
+export function failedTestFiles(output = "") {
+	return [
+		...new Set(
+			[...output.replace(ANSI_CODES, "").matchAll(FAILED_TEST_LINE)].map(
+				(match) => match[1],
+			),
+		),
+	];
+}
+
+/**
+ * The tests a failed initial run may leave out of the mutation run (#6062): a
+ * test the run's console names as failed, that is not one of the PR's own, and
+ * that no coverage probe showed executing a changed line. Its failure says
+ * nothing about the diff. A failing test that does execute a changed line may
+ * be the diff's doing and stays, so the run still fails there. When every test
+ * would go, nothing would be measured, and the answer is empty.
+ *
+ * @param {{output: string, tests: string[], ownTests: string[], lines: Map<string, number | null>}} args
+ *   `lines` is the probe's changed-line count per test, null when unanswered
+ * @returns {string[]}
+ */
+export function droppableFailedTests({ output, tests, ownTests, lines }) {
+	const failed = new Set(failedTestFiles(output));
+	const own = new Set(ownTests);
+	const droppable = tests.filter(
+		(test) => failed.has(test) && !own.has(test) && !(lines.get(test) > 0),
+	);
+	return droppable.length < tests.length ? droppable : [];
+}
+
 /**
  * @param {{status: number|null, signal?: string|null, error?: Error & {code?: string}}} result
  * @param {number} budgetMinutes
@@ -648,13 +696,7 @@ export function describeStrykerFailure(
 	budgetMinutes,
 	{ tests = [], output = "", dryRunTimeoutMinutes } = {},
 ) {
-	const failed = [
-		...new Set(
-			[...output.matchAll(/(?:FAIL|×|❯)\s+(tests\/[^\s:]+)/g)].map(
-				(match) => match[1],
-			),
-		),
-	];
+	const failed = failedTestFiles(output);
 	const named = failed.length > 0 ? failed : tests;
 	const suffix =
 		named.length > 0

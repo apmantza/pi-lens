@@ -66,6 +66,11 @@ const BASE: Record<string, string> = {
 		'\tconsole.error("driver ran in place or would take a second slot");',
 		"\tprocess.exit(9);",
 		"}",
+		"// The driver tree must carry the built dist/ (#6062).",
+		"if (spec.needsDist && !fs.existsSync('dist/marker.mjs')) {",
+		'\tconsole.error("dist is missing in the driver tree");',
+		"\tprocess.exit(8);",
+		"}",
 		"if (process.env.PROVE_ARGV_OUT)",
 		"\tfs.writeFileSync(process.env.PROVE_ARGV_OUT, JSON.stringify(argv));",
 		"if (process.env.PROVE_ENV_OUT)",
@@ -181,6 +186,29 @@ const T = {
 		'import { writeFileSync } from "node:fs";\nimport { it } from "vitest";\nit("hangs", async () => { writeFileSync(process.env.PROVE_MARKER!, String(process.pid)); writeFileSync(`${process.env.PROVE_MARKER}.vitest`, String(process.ppid)); if (process.env.PROVE_SIGNAL) process.kill(Number(process.env.PROVE_DIFF_PID), process.env.PROVE_SIGNAL as NodeJS.Signals); await new Promise((resolve) => setTimeout(resolve, Number(process.env.PROVE_HANG_MS ?? 60000))); }, 130000);\n',
 	],
 } as const;
+
+// A package that declares `build:dist` (#6062): each build step appends its name
+// to the run's marker file, so the order and the count are readable, and the
+// dist step leaves the module a test imports. Gitignored, as in the real tree.
+const BUILD_MARK =
+	'import { appendFileSync, existsSync } from "node:fs";\nappendFileSync(process.env.PROVE_MARKER, "build\\n");\n';
+const DIST_MARK =
+	'import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";\nappendFileSync(process.env.PROVE_MARKER, "dist\\n");\n';
+const DIST_WRITE =
+	'mkdirSync("dist", { recursive: true });\nwriteFileSync("dist/marker.mjs", \'export const marker = "built";\\n\');\n';
+const withDist = (distTail: string, buildTail = "") => ({
+	"package.json": JSON.stringify({
+		scripts: { build: "node build.mjs", "build:dist": "node build-dist.mjs" },
+	}),
+	".gitignore": "node_modules\nreports\ndist\n",
+	"build.mjs": BUILD_MARK + buildTail,
+	"build-dist.mjs": DIST_MARK + distTail,
+});
+// Imports a module only `build:dist` leaves, and fails on the reverted source.
+const DIST_TEST = [
+	"tests/dist.test.ts",
+	'import { expect, it } from "vitest";\nimport { marker } from "../dist/marker.mjs";\nimport { value } from "../src/value.mjs";\nit("reads dist and the new value", () => { expect(marker).toBe("built"); expect(value()).toBe("new"); });\n',
+] as const;
 
 // Red unless an earlier run left its marker in `dir` (an expression in the test
 // file), and leaves one: a state-persisting test (#5870 S3, CR SrkN).
@@ -615,6 +643,21 @@ describe("prove-diff closes `clean` only from conclusive states (#5870 r5)", () 
 		expect(closing(meta)).toEqual([caveat]);
 	});
 
+	// Recurrence (#6062): the driver now drops a failing test the diff does not
+	// reach and records `{ file, reason }`; a reader of the limit line needs the
+	// reason, which the file name alone does not give.
+	it("names why a test file was excluded beside its name", () => {
+		const report = structuredClone(real);
+		report.piLensMutationDiff.testsExcluded = [
+			{ file: "tests/a.test.ts", reason: "failed the initial run" },
+			"tests/b.test.ts",
+		];
+		expect(summarizeMutation(0, report).limits).toContainEqual({
+			label: "2 test file(s) excluded",
+			items: ["tests/a.test.ts (failed the initial run)", "tests/b.test.ts"],
+		});
+	});
+
 	it("a limit is named beside a non-ok status too", () => {
 		expect(
 			closing(
@@ -725,6 +768,84 @@ describe("prove-diff revert half on a fixture repo", () => {
 			"tests/still.test.ts": "compile_only",
 		});
 		expect(readReport(repo).revert.tests[0].detail).toContain("build exited 3");
+		expectCleanedUp(repo);
+	});
+
+	// Recurrence (#6062, #6056's Prove diff job 149298800573): neither tree had a
+	// dist/, so every test that reaches a scripts/lib module importing it read
+	// `compile_only` (`Cannot find module '../../dist/...'`) and proved nothing.
+	it("builds dist/ after the build in the reverted tree and the HEAD tree, so a test that imports it loads (#6062)", () => {
+		const repo = makeRepo({ tests: [DIST_TEST] }, withDist(DIST_WRITE));
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(0);
+		expect(readReport(repo).revert.tests).toEqual([
+			expect.objectContaining({
+				file: "tests/dist.test.ts",
+				verdict: "failed",
+				failedNames: ["reads dist and the new value"],
+			}),
+		]);
+		// The reverted tree, then the HEAD tree: the build, then the dist build.
+		expect(fs.readFileSync(repo.marker, "utf8")).toBe(
+			"build\ndist\nbuild\ndist\n",
+		);
+		expectCleanedUp(repo);
+	});
+
+	// Recurrence (#6062): a base that predates `build:dist` has no such script,
+	// and `npm run` of a missing script exits 1, which would read as a build
+	// failure of the reverted tree.
+	it("builds without a dist step when the tree's package.json declares none", () => {
+		const repo = makeRepo({ tests: [T.failed] }, { "build.mjs": BUILD_MARK });
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(0);
+		expect(fs.readFileSync(repo.marker, "utf8")).toBe("build\nbuild\n");
+	});
+
+	it("a dist build that fails on the reverted tree leaves every file `compile_only`: no test runs", () => {
+		const repo = makeRepo(
+			{ tests: [T.failed, T.still] },
+			// The reverted tree has no src/added.mjs, so its dist build exits 5.
+			withDist('process.exit(existsSync("src/added.mjs") ? 0 : 5);\n'),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(2);
+		expect(verdicts(repo)).toEqual({
+			"tests/failed.test.ts": "compile_only",
+			"tests/still.test.ts": "compile_only",
+		});
+		expect(readReport(repo).revert.tests[0].detail).toContain("build exited 5");
+		expectCleanedUp(repo);
+	});
+
+	it("a build that fails never reaches the dist build", () => {
+		const repo = makeRepo(
+			{ tests: [T.failed] },
+			withDist(
+				DIST_WRITE,
+				'process.exit(existsSync("src/added.mjs") ? 0 : 3);\n',
+			),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(2);
+		// The reverted tree's build failed: no dist step ran there, and no file
+		// reads `failed`, so no HEAD tree was cut.
+		expect(fs.readFileSync(repo.marker, "utf8")).toBe("build\n");
+		expect(verdicts(repo)).toEqual({ "tests/failed.test.ts": "compile_only" });
+	});
+
+	it("a dist build that fails on the HEAD tree leaves `failed` unproven: tool failure, exit 1", () => {
+		const repo = makeRepo(
+			{ tests: [T.failed] },
+			// The reverted tree builds dist; HEAD (it has src/added.mjs) does not.
+			withDist('process.exit(existsSync("src/added.mjs") ? 6 : 0);\n'),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(result.status).toBe(1);
+		expect(readReport(repo).revert).toMatchObject({
+			status: "tool_failure",
+			reason: expect.stringContaining("HEAD build exited 6"),
+		});
 		expectCleanedUp(repo);
 	});
 
@@ -1360,6 +1481,21 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			"unlink-before-remove",
 			"unlink-before-remove",
 		]);
+	});
+
+	// Recurrence (#6062, jobs 149298800573 and 149323914532): the driver's dry
+	// run loaded tests through scripts/lib modules that import dist/, which the
+	// HEAD tree never built, so it failed on tests the diff did not touch.
+	it("hands the driver a HEAD tree with dist/ built (#6062)", () => {
+		const repo = makeRepo(
+			driver({ needsDist: true, report: report([mutant("Killed", 580)]) }),
+			withDist(DIST_WRITE),
+		);
+		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		expect(result.status).toBe(0);
+		expect(readReport(repo).mutate.status).toBe("ok");
+		expect(fs.readFileSync(repo.marker, "utf8")).toBe("build\ndist\n");
+		expectCleanedUp(repo);
 	});
 
 	it("NoCoverage mutants are listed too, and only Killed ones are not", () => {

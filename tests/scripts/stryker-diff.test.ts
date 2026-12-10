@@ -42,6 +42,8 @@ import {
 	describeSampledMutants,
 	describeStrykerFailure,
 	describeZeroMutantOutcome,
+	droppableFailedTests,
+	failedTestFiles,
 	DEFAULT_MAX_RANGES,
 	DEFAULT_MAX_TESTS,
 	DEFAULT_MUTATION_FIXED_OVERHEAD_MS,
@@ -245,6 +247,18 @@ DRY_RUN_ERRORS.testsQuotingTimeout = [
 ].join("\n");
 if (dryRun) {
 	sleep(control.dryRunHangMs || 0);
+	// #6062: fail the way a real run names the files that failed, for as long as
+	// one of them is still in the run's command. dryRunFailsWith picks the
+	// logged error (default: the failed-tests line); dryRunFailsExit the status.
+	const stillFailing = (control.dryRunFailsOn || []).filter(
+		(file) => command && command.includes(file),
+	);
+	if (stillFailing.length > 0) {
+		for (const file of stillFailing)
+			console.error(" FAIL  |default| " + file + " > a case");
+		console.error(DRY_RUN_ERRORS[control.dryRunFailsWith || "tests"]);
+		process.exit(control.dryRunFailsExit || 1);
+	}
 	if (control.dryRunFails) {
 		console.error(DRY_RUN_ERRORS[control.dryRunFails]);
 		process.exit(1);
@@ -641,6 +655,53 @@ function fakeStrykerInvocations(root: string) {
 
 const sha256 = (value: string) =>
 	createHash("sha256").update(value).digest("hex");
+
+const BROKEN = "tests/scripts/broken.test.ts";
+
+/**
+ * A real driver run whose fake Stryker fails the measuring dry run on the files
+ * `control.dryRunFailsOn` names while they are still in the run's command
+ * (#6062). `broken.test.ts` fails its real coverage probe, so its coverage is
+ * unanswered; `own` commits it, which makes it one of the PR's own tests.
+ */
+function runFailingDryRun(
+	control: Record<string, unknown>,
+	{ own = false }: { own?: boolean } = {},
+) {
+	const fixture = buildDriverFixture({ covering: true, includeCompiled: true });
+	try {
+		writeFileSync(
+			join(fixture.root, BROKEN),
+			'import { it } from "vitest";\nimport { changed } from "../../scripts/thing.mjs";\nit("fails its probe", () => {\n\tthrow new Error("probe fails");\n});\n',
+		);
+		if (own)
+			(fixture.git(["add", BROKEN]), fixture.git(["commit", "-qm", "own"]));
+		mkdirSync(join(fixture.root, ".fake-stryker"), { recursive: true });
+		writeFileSync(
+			join(fixture.root, ".fake-stryker", "control.json"),
+			JSON.stringify(control),
+		);
+		const result = runDriverResult(fixture.root, ["--base", "main"], 120_000);
+		const calls = fakeStrykerInvocations(fixture.root);
+		return {
+			result,
+			output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+			meta: JSON.parse(
+				readFileSync(
+					join(fixture.root, "reports", "mutation", "mutation.json"),
+					"utf8",
+				),
+			).piLensMutationDiff,
+			// The measuring dry runs: the sample-count passes run no test command.
+			dryRuns: calls.filter(
+				(call) => call.dryRun && String(call.command).includes("vitest"),
+			),
+			realRuns: calls.filter((call) => !call.dryRun),
+		};
+	} finally {
+		fixture.cleanup();
+	}
+}
 
 describe("driver early-exit paths, spawned for real (#3592 round 2 F1)", () => {
 	// Recurrence this guards: `baseMeta` (called from four early-exit paths --
@@ -1911,6 +1972,92 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 			fixture.cleanup();
 		}
 	}, 150_000);
+
+	// Recurrence (#6062, jobs 149298800573 and 149323914532): the dry run failed
+	// on tests the diff does not reach (idle-eviction tests that import dist/),
+	// and the whole run read `tool failure` with no mutant measured.
+	it("drops a failing test the diff does not reach, names it in the report, and measures the rest (#6062)", () => {
+		const run = runFailingDryRun({ dryRunFailsOn: [BROKEN] });
+		expect(run.result.status).toBe(0);
+		expect(run.output).toContain(
+			`mutation diff: dropping ${BROKEN} from the run`,
+		);
+		// One failed dry run, one retry without the test; the real run lacks it too.
+		expect(run.dryRuns.map((call) => call.command.includes(BROKEN))).toEqual([
+			true,
+			false,
+		]);
+		expect(run.realRuns).toHaveLength(1);
+		expect(run.realRuns[0].command).not.toContain(BROKEN);
+		expect(run.meta.testsRun).not.toContain(BROKEN);
+		expect(run.meta.testsRun.length).toBeGreaterThan(0);
+		expect(run.meta.testsExcluded).toContainEqual({
+			file: BROKEN,
+			reason: expect.stringContaining("initial test run"),
+		});
+		// Beside the registry's own exclusion, not instead of it.
+		expect(run.meta.testsExcluded).toContainEqual(
+			expect.objectContaining({ file: "tests/scripts/own.test.ts" }),
+		);
+		expect(run.meta.zeroMutants).toBeNull();
+	}, 150_000);
+
+	// The failure is the PR's own when its own test fails, or when the failing test
+	// executes a changed line: neither is dropped, and the run stays a failure.
+	it.each<[string, { own: boolean; failing: string }]>([
+		["a PR's own test", { own: true, failing: BROKEN }],
+		[
+			"a test a probe showed executing a changed line",
+			{ own: false, failing: "tests/scripts/thing.test.ts" },
+		],
+	])(
+		"keeps %s that fails the dry run, and reports the failure (#6062)",
+		(_name, { own, failing }) => {
+			const run = runFailingDryRun({ dryRunFailsOn: [failing] }, { own });
+			expect(run.result.status).toBe(1);
+			expect(run.output).toContain("mutation diff: dry run failed");
+			expect(run.output).not.toContain("dropping");
+			expect(run.dryRuns).toHaveLength(1);
+			expect(run.meta.testsExcluded).not.toContainEqual(
+				expect.objectContaining({ file: failing }),
+			);
+		},
+		150_000,
+	);
+
+	// One retry, then the failure it has: the run that still fails names the test
+	// it dropped, so the report never hides a drop behind the failure.
+	it("retries once: a dry run that still fails is reported with the drop recorded (#6062)", () => {
+		const run = runFailingDryRun({
+			dryRunFailsOn: [BROKEN, "tests/scripts/thing.test.ts"],
+		});
+		expect(run.result.status).toBe(1);
+		expect(run.dryRuns).toHaveLength(2);
+		expect(run.output).toContain("mutation diff: dry run failed");
+		expect(run.meta.zeroMutants.reason).toContain("dry run failed");
+		expect(run.meta.testsExcluded).toContainEqual(
+			expect.objectContaining({ file: BROKEN }),
+		);
+	}, 150_000);
+
+	// A timeout is not a failed test, and only Stryker's own failed-run exit counts
+	// (a crash exits otherwise); both name a failing file in their output.
+	it.each([
+		["a dry-run timeout", { dryRunFailsWith: "timeout" }],
+		["an exit that is not Stryker's failed-run status", { dryRunFailsExit: 2 }],
+	])(
+		"drops nothing after %s that also names a failing test (#6062)",
+		(_name, extra) => {
+			const run = runFailingDryRun({ dryRunFailsOn: [BROKEN], ...extra });
+			expect(run.result.status).toBe(1);
+			expect(run.dryRuns).toHaveLength(1);
+			expect(run.output).not.toContain("dropping");
+			expect(run.meta.testsExcluded).not.toContainEqual(
+				expect.objectContaining({ file: BROKEN }),
+			);
+		},
+		150_000,
+	);
 
 	// Recurrence (#4092, run 37629970371): the count cap never bound the run --
 	// the window's own test files are exempt from it -- so both shards ran 122
@@ -3310,6 +3457,100 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 			return;
 		}
 		throw new Error("expected the marker admission to fail");
+	});
+
+	// Recurrence (#6062): the pattern read `FAIL tests/...` and missed vitest's
+	// project tag, so a failed dry run named only files that were also stack
+	// frames, and the other failing files were absent from `tests involved`.
+	it("reads a failing file as vitest prints it: project tag, colour codes, summary rows, stack frames", () => {
+		const output = [
+			" FAIL  |wall-clock-budget| tests/clients/a.test.ts [ tests/clients/a.test.ts ]",
+			" \u001b[31m\u001b[1m FAIL \u001b[22m\u001b[39m |default| tests/scripts/b.test.ts > suite > case",
+			" ❯ |default| tests/scripts/c.test.ts (3 tests | 1 failed) 40ms",
+			" × tests/scripts/d.test.ts",
+			" ❯ tests/scripts/e.test.ts:12:5",
+			" ❯ scripts/lib/clean-signal.mjs:37:1",
+			" FAIL  tests/clients/a.test.ts > again",
+			"an assertion text that quotes FAIL tests/never.test.ts mid-line",
+			" ✓ |default| tests/scripts/passes.test.ts (4 tests) 9ms",
+		].join("\n");
+		expect(failedTestFiles(output)).toEqual([
+			"tests/clients/a.test.ts",
+			"tests/scripts/b.test.ts",
+			"tests/scripts/c.test.ts",
+			"tests/scripts/d.test.ts",
+			"tests/scripts/e.test.ts",
+		]);
+		expect(failedTestFiles("")).toEqual([]);
+		expect(
+			describeStrykerFailure({ status: 1 }, 60, { output, tests: ["x"] }),
+		).toContain("tests involved: tests/clients/a.test.ts, tests/scripts/b");
+	});
+
+	// Recurrence (#6062): which failing tests the diff does not reach.
+	describe("droppableFailedTests", () => {
+		const output = [
+			" FAIL  |default| tests/a.test.ts > case",
+			" FAIL  |default| tests/b.test.ts > case",
+			" FAIL  |default| tests/c.test.ts > case",
+			" FAIL  |default| tests/outside.test.ts > case",
+		].join("\n");
+		const lines = new Map<string, number | null>([
+			["tests/a.test.ts", null],
+			["tests/b.test.ts", 4],
+			["tests/c.test.ts", null],
+			["tests/ok.test.ts", null],
+		]);
+		const tests = [
+			"tests/a.test.ts",
+			"tests/b.test.ts",
+			"tests/c.test.ts",
+			"tests/ok.test.ts",
+		];
+
+		it("drops a failing test with no probe answer, keeps own, covering and passing tests", () => {
+			expect(
+				droppableFailedTests({
+					output,
+					tests,
+					ownTests: ["tests/c.test.ts"],
+					lines,
+				}),
+			).toEqual(["tests/a.test.ts"]);
+		});
+
+		it("a failing file outside the run's tests is not droppable", () => {
+			expect(
+				droppableFailedTests({
+					output,
+					tests: ["tests/ok.test.ts"],
+					ownTests: [],
+					lines,
+				}),
+			).toEqual([]);
+		});
+
+		it("answers nothing when every test would go: nothing would be measured", () => {
+			expect(
+				droppableFailedTests({
+					output,
+					tests: ["tests/a.test.ts", "tests/c.test.ts"],
+					ownTests: [],
+					lines,
+				}),
+			).toEqual([]);
+		});
+
+		it("keeps a test whose probe counted a changed line, however few", () => {
+			expect(
+				droppableFailedTests({
+					output,
+					tests,
+					ownTests: [],
+					lines: new Map([...lines, ["tests/a.test.ts", 1]]),
+				}),
+			).toEqual(["tests/c.test.ts"]);
+		});
 	});
 
 	it("names the related tests when the dry run fails", () => {

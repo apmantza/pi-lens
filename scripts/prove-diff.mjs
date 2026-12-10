@@ -9,9 +9,10 @@
  *
  * Revert half (red-first). Cuts a detached tree at HEAD, restores every
  * changed path outside `tests/` from the merge base, in the index as on disk
- * (an added path leaves both), builds, and runs only the changed test files. Everything under
- * `tests/` stays at HEAD, helpers and fixtures included. Per changed test
- * file:
+ * (an added path leaves both), builds (`npm run build`, then `build:dist` when
+ * the tree declares it, because tests and scripts/lib import `dist/`, #6062),
+ * and runs only the changed test files. Everything under `tests/` stays at
+ * HEAD, helpers and fixtures included. Per changed test file:
  *   failed        a case failed on the reverted tree, and that case passes at
  *                 HEAD in the same scratch setup, with the file green there:
  *                 the file proves the change
@@ -36,10 +37,12 @@
  * than it measured (`incomplete`) or was cut short (`partial`) is not a clean
  * pass: the classification is the renderer's (#3592) and the closing line says
  * `not clean`. So is a run with a limit (`mutate.limits`): a range sample, a
- * file or test cap, a file with no covering test, or a report field this tool
- * does not know. `--mutate-slack-minutes` (default 15) is a test seam for the
- * backstop past the driver's own budget; a value too small for the driver to
- * finish fails safe as `tool_failure` (exit 1), never as a pass.
+ * file or test cap, a file with no covering test, a test the driver left out
+ * because it failed the dry run without the diff reaching it (#6062), or a
+ * report field this tool does not know. `--mutate-slack-minutes` (default 15)
+ * is a test seam for the backstop past the driver's own budget; a value too
+ * small for the driver to finish fails safe as `tool_failure` (exit 1), never
+ * as a pass.
  *
  * Exit 0: every changed test file is `failed` (or accepted, or none changed);
  * the closing line says `clean` only when every half was conclusive.
@@ -68,6 +71,7 @@ import { classifyMutationReport } from "./lib/mutation-report-render.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./lib/scratch-dir.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import {
+	buildTree,
 	createGroupRunner,
 	Interrupted,
 	materializeTree,
@@ -202,9 +206,13 @@ export function survivorsOf(report) {
 const listed = (label) => (value) => {
 	if (!Array.isArray(value)) return undefined;
 	if (value.length === 0) return null;
-	const items = value.map((one) =>
-		typeof one === "string" ? one : String(one?.file ?? JSON.stringify(one)),
-	);
+	// A reason says why the run left the file out; a reader of the limit line
+	// needs it, as the renderer's own table shows it (#6062).
+	const items = value.map((one) => {
+		if (typeof one === "string") return one;
+		const file = String(one?.file ?? JSON.stringify(one));
+		return typeof one?.reason === "string" ? `${file} (${one.reason})` : file;
+	});
 	return { label: `${value.length} ${label}`, items };
 };
 
@@ -722,7 +730,7 @@ export async function main(argv = process.argv.slice(2)) {
 			}
 		}
 		const build = (env) =>
-			runner.run("npm", ["run", "build"], {
+			buildTree(runner.run, {
 				cwd: tree(),
 				env,
 				timeoutMs: BUILD_TIMEOUT_MS,

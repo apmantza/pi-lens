@@ -22,6 +22,7 @@ import {
 	describePartialMutationOutcome,
 	describeSampledMutants,
 	describeStrykerFailure,
+	droppableFailedTests,
 	estimateAffordableMutants,
 	fitSampleToMutantAllowance,
 	formatCapNotice,
@@ -337,9 +338,12 @@ function writeReport(strykerReport, meta) {
 let costEstimate = null;
 let testSelectionMeta = null;
 let incrementalMeta = null;
+// Tests a failed dry run left out (#6062). Declared here for the reason above:
+// `baseMeta` reads it from every report, the early exits included.
+let droppedForFailure = [];
 
 function baseMeta(extra) {
-	return {
+	const meta = {
 		generatedAt: new Date().toISOString(),
 		base: baseRef,
 		headSha: sha,
@@ -366,6 +370,10 @@ function baseMeta(extra) {
 		filesSelected: files,
 		...extra,
 	};
+	// Every report that follows a drop names it, whichever path writes it.
+	if (droppedForFailure.length > 0)
+		meta.testsExcluded = [...(extra.testsExcluded ?? []), ...droppedForFailure];
+	return meta;
 }
 
 // #4092: a dry run that outlasts Stryker's `dryRunTimeoutMinutes` is its own
@@ -738,20 +746,54 @@ if (tests.length === 0) {
 console.log(
 	`mutation diff: measuring dry-run cost for ${allPatterns.length} candidate range(s)`,
 );
-const measureConfigFile = writeRunConfig(tests);
-const measureResult = spawnSync(
-	"node_modules/.bin/stryker",
-	["run", "--mutate", allPatterns.join(","), "--dryRunOnly", measureConfigFile],
-	{
-		stdio: ["ignore", "pipe", "pipe"],
-		encoding: "utf8",
-		timeout: childBudgetMs(),
-		killSignal: "SIGTERM",
-	},
-);
-rmSync(STRYKER_LOG_PATH, { force: true });
-const measureOutput = `${measureResult.stdout ?? ""}${measureResult.stderr ?? ""}`;
-console.log(measureOutput);
+function measureDryRun() {
+	const result = spawnSync(
+		"node_modules/.bin/stryker",
+		[
+			"run",
+			"--mutate",
+			allPatterns.join(","),
+			"--dryRunOnly",
+			writeRunConfig(tests),
+		],
+		{
+			stdio: ["ignore", "pipe", "pipe"],
+			encoding: "utf8",
+			timeout: childBudgetMs(),
+			killSignal: "SIGTERM",
+		},
+	);
+	rmSync(STRYKER_LOG_PATH, { force: true });
+	const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+	console.log(output);
+	return { result, output };
+}
+let { result: measureResult, output: measureOutput } = measureDryRun();
+
+// #6062: a dry run that failed on tests the diff does not reach says nothing
+// about the diff, so those tests leave the run and the report names them. One
+// retry: a run that still fails reports the failure it has. Only Stryker's own
+// failed-initial-run exit (status 1) qualifies: a kill, a crash or a dry-run
+// timeout, a failure naming no droppable test, or one that would empty the run
+// keeps the failure it was.
+const retryDrop =
+	measureResult.status === 1 && !isDryRunTimeout(measureOutput)
+		? droppableFailedTests({
+				output: measureOutput,
+				tests,
+				ownTests,
+				lines: probeLines,
+			})
+		: [];
+if (retryDrop.length > 0) {
+	const reason =
+		"failed Stryker's initial test run, and no coverage probe showed it executing a changed line";
+	droppedForFailure = retryDrop.map((file) => ({ file, reason }));
+	for (const file of retryDrop)
+		console.log(`mutation diff: dropping ${file} from the run: ${reason}`);
+	tests = tests.filter((test) => !retryDrop.includes(test));
+	({ result: measureResult, output: measureOutput } = measureDryRun());
+}
 
 let patterns = allPatterns;
 let sampled = false;
@@ -965,7 +1007,10 @@ for (;;) {
 			"mutation diff: source scoping found no kept tests; retaining the measured nonempty population",
 		);
 	}
-	tests = attemptChoice.kept;
+	// The reselection draws on every measured test, the dropped ones too (#6062).
+	tests = attemptChoice.kept.filter(
+		(test) => !droppedForFailure.some(({ file }) => file === test),
+	);
 	testSelectionMeta = {
 		mode: attemptChoice.mode,
 		pool: choice.pool,
