@@ -342,17 +342,17 @@ describe("readOwnJson, the read of a file pi-lens writes itself (#1741)", () => 
 	// One table: the bytes on disk, the kind the read answers, and whether the
 	// read leaves a row (every kind but ok and missing does).
 	it.each([
-		["absent", undefined, "missing", false],
-		["zero bytes", Buffer.alloc(0), "missing", false],
-		["blank", Buffer.from(" \n\t"), "missing", false],
-		["valid", Buffer.from('{"n":1}'), "ok", false],
-		["valid with a UTF-8 BOM", Buffer.from(BOM + '{"n":1}'), "ok", false],
-		["truncated", Buffer.from('{"n":'), "unparseable", true],
-		["a trailing comma", Buffer.from('{"n":1,}'), "unparseable", true],
-		["a top-level array", Buffer.from("[1]"), "wrong-shape", true],
-		["a top-level null", Buffer.from("null"), "wrong-shape", true],
-		["UTF-16LE", utf16le('{"n":1}', true), "unreadable", true],
-	] as const)("answers %s as %s", (_label, bytes, kind, recorded) => {
+		["absent", "missing", undefined, false],
+		["zero bytes", "missing", Buffer.alloc(0), false],
+		["blank", "missing", Buffer.from(" \n\t"), false],
+		["valid", "ok", Buffer.from('{"n":1}'), false],
+		["valid with a UTF-8 BOM", "ok", Buffer.from(BOM + '{"n":1}'), false],
+		["truncated", "unparseable", Buffer.from('{"n":'), true],
+		["a trailing comma", "unparseable", Buffer.from('{"n":1,}'), true],
+		["a top-level array", "wrong-shape", Buffer.from("[1]"), true],
+		["a top-level null", "wrong-shape", Buffer.from("null"), true],
+		["UTF-16LE", "unreadable", utf16le('{"n":1}', true), true],
+	] as const)("answers %s as %s", (_label, kind, bytes, recorded) => {
 		const file = path.join(tmpDir, "store.json");
 		if (bytes !== undefined) fs.writeFileSync(file, bytes);
 		const read = readOwnJson(file, objectOnly, CONSEQUENCE);
