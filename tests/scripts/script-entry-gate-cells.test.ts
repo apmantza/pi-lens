@@ -133,6 +133,8 @@ const CELLS: Record<string, Cell> = {
 	"test-smells/check-test-smells.mjs": {},
 	"update-contributors.mjs": {},
 	"upsert-tracking-issue.mjs": {},
+	// No --skip-file: the usage line and exit 2, no write.
+	"windows-weekly-population.mjs": {},
 };
 
 /**

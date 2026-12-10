@@ -66,20 +66,42 @@ const UNRESOLVABLE_IDENTIFIERS = new Set([
 const SPAWN_IDENTIFIER = /^(?:\w*[Ss]pawn\w*|exec\w*|fork\w*)$/;
 
 const MOCK_METHODS = new Set(["mock", "doMock", "unmock", "doUnmock"]);
-const LOAD_METHODS = new Set(["importActual", "importMock", "requireActual"]);
+/** A vitest load by name, anywhere in the text, in any spelling of the call. */
+const LOAD_BY_NAME = /importActual|importMock|requireActual/;
 
-const NODE_KINDS = [
-	"ERROR",
-	"import_statement",
-	"export_statement",
-	"call_expression",
-	"string",
-	"template_string",
-	"meta_property",
-	"identifier",
-	"shorthand_property_identifier",
-	"shorthand_property_identifier_pattern",
-].map((kind) => ({ kind }));
+/**
+ * The node kinds worth materializing for one source. Every kind past the
+ * first four is asked for only when the text holds a superset of what the
+ * node-level check could flag, so a file that cannot contain one never pays
+ * the native handle for each of its calls, strings and identifiers (the
+ * whole tree of ~2,000 files peaked a Vitest worker at 2.3 GB without this).
+ * A hint that fails to match is a kind no node of that file could carry.
+ */
+function nodeKinds(source) {
+	const kinds = [
+		"ERROR",
+		"import_statement",
+		"export_statement",
+		"meta_property",
+	];
+	// `import(`, `import /* c */ (` and `import // c`: the next character after
+	// `import` is not a name, a brace, a star or a quote; or a vi mock call.
+	if (/\bimport\b\s*[(/]|\b(?:mock|doMock|unmock|doUnmock)\b/.test(source))
+		kinds.push("call_expression");
+	if (/["'`](?:node:)?(?:fs|path|os|child_process)\b|\\[ux0-7]/.test(source))
+		kinds.push("string", "template_string");
+	if (
+		/\b(?:process|require|eval|Function|globalThis|createRequire|__dirname|__filename)\b|[Ss]pawn|\bexec|\bfork/.test(
+			source,
+		)
+	)
+		kinds.push(
+			"identifier",
+			"shorthand_property_identifier",
+			"shorthand_property_identifier_pattern",
+		);
+	return kinds.map((kind) => ({ kind }));
+}
 
 /** A string node's value, or undefined when an escape could spell something else. */
 function stringValue(node) {
@@ -139,11 +161,13 @@ function scanSource(source, lang = Lang.TypeScript) {
 		facts.unknown.push(`unparsable: ${error?.message ?? error}`);
 		return facts;
 	}
+	if (LOAD_BY_NAME.test(source))
+		facts.unknown.push("a vitest import-by-name call loads a module by name");
 	const addEdge = (specifier, where) => {
 		if (specifier === undefined) facts.unknown.push(`computed ${where}`);
 		else facts.edges.push(specifier);
 	};
-	for (const node of root.findAll({ rule: { any: NODE_KINDS } })) {
+	for (const node of root.findAll({ rule: { any: nodeKinds(source) } })) {
 		const kind = String(node.kind());
 		if (kind === "ERROR") facts.unknown.push("parse error");
 		else if (kind === "import_statement" || kind === "export_statement") {
@@ -160,9 +184,7 @@ function scanSource(source, lang = Lang.TypeScript) {
 				const object = fn.field("object")?.text();
 				const method = fn.field("property")?.text();
 				if (object !== "vi" && object !== "vitest") continue;
-				if (LOAD_METHODS.has(method))
-					facts.unknown.push(`vi.${method} loads a module by name`);
-				else if (MOCK_METHODS.has(method)) {
+				if (MOCK_METHODS.has(method)) {
 					const first = node
 						.field("arguments")
 						?.children()
@@ -185,6 +207,8 @@ function scanSource(source, lang = Lang.TypeScript) {
 	}
 	return facts;
 }
+
+const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 const SOURCE_EXTENSIONS = [
 	".ts",
@@ -240,19 +264,19 @@ function resolveSpecifier(fromFile, specifier) {
 }
 
 /**
- * Classify every file in `testFiles` (absolute paths). Returns
+ * Classify every file in `testFiles` (absolute paths). Resolves to
  * `Map<absolutePath, { verdict, reason }>` where `verdict` is `"touch"` (the
  * closure reaches a host surface), `"unknown"` (something in it cannot be
  * resolved: the file runs) or `"free"` (the whole closure was read and none
  * of it touches the host). `reason` is the first finding and the chain that
  * reached it; it is empty for `"free"`.
  */
-export function classifyPlatformTouch(
+export async function classifyPlatformTouch(
 	testFiles,
 	{ readFile = readFileSync } = {},
 ) {
 	const facts = new Map();
-	const factsOf = (file) => {
+	const factsOf = async (file) => {
 		let known = facts.get(file);
 		if (known === undefined) {
 			try {
@@ -268,6 +292,10 @@ export function classifyPlatformTouch(
 				};
 			}
 			facts.set(file, known);
+			// A native tree is released when the garbage collector runs, and V8 does
+			// not count it: without a turn of the loop between files the whole tree
+			// of ~2,000 files held 2.1 GB of them at once (defect shape 81).
+			await yieldTurn();
 		}
 		return known;
 	};
@@ -286,7 +314,7 @@ export function classifyPlatformTouch(
 		};
 		for (let at = 0; at < queue.length; at += 1) {
 			const { file, chain } = queue[at];
-			const own = factsOf(file);
+			const own = await factsOf(file);
 			for (const reason of own.touches) hit("touch", reason, chain);
 			for (const reason of own.unknown) hit("unknown", reason, chain);
 			for (const specifier of own.edges) {

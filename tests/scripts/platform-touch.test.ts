@@ -33,13 +33,13 @@ let computed: ReturnType<typeof weeklyPopulation> | undefined;
 const population = () => (computed ??= weeklyPopulation(ROOT));
 
 /** Plant `files` (relative path to source) and classify `entry`. */
-function classify(files: Record<string, string>, entry = "a.test.ts") {
+async function classify(files: Record<string, string>, entry = "a.test.ts") {
 	const dir = setupTestEnvironment("pi-lens-platform-touch-").tmpDir;
 	for (const [rel, source] of Object.entries(files)) {
 		mkdirSync(dirname(join(dir, rel)), { recursive: true });
 		writeFileSync(join(dir, rel), source);
 	}
-	const result = classifyPlatformTouch([join(dir, entry)]) as Map<
+	const result = (await classifyPlatformTouch([join(dir, entry)])) as Map<
 		string,
 		{ verdict: "free" | "touch" | "unknown"; reason: string }
 	>;
@@ -56,38 +56,42 @@ const TEST = (imports: string, body = "") =>
 describe("a test file that touches no host surface is free", () => {
 	// Recurrence prevented: the classifier skipping nothing is safe but useless
 	// (the run keeps its whole cost); this is the one cell where a skip is right.
-	it("skips a pure-logic file over a pure helper", () => {
+	it("skips a pure-logic file over a pure helper", async () => {
 		expect(
-			classify({
+			await classify({
 				"a.test.ts": TEST(`import { add } from "./util.js";`, "add(1, 2);"),
 				"util.ts": PURE,
 			}),
 		).toEqual({ verdict: "free", reason: "" });
 	});
 
-	it("admits process.env alone, a JSON import and a type-only import of a host-touching module", () => {
+	it("admits process.env alone, a JSON import and a type-only import of a host-touching module", async () => {
 		expect(
-			classify({
-				"a.test.ts": TEST(
-					`import type { T } from "./touches.js";\nimport data from "./d.json";`,
-					"process.env.FOO; data;",
-				),
-				"touches.ts": `import fs from "node:fs";\nexport type T = typeof fs;\n`,
-				"d.json": "{}",
-			}).verdict,
+			(
+				await classify({
+					"a.test.ts": TEST(
+						`import type { T } from "./touches.js";\nimport data from "./d.json";`,
+						"process.env.FOO; data;",
+					),
+					"touches.ts": `import fs from "node:fs";\nexport type T = typeof fs;\n`,
+					"d.json": "{}",
+				})
+			).verdict,
 		).toBe("free");
 	});
 
-	it("resolves a .js spelling to its .ts twin, a bare path to a file, a directory to its index and a cycle once", () => {
+	it("resolves a .js spelling to its .ts twin, a bare path to a file, a directory to its index and a cycle once", async () => {
 		expect(
-			classify({
-				"a.test.ts": TEST(
-					`import { x } from "./one.js";\nimport { y } from "./two";\nimport { z } from "./dir";`,
-				),
-				"one.ts": `import { y } from "./two.js";\nexport const x = y;\n`,
-				"two.ts": `import { x } from "./one.js";\nexport const y = 1; export const w = x;\n`,
-				"dir/index.ts": PURE,
-			}).verdict,
+			(
+				await classify({
+					"a.test.ts": TEST(
+						`import { x } from "./one.js";\nimport { y } from "./two";\nimport { z } from "./dir";`,
+					),
+					"one.ts": `import { y } from "./two.js";\nexport const x = y;\n`,
+					"two.ts": `import { x } from "./one.js";\nexport const y = 1; export const w = x;\n`,
+					"dir/index.ts": PURE,
+				})
+			).verdict,
 		).toBe("free");
 	});
 });
@@ -95,8 +99,8 @@ describe("a test file that touches no host surface is free", () => {
 describe("a test file whose closure reaches a host surface runs", () => {
 	// Recurrence prevented: a classifier that reads only the test file's own
 	// imports skips the file whose helper opens the filesystem.
-	it("follows an import through two helpers to node:fs", () => {
-		const verdict = classify({
+	it("follows an import through two helpers to node:fs", async () => {
+		const verdict = await classify({
 			"a.test.ts": TEST(`import { one } from "./one.js";`),
 			"one.ts": `import { two } from "./two.js";\nexport const one = two;\n`,
 			"two.ts": `import { readFileSync } from "node:fs";\nexport const two = readFileSync;\n`,
@@ -113,26 +117,30 @@ describe("a test file whose closure reaches a host surface runs", () => {
 		["a bare fs", `import fs from "fs";`],
 		["fs/promises", `import fs from "node:fs/promises";`],
 		["path/win32", `import p from "node:path/win32";`],
-	])("reaches %s", (_label, imp) => {
-		expect(classify({ "a.test.ts": TEST(imp) }).verdict).toBe("touch");
+	])("reaches %s", async (_label, imp) => {
+		expect((await classify({ "a.test.ts": TEST(imp) })).verdict).toBe("touch");
 	});
 
 	// Recurrence prevented: a mock names the module a test fakes, and the fake's
 	// own module is still in the closure; a literal mock specifier is followed.
-	it("follows a literal vi.mock specifier and reads a host module named in one", () => {
+	it("follows a literal vi.mock specifier and reads a host module named in one", async () => {
 		expect(
-			classify({
-				"a.test.ts": TEST(
-					`import { vi } from "vitest";`,
-					`vi.mock("./helper.js", () => ({}));`,
-				),
-				"helper.ts": `import os from "node:os";\nexport const h = os;\n`,
-			}).verdict,
+			(
+				await classify({
+					"a.test.ts": TEST(
+						`import { vi } from "vitest";`,
+						`vi.mock("./helper.js", () => ({}));`,
+					),
+					"helper.ts": `import os from "node:os";\nexport const h = os;\n`,
+				})
+			).verdict,
 		).toBe("touch");
 		expect(
-			classify({
-				"a.test.ts": TEST("", `vi.mock("node:fs", () => ({}));`),
-			}).verdict,
+			(
+				await classify({
+					"a.test.ts": TEST("", `vi.mock("node:fs", () => ({}));`),
+				})
+			).verdict,
 		).toBe("touch");
 	});
 
@@ -143,18 +151,20 @@ describe("a test file whose closure reaches a host surface runs", () => {
 		["a spawn helper", "safeSpawnAsync();"],
 		["an exec helper", "execFileSync();"],
 		["import.meta", "import.meta.url;"],
-	])("reaches %s", (_label, body) => {
-		expect(classify({ "a.test.ts": TEST("", body) }).verdict).toBe("touch");
+	])("reaches %s", async (_label, body) => {
+		expect((await classify({ "a.test.ts": TEST("", body) })).verdict).toBe(
+			"touch",
+		);
 	});
 });
 
 describe("a test file the classifier cannot resolve runs (fail closed)", () => {
 	// Recurrence prevented: the one the maintainer named. A dynamic import hides
 	// the module it loads, so the file cannot be proven free.
-	it("runs a file with a dynamic import, literal or computed", () => {
+	it("runs a file with a dynamic import, literal or computed", async () => {
 		for (const spec of [`"./util.js"`, "name"])
 			expect(
-				classify({
+				await classify({
 					"a.test.ts": TEST("", `const name = "./util.js"; import(${spec});`),
 					"util.ts": PURE,
 				}),
@@ -173,40 +183,47 @@ describe("a test file the classifier cannot resolve runs (fail closed)", () => {
 		["vi.importActual", `vi.importActual("./util.js");`],
 		["a computed vi.mock specifier", `vi.mock(name, () => ({}));`],
 		["an escaped string that can spell a module", `const m = "\\u006ee";`],
-	])("runs a file that uses %s", (_label, body) => {
-		const verdict = classify({
-			"a.test.ts": TEST("", body),
-			"util.ts": PURE,
-		}).verdict;
+	])("runs a file that uses %s", async (_label, body) => {
+		const verdict = (
+			await classify({
+				"a.test.ts": TEST("", body),
+				"util.ts": PURE,
+			})
+		).verdict;
 		expect(["unknown", "touch"]).toContain(verdict);
 		expect(verdict).not.toBe("free");
 	});
 
-	it("runs a file that imports a package outside the safe list, or a missing file", () => {
+	it("runs a file that imports a package outside the safe list, or a missing file", async () => {
 		expect(
-			classify({ "a.test.ts": TEST(`import yaml from "js-yaml";`) }),
+			await classify({ "a.test.ts": TEST(`import yaml from "js-yaml";`) }),
 		).toMatchObject({
 			verdict: "unknown",
 			reason: expect.stringContaining("unrecognized module js-yaml"),
 		});
 		expect(
-			classify({ "a.test.ts": TEST(`import { x } from "./gone.js";`) }),
+			await classify({ "a.test.ts": TEST(`import { x } from "./gone.js";`) }),
 		).toMatchObject({
 			verdict: "unknown",
 			reason: expect.stringContaining("unresolved import ./gone.js"),
 		});
 		expect(
-			classify({ "a.test.ts": TEST(`import d from "./gone.json";`) }).verdict,
+			(await classify({ "a.test.ts": TEST(`import d from "./gone.json";`) }))
+				.verdict,
 		).toBe("unknown");
 	});
 
-	it("runs a file the parser cannot read whole, and a helper it cannot read", () => {
-		expect(classify({ "a.test.ts": "const x = (;\n" }).verdict).toBe("unknown");
+	it("runs a file the parser cannot read whole, and a helper it cannot read", async () => {
+		expect((await classify({ "a.test.ts": "const x = (;\n" })).verdict).toBe(
+			"unknown",
+		);
 		expect(
-			classify({
-				"a.test.ts": TEST(`import { x } from "./broken.js";`),
-				"broken.ts": "export const = ;;; {{{",
-			}).verdict,
+			(
+				await classify({
+					"a.test.ts": TEST(`import { x } from "./broken.js";`),
+					"broken.ts": "export const = ;;; {{{",
+				})
+			).verdict,
 		).toBe("unknown");
 	});
 
@@ -223,8 +240,8 @@ describe("the weekly population over the real tree", () => {
 	// test file's own text, an independent route from the classifier's.
 	it(
 		"skips no file that names a host module or process.platform in its own text",
-		() => {
-			const { skipped } = population();
+		async () => {
+			const { skipped } = await population();
 			const platformFree = [...skipped]
 				.filter(([, why]) => why === "platform-free")
 				.map(([file]) => file);
@@ -249,8 +266,8 @@ describe("the weekly population over the real tree", () => {
 	// leaves the weekly run and one that leaves it rejoins, with no list here.
 	it(
 		"leaves out exactly the per-PR lane's files plus the platform-free ones, and runs the rest",
-		() => {
-			const { skipped, counts } = population();
+		async () => {
+			const { skipped, counts } = await population();
 			const all = listWeeklyTestFiles(ROOT);
 			const lane = new Set(getWin32LaneFiles(ROOT));
 			for (const file of all)

@@ -45,7 +45,7 @@ export function listWeeklyTestFiles(root) {
  * The population of the weekly run: every test file, the files it skips with
  * the reason for each, and the count it must observe.
  */
-export function weeklyPopulation(root = process.cwd()) {
+export async function weeklyPopulation(root = process.cwd()) {
 	const testFiles = listWeeklyTestFiles(root);
 	const prLane = new Set(getWin32LaneFiles(root));
 	const skipped = new Map();
@@ -53,7 +53,7 @@ export function weeklyPopulation(root = process.cwd()) {
 	for (const file of testFiles)
 		if (prLane.has(file)) skipped.set(file, "pr-lane");
 		else candidates.push(file);
-	const classified = classifyPlatformTouch(
+	const classified = await classifyPlatformTouch(
 		candidates.map((file) => path.join(root, file)),
 	);
 	let touch = 0;
@@ -78,7 +78,7 @@ export function weeklyPopulation(root = process.cwd()) {
 	};
 }
 
-function main(argv = process.argv.slice(2)) {
+async function main(argv = process.argv.slice(2)) {
 	const flag = (name) => {
 		const at = argv.indexOf(name);
 		return at >= 0 ? argv[at + 1] : undefined;
@@ -90,7 +90,7 @@ function main(argv = process.argv.slice(2)) {
 		);
 		return 2;
 	}
-	const { skipped, counts } = weeklyPopulation(process.cwd());
+	const { skipped, counts } = await weeklyPopulation(process.cwd());
 	if (counts.testFiles < 1500) {
 		console.error(
 			`[windows-weekly-population] only ${counts.testFiles} test files found: refusing to select from a tree that is not the repository`,
@@ -107,4 +107,4 @@ function main(argv = process.argv.slice(2)) {
 	return 0;
 }
 
-if (isMainModule(import.meta.url)) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = await main();

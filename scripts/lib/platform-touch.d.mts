@@ -8,4 +8,4 @@ export interface PlatformTouchVerdict {
 export declare function classifyPlatformTouch(
 	testFiles: readonly string[],
 	options?: { readFile?: (file: string, encoding: "utf8") => string },
-): Map<string, PlatformTouchVerdict>;
+): Promise<Map<string, PlatformTouchVerdict>>;

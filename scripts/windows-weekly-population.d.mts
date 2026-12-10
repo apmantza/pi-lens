@@ -9,7 +9,7 @@ export interface WeeklyPopulationCounts {
 
 export declare function listWeeklyTestFiles(root: string): string[];
 
-export declare function weeklyPopulation(root?: string): {
+export declare function weeklyPopulation(root?: string): Promise<{
 	skipped: Map<string, "pr-lane" | "platform-free">;
 	counts: WeeklyPopulationCounts;
-};
+}>;
