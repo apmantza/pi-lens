@@ -1201,6 +1201,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a clean-tree HEAD move needs a real git checkout and a closed module's stale bytes live only in a real pyright-langserver child; no double reproduces what the server kept",
 		},
+	"real-process-spawn:clients/lsp/vue-primary-5957.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#5957 requires real service acquisition, initialize and didOpen wire; the fake server replaces only the external process, in the serialized LSP lane",
+	},
 	"real-process-spawn:clients/lsp/watched-clear-5131.test.ts": {
 		detector: "real-process-spawn",
 		reason:

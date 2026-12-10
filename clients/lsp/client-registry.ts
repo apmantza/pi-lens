@@ -950,6 +950,63 @@ export class ClientRegistry {
 		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
 		rootMemo?: Map<string, Promise<string | undefined>>,
 	): Promise<SpawnedServer | undefined> {
+		let outcome: LSPClientAcquisitionOutcome | undefined;
+		let acquired: SpawnedServer | undefined;
+		let served: SpawnedServer | undefined;
+		try {
+			acquired = await this.acquireClientForServer(
+				filePath,
+				server,
+				resolvedRoots,
+				onSpawnInFlight,
+				(value) => {
+					outcome = value;
+				},
+				rootMemo,
+			);
+			served =
+				acquired && this.servesDocument(server, filePath, acquired.client)
+					? acquired
+					: undefined;
+			return served;
+		} finally {
+			if (outcome) onOutcome?.(acquired && !served ? "declined" : outcome);
+		}
+	}
+
+	/** #5957: warm readers and acquisitions ask the same initialized-launch predicate. */
+	servesDocument(
+		server: LSPServerInfo,
+		filePath: string,
+		client: LSPClientInfo,
+	): boolean {
+		const served =
+			server.servesDocument?.(
+				filePath,
+				this.documentLaunches.get(client) ?? {},
+			) ?? true;
+		if (!served)
+			recordDegradationOnce({
+				kind: "lsp-registry-decision",
+				subject: `document-declined:${server.id}:${normalizeMapKey(client.root)}`,
+				reason: `document declined: ${server.id} launch ${client.getLaunchVariant() ?? "unknown"} does not serve this document without its plugin`,
+			});
+		return served;
+	}
+
+	private readonly documentLaunches = new WeakMap<
+		LSPClientInfo,
+		Pick<LSPSpawnResult, "launchVariant" | "initialization">
+	>();
+
+	private async acquireClientForServer(
+		filePath: string,
+		server: LSPServerInfo,
+		resolvedRoots?: Map<string, string>,
+		onSpawnInFlight?: (serverId: string) => void,
+		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
+		rootMemo?: Map<string, Promise<string | undefined>>,
+	): Promise<SpawnedServer | undefined> {
 		const handoff = this.generationHandoff;
 		if (handoff) {
 			await handoff;
@@ -1552,7 +1609,7 @@ export class ClientRegistry {
 				return undefined;
 			}
 
-			const connect = (launched: LSPSpawnResult) => {
+			const connect = async (launched: LSPSpawnResult) => {
 				const override = getServerInitOverride(server.id, filePath);
 				// #4299: the compiler owner's admitted path must survive config
 				// merging; otherwise the wrapper can fork a different compiler.
@@ -1571,7 +1628,7 @@ export class ClientRegistry {
 				// the replacement can publish a snapshot.
 				this.hooks.rearmFirstContact(server.id);
 
-				return createLSPClient({
+				const client = await createLSPClient({
 					serverId: server.id,
 					process: launched.process,
 					root,
@@ -1593,6 +1650,13 @@ export class ClientRegistry {
 					// #5700: the registry's resident budget, read per spawn.
 					openDocumentCap: getLspOpenDocumentCap(),
 				});
+				this.documentLaunches.set(client, {
+					...(launched.launchVariant
+						? { launchVariant: launched.launchVariant }
+						: {}),
+					...(mergedInit ? { initialization: mergedInit } : {}),
+				});
+				return client;
 			};
 
 			let client: Awaited<ReturnType<typeof createLSPClient>>;

@@ -1486,7 +1486,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/servers/python.ts": 6,
 		"clients/lsp/servers/rust.ts": 4,
 		"clients/lsp/servers/simple.ts": 10,
-		"clients/lsp/servers/typescript.ts": 30,
+		// 30 -> 31 (#5957): the Vue served-document check reads the extension
+		// as `path.extname(...).toLowerCase()`, the form extension-case-fold-sweep requires.
+		"clients/lsp/servers/typescript.ts": 31,
 		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
 		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency

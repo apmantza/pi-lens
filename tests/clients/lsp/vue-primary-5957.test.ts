@@ -1,0 +1,411 @@
+// flake-shape: real-process-spawn — #5957 needs the real service acquisition and didOpen wire; only the child process is doubled.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setProjectTrustState } from "../../../clients/project-trust.js";
+import * as launchBoundary from "../../../clients/lsp/launch.js";
+import { getManagedToolsDir } from "../../../clients/installer/index.js";
+import {
+	resetDegradationLedger,
+	getDegradationSummary,
+	getDegradationLedgerGeneration,
+} from "../../../clients/degradation-ledger.js";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../../clients/latency-logger.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import { TypeScriptServer, VueServer } from "../../../clients/lsp/server.js";
+import type { LSPSpawnResult } from "../../../clients/lsp/server.js";
+import {
+	setSessionRootConfig,
+	registerSessionRoot,
+} from "../../../clients/lsp/session-roots.js";
+import { registerLSPConfig } from "../../../clients/lsp/config.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { suspendAt } from "../interleaving-kit.js";
+import {
+	recordSuccessfulLspSpawn,
+	_clearSuccessfulLspSpawnHistoryForTests,
+} from "../../../clients/lsp/spawn-history.js";
+import { setupTestEnvironment } from "../test-utils.js";
+
+describe("Vue primary admission (#5957)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let service: LSPService;
+	let file: string;
+	let trace: string;
+	let vueSpawn: ReturnType<typeof vi.spyOn>;
+	beforeEach(() => {
+		resetDegradationLedger();
+		_clearSuccessfulLspSpawnHistoryForTests();
+		setProjectTrustState("trusted");
+		env = setupTestEnvironment("pi-lens-vue-5957-");
+		file = path.join(env.tmpDir, "App.vue");
+		trace = path.join(env.tmpDir, "wire.log");
+		fs.writeFileSync(file, "const count: number = 'bad';");
+		fs.writeFileSync(
+			path.join(env.tmpDir, "package.json"),
+			'{"dependencies":{"vue":"3"}}',
+		);
+		fs.writeFileSync(path.join(env.tmpDir, "tsconfig.json"), "{}");
+		service = new LSPService(undefined, env.tmpDir);
+		registerSessionRoot(env.tmpDir);
+		setSessionRootConfig(
+			env.tmpDir,
+			registerLSPConfig({
+				disabledServers: ["biome", "oxlint", "eslint", "opengrep", "fallow"],
+			}),
+		);
+		vueSpawn = vi.spyOn(VueServer, "spawn").mockResolvedValue(undefined);
+	});
+	afterEach(async () => {
+		await service.shutdown();
+		_clearSuccessfulLspSpawnHistoryForTests();
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+		env.cleanup();
+	});
+	function launch(
+		variant: LSPSpawnResult["launchVariant"] = "classic",
+		plugin = true,
+	) {
+		return vi.spyOn(TypeScriptServer, "spawn").mockImplementation(async () => ({
+			process: await spawnFakeLspServer({
+				cwd: env.tmpDir,
+				env: {
+					...process.env,
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_TRACE_LANGUAGE_ID: "1",
+					FAKE_LSP_DIAGNOSTIC_SOURCE: "typescript",
+					FAKE_LSP_DIAGNOSTIC_CODE: "2322",
+					FAKE_LSP_DIAGNOSTIC_MESSAGE:
+						"Type 'string' is not assignable to type 'number'.",
+				},
+			}),
+			launchVariant: variant,
+			initialization: plugin
+				? {
+						plugins: [
+							{
+								name: "@vue/typescript-plugin",
+								location: env.tmpDir,
+								languages: ["vue"],
+							},
+						],
+					}
+				: {},
+		}));
+	}
+	const options = {
+		collectDiagnostics: true,
+		nameUnansweredPrimaries: true,
+		maxDiagnosticsWaitMs: 2000,
+		maxClientWaitMs: 3000,
+	};
+	const wire = () =>
+		fs.existsSync(trace) ? fs.readFileSync(trace, "utf8") : "";
+	it("T1 opens Vue on TypeScript and returns its finding", async () => {
+		launch();
+		const result = await service.touchFile(
+			file,
+			fs.readFileSync(file, "utf8"),
+			options,
+		);
+		expect(result).toBeDefined();
+		expect(result?.inconclusive).not.toBe(true);
+		expect(result?.diags).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					source: "typescript",
+					serverId: "typescript",
+					code: "2322",
+				}),
+			]),
+		);
+		expect(wire()).toContain(`language ${pathToFileURL(file).href} vue`);
+	});
+	it("T2 confirms clean and sees a re-seeded finding", async () => {
+		launch();
+		const clean = await service.touchFile(file, "// fake-lsp-clean", options);
+		expect(clean).toBeDefined();
+		expect(clean?.inconclusive).not.toBe(true);
+		expect(clean?.diags).toEqual([]);
+		const seeded = await service.touchFile(
+			file,
+			"const count: number = 'bad';",
+			options,
+		);
+		expect(seeded).toBeDefined();
+		expect(seeded?.inconclusive).not.toBe(true);
+		expect(seeded?.diags.length).toBeGreaterThan(0);
+	});
+	it("T3 native TS stays live for TS and never opens Vue", async () => {
+		launch("native-ts7", false);
+		const ts = path.join(env.tmpDir, "main.ts");
+		fs.writeFileSync(ts, "const n = 1;");
+		await service.touchFile(ts, "const n = 1;", options);
+		const result = await service.touchFile(file, "const n = 2;", options);
+		expect(result?.inconclusiveServerIds).toContain("typescript");
+		expect(result?.inconclusiveReason).toBe("primary-unavailable");
+		expect(wire()).not.toContain(
+			`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+		);
+		expect(await service.hasWarmLSP(ts)).toBe(true);
+	});
+	it("T4 plugin-less classic declines Vue on repeated touches", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		launch("classic", false);
+		for (let n = 0; n < 3; n++) {
+			const result = await service.touchFile(file, `const n = ${n};`, options);
+			expect(result?.inconclusiveServerIds).toContain("typescript");
+			expect(result?.inconclusiveReason).toBe("primary-unavailable");
+		}
+		expect(wire()).not.toContain(
+			`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+		);
+		await flushLatencyLog();
+		const sink = readNdjsonRows(getLatencyLogPath());
+		expect(sink.skipped).toBe(0);
+		const rows = sink.rows.filter(
+			(row) =>
+				row.phase === "degradation_ledger" &&
+				(row.metadata as Record<string, unknown>)?.kind ===
+					"lsp-registry-decision" &&
+				(row.metadata as Record<string, unknown>)?.ledgerGeneration ===
+					getDegradationLedgerGeneration() &&
+				String((row.metadata as Record<string, unknown>)?.subject).startsWith(
+					"document-declined:typescript:",
+				),
+		);
+		expect(rows).toHaveLength(1);
+	});
+	it("T6 aggregate scope suppresses Vue when TypeScript serves", async () => {
+		launch();
+		const result = await service.touchFile(file, "const n = 1;", {
+			...options,
+			clientScope: "all",
+		});
+		expect(result).toBeDefined();
+		expect(result?.inconclusive).not.toBe(true);
+		expect(vueSpawn).not.toHaveBeenCalled();
+	});
+	it("T6 aggregate fallback cannot answer for declined TypeScript", async () => {
+		launch("classic", false);
+		const result = await service.touchFile(file, "const n = 1;", {
+			...options,
+			clientScope: "all",
+		});
+		expect(vueSpawn).toHaveBeenCalled();
+		expect(result?.inconclusiveServerIds).toContain("typescript");
+	});
+	it("T7 reuses TypeScript started before the first Vue file", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const spawn = launch();
+		const ts = path.join(env.tmpDir, "main.ts");
+		fs.writeFileSync(ts, "const n = 1;");
+		await service.touchFile(ts, "const n = 1;", options);
+		const result = await service.touchFile(file, "const n = 2;", options);
+		expect(result).toBeDefined();
+		expect(result?.inconclusive).not.toBe(true);
+		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(wire()).toContain(
+			`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+		);
+		await flushLatencyLog();
+		const sink = readNdjsonRows(getLatencyLogPath());
+		expect(sink.skipped).toBe(0);
+		expect(sink.rows).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					phase: "lsp_client_selected",
+					filePath: file,
+					metadata: expect.objectContaining({
+						serverId: "typescript",
+						outcome: "warm-reuse",
+					}),
+				}),
+			]),
+		);
+	});
+	it.each([
+		{ trust: "trusted", copy: "managed" },
+		{ trust: "trusted", copy: "local" },
+		{ trust: "unknown", copy: "managed" },
+		{ trust: "unknown", copy: "local" },
+	] as const)(
+		"T5 $trust $copy Vue plugin admission reaches initialize",
+		async ({ trust, copy }) => {
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			// #4296: the managed plugin can load the project's vueCompilerOptions.plugins.
+			const store = getManagedToolsDir();
+			const write = (p: string, text: string) => {
+				fs.mkdirSync(path.dirname(p), { recursive: true });
+				fs.writeFileSync(p, text, { mode: 0o755 });
+			};
+			write(
+				path.join(store, "node_modules/typescript/package.json"),
+				'{"version":"5.9.3"}',
+			);
+			write(
+				path.join(store, "node_modules/typescript/lib/tsserver.js"),
+				"// managed compiler fixture",
+			);
+			write(
+				path.join(store, "node_modules/.bin/tsc"),
+				'#!/usr/bin/env node\nconsole.log("Version 5.9.3");\n',
+			);
+			write(
+				path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
+				"{}",
+			);
+			write(
+				path.join(env.tmpDir, "node_modules/.bin/typescript-language-server"),
+				"#!/usr/bin/env node\n",
+			);
+			write(
+				path.join(env.tmpDir, "node_modules/vue/package.json"),
+				'{"version":"3.5.47"}',
+			);
+			if (copy === "local") {
+				fs.unlinkSync(
+					path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
+				);
+				write(
+					path.join(
+						env.tmpDir,
+						"node_modules/@vue/typescript-plugin/package.json",
+					),
+					"{}",
+				);
+			} else
+				write(
+					path.join(
+						env.tmpDir,
+						"node_modules/@vue/typescript-plugin/package.json",
+					),
+					"{}",
+				);
+			setProjectTrustState(trust);
+			vi.spyOn(process, "cwd").mockReturnValue(env.tmpDir);
+			const original = launchBoundary.launchLSP;
+			vi.spyOn(launchBoundary, "launchLSP").mockImplementation(
+				async (command, args, opts) => {
+					if (command === process.execPath)
+						return original(command, args, opts);
+					return spawnFakeLspServer({
+						cwd: env.tmpDir,
+						env: {
+							...process.env,
+							FAKE_LSP_TRACE_FILE: trace,
+							FAKE_LSP_TRACE_CONFIG: "1",
+						},
+					});
+				},
+			);
+			const ts = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(ts, "const n = 1;");
+			const acquired = await service.getClientForFile(ts);
+			expect(acquired?.client.getLaunchVariant()).toBe("classic");
+			const line = wire()
+				.split("\n")
+				.find((l) => l.startsWith("init-options "));
+			expect(line).toBeDefined();
+			const init = JSON.parse(line!.slice("init-options ".length));
+			if (trust === "trusted")
+				expect(init.plugins).toEqual([
+					expect.objectContaining({
+						name: "@vue/typescript-plugin",
+						location: path.join(
+							copy === "managed" ? store : env.tmpDir,
+							"node_modules/@vue/typescript-plugin",
+						),
+					}),
+				]);
+			else {
+				expect(init.plugins).toEqual([]);
+				expect(
+					getDegradationSummary().find(
+						(group) => group.kind === "lsp-registry-decision",
+					)?.latestReasons,
+				).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							reason: "Vue plugin not admitted for project code",
+						}),
+					]),
+				);
+				await flushLatencyLog();
+				const sink = readNdjsonRows(getLatencyLogPath());
+				expect(sink.skipped).toBe(0);
+				expect(
+					sink.rows.filter(
+						(row) =>
+							row.phase === "degradation_ledger" &&
+							(row.metadata as Record<string, unknown>)?.kind ===
+								"lsp-registry-decision" &&
+							(row.metadata as Record<string, unknown>)?.ledgerGeneration ===
+								getDegradationLedgerGeneration() &&
+							String(
+								(row.metadata as Record<string, unknown>)?.subject,
+							).endsWith(":typescript-plugin"),
+					),
+				).toHaveLength(1);
+
+				const result = await service.touchFile(file, "const n = 1;", options);
+				expect(result?.inconclusiveReason).toBe("primary-unavailable");
+				expect(result?.inconclusiveServerIds).toContain("typescript");
+			}
+		},
+	);
+	it("unavailable TypeScript is primary-unavailable, never clean", async () => {
+		vi.spyOn(TypeScriptServer, "spawn").mockResolvedValue(undefined);
+		const result = await service.touchFile(file, "const n = 1;", options);
+		expect(result?.inconclusiveReason).toBe("primary-unavailable");
+		expect(result?.inconclusiveServerIds).toContain("typescript");
+	});
+	it("untrusted TypeScript is primary-unavailable, never clean", async () => {
+		const spawn = launch();
+		setProjectTrustState("untrusted");
+		const result = await service.touchFile(file, "const n = 1;", options);
+		expect(result?.inconclusiveReason).toBe("primary-unavailable");
+		expect(result?.inconclusiveServerIds).toContain("typescript");
+		expect(spawn).not.toHaveBeenCalled();
+	});
+	it("T8 warm lookup refuses native TS for Vue", async () => {
+		launch("native-ts7", false);
+		const ts = path.join(env.tmpDir, "main.ts");
+		fs.writeFileSync(ts, "const n = 1;");
+		await service.touchFile(ts, "const n = 1;", options);
+		expect(await service.hasWarmLSP(ts)).toBe(true);
+		expect(await service.hasWarmLSP(file)).toBe(false);
+	});
+	it.each(["native-ts7", "classic"] as const)(
+		"F1 known-slow Vue fallback never opens Vue on warm %s without plugin",
+		async (variant) => {
+			// #5957 F1: the known-slow shortcut must enforce the same launch admission.
+			launch(variant, false);
+			const ts = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(ts, "const n = 1;");
+			await service.touchFile(ts, "const n = 1;", options);
+			recordSuccessfulLspSpawn("vue", 100_000);
+			const stalled = suspendAt(vueSpawn);
+			try {
+				const touching = service.touchFile(file, "const n = 2;", options);
+				await stalled.admitted;
+				const result = await touching;
+				expect(wire()).not.toContain(
+					`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+				);
+				expect(result?.inconclusiveServerIds).toContain("typescript");
+				expect(result?.inconclusiveReason).toBe("primary-unavailable");
+			} finally {
+				stalled.release();
+				await stalled.completed;
+				stalled.restore();
+			}
+		},
+	);
+});
