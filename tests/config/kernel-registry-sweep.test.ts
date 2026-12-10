@@ -20,9 +20,10 @@ import {
 	censusKernel,
 	floorOf,
 	floorProblems,
-	type Kernel,
-	type KernelException,
 	KERNELS,
+	type Kernel,
+	type KernelCensus,
+	type KernelException,
 	MIN_SCANNED_FILES,
 	rowProblems,
 	SCAN_ROOT_FILES,
@@ -42,7 +43,15 @@ const REPO_ROOT = path.resolve(
 	"../..",
 );
 
+// One walk and one census per kernel for the whole file: each walk and each
+// matcher pass over the tree costs gigabytes of peak memory, and the live
+// describe blocks share the result (#6019 verify V1: three walks peaked at
+// 3992 MB, over the 2048 MB per-worker budget; one walk is 1495 MB).
+let scanned: ScannedFile[] | undefined;
+const censuses = new Map<string, KernelCensus>();
+
 function runtimeFiles(): ScannedFile[] {
+	if (scanned !== undefined) return scanned;
 	const files: ScannedFile[] = [];
 	for (const absolute of [
 		...SCAN_ROOTS.flatMap((tree) =>
@@ -54,7 +63,17 @@ function runtimeFiles(): ScannedFile[] {
 		if (source !== undefined)
 			files.push({ rel: relativePosix(REPO_ROOT, absolute), source });
 	}
+	scanned = files;
 	return files;
+}
+
+function liveCensus(entry: Kernel): KernelCensus {
+	let census = censuses.get(entry.id);
+	if (census === undefined) {
+		census = censusKernel(entry, runtimeFiles());
+		censuses.set(entry.id, census);
+	}
+	return census;
 }
 
 function kernel(id: string): Kernel {
@@ -91,7 +110,7 @@ describe("kernel registry sweep (#6001)", () => {
 			for (const entry of KERNELS) {
 				// Re-pin from the live census: `PI_LENS_PRINT_PINS=1`. A raw stderr
 				// write, since vitest drops a passing test's console output.
-				const census = censusKernel(entry, files);
+				const census = liveCensus(entry);
 				if (process.env.PI_LENS_PRINT_PINS === "1")
 					for (const [row, sites] of census.sites)
 						process.stderr.write(
@@ -385,20 +404,39 @@ describe("kernel registry sweep: floors derived from the pinned rows", () => {
 	it(
 		"reds the live tree when a matcher goes blind on large files",
 		() => {
-			const files = runtimeFiles();
 			const real = kernel("path-identity");
-			expect(floorProblems(real, censusKernel(real, files))).toEqual([]);
-			const blind: Kernel = {
-				...real,
-				match: (source) => {
-					const sites = real.match(source);
-					return source.length > 20_000
-						? sites.filter((site) => site.primitive !== "path-resolve-keyed")
-						: sites;
-				},
+			const live = liveCensus(real);
+			expect(floorProblems(real, live)).toEqual([]);
+			// The census a matcher blind on files over 20,000 characters would give:
+			// the shared live census minus its path-resolve-keyed sites in them.
+			const large = new Set(
+				runtimeFiles()
+					.filter((file) => file.source.length > 20_000)
+					.map((file) => file.rel),
+			);
+			const blind: KernelCensus = {
+				scanned: live.scanned,
+				sites: new Map(
+					[...live.sites].filter(
+						([row]) =>
+							!(
+								row.endsWith("#path-resolve-keyed") &&
+								large.has(row.slice(0, row.indexOf("#")))
+							),
+					),
+				),
 			};
-			expect(floorProblems(blind, censusKernel(blind, files))).toEqual([
-				expect.stringContaining("path-resolve-keyed has 17 live sites"),
+			// The floor is the registry's, and the plant is a plant only while the
+			// blind census sits under it, so the test derives both.
+			const floor = floorOf(real, "path-resolve-keyed");
+			const surviving = [...blind.sites]
+				.filter(([row]) => row.endsWith("#path-resolve-keyed"))
+				.reduce((count, [, sites]) => count + sites.length, 0);
+			expect(surviving).toBeLessThan(floor);
+			expect(floorProblems(real, blind)).toEqual([
+				expect.stringContaining(
+					`path-resolve-keyed has ${surviving} live sites, under its floor of ${floor}`,
+				),
 			]);
 		},
 		TREE_WALK_TIMEOUT_MS,
@@ -410,32 +448,53 @@ describe("kernel registry sweep: floors derived from the pinned rows", () => {
 // through its identity hash (AGENTS.md shape 36). The rows pin each site's
 // key, so the swap is a new key. Run on the live file with its real rows.
 describe("kernel registry sweep: a swap in a live pinned row", () => {
-	const rel = "clients/dispatch/runners/helm-render.ts";
+	// The first live raw-realpath row, found in the registry: the test follows
+	// the row when its file is fixed or renamed, and names no line or file
+	// (#6019 review V2: a literal line reds when its site falls).
 	const real = kernel("path-identity");
+	const row = Object.keys(real.exceptions).find((key) =>
+		key.endsWith("#raw-realpath"),
+	);
+	const rel = (row ?? "").slice(0, (row ?? "").indexOf("#"));
 	const rows = withRows(
 		real,
 		Object.fromEntries(
-			Object.entries(real.exceptions).filter(([row]) =>
-				row.startsWith(`${rel}#`),
+			Object.entries(real.exceptions).filter(([key]) =>
+				key.startsWith(`${rel}#`),
 			),
 		),
 	);
 	const base = readWalkedFile(path.join(REPO_ROOT, rel)) ?? "";
-	const fallen = base.replace(
-		"\t\treturn fs.realpathSync(chartRoot);",
-		"\t\treturn chartRoot;",
-	);
+	const escaped = rel.replace(/[.]/g, "\\.");
 	const audit = (source: string) => auditKernel(rows, [{ rel, source }]);
+	const siteLines = (source: string): number[] =>
+		(censusKernel(rows, [{ rel, source }]).sites.get(row ?? "") ?? []).map(
+			(site) => site.line,
+		);
+	// A pinned site fallen: its line blanked, the rest of the file as it is.
+	const lines = base.split("\n");
+	const [first] = siteLines(base);
+	const removed = lines[(first ?? 1) - 1] ?? "";
+	const fallen = lines
+		.map((line, index) => (index === (first ?? 0) - 1 ? "" : line))
+		.join("\n");
 
 	it("passes the file as it is and with a pinned site removed", () => {
-		expect(fallen).not.toBe(base);
+		expect(row).toBeDefined();
+		expect(first).toBeDefined();
+		expect(siteLines(fallen)).toHaveLength(siteLines(base).length - 1);
 		expect(audit(base)).toEqual([]);
 		expect(audit(fallen)).toEqual([]);
 	});
 
 	it("reds a new site that takes the removed site's place", () => {
-		const swapped = `${fallen}\nexport const plantedIdentity = (p: string): string => fs.realpathSync(p);\n`;
-		expect(audit(swapped).join("\n")).toContain(`${rel}#raw-realpath`);
+		const swapped = `${fallen}\nexport function plantedIdentity() {\n${removed}\n}\n`;
+		expect(siteLines(swapped)).toHaveLength(siteLines(base).length);
+		expect(audit(swapped).join("\n")).toMatch(
+			new RegExp(
+				`${escaped}#raw-realpath plantedIdentity:[0-9a-f]{8}@1 \\(pinned nothing\\)`,
+			),
+		);
 	});
 });
 
