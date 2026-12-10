@@ -36,6 +36,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { loadAstGrepNapiSync } from "../../../clients/deps/ast-grep-napi.js";
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -93,7 +94,9 @@ describe("an implicit-scope answer that could not be derived", () => {
 		expect(classifyJsTsGlobalScope(moduleDir)).toBe("unknown");
 		expect(feedsJsTsGlobalScope(moduleDir)).toBe(true);
 		const reason = reasonFor("unreadable-file");
-		expect(reason).toContain(moduleDir);
+		expect(reason).toContain(
+			truncateForLedger(`unreadable-file: ${moduleDir}`),
+		);
 		expect(reason).toContain("EISDIR");
 	});
 
@@ -105,7 +108,7 @@ describe("an implicit-scope answer that could not be derived", () => {
 
 		expect(goPackageFiles(pkg)).toBeUndefined();
 		const reason = reasonFor("unreadable-go-dir");
-		expect(reason).toContain(pkg);
+		expect(reason).toContain(truncateForLedger(`unreadable-go-dir: ${pkg}`));
 		expect(reason).toContain("ENOENT");
 	});
 
@@ -116,7 +119,7 @@ describe("an implicit-scope answer that could not be derived", () => {
 
 		expect(goPackageChangedAt(pkg)).toBeUndefined();
 		const reason = reasonFor("unreadable-mtime");
-		expect(reason).toContain(pkg);
+		expect(reason).toContain(truncateForLedger(`unreadable-mtime: ${pkg}`));
 		expect(reason).toContain("ENOENT");
 	});
 
@@ -132,7 +135,9 @@ describe("an implicit-scope answer that could not be derived", () => {
 		expect(admits).toBeDefined();
 		fs.rmSync(peer);
 		expect(admits?.(peer)).toBe(false);
-		expect(reasonFor("unreadable-go-peer")).toContain(peer);
+		expect(reasonFor("unreadable-go-peer")).toContain(
+			truncateForLedger(`unreadable-go-peer: ${peer}`),
+		);
 	});
 
 	it("records a parse that throws and keeps the conservative verdict", () => {
@@ -151,7 +156,7 @@ describe("an implicit-scope answer that could not be derived", () => {
 		expect(classifyJsTsGlobalScope(modulePath)).toBe("unknown");
 		expect(feedsJsTsGlobalScope(modulePath)).toBe(true);
 		const reason = reasonFor("parse-failed");
-		expect(reason).toContain(modulePath);
+		expect(reason).toContain(truncateForLedger(`parse-failed: ${modulePath}`));
 		expect(reason).toContain("parser exploded");
 	});
 
@@ -196,7 +201,7 @@ describe("an implicit-scope answer that could not be derived", () => {
 			);
 		expect(rows).toHaveLength(1);
 		expect(rows[0].metadata).toMatchObject({
-			file: moduleDir,
+			file: truncateForLedger(moduleDir),
 			cause: "unreadable-file",
 		});
 		expect(String((rows[0].metadata as Record<string, unknown>).err)).toContain(

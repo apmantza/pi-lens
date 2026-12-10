@@ -22,6 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -177,7 +178,7 @@ describe("#3750 an empty result under a server-root fallback", () => {
 			getDegradationSummary()
 				.find((group) => group.kind === "tool-cwd-resolution")
 				?.latestReasons.map((row) => row.reason),
-		).toContain(`lsp:server-root-fallback:${file}`);
+		).toContain(truncateForLedger(`lsp:server-root-fallback:${file}`));
 	});
 
 	it("stays unconfirmed on the second check of the same file (the once-only degradation row does not gate the verdict)", async () => {

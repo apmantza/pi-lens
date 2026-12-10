@@ -39,6 +39,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	type DiskChange,
 	subscribeDiskChange,
@@ -234,8 +235,16 @@ describe("a declaration walk that could not read a subtree", () => {
 		expect(rows[0].count).toBe(1);
 		// The record keeps the identity a reader needs: which root, which
 		// directory, and how many fingerprints were kept instead of deleted.
-		expect(rows[0].latestReasons[0].subject).toBe(normalizeMapKey(root));
-		expect(rows[0].latestReasons[0].reason).toContain(types);
+		// The ledger keeps the first 200 characters of a field, so the expected
+		// values are the stored forms (#6040).
+		expect(rows[0].latestReasons[0].subject).toBe(
+			truncateForLedger(normalizeMapKey(root)),
+		);
+		expect(rows[0].latestReasons[0].reason).toContain(
+			truncateForLedger(
+				`1 unreadable dir(s) and 0 unreadable file(s) under this root, first \`${types}\``,
+			),
+		);
 		// The kept count is in the durable row's metadata: the reason string is
 		// capped by the ledger, so it names only the first unreadable path.
 		expect(durable).toHaveLength(1);
