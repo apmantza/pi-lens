@@ -552,8 +552,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/tree-sitter-cache.ts": 4,
 		// #3605: 18 -> 6. The rewritten wasm classifier, `reportWasmAbort` and
 		// the `parseFileAndUse` consume catch name their parameter `thrown`.
-		"clients/tree-sitter-client.ts": 6,
+		// 6 -> 2 (#277): four uses of `error` moved with `evaluatePostFilter`.
+		"clients/tree-sitter-client.ts": 2,
 		"clients/tree-sitter-logger.ts": 1,
+		"clients/tree-sitter-post-filters.ts": 4,
 		"clients/tree-sitter-symbol-extractor.ts": 3,
 		"clients/warm-attach.ts": 14,
 		"clients/word-index-logger.ts": 1,
@@ -929,8 +931,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/tool-policy.ts": 2,
 		"clients/tool-render.ts": 1,
 		"clients/tool-set-policy.ts": 3,
-		"clients/tree-sitter-client.ts": 13,
+		// 13 -> 0 (#277): all 13 uses sat in the code that moved to
+		// `clients/tree-sitter-post-filters.ts` with `evaluatePostFilter`.
 		"clients/tree-sitter-navigator.ts": 2,
+		"clients/tree-sitter-post-filters.ts": 13,
 		"clients/tree-sitter-query-loader.ts": 5,
 		"clients/tree-sitter-shared.ts": 1,
 		"clients/tree-sitter-symbol-extractor.ts": 2,

@@ -1246,10 +1246,18 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :238, :406
 	"clients/tree-sitter-client.ts": {
-		silent: 29,
-		identities: "3871ef6d8dab7e4c",
+		silent: 19,
+		identities: "3d7f23bcc791ecaf",
 		reason: PRE_RULE,
-	}, // :310, :325, :1017, :1073, :1101, :1117, :1365, :1492, :1906, :2162, :2186, :2314, :2493, :2659, :2699, :2906, :2956, :3807, :3824, :3834, :3853, :3880, :3905, :3956, :4000, :4012, :4075, :5405, :5450
+	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
+	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep
+	// their handler identity; `has_react_context`'s changed with `this.reportWasmAbort`
+	// -> `env.reportWasmAbort` (506c78bc -> 60a17f77).
+	"clients/tree-sitter-post-filters.ts": {
+		silent: 10,
+		identities: "d9c30a8a2f1277fd",
+		reason: PRE_RULE,
+	}, // :885, :902, :912, :983, :1006, :1027, :1071, :1111, :1123, :1182
 	"clients/tree-sitter-query-loader.ts": {
 		silent: 3,
 		identities: "849c788bdb73aed7",

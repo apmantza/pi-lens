@@ -2370,6 +2370,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"grammar paths, retry clocks and query caches keyed by language and grammar",
 	},
+	"tree-sitter-post-filters.ts": {
+		ownerKey:
+			"process-wide: a WeakMap of parsed-root import sets, keyed by the root node and collected with the tree",
+		reason:
+			"a memo of one parsed file's TypeScript import specifiers, keyed by its root node; the entry dies with the tree and no value outlives it",
+	},
 	"tree-sitter-query-loader.ts": {
 		ownerKey:
 			"process-wide: the bundled query root health and parsed queries are the same for every session",
@@ -2875,7 +2881,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"tool-agreement.ts": 1,
 	"tool-policy.ts": 2,
 	"tree-sitter-cache.ts": 2,
-	"tree-sitter-client.ts": 28,
+	"tree-sitter-client.ts": 26,
+	// #277: the WeakMap of parsed-root import sets moved here with the post-filters.
+	"tree-sitter-post-filters.ts": 1,
 	// #2636 review F6: getBundledQueriesRootHealth's memo (a bare module-scope
 	// `let`) plus its `_resetBundledQueriesRootHealthForTests` export (the
 	// scan's reset-signal detector) — see this file's EXEMPT_SESSION_STATE_FILES
