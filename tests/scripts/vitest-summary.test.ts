@@ -346,5 +346,22 @@ describe("parseVitestRunRecord (#6018)", () => {
 			parseVitestRunRecord(`${quoted}\n${own}\n${withErrors(1)}`)
 				?.unhandledErrors,
 		).toEqual([{ file: null, message: "Error: real" }]);
+		// So is its own Failed Suites section, after any a test printed.
+		const quotedSuites = suitesSection(
+			1,
+			" FAIL  tests/q.test.ts [ tests/q.test.ts ]",
+			"Error: quoted",
+		);
+		const ownSuites = suitesSection(
+			1,
+			" FAIL  tests/r.test.ts > s",
+			"Error: real",
+		);
+		expect(
+			parseVitestRunRecord(`${quotedSuites}\n${ownSuites}\n${SUMMARY}`)
+				?.failedSuites,
+		).toEqual([
+			{ file: "tests/r.test.ts", suite: "s", message: "Error: real" },
+		]);
 	});
 });
