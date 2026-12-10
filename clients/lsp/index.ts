@@ -7199,9 +7199,11 @@ export class LSPService {
 			// this touch sent holds a cache no version ties to these bytes; whatever
 			// landed may be that send's answer. Named a gap by its outcome row, so it loses its
 			// findings here too.
-			const unboundAuxiliaryServerIds = [...auxAnswerBacklogs.keys()].filter(
+			const unboundAuxiliaryServerIds = [...auxAnswerBacklogs.keys()].flatMap(
 				(serverId) =>
-					auxEarlierSendMayAnswer(serverId) && !auxCoveredAtMerge.has(serverId),
+					auxEarlierSendMayAnswer(serverId) && !auxCoveredAtMerge.has(serverId)
+						? [serverId]
+						: [],
 			);
 			const droppedAuxiliaryServerIds = new Set([
 				...uncoveredDeferredServerIds,

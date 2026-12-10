@@ -2500,26 +2500,26 @@ function noteAnswerableSend(
 	normalizedPath: string,
 	hash: string,
 ): void {
-	const records = state.answerableSends;
-	if (!records) return;
+	const byPath = state.answerableSends;
+	if (!byPath) return;
 	const now = Date.now();
 	const horizon = now - readLateAuxRearmTtlMs();
 	const { sent, published } = publicationCountsForPath(state, normalizedPath);
 	const owedBefore = Math.max(0, sent - published - 1);
-	let record = records.get(normalizedPath);
-	if (!record) {
-		record = { sentAtByHash: new Map(), presumedLost: 0 };
-		records.set(normalizedPath, record);
+	let answerable = byPath.get(normalizedPath);
+	if (!answerable) {
+		answerable = { sentAtByHash: new Map(), presumedLost: 0 };
+		byPath.set(normalizedPath, answerable);
 	}
-	for (const [sentHash, sentAt] of record.sentAtByHash) {
-		if (sentAt <= horizon) record.sentAtByHash.delete(sentHash);
+	for (const [sentHash, sentAt] of answerable.sentAtByHash) {
+		if (sentAt <= horizon) answerable.sentAtByHash.delete(sentHash);
 	}
-	record.presumedLost =
-		record.sentAtByHash.size === 0
+	answerable.presumedLost =
+		answerable.sentAtByHash.size === 0
 			? owedBefore
-			: Math.min(record.presumedLost, owedBefore);
-	if (owedBefore <= record.presumedLost) record.sentAtByHash.clear();
-	record.sentAtByHash.set(hash, now);
+			: Math.min(answerable.presumedLost, owedBefore);
+	if (owedBefore <= answerable.presumedLost) answerable.sentAtByHash.clear();
+	answerable.sentAtByHash.set(hash, now);
 }
 
 /**
@@ -2529,18 +2529,18 @@ function noteAnswerableSend(
  * answers for them whichever it is (#6060 review F6, the drift sweep's resend
  * before the touch).
  */
-export function answerBacklogForPath(
+function answerBacklogForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 	contentHash: string,
 ): AnswerBacklog {
 	const { sent, published } = publicationCountsForPath(state, normalizedPath);
 	const owedSends = Math.max(0, sent - published);
-	const record = state.answerableSends?.get(normalizedPath);
-	if (!record || owedSends <= record.presumedLost)
+	const answerable = state.answerableSends?.get(normalizedPath);
+	if (!answerable || owedSends <= answerable.presumedLost)
 		return { owedSends, mayAnswerOtherContent: false };
 	const horizon = Date.now() - readLateAuxRearmTtlMs();
-	for (const [sentHash, sentAt] of record.sentAtByHash) {
+	for (const [sentHash, sentAt] of answerable.sentAtByHash) {
 		if (sentAt > horizon && sentHash !== contentHash)
 			return { owedSends, mayAnswerOtherContent: true };
 	}
