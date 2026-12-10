@@ -480,14 +480,16 @@ describe("#6014 a curated pull row whose pulls only time out", () => {
 
 	// Recurrence: the matrix `mode` was read from `support?.mode` in
 	// characterize-lsp and probe-fixture; a copy that reads it again brings
-	// the capability-only `pull` back for that script.
-	it("both mode writers read the mode through measuredDiagnosticMode", () => {
+	// the capability-only `pull` back for that script, and a read taken at the
+	// touch (no wait for the outcome) brought back `unknown` for rust (#6014
+	// review r1 F1, F2). Both go through the one shared read.
+	it("both mode writers read the mode through readMeasuredDiagnosticMode", () => {
 		for (const rel of [
 			"scripts/characterize-lsp.mjs",
 			"scripts/lib/probe-fixture.mjs",
 		]) {
 			const blanked = stripSource(read(rel));
-			expect(blanked, rel).toMatch(/measuredDiagnosticMode\(support\)/);
+			expect(blanked, rel).toMatch(/readMeasuredDiagnosticMode\(/);
 			expect(blanked, rel).not.toMatch(/support\?\.mode/);
 		}
 	});

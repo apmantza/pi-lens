@@ -842,6 +842,21 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 		});
 	});
 
+	// Recurrence: #6014 review r1 F4. A project-wide `workspace/diagnostic`
+	// timeout is no document pull: the matrix claims what the document pulls
+	// did, so it must not read `failed` for a server that was never asked one.
+	it("a timed-out workspace pull leaves the document pull outcome unread", async () => {
+		const client = await startClient({
+			FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+			FAKE_LSP_HANG_METHODS: "workspace/diagnostic",
+		});
+
+		const result = await client.requestWorkspaceDiagnostics(600);
+
+		expect(result).toBeUndefined();
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+	});
+
 	it("a server whose pulls only time out keeps mode pull and reads failed", async () => {
 		const client = await startClient({
 			FAKE_LSP_HANG_METHODS: "textDocument/diagnostic",

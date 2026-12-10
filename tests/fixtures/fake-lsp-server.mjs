@@ -232,6 +232,10 @@ const DELAY_AFTER_FIRST_PULL_MS = Number.parseInt(
 	process.env.FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS ?? "0",
 	10,
 );
+// #6014 r2: `FAKE_LSP_ERROR_FIRST_PULL=1` answers the first document pull with
+// a -32603 error (not a refusal) and every later one normally: a server that
+// fails one pull and then answers.
+let errorFirstPullSpent = false;
 // `FAKE_LSP_DELAY_FIRST_PULL=1` counts the first pull as already served, so
 // `FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS` delays it too (#4322: a server that is
 // slow from its very first answer, with no earlier case priming it).
@@ -1019,7 +1023,16 @@ function startLoading() {
 	if (process.env.FAKE_LSP_LOADING_REFRESH === "1") {
 		send({ jsonrpc: "2.0", id: LOADING_REFRESH_ID, method: "workspace/diagnostic/refresh" });
 	}
-	setTimeout(() => announceStatus(true), LOADING_MS).unref?.();
+	setTimeout(() => {
+		announceStatus(true);
+		// #6014 r2: `FAKE_LSP_LOADING_REFRESH_AT_END=1` sends the refresh when
+		// loading ends, as rust-analyzer does when its analysis settles: the
+		// client re-pulls every open document and the answer lands after the
+		// touch that was waiting for it has returned.
+		if (process.env.FAKE_LSP_LOADING_REFRESH_AT_END === "1") {
+			send({ jsonrpc: "2.0", id: LOADING_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+		}
+	}, LOADING_MS).unref?.();
 }
 /** `FAKE_LSP_LOADING_ANNOUNCE_AT_FIRST_PULL`: the held notice, once, before a reply. */
 function announceHeldLoading() {
@@ -1997,6 +2010,15 @@ function handle(raw) {
 					code: -32601,
 					message: "Unhandled method textDocument/diagnostic",
 				},
+			});
+			return;
+		}
+		if (process.env.FAKE_LSP_ERROR_FIRST_PULL === "1" && !errorFirstPullSpent) {
+			errorFirstPullSpent = true;
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: { code: -32603, message: "fake first pull failed" },
 			});
 			return;
 		}

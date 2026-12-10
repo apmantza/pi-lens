@@ -34,7 +34,15 @@ describe("a probe row names the launch it measured (#5348)", () => {
 		snapshots: Array<{ serverId: string; launchVariant?: string }>,
 		mode: string,
 		pullOutcome?: "answered" | "failed",
+		// #6014 r2: the support the client reports after `touches` touches and
+		// `reads` earlier reads; omitted, it is the fixed `mode`/`pullOutcome`.
+		support?: (seen: { touches: number; reads: number }) => {
+			mode: string;
+			pullOutcome?: "answered" | "failed";
+		},
 	) => {
+		let touches = 0;
+		let reads = 0;
 		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-variant-row-"));
 		try {
 			const absFile = path.join(dst, fx.file);
@@ -52,11 +60,19 @@ describe("a probe row names the launch it measured (#5348)", () => {
 			const probeFixture = createProbeFixture({
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
-					touchFile: async () => ({ diags: [], inconclusive: false }),
-					getWorkspaceDiagnosticsSupport: async () => ({
-						mode,
-						...(pullOutcome && { pullOutcome }),
-					}),
+					touchFile: async () => {
+						touches += 1;
+						return { diags: [], inconclusive: false };
+					},
+					getWorkspaceDiagnosticsSupport: async () => {
+						reads += 1;
+						return (
+							support?.({ touches, reads }) ?? {
+								mode,
+								...(pullOutcome && { pullOutcome }),
+							}
+						);
+					},
 					getCapabilitySnapshots: async () => snapshots,
 				}) as never,
 				repoRoot: process.cwd(),
@@ -137,6 +153,60 @@ describe("a probe row names the launch it measured (#5348)", () => {
 		);
 		expect(row.mode).toBe("push-only");
 		expect(row.behavior).not.toBe("n/a (pull)");
+	});
+
+	// Recurrence: #6014 review r1 F7. The probe read the support once, after
+	// the dirty touch: a first pull that errored and a second that answered
+	// read `push-only`, and the row was measured as a push server. One read,
+	// after both touches.
+	it("reads pull when the first pull failed and the second answered", async () => {
+		const row = await measure(
+			typescript7,
+			[{ serverId: "typescript", launchVariant: "native-ts7" }],
+			"pull",
+			undefined,
+			({ touches }) => ({
+				mode: "pull",
+				pullOutcome: touches < 2 ? "failed" : "answered",
+			}),
+		);
+		expect(row.mode).toBe("pull");
+		expect(row.behavior).toBe("n/a (pull)");
+	});
+
+	// Recurrence: #6014 review r1 F1. rust-analyzer's pull answers about 3 s
+	// after the first read, which read `unknown` and then classified the row as
+	// a push server (`silent`, tier 3, a false `silent-not-marked` drift). The
+	// read waits for the outcome.
+	it("waits for a pull that answers after the first read", async () => {
+		const row = await measure(
+			typescript7,
+			[{ serverId: "typescript", launchVariant: "native-ts7" }],
+			"pull",
+			undefined,
+			({ reads }) =>
+				reads < 4
+					? { mode: "pull" }
+					: { mode: "pull", pullOutcome: "answered" },
+		);
+		expect(row.mode).toBe("pull");
+		expect(row.behavior).toBe("n/a (pull)");
+	});
+
+	// Recurrence: #6014 review r1 F1. An advertised pull that never settled is
+	// `unknown`; it fell through to the push classifier, which read the dirty
+	// publish and the silent clean transition as `silent` (tier 3). The publish
+	// trace is not a push measurement of a server whose mode is unread.
+	it("claims no push behaviour for an advertised pull that never settled", async () => {
+		const row = await measure(
+			typescript7,
+			[{ serverId: "typescript", launchVariant: "native-ts7" }],
+			"pull",
+		);
+		expect(row.mode).toBe("unknown");
+		expect(row.behavior).toBe("unknown");
+		expect(row.tierLabel).toBe("");
+		expect(row.detail).toContain("no push behavior claimed");
 	});
 
 	it("classifies a push-only native launch as before (the check refuses only a mismatch)", async () => {

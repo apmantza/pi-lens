@@ -550,8 +550,10 @@ The fixtures (`tests/fixtures/tool-smoke/<lang>/`) are durable and cover every
 registered server. `mode` is read from the server's advertised capabilities at
 `initialize`, and `pull` is written only after a document pull answered, so a
 server whose pulls only time out reads `push-only` (its row moves to the held
-table below; #6014). It is **content-independent** — for languages that already had a
-tool-layer fixture we point `characterize-lsp.mjs` at the existing (deliberately
+table below; #6014). The read waits up to 10 s for a pull still in flight
+(rust-analyzer answers seconds after its touch); a pull that never settles reads
+`unknown`, keeps the prior row and is not classified as a push server. It is
+**content-independent** — for languages that already had a tool-layer fixture we point `characterize-lsp.mjs` at the existing (deliberately
 dirty) `bad.*` source rather than a colliding clean duplicate; new languages get a
 minimal clean source. Either way the mode reported is the same.
 

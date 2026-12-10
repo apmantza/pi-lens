@@ -44,7 +44,11 @@ import {
 	MEASURED_CLEAN_BEHAVIORS,
 	strategyKeyForLang,
 } from "../../scripts/lib/clean-signal.mjs";
-import { parseTable } from "../../scripts/lib/md-matrix.mjs";
+import {
+	HELD_ROWS_MARKER,
+	mergeCharacterization,
+	parseTable,
+} from "../../scripts/lib/md-matrix.mjs";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../clients/lsp/wait-policy/strategies.js";
 
 const repoRoot = path.resolve(
@@ -85,11 +89,18 @@ interface MatrixRow {
 	cleanBehavior: string;
 }
 
-function matrixRows(): MatrixRow[] {
-	const table = parseTable(
-		fs.readFileSync(MATRIX_PATH, "utf8"),
-		"| lang | server |",
-	);
+const liveMatrixText = () => fs.readFileSync(MATRIX_PATH, "utf8");
+
+/** The langs of the generated held table (a measured server with no curated row). */
+function heldLangs(text: string = liveMatrixText()): string[] {
+	const table = parseTable(text, HELD_ROWS_MARKER);
+	if (!table) return [];
+	const lang = table.header.indexOf("lang");
+	return table.rows.map((cells) => cells[lang] ?? "");
+}
+
+function matrixRows(text: string = liveMatrixText()): MatrixRow[] {
+	const table = parseTable(text, "| lang | server |");
 	expect(table, "capability matrix table is parseable").not.toBeNull();
 	const header = table!.header;
 	const index = (name: string) => {
@@ -176,17 +187,25 @@ function unrecognizedModeRows(rows: MatrixRow[]): string[] {
 		);
 }
 
-/** Admissions whose justification is gone: TOTAL over the reason text. */
+/**
+ * Admissions whose justification is gone: TOTAL over the reason text. A
+ * language in the held table (#6014: a curated pull row whose pulls only timed
+ * out waits there) is still present, so its admission outlives the night.
+ */
 function stalePullAdmissions(
 	pullRows: MatrixRow[],
 	strategyKeys: ReadonlySet<string>,
 	admissions: Map<string, string>,
+	heldLangs: readonly string[] = [],
 ): string[] {
 	return [...admissions.keys()]
 		.filter(
 			(key) =>
 				strategyKeys.has(key) ||
-				!pullRows.some((row) => strategyKeyForLang(row.lang) === key),
+				!(
+					pullRows.some((row) => strategyKeyForLang(row.lang) === key) ||
+					heldLangs.some((lang) => strategyKeyForLang(lang) === key)
+				),
 		)
 		.map(
 			(key) =>
@@ -383,8 +402,53 @@ describe("#5464 pull-strategy census", () => {
 			unaccountedPullRows(rows, strategyKeys, UNMEASURED_PULL_ADMISSIONS),
 		).toEqual([]);
 		expect(
-			stalePullAdmissions(rows, strategyKeys, UNMEASURED_PULL_ADMISSIONS),
+			stalePullAdmissions(
+				rows,
+				strategyKeys,
+				UNMEASURED_PULL_ADMISSIONS,
+				heldLangs(),
+			),
 		).toEqual([]);
+	});
+
+	// Recurrence: #6014 review r1 F6 (Greptile P1). A curated pull row measured
+	// push-only (its pulls only time out) moves to the held table, so the pull
+	// population loses json, css, html, ruby or rust and `stalePullAdmissions`
+	// read their admissions as stale: the nightly refresh PR reddened on the
+	// first timeout night. A language waiting in the held table is still
+	// present. Every admitted curated pull row is demoted through the real
+	// merge and the SAME predicates run over the merged document.
+	it("keeps an admission while its server waits in the held table", () => {
+		const live = pullRows();
+		const demotable = live.filter((row) =>
+			UNMEASURED_PULL_ADMISSIONS.has(strategyKeyForLang(row.lang)),
+		);
+		// A floor: the census must never pass by demoting nothing.
+		expect(demotable.length).toBeGreaterThan(0);
+		for (const row of demotable) {
+			const doc = mergeCharacterization(
+				liveMatrixText(),
+				[{ lang: row.lang, server: row.server, mode: "push-only" }],
+				new Map(),
+				"ci",
+				undefined,
+				{ serverLangs: [row.lang], now: "2026-12-10" },
+			)!.text;
+			expect(heldLangs(doc), row.lang).toContain(row.lang);
+			expect(
+				matrixRows(doc).some((r) => r.lang === row.lang),
+				row.lang,
+			).toBe(false);
+			expect(
+				stalePullAdmissions(
+					matrixRows(doc).filter((r) => r.mode === "pull"),
+					strategyKeys,
+					UNMEASURED_PULL_ADMISSIONS,
+					heldLangs(doc),
+				),
+				row.lang,
+			).toEqual([]);
+		}
 	});
 
 	// State table: row population × strategy row × admission. Every cell other

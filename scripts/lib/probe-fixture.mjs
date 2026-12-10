@@ -14,7 +14,7 @@ import {
 import { isAuxiliary } from "../../dist/clients/lsp/server-traits.js";
 import {
 	launchVariantMismatch,
-	measuredDiagnosticMode,
+	readMeasuredDiagnosticMode,
 } from "./lsp-fixture-workspace.mjs";
 import { touchAnsweredDiagnostics } from "./touch-result.mjs";
 
@@ -130,13 +130,10 @@ export function createProbeFixture(deps) {
 		const dirtyPubs = [];
 		const cleanPubs = [];
 		let dirtyResult;
-		let support;
 		try {
 			drainPublishTrace.reset(pubLogSize());
 			dirtyResult = await touch(dirtyContent, PROVE_LIVE_WAIT_MS);
-			await sleep(SETTLE_MS);
-			support = await lsp.getWorkspaceDiagnosticsSupport(absFile);
-			await sleep(SETTLE_MS);
+			await sleep(2 * SETTLE_MS);
 			// Phase boundary: every publish written so far is the dirty touch's.
 			// The trace is scoped to (server, THIS fixture's document) — several
 			// live clients share a server id, and the sink's byte offset marks the
@@ -169,7 +166,17 @@ export function createProbeFixture(deps) {
 			return;
 		}
 
-		row.mode = measuredDiagnosticMode(support) ?? "unknown";
+		// #6014 r2: the mode is read once, here, after both touches: a first pull
+		// that errors and a second that answers is `pull`, and one that lands
+		// seconds late (rust-analyzer) is waited for. Both publish traces above
+		// are already drained, so the wait adds nothing to either phase.
+		const { mode, pullOutcome } = await readMeasuredDiagnosticMode(
+			() => lsp.getWorkspaceDiagnosticsSupport(absFile),
+			{ sleep },
+		);
+		row.mode = mode ?? "unknown";
+		// #6014 r2 F5: a push-only read that came from failed pulls says so.
+		const failedPull = pullOutcome === "failed" ? "; pull failed" : "";
 		if (row.mode === "pull") {
 			row.behavior = "n/a (pull)";
 			row.tier = 1;
@@ -199,6 +206,15 @@ export function createProbeFixture(deps) {
 			row.detail = refused;
 			return;
 		}
+		// #6014 r2: a mode the probe could not read (an advertised pull that
+		// neither answered nor failed in time, or no client) claims nothing, so
+		// the publish trace is not a push measurement: classified as one, rust
+		// read `silent`, tier 3 and a false `silent-not-marked` drift. The row
+		// keeps its `unknown` behavior and the matrix merge never writes it.
+		if (row.mode === "unknown") {
+			row.detail = `mode unknown (no pull outcome): no push behavior claimed — ${verdict.reason}`;
+			return;
+		}
 		// #3310: the first-publish class comes from the dirty phase's publish ORDER,
 		// which this trace already holds — no extra touch, no extra server time.
 		const firstPublishVerdict = classifyFirstPublish(dirtyPubs);
@@ -224,6 +240,6 @@ export function createProbeFixture(deps) {
 		row.behavior = verdict.behavior;
 		row.tier = verdict.tier;
 		row.tierLabel = verdict.tierLabel;
-		row.detail = `dirtyPubs=${obs.dirtyPublishes}(v:${obs.dirtyVersioned}) cleanPubs=${obs.cleanTransitionPublishes}(v:${obs.cleanTransitionVersioned}) dirtyDiags=${dirtyDiagCount} first-publish=${row.firstPublish} — ${verdict.reason}; ${firstPublishReason}`;
+		row.detail = `dirtyPubs=${obs.dirtyPublishes}(v:${obs.dirtyVersioned}) cleanPubs=${obs.cleanTransitionPublishes}(v:${obs.cleanTransitionVersioned}) dirtyDiags=${dirtyDiagCount} first-publish=${row.firstPublish} — ${verdict.reason}; ${firstPublishReason}${failedPull}`;
 	};
 }
