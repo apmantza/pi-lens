@@ -6,6 +6,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	findMarkdownlintConfigFiles,
 	markdownlintCli2AllowsNoGlobs,
@@ -174,7 +175,9 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 				(entry) => entry.kind === "project-json-unreadable-encoding",
 			);
 			expect(encoding).toHaveLength(1);
-			expect(encoding[0]?.latestReasons[0]?.subject).toBe(cfg);
+			expect(encoding[0]?.latestReasons[0]?.subject).toBe(
+				truncateForLedger(cfg),
+			);
 			expect(
 				summary.find((entry) => entry.kind === "autofix-agreement-unavailable")
 					?.latestReasons[0]?.reason,

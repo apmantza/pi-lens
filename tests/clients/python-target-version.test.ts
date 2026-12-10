@@ -12,6 +12,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	detectPythonTargetVersion,
 	isJediCompileVerdict,
@@ -457,7 +458,7 @@ describe("detectPythonTargetVersion reductions", () => {
 			(entry) => entry.kind === "project-json-unreadable-encoding",
 		);
 		expect(rows).toHaveLength(1);
-		expect(rows[0]?.latestReasons[0]?.subject).toBe(nested);
+		expect(rows[0]?.latestReasons[0]?.subject).toBe(truncateForLedger(nested));
 		expect(rows[0]?.latestReasons[0]?.reason).toContain("UTF-16LE");
 	});
 
@@ -477,7 +478,7 @@ describe("detectPythonTargetVersion reductions", () => {
 		);
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.latestReasons[0]?.subject).toBe(
-			project("pyrightconfig.json"),
+			truncateForLedger(project("pyrightconfig.json")),
 		);
 	});
 
