@@ -102,6 +102,36 @@ export const PROJECT_LOCAL_BIN_DIRS: readonly string[] = [
 	...VENV_BIN_DIRS,
 ];
 
+/**
+ * The session root (this process's cwd, real path), or `undefined` when it sits
+ * at or above HOME: a session started there owns nothing (module header).
+ */
+function sessionRoot(home: string): string | undefined {
+	const session = realpathOrResolve(process.cwd());
+	return isAtOrAboveHomeDir(session, home) ? undefined : session;
+}
+
+/**
+ * The trusted project root a tool-binary lookup from `dir` stops at (#5410
+ * D10, maintainer decision on #5410): for a `dir` that is the session
+ * repository's own bytes ({@link sessionRepositoryJudge}), the root of its git
+ * checkout, so a session started in a monorepo package still reaches the
+ * repo's hoisted bins and a repo nested under a parent-folder session stops at
+ * its own root. A checkout rooted at HOME or above is no project (module
+ * header), and a `dir` in no checkout stops at the session root. `undefined`
+ * for any other `dir`, where the caller keeps master's bound. It is a bound
+ * only: whether a hit may run is still the trust answer's.
+ */
+export function trustedProjectRoot(dir: string): string | undefined {
+	const home = realpathOrResolve(os.homedir());
+	const session = sessionRoot(home);
+	if (session === undefined || !sessionRepositoryJudge()(dir)) return undefined;
+	const checkout = resolveGitCheckout(dir);
+	return checkout && !isAtOrAboveHomeDir(checkout.root, home)
+		? checkout.root
+		: session;
+}
+
 /** Every project-local bin dir of `dir` and of its ancestors below HOME. */
 export function* projectLocalBinDirs(
 	dir: string,
@@ -127,8 +157,8 @@ export function* projectLocalBinDirs(
  */
 export function sessionRepositoryJudge(): (target: string) => boolean {
 	const home = realpathOrResolve(os.homedir());
-	const session = realpathOrResolve(process.cwd());
-	if (isAtOrAboveHomeDir(session, home)) return () => false;
+	const session = sessionRoot(home);
+	if (session === undefined) return () => false;
 	const sessionForm = pathForm(session);
 	const dataDirForm = pathForm(realpathOrResolve(machineStateDir()));
 	// Only bin dirs that exist can hold a file; resolving the missing ones
