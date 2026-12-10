@@ -414,6 +414,53 @@ describe("detectPythonTargetVersion reductions", () => {
 		});
 	});
 
+	// Recurrence (#5980): Visual Studio and Windows PowerShell 5.1 save a
+	// UTF-8 BOM that `JSON.parse` rejects; pyright accepts it. Not red on
+	// the pre-fix head (the JSONC reader dropped the BOM itself): it pins the
+	// setting applying through the shared reader's decode.
+	it("applies pythonVersion from a pyrightconfig.json that starts with a UTF-8 BOM (#5980)", async () => {
+		const file = project("pyrightconfig.json");
+		fs.writeFileSync(
+			file,
+			Buffer.from('﻿{\n\t// note\n\t"pythonVersion": "3.14",\n}\n', "utf8"),
+		);
+		await expect(resolveFor()).resolves.toMatchObject({
+			major: 3,
+			minor: 14,
+			source: "pyright-python-version",
+			file,
+		});
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "project-json-unreadable-encoding",
+			),
+		).toEqual([]);
+	});
+
+	// Recurrence (#5980): a UTF-16 pyrightconfig.json (PowerShell `>` before
+	// 7) read as UTF-8 is NUL-interleaved text; the declaration probe declined
+	// it with no record. The reader names the encoding once, and the file
+	// still owns its directory (an ancestor's level never reaches it).
+	it("names a UTF-16 pyrightconfig.json and still lets it own its directory (#5980)", async () => {
+		write("pyrightconfig.json", '{"pythonVersion": "3.14"}\n');
+		const nested = project("services/api/pyrightconfig.json");
+		fs.mkdirSync(path.dirname(nested), { recursive: true });
+		fs.writeFileSync(
+			nested,
+			Buffer.concat([
+				Buffer.from([0xff, 0xfe]),
+				Buffer.from('{"pythonVersion": "3.13"}\n', "utf16le"),
+			]),
+		);
+		await expect(resolveFor("services/api/app.py")).resolves.toBeUndefined();
+		const rows = getDegradationSummary().filter(
+			(entry) => entry.kind === "project-json-unreadable-encoding",
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.latestReasons[0]?.subject).toBe(nested);
+		expect(rows[0]?.latestReasons[0]?.reason).toContain("UTF-16LE");
+	});
+
 	it("still reads a declaration inside the nested project", async () => {
 		write("pyproject.toml", '[project]\nrequires-python = ">=3.12"\n');
 		write(
