@@ -3475,7 +3475,11 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(result.text).not.toContain("confirmed clean");
 		expect(result.text).toContain("Primary LSP (typescript): 1 diagnostic.");
 		expect(result.text).toContain(tsError.message);
+		expect(result.text).toContain("Auxiliary findings (199):");
 		expect(result.details?.primaryDiagnosticsCount).toBe(1);
+		expect(
+			result.details?.diagnostics.map((row: any) => row.message),
+		).toContain(tsError.message);
 	});
 
 	// The other half of B4: the primary line and its count read every
