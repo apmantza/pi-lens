@@ -1595,6 +1595,13 @@
       "spawn:npm via tests/index-5261-global-bin-prime.test.ts:39"
     ]
   },
+  "index-5997-damaged-gate-record.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1244",
+      "spawn:bash via tests/support/pi-session.ts:1244"
+    ]
+  },
   "index-vanished-instance-wiring.test.ts": {
     "reason": "starts real `ps` child process(es) (spawn), called from the file itself (tests/index-vanished-instance-wiring.test.ts:121), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
