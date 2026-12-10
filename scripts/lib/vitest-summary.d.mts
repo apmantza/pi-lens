@@ -15,3 +15,12 @@ export interface VitestSummary {
 	failedFiles: string[];
 }
 export declare function parseVitestSummary(output: string): VitestSummary;
+/** One unhandled error of a run; `file` is the origin vitest names, or null. */
+export interface VitestUnhandledError {
+	file: string | null;
+	message: string;
+}
+/** `null` when the transcript has no run summary. */
+export declare function parseVitestUnhandledErrors(
+	output: string,
+): VitestUnhandledError[] | null;

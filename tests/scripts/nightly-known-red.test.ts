@@ -76,14 +76,22 @@ const skip = (title: string, ancestors: string[] = []): Assertion => ({
 const report = (...results: ReturnType<typeof fileResult>[]) => ({
 	testResults: results,
 });
+type Unhandled = { file: string | null; message: string };
 const shard = (
 	name: string,
 	rep: unknown,
 	exitCode = 0,
-): { name: string; report: unknown; exitCode: number } => ({
+	unhandledErrors: Unhandled[] | null = [],
+): {
+	name: string;
+	report: unknown;
+	exitCode: number;
+	unhandledErrors: Unhandled[] | null;
+} => ({
 	name,
 	report: rep,
 	exitCode,
+	unhandledErrors,
 });
 
 const baseline = (rows: unknown[], platform = "windows") => ({
@@ -173,7 +181,12 @@ describe("parseBaseline", () => {
 	it("refuses an unknown key, a duplicate row, and a path that is not repo-relative posix", () => {
 		const { errors } = parseBaseline(
 			baseline([
-				{ file: "tests/clients/a.test.ts", issues: 5972 },
+				// Owned by its reason, so only the unknown key can refuse it (CR9).
+				{
+					file: "tests/clients/a.test.ts",
+					reason: "a reason long enough",
+					issues: 5972,
+				},
 				{ file: "tests/clients/c.test.ts", issue: 1 },
 				{ file: "tests/clients/c.test.ts", issue: 2 },
 				{ file: "tests\\clients\\d.test.ts", issue: 3 },
@@ -184,6 +197,7 @@ describe("parseBaseline", () => {
 			{ platform: "windows" },
 		);
 		expect(errors).toHaveLength(6);
+		expect(errors[0]).toContain('unknown key "issues"');
 	});
 
 	// Recurrence prevented: #5982 (macOS) reuses this mechanism. A windows file
@@ -280,14 +294,24 @@ describe("compareToBaseline", () => {
 		expect(verdict.newFailures.map((f) => f.test)).toEqual(["two"]);
 	});
 
+	// CR10 (#6018 thread PRRT_kwDORt8rec7CEiHE): the load failure is a file
+	// with no assertions, so a file row that stopped covering file-level
+	// failures reds here.
 	it("lets a file row excuse every failure in that file, load failures included", () => {
 		const verdict = compare(
-			[{ file: "tests/clients/a.test.ts", issue: 1 }],
+			[
+				{ file: "tests/clients/a.test.ts", issue: 1 },
+				{ file: "tests/clients/load.test.ts", issue: 2 },
+			],
 			[
 				shard(
 					"1",
 					report(
 						fileResult("tests/clients/a.test.ts", [fail("one"), fail("two")]),
+						fileResult("tests/clients/load.test.ts", [], {
+							status: "failed",
+							message: "Cannot find module './gone.js'",
+						}),
 						fileResult("tests/clients/b.test.ts", [pass("ok")]),
 					),
 					1,
@@ -295,6 +319,7 @@ describe("compareToBaseline", () => {
 			],
 		);
 		expect(verdict.status).toBe("clean");
+		expect(verdict.stillRed).toBe(3);
 	});
 
 	// Recurrence prevented: a file that never loads has no assertions, so a
@@ -472,6 +497,7 @@ describe("compareToBaseline", () => {
 					name: "1",
 					report: report(fileResult("tests/a.test.ts", [pass("ok")])),
 					exitCode: null as unknown as number,
+					unhandledErrors: [],
 				},
 			],
 		);
@@ -488,16 +514,34 @@ describe("compareToBaseline", () => {
 		const verdict = compare(
 			[],
 			[
-				shard("1", report(fileResult("tests/a.test.ts", [pass("ok")])), 137),
+				shard("1", report(fileResult("tests/a.test.ts", [pass("ok")])), 1),
 				shard("2", { nope: true }),
 			],
 			{ minFiles: 5 },
 		);
 		expect(verdict.status).toBe("attention");
 		expect(verdict.incomplete).toEqual([
-			expect.stringContaining("shard 1 exited 137"),
+			"shard 1 exited 1 with no failing test in its report",
 			expect.stringContaining("shard 2"),
 			expect.stringContaining("1 test files observed, below the floor of 5"),
+		]);
+	});
+
+	// Recurrence prevented: gates fail closed. Vitest exits 0 or 1; any other
+	// status (a killed or crashed process: 137, 3221225477 on Windows) says the
+	// run did not finish as its report claims, even when the report has reds.
+	it("flags a shard whose exit status vitest never gives, failing tests or not", () => {
+		const verdict = compare(
+			[{ file: "tests/a.test.ts", issue: 1 }],
+			[
+				shard("1", report(fileResult("tests/a.test.ts", [fail("x")])), 137),
+				shard("2", report(fileResult("tests/b.test.ts", [pass("ok")])), 2),
+			],
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.incomplete).toEqual([
+			"shard 1 exited 137, not a vitest verdict (0 or 1)",
+			"shard 2 exited 2, not a vitest verdict (0 or 1)",
 		]);
 	});
 
@@ -562,18 +606,27 @@ describe("renderReport", () => {
 });
 
 describe("nightly-known-red.mjs CLI", () => {
+	// The tail of a vitest console log with no unhandled error.
+	const SUMMARY_LOG =
+		" Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  10:00:00\n";
+
 	function layout(
-		shards: Record<string, { report: unknown; exit: number }>,
+		shards: Record<
+			string,
+			{ report: unknown; exit: number; log?: string | null }
+		>,
 		baselineDoc: unknown,
 	) {
 		const dir = setupTestEnvironment("pi-lens-nightly-red-").tmpDir;
 		const results = join(dir, "results");
-		for (const [name, { report: rep, exit }] of Object.entries(shards)) {
+		for (const [name, { report: rep, exit, log }] of Object.entries(shards)) {
 			// The workflow downloads one artifact per shard into its own folder.
 			const folder = join(results, `windows-nightly-results-${name}`);
 			mkdirSync(folder, { recursive: true });
 			writeFileSync(join(folder, "vitest-results.json"), JSON.stringify(rep));
 			writeFileSync(join(folder, "vitest-exit-code.txt"), `${exit}\n`);
+			if (log !== null)
+				writeFileSync(join(folder, "vitest.log"), log ?? SUMMARY_LOG);
 		}
 		const baselineFile = join(dir, "baseline.json");
 		writeFileSync(baselineFile, JSON.stringify(baselineDoc));
@@ -675,6 +728,49 @@ describe("nightly-known-red.mjs CLI", () => {
 		);
 	});
 
+	// Recurrence prevented (R5, #6018): the CLI is what reads each shard's
+	// `vitest.log`. A real coloured shard log (run 48372979558 shard 4, two
+	// unhandled errors from ipc.test.ts) reads as new until the file has a
+	// row; a shard folder with no log is an incomplete run.
+	it("reads each shard's log for unhandled errors, and calls a shard without one incomplete", () => {
+		const realLog = readFileSync(
+			join(ROOT, "tests/scripts/fixtures/vitest-unhandled-windows-color.txt"),
+			"utf8",
+		).replaceAll("<ESC>", "\u001b");
+		const ipc = "tests/clients/mcp/ipc.test.ts";
+		const shards = {
+			"1": {
+				report: report(fileResult(ipc, [pass("ok")])),
+				exit: 1,
+				log: realLog,
+			},
+			"2": {
+				report: report(fileResult("tests/b.test.ts", [pass("ok")])),
+				exit: 0,
+			},
+		};
+		const bare = layout(shards, baseline([]));
+		expect(main(argv(bare), quiet)).toBe(1);
+		const text = readFileSync(bare.out, "utf8");
+		expect(text).toContain("### New failures (2)");
+		expect(text).toContain(
+			`- \`${ipc}\` (unhandled error): Error: write EPIPE`,
+		);
+		const rowed = layout(
+			shards,
+			baseline([{ file: ipc, reason: "unhandled EACCES on its socket" }]),
+		);
+		expect(main(argv(rowed), quiet)).toBe(0);
+		const lost = layout(
+			{ ...shards, "2": { ...shards["2"], log: null } },
+			baseline([{ file: ipc, reason: "unhandled EACCES on its socket" }]),
+		);
+		expect(main(argv(lost), quiet)).toBe(1);
+		expect(readFileSync(lost.out, "utf8")).toContain(
+			"shard windows-nightly-results-2: no vitest log with a run summary",
+		);
+	});
+
 	// Recurrence prevented: a refused baseline must stop the comparison, not
 	// quietly judge the run against whatever rows parsed.
 	it("exits 2 for a refused baseline and writes the refusal", () => {
@@ -740,27 +836,60 @@ describe("timeouts and intermittent rows", () => {
 		);
 	});
 
-	// Recurrence prevented: a hook timeout fails the file with every assertion
-	// passed; it must be sorted like a test timeout and not read as a new
-	// file-level failure.
-	it("sorts a file whose only red is a hook timeout with the timeouts", () => {
-		const verdict = compare(
-			[],
-			[
-				shard(
-					"1",
-					report(
-						fileResult("tests/clients/hook.test.ts", [pass("ok")], {
-							status: "failed",
-							message: "HookTimeoutError: Hook timed out in 10000ms.",
-						}),
+	// Recurrence prevented (CR5, CR11, #6018 threads PRRT_kwDORt8rec7CEiGv and
+	// PRRT_kwDORt8rec7CEiHH): the report keeps a file's FIRST error only
+	// (JsonReporter: `errors?.[0]?.message`, with no error name), so a hook
+	// timeout there can hide a real afterAll error behind it, G1's shape. A
+	// file-level message is never excused as a timeout, in the spelling the
+	// reporter writes or any other.
+	it("reports a file-level hook timeout as new, in the reporter's own spelling", () => {
+		for (const message of [
+			"Hook timed out in 10000ms.",
+			"HookTimeoutError: Hook timed out in 10000ms.",
+		]) {
+			const verdict = compare(
+				[],
+				[
+					shard(
+						"1",
+						report(
+							fileResult("tests/clients/hook.test.ts", [pass("ok")], {
+								status: "failed",
+								message,
+							}),
+						),
+						1,
 					),
-					1,
-				),
-			],
+				],
+			);
+			expect(verdict.timedOut, message).toEqual([]);
+			expect(verdict.newFailures, message).toEqual([
+				{ file: "tests/clients/hook.test.ts", test: null, message },
+			]);
+		}
+	});
+
+	// Recurrence prevented (CR4, #6018 thread PRRT_kwDORt8rec7CEiGp): the file
+	// message was read only when no test of the file failed, so a file whose
+	// tests timed out hid its real afterAll error. Three unbaselined files did
+	// that on all four probe runs (a #5100 real-spawn census error).
+	it("reports a file-level error beside timed-out tests as new, and keeps the timeouts counted", () => {
+		const census =
+			"⛔ #5100 real-spawn census: this file started 2 real child process(es)";
+		const result = fileResult(
+			"tests/clients/census.test.ts",
+			[fail("a", [], TIMEOUT), fail("b", [], TIMEOUT)],
+			{ message: census },
 		);
-		expect(verdict.newFailures).toEqual([]);
-		expect(verdict.timedOut).toHaveLength(1);
+		const verdict = compare([], [shard("1", report(result), 1)]);
+		expect(verdict.newFailures).toEqual([
+			{ file: "tests/clients/census.test.ts", test: null, message: census },
+		]);
+		expect(verdict.timedOut).toHaveLength(2);
+		expect(verdict.status).toBe("attention");
+		expect(renderReport(verdict)).toContain(
+			`- \`tests/clients/census.test.ts\` (file level): ${census}`,
+		);
 	});
 
 	// Recurrence prevented: gates fail closed. Only the timeout's own message
@@ -986,6 +1115,71 @@ describe("timeouts and intermittent rows", () => {
 		);
 		expect(errors).toHaveLength(1);
 		expect(errors[0]).toContain("intermittent");
+	});
+});
+
+describe("unhandled errors", () => {
+	// Recurrence prevented (R5, #6018 thread PRRT_kwDORt8rec7CEiG3): vitest's
+	// JSON report leaves unhandled errors out, and the exit code that does show
+	// them is judged only for a shard with no failing test, which no shard of
+	// the probe runs was. 2 of 6 shards of every run carried one, unseen.
+	const ipc = "tests/clients/mcp/ipc.test.ts";
+	const eacces = "Error: listen EACCES: permission denied C:\\x.sock";
+	const passing = () => report(fileResult(ipc, [pass("ok")]));
+
+	it("reports an unhandled error as a new failure of the file vitest names", () => {
+		const verdict = compare(
+			[],
+			[shard("1", passing(), 1, [{ file: ipc, message: eacces }])],
+		);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.incomplete).toEqual([]);
+		expect(verdict.newFailures).toEqual([
+			{ file: ipc, test: null, message: eacces, unhandled: true },
+		]);
+		expect(renderReport(verdict)).toContain(
+			`- \`${ipc}\` (unhandled error): ${eacces}`,
+		);
+	});
+
+	// A file row covers its file's unhandled error, and is not offered for
+	// removal while the error lasts, although every test of the file passes.
+	it("lets a file row cover its unhandled error, and reports the row once the error is gone", () => {
+		const row = [{ file: ipc, reason: "unhandled EACCES on its socket" }];
+		const red = compare(row, [
+			shard("1", passing(), 1, [{ file: ipc, message: eacces }]),
+		]);
+		expect(red.status).toBe("clean");
+		expect(red.stillRed).toBe(1);
+		expect(red.removable).toEqual([]);
+		const fixed = compare(row, [shard("1", passing(), 0, [])]);
+		expect(fixed.removable.map((r: { why: string }) => r.why)).toEqual([
+			"passed",
+		]);
+	});
+
+	// Gates fail closed: an error vitest ties to no file is new, never covered.
+	it("reports an unhandled error with no named file as new", () => {
+		const verdict = compare(
+			[{ file: ipc, reason: "unhandled EACCES on its socket" }],
+			[shard("1", passing(), 1, [{ file: null, message: "Error: boom" }])],
+		);
+		expect(verdict.newFailures).toEqual([
+			{ file: null, test: null, message: "Error: boom", unhandled: true },
+		]);
+		expect(renderReport(verdict)).toContain(
+			"- no test file named (unhandled error): Error: boom",
+		);
+	});
+
+	// A shard whose log is missing, or cut before vitest's summary, cannot say
+	// it had none.
+	it("is incomplete when a shard's log was not read", () => {
+		const verdict = compare([], [shard("1", passing(), 0, null)]);
+		expect(verdict.status).toBe("attention");
+		expect(verdict.incomplete).toEqual([
+			"shard 1: no vitest log with a run summary, so its unhandled errors are unread",
+		]);
 	});
 });
 

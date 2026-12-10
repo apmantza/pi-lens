@@ -1,6 +1,6 @@
 {
 	"platform": "windows",
-	"comment": "Known-red baseline of the nightly full Windows suite (#5981). A row names a test file; its shape is defined once in `shapes`. A row leaves when its file passes (the nightly reports it for removal), except an `intermittent` row, which was red on only some of the seed runs and stays until its file is gone or a maintainer removes it. A test that only timed out is never a row: the nightly lists those apart and judges their count against `--max-timeouts`. A test that timed out AND threw in its cleanup (the rmdir ENOTEMPTY or EBUSY of a Windows file lock) is a row. Grouped by shape, then file.",
+	"comment": "Known-red baseline of the nightly full Windows suite (#5981). A row names a test file; its shape is defined once in `shapes`. A row leaves when its file passes (the nightly reports it for removal), except an `intermittent` row, which was red on only some of the seed runs and stays until its file is gone or a maintainer removes it. A test that only timed out is not a row: the nightly lists those apart and judges their count against `--max-timeouts`; the exception is a file whose every test times out on every run, a deterministic hang. A file-level error (a hook or a load failure) and an unhandled error vitest attributes to a file (read from the shard log) are red for that file and need its row. A test that timed out AND threw in its cleanup (the rmdir ENOTEMPTY or EBUSY of a Windows file lock) is a row. Grouped by shape, then file.",
 	"shapes": {
 		"ast-grep-cli": "the test asserts the ast-grep CLI is installed (`ast-grep CLI is installed in CI`) and the Windows job has none on PATH",
 		"backslash-expectation": "the expected text spells a file with a Windows separator (src\\x.ts) that the received text does not carry, or the reverse: rendered path separators differ",
@@ -19,6 +19,7 @@
 		"real-pi-spawn": "the real pi child never starts: tests/support/real-pi-harness.ts spawns bare `pi` without a Windows shim, so spawn errors and the harness reports RealPiChildExitError",
 		"signal": "the test relies on POSIX signals (SIGKILL / SIGSTOP / signal names) that Windows reports differently or rejects",
 		"signal-kill": "the test drives POSIX kill, signal or process-group semantics that Windows implements differently; its assertion on the kill call, the exit signal or the reaper outcome differs",
+		"spawn-census": "the file's afterAll #5100 real-spawn census fails: on Windows the harness starts real child processes (taskkill.exe, git.exe, powershell.exe via tests/support/pi-session.ts) the file holds no admission for, while its tests time out",
 		"stub-availability": "a PATH or venv stub binary the fixture writes is not found runnable by the availability or resolver seam, which answers skipped, not-installed or probe-rejected instead of succeeded",
 		"tool-not-recognized": "the spawned command resolves through cmd.exe and `oxlint` is not recognized: the managed bin shim is not on the child's PATH",
 		"undiagnosed-dispatch-runner": "undiagnosed: dispatch or runner test: the runner outcome or recorded row differs on Windows, cause unread",
@@ -259,8 +260,7 @@
 		},
 		{
 			"file": "tests/clients/lsp/service-document-drift.test.ts",
-			"shape": "file-lock",
-			"intermittent": true
+			"shape": "file-lock"
 		},
 		{
 			"file": "tests/index-3748-advisory-scope-witness.test.ts",
@@ -341,6 +341,14 @@
 		{
 			"file": "tests/clients/bash-gitbash-operand.test.ts",
 			"reason": "new with #5976 (landed between the seed runs): the Windows host answers C:/repo/a.ts where the cells expect c:/repo/a.ts, and the POSIX-host cell sees D:\\c\\repo; the subset Windows leg never ran this file"
+		},
+		{
+			"file": "tests/clients/mcp/ipc.test.ts",
+			"reason": "its tests pass, but vitest catches an unhandled `listen EACCES` on the file's pi-lens-mcp socket on every probe run (and once a `write EPIPE`); the error reaches only the shard log"
+		},
+		{
+			"file": "tests/index-4689-path-identity-witness.test.ts",
+			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
 		{
 			"file": "tests/clients/npx-child-env-isolation.test.ts",
@@ -437,6 +445,18 @@
 		{
 			"file": "tests/scripts/pre-push-targeted-tests.test.ts",
 			"shape": "signal-kill"
+		},
+		{
+			"file": "tests/clients/prompt-cache-prefix-writers.test.ts",
+			"shape": "spawn-census"
+		},
+		{
+			"file": "tests/index-4913-cli-flag-timing.test.ts",
+			"shape": "spawn-census"
+		},
+		{
+			"file": "tests/index-5551-call-writes-dispatch.test.ts",
+			"shape": "spawn-census"
 		},
 		{
 			"file": "tests/clients/dispatch/runners/availability-fold-5410.test.ts",

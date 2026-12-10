@@ -22,9 +22,17 @@ export declare function parseBaseline(
 ): { rows: BaselineRow[]; errors: string[] };
 
 export interface NightlyFailure {
-	file: string;
-	/** `null` for a file-level failure (it never loaded, or a hook threw). */
+	/** `null` for an unhandled error whose origin file vitest did not name. */
+	file: string | null;
+	/** `null` for a file-level failure (it never loaded, a hook threw, or an unhandled error). */
 	test: string | null;
+	message: string;
+	/** Present (true) on an unhandled error read from the shard's log. */
+	unhandled?: true;
+}
+
+export interface UnhandledError {
+	file: string | null;
 	message: string;
 }
 
@@ -54,7 +62,13 @@ export declare function compareToBaseline(input: {
 	platform: string;
 	baseline: BaselineRow[];
 	baselineErrors?: string[];
-	shards: { name: string; report: unknown; exitCode: number | null }[];
+	shards: {
+		name: string;
+		report: unknown;
+		exitCode: number | null;
+		/** `null` when the shard's log is missing or has no run summary. */
+		unhandledErrors: UnhandledError[] | null;
+	}[];
 	expectShards: number;
 	minFiles?: number;
 	maxTimedOut?: number;

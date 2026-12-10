@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { parseVitestSummary } from "../../scripts/lib/vitest-summary.mjs";
+import {
+	parseVitestSummary,
+	parseVitestUnhandledErrors,
+} from "../../scripts/lib/vitest-summary.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -110,5 +113,82 @@ describe("parseVitestSummary (#4087)", () => {
 			testsFailed: null,
 			testsPassed: 5,
 		});
+	});
+});
+
+describe("parseVitestUnhandledErrors (#6018)", () => {
+	// The tail of a real coloured shard log, run 48372979558 shard 4 on
+	// windows-latest (vitest 5.1.2): two unhandled errors from one file.
+	const real = readFileSync(
+		join(here, "fixtures", "vitest-unhandled-windows-color.txt"),
+		"utf8",
+	).replaceAll("<ESC>", "\u001b");
+	const SUMMARY = " Test Files  1 failed (1)\n      Tests  1 failed (1)\n";
+	const banner = (title: string) => `⎯⎯⎯⎯⎯ ${title} ⎯⎯⎯⎯⎯`;
+	const section = (...blocks: string[]) =>
+		[
+			banner("Unhandled Errors"),
+			"",
+			"Vitest caught N errors.",
+			...blocks,
+			"⎯⎯⎯⎯⎯⎯⎯⎯",
+		].join("\n");
+
+	// Recurrence prevented (R5, #6018 thread PRRT_kwDORt8rec7CEiG3): vitest's
+	// JSON report leaves unhandled errors out, so 2 of 6 shards of every probe
+	// run carried one nobody read. The console log names each and its file.
+	it("names each unhandled error of a real coloured log and the file it came from", () => {
+		expect(real).toContain("\u001b[");
+		const errors = parseVitestUnhandledErrors(real);
+		expect(errors).toEqual([
+			{ file: "tests/clients/mcp/ipc.test.ts", message: "Error: write EPIPE" },
+			{
+				file: "tests/clients/mcp/ipc.test.ts",
+				message: expect.stringMatching(
+					/^Error: listen EACCES: permission denied /,
+				),
+			},
+		]);
+	});
+
+	// Recurrence prevented: a log cut before vitest's summary (a killed shard)
+	// cannot say it had no unhandled error; a summary with no `Errors` line can.
+	it("answers null for a log with no summary and none for a summary without errors", () => {
+		expect(
+			parseVitestUnhandledErrors("RUN  v5.1.2\n ✓ a.test.ts\n"),
+		).toBeNull();
+		expect(parseVitestUnhandledErrors(SUMMARY)).toEqual([]);
+	});
+
+	// Recurrence prevented: gates fail closed. An error the section did not
+	// print in full, or printed with no origin, is still listed, never dropped.
+	it("lists an error with no origin, and every error the summary counts that the section did not print", () => {
+		const log = [
+			section(banner("Unhandled Rejection"), "Error: boom", " ❯ x.js:1:1"),
+			SUMMARY + "     Errors  3 errors\n",
+		].join("\n");
+		expect(parseVitestUnhandledErrors(log)).toEqual([
+			{ file: null, message: "Error: boom" },
+			{ file: null, message: "the log printed 1 of 3 unhandled errors" },
+			{ file: null, message: "the log printed 1 of 3 unhandled errors" },
+		]);
+	});
+
+	// Recurrence prevented: a failing test that quotes a nested vitest
+	// transcript (the mutate and pre-push tests do) prints its own section and
+	// summary before the run's; only the run's own summary counts.
+	it("reads the run's own summary, not a transcript a failing test quoted", () => {
+		const quoted = [
+			section(
+				banner("Uncaught Exception"),
+				"Error: quoted",
+				'This error originated in "tests/q.test.ts" test file. It does not mean ...',
+			),
+			SUMMARY + "     Errors  1 error\n",
+		].join("\n");
+		expect(parseVitestUnhandledErrors(`${quoted}\n${SUMMARY}`)).toEqual([]);
+		expect(parseVitestUnhandledErrors(quoted)).toEqual([
+			{ file: "tests/q.test.ts", message: "Error: quoted" },
+		]);
 	});
 });

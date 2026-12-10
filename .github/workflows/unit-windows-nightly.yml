@@ -88,7 +88,9 @@ jobs:
       # balanced sequencer's (scripts/lib/balanced-shard-sequencer.mjs). A red
       # test is DATA here, judged by the comparison job against the baseline, so
       # the step does not fail on vitest's own status; a shard that wrote no
-      # report did not run, and does fail.
+      # report did not run, and does fail. The console log is evidence too:
+      # vitest's unhandled errors reach it and not the JSON report, and the
+      # comparison reads them from it.
       - name: Run the full suite shard
         id: vitest
         shell: bash
@@ -152,8 +154,8 @@ jobs:
           path: ${{ runner.temp }}/windows-nightly-results
       # 1900 of the tree's ~1990 test files: a floor that a shard silently
       # running nothing cannot meet, with room for files added or removed.
-      # 120 timed-out tests: the four probe runs carried 76 to 93; see
-      # tests/support/windows-nightly-timeouts.json.
+      # 95 timed-out tests: the four probe runs carried 48 to 65 outside the
+      # baselined files; see tests/support/windows-nightly-timeouts.json.
       - name: Compare with the baseline
         id: compare
         shell: bash
@@ -165,7 +167,7 @@ jobs:
           set +e
           report="$RUNNER_TEMP/windows-nightly-report"
           mkdir -p "$report"
-          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --min-files 1900 --max-timeouts 120 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
+          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --min-files 1900 --max-timeouts 95 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
           status=$?
           if [[ -f "$report/report.md" ]]; then
             { echo "## Windows full suite against the known-red baseline"; cat "$report/report.md"; } >> "$GITHUB_STEP_SUMMARY"

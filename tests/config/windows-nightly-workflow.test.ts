@@ -155,6 +155,12 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(shardCommands).toMatch(
 			/-s "\$out\/vitest-results\.json"[\s\S]*exit 1/,
 		);
+		// Recurrence prevented (R5, #6018): the console log is the only record of
+		// vitest's unhandled errors, and the comparison reads it from the shard's
+		// folder by this name; without it every shard reads incomplete.
+		expect(shardCommands).toMatch(
+			/vitest run [^\n]*2>&1 \| tee "\$out\/vitest\.log"$/m,
+		);
 		const upload = suite.steps?.find((s) =>
 			String(s.uses).startsWith("actions/upload-artifact@"),
 		);

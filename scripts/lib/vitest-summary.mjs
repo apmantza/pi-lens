@@ -79,6 +79,59 @@ const VITEST_FILES_LINE = /^[ \t]*Test Files[ \t]+(\d+[ \t]+[a-z]+.*)$/gm;
 const VITEST_FAILED_FILE_LINE =
 	/^\s*(?:❯|FAIL)\s+(?:\S+\s+)?(\S+?\.test\.tsx?)(?:\s|\()/gm;
 
+// The unhandled-error section vitest prints before its summary
+// (printUnhandledErrors): a `⎯ Unhandled Errors ⎯` banner, then one
+// `⎯ <type> ⎯` banner per error, its message line first, and an origin line
+// after the stack when vitest knows the file. All-`⎯` dividers sit inside
+// each error and after the last, so the section runs to the summary.
+const UNHANDLED_SECTION = /^⎯+ Unhandled Errors ⎯+$/gm;
+const ERROR_BANNER = /^⎯+ .+ ⎯+$/;
+const ERROR_ORIGIN = /^This error originated in "([^"]+)" test file\./;
+const ERRORS_LINE = /^[ \t]*Errors[ \t]+(\d+)[ \t]+errors?\b/m;
+
+/**
+ * The unhandled errors of one Vitest transcript, each as `{ file, message }`
+ * (`file` the test file vitest names as the origin, or null). Vitest's JSON
+ * reporter leaves them out, so the console is their only record (#6018).
+ * Null when the transcript has no run summary. The count comes from the
+ * run's own summary (`Errors N`, after the last `Test Files` line, so a
+ * transcript a failing test quoted cannot set it); errors the section did not
+ * print in full are listed with a null file, so they are never fewer than N.
+ *
+ * @param {string} output raw console output, coloured or not
+ */
+export function parseVitestUnhandledErrors(output) {
+	const text = normalizeVitestOutput(String(output));
+	const summaryAt = [...text.matchAll(VITEST_FILES_LINE)].at(-1)?.index;
+	if (summaryAt === undefined) return null;
+	const count = Number(ERRORS_LINE.exec(text.slice(summaryAt))?.[1] ?? 0);
+	if (count === 0) return [];
+	const before = text.slice(0, summaryAt);
+	const sectionAt = [...before.matchAll(UNHANDLED_SECTION)].at(-1)?.index;
+	const lines =
+		sectionAt === undefined ? [] : before.slice(sectionAt).split("\n").slice(1);
+	const errors = [];
+	let current;
+	for (const raw of lines) {
+		const line = raw.trim();
+		if (ERROR_BANNER.test(line)) {
+			current = { file: null, message: null };
+			errors.push(current);
+		} else if (current && current.message === null && line)
+			current.message = line;
+		else if (current && current.file === null)
+			current.file = ERROR_ORIGIN.exec(line)?.[1] ?? null;
+	}
+	const printed = errors.length;
+	for (const error of errors) error.message ??= "";
+	while (errors.length < count)
+		errors.push({
+			file: null,
+			message: `the log printed ${printed} of ${count} unhandled errors`,
+		});
+	return errors;
+}
+
 /** A Vitest transcript with ANSI, Actions timestamps and CRLF removed. */
 export function normalizeVitestOutput(text) {
 	return stripLineTimestamps(stripAnsi(text)).replace(/\r\n?/g, "\n");

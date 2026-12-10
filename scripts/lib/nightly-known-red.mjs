@@ -11,8 +11,10 @@
 //
 // The input is vitest's JSON report (`--reporter=json`), the same shape
 // scripts/lib/test-timeout-headroom.mjs and scripts/test-history-rollup.mjs
-// read, never the console log: a log needs the ANSI/timestamp/CRLF stripping
-// vitest-summary.mjs owns and carries no per-test identity for a skipped test.
+// read. The console log needs the ANSI/timestamp/CRLF stripping
+// vitest-summary.mjs owns and carries no per-test identity for a skipped test,
+// so it is read for one thing only: the unhandled errors the JSON report
+// leaves out, which the CLI parses there and passes in per shard.
 //
 // Row identity: a row names a test file (`file`) or one test of it (`file` +
 // `test`, the suite titles and the test title joined by " > "). A file row
@@ -180,9 +182,12 @@ const firstLine = (text) =>
 
 /**
  * Fold one shard's report into `files` (file -> what ran) and return the
- * failures it carries. A file whose result is `failed` while no assertion of
- * it failed (it never loaded, or a hook threw after every test passed) is a
- * file-level failure: walking assertions alone reads it green.
+ * failures it carries. A file-level message (a file that never loaded, or a
+ * file-level hook that threw) is a failure of its own, whether or not tests
+ * of the file failed too: a file whose tests timed out can still carry a real
+ * afterAll error (#6018 CR4). It is never read as a timeout, because the
+ * report keeps the file's first error only, so a second error behind a hook
+ * timeout is out of sight (CR5).
  */
 function observe(report, files) {
 	const failures = [];
@@ -222,31 +227,52 @@ function observe(report, files) {
 				timeout: messages.length > 0 && messages.every(isTimeout),
 			});
 		}
-		if (result.status === "failed" && !anyFailed) {
+		const message = firstLine(result.message);
+		if (message !== "" || (result.status === "failed" && !anyFailed)) {
 			entry.fileFailed = true;
-			const message = firstLine(result.message);
-			failures.push({
-				file,
-				test: null,
-				message,
-				timeout: isTimeout(message),
-			});
+			failures.push({ file, test: null, message, timeout: false });
 		}
 	}
 	return failures;
 }
 
 /**
+ * The unhandled errors of one shard as failures (#6018 R5). Vitest's JSON
+ * report leaves them out; the CLI reads them from the shard's console log
+ * (parseVitestUnhandledErrors). Each is a file-level failure of the test file
+ * vitest names as its origin, so a file row covers it and the row is not
+ * offered for removal while it lasts; one with no named file is always new.
+ * Never a timeout.
+ */
+function unhandled(errors, files) {
+	return errors.map((error) => {
+		const file =
+			typeof error?.file === "string" ? normalizeTestFile(error.file) : null;
+		const entry = file === null ? undefined : files.get(file);
+		if (entry) entry.fileFailed = true;
+		return {
+			file,
+			test: null,
+			message: firstLine(error?.message),
+			unhandled: true,
+			timeout: false,
+		};
+	});
+}
+
+/**
  * Judge one run against the baseline.
  *
- * `shards` is `[{ name, report, exitCode }]` (`report` the parsed vitest JSON,
- * `exitCode` the vitest process status, null when it was not recorded).
+ * `shards` is `[{ name, report, exitCode, unhandledErrors }]` (`report` the
+ * parsed vitest JSON, `exitCode` the vitest process status, null when it was
+ * not recorded, `unhandledErrors` the `{ file, message }` list read from the
+ * shard's log, null when the log is missing or has no run summary).
  * `expectShards` is how many the workflow started; fewer reports than that, an
- * unreadable report, a non-zero exit with no failing test behind it, and fewer
- * than `minFiles` observed test files are all `incomplete`: the run did not
- * prove what a clean read would claim, and a row is only called gone while
- * nothing is incomplete (a lost shard must not read as "every row in it is
- * fixed").
+ * unreadable report or log, an exit status vitest does not give (anything but
+ * 0 or 1), a non-zero exit with no failing test behind it, and fewer than
+ * `minFiles` observed test files are all `incomplete`: the run did not prove
+ * what a clean read would claim, and a row is only called gone while nothing
+ * is incomplete (a lost shard must not read as "every row in it is fixed").
  *
  * `maxTimedOut` is the most timed-out tests a clean night may carry (zero
  * when the caller names none): a timeout is never a new failure, so the count
@@ -297,9 +323,19 @@ export function compareToBaseline({
 			continue;
 		}
 		const own = observe(report, files);
+		if (Array.isArray(shard.unhandledErrors))
+			own.push(...unhandled(shard.unhandledErrors, files));
+		else
+			verdict.incomplete.push(
+				`shard ${shard.name}: no vitest log with a run summary, so its unhandled errors are unread`,
+			);
 		failures.push(...own);
 		if (shard.exitCode === null || shard.exitCode === undefined)
 			verdict.incomplete.push(`shard ${shard.name}: no exit code recorded`);
+		else if (shard.exitCode !== 0 && shard.exitCode !== 1)
+			verdict.incomplete.push(
+				`shard ${shard.name} exited ${shard.exitCode}, not a vitest verdict (0 or 1)`,
+			);
 		else if (shard.exitCode !== 0 && own.length === 0)
 			verdict.incomplete.push(
 				`shard ${shard.name} exited ${shard.exitCode} with no failing test in its report`,
@@ -338,7 +374,8 @@ export function compareToBaseline({
 		else verdict.newFailures.push(record);
 	}
 	const byTest = (a, b) =>
-		a.file.localeCompare(b.file) || (a.test ?? "").localeCompare(b.test ?? "");
+		(a.file ?? "").localeCompare(b.file ?? "") ||
+		(a.test ?? "").localeCompare(b.test ?? "");
 	verdict.newFailures.sort(byTest);
 	verdict.timedOut.sort(byTest);
 	// A timeout is never new (the set that misses its budget moves nightly), so
@@ -420,17 +457,17 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 	};
 	section("Baseline refused", verdict.refused, (e) => `- ${e}`);
 	section("Incomplete run", verdict.incomplete, (e) => `- ${e}`);
+	const where = (f) =>
+		`${f.file === null ? "no test file named" : `\`${f.file}\``}${f.unhandled ? " (unhandled error)" : f.test === null ? " (file level)" : ` > ${f.test}`}`;
 	section(
 		"New failures",
 		verdict.newFailures,
-		(f) =>
-			`- \`${f.file}\`${f.test === null ? " (file level)" : ` > ${f.test}`}${f.message ? `: ${f.message}` : ""}`,
+		(f) => `- ${where(f)}${f.message ? `: ${f.message}` : ""}`,
 	);
 	section(
 		"Timed out (not counted as new)",
 		verdict.timedOut,
-		(f) =>
-			`- \`${f.file}\`${f.test === null ? " (file level)" : ` > ${f.test}`}`,
+		(f) => `- ${where(f)}`,
 	);
 	section("Timeouts over the budget", verdict.timeoutBudget, (e) => `- ${e}`);
 	section(
