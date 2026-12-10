@@ -3163,6 +3163,42 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		);
 	});
 
+	// The fallback's rows are the last known answer, not a view of these
+	// bytes: they neither reach the footer nor retire a recorded blocker.
+	it.each([{}, { paths: true }])(
+		"an unanswered read with findings writes no footer row and retires nothing (%o)",
+		async (mode) => {
+			const onConfirmedNoBlockers = vi.fn();
+			// A warning: a non-blocking view is what would retire a blocker.
+			(mocked.service as any).getDiagnostics = vi
+				.fn()
+				.mockResolvedValue([{ ...auxRow, message: "stale warning" }]);
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+			const file = path.join(tmpDir, "stale.ts");
+			fs.writeFileSync(file, "export const value = 1;\n");
+			try {
+				const result = (await createLspDiagnosticsTool(
+					() => 1,
+					onConfirmedNoBlockers,
+				).execute(
+					"diag-5258-rows",
+					{
+						severity: "all",
+						...("paths" in mode ? { paths: [file] } : { path: file }),
+					},
+					new AbortController().signal,
+					null,
+					{ cwd: tmpDir },
+				)) as any;
+				expect(String(result.content[0]?.text)).toContain("stale warning");
+				expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+				expect(onConfirmedNoBlockers).not.toHaveBeenCalled();
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
 	// Gates fail closed: `touchCompletedConfirmationPolicy` admits the two
 	// kinds by name.
 	it("a local touch with an unrecognized confirmation kind is unconfirmed", async () => {
