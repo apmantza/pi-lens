@@ -150,30 +150,36 @@ async function runRunner(leader) {
 	}
 }
 
-async function waitForFile(file) {
-	for (let i = 0; i < 400; i++) {
+/**
+ * Poll `read` until it returns a value, against a real-clock deadline widened
+ * by the lane's `PI_LENS_TEST_TIMEOUT_SCALE` (tests/support/test-timeout-scale.ts,
+ * restated: a fixture cannot import TypeScript). A read that throws has not
+ * landed yet.
+ */
+async function pollUntil(read, what) {
+	const scale = Number(process.env.PI_LENS_TEST_TIMEOUT_SCALE ?? "1");
+	const deadline =
+		Date.now() + 15_000 * (Number.isFinite(scale) && scale > 0 ? scale : 1);
+	while (Date.now() < deadline) {
 		try {
-			const text = fs.readFileSync(file, "utf8").trim();
-			if (text) return text;
+			const value = read();
+			if (value) return value;
 		} catch {
 			// not written yet
 		}
 		await new Promise((resolve) => setTimeout(resolve, 25));
 	}
-	throw new Error(`${file} never appeared`);
+	throw new Error(`${what} never landed`);
 }
 
-async function waitForRow(pid) {
+function waitForFile(file) {
+	return pollUntil(() => fs.readFileSync(file, "utf8").trim(), file);
+}
+
+function waitForRow(pid) {
 	const file = path.join(process.env.PI_LENS_HOME, "instances.json");
-	for (let i = 0; i < 400; i++) {
-		try {
-			const { instances } = JSON.parse(fs.readFileSync(file, "utf8"));
-			if (instances.some((e) => e.lspChildren.some((c) => c.pid === pid)))
-				return;
-		} catch {
-			// not written yet
-		}
-		await new Promise((resolve) => setTimeout(resolve, 25));
-	}
-	throw new Error(`row for ${pid} never landed`);
+	return pollUntil(
+		() => rowListed(pid) || undefined,
+		`the row for ${pid} in ${file}`,
+	);
 }
