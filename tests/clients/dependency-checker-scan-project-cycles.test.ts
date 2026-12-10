@@ -80,7 +80,9 @@ function loadCapture(caseName: string): MadgeCapture {
 /** The captured argv with the recorded workspace token bound to `root`. */
 function recordedArgv(capture: MadgeCapture, root: string): string[] {
 	return capture.provenance.argv.map((token) =>
-		token.split("__WORKSPACE__").join(root),
+		token.includes("__WORKSPACE__")
+			? path.normalize(token.split("__WORKSPACE__").join(root))
+			: token,
 	);
 }
 
