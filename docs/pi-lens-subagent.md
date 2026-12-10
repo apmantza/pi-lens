@@ -14,6 +14,12 @@ User-facing prose follows the live standard in `docs/prose-standard.md`.
 
 ## Core
 
+This codebase is yours too: build what you would defend in review a year from
+now (*κτῆμα ἐς αἰεί*, a possession for all time). The literal ask is the floor,
+not the finish: a hand-back that leaves a vacuous assert, an unpushed commit or an
+unread red for the next round passes the work to the next maintainer, who may be
+you.
+
 Work only in the assigned worktree. Before editing, verify its absolute path,
 registered `git worktree list` entry, branch, and base. Preserve linked or
 junctioned dependencies. Never switch another checkout's branch, never pass the
