@@ -363,3 +363,159 @@ describe("notify chatter is mode-derived (#1334 S2)", () => {
 		expect(ctx.notifications).toHaveLength(1);
 	});
 });
+
+// The widget's header row is a click target: a plain left click collapses every
+// row below it, and the next header click expands them again. The claim is what
+// the host mounts and paints, so it runs through the same
+// `/lens-widget-toggle` mount seam as the cases above.
+describe("widget header click collapses the body", () => {
+	/** The subset of pi-tui's `TuiMouseEvent` a click case supplies. */
+	interface WidgetMouseEvent {
+		type: "press" | "release" | "move" | "drag" | "click" | "wheel";
+		button: "left" | "middle" | "right" | "none";
+		x: number;
+		y: number;
+		screenX: number;
+		screenY: number;
+		width: number;
+		height: number;
+		shift: boolean;
+		alt: boolean;
+		ctrl: boolean;
+	}
+
+	/** The component the widget factory returns, as the host drives it. */
+	interface MountedWidget {
+		render: (width: number) => string[];
+		handleMouse?: (
+			event: WidgetMouseEvent,
+		) => { handled?: boolean } | undefined;
+	}
+
+	const leftClick = (
+		overrides: Partial<WidgetMouseEvent> = {},
+	): WidgetMouseEvent => ({
+		type: "click",
+		button: "left",
+		x: 3,
+		y: 0,
+		screenX: 3,
+		screenY: 12,
+		width: 120,
+		height: 3,
+		shift: false,
+		alt: false,
+		ctrl: false,
+		...overrides,
+	});
+
+	function seedBodyFixture(): string {
+		const filePath = "/repo/collapse-widget.ts";
+		setSessionLanguages(["jsts"]);
+		recordRunner(filePath, "type-safety", "failed", 1);
+		recordDiagnostics(filePath, [
+			{
+				severity: "error",
+				semantic: "blocking",
+				message: "blocking detail",
+				line: 12,
+				rule: "typescript:2451",
+			},
+		]);
+		return filePath;
+	}
+
+	/** Mount through the command path and hand back the live component with the
+	 * host handle the mount kept for repaints. Only a FORCED repaint (the height
+	 * step a collapse asks for) is recorded: the store's own invalidations during
+	 * the mount and the render are plain `requestRender()` calls. */
+	async function mountWidget(
+		forcedRepaints: boolean[] = [],
+	): Promise<MountedWidget> {
+		const pi = createPiMock();
+		extension(pi.asExtensionAPI());
+		const ctx = makeCtx({ cwd: tmpProject(), mode: "tui" });
+		// The widget starts visible: the first toggle hides it, the second mounts.
+		await pi.runCommand("lens-widget-toggle", "", ctx);
+		await pi.runCommand("lens-widget-toggle", "", ctx);
+		const factory = ctx.widgetCalls
+			.filter((c) => typeof c.content === "function")
+			.at(-1)?.content as
+			| ((
+					tui: { requestRender: (force?: boolean) => void },
+					theme: { fg: (color: string, s: string) => string },
+			  ) => MountedWidget)
+			| undefined;
+		if (!factory) throw new Error("no widget mount recorded");
+		return factory(
+			{
+				requestRender: (force) => {
+					if (force === true) forcedRepaints.push(true);
+				},
+			},
+			{ fg: (_color, text) => text },
+		);
+	}
+
+	it("collapses to the header and expands again on the next header click", async () => {
+		const forcedRepaints: boolean[] = [];
+		const component = await mountWidget(forcedRepaints);
+		seedBodyFixture();
+		const expanded = component.render(120);
+		expect(expanded.length).toBeGreaterThan(1);
+
+		expect(component.handleMouse?.(leftClick())).toEqual({ handled: true });
+		// The collapsed↔expanded step changes the widget's height, so the host
+		// needs a forced repaint, not a plain invalidation.
+		expect(forcedRepaints).toEqual([true]);
+
+		const collapsed = component.render(120);
+		expect(collapsed).toHaveLength(2);
+		expect(collapsed[0]).toBe(expanded[0]);
+		const frame = collapsed.join("\n");
+		expect(frame).toContain("click to expand");
+		expect(frame).not.toContain("collapse-widget.ts");
+
+		component.handleMouse?.(leftClick());
+		expect(forcedRepaints).toHaveLength(2);
+		const reExpanded = component.render(120);
+		expect(reExpanded).toHaveLength(expanded.length);
+		expect(reExpanded.join("\n")).toContain("collapse-widget.ts");
+	});
+
+	it("leaves every other click alone", async () => {
+		const forcedRepaints: boolean[] = [];
+		const component = await mountWidget(forcedRepaints);
+		seedBodyFixture();
+		const expanded = component.render(120);
+
+		// A modified click, another button, a press (not a click) and a click
+		// below the header row all keep their transcript meaning.
+		for (const event of [
+			leftClick({ button: "right" }),
+			leftClick({ button: "middle" }),
+			leftClick({ shift: true }),
+			leftClick({ alt: true }),
+			leftClick({ ctrl: true }),
+			leftClick({ type: "press" }),
+			leftClick({ y: 1 }),
+		]) {
+			expect(component.handleMouse?.(event)).toBeUndefined();
+		}
+
+		expect(forcedRepaints).toEqual([]);
+		expect(component.render(120)).toHaveLength(expanded.length);
+	});
+
+	it("ignores the click while the compact summary already IS the header", async () => {
+		// A one-line summary has nothing left to collapse, and toggling it
+		// silently would leave the later multi-line state collapsed unasked.
+		setGlobalConfig({ ui: { compactWidget: true } });
+		const component = await mountWidget([]);
+		seedBodyFixture();
+		expect(component.render(120)).toHaveLength(1);
+
+		expect(component.handleMouse?.(leftClick())).toBeUndefined();
+		expect(component.render(120)).toHaveLength(1);
+	});
+});

@@ -1461,13 +1461,30 @@ function activateExtension(hostPi: ExtensionAPI) {
 		retainLimitsFromConfig(globalConfig?.contextInjection),
 	);
 	let lensWidgetVisible = globalConfig?.widget?.visible !== false;
+	// The header row is a click target: a plain left click hides every row below
+	// it until the next header click. Session-scoped, so a widget hidden and
+	// mounted again keeps the user's choice.
+	let lensWidgetCollapsed = false;
 	let mountedLensWidgetUi: LensWidgetUi | undefined;
 	let widgetMountFailureLogged = false;
-	type LensWidgetTui = { requestRender: () => void };
+	type LensWidgetTui = { requestRender: (force?: boolean) => void };
 	type LensWidgetTheme = { fg: (color: string, s: string) => string };
+	/** The subset of pi-tui's `TuiMouseEvent` the header click reads. */
+	type LensWidgetMouseEvent = {
+		type: string;
+		button: string;
+		y: number;
+		shift: boolean;
+		alt: boolean;
+		ctrl: boolean;
+	};
 	type LensWidgetComponent = {
 		render: (width: number) => string[];
 		invalidate: () => void;
+		/** Optional: hosts predating mouse dispatch never call it. */
+		handleMouse?: (
+			event: LensWidgetMouseEvent,
+		) => { handled: true } | undefined;
 	};
 	type LensWidgetFactory = (
 		tui: LensWidgetTui,
@@ -1522,12 +1539,30 @@ function activateExtension(hostPi: ExtensionAPI) {
 					scheduleStaleReconcile();
 					hostPorts.render.invalidate();
 				});
+				// `ui.compactWidget` already draws the header alone, so there is no
+				// body left to collapse there. Every other click keeps its transcript
+				// meaning: only an unmodified left click on the header row counts.
+				const handleMouse = compactWidget
+					? undefined
+					: (event: LensWidgetMouseEvent) => {
+							if (event.type !== "click" || event.button !== "left") {
+								return undefined;
+							}
+							if (event.shift || event.alt || event.ctrl) return undefined;
+							if (event.y !== 0) return undefined;
+							lensWidgetCollapsed = !lensWidgetCollapsed;
+							// The collapsed↔expanded step changes the widget's height, so
+							// the host needs a forced repaint, not a plain invalidation.
+							tui.requestRender(true);
+							return { handled: true as const };
+						};
 				return {
 					render: (width: number) => {
 						scheduleStaleReconcile();
 						const lines = renderWidget(width, theme, {
 							compact: compactWidget,
 							hideWhenClean: widgetHideWhenClean,
+							collapsed: lensWidgetCollapsed,
 						});
 						// Above the editor, a trailing blank line separates the
 						// widget from the next widget stacked beneath it.
@@ -1539,6 +1574,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 						renderInvalidator = undefined;
 						setRenderCallback(() => {});
 					},
+					handleMouse,
 				};
 			},
 			{ placement: widgetPlacement },

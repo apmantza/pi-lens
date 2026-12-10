@@ -2600,7 +2600,9 @@ export function renderWidget(
 	// An options object instead of a boolean flag parameter, per no-flag-argument.
 	// `hideWhenClean` (widget.hideWhenClean): draw nothing while no error,
 	// warning or unchecked file is outstanding.
-	opts?: { compact?: boolean; hideWhenClean?: boolean },
+	// `collapsed`: the header row was clicked, so every row below it is hidden
+	// behind one hint line. Ignored by `compact`, which is already header-only.
+	opts?: { compact?: boolean; hideWhenClean?: boolean; collapsed?: boolean },
 ): string[] {
 	const dim = (s: string) => theme.fg("dim", s);
 	const red = (s: string) => theme.fg("error", s);
@@ -2808,6 +2810,15 @@ export function renderWidget(
 	if (!useHorizontal && spawning.length > 0) {
 		const ids = spawning.map((s) => s.serverId).join(" ");
 		lines.push(fitLine(` ${dim(`LSP spawning: ${ids}`)}`, w));
+	}
+
+	// Mouse collapse: the header row is the click target, so it stays byte-identical
+	// in both states and one dim hint line answers for the rows it hides. A frame
+	// that IS the header has nothing to collapse, and must not grow by a hint line.
+	if (opts?.collapsed && lines.length > 1) {
+		const hidden = lines.length - 1;
+		const hint = `└─ ${hidden} more line${hidden === 1 ? "" : "s"} (click to expand)`;
+		return [lines[0] ?? "", fitLine(` ${dim(hint)}`, w)];
 	}
 
 	return lines;

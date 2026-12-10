@@ -160,6 +160,8 @@ The widget returns on any finding, unchecked file, or starting server. It also r
 
 `/lens-widget-toggle` does not override the hide. A widget toggled visible can draw nothing while the project is clean. A resumed session whose restored state is clean shows `✓ clean` for 5 seconds, then hides.
 
+A left click on the widget's header row collapses it: the header stays, one dim hint line replaces every row below it, and the next click on the header expands the rows again. The collapsed state lasts for the session, survives `/lens-widget-toggle`, and is not a config key. A modified click, a non-left button, and a click on any other row keep their usual meaning, and `ui.compactWidget` remains the always-one-line mode.
+
 Both keys are global-only. Neither has a CLI flag, and a project `.pi-lens.json` cannot set them. The delay is not configurable.
 
 `autofix.enabled` (default `true`) is the global-config counterpart to the project `.pi-lens.json` `autofix.enabled` below — set it to `false` to match `--no-autofix` for every project that doesn't set its own `autofix.enabled`. As with `format.enabled` and `actionableWarnings.autoFix.enabled`, a project's own `.pi-lens.json` value overrides this global default in either direction (see "Mutation controls" below).
