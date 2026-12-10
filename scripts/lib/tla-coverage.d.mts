@@ -3,27 +3,29 @@ export declare function matchGlob(glob: string, filePath: string): boolean;
 export declare function loadCoverageMap(rootDir?: string): TlaCoverageMap;
 export declare function parseChangedFiles(diff?: string): string[];
 export declare function parsePostImageFiles(diff?: string): string[];
-export declare function findHookRanges(
+export interface TlaAnchorGeometry {
+	ranges: Array<{
+		name: string;
+		kind: "symbol" | "member" | "hook";
+		lines: [number, number];
+		exported: boolean;
+	}>;
+	admitted: Array<[number, number]>;
+	code: boolean[];
+}
+export declare function findAnchorRanges(
 	source: string,
-): Map<string, Array<[number, number]>>;
-export declare function hookAnchorsFromRanges(
-	ranges: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>,
-	hunk: {
-		added: ReadonlyMap<number, string>;
-		deletedAfter: ReadonlySet<number>;
-		removed: readonly string[];
-	},
-	anchorNames: readonly string[],
-): string[];
-export declare function changedHookAnchors(
-	source: string,
-	hunk: {
-		added: ReadonlyMap<number, string>;
-		deletedAfter: ReadonlySet<number>;
-		removed: readonly string[];
-	},
-	anchorNames: readonly string[],
-): string[] | null;
+	file?: string,
+): TlaAnchorGeometry | null;
+export declare function anchorsForFileChange(input: {
+	path: string;
+	anchorNames: readonly string[];
+	pre: string | null;
+	post: string | null;
+	added: ReadonlyMap<number, string>;
+	removed: readonly string[];
+	removedLines: readonly number[];
+}): string[] | null;
 export declare function validateCoverageMap(
 	map: TlaCoverageMap,
 	rootDir?: string,
@@ -40,14 +42,11 @@ export interface TlaCoverageVerdict {
 		| "malformed"
 		| "unknown-family"
 		| "satisfied"
-		| "anchored-unfired"
-		| "hub-unmet"
+		| "unplaced"
 		| "gate-unmet";
 	families: string[];
 	/** The advisory strings the lint prints for this row; absent for none. */
 	advisories?: string[];
-	/** The anchor hook names of an anchored row (`anchored-unfired`). */
-	anchors?: string[];
 	/** The family names a row names that the map's `families` list does not. */
 	unknown?: string[];
 }

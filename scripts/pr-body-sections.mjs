@@ -573,15 +573,16 @@ export function run(argv, io = {}) {
 		const tlaLines = [];
 		const tlaNotes = [];
 		for (const verdict of tlaRows) {
-			if (verdict.kind === "unmodelled" || verdict.kind === "hub-unmet") {
+			if (verdict.kind === "unmodelled") {
 				// The lint prints the same advisories as ::notice; relaying them
 				// keeps the gap visible without a round of lint fixes.
 				tlaNotes.push(...(verdict.advisories ?? []));
-			} else if (verdict.kind === "anchored-unfired") {
+			} else if (verdict.kind === "unplaced") {
 				// The scaffold places no hunks, so it cannot say the change sits
-				// outside every handler; it yields a note, never an unaffected claim.
+				// outside every family symbol; it yields a note, never an
+				// unaffected claim.
 				tlaNotes.push(
-					`${verdict.matched[0]} is an anchored coverage-map row: the lint gates it on the lifecycle hook the changed hunk lands in, and the scaffold places no hunks; run the lint, which names the family when the change owes a TLA+ unaffected: line.`,
+					`${verdict.matched[0]} is an anchored coverage-map row: the lint gates it on the family symbols the changed lines land in, and the scaffold places no hunks; run the lint, which names the family when the change owes a TLA+ unaffected: line.`,
 				);
 			} else if (verdict.kind === "gate-unmet") {
 				const line = renderTlaLine(verdict.families);

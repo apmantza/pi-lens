@@ -1,0 +1,14 @@
+diff --git a/index.ts b/index.ts
+index 12c7d22ba..e2423f6e5 100644
+--- a/index.ts
++++ b/index.ts
+@@ -3283 +3283,5 @@ function activateExtension(hostPi: ExtensionAPI) {
+-			if (shouldEmitMemorySampleAdaptive(runtime.turnIndex)) {
++			// #3613 F2: the cadence of this session's own turns. A subagent's
++			// turns run inside one primary turn, so the primary's index would
++			// fire the cadence at every subagent turn end.
++			const cadenceTurn = runtime.turnKey(getStableSessionId(ctx));
++			if (shouldEmitMemorySampleAdaptive(cadenceTurn)) {
+@@ -3318 +3322 @@ function activateExtension(hostPi: ExtensionAPI) {
+-			if (shouldCheckSmellsThisTurn(runtime.turnIndex)) {
++			if (shouldCheckSmellsThisTurn(cadenceTurn)) {

@@ -27,8 +27,9 @@ import {
 } from "../../scripts/pr-body-sections.mjs";
 
 // The classification runs against the real checked-in map, so the fixtures
-// exercise the map's own rows: clients/installer/index.ts is mapped to
-// file-locks, clients/safe-spawn.ts is unmodelled, index.ts is anchored.
+// exercise the map's own rows: clients/installer/index.ts and
+// clients/actionable-warnings.ts are plain file-locks rows,
+// clients/safe-spawn.ts is unmodelled, and index.ts is anchored.
 const REAL_MAP = loadCoverageMap(resolve(import.meta.dirname, "../.."));
 
 interface Fixture {
@@ -123,6 +124,9 @@ function lint(body: string, files: Fixture[], title: string) {
 	return lintLocalPrBody(body, process.cwd(), git, {
 		title,
 		headFiles: new Map(files.map((file) => [file.path, postImage(file)])),
+		// Each fixture adds its whole post-image (`@@ -0,0`), so the pre-image an
+		// anchored row places removed lines and known symbols in is empty.
+		baseFiles: new Map(files.map((file) => [file.path, ""])),
 		bugClosing: false,
 		bugReferenced: false,
 		refsRemainderTrackers: [],
@@ -210,7 +214,9 @@ const PR_5865: Fixture[] = [
 	{ path: ".changelog/fix-5827-pip-less-venv.md", status: "A", lines: ["- x"] },
 	{ path: "clients/degradation-ledger.ts" },
 	{ path: "clients/installer/index.ts" },
-	{ path: "index.ts" },
+	// The anchored row: #5865 added no symbol a family models, so it adds a
+	// local helper (an exported one would gate the whole row).
+	{ path: "index.ts", lines: ["const lensToolsReason = 1;"] },
 	{ path: "tests/clients/clean-claim-census.json", lines: ["{}"] },
 	{ path: "tests/clients/flake-shape-ratchet.test.ts" },
 	{
@@ -256,11 +262,12 @@ const RED_5865 = vitestJson([
 	},
 ]);
 
-// The TLA+ declaration the coverage map owes for `clients/installer/index.ts`,
-// in its filled form: the scaffold writes the stub naming file-locks, and the
-// fixer replaces it with this line (#5861 remainder).
+// The TLA+ declaration a plain file-locks row owes (`clients/installer/index.ts`
+// in #5865, `clients/actionable-warnings.ts` below), in its filled form: the
+// scaffold writes the stub naming file-locks, and the fixer replaces it with
+// this line (#5861 remainder).
 const TLA_LINE =
-	"TLA+ unaffected: file-locks — the change sits in the pip strategy ladder, not the install-lock path the family models.";
+	"TLA+ unaffected: file-locks — the change sits outside the lock path the family models.";
 
 describe("a scaffolded body for a real recent PR (#5865) passes the body lint", () => {
 	const reads = { "red.json": RED_5865 };
@@ -934,12 +941,12 @@ describe("class sweep and Alignment stubs", () => {
 });
 
 describe("TLA+ unaffected line", () => {
-	// The real checked-in coverage map decides these: clients/installer/index.ts
-	// is mapped to file-locks (one family, so an unmet row gates),
+	// The real checked-in coverage map decides these: clients/actionable-warnings.ts
+	// is a plain row mapped to file-locks (an unmet row gates),
 	// clients/safe-spawn.ts is unmodelled, index.ts is the anchored row the lint
 	// gates on hunk placement, and formal/file-locks/ holds the family's models.
 	const mapped: Fixture[] = [
-		{ path: "clients/installer/index.ts", lines: ["export const x = 1;"] },
+		{ path: "clients/actionable-warnings.ts", lines: ["export const x = 1;"] },
 	];
 
 	// Recurrence (#5861 remainder): a fixer hand-wrote the unaffected line and
@@ -988,17 +995,17 @@ describe("TLA+ unaffected line", () => {
 		);
 	});
 
-	// Two rows with the same family list (read-guard.ts and its branch twin)
+	// Two rows with the same family list (session-event-guard.ts and turn-summary.ts)
 	// owe one declaration, not two identical lines.
 	it("writes one stub when two unmet rows name the same families", () => {
 		const files: Fixture[] = [
-			{ path: "clients/read-guard.ts", lines: ["x"] },
-			{ path: "clients/read-guard-branch.ts", lines: ["x"] },
+			{ path: "clients/session-event-guard.ts", lines: ["x"] },
+			{ path: "clients/turn-summary.ts", lines: ["x"] },
 		];
 		const { body } = scaffold(files, { flags: ["--fold-none"] });
-		expect(body.match(/^TLA\+ unaffected: <fill: read-guard/gm)).toHaveLength(
-			1,
-		);
+		expect(
+			body.match(/^TLA\+ unaffected: <fill: session-lifecycle/gm),
+		).toHaveLength(1);
 	});
 
 	// The lint's error names list[0]; the stub names the same family, and a
@@ -1006,7 +1013,7 @@ describe("TLA+ unaffected line", () => {
 	it("names each unmet row's own family", () => {
 		const files: Fixture[] = [
 			...mapped,
-			{ path: "clients/read-guard.ts", lines: ["x"] },
+			{ path: "clients/read-guard-branch.ts", lines: ["x"] },
 		];
 		const { body } = scaffold(files, { flags: ["--fold-none"] });
 		expect(body).toMatch(/^TLA\+ unaffected: <fill: file-locks[^\n]*$/m);
@@ -1041,13 +1048,12 @@ describe("TLA+ unaffected line", () => {
 	// changed hunk lands in, which the scaffold cannot place. It never claims
 	// unaffected; it says what it yields and leaves the judgement to the lint.
 	it("notes the anchored row instead of claiming unaffected", () => {
-		const files: Fixture[] = [
-			{ path: "index.ts", lines: ["export const x = 1;"] },
-		];
+		const files: Fixture[] = [{ path: "index.ts", lines: ["const x = 1;"] }];
 		const { body, errors } = scaffold(files, { flags: ["--fold-none"] });
 		expect(body).not.toContain("TLA+ unaffected");
 		expect(errors.join("\n")).toContain("anchored coverage-map row");
-		// The lint does place hunks: with no hook fired, the filled body passes.
+		// The lint does place hunks: a new local helper fires no family symbol,
+		// so the filled body passes.
 		expect(
 			lint(fillJudgement(body, "Closes #5861"), files, "fix: x (#5861)").errors,
 		).toEqual([]);
@@ -1077,7 +1083,7 @@ describe("TLA+ unaffected line", () => {
 				flags: ["--fold-none"],
 				readMap: () => ({
 					families: ["file-locks"],
-					map: { "clients/installer/index.ts": row },
+					map: { "clients/actionable-warnings.ts": row },
 				}),
 			});
 			expect(code, message).toBe(2);

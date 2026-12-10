@@ -21,7 +21,7 @@ import {
 import { splitMarkdownRow } from "./lib/markdown-cell.mjs";
 import { githubGet, parseOwnerRepoFromGitRemote } from "./lib/github-rest.mjs";
 import {
-	changedHookAnchors,
+	anchorsForFileChange,
 	evaluateTlaCoverage,
 	loadCoverageMap,
 	matchGlob,
@@ -652,9 +652,14 @@ export function parseRuntimeHunks(diff) {
 			current = {
 				pre: paths?.pre ?? "",
 				post: paths?.post ?? "",
+				preBlob: null,
 				postBlob: null,
+				preLine: 1,
 				postLine: 1,
 				added: new Map(),
+				// The pre-image line of each removed line, by its index in
+				// `removed`: a deletion is placed in the image it came from (#3878).
+				removedLines: [],
 				deletedAfter: new Set(),
 				removed: [],
 				removedAfter: new Map(),
@@ -678,16 +683,18 @@ export function parseRuntimeHunks(diff) {
 				current.post = unquoteGitPath(rename[1]);
 				continue;
 			}
-			// `index <pre>..<post> [mode]` names the immutable post-image blob.
+			// `index <pre>..<post> [mode]` names the immutable pre- and post-image blobs.
 			const index = /^index ([0-9a-f]+)\.\.([0-9a-f]+)/.exec(line);
 			if (index) {
+				current.preBlob = index[1];
 				current.postBlob = index[2];
 				continue;
 			}
 		}
-		const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+		const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
 		if (hunk) {
-			current.postLine = Number(hunk[1]);
+			current.preLine = Number(hunk[1]);
+			current.postLine = Number(hunk[2]);
 			inHunk = true;
 			current.hunk = { added: [], removed: [] };
 			current.hunks.push(current.hunk);
@@ -699,13 +706,17 @@ export function parseRuntimeHunks(diff) {
 			current.added.set(postLine, line.slice(1));
 			hunkFor(current).added.push(postLine);
 			current.postLine += 1;
-		} else if (line.startsWith(" ")) current.postLine += 1;
-		else if (inHunk && line.startsWith("-")) {
+		} else if (line.startsWith(" ")) {
+			current.preLine += 1;
+			current.postLine += 1;
+		} else if (inHunk && line.startsWith("-")) {
 			// A deletion sits between post-image lines `postLine - 1` and `postLine`.
 			const after = current.postLine - 1;
 			const index = current.removed.length;
 			current.deletedAfter.add(after);
 			current.removed.push(line.slice(1));
+			current.removedLines.push(current.preLine);
+			current.preLine += 1;
 			hunkFor(current).removed.push(index);
 			const bucket = current.removedAfter.get(after) ?? [];
 			bucket.push(index);
@@ -5502,12 +5513,14 @@ export function localDiff(cwd = process.cwd(), git = gitExecFileSync) {
  * #3802 rule 2: a PR that changes a file the checked-in
  * `formal/coverage-map.json` maps to a model family must move that family's
  * `.tla`/`.cfg`, or say `TLA+ unaffected: <family> — <reason>`. `unmodelled`
- * rows stay advisory. The map logic is dependency-free because this script
- * runs with no `npm install` in the PR-body lane.
+ * rows stay advisory. The map logic needs only `node:`, `marked` and
+ * `oxc-parser`, the two packages the PR-body lane installs by lockfile
+ * integrity. `headFiles` and `baseFiles` supply post- and pre-images by path
+ * (fixtures); otherwise the blobs the diff names are read.
  */
 export function lintTlaCoverage(
 	body,
-	{ diff, cwd = REPO_ROOT, sourceCwd, headFiles, git } = {},
+	{ diff, cwd = REPO_ROOT, sourceCwd, headFiles, baseFiles, git } = {},
 ) {
 	if (!diff) return { errors: [], advisories: [] };
 	let map;
@@ -5521,9 +5534,10 @@ export function lintTlaCoverage(
 			advisories: [],
 		};
 	}
-	const anchors = hookAnchorsFromDiff(diff, map, {
+	const anchors = anchorsFromDiff(diff, map, {
 		cwd: sourceCwd,
 		headFiles,
+		baseFiles,
 		git,
 	});
 	const result = evaluateTlaCoverage({
@@ -5539,43 +5553,71 @@ export function lintTlaCoverage(
 }
 
 /**
- * The `<file>#<hook>` anchors an anchored map row (index.ts, #3878) sees
- * changed. `git diff --unified=0` carries no hook name for a hunk inside a
- * handler, so the hunk's post-image lines are placed against the handler ranges
- * of the post-image the diff names. A post-image that is unreadable or does not
- * carry the diff's added lines cannot place a hunk: every hook of that file
- * counts as changed (the any-of declaration still satisfies it) and one note
- * says so, never a silent pass.
+ * The `<file>#<anchor>` entries the anchored map rows (#3878) see changed.
+ * `git diff --unified=0` names no symbol for a hunk, so each added line is
+ * placed in the post-image and each removed line in the pre-image the diff
+ * names (`anchorsForFileChange`). A change the images cannot place (an image
+ * unreadable, unparseable or drifted from the diff), a rename and a deletion
+ * fire `<file>#*`, which gates on every family of the row; an unplaceable
+ * change also prints one note, so it is never a silent pass.
  */
-function hookAnchorsFromDiff(diff, map, options) {
+function anchorsFromDiff(diff, map, options) {
 	const fired = [];
 	const notes = [];
 	const rows = Object.entries(map?.map ?? {}).filter(
 		([, row]) => row && typeof row === "object" && !Array.isArray(row),
 	);
 	if (!rows.length) return { fired, notes };
+	const rowOf = (file) => rows.find(([glob]) => matchGlob(glob, file))?.[1];
 	for (const file of parseRuntimeHunks(diff)) {
-		const row = rows.find(([glob]) => matchGlob(glob, file.post))?.[1];
+		const moved = file.deletedFile || file.pre !== file.post;
+		// A moved or deleted file fires every family of the anchored row either
+		// side matches; a plain row ignores fired anchors.
+		if (moved) {
+			for (const side of new Set([file.pre, file.post]))
+				fired.push(`${side}#*`);
+			continue;
+		}
+		const row = rowOf(file.post);
 		if (!row?.anchors) continue;
-		const names = Object.keys(row.anchors);
-		const source = headFileSource(file.post, {
+		const post = headFileSource(file.post, {
 			headFiles: options.headFiles,
 			workingTree: true,
 			cwd: options.cwd,
 			git: options.git,
 			postBlob: file.postBlob,
 		});
-		const hooks =
-			typeof source === "string"
-				? changedHookAnchors(source, file, names)
-				: null;
-		if (hooks === null)
+		const anchors = anchorsForFileChange({
+			path: file.post,
+			anchorNames: Object.keys(row.anchors),
+			pre: preImageSource(file, options),
+			post,
+			added: file.added,
+			removed: file.removed,
+			removedLines: file.removedLines,
+		});
+		if (anchors === null)
 			notes.push(
-				`TLA+ note: the post-image of ${file.post} could not be read against the diff, so every lifecycle hook counts as changed.`,
+				`TLA+ note: ${file.post} could not be placed: its pre- or post-image is unreadable, does not parse, or does not carry the diff's lines, so every family on its row counts as changed.`,
 			);
-		for (const hook of hooks ?? names) fired.push(`${file.post}#${hook}`);
+		for (const anchor of anchors ?? ["*"]) fired.push(`${file.post}#${anchor}`);
 	}
 	return { fired, notes };
+}
+
+// The pre-image a diff names for `file`: a fixture's text, `""` for a file the
+// diff creates (an all-zero blob), the blob itself, or `null` when the diff
+// names no readable blob.
+function preImageSource(file, options) {
+	if (options.baseFiles?.has?.(file.pre))
+		return options.baseFiles.get(file.pre);
+	if (file.preBlob && /^0+$/.test(file.preBlob)) return "";
+	if (!file.preBlob) return null;
+	return headFileSource(file.pre, {
+		cwd: options.cwd,
+		git: options.git,
+		postBlob: file.preBlob,
+	});
 }
 
 // `owner/repo` of the checkout's `origin`, or `undefined` when it has none or
@@ -5772,6 +5814,7 @@ export function lintLocalPrBody(
 		diff,
 		sourceCwd: cwd,
 		headFiles: options.headFiles,
+		baseFiles: options.baseFiles,
 		git,
 	});
 	result.errors.push(...coverage.errors);

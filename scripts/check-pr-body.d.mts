@@ -182,6 +182,7 @@ export declare function lintLocalPrBody(
 		title?: string;
 		ref?: string;
 		headFiles?: Map<string, string>;
+		baseFiles?: Map<string, string>;
 		proseMode?: "block" | "warn";
 		bugClosing?: boolean | null;
 		resolveBugClosing?: (body: string) => boolean | null;
@@ -195,11 +196,15 @@ export declare function lintLocalPrBody(
 export declare function parseRuntimeHunks(diff: string): Array<{
 	pre: string;
 	post: string;
+	preBlob: string | null;
 	postBlob: string | null;
+	preLine: number;
 	postLine: number;
 	added: Map<number, string>;
 	deletedAfter: Set<number>;
 	removed: string[];
+	removedLines: number[];
+	deletedFile: boolean;
 }>;
 export declare function lintTlaCoverage(
 	body?: string,
@@ -208,6 +213,7 @@ export declare function lintTlaCoverage(
 		cwd?: string;
 		sourceCwd?: string;
 		headFiles?: Map<string, string>;
+		baseFiles?: Map<string, string>;
 		git?: (args: string[], options?: Record<string, unknown>) => string;
 	},
 ): { errors: string[]; advisories: string[] };

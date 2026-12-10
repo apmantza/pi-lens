@@ -207,6 +207,10 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/config/degradation-kind-order.test.ts",
 	"tests/config/sweep-floor-coverage.test.ts",
 	"tests/config/tracked-control-bytes.test.ts",
+	// #3878: parses every file a coverage-map anchor names (validateCoverageMap)
+	// and places plants in index.ts and clients/instance-reaper.ts, so a
+	// production change that renames an anchored symbol must arm it.
+	"tests/config/tla-coverage-governance.test.ts",
 	// #3612: walks clients/ for `defineSessionStore` call sites (§3.8 item 1).
 	"tests/config/session-scope-sweep.test.ts",
 	// Reads scripts/measure-lsp-idle-eviction.mjs as source (the script runs on

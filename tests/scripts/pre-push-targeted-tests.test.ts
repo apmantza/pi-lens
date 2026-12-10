@@ -1263,6 +1263,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/degradation-kind-order.test.ts",
 			"tests/config/sweep-floor-coverage.test.ts",
 			"tests/config/tracked-control-bytes.test.ts",
+			// #3878: parses every file a coverage-map anchor names.
+			"tests/config/tla-coverage-governance.test.ts",
 			"tests/config/session-scope-sweep.test.ts",
 			"tests/config/lsp-idle-eviction-measurement.test.ts",
 			"tests/clients/atomic-write-sweep.test.ts",

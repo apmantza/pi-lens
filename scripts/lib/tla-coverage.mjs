@@ -1,22 +1,23 @@
-// Dependency-free coverage-map seam for #3802 rule 2.
+// Coverage-map seam for #3802 rule 2.
 //
 // `scripts/check-pr-body.mjs` runs in the `PR body (advisory)` job, which
 // checks out the repo and runs plain Node with NO `npm install`: the job
-// installs `marked` alone (#4717), the markdown lexer `./defect-shapes.mjs`
-// loads lazily through `./markdown-lexer.mjs`. Everything this module imports
-// must therefore come from `node:` or those two repository modules --
-// `minimatch` and the other glob packages are unavailable on that lane.
+// installs `marked` (#4717) and `oxc-parser` (#3878) alone, each pinned by
+// the lockfile's integrity. The markdown lexer `./defect-shapes.mjs` loads
+// lazily through `./markdown-lexer.mjs`, and `oxc-parser` loads lazily on the
+// first anchored row. Everything else this module imports must come from
+// `node:` -- `minimatch` and the other glob packages are unavailable there.
 //
 // A PR that changes a file the checked-in `formal/coverage-map.json` maps to
 // model families must also change a `.tla`/`.cfg` under ANY ONE of the row's
 // families' `formal/<family>/`, or carry a `TLA+ unaffected: <family> —
-// <reason>` line in the PR body for any one of them. A row listing
-// `HUB_FAMILY_THRESHOLD` or more families is too coarse for a file-level rule
-// to call, so it only prints a note, unless the row carries `anchors`: then a
-// hunk that lands inside a lifecycle hook handler gates on that hook's
-// families alone (#3878). `unmodelled` entries are advisory and never fail.
-// #3802.
+// <reason>` line in the PR body for any one of them. A row written as
+// `{ families, anchors }` gates only on the families of the anchors (symbols,
+// class members, lifecycle hook sections) its changed lines land in, by AST;
+// a line the gate cannot attribute gates on every family of the row (#3878).
+// `unmodelled` entries are advisory and never fail. #3802.
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { blankMarkdown } from "./defect-shapes.mjs";
 
@@ -28,13 +29,6 @@ const UNMODELLED = "unmodelled";
 
 /** A coverage file whose change proves the family's model moved with the code. */
 const MODEL_FILE = /\.(?:tla|cfg)$/;
-
-/**
- * A row listing this many families or more is a hub file (`index.ts`, the LSP
- * client): file-level matching cannot tell which family a change moves, so an
- * unmet hub row is a note, not an error, until hunk-level matching exists.
- */
-const HUB_FAMILY_THRESHOLD = 4;
 
 function compareStrings(a, b) {
 	return a < b ? -1 : a > b ? 1 : 0;
@@ -227,160 +221,340 @@ function splitHeaderSides(rest) {
 	return split <= 0 ? [] : [rest.slice(0, split), rest.slice(split + 1)];
 }
 
-const CLOSER_START = /^[)}\]]/;
+// The parser behind anchored rows. `oxc-parser` is a pinned devDependency;
+// the `PR body (advisory)` job installs it beside `marked` by lockfile
+// integrity. It is loaded on the first anchored row, so a caller that never
+// places a hunk (`workflow-run-evidence.mjs`, the scaffold) never resolves it.
+// A missing install is not a pass: the image counts as unplaceable.
+const require = createRequire(import.meta.url);
+let parseSyncImpl = null;
 
-/** Indentation of `line` (leading tabs and spaces). */
-function indentOf(line) {
-	return /^[ \t]*/.exec(line)[0];
+/** The oxc program of `source`, or `null` when it does not parse cleanly. */
+function parseModule(source, file) {
+	try {
+		parseSyncImpl ??= require("oxc-parser").parseSync;
+		const result = parseSyncImpl(file, source);
+		return result.errors.length ? null : result;
+	} catch {
+		return null;
+	}
 }
 
-/**
- * 1-based inclusive `[start, end]` of the statement that begins at index
- * `from`: the same-indent closing line (`);`, `};`, `}`) that does not itself
- * open a block, or `from` when its first line is a complete `...;` statement.
- * The checked-in tree is oxfmt-formatted (`fmt:check` gates it), so a handler's
- * statement boundary is its indentation, and no lexer is needed (this module
- * imports `node:` only).
- */
-function statementEnd(lines, from) {
-	const first = lines[from];
-	if (/;\s*$/.test(first) && !/[({[]\s*$/.test(first)) return from;
-	const indent = indentOf(first);
-	for (let index = from + 1; index < lines.length; index += 1) {
-		const line = lines[index];
-		if (indentOf(line) !== indent || !CLOSER_START.test(line.trim())) continue;
-		if (/[({[]\s*$/.test(line)) continue;
-		return index;
-	}
-	return from;
-}
+// Top-level forms erased at runtime or that only wire modules together. A
+// changed line inside one moves no modelled behaviour (STATE_TABLE residual
+// R1: an import retarget with no symbol change passes).
+const ADMITTED_STATEMENTS = new Set([
+	"ImportDeclaration",
+	"ExportAllDeclaration",
+	"TSImportEqualsDeclaration",
+	"TSExportAssignment",
+	"TSNamespaceExportDeclaration",
+]);
+const TYPE_ONLY_DECLARATIONS = new Set([
+	"TSInterfaceDeclaration",
+	"TSTypeAliasDeclaration",
+	"TSDeclareFunction",
+]);
 
-/**
- * Bare identifiers a registration statement passes as call arguments outside
- * any `{ }` (`on("hook", NAME)` and `wrapSessionEventHandler("hook", NAME,
- * { ... })`). An inline handler's body and options sit inside braces, and its
- * parameters (`event`, `ctx`) name no function declaration, so none is read as
- * a handler. Strings and `//` comments are blanked first.
- */
-function handlerArguments(text) {
-	const code = text
-		.replace(/\/\/[^\n]*/g, " ")
-		.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`]*`/g, '""');
-	const names = [];
-	let braces = 0;
-	for (let at = 0; at < code.length; at += 1) {
-		const char = code[at];
-		if (char === "{") braces += 1;
-		else if (char === "}") braces -= 1;
-		else if (
-			braces === 0 &&
-			/[\w$]/.test(char) &&
-			!/[\w$]/.test(code[at - 1] ?? " ")
-		) {
-			const name = /^[A-Za-z_$][\w$]*(?=\s*[,)])/.exec(code.slice(at))?.[0];
-			const before = code.slice(0, at).trimEnd().slice(-1);
-			if (name && (before === "(" || before === ",")) names.push(name);
-		}
-	}
+/** Every identifier a pattern binds (`const { a, b: [c] } = …`). */
+function boundNames(pattern, names = []) {
+	if (!pattern) return names;
+	if (pattern.type === "Identifier") names.push(pattern.name);
+	else if (pattern.type === "ObjectPattern")
+		for (const property of pattern.properties)
+			boundNames(
+				property.type === "RestElement" ? property.argument : property.value,
+				names,
+			);
+	else if (pattern.type === "ArrayPattern")
+		for (const element of pattern.elements) boundNames(element, names);
+	else if (pattern.type === "RestElement") boundNames(pattern.argument, names);
+	else if (pattern.type === "AssignmentPattern")
+		boundNames(pattern.left, names);
 	return names;
 }
 
-const FUNCTION_DECLARATION = (name) =>
-	new RegExp(
-		`^\\s*(?:const\\s+${name}\\s*=\\s*(?:async\\s*)?(?:\\(|function\\b)|(?:async\\s+)?function\\s+${name}\\b)`,
-	);
+/**
+ * The bare identifiers a hook registration passes as its handler:
+ * `pi.on("hook", onHook)` and `pi.on("hook", wrap("hook", onHook, { … }))`.
+ * Call arguments are followed; a function or object literal is the inline
+ * handler or its options, never a handler name.
+ */
+function handlerIdentifiers(node, names = []) {
+	if (node?.type === "Identifier") names.push(node.name);
+	else if (node?.type === "CallExpression")
+		for (const argument of node.arguments) handlerIdentifiers(argument, names);
+	else if (node && unwrapExpression(node) !== node)
+		handlerIdentifiers(unwrapExpression(node), names);
+	return names;
+}
+
+/** A class member's key as a name: `run`, `#slot`, `static`, or null. */
+function memberName(member) {
+	if (member.type === "StaticBlock") return "static";
+	const key = member.key;
+	if (!key) return null;
+	if (key.type === "PrivateIdentifier") return `#${key.name}`;
+	if (key.type === "Literal") return String(key.value);
+	if (key.type === "Identifier" && !member.computed) return key.name;
+	return null;
+}
+
+/** `pi` behind `(pi as any)`, `pi!` or parentheses. */
+function unwrapExpression(node) {
+	let current = node;
+	while (
+		current &&
+		(current.type === "ParenthesizedExpression" ||
+			current.type === "TSAsExpression" ||
+			current.type === "TSNonNullExpression" ||
+			current.type === "TSSatisfiesExpression")
+	)
+		current = current.expression;
+	return current;
+}
+
+/** The hook name of a `pi.on("hook", …)` call, or null. */
+function hookRegistration(node) {
+	if (node?.type !== "CallExpression") return null;
+	const callee = node.callee;
+	if (
+		callee?.type !== "MemberExpression" ||
+		callee.computed ||
+		callee.property?.name !== "on"
+	)
+		return null;
+	const target = unwrapExpression(callee.object);
+	if (target?.type !== "Identifier" || target.name !== "pi") return null;
+	const first = node.arguments?.[0];
+	return first?.type === "Literal" &&
+		typeof first.value === "string" &&
+		/^[a-z_]+$/.test(first.value)
+		? first.value
+		: null;
+}
+
+function visitNodes(node, visit) {
+	if (!node || typeof node !== "object") return;
+	if (Array.isArray(node)) {
+		for (const child of node) visitNodes(child, visit);
+		return;
+	}
+	if (typeof node.type === "string") visit(node);
+	for (const key in node)
+		if (key !== "type" && typeof node[key] === "object")
+			visitNodes(node[key], visit);
+}
 
 /**
- * Where each lifecycle hook handler lives in `source` (index.ts): hook name to
- * 1-based inclusive `[start, end]` line ranges. A handler is the registration
- * statement (`pi.on("hook", ...)` or `(pi as any).on("hook", ...)`, with the
- * name on the same or the next line) plus, for each bare identifier it passes
- * as an argument that the file declares as a function (`wrapSessionEventHandler(
- * "turn_end", onTurnEnd, ...)`), that function's declaration. Registrations in
- * comment lines never start a statement because the line must open with the
- * call. The key set is the hook list: callers filter it, nothing else names
- * hooks.
+ * The anchor geometry of one TypeScript image, read from its AST
+ * (`oxc-parser`), or `null` when it does not parse:
+ *
+ * - `ranges`: every named range (`name`, 1-based inclusive `lines`). A range
+ *   is a top-level symbol (a function, class, enum, namespace, each name a
+ *   variable statement binds, `default` for an unnamed default export), a
+ *   class member (`Class.member`), or a lifecycle hook section, named by the
+ *   hook: the `pi.on("hook", …)` call and the top-level declaration of each
+ *   handler it passes by name.
+ * - `admitted`: top-level import, re-export and type-only statements.
+ * - `code`: per line, whether it carries a token outside every comment.
+ *
+ * #3878: the gate maps a changed line to the named ranges around it; a code
+ * line no range or admitted form covers cannot be attributed.
  */
-export function findHookRanges(source) {
-	const lines = String(source).split(/\r?\n/);
-	const ranges = new Map();
-	const add = (hook, from, to) => {
-		const list = ranges.get(hook) ?? [];
-		list.push([from + 1, to + 1]);
-		ranges.set(hook, list);
+export function findAnchorRanges(source, file = "anchor.ts") {
+	const text = String(source);
+	const parsed = parseModule(text, file);
+	if (!parsed) return null;
+	const lineStarts = [0];
+	for (let index = 0; index < text.length; index += 1)
+		if (text[index] === "\n") lineStarts.push(index + 1);
+	const lineOf = (offset) => {
+		let low = 0;
+		let high = lineStarts.length - 1;
+		while (low < high) {
+			const mid = (low + high + 1) >> 1;
+			if (lineStarts[mid] <= offset) low = mid;
+			else high = mid - 1;
+		}
+		return low + 1;
 	};
-	for (let index = 0; index < lines.length; index += 1) {
-		const open =
-			/^\s*(?:\(\s*pi\s+as\s+any\s*\)|pi)\.on\(\s*(?:"([a-z_]+)")?/.exec(
-				lines[index],
-			);
-		if (!open) continue;
-		let hook = open[1];
-		if (!hook) {
-			const next = /^\s*"([a-z_]+)",?\s*$/.exec(lines[index + 1] ?? "");
-			if (!next) continue;
-			hook = next[1];
-		}
-		const end = statementEnd(lines, index);
-		add(hook, index, end);
-		for (const name of handlerArguments(
-			lines.slice(index, end + 1).join("\n"),
-		)) {
-			// Escape every regex metacharacter, not only `$` (CodeQL js/incomplete-sanitization, alert #64).
-			// Not imported from clients/string-utils: pr-metadata.yml runs this without a build.
-			const declaration = FUNCTION_DECLARATION(
-				name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-			);
-			const at = lines.findIndex((line) => declaration.test(line));
-			if (at >= 0) add(hook, at, statementEnd(lines, at));
-		}
-	}
-	return ranges;
-}
-
-/**
- * The hook names, from `anchorNames`, that a changed file's hunks edit, given
- * the handler `ranges` of its post-image (`findHookRanges`). `hunk` carries
- * what `git diff --unified=0` gives per file: the post-image line numbers of
- * added lines (`added`, line to text), the post-image line each deletion
- * follows (`deletedAfter`), and the removed lines' text (`removed`). An added
- * line inside a handler's range fires it; a deletion fires it when it sits
- * strictly inside the range (after line `start` .. before `end`); a removed or
- * added registration line fires its hook, so deleting a whole handler is seen
- * too.
- */
-export function hookAnchorsFromRanges(ranges, hunk, anchorNames) {
-	const fired = [];
-	for (const hook of anchorNames) {
-		const registration = new RegExp(
-			`\\.on\\(\\s*"${hook}"|^\\s*"${hook}",?\\s*$`,
-		);
-		const inside = (ranges.get(hook) ?? []).some(
-			([start, end]) =>
-				[...hunk.added.keys()].some((line) => line >= start && line <= end) ||
-				[...hunk.deletedAfter].some((line) => line >= start && line < end),
-		);
+	// A node's last line is the line of its last character, not of `end`.
+	const span = (node) => [
+		lineOf(node.start),
+		lineOf(Math.max(node.start, node.end - 1)),
+	];
+	const ranges = [];
+	const admitted = [];
+	// Top-level function and variable statements by name, for hook handlers.
+	const declared = new Map();
+	// Names a local `export { … }` list exports.
+	const exportList = new Set();
+	const add = (name, node, exported = false, kind = "symbol") =>
+		ranges.push({ name, kind, lines: span(node), exported });
+	for (const statement of parsed.program.body) {
+		const exported =
+			statement.type === "ExportNamedDeclaration" ||
+			statement.type === "ExportDefaultDeclaration";
+		const declaration = exported ? statement.declaration : statement;
 		if (
-			inside ||
-			[...hunk.removed, ...hunk.added.values()].some((text) =>
-				registration.test(text),
-			)
-		)
-			fired.push(hook);
+			ADMITTED_STATEMENTS.has(statement.type) ||
+			(statement.type === "ExportNamedDeclaration" && !declaration) ||
+			TYPE_ONLY_DECLARATIONS.has(declaration?.type) ||
+			declaration?.declare === true
+		) {
+			if (statement.type === "ExportNamedDeclaration" && !statement.source)
+				for (const specifier of statement.specifiers ?? [])
+					if (specifier.local?.type === "Identifier")
+						exportList.add(specifier.local.name);
+			admitted.push(span(statement));
+			continue;
+		}
+		switch (declaration?.type) {
+			case "FunctionDeclaration":
+			case "TSEnumDeclaration":
+			case "TSModuleDeclaration": {
+				const name = declaration.id?.name ?? declaration.id?.value ?? "default";
+				add(name, statement, exported);
+				declared.set(name, statement);
+				break;
+			}
+			case "ClassDeclaration": {
+				const name = declaration.id?.name ?? "default";
+				add(name, statement, exported);
+				for (const member of declaration.body.body) {
+					if (member.type === "TSIndexSignature") continue;
+					const key = memberName(member);
+					if (key === null) continue;
+					const visible =
+						member.accessibility !== "private" && !key.startsWith("#");
+					add(`${name}.${key}`, member, exported && visible, "member");
+				}
+				break;
+			}
+			case "VariableDeclaration":
+				for (const declarator of declaration.declarations)
+					for (const name of boundNames(declarator.id)) {
+						add(name, statement, exported);
+						declared.set(name, statement);
+					}
+				break;
+			default:
+				// An unnamed default export (`export default x;`) is the module's
+				// `default`; any other top-level statement has no name, so a line
+				// in it cannot be attributed.
+				if (statement.type === "ExportDefaultDeclaration")
+					add("default", statement, true);
+		}
 	}
-	return fired;
+	for (const range of ranges)
+		if (exportList.has(range.name)) range.exported = true;
+	// A handler passed by name is declared at any depth (index.ts declares
+	// `const onTurnEnd = …` inside its activation function).
+	const hooks = [];
+	visitNodes(parsed.program, (node) => {
+		if (node.type === "FunctionDeclaration" && node.id?.name)
+			if (!declared.has(node.id.name)) declared.set(node.id.name, node);
+		if (node.type === "VariableDeclarator" && node.id?.type === "Identifier")
+			if (!declared.has(node.id.name)) declared.set(node.id.name, node);
+		const hook = hookRegistration(node);
+		if (hook) hooks.push([hook, node]);
+	});
+	for (const [hook, node] of hooks) {
+		add(hook, node, false, "hook");
+		for (const name of handlerIdentifiers(node)) {
+			const handler = declared.get(name);
+			if (handler) add(hook, handler, false, "hook");
+		}
+	}
+	const code = Array.from({ length: lineStarts.length + 1 }, () => false);
+	const masked = text.split("");
+	for (const comment of parsed.comments ?? [])
+		for (let index = comment.start; index < comment.end; index += 1)
+			if (masked[index] !== "\n") masked[index] = " ";
+	for (let index = 0; index < masked.length; index += 1)
+		if (!/\s/.test(masked[index])) code[lineOf(index)] = true;
+	return { ranges, admitted, code };
 }
 
 /**
- * `hookAnchorsFromRanges` over `source`, the post-image the diff names, or
- * `null` when that image does not carry the diff's own added text (a drifted
- * or renamed image): the caller decides what an unreadable file means.
+ * The anchors (from `anchorNames`) that the changed `lines` of one image
+ * fire, or `["*"]` when a line cannot be attributed.
+ *
+ * A line fires anchor A when a range named A lies around it (a listed class
+ * covers its members, a listed hook its handler). A blank or comment-only
+ * line fires nothing, and so does a line whose ranges name no anchor and that
+ * the map has judged: it lies outside every family symbol. Two kinds of line
+ * cannot be attributed (fail closed, #3878): a code line with no named range
+ * around it outside every admitted form, and a line in an exported symbol the
+ * pre-image lacks (`knownSymbols`). A new in-file helper is reached only
+ * through a call site, which is itself a changed line; a new export can be
+ * called from any file, so the map must judge it first (#5568 added the
+ * exported `flightTail` to the collect-later flight with no anchor to hit).
  */
-export function changedHookAnchors(source, hunk, anchorNames) {
-	const lines = String(source).split(/\r?\n/);
-	for (const [line, text] of hunk.added)
-		if (lines[line - 1] !== text) return null;
-	return hookAnchorsFromRanges(findHookRanges(source), hunk, anchorNames);
+function anchorsForLines(geometry, lines, anchorNames, knownSymbols) {
+	const fired = new Set();
+	const inside = ([start, end], line) => line >= start && line <= end;
+	for (const line of lines) {
+		if (!geometry.code[line]) continue;
+		const around = geometry.ranges.filter((range) => inside(range.lines, line));
+		if (!around.length) {
+			if (geometry.admitted.some((span) => inside(span, line))) continue;
+			return ["*"];
+		}
+		const hit = around.filter((range) => anchorNames.includes(range.name));
+		for (const range of hit) fired.add(range.name);
+		if (
+			!hit.length &&
+			around.some((range) => range.exported && !knownSymbols.has(range.name))
+		)
+			return ["*"];
+	}
+	return [...fired];
+}
+
+/**
+ * The anchors one changed file of an anchored row fires (`["*"]` for a line
+ * no symbol holds), or `null` when its images cannot place the change: an
+ * image unreadable (`null`), unparseable, or not carrying the diff's own
+ * lines (drifted or misnamed). The caller gates on every family of the row
+ * for both. Added lines (`added`, post-image line to text, as
+ * `git diff --unified=0` gives them) are placed in `post`; removed lines
+ * (`removed`, with their pre-image lines in `removedLines`) in `pre`, which
+ * is `""` for a file the diff creates. The pre-image's names are the symbols
+ * the map has judged.
+ */
+export function anchorsForFileChange({
+	path: file,
+	anchorNames,
+	pre,
+	post,
+	added,
+	removed,
+	removedLines,
+}) {
+	if (typeof pre !== "string") return null;
+	const before = findAnchorRanges(pre, file);
+	if (!before) return null;
+	const known = new Set(before.ranges.map((range) => range.name));
+	const fired = new Set();
+	const place = (source, geometry, lines, expected) => {
+		if (!lines.length) return true;
+		if (typeof source !== "string" || !geometry) return false;
+		const text = source.split(/\r?\n/);
+		if (lines.some((line, index) => text[line - 1] !== expected[index]))
+			return false;
+		for (const anchor of anchorsForLines(geometry, lines, anchorNames, known))
+			fired.add(anchor);
+		return true;
+	};
+	const after =
+		added.size && typeof post === "string"
+			? findAnchorRanges(post, file)
+			: null;
+	if (!place(post, after, [...added.keys()], [...added.values()])) return null;
+	if (!place(pre, before, removedLines, removed)) return null;
+	return fired.has("*") ? ["*"] : [...fired].sort(compareStrings);
 }
 
 /** Directory a glob is rooted at, or `null` when it is a literal path. */
@@ -430,40 +604,51 @@ function anchoredRow(value) {
 }
 
 /**
- * An anchored row names a literal file whose hook list (`findHookRanges`)
- * contains every anchor key; each anchor's families are a non-empty subset of
- * the row's. A key the file never registers would never fire, so the gate it
- * stands for would be silent (#3878 F11).
+ * An anchored row names a literal file whose AST (`findAnchorRanges`) carries
+ * a range for every anchor key: a top-level symbol, a `Class.member`, or a
+ * lifecycle hook section. Each anchor's families are a non-empty subset of the
+ * row's, and every row family sits on at least one anchor. A key the file
+ * never declares would never fire (#3878 F11), and a family on no anchor
+ * could only fire through an unattributable line.
  */
 function validateAnchors(glob, row, rootDir) {
 	const errors = [];
 	const anchors = row.anchors;
 	if (!anchors || typeof anchors !== "object" || Array.isArray(anchors))
 		return [`map.${glob} has no anchors object`];
-	let hooks = new Set();
+	let names = null;
 	try {
-		hooks = new Set(
-			findHookRanges(
-				fs.readFileSync(path.join(rootDir, toPosix(glob)), "utf8"),
-			).keys(),
+		const geometry = findAnchorRanges(
+			fs.readFileSync(path.join(rootDir, toPosix(glob)), "utf8"),
+			toPosix(glob),
 		);
+		if (geometry) names = new Set(geometry.ranges.map((range) => range.name));
+		else errors.push(`map.${glob} anchors need a file that parses`);
 	} catch {
 		errors.push(`map.${glob} anchors need a readable literal file`);
 	}
-	for (const [hook, list] of Object.entries(anchors)) {
-		if (!/^[a-z_]+$/.test(hook))
-			errors.push(`map.${glob} anchor ${hook} is not a hook name`);
-		else if (hooks.size && !hooks.has(hook))
-			errors.push(`map.${glob} anchor ${hook} is not registered in ${glob}`);
+	const anchored = new Set();
+	for (const [anchor, list] of Object.entries(anchors)) {
+		if (names && !names.has(anchor))
+			errors.push(
+				`map.${glob} anchor ${anchor} is neither a symbol nor a hook section in ${glob}`,
+			);
 		if (!Array.isArray(list) || !list.length)
-			errors.push(`map.${glob} anchor ${hook} needs a non-empty family array`);
+			errors.push(
+				`map.${glob} anchor ${anchor} needs a non-empty family array`,
+			);
 		else
-			for (const family of list)
+			for (const family of list) {
+				anchored.add(family);
 				if (!row.families.includes(family))
 					errors.push(
-						`map.${glob} anchor ${hook} names ${family}, which is not in the row's families`,
+						`map.${glob} anchor ${anchor} names ${family}, which is not in the row's families`,
 					);
+			}
 	}
+	for (const family of row.families)
+		if (!anchored.has(family))
+			errors.push(`map.${glob} family ${family} is on no anchor`);
 	return errors;
 }
 
@@ -566,20 +751,21 @@ export function withoutDeclaredFamilies(text = "", families = []) {
  *
  * A changed mapped file is satisfied when ANY family on its row moved (a
  * `.tla`/`.cfg` under `formal/<family>/`) or is declared unaffected in the
- * body; an unmet row with fewer than `HUB_FAMILY_THRESHOLD` families is a
- * `gate-unmet` verdict, an unmet hub row a `hub-unmet` note. An anchored row
- * (`{ families, anchors }`) is judged on the families of the hooks in
- * `changedAnchors` (`<file>#<hook>`); when none fired the verdict is
- * `anchored-unfired` and carries the row's anchor names, so a caller that
- * cannot place hunks can tell that state apart from a computed no-fire and
- * say so instead of borrowing the lint's advisory (#5861).
+ * body; otherwise the verdict is `gate-unmet`, whatever the row's family count.
+ * An anchored row (`{ families, anchors }`) is judged on the families of the
+ * anchors in `changedAnchors` (`<file>#<anchor>`, from `anchorsForLines`);
+ * `<file>#*` stands for a line the placement could not attribute and gates on
+ * every family of the row. An anchored row whose changed lines fired nothing
+ * yields no verdict. A caller that places no hunks (`changedAnchors`
+ * undefined: the scaffold) gets `unplaced`, so it can say it cannot judge the
+ * row instead of claiming a pass (#5861).
  * `unmodelled` seams carry their advisory; a row the map cannot classify is
  * `malformed` or `unknown-family` and carries no line to write.
  */
 export function classifyTlaCoverage({
 	map,
 	changedFiles = [],
-	changedAnchors = [],
+	changedAnchors,
 	body = "",
 }) {
 	const changed = changedFiles.map(toPosix).sort(compareStrings);
@@ -606,14 +792,28 @@ export function classifyTlaCoverage({
 		const row = anchoredRow(value);
 		const rowList = row ? row.families : value;
 		let list = Array.isArray(rowList) ? rowList : [];
-		// An anchored row is judged by the hooks a hunk landed in: the families
-		// of the fired hooks gate; a file change that fired none is a note.
-		const anchors = row?.anchors ?? {};
-		const fired = Object.keys(anchors).filter((hook) =>
-			matched.some((file) => changedAnchors.includes(`${file}#${hook}`)),
-		);
-		if (fired.length)
-			list = [...new Set(fired.flatMap((hook) => anchors[hook] ?? []))];
+		const unplaced = Boolean(row) && changedAnchors === undefined;
+		if (row && !unplaced && Array.isArray(rowList) && rowList.length) {
+			// The families of the anchors the changed lines landed in gate; an
+			// unattributable line (`#*`) gates the whole row.
+			const anchors = row.anchors ?? {};
+			const fired = new Set(
+				matched.flatMap((file) =>
+					changedAnchors
+						.filter((entry) => entry.startsWith(`${file}#`))
+						.map((entry) => entry.slice(file.length + 1)),
+				),
+			);
+			if (!fired.size) continue;
+			if (!fired.has("*"))
+				list = [
+					...new Set(
+						[...fired].flatMap((anchor) =>
+							Array.isArray(anchors[anchor]) ? anchors[anchor] : [],
+						),
+					),
+				];
+		}
 		if (!list.length) {
 			verdicts.push({ glob, matched, kind: "malformed", families: [] });
 			continue;
@@ -636,46 +836,26 @@ export function classifyTlaCoverage({
 						file.startsWith(`formal/${family}/`) && MODEL_FILE.test(file),
 				) || bodyNamesFamily(lines, family),
 		);
-		if (satisfied) {
-			verdicts.push({ glob, matched, kind: "satisfied", families: list });
-			continue;
-		}
-		if (row && !fired.length) {
-			verdicts.push({
-				glob,
-				matched,
-				kind: "anchored-unfired",
-				families: list,
-				anchors: Object.keys(anchors),
-			});
-			continue;
-		}
-		if (!row && list.length >= HUB_FAMILY_THRESHOLD) {
-			verdicts.push({
-				glob,
-				matched,
-				kind: "hub-unmet",
-				families: list,
-				advisories: [
-					`TLA+ note: ${matched[0]} maps to ${list.length} families (${list.join(", ")}) and file-level matching cannot tell which your change moves; if it changes lifecycle, timing or identity behaviour, change a .tla/.cfg under one of them or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (hunk-level matching is #3878).`,
-				],
-			});
-			continue;
-		}
-		verdicts.push({ glob, matched, kind: "gate-unmet", families: list });
+		verdicts.push({
+			glob,
+			matched,
+			kind: satisfied ? "satisfied" : unplaced ? "unplaced" : "gate-unmet",
+			families: list,
+		});
 	}
 	return verdicts;
 }
 
 /**
  * The lint's rendering of `classifyTlaCoverage`: one error per unmet gate row
- * and per unclassifiable row, one advisory per unmodelled file and per unmet
- * hub row. An anchored row that fired no hook prints the lint's note.
+ * and per unclassifiable row, one advisory per unmodelled file. An anchored
+ * row the caller did not place (`changedAnchors` undefined) is unmet on every
+ * family of the row: the lint never reads an unplaced row as clean.
  */
 export function evaluateTlaCoverage({
 	map,
 	changedFiles = [],
-	changedAnchors = [],
+	changedAnchors,
 	body = "",
 }) {
 	const errors = new Set();
@@ -687,7 +867,7 @@ export function evaluateTlaCoverage({
 		body,
 	})) {
 		for (const advisory of verdict.advisories ?? []) advisories.add(advisory);
-		if (verdict.kind === "gate-unmet") {
+		if (verdict.kind === "gate-unmet" || verdict.kind === "unplaced") {
 			const target = verdict.families
 				.map((family) => `formal/${family}/`)
 				.join(", ");
@@ -703,10 +883,6 @@ export function evaluateTlaCoverage({
 				errors.add(
 					`coverage map row ${verdict.glob} names unknown family ${family}`,
 				);
-		} else if (verdict.kind === "anchored-unfired") {
-			advisories.add(
-				`TLA+ note: ${verdict.matched[0]} changed outside its lifecycle hook handlers (${verdict.anchors.join(", ")}), so no hook gate applied; if the change moves lifecycle, timing or identity behaviour, change a .tla/.cfg under one of ${verdict.families.join(", ")} or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (#3878).`,
-			);
 		}
 	}
 	return {

@@ -1,0 +1,45 @@
+diff --git a/clients/instance-reaper.ts b/clients/instance-reaper.ts
+index 7122318aa..4f8b3d828 100644
+--- a/clients/instance-reaper.ts
++++ b/clients/instance-reaper.ts
+@@ -1159,0 +1160,9 @@ export async function sweepUntrackedOrphans(
++	// #4581 review (thread 4303835287): a sweep is not complete until its
++	// `finally` has released the backstop lock, so the `onComplete` seam — the
++	// one a test awaits instead of polling or sleeping — must fire from there.
++	// Firing inside the body handed such a test a sweep that still held the
++	// lock, and the next case's fresh lock files raced that release.
++	let completed: BackstopSweepOutcome | undefined;
++	const recordComplete = (outcome: BackstopSweepOutcome) => {
++		completed = outcome;
++	};
+@@ -1160,0 +1170,2 @@ export async function sweepUntrackedOrphans(
++		// No lock is taken on this path, so the caller's own observer already
++		// runs at the settle point.
+@@ -1179,6 +1190 @@ export async function sweepUntrackedOrphans(
+-			return logBackstopOutcome(
+-				"concurrent",
+-				startedAt,
+-				{},
+-				options.onComplete,
+-			);
++			return logBackstopOutcome("concurrent", startedAt, {}, recordComplete);
+@@ -1195 +1201 @@ export async function sweepUntrackedOrphans(
+-				options.onComplete,
++				recordComplete,
+@@ -1228 +1234 @@ export async function sweepUntrackedOrphans(
+-				options.onComplete,
++				recordComplete,
+@@ -1343 +1349 @@ export async function sweepUntrackedOrphans(
+-			options.onComplete,
++			recordComplete,
+@@ -1357 +1363 @@ export async function sweepUntrackedOrphans(
+-			options.onComplete,
++			recordComplete,
+@@ -1364,0 +1371,7 @@ export async function sweepUntrackedOrphans(
++		if (completed !== undefined) {
++			try {
++				options.onComplete?.(completed);
++			} catch {
++				// Test observers must not alter the best-effort sweep outcome.
++			}
++		}
