@@ -317,6 +317,45 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 		expect(settled).toEqual({ at: 1_500, outcome: "answered" });
 	});
 
+	// Recurrence: review of #6021 (F1). A dependent's version does not move
+	// when its dependency changes, so its stored versioned empty answer, computed
+	// against the dependency's old bytes, is not the answer for the current
+	// ones. A wait with no baseline (a debounced touch, `getDiagnostics`) read it
+	// at arm and returned clean; master waited for the republish and read the
+	// finding (clangd, gopls, fsharp, cue).
+	it("does not settle a wait with no baseline on a stored versioned empty answer", async () => {
+		const { state, publish } = harness();
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+
+		const { wait, settled } = startWait(state);
+		await vi.advanceTimersByTimeAsync(300);
+		publish({ uri: URI, diagnostics: [FOUND], version: 1 });
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await wait;
+
+		expect(settled.read).toEqual([FOUND]);
+		expect(settled.at).toBeGreaterThanOrEqual(300);
+	});
+
+	// Recurrence: review of #6021 (C3). An unversioned publication that replaced
+	// a versioned one kept the earlier entry, so an unversioned empty answer
+	// passed the version clause.
+	it("does not settle at arm on an unversioned empty publish after a versioned one", async () => {
+		const { state, publish } = harness();
+		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+
+		const { wait, settled } = startWaitFrom(state, baseline);
+		await vi.advanceTimersByTimeAsync(1_500);
+		await wait;
+
+		expect(settled).toEqual({ at: 1_500, outcome: "answered" });
+	});
+
 	// Recurrence: #4782 holds for the new case too: a later receipt in the
 	// quiet window outranks a stored versioned empty answer.
 	it("defers a stored versioned empty answer to a later pending receipt", async () => {

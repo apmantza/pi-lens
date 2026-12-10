@@ -3602,8 +3602,12 @@ export function setupIncomingHandlers(
 			// (when the server reports it) so waitForDiagnostics can reject results
 			// that lag behind the latest didChange instead of serving them as fresh.
 			const recordDocVersion = (): void => {
+				// An unversioned publication proves no version: drop an earlier
+				// publication's entry so it cannot vouch for this answer.
 				if (docVersion !== undefined) {
 					state.diagnosticDocVersions.set(normalizedPath, docVersion);
+				} else {
+					state.diagnosticDocVersions.delete(normalizedPath);
 				}
 				recordBinding();
 			};
@@ -5553,6 +5557,10 @@ export async function clientWaitForDiagnostics(
 		// by the push wait's arm.
 		while (
 			outcome.status !== "found" &&
+			// #6014: a refused pull made the server push-only
+			// (`recordPullFailure`): no re-pull, the push wait below takes its
+			// publishes.
+			state.workspaceDiagnosticsSupport.mode === "pull" &&
 			Date.now() - startedAt < retryBudgetMs &&
 			!callerSignal?.aborted
 		) {
@@ -5614,12 +5622,16 @@ export async function clientWaitForDiagnostics(
 	// for the bytes it was sent, an empty one included. typos stores its
 	// versioned empty answer 1 ms after the send, before this wait arms, so
 	// requiring findings left every clean edit on its 1500 ms deadline. An
-	// unversioned empty publish proves no version, so it still waits.
+	// unversioned empty publish proves no version, so it still waits. Only a
+	// wait that sent a version (`minVersion`) can settle on it: a dependent's
+	// version does not move when its dependency changes, so a wait with no
+	// baseline would read an empty answer the dependency change made stale.
 	const storedAnswerSettles = (): boolean =>
 		hasFreshDiagnostics() &&
 		!isVersionStale() &&
 		(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
-			state.diagnosticDocVersions?.has(normalizedPath) === true);
+			(minVersion !== undefined &&
+				state.diagnosticDocVersions?.has(normalizedPath) === true));
 
 	if (storedAnswerSettles() && !laterReceiptPending()) {
 		return "answered";

@@ -5755,6 +5755,9 @@ export class LSPService {
 						}
 					}
 				}
+				// #6013: the auxiliary demotion measures from here, where each wait
+				// arms, not from the capability-snapshot awaits above.
+				const waitArmedAt = Date.now();
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						hasTouchAuxiliaries &&
@@ -6244,7 +6247,7 @@ export class LSPService {
 												`${aux.serverId}:${normalizeMapKey(aux.root)}`,
 												budgetMs,
 												(raced ? await aux.settledAt : Date.now()) -
-													waitStartedAt,
+													waitArmedAt,
 											);
 										}
 										return {

@@ -530,6 +530,39 @@ describe("#6014 a failed pull is counted; a refused pull makes the server push-o
 		expect(failedCount()).toBe(1);
 	});
 
+	// Recurrence: review of #6021 (C1). Under the default constants the retry
+	// interval equals the 250 ms budget, so a refusal inside the wait reached
+	// no second pull by luck of the clocks. With the interval at 25 ms the loop
+	// sent ten pulls to a server that had just refused. The interval is read
+	// at module load, so the case imports a fresh client.
+	it("a refusal inside the wait ends the retries under a short retry interval", async () => {
+		vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "25");
+		vi.resetModules();
+		try {
+			const fresh = await import("../../../clients/lsp/client.js");
+			// An unknown server id takes the default strategy: a 250 ms retry
+			// budget (typescript's is none, so it never retries).
+			const state = pullState({ serverId: "fake-unknown" });
+			const sendRequest = installSendRequest(state, (method) =>
+				method === "textDocument/diagnostic"
+					? Promise.reject({
+							code: -32601,
+							message: "Unhandled method textDocument/diagnostic",
+						})
+					: Promise.resolve(undefined),
+			);
+
+			await fresh.clientWaitForDiagnostics(state, TEST_FILE, 300, {
+				pullOnly: true,
+			});
+
+			expect(pullRequests(sendRequest)).toHaveLength(1);
+		} finally {
+			vi.unstubAllEnvs();
+			vi.resetModules();
+		}
+	});
+
 	// Recurrence: a failure that is not a refusal (an error reply) was kept
 	// only in the ten-entry history; it is counted every time, recorded once,
 	// and the server stays a pull server.
