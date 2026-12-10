@@ -196,7 +196,7 @@ approved-root install.
 | Host adapters | `index.ts`, `mcp/server.ts` | pi extension entry and MCP mirror. New capabilities must go through `clients/lens-engine.ts` — never reach into internals from `mcp/server.ts`. |
 | Dispatch | `clients/dispatch/` | Runner registry, groups, diagnostics merging, cascade. |
 | Runners | `clients/dispatch/runners/*.ts` | One file per tool. Registered in `clients/dispatch/runners/index.ts`. |
-| LSP | `clients/lsp/server.ts`, `clients/lsp/config.ts`, `clients/lsp/wait-policy/strategies.ts` | Language server definitions, custom config, diagnostic strategies. |
+| LSP | `clients/lsp/servers/`, `clients/lsp/server.ts`, `clients/lsp/config.ts`, `clients/lsp/wait-policy/strategies.ts` | Language server definitions, custom config, diagnostic strategies. |
 | Installers | `clients/installer/index.ts` | Auto-install registry for npm/pip/gem/GitHub/maven/archive tools. |
 | Formatters | `clients/formatters.ts` | Formatter selection and execution. |
 | Rules | `rules/ast-grep-rules/`, `rules/tree-sitter-queries/` | Static analysis rules. |
@@ -235,19 +235,19 @@ A runner is a tool that runs on a file write/edit and produces `Diagnostic`s. Ex
 
 ## Adding a language server
 
-Language servers are defined in `clients/lsp/server.ts`.
+Language servers are defined in `clients/lsp/servers/`, one module per language family (`simple.ts` holds the servers with no discovery code of their own). `clients/lsp/server.ts` holds the `LSPServerInfo` contract and the `LSP_SERVERS` registry; root helpers live in `clients/lsp/server-roots.ts` and launch helpers in `clients/lsp/server-launch.ts`.
 
 1. **Define an `LSPServerInfo`** (or use `createInteractiveServer` for simple stdio servers).
    - `id`: unique
    - `extensions`: which file extensions this server handles
    - `root`: a `RootFunction` that resolves the workspace root (use `NearestRoot`, `PriorityRoot`, `WorkspacePriorityRoot`, or `FileDirRoot`)
-   - `spawn`: launch the server process
+   - `spawn`: launch the server process. A server that only resolves a binary and launches it declares a `launch` field instead (`candidates`, `args`, and optionally `managedToolId`, `runtimeInstall` and `initialization`) and wraps the row in `launchedServer(...)`, which derives `spawn`
    - `role`: omit for primary servers, set `"auxiliary"` for cross-cutting scanners
    - `availabilityKey`: optional bare command name for negative TTL caching
    - `initializeTimeoutMs`/`clientWaitTimeoutMs`: tune for slow-start servers
    - `autoPropagateDiagnostics`: set `true` for servers that push dependent-file diagnostics (e.g. TypeScript)
 
-2. **Add it to `LSP_SERVERS`** at the bottom of `clients/lsp/server.ts`.
+2. **Add it to `LSP_SERVERS`** at the bottom of `clients/lsp/server.ts`, and re-export it there if tests import it.
 
 3. **If it's a primary server**, make sure `clients/lsp/config.ts` `getServersForFileWithConfig` will route files to it.
 
@@ -257,7 +257,7 @@ Language servers are defined in `clients/lsp/server.ts`.
    - `tests/clients/lsp/lsp-fixture-coverage.test.ts` fails if a registered non-auxiliary server has no fixture (or exemption).
    - For auxiliary servers, add `auxiliaryServerIds: [...]` to an existing fixture.
 
-6. **If it should be auto-installed**, add a `TOOLS` entry in `clients/installer/index.ts` and reference it via `managedToolId` in `resolveAndLaunch`.
+6. **If it should be auto-installed**, add a `TOOLS` entry in `clients/installer/index.ts` and reference it via `managedToolId` in the `launch` field (or in `resolveAndLaunch`).
 
 7. **Add unit tests** in `tests/clients/lsp/`.
 
@@ -265,7 +265,7 @@ Language servers are defined in `clients/lsp/server.ts`.
 
 Auxiliary servers are cross-cutting scanners (security, structural, secrets) that attach alongside the primary language server.
 
-1. Register the server with `role: "auxiliary"` in `clients/lsp/server.ts`.
+1. Define the server with `role: "auxiliary"` in `clients/lsp/servers/auxiliary.ts` and add it to `LSP_SERVERS`.
 2. Add a profile in `clients/dispatch/auxiliary-lsp.ts`:
    - `serverId`, `tool` name, `sourceMatch` regex for `LSPDiagnostic.source`
    - `killSwitchFlag` and `enabledByDefault`

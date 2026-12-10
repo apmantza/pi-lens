@@ -7,7 +7,11 @@ import { logSessionStart } from "../../sessionstart-logger.js";
 import { resolveJavaRuntimeEnv } from "../jvm-runtime.js";
 import { launchLSP } from "../launch.js";
 import { createLombokJdtlsArgs } from "../lombok.js";
-import { createInteractiveServer, resolveAndLaunch } from "../server-launch.js";
+import {
+	createInteractiveServer,
+	launchedServer,
+	resolveAndLaunch,
+} from "../server-launch.js";
 import {
 	RootWithFallback,
 	createRootDetector,
@@ -112,7 +116,7 @@ export const JavaServer = createInteractiveServer({
 	resendRecheck: "rechecks",
 });
 
-export const KotlinServer: LSPServerInfo = {
+export const KotlinServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["kotlin-lsp", "kotlin-language-server"],
 		images: ["java.exe"],
@@ -126,24 +130,18 @@ export const KotlinServer: LSPServerInfo = {
 	root: RootWithFallback(
 		createRootDetector(["build.gradle.kts", "build.gradle", "pom.xml"]),
 	),
-	async spawn(root, options) {
-		// Prefer the newer official Kotlin LSP CLI when available, but keep
-		// compatibility with the older fwcd kotlin-language-server command.
-		return resolveAndLaunch(
-			{
-				candidates: ["kotlin-lsp", "kotlin-language-server"],
-				args: [],
-				cwd: root,
-				// #3400: a managed fwcd install when no PATH candidate launches. The
-				// managed shim is consulted FIRST, but only exists once no PATH
-				// candidate answered, so a PATH `kotlin-lsp` wins on a box that had
-				// it before the managed install; one added afterwards does not.
-				managedToolId: "kotlin-language-server",
-			},
-			options?.allowInstall,
-		);
+	// Prefer the newer official Kotlin LSP CLI when available, but keep
+	// compatibility with the older fwcd kotlin-language-server command.
+	// #3400: a managed fwcd install when no PATH candidate launches. The
+	// managed shim is consulted FIRST, but only exists once no PATH
+	// candidate answered, so a PATH `kotlin-lsp` wins on a box that had
+	// it before the managed install; one added afterwards does not.
+	launch: {
+		candidates: ["kotlin-lsp", "kotlin-language-server"],
+		args: [],
+		managedToolId: "kotlin-language-server",
 	},
-};
+});
 
 /**
  * groovy-language-server (GroovyLanguageServer/groovy-language-server, #5123).

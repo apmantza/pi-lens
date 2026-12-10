@@ -15,7 +15,7 @@ import {
 	toProjectRelativePath,
 	walkUpDirs,
 } from "../../path-utils.js";
-import { cargoBinCandidates, resolveAndLaunch } from "../server-launch.js";
+import { cargoBinCandidates, launchedServer } from "../server-launch.js";
 import {
 	createRootDetector,
 	enforceLspRootCeiling,
@@ -126,7 +126,7 @@ function RustWorkspaceRoot(): RootFunction {
 	}, crateRoot.rootMarkers ?? []);
 }
 
-export const RustServer: LSPServerInfo = {
+export const RustServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["rust-analyzer"], images: ["rust-analyzer.exe"] },
 	id: "rust",
 	idleEviction: "resident",
@@ -145,28 +145,18 @@ export const RustServer: LSPServerInfo = {
 	// Returning undefined here skips the spawn until a Cargo.toml gives a stable,
 	// shared crate root — then all files share one server.
 	root: RustWorkspaceRoot(),
-	async spawn(root, options) {
-		// Prefer rustup-installed rust-analyzer; fall back to GitHub-downloaded
-		// managed copy. Canonical-bin discovery (#241): include ~/.cargo/bin so a
-		// cargo/rustup-managed rust-analyzer resolves before paying for a download
-		// even when ~/.cargo/bin isn't on PATH.
-		const result = await resolveAndLaunch(
-			{
-				candidates: cargoBinCandidates("rust-analyzer"),
-				args: [],
-				cwd: root,
-				managedToolId: "rust-analyzer",
-			},
-			options?.allowInstall,
-		);
-		if (!result) return undefined;
-		return {
-			...result,
-			initialization: {
-				cargo: { buildScripts: { enable: true } },
-				procMacro: { enable: true },
-				diagnostics: { enable: true },
-			},
-		};
+	// Prefer rustup-installed rust-analyzer; fall back to GitHub-downloaded
+	// managed copy. Canonical-bin discovery (#241): include ~/.cargo/bin so a
+	// cargo/rustup-managed rust-analyzer resolves before paying for a download
+	// even when ~/.cargo/bin isn't on PATH.
+	launch: {
+		candidates: () => cargoBinCandidates("rust-analyzer"),
+		args: [],
+		managedToolId: "rust-analyzer",
+		initialization: () => ({
+			cargo: { buildScripts: { enable: true } },
+			procMacro: { enable: true },
+			diagnostics: { enable: true },
+		}),
 	},
-};
+});

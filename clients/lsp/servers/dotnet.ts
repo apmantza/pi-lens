@@ -18,7 +18,7 @@ import { readDirEntriesSafeAsync } from "../../source-walker.js";
 import {
 	createInteractiveServer,
 	dotnetToolCandidates,
-	resolveAndLaunch,
+	launchedServer,
 	tryDotnetToolInstall,
 } from "../server-launch.js";
 import {
@@ -168,7 +168,7 @@ function CSharpWorkspaceRoot(): RootFunction {
 	}, nearestRoot.rootMarkers ?? []);
 }
 
-export const CSharpServer: LSPServerInfo = {
+export const CSharpServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["csharp-ls"],
 		images: ["csharp-ls.exe", "dotnet.exe"],
@@ -189,24 +189,15 @@ export const CSharpServer: LSPServerInfo = {
 	// (shared marker list — see file-kinds.ts, refs #895). Hoist to a containing
 	// ancestor `.sln`/`.slnx` so multi-project solutions share one server (#5937).
 	root: CSharpWorkspaceRoot(),
-	async spawn(root, options) {
-		const candidates = dotnetToolCandidates("csharp-ls");
-
-		return resolveAndLaunch(
-			{
-				candidates,
-				args: [],
-				cwd: root,
-				runtimeInstall: {
-					runtimeCommand: "dotnet",
-					install: () => tryDotnetToolInstall("csharp-ls"),
-					retryCandidates: candidates,
-				},
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: () => dotnetToolCandidates("csharp-ls"),
+		args: [],
+		runtimeInstall: {
+			runtimeCommand: "dotnet",
+			install: () => tryDotnetToolInstall("csharp-ls"),
+		},
 	},
-};
+});
 
 export const OmniSharpServer = createInteractiveServer({
 	orphanProcess: {
@@ -226,7 +217,7 @@ export const OmniSharpServer = createInteractiveServer({
 	args: ["--languageserver"],
 });
 
-export const FSharpServer: LSPServerInfo = {
+export const FSharpServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["fsautocomplete"],
 		images: ["fsautocomplete.exe", "dotnet.exe"],
@@ -240,33 +231,23 @@ export const FSharpServer: LSPServerInfo = {
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["fsharp"],
 	root: createRootDetector([...DOTNET_FSHARP_ROOT_MARKERS]),
-	async spawn(root, options) {
-		// fsautocomplete is a `dotnet tool` (#241), exactly like csharp-ls: prefer a
-		// managed/.dotnet-tools copy, else `dotnet tool install` when the .NET SDK
-		// is on PATH. dotnetToolCandidates covers the install target so the retry
-		// resolves it.
-		const candidates = dotnetToolCandidates("fsautocomplete");
-		const launched = await resolveAndLaunch(
-			{
-				candidates,
-				args: [],
-				cwd: root,
-				runtimeInstall: {
-					runtimeCommand: "dotnet",
-					install: () => tryDotnetToolInstall("fsautocomplete"),
-					retryCandidates: candidates,
-				},
-			},
-			options?.allowInstall,
-		);
-		// #5904: fsautocomplete loads no project without `AutomaticWorkspaceInit`,
-		// so a compilable project's `.fs` files type-check nowhere and the tool-smoke
-		// fsharp row collects 0 diagnostics at every budget (the option is the
-		// binding constraint, not the wait). Merged with the operator's
-		// `serverOverrides.fsharp.initializationOptions` in `client-registry.ts`,
-		// where an operator entry still wins.
-		return launched
-			? { ...launched, initialization: { AutomaticWorkspaceInit: true } }
-			: undefined;
+	// fsautocomplete is a `dotnet tool` (#241), exactly like csharp-ls: prefer a
+	// managed/.dotnet-tools copy, else `dotnet tool install` when the .NET SDK
+	// is on PATH. dotnetToolCandidates covers the install target so the retry
+	// resolves it.
+	// #5904: fsautocomplete loads no project without `AutomaticWorkspaceInit`,
+	// so a compilable project's `.fs` files type-check nowhere and the tool-smoke
+	// fsharp row collects 0 diagnostics at every budget (the option is the
+	// binding constraint, not the wait). Merged with the operator's
+	// `serverOverrides.fsharp.initializationOptions` in `client-registry.ts`,
+	// where an operator entry still wins.
+	launch: {
+		candidates: () => dotnetToolCandidates("fsautocomplete"),
+		args: [],
+		runtimeInstall: {
+			runtimeCommand: "dotnet",
+			install: () => tryDotnetToolInstall("fsautocomplete"),
+		},
+		initialization: () => ({ AutomaticWorkspaceInit: true }),
 	},
-};
+});

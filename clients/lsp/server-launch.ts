@@ -1019,6 +1019,67 @@ export function rubyBinCandidates(baseName: string): string[] {
 
 type InitializationConfig = Record<string, unknown>;
 
+/**
+ * What a definition launches, as data (#277). `launchedServer` derives the
+ * row's `spawn` from it: one `resolveAndLaunch` rooted at the workspace root,
+ * then the initialization options, if any, on the launched result. A row whose
+ * launch needs more than this (a computed env, a pre-launch probe, a second
+ * launcher) keeps a hand-written `spawn`.
+ */
+export interface LaunchField {
+	/** PATH or full-path candidates; a function is evaluated at each spawn. */
+	candidates: readonly string[] | ((root: string) => string[]);
+	args: readonly string[];
+	/** Installer tool id, checked and installed through `ensureTool()`. */
+	managedToolId?: string;
+	/** Language-native install; the retry reuses `candidates`. */
+	runtimeInstall?: {
+		runtimeCommand: string;
+		install: () => Promise<boolean>;
+	};
+	/** `initializationOptions`, evaluated after a launch; `undefined` sets none. */
+	initialization?: (root: string) => InitializationConfig | undefined;
+}
+
+/**
+ * A definition with a declarative `launch` in place of `spawn` (#277). The
+ * returned row has no `launch` key, so every `LSPServerInfo` consumer, and a
+ * config override that replaces `spawn`, sees the same shape as before.
+ */
+export function launchedServer(
+	def: Omit<LSPServerInfo, "spawn"> & { launch: LaunchField },
+): LSPServerInfo {
+	const { launch, ...info } = def;
+	return {
+		...info,
+		async spawn(root, options) {
+			const candidates =
+				typeof launch.candidates === "function"
+					? launch.candidates(root)
+					: [...launch.candidates];
+			const launched = await resolveAndLaunch(
+				{
+					candidates,
+					args: [...launch.args],
+					cwd: root,
+					...(launch.managedToolId !== undefined && {
+						managedToolId: launch.managedToolId,
+					}),
+					...(launch.runtimeInstall !== undefined && {
+						runtimeInstall: { ...launch.runtimeInstall },
+					}),
+				},
+				options?.allowInstall,
+			);
+			if (!launched || launch.initialization === undefined) return launched;
+			const initialization = launch.initialization(root);
+			return initialization === undefined
+				? launched
+				: { ...launched, initialization };
+		},
+	};
+}
+
 interface InteractiveServerSpec {
 	orphanProcess: NonNullable<LSPServerInfo["orphanProcess"]>;
 	id: string;

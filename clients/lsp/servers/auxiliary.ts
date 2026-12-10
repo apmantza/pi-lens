@@ -16,6 +16,7 @@ import {
 	resolveZizmorGitHubToken,
 } from "../../zizmor-config.js";
 import {
+	launchedServer,
 	resolveAndLaunch,
 	resolveAndLaunchTreeBinary,
 } from "../server-launch.js";
@@ -88,7 +89,7 @@ function opengrepInitialization(root: string): Record<string, unknown> {
 	};
 }
 
-export const OpengrepServer: LSPServerInfo = {
+export const OpengrepServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["opengrep", "opengrep-core"],
 		images: ["opengrep.exe", "opengrep-core.exe"],
@@ -108,21 +109,14 @@ export const OpengrepServer: LSPServerInfo = {
 	availabilityKey: "opengrep",
 	// Rule compilation can take a few seconds on the first scan of a session.
 	initializeTimeoutMs: 15000,
-	async spawn(root, options) {
-		const launched = await resolveAndLaunch(
-			{
-				candidates: ["opengrep"],
-				args: ["lsp", "--experimental"],
-				cwd: root,
-				managedToolId: "opengrep",
-			},
-			options?.allowInstall,
-		);
-		if (!launched) return undefined;
-		return { ...launched, initialization: opengrepInitialization(root) };
+	launch: {
+		candidates: ["opengrep"],
+		args: ["lsp", "--experimental"],
+		managedToolId: "opengrep",
+		initialization: opengrepInitialization,
 	},
 	autoInstall: async () => Boolean(await ensureTool("opengrep")),
-};
+});
 
 // ast-grep — a polyglot structural linter that speaks LSP. Like Opengrep it is a
 // cross-cutting, diagnostic-only auxiliary (never a file's primary language
@@ -344,7 +338,7 @@ function typosInitialization(
 	return { config: configPath };
 }
 
-export const TyposServer: LSPServerInfo = {
+export const TyposServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["typos-lsp"], images: ["typos-lsp.exe"] },
 	id: "typos",
 	idleEviction: "unmeasured",
@@ -357,22 +351,14 @@ export const TyposServer: LSPServerInfo = {
 	root: RootWithFallback(NearestRoot([".git"])),
 	looseFileRoot: "decline",
 	availabilityKey: "typos-lsp",
-	async spawn(root, options) {
-		const launched = await resolveAndLaunch(
-			{
-				candidates: ["typos-lsp"],
-				args: [],
-				cwd: root,
-				managedToolId: "typos-lsp",
-			},
-			options?.allowInstall,
-		);
-		if (!launched) return undefined;
-		const initialization = typosInitialization(root);
-		return initialization ? { ...launched, initialization } : launched;
+	launch: {
+		candidates: ["typos-lsp"],
+		args: [],
+		managedToolId: "typos-lsp",
+		initialization: typosInitialization,
 	},
 	autoInstall: async () => Boolean(await ensureTool("typos-lsp")),
-};
+});
 
 // fallow-lsp (#4929) — the TS/JS dead-code, duplication, cycle and complexity
 // analyzer's LSP server. An OPT-IN, LANGUAGE-SCOPED auxiliary: `role:

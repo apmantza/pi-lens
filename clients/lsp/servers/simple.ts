@@ -13,6 +13,7 @@ import {
 	createInteractiveServer,
 	createTreeBinaryServer,
 	goBinCandidates,
+	launchedServer,
 	nodeBinCandidates,
 	resolveAndLaunch,
 	resolveAndLaunchBundle,
@@ -33,7 +34,7 @@ import { findTsserverPath } from "./typescript.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
-export const GoServer: LSPServerInfo = {
+export const GoServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["gopls"], images: ["gopls.exe"] },
 	id: "go",
 	idleEviction: "unmeasured",
@@ -43,26 +44,16 @@ export const GoServer: LSPServerInfo = {
 	root: RootWithFallback(
 		WorkspacePriorityRoot([["go.work"], ["go.mod", "go.sum"], [".git"]]),
 	),
-	async spawn(root, options) {
-		const result = await resolveAndLaunch(
-			{
-				// Canonical-bin discovery (#241): include $GOPATH/bin so a gopls that
-				// `go install` dropped there resolves even when it isn't on PATH —
-				// which is also the retry target after the runtimeInstall below.
-				candidates: goBinCandidates("gopls"),
-				args: [],
-				cwd: root,
-				runtimeInstall: {
-					runtimeCommand: "go",
-					install: tryGoInstallGopls,
-				},
-			},
-			options?.allowInstall,
-		);
-		if (!result) return undefined;
-		return { ...result, initialization: { ui: { semanticTokens: true } } };
+	// Canonical-bin discovery (#241): include $GOPATH/bin so a gopls that
+	// `go install` dropped there resolves even when it isn't on PATH —
+	// which is also the retry target after the runtimeInstall below.
+	launch: {
+		candidates: () => goBinCandidates("gopls"),
+		args: [],
+		runtimeInstall: { runtimeCommand: "go", install: tryGoInstallGopls },
+		initialization: () => ({ ui: { semanticTokens: true } }),
 	},
-};
+});
 
 export const RubyServer: LSPServerInfo = {
 	orphanProcess: {
@@ -132,7 +123,7 @@ export const RubyServer: LSPServerInfo = {
 // user-selectable preferred-server config lands, refactor RubyServer to a
 // single binary and register the alternatives as siblings (cf. python/jedi).
 
-export const PHPServer: LSPServerInfo = {
+export const PHPServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["intelephense"], images: ["node.exe"] },
 	id: "php",
 	idleEviction: "transparent",
@@ -142,25 +133,15 @@ export const PHPServer: LSPServerInfo = {
 	root: RootWithFallback(
 		createRootDetector(["composer.json", "composer.lock"]),
 	),
-	async spawn(root, options) {
-		const result = await resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "intelephense"),
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "intelephense",
-			},
-			options?.allowInstall,
-		);
-		if (!result) return undefined;
-		return {
-			...result,
-			initialization: {
-				storagePath: path.join(getGlobalPiLensDir(), "intelephense"),
-			},
-		};
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "intelephense"),
+		args: ["--stdio"],
+		managedToolId: "intelephense",
+		initialization: () => ({
+			storagePath: path.join(getGlobalPiLensDir(), "intelephense"),
+		}),
 	},
-};
+});
 
 // PowerShell Editor Services bootstrap (#278). Builds the `pwsh`/`powershell`
 // args that launch the bundled Start-EditorServices.ps1 over stdio. Param set
@@ -326,7 +307,7 @@ export const CppServer: LSPServerInfo = createTreeBinaryServer({
 	args: ["--background-index"],
 });
 
-export const ZigServer: LSPServerInfo = {
+export const ZigServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["zls"], images: ["zls.exe"] },
 	id: "zig",
 	executesProjectCode: true,
@@ -335,18 +316,12 @@ export const ZigServer: LSPServerInfo = {
 	name: "ZLS",
 	extensions: KIND_EXTENSIONS["zig"],
 	root: RootWithFallback(createRootDetector(["build.zig"])),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["zls"],
-				args: [],
-				cwd: root,
-				managedToolId: "zls",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["zls"],
+		args: [],
+		managedToolId: "zls",
 	},
-};
+});
 
 export const HaskellServer = createInteractiveServer({
 	orphanProcess: {
@@ -380,7 +355,7 @@ export const ElixirServer = createInteractiveServer({
 	command: "elixir-ls",
 });
 
-export const ElixirExpertServer: LSPServerInfo = {
+export const ElixirExpertServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["expert"], images: ["expert.exe", "erl.exe"] },
 	id: "expert",
 	idleEviction: "resident",
@@ -391,21 +366,15 @@ export const ElixirExpertServer: LSPServerInfo = {
 	extensions: KIND_EXTENSIONS["elixir"],
 	root: RootWithFallback(createRootDetector(["mix.exs"])),
 	availabilityKey: "expert",
-	async spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["expert"],
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "expert",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["expert"],
+		args: ["--stdio"],
+		managedToolId: "expert",
 	},
 	autoInstall: async () => Boolean(await ensureTool("expert")),
-};
+});
 
-export const GleamServer: LSPServerInfo = {
+export const GleamServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["gleam"], images: ["gleam.exe"] },
 	id: "gleam",
 	idleEviction: "unmeasured",
@@ -413,22 +382,16 @@ export const GleamServer: LSPServerInfo = {
 	name: "Gleam LSP",
 	extensions: KIND_EXTENSIONS["gleam"],
 	root: RootWithFallback(createRootDetector(["gleam.toml"])),
-	async spawn(root, options) {
-		// Prefer a PATH `gleam` (full toolchain); fall back to the managed
-		// GitHub-release binary. `gleam lsp` is the server entrypoint either way.
-		return resolveAndLaunch(
-			{
-				candidates: ["gleam"],
-				args: ["lsp"],
-				cwd: root,
-				managedToolId: "gleam",
-			},
-			options?.allowInstall,
-		);
+	// Prefer a PATH `gleam` (full toolchain); fall back to the managed
+	// GitHub-release binary. `gleam lsp` is the server entrypoint either way.
+	launch: {
+		candidates: ["gleam"],
+		args: ["lsp"],
+		managedToolId: "gleam",
 	},
-};
+});
 
-export const TinymistServer: LSPServerInfo = {
+export const TinymistServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["tinymist"], images: ["tinymist.exe"] },
 	id: "tinymist",
 	executesProjectCode: true,
@@ -438,20 +401,14 @@ export const TinymistServer: LSPServerInfo = {
 	extensions: extensionsForLanguage("typst"),
 	root: RootWithFallback(createRootDetector(["typst.toml", ".git"])),
 	availabilityKey: "tinymist",
-	async spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["tinymist"],
-				args: ["lsp"],
-				cwd: root,
-				managedToolId: "tinymist",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["tinymist"],
+		args: ["lsp"],
+		managedToolId: "tinymist",
 	},
-};
+});
 
-export const MarksmanServer: LSPServerInfo = {
+export const MarksmanServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["marksman"], images: ["marksman.exe"] },
 	id: "marksman",
 	idleEviction: "transparent",
@@ -462,20 +419,14 @@ export const MarksmanServer: LSPServerInfo = {
 	// missing/renamed anchors, heading refs) see the whole tree; fall back to the
 	// file's directory when there's no project marker.
 	root: RootWithFallback(createRootDetector([".marksman.toml", ".git"])),
-	spawn(root, options) {
-		// Prefer a PATH `marksman`; fall back to the managed GitHub-release binary.
-		// `marksman server` is the stdio LSP entrypoint either way.
-		return resolveAndLaunch(
-			{
-				candidates: ["marksman"],
-				args: ["server"],
-				cwd: root,
-				managedToolId: "marksman",
-			},
-			options?.allowInstall,
-		);
+	// Prefer a PATH `marksman`; fall back to the managed GitHub-release binary.
+	// `marksman server` is the stdio LSP entrypoint either way.
+	launch: {
+		candidates: ["marksman"],
+		args: ["server"],
+		managedToolId: "marksman",
 	},
-};
+});
 
 export const OCamlServer = createInteractiveServer({
 	orphanProcess: { names: ["ocamllsp"], images: ["ocamllsp.exe"] },
@@ -488,7 +439,7 @@ export const OCamlServer = createInteractiveServer({
 	command: "ocamllsp",
 });
 
-export const ClojureServer: LSPServerInfo = {
+export const ClojureServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["clojure-lsp"], images: ["clojure-lsp.exe"] },
 	id: "clojure",
 	executesProjectCode: true,
@@ -497,22 +448,16 @@ export const ClojureServer: LSPServerInfo = {
 	name: "Clojure LSP",
 	extensions: KIND_EXTENSIONS["clojure"],
 	root: createRootDetector(["deps.edn", "project.clj"]),
-	async spawn(root, options) {
-		// Prefer a PATH `clojure-lsp`; fall back to the managed self-contained
-		// native (GraalVM) GitHub-release binary — no JVM needed either way.
-		return resolveAndLaunch(
-			{
-				candidates: ["clojure-lsp"],
-				args: [],
-				cwd: root,
-				managedToolId: "clojure-lsp",
-			},
-			options?.allowInstall,
-		);
+	// Prefer a PATH `clojure-lsp`; fall back to the managed self-contained
+	// native (GraalVM) GitHub-release binary — no JVM needed either way.
+	launch: {
+		candidates: ["clojure-lsp"],
+		args: [],
+		managedToolId: "clojure-lsp",
 	},
-};
+});
 
-export const CueServer: LSPServerInfo = {
+export const CueServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["cue"], images: ["cue.exe"] },
 	id: "cue",
 	idleEviction: "unmeasured",
@@ -520,20 +465,14 @@ export const CueServer: LSPServerInfo = {
 	name: "CUE Language Server",
 	extensions: KIND_EXTENSIONS["cue"],
 	root: RootWithFallback(createRootDetector(["cue.mod", ".git"])),
-	async spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["cue"],
-				args: ["lsp", "serve"],
-				cwd: root,
-				managedToolId: "cue",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["cue"],
+		args: ["lsp", "serve"],
+		managedToolId: "cue",
 	},
-};
+});
 
-export const TerraformServer: LSPServerInfo = {
+export const TerraformServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["terraform-ls"], images: ["terraform-ls.exe"] },
 	id: "terraform",
 	executesProjectCode: true,
@@ -544,18 +483,12 @@ export const TerraformServer: LSPServerInfo = {
 	root: RootWithFallback(
 		createRootDetector([".terraform.lock.hcl", ".terraform"]),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["terraform-ls"],
-				args: ["serve"],
-				cwd: root,
-				managedToolId: "terraform-ls",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["terraform-ls"],
+		args: ["serve"],
+		managedToolId: "terraform-ls",
 	},
-};
+});
 
 export const NixServer = createInteractiveServer({
 	orphanProcess: { names: ["nixd"], images: ["nixd.exe"] },
@@ -568,7 +501,7 @@ export const NixServer = createInteractiveServer({
 	command: "nixd",
 });
 
-export const BashServer: LSPServerInfo = {
+export const BashServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["bash-language-server"], images: ["node.exe"] },
 	id: "bash",
 	idleEviction: "transparent",
@@ -601,18 +534,12 @@ export const BashServer: LSPServerInfo = {
 	// success path and removes the mismatch outright.
 	clientWaitTimeoutMs: 20_000,
 	initializeTimeoutMs: 20_000,
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "bash-language-server"),
-				args: ["start"],
-				cwd: root,
-				managedToolId: "bash-language-server",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "bash-language-server"),
+		args: ["start"],
+		managedToolId: "bash-language-server",
 	},
-};
+});
 
 /**
  * Shuck — zsh-aware shell language server (#3968). The builtin primary for
@@ -649,7 +576,7 @@ export const ShuckServer: LSPServerInfo = createInteractiveServer({
 	args: ["server"],
 });
 
-export const FishServer: LSPServerInfo = {
+export const FishServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["fish-lsp"], images: ["node.exe"] },
 	id: "fish",
 	idleEviction: "transparent",
@@ -657,20 +584,14 @@ export const FishServer: LSPServerInfo = {
 	name: "Fish Language Server",
 	extensions: KIND_EXTENSIONS["fish"],
 	root: RootWithFallback(createRootDetector([".git"])),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "fish-lsp"),
-				args: ["start", "--stdio"],
-				cwd: root,
-				managedToolId: "fish-lsp",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "fish-lsp"),
+		args: ["start", "--stdio"],
+		managedToolId: "fish-lsp",
 	},
-};
+});
 
-export const CMakeServer: LSPServerInfo = {
+export const CMakeServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["cmake-language-server"],
 		images: ["python.exe", "python3.exe", "cmake-language-server.exe"],
@@ -684,20 +605,14 @@ export const CMakeServer: LSPServerInfo = {
 	// matcher supports exact basenames as well as extensions.
 	extensions: [...KIND_EXTENSIONS["cmake"], "CMakeLists.txt"],
 	root: RootWithFallback(createRootDetector(["CMakeLists.txt", ".git"])),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["cmake-language-server"],
-				args: [],
-				cwd: root,
-				managedToolId: "cmake-language-server",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["cmake-language-server"],
+		args: [],
+		managedToolId: "cmake-language-server",
 	},
-};
+});
 
-export const DockerServer: LSPServerInfo = {
+export const DockerServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["docker-langserver"], images: ["node.exe"] },
 	id: "docker",
 	idleEviction: "transparent",
@@ -715,18 +630,12 @@ export const DockerServer: LSPServerInfo = {
 			[".git"],
 		]),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "docker-langserver"),
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "dockerfile-language-server-nodejs",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "docker-langserver"),
+		args: ["--stdio"],
+		managedToolId: "dockerfile-language-server-nodejs",
 	},
-};
+});
 
 /**
  * Official Docker Language Server (`docker-language-server start --stdio`,
@@ -746,7 +655,7 @@ export const DockerServer: LSPServerInfo = {
  * on CI, so the legacy row's measurements must not be attributed here, and it
  * declares no `managedToolId` (no installer entry and no automatic download).
  */
-export const DockerOfficialServer: LSPServerInfo = {
+export const DockerOfficialServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["docker-language-server"],
 		images: ["docker-language-server.exe"],
@@ -768,19 +677,13 @@ export const DockerOfficialServer: LSPServerInfo = {
 			[".git"],
 		]),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "docker-language-server"),
-				args: ["start", "--stdio"],
-				cwd: root,
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "docker-language-server"),
+		args: ["start", "--stdio"],
 	},
-};
+});
 
-export const YamlServer: LSPServerInfo = {
+export const YamlServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["yaml-language-server"], images: ["node.exe"] },
 	id: "yaml",
 	idleEviction: "transparent",
@@ -793,20 +696,14 @@ export const YamlServer: LSPServerInfo = {
 			[".git"],
 		]),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "yaml-language-server"),
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "yaml-language-server",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "yaml-language-server"),
+		args: ["--stdio"],
+		managedToolId: "yaml-language-server",
 	},
-};
+});
 
-export const JsonServer: LSPServerInfo = {
+export const JsonServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["vscode-json-language-server"],
 		images: ["node.exe"],
@@ -829,20 +726,14 @@ export const JsonServer: LSPServerInfo = {
 	// above (fix-round F1, #2233).
 	clientWaitTimeoutMs: 20_000,
 	initializeTimeoutMs: 20_000,
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["vscode-json-language-server"],
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "vscode-json-language-server",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["vscode-json-language-server"],
+		args: ["--stdio"],
+		managedToolId: "vscode-json-language-server",
 	},
-};
+});
 
-export const HtmlServer: LSPServerInfo = {
+export const HtmlServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["vscode-html-language-server"],
 		images: ["node.exe"],
@@ -857,20 +748,15 @@ export const HtmlServer: LSPServerInfo = {
 			PriorityRoot([["package.json", "index.html", "vite.config.ts"]]),
 		),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "vscode-html-language-server"),
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "vscode-html-languageserver-bin",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) =>
+			nodeBinCandidates(root, "vscode-html-language-server"),
+		args: ["--stdio"],
+		managedToolId: "vscode-html-languageserver-bin",
 	},
-};
+});
 
-export const TomlServer: LSPServerInfo = {
+export const TomlServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["taplo"], images: ["taplo.exe"] },
 	id: "toml",
 	idleEviction: "unmeasured",
@@ -880,20 +766,14 @@ export const TomlServer: LSPServerInfo = {
 	root: RootWithFallback(
 		PriorityRoot([["pyproject.toml", "Cargo.toml", "taplo.toml"], [".git"]]),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["taplo"],
-				args: ["lsp", "stdio"],
-				cwd: root,
-				managedToolId: "taplo",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["taplo"],
+		args: ["lsp", "stdio"],
+		managedToolId: "taplo",
 	},
-};
+});
 
-export const PrismaServer: LSPServerInfo = {
+export const PrismaServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["prisma-language-server"], images: ["node.exe"] },
 	id: "prisma",
 	idleEviction: "transparent",
@@ -914,18 +794,12 @@ export const PrismaServer: LSPServerInfo = {
 	// a chance to matter (fix-round F1, #2233).
 	clientWaitTimeoutMs: 40_000,
 	initializeTimeoutMs: 40_000,
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "prisma-language-server"),
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "@prisma/language-server",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "prisma-language-server"),
+		args: ["--stdio"],
+		managedToolId: "@prisma/language-server",
 	},
-};
+});
 
 // --- Web Framework & Styling Servers ---
 
@@ -1055,7 +929,7 @@ export const SvelteServer: LSPServerInfo = {
 	},
 };
 
-export const CssServer: LSPServerInfo = {
+export const CssServer: LSPServerInfo = launchedServer({
 	orphanProcess: {
 		names: ["vscode-css-language-server"],
 		images: ["node.exe"],
@@ -1077,15 +951,9 @@ export const CssServer: LSPServerInfo = {
 			]),
 		),
 	),
-	spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: nodeBinCandidates(root, "vscode-css-language-server"),
-				args: ["--stdio"],
-				cwd: root,
-				managedToolId: "vscode-css-languageserver",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: (root) => nodeBinCandidates(root, "vscode-css-language-server"),
+		args: ["--stdio"],
+		managedToolId: "vscode-css-languageserver",
 	},
-};
+});

@@ -30,8 +30,8 @@ import {
 } from "../launch.js";
 import {
 	canInstall,
+	launchedServer,
 	lookupManagedTool,
-	resolveAndLaunch,
 } from "../server-launch.js";
 import {
 	FileDirRoot,
@@ -1038,7 +1038,7 @@ export const TypeScriptServer: LSPServerInfo = {
 	},
 };
 
-export const DenoServer: LSPServerInfo = {
+export const DenoServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["deno"], images: ["deno.exe"] },
 	id: "deno",
 	idleEviction: "transparent",
@@ -1048,15 +1048,9 @@ export const DenoServer: LSPServerInfo = {
 	extensions: JS_TS_LSP_EXTENSIONS,
 	autoPropagateDiagnostics: true,
 	root: createRootDetector(["deno.json", "deno.jsonc"]),
-	async spawn(root, options) {
-		return resolveAndLaunch(
-			{
-				candidates: ["deno"],
-				args: ["lsp"],
-				cwd: root,
-				managedToolId: "deno",
-			},
-			options?.allowInstall,
-		);
+	launch: {
+		candidates: ["deno"],
+		args: ["lsp"],
+		managedToolId: "deno",
 	},
-};
+});

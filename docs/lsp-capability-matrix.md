@@ -64,7 +64,7 @@ and in the warm-up gate only for a server with `workspaceIndexing`, which no
 auxiliary sets.
 
 The `typescript` row has three launch variants, chosen in
-`TypeScriptServer.spawn` (`clients/lsp/server.ts`). The project's own
+`TypeScriptServer.spawn` (`clients/lsp/servers/typescript.ts`). The project's own
 TypeScript 7+ decides first: with `@effect/tsgo` installed beside it (the same
 `node_modules` level, with a readable manifest version and an existing
 `.bin/effect-tsgo` path) the launch is `effect-tsgo tsc --lsp --stdio`

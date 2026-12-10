@@ -2857,7 +2857,10 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// The other 100 awaits sit in `clients/lsp/servers/*`, the definitions'
 	// spawn and root paths, which no hook handler imports (they are reached
 	// through `clients/lsp/index.ts`), so they leave this one-hop pin.
-	"clients/lsp/server-launch.ts": 30,
+	// #277 step 2: 30 -> 31. `launchedServer` derives 28 definitions' spawn,
+	// whose one `await resolveAndLaunch` replaces the 28 hand-written ones in
+	// `clients/lsp/servers/*`; it is unbounded as each of them was.
+	"clients/lsp/server-launch.ts": 31,
 	"clients/lsp/server-roots.ts": 22,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,
