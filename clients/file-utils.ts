@@ -97,7 +97,9 @@ export function getProjectDataDir(cwd: string): string {
 	const canonical = dataDirCanonicalRoot(cwd);
 	const readable = projectDataDirReadableSlug(canonical.root);
 	const hash = projectDataDirRootHash(canonical.root);
-	const slug = `${readable || "default"}-${hash}`;
+	// The fold is ASCII: 246 bytes plus '-' and eight hash digits fits
+	// NAME_MAX (255). Every previously writable hashed name stays unchanged.
+	const slug = `${(readable || "default").slice(0, 246)}-${hash}`;
 	const base = isEphemeralCheckoutRoot(cwd)
 		? ephemeralDataBase(resolvedBase)
 		: resolvedBase;
@@ -603,7 +605,9 @@ export function createProjectDataDirRootProbe(
 ): ProjectDataDirRootProbe {
 	return {
 		statusFor(dirName: string): ProjectDataDirRootStatus {
-			if (platform === "win32") return "unrecognized";
+			// At NAME_MAX the readable half may be truncated (#6047). It cannot
+			// prove a root gone; retain it rather than decoding only its prefix.
+			if (platform === "win32" || dirName.length === 255) return "unrecognized";
 			const readable = SLUG_NAME_RE.exec(dirName)?.[1];
 			// `default` is ambiguous: the writer gives it to a root whose every
 			// character the fold strips (no walk can find that root) and to a
