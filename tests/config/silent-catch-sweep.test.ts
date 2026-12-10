@@ -220,11 +220,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "a05799527c99af28",
 		reason: PRE_RULE,
 	}, // :61
+	// #5997 review r1 F4 re-pins the identity, count unchanged: the stat catch
+	// (:405) now passes the data file's own fault to `inspectCacheDetail`.
 	"clients/cache-manager.ts": {
 		silent: 4,
-		identities: "2dc2023497846d75",
+		identities: "eace792c3bc195a2",
 		reason: PRE_RULE,
-	}, // :334, :405, :467, :481
+	}, // :334, :405, :472, :486
 	"clients/cache-observability.ts": {
 		silent: 10,
 		identities: "1386f1967c2c9482",

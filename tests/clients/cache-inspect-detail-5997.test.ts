@@ -215,6 +215,35 @@ describe("inspectCacheDetail: both record files, kinded (#5997)", () => {
 	);
 
 	it.skipIf(!canChmod)(
+		"a cache directory with no search bit reads its data file as unreadable",
+		() => {
+			// RECURRENCE GUARDED: #5997 review r1 F4. The failed stat of the data file
+			// carried no fault, so the repair text for an unreadable record never
+			// reached this directory.
+			new CacheManager(false).writeCache(
+				"turn-end-findings",
+				validRecord(),
+				env.tmpDir,
+			);
+			const cacheDir = path.dirname(files().data);
+			const mode = fs.statSync(cacheDir).mode & 0o777;
+			fs.chmodSync(cacheDir, 0o000);
+			try {
+				const read = new CacheManager(false).inspectCacheDetail(
+					"turn-end-findings",
+					env.tmpDir,
+				);
+				expect({ ...read }).toEqual({
+					inspection: "unreadable",
+					dataFault: "unreadable",
+				});
+			} finally {
+				fs.chmodSync(cacheDir, mode);
+			}
+		},
+	);
+
+	it.skipIf(!canChmod)(
 		"a mode-000 meta file is unreadable and says nothing of the data",
 		() => {
 			new CacheManager(false).writeCache(
@@ -337,6 +366,10 @@ describe("syncGitGuardRecord on an unparseable record (#5997)", () => {
 				expect(refusal.block).toBe(true);
 				expect(refusal.reason).toContain("(cache_unreadable)");
 				expect(refusal.reason).toContain("turn-end-findings.json");
+				// The repair names the permissions or encoding to fix, not a write.
+				expect(refusal.reason).toContain(
+					"Fix the permissions or encoding of the unreadable file",
+				);
 				fs.chmodSync(files().data, 0o600);
 				expect(fs.readFileSync(files().data, "utf-8")).toBe(before);
 			} finally {

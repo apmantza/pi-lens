@@ -405,7 +405,12 @@ export class CacheManager {
 			} catch (err) {
 				if ((err as NodeJS.ErrnoException).code === "ENOENT")
 					return answer("missing");
-				return answer("unreadable");
+				// A data file that cannot be stat'd is the data file's own fault (EACCES,
+				// or a file in the cache directory's place), as readOwnJson reports it.
+				return answer(
+					"unreadable",
+					cachePathname === dataPath ? "unreadable" : undefined,
+				);
 			}
 		}
 		const meta = readOwnJson<CacheMeta>(

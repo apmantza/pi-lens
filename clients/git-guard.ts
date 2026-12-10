@@ -2414,9 +2414,9 @@ function damagedRecordRemedy(
 		return "The record holds nothing pi-lens can read. When this session holds no blocker, a clean check of a file you write replaces it: write a file again, then retry.";
 	}
 	if (detail.dataFault === "unreadable") {
-		return `pi-lens cannot read its record ${file} and does not replace a file it cannot read. Repair its permissions or delete it, then retry.`;
+		return `pi-lens cannot read its record ${file} or the .meta.json beside it, and does not replace a file it cannot read. Fix the permissions or encoding of the unreadable file or of its cache directory, or delete both files, then write a file again and retry.`;
 	}
-	return `pi-lens cannot use its record ${file} or the .meta.json beside it, and does not replace a record whose content it can read. Repair or delete both files, then retry.`;
+	return `pi-lens cannot use its record ${file} or the .meta.json beside it, and does not replace a record whose content it can read. Repair or delete both files, then write a file again and retry.`;
 }
 
 const MAX_REMEDY_FILES = 5;

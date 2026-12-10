@@ -279,4 +279,32 @@ describe("#5997: a damaged turn-end-findings record has an exit", () => {
 		},
 		CELL_TIMEOUT_MS,
 	);
+
+	it(
+		"a bad stamp beside truncated data: refuses, then a clean write replaces it once and the commit runs",
+		async () => {
+			// RECURRENCE GUARDED: #5997 review r1. The exit reads the data file alone.
+			// A rule that required a valid meta would leave a record damaged in both
+			// files with no exit.
+			const { handle, proj, first, last, faults } = await run(
+				"replace-bad-stamp",
+				(p, target) => {
+					seedRecord(p, target, '{"content":"x","hasBlockers":tr');
+					fs.writeFileSync(metaFile(p), '{"timestamp":"not a date"}');
+				},
+			);
+			expect(first.text).toContain(GATE_BLOCK);
+			expect(first.text).toContain("(cache_malformed)");
+			expect(first.text).not.toContain(RAN_MARKER);
+			// The exit: the clean write took the record away, and the commit ran.
+			expect(last.text).not.toContain(GATE_BLOCK);
+			expect(last.text).toContain(RAN_MARKER);
+			expect(fs.existsSync(recordFile(proj))).toBe(false);
+			expect(await faults()).toEqual(["unparseable"]);
+			expect(await retiredRows(handle, proj)).toEqual([
+				{ by: "write", basis: "damaged" },
+			]);
+		},
+		CELL_TIMEOUT_MS,
+	);
 });
