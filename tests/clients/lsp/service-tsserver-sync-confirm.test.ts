@@ -4666,8 +4666,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	/**
 	 * Touches through the real clients, one per entry of `contents`. As touch
 	 * n's primary wait is called (after every send of the touch), the
-	 * auxiliary does what `aux` says; the primary then answers clean after
-	 * `primaryDelayMs(n)`. Returns the last touch's result and the outcome its
+	 * auxiliary does what `aux` says; the primary then answers clean, at once
+	 * or, when `primaryAfterAux(n)`, once the auxiliary's publication is
+	 * stored. Returns the last touch's result and the outcome its
 	 * auxiliary row logged.
 	 */
 	async function touches(
@@ -4677,7 +4678,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			touch: number,
 			publish: (diagnostics: unknown[], unversioned?: boolean) => void,
 		) => void,
-		primaryDelayMs: (touch: number) => number = () => 0,
+		primaryAfterAux: (touch: number) => boolean = () => false,
 	) {
 		const auxRows: { serverId: string; outcome: string }[][] = [];
 		vi.doMock("../../../clients/latency-logger.js", async (importOriginal) => {
@@ -4718,10 +4719,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 					aux(touch, (diagnostics, unversioned = true) =>
 						auxWire.publish(file, diagnostics, { unversioned }),
 					);
-					setTimeout(
-						() => primaryWire.publish(file, []),
-						primaryDelayMs(touch),
-					);
+					const answer = () => primaryWire.publish(file, []);
+					if (primaryAfterAux(touch))
+						auxWire.emitter.once("diagnostics", answer);
+					else answer();
 					return target.waitForDiagnostics(...args);
 				};
 			},
@@ -4834,7 +4835,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 6) publish([AUX_FINDING]);
 			},
 			// On touch 6 the primary answers after the auxiliary's debounced store.
-			(touch) => (touch === 6 ? 300 : 0),
+			(touch) => touch === 6,
 		);
 		expect(lastAuxOutcome).toBe("demoted");
 		expect(auxMessages).toEqual([]);

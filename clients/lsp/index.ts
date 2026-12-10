@@ -4899,9 +4899,9 @@ export class LSPService {
 				spawned.map((entry) => [entry.client, readPathVersion(entry.client)]),
 			);
 			// #6041: what each auxiliary still owed for earlier sends of this path,
-			// read beside the baselines, before this touch's own send. A version-less
-			// publication names no send, so while one is owed a stamp past the
-			// baseline may be that send's late answer (opengrep answers out of
+			// read with the stamps above, before this touch's own send. A
+			// version-less publication names no send, so while one is owed a stamp
+			// that moves may be that send's late answer (opengrep answers out of
 			// order). The evidence predicate refuses the stamp then, and the merge
 			// drops what the cache holds unless a content binding covers it.
 			const auxUnansweredEarlierSends = new Map(
@@ -6374,11 +6374,14 @@ export class LSPService {
 										// ignoring sibling paths — and it is the SAME axis `baseline`
 										// was captured on above.
 										const currentPathVersion = readPathVersion(aux.client);
-										const publishedEvidence = auxiliaryPublicationEvidence({
+										const stampEvidence = {
 											bindingMatchesContent: false,
 											baseline: aux.baseline,
 											currentPathVersion,
 											raced,
+										};
+										const publishedEvidence = auxiliaryPublicationEvidence({
+											...stampEvidence,
 											unansweredEarlierSends: auxUnansweredEarlierSends.get(
 												aux.serverId,
 											),
@@ -6388,12 +6391,7 @@ export class LSPService {
 										// binding then ties the publication to this send.
 										const stampUnbound =
 											!publishedEvidence &&
-											auxiliaryPublicationEvidence({
-												bindingMatchesContent: false,
-												baseline: aux.baseline,
-												currentPathVersion,
-												raced,
-											});
+											auxiliaryPublicationEvidence(stampEvidence);
 										// #1459: a DEFERRED aux was never sent this content and is not
 										// waited on at all, so its instantly-resolved placeholder
 										// promise must not read as "silent". "Silent" is the reserved
@@ -6654,10 +6652,13 @@ export class LSPService {
 						const outcomes = auxEntries.map((entry) => {
 							const baseline = diagnosticBaselines.get(entry.client);
 							const currentPathVersion = readPathVersion(entry.client);
-							const publishedEvidence = auxiliaryPublicationEvidence({
+							const stampEvidence = {
 								bindingMatchesContent: false,
 								baseline,
 								currentPathVersion,
+							};
+							const publishedEvidence = auxiliaryPublicationEvidence({
+								...stampEvidence,
 								unansweredEarlierSends: auxUnansweredEarlierSends.get(
 									entry.info.id,
 								),
@@ -6665,11 +6666,7 @@ export class LSPService {
 							// #6041: as on the grace path.
 							const stampUnbound =
 								!publishedEvidence &&
-								auxiliaryPublicationEvidence({
-									bindingMatchesContent: false,
-									baseline,
-									currentPathVersion,
-								});
+								auxiliaryPublicationEvidence(stampEvidence);
 							return {
 								serverId: entry.info.id,
 								outcome: deferredResyncServerIds.has(entry.info.id)
@@ -7184,11 +7181,10 @@ export class LSPService {
 			// holds a cache no version ties to these bytes; whatever landed may be
 			// that send's answer. Named a gap by its outcome row, so it loses its
 			// findings here too.
-			const unboundAuxiliaryServerIds = [...auxUnansweredEarlierSends]
-				.filter(
-					([serverId, owed]) => owed > 0 && !auxCoveredAtMerge.has(serverId),
-				)
-				.map(([serverId]) => serverId);
+			const unboundAuxiliaryServerIds = [...auxUnansweredEarlierSends].flatMap(
+				([serverId, owed]) =>
+					owed > 0 && !auxCoveredAtMerge.has(serverId) ? [serverId] : [],
+			);
 			const droppedAuxiliaryServerIds = new Set([
 				...uncoveredDeferredServerIds,
 				...staleWriteAuxiliaryServerIds,

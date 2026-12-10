@@ -589,7 +589,7 @@ export function auxiliaryPublicationEvidence({
 	currentPathVersion: number | undefined;
 	/** Whether the raced wait established the stamp evidence for this row. */
 	raced?: boolean;
-	unansweredEarlierSends?: number;
+	unansweredEarlierSends?: number | undefined;
 }): boolean {
 	return (
 		bindingMatchesContent ||
