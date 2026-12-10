@@ -5838,6 +5838,11 @@ function enqueueWatchedChange(
 		!state.openDocuments.has(normalizedPath) &&
 		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
 	) {
+		// #6046 CR1: preserve watchQueue's onCreated bookkeeping when the wire
+		// notification is omitted so stale workspace-diagnostics-cache entries
+		// still invalidate and pending project refreshes still fire.
+		noteWorkspaceFileCreated(state.serverId, state.root, [uriToPath(uri)]);
+		refreshProjectForCreations(state);
 		return;
 	}
 	state.watchQueue.enqueue(uri, type);

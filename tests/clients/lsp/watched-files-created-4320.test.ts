@@ -35,6 +35,11 @@ import {
 	FILE_CREATED,
 	FILE_DELETED,
 } from "../../../clients/lsp/watch-queue.js";
+import {
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -597,6 +602,39 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			expect(frames).toEqual([
 				[{ uri: pathToFileURL(file).href, type: FILE_CHANGED }],
 			]);
+		});
+
+		it("records workspace file creation for cache invalidation even when unopened Created is omitted for kotlin", async () => {
+			resetWorkspaceDiagnosticsCacheSession();
+			await startClient(dir, {}, "kotlin");
+			const announced = path.join(dir, "CacheInvalidate.kt");
+			fs.writeFileSync(announced, "fun helper() {}\n");
+			const entry = { filePath: announced, stat: fs.statSync(announced) };
+			const rootKey = normalizeMapKey(dir);
+
+			expect(
+				workspaceFileCreatedAtFor(
+					(id) => id === "kotlin",
+					(r) => r === rootKey,
+					(c) => c.path === normalizeMapKey(announced),
+				),
+			).toBe(0);
+
+			client!.notify.announceCreated!([entry]);
+
+			expect(
+				workspaceFileCreatedAtFor(
+					(id) => id === "kotlin",
+					(r) => r === rootKey,
+					(c) => c.path === normalizeMapKey(announced),
+				),
+			).toBeGreaterThan(0);
+
+			// Confirm the wire notification itself was still omitted.
+			const frames = await flushChangedSentinel();
+			expect(
+				frames.flat().filter((c) => c.uri === pathToFileURL(announced).href),
+			).toEqual([]);
 		});
 
 		it("keeps sending Created on announceCreated for servers without skipUnopenedCreatedWatch", async () => {
