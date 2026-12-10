@@ -116,6 +116,21 @@ describe("language policy cache", () => {
 		},
 	);
 
+	// RECURRENCE GUARDED: #2556 r2 F2 fold. Keeping an absolute spelling out of
+	// `resolve` must leave a relative one resolved against the cwd, as before.
+	it("re-resolves after pi writes the global config by a relative path (#2556)", () => {
+		fx.writeProject(python("python-jedi"));
+		fx.writeGlobal({});
+		const file = fx.writeFile("a.py", "x = 1\n");
+		expect(serverFor(file)).toBe("python-jedi");
+		fx.writeProject(python("python"));
+		invalidateLanguagePolicyCacheForPath(
+			path.relative(process.cwd(), path.join(fx.globalDir, "config.json")),
+		);
+		expect(serverFor(file)).toBe("python");
+		expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+	});
+
 	// lane: windows-vitest — #2556: a config write that spells its drive letter in lower case; only a real Windows host folds that case. Pure in-process, so no toolchain is required.
 	it.skipIf(process.platform !== "win32")(
 		"re-resolves after pi writes the global config with a lower-case drive letter (#2556)",

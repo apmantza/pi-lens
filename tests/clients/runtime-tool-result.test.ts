@@ -8679,6 +8679,36 @@ describe("the read-guard refresh tells the edited file by identity (#2556)", () 
 		},
 	);
 
+	// RECURRENCE GUARDED: #2556 r2 F2 fold. Keeping an absolute spelling out of
+	// `resolve` must leave a relative one resolved against the cwd, as before.
+	it("stamps a side-effect file the pipeline names by a relative path", async () => {
+		const env = setupTestEnvironment("pi-lens-2556-own-relative-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const real = createTempFile(
+				env.tmpDir,
+				"real/src/a.ts",
+				"export const kept = 1;\n",
+			);
+			const neighbour = createTempFile(
+				env.tmpDir,
+				"real/src/b.ts",
+				"export const other = 1;\n",
+			);
+			const stamped = await editWithChangedFile(
+				real,
+				path.relative(process.cwd(), neighbour),
+				env.tmpDir,
+			);
+			expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([neighbour]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
 	// lane: windows-vitest — #2556: changedFiles that spells the edited file's drive letter in lower case; only a real Windows host folds that case. The pipeline boundary is in-process, so no toolchain is required.
 	it.skipIf(process.platform !== "win32")(
 		"does not whole-file stamp the edited file when changedFiles spells its drive in lower case",
