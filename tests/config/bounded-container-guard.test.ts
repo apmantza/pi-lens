@@ -491,7 +491,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		// holding a `defer` the agent marked this session.
 		"clients/diagnostic-dispositions.ts#1c05c89b",
 		"clients/review-graph/builder.ts#recordPersistFailure:59b74176",
-		"clients/tree-sitter-client.ts#TYPESCRIPT_SQL_KNOWN_PACKAGES:95dcb590",
+		"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_KNOWN_PACKAGES:95dcb590",
 		"clients/widget-state.ts#wireWidgetDispositionSubscriber:d8f1770a",
 		"clients/widget-state.ts#isBlocking:a2265554",
 		"clients/agent-nudge.ts#MAX_NAMES_SHOWN:9593fa6b",
