@@ -1163,20 +1163,43 @@ describe("gitPushFiles (#3878)", () => {
 		]);
 	});
 
-	// Recurrence: an option-shaped ref reaching git (`--output=<file>` writes a
-	// file). Only full object ids pass; run() falls back to the full suite.
-	it.each([["--output=x"], ["HEAD~1"], ["main"], [""], ["a".repeat(39)]])(
-		"refuses %j as a ref before spawning git",
-		(ref) => {
-			const exec = () => {
-				throw new Error("git was spawned");
-			};
-			expect(() => gitPushFiles(ref, AFTER, exec)).toThrow(
-				"not a full commit id",
-			);
-			expect(() => gitPushFiles(BEFORE, ref, exec)).toThrow(
-				"not a full commit id",
-			);
+	// SHA-1 and SHA-256 object ids are the two shapes git has.
+	it.each([[40], [64]])(
+		"passes a %d-digit object id through to git",
+		(size) => {
+			const id = "c".repeat(size);
+			let argv: string[] = [];
+			gitPushFiles(id, id, (_file, args) => {
+				argv = args;
+				return "";
+			});
+			expect(argv.slice(-2)).toEqual([id, id]);
 		},
 	);
+
+	// Recurrence: an option-shaped ref reaching git (`--output=<file>` writes a
+	// file). Only full object ids pass; run() falls back to the full suite.
+	it.each([
+		["--output=x"],
+		["HEAD~1"],
+		["main"],
+		[""],
+		["a".repeat(39)],
+		["a".repeat(41)],
+		["a".repeat(63)],
+		["a".repeat(65)],
+		["--" + "a".repeat(40)],
+		["a".repeat(40) + "\n--output=x"],
+		["A".repeat(40)],
+	])("refuses %j as a ref before spawning git", (ref) => {
+		const exec = () => {
+			throw new Error("git was spawned");
+		};
+		expect(() => gitPushFiles(ref, AFTER, exec)).toThrow(
+			"not a full commit id",
+		);
+		expect(() => gitPushFiles(BEFORE, ref, exec)).toThrow(
+			"not a full commit id",
+		);
+	});
 });
