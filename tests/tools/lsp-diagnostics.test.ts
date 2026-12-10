@@ -3166,7 +3166,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 	// The fallback's rows are the last known answer, not a view of these
 	// bytes: they neither reach the footer nor retire a recorded blocker.
 	it.each([{}, { paths: true }])(
-		"an unanswered read with findings writes no footer row and retires nothing (%o)",
+		"an unanswered read with findings writes no footer row and retires nothing",
 		async (mode) => {
 			const onConfirmedNoBlockers = vi.fn();
 			// A warning: a non-blocking view is what would retire a blocker.
