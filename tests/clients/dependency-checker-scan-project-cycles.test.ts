@@ -335,9 +335,8 @@ describe("DependencyChecker.scanProject reads madge's cycle array (#3428)", () =
 
 	// RECURRENCE GUARDED: #2556 r1 F1 and the CodeRabbit thread on
 	// `cyclesInvolving`. The first fold derived every member's identity on each
-	// cache-hit lookup (2000 cycles: 47 ms per `checkFile` against 0.07 ms for
-	// string compares), and it derived them against the filesystem as it is NOW,
-	// so a scan through a link that was removed afterwards dropped the cycle the
+	// cache-hit lookup, a realpath per member of every cycle, and it derived
+	// them against the filesystem as it is NOW, so a scan through a link that was removed afterwards dropped the cycle the
 	// set still held. The members' identities belong to the scan.
 	it("keeps the scan's member identities after the link the scan went through is gone (#2556)", async () => {
 		const { DependencyChecker } =

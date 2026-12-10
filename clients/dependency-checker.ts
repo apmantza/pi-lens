@@ -168,8 +168,7 @@ function parseMadgeCycles(
  * The path identity of each member of a cycle, derived once when the cycle is
  * parsed and read back by every lookup: an identity is a realpath walk, and a
  * cache-hit lookup of one file must not pay it for every member of every cycle
- * (#2556; 2000 cycles measured at 47 ms per lookup against 0.07 ms for string
- * compares).
+ * (#2556).
  */
 const memberKeysOf = new WeakMap<CircularDep, readonly string[]>();
 

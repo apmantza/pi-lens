@@ -206,7 +206,7 @@ const PATH_IDENTITY: Kernel = {
 				"DependencyChecker:975d87f7",
 			],
 			reason: DEPENDENCY_CHECKER_KEYS,
-		}, // :636, :641, :660, :1114, :1126, :1127, :1130 (9 -> 7: circularFiles is keyed by `normalizeMapKey`, #2556)
+		}, // :649, :654, :673, :1127, :1139, :1140, :1143 (9 -> 7: circularFiles is keyed by `normalizeMapKey`, #2556)
 		"clients/deps/ast-grep-napi.ts#raw-file-uri": {
 			sites: ["loadAstGrepNapi:4f92022c"],
 			reason: DYNAMIC_IMPORT_SPECIFIER,
