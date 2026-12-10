@@ -343,6 +343,40 @@ export interface TurnEndOutcome {
 	turnEnd?: string;
 	tests?: string;
 	filesRegistered: number;
+	/**
+	 * #5987: the files of this server's own worklist the turn end ran over, the
+	 * `files` argument's and those the server registered itself. The count the
+	 * tool reports.
+	 */
+	filesCovered: number;
+	/**
+	 * #5987: the turn-end wall cut the pass before it answered. The pass keeps
+	 * running; `filesNotCovered` is the worklist this reply did not cover.
+	 */
+	cut?: { budgetMs: number; filesNotCovered: number };
+}
+
+/**
+ * The `pilens_turn_end` tool's reply for one outcome (#5987). A pass the wall
+ * cut is an error reply that says so, never a clean `Turn-end over 0 file(s)`.
+ */
+export function turnEndReply(outcome: TurnEndOutcome): {
+	text: string;
+	isError: boolean;
+} {
+	const lead =
+		outcome.cut === undefined
+			? `Turn-end over ${outcome.filesCovered} file(s).`
+			: `Turn-end cut by its ${outcome.cut.budgetMs / 1000} s wall before it covered ${outcome.cut.filesNotCovered} file(s); the pass keeps running in the background.`;
+	const parts = [
+		lead,
+		outcome.turnEnd ?? "No turn-end advisory.",
+		outcome.tests ? `\nTests:\n${outcome.tests}` : "",
+	];
+	return {
+		text: parts.filter(Boolean).join("\n"),
+		isError: outcome.cut !== undefined,
+	};
 }
 
 export interface TurnEndDelivery {
@@ -356,10 +390,17 @@ interface TurnEndTransaction {
 	commit: () => void;
 }
 
-const degradedTurnEnd: TurnEndTransaction = {
-	outcome: { filesRegistered: 0 },
-	commit: () => {},
-};
+/** #5987: the wall's answer, naming the worklist the reply did not cover. */
+function degradedTurnEnd(filesNotCovered: number): TurnEndTransaction {
+	return {
+		outcome: {
+			filesRegistered: 0,
+			filesCovered: 0,
+			cut: { budgetMs: HOOK_WALL_BUDGET_MS.turn_end, filesNotCovered },
+		},
+		commit: () => {},
+	};
+}
 
 interface PendingTurnEndDelivery {
 	cwd: string;
@@ -461,8 +502,9 @@ const inFlightIpcTurnEnds = new Map<string, Promise<TurnEndDelivery>>();
  */
 async function runTurnEndNowImpl(
 	cwd: string,
-	files: string[] = [],
-	deferredDelivery = false,
+	files: string[],
+	deferredDelivery: boolean,
+	progress: { worklist: number },
 ): Promise<TurnEndTransaction> {
 	invalidateMcpSessionIfConfigChanged(cwd);
 	const ctx = await getMcpSessionContext();
@@ -497,6 +539,15 @@ async function runTurnEndNowImpl(
 		pid: process.pid,
 		lastSeen: new Date().toISOString(),
 	};
+	// #5987: the worklist this turn end runs over, as handleTurnEnd selects it.
+	// An ended owner's envelope is evicted there, not covered; this server's
+	// own partition is covered whatever the envelope's access (#5994 r2 V3).
+	const selection = ctx.cacheManager.selectTurnStateWorklist(cwd, owner);
+	const covered =
+		selection.access === "available" && selection.partition === undefined
+			? 0
+			: Object.keys(selection.worklist.files).length;
+	progress.worklist = covered;
 
 	await handleTurnEnd({
 		signal: undefined,
@@ -533,6 +584,7 @@ async function runTurnEndNowImpl(
 					peekTestFindings(ctx.cacheManager, cwd, ctx.runtime, true),
 				),
 				filesRegistered: registered,
+				filesCovered: covered,
 			}
 		: {
 				turnEnd: joinMessages(
@@ -548,6 +600,7 @@ async function runTurnEndNowImpl(
 					consumeTestFindings(ctx.cacheManager, cwd, ctx.runtime),
 				),
 				filesRegistered: registered,
+				filesCovered: covered,
 			};
 
 	return {
@@ -570,12 +623,15 @@ function runTurnEndNow(
 	files: string[] = [],
 	deferredDelivery = false,
 ): Promise<TurnEndTransaction> {
-	return bounded(runTurnEndNowImpl(cwd, files, deferredDelivery), {
+	// Until the pass selects its worklist, the files it was handed are the
+	// least it owes.
+	const progress = { worklist: files.length };
+	return bounded(runTurnEndNowImpl(cwd, files, deferredDelivery, progress), {
 		ms: HOOK_WALL_BUDGET_MS.turn_end,
 		signal: undefined,
 		hook: "turn_end",
 		label: "mcp-turn-end",
-	}).then((transaction) => transaction ?? degradedTurnEnd);
+	}).then((transaction) => transaction ?? degradedTurnEnd(progress.worklist));
 }
 
 /**
@@ -670,6 +726,7 @@ function runTurnEndForIpcNow(cwd: string): Promise<TurnEndDelivery> {
 				peekTestFindings(ctx.cacheManager, cwd, ctx.runtime, true),
 			),
 			filesRegistered: 0,
+			filesCovered: 0,
 		};
 		const transaction = hasTurnEndFindings(cachedOutcome)
 			? {

@@ -988,7 +988,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"mcp/analyze-cli.ts": 1,
 		// 9 -> 8 (#5041): pilens_symbol_search's own entry filter is deleted; the
 		// shared reader in tools/shared.ts applies the rule now.
-		"mcp/server.ts": 8,
+		// 8 -> 7 (#5987): the turn-end reply's blank-part filter moved to
+		// `turnEndReply` in clients/mcp/session.ts.
+		"mcp/server.ts": 7,
+		// 1 (#5987): `turnEndReply` drops the empty reply parts, an
+		// `Array.prototype.filter` call, not a delivery filter.
+		"clients/mcp/session.ts": 1,
 		"mcp/tool-arguments.ts": 4,
 		// #1416: /lens-health's effective tool projection adds two semantic
 		// filters; keep the existing census entry pinned to the live population.
