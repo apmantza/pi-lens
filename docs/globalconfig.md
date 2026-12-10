@@ -162,6 +162,8 @@ The widget returns on any finding, unchecked file, or starting server. It also r
 
 Both keys are global-only. Neither has a CLI flag, and a project `.pi-lens.json` cannot set them. The delay is not configurable.
 
+A left click on the widget's header row collapses it: the header stays, one dim hint line replaces every row below it, and the next click on the header or that hint expands the rows again. The collapsed state lasts for the session, survives `/lens-widget-toggle`, and is not a config key. A modified click, a non-left button, and a click on any other row keep their usual meaning, and `ui.compactWidget` remains the always-one-line mode.
+
 `autofix.enabled` (default `true`) is the global-config counterpart to the project `.pi-lens.json` `autofix.enabled` below — set it to `false` to match `--no-autofix` for every project that doesn't set its own `autofix.enabled`. As with `format.enabled` and `actionableWarnings.autoFix.enabled`, a project's own `.pi-lens.json` value overrides this global default in either direction (see "Mutation controls" below).
 
 `contextInjection.enabled` (default `true`) controls whether pi-lens prepends automatic findings — session-start guidance, turn-end findings, and test findings — into the next model turn. Set it to `false` (or use `--no-lens-context` / `PI_LENS_NO_CONTEXT_INJECTION=1` / `/lens-context-toggle`) to keep tools, LSP, read-guard, and formatting running while avoiding the prompt-cache invalidation that injected messages cause in long, cache-sensitive sessions. Findings are still cached, so `lens_diagnostics` and `/lens-health` keep working.

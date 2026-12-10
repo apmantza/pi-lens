@@ -1510,6 +1510,15 @@ export type DegradationKind =
 	 */
 	| "lsp-sibling-announcement"
 	/**
+	 * `lsp-silence-refused`: #6055 r2: a still-outstanding primary's silence did
+	 * not read clean, and `judgeSilence` (`clients/lsp/wait-policy/classification.ts`)
+	 * names the check that refused it: `tier`, `held`, `unwithdrawn`, `liveness`
+	 * or `probeable`. The touch reads unconfirmed either way; this says why.
+	 * Subject is `<serverId>:<check>`, so the population is bounded by servers
+	 * times five checks. Counted: each refusal is a touch that paid for it.
+	 */
+	| "lsp-silence-refused"
+	/**
 	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
 	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
 	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own

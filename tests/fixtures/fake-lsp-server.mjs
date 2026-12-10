@@ -796,6 +796,41 @@ function recompileCompile(uri, text, compileMs) {
 	);
 }
 
+// #6055: the measured publish policy of marksman and lua-language-server.
+// `changes`: publish only when the document's diagnostic set changes, so a
+// clean open and an edit that keeps the same error are both silent, and a fix
+// publishes the empty set. `every`: publish the set on every open and change.
+// The set is one finding while the text holds `ERROR`, else empty.
+const PUBLISH_ON_CHANGE = process.env.FAKE_LSP_PUBLISH_ON_CHANGE ?? "";
+const publishedDirty = new Map();
+function publishOnChange(uri, text, version) {
+	if (PUBLISH_ON_CHANGE !== "changes" && PUBLISH_ON_CHANGE !== "every") return;
+	if (typeof text !== "string") return;
+	const dirty = text.includes("ERROR");
+	if (PUBLISH_ON_CHANGE === "changes" && (publishedDirty.get(uri) ?? false) === dirty)
+		return;
+	publishedDirty.set(uri, dirty);
+	send({
+		jsonrpc: "2.0",
+		method: "textDocument/publishDiagnostics",
+		params: {
+			uri,
+			version,
+			diagnostics: dirty
+				? [
+						{
+							severity: 1,
+							source: "fake-change",
+							code: "E6055",
+							message: "ERROR marker in the text",
+							range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+						},
+					]
+				: [],
+		},
+	});
+}
+
 function publishSequenceFor(uri) {
 	if (PUBLISH_SEQUENCE.length === 0) return false;
 	const sequence = sequenceRefreshed
@@ -1645,6 +1680,11 @@ function handle(raw) {
 			data.params?.textDocument?.version,
 		);
 		publishSequenceFor(data.params?.textDocument?.uri);
+		publishOnChange(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.text,
+			data.params?.textDocument?.version,
+		);
 		if (RECOMPILE_CLEARS_MS >= 0) {
 			recompileVersions.set(
 				data.params?.textDocument?.uri,
@@ -1725,6 +1765,11 @@ function handle(raw) {
 			data.params?.textDocument?.version,
 		);
 		publishSequenceFor(data.params?.textDocument?.uri);
+		publishOnChange(
+			data.params?.textDocument?.uri,
+			text,
+			data.params?.textDocument?.version,
+		);
 		if (RECOMPILE_CLEARS_MS >= 0 && typeof text === "string") {
 			recompileVersions.set(
 				data.params?.textDocument?.uri,
@@ -2243,58 +2288,67 @@ function handle(raw) {
 		return;
 	}
 
-	// Workspace symbol
+	// Workspace symbol. #6055 r2: FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS answers it
+	// late, the way an idle lua-language-server answers the liveness probe
+	// (up to about 1.1 s while its loop is parked).
 	if (data.method === "workspace/symbol") {
-		send({
-			jsonrpc: "2.0",
-			id: data.id,
-			result: [
-				{
-					name: "greet",
-					kind: 12,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+		const symbolDelay = Number.parseInt(
+			process.env.FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS ?? "0",
+			10,
+		);
+		const answer = () =>
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				result: [
+					{
+						name: "greet",
+						kind: 12,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "Person",
-					kind: 5,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "Person",
+						kind: 5,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "config",
-					kind: 13,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "config",
+						kind: 13,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "stringLiteral",
-					kind: 15,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "stringLiteral",
+						kind: 15,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-			],
-		});
+				],
+			});
+		if (symbolDelay > 0) setTimeout(answer, symbolDelay);
+		else answer();
 		return;
 	}
 
