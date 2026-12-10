@@ -523,6 +523,11 @@ export function touchCompletedConfirmationPolicy(
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
  *     scanner that HAD the content and published nothing, which is the whole
  *     subject of #1493 — recording a deferral there would corrupt it.
+ *   - `unbound` (#6041) → a publication without a version landed, but the
+ *     auxiliary still owed one for an earlier send of the path, so it may be
+ *     that send's answer (opengrep answers out of order). Not an answer and no
+ *     collect-later mark: once the backlog drains, the cache still cannot say
+ *     which send it answers.
  */
 type AuxiliaryWaitOutcome =
 	| "answered"
@@ -531,7 +536,8 @@ type AuxiliaryWaitOutcome =
 	| "cut_off"
 	| "deferred"
 	| "demoted"
-	| "aborted";
+	| "aborted"
+	| "unbound";
 
 /** One auxiliary's contribution to a touch, as {@link auxiliaryCoverageGap} reads it. */
 export interface AuxiliaryWaitEvidence {
@@ -563,22 +569,32 @@ export interface AuxiliaryWaitEvidence {
  * aggregate rows compute that field from `auxCoversThisContent` directly
  * (#2914), while their `outcome` field still reads the stamp through this
  * predicate. Absent evidence fails closed.
+ *
+ * #6041: the stamp proves a publication landed, not which send it answers. It
+ * is this touch's answer only when no earlier send of the path was still
+ * unanswered at this touch's send; otherwise a late answer to that send moves
+ * it just the same. `unansweredEarlierSends` is that backlog; undefined means
+ * the client cannot count (a double that predates the accessor) and keeps the
+ * stamp rule.
  */
 export function auxiliaryPublicationEvidence({
 	bindingMatchesContent,
 	baseline,
 	currentPathVersion,
 	raced = true,
+	unansweredEarlierSends,
 }: {
 	bindingMatchesContent: boolean;
 	baseline: number | undefined;
 	currentPathVersion: number | undefined;
 	/** Whether the raced wait established the stamp evidence for this row. */
 	raced?: boolean;
+	unansweredEarlierSends?: number;
 }): boolean {
 	return (
 		bindingMatchesContent ||
-		(raced &&
+		(!((unansweredEarlierSends ?? 0) > 0) &&
+			raced &&
 			Number.isFinite(baseline) &&
 			currentPathVersion !== undefined &&
 			currentPathVersion > (baseline as number))

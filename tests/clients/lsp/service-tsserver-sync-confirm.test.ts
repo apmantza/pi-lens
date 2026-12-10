@@ -298,14 +298,20 @@ async function inProcessClient(
 	onTestFinished(crash);
 	return {
 		client,
-		publish: (filePath: string, diagnostics: unknown[]): void => {
+		/** #6041: `unversioned` sends no version, as opengrep never does. */
+		publish: (
+			filePath: string,
+			diagnostics: unknown[],
+			{ unversioned = false }: { unversioned?: boolean } = {},
+		): void => {
 			const uri = pathToFileURL(filePath).href;
 			send({
 				method: "textDocument/publishDiagnostics",
 				params: {
 					uri,
 					diagnostics,
-					...(versions.has(uri) && { version: versions.get(uri) }),
+					...(!unversioned &&
+						versions.has(uri) && { version: versions.get(uri) }),
 				},
 			});
 		},
@@ -4620,4 +4626,218 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			expect((await timeoutRecords()).ledger).toEqual(["dexter"]);
 		},
 	);
+});
+
+// #6041: a cut auxiliary's late publication confirmed the NEXT touch with the
+// previous edit's findings. Measured with real opengrep 1.30.0: touch 1 was
+// cut at 2265 ms, touch 2 sent clean bytes, and opengrep answered both out of
+// order (touch 2's empty set first, touch 1's findings 200 ms later), so touch
+// 2 read touch 1's findings as confirmed. A version-less publication carries
+// nothing that names its send, so a touch whose auxiliary still owed an
+// earlier send cannot take one as its own answer.
+describe("#6041: an auxiliary's publication for an earlier send", () => {
+	const ROOT = "/repo-6041";
+	const DIRTY = "eval(x);\n";
+	const CLEAN = "const y = x.length;\n";
+	const AUX_FINDING = {
+		severity: 1,
+		message: "eval is dangerous",
+		range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } },
+	};
+
+	beforeEach(async () => {
+		vi.resetModules();
+		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+		// Room for a debounced publication inside the grace; still a cut when
+		// the auxiliary stays silent.
+		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "400");
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	/**
+	 * Touches through the real clients, one per entry of `contents`. As touch
+	 * n's primary wait is called (after every send of the touch), the
+	 * auxiliary does what `aux` says; the primary then answers clean after
+	 * `primaryDelayMs(n)`. Returns the last touch's result and the outcome its
+	 * auxiliary row logged.
+	 */
+	async function touches(
+		clientScope: "with-auxiliary" | "all",
+		contents: string[],
+		aux: (
+			touch: number,
+			publish: (diagnostics: unknown[], unversioned?: boolean) => void,
+		) => void,
+		primaryDelayMs: (touch: number) => number = () => 0,
+	) {
+		const auxRows: { serverId: string; outcome: string }[][] = [];
+		vi.doMock("../../../clients/latency-logger.js", async (importOriginal) => {
+			const actual =
+				await importOriginal<
+					typeof import("../../../clients/latency-logger.js")
+				>();
+			return {
+				...actual,
+				logLatency: (entry: Parameters<typeof actual.logLatency>[0]): void => {
+					if (entry.type === "phase" && entry.phase === "lsp_aux_wait_outcome")
+						auxRows.push(
+							entry.metadata?.outcomes as {
+								serverId: string;
+								outcome: string;
+							}[],
+						);
+					actual.logLatency(entry);
+				},
+			};
+		});
+		onTestFinished(() => {
+			vi.doUnmock("../../../clients/latency-logger.js");
+		});
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const primaryWire = await inProcessClient("dexter", root);
+		const auxWire = await inProcessClient("opengrep-aux", root);
+		let touch = 0;
+		// The real client; only the call is observed.
+		const primary = new Proxy(primaryWire.client, {
+			get(target, property, receiver) {
+				if (property !== "waitForDiagnostics") {
+					return Reflect.get(target, property, receiver);
+				}
+				return (...args: Parameters<typeof target.waitForDiagnostics>) => {
+					aux(touch, (diagnostics, unversioned = true) =>
+						auxWire.publish(file, diagnostics, { unversioned }),
+					);
+					setTimeout(
+						() => primaryWire.publish(file, []),
+						primaryDelayMs(touch),
+					);
+					return target.waitForDiagnostics(...args);
+				};
+			},
+		});
+		createLSPClient.mockImplementation(async (options: { serverId: string }) =>
+			options.serverId === "opengrep-aux" ? auxWire.client : primary,
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("dexter"),
+			makeServer("opengrep-aux", [".ts"], "auxiliary"),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const results = [];
+		for (const content of contents) {
+			touch += 1;
+			results.push(
+				await service.touchFile(file, content, {
+					clientScope,
+					...(clientScope === "with-auxiliary" && {
+						auxiliaryServerIds: ["opengrep-aux"],
+					}),
+					collectDiagnostics: true,
+					diagnostics: "document",
+					// The aggregate path has no grace: the auxiliary's own wait lapses.
+					...(clientScope === "all" && { maxDiagnosticsWaitMs: 400 }),
+					source: "test-6041-touch-" + String(touch),
+				}),
+			);
+		}
+		const last = results.at(-1);
+		return {
+			first: results[0],
+			last,
+			auxMessages: (last?.diags ?? [])
+				.filter((d) => d.serverId === "opengrep-aux")
+				.map((d) => d.message),
+			lastAuxOutcome: auxRows.at(-1)?.find((r) => r.serverId === "opengrep-aux")
+				?.outcome,
+		};
+	}
+
+	it.each(["with-auxiliary", "all"] as const)(
+		"a late publication for touch 1 does not confirm touch 2 (%s)",
+		async (clientScope) => {
+			const { first, last, auxMessages, lastAuxOutcome } = await touches(
+				clientScope,
+				[DIRTY, CLEAN],
+				(touch, publish) => {
+					// Touch 1's scan outlives its wait; it answers once touch 2 has sent.
+					if (touch === 2) publish([AUX_FINDING]);
+				},
+			);
+			expect(first?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+			expect(auxMessages).toEqual([]);
+			expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+			expect(last?.confirmation).toBe("partial");
+			expect(lastAuxOutcome).toBe("unbound");
+		},
+	);
+
+	it("touch 2's own answer then touch 1's late findings, inside one debounce", async () => {
+		const { last, auxMessages } = await touches(
+			"with-auxiliary",
+			[DIRTY, CLEAN],
+			(touch, publish) => {
+				if (touch !== 2) return;
+				publish([]);
+				publish([AUX_FINDING]);
+			},
+		);
+		expect(auxMessages).toEqual([]);
+		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+	});
+
+	// Controls: the rule voids only an unbound answer that follows a backlog.
+	it("with nothing owed, a version-less publication still answers its touch", async () => {
+		const { last, auxMessages, lastAuxOutcome } = await touches(
+			"with-auxiliary",
+			[DIRTY, CLEAN],
+			(touch, publish) => publish(touch === 2 ? [AUX_FINDING] : []),
+		);
+		expect(auxMessages).toEqual(["eval is dangerous"]);
+		expect(last?.unconfirmedServerIds).toBeUndefined();
+		expect(last?.confirmation).toBe("confirmed");
+		expect(lastAuxOutcome).toBe("answered");
+	});
+
+	it("with a backlog, a publication bound to touch 2's version still answers it", async () => {
+		const { last, auxMessages, lastAuxOutcome } = await touches(
+			"with-auxiliary",
+			[DIRTY, CLEAN],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING], false);
+			},
+		);
+		expect(auxMessages).toEqual(["eval is dangerous"]);
+		expect(last?.unconfirmedServerIds).toBeUndefined();
+		expect(lastAuxOutcome).toBe("answered");
+	});
+
+	// The demoted row skips the wait and reads the stamp alone: five cut
+	// touches demote the auxiliary, and touch 1's answer lands during touch 6.
+	it("a demoted auxiliary's late publication does not cover touch 6", async () => {
+		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
+		const { last, auxMessages, lastAuxOutcome } = await touches(
+			"with-auxiliary",
+			[DIRTY, DIRTY, DIRTY, DIRTY, DIRTY, CLEAN],
+			(touch, publish) => {
+				if (touch === 6) publish([AUX_FINDING]);
+			},
+			// On touch 6 the primary answers after the auxiliary's debounced store.
+			(touch) => (touch === 6 ? 300 : 0),
+		);
+		expect(lastAuxOutcome).toBe("demoted");
+		expect(auxMessages).toEqual([]);
+		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+	}, 15_000);
 });
