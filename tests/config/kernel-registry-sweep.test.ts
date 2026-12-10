@@ -403,7 +403,7 @@ describe("kernel registry sweep: floors derived from the pinned rows", () => {
 			await censusKernel(kernelRows, realpaths(live)),
 		).filter((problem) => problem.includes("raw-realpath"));
 
-	it("takes four fifths of the pinned keys, rounded up, and at least one", async () => {
+	it("takes four fifths of the pinned keys, and at least one", async () => {
 		expect(floorOf(rows(5), "raw-realpath")).toBe(4);
 		// #6019 review T6: rounding down gave 3 of 4 (75%), under four fifths.
 		expect(floorOf(rows(4), "raw-realpath")).toBe(4);
