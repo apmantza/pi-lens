@@ -5711,12 +5711,7 @@ export function lintLocalPrBody(
 		result.valid = false;
 		result.errors.push(...foldCheck);
 	}
-	const coverage = lintTlaCoverage(body, {
-		diff,
-		sourceCwd: cwd,
-		headFiles: options.headFiles,
-		git,
-	});
+	const coverage = lintTlaCoverage(body, { diff });
 	result.errors.push(...coverage.errors);
 	if (coverage.errors.length) result.valid = false;
 	for (const advisory of coverage.advisories) console.warn(advisory);
