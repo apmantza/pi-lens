@@ -40,13 +40,11 @@ export interface TlaCoverageVerdict {
 		| "malformed"
 		| "unknown-family"
 		| "satisfied"
-		| "anchored-unfired"
-		| "hub-unmet"
 		| "gate-unmet";
 	families: string[];
 	/** The advisory strings the lint prints for this row; absent for none. */
 	advisories?: string[];
-	/** The anchor hook names of an anchored row (`anchored-unfired`). */
+	/** The anchor hook names of an anchored row judged on its whole row (`gate-unmet` with no hook fired). */
 	anchors?: string[];
 	/** The family names a row names that the map's `families` list does not. */
 	unknown?: string[];

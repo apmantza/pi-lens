@@ -1002,28 +1002,25 @@ describe("TLA+ coverage rule", () => {
 		expect(result.errors).toHaveLength(1);
 	});
 
-	it("turns an unmet hub row (4+ families) into a note, not an error", () => {
-		const result = evaluateTlaCoverage({
-			map: hubMap(4),
-			changedFiles: ["clients/hub.ts"],
-			body: "",
-		});
-		expect(result.errors).toEqual([]);
-		expect(result.advisories).toHaveLength(1);
-		expect(result.advisories[0]).toContain("TLA+ note: clients/hub.ts");
-	});
+	// Recurrence (#3878): a row of 4 or more families printed a note, so a 200-PR
+	// replay found 4 PRs that moved a model the gate never asked about. The
+	// family count never decides whether a row gates.
+	it.each([1, 3, 4, 5])(
+		"gates an unmet row of %i families, with no note",
+		(count) => {
+			const result = evaluateTlaCoverage({
+				map: hubMap(count),
+				changedFiles: ["clients/hub.ts"],
+				body: "",
+			});
+			expect(result.errors).toHaveLength(1);
+			for (const family of hubMap(count).families)
+				expect(result.errors[0]).toContain(`formal/${family}/`);
+			expect(result.advisories).toEqual([]);
+		},
+	);
 
-	it("keeps an unmet 3-family row an error (hub threshold boundary)", () => {
-		const result = evaluateTlaCoverage({
-			map: hubMap(3),
-			changedFiles: ["clients/hub.ts"],
-			body: "",
-		});
-		expect(result.errors).toHaveLength(1);
-		expect(result.advisories).toEqual([]);
-	});
-
-	it("prints no note for a hub row whose model moved or is declared", () => {
+	it("passes a 5-family row whose model moved or is declared", () => {
 		const moved = evaluateTlaCoverage({
 			map: hubMap(5),
 			changedFiles: ["clients/hub.ts", "formal/gamma/Model.tla"],
@@ -1260,25 +1257,20 @@ describe("lintTlaCoverage seam (#3802)", () => {
 		});
 	});
 
-	it("prints a hub-row note through the local lint without failing it", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		try {
-			const git = (args: string[]) =>
-				args.includes("--name-only")
-					? "clients/lsp/client.ts\n"
-					: [
-							"diff --git a/clients/lsp/client.ts b/clients/lsp/client.ts",
-							"@@ -1,0 +1,1 @@",
-							"+// touched",
-						].join("\n");
-			lintLocalPrBody(BASE_BODY, REPO_ROOT, git as never);
-			expect(warn.mock.calls.flat().join("\n")).toContain(
-				"TLA+ note: clients/lsp/client.ts",
-			);
-			expect(realGit.calls).toEqual([]);
-		} finally {
-			warn.mockRestore();
-		}
+	it("fails a 5-family row through the local lint", () => {
+		const git = (args: string[]) =>
+			args.includes("--name-only")
+				? "clients/lsp/client.ts\n"
+				: [
+						"diff --git a/clients/lsp/client.ts b/clients/lsp/client.ts",
+						"@@ -1,0 +1,1 @@",
+						"+// touched",
+					].join("\n");
+		const result = lintLocalPrBody(BASE_BODY, REPO_ROOT, git as never);
+		expect(result.errors.join("\n")).toContain(
+			"Changed file clients/lsp/client.ts is modelled by formal/lsp-crash/",
+		);
+		expect(realGit.calls).toEqual([]);
 	});
 });
 
@@ -1438,7 +1430,7 @@ describe("index.ts hook anchors (#3878)", () => {
 		expect(result).toEqual({ errors: [], advisories: [] });
 	});
 
-	it("prints a note, not an error, for an edit outside every handler", () => {
+	it("gates an edit outside every handler on the whole row", () => {
 		const lines = INDEX_SOURCE.split("\n");
 		const importLine =
 			lines.findIndex((line) => line.startsWith("import ")) + 1;
@@ -1446,10 +1438,11 @@ describe("index.ts hook anchors (#3878)", () => {
 			indexLineDiff(INDEX_SOURCE, importLine),
 			INDEX_SOURCE,
 		);
-		expect(result.errors).toEqual([]);
-		expect(result.advisories).toEqual([
-			expect.stringContaining("index.ts changed outside its lifecycle hook"),
-		]);
+		// Recurrence (#3878): the 4+ family carve passed this edit with a note.
+		expect(result.advisories).toEqual([]);
+		expect(result.errors).toHaveLength(1);
+		for (const family of INDEX_ROW.families)
+			expect(result.errors[0]).toContain(`formal/${family}/`);
 	});
 
 	it("counts every hook as changed when the post-image cannot place the hunk", () => {
@@ -1493,15 +1486,19 @@ describe("index.ts hook anchors (#3878)", () => {
 		const importLine = INDEX_SOURCE.split("\n").findIndex((line) =>
 			line.startsWith("import "),
 		);
-		expect(indexErrors(deletion(importLine + 1), INDEX_SOURCE).errors).toEqual(
-			[],
-		);
+		// Outside every handler the row gates whole (#3878), so a family no
+		// turn_end hunk names (session-registry) is on the list.
+		const outside = indexErrors(deletion(importLine + 1), INDEX_SOURCE);
+		expect(outside.errors).toEqual([
+			expect.stringContaining("formal/session-registry/"),
+		]);
+		expect(inside.errors[0]).not.toContain("formal/session-registry/");
 		expect(end).toBeGreaterThan(start);
 	});
 
 	it("gates a diff that fires two hooks on the union of their families", () => {
-		// Recurrence: a fired anchored row must never fall into the 4+ family hub
-		// note; session_start + turn_end reach 5 families and still gate.
+		// Recurrence: a fired anchored row must never fall back to the whole row;
+		// session_start + turn_end reach 5 of the row's 8 families and gate on those.
 		const ranges = findHookRanges(INDEX_SOURCE);
 		const bodyLine = (hook: string) => {
 			const [start] = (ranges.get(hook) ?? []).find(
@@ -1632,28 +1629,63 @@ describe("index.ts hook anchors (#3878)", () => {
 	});
 });
 
-describe("hub rows without anchors stay advisory (#3802 hub threshold)", () => {
-	// Recurrence: dropping the 4-family threshold turned the hub rows of
-	// runtime-tool-result (6 families), runtime-coordinator (4), lsp/index (6) and
-	// lsp/client (5) from a note into a gate for every PR that touches them.
-	const hubs = Object.entries(map.map ?? {}).filter(
+describe("every mapped row gates, whatever its family count (#3878)", () => {
+	// Recurrence: leaving the rows of 4 or more families advisory missed 4 of the
+	// last 200 PRs (#6021, #6017, #5940, #5737), each of which moved a model its
+	// row named. The live population is the 8 array rows below plus `index.ts`.
+	const rows = Object.entries(map.map ?? {}).filter(
+		([, value]) => value !== "unmodelled",
+	);
+	const wide = rows.filter(
 		([, value]) => Array.isArray(value) && value.length >= 4,
 	);
 
-	it.each(hubs.map(([glob]) => [glob]))(
-		"%s prints the hub note and never fails an empty body",
+	it("covers a live population of rows with 4 or more families", () => {
+		expect(wide.length).toBeGreaterThan(0);
+	});
+
+	it.each(rows.map(([glob]) => [glob]))(
+		"%s fails an empty body with no note",
 		(glob) => {
 			const result = evaluateTlaCoverage({
 				map,
 				changedFiles: [glob],
 				body: "",
 			});
-			expect(result.errors).toEqual([]);
-			expect(result.advisories).toEqual([
-				expect.stringContaining(`TLA+ note: ${glob} maps to`),
+			expect(result.errors).toEqual([
+				expect.stringContaining(`Changed file ${glob} is modelled by formal/`),
 			]);
+			expect(result.advisories).toEqual([]);
 		},
 	);
+
+	it("gates a 4+ family row through the lint on a diff with no model change", () => {
+		const [glob, families] = wide[0] as [string, string[]];
+		const diff = `diff --git a/${glob} b/${glob}\n@@ -1 +1 @@\n-// old\n+// new\n`;
+		const result = lintTlaCoverage("", { diff });
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(`formal/${families[0]}/`);
+		expect(result.advisories).toEqual([]);
+		const declared = lintTlaCoverage(
+			`TLA+ unaffected: ${families[0]} \u2014 a comment moved.`,
+			{ diff },
+		);
+		expect(declared).toEqual({ errors: [], advisories: [] });
+	});
+
+	// Fail closed: an unreadable row stays an error, never a quiet pass.
+	it("keeps an empty or non-list row malformed", () => {
+		for (const row of [[], 7]) {
+			const result = evaluateTlaCoverage({
+				map: { families: ["alpha"], map: { "clients/hub.ts": row } },
+				changedFiles: ["clients/hub.ts"],
+				body: "",
+			} as never);
+			expect(result.errors).toEqual([
+				'coverage map row clients/hub.ts is neither "unmodelled" nor a family list',
+			]);
+		}
+	});
 });
 
 describe("validateCoverageMap anchors (#3878 F11)", () => {

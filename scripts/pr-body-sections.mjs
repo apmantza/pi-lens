@@ -573,19 +573,20 @@ export function run(argv, io = {}) {
 		const tlaLines = [];
 		const tlaNotes = [];
 		for (const verdict of tlaRows) {
-			if (verdict.kind === "unmodelled" || verdict.kind === "hub-unmet") {
+			if (verdict.kind === "unmodelled") {
 				// The lint prints the same advisories as ::notice; relaying them
 				// keeps the gap visible without a round of lint fixes.
 				tlaNotes.push(...(verdict.advisories ?? []));
-			} else if (verdict.kind === "anchored-unfired") {
-				// The scaffold places no hunks, so it cannot say the change sits
-				// outside every handler; it yields a note, never an unaffected claim.
-				tlaNotes.push(
-					`${verdict.matched[0]} is an anchored coverage-map row: the lint gates it on the lifecycle hook the changed hunk lands in, and the scaffold places no hunks; run the lint, which names the family when the change owes a TLA+ unaffected: line.`,
-				);
 			} else if (verdict.kind === "gate-unmet") {
 				const line = renderTlaLine(verdict.families);
 				if (!tlaLines.includes(line)) tlaLines.push(line);
+				// The scaffold places no hunks, so an anchored row is written on
+				// its whole family list; the lint narrows it to the hooks a hunk
+				// lands in, and a family outside them no longer satisfies it.
+				if (verdict.anchors)
+					tlaNotes.push(
+						`${verdict.matched[0]} is an anchored coverage-map row: the lint narrows the families to the lifecycle hook the changed hunk lands in, and the scaffold places no hunks; if the lint names fewer families than the TLA+ line above, name one of those.`,
+					);
 			}
 		}
 		const added = addedLines(

@@ -93,8 +93,8 @@ registry; other doubles only as `AGENTS.md` admits them.
   as-built config constant encodes: flip that constant, its configs and its
   `formal/switch-pins.json` value instead, and keep its pin test red on the old
   behaviour (#4387, #4393). A row is any-of (one listed family's model move or declaration
-  satisfies it); a row of 4+ families only prints a note, except `index.ts`,
-  whose row gates on the lifecycle hook handler a hunk lands in (#3878). The
+  satisfies it), whatever its family count; `index.ts` narrows the families
+  that may satisfy it to the lifecycle hook handler a hunk lands in (#3878). The
   map owner is the lane that adds a `formal/<family>/`: it adds the family and
   its map row in the same PR, and `validateCoverageMap` reds the Unit tests lane
   otherwise.

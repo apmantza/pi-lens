@@ -10,11 +10,13 @@
 // A PR that changes a file the checked-in `formal/coverage-map.json` maps to
 // model families must also change a `.tla`/`.cfg` under ANY ONE of the row's
 // families' `formal/<family>/`, or carry a `TLA+ unaffected: <family> —
-// <reason>` line in the PR body for any one of them. A row listing
-// `HUB_FAMILY_THRESHOLD` or more families is too coarse for a file-level rule
-// to call, so it only prints a note, unless the row carries `anchors`: then a
-// hunk that lands inside a lifecycle hook handler gates on that hook's
-// families alone (#3878). `unmodelled` entries are advisory and never fail.
+// <reason>` line in the PR body for any one of them. Every mapped row gates,
+// whatever its family count: a replay of the last 200 PRs found the file-level
+// gate on every row misses no model change, where the carve that left a row of
+// 4 or more families advisory missed 4 (#3878). A row carrying `anchors`
+// (index.ts) narrows the families that may satisfy it to those of the
+// lifecycle hook handlers a hunk lands in; a change outside every handler
+// gates on the whole row. `unmodelled` entries are advisory and never fail.
 // #3802.
 import fs from "node:fs";
 import path from "node:path";
@@ -28,13 +30,6 @@ const UNMODELLED = "unmodelled";
 
 /** A coverage file whose change proves the family's model moved with the code. */
 const MODEL_FILE = /\.(?:tla|cfg)$/;
-
-/**
- * A row listing this many families or more is a hub file (`index.ts`, the LSP
- * client): file-level matching cannot tell which family a change moves, so an
- * unmet hub row is a note, not an error, until hunk-level matching exists.
- */
-const HUB_FAMILY_THRESHOLD = 4;
 
 function compareStrings(a, b) {
 	return a < b ? -1 : a > b ? 1 : 0;
@@ -566,13 +561,12 @@ export function withoutDeclaredFamilies(text = "", families = []) {
  *
  * A changed mapped file is satisfied when ANY family on its row moved (a
  * `.tla`/`.cfg` under `formal/<family>/`) or is declared unaffected in the
- * body; an unmet row with fewer than `HUB_FAMILY_THRESHOLD` families is a
- * `gate-unmet` verdict, an unmet hub row a `hub-unmet` note. An anchored row
- * (`{ families, anchors }`) is judged on the families of the hooks in
- * `changedAnchors` (`<file>#<hook>`); when none fired the verdict is
- * `anchored-unfired` and carries the row's anchor names, so a caller that
- * cannot place hunks can tell that state apart from a computed no-fire and
- * say so instead of borrowing the lint's advisory (#5861).
+ * body; an unmet row is a `gate-unmet` verdict whatever its family count
+ * (#3878). An anchored row (`{ families, anchors }`) is judged on the families
+ * of the hooks in `changedAnchors` (`<file>#<hook>`); when none fired it is
+ * judged on the whole row, and its verdict carries the row's anchor names, so
+ * a caller that cannot place hunks (the body scaffold) can say the lint may
+ * narrow the families instead of presenting its line as final (#5861).
  * `unmodelled` seams carry their advisory; a row the map cannot classify is
  * `malformed` or `unknown-family` and carries no line to write.
  */
@@ -607,7 +601,8 @@ export function classifyTlaCoverage({
 		const rowList = row ? row.families : value;
 		let list = Array.isArray(rowList) ? rowList : [];
 		// An anchored row is judged by the hooks a hunk landed in: the families
-		// of the fired hooks gate; a file change that fired none is a note.
+		// of the fired hooks gate; a file change that fired none gates on the
+		// whole row.
 		const anchors = row?.anchors ?? {};
 		const fired = Object.keys(anchors).filter((hook) =>
 			matched.some((file) => changedAnchors.includes(`${file}#${hook}`)),
@@ -640,37 +635,20 @@ export function classifyTlaCoverage({
 			verdicts.push({ glob, matched, kind: "satisfied", families: list });
 			continue;
 		}
-		if (row && !fired.length) {
-			verdicts.push({
-				glob,
-				matched,
-				kind: "anchored-unfired",
-				families: list,
-				anchors: Object.keys(anchors),
-			});
-			continue;
-		}
-		if (!row && list.length >= HUB_FAMILY_THRESHOLD) {
-			verdicts.push({
-				glob,
-				matched,
-				kind: "hub-unmet",
-				families: list,
-				advisories: [
-					`TLA+ note: ${matched[0]} maps to ${list.length} families (${list.join(", ")}) and file-level matching cannot tell which your change moves; if it changes lifecycle, timing or identity behaviour, change a .tla/.cfg under one of them or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (hunk-level matching is #3878).`,
-				],
-			});
-			continue;
-		}
-		verdicts.push({ glob, matched, kind: "gate-unmet", families: list });
+		verdicts.push({
+			glob,
+			matched,
+			kind: "gate-unmet",
+			families: list,
+			...(row && !fired.length ? { anchors: Object.keys(anchors) } : {}),
+		});
 	}
 	return verdicts;
 }
 
 /**
  * The lint's rendering of `classifyTlaCoverage`: one error per unmet gate row
- * and per unclassifiable row, one advisory per unmodelled file and per unmet
- * hub row. An anchored row that fired no hook prints the lint's note.
+ * and per unclassifiable row, one advisory per unmodelled file.
  */
 export function evaluateTlaCoverage({
 	map,
@@ -703,10 +681,6 @@ export function evaluateTlaCoverage({
 				errors.add(
 					`coverage map row ${verdict.glob} names unknown family ${family}`,
 				);
-		} else if (verdict.kind === "anchored-unfired") {
-			advisories.add(
-				`TLA+ note: ${verdict.matched[0]} changed outside its lifecycle hook handlers (${verdict.anchors.join(", ")}), so no hook gate applied; if the change moves lifecycle, timing or identity behaviour, change a .tla/.cfg under one of ${verdict.families.join(", ")} or add "TLA+ unaffected: <family> \u2014 <reason>" to the PR body (#3878).`,
-			);
 		}
 	}
 	return {

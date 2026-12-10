@@ -269,8 +269,8 @@ instead of rebuilding the probe.
 - **Model covers the change, not only TLC green (#3802).** When the diff
   touches a file mapped in `formal/coverage-map.json`, require a `.tla`/`.cfg`
   change under any one of the row's families or a `TLA+ unaffected: <family> —
-  <reason>` line for any one of them; rows of 4+ families only print a note,
-  except `index.ts`, which gates on the lifecycle hook handler a hunk lands in.
+  <reason>` line for any one of them, whatever the row's family count;
+  `index.ts` narrows the families to the lifecycle hook handler a hunk lands in.
   A green `TLA+ models` run over an unchanged model proves nothing about the
   new code.
   For a `TLA+ unaffected` line, read the family's as-built config constants:

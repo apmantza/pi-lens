@@ -200,6 +200,10 @@ function fillJudgement(body: string, closes: string) {
 			// The scaffold's TLA+ stub, filled the way a fixer fills it: whole-line
 			// replacement with the reason, never a copied marker fragment.
 			.replace(/^TLA\+ unaffected: <fill: file-locks[^\n]*$/m, TLA_LINE)
+			.replace(
+				/^TLA\+ unaffected: <fill: session-lifecycle[^\n]*$/m,
+				INDEX_TLA_LINE,
+			)
 	);
 }
 
@@ -262,6 +266,11 @@ const RED_5865 = vitestJson([
 const TLA_LINE =
 	"TLA+ unaffected: file-locks — the change sits in the pip strategy ladder, not the install-lock path the family models.";
 
+// The same for `index.ts` (#3878: an anchored row gates on the whole row when
+// no lifecycle hook fired), where the scaffold names session-lifecycle first.
+const INDEX_TLA_LINE =
+	"TLA+ unaffected: session-lifecycle — the change adds a bridge import outside every lifecycle handler.";
+
 describe("a scaffolded body for a real recent PR (#5865) passes the body lint", () => {
 	const reads = { "red.json": RED_5865 };
 	const flags = ["--tests", "red.json", "--fold-none"];
@@ -273,7 +282,7 @@ describe("a scaffolded body for a real recent PR (#5865) passes the body lint", 
 		const { code, body, errors } = scaffold(PR_5865, { flags, reads });
 		expect(code).toBe(0);
 		// index.ts is the anchored row: the scaffold places no hunks, so it
-		// yields this note instead of a line, and the lint does the placement.
+		// writes the whole-row stub and this note, and the lint does the placement.
 		expect(errors).toEqual([
 			expect.stringContaining("index.ts is an anchored coverage-map row"),
 		]);
@@ -1037,16 +1046,20 @@ describe("TLA+ unaffected line", () => {
 		);
 	});
 
-	// Fail closed: the anchored row's gate depends on the lifecycle hook the
-	// changed hunk lands in, which the scaffold cannot place. It never claims
-	// unaffected; it says what it yields and leaves the judgement to the lint.
-	it("notes the anchored row instead of claiming unaffected", () => {
+	// Recurrence (#3878): the anchored row used to yield only a note, so an
+	// index.ts change outside every handler passed with no line. It now owes one
+	// on the whole row; the lint may narrow the families to the hook a hunk lands
+	// in, which the scaffold cannot place, so it says so in a note.
+	it("writes the whole-row stub and a narrowing note for the anchored row", () => {
 		const files: Fixture[] = [
 			{ path: "index.ts", lines: ["export const x = 1;"] },
 		];
 		const { body, errors } = scaffold(files, { flags: ["--fold-none"] });
-		expect(body).not.toContain("TLA+ unaffected");
+		expect(body).toMatch(/^TLA\+ unaffected: <fill: session-lifecycle/m);
 		expect(errors.join("\n")).toContain("anchored coverage-map row");
+		expect(lint(body, files, "fix: x (#5861)").errors.join("\n")).toContain(
+			"index.ts is modelled by formal/session-lifecycle/",
+		);
 		// The lint does place hunks: with no hook fired, the filled body passes.
 		expect(
 			lint(fillJudgement(body, "Closes #5861"), files, "fix: x (#5861)").errors,
