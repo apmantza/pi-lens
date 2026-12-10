@@ -221,6 +221,7 @@ function askWarmAnalyze(
 
 describe.skipIf(process.platform === "win32")(
 	"resident indexer release through the MCP host (#5700)",
+	{ concurrent: true },
 	() => {
 		it("releases a resident server after the session idles, with no turn end ever sent", async () => {
 			const workspace = residentRustWorkspace("pi-lens-mcp-5700-idle-");
@@ -285,6 +286,39 @@ describe.skipIf(process.platform === "win32")(
 				env.cleanup();
 			}
 		}, 150_000);
+
+		it.skipIf(ambientSocketNameIsShared())(
+			"does not reset the service under a hook analyze that spans the idle window",
+			async () => {
+				const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-", [
+					"await new Promise((resolve) => setTimeout(resolve, 12000));",
+				]);
+				const { env, file, wire } = workspace;
+				const notes = path.join(env.tmpDir, "notes.txt");
+				fs.writeFileSync(notes, "no language server reads this\n");
+				const child = residentChild(workspace);
+				try {
+					await child.waitForStderr("warm side-channel listening at", 20_000);
+					await child.request(5721, "tools/call", diagnoseParams(notes, 3000));
+					await new Promise((resolve) =>
+						setTimeout(resolve, IDLE_WINDOW_MS - 11_000),
+					);
+					const reply = await askWarmAnalyze(
+						ipcPathForCwd(env.tmpDir),
+						file,
+						env.tmpDir,
+					);
+					// Pre-fix: the reset landed 11 s into the request, the server received
+					// `shutdown` and the request found no diagnostic.
+					expect(wire()).not.toContain("shutdown");
+					expect(reply).toContain('"hasBlockers":true');
+				} finally {
+					child.dispose();
+					env.cleanup();
+				}
+			},
+			150_000,
+		);
 	},
 );
 
@@ -294,36 +328,3 @@ describe.skipIf(process.platform === "win32")(
 // was shut down and respawned under an analyze in flight, 61 s after the last
 // tool call. The server starts 12 s late, so the request holds ~13 s and
 // straddles the end of the window.
-describe.skipIf(process.platform === "win32" || ambientSocketNameIsShared())(
-	"resident indexer through the warm analyze route (#5700)",
-	() => {
-		it("does not reset the service under a hook analyze that spans the idle window", async () => {
-			const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-", [
-				"await new Promise((resolve) => setTimeout(resolve, 12000));",
-			]);
-			const { env, file, wire } = workspace;
-			const notes = path.join(env.tmpDir, "notes.txt");
-			fs.writeFileSync(notes, "no language server reads this\n");
-			const child = residentChild(workspace);
-			try {
-				await child.waitForStderr("warm side-channel listening at", 20_000);
-				await child.request(5721, "tools/call", diagnoseParams(notes, 3000));
-				await new Promise((resolve) =>
-					setTimeout(resolve, IDLE_WINDOW_MS - 11_000),
-				);
-				const reply = await askWarmAnalyze(
-					ipcPathForCwd(env.tmpDir),
-					file,
-					env.tmpDir,
-				);
-				// Pre-fix: the reset landed 11 s into the request, the server received
-				// `shutdown` and the request found no diagnostic.
-				expect(wire()).not.toContain("shutdown");
-				expect(reply).toContain('"hasBlockers":true');
-			} finally {
-				child.dispose();
-				env.cleanup();
-			}
-		}, 150_000);
-	},
-);
