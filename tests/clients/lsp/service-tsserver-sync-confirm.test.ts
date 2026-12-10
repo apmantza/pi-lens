@@ -4809,6 +4809,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		message: "eval is dangerous",
 		range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } },
 	};
+	const auxOutcomes = (
+		rows: { serverId: string; outcome: string }[][],
+	): (string | undefined)[] =>
+		rows.map((row) => row.find((r) => r.serverId === "opengrep-aux")?.outcome);
+
 	// The report real opengrep 1.30.0 sent for a scan whose file was rewritten
 	// while it ran (raw LSP probe, 2026-12-10); that scan never publishes.
 	const SCAN_FAILED = {
@@ -5120,6 +5125,68 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(third.last?.confirmation).toBe("confirmed");
 	});
 
+	// #6060 review F7: the presumption adds to what an earlier gap presumed.
+	// Two lost sends, each followed by a gap: one presumed each, and the third
+	// touch owes nothing. Overwriting the count leaves one owed, and touch 4
+	// reads its own answer as unattributable.
+	it("each quiet gap presumes its own lost sends", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const { auxRows, last } = await touches(
+			"with-auxiliary",
+			[DIRTY, "eval(y);\n", "eval(z);\n", CLEAN],
+			(touch, publish) => {
+				if (touch >= 3) publish([]);
+			},
+			() => false,
+			{
+				beforeTouch: (touch) => {
+					if (touch === 2 || touch === 3)
+						vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+				},
+			},
+		);
+		expect(auxOutcomes(auxRows).slice(2)).toEqual(["answered", "answered"]);
+		expect(
+			auxRows.at(-1)?.find((r) => r.serverId === "opengrep-aux"),
+		).toMatchObject({
+			owedSends: 0,
+		});
+		expect(last?.confirmation).toBe("confirmed");
+	});
+
+	// A send the fallback presumed lost answers after all (row T+): it leaves
+	// no credit behind. Touch 3 is then cut, and its late clean answer lands in
+	// touch 4, whose bytes are dirty: still owed, so not touch 4's answer.
+	it("a presumed-lost send that answers late leaves no credit", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const { auxRows, last } = await touches(
+			"with-auxiliary",
+			[DIRTY, "const y = 1;\n", CLEAN, "eval(w);\n"],
+			(touch, publish) => {
+				// Touch 2's own answer, then touch 1's late one.
+				if (touch === 2) {
+					publish([]);
+					publish([]);
+				}
+				if (touch === 4) publish([]);
+			},
+			() => false,
+			{
+				beforeTouch: (touch) => {
+					if (touch === 2) vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+				},
+			},
+		);
+		expect(auxOutcomes(auxRows).at(-1)).toBe("unbound");
+		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+	});
+
 	it("a send owed for less than the re-arm TTL still binds", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		onTestFinished(() => {
@@ -5157,11 +5224,6 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		);
 		expect(primaryMessages).toEqual(["primary"]);
 	});
-
-	const auxOutcomes = (
-		rows: { serverId: string; outcome: string }[][],
-	): (string | undefined)[] =>
-		rows.map((row) => row.find((r) => r.serverId === "opengrep-aux")?.outcome);
 
 	// #6060 review F1: real opengrep loses a scan whose file is rewritten while
 	// it runs, and reports it (`telemetry/event` from `Scan_helpers.scan_file`;

@@ -2482,9 +2482,10 @@ export interface AnswerableSends {
 	/** Owed answers presumed never to come: they were owed when a send
 	 *  followed a quiet gap longer than the late-auxiliary re-arm TTL. */
 	presumedLost: number;
-	/** The path's stamp (`diagnosticsVersionsByPath`) of the last
-	 *  version-less publication stored while `hashes` held more than one hash. */
-	unattributedStamp?: number;
+	/** The last publication stored was version-less while `hashes` held more
+	 *  than one hash. Kept across a cache clear: it then guards nothing a push
+	 *  store does not reset first. */
+	unattributed: boolean;
 }
 
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
@@ -2526,7 +2527,12 @@ function noteAnswerableSend(
 	const now = Date.now();
 	let answerable = byPath.get(normalizedPath);
 	if (!answerable) {
-		answerable = { hashes: new Set(), lastSentAt: now, presumedLost: 0 };
+		answerable = {
+			hashes: new Set(),
+			lastSentAt: now,
+			presumedLost: 0,
+			unattributed: false,
+		};
 		byPath.set(normalizedPath, answerable);
 	}
 	// A presumed-lost send that answered after all leaves no credit behind.
@@ -2547,8 +2553,8 @@ function noteAnswerableSend(
  * #6041: a version-less publication names no send, and opengrep answers
  * concurrent scans out of order, so a stored one is the answer for the last
  * bytes sent only when every send it may answer carried those bytes. Decided
- * when it is stored, against the sends recorded then; the stamp ties the
- * verdict to that stored publication until the next store or clear.
+ * when it is stored, against the sends recorded then, and held until the next
+ * push store.
  */
 function noteStoredPublication(
 	state: LSPClientState,
@@ -2557,22 +2563,17 @@ function noteStoredPublication(
 ): void {
 	const answerable = state.answerableSends?.get(normalizedPath);
 	if (!answerable) return;
-	answerable.unattributedStamp =
-		versionless && answerable.hashes.size > 1
-			? state.diagnosticsVersionsByPath?.get(normalizedPath)
-			: undefined;
+	answerable.unattributed = versionless && answerable.hashes.size > 1;
 }
 
 function answerBacklogForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): AnswerBacklog {
-	const stamp = state.answerableSends?.get(normalizedPath)?.unattributedStamp;
 	return {
 		owedSends: owedSendsForPath(state, normalizedPath),
 		unattributed:
-			stamp !== undefined &&
-			stamp === state.diagnosticsVersionsByPath?.get(normalizedPath),
+			state.answerableSends?.get(normalizedPath)?.unattributed === true,
 	};
 }
 
