@@ -31,7 +31,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { pidFileIsStale } from "../../clients/generation-lock.js";
-import { realIsPidAlive } from "../../clients/pid-liveness.js";
+import {
+	realIsPidAlive,
+	realIsProcessGroupGone,
+} from "../../clients/pid-liveness.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
 /** Below Linux's pid_max, so it is a valid pid Node would hand to the kernel. */
@@ -67,6 +70,23 @@ describe("realIsPidAlive", () => {
 	] as const)("reads %s as alive=%s", (code, alive) => {
 		sentinelAnswers(code);
 		expect(realIsPidAlive(SENTINEL_PID)).toBe(alive);
+	});
+});
+
+// Recurrence (#5985 F9/M15): runner teardown kept a copy of the group probe
+// that read any error as "gone", so a group with a member this process may
+// not signal (EPERM) read as ended and its owner record could go with it.
+describe("realIsProcessGroupGone", () => {
+	it.each([
+		["EPERM", false],
+		["ESRCH", true],
+	] as const)("reads %s as gone=%s", (code, gone) => {
+		vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+			if (pid === -SENTINEL_PID && signal === 0)
+				throw Object.assign(new Error(`kill ${code}`), { code });
+			return realKill(pid, signal as NodeJS.Signals | number);
+		});
+		expect(realIsProcessGroupGone(SENTINEL_PID)).toBe(gone);
 	});
 });
 

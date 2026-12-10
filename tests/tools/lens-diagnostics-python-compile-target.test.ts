@@ -17,6 +17,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	clearWidgetState,
 	getFileDiagnostics,
@@ -72,7 +73,12 @@ function pyrightFinding() {
  */
 function makeService(diags: Array<Record<string, unknown>>) {
 	return makeLspServiceDouble(
-		{ touchFile: vi.fn(async () => ({ diags })) },
+		{
+			touchFile: vi.fn(async () => ({
+				diags,
+				confirmation: "confirmed" as const,
+			})),
+		},
 		{ omit: ["supportsLSP", "hasLSP"] },
 	);
 }
@@ -167,7 +173,11 @@ describe("source=lsp drops jedi's compile verdict under a declared 3.14 (#4638)"
 		expect(drops[0]?.count).toBe(1);
 		const reason = drops[0]?.latestReasons[0]?.reason ?? "";
 		expect(reason).toContain("declared Python 3.14 (requires-python)");
-		expect(reason).toContain(declarationFile);
+		// The ledger caps every stored reason at LEDGER_FIELD_MAX (200 characters),
+		// so a long TMPDIR cuts the declaration path. Assert the stored form, not
+		// the full path: red on master under a long TMPDIR (#6040).
+		const expectedReason = `1 jedi compile finding dropped: declared Python 3.14 (requires-python) in ${declarationFile}`;
+		expect(reason).toBe(truncateForLedger(expectedReason));
 		expect(reason).toContain("1 jedi compile finding dropped");
 	});
 

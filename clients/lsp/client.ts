@@ -49,6 +49,7 @@ import {
 	type LspMutationContext,
 	newLspMutationCorrelationId,
 } from "../lsp-mutation.js";
+import { releaseWhenGroupGone } from "../held-children.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import { windowsExe } from "../process-snapshot.js";
 import {
@@ -479,6 +480,15 @@ export interface LSPClientInfo {
 	 */
 	getConfigLoadFailure?(): string | undefined;
 	/**
+	 * #6015 r3: the settings tree this client sent in
+	 * `workspace/didChangeConfiguration`, or `undefined` when it sent none. A
+	 * filter a server applies to its publications from these settings (the
+	 * typescript-language-server's `diagnostics.ignoredCodes`) does not reach
+	 * the replies to its commands, so a caller that reads a command reply as
+	 * diagnostics applies it itself.
+	 */
+	getSentSettings?(): Readonly<Record<string, unknown>> | undefined;
+	/**
 	 * #1095: the stored content binding for the diagnostics currently tracked
 	 * for `filePath` — {version?, contentHash?} of the document version those
 	 * diagnostics were computed against. `undefined` when nothing is tracked or
@@ -644,10 +654,19 @@ export interface LSPClientInfo {
 	 * mid-flight cannot wipe a concurrent real command's mutation context, and
 	 * cannot itself open the `workspace/applyEdit` acceptance window. Carries the
 	 * short probe timeout, not the generous mutation backstop.
+	 *
+	 * #6015: `bound.timeoutMs`, when given, replaces that timeout, and
+	 * `bound.abortSignal` names the caller's own abort, undefined included, so
+	 * a touch that captured its Escape at entry is not left on the ambient slot
+	 * a hook may have cleared since.
 	 */
 	executeReadOnlyCommand(
 		command: string,
 		args?: unknown[],
+		bound?: {
+			timeoutMs?: number | undefined;
+			abortSignal: AbortSignal | undefined;
+		},
 	): Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 	/** Go to definition — returns Location[] */
 	definition(
@@ -1916,12 +1935,11 @@ export async function killProcessTree(
 				stdio: "ignore",
 				detached: !!options.fast,
 			});
-			if (options.fast) {
-				killer.unref();
-				proc.unref?.();
-				return;
-			}
-			await new Promise<void>((resolve) => {
+			// One 'error' listener serves both branches. An unlistened 'error' is
+			// thrown into the host (shape 53). The fast branch returns before any
+			// await, so the listener must attach first. The promise never rejects;
+			// the fast path does not await it.
+			const killerDone = new Promise<void>((resolve) => {
 				killer.once("close", () => resolve());
 				killer.once("error", (err) => {
 					logLatency({
@@ -1934,6 +1952,12 @@ export async function killProcessTree(
 					resolve();
 				});
 			});
+			if (options.fast) {
+				killer.unref();
+				proc.unref?.();
+				return;
+			}
+			await killerDone;
 		} catch (err) {
 			logLatency({
 				type: "phase",
@@ -5833,6 +5857,18 @@ function enqueueWatchedChange(
 		state.unrefreshedCreations?.delete(normalizedPath);
 		state.reportedMissingModules?.delete(normalizedPath);
 	}
+	if (
+		type === FILE_CREATED &&
+		!state.openDocuments.has(normalizedPath) &&
+		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
+	) {
+		// #6046 CR1: preserve watchQueue's onCreated bookkeeping when the wire
+		// notification is omitted so stale workspace-diagnostics-cache entries
+		// still invalidate and pending project refreshes still fire.
+		noteWorkspaceFileCreated(state.serverId, state.root, [uriToPath(uri)]);
+		refreshProjectForCreations(state);
+		return;
+	}
 	state.watchQueue.enqueue(uri, type);
 }
 
@@ -7850,6 +7886,7 @@ export async function runReadOnlyServerCommand(
 	command: string,
 	args: unknown[] | undefined,
 	timeoutMs: number = PROBE_COMMAND_TIMEOUT_MS,
+	caller?: { abortSignal: AbortSignal | undefined },
 ): Promise<{ executed: boolean; result?: unknown; reason?: string }> {
 	if (!isClientAlive(state)) {
 		return { executed: false, reason: "lsp client not alive" };
@@ -7867,7 +7904,8 @@ export async function runReadOnlyServerCommand(
 	// `ClientRegistry` from ever evicting the client.
 	// #5097: the call's abort (Esc, a firing bound) releases the probe the way
 	// its timeout does, minus the timeout's record: an abort is no degradation.
-	const abortSignal = getAmbientAbortSignal();
+	// #6015: a caller that names its abort owns it, undefined included.
+	const abortSignal = caller ? caller.abortSignal : getAmbientAbortSignal();
 	try {
 		const result = await safeSendRequest<unknown>(
 			state.connection,
@@ -8168,9 +8206,12 @@ export async function createLSPClient(options: {
 	});
 	// #5699: the entry leaves when the leader is observed dead, never when a
 	// teardown starts. A host killed between the two then keeps the record the
-	// next session's reaper reads. #1724: the spawn's marker guards the
-	// pid-recycling window, so a NEW child that claimed this pid stays listed.
-	const forgetChild = (): void => {
+	// next session's reaper reads. #5985: and only once the leader's process
+	// group is gone too: a member that outlived the leader keeps the row, so a
+	// host killed before the group ends leaves its reaper a record. #1724: the
+	// spawn's marker guards the pid-recycling window, so a NEW child that
+	// claimed this pid stays listed.
+	const removeRow = (): void => {
 		void removeLspChild(
 			lspProcess.pid,
 			extractSpawnMarker(lspProcess.args),
@@ -8183,6 +8224,9 @@ export async function createLSPClient(options: {
 				metadata: { op: "remove", pid: lspProcess.pid, error: String(err) },
 			});
 		});
+	};
+	const forgetChild = (): void => {
+		releaseWhenGroupGone(lspProcess.pid, removeRow);
 	};
 	if (
 		lspProcess.process.exitCode != null ||
@@ -8662,6 +8706,10 @@ export async function createLSPClient(options: {
 			return state.configLoadFailure?.message;
 		},
 
+		getSentSettings() {
+			return settings;
+		},
+
 		getDiagnosticBinding(filePath) {
 			return state.diagnosticBindings.get(normalizeMapKey(filePath));
 		},
@@ -8780,8 +8828,12 @@ export async function createLSPClient(options: {
 			);
 		},
 
-		async executeReadOnlyCommand(command, args) {
-			return runReadOnlyServerCommand(state, command, args);
+		async executeReadOnlyCommand(command, args, bound) {
+			return bound === undefined
+				? runReadOnlyServerCommand(state, command, args)
+				: runReadOnlyServerCommand(state, command, args, bound.timeoutMs, {
+						abortSignal: bound.abortSignal,
+					});
 		},
 
 		get diagnosticsVersion() {

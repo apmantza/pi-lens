@@ -1,4 +1,5 @@
 // flake-shape: in-process-mock — #1712/#4485: the installer is the external tool boundary; it hands the real typescript-language-server 5.3.0 wrapper and a classic compiler to the real launcher, service, client and cascade.
+// flake-shape: real-process-spawn — #1712/#4485: whether classic typescript-language-server answers typescript.tsserverRequest in-lane across repeated cascades exists only in a real wrapper over a real classic tsserver.
 /**
  * #1712 / #4485 live twin: the cascade over a real classic TypeScript server.
  *

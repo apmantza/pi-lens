@@ -7,6 +7,7 @@
  * (the real change-log sink) and read the real `latency.log` and degradation
  * ledger back; nothing here mocks a seam that decides state.
  */
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -198,7 +199,9 @@ describe("publishDiskChange — the existing sequence, allocated before fan-out"
 			(group) => group.kind === "disk-change-paths-truncated",
 		);
 		expect(records).toHaveLength(1);
-		expect(records[0].latestReasons[0].subject).toBe(normalizeMapKey(tmp));
+		expect(records[0].latestReasons[0].subject).toBe(
+			truncateForLedger(normalizeMapKey(tmp)),
+		);
 	});
 
 	it("caps the population in the detector's spelling, before normalizing it", async () => {
@@ -266,7 +269,9 @@ describe("publishDiskChange — the existing sequence, allocated before fan-out"
 		expect(callerCallbacks).toBe(1);
 		expect(recorded()).toHaveLength(1);
 		expect(recorded()[0].count).toBe(1);
-		expect(recorded()[0].latestReasons[0].subject).toBe(normalizeMapKey(root));
+		expect(recorded()[0].latestReasons[0].subject).toBe(
+			truncateForLedger(normalizeMapKey(root)),
+		);
 		await publishDiskChange(
 			{
 				root,
@@ -318,8 +323,8 @@ describe("publishDiskChange — bounded, isolated observability", () => {
 				.map((entry) => entry.subject)
 				.sort((a, b) => a.localeCompare(b)),
 		).toEqual([
-			`rejects-async:${normalizeMapKey(tmp)}`,
-			`throws-sync:${normalizeMapKey(tmp)}`,
+			truncateForLedger(`rejects-async:${normalizeMapKey(tmp)}`),
+			truncateForLedger(`throws-sync:${normalizeMapKey(tmp)}`),
 		]);
 	});
 

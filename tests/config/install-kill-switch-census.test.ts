@@ -372,16 +372,10 @@ function scanFile(
 	names: ReadonlyMap<string, number>,
 ): FileScan {
 	const nodes = parseNodes(source.replace(/\r\n/g, "\n"));
-	const kidsOf = new Map<string, SgNode[]>();
-	for (const node of nodes) {
-		const parent = node.parent();
-		if (!parent) continue;
-		const id = nodeId(parent);
-		const siblings = kidsOf.get(id) ?? [];
-		siblings.push(node);
-		kidsOf.set(id, siblings);
-	}
-	const kids: Kids = (node) => kidsOf.get(nodeId(node)) ?? [];
+	// A node's children come from the node: the old parent-keyed index cost a
+	// parent(), a range() and a kind() native call for every node of a file's
+	// tree, a third of the sweep (#5981).
+	const kids: Kids = (node) => node.children();
 	const named = (node: SgNode): SgNode[] => nonComment(kids(node));
 	const lineOf = (node: SgNode): number => node.range().start.line + 1;
 	const cooked = (node: SgNode): string => cookedIdentifier(node.text());

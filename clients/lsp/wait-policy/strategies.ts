@@ -269,6 +269,17 @@ export interface DiagnosticStrategy {
 	 * wait, it never changes the confirmed/unconfirmed contract.
 	 */
 	workspaceIndexingWarmWaitMs?: number;
+	/**
+	 * #6039: `workspace/didChangeWatchedFiles` with `FileChangeType.Created` (1)
+	 * for an unopened post-start file causes kotlin-language-server 1.3.13 to
+	 * add it as a temporary source file (`Adding temporary source file ... to
+	 * source path`), after which `textDocument/didOpen` (and later `didChange`)
+	 * never emits `textDocument/publishDiagnostics`. Omitting `FILE_CREATED` on
+	 * the watch wire while the document is unopened lets `didOpen` publish
+	 * normally (~15 ms for both clean and dirty files) and still index symbols
+	 * for sibling files.
+	 */
+	skipUnopenedCreatedWatch?: boolean;
 }
 
 /** @public — loaded by scripts/probe-clean-signal.mjs through a dynamic import wrapper knip cannot see. */
@@ -653,6 +664,17 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			aggregateWaitMs: 7000,
 			expectSemanticSecondPush: false,
 		},
+		// #6039: every timing field stays at DEFAULT_STRATEGY's value; only
+		// `skipUnopenedCreatedWatch` moves, measured against kotlin-language-server
+		// 1.3.13 on Temurin 21.
+		kotlin: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			skipUnopenedCreatedWatch: true,
+		},
 		cue: {
 			seedFirstPush: true,
 			pullRetryBudgetMs: 0,
@@ -786,6 +808,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	workspaceIndexingWarmWaitMs: {
 		keep: "reset",
 		why: "Read only with workspaceIndexing, so it resets with it.",
+	},
+	skipUnopenedCreatedWatch: {
+		keep: "inherit",
+		why: "Omits workspace/didChangeWatchedFiles Created before didOpen for servers where that notice poisons subsequent publishes; dropping it hangs post-start files until timeout.",
 	},
 };
 

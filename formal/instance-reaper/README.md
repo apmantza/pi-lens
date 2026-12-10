@@ -66,9 +66,37 @@ group lives on with no identity a record or the backstop can match, and the
 reaper, which signals only a live leader pid, cannot reach it. With
 `confirm` the ladder's end SIGKILLs it (`GroupEnd`) and the exit kill
 reaches it until then. A host SIGKILLed between the leader's exit and that
-end still leaks it (`PosixDescendantCrash`, the accepted residual). With
-`Descendant = FALSE` neither action is enabled, so the older configs keep
-their states.
+end leaks it without `group` (`PosixDescendantCrash`).
+
+`group` is the #5985 fix to that residual. The owner record of a group
+outlives its leader: a live owner keeps the child's record until the group
+is gone, so `LeaderExit` no longer drops it and `GroupEnd` does. The sweep
+judges a dead entry's leaderless group whole: it lists the group's members,
+reads their owner tag, and SIGKILLs the group when the tag names the dead
+entry's host (`GroupOf`, `killOwnedGroup` in the code), re-reading the tag
+just before the kill. A failed scan keeps the dead entry for the next sweep.
+With `Descendant = FALSE` none of these actions is enabled, so the older
+configs keep their states.
+
+`exitproof` is the #5985 r2 fix to the exit kill. With `group`, the last
+member of a leaderless group can end unseen by its host (`GroupVanish`),
+whose hold still names the number, and the allocator may hand that number
+to another process. Without `exitproof` the exit kill (`QuitEnd`) trusts
+the held number, and a live process there that is not this host's child is
+a wrong kill. With it the group is signalled only while a running member
+carries this host's owner tag (`judgeLinuxGroup` in `isOwnLiveChild`).
+
+`walkclosed` is the #5985 r3 fix to a failed walk. With `group` and
+`ScanFail` the host's /proc walk of a leaderless group may fail
+(`WalkFail`: a listing that throws EMFILE, or an entry it cannot read).
+With `walkclosed` that reads as unconfirmed: `LeaderExit` keeps the record,
+and the exit may be `QuitEndUnconfirmed`, which kills only live leaders and
+keeps the entry for the next start's reaper. Without it the failure reads as
+no running member: `LeaderExit` may drop the record of a group that still
+runs, and `QuitEnd` trusts the held number as it did without `exitproof`.
+The code before r3 threw instead, out of the exit listener and handlers; a
+throw is not a state of the model, so the mutant is the fail-open catch a
+naive fix would add.
 
 ## Invariants
 
@@ -151,7 +179,18 @@ the exit ledger; `PosixQuitStubborn` is the same scenario without `ledger`,
 the code before #5699, and its trace is the audit's probe: a quit removes
 the entry, then the host is killed before its children are. `PosixDescendantHeld` is
 the ledger before #5733 (`FixParts` without `confirm`); `PosixDescendantConfirm`
-is the same scenario with it.
+is the same scenario with it. `PosixDescendantGroupReap` is
+`PosixDescendantCrash` with `group`; `PosixDescendantGroupScanFail` adds a
+failing scan and `PosixDescendantGroupReuse` pid reuse and unrelated
+processes. The three carry `exitproof` (#5985 F1): a held group can go empty
+unseen (`GroupVanish`), and the exit kill signals a held number only while a
+running member carries this host's owner tag. `PosixHeldGroupReuseNoProof`
+is `PosixDescendantGroupReuse` without it, the r1 code: an unrelated process
+takes the emptied group's number and the exit kill reaches it.
+`PosixDescendantGroupScanFail` also carries `walkclosed` (#5985 r3), and
+`PosixGroupWalkFailOpen` is the same config without it: a failed walk drops
+the record of a running group at its leader's exit, and a crash leaves it
+unreachable.
 
 `node scripts/check-tla-models.mjs`, TLC 1.7.4, on a shared 4-core box at
 load 20-26. The 27 configs took 479 s of wall time there; the whole
@@ -180,6 +219,11 @@ load 20-26. The 27 configs took 479 s of wall time there; the whole
 | `PosixLateRecord` | pass | pass | 4.1 s |
 | `PosixDescendantConfirm` | pass | pass | 1 s (#5733, local) |
 | `PosixDescendantCrash` | violated OrphanReachable | violated OrphanReachable | 1 s (#5733, local) |
+| `PosixDescendantGroupReap` | pass | pass | 1 s (#5985, local) |
+| `PosixDescendantGroupReuse` | pass | pass | 92.8 s (#5985 r2, CI shard 3/4) |
+| `PosixDescendantGroupScanFail` | pass | pass | 1 s (#5985 r3, local) |
+| `PosixHeldGroupReuseNoProof` | violated NoWrongKill | violated NoWrongKill | 1 s (#5985 r2, local) |
+| `PosixGroupWalkFailOpen` | violated OrphanReachable | violated OrphanReachable | 1 s (#5985 r3, local) |
 | `PosixDescendantHeld` | violated OrphanReachable | violated OrphanReachable | 1 s (#5733, local) |
 | `PosixQuitLedger` | pass | pass | 1 s (#5699, local) |
 | `PosixQuitStubborn` | violated OrphanReachable | violated OrphanReachable | 1 s (#5699, local) |

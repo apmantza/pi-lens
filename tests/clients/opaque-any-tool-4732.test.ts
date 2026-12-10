@@ -63,6 +63,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 });
 
 import { CacheManager } from "../../clients/cache-manager.js";
+import { getPiLensGlobalConfigPath } from "../../clients/config-locations.js";
 import { resetIgnoredConfigWarnCache } from "../../clients/config-warn.js";
 import {
 	getDegradationSummary,
@@ -73,6 +74,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	MUTATION_BRIDGE_KEY,
 	registerMutationBridge,
@@ -248,7 +250,12 @@ describe("which calls pay for git status (#4732)", () => {
 		).length;
 	}
 
-	/** The latency rows of one phase this case added. */
+	/**
+	 * The latency rows of one phase this case added. `offset` is a byte size
+	 * (`latencyOffset`), and a capped ledger subject in this log carries a
+	 * 3-byte ellipsis, so the tail is sliced as bytes before it is decoded: a
+	 * character slice cuts the first row mid-character (#6040).
+	 */
 	async function phaseRowsSince(
 		offset: number,
 		phase: string,
@@ -256,7 +263,7 @@ describe("which calls pay for git status (#4732)", () => {
 		await flushLatencyLog();
 		const logPath = getLatencyLogPath();
 		const text = fs.existsSync(logPath)
-			? fs.readFileSync(logPath, "utf8").slice(offset)
+			? fs.readFileSync(logPath).subarray(offset).toString("utf8")
 			: "";
 		const scratch = path.join(tmpRoot, "latency-tail.ndjson");
 		fs.writeFileSync(scratch, text);
@@ -855,12 +862,20 @@ describe("which calls pay for git status (#4732)", () => {
 			};
 		}
 
-		/** The ledger rows the list's own notices left, as subject and reason. */
-		function listNotices(): Array<{ subject: string; reason: string }> {
+		/**
+		 * The ledger rows the list's notice for `file` left, as subject and reason.
+		 * The stored subject is `<file>\0<key>` capped to the ledger's field bound,
+		 * so a long TMPDIR cuts the key off its end and a suffix match finds
+		 * nothing: compare the capped stored form (#6040).
+		 */
+		function listNotices(
+			file: string,
+		): Array<{ subject: string; reason: string }> {
+			const subject = truncateForLedger(`${file}\0${NOTICE_KEY}`);
 			return getDegradationSummary()
 				.filter((group) => group.kind === "config-ignored")
 				.flatMap((group) => group.latestReasons)
-				.filter((entry) => entry.subject.endsWith(`\0${NOTICE_KEY}`));
+				.filter((entry) => entry.subject === subject);
 		}
 
 		/** Every ignored-config row of the session, whatever key it names. */
@@ -933,6 +948,7 @@ describe("which calls pay for git status (#4732)", () => {
 
 		it("project list: trust gates it, one notice per session", async () => {
 			const runtime = runtimeFor("5793-project");
+			const projectFile = path.join(repoDir, ".pi-lens.json");
 			writeProjectConfig({ opaqueScan: { nonWriterTools: ["todo"] } });
 			setProjectTrustState("trusted");
 			expect(await callThrough(runtime, "todo", "5793-p-trusted")).toEqual({
@@ -952,7 +968,7 @@ describe("which calls pay for git status (#4732)", () => {
 						await callThrough(runtime, "todo", `5793-p-${state}-${call}`),
 						state,
 					).toEqual({ spawns: 2, prescan: ["todo"] });
-				const notices = listNotices();
+				const notices = listNotices(projectFile);
 				expect(notices.map((entry) => entry.reason)).toEqual([
 					expect.stringContaining(
 						`only when pi trusts the project (trust is ${state})`,
@@ -962,7 +978,7 @@ describe("which calls pay for git status (#4732)", () => {
 				resetOpaqueMutationState();
 				resetDegradationLedger();
 				await callThrough(runtime, "todo", `5793-p-${state}-next`);
-				expect(listNotices()).toHaveLength(1);
+				expect(listNotices(projectFile)).toHaveLength(1);
 			}
 		});
 
@@ -991,7 +1007,7 @@ describe("which calls pay for git status (#4732)", () => {
 					command: "node -e ''",
 				}),
 			).toEqual({ spawns: 2, prescan: ["node -e ''"] });
-			const notices = listNotices();
+			const notices = listNotices(getPiLensGlobalConfigPath());
 			expect(notices).toHaveLength(1);
 			expect(notices[0]?.reason).toContain(
 				'"bash" (pi or pi-lens already decides it), "powershell" (pi or pi-lens already decides it)',
@@ -1012,7 +1028,7 @@ describe("which calls pay for git status (#4732)", () => {
 				spawns: 0,
 				prescan: [],
 			});
-			const notices = listNotices();
+			const notices = listNotices(getPiLensGlobalConfigPath());
 			expect(notices).toHaveLength(1);
 			expect(notices[0]?.reason).toContain(
 				'"" (not a tool name), " todo " (not a tool name), "a b" (not a tool name) and 1 more',
@@ -1046,20 +1062,27 @@ describe("which calls pay for git status (#4732)", () => {
 				spawns: 0,
 				prescan: [],
 			});
+			const file = getPiLensGlobalConfigPath();
 			const rejected = getDegradationSummary()
 				.filter((group) => group.kind === "config-ignored")
 				.flatMap((group) => group.latestReasons)
-				.map((entry) => entry.subject);
-			expect(
-				rejected.some((subject) =>
-					subject.includes("/opaqueScan/nonWriterTools/0"),
-				),
-			).toBe(true);
-			expect(
-				rejected.some((subject) =>
-					/\/opaqueScan\/nonWriterTool(?!s)/.test(subject),
-				),
-			).toBe(true);
+				.map(({ subject, reason }) => ({ subject, reason }));
+			// Each dropped member is pinned by its own reason, so one dropped warning
+			// fails at every TMPDIR length. Its stored subject is `<file>\0<pointer>`,
+			// capped to the ledger's field bound. Past about 130 bytes the cap cuts
+			// off the pointer index (`/0` or `/1`); that residual is in the PR body.
+			expect(rejected).toEqual(
+				expect.arrayContaining([
+					{
+						subject: truncateForLedger(`${file}\0/opaqueScan/nonWriterTools/0`),
+						reason: "expected string, got number; ignored",
+					},
+					{
+						subject: truncateForLedger(`${file}\0/opaqueScan/nonWriterTool`),
+						reason: "unknown config field; ignored",
+					},
+				]),
+			);
 		});
 	});
 });

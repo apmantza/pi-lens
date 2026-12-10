@@ -35,7 +35,6 @@ const SONAR_JOB = "sonar-master-gate";
 const NOTIFY_STEP_NAME = "Notify on tool-smoke red";
 const CLEAN_SIGNAL_NOTIFY_STEP_NAME = "Notify on silentOnClean drift";
 const DOCS_REFRESH_STEP_NAME = "Open/update LSP-docs refresh PR";
-const LIVE_SUITES_NOTIFY_STEP_NAME = "Notify on live LSP suites red";
 const NOTIFY_IF =
 	"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')";
 const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')`;
@@ -159,7 +158,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 	});
 
-	it("reads all nine gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
+	it("reads all ten gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
 		const env = notifyStep.env ?? {};
 		expect(env.TOOL_LAYER_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.tool_layer }}",
@@ -177,6 +176,13 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 		expect(env.LSP_CASCADE_LOG).toBe(
 			"${{ runner.temp }}/tool-smoke-lsp-cascade.log",
+		);
+		// #5949/#5965: the live LSP suites gating layer.
+		expect(env.LIVE_SUITES_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.live_suites }}",
+		);
+		expect(env.LIVE_SUITES_LOG).toBe(
+			"${{ runner.temp }}/tool-smoke-live-suites.log",
 		);
 		expect(env.LENS_FULL_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.lens_full }}",
@@ -452,6 +458,7 @@ describe("each gating layer step's pipe keeps set -o pipefail (#2723 review F4)"
 		"LSP handshake layer",
 		"LSP diagnostics clean-gate",
 		"LSP cascade layer",
+		"Live LSP suites",
 		"lens_diagnostics mode=full row",
 		"Format layer",
 		"Resolution layer",
@@ -553,20 +560,14 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		["Resolution layer", "RESOLUTION_LAYER_LOG"],
 		// #3405/#4999: the eighth tracked layer, same hand-maintained pair.
 		["LSP save verdict", "SAVE_VERDICT_LOG"],
-		// #5949: advisory until #5965, so its log feeds its own notifier.
-		["Live LSP suites", "LIVE_SUITES_LOG", LIVE_SUITES_NOTIFY_STEP_NAME],
-	])(
-		"%s's tee target matches env.%s",
-		(stepName, envVar, notifier?: string) => {
-			const step = findStep(workflow, stepName);
-			const fromTee = teeLogFilename(step.run as string);
-			const reader = notifier
-				? findStep(workflow, notifier, NOTIFY_JOB)
-				: notifyStep;
-			const fromEnv = envLogFilename((reader.env ?? {})[envVar]);
-			expect(fromEnv).toBe(fromTee);
-		},
-	);
+		// #5949/#5965: gating layer; its log feeds the tool-smoke red notifier.
+		["Live LSP suites", "LIVE_SUITES_LOG"],
+	])("%s's tee target matches env.%s", (stepName, envVar) => {
+		const step = findStep(workflow, stepName);
+		const fromTee = teeLogFilename(step.run as string);
+		const fromEnv = envLogFilename((notifyStep.env ?? {})[envVar]);
+		expect(fromEnv).toBe(fromTee);
+	});
 
 	// Mutation-proof: before this test existed, renaming either side alone
 	// (a tee target OR the corresponding env value) left every other test
@@ -582,45 +583,28 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 	});
 });
 
-// #5949/#5965: the live suites step lands ADVISORY (maintainer decision,
-// 2026-12-09) while four of its six files fail. Recurrence these keep out: a
-// continue-on-error step whose red nobody reads (#2723, 13 silent red nights),
-// and an advisory red filed as a tool-smoke red, which would keep that issue
-// open every night and bury a real gating red under it. Making the step gating
-// is the reverse of the edits these pin (see the step's own comment).
-describe("the live LSP suites step is advisory until #5965, with its own notifier (#5949)", () => {
+// #5949/#5965: once the six live LSP suites pass, the step is gating (no
+// continue-on-error) and reports through the shared tool-smoke red notifier
+// rather than its temporary advisory tracker.
+describe("the live LSP suites step is a gating layer wired to the tool-smoke red notifier (#5965)", () => {
 	const workflow = loadWorkflow();
 	const step = findStep(workflow, "Live LSP suites") as Step & {
 		"continue-on-error"?: unknown;
 	};
-	const notifier = findStep(
-		workflow,
-		LIVE_SUITES_NOTIFY_STEP_NAME,
-		NOTIFY_JOB,
-	) as Step & { "continue-on-error"?: unknown };
+	const notifySteps = (workflow.jobs?.[NOTIFY_JOB]?.steps ?? []) as Step[];
 
-	it("is continue-on-error, so its red does not fail the nightly", () => {
-		expect(step["continue-on-error"]).toBe(true);
+	it("is gating (not continue-on-error)", () => {
+		expect(step["continue-on-error"]).toBeUndefined();
 	});
 
-	it("is not one of the tool-smoke red notifier's gating layers", () => {
-		const env = findStep(workflow, NOTIFY_STEP_NAME, NOTIFY_JOB).env ?? {};
+	it("has no separate advisory live-suites notifier step", () => {
 		expect(
-			Object.keys(env).filter((key) => key.startsWith("LIVE_SUITES")),
-		).toEqual([]);
-	});
-
-	it("is read by its own best-effort notifier through the smoke job's output", () => {
-		expect(notifier.env?.LIVE_SUITES_OUTCOME).toBe(
-			"${{ needs.tool-smoke.outputs.live_suites }}",
-		);
-		expect(workflow.jobs?.[JOB_NAME]?.outputs?.live_suites).toBe(
-			"${{ steps.live_suites.outcome }}",
-		);
-		expect(notifier["continue-on-error"]).toBe(true);
-		expect(String(notifier.run)).toContain(
-			"TITLE='nightly: live LSP suites red'",
-		);
+			notifySteps.some(
+				(s) =>
+					typeof s.name === "string" &&
+					s.name.includes("Notify on live LSP suites red"),
+			),
+		).toBe(false);
 	});
 });
 

@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 
 // #2626 review round 2, F4: `vi.spyOn(fs, "readdirSync")` cannot redefine a
 // node: built-in's ESM namespace export directly (same constraint
@@ -258,7 +259,9 @@ describe("resolveSkillPaths (#2626) — layout table against pi's real loader", 
 		expect(result).toEqual([expectedSkillsDir]);
 		const group = skillsDegradationGroup();
 		expect(group?.count).toBe(1);
-		expect(group?.latestReasons.at(-1)?.subject).toBe(expectedSkillsDir);
+		expect(group?.latestReasons.at(-1)?.subject).toBe(
+			truncateForLedger(expectedSkillsDir),
+		);
 		// #3175: `reason` is NOT re-checked for `expectedSkillsDir` here —
 		// `subject` (just above) already carries it verbatim, and once TMPDIR
 		// is long enough that `skillsDir` + the entry directory can't both fit
@@ -266,7 +269,9 @@ describe("resolveSkillPaths (#2626) — layout table against pi's real loader", 
 		// `skillsDir` is exactly the part `skills-resolver.ts` now lets go
 		// (see its comment) — the case F2 test below pins that trade-off.
 		expect(group?.latestReasons.at(-1)?.reason).toContain(
-			path.join(cacheRoot, "ext"),
+			truncateForLedger(
+				`no such directory (entry loaded from ${path.join(cacheRoot, "ext")})`,
+			),
 		);
 		expect(group?.latestReasons.at(-1)?.reason).toContain("no such directory");
 		expect(notified).toHaveLength(1);
@@ -312,11 +317,9 @@ describe("resolveSkillPaths (#2626) — layout table against pi's real loader", 
 		const entryDir = path.join(cacheRoot, "ext");
 		const entryFile = path.join(entryDir, "pi-lens.js");
 		// Pin the fixture actually hits the shape under test, rather than
-		// silently passing because the environment happened not to overflow:
-		// the fix's own stated bound (skills-resolver.ts's comment) is that
-		// `entryDir` alone stays well under 200 while entryDir + skillsDir's
-		// classification text together do not.
-		expect(entryDir.length).toBeLessThan(180);
+		// silently passing because the environment happened not to overflow: the
+		// full reason is over the cap. `entryDir` alone can exceed the cap on a
+		// long TMPDIR (#6040), so the reason is compared as the ledger keeps it.
 		expect(
 			`no such directory: ${expectedSkillsDir} (entry loaded from ${entryDir})`
 				.length,
@@ -325,10 +328,17 @@ describe("resolveSkillPaths (#2626) — layout table against pi's real loader", 
 		resolveSkillPaths(entryUrl(entryFile));
 
 		const reason = skillsDegradationGroup()?.latestReasons.at(-1)?.reason ?? "";
-		// The one fact nothing else in the ledger records — subject only ever
-		// carries `skillsDir`, never `entryDir` — must survive the cap.
-		expect(reason).toContain(entryDir);
+		// The ledger keeps the first 200 characters, so at a long TMPDIR it cannot
+		// carry the whole entry directory: the stored reason is pinned as the cap
+		// keeps it (#6040). The uncapped notice carries the full directory, and is
+		// the check that names it.
+		expect(reason).toContain(
+			truncateForLedger(`no such directory (entry loaded from ${entryDir})`),
+		);
 		expect(reason).toContain("no such directory");
+		expect(notified.map((n) => n.message).join("\n")).toContain(
+			`(entry loaded from ${entryDir})`,
+		);
 	});
 
 	it("G: skills/ exists but is completely empty — records the degradation", () => {
@@ -342,7 +352,9 @@ describe("resolveSkillPaths (#2626) — layout table against pi's real loader", 
 		expect(result).toEqual([skillsDir]);
 		const group = skillsDegradationGroup();
 		expect(group?.count).toBe(1);
-		expect(group?.latestReasons.at(-1)?.subject).toBe(skillsDir);
+		expect(group?.latestReasons.at(-1)?.subject).toBe(
+			truncateForLedger(skillsDir),
+		);
 		// #2636 review round 2, F1/M7: the EMPTY-status reason names the
 		// skill-specific predicate ("no SKILL.md"), not the shared helper's
 		// generic "exists but holds nothing" — pins that

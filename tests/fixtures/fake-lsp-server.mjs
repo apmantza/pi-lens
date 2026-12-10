@@ -2039,7 +2039,7 @@ function handle(raw) {
 					: [
 							{
 								severity: PULL_DIAGNOSTIC_SEVERITY,
-								code: "FAKE1001",
+								code: process.env.FAKE_LSP_DIAGNOSTIC_CODE ?? "FAKE1001",
 								source: PULL_DIAGNOSTIC_SOURCE,
 								message: PULL_DIAGNOSTIC_MESSAGE,
 								range: {
@@ -2350,7 +2350,8 @@ function handle(raw) {
 				}
 				if (
 					sub === "semanticDiagnosticsSync" ||
-					sub === "syntacticDiagnosticsSync"
+					sub === "syntacticDiagnosticsSync" ||
+					sub === "suggestionDiagnosticsSync"
 				) {
 					send({
 						jsonrpc: "2.0",

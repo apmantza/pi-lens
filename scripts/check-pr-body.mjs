@@ -5674,6 +5674,7 @@ export function lintLocalPrBody(
 		title: options.title,
 		refsBody: fullBody,
 		refsRemainderTrackers: options.refsRemainderTrackers,
+		testCorpus: options.testCorpus,
 	});
 	// #4288: a present section is validated whatever the label, so a prose-form
 	// answer reds here instead of at CI. `lintPrBody` already did it for a

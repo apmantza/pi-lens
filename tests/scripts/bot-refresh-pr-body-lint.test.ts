@@ -17,7 +17,7 @@
  * workflow's `add-paths` produces for that PR.
  */
 import { describe, expect, it } from "vitest";
-import { lintLocalPrBody } from "../../scripts/check-pr-body.mjs";
+import { lintLocalPrBody, testCorpus } from "../../scripts/check-pr-body.mjs";
 import { renderPromotionBody } from "../../scripts/lib/lsp-idle-eviction-promote.mjs";
 import { buildRefreshPrBody } from "../../scripts/lib/refresh-flips.mjs";
 
@@ -50,11 +50,28 @@ const PROMOTE_TITLE =
 const postImages = (diff: string) =>
 	new Map([...diff.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => [m[1], "new\n"]));
 
-function lint(body: string, title: string, diff: string) {
-	// Only the PR diff is the workflow's. Every other git read throws, which the
-	// lint answers with its in-process walk of tests/, so a citation in a body
-	// is still judged against the tree and no git process is spawned (the
-	// real-process-spawn ratchet, tests/clients/flake-shape-ratchet.test.ts).
+// Walk tests/ once per file rather than once per lint() call (#6044): each
+// rendered body cites real census/registry test files under tests/, and a
+// per-call in-process walk timed out at 5000 ms on CI shard 1.
+const noGit = (() => {
+	throw new Error("git is not available in this test");
+}) as never;
+const sharedCorpus = testCorpus({
+	cwd: process.cwd(),
+	workingTree: true,
+	git: noGit,
+});
+
+function lint(
+	body: string,
+	title: string,
+	diff: string,
+	corpusOverride = sharedCorpus,
+) {
+	// Only the PR diff is the workflow's. Every other git read throws, so no
+	// git process is spawned (the real-process-spawn ratchet,
+	// tests/clients/flake-shape-ratchet.test.ts). Citations are checked against
+	// the real tests/ tree via `sharedCorpus`, walked once for the whole file.
 	const git = ((args: string[]) => {
 		if (args[0] === "diff") return diff;
 		throw new Error("git is not available in this test");
@@ -71,6 +88,7 @@ function lint(body: string, title: string, diff: string) {
 		bugClosing: false,
 		bugReferenced: false,
 		refsRemainderTrackers: trackers.map(Number),
+		testCorpus: corpusOverride,
 	});
 }
 
@@ -150,6 +168,19 @@ describe("the LSP-docs refresh PR body passes the body lint (#5062)", () => {
 		expect(lint(body, REFRESH_TITLE, REFRESH_DIFF).errors).toEqual([]);
 		expect(testsSection(body)).not.toContain("classified the flips");
 		expect(testsSection(body)).toContain("The flip check could not run");
+	});
+
+	// #6044: lintLocalPrBody must forward a caller-supplied testCorpus instead
+	// of re-walking tests/ on every call. An empty corpus proves the forwarded
+	// value is used rather than falling back to a full tree walk.
+	it("uses the supplied testCorpus without re-walking tests/ (#6044)", () => {
+		const body = buildRefreshPrBody({ flips: [], landing: "manual" });
+		const emptyCorpus = { paths: new Set<string>(), titles: new Set<string>() };
+		const result = lint(body, REFRESH_TITLE, REFRESH_DIFF, emptyCorpus);
+		expect(result.valid).toBe(false);
+		expect(result.errors.join("\n")).toContain(
+			"tests/config/lsp-first-publish-census.test.ts",
+		);
 	});
 });
 

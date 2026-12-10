@@ -58,6 +58,12 @@ type FallbackAdmission = {
 // owns adding the fixture and must remove this row in the same change.
 const FALLBACK_ADMISSIONS: readonly FallbackAdmission[] = [
 	{
+		serverId: "vue",
+		reason:
+			"#5957 V1: Vue 3.4.1 has no standalone semantic checker; the Vue fixture tests TypeScript with its plugin, and vue-primary-5957.test.ts pins the unanswered fallback.",
+		until: "#5957 accepted residual R1 / V2 verdict trait",
+	},
+	{
 		serverId: "omnisharp",
 		reason: "no smoke fixture yet; lane C (#3311) adds it",
 		until: "#3311 lane C",

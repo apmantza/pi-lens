@@ -67,10 +67,14 @@ export declare function compareToBaseline(input: {
 		exitCode: number | null;
 		/** `null` when the shard's log is missing or has no whole run summary. */
 		log: VitestRunRecord | null;
+		/** The shard's `population.json`; read only when `expectPopulation` is set. */
+		population?: { runFiles?: unknown } | null;
 	}[];
 	expectShards: number;
 	minFiles?: number;
 	maxTimedOut?: number;
+	/** Hold the observed file count to the shards' own `population.runFiles`, exactly. */
+	expectPopulation?: boolean;
 }): NightlyVerdict;
 
 export declare function renderReport(

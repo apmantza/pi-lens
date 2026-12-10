@@ -200,7 +200,10 @@ describe("mode=file discloses a withheld row (#4638 F6)", () => {
 	it("renders the disclosure instead of a bare clean line", async () => {
 		const service = makeLspServiceDouble({
 			supportsLSP: vi.fn(() => true),
-			touchFile: vi.fn(async () => ({ diags: [jediCompile()] })),
+			touchFile: vi.fn(async () => ({
+				diags: [jediCompile()],
+				confirmation: "confirmed" as const,
+			})),
 		});
 		let writeIndex = 0;
 		const tool = createLspDiagnosticsTool(

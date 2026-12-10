@@ -12,6 +12,7 @@
  * dirs and restored afterwards. The real HOME is never touched.
  */
 import * as fs from "node:fs";
+import fc from "fast-check";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
@@ -123,6 +124,133 @@ afterEach(() => {
 });
 
 describe("project data-dir slug (#2874)", () => {
+	it("caps the data component for a 260-byte root (#6047)", () => {
+		// Recurrence: #6047 made stat fail with ENAMETOOLONG.
+		isolateDataDir();
+		const parent = makeScratch("pi-lens-name-max-");
+		const root = path.join(
+			parent,
+			"x".repeat(260 - Buffer.byteLength(parent) - 1),
+		);
+		fs.mkdirSync(root);
+		expect(Buffer.byteLength(root)).toBe(260);
+		expect(
+			Buffer.byteLength(path.basename(getProjectDataDir(root))),
+		).toBeLessThanOrEqual(255);
+	});
+
+	it("inspects and writes the cache at a 260-byte root (#6047)", () => {
+		// Recurrence: #6047 turned an absent cache into unreadable.
+		isolateDataDir();
+		const parent = makeScratch("pi-lens-cache-max-");
+		const root = path.join(
+			parent,
+			"x".repeat(260 - Buffer.byteLength(parent) - 1),
+		);
+		fs.mkdirSync(root);
+		const cache = new CacheManager(false);
+		expect(cache.inspectCache("turn-end-findings", root)).toBe("missing");
+		cache.writeCache(
+			"turn-end-findings",
+			{ content: "clean", hasBlockers: false },
+			root,
+		);
+		expect(cache.inspectCache("turn-end-findings", root)).toBe("fresh");
+	});
+
+	it("allows the commit gate at a 260-byte root (#6047)", () => {
+		// Recurrence: #6047 blocked every commit with cache_unreadable.
+		isolateDataDir();
+		const parent = makeScratch("pi-lens-gate-max-");
+		const root = path.join(
+			parent,
+			"x".repeat(260 - Buffer.byteLength(parent) - 1),
+		);
+		fs.mkdirSync(root);
+		expect(
+			evaluateGitGuard(new RuntimeCoordinator(), new CacheManager(false), root),
+		).toEqual({ block: false });
+	});
+
+	it("keeps capped names out of retention deletion (#6047)", () => {
+		// Recurrence: a truncated prefix cannot decode the whole live root.
+		isolateDataDir();
+		const parent = makeScratch("pi-lens-retain-max-");
+		const root = path.join(
+			parent,
+			"x".repeat(260 - Buffer.byteLength(parent) - 1),
+		);
+		fs.mkdirSync(root);
+		const name = path.basename(getProjectDataDir(root));
+		expect(
+			createProjectDataDirRootProbe("linux", { listDirs: () => [] }).statusFor(
+				name,
+			),
+		).toBe("unrecognized");
+	});
+
+	it("preserves today's readable hashed layout at the size boundary (#6047)", () => {
+		// Recurrence: a cap must not strand existing writable data directories.
+		const base = isolateDataDir();
+		const parent = makeScratch("pi-lens-old-max-");
+		const root = path.join(
+			parent,
+			"x".repeat(
+				256 - path.basename(dataDir444(base, path.join(parent, "x"))).length,
+			),
+		);
+		fs.mkdirSync(root);
+		const old = dataDir444(base, root);
+		expect(Buffer.byteLength(path.basename(old))).toBe(255);
+		fs.mkdirSync(path.join(old, "cache"), { recursive: true });
+		fs.copyFileSync(
+			path.join(
+				FIXTURES,
+				"data-dir-4.4.4",
+				"cache",
+				"diagnostic-dispositions.json",
+			),
+			path.join(old, "cache", "diagnostic-dispositions.json"),
+		);
+		expect(getProjectDataDir(root)).toBe(old);
+		expect(getDisposition(root, "ddw:ec76942a8ce3")?.disposition).toBe(
+			"suppress",
+		);
+		const cache = new CacheManager(false);
+		cache.writeCache("name-max", { value: "new write" }, root);
+		expect(
+			JSON.parse(
+				fs.readFileSync(path.join(old, "cache", "name-max.json"), "utf8"),
+			),
+		).toEqual({ value: "new write" });
+		_resetProjectDataDirMemoForTests();
+		expect(getProjectDataDir(root)).toBe(old);
+	});
+
+	it("bounds generated root names while retaining the old identity hash (#6047)", () => {
+		// Recurrence: roots longer than NAME_MAX must retain distinct hashes.
+		const base = isolateDataDir();
+		const parent = makeScratch("pi-lens-property-max-");
+		fc.assert(
+			fc.property(
+				fc.array(fc.stringMatching(/^[a-zA-Z0-9-]{40,80}$/), {
+					minLength: 1,
+					maxLength: 20,
+				}),
+				(segments) => {
+					const root = path.join(parent, ...segments);
+					const old = path.basename(dataDir444(base, root));
+					const name = path.basename(getProjectDataDir(root));
+					expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+					expect(name.slice(-9)).toBe(old.slice(-9));
+					expect(name.slice(0, -9)).toBe(old.slice(0, -9).slice(0, 246));
+					if (old.length <= 255) expect(name).toBe(old);
+				},
+			),
+			{ numRuns: 60 },
+		);
+	});
+
 	it("gives separator/hyphen twins distinct directories", () => {
 		const base = isolateDataDir();
 		const scratch = makeScratch("pi-lens-twins-");

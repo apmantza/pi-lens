@@ -463,7 +463,7 @@ describe("touchFile reports the cached answer it reused (#5040)", () => {
 			server.client.getAdvertisedCommands = () => [
 				"typescript.tsserverRequest",
 			];
-			server.client.executeCommand = vi.fn(async () => ({
+			server.client.executeReadOnlyCommand = vi.fn(async () => ({
 				executed: true,
 				result: { success: true, body: [] },
 			}));
@@ -475,7 +475,7 @@ describe("touchFile reports the cached answer it reused (#5040)", () => {
 				TOUCH_OPTIONS,
 			);
 
-			expect(server.client.executeCommand).toHaveBeenCalled();
+			expect(server.client.executeReadOnlyCommand).toHaveBeenCalled();
 			expect(result?.diags).toEqual([]);
 			expect(result?.reusedAnswer).toBeUndefined();
 		} finally {

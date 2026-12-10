@@ -136,6 +136,8 @@ function isLspSpawnHeavy(source: string): boolean {
  * reds any exemption whose file stops being a candidate (#1735).
  */
 const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
+	"tests/clients/lsp/vue-primary-5957.test.ts":
+		"#5957: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/index-5553-writer-baselines.test.ts":
 		"#5553: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission (real git, sed, ast-grep); cannot run in two projects.",
 	"tests/tools/lsp-navigation-rename-first-open.test.ts":
@@ -212,6 +214,8 @@ const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 		"#5694: each `launchLSP` call runs inside a real host child this test starts, and the launched program is a Node script that writes its pid and idles; no language server, no handshake and no diagnostics wait. The assertions read whether that pid outlives its host. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
 	"tests/clients/instance-reaper-pid-reuse.test.ts":
 		"#3539: the one `launchLSP` call starts `/bin/sh -c sleep 30` to read the owner tag out of its /proc environ; no language server, no handshake and no diagnostics wait. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
+	"tests/clients/safe-spawn-group-ledger-5985.test.ts":
+		"#5985: the one in-process `launchLSP` call starts `/bin/sh` through `resolveAndLaunch` to obtain a process group to retire; the language server of the host cases runs in a real host child this test starts, answers `initialize` only and exits by itself. No diagnostics wait. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
 	"tests/clients/session-repository-trust-4530.test.ts":
 		"#4530: each `launchLSP` call starts a planted `/bin/sh` stand-in that writes a marker file and exits, or is refused before any spawn; no language server, no handshake and no diagnostics wait. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
 	"tests/clients/lsp/effect-tsgo-lsp.test.ts":

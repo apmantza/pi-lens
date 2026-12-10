@@ -220,11 +220,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "a05799527c99af28",
 		reason: PRE_RULE,
 	}, // :61
+	// #5997 review r1 F4 re-pins the identity, count unchanged: the stat catch
+	// (:405) now passes the data file's own fault to `inspectCacheDetail`.
 	"clients/cache-manager.ts": {
-		silent: 5,
-		identities: "43974c850f2eb8df",
+		silent: 4,
+		identities: "eace792c3bc195a2",
 		reason: PRE_RULE,
-	}, // :302, :348, :365, :389, :403
+	}, // :334, :405, :472, :486
 	"clients/cache-observability.ts": {
 		silent: 10,
 		identities: "1386f1967c2c9482",
@@ -760,10 +762,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :342
 	"clients/lsp/client-registry.ts": {
-		silent: 8,
-		identities: "456576ded8218555",
+		silent: 7,
+		identities: "abd872b11256ae8e",
 		reason: PRE_RULE,
-	}, // :483, :777, :767, :818, :1034, :1369, :1466, :1782
+	}, // :513, :823, :813, :860, :1120, :1624, :1941
 	"clients/lsp/client.ts": {
 		silent: 32,
 		identities: "76ed37d02d90e098",
@@ -802,11 +804,15 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// touchFile's `isSilentOnCleanServer` closure and now declares `none:`.
 	// #5911 folds the probe's separate rejection arm into its existing catch.
 	// R2 records rejected probe ends; its catch leaves the silent population.
+	// 37 (#6015 r2): the #707 sync racer is gone, and with it its catch that
+	// parked on a failure and the settle mark that took the phase's rejection.
+	// The confirm awaits the sync, then on a failure the push wait, whose
+	// rejection now reaches the touch as `await pushWait` did before #707.
 	"clients/lsp/index.ts": {
-		silent: 39,
-		identities: "7d144f22839de33d",
+		silent: 37,
+		identities: "16409e7f01f25397",
 		reason: SHARP_DID_SAVE,
-	}, // :280, :397, :426, :1251, :1914, :2172, :2470, :2504, :2740, :2916, :3035, :3826, :4037, :4094, :4532, :5127, :5526, :5589, :5600, :5657, :5767, :5771, :5794, :6087, :6150, :6516, :6540, :6860, :6940, :6959, :8606, :9193, :9429, :9497, :9618, :9712, :9772, :10003, :10132, :10517, :10572
+	}, // :286, :409, :438, :1293, :1960, :2218, :2516, :2550, :2786, :2962, :3081, :3872, :4083, :4140, :4583, :5174, :5580, :5643, :5654, :5744, :5948, :6857, :6881, :7250, :7328, :7347, :8997, :9584, :9820, :9890, :10011, :10105, :10165, :10396, :10525, :10910, :10965
 	"clients/lsp/jvm-runtime.ts": {
 		silent: 1,
 		identities: "53f0ed4e5a760b9e",
@@ -835,10 +841,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #277: clients/lsp/server.ts's 22 rows moved, unchanged, into the four
 	// modules split from it (7 + 4 + 1 + 10).
 	"clients/lsp/server-launch.ts": {
-		silent: 7,
-		identities: "3ec5c0cbab5ad0cc",
+		silent: 6,
+		identities: "a812913a98e49cae",
 		reason: PRE_RULE,
-	}, // :141, :172, :476, :657, :798, :930, :1102
+	}, // :178, :482, :663, :804, :936, :1169
 	"clients/lsp/server-roots.ts": {
 		silent: 4,
 		identities: "63101103e0002c3c",
@@ -1169,11 +1175,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
+	// 19 -> 18 (#5985 F9): runner teardown's own `kill(pgid, 0)` probe and its
+	// handler went; it reads `realIsProcessGroupGone`.
 	"clients/safe-spawn.ts": {
-		silent: 20,
-		identities: "37218d2e9b5b69cc",
+		silent: 18,
+		identities: "2139b7e437472fab",
 		reason: PRE_RULE,
-	}, // :209, :218, :246, :499, :562, :708, :765, :779, :782, :1276, :1765, :2257, :2327, :2357, :2397, :2403, :2433, :2436, :2583, :2640
+	}, // :257, :266, :294, :553, :883, :951, :965, :968, :1462, :1951, :2452, :2522, :2555, :2567, :2610, :2656, :2838, :2895
 	"clients/search-read-registration.ts": {
 		silent: 1,
 		identities: "a37a1b3a1638df7c",
