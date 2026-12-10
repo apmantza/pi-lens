@@ -8633,6 +8633,52 @@ describe("the read-guard refresh tells the edited file by identity (#2556)", () 
 		}
 	});
 
+	// RECURRENCE GUARDED: #2556 r1 F2 (shape 1). The refresh folded every
+	// reported path with `path.resolve` before keying it, and `resolve` folds
+	// `<link>/..` lexically where the kernel opens the link target's parent, so a
+	// side-effect file the pipeline named that way was looked up at a path that
+	// does not exist and lost its stamp. Windows folds `..` before the kernel
+	// sees the path, so the two readings agree there and the cell is POSIX-only.
+	it.skipIf(process.platform === "win32")(
+		"stamps a side-effect file the pipeline names through a link followed by '..'",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-2556-own-dotdot-");
+			const previousDataDir = process.env.PILENS_DATA_DIR;
+			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+			try {
+				const real = createTempFile(
+					env.tmpDir,
+					"real/src/a.ts",
+					"export const kept = 1;\n",
+				);
+				const neighbour = createTempFile(
+					env.tmpDir,
+					"real/b.ts",
+					"export const other = 1;\n",
+				);
+				fs.mkdirSync(path.join(env.tmpDir, "real", "sub"));
+				fs.symlinkSync(
+					path.join(env.tmpDir, "real", "sub"),
+					path.join(env.tmpDir, "link"),
+				);
+				// Spelled by concatenation: `path.join` would fold the `..` itself. The
+				// kernel opens `real/b.ts`; a lexical fold names `<tmp>/b.ts`.
+				const stamped = await editWithChangedFile(
+					real,
+					[env.tmpDir, "link", "..", "b.ts"].join(path.sep),
+					env.tmpDir,
+				);
+				expect(
+					stamped.map(([stampedPath]) => fs.realpathSync.native(stampedPath)),
+				).toEqual([fs.realpathSync.native(neighbour)]);
+			} finally {
+				if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+				else process.env.PILENS_DATA_DIR = previousDataDir;
+				env.cleanup();
+			}
+		},
+	);
+
 	// lane: windows-vitest — #2556: changedFiles that spells the edited file's drive letter in lower case; only a real Windows host folds that case. The pipeline boundary is in-process, so no toolchain is required.
 	it.skipIf(process.platform !== "win32")(
 		"does not whole-file stamp the edited file when changedFiles spells its drive in lower case",

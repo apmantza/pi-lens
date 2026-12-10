@@ -2206,7 +2206,11 @@ async function dispatchPipelineAnalysis(args: {
 	// reflected on disk. Refresh read-guard staleness stamps so a follow-up edit
 	// is judged by read-range coverage, not by our own previous write.
 	if (!getFlag("no-read-guard") && bytesAuthored) {
-		const ownPath = path.resolve(filePath);
+		// An absolute spelling reaches the identity key as written: a lexical fold
+		// first would resolve a `..` after a link the way no kernel does.
+		const absolute = (spelled: string): string =>
+			path.isAbsolute(spelled) ? spelled : path.resolve(spelled);
+		const ownPath = absolute(filePath);
 		// The pipeline names a changed file in the spelling its tool printed (a
 		// link, or on win32 another drive-letter case), so the edited file and its
 		// side effects are told apart by path identity, derived once per entry,
@@ -2215,9 +2219,8 @@ async function dispatchPipelineAnalysis(args: {
 		const changedForReadGuard = new Map<string, string>();
 		changedForReadGuard.set(ownKey, ownPath);
 		for (const changedFile of result.changedFiles ?? []) {
-			const resolved = path.resolve(changedFile);
-			const key = normalizeMapKey(resolved);
-			if (!changedForReadGuard.has(key)) changedForReadGuard.set(key, resolved);
+			const spelled = absolute(changedFile);
+			changedForReadGuard.set(normalizeMapKey(spelled), spelled);
 		}
 		for (const [changedKey, changedFile] of changedForReadGuard) {
 			const isOwn = changedKey === ownKey;

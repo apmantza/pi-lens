@@ -87,6 +87,35 @@ describe("language policy cache", () => {
 		expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
 	});
 
+	// RECURRENCE GUARDED: #2556 r1 F2 (shape 1). The fold put `path.resolve` in
+	// front of the identity key, and `resolve` folds `<link>/..` lexically, to the
+	// link's parent, where the kernel opens the link target's parent: the global
+	// config written as `<link>/../config.json` was a different file to the
+	// compare. Windows folds `..` before the kernel sees the path, so the two
+	// readings agree there and the cell is POSIX-only.
+	it.skipIf(process.platform === "win32")(
+		"re-resolves after pi writes the global config through a link followed by '..' (#2556)",
+		() => {
+			fx.writeProject(python("python-jedi"));
+			fx.writeGlobal({});
+			const file = fx.writeFile("a.py", "x = 1\n");
+			const sub = path.join(fx.globalDir, "sub");
+			fs.mkdirSync(sub, { recursive: true });
+			const link = path.join(fx.home, "link-to-sub");
+			fs.symlinkSync(sub, link, "dir");
+			expect(serverFor(file)).toBe("python-jedi");
+			fx.writeProject(python("python"));
+			// Spelled by concatenation: `path.join` would fold the `..` itself. The
+			// kernel opens `<globalDir>/config.json`; a lexical fold names
+			// `<home>/config.json`.
+			invalidateLanguagePolicyCacheForPath(
+				[link, "..", "config.json"].join(path.sep),
+			);
+			expect(serverFor(file)).toBe("python");
+			expect(_languagePolicyCacheCountsForTests().misses).toBe(2);
+		},
+	);
+
 	// lane: windows-vitest — #2556: a config write that spells its drive letter in lower case; only a real Windows host folds that case. Pure in-process, so no toolchain is required.
 	it.skipIf(process.platform !== "win32")(
 		"re-resolves after pi writes the global config with a lower-case drive letter (#2556)",

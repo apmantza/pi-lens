@@ -13,7 +13,7 @@
  * next session, the formatter cache's documented limitation.
  */
 
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
 import { normalizeFilePath, normalizeMapKey } from "./path-utils.js";
 import {
@@ -104,9 +104,13 @@ function isConfigLocation(filePath: string): boolean {
 	// Path identity, not a spelling compare: a write that names the global
 	// config through a link, or on win32 with another drive-letter case, is
 	// still that config (#2556). The written path's identity is derived once.
-	const written = normalizeFilePath(resolve(filePath));
+	// An absolute spelling reaches the key as written: a lexical fold first
+	// would resolve a `..` after a link the way no kernel does.
+	const keyOf = (spelled: string): string =>
+		normalizeFilePath(isAbsolute(spelled) ? spelled : resolve(spelled));
+	const written = keyOf(filePath);
 	const isWritten = (candidate: string): boolean =>
-		normalizeFilePath(resolve(candidate)) === written;
+		keyOf(candidate) === written;
 	if (isWritten(getPiLensGlobalConfigPath())) return true;
 	const globalDir = getGlobalPiLensDir();
 	return GLOBAL_CONFIG_LOCATIONS.some((location) =>

@@ -137,16 +137,15 @@ function parseMadgeCycles(
 
 	for (const cycle of cycles) {
 		const resolvedPaths = cycle.map((f: string) => path.resolve(baseDir, f));
-		// Keyed by path identity: a scan resolves madge's members under the
-		// root's spelling, and a later lookup names the file as its caller does
-		// (#2556).
-		for (const f of resolvedPaths) {
-			circularFiles.add(normalizeMapKey(f));
+		const dep: CircularDep = { file: resolvedPaths[0], path: resolvedPaths };
+		// Keyed by path identity, derived here once: a scan resolves madge's
+		// members under the root's spelling, and a later lookup names the file as
+		// its caller does (#2556). The keys are the scan's, so a link retargeted
+		// or removed afterwards cannot move a cycle's membership.
+		for (const key of cycleMemberKeys(dep)) {
+			circularFiles.add(key);
 		}
-		circular.push({
-			file: resolvedPaths[0],
-			path: resolvedPaths,
-		});
+		circular.push(dep);
 	}
 
 	// madge's `--warning` is inert under `--json` (bin/cli.js:195 gates it on
@@ -166,11 +165,29 @@ function parseMadgeCycles(
 }
 
 /**
- * The cycles `filePath` takes part in. `circularFiles` is keyed by path
- * identity (`parseMadgeCycles`), so the lookup does not depend on which
- * spelling the scan resolved madge's members under or which spelling the
- * caller names the file by (#2556); the members are compared by identity only
- * once the set says the file is in some cycle, which is rare and small.
+ * The path identity of each member of a cycle, derived once when the cycle is
+ * parsed and read back by every lookup: an identity is a realpath walk, and a
+ * cache-hit lookup of one file must not pay it for every member of every cycle
+ * (#2556; 2000 cycles measured at 47 ms per lookup against 0.07 ms for string
+ * compares).
+ */
+const memberKeysOf = new WeakMap<CircularDep, readonly string[]>();
+
+function cycleMemberKeys(dep: CircularDep): readonly string[] {
+	let keys = memberKeysOf.get(dep);
+	if (keys === undefined) {
+		keys = dep.path.map((member) => normalizeMapKey(member));
+		memberKeysOf.set(dep, keys);
+	}
+	return keys;
+}
+
+/**
+ * The cycles `filePath` takes part in. `circularFiles` and each cycle's member
+ * keys are path identities taken at parse (`parseMadgeCycles`), so the lookup
+ * depends on neither the spelling the scan resolved madge's members under nor
+ * the spelling the caller names the file by (#2556), and a lookup derives one
+ * identity (the file's own), never one per member.
  */
 function cyclesInvolving(
 	circular: readonly CircularDep[],
@@ -179,9 +196,7 @@ function cyclesInvolving(
 ): CircularDep[] {
 	const key = normalizeMapKey(filePath);
 	if (!circularFiles.has(key)) return [];
-	return circular.filter((dep) =>
-		dep.path.some((member) => normalizeMapKey(member) === key),
-	);
+	return circular.filter((dep) => cycleMemberKeys(dep).includes(key));
 }
 
 export interface DepCheckResult {
@@ -592,11 +607,10 @@ export class DependencyChecker {
 			normalized,
 		)) {
 			// Add the other files in the cycle
-			for (const f of dep.path) {
-				if (normalizeMapKey(f) !== key) {
-					deps.push(path.relative(process.cwd(), f));
-				}
-			}
+			const memberKeys = cycleMemberKeys(dep);
+			dep.path.forEach((f, i) => {
+				if (memberKeys[i] !== key) deps.push(path.relative(process.cwd(), f));
+			});
 		}
 
 		return Array.from(new Set(deps));
