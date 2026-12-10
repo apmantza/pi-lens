@@ -94,7 +94,9 @@ const DEFERRED_COUNT = 146;
 // the scenario allows, a bound like `OutsideKinds`).
 // #5987: +2, turn-state-worklist `Owners` and `None` (the actor set and the
 // no-owner marker).
-const NOT_CODE_CHOICE_COUNT = 271;
+// #6014: +1, lsp-diagnostics-freshness `StaleClean` (which answer the dependent
+// starts with, a scenario bound like `SkippedWait`).
+const NOT_CODE_CHOICE_COUNT = 272;
 
 interface PinTest {
 	test: string;

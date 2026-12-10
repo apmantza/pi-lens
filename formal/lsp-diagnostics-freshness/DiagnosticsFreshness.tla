@@ -184,8 +184,11 @@ RunnerFinish ==
 
 \* storedAnswerSettles (client.ts, #6013): a non-empty stored answer, or an
 \* empty one whose publish named a version (diagnosticDocVersions has the
-\* path). An unversioned empty answer cannot say which content it is for.
-StoredAnswer == cache.has /\ (cache.ne \/ docVerRec # NONE)
+\* path) for a wait that sent a version (`minVersion`, so MinV # NONE). An
+\* unversioned empty answer cannot say which content it is for, and a wait
+\* with no baseline cannot say the version is the current one's (a dependency
+\* change does not move it; `DependencyAnswer.tla`, mutant "versionClause").
+StoredAnswer == cache.has /\ (cache.ne \/ (MinV # NONE /\ docVerRec # NONE))
 
 \* clientWaitForDiagnostics entry: the early return, or register the
 \* listener, in one synchronous tick (client.ts, clientWaitForDiagnostics).
