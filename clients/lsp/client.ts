@@ -2556,6 +2556,47 @@ function holdEmptyEchoOfOwnNotice(
 	return true;
 }
 
+/**
+ * Drop what the PULL path owns for a path: its findings (per source and the
+ * union), their timestamps, every source's `resultId` basis, the cached
+ * workspace-pull entry, and invalidate any pull still in flight. Push state is
+ * not touched: the publish path alone writes it, and a server does not
+ * re-publish what it already told us (#6012).
+ *
+ * Shared by the resync clear below and by the `workspace/diagnostic/refresh`
+ * handler, which says "your pull results may be stale" and nothing about what
+ * the server published.
+ */
+function invalidatePullStateForPath(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	state.documentPullDiagnostics?.delete(normalizedPath);
+	state.documentPullDiagnosticTimestamps?.delete(normalizedPath);
+	// #1104: a resync invalidates any `unchanged`-report basis too — the next
+	// pull must not inherit a resultId/contentHash computed against the
+	// content this resync just replaced.
+	// #1667: every SOURCE's basis, not just the bare one - a multi-source server
+	// holds one resultId per identifier, and leaving even one behind lets the
+	// next pull inherit against content this resync replaced.
+	for (const key of pullSourceKeysForPath(state, normalizedPath)) {
+		state.pullResultIds?.delete(key);
+	}
+	// `pullRequestSequences` is deliberately NOT cleared here. It is a
+	// monotonic per-source counter, and resetting it would let a request issued
+	// BEFORE this resync claim the same number as one issued after, so the stale
+	// answer would pass the newest-request check. The two guards cover different
+	// cases and neither subsumes the other: the generation bump below invalidates
+	// in-flight work when nothing newer was requested, and the sequence stamp
+	// invalidates it when something newer was.
+	state.documentPullDiagnosticsBySource?.delete(normalizedPath);
+	// #1667: invalidate any pull still in flight for this path. The fan-out lets
+	// losing pulls run to completion so their findings still reach the cache;
+	// without this bump one of them could resurrect what this resync cleared.
+	bumpPullGeneration(state, normalizedPath);
+	state.workspacePullResultCache?.delete(normalizedPath);
+}
+
 /** Exported for tests: the quiet-window timer cancel on clear/resync is the
  * headline #1412 safety property (a stale versionless publication must never
  * land after the document content changed). */
@@ -2581,8 +2622,6 @@ export function clearDiagnosticsForPath(
 	}
 	state.pendingDiagnostics?.delete(normalizedPath);
 	state.pushDiagnosticTimestamps?.delete(normalizedPath);
-	state.documentPullDiagnostics?.delete(normalizedPath);
-	state.documentPullDiagnosticTimestamps?.delete(normalizedPath);
 	state.diagnosticDocVersions?.delete(normalizedPath);
 	// #4786: the finding this phase stamp stood for is gone with the cache.
 	state.nonEmptyAnswerPhases?.delete(normalizedPath);
@@ -2598,28 +2637,7 @@ export function clearDiagnosticsForPath(
 	// later publication for the path, so dropping the entry cannot manufacture a
 	// missed answer.
 	state.diagnosticsVersionsByPath?.delete(normalizedPath);
-	// #1104: a resync invalidates any `unchanged`-report basis too — the next
-	// pull must not inherit a resultId/contentHash computed against the
-	// content this resync just replaced.
-	// #1667: every SOURCE's basis, not just the bare one - a multi-source server
-	// holds one resultId per identifier, and leaving even one behind lets the
-	// next pull inherit against content this resync replaced.
-	for (const key of pullSourceKeysForPath(state, normalizedPath)) {
-		state.pullResultIds?.delete(key);
-	}
-	// `pullRequestSequences` is deliberately NOT cleared here. It is a
-	// monotonic per-source counter, and resetting it would let a request issued
-	// BEFORE this resync claim the same number as one issued after, so the stale
-	// answer would pass the newest-request check. The two guards cover different
-	// cases and neither subsumes the other: the generation bump below invalidates
-	// in-flight work when nothing newer was requested, and the sequence stamp
-	// invalidates it when something newer was.
-	state.documentPullDiagnosticsBySource?.delete(normalizedPath);
-	// #1667: invalidate any pull still in flight for this path. The fan-out lets
-	// losing pulls run to completion so their findings still reach the cache;
-	// without this bump one of them could resurrect what this resync cleared.
-	bumpPullGeneration(state, normalizedPath);
-	state.workspacePullResultCache?.delete(normalizedPath);
+	invalidatePullStateForPath(state, normalizedPath);
 	legacy.diagnostics?.delete(normalizedPath);
 	legacy.diagnosticTimestamps?.delete(normalizedPath);
 }
@@ -4063,18 +4081,29 @@ export function setupIncomingHandlers(
 		// comment for the full shape).
 		clearWorkspaceDiagnosticsCacheAtAndAbove(state.root);
 		// #1669 review F3: a server-initiated "everything may be stale" signal
-		// must drop the SAME per-document state a normal resync already drops
-		// via `clearDiagnosticsForPath` (pullResultIds, pushDiagnostics,
-		// documentPullDiagnostics, diagnosticBindings,
-		// diagnosticsVersionsByPath, ...) — dropping only
-		// `workspacePullResultCache` above left every open document's OTHER
-		// pull state intact, so the next pull would echo a disowned
-		// `previousResultId`, get back `kind: "unchanged"`, and re-confirm
-		// stale diagnostics under a fresh timestamp; nothing would ever
-		// re-pull on its own. This clear is cheap and always runs — every
-		// refresh in a burst gets its own, unlike the re-pull pool below.
+		// must drop the per-document PULL state a normal resync drops
+		// (pullResultIds, documentPullDiagnostics, the per-source slices, the
+		// pull generation, ...) — dropping only `workspacePullResultCache` above
+		// left every open document's OTHER pull state intact, so the next pull
+		// would echo a disowned `previousResultId`, get back `kind: "unchanged"`,
+		// and re-confirm stale diagnostics under a fresh timestamp; nothing would
+		// ever re-pull on its own. This is cheap and always runs — every refresh
+		// in a burst gets its own, unlike the re-pull pool below.
+		//
+		// #6012: ONLY pull state. The refresh asks the client to RE-PULL; it says
+		// nothing about what the server published, and a server does not
+		// re-publish unchanged diagnostics. rust-analyzer sends this request a few
+		// ms after it publishes the cargo-check errors, so clearing push state
+		// here erased the errors it had just reported (a borrow error read
+		// `✓ Rust clean`) and cancelled the receipt still in its quiet window.
+		// The publish path alone owns push state. The binding and the publication
+		// stamp are written by both paths (a full pull sets them too), so they go
+		// on every refresh, as they did before: a kept pair could describe the
+		// pull answer just dropped.
 		for (const normalizedPath of state.openDocuments) {
-			clearDiagnosticsForPath(state, normalizedPath);
+			invalidatePullStateForPath(state, normalizedPath);
+			state.diagnosticBindings?.delete(normalizedPath);
+			state.diagnosticsVersionsByPath?.delete(normalizedPath);
 		}
 		// #1669 review N2: reply to the PROTOCOL request now — every clear
 		// above is synchronous and already complete, so there is nothing left

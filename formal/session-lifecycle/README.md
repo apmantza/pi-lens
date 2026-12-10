@@ -460,8 +460,11 @@ the slot names no reader, so the subagent's request takes the message the
 primary's `turn_end` staged. `Fix4943SlotAddressed` adds `slotAddressed` and
 passes. The slot lives in one coordinator generation here, since neither
 config takes a replacement transition. An overwrite drops the earlier
-message; a blocker comes back, because its session's next `turn_end`
-re-composes it, but a one-shot advisory does not. `Current` does not take
+message. The blocker's section survives as a carried partition, so its
+commit gate still blocks, but its message comes back only with a `turn_end`
+of its session that edits a file: a read-only turn returns early, because
+the one `turn-end-findings-last` record names the other session. A one-shot
+advisory does not come back. `Current` does not take
 `Stage` or `TakeSlot`, so its verdict says nothing about the slot; the
 #4943 configs are the slot's only evidence.
 

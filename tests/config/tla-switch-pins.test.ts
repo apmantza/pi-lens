@@ -92,7 +92,9 @@ const DEFERRED_COUNT = 146;
 // `Descendant` (a group member that outlives its leader is environment too).
 // #5804: +1, cascade-delivery `PiWriteAnswers` (which pi writes of a neighbour
 // the scenario allows, a bound like `OutsideKinds`).
-const NOT_CODE_CHOICE_COUNT = 269;
+// #5987: +2, turn-state-worklist `Owners` and `None` (the actor set and the
+// no-owner marker).
+const NOT_CODE_CHOICE_COUNT = 271;
 
 interface PinTest {
 	test: string;

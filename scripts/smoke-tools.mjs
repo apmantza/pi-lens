@@ -1232,6 +1232,31 @@ const LSP_FIXTURES = [
 		tools: ["rust-analyzer"],
 	},
 	{
+		// #6012: the error only `cargo check` finds, which rust-analyzer PUSHES and
+		// follows with `workspace/diagnostic/refresh`. The pull answer is empty,
+		// so a client that clears push state on that request reads this row clean:
+		// the `rust` row's own error (a type mismatch) is native analysis and
+		// arrives by pull, which is why it never saw the defect.
+		lang: "rust-borrow",
+		phases: {
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'fn main() {\n    let s = String::from("a");\n    println!("{}", s);\n}\n',
+		},
+		lspGateMarker: 'println!("{}{}", s, t);',
+		dir: "tests/fixtures/tool-smoke/rust-borrow",
+		file: "src/main.rs",
+		serverHint: "rust-analyzer (cargo check)",
+		tools: ["rust-analyzer"],
+	},
+	{
 		// #278: PowerShell Editor Services — a pwsh-bootstrapped module bundle
 		// (archive tree bundle), not a binary. Needs pwsh on the runner (present on
 		// the nightly ubuntu image); installs the bundle via the archive strategy.

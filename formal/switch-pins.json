@@ -3004,6 +3004,50 @@
 					"title": "refuses a global link whose target sits in the scan root"
 				}
 			}
+		},
+		"turn-state-worklist": {
+			"pins": {
+				"Partition": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "keeps the second writer's edit in its own partition",
+					"also": [
+						{
+							"test": "tests/clients/turn-state-foreign-owner.test.ts",
+							"title": "runs its own turn end over its partition and leaves the envelope"
+						}
+					]
+				},
+				"EvictOnClaim": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "does not adopt an ended owner's files on the next write"
+				},
+				"ClearKeepsPartitions": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "keeps another session's partition through the envelope owner's clear"
+				},
+				"PruneEndedOnly": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "keeps a live same-process pi owner's partition through an idle gap"
+				},
+				"FoldOnClaim": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-state-foreign-owner.test.ts",
+					"title": "folds a resumed session's partition into the envelope it claims"
+				}
+			},
+			"notCodeChoice": [
+				{
+					"reason": "Scenario bound or actor set: it sizes the state space or picks which actors, inputs and steps TLC explores; no code branch reads it.",
+					"constants": [
+						"Owners",
+						"None"
+					]
+				}
+			]
 		}
 	}
 }

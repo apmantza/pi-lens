@@ -517,22 +517,30 @@ describe("pi-lens-analyze cold-path witnesses", { retry: 2 }, () => {
 		}
 	}, 60_000);
 
-	// ids 64 and 68: a cold one-shot analyze registers the edited file in the
-	// durable turn-state so a later Stop can pick it up.
-	it("writes turn-state.json for a cold one-shot analyze", async () => {
+	// ids 64 and 68, RECURRENCE GUARDED: #5987. A cold one-shot analyze is no
+	// session: it registered the file under its own pid, dead when it exited,
+	// so no turn end of its own read the entry, the next pi or MCP writer
+	// adopted it as its own edit, or the next turn end evicted it. It reports
+	// the file and leaves the project worklist alone.
+	it("reports the file and writes no turn-state entry for a cold one-shot analyze", async () => {
 		const file = writeFindingFile("smelly.ts");
-		const { code } = await runBin([`--file=${file}`, `--cwd=${coldDir}`]);
+		const { code, stdout } = await runBin([
+			`--file=${file}`,
+			`--cwd=${coldDir}`,
+		]);
 		expect(code).toBe(0);
+		expect(stdout).toContain("smelly.ts");
 		vi.stubEnv("PILENS_DATA_DIR", path.join(testIsolationDir, "data"));
 		const turnStatePath = path.join(
 			getProjectDataDir(coldDir),
 			"turn-state.json",
 		);
-		expect(fs.existsSync(turnStatePath)).toBe(true);
-		const state = JSON.parse(fs.readFileSync(turnStatePath, "utf8")) as {
-			files?: Record<string, unknown>;
-		};
-		expect(Object.keys(state.files ?? {})).toContain("smelly.ts");
+		const state = fs.existsSync(turnStatePath)
+			? (JSON.parse(fs.readFileSync(turnStatePath, "utf8")) as {
+					files?: Record<string, unknown>;
+				})
+			: {};
+		expect(Object.keys(state.files ?? {})).not.toContain("smelly.ts");
 	}, 30_000);
 
 	// id 74: every whitespace run in a failure reason collapses to one space.
