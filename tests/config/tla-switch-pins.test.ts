@@ -85,18 +85,23 @@ const FULLY_PINNED = [
  * `DEFERRED_COUNT` as pins land, and a reviewer judges every rise of either.
  */
 // #5700: +1, `BudgetClose` (lsp-document-lifecycle), whose pass configs set
-// it both ways until the rename-only configs name the cap close.
-const DEFERRED_COUNT = 146;
+// it both ways until the rename-only configs name the cap close. #5986: +1,
+// ipc-endpoint-identity `GuardClaimLock`: it guards a socket file's stale
+// unlink, which only POSIX has, so its witness sits in a win32-skipped suite
+// the pin reader excludes (its sibling `GuardLiveOwner` is pinned).
+const DEFERRED_COUNT = 147;
 // #5699: +1, instance-reaper `Stubborn` (a server that ignores EOF and
 // SIGTERM is environment, not a code choice). #5733: +1, instance-reaper
 // `Descendant` (a group member that outlives its leader is environment too).
 // #5804: +1, cascade-delivery `PiWriteAnswers` (which pi writes of a neighbour
-// the scenario allows, a bound like `OutsideKinds`).
-// #5987: +2, turn-state-worklist `Owners` and `None` (the actor set and the
-// no-owner marker).
+// the scenario allows, a bound like `OutsideKinds`). #5986: +1,
+// ipc-endpoint-identity `Servers` (the process population, a bound). #5995
+// r4: +1, ipc-endpoint-identity `LockRefused` (servers whose filesystem
+// refuses the claim lock, an environment). #5987: +2, turn-state-worklist
+// `Owners` and `None` (the actor set and the no-owner marker).
 // #6014: +1, lsp-diagnostics-freshness `StaleClean` (which answer the dependent
 // starts with, a scenario bound like `SkippedWait`).
-const NOT_CODE_CHOICE_COUNT = 272;
+const NOT_CODE_CHOICE_COUNT = 274;
 
 interface PinTest {
 	test: string;

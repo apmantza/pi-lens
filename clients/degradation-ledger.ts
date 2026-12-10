@@ -1592,6 +1592,21 @@ export type DegradationKind =
 	 */
 	| "mcp-ignored-arguments"
 	/**
+	 * `mcp-warm-socket-held`: #5986: the project's workspace socket was taken
+	 * when this MCP server started, and a connect did not prove it stale (a live
+	 * listener answered, or the dial could not tell), so this server left it to
+	 * its owner and runs without the warm side-channel: hooks for the project
+	 * reach the owner. Subject is the bound socket path, the reason the probe
+	 * verdict, or `claim lock busy` / `claim lock failed: <code>` when the
+	 * claim lock (#5995) was not taken. `claim lock failed: <code>` (EACCES,
+	 * EROFS) alone names a server that bound a free socket without the lock;
+	 * with `; the socket is taken and is not reclaimed without the lock` it
+	 * names one that left a taken socket alone, since without the lock it
+	 * never dials or removes one. Process state: re-recorded after every
+	 * session start's reset, so once per session for the server's life.
+	 */
+	| "mcp-warm-socket-held"
+	/**
 	 * `mode-suppression`: #5400 narrows this to its one remaining meaning: a
 	 * user-facing notice the host mode cannot render, so it is logged instead of
 	 * shown in print/json mode (#1334, #1366). Subject is the notice surface
