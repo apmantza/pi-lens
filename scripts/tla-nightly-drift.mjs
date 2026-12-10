@@ -79,13 +79,13 @@ export const REPORT_JOB = "TLA+ nightly report (advisory)";
  * cancelled or never reported must not advance the window, or the PRs merged
  * before it are never listed (#3878). The run's own conclusion is the wrong
  * test: a failing TLC shard fails the run while the report still succeeded.
+ * The runs endpoint lists newest first.
  */
 function lastReportedRun(runs, current, jobsFor) {
 	return runs
 		.filter(
 			(run) => run.id !== current.id && run.created_at < current.created_at,
 		)
-		.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
 		.find((run) =>
 			jobsFor(run.id).some(
 				(job) => job.name === REPORT_JOB && job.conclusion === "success",
