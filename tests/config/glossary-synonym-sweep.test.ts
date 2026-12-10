@@ -576,7 +576,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 32 -> 36 (#5138): the read_symbol handler renders `result.error` as the
 		// pi tool does (condition test, message, structured `error` field).
 		// 36 -> 37 (#4353): the warm side-channel's shared-name skip line.
-		"mcp/server.ts": 37,
+		// 37 -> 38 (#5986): the line for a workspace socket another server holds.
+		// 38 -> 39 (#5995 F1): the claim's one-listen `error` listener.
+		// 39 -> 40 (#5995 V1): the line for a claim lock that could not be written.
+		"mcp/server.ts": 40,
 	},
 	filter: {
 		"clients/actionable-warnings.ts": 10,
@@ -1476,7 +1479,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// name and the stale-socket owner marker. No path-key owner changes.
 		// 7 -> 9 (#4353): the bound-name identity check anchors its token on the
 		// endpoint's own directory and file name.
-		"clients/mcp/ipc.ts": 9,
+		// 9 -> 11 (#5995 F1): the claim lock sits beside the bound socket.
+		"clients/mcp/ipc.ts": 11,
 		// 7 -> 6 (#4966): the two `path.dirname(filePath)` starts of the commit lookup become one inside `getCurrentCommit`.
 		"clients/metrics-history.ts": 6,
 		// 30 -> 31 (#5137): the text header prints the report's own `path`.

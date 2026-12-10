@@ -247,14 +247,39 @@
 					"constants": [
 						"Owners"
 					]
+				},
+				{
+					"reason": "Servers bounds the processes that derive one workspace name (#5986); no runtime branch reads this model population.",
+					"constants": [
+						"Servers"
+					]
+				},
+				{
+					"reason": "LockRefused is the servers whose filesystem refuses the claim lock (EACCES, EROFS; #5995 r4), an environment the configs set both ways; the code's choice for them, listen only, is fixed in the model.",
+					"constants": [
+						"LockRefused"
+					]
 				}
 			],
+			"pins": {
+				"GuardLiveOwner": {
+					"value": "TRUE",
+					"test": "tests/mcp/harness-socket-teardown.test.ts",
+					"title": "keeps the live listener and reports mcp-warm-socket-held from pilens_health"
+				}
+			},
 			"deferred": [
 				{
-					"reason": "The real bind and client witnesses in tests/mcp/harness-socket-teardown.test.ts and tests/clients/mcp/ipc.test.ts are conditional on Unix socket support and fixture path room. Their mutation proofs cover both guards, but the live-declaration pin reader intentionally excludes conditional cases.",
+					"reason": "The real bind and client witnesses in tests/mcp/harness-socket-teardown.test.ts and tests/clients/mcp/ipc.test.ts are conditional on Unix socket support and fixture path room. Their mutation proofs cover each guard, but the live-declaration pin reader intentionally excludes conditional cases.",
 					"constants": [
 						"GuardWorkspaceBind",
 						"GuardClients"
+					]
+				},
+				{
+					"reason": "#5995 F1: the claim lock guards a socket file's stale unlink, which only POSIX has (a named pipe leaves no file), so its witness ('a start over a killed server's socket reclaims it only under the claim lock') sits in the win32-skipped suite the pin reader excludes; its mutation proof is in the PR body.",
+					"constants": [
+						"GuardClaimLock"
 					]
 				}
 			]
