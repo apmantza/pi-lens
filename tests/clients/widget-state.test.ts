@@ -3353,6 +3353,24 @@ describe("renderWidget collapsed body", () => {
 		});
 	}
 
+	// Recurrence prevented: a plural-only hint, `1 more lines`. The width cases
+	// above check `more line`, a prefix of `more lines`, so they pass on both
+	// spellings. Only a body with exactly one hidden row pins the singular.
+	it("reads the singular hint when one row is hidden", () => {
+		const filePath = `${process.cwd()}/collapsed-warning.ts`;
+		recordDiagnostics(filePath, [
+			{ severity: "warning", line: 4, rule: "no-console", message: "w" },
+		]);
+		expect(renderWidget(120, theme)).toHaveLength(2);
+
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+
+		expect(collapsed).toHaveLength(2);
+		const hint = visibleLine(collapsed[1] ?? "");
+		expect(hint).toContain("1 more line (click to expand)");
+		expect(hint).not.toContain("1 more lines");
+	});
+
 	// #3959's one-line summary already answers "show me only the header"; a
 	// collapse state on top of it must not add a second line back.
 	it("leaves the compact summary as one line when compact is on", () => {
