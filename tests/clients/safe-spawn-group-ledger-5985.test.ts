@@ -227,7 +227,7 @@ const EXIT_ENDS_LEADERLESS_GROUP = process.platform === "linux";
 describe.skipIf(process.platform === "win32")(
 	"a runner's process group stays owned after its leader exits (#5985)",
 	() => {
-		it("[L2] a runner that exits 0 leaves no group member when its host exits (macOS: left to the next start)", async () => {
+		it("[L2] a runner that exits 0: Linux ends its member and drops the host's row when the host exits; macOS leaves both to the next start", async () => {
 			const ws = workspace();
 			const host = startHost(ws, "success-exit");
 			const member = await readPid(ws, "member.pid");
@@ -237,13 +237,15 @@ describe.skipIf(process.platform === "win32")(
 			expect({
 				result: await ready(ws),
 				memberSurvives: await survives(member, DEATH_WAIT_MS),
+				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({
 				result: { host: host.pid, status: 0, failure: null },
 				memberSurvives: !EXIT_ENDS_LEADERLESS_GROUP,
+				entryKept: !EXIT_ENDS_LEADERLESS_GROUP,
 			});
 		}, 60_000);
 
-		it("[L3] a timed-out runner's SIGTERM-hardy member ends with a host that exits inside the escalation window (macOS: left to the next start)", async () => {
+		it("[L3] a timed-out runner's SIGTERM-hardy member: Linux ends it and drops the host's row inside the escalation window; macOS leaves both to the next start", async () => {
 			const ws = workspace();
 			const host = startHost(ws, "timeout-exit");
 			const member = await readPid(ws, "member.pid");
@@ -253,9 +255,11 @@ describe.skipIf(process.platform === "win32")(
 			expect({
 				result: await ready(ws),
 				memberSurvives: await survives(member, DEATH_WAIT_MS),
+				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({
 				result: { host: host.pid, status: null, failure: "timeout" },
 				memberSurvives: !EXIT_ENDS_LEADERLESS_GROUP,
+				entryKept: !EXIT_ENDS_LEADERLESS_GROUP,
 			});
 		}, 60_000);
 
