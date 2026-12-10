@@ -27,19 +27,6 @@ import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
-vi.mock("../../clients/bootstrap.js", async () => {
-	const { bootstrapSeamMock } = await import("../support/bootstrap-mock.js");
-	return bootstrapSeamMock(async () => ({
-		complexityClient: {
-			isSupportedFile: () => false,
-			analyzeFile: async () => null,
-		},
-		biomeClient: {},
-		ruffClient: {},
-		agentBehaviorClient: { recordToolCall: () => [], formatWarnings: () => "" },
-	}));
-});
-
 beforeEach(async () => {
 	resetDegradationLedger();
 	await installLspServiceDouble({
@@ -143,7 +130,7 @@ async function betterEdit(
 			},
 			ctx: { cwd: fixture.tmpDir },
 			lensEnabled: true,
-			getFlag: () => false,
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
 			dbg: () => {},
 			runtime: fixture.runtime,
 			cacheManager: new CacheManager(false),
