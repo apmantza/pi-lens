@@ -1364,6 +1364,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			primary: ReturnType<typeof makeClient>,
 			aux: ReturnType<typeof makeClient>,
 			source: string,
+			file = FILE,
 		) {
 			createLSPClient.mockImplementation(
 				async (options: { serverId: string }) =>
@@ -1375,7 +1376,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			]);
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
-			return service.touchFile(FILE, "export const a: number = 1;\n", {
+			return service.touchFile(file, "export const a: number = 1;\n", {
 				clientScope: "with-auxiliary",
 				auxiliaryServerIds: ["typos"],
 				collectDiagnostics: true,
@@ -1425,6 +1426,41 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(result?.diags.map((d) => d.message)).toEqual(["aux finding"]);
 			expect(result?.inconclusive).toBeFalsy();
 			expect(result?.confirmation).toBe("confirmed");
+		});
+
+		// #1095 (P3-b) on the new scope: the confirm answers for the buffer, not
+		// for the primary's last publish, so that publish's fingerprint must not
+		// decide the merged binding. The auxiliaries beside it still compose.
+		it("the primary's stale publish binding does not demote a sync-confirmed answer", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			const { setupTestEnvironment } = await import("../test-utils.js");
+			const env = setupTestEnvironment("pi-lens-6015-binding-");
+			onTestFinished(env.cleanup);
+			const path = await import("node:path");
+			const fs = await import("node:fs");
+			const file = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(file, "export const a: number = 1;\n");
+			const primary = makeClient({
+				executeCommand: makeSyncResponse({}),
+				waitForDiagnostics: lapsingWait([]),
+				// The previous edit's publish, bound to bytes no longer on disk.
+				getDiagnosticBinding: () => ({ version: 1, contentHash: "stale" }),
+				notify: {
+					open: vi.fn().mockResolvedValue(undefined),
+					announceCreated: vi.fn(),
+				},
+			});
+			const aux = auxPublishingAfter(40, []);
+
+			const result = await touchWithAuxiliary(
+				primary,
+				aux,
+				"test-6015-with-aux-binding",
+				file,
+			);
+
+			expect(result?.confirmation).toBe("confirmed");
+			expect(result?.binding?.boundToCurrentDisk).toBe("unknown");
 		});
 
 		it("an auxiliary that lapses beside a won confirm writes its timeout row; the touch stays conclusive", async () => {
