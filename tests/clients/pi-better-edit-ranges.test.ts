@@ -390,11 +390,13 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 		});
 		try {
 			// A non-string anchor is not the shape either: no claim, no record.
-			const result = await betterEdit(fixture, [
-				{ ...item({ from: "x" }), anchor_to: 7 },
-			]);
-			expect(result?.block).toBe(true);
-			expect(malformedRows()).toEqual([]);
+			for (const key of ["anchor_from", "anchor_to"]) {
+				const result = await betterEdit(fixture, [
+					{ ...item({ from: "x" }), [key]: 7 },
+				]);
+				expect(result?.block).toBe(true);
+				expect(malformedRows()).toEqual([]);
+			}
 		} finally {
 			fixture.cleanup();
 		}
