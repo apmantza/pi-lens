@@ -56,6 +56,7 @@ import { startSpawnUsageSampler } from "./resource-sampler.js";
 import { isToolInstallDisabled } from "./env-utils.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "./spawn-output-cap.js";
 import { getProcessSingleton } from "./process-singletons.js";
+import { realIsProcessGroupGone } from "./pid-liveness.js";
 import { compareOrdinal } from "./string-utils.js";
 import {
 	type SpawnCooldownIdentity,
@@ -599,16 +600,6 @@ function heldChildren(): BoundedFifoMap<number, HeldChild> {
 	return state.held;
 }
 
-/** A process group that no longer exists can never need another signal. */
-function groupIsGone(pid: number): boolean {
-	try {
-		process.kill(-pid, 0);
-		return false;
-	} catch (error) {
-		return errorCode(error as Error) === "ESRCH";
-	}
-}
-
 /** #5985: the release each held group's owner registered, created lazily
  *  for the same reason as `held` above. */
 function groupReleases(): Map<number, () => void> {
@@ -640,7 +631,7 @@ function sweepHeldOwnPids(): void {
 	const full = held.size >= HELD_OWN_PID_SWEEP_AT;
 	for (const [pid, child] of held.entriesArray()) {
 		if (!full && child.exitCode === null && child.signalCode === null) continue;
-		if (groupIsGone(pid)) retireHeld(pid);
+		if (realIsProcessGroupGone(pid)) retireHeld(pid);
 	}
 	// No hand-rolled "drop the oldest" block (#2442 / #3091 round 4): the
 	// last-resort eviction, for the case where every held group is still alive
@@ -716,7 +707,7 @@ function releaseWhenGroupGone(pid: number, release: () => void): void {
 		return;
 	}
 	groupReleases().set(pid, release);
-	if (groupIsGone(pid)) retireHeld(pid);
+	if (realIsProcessGroupGone(pid)) retireHeld(pid);
 }
 
 /**
@@ -731,7 +722,7 @@ function holdOutlivingGroup(
 	child: HeldChild,
 	label: string,
 ): void {
-	if (groupIsGone(pid)) return;
+	if (realIsProcessGroupGone(pid)) return;
 	holdGroup(pid, child, "safe-spawn");
 	incrementDegradationCount({
 		kind: "held-group-outlived-leader",
@@ -754,7 +745,7 @@ export function releaseOwnChildPid(pid: number | undefined): void {
 	const held = heldChildren();
 	const child = held.get(pid);
 	if (child === undefined) return;
-	if (!groupIsGone(pid)) {
+	if (!realIsProcessGroupGone(pid)) {
 		// Counted only when the leader is seen gone: after the ladder's own
 		// SIGKILL escalation the leader is merely not reaped yet.
 		if (child.exitCode !== null || child.signalCode !== null)
@@ -789,7 +780,7 @@ function endHeldChildren(): boolean {
 }
 
 function endHeldGroup(pid: number, child: HeldChild, site: string): boolean {
-	if (groupIsGone(pid)) return true;
+	if (realIsProcessGroupGone(pid)) return true;
 	// Where `/proc` cannot answer, a leader that has exited may have had its
 	// pid recycled, so the handle arm refuses the group signal there. On Linux
 	// the kernel answers, and a group outliving its leader still gets the
@@ -2557,8 +2548,8 @@ export async function safeSpawnAsync(
 		 *  `await` guard around the taskkill child (its `catch` body sends only
 		 *  through `trySend`), and the group LIVENESS PROBE, whose `catch`
 		 *  computes a predicate rather than sending anything — the same shape as
-		 *  the module-level `groupIsGone`. Returns false instead of throwing, and
-		 *  records nothing itself: a refused signal is often ORDINARY (a negative-pid
+		 *  `realIsProcessGroupGone` (pid-liveness.ts). Returns false instead of
+		 *  throwing, and records nothing itself: a refused signal is often ORDINARY (a negative-pid
 		 *  ESRCH means the group already exited and the direct-child fallback
 		 *  takes over), so only a send with no fallback left behind it pairs
 		 *  with `noteKillFailure`. */

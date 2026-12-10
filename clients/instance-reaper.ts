@@ -94,7 +94,7 @@ import {
 } from "./instance-registry.js";
 import type { LspOrphanProcess } from "./lsp/server-traits.js";
 import { logLatency } from "./latency-logger.js";
-import { realIsPidAlive } from "./pid-liveness.js";
+import { realIsPidAlive, realIsProcessGroupGone } from "./pid-liveness.js";
 import {
 	isInPidNamespace,
 	type OwnerTag,
@@ -1830,16 +1830,6 @@ export function groupSearches(
 	return searches;
 }
 
-/** `kill(-pgid, 0)`: only ESRCH says no member is left. */
-function posixGroupIsGone(pgid: number): boolean {
-	try {
-		process.kill(-pgid, 0);
-		return false;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ESRCH";
-	}
-}
-
 /**
  * Whether a live member of group `pgid` carries `owner`'s tag (#5985): the
  * proof that the group is the dead host's child's, whatever its leader's pid
@@ -1896,7 +1886,7 @@ async function groupOwnedBy(
 async function killOwnedGroup(
 	search: GroupSearch,
 ): Promise<KillOutcome | "absent" | "foreign" | "unreadable"> {
-	if (posixGroupIsGone(search.pgid)) return "absent";
+	if (realIsProcessGroupGone(search.pgid)) return "absent";
 	const owned = await groupOwnedBy(search.pgid, search.owner);
 	if (owned === undefined) return "unreadable";
 	if (!owned) return "foreign";
@@ -1906,7 +1896,7 @@ async function killOwnedGroup(
 		// none: the group may have ended first; the verify below reads it.
 	}
 	return verifyPidGone(search.pgid, {
-		isPidAlive: (pgid) => !posixGroupIsGone(pgid),
+		isPidAlive: (pgid) => !realIsProcessGroupGone(pgid),
 	});
 }
 

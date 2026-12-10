@@ -760,10 +760,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :342
 	"clients/lsp/client-registry.ts": {
-		silent: 8,
-		identities: "456576ded8218555",
+		silent: 7,
+		identities: "abd872b11256ae8e",
 		reason: PRE_RULE,
-	}, // :483, :777, :767, :818, :1034, :1369, :1466, :1782
+	}, // :513, :823, :813, :860, :1120, :1624, :1941
 	"clients/lsp/client.ts": {
 		silent: 32,
 		identities: "76ed37d02d90e098",
@@ -835,10 +835,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #277: clients/lsp/server.ts's 22 rows moved, unchanged, into the four
 	// modules split from it (7 + 4 + 1 + 10).
 	"clients/lsp/server-launch.ts": {
-		silent: 7,
-		identities: "3ec5c0cbab5ad0cc",
+		silent: 6,
+		identities: "a812913a98e49cae",
 		reason: PRE_RULE,
-	}, // :141, :172, :476, :657, :798, :930, :1102
+	}, // :178, :482, :663, :804, :936, :1169
 	"clients/lsp/server-roots.ts": {
 		silent: 4,
 		identities: "63101103e0002c3c",
@@ -1170,10 +1170,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
 	"clients/safe-spawn.ts": {
-		silent: 20,
-		identities: "37218d2e9b5b69cc",
+		silent: 19,
+		identities: "d83847e546678027",
 		reason: PRE_RULE,
-	}, // :209, :218, :246, :499, :562, :708, :765, :779, :782, :1276, :1765, :2257, :2327, :2357, :2397, :2403, :2433, :2436, :2583, :2640
+	}, // :255, :264, :292, :545, :840, :897, :911, :914, :1408, :1897, :2402, :2472, :2505, :2517, :2560, :2606, :2640, :2787, :2844
 	"clients/search-read-registration.ts": {
 		silent: 1,
 		identities: "a37a1b3a1638df7c",

@@ -38,3 +38,20 @@ export function realIsPidAlive(pid: number): boolean {
 		return true;
 	}
 }
+
+/**
+ * Whether POSIX process group `pgid` has no member left (#5985). Only ESRCH
+ * from `kill(-pgid, 0)` says so; EPERM or any other answer reads as a live
+ * group, the conservative side for a caller that would drop a group's last
+ * record. The safe-spawn held store and the reaper's group kill both ask it.
+ */
+export function realIsProcessGroupGone(pgid: number): boolean {
+	if (!Number.isInteger(pgid) || pgid <= 0) return false;
+	try {
+		process.kill(-pgid, 0);
+		return false;
+	} catch (err) {
+		// none: ESRCH is the verdict; every other code reads as a live group.
+		return (err as NodeJS.ErrnoException)?.code === "ESRCH";
+	}
+}
