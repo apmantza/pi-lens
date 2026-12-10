@@ -221,10 +221,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :61
 	"clients/cache-manager.ts": {
-		silent: 5,
-		identities: "43974c850f2eb8df",
+		silent: 4,
+		identities: "2dc2023497846d75",
 		reason: PRE_RULE,
-	}, // :302, :348, :365, :389, :403
+	}, // :334, :405, :467, :481
 	"clients/cache-observability.ts": {
 		silent: 10,
 		identities: "1386f1967c2c9482",

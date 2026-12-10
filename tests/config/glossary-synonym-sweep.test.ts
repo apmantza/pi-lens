@@ -309,8 +309,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// glossary does NOT retire — `freshness` retires `age` only where
 		// REFERENCE DRIFT is meant, and none of these compare evidence against a
 		// reference. Renaming them would spell a TTL as a freshness verdict,
-		// which is the confusion the glossary exists to prevent.
-		"clients/cache-manager.ts": 16,
+		// which is the confusion the glossary exists to prevent. 16 -> 15
+		// (#5997): `inspectCacheDetail` reads the stamp once.
+		"clients/cache-manager.ts": 15,
 		"clients/project-diagnostics/extractors.ts": 3,
 		"clients/runtime-coordinator.ts": 2,
 	},

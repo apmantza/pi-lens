@@ -264,14 +264,14 @@ describe("#5997: a damaged turn-end-findings record has an exit", () => {
 	);
 
 	it(
-		"a readable record that holds a live blocker is not replaced when only its meta is damaged",
+		"a readable record that holds a live blocker is not replaced when only its meta does not parse",
 		async () => {
 			// The control (#5997 brief): the exit is for a record nothing can read,
 			// never for one that says it holds a blocker.
 			let before = "";
 			const { proj, last } = await run("meta-damaged", (p, target) => {
 				before = seedRecord(p, target);
-				fs.writeFileSync(metaFile(p), '{"timestamp":"not a date"}');
+				fs.writeFileSync(metaFile(p), '{"timestamp":"2026-');
 			});
 			expect(last.text).toContain(GATE_BLOCK);
 			expect(last.text).not.toContain(RAN_MARKER);
