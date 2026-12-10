@@ -3419,15 +3419,42 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		);
 	});
 
-	// Recurrence (PR #6027 review B5): the same file in a batch was
-	// inconclusive, but the tally skipped it for its findings, so no line said
-	// the primary check was incomplete.
+	// Recurrence (PR #6027 review B5): the same file in a batch or directory
+	// was inconclusive, but the tally skipped it for its findings, so no line
+	// said the primary check was incomplete.
 	it("a batch counts a failed sync beside an auxiliary row as not checked", async () => {
 		const result = await failedSyncBesideAuxRow(true);
 		expect(result.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
 		expect(result.text).toContain(
 			"1 not checked: no language server answer for this file's current content arrived.",
 		);
+	});
+
+	it("a directory scan counts a failed sync beside an auxiliary row", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow], confirmation: "confirmed" });
+		syncAnswers(undefined);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		fs.writeFileSync(path.join(tmpDir, "probe.ts"), "export const v = 1;\n");
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-5258-dir-sync",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("aux finding");
+			expect(text).toContain(
+				"1 not checked: no language server answer for this file's current content arrived.",
+			);
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
 	});
 
 	// Recurrence (PR #6027 review B4): the primary line counted the capped
