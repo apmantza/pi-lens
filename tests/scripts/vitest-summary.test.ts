@@ -227,9 +227,13 @@ describe("parseVitestRunRecord (#6018)", () => {
 			expect(parseVitestRunRecord(whole.slice(0, at + 1)), marker).toBeNull();
 		}
 		expect(parseVitestRunRecord("RUN  v5.1.2\n ✓ a.test.ts\n")).toBeNull();
-		// A `Test Files` line with no total is not a count this reader knows.
+		// A `Test Files` line with no total is not a count this reader knows,
+		// and a summary without its `Tests` line is not whole.
 		expect(
 			parseVitestRunRecord(SUMMARY.replace("1 failed (1)", "1 failed")),
+		).toBeNull();
+		expect(
+			parseVitestRunRecord(SUMMARY.replace(/^ +Tests .*\n/m, "")),
 		).toBeNull();
 		// No failure at all: every count zero.
 		expect(
@@ -318,6 +322,21 @@ describe("parseVitestRunRecord (#6018)", () => {
 				{ file: "tests/a.test.ts", suite: null, message: "Error: one" },
 			],
 			unhandledErrors: [{ file: null, message: "Error: boom" }],
+		});
+		// Counted errors with no section printed: none listed, so the caller
+		// sees 0 of 2 rather than the other sections' banners read as errors.
+		const unprinted = [
+			"RUN  v5.1.2",
+			suitesSection(
+				1,
+				" FAIL  tests/a.test.ts [ tests/a.test.ts ]",
+				"Error: one",
+			),
+			withErrors(2),
+		].join("\n");
+		expect(parseVitestRunRecord(unprinted)).toMatchObject({
+			errors: 2,
+			unhandledErrors: [],
 		});
 	});
 

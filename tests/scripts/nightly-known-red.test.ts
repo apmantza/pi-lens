@@ -1324,6 +1324,7 @@ describe("unhandled errors", () => {
 	it("is incomplete when a shard's log was not read", () => {
 		const verdict = compare([], [shard("1", passing(), 0, null)]);
 		expect(verdict.status).toBe("attention");
+		expect(verdict.newFailures).toEqual([]);
 		expect(verdict.incomplete).toEqual([
 			"shard 1: no vitest log with a whole run summary, so vitest's own counts are unread",
 		]);
@@ -1457,13 +1458,24 @@ describe("reconciliation with vitest's own counts", () => {
 	// message stands in only when the log names no suite of that file, so a
 	// log and a report that both carry it give one failure, not two.
 	it("takes the report's file message only for a file the log names no suite of", () => {
+		const beside = "Error: afterAll threw beside a timeout";
 		const r = report(
 			fileResult("tests/m.test.ts", [], {
 				status: "failed",
 				message: "Error: from the report",
 			}),
 			fileResult("tests/e.test.ts", [], { status: "failed" }),
+			fileResult(
+				"tests/t.test.ts",
+				[fail("slow", [], "TestTimeoutError: Test timed out in 5000ms.")],
+				{ message: beside },
+			),
 		);
+		const fileLevelOf = {
+			file: "tests/t.test.ts",
+			test: null,
+			message: beside,
+		};
 		const fromReport = compare([], [shard("1", r, 1, { failedSuites: [] })]);
 		expect(fromReport.newFailures).toEqual([
 			{ file: "tests/e.test.ts", test: null, message: "" },
@@ -1472,7 +1484,9 @@ describe("reconciliation with vitest's own counts", () => {
 				test: null,
 				message: "Error: from the report",
 			},
+			fileLevelOf,
 		]);
+		expect(fromReport.timedOut).toHaveLength(1);
 		expect(fromReport.incomplete).toEqual([]);
 		const fromLog = compare(
 			[],
@@ -1492,7 +1506,9 @@ describe("reconciliation with vitest's own counts", () => {
 		expect(fromLog.newFailures).toEqual([
 			{ file: "tests/e.test.ts", test: null, suite: "s", message: "Error: e" },
 			{ file: "tests/m.test.ts", test: null, message: "Error: from the log" },
+			fileLevelOf,
 		]);
+		expect(fromLog.incomplete).toEqual([]);
 	});
 
 	// A FAIL line this reader cannot name a file for is still a failed suite:
