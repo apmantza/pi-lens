@@ -115,9 +115,10 @@ describe("the weekly population over the real tree", () => {
 	// Recurrence prevented: the two lanes drifting. The per-PR lane's files are
 	// derived from the same call at run time, so a file that joins the PR lane
 	// leaves the weekly run and one that leaves it rejoins, with no list here.
-	// Also the round-4 decision of #6031: no other file is left out, so a skip
-	// rule added back (an import-closure classifier that left 43 of 2007 files
-	// out was removed in round 4) changes `skipped` and reds this cell.
+	// Also pins that no other file is left out: an import-closure classifier that
+	// skipped 43 of 2007 "platform-free" files was removed from #6031 (six
+	// spellings got past its lists), and a skip rule added back changes
+	// `skipped` and reds this cell.
 	it(
 		"leaves out exactly the per-PR lane's files and runs every other test file",
 		() => {
