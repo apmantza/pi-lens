@@ -5327,7 +5327,7 @@ export class LSPService {
 			const silentServerOf = (
 				entry: SpawnedServer,
 				tier3Silent: boolean,
-				snapshot: LSPCapabilitySnapshot | undefined,
+				capabilities: LSPCapabilitySnapshot | undefined,
 			): SilentServer => ({
 				tier3Silent,
 				heldBeforeTouch:
@@ -5336,9 +5336,9 @@ export class LSPService {
 				// #5775 review F8: with no probeable method the probe answers from
 				// process state alone (#1969), which is not proof.
 				probeable:
-					snapshot?.operationSupport?.workspaceSymbol === true ||
-					snapshot?.operationSupport?.documentSymbol === true ||
-					snapshot?.operationSupport?.hover === true,
+					capabilities?.operationSupport?.workspaceSymbol === true ||
+					capabilities?.operationSupport?.documentSymbol === true ||
+					capabilities?.operationSupport?.hover === true,
 				// #5775 review F1: the CLIENT's own wire record, not the service's
 				// last-known cache, which skips every partial touch.
 				unwithdrawn: () => entry.client.hasUnwithdrawnPushFindings?.(filePath),
@@ -6889,17 +6889,19 @@ export class LSPService {
 						);
 						if (outstanding.length > 0) {
 							const snapshots = await this.getCapabilitySnapshots(filePath);
-							// Each outstanding server is classified on its own snapshot;
+							// Each outstanding server is classified on its own capabilities;
 							// `judgeSilence` (#6055) decides whether the silence is clean.
 							const silent = outstanding.map((entry) => {
-								const snapshot = snapshots.find(
+								const capabilities = snapshots.find(
 									(s) => s.serverId === entry.client.serverId,
 								);
 								return silentServerOf(
 									entry,
-									classifyServerWaitTier(entry.client.serverId, snapshot) ===
-										"tier3-silent",
-									snapshot,
+									classifyServerWaitTier(
+										entry.client.serverId,
+										capabilities,
+									) === "tier3-silent",
+									capabilities,
 								);
 							});
 							if (await judgeSilence(silent)) {
@@ -7283,13 +7285,16 @@ export class LSPService {
 					const snapshots = await this.getCapabilitySnapshots(filePath);
 					// #6055: the same verdict as the aggregate gates above, so an edit
 					// that keeps a published error is never read clean from silence.
-					const silent = silentServerOf(
-						spawned[0],
-						classifyCascadeWaitTier(this, filePath, snapshots) ===
-							"tier3-silent",
-						snapshots.find((s) => s.serverId === spawned[0].client.serverId),
-					);
-					if (await judgeSilence([silent])) {
+					const [primary] = spawned;
+					const silent =
+						primary &&
+						silentServerOf(
+							primary,
+							classifyCascadeWaitTier(this, filePath, snapshots) ===
+								"tier3-silent",
+							snapshots.find((s) => s.serverId === primary.client.serverId),
+						);
+					if (silent && (await judgeSilence([silent]))) {
 						diagnosticsTimedOut = false;
 						retractPrimaryTimeoutAttribution(); // #1549
 						if (collected !== undefined) collected = mergeLspDiagnostics([]);
@@ -7302,7 +7307,7 @@ export class LSPService {
 								source,
 								clientScope,
 								diagnosticsMode,
-								serverId: spawned[0].client.serverId,
+								serverId: primary?.client.serverId,
 							},
 						});
 					}
