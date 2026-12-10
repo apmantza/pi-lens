@@ -186,6 +186,8 @@ async function inProcessClient(
 	pullReport: (n: number) => unknown = () => null,
 	/** #6015 r3: the client's initialization options (its sent settings). */
 	initialization?: Record<string, unknown>,
+	/** #6043: the body each `typescript.tsserverRequest` sub-command answers. */
+	tsserverBodies?: Record<string, unknown[]>,
 ) {
 	const actual = await vi.importActual<
 		typeof import("../../../clients/lsp/client.js")
@@ -251,6 +253,8 @@ async function inProcessClient(
 			if (message.id !== undefined && message.method !== undefined) {
 				requests.push(message.method);
 				if (hangPull && message.method === "textDocument/diagnostic") continue;
+				const sub = (message.params as { arguments?: [string] } | undefined)
+					?.arguments?.[0];
 				send({
 					id: message.id,
 					result:
@@ -258,7 +262,18 @@ async function inProcessClient(
 							? { capabilities }
 							: message.method === "textDocument/diagnostic"
 								? pullReport(++pulls)
-								: null,
+								: message.method === "workspace/executeCommand" &&
+									  tsserverBodies !== undefined &&
+									  sub !== undefined
+									? {
+											seq: 0,
+											type: "response",
+											command: sub,
+											request_seq: 1,
+											success: true,
+											body: tsserverBodies[sub] ?? [],
+										}
+									: null,
 				});
 			}
 		}
@@ -608,6 +623,80 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		if (result !== undefined) {
 			expect(result?.inconclusive).toBe(true);
 		}
+	});
+
+	// #6043 (CR7b of #6026 verify round 4): on a raced edit the sync decides, so
+	// the suggestions the push would carry (TS6387 deprecated, TS7027
+	// unreachable) must ride the sync answer. The bodies are the ones
+	// typescript-language-server 5.3.0 answered for one file (probe of
+	// 2026-12-10); the request goes over the real client's JSON-RPC wire.
+	it("the raced sync answer carries the suggestion rows the push would, over the real client's wire (#6043)", async () => {
+		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
+		const path = await import("node:path");
+		const wire = await inProcessClient(
+			"typescript",
+			path.resolve("/repo-6043-wire"),
+			{
+				textDocumentSync: 1,
+				executeCommandProvider: { commands: ["typescript.tsserverRequest"] },
+			},
+			false,
+			undefined,
+			undefined,
+			undefined,
+			{
+				semanticDiagnosticsSync: [
+					{
+						message: "Type 'number' is not assignable to type 'string'.",
+						category: "error",
+						code: 2322,
+						startLocation: { line: 8, offset: 29 },
+						endLocation: { line: 8, offset: 30 },
+					},
+				],
+				suggestionDiagnosticsSync: [
+					{
+						message: "The signature '(): number' of 'old' is deprecated.",
+						category: "suggestion",
+						code: 6387,
+						startLocation: { line: 3, offset: 26 },
+						endLocation: { line: 3, offset: 29 },
+						reportsDeprecated: true,
+					},
+					{
+						message: "Unreachable code detected.",
+						category: "suggestion",
+						code: 7027,
+						startLocation: { line: 6, offset: 2 },
+						endLocation: { line: 6, offset: 17 },
+						reportsUnnecessary: true,
+					},
+				],
+			},
+		);
+		createLSPClient.mockResolvedValue(wire.client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const result = await new LSPService().touchFile(
+			FILE,
+			"export const a = 1;\n",
+			{
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				maxDiagnosticsWaitMs: 1000,
+				source: "test-6043-wire",
+			},
+		);
+
+		expect(result?.diags.map((d) => [d.code, d.severity])).toEqual([
+			[2322, 1],
+			[6387, 4],
+			[7027, 4],
+		]);
+		expect(result?.inconclusive).toBeFalsy();
 	});
 
 	// #6043 (V3 of #6026 verify round 4): the tool path hands the seam the
