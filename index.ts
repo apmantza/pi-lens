@@ -4702,6 +4702,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 					},
 					stableSessionId,
 				);
+			} else if (stableSessionId !== undefined && shutdownCwd !== undefined) {
+				// #5987 r2: its work beside another process's envelope sits in its
+				// own partition; mark it for the in-process successor's claim.
+				cacheManager.departTurnStatePartition(shutdownCwd, stableSessionId);
 			}
 			emitCacheUsageSummaryAtSessionEnd(stableSessionId, localRole);
 			clearCachePrefixSession(stableSessionId, localRole);

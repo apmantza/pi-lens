@@ -97,8 +97,9 @@ const DEFERRED_COUNT = 147;
 // the scenario allows, a bound like `OutsideKinds`). #5986: +1,
 // ipc-endpoint-identity `Servers` (the process population, a bound). #5995
 // r4: +1, ipc-endpoint-identity `LockRefused` (servers whose filesystem
-// refuses the claim lock, an environment).
-const NOT_CODE_CHOICE_COUNT = 271;
+// refuses the claim lock, an environment). #5987: +2, turn-state-worklist
+// `Owners` and `None` (the actor set and the no-owner marker).
+const NOT_CODE_CHOICE_COUNT = 273;
 
 interface PinTest {
 	test: string;
