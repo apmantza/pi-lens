@@ -430,6 +430,25 @@ describe("compareToBaseline", () => {
 		]);
 	});
 
+	// Recurrence prevented (B13, #6018 r5 thread PRRT_kwDORt8rec7CG0ZW): an
+	// incomplete night still told the maintainer to remove a row beside
+	// "Incomplete run". A shard the gate could not read whole says nothing
+	// about whether a row still excuses a failure, so no removal is advised.
+	it("advises no row removal on an incomplete night, in the verdict or the report", () => {
+		const rows = [{ file: "tests/clients/a.test.ts", issue: 7 }];
+		const ran = report(fileResult("tests/clients/a.test.ts", [pass("one")]));
+		const incomplete = compare(rows, [shard("1", ran, 0, null)]);
+		expect(incomplete.incomplete).toHaveLength(1);
+		expect(incomplete.removable).toEqual([]);
+		expect(renderReport(incomplete)).not.toContain("Baseline rows to remove");
+		expect(renderReport(incomplete)).toContain("### Incomplete run (1)");
+		const whole = compare(rows, [shard("1", ran)]);
+		expect(whole.removable.map((r: { why: string }) => r.why)).toEqual([
+			"passed",
+		]);
+		expect(renderReport(whole)).toContain("### Baseline rows to remove (1)");
+	});
+
 	it("reports a baselined file whose every test now passes, and one that now only skips", () => {
 		const verdict = compare(
 			[
@@ -844,7 +863,7 @@ describe("nightly-known-red.mjs CLI", () => {
 		);
 		expect(main(argv(lost), quiet)).toBe(1);
 		expect(readFileSync(lost.out, "utf8")).toContain(
-			"shard windows-nightly-results-2: no vitest log with a whole run summary",
+			"shard windows-nightly-results-2: no vitest log with a whole run summary and nothing after it",
 		);
 	});
 
@@ -894,7 +913,7 @@ describe("nightly-known-red.mjs CLI", () => {
 		);
 		expect(main(argv(cut, ["--max-timeouts", "95"]), quiet)).toBe(1);
 		expect(readFileSync(cut.out, "utf8")).toContain(
-			"shard windows-nightly-results-1: no vitest log with a whole run summary",
+			"shard windows-nightly-results-1: no vitest log with a whole run summary and nothing after it",
 		);
 	});
 
@@ -938,7 +957,7 @@ describe("nightly-known-red.mjs CLI", () => {
 		const torn = night(realLog + closeError);
 		expect(main(argv(torn, ["--max-timeouts", "95"]), quiet)).toBe(1);
 		expect(readFileSync(torn.out, "utf8")).toContain(
-			"shard windows-nightly-results-1: no vitest log with a whole run summary",
+			"shard windows-nightly-results-1: no vitest log with a whole run summary and nothing after it",
 		);
 	});
 
@@ -957,7 +976,18 @@ describe("nightly-known-red.mjs CLI", () => {
 		const l = layout({ "1": { report: report(), exit: 0 } }, baseline([]));
 		const errors: string[] = [];
 		const io = { log: () => {}, error: (line: string) => errors.push(line) };
-		expect(main(["--platform", "linux"], io)).toBe(2);
+		// Recurrence prevented (B16, #6018 r5 thread PRRT_kwDORt8rec7CG0Zl): with
+		// only `--platform linux` the call exits 2 for the missing
+		// `--results-dir` and never reaches the platform check, so the cell
+		// passed whatever the platform diagnostic said. The full argv and the
+		// baseline override reach it.
+		expect(
+			main(
+				argv(l).map((arg) => (arg === "windows" ? "linux" : arg)),
+				io,
+			),
+		).toBe(2);
+		expect(errors.join("\n")).toContain('unknown nightly platform "linux"');
 		expect(
 			main(
 				argv(l).map((arg) =>
@@ -1370,7 +1400,7 @@ describe("unhandled errors", () => {
 		expect(verdict.status).toBe("attention");
 		expect(verdict.newFailures).toEqual([]);
 		expect(verdict.incomplete).toEqual([
-			"shard 1: no vitest log with a whole run summary, so vitest's own counts are unread",
+			"shard 1: no vitest log with a whole run summary and nothing after it",
 		]);
 	});
 });

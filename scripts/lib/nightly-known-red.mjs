@@ -167,8 +167,9 @@ const testLabel = (assertion) =>
 // budget, never the cause, and on a loaded shared runner the set of tests that
 // miss it moves from night to night. The gate admits the one form the pinned
 // vitest emits (run.*.js makeTimeoutError: `<Test|Hook>TimeoutError: <Test|Hook>
-// timed out in Nms[ while waiting for X].`, 1002 of 1002 in the four probe runs)
-// and refuses every other spelling as a new failure: the whole first line must
+// timed out in Nms[ while waiting for X].`, 803 "timed out in Nms" lines
+// across the 24 probe logs, none with the `while waiting for` clause) and
+// refuses every other spelling as a new failure: the whole first line must
 // be that sentence, so an assertion that quotes the text ("expected 'Test timed
 // out in 5ms' to equal ...") is not read as a timeout.
 const TIMEOUT_MESSAGE =
@@ -364,7 +365,7 @@ export function compareToBaseline({
 		const { failures: own, counted } = observe(report, files, log);
 		if (log === null)
 			verdict.incomplete.push(
-				`shard ${shard.name}: no vitest log with a whole run summary, so vitest's own counts are unread`,
+				`shard ${shard.name}: no vitest log with a whole run summary and nothing after it`,
 			);
 		else {
 			own.push(...unhandled(log.unhandledErrors, files));
@@ -439,19 +440,22 @@ export function compareToBaseline({
 			`${verdict.timedOut.length} tests timed out, above the budget of ${maxTimedOut}`,
 		);
 
-	for (const row of baseline) {
-		const why = removalReason(row, files.get(row.file), complete);
-		// An intermittent row stays while its file passes; only a file that is
-		// gone from the run is still worth reporting.
-		if (why && (!row.intermittent || why === "not-found"))
-			verdict.removable.push({
-				id: row.id,
-				issue: row.issue,
-				reason: row.reason,
-				shape: row.shape,
-				why,
-			});
-	}
+	// A night the gate could not read whole says nothing about whether a row
+	// still excuses a failure, so it advises no removal (#6018 B13).
+	if (complete)
+		for (const row of baseline) {
+			const why = removalReason(row, files.get(row.file));
+			// An intermittent row stays while its file passes; only a file that is
+			// gone from the run is still worth reporting.
+			if (why && (!row.intermittent || why === "not-found"))
+				verdict.removable.push({
+					id: row.id,
+					issue: row.issue,
+					reason: row.reason,
+					shape: row.shape,
+					why,
+				});
+		}
 
 	if (
 		verdict.newFailures.length > 0 ||
@@ -463,9 +467,9 @@ export function compareToBaseline({
 	return verdict;
 }
 
-/** Why a row no longer excuses anything, or undefined while it still does (or cannot be judged). */
-function removalReason(row, entry, complete) {
-	if (!entry) return complete ? "not-found" : undefined;
+/** Why a row no longer excuses anything, or undefined while it still does (or cannot be judged). Only a complete night asks. */
+function removalReason(row, entry) {
+	if (!entry) return "not-found";
 	if (row.test === undefined) {
 		if (entry.fileFailed) return undefined;
 		const statuses = [...entry.tests.values()];
@@ -475,7 +479,7 @@ function removalReason(row, entry, complete) {
 	const status = entry.tests.get(row.test);
 	if (status === undefined)
 		// A file that never loaded says nothing about its tests.
-		return entry.loaded && complete ? "not-found" : undefined;
+		return entry.loaded ? "not-found" : undefined;
 	if (status === "failed") return undefined;
 	return status === "passed" ? "passed" : "skipped";
 }
