@@ -79,6 +79,148 @@ const VITEST_FILES_LINE = /^[ \t]*Test Files[ \t]+(\d+[ \t]+[a-z]+.*)$/gm;
 const VITEST_FAILED_FILE_LINE =
 	/^\s*(?:❯|FAIL)\s+(?:\S+\s+)?(\S+?\.test\.tsx?)(?:\s|\()/gm;
 
+// What vitest prints at the end of a run (reportSummary, 5.1.2): the error
+// summary (a `⎯ Failed Suites N ⎯` section, a `⎯ Failed Tests N ⎯` section,
+// then the unhandled errors), then the counts: `Test Files`, `Tests`,
+// `Errors` when there are any, `Start at`, and `Duration` last.
+//
+// A failed suite (a file, or a `describe` whose hook threw) is printed as one
+// ` FAIL  [project] <file> [ <file> ]` or ` FAIL  [project] <file> > <suite>`
+// line, then its error. Identical errors share one block under several FAIL
+// lines; a suite with two errors gets two blocks, so a suite is counted once.
+const FAILED_SUITES = /^⎯+ Failed Suites (\d+) ⎯+$/gm;
+const SECTION_AFTER_SUITES = /^⎯+ (?:Failed Tests \d+|Unhandled Errors) ⎯+$/m;
+const FAIL_LINE = /^ FAIL +(.*)$/;
+const SUITE_NAME =
+	/^(?:(?:\|[^|]+\||\S+) +)?(\S+\.test\.[cm]?[jt]sx?)(?: > (.+?))?(?: \(\d+ times\))?(?: \[ \S+ \])?$/;
+// The unhandled-error section (printUnhandledErrors): a `⎯ Unhandled Errors ⎯`
+// banner, then one `⎯ <type> ⎯` banner per error, its message line first, and
+// an origin line after the stack when vitest knows the file. All-`⎯` dividers
+// sit inside each error and after the last, so the section runs to the summary.
+const UNHANDLED_SECTION = /^⎯+ Unhandled Errors ⎯+$/gm;
+const ERROR_BANNER = /^⎯+ .+ ⎯+$/;
+const ERROR_ORIGIN = /^This error originated in "([^"]+)" test file\./;
+const FILES_TOTAL = /\((\d+)\)\s*$/;
+const TESTS_LINE = /^[ \t]*Tests[ \t]+(.*)$/m;
+const ERRORS_LINE = /^[ \t]*Errors[ \t]+(\d+)[ \t]+errors?\b/m;
+const DURATION_LINE = /^[ \t]*Duration[ \t]+\S.*$/m;
+// The only line a whole run prints after `Duration`: the json reporter's.
+const KNOWN_TAIL_LINE = /^JSON report written to \S/;
+
+/** The failed suites of the run's own `Failed Suites` section, one per suite. */
+function failedSuites(before) {
+	const banner = [...before.matchAll(FAILED_SUITES)].at(-1);
+	if (!banner) return { count: 0, suites: [] };
+	const rest = before.slice(banner.index + banner[0].length);
+	const end = rest.search(SECTION_AFTER_SUITES);
+	const suites = new Map();
+	let waiting = [];
+	for (const raw of (end < 0 ? rest : rest.slice(0, end)).split("\n")) {
+		const fail = FAIL_LINE.exec(raw.trimEnd());
+		if (fail) {
+			const name = fail[1].trim();
+			// A name this reader does not know keeps its line and a null file:
+			// it is still a failed suite, and nobody's row covers it.
+			const known = SUITE_NAME.exec(name);
+			const suite = suites.get(name) ?? {
+				file: known ? known[1] : null,
+				suite: known ? (known[2] ?? null) : name,
+				message: null,
+			};
+			suites.set(name, suite);
+			waiting.push(suite);
+		} else if (waiting.length > 0 && raw.trim()) {
+			for (const suite of waiting) suite.message ??= raw.trim();
+			waiting = [];
+		}
+	}
+	for (const suite of suites.values()) suite.message ??= "";
+	return { count: Number(banner[1]), suites: [...suites.values()] };
+}
+
+/** The unhandled errors printed in the run's own section, in order. */
+function unhandledErrors(before) {
+	const sectionAt = [...before.matchAll(UNHANDLED_SECTION)].at(-1)?.index;
+	if (sectionAt === undefined) return [];
+	const errors = [];
+	let current;
+	for (const raw of before.slice(sectionAt).split("\n").slice(1)) {
+		const line = raw.trim();
+		if (ERROR_BANNER.test(line)) {
+			current = { file: null, message: null };
+			errors.push(current);
+		} else if (current && current.message === null && line)
+			current.message = line;
+		else if (current && current.file === null)
+			current.file = ERROR_ORIGIN.exec(line)?.[1] ?? null;
+	}
+	for (const error of errors) error.message ??= "";
+	return errors;
+}
+
+/**
+ * Vitest's own record of one run, from its console transcript: the counts it
+ * prints last and the failures its error summary names (#6018). The JSON
+ * reporter leaves out the unhandled errors and the error of a `describe`
+ * whose hook threw, so the console is their only record, and its counts are
+ * what a reader of either record must account for.
+ *
+ * Null unless the transcript ends in a whole summary: the last `Test Files`
+ * line with its total, a `Tests` line, and the closing `Duration` line, so a
+ * log cut anywhere before that has no counts (#6018 CR14), followed by
+ * nothing but blank lines and the json reporter's `JSON report written to`
+ * line: any other tail line is a failure printed after the counts (#6018 N1).
+ * Every count and section is read from the run's own summary and the text before it, so a
+ * transcript a failing test quoted cannot set them. A count the summary
+ * omits is zero (vitest prints no `Errors` line and no `N failed` for none).
+ * The lists are what was printed: a caller compares their length with the
+ * counts, so a section printed short is a mismatch, not a silent gap. The
+ * unhandled-error section is read only when the summary counts any.
+ *
+ * @param {string} output raw console output, coloured or not
+ * @returns {{
+ *   files: number, failedFiles: number, failedTests: number,
+ *   suites: number, errors: number,
+ *   failedSuites: { file: string | null, suite: string | null, message: string }[],
+ *   unhandledErrors: { file: string | null, message: string }[],
+ * } | null}
+ */
+export function parseVitestRunRecord(output) {
+	const text = normalizeVitestOutput(String(output));
+	const filesLine = [...text.matchAll(VITEST_FILES_LINE)].at(-1);
+	if (filesLine === undefined) return null;
+	const summary = text.slice(filesLine.index);
+	const files = FILES_TOTAL.exec(filesLine[1])?.[1];
+	const testsLine = TESTS_LINE.exec(summary)?.[1];
+	if (files === undefined || testsLine === undefined) return null;
+	const duration = DURATION_LINE.exec(summary);
+	if (duration === null) return null;
+	// Vitest closes after `Duration`: a throwing globalSetup teardown prints
+	// `error during close` there and exits 1, outside every count above. The
+	// tail admits only the known line and blanks; anything else is a failure
+	// this record does not hold, so the log has no whole summary (#6018 N1).
+	const tail = summary.slice(duration.index + duration[0].length);
+	if (
+		tail
+			.split("\n")
+			.some((line) => line.trim() !== "" && !KNOWN_TAIL_LINE.test(line))
+	)
+		return null;
+	const failed = (line) => Number(/(\d+) failed\b/.exec(line)?.[1] ?? 0);
+	const before = text.slice(0, filesLine.index);
+	const errors = Number(ERRORS_LINE.exec(summary)?.[1] ?? 0);
+	const { count: suites, suites: printedSuites } = failedSuites(before);
+	return {
+		files: Number(files),
+		failedFiles: failed(filesLine[1]),
+		failedTests: failed(testsLine),
+		suites,
+		errors,
+		failedSuites: printedSuites,
+		unhandledErrors: errors === 0 ? [] : unhandledErrors(before),
+	};
+}
+
 /** A Vitest transcript with ANSI, Actions timestamps and CRLF removed. */
 export function normalizeVitestOutput(text) {
 	return stripLineTimestamps(stripAnsi(text)).replace(/\r\n?/g, "\n");

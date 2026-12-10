@@ -425,7 +425,7 @@ const REGISTERED_EXCEPTIONS: Record<string, string> = {};
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
-const DISPATCHABLE_WORKFLOWS = 20;
+const DISPATCHABLE_WORKFLOWS = 21;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
 // `github/codeql-action/upload-sarif` writer action (+1).
@@ -440,6 +440,8 @@ const DISPATCHABLE_WORKFLOWS = 20;
 // #5951: tool-smoke.yml +2: the runner-fixture drift PR opener
 // (`create-pull-request`) and its CI-start dispatch, both in `tool-smoke-prs`,
 // which already holds the write scopes.
+// #5981: the nightly full Windows suite is one more, with one writer step, the
+// tracking-issue upsert in its `windows-nightly-notify` job.
 const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/codeql.yml": 1,
 	".github/workflows/compat-smoke.yml": 1,
@@ -451,6 +453,7 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/stale.yml": 1,
 	".github/workflows/tool-smoke-windows.yml": 1,
 	".github/workflows/tool-smoke.yml": 18,
+	".github/workflows/unit-windows-nightly.yml": 1,
 };
 
 // Every dispatchable job that holds a write scope, with the scopes it holds.
@@ -476,6 +479,7 @@ const WRITE_SCOPED_JOBS: Record<string, string> = {
 	".github/workflows/tool-smoke.yml:tool-smoke-notify": "issues",
 	".github/workflows/tool-smoke.yml:tool-smoke-prs":
 		"actions, contents, pull-requests",
+	".github/workflows/unit-windows-nightly.yml:windows-nightly-notify": "issues",
 };
 
 function workflowFiles(): string[] {
