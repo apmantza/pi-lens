@@ -329,6 +329,7 @@
     "clients/lsp/rename-notify-wedged.test.ts": 1,
     "clients/lsp/ruby-drive-dirs.test.ts": 1,
     "clients/lsp/server-policy.test.ts": 1,
+    "clients/lsp/server-status-readiness-5487.test.ts": 1,
     "clients/lsp/service-aux-grace.test.ts": 18,
     "clients/lsp/service-document-drift.test.ts": 2,
     "clients/lsp/service-early-unblock.test.ts": 7,

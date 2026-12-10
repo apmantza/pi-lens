@@ -144,6 +144,8 @@ const ACTIVATION_STATE: Readonly<Record<string, string>> = {
 		"the last text this activation published to the issues status; the dedupe key for a host call that repaints the footer (#5588)",
 	lensEnabled:
 		"the /lens-toggle choice; D6 was not approved, so it resets per activation (N6 accepted)",
+	lensWidgetCollapsed:
+		"the header-click collapse choice; D6 was not approved, so it resets per activation (N6 accepted)",
 	lensWidgetVisible:
 		"the /lens-widget-toggle choice; D6 was not approved, so it resets per activation (N6 accepted)",
 	mountedLensWidgetUi: "the UI this activation mounted its widget on",

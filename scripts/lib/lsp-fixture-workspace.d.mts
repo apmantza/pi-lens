@@ -89,3 +89,26 @@ export function adoptFixtureProjectTrust(
 export function fixtureTrustRefusal(
 	repoRoot: string,
 ): Promise<string | undefined>;
+
+/** #6014: the mode a measurement may claim; `pull` only after an answered pull. */
+export function measuredDiagnosticMode(
+	support:
+		| { mode: string; pullOutcome?: "answered" | "failed" }
+		| null
+		| undefined,
+): string | undefined;
+
+/** #6014 r2: one read of the measured mode, after the pull outcome settles. */
+export function readMeasuredDiagnosticMode(
+	readSupport: () => Promise<
+		{ mode: string; pullOutcome?: "answered" | "failed" } | null | undefined
+	>,
+	opts?: {
+		waitMs?: number;
+		pollMs?: number;
+		sleep?: (ms: number) => Promise<unknown>;
+	},
+): Promise<{
+	mode: string | undefined;
+	pullOutcome: "answered" | "failed" | undefined;
+}>;

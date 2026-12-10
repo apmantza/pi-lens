@@ -240,6 +240,14 @@ export interface LSPWorkspaceDiagnosticsSupport {
 	 */
 	workspaceDiagnostics: boolean;
 	diagnosticProviderKind: string;
+	/**
+	 * #6014: what the document pulls this client has sent came back as. Absent
+	 * until one has; `answered` once any stored a report (sticky); `failed`
+	 * while every pull has timed out or errored without a refusal. `mode`
+	 * reads the advertised capability, so a server whose pulls only time out
+	 * still reads `pull`: the matrix reads this field instead.
+	 */
+	pullOutcome?: "answered" | "failed";
 }
 
 export interface LSPShutdownOptions {
@@ -1297,6 +1305,8 @@ export interface LSPClientState {
 	readonly documentPullDiagnosticTimestamps: Map<string, number>;
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
 	readonly pullFailureHistory: LSPPullFailure[];
+	/** #6014: see {@link LSPWorkspaceDiagnosticsSupport.pullOutcome}. */
+	documentPullOutcome?: "answered" | "failed";
 	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
@@ -4771,6 +4781,7 @@ async function pullDiagnosticSource(
 			}
 		}
 
+		state.documentPullOutcome = "answered";
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 		return totalCount > 0
 			? { status: "found", count: totalCount, primaryCount }
@@ -5041,6 +5052,11 @@ function recordPullFailure(
 		}
 		return;
 	}
+	if (
+		method === "textDocument/diagnostic" &&
+		state.documentPullOutcome !== "answered"
+	)
+		state.documentPullOutcome = "failed";
 	state.pullFailureHistory.push({
 		timestamp: Date.now(),
 		method,
@@ -8892,7 +8908,12 @@ export async function createLSPClient(options: {
 		},
 
 		getWorkspaceDiagnosticsSupport() {
-			return state.workspaceDiagnosticsSupport;
+			return {
+				...state.workspaceDiagnosticsSupport,
+				...(state.documentPullOutcome !== undefined && {
+					pullOutcome: state.documentPullOutcome,
+				}),
+			};
 		},
 
 		requestWorkspaceDiagnostics(budgetMs: number) {

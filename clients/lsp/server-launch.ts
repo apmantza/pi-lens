@@ -5,6 +5,7 @@
  * that derive a definition's `spawn`.
  */
 
+import { BoundedFifoMap } from "../bounded-cache.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
 	classifyProbeFailure,
@@ -200,6 +201,40 @@ function captureInstallAttempt(
 export function resetDirectLspCommandAvailability(): void {
 	directLspCommandUnavailableUntil.clear();
 	directLspCommandSkipLoggedUntil.clear();
+	lspLaunchNotFoundByServer.clear();
+}
+
+/**
+ * #6051: a server whose every launch candidate came back `tool-not-found` and
+ * whose repair stages then launched nothing. The launcher swallows that typed
+ * failure into `undefined`, so the report read "could not be started" and, for
+ * a server that needs a project, a missing-project sentence. The latest outcome
+ * per server id (bounded like `spawn-history.ts`) is kept here, beside the negative command cache
+ * it shares a lifetime with, and read by `lsp_diagnostics` to name the binary.
+ */
+export interface LspLaunchNotFound {
+	serverName: string;
+	/** The candidate commands the launcher tried, in order. */
+	tried: readonly string[];
+}
+const MAX_LAUNCH_NOT_FOUND_SERVERS = 64;
+const lspLaunchNotFoundByServer = new BoundedFifoMap<string, LspLaunchNotFound>(
+	MAX_LAUNCH_NOT_FOUND_SERVERS,
+);
+
+export function getLspLaunchNotFound(
+	serverId: string,
+): LspLaunchNotFound | undefined {
+	return lspLaunchNotFoundByServer.get(serverId);
+}
+
+function noteLspLaunchNotFound(
+	serverId: string,
+	serverName: string,
+	tried: readonly string[],
+): void {
+	if (tried.length === 0) lspLaunchNotFoundByServer.delete(serverId);
+	else lspLaunchNotFoundByServer.set(serverId, { serverName, tried });
 }
 
 /** Test seam for seeding the real negative-cache path. */
@@ -301,6 +336,12 @@ export interface ResolveAndLaunchSpec {
 	 * later managed lookup obeys a refusal an earlier stage met (#4515).
 	 */
 	refusals?: { refused: boolean; bareRefused: boolean };
+	/**
+	 * #6051: out-parameter. Receives the candidate commands when every one of
+	 * them came back `tool-not-found`, before any install stage runs; the
+	 * caller reads it only when the launch returned nothing.
+	 */
+	toolNotFound?: string[];
 }
 
 /**
@@ -524,6 +565,14 @@ export async function resolveAndLaunch(
 			`lsp launch candidate failed tool=${toolLabel} idx=${failure.index} command=${failure.command} error=${failure.message}`,
 		);
 		trackRuntimeFailure(failure.err);
+	}
+	if (
+		candidateFailures.length > 0 &&
+		candidateFailures.every((failure) =>
+			hasSpawnFailureKind(failure.err, "tool-not-found"),
+		)
+	) {
+		spec.toolNotFound?.push(...candidateFailures.map((f) => f.command));
 	}
 	const refusals = spec.refusals ?? { refused: false, bareRefused: false };
 	for (const failure of candidateFailures) {
@@ -775,6 +824,9 @@ export async function resolveAndLaunch(
 							logSessionStart(
 								`lsp launch managed force-reinstall failed tool=${spec.managedToolId} error=${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
 							);
+							// #6051: a reinstalled binary that fails to run is no longer
+							// "not found"; surface it as the first-install branch does.
+							trackRuntimeFailure(retryErr);
 						}
 					}
 				}
@@ -1078,11 +1130,18 @@ export function launchedServer(
 				typeof launch.candidates === "function"
 					? launch.candidates(root)
 					: [...launch.candidates];
+			// A throw below must not leave the previous attempt's record standing.
+			noteLspLaunchNotFound(info.id, info.name, []);
+			// #6051: a launch that outlives the service must not publish into the
+			// record the re-arm cleared.
+			const generation = captureLspServiceGeneration();
+			const toolNotFound: string[] = [];
 			const launched = await resolveAndLaunch(
 				{
 					candidates,
 					args: [...launch.args],
 					cwd: root,
+					toolNotFound,
 					...(launch.managedToolId !== undefined && {
 						managedToolId: launch.managedToolId,
 					}),
@@ -1092,6 +1151,10 @@ export function launchedServer(
 				},
 				options?.allowInstall,
 			);
+			if (!launched)
+				generation.guardedWrite(info.id + ":launch-not-found", () =>
+					noteLspLaunchNotFound(info.id, info.name, toolNotFound),
+				);
 			if (!launched || launch.initialization === undefined) return launched;
 			const initialization = launch.initialization(root);
 			return initialization === undefined
@@ -1158,6 +1221,8 @@ export function createInteractiveServer(
 				typeof spec.command === "function" ? spec.command(root) : spec.command;
 			const args =
 				typeof spec.args === "function" ? spec.args(root) : spec.args || [];
+			// #6051: captured before any await, so a re-arm during the launch is seen.
+			const generation = captureLspServiceGeneration();
 			// Try to launch directly — no auto-install for language-runtime tools
 			// (C#, Java, Swift, etc. require their SDK; cannot npm/pip install them)
 			if (
@@ -1171,6 +1236,7 @@ export function createInteractiveServer(
 			// it launches instead of silently failing with no_clients.
 			const runtimeEnv =
 				spec.runtime === "java" ? await resolveJavaRuntimeEnv() : undefined;
+			noteLspLaunchNotFound(spec.id, spec.name, []);
 			try {
 				const proc = await launchLSP(command, args, {
 					cwd: root,
@@ -1184,6 +1250,9 @@ export function createInteractiveServer(
 			} catch (err) {
 				if (hasSpawnFailureKind(err, "tool-not-found")) {
 					markDirectLspCommandUnavailable(command);
+					generation.guardedWrite(spec.id + ":launch-not-found", () =>
+						noteLspLaunchNotFound(spec.id, spec.name, [command]),
+					);
 				}
 				return undefined;
 			}
