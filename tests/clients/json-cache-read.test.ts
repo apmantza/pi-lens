@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -259,7 +260,7 @@ describe("readProjectJson (#5980)", () => {
 		);
 		expect(group?.count).toBe(2);
 		expect(group?.latestReasons.map((entry) => entry.subject).sort()).toEqual(
-			[a, b].sort(),
+			[a, b].map((p) => truncateForLedger(p)).sort(),
 		);
 		const rows = await encodingRows();
 		expect(rows).toHaveLength(2);
@@ -360,7 +361,7 @@ describe("readOwnJson, the read of a file pi-lens writes itself (#1741)", () => 
 		if (read.kind === "ok") expect(read.value).toEqual({ n: 1 });
 		expect(ownRows()).toHaveLength(recorded ? 1 : 0);
 		if (recorded) {
-			expect(ownRows()[0]?.subject).toBe(file);
+			expect(ownRows()[0]?.subject).toBe(truncateForLedger(file));
 			expect(ownRows()[0]?.reason.split(" ")[0]).toBe(kind);
 			expect(ownRows()[0]?.reason).toContain(CONSEQUENCE);
 		}
@@ -412,9 +413,9 @@ describe("readOwnJson, the read of a file pi-lens writes itself (#1741)", () => 
 			ownRows()
 				.map((row) => row.subject)
 				.sort(),
-		).toEqual([a, b].sort());
+		).toEqual([a, b].map((p) => truncateForLedger(p)).sort());
 		resetDegradationLedger();
 		readOwnJson(a, objectOnly, CONSEQUENCE);
-		expect(ownRows().map((row) => row.subject)).toEqual([a]);
+		expect(ownRows().map((row) => row.subject)).toEqual([truncateForLedger(a)]);
 	});
 });

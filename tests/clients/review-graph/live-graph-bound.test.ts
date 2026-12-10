@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -228,7 +229,9 @@ describe("live review-graph in-memory bound (#2255)", () => {
 
 		const group = findGroup("review-graph-memory-cap");
 		expect(group).toBeDefined();
-		expect(group?.latestReasons.some((r) => r.subject === KEY)).toBe(true);
+		expect(
+			group?.latestReasons.some((r) => r.subject === truncateForLedger(KEY)),
+		).toBe(true);
 	});
 
 	// Recurrence: AGENTS.md shape 83. `graphMaxInMemoryBytes` spelled the
@@ -305,7 +308,9 @@ describe("live review-graph in-memory bound (#2255)", () => {
 		expect(snapshot.totalNodes).toBeLessThan(graph.nodes.size);
 		const floor = findGroup("review-graph-memory-cap-floor");
 		expect(floor).toBeDefined();
-		expect(floor?.latestReasons.some((r) => r.subject === KEY)).toBe(true);
+		expect(
+			floor?.latestReasons.some((r) => r.subject === truncateForLedger(KEY)),
+		).toBe(true);
 	});
 
 	// F1: the selection ranks by `normalizeMapKey`-folded paths but used to key its

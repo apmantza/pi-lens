@@ -328,13 +328,17 @@ describe("resolveSkillPaths (#2626) — layout table against pi's real loader", 
 		resolveSkillPaths(entryUrl(entryFile));
 
 		const reason = skillsDegradationGroup()?.latestReasons.at(-1)?.reason ?? "";
-		// The one fact nothing else in the ledger records — subject only ever
-		// carries `skillsDir`, never `entryDir` — must survive the cap, up to the
-		// cap's length (#6040).
+		// The ledger keeps the first 200 characters, so at a long TMPDIR it cannot
+		// carry the whole entry directory: the stored reason is pinned as the cap
+		// keeps it (#6040). The uncapped notice carries the full directory, and is
+		// the check that names it.
 		expect(reason).toContain(
 			truncateForLedger(`no such directory (entry loaded from ${entryDir})`),
 		);
 		expect(reason).toContain("no such directory");
+		expect(notified.map((n) => n.message).join("\n")).toContain(
+			`(entry loaded from ${entryDir})`,
+		);
 	});
 
 	it("G: skills/ exists but is completely empty — records the degradation", () => {

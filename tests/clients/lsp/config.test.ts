@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -188,7 +189,7 @@ describe("loadLSPConfig global configuration (#870)", () => {
 		);
 		const globalConfigPath = path.join(globalDir, "lsp.json");
 		const ledgerEntry = group?.latestReasons.find(
-			(entry) => entry.subject === globalConfigPath,
+			(entry) => entry.subject === truncateForLedger(globalConfigPath),
 		);
 		expect(ledgerEntry).toBeDefined();
 		expect(ledgerEntry?.reason).not.toContain(TOKEN);

@@ -15,6 +15,7 @@
  *
  * Recurrences each case guards are named on the case.
  */
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -442,7 +443,7 @@ describe("markdownlintNoFixInvocation runs cli2's main with fix off, in a child"
 		);
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.count).toBe(1);
-		expect(rows[0]?.latestReasons[0]?.subject).toBe(shim);
+		expect(rows[0]?.latestReasons[0]?.subject).toBe(truncateForLedger(shim));
 	});
 });
 

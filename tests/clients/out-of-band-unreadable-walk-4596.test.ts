@@ -236,9 +236,10 @@ describe("a declaration walk that could not read a subtree", () => {
 		// The record keeps the identity a reader needs: which root, which
 		// directory, and how many fingerprints were kept instead of deleted.
 		// The ledger keeps the first 200 characters of a field, so the expected
-		// values are the stored forms (#6040).
+		// values are the stored forms (#6040). The root's canonical spelling is the
+		// OS realpath, not the production normalizer under test.
 		expect(rows[0].latestReasons[0].subject).toBe(
-			truncateForLedger(normalizeMapKey(root)),
+			truncateForLedger(fs.realpathSync.native(root).replace(/\\/g, "/")),
 		);
 		expect(rows[0].latestReasons[0].reason).toContain(
 			truncateForLedger(
