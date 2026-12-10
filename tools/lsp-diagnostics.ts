@@ -30,6 +30,7 @@ import {
 	describeRootFallback,
 	type LspRootFallback,
 } from "../clients/lsp/server.js";
+import { getLspLaunchNotFound } from "../clients/lsp/server-launch.js";
 import { isAuxiliary } from "../clients/lsp/server-traits.js";
 import {
 	describePythonCompileWithheld,
@@ -145,8 +146,11 @@ type LspHealthLike = {
 type PrimaryUnavailableTally = {
 	count: number;
 	cause: PrimaryUnavailableCause | undefined;
-	/** #4806: the root verdicts of those files, which name why no server ran. */
-	rootFallbackReasons: readonly string[];
+	/**
+	 * #4806, #6051: why no server ran for those files: a binary no launch path
+	 * held, else the root verdict (a missing project).
+	 */
+	unavailableReasons: readonly string[];
 };
 
 type BatchOptions = {
@@ -1214,6 +1218,36 @@ async function collectDiagnosticsForFile(
 }
 
 /**
+ * #6051: the launch outcome of a primary whose every candidate path came back
+ * `tool-not-found`. The binary is what is missing, so no sentence about a
+ * project root may stand in for it.
+ */
+function describeLaunchNotFound(
+	serverId: string | undefined,
+): string | undefined {
+	const outcome =
+		serverId === undefined ? undefined : getLspLaunchNotFound(serverId);
+	return outcome === undefined
+		? undefined
+		: `${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(", ")}); install it or put it on PATH`;
+}
+
+/**
+ * #4806, #6051: the durable cause named beside "no primary answered". A launch
+ * that found no binary wins over the root verdict: the root sentence stays for
+ * a server that never ran at all (declined at a project-less root, #4806).
+ */
+function describeUnavailableReason(
+	serverId: string | undefined,
+	rootFallback: LspRootFallback | undefined,
+): string | undefined {
+	return (
+		describeLaunchNotFound(serverId) ??
+		(rootFallback && describeRootFallback(rootFallback, false))
+	);
+}
+
+/**
  * #4322: the reason no language server answered for a file, or undefined when
  * one did (or nothing says otherwise). Two shapes reach here: the touch
  * acquired only auxiliaries, or none and the operator disabled the primary,
@@ -2234,9 +2268,8 @@ async function runFileDiagnostics(
 		// #4806: no client ran, so the root verdict is the durable cause (a
 		// project-less directory), which the start-problem wording cannot name.
 		if (primaryUnavailable !== undefined) {
-			return rootFallback
-				? `${primaryUnavailable} ${describeRootFallback(rootFallback, false)}.`
-				: primaryUnavailable;
+			const why = describeUnavailableReason(primaryId, rootFallback);
+			return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
 		}
 		if (diagnosticsUnsupportedServerIds.length > 0) {
 			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
@@ -2430,7 +2463,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 	const notChecked: string[] = [];
 	let primaryUnavailable = 0;
 	const primaryUnavailableCauses: PrimaryUnavailableCause[] = [];
-	const primaryUnavailableRootReasons = new Set<string>();
+	const primaryUnavailableReasons = new Set<string>();
 	const rootFallbackReasons = new Set<string>();
 	let auxiliaryUnconfirmedCount = 0;
 	const auxiliaryUnconfirmedServerIds = new Set<string>();
@@ -2468,16 +2501,17 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				if (result.primaryUnavailableCause !== undefined)
 					primaryUnavailableCauses.push(result.primaryUnavailableCause);
 			}
-			if (result.rootFallback) {
-				// #4806: a file no server answered names its root verdict with the
-				// unavailable files, not with the files a hosted server answered.
-				if (result.primaryUnavailable !== undefined) {
-					primaryUnavailableRootReasons.add(
-						describeRootFallback(result.rootFallback, false),
-					);
-				} else {
-					rootFallbackReasons.add(describeRootFallback(result.rootFallback));
-				}
+			// #4806: a file no server answered names its cause with the unavailable
+			// files, not with the files a hosted server answered. #6051: a missing
+			// binary is that cause even where no project root was found either.
+			if (result.primaryUnavailable !== undefined) {
+				const why = describeUnavailableReason(
+					result.primaryServerId,
+					result.rootFallback,
+				);
+				if (why) primaryUnavailableReasons.add(why);
+			} else if (result.rootFallback) {
+				rootFallbackReasons.add(describeRootFallback(result.rootFallback));
 			}
 			// #5943: primary confirmed clean, only auxiliary server(s) unconfirmed.
 			if (
@@ -2502,7 +2536,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 		primaryUnavailable: {
 			count: primaryUnavailable,
 			cause: combinePrimaryUnavailableCauses(primaryUnavailableCauses),
-			rootFallbackReasons: [...primaryUnavailableRootReasons],
+			unavailableReasons: [...primaryUnavailableReasons],
 		},
 		rootFallbackReasons: [...rootFallbackReasons],
 		auxiliaryUnconfirmed: {
@@ -2618,7 +2652,7 @@ function unconfirmedReasonClause(
 	primaryUnavailable: PrimaryUnavailableTally = {
 		count: 0,
 		cause: undefined,
-		rootFallbackReasons: [],
+		unavailableReasons: [],
 	},
 	notChecked: readonly string[] = [],
 	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally = {
@@ -2632,8 +2666,8 @@ function unconfirmedReasonClause(
 		const head =
 			`${primaryUnavailable.count} with no primary language server answer ` +
 			`(${PRIMARY_UNAVAILABLE_CAUSE[primaryUnavailable.cause ?? "unstarted"]})` +
-			(primaryUnavailable.rootFallbackReasons.length > 0
-				? `: ${primaryUnavailable.rootFallbackReasons.join("; ")}`
+			(primaryUnavailable.unavailableReasons.length > 0
+				? `: ${primaryUnavailable.unavailableReasons.join("; ")}`
 				: "");
 		const rest = unconfirmed - primaryUnavailable.count;
 		return rest > 0
