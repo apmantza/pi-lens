@@ -39,9 +39,10 @@ jobs:
   # tests/clients and tests/scripts (docs/public-api-stability.md,
   # docs/*_rules_catalog.md are read by them), so the suite is never skipped.
   # `formal` is true when the diff touches formal/ (or what runs it), and then
-  # the `tla-shards` matrix model-checks. Push and any other event
-  # get code=true; master formal scope is classified separately. Every doubt
-  # (unreadable or empty file list, API cap) resolves to the full suite too.
+  # the `tla-shards` matrix model-checks. Push and any other event get
+  # code=true; a push sets formal from its own before..after range (#3878), and
+  # every other event keeps formal=true. Every doubt (unreadable or empty file
+  # list, API cap) resolves to the full suite too.
   #
   # `TLA+ models` is a REQUIRED check and never skips at job level: a job `if:`
   # that evaluates false reports `skipped`, which GitHub counts as passing, but
@@ -62,7 +63,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      formal: ${{ github.event_name == 'push' && steps.push-formal.outputs.formal || steps.classify.outputs.formal }}
+      formal: ${{ steps.classify.outputs.formal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -80,25 +81,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
-
-      # #3878: master runs TLC only for model/tooling changes. Failure here
-      # leaves formal=true from the classifier, so uncertainty still runs TLC.
-      - name: Classify master model changes
-        if: github.event_name == 'push'
-        id: push-formal
-        env:
+          # #3878: a master push model-checks only a model or tooling change
+          # (full TLC otherwise runs nightly). The range needs the history that
+          # fetch-depth: 0 above fetches; an unreadable range keeps formal=true.
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
-        run: |
-          node --input-type=module <<'NODE'
-          import {execFileSync} from 'node:child_process';
-          import {appendFileSync} from 'node:fs';
-          import {classifyChangedFiles} from './scripts/ci-changed-files.mjs';
-          const paths = execFileSync('git', ['diff', '--no-renames', '--name-only', process.env.BEFORE, process.env.AFTER], {encoding: 'utf8'}).trim().split('\n');
-          const {formal} = classifyChangedFiles(paths);
-          appendFileSync(process.env.GITHUB_OUTPUT, `formal=${formal}\n`);
-          NODE
+        run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --before "$BEFORE" --after "$AFTER"
 
   # #1844: the changelog-fragment format error hit four PRs in one day, each
   # costing a full ~4-minute Unit-tests lap to discover. This job runs ONLY

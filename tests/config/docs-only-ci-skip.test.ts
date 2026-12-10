@@ -22,6 +22,7 @@ type Job = {
 	needs?: string | string[];
 	if?: string;
 	env?: Record<string, string>;
+	outputs?: Record<string, string>;
 	strategy?: { matrix?: { os?: string[] } };
 	steps?: Step[];
 };
@@ -143,16 +144,49 @@ function ancestorsOf(id: string, seen = new Set<string>()): Set<string> {
 	return seen;
 }
 
+// What the `changes` job exposes to `needs.changes.outputs.*`: its declared
+// `outputs:` resolved against the classify step's outputs, not the classifier's
+// raw six. An output that is not a plain read of the classify step THROWS, so a
+// rewritten expression cannot be silently read as the classifier's own value
+// (#3878: the master-push `formal` expression had no reader and four mutations
+// of it survived).
+function declaredOutputs(
+	classify: Partial<Ctx["changes"]>,
+): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(CI.changes.outputs ?? {}).map(([name, expression]) => {
+			const read = /^\$\{\{\s*steps\.classify\.outputs\.(\w+)\s*\}\}$/.exec(
+				expression,
+			);
+			if (!read) throw new Error(`unsupported changes output: ${expression}`);
+			return [name, (classify as Record<string, string>)[read[1]] ?? ""];
+		}),
+	);
+}
+
+// Master pushes carry the range ci.yml passes (`--before "$BEFORE" --after
+// "$AFTER"`, pinned below); `files` is what `git diff -z` would list for it.
+const PUSH_RANGE = ["--before", "a".repeat(40), "--after", "b".repeat(40)];
+
 /** Run the job graph for one event and diff; every job that runs succeeds. */
 function simulate(event: string, files: string[], changesFails = false) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-docs-skip-"));
 	const output = path.join(dir, "output");
 	try {
 		runChangedFiles(
-			["--event", event, "--repo", "apmantza/pi-lens", "--pr", "1"],
+			[
+				"--event",
+				event,
+				"--repo",
+				"apmantza/pi-lens",
+				"--pr",
+				"1",
+				...(event === "push" ? PUSH_RANGE : []),
+			],
 			{
 				env: { GITHUB_OUTPUT: output },
 				fetchFiles: () => files,
+				fetchPushFiles: () => files,
 				log: () => {},
 			},
 		);
@@ -170,7 +204,9 @@ function simulate(event: string, files: string[], changesFails = false) {
 		const results: Record<string, string> = changesFails
 			? { changes: "failure" }
 			: {};
-		const outputs: Record<string, Record<string, string>> = { changes };
+		const outputs: Record<string, Record<string, string>> = {
+			changes: declaredOutputs(changes),
+		};
 		const remaining = Object.keys(CI).filter((id) => !(id in results));
 		while (remaining.length) {
 			const id = remaining.find((candidate) =>
@@ -216,7 +252,7 @@ function stepsRun(
 							event,
 							changes,
 							results,
-							outputs: { changes },
+							outputs: { changes: declaredOutputs(changes) },
 							matrixOs,
 						}),
 				)
@@ -404,35 +440,106 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		);
 	});
 
-	// Recurrence: master and (later) merge_group losing the full suite to the
-	// classifier.
-	it.each(["push", "merge_group"])(
-		"runs the full suite for a %s event even for a docs-only file list",
-		(event) => {
-			const { changes, results } = simulate(event, DOCS_ONLY);
-			expect(changes).toEqual({
-				code: "true",
-				formal: "true",
-				smoke: "true",
-				hotpath: "true",
-				install: "true",
-				trust: "true",
+	// Recurrence: merge_group losing the full suite to the classifier. (A master
+	// push narrows only `formal`; its own cases follow.)
+	it("runs the full suite for a merge_group event even for a docs-only file list", () => {
+		const { changes, results } = simulate("merge_group", DOCS_ONLY);
+		expect(changes).toEqual({
+			code: "true",
+			formal: "true",
+			smoke: "true",
+			hotpath: "true",
+			install: "true",
+			trust: "true",
+		});
+		for (const id of [
+			...TEST_JOBS.filter((id) => id !== "changed-tests-shuffled"),
+			TLA_SHARDS,
+		]) {
+			expect(results[id], id).toBe("success");
+		}
+		// Targeted tests and the changelog fast-fail are pull_request jobs
+		for (const id of [
+			"changed-tests-shuffled",
+			"changelog-fragment-fastfail",
+		]) {
+			expect(results[id], id).toBe("skipped");
+		}
+	});
+
+	// Recurrence (#3878): full TLC on every master push was 63% of 13,800 TLC
+	// runner minutes in 30 days, with 0 product defects found before merge by
+	// the per-PR gate. A master push runs the shards only when its range moves a
+	// model or what runs it, and every other test job still runs in full. The
+	// reviewer's mutations of the old inline step (`formal = true`, the output
+	// expression disabled) survived because nothing read the job output.
+	describe("a master push (#3878)", () => {
+		it.each([
+			["a source diff", ["clients/index.ts"]],
+			["a docs-only diff", DOCS_ONLY],
+		])(
+			"skips the TLA+ shards and keeps every other job for %s",
+			(_l, files) => {
+				const { changes, results } = simulate("push", files);
+				expect(changes).toEqual({
+					code: "true",
+					formal: "false",
+					smoke: "true",
+					hotpath: "true",
+					install: "true",
+					trust: "true",
+				});
+				expect(results[TLA_SHARDS]).toBe("skipped");
+				for (const id of TEST_JOBS.filter(
+					(id) => id !== "changed-tests-shuffled",
+				))
+					expect(results[id], id).toBe("success");
+				expect(results["changed-tests-shuffled"]).toBe("skipped");
+			},
+		);
+
+		it.each([
+			["formal/file-locks/FileLock.tla"],
+			["scripts/check-tla-models.mjs"],
+			["scripts/tla-model-costs.json"],
+			[".github/workflows/ci.yml"],
+		])("starts the TLA+ shards for a push that moves %s", (file) => {
+			const { results } = simulate("push", ["clients/index.ts", file]);
+			expect(results[TLA_SHARDS]).toBe("success");
+		});
+
+		it("reports the aggregate without a verdict when the shards were not needed", () => {
+			const sim = simulate("push", ["clients/index.ts"]);
+			expect(
+				stepsRun("tla-models", "push", sim.changes, sim.results)["-"],
+			).toEqual([
+				"Report that no TLA+ model job was needed (formal/ unchanged)",
+			]);
+		});
+
+		// Recurrence: an empty range reading as "no model moved".
+		it("runs the TLA+ shards when the range lists no file", () => {
+			expect(simulate("push", []).results[TLA_SHARDS]).toBe("success");
+		});
+
+		// Recurrence: the workflow dropping the range, or the history it is read
+		// from. Either leaves the classifier on its fail-closed fallback, so TLC
+		// runs on every push again with every other check green.
+		it("hands the classifier the push range and fetches the history it needs", () => {
+			const classify = CI.changes.steps?.find(
+				(step) => step.name === "Classify the changed files",
+			) as Step & { env?: Record<string, string> };
+			expect(classify.env).toMatchObject({
+				BEFORE: "${{ github.event.before }}",
+				AFTER: "${{ github.sha }}",
 			});
-			for (const id of [
-				...TEST_JOBS.filter((id) => id !== "changed-tests-shuffled"),
-				TLA_SHARDS,
-			]) {
-				expect(results[id], id).toBe("success");
-			}
-			// Targeted tests and the changelog fast-fail are pull_request jobs
-			for (const id of [
-				"changed-tests-shuffled",
-				"changelog-fragment-fastfail",
-			]) {
-				expect(results[id], id).toBe("skipped");
-			}
-		},
-	);
+			expect(classify.run).toContain('--before "$BEFORE" --after "$AFTER"');
+			const checkout = CI.changes.steps?.find((step) =>
+				step.uses?.startsWith("actions/checkout@"),
+			) as Step & { with?: Record<string, unknown> };
+			expect(checkout.with?.["fetch-depth"]).toBe(0);
+		});
+	});
 
 	// Recurrence (AGENTS.md shape 11, and #3756's aggregate lesson): a required
 	// context that does not run. GitHub reads a skipped job as passing, but
@@ -464,7 +571,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 	// (the step-level skip they used before held a slot for ~3 s each, queued
 	// p50 96 s). The required `TLA+ models` aggregate is the only TLA+ job that
 	// starts there, and it reports success without reading a verdict.
-	it("starts the TLA+ shard jobs only when formal/ or what runs it changed, and always on master", () => {
+	it("starts the TLA+ shard jobs only when formal/ or what runs it changed, and always in the merge queue", () => {
 		const ran = (event: string, files: string[]) => {
 			const sim = simulate(event, files);
 			return {
@@ -493,9 +600,15 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			expect(loud.steps).toContain(VERDICT);
 			expect(loud.steps).not.toContain(REPORT);
 		}
+		// #3878: master model-checks on the same condition; the nightly runs the rest.
 		const master = ran("push", ["clients/index.ts"]);
-		expect(master.shards).toBe("success");
-		expect(master.steps).toContain(VERDICT);
+		expect(master.shards).toBe("skipped");
+		expect(master.steps).toEqual([REPORT]);
+		for (const event of ["merge_group", "workflow_dispatch"]) {
+			const always = ran(event, ["clients/index.ts"]);
+			expect(always.shards, event).toBe("success");
+			expect(always.steps, event).toContain(VERDICT);
+		}
 	});
 
 	// Recurrence: a FAILED classification reading as docs-only or as code. The
