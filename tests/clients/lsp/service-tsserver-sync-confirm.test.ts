@@ -1640,6 +1640,74 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect((await touch)?.inconclusive).toBe(true);
 		});
 
+		// #6015 r2 (CodeRabbit WQ): an Escape while the racing request is out
+		// ends it at once; the touch does not hold it to the primary's budget.
+		it("an Escape ends the racing sync request at once", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			const ends: string[] = [];
+			const primary = tsPrimary(
+				lapsingWait([]),
+				unansweredSyncCommand(ends, () => true),
+			);
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "typos" ? typosAux([], 40) : primary,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("typos", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const { spawnAbortScope } =
+				await import("../../../clients/safe-spawn.js");
+			const controller = new AbortController();
+			const touch = spawnAbortScope.run(controller.signal, () =>
+				new LSPService().touchFile(FILE, "export const a = 1;\n", {
+					clientScope: "with-auxiliary",
+					auxiliaryServerIds: ["typos"],
+					collectDiagnostics: true,
+					diagnostics: "document",
+					source: "test-6015-r2-race-escape",
+				}),
+			);
+			// Past the grace: the racing request is out, nothing has ended.
+			await vi.advanceTimersByTimeAsync(100);
+			expect(ends).toEqual([]);
+
+			controller.abort();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(ends).toEqual(["aborted", "aborted"]);
+
+			// This double's wait ignores the abort and lapses at its budget; the
+			// verdict after an Escape is the r11 cases' to pin.
+			await vi.advanceTimersByTimeAsync(5_000);
+			await touch;
+			expect(ends).toEqual(["aborted", "aborted"]);
+		});
+
+		// #6015 r2: a request bounded by a budget that has already passed is
+		// never sent. A grace longer than the primary's budget leaves the race
+		// nothing to ask; only the end-of-wait fallback asks.
+		it("a grace longer than the primary's budget sends no racing request", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "500";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+			const ends: string[] = [];
+			const primary = tsPrimary(
+				lapsingWait([]),
+				unansweredSyncCommand(ends, () => true),
+			);
+
+			const result = await touchWithAuxiliary(
+				primary,
+				typosAux([], 40),
+				"test-6015-r2-grace-past-budget",
+			);
+
+			// The two end-of-wait requests, on the read-only ceiling (no hook).
+			expect(ends).toEqual(["timeout:default", "timeout:default"]);
+			expect(result?.inconclusive).toBe(true);
+		});
+
 		// #6015 r2 (CodeRabbit WQ): the racing request is bounded by the raced
 		// primary's own budget. The race no longer lets the push decide while
 		// the sync can still answer, so an unbounded request would hold the

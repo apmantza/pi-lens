@@ -7216,7 +7216,7 @@ export class LSPService {
 				collected !== undefined &&
 				// #6015: the primary contributed nothing; an auxiliary's findings
 				// beside it do not answer for the primary.
-				contributorDiags[spawned.indexOf(primaryEntries[0])]!.length === 0
+				syncClient.getDiagnostics(filePath).length === 0
 			) {
 				try {
 					// #6015 (WQ): ends at the hook's deadline (the read-only probe

@@ -1189,6 +1189,53 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 		);
 	}, 20_000);
 
+	// #6015 r2: the touch's tsserver sync confirm runs on this channel, bounded
+	// by the touch's own deadline and the abort it captured at entry. A hook
+	// clears the ambient slot once its Escape resolves, so a bound that fell
+	// back to the slot ran the request to the 2.5 s probe ceiling.
+	it("a bound read-only command ends on its own abort, not the ambient slot", async () => {
+		await withHangingServer(
+			"",
+			async (ctx) => {
+				const abort = new AbortController();
+				const call = ctx.client.executeReadOnlyCommand(
+					...projectInfo(ctx.file),
+					{ abortSignal: abort.signal },
+				);
+				await ctx.received("workspace/executeCommand");
+				abort.abort();
+				expect(await call).toEqual({ executed: false, reason: "aborted" });
+				await ctx.barrier();
+				expect(ctx.cancels()).toBe(1);
+			},
+			wedgedTsserver,
+		);
+	}, 20_000);
+
+	it("a bound read-only command ends at its own timeout and owns an undefined abort", async () => {
+		await withHangingServer(
+			"",
+			async (ctx) => {
+				// The ambient slot says aborted; the caller named no abort of its own.
+				const gone = new AbortController();
+				gone.abort();
+				const outcome = await spawnAbortScope.run(gone.signal, () =>
+					ctx.client.executeReadOnlyCommand(...projectInfo(ctx.file), {
+						timeoutMs: 100,
+						abortSignal: undefined,
+					}),
+				);
+				expect(outcome).toEqual({
+					executed: false,
+					reason: "workspace/executeCommand timed out after 100ms",
+				});
+				await ctx.barrier();
+				expect(ctx.cancels()).toBe(1);
+			},
+			wedgedTsserver,
+		);
+	}, 20_000);
+
 	it("a read-only command begun under an aborted scope sends nothing", async () => {
 		await withHangingServer(
 			"",
