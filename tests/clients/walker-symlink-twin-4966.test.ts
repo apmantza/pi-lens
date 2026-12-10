@@ -29,8 +29,9 @@
  * a seam climber in code (comment-and-string-blanked; an alias or a binding
  * counts) is covered by a registered walker or exempt with the reason and the
  * test that pins it. A new walker file reds until it is registered. The
- * registry is file-granular: a file with many climbs (`clients/lsp/server.ts`
- * 7, `clients/tool-policy.ts` 44 seam calls) runs one representative, which
+ * registry is file-granular: a file with many climbs (the LSP root modules
+ * split from `clients/lsp/server.ts`, 7 together, `clients/tool-policy.ts` 44
+ * seam calls) runs one representative, which
  * is why #4966 stays open (Refs). The census misses a seam climber named
  * through a computed member (`pu["walkUpDirs"]`) or consumed through an
  * in-file re-export; live population 0 (#5037 r3 F9), and the redesign stays
@@ -460,7 +461,15 @@ const WALKERS: readonly Walker[] = [
 	// --- the language server ---
 	{
 		id: "NearestRoot",
-		files: ["clients/lsp/server.ts"],
+		// #277: one representative for the climbs clients/lsp/server.ts held,
+		// now split across the root module and four definition modules.
+		files: [
+			"clients/lsp/server-roots.ts",
+			"clients/lsp/servers/dotnet.ts",
+			"clients/lsp/servers/jvm.ts",
+			"clients/lsp/servers/rust.ts",
+			"clients/lsp/servers/typescript.ts",
+		],
 		input: "file",
 		markers: { "package.json": PKG },
 		run: (start) => NearestRoot(["package.json"])(start),

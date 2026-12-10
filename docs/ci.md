@@ -40,8 +40,11 @@ reads as advisory unless the PR author is a bot (#4090, #5062).
 
 On a pull request, `TLA+ models`
 model-checks only when `formal/` (or its checker or ci.yml) changed: its shards
-skip at job level and the aggregate still reports. Push and merge-queue runs
-always model-check (`changes` sets `formal=true` for every non-PR event). A REQUIRED job never skips at
+skip at job level and the aggregate still reports. A master push model-checks
+only when its own range changes `formal/` or what runs it (`changes` passes
+`--before` and `--after`, #3878); `tla-nightly.yml` runs every model nightly
+and reports note-only drift. Every other event, and a push whose range cannot be
+read, model-checks (`changes` sets `formal=true`). A REQUIRED job never skips at
 job level: ci-verdict and the merge train demand a literal `success`. Implicit
 `success()` reads every ancestor, so a job behind a skippable ancestor skips even
 when its direct needs are green.

@@ -89,7 +89,7 @@ export const MIN_REASON_LENGTH = 30;
 // ── path identity (#4689, #4966, #5970) ─────────────────────────────────────
 
 const DEPENDENCY_CHECKER_KEYS =
-	"importCache (`importsChanged`) and scanInFlight (`runFullScan`'s in-flight dedupe) are spelling memos: each is written and read by the same `path.resolve` of the caller's value, and a second spelling costs a duplicate parse or scan. circularFiles is NOT one form: `parseMadgeCycles` writes madge's report resolved under the project root's spelling, while `isInCircular` and `checkFile`'s cache hit read the checked file's own spelling, so a file spelled outside the root's spelling misses its cycle on a cache hit. That split is an open defect on its own seam, not a URI site, and stays pinned here until its fix (#5970 PR body, Accepted residuals)";
+	"importCache (`importsChanged`) and scanInFlight (`runFullScan`'s in-flight dedupe) are spelling memos: each is written and read by the same `path.resolve` of the caller's value, and a second spelling costs a duplicate parse or scan. circularFiles is not one: it is keyed by `normalizeMapKey` since #2556, so the cycle lookup no longer depends on the spelling";
 
 const HELM_RENDER_KEYS =
 	"sourceByRendered is a PathKeyedMap built with normalizeMapKey, so the `path.resolve` only absolutizes trivy's relative target before the map takes the identity; inFlightByChartRoot is an in-flight dedupe keyed by the chart root's spelling, where a second spelling costs a duplicate render";
@@ -161,7 +161,7 @@ const PATH_IDENTITY: Kernel = {
 	id: "path-identity",
 	owner: "clients/path-utils.ts",
 	// Live populations on the authoring head (2026-12-10): 17 raw-realpath,
-	// 95 path-resolve-keyed, 4 hand-rolled-upward-walk and 8 raw-file-uri
+	// 91 path-resolve-keyed, 4 hand-rolled-upward-walk and 8 raw-file-uri
 	// sites, every one on a row.
 	primitives: [
 		"hand-rolled-upward-walk",
@@ -197,18 +197,16 @@ const PATH_IDENTITY: Kernel = {
 		}, // :460, :471, :473
 		"clients/dependency-checker.ts#path-resolve-keyed": {
 			sites: [
-				"DependencyChecker:1901fba4",
 				"DependencyChecker:a37db0f4",
 				"DependencyChecker:e11eca45",
 				"DependencyChecker:bf90d488",
-				"DependencyChecker:00fc9128",
 				"DependencyChecker:9a155165",
 				"DependencyChecker:84804b98",
 				"DependencyChecker:07a516a3",
 				"DependencyChecker:975d87f7",
 			],
 			reason: DEPENDENCY_CHECKER_KEYS,
-		}, // :563, :622, :627, :644, :688, :1093, :1105, :1106, :1109
+		}, // :649, :654, :673, :1127, :1139, :1140, :1143 (9 -> 7: circularFiles is keyed by `normalizeMapKey`, #2556)
 		"clients/deps/ast-grep-napi.ts#raw-file-uri": {
 			sites: ["loadAstGrepNapi:4f92022c"],
 			reason: DYNAMIC_IMPORT_SPECIFIER,
@@ -333,7 +331,7 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["LSPService:66ddea34"],
 			reason: LSP_RESYNC_TARGETS,
 		}, // :3707
-		"clients/lsp/server.ts#path-resolve-keyed": {
+		"clients/lsp/server-roots.ts#path-resolve-keyed": {
 			sites: [
 				"posixFilesystemIsCaseInsensitive:b6ba9f07",
 				"posixFilesystemIsCaseInsensitive:f3043b86",
@@ -341,16 +339,16 @@ const PATH_IDENTITY: Kernel = {
 				"isSameOrWithin:f180b3a7",
 			],
 			reason: LSP_SERVER_PROBE_MEMO,
-		}, // :319, :339, :374, :377
-		"clients/lsp/server.ts#raw-realpath": {
+		}, // :343, :363, :398, :401 (#277: from clients/lsp/server.ts)
+		"clients/lsp/servers/typescript.ts#raw-realpath": {
 			sites: [
-				"38d7d283",
+				"f4d8f0f8",
 				"absoluteCommandPath:0e57c34b",
 				"findTsserverPath:f1a49cd2",
 				"findTsserverPath:003b7fd4",
 			],
 			reason: LSP_BINARY_PROVENANCE,
-		}, // :11, :2211, :2229, :2237
+		}, // :55, :222, :240, :248 (#277: from clients/lsp/server.ts)
 		"clients/lsp/session-roots.ts#path-resolve-keyed": {
 			sites: ["shouldInitializeSessionRoot:af644c7f"],
 			reason: SPELLING_MEMO,
@@ -433,13 +431,6 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["RuntimeCoordinator:c27a685a", "RuntimeCoordinator:c3438b3e"],
 			reason: LOCAL_DEDUPE,
 		}, // :997, :1002 (8 -> 2: the read-warm map and the crash counters moved to `PathKeyedMap`; `applyInlineBlockerPolicyVerdicts` builds its set and probes it from the same record's `filePath` in one call)
-		"clients/runtime-tool-result.ts#path-resolve-keyed": {
-			sites: [
-				"dispatchPipelineAnalysis:dbde9bdc",
-				"dispatchPipelineAnalysis:d76d0243",
-			],
-			reason: LOCAL_DEDUPE,
-		}, // :1652, :1654
 		"clients/runtime-turn.ts#path-resolve-keyed": {
 			sites: ["handleTurnEnd:0adf6aff"],
 			reason: RUN_LOCAL_ITERATED,

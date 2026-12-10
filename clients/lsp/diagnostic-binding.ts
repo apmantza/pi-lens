@@ -474,11 +474,18 @@ export function touchCoverageGap(
  * language server confirmed clean and a scanner never reported" — the same overclaim
  * pointing the other way. Pair this with {@link touchCoverageGap}, which names
  * what the touch does not speak for.
+ *
+ * #5258: the two kinds are admitted by name and anything else is no
+ * confirmation. The warm incumbent's answer reaches a reader as parsed JSON,
+ * so a kind this build does not know (a newer peer's value) must not read as
+ * an answer the way `!== undefined` let it.
  */
 export function touchCompletedConfirmationPolicy(
-	result: TouchFileResult | undefined,
+	result: { readonly confirmation?: string } | undefined,
 ): boolean {
-	return result?.confirmation !== undefined;
+	return (
+		result?.confirmation === "confirmed" || result?.confirmation === "partial"
+	);
 }
 
 /**

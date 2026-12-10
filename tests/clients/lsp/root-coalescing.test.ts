@@ -667,6 +667,96 @@ describe("LSP per-server nested-root coalescing (#1373)", () => {
 		},
 	);
 
+	// #5964 RECURRENCE GUARDED: a Gemfile-only nested Ruby project, and the F#
+	// and Lean projects beside it, shared their ancestor's client because the
+	// server's own root marker was no boundary marker (found while sweeping
+	// the servers that declare `requiresProjectRoot`). The population comes
+	// from the real server table, so a root marker added to such a server
+	// without a boundary entry reds here.
+	const projectRootMarkerCases = LSP_SERVERS.filter(
+		(server) => server.requiresProjectRoot,
+	).flatMap((server) =>
+		(server.rootMarkers ?? server.root.rootMarkers ?? []).map((marker) => ({
+			server,
+			marker,
+		})),
+	);
+
+	it("derives the project-root marker cases from the real servers", () => {
+		expect(
+			new Set(projectRootMarkerCases.map(({ server }) => server.id)),
+		).toEqual(new Set(["csharp", "omnisharp", "fsharp", "rust", "lean"]));
+	});
+
+	async function resolveNestedRoot(
+		server: LSPServerInfo,
+		marker: string,
+		file: (nested: string) => string,
+	): Promise<{ project: string; nested: string; root?: string }> {
+		const project = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-project-root-boundary-"),
+		);
+		dirs.push(project);
+		vi.spyOn(process, "cwd").mockReturnValue(project);
+		const nested = path.join(project, "packages", "app");
+		fs.mkdirSync(nested, { recursive: true });
+		fs.writeFileSync(path.join(nested, marker.replace("*", "app")), "\n");
+		const service = new LSPService() as unknown as RootPolicyHarness;
+		service.state.clients.set(
+			`${server.id}:${normalizeMapKey(project)}`,
+			fakeClient(project),
+		);
+		const target = file(nested);
+		fs.writeFileSync(target, "\n");
+		return {
+			project,
+			nested,
+			root: await service.clientRegistry.resolveServerRoot(server, target),
+		};
+	}
+
+	it.each(projectRootMarkerCases)(
+		"keeps a nested $server.id root marked only by $marker apart from a hosted ancestor",
+		async ({ server, marker }) => {
+			const { nested, root } = await resolveNestedRoot(server, marker, (dir) =>
+				path.join(dir, `main${server.extensions[0]}`),
+			);
+			expect(root).toBe(nested);
+		},
+	);
+
+	it("keeps a Gemfile-only nested Ruby project apart from a hosted ancestor (#5964)", async () => {
+		const server = LSP_SERVERS.find((entry) => entry.id === "ruby");
+		if (!server) throw new Error("Ruby server missing from registry");
+		const { nested, root } = await resolveNestedRoot(server, "Gemfile", (dir) =>
+			path.join(dir, "main.rb"),
+		);
+		expect(root).toBe(nested);
+	});
+
+	// A Jekyll site or a fastlane directory carries a Gemfile inside a project
+	// that is not Ruby: the marker is Ruby-scoped, like the Python manifests
+	// above (#4548). The F# and Lake markers are scoped the same way (#5964). A
+	// marker moved into the generic list would split a TypeScript or Markdown
+	// file out of its ancestor's client, so each language row is pinned here.
+	it.each([
+		{ language: "ruby", marker: "Gemfile" },
+		{ language: "fsharp", marker: "*.fsproj" },
+		{ language: "lean", marker: "lakefile.lean" },
+	])(
+		"does not treat a $language marker ($marker) as a TypeScript or Markdown project boundary",
+		async ({ marker }) => {
+			for (const server of [TypeScriptServer, markerServer("marksman")]) {
+				const { project, root } = await resolveNestedRoot(
+					server,
+					marker,
+					(dir) => path.join(dir, `main${server.extensions[0]}`),
+				);
+				expect(root, `${server.id} beside ${marker}`).toBe(project);
+			}
+		},
+	);
+
 	it("collapses the observed nested-marker fixture below ceiling pressure", async () => {
 		const project = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-pressure-"));
 		dirs.push(project);

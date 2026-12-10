@@ -1021,7 +1021,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:classicTsRepairGuard",
-		module: "lsp/server.ts",
+		module: "lsp/servers/typescript.ts",
 		state: "the classic-tsserver repair guard",
 		policy: "session_start",
 		ownerKey:
@@ -1032,7 +1032,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:directCommandUnavailable",
-		module: "lsp/server.ts",
+		module: "lsp/server-launch.ts",
 		state: "directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil",
 		policy: "session_start",
 		ownerKey:
@@ -1043,7 +1043,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:launchAvailabilityGeneration",
-		module: "lsp/server.ts",
+		module: "lsp/server-launch.ts",
 		state: "lspLaunchAvailabilityGeneration",
 		policy: "session_start",
 		ownerKey:
@@ -1054,7 +1054,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:posixCaseSensitivityProbe",
-		module: "lsp/server.ts",
+		module: "lsp/server-roots.ts",
 		state: "posixCaseInsensitiveByPath",
 		policy: "session_start",
 		ownerKey:
@@ -1847,7 +1847,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"dependency-checker.ts": {
 		ownerKey: "project",
 		reason:
-			"in-flight checks, import caches and the circular-dependency result are keyed by project root",
+			"in-flight checks, import caches and the circular-dependency result are keyed by project root; the cycle member-key memo is a WeakMap on the parsed cycles, dropped with them",
 	},
 	"diagnostic-line-freshness.ts": {
 		ownerKey: "project",
@@ -2500,7 +2500,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// resetting it would be meaningless; this file's real session state is
 	// still the ledger map, its once-keys, and the generation counter.
 	"degradation-ledger.ts": 3,
-	"dependency-checker.ts": 8,
+	"dependency-checker.ts": 9,
 	"diagnostic-dispositions.ts": 1,
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
@@ -2692,10 +2692,11 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `resetPendingAuxiliaryCoverage`.
 	"lsp/pending-aux-coverage.ts": 2,
 	"lsp/ruby-drive-dirs.ts": 1,
-	// #4547: 6 -> 8. `PYTHON_BOUNDARY_MARKERS` and `PYTHON_EXTENSIONS` are
-	// import-time constant sets that nothing writes after load
-	// (SWEEP_HEURISTIC_LIMITS item 5); a session boundary cannot change them.
-	"lsp/server.ts": 4,
+	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
+	// 2 to server-launch.ts and 2 to server-roots.ts.
+	"lsp/server-launch.ts": 2,
+	"lsp/server-roots.ts": 2,
+	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
 	"lsp/session-roots.ts": 1,
 	"lsp/spawn-history.ts": 1,

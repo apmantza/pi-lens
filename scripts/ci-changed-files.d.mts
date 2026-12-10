@@ -33,12 +33,24 @@ export declare function parseArgs(argv: string[]): {
 	repo: string | null;
 	pr: string | null;
 	labels: string[];
+	before: string | null;
+	after: string | null;
 };
+export declare function gitPushFiles(
+	before: string,
+	after: string,
+	exec?: (
+		file: string,
+		args: string[],
+		options: { encoding: string; timeout: number; maxBuffer: number },
+	) => string,
+): string[];
 export declare function run(
 	argv: string[],
 	io?: {
 		env?: NodeJS.ProcessEnv;
 		fetchFiles?: (repo: string, pr: string) => string[];
+		fetchPushFiles?: (before: string, after: string) => string[];
 		log?: (line: string) => void;
 	},
 ): number;

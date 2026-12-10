@@ -42,6 +42,10 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// bounded process-local service population and entries die with the service.
 	"clients/lsp/capabilities.ts#1e3511a9":
 		"adapter cache is keyed by live LSPService objects and reclaimed with them; it cannot retain path or user-key growth",
+	// #2556 r2: the path identities of one parsed cycle's members, derived once at
+	// the scan so a cache-hit lookup compares strings.
+	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
+		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
 	// #4496: one literal requirement per loaded ast-grep rule object.
 	"clients/dispatch/runners/ast-grep-literal-anchors.ts#satisfied:c607e2fd":
 		"WeakMap keyed by the YamlRule objects the rule loaders cache; entries are reclaimed with those objects, so it cannot grow with files, paths or sessions",
@@ -526,10 +530,10 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/latency-logger.ts#_setRecentPhasesForTest:b45c37e8",
 		"clients/latency-logger.ts#resetCurrentPhaseForSession:9d04beac",
 		"clients/lsp/client.ts#safeSendNotification:63295a96",
-		"clients/lsp/server.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
-		"clients/lsp/server.ts#loggedRootCeilingClamps:3e9d9204",
-		"clients/lsp/server.ts#DIRECT_LSP_NEGATIVE_TTL_MS:6f24c89e",
-		"clients/lsp/server.ts#directLspCommandUnavailableUntil:831316db",
+		"clients/lsp/server-roots.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
+		"clients/lsp/server-roots.ts#loggedRootCeilingClamps:3e9d9204",
+		"clients/lsp/server-launch.ts#DIRECT_LSP_NEGATIVE_TTL_MS:6f24c89e",
+		"clients/lsp/server-launch.ts#directLspCommandUnavailableUntil:831316db",
 		"clients/opaque-mutation-scan.ts#getOpaqueBaselineStore:feff1538",
 		"clients/opaque-mutation-scan.ts#isGitWorktree:97337298",
 		"clients/package-manager.ts#PROBE_TIMEOUT_MS:169c8f55",

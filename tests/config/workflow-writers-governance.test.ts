@@ -187,6 +187,8 @@ const SCRIPT_NON_WRITERS: Record<string, string> = {
 		"the `-f` is yamllint's format flag in a captured-fixture argv",
 	"scripts/check-ci-job-p90.mjs":
 		"imports only read helpers from ci-verdict; every gh call it makes is a GET",
+	"scripts/ci-changed-files.mjs":
+		"its `push` literal is the GitHub event name it compares; its only external calls are `gh api` reads and `git diff`",
 	"scripts/hooks/guard-bash.mjs":
 		"the hook parses git subcommands (`push`) to deny them; it runs none",
 	"scripts/lib/workflow-run-evidence.mjs":
@@ -425,7 +427,7 @@ const REGISTERED_EXCEPTIONS: Record<string, string> = {};
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
-const DISPATCHABLE_WORKFLOWS = 21;
+const DISPATCHABLE_WORKFLOWS = 22;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
 // `github/codeql-action/upload-sarif` writer action (+1).
@@ -442,7 +444,9 @@ const DISPATCHABLE_WORKFLOWS = 21;
 // which already holds the write scopes.
 // #5981: the nightly full Windows suite is one more, with one writer step, the
 // tracking-issue upsert in its `windows-nightly-notify` job.
+// #3878: one master-only nightly writer maintains the TLC tracking issue.
 const WRITER_STEPS: Record<string, number> = {
+	".github/workflows/tla-nightly.yml": 1,
 	".github/workflows/codeql.yml": 1,
 	".github/workflows/compat-smoke.yml": 1,
 	".github/workflows/install-smoke.yml": 1,
@@ -463,6 +467,7 @@ const WRITER_STEPS: Record<string, number> = {
 // back on a producer reds here with the re-pin printed; the unguarded direction
 // also reds `guards every dispatchable job with an effective write token`.
 const WRITE_SCOPED_JOBS: Record<string, string> = {
+	".github/workflows/tla-nightly.yml:report": "issues",
 	".github/workflows/codeql.yml:upload": "security-events",
 	".github/workflows/compat-smoke.yml:compat-smoke-alert": "issues",
 	".github/workflows/install-smoke.yml:host-latest-notify": "issues",

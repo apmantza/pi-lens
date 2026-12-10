@@ -2395,7 +2395,7 @@ describe("PR body lint (#1844)", () => {
 		// `index.ts` satisfied `clients/lsp/index.ts`, and
 		// `tree-sitter-client.ts` satisfied `clients/lsp/client.ts`.
 		it.each([
-			["clients/lsp/server.ts", "lsp-server.ts"],
+			["clients/lsp/server-launch.ts", "lsp-server-launch.ts"],
 			["clients/lsp/index.ts", "rootindex.ts"],
 			["clients/lsp/index.ts", "clients/lsp/other-index.ts"],
 			["clients/lsp/client.ts", "tree-sitter-client.ts"],
@@ -2414,16 +2414,25 @@ describe("PR body lint (#1844)", () => {
 		});
 
 		it("accepts the flagged basename at a path boundary", () => {
+			const file = "clients/lsp/server-launch.ts";
 			const diff = postImageFromDiff(
-				diffAdding("clients/lsp/server.ts", "\tif (ready) adopt(slot);"),
+				diffAdding(file, "\tif (ready) adopt(slot);"),
 			);
+			// Precondition: the bare sentence must be refused for this file, which
+			// proves it is a coverage-map seam. A file the map does not name passes
+			// any body, so this accept case would otherwise prove nothing.
+			const bare = lintPrBody(withObservability(sentence), diff).errors.join(
+				" ",
+			);
+			expect(bare).toContain(refusal);
+			expect(bare).toContain(`${file}: 1`);
 			expect(
 				lintPrBody(
 					withMutationProof(
 						withObservability(
-							"none: clients/lsp/server.ts only forwards the recorded outcome",
+							`none: ${file} only forwards the recorded outcome`,
 						),
-						"clients/lsp/server.ts",
+						file,
 					),
 					diff,
 				),
