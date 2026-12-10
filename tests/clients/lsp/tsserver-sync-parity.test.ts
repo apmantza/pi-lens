@@ -10,6 +10,7 @@
  * service with no exclusions.
  */
 import { describe, expect, it, vi } from "vitest";
+import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import {
 	attemptTsserverSyncDiagnostics,
 	TSSERVER_REQUEST_COMMAND,
@@ -58,28 +59,22 @@ function service(
 	} = {},
 ) {
 	const asked: string[] = [];
-	return {
-		asked,
-		svc: {
-			getAdvertisedCommands: async () => [TSSERVER_REQUEST_COMMAND],
-			executeCommand: vi.fn(
-				async (
-					_file: string | undefined,
-					_command: string,
-					args?: unknown[],
-				) => {
-					const sub = (args as [string])[0];
-					asked.push(sub);
-					if (sub === overrides.fail) return { executed: false };
-					return {
-						executed: true,
-						result: { success: true, body: BODIES[sub] ?? [] },
-					};
-				},
-			),
-			getSentSettings: async () => overrides.settings,
-		},
-	};
+	const svc = makeLspServiceDouble({
+		getAdvertisedCommands: async () => [TSSERVER_REQUEST_COMMAND],
+		executeCommand: vi.fn(
+			async (_file: string | undefined, _command: string, args?: unknown[]) => {
+				const sub = (args as [string])[0];
+				asked.push(sub);
+				if (sub === overrides.fail) return { executed: false };
+				return {
+					executed: true,
+					result: { success: true, body: BODIES[sub] ?? [] },
+				};
+			},
+		),
+		getSentSettings: async () => overrides.settings,
+	}) as unknown as Parameters<typeof attemptTsserverSyncDiagnostics>[1];
+	return { asked, svc };
 }
 
 describe("the tsserver sync answer equals the push (#6043)", () => {
