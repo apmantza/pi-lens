@@ -1162,10 +1162,22 @@ describe("unhandled errors", () => {
 	it("reports an unhandled error with no named file as new", () => {
 		const verdict = compare(
 			[{ file: ipc, reason: "unhandled EACCES on its socket" }],
-			[shard("1", passing(), 1, [{ file: null, message: "Error: boom" }])],
+			[
+				shard("1", passing(), 1, [
+					{ file: "tests/clients/other.test.ts", message: "Error: two" },
+					{ file: null, message: "Error: boom" },
+				]),
+			],
 		);
+		// Sorted with the named ones, no file first.
 		expect(verdict.newFailures).toEqual([
 			{ file: null, test: null, message: "Error: boom", unhandled: true },
+			{
+				file: "tests/clients/other.test.ts",
+				test: null,
+				message: "Error: two",
+				unhandled: true,
+			},
 		]);
 		expect(renderReport(verdict)).toContain(
 			"- no test file named (unhandled error): Error: boom",

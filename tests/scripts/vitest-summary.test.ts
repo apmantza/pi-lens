@@ -190,5 +190,12 @@ describe("parseVitestUnhandledErrors (#6018)", () => {
 		expect(parseVitestUnhandledErrors(quoted)).toEqual([
 			{ file: "tests/q.test.ts", message: "Error: quoted" },
 		]);
+		// The run's own section is the last one before its summary.
+		const own = section(banner("Uncaught Exception"), "Error: real");
+		expect(
+			parseVitestUnhandledErrors(
+				`${quoted}\n${own}\n${SUMMARY}     Errors  1 error\n`,
+			),
+		).toEqual([{ file: null, message: "Error: real" }]);
 	});
 });
