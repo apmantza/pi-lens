@@ -30,6 +30,11 @@ import {
 } from "../../../clients/lsp/client.js";
 import { writeFileAtomicAsync } from "../../../clients/atomic-write.js";
 import { noteAtomicReplace } from "../../../clients/path-birth.js";
+import {
+	FILE_CHANGED,
+	FILE_CREATED,
+	FILE_DELETED,
+} from "../../../clients/lsp/watch-queue.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -99,15 +104,18 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	const startClient = async (
 		root = dir,
 		env: Record<string, string> = {},
+		serverId = "fake-watch-4320",
+		launchVariant?: "override",
 	): Promise<void> => {
 		proc = await spawnFakeLspServer({
 			cwd: root,
 			env: { ...process.env, FAKE_LSP_ECHO_WATCHED_FILES: "1", ...env },
 		});
 		client = await createLSPClient({
-			serverId: "fake-watch-4320",
+			serverId,
 			process: proc,
 			root,
+			launchVariant,
 		});
 		client.connection.onNotification(
 			"$/test/watchedFilesReceived",
@@ -504,5 +512,104 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 				expect(requested.filter((uri) => uri !== opened)).toEqual([]);
 			},
 		);
+	});
+
+	// #6039: kotlin-language-server 1.3.13 treats workspace/didChangeWatchedFiles
+	// Created (1) for an unopened post-start file as a temporary source file,
+	// after which didOpen and later didChange never publish diagnostics.
+	describe("kotlin skipUnopenedCreatedWatch (#6039)", () => {
+		const flushChangedSentinel = async (): Promise<Frame[]> => {
+			const targetCount = received.length + 1;
+			client!.notify.watchedFileChange(OLD_FILE, FILE_CHANGED);
+			const frames = await framesReceived(targetCount);
+			expect(frames.at(-1)).toEqual([
+				{ uri: pathToFileURL(OLD_FILE).href, type: FILE_CHANGED },
+			]);
+			return frames;
+		};
+
+		it("omits Created before didOpen on announceCreated + open for kotlin, sending only Changed after open", async () => {
+			await startClient(dir, {}, "kotlin");
+			const file = path.join(dir, "PostStart.kt");
+			fs.writeFileSync(file, "val answer: Int = 1\n");
+			const entry = { filePath: file, stat: fs.statSync(file) };
+
+			client!.notify.announceCreated!([entry]);
+			await client!.notify.open(file, "val answer: Int = 1\n", "kotlin");
+
+			const frames = await framesReceived(1);
+			expect(frames).toEqual([
+				[{ uri: pathToFileURL(file).href, type: FILE_CHANGED }],
+			]);
+		});
+
+		it("omits Created on a direct post-start open for kotlin without prior announceCreated", async () => {
+			await startClient(dir, {}, "kotlin");
+			const file = path.join(dir, "DirectOpen.kt");
+			fs.writeFileSync(file, "val direct: Int = 2\n");
+
+			await client!.notify.open(file, "val direct: Int = 2\n", "kotlin");
+			const frames = await flushChangedSentinel();
+
+			const fileChanges = frames
+				.flat()
+				.filter((c) => c.uri === pathToFileURL(file).href);
+			expect(fileChanges).toEqual([]);
+		});
+
+		it("omits external Created for an unopened kotlin file, but still sends Deleted and Created for an open file", async () => {
+			await startClient(dir, {}, "kotlin");
+			const unopened = path.join(dir, "Unopened.kt");
+			fs.writeFileSync(unopened, "fun u() {}\n");
+
+			client!.notify.watchedFileChange(unopened, FILE_CREATED);
+			const afterUnopened = await flushChangedSentinel();
+			expect(
+				afterUnopened
+					.flat()
+					.filter((c) => c.uri === pathToFileURL(unopened).href),
+			).toEqual([]);
+
+			client!.notify.watchedFileChange(unopened, FILE_DELETED);
+			const afterDelete = await framesReceived(received.length + 1);
+			expect(afterDelete.at(-1)).toEqual([
+				{ uri: pathToFileURL(unopened).href, type: FILE_DELETED },
+			]);
+
+			await client!.notify.open(unopened, "fun u() {}\n", "kotlin");
+			client!.notify.watchedFileChange(unopened, FILE_CREATED);
+			const afterOpenCreated = await framesReceived(received.length + 1);
+			expect(afterOpenCreated.at(-1)).toEqual([
+				{ uri: pathToFileURL(unopened).href, type: FILE_CREATED },
+			]);
+		});
+
+		it("inherits skipUnopenedCreatedWatch on a kotlin command-override launch", async () => {
+			await startClient(dir, {}, "kotlin", "override");
+			const file = path.join(dir, "Override.kt");
+			fs.writeFileSync(file, "val over: Int = 3\n");
+			const entry = { filePath: file, stat: fs.statSync(file) };
+
+			client!.notify.announceCreated!([entry]);
+			await client!.notify.open(file, "val over: Int = 3\n", "kotlin");
+
+			const frames = await framesReceived(1);
+			expect(frames).toEqual([
+				[{ uri: pathToFileURL(file).href, type: FILE_CHANGED }],
+			]);
+		});
+
+		it("keeps sending Created on announceCreated for servers without skipUnopenedCreatedWatch", async () => {
+			await startClient(dir, {}, "typescript");
+			const file = path.join(dir, "Normal.ts");
+			fs.writeFileSync(file, "export const n = 1;\n");
+			const entry = { filePath: file, stat: fs.statSync(file) };
+
+			client!.notify.announceCreated!([entry]);
+			const frames = await framesReceived(1);
+			expect(frames[0]).toEqual([
+				{ uri: pathToFileURL(file).href, type: FILE_CREATED },
+			]);
+		});
 	});
 });

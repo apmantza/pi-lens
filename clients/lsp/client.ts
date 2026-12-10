@@ -5833,6 +5833,13 @@ function enqueueWatchedChange(
 		state.unrefreshedCreations?.delete(normalizedPath);
 		state.reportedMissingModules?.delete(normalizedPath);
 	}
+	if (
+		type === FILE_CREATED &&
+		!state.openDocuments.has(normalizedPath) &&
+		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
+	) {
+		return;
+	}
 	state.watchQueue.enqueue(uri, type);
 }
 
