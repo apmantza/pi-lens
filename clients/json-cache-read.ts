@@ -2,8 +2,8 @@
  * The one place JSON file text becomes a value (#676, #5980).
  *
  * Two families read through here, and nothing else in `clients/`, `tools/`,
- * `mcp/` or `index.ts` parses the text of a file it read
- * (`tests/config/project-json-read-ratchet.test.ts`):
+ * `mcp/` or `index.ts` parses the text of a file it read (the kernel
+ * registry's `project-json-read` row, `tests/support/kernel-registry.ts`):
  *
  * - {@link readJsonCache} and {@link readJsonCacheAsync}: pi-lens's own cache
  *   and state files (#676). At least 7 sites hand-duplicated
@@ -14,7 +14,13 @@
  *   "is this actually a valid, current-version cache?" logic stays put, as the
  *   `validate` callback. `validate` returning `undefined` means "treat this
  *   like a parse failure": the same fail-open posture every existing site
- *   already had for a wrong-version/wrong-shape cache.
+ *   already had for a wrong-version/wrong-shape cache. It stays the read for a
+ *   derived cache, which a miss only rebuilds.
+ * - {@link readOwnJson}: a file pi-lens writes itself whose loss is not a
+ *   rebuild (a store of marks, a gate record) (#1741). Same `validate`
+ *   contract, but it answers with a kind (`missing`, `unreadable`,
+ *   `unparseable`, `wrong-shape`) and records each fault once per file per
+ *   session, so the caller can refuse to publish over a file it could not read.
  * - {@link readProjectJson}, {@link readProjectJsonAsync} and
  *   {@link parseProjectJsonBytes}: a JSON file the USER owns (`tsconfig.json`,
  *   `package.json`, `.pi-lens.json`). It answers with a kind, not a
@@ -181,6 +187,105 @@ export async function readProjectJsonAsync<T = unknown>(
 		return failedRead(error);
 	}
 	return parseProjectJsonBytes(bytes, file, parse);
+}
+
+/**
+ * Why a file pi-lens writes itself could not be read as itself (#1741):
+ * `unreadable` is a read error other than a missing file (EACCES, a directory
+ * in its place) or UTF-16 text, `unparseable` is text that is not JSON (a
+ * truncated write, a trailing comma), `wrong-shape` is JSON the caller's
+ * `validate` refused.
+ */
+export type OwnJsonFault = "unreadable" | "unparseable" | "wrong-shape";
+
+/**
+ * What reading a file pi-lens writes itself answered. `ok` and `missing` are
+ * {@link ProjectJsonRead}'s; a file with no content (zero bytes, or blank) is
+ * `missing` too, since it holds no record a reader could lose.
+ */
+export type OwnJsonRead<T> =
+	| Extract<ProjectJsonRead<T>, { kind: "ok" | "missing" }>
+	| { readonly kind: OwnJsonFault; readonly cause: unknown };
+
+/**
+ * Record one `own-store-unreadable` row for `file` per session (the ledger's
+ * once-key is the kind plus the path). `consequence` says what the caller does
+ * with the fault, so the row tells a reader what stopped working. Exported for
+ * a caller that serves a cached fault without reading the file again.
+ */
+export function recordOwnJsonFault(
+	file: string,
+	fault: OwnJsonFault,
+	cause: unknown,
+	consequence: string,
+): void {
+	recordDegradationOnce({
+		kind: "own-store-unreadable",
+		subject: file,
+		reason: `${fault} (${faultDetail(cause)}): ${consequence}`,
+		metadata: { fault },
+	});
+}
+
+/** The errno code, the refused encoding, or the error's name. */
+export function faultDetail(cause: unknown): string {
+	const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+	if (typeof code === "string") return code;
+	if (cause instanceof ProjectJsonEncodingError) return cause.encoding;
+	return cause instanceof Error ? cause.name : "error";
+}
+
+/**
+ * Read one file pi-lens writes itself, through the same read and decode as
+ * {@link readProjectJson} (a BOM is dropped, UTF-16 refused), and answer with
+ * a kind. `validate` checks the parsed value: returning `undefined` or
+ * throwing is `wrong-shape`. Every kind but `ok` and `missing` records one
+ * {@link recordOwnJsonFault} row per file per session, with `consequence` as
+ * its reason's tail.
+ */
+export function readOwnJson<T>(
+	file: string,
+	validate: (parsed: unknown) => T | undefined,
+	consequence: string,
+): OwnJsonRead<T> {
+	const read = classifyOwnJson(readProjectJson(file), validate);
+	if (read.kind !== "ok" && read.kind !== "missing") {
+		recordOwnJsonFault(file, read.kind, read.cause, consequence);
+	}
+	return read;
+}
+
+function classifyOwnJson<T>(
+	read: ProjectJsonRead,
+	validate: (parsed: unknown) => T | undefined,
+): OwnJsonRead<T> {
+	switch (read.kind) {
+		case "missing":
+			return read;
+		case "unreadable-encoding":
+			return { kind: "unreadable", cause: read.error };
+		case "error":
+			if (read.sourceText === undefined) {
+				return { kind: "unreadable", cause: read.error };
+			}
+			return read.sourceText.trim() === ""
+				? { kind: "missing" }
+				: { kind: "unparseable", cause: read.error };
+		case "ok":
+			break;
+	}
+	try {
+		const value = validate(read.value);
+		return value === undefined
+			? {
+					kind: "wrong-shape",
+					cause: new TypeError("the value does not have the expected shape"),
+				}
+			: { kind: "ok", value };
+	} catch (refusal) {
+		// none: a throwing `validate` is the `wrong-shape` kind returned here.
+		return { kind: "wrong-shape", cause: refusal };
+	}
 }
 
 /**

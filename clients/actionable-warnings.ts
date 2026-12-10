@@ -46,7 +46,7 @@ import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
 import {
 	commitDurableStore,
 	DurableStoreUnreadableError,
-	parseJsonObjectStore,
+	jsonObjectStore,
 	readDurableStore,
 } from "./durable-store.js";
 import { hashContentBytes } from "./content-stamp.js";
@@ -346,18 +346,14 @@ function serializeAction(action: LSPCodeAction): ActionableWarningAction {
 	};
 }
 
-function deserializeSuppressionState(
-	contents: string | undefined,
-): WarningStateFile {
-	return parseJsonObjectStore<WarningStateFile>(contents, ["warnings"]);
-}
+const SUPPRESSION_STATE_SHAPE = jsonObjectStore<WarningStateFile>(["warnings"]);
 
 /** A file this process cannot read as itself reads as no suppression and is
  * recorded once (#5983): the warnings it would have hidden are shown. */
 function readSuppressionState(cwd: string): WarningStateFile {
 	return readDurableStore(
 		path.join(getProjectDataDir(cwd), "cache", "actionable-warning-state.json"),
-		deserializeSuppressionState,
+		SUPPRESSION_STATE_SHAPE,
 	);
 }
 
@@ -376,7 +372,7 @@ function updateWarningState(
 	hook?.();
 	commitDurableStore({
 		path: statePath,
-		deserialize: deserializeSuppressionState,
+		shape: SUPPRESSION_STATE_SHAPE,
 		merge: (state) => {
 			const now = new Date().toISOString();
 			state.warnings ??= {};

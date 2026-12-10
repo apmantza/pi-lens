@@ -283,7 +283,7 @@ carries the named admission until then.
 | typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — |
 | markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — |
 | lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — |
-| python | pyright | push-only | publishes-versioned | direct | 2 | dev+ci | 1.1.414 | pi-lens-auto | — |
+| python | pyright | pull | — | n/a (pull) | 1 | dev+ci | 1.1.414 | pi-lens-auto | — |
 | jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — |
 | yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — |
 | shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — |

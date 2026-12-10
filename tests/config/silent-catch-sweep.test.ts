@@ -342,7 +342,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :26
 	"clients/diagnostic-dispositions.ts": {
 		silent: 3,
-		identities: "83c7b6f298fd0fca",
+		// Identity moved (#1741): the stat catch records through the store's
+		// recorder without the retired operation argument; same three sites.
+		identities: "8f4eec080b31e207",
 		reason: PRE_RULE,
 	}, // :455, :644, :1022 (#5983 removed the parse-to-empty readers; r2 re-pins the identity, count unchanged)
 	"clients/diagnostic-line-freshness.ts": {

@@ -258,3 +258,119 @@ describe("#4782: a later receipt in the quiet window outranks the stored answer"
 		expect(settled.at).toBeLessThan(WAIT_MS);
 	});
 });
+
+/**
+ * #6013: a stored, fresh, versioned EMPTY answer settles the wait at arm.
+ * typos (`seedFirstPush`) stores its versioned empty answer 1 ms after the
+ * send, before the touch arms the wait; the early return required findings,
+ * so every clean warm edit ran to typos' 1500 ms deadline (measured on the
+ * real typos-lsp over json, css, C, TS, Python, YAML, shell and Rust).
+ */
+describe("#6013: a versioned empty answer stored before the wait settles it", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	function startWaitFrom(state: LSPClientState, minVersion: number) {
+		const settled: { at?: number; outcome?: string } = {};
+		const started = Date.now();
+		const wait = clientWaitForDiagnostics(state, FILE, 1_500, {
+			minVersion,
+		}).then((outcome) => {
+			settled.at = Date.now() - started;
+			settled.outcome = outcome;
+		});
+		return { wait, settled };
+	}
+
+	// Recurrence: #6013, the typos shape on every warm edit.
+	it("settles at arm on a seeded versioned empty publish for the sent version", async () => {
+		const { state, publish } = harness({ serverId: "typos" });
+		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		publish({ uri: URI, diagnostics: [], version: 1 });
+
+		const { wait, settled } = startWaitFrom(state, baseline);
+		// The clock runs past the deadline, so the pre-fix wait reads 1500.
+		await vi.advanceTimersByTimeAsync(1_500);
+		await wait;
+
+		expect(settled).toEqual({ at: 0, outcome: "answered" });
+	});
+
+	// Recurrence: the boundary of the rule. An unversioned empty publish
+	// proves no version, so widening the early return to any empty answer
+	// would settle on one computed for older bytes.
+	it("does not settle at arm on an unversioned empty publish", async () => {
+		const { state, publish } = harness();
+		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+
+		const { wait, settled } = startWaitFrom(state, baseline);
+		await vi.advanceTimersByTimeAsync(1_500);
+		await wait;
+
+		expect(settled).toEqual({ at: 1_500, outcome: "answered" });
+	});
+
+	// Recurrence: review of #6021 (F1). A dependent's version does not move
+	// when its dependency changes, so its stored versioned empty answer, computed
+	// against the dependency's old bytes, is not the answer for the current
+	// ones. A wait with no baseline (a debounced touch, `getDiagnostics`) read it
+	// at arm and returned clean; master waited for the republish and read the
+	// finding (clangd, gopls, fsharp, cue).
+	it("does not settle a wait with no baseline on a stored versioned empty answer", async () => {
+		const { state, publish } = harness();
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+
+		const { wait, settled } = startWait(state);
+		await vi.advanceTimersByTimeAsync(300);
+		publish({ uri: URI, diagnostics: [FOUND], version: 1 });
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await wait;
+
+		expect(settled.read).toEqual([FOUND]);
+		expect(settled.at).toBeGreaterThanOrEqual(300);
+	});
+
+	// Recurrence: review of #6021 (C3). An unversioned publication that replaced
+	// a versioned one kept the earlier entry, so an unversioned empty answer
+	// passed the version clause.
+	it("does not settle at arm on an unversioned empty publish after a versioned one", async () => {
+		const { state, publish } = harness();
+		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+
+		const { wait, settled } = startWaitFrom(state, baseline);
+		await vi.advanceTimersByTimeAsync(1_500);
+		await wait;
+
+		expect(settled).toEqual({ at: 1_500, outcome: "answered" });
+	});
+
+	// Recurrence: #4782 holds for the new case too: a later receipt in the
+	// quiet window outranks a stored versioned empty answer.
+	it("defers a stored versioned empty answer to a later pending receipt", async () => {
+		const { state, publish } = harness();
+		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		publish({ uri: URI, diagnostics: [FOUND], version: 1 });
+
+		const { wait, settled } = startWaitFrom(state, baseline);
+		await vi.advanceTimersByTimeAsync(1_500);
+		await wait;
+
+		expect(settled.outcome).toBe("answered");
+		expect(settled.at).toBeGreaterThan(0);
+		expect(state.pushDiagnostics.get(KEY)).toEqual([FOUND]);
+	});
+});

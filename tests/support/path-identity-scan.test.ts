@@ -2,8 +2,8 @@
  * The path identity detector's own state table (#4689): one named case per
  * admitted form, per refused form, and per plant its author did not design
  * for (an alias, an indirect call, a value reached through another binding;
- * AGENTS.md shape 69). The census over `clients/` is
- * `tests/config/path-identity-sweep.test.ts`.
+ * AGENTS.md shape 69). The census over the shipped
+ * runtime is the `path-identity` row of `tests/support/kernel-registry.ts`.
  *
  * Recurrence guarded: a sweep that cannot see a spelling passes the defect it
  * exists to catch. Each `site` row is a form that once reached, or could
