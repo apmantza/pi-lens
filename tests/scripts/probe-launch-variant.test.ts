@@ -153,6 +153,8 @@ describe("a probe row names the launch it measured (#5348)", () => {
 		);
 		expect(row.mode).toBe("push-only");
 		expect(row.behavior).not.toBe("n/a (pull)");
+		// #6014 r2 F5: the row says why it read push-only.
+		expect(row.detail).toContain("pull failed");
 	});
 
 	// Recurrence: #6014 review r1 F7. The probe read the support once, after
