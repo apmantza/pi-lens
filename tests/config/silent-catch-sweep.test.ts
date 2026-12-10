@@ -802,14 +802,15 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// touchFile's `isSilentOnCleanServer` closure and now declares `none:`.
 	// #5911 folds the probe's separate rejection arm into its existing catch.
 	// R2 records rejected probe ends; its catch leaves the silent population.
-	// #6015 re-pins the identity, count unchanged: the push wait's settle mark
-	// became the primary phase's (`markPrimaryPhaseSettled`), which the sync
-	// race now reads; no handler was added or removed.
+	// 37 (#6015 r2): the #707 sync racer is gone, and with it its catch that
+	// parked on a failure and the settle mark that took the phase's rejection.
+	// The confirm awaits the sync, then on a failure the push wait, whose
+	// rejection now reaches the touch as `await pushWait` did before #707.
 	"clients/lsp/index.ts": {
-		silent: 39,
-		identities: "f010652af9b5139f",
+		silent: 37,
+		identities: "16409e7f01f25397",
 		reason: SHARP_DID_SAVE,
-	}, // :286, :409, :438, :1273, :1940, :2198, :2496, :2530, :2766, :2942, :3061, :3852, :4063, :4120, :4563, :5158, :5564, :5627, :5638, :5728, :5933, :6113, :6185, :6875, :6899, :7259, :7337, :7356, :9006, :9593, :9829, :9899, :10020, :10114, :10174, :10405, :10534, :10919, :10974
+	}, // :286, :409, :438, :1293, :1960, :2218, :2516, :2550, :2786, :2962, :3081, :3872, :4083, :4140, :4583, :5174, :5580, :5643, :5654, :5744, :5948, :6857, :6881, :7250, :7328, :7347, :8997, :9584, :9820, :9890, :10011, :10105, :10165, :10396, :10525, :10910, :10965
 	"clients/lsp/jvm-runtime.ts": {
 		silent: 1,
 		identities: "53f0ed4e5a760b9e",

@@ -644,10 +644,16 @@ export interface LSPClientInfo {
 	 * mid-flight cannot wipe a concurrent real command's mutation context, and
 	 * cannot itself open the `workspace/applyEdit` acceptance window. Carries the
 	 * short probe timeout, not the generous mutation backstop.
+	 *
+	 * #6015: `bound.timeoutMs`, when given, replaces that timeout, and
+	 * `bound.abortSignal` names the caller's own abort, undefined included, so
+	 * a touch that captured its Escape at entry is not left on the ambient slot
+	 * a hook may have cleared since.
 	 */
 	executeReadOnlyCommand(
 		command: string,
 		args?: unknown[],
+		bound?: { timeoutMs?: number; abortSignal: AbortSignal | undefined },
 	): Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 	/** Go to definition — returns Location[] */
 	definition(
@@ -7850,6 +7856,7 @@ export async function runReadOnlyServerCommand(
 	command: string,
 	args: unknown[] | undefined,
 	timeoutMs: number = PROBE_COMMAND_TIMEOUT_MS,
+	caller?: { abortSignal: AbortSignal | undefined },
 ): Promise<{ executed: boolean; result?: unknown; reason?: string }> {
 	if (!isClientAlive(state)) {
 		return { executed: false, reason: "lsp client not alive" };
@@ -7867,7 +7874,8 @@ export async function runReadOnlyServerCommand(
 	// `ClientRegistry` from ever evicting the client.
 	// #5097: the call's abort (Esc, a firing bound) releases the probe the way
 	// its timeout does, minus the timeout's record: an abort is no degradation.
-	const abortSignal = getAmbientAbortSignal();
+	// #6015: a caller that names its abort owns it, undefined included.
+	const abortSignal = caller ? caller.abortSignal : getAmbientAbortSignal();
 	try {
 		const result = await safeSendRequest<unknown>(
 			state.connection,
@@ -8780,8 +8788,12 @@ export async function createLSPClient(options: {
 			);
 		},
 
-		async executeReadOnlyCommand(command, args) {
-			return runReadOnlyServerCommand(state, command, args);
+		async executeReadOnlyCommand(command, args, bound) {
+			return bound === undefined
+				? runReadOnlyServerCommand(state, command, args)
+				: runReadOnlyServerCommand(state, command, args, bound.timeoutMs, {
+						abortSignal: bound.abortSignal,
+					});
 		},
 
 		get diagnosticsVersion() {

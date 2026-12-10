@@ -20,6 +20,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as clientModule from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
@@ -147,7 +148,7 @@ const CLEAN_TS = "const x = 1;\n";
 /**
  * A classic typescript-language-server over the same double. Its
  * `typescript.tsserverRequest` sync commands behave as tsserver's do: a dead
- * client does not execute (`runServerCommand`), a tsserver holding no document
+ * client does not execute (`runReadOnlyServerCommand`), a tsserver holding no document
  * has no project ("No Project.", the rejection `attemptTsserverSyncDiagnostics`
  * documents), and a loaded project answers for the file's bytes ON DISK, which
  * this fixture only models for the clean sample.
@@ -158,8 +159,9 @@ function makeTsClient(root: string) {
 	return Object.assign(client, {
 		syncAsked,
 		getAdvertisedCommands: () => ["typescript.tsserverRequest"],
-		executeCommand: vi.fn(async (_command: string, args: unknown[]) => {
-			const file = (args[1] as { file: string }).file;
+		executeReadOnlyCommand: vi.fn(async (_command: string, args: unknown[]) => {
+			// The request names the file as a URI (#5970), as tsserver reads it.
+			const file = fileURLToPath((args[1] as { file: string }).file);
 			syncAsked.push(client.holds(file));
 			if (!client.isAlive()) {
 				return { executed: false, reason: "lsp client not alive" };
@@ -436,11 +438,13 @@ describe("#3501 — a touch-debounce entry does not outlive its client", () => {
 				confirmAsked = resolve;
 			});
 			for (const client of [A, B]) {
-				const execute = client.executeCommand.getMockImplementation();
-				client.executeCommand.mockImplementation(async (command, args) => {
-					confirmAsked();
-					return execute!(command, args);
-				});
+				const execute = client.executeReadOnlyCommand.getMockImplementation();
+				client.executeReadOnlyCommand.mockImplementation(
+					async (command, args) => {
+						confirmAsked();
+						return execute!(command, args);
+					},
+				);
 			}
 			A.waitForDiagnostics.mockImplementationOnce(async (_fp, ms) => {
 				A.kill();
