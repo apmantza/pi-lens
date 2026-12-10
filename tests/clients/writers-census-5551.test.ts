@@ -547,10 +547,15 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the session-start log",
 	},
-	"clients/lsp/server.ts": {
-		sites: 3,
+	"clients/lsp/server-launch.ts": {
+		sites: 2,
 		cls: "install",
-		why: "the pi-lens bin directory, a server binary directory and a PowerShell session log directory",
+		why: "the pi-lens bin directory and a server binary directory",
+	},
+	"clients/lsp/servers/simple.ts": {
+		sites: 1,
+		cls: "install",
+		why: "a PowerShell session log directory",
 	},
 	"clients/lsp/workspace-diagnostics-cache.ts": {
 		sites: 2,

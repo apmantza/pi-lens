@@ -293,7 +293,7 @@
       "late-aux-drain",
       "lsp-server-content"
     ],
-    "clients/lsp/server.ts": [
+    "clients/lsp/server-launch.ts": [
       "session-lifecycle",
       "format-drain",
       "lsp-idle-reset"
@@ -493,7 +493,7 @@
   "notes": {
     "clients/cache-manager.ts": "The project turn-end worklist (`turn-state.json`): the envelope, its owner and the per-session partitions, and who may write, read, clear or evict each across processes (#5987). Modelled by turn-state-worklist (`Write`, `TurnEnd`, `Crash`, `Prune`; `NoLostEdit`, `NoForeignCover`). Not modelled: the same-process pi handoff (including a departed primary's partition its successor takes at turn_start) and the concurrent-secondary partition (session-lifecycle), the 16-partition cap, the scanner caches in the same file, and the unlocked cross-process read-modify-write.",
     "clients/installer/index.ts": "Only the install lock (tryAcquireInstallLock, acquireInstallLock, assertOwnsLock, the generation heartbeat) is modelled, and only partly: file-locks has no heartbeat or ownership recheck (#3553). The rest of the installer is not lifecycle.",
-    "clients/lsp/server.ts": "The LSP service generation (captureLspServiceGeneration, lspServiceGenerationCell, #3755) is session-lifecycle's `svc` (one process counter; `perEvalSvc` is the pre-#3755 per-evaluation counter, `Mut3755GenPerEval`, caught by `FleetOwnersLive`), format-drain's ServiceGen and lsp-idle-reset's reset. The server registry table (idleEviction policy data, #3622) is not lifecycle.",
+    "clients/lsp/server-launch.ts": "The LSP service generation (captureLspServiceGeneration, lspServiceGenerationCell, #3755; in clients/lsp/server.ts before #277) is session-lifecycle's `svc` (one process counter; `perEvalSvc` is the pre-#3755 per-evaluation counter, `Mut3755GenPerEval`, caught by `FleetOwnersLive`), format-drain's ServiceGen and lsp-idle-reset's reset. The rest of the launch resolution is not lifecycle; the server registry table (clients/lsp/server.ts and clients/lsp/servers/, idleEviction policy data, #3622) is not lifecycle and has no row.",
     "clients/lsp/client-registry.ts": "ClientRegistry (#2372 slice 3) holds what moved out of index.ts: per-client retirement (retireClient, #3672), capacity and idle eviction (#3622) map to lsp-crash `Evict`, the dead-client respawn and breaker to lsp-crash `Crash`/`Acquire`, and `markDestroyed` plus the client half of shutdown to lsp-idle-reset's reset. The per-generation derived state it drops through hooks stays in index.ts.",
     "clients/lsp/index.ts": "Per-client retirement (retireClient, #3672), capacity and idle eviction (#3622) live in clients/lsp/client-registry.ts since #2372 slice 3 and map to lsp-crash `Evict`; per-generation derived state (EWMA, aux inflight, write-timeout streak) is not modelled yet (#3672, #3584). applyWorkspaceEdit callers are unmodelled (clients/lsp/edits.ts).",
     "clients/agent-nudge.ts": "The agent-advisories store (#3757, carried on /reload by #3777) belongs to session-lifecycle, which does not model it yet. The `_touched` accumulator is unscoped (#3758 class).",

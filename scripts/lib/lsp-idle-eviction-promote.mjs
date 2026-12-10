@@ -300,7 +300,8 @@ export function parseRejectedServers(text) {
 
 /**
  * Flip ONE server's `idleEviction: "unmeasured"` line to `"transparent"` in
- * `clients/lsp/server.ts`, fail closed. The line is located structurally: the
+ * its definition source (the modules under `clients/lsp/servers/`, #277),
+ * fail closed. The line is located structurally: the
  * server's `id: "<id>",` property (one tab deep, exactly one in the file) must
  * be IMMEDIATELY followed by an `idleEviction:` property at the same depth, so
  * the line edited is provably that server's own. A server built by a shared
@@ -487,7 +488,7 @@ export function renderPromotionBody(promoted, skipped, runUrl) {
 		"",
 		"## Change outline",
 		"",
-		'- `clients/lsp/server.ts`: flips that server\'s `idleEviction: "unmeasured"` to `"transparent"`.',
+		'- The server\'s definition module under `clients/lsp/servers/`: flips its `idleEviction: "unmeasured"` to `"transparent"`.',
 		"- `lsp-idle-eviction-reasons.json` under `tests/config/`: adds its reason row.",
 		"- `tests/config/lsp-idle-eviction-registry.test.ts`: moves its id from NEXT_PHASE_ELIGIBLE_IDS to TRANSPARENT_IDS (#3952's class pin).",
 		"",
@@ -516,7 +517,7 @@ export function renderPromotionBody(promoted, skipped, runUrl) {
 		"",
 		"### Class sweep",
 		"",
-		"Class: registry-table promotion of `idleEviction` from unmeasured to transparent. The population is `rg -n 'idleEviction: \"unmeasured\"' clients/lsp/server.ts`; only a server measured eligible on consecutive nights is promoted, so the promotion stays distributed per server because each flip needs its own measurement.",
+		"Class: registry-table promotion of `idleEviction` from unmeasured to transparent. The population is `rg -n 'idleEviction: \"unmeasured\"' clients/lsp/servers`; only a server measured eligible on consecutive nights is promoted, so the promotion stays distributed per server because each flip needs its own measurement.",
 		"",
 		"Alignment: none: idle-eviction policy data is not an alignment-family member",
 		"",
