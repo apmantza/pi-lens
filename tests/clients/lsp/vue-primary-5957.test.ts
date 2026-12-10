@@ -70,7 +70,7 @@ describe("Vue primary admission (#5957)", () => {
 	});
 	function launch(
 		variant: LSPSpawnResult["launchVariant"] = "classic",
-		plugin = true,
+		plugin: boolean | string = true,
 	) {
 		return vi.spyOn(TypeScriptServer, "spawn").mockImplementation(async () => ({
 			process: await spawnFakeLspServer({
@@ -90,7 +90,10 @@ describe("Vue primary admission (#5957)", () => {
 				? {
 						plugins: [
 							{
-								name: "@vue/typescript-plugin",
+								name:
+									typeof plugin === "string"
+										? plugin
+										: "@vue/typescript-plugin",
 								location: env.tmpDir,
 								languages: ["vue"],
 							},
@@ -182,6 +185,49 @@ describe("Vue primary admission (#5957)", () => {
 		);
 		expect(rows).toHaveLength(1);
 	});
+	// #5957 r4: candidacy lowercases the extension (fileMatchKeys), so the served
+	// check must too; an `App.VUE` read as non-Vue reached plugin-less TypeScript.
+	it.each(["classic", "native-ts7"] as const)(
+		"U1 uppercase .VUE is declined by plugin-less %s, never clean",
+		async (variant) => {
+			launch(variant, false);
+			const upper = path.join(env.tmpDir, "App.VUE");
+			fs.writeFileSync(upper, "const n = 1;");
+			const result = await service.touchFile(upper, "const n = 2;", options);
+			expect(result?.inconclusiveServerIds).toContain("typescript");
+			expect(result?.inconclusiveReason).toBe("primary-unavailable");
+			expect(wire()).not.toContain(
+				`recv textDocument/didOpen ${pathToFileURL(upper).href}`,
+			);
+		},
+	);
+	it("U2 uppercase .VUE is served by classic TypeScript with the plugin", async () => {
+		launch();
+		const upper = path.join(env.tmpDir, "App.VUE");
+		fs.writeFileSync(upper, "const n = 1;");
+		const result = await service.touchFile(upper, "const n = 2;", options);
+		expect(result?.inconclusive).not.toBe(true);
+		expect(wire()).toContain(
+			`recv textDocument/didOpen ${pathToFileURL(upper).href}`,
+		);
+	});
+	// A launch that names a different plugin, or a non-classic launch that
+	// carries the Vue plugin, does not run the Vue plugin for this document.
+	it.each([
+		{ variant: "classic", plugin: "@other/plugin" },
+		{ variant: "native-ts7", plugin: true },
+	] as const)(
+		"A1 $variant launch with plugin $plugin declines Vue",
+		async ({ variant, plugin }) => {
+			launch(variant, plugin);
+			const result = await service.touchFile(file, "const n = 2;", options);
+			expect(result?.inconclusiveServerIds).toContain("typescript");
+			expect(result?.inconclusiveReason).toBe("primary-unavailable");
+			expect(wire()).not.toContain(
+				`recv textDocument/didOpen ${pathToFileURL(file).href}`,
+			);
+		},
+	);
 	it("T6 aggregate scope suppresses Vue when TypeScript serves", async () => {
 		launch();
 		const result = await service.touchFile(file, "const n = 1;", {
