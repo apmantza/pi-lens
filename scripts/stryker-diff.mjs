@@ -805,6 +805,14 @@ function passesAloneOnTree(test) {
 			killSignal: "SIGTERM",
 		},
 	);
+	// One line per candidate, so a kept failure says whether it failed alone,
+	// timed out or was never run for want of budget (#6062).
+	const outcome = alone.error
+		? `did not run alone (${alone.error.code ?? alone.error.message})`
+		: alone.status === 0
+			? "passes alone"
+			: `fails alone (exit ${alone.status ?? alone.signal})`;
+	console.log(`mutation diff: ${test} ${outcome} on this tree`);
 	return alone.status === 0;
 }
 const retryDrop =

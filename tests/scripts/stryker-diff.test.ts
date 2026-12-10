@@ -1987,6 +1987,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	it("drops a failing test the diff does not reach, names it in the report, and measures the rest (#6062)", () => {
 		const run = runFailingDryRun({ dryRunFailsOn: [BROKEN] });
 		expect(run.result.status).toBe(0);
+		expect(run.output).toContain(`${BROKEN} passes alone on this tree`);
 		expect(run.output).toContain(
 			`mutation diff: dropping ${BROKEN} from the run`,
 		);
@@ -2048,6 +2049,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		expect(run.result.status).toBe(1);
 		expect(run.output).toContain("mutation diff: dry run failed");
 		expect(run.output).not.toContain("dropping");
+		expect(run.output).toContain(`${BROKEN} fails alone (exit 1) on this tree`);
 		expect(run.dryRuns).toHaveLength(1);
 		expect(run.meta.testsDroppedAfterFailure ?? []).toEqual([]);
 		// The job log of a tool failure carries the dry run's own words (#6062 F4).
