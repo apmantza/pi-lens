@@ -35,8 +35,8 @@
  * through a computed member (`pu["walkUpDirs"]`) or consumed through an
  * in-file re-export; live population 0 (#5037 r3 F9), and the redesign stays
  * on #4966. The hand-rolled loops that bypass
- * the seam are the other half: `tests/config/path-identity-sweep.test.ts`
- * (`hand-rolled-upward-walk`).
+ * the seam are the other half: the kernel registry's `path-identity` row
+ * (`tests/support/kernel-registry.ts`, `hand-rolled-upward-walk`).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";

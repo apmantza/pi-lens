@@ -14,6 +14,7 @@ import { incrementDegradationCount } from "./degradation-ledger.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { readProjectJson } from "./json-cache-read.js";
 import {
 	getExcludedDirGlobs,
 	getProjectIgnoreGlobs,
@@ -114,22 +115,18 @@ function readProjectJscpdConfig(
 	};
 	for (const name of JSCPD_CONFIG_FILENAMES) {
 		const file = path.join(cwd, name);
-		if (!fs.existsSync(file)) continue;
-		try {
-			return fromObject(JSON.parse(fs.readFileSync(file, "utf-8")));
-		} catch {
-			return { ignoreList: null };
-		}
+		const config = readProjectJson(file);
+		if (config.kind === "missing") continue;
+		return config.kind === "ok"
+			? fromObject(config.value)
+			: { ignoreList: null };
 	}
-	try {
-		const pkg = JSON.parse(
-			fs.readFileSync(path.join(cwd, "package.json"), "utf-8"),
-		);
-		if (pkg && typeof pkg === "object" && pkg.jscpd !== undefined) {
-			return fromObject(pkg.jscpd);
-		}
-	} catch {
-		// No/malformed package.json — "no project config" is the honest answer.
+	// No/malformed package.json — "no project config" is the honest answer.
+	const pkg = readProjectJson<{ jscpd?: unknown } | null>(
+		path.join(cwd, "package.json"),
+	);
+	if (pkg.kind === "ok" && pkg.value?.jscpd !== undefined) {
+		return fromObject(pkg.value.jscpd);
 	}
 	return null;
 }

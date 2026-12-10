@@ -181,6 +181,10 @@ async function inProcessClient(
 	serverId: string,
 	root: string,
 	capabilities: Record<string, unknown> = { textDocumentSync: 1 },
+	hangPull = false,
+	onDiagnosticsPublished?: (serverId: string) => void,
+	/** #5940 S1: the report the nth pull (from 1) answers with; null when omitted. */
+	pullReport: (n: number) => unknown = () => null,
 ) {
 	const actual = await vi.importActual<
 		typeof import("../../../clients/lsp/client.js")
@@ -210,6 +214,7 @@ async function inProcessClient(
 	const versions = new Map<string, number>();
 	/** Every request method the server received, in order. */
 	const requests: string[] = [];
+	let pulls = 0;
 	let pending = Buffer.alloc(0);
 	toServer.on("data", (chunk: Buffer) => {
 		pending = Buffer.concat([pending, chunk]);
@@ -237,9 +242,15 @@ async function inProcessClient(
 			}
 			if (message.id !== undefined && message.method !== undefined) {
 				requests.push(message.method);
+				if (hangPull && message.method === "textDocument/diagnostic") continue;
 				send({
 					id: message.id,
-					result: message.method === "initialize" ? { capabilities } : null,
+					result:
+						message.method === "initialize"
+							? { capabilities }
+							: message.method === "textDocument/diagnostic"
+								? pullReport(++pulls)
+								: null,
 				});
 			}
 		}
@@ -260,6 +271,7 @@ async function inProcessClient(
 			args: [],
 		},
 		root,
+		onDiagnosticsPublished,
 	});
 	const emitters = setMaxListeners.mock.contexts.filter(
 		(_, index) => setMaxListeners.mock.calls[index]?.[0] === 50,
@@ -292,8 +304,11 @@ async function inProcessClient(
 		emitter,
 		requests,
 		/** #5911: an `experimental/serverStatus` notice (#5487 readiness). */
-		status: (quiescent: boolean): void => {
-			send({ method: "experimental/serverStatus", params: { quiescent } });
+		status: (quiescent: boolean, health = "ok"): void => {
+			send({
+				method: "experimental/serverStatus",
+				params: { quiescent, health },
+			});
 		},
 		/** Whether the client has sent this file's content (open or change). */
 		sent: (filePath: string): boolean =>
@@ -2099,9 +2114,12 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	/** #5911 r2 (F6, CodeRabbit VcXR): the timers a wait arms while it is
 	 * being called (a loading pull server's readiness budget timer), and the
 	 * ones of them nothing cleared. `start` and `stop` bracket the call. */
-	function trackArmedTimers() {
+	function trackArmedTimers(delayMs?: number) {
 		const clear = vi.spyOn(globalThis, "clearTimeout");
-		let arm: { mock: { results: { value: unknown }[] }; mockRestore(): void };
+		let arm: {
+			mock: { results: { value: unknown }[]; calls: unknown[][] };
+			mockRestore(): void;
+		};
 		const armed: unknown[] = [];
 		return {
 			armed,
@@ -2109,7 +2127,14 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				arm = vi.spyOn(globalThis, "setTimeout");
 			},
 			stop: () => {
-				armed.push(...arm.mock.results.map((result) => result.value));
+				armed.push(
+					...arm.mock.results
+						.filter(
+							(_, i) =>
+								delayMs === undefined || arm.mock.calls[i]?.[1] === delayMs,
+						)
+						.map((result) => result.value),
+				);
 				arm.mockRestore();
 			},
 			uncleared: () =>
@@ -2118,6 +2143,982 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				),
 		};
 	}
+
+	// #5911 remainder P1-P5: only the last live sharer may retire a probe.
+	it.each([
+		"creator-escape",
+		"both-escape",
+		"hook-cut",
+		"death",
+		"answer",
+	] as const)("shared probe lifetime: %s (#5911 P1-P5)", async (end) => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const latency = await import("../../../clients/latency-logger.js");
+		await latency.flushLatencyLog();
+		const { readNdjsonRows } = await import("../../support/ndjson-rows.js");
+		const initial = readNdjsonRows<{ phase?: string }>(
+			latency.getLatencyLogPath(),
+		).rows.length;
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const files = [path.join(root, "a.ts"), path.join(root, "b.ts")];
+		let published: ((serverId: string) => void) | undefined;
+		const wire = await inProcessClient(
+			"dexter",
+			root,
+			undefined,
+			false,
+			(serverId) => published?.(serverId),
+		);
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		const timers = trackArmedTimers(2_147_483_647);
+		createLSPClient.mockImplementation(
+			async (options: {
+				onDiagnosticsPublished?: (serverId: string) => void;
+			}) => {
+				published = options.onDiagnosticsPublished;
+				return wrapWait(wire, {}, outcomes);
+			},
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			{ ...makeServer("dexter"), custom: true },
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { spawnAbortScope } = await import("../../../clients/safe-spawn.js");
+		const service = new LSPService();
+		const controllers = [new AbortController(), new AbortController()];
+		const touch = (i: number) =>
+			spawnAbortScope.run(controllers[i]!.signal, () =>
+				service.touchFile(files[i]!, "let x = 1;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+					source: "test-5911-shared-lifetime",
+					...(end === "hook-cut" && { hook: "agent_end" as const }),
+				}),
+			);
+		// These reads observe admission through touchFile, not a shaped probe.
+		const probes = (
+			service as unknown as { firstContactWaits: Map<string, unknown> }
+		).firstContactWaits;
+		timers.start();
+		const first = touch(0);
+		await waitFor(
+			() => wire.emitter.listenerCount("diagnostics"),
+			(n) => n > 0,
+		);
+		const second = touch(1);
+		await waitFor(() => wire.sent(files[1]!), Boolean);
+		// Barrier: B's first-contact capability read joins the map in this turn.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		timers.stop();
+		expect(probes.size).toBe(1);
+		expect(timers.armed).toHaveLength(2);
+		if (end === "creator-escape" || end === "both-escape") {
+			controllers[0]!.abort();
+			await first;
+			if (end === "both-escape") controllers[1]!.abort();
+			else {
+				expect(outcomes).toEqual([]);
+				wire.publish(files[0]!, []);
+				wire.publish(files[1]!, []);
+			}
+		} else if (end === "death") wire.crash();
+		else if (end === "answer") {
+			wire.publish(files[0]!, []);
+			wire.publish(files[1]!, []);
+		}
+		const results = await Promise.all([first, second]);
+		if (end === "creator-escape" || end === "answer") {
+			expect(outcomes).toEqual(["answered"]);
+			expect(results[1]?.confirmation).toBe("confirmed");
+			// P5: later callers keep ordinary diagnostics behavior.
+			const later = service.touchFile(files[1]!, "let x = 2;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+			});
+			await waitFor(
+				() => outcomes.length + wire.emitter.listenerCount("diagnostics"),
+				(n) => n > 1,
+			);
+			wire.publish(files[1]!, []);
+			expect((await later)?.confirmation).toBe("confirmed");
+		} else {
+			expect(outcomes).toEqual([end === "death" ? "client-died" : "aborted"]);
+			expect(results.every((r) => r?.inconclusive)).toBe(true);
+		}
+		expect(probes.size).toBe(0);
+		expect(wire.emitter.listenerCount("diagnostics")).toBe(0);
+		expect(timers.uncleared()).toEqual([]);
+		expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+		await latency.flushLatencyLog();
+		const readback = readNdjsonRows<{
+			phase?: string;
+			metadata?: { outcome?: string };
+		}>(latency.getLatencyLogPath());
+		expect(readback.skipped).toBe(0);
+		expect(
+			readback.rows
+				.slice(initial)
+				.filter((row) => row.phase === "lsp_first_contact_probe_end")
+				.map((row) => row.metadata?.outcome),
+		).toEqual(
+			end === "answer" || end === "creator-escape"
+				? ["answered"]
+				: [end === "death" ? "client-died" : "aborted"],
+		);
+		await service.shutdown();
+	});
+
+	// #5940 E1/E2 (F9, CodeRabbit BVlQu; F3 before it): a probe whose wait
+	// rejected ended in an error, not a lapse. It writes its errored end record
+	// and leaves the touch inconclusive, with no timeout row or ledger count;
+	// the touch-level clause read every errored probe as a lapse. A probe that
+	// reaches its deadline is the control: it ends deadline-expired and latches
+	// the server unsupported, and writes no timeout row either.
+	it.each(["rejects", "reaches its deadline"] as const)(
+		"a shared probe that %s records its own end (#5940 E1/E2)",
+		async (end) => {
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			// A 15 ms budget puts a rejection inside the last 20 ms, where the
+			// clock alone reads a lapse.
+			vi.stubEnv(
+				"PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS",
+				end === "rejects" ? "15" : "60",
+			);
+			const latency = await import("../../../clients/latency-logger.js");
+			await latency.flushLatencyLog();
+			const { readNdjsonRows } = await import("../../support/ndjson-rows.js");
+			const initial = readNdjsonRows(latency.getLatencyLogPath()).rows.length;
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const wire = await inProcessClient("dexter", root);
+			const client =
+				end === "rejects"
+					? new Proxy(wire.client, {
+							get(target, property, receiver) {
+								return property === "waitForDiagnostics"
+									? () => Promise.reject(new Error("probe wait rejected"))
+									: Reflect.get(target, property, receiver);
+							},
+						})
+					: wire.client;
+			createLSPClient.mockResolvedValue(client);
+			getServersForFileWithConfig.mockReturnValue([
+				{ ...makeServer("dexter"), custom: true },
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			const result = await service.touchFile(file, "let x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5940-probe-end",
+			});
+			await latency.flushLatencyLog();
+			const readback = readNdjsonRows<{
+				phase?: string;
+				metadata?: { outcome?: string };
+			}>(latency.getLatencyLogPath());
+			expect(readback.skipped).toBe(0);
+			expect(
+				readback.rows
+					.slice(initial)
+					.filter((row) => row.phase === "lsp_first_contact_probe_end")
+					.map((row) => row.metadata?.outcome),
+			).toEqual([end === "rejects" ? "errored" : "deadline-expired"]);
+			if (end === "rejects") {
+				expect(result?.inconclusive).toBe(true);
+				expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+			} else {
+				// Silence through the whole first contact latches the server
+				// unsupported: the latch is its record, never a timeout row.
+				const { getDegradationSummary } =
+					await import("../../../clients/degradation-ledger.js");
+				expect(
+					getDegradationSummary()
+						.filter((group) => group.kind === "lsp-diagnostics-unsupported")
+						.flatMap((group) => group.latestReasons.map((r) => r.subject)),
+				).toEqual(["dexter"]);
+				expect(result?.inconclusive).not.toBe(true);
+				expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+			}
+			await service.shutdown();
+		},
+	);
+
+	// #5940 A1 (F6, CodeRabbit BVlQz): the shared first-contact probe says
+	// whether the server publishes at all, never whether a sharer's own file is
+	// clean. The probe answered for the creator's file, and a sharer whose file
+	// had no publication confirmed it clean with no evidence. It now keeps
+	// waiting for its own file within its own budget. A2 (a sharer whose file
+	// was published) is the `answer` case of the lifetime test above.
+	// #5940 F12: neither touch captured a signal, and another hook's Escaped
+	// signal sits in the ambient slot when the sharer's own wait arms. The
+	// wait read that slot, settled aborted at once and left the sharer
+	// inconclusive with its file's finding unread.
+	it.each([
+		"publishes later",
+		"publishes later past another hook's Escape",
+		"stays silent",
+		"own wait rejects",
+		"is cut by its hook",
+	] as const)(
+		"a sharer whose file is unpublished when the probe answers keeps its own wait (%s, #5940 A1)",
+		async (sharerFile) => {
+			// A cut sharer's own budget outlives its hook's 1000 ms.
+			const budgetMs = sharerFile === "is cut by its hook" ? 5000 : 1000;
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", String(budgetMs));
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const files = [path.join(root, "a.ts"), path.join(root, "b.ts")];
+			let published: ((serverId: string) => void) | undefined;
+			const wire = await inProcessClient(
+				"dexter",
+				root,
+				undefined,
+				false,
+				(serverId) => published?.(serverId),
+			);
+			const { setAmbientAbortSignal } =
+				await import("../../../clients/safe-spawn.js");
+			let waitCalls = 0;
+			const waitBudgets: unknown[] = [];
+			createLSPClient.mockImplementation(
+				async (options: {
+					onDiagnosticsPublished?: (serverId: string) => void;
+				}) => {
+					published = options.onDiagnosticsPublished;
+					const counted = wrapWait(
+						wire,
+						{
+							before: (args) => {
+								waitCalls++;
+								waitBudgets.push(args[1]);
+								if (
+									waitCalls === 2 &&
+									sharerFile === "publishes later past another hook's Escape"
+								) {
+									setAmbientAbortSignal(AbortSignal.abort());
+								}
+							},
+						},
+						[],
+					);
+					if (sharerFile !== "own wait rejects") return counted;
+					// The sharer's own wait (the second call) rejects.
+					return new Proxy(counted, {
+						get(target, property, receiver) {
+							const value = Reflect.get(target, property, receiver);
+							return property === "waitForDiagnostics"
+								? (...args: unknown[]) => {
+										const wait = (value as (...a: unknown[]) => unknown)(
+											...args,
+										);
+										return waitCalls === 2
+											? Promise.reject(new Error("own wait rejected"))
+											: wait;
+									}
+								: value;
+						},
+					});
+				},
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				{ ...makeServer("dexter"), custom: true },
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			const touch = (i: number) =>
+				service.touchFile(files[i]!, "let x = 1;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+					source: "test-5940-a1",
+					...(i === 1 &&
+						sharerFile === "is cut by its hook" && {
+							hook: "agent_end" as const,
+						}),
+				});
+			const probes = (
+				service as unknown as { firstContactWaits: Map<string, unknown> }
+			).firstContactWaits;
+			const first = touch(0);
+			await waitFor(
+				() => wire.emitter.listenerCount("diagnostics"),
+				(n) => n > 0,
+			);
+			let sharerSettled = false;
+			const second = touch(1).finally(() => {
+				sharerSettled = true;
+			});
+			await waitFor(() => wire.sent(files[1]!), Boolean);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			// One probe, armed once, read by both touches.
+			expect(probes.size).toBe(1);
+			expect(waitCalls).toBe(1);
+			wire.publish(files[0]!, []);
+			expect((await first)?.confirmation).toBe("confirmed");
+			await waitFor(() => sharerSettled || waitCalls === 2, Boolean);
+			// The sharer armed its own wait instead of settling on the probe, on
+			// what is left of its own budget.
+			expect(waitCalls).toBe(2);
+			expect(waitBudgets[1]).toBeGreaterThan(0);
+			expect(waitBudgets[1]).toBeLessThan(budgetMs);
+			if (sharerFile !== "own wait rejects") expect(sharerSettled).toBe(false);
+			if (sharerFile.startsWith("publishes later")) {
+				wire.publish(files[1]!, [
+					{
+						severity: 1,
+						message: "a1 finding",
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 3 },
+						},
+					},
+				]);
+				const result = await second;
+				expect(result?.confirmation).toBe("confirmed");
+				expect(result?.diags.map((d) => d.message)).toEqual(["a1 finding"]);
+			} else {
+				const result = await second;
+				expect(result?.confirmation).not.toBe("confirmed");
+				expect(result?.inconclusive).toBe(true);
+				// The sharer's own wait lapsed: that is a real timeout. A rejected
+				// one is an error and a cut one ended early: neither writes one.
+				expect((await timeoutRecords()).rows).toEqual(
+					sharerFile === "stays silent" ? [["dexter"]] : [],
+				);
+			}
+			expect(wire.emitter.listenerCount("diagnostics")).toBe(0);
+			await service.shutdown();
+		},
+	);
+
+	// #5940 F18 (CodeRabbit BtTwV): the server published only a third file
+	// while the shared probe ran. At the probe's deadline the latch declined
+	// (the server publishes), yet the probe still ended "silent", so the
+	// sharer skipped its own wait and confirmed its file clean with no
+	// publication for it. A declined latch now answers for the server, and
+	// each reader runs its own per-file check (round 3 rule 1).
+	it("a sharer stays unconfirmed when only a third file publishes during the probe (#5940 F18)", async () => {
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const files = ["a.ts", "b.ts", "c.ts"].map((f) => path.join(root, f));
+		let published: ((serverId: string) => void) | undefined;
+		const wire = await inProcessClient(
+			"dexter",
+			root,
+			undefined,
+			false,
+			(serverId) => published?.(serverId),
+		);
+		createLSPClient.mockImplementation(
+			async (options: {
+				onDiagnosticsPublished?: (serverId: string) => void;
+			}) => {
+				published = options.onDiagnosticsPublished;
+				return wire.client;
+			},
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			{ ...makeServer("dexter"), custom: true },
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const service = new LSPService();
+		const touch = (i: number) =>
+			service.touchFile(files[i]!, "let x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5940-f18",
+			});
+		const startedAt = Date.now();
+		const first = touch(0);
+		await waitFor(
+			() => wire.emitter.listenerCount("diagnostics"),
+			(n) => n > 0,
+		);
+		// The sharer joins once the probe has run a fifth of its budget, so its
+		// own clock has not lapsed when the probe ends: only evidence can make
+		// it inconclusive.
+		await waitFor(
+			() => Date.now() - startedAt,
+			(ms) => ms >= 300,
+		);
+		const second = touch(1);
+		await waitFor(() => wire.sent(files[1]!), Boolean);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		wire.publish(files[2]!, []);
+		const [creator, sharer] = await Promise.all([first, second]);
+		expect(sharer?.confirmation).not.toBe("confirmed");
+		expect(sharer?.inconclusive).toBe(true);
+		expect(sharer?.inconclusiveReason).toBe("diagnostics-wait");
+		// The creator had no publication for its file either.
+		expect(creator?.confirmation).not.toBe("confirmed");
+		expect(creator?.inconclusive).toBe(true);
+		expect(creator?.inconclusiveReason).toBe("diagnostics-wait");
+		// Each touch's own file lapsed in its own budget: a real timeout each.
+		expect((await timeoutRecords()).rows).toEqual([["dexter"], ["dexter"]]);
+		// The server publishes, so nothing latches it unsupported.
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "lsp-diagnostics-unsupported",
+			),
+		).toEqual([]);
+		expect(wire.emitter.listenerCount("diagnostics")).toBe(0);
+		await service.shutdown();
+	});
+
+	// #5940 F16 (CodeRabbit BtTwE): a custom push-only server reported a failed
+	// workspace load and published nothing. Its first-contact probe latched it
+	// diagnostics-unsupported, so the touch named it unsupported instead of
+	// server-load-failed and the next touch skipped its wait. A load failure
+	// measured nothing about publishing, so the probe latches nothing.
+	it("a custom server whose load failed is not latched unsupported by its first contact (#5940 F16)", async () => {
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root);
+		createLSPClient.mockResolvedValue(wire.client);
+		getServersForFileWithConfig.mockReturnValue([
+			{ ...makeServer("dexter"), custom: true },
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const service = new LSPService();
+		await service.getClientsForFile(file);
+		wire.status(true, "error");
+		await waitFor(
+			() => wire.client.readinessBlock?.()?.reason,
+			(reason) => reason === "server-load-failed",
+		);
+		const result = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5940-f16",
+		});
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveReason).toBe("server-load-failed");
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "lsp-diagnostics-unsupported",
+			),
+		).toEqual([]);
+		await service.shutdown();
+	});
+
+	// #5940 P1 (F10, CodeRabbit BVlQE): a spawn for a second root re-arms first
+	// contact for the server id while the first root's probe still runs. The
+	// superseded probe reached its deadline and latched the server id
+	// unsupported, so the new process's touches skipped their waits until it
+	// published. It now ends with its own record, its touch reads it
+	// unmeasured, and it latches nothing.
+	it("a superseded first-contact probe latches nothing at its deadline (#5940 P1)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
+		const latency = await import("../../../clients/latency-logger.js");
+		await latency.flushLatencyLog();
+		const { readNdjsonRows } = await import("../../support/ndjson-rows.js");
+		const initial = readNdjsonRows(latency.getLatencyLogPath()).rows.length;
+		const path = await import("node:path");
+		const roots = [path.resolve(ROOT, "one"), path.resolve(ROOT, "two")];
+		const files = roots.map((root) => path.join(root, "main.ts"));
+		let published: ((serverId: string) => void) | undefined;
+		// One at a time: each finds its client's emitter by the constructor's call.
+		const wires: Awaited<ReturnType<typeof inProcessClient>>[] = [];
+		for (const root of roots) {
+			wires.push(
+				await inProcessClient("dexter", root, undefined, false, (serverId) =>
+					published?.(serverId),
+				),
+			);
+		}
+		createLSPClient.mockImplementation(
+			async (options: {
+				root: string;
+				onDiagnosticsPublished?: (serverId: string) => void;
+			}) => {
+				published = options.onDiagnosticsPublished;
+				return wires[roots.indexOf(options.root)]!.client;
+			},
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			{
+				...makeServer("dexter"),
+				custom: true,
+				root: async (file: string) => path.dirname(file),
+			},
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		const service = new LSPService();
+		const touch = (i: number) =>
+			service.touchFile(files[i]!, "let x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5940-p1",
+			});
+		const first = touch(0);
+		await waitFor(
+			() => wires[0]!.emitter.listenerCount("diagnostics"),
+			(n) => n > 0,
+		);
+		// The second root's spawn (a warm-up's, here) re-arms first contact.
+		await service.getClientsForFile(files[1]!);
+		// The superseded probe reaches its deadline with its touch still on it.
+		const firstResult = await first;
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "lsp-diagnostics-unsupported",
+			),
+		).toEqual([]);
+		expect(firstResult?.inconclusive).toBe(true);
+		// The new process gets its own first contact, and its answer counts.
+		const second = touch(1);
+		await waitFor(
+			() => wires[1]!.emitter.listenerCount("diagnostics"),
+			(n) => n > 0,
+		);
+		wires[1]!.publish(files[1]!, []);
+		expect((await second)?.confirmation).toBe("confirmed");
+		await latency.flushLatencyLog();
+		const readback = readNdjsonRows<{
+			phase?: string;
+			metadata?: { outcome?: string };
+		}>(latency.getLatencyLogPath());
+		expect(
+			readback.rows
+				.slice(initial)
+				.filter((row) => row.phase === "lsp_first_contact_probe_end")
+				.map((row) => row.metadata?.outcome),
+		).toEqual(["deadline-expired", "answered"]);
+		await service.shutdown();
+	});
+
+	// #5940 R1/R2 (F7, CodeRabbit BVlP-): a loading server turns ready, and the
+	// caller's Escape lands while its first pull is on the wire (R1) or while
+	// the loop sleeps before it asks again (R2). The loop read the cancelled
+	// pull as the post-readiness "unavailable" it retries, and slept and asked
+	// again, sending nothing, until the deadline.
+	it.each(["first pull in flight", "retry sleep"] as const)(
+		"an Escape after readiness stops the readiness retry loop (%s)",
+		async (when) => {
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const wire = await inProcessClient(
+				"dexter",
+				root,
+				PULL_CAPABILITIES,
+				when === "first pull in flight",
+			);
+			const controller = new AbortController();
+			const outcomes: (PushWaitOutcome | void)[] = [];
+			createLSPClient.mockResolvedValue(wrapWait(wire, {}, outcomes));
+			getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const { spawnAbortScope } =
+				await import("../../../clients/safe-spawn.js");
+			const service = new LSPService();
+			await service.getClientsForFile(file);
+			wire.status(false);
+			await waitFor(
+				() => wire.client.readinessBlock?.(),
+				(block) => block?.reason === "server-loading",
+			);
+			const pulls = () =>
+				wire.requests.filter((method) => method === "textDocument/diagnostic")
+					.length;
+			const pullsBefore = pulls();
+			const timers = vi.spyOn(globalThis, "setTimeout");
+			const retrySleeps = () =>
+				timers.mock.calls.filter(([, ms]) => ms === 250).length;
+			const touching = spawnAbortScope.run(controller.signal, () =>
+				service.touchFile(file, "let x = 1;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+					source: "test-5940-readiness-retry-escape",
+				}),
+			);
+			// The wait is parked on the server's readiness.
+			await waitFor(
+				() => wire.emitter.listenerCount(STATUS),
+				(n) => n > 0,
+			);
+			wire.status(true);
+			await waitFor(pulls, (n) => n > pullsBefore);
+			if (when === "retry sleep") await waitFor(retrySleeps, (n) => n > 0);
+			const sleepsAtEscape = retrySleeps();
+			controller.abort();
+			await touching;
+			await waitFor(
+				() => outcomes.length,
+				(n) => n === 1,
+				{ timeoutMs: 5_000 },
+			);
+			const sleepsAfterEscape = retrySleeps() - sleepsAtEscape;
+			timers.mockRestore();
+			expect(outcomes).toEqual(["aborted"]);
+			// No sleep starts after the Escape: R1 exits at once, R2 when the
+			// sleep already running ends.
+			expect(sleepsAfterEscape).toBe(0);
+			expect(pulls() - pullsBefore).toBe(1);
+			await service.shutdown();
+		},
+	);
+
+	// #5940 S1 (F8, CodeRabbit BVlPx): a touch that captured no abort signal
+	// waits without one. Another hook's call set the ambient slot and was
+	// Escaped while the wait sat on a loading server's readiness, or in the
+	// sleep before it asks a just-ready server again; the next pull read that
+	// slot, sent nothing, and the wait settled deadline-expired with the
+	// server's answer never asked for. S2 (the touch's own captured Escape) is
+	// the readiness-wait Escape case above.
+	it.each(["readiness wait", "retry sleep"] as const)(
+		"a touch with no captured signal ignores another hook's Escape in a %s (#5940 S1)",
+		async (where) => {
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const report = {
+				kind: "full",
+				items: [
+					{
+						severity: 1,
+						message: "s1 finding",
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 3 },
+						},
+					},
+				],
+			};
+			// In a retry sleep, the first pull after readiness is unanswered and
+			// the retry finds the finding.
+			const wire = await inProcessClient(
+				"dexter",
+				root,
+				PULL_CAPABILITIES,
+				false,
+				undefined,
+				(n) => (where === "retry sleep" && n === 1 ? null : report),
+			);
+			const { setAmbientAbortSignal } =
+				await import("../../../clients/safe-spawn.js");
+			const outcomes: (PushWaitOutcome | void)[] = [];
+			createLSPClient.mockResolvedValue(wrapWait(wire, {}, outcomes));
+			getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			await service.getClientsForFile(file);
+			wire.status(false);
+			await waitFor(
+				() => wire.client.readinessBlock?.(),
+				(block) => block?.reason === "server-loading",
+			);
+			const timers = vi.spyOn(globalThis, "setTimeout");
+			const touching = service.touchFile(file, "let x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test-5940-no-captured-signal",
+			});
+			await waitFor(
+				() => wire.emitter.listenerCount(STATUS),
+				(n) => n > 0,
+			);
+			if (where === "retry sleep") {
+				wire.status(true);
+				await waitFor(
+					() => timers.mock.calls.filter(([, ms]) => ms === 250).length,
+					(n) => n > 0,
+				);
+			}
+			timers.mockRestore();
+			const other = new AbortController();
+			setAmbientAbortSignal(other.signal);
+			other.abort();
+			if (where === "readiness wait") wire.status(true);
+			const touched = await touching;
+			expect(outcomes).toEqual(["answered"]);
+			expect(touched?.diags.map((d) => d.message)).toEqual(["s1 finding"]);
+			await service.shutdown();
+		},
+	);
+
+	// #5940 F12: a touch that captured no signal waits without one, however
+	// late another hook's Escape reaches the ambient slot. The touch read the
+	// slot at entry and found nothing; another hook's call set it to an
+	// Escaped signal before the wait armed (across the touch's awaits on the
+	// client and the notify). The wait read that slot at arm, sent no pull and
+	// settled aborted, so the server's finding was never asked for.
+	it("a touch with no captured signal ignores another hook's Escape before the wait arms (#5940 F12)", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient(
+			"dexter",
+			root,
+			PULL_CAPABILITIES,
+			false,
+			undefined,
+			() => ({
+				kind: "full",
+				items: [
+					{
+						severity: 1,
+						message: "f12 finding",
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 3 },
+						},
+					},
+				],
+			}),
+		);
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		createLSPClient.mockResolvedValue(
+			wrapWait(
+				wire,
+				{ before: () => setAmbientAbortSignal(AbortSignal.abort()) },
+				outcomes,
+			),
+		);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const touched = await service.touchFile(file, "let x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			source: "test-5940-f12",
+		});
+		expect(outcomes).toEqual(["answered"]);
+		expect(wire.requests).toContain("textDocument/diagnostic");
+		expect(touched?.diags.map((d) => d.message)).toEqual(["f12 finding"]);
+		await service.shutdown();
+	});
+
+	// #5940 F13: the same sequence on a debounced push-only touch. A write's
+	// post-write touch (collecting nothing) sent the bytes; the dispatch touch
+	// of the same bytes skips its notify and took the wait's historical
+	// two-argument call, which still read the ambient slot at arm: another
+	// hook's Escape ended it aborted and the server's finding went unread.
+	it("a debounced touch with no captured signal ignores another hook's Escape before the wait arms (#5940 F13)", async () => {
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const file = path.join(root, "main.ts");
+		const wire = await inProcessClient("dexter", root);
+		const { setAmbientAbortSignal } =
+			await import("../../../clients/safe-spawn.js");
+		const { workspaceFileCreatedAtFor } =
+			await import("../../../clients/lsp/workspace-diagnostics-session.js");
+		const outcomes: (PushWaitOutcome | void)[] = [];
+		let dispatchTouch = false;
+		createLSPClient.mockResolvedValue(
+			wrapWait(
+				wire,
+				{
+					before: () => {
+						if (dispatchTouch) setAmbientAbortSignal(AbortSignal.abort());
+					},
+					// Earlier touches read clean; the dispatch touch gets the finding.
+					after: () =>
+						wire.publish(
+							file,
+							dispatchTouch
+								? [
+										{
+											severity: 1,
+											message: "f13 finding",
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 3 },
+											},
+										},
+									]
+								: [],
+						),
+				},
+				outcomes,
+			),
+		);
+		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const touch = (content: string, collectDiagnostics: boolean) =>
+			service.touchFile(file, content, {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics,
+				source: "test-5940-f13",
+			});
+		// The file is new to the server: its Created notice lands after the
+		// open, and a creation re-pushes a debounced touch (#4320). The edit
+		// below comes after it, as a write to an existing file does.
+		await touch("let x = 1;\n", false);
+		const createdAt = await waitFor(
+			() =>
+				workspaceFileCreatedAtFor(
+					() => true,
+					() => true,
+				),
+			(at) => at > 0,
+		);
+		// The edit lands strictly after the creation, as the gate compares.
+		await waitFor(
+			() => Date.now(),
+			(now) => now > createdAt,
+		);
+		await touch("let x = 2;\n", false);
+		outcomes.length = 0;
+		dispatchTouch = true;
+		const touched = await touch("let x = 2;\n", true);
+		expect(outcomes).toEqual(["answered"]);
+		expect(touched?.diags.map((d) => d.message)).toEqual(["f13 finding"]);
+		await service.shutdown();
+	});
+
+	// #5911 E1/E2: the hook clears its slot while the pull is on the wire.
+	it.each([false, true])(
+		"in-flight pull uses captured Escape (cleared before arm: %s)",
+		async (beforeArm) => {
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "400");
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const wire = await inProcessClient(
+				"dexter",
+				root,
+				PULL_CAPABILITIES,
+				true,
+			);
+			const { setAmbientAbortSignal } =
+				await import("../../../clients/safe-spawn.js");
+			const controller = new AbortController();
+			const outcomes: (PushWaitOutcome | void)[] = [];
+			createLSPClient.mockResolvedValue(
+				wrapWait(
+					wire,
+					{
+						before: () => {
+							if (beforeArm) setAmbientAbortSignal(undefined);
+						},
+					},
+					outcomes,
+				),
+			);
+			getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			await service.getClientsForFile(file);
+			setAmbientAbortSignal(controller.signal);
+			const touch = service.touchFile(file, "let x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+			});
+			await waitFor(
+				() => wire.requests.includes("textDocument/diagnostic"),
+				Boolean,
+			);
+			setAmbientAbortSignal(undefined);
+			controller.abort();
+			await touch;
+			expect(outcomes).toEqual(["aborted"]);
+			const { getRecentLoggedPhases } =
+				await import("../../../clients/latency-logger.js");
+			expect(
+				getRecentLoggedPhases().filter(
+					(row) => row.phase === "lsp_pull_diagnostic_timeout",
+				),
+			).toEqual([]);
+			expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+			await service.shutdown();
+		},
+	);
+
+	// #5911 L1/L2: load failure is an end cause, not a diagnostics lapse.
+	it.each([
+		["push", "error"],
+		["push", "ok"],
+		["pull", "error"],
+		["pull", "ok"],
+	])(
+		"timeout accounting in %s mode after workspace health %s",
+		async (mode, health) => {
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			const latency = await import("../../../clients/latency-logger.js");
+			await latency.flushLatencyLog();
+			const { readNdjsonRows } = await import("../../support/ndjson-rows.js");
+			const initial = readNdjsonRows(latency.getLatencyLogPath()).rows.length;
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15");
+			const path = await import("node:path");
+			const root = path.resolve(ROOT);
+			const file = path.join(root, "main.ts");
+			const wire = await inProcessClient(
+				"dexter",
+				root,
+				mode === "pull" ? PULL_CAPABILITIES : { textDocumentSync: 1 },
+				health === "ok",
+			);
+			createLSPClient.mockResolvedValue(wire.client);
+			getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			await service.getClientsForFile(file);
+			wire.status(true, health);
+			if (health === "error")
+				await waitFor(
+					() => wire.client.readinessBlock?.()?.reason,
+					(r) => r === "server-load-failed",
+				);
+			const touched = await service.touchFile(file, "let x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+			});
+			expect(touched?.inconclusive).toBe(true);
+			if (health === "error") {
+				expect(touched?.inconclusiveReason).toBe("server-load-failed");
+				expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
+			} else expect((await timeoutRecords()).rows).toEqual([["dexter"]]);
+			if (health === "error")
+				await service.touchFile(file, "let x = 2;\n", {
+					clientScope: "primary",
+					diagnostics: "document",
+					collectDiagnostics: true,
+				});
+			await latency.flushLatencyLog();
+			const readback = readNdjsonRows<{
+				phase?: string;
+				metadata?: { loadFailed?: boolean };
+			}>(latency.getLatencyLogPath());
+			expect(readback.skipped).toBe(0);
+			const gates = readback.rows
+				.slice(initial)
+				.filter((row) => row.phase === "lsp_server_loading_gated");
+			expect(gates).toHaveLength(health === "error" ? 1 : 0);
+			if (health === "error") expect(gates[0]?.metadata?.loadFailed).toBe(true);
+			await service.shutdown();
+		},
+	);
 
 	// Row 6b (CodeRabbit, a26c6f9d2 "a diagnostic wait can ignore an aborted
 	// touch"). An Escape during client acquisition or the notify write resolves
@@ -2495,28 +3496,17 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// Row P6 (round 2, FINDINGS_5914 F4, CodeRabbit VcXC). An Escape the hook
 	// cleared from the slot: the pull still goes out (it reads the slot), its
 	// answer is no report, and the retry loop slept and asked again to its
-	// retry budget although the caller had gone. A 1 ms retry interval lets
-	// the 250 ms retry budget send more than one retry.
+	// retry budget although the caller had gone.
 	it("an Escape stops the pull retry loop and settles the wait aborted", async () => {
-		vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "1");
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
 		const file = path.join(root, "main.ts");
-		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES);
+		const wire = await inProcessClient("dexter", root, PULL_CAPABILITIES, true);
 		const { setAmbientAbortSignal } =
 			await import("../../../clients/safe-spawn.js");
 		const controller = new AbortController();
 		const outcomes: (PushWaitOutcome | void)[] = [];
-		const client = wrapWait(
-			wire,
-			{
-				before: () => {
-					controller.abort();
-					setAmbientAbortSignal(undefined);
-				},
-			},
-			outcomes,
-		);
+		const client = wrapWait(wire, {}, outcomes);
 		createLSPClient.mockResolvedValue(client);
 		getServersForFileWithConfig.mockReturnValue([makeServer("dexter")]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -2526,15 +3516,33 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			(method) => method === "textDocument/diagnostic",
 		).length;
 		setAmbientAbortSignal(controller.signal);
-		const touched = await service.touchFile(file, "let x = 1;\n", {
+		const touching = service.touchFile(file, "let x = 1;\n", {
 			clientScope: "primary",
 			diagnostics: "document",
 			collectDiagnostics: true,
 			source: "test-5911-r2-abort-retry",
 		});
+		await waitFor(
+			() =>
+				wire.requests.filter((method) => method === "textDocument/diagnostic")
+					.length,
+			(count) => count > pullsBefore,
+		);
+		controller.abort();
+		const retryTimers = trackArmedTimers(250);
+		retryTimers.start();
+		setAmbientAbortSignal(undefined);
+		const touched = await touching;
+		await waitFor(
+			() => outcomes.length,
+			(count) => count === 1,
+		);
+		retryTimers.stop();
+		// F1: observing the outer touch alone missed the live retry loop.
+		expect(retryTimers.armed).toEqual([]);
 		expect(outcomes).toEqual(["aborted"]);
 		expect(touched?.inconclusive).toBe(true);
-		// The first pull only: no retry after the caller left.
+		// The first pull reached the wire; the captured Escape stops retries.
 		expect(
 			wire.requests.filter((method) => method === "textDocument/diagnostic")
 				.length - pullsBefore,
@@ -2744,33 +3752,35 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// auxiliary a timeout it never had. Its coverage gap still stands.
 	it.each([
 		["the grace cut it off", "cancelled"],
-		["the caller's abort ended it, raised once the touch had begun", "aborted"],
+		["the caller's abort ended it", "aborted"],
 	] as const)(
 		"an auxiliary whose wait ended before its deadline is charged no timeout (%s)",
 		async (_how, ended) => {
 			vi.stubEnv("PI_LENS_AUX_GRACE_MS", "50");
 			const path = await import("node:path");
-			const { setAmbientAbortSignal } =
-				await import("../../../clients/safe-spawn.js");
 			const root = path.resolve(ROOT);
 			const file = path.join(root, "main.ts");
-			const controller = new AbortController();
 			const auxWire = await inProcessClient("opengrep-aux", root);
 			const auxOutcomes: (PushWaitOutcome | void)[] = [];
-			// No abort is captured at entry: the hook raises it mid-touch, so the
-			// touch's own abort gate stays open and only the wait's outcome decides.
-			const aux = wrapWait(
-				auxWire,
+			// The touch captured no abort, so its own abort gate stays open and only
+			// the wait's outcome decides. #5940 F12: such a touch's real waits no
+			// longer adopt an abort raised later in the ambient slot, so the
+			// auxiliary's client reports the caller's abort itself, as the primary
+			// below reports its lapse.
+			const aux =
 				ended === "aborted"
-					? {
-							before: () => {
-								controller.abort();
-								setAmbientAbortSignal(controller.signal);
+					? new Proxy(auxWire.client, {
+							get(target, property, receiver) {
+								if (property !== "waitForDiagnostics") {
+									return Reflect.get(target, property, receiver);
+								}
+								return async () => {
+									auxOutcomes.push("aborted");
+									return "aborted" as const;
+								};
 							},
-						}
-					: {},
-				auxOutcomes,
-			);
+						})
+					: wrapWait(auxWire, {}, auxOutcomes);
 			// The primary's own wait lapses at once, so the touch is a lapse and the
 			// timeout ledger loop runs. A real client, whose wait alone reads as lapsed.
 			const primaryWire = await inProcessClient("dexter", root);

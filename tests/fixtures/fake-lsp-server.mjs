@@ -116,6 +116,9 @@ let deferredApplyEdit = null;
 const HANG_PROJECT_INFO = ["1", "cancel"].includes(
 	process.env.FAKE_LSP_HANG_PROJECT_INFO ?? "",
 );
+// #5943: advertise typescript.tsserverRequest and resolve its file argument
+// the way typescript-language-server 5.3.0's toOpenDocument does (URI-parsed).
+const TSSERVER_SYNC = process.env.FAKE_LSP_TSSERVER_SYNC === "1";
 // #5097: "FAKE_LSP_HANG_METHODS=a,b" accepts those request methods and never
 // answers them, and ignores a `$/cancelRequest` for them, like a wedged server.
 // The trace file shows what arrived. Empty by default.
@@ -177,6 +180,28 @@ function sendApplyEdit(spec) {
 const openDocuments = new Map();
 const didCreateUris = new Set();
 
+// #5943: mirror typescript-language-server 5.3.0's toOpenDocument/toTsFilePath:
+// parse the argument as a URI and require the "file:" scheme matching an open
+// document. A raw Windows path (C:\...) parses as scheme "c:" and misses.
+function resolveTsserverOpenDocument(fileArg) {
+	if (typeof fileArg !== "string") return undefined;
+	let parsed;
+	try {
+		parsed = new URL(fileArg);
+	} catch {
+		return undefined;
+	}
+	if (parsed.protocol !== "file:") return undefined;
+	if (openDocuments.has(parsed.href)) return parsed.href;
+	try {
+		const canonical = pathToFileURL(fileURLToPath(parsed)).href;
+		if (openDocuments.has(canonical)) return canonical;
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
 // #2824: deterministic pull/push wire controls for the LSP wait-hardening
 // matrix. These are environment-configured because the fixture is a separate
 // process. The completion notification lets a test await the exact operation
@@ -234,6 +259,49 @@ function sendPullPush(uri) {
 			],
 		},
 	});
+}
+
+// #6012: rust-analyzer's cargo-check shape. `FAKE_LSP_PUSH_THEN_REFRESH=1` makes
+// every didOpen/didChange answer the pull at once (pair it with
+// `FAKE_LSP_RESPOND_PULL_WITH=empty`: native analysis finds nothing), then 40 ms
+// later publish ONE finding stamped with the document's version (what cargo
+// check found), then, 5 ms after that, send a server-initiated
+// `workspace/diagnostic/refresh` request. Measured on rust-analyzer: pull answer
+// +78 ms, publish +115 ms, refresh +120 ms, and no second publish after it.
+const PUSH_THEN_REFRESH = process.env.FAKE_LSP_PUSH_THEN_REFRESH === "1";
+function pushThenRefresh(uri, version) {
+	if (!PUSH_THEN_REFRESH) return;
+	setTimeout(() => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				...(Number.isInteger(version) ? { version } : {}),
+				diagnostics: [
+					{
+						severity: 1,
+						source: "rustc",
+						code: "E0382",
+						message: "borrow of moved value: `s`",
+						range: {
+							start: { line: 3, character: 0 },
+							end: { line: 3, character: 5 },
+						},
+					},
+				],
+			},
+		});
+		setTimeout(
+			() =>
+				send({
+					jsonrpc: "2.0",
+					id: OPEN_REFRESH_ID,
+					method: "workspace/diagnostic/refresh",
+				}),
+			5,
+		).unref?.();
+	}, 40).unref?.();
 }
 
 // #3310: an ASYNCHRONOUSLY INDEXING push server's publish sequence, measured
@@ -996,6 +1064,38 @@ function cancelPullAfterLoading() {
 // FAKE_LSP_PULL_SECTIONS is a JSON array of section names) the client's answer
 // to a `workspace/configuration` request the server sends after `initialized`.
 const CONFIG_PULL_ID = "fake-config-pull";
+// #5970: the id of the workspace/workspaceFolders request FAKE_LSP_ASK_WORKSPACE_FOLDERS=1 sends.
+const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
+// #6014: the measured pull shapes that depend on the client's
+// `textDocument.diagnostic` capability. `FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY=1`
+// answers every pull with -32601 unless the client declared the capability
+// (vscode-json-languageservice 1.x, css, html and svelte-language-server:
+// "Unhandled method textDocument/diagnostic"). `FAKE_LSP_REGISTER_PULL_DYNAMICALLY=1`
+// registers `textDocument/diagnostic` after `initialized` only when the client
+// declared `dynamicRegistration` (pyright 1.1.414). Off by default.
+const REGISTER_PULL_ID = "fake-register-pull";
+let clientDeclaresPull = false;
+let clientRegistersPullDynamically = false;
+
+/**
+ * #5970: every URI-valued field a message carries (a key named `uri` or ending
+ * in `Uri`), depth first, as `[path, value]`. FAKE_LSP_TRACE_URIS=1 writes one
+ * `uri <method> <path> <value>` line per field, so a test reads the URIs the
+ * client put on the wire instead of trusting the helper that built them.
+ */
+function uriFields(value, at, out) {
+	if (Array.isArray(value)) {
+		value.forEach((item, index) => uriFields(item, at + "[" + index + "]", out));
+	} else if (value && typeof value === "object") {
+		for (const [key, item] of Object.entries(value)) {
+			const where = at === "" ? key : at + "." + key;
+			if (typeof item === "string" && (key === "uri" || key.endsWith("Uri")))
+				out.push([where, item]);
+			else uriFields(item, where, out);
+		}
+	}
+	return out;
+}
 function traceConfig(what) {
 	if (process.env.FAKE_LSP_TRACE_CONFIG !== "1") return;
 	if (!process.env.FAKE_LSP_TRACE_FILE) return;
@@ -1017,6 +1117,26 @@ function handle(raw) {
 		data.method === undefined
 	)
 		return;
+	if (
+		process.env.FAKE_LSP_TRACE_URIS === "1" &&
+		process.env.FAKE_LSP_TRACE_FILE
+	) {
+		const label =
+			data.method ??
+			(data.id === WORKSPACE_FOLDERS_ID ? "workspace/workspaceFolders:result" : "<response>");
+		for (const [where, uri] of uriFields(
+			data.method === undefined ? { result: data.result } : data.params,
+			"",
+			[],
+		))
+			try {
+				fs.appendFileSync(
+					process.env.FAKE_LSP_TRACE_FILE,
+					"uri " + label + " " + where + " " + uri + "\n",
+				);
+			} catch {}
+	}
+	if (data.id === WORKSPACE_FOLDERS_ID && data.method === undefined) return;
 	if (data.id === CONFIG_PULL_ID && data.method === undefined) {
 		traceConfig(`config-pull-answer ${JSON.stringify(data.result ?? null)}`);
 		return;
@@ -1119,6 +1239,12 @@ function handle(raw) {
 		const clientCapabilities = data.params?.capabilities;
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
+		clientDeclaresPull =
+			typeof clientCapabilities?.textDocument?.diagnostic === "object" &&
+			clientCapabilities.textDocument.diagnostic !== null;
+		clientRegistersPullDynamically =
+			clientCapabilities?.textDocument?.diagnostic?.dynamicRegistration ===
+			true;
 		const clientCodeAction = clientCapabilities?.textDocument?.codeAction;
 		const clientSupportsCodeActionResolve =
 			clientCodeAction?.dataSupport === true &&
@@ -1270,6 +1396,7 @@ function handle(raw) {
 							// default so the advertised list the other suites pin does not
 							// move.
 							...(HANG_PROJECT_INFO ||
+							TSSERVER_SYNC ||
 							(TSSERVER_STALE && !process.env.FAKE_LSP_STALE_MODULE_NO_COMMAND)
 								? ["typescript.tsserverRequest"]
 								: []),
@@ -1325,6 +1452,35 @@ function handle(raw) {
 	// Ignore notifications without id
 	if (data.method === "initialized") {
 		startLoading();
+		if (
+			process.env.FAKE_LSP_REGISTER_PULL_DYNAMICALLY === "1" &&
+			clientRegistersPullDynamically
+		) {
+			send({
+				jsonrpc: "2.0",
+				id: REGISTER_PULL_ID,
+				method: "client/registerCapability",
+				params: {
+					registrations: [
+						{
+							id: "fake-pull-registration",
+							method: "textDocument/diagnostic",
+							registerOptions: {
+								interFileDependencies: false,
+								workspaceDiagnostics: false,
+							},
+						},
+					],
+				},
+			});
+		}
+		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
+			send({
+				jsonrpc: "2.0",
+				id: WORKSPACE_FOLDERS_ID,
+				method: "workspace/workspaceFolders",
+			});
+		}
 		if (process.env.FAKE_LSP_PULL_SECTIONS) {
 			send({
 				jsonrpc: "2.0",
@@ -1471,6 +1627,10 @@ function handle(raw) {
 				},
 			});
 		}
+		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
 		if (RECOMPILE_CLEARS_MS >= 0) {
 			recompileVersions.set(
@@ -1547,6 +1707,10 @@ function handle(raw) {
 		const slowMarker = process.env.FAKE_LSP_SLOW_CHANGE_TEXT;
 		if (slowMarker && typeof text === "string" && text.includes(slowMarker))
 			burnCpu(Number(process.env.FAKE_LSP_SLOW_CHANGE_MS ?? "400"));
+		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
 		if (RECOMPILE_CLEARS_MS >= 0 && typeof text === "string") {
 			recompileVersions.set(
@@ -1822,6 +1986,20 @@ function handle(raw) {
 	// Pull diagnostics
 	if (data.method === "textDocument/diagnostic") {
 		if (process.env.FAKE_LSP_IGNORE_PULL === "1") return;
+		if (
+			process.env.FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY === "1" &&
+			!clientDeclaresPull
+		) {
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: {
+					code: -32601,
+					message: "Unhandled method textDocument/diagnostic",
+				},
+			});
+			return;
+		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
 		if (process.env.FAKE_LSP_LOADING_IGNORE_PULL_AFTER === "1" && LOADING_MS > 0 && !isLoading()) return;
@@ -2151,6 +2329,65 @@ function handle(raw) {
 			}
 			reply();
 			return;
+		}
+		if (cmd === "typescript.tsserverRequest") {
+			const sub = data.params?.arguments?.[0];
+			const reqArgs = data.params?.arguments?.[1];
+			if (
+				reqArgs &&
+				typeof reqArgs === "object" &&
+				!Array.isArray(reqArgs) &&
+				typeof reqArgs.file === "string"
+			) {
+				const openUri = resolveTsserverOpenDocument(reqArgs.file);
+				if (!openUri) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						error: { code: -32603, message: "No Project." },
+					});
+					return;
+				}
+				if (
+					sub === "semanticDiagnosticsSync" ||
+					sub === "syntacticDiagnosticsSync"
+				) {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: sub,
+							request_seq: 1,
+							success: true,
+							body: [],
+						},
+					});
+					return;
+				}
+				if (sub === "projectInfo") {
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: "projectInfo",
+							request_seq: 1,
+							success: true,
+							body: {
+								configFileName: path.join(
+									path.dirname(fileURLToPath(openUri)),
+									"tsconfig.json",
+								),
+								languageServiceDisabled: false,
+							},
+						},
+					});
+					return;
+				}
+			}
 		}
 		if (cmd === "fake.releaseHeldReload") {
 			const fn = heldReloadResponses.shift() ?? null;

@@ -1,7 +1,7 @@
 /**
  * Four production sites took a path identity with a raw `realpath` of their
- * own (the `PRE_4689` `raw-realpath` rows of `tests/config/path-identity-sweep.test.ts`
- * until this fold): `probe-home-state.ts` `isUnderRealDir` (two uses),
+ * own (the `PRE_4689` `raw-realpath` rows of the path-identity sweep until
+ * this fold): `probe-home-state.ts` `isUnderRealDir` (two uses),
  * `project-diagnostics/fresh-fetch.ts` (the explicit analysis root) and
  * `review-graph/git-identity.ts` `canonicalDirectory` (checkout `root` and
  * `commonDir`). Each now answers through the path-identity seam

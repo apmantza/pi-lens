@@ -33,8 +33,7 @@ export function describeArm(
 
 export function fixturePolicy(fixture: {
 	auxiliaryServerIds?: string[];
-	lspGate?: boolean;
-	lspGateExempt?: string;
+	phases?: { appears?: unknown };
 }): string;
 
 export function saveVerdictCells(row: {
@@ -44,8 +43,7 @@ export function saveVerdictCells(row: {
 	fixture: {
 		lang: string;
 		auxiliaryServerIds?: string[];
-		lspGate?: boolean;
-		lspGateExempt?: string;
+		phases?: { appears?: unknown };
 	};
 	arms: SaveVerdictArms;
 	waitMs: number;

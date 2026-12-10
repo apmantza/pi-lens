@@ -207,7 +207,10 @@ function recordDrainWrite(args: {
 			shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
 			dbg: args.dbg,
 		},
-		{ writer: "drain", source: args.source },
+		{
+			writer: "drain",
+			source: args.source,
+		},
 	);
 	return args.session.isCurrent();
 }

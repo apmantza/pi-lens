@@ -41,6 +41,8 @@ CONSTANTS
                    \* "end":   reference taken at Record, after the read
     Gate,          \* "none":      always fresh (mutant: no gate)
                    \* "mtime":     stale iff mtime > ref + Tol (freshnessFromMtime)
+                   \* "mtimeContent": mtime, then size or hash must differ too
+                   \*              (the pending inline-blocker retire, #5932)
                    \* "content":   stale iff size or hash differs from the bytes read
                    \* "sizeMtime": blocker self-drift: size first, then the
                    \*              mtime fast path, then the hash
@@ -176,6 +178,7 @@ HashDiffers == disk /= readVer          \* sha256 of disk vs of the bytes read
 IsStale ==
     CASE Gate = "none"      -> FALSE
       [] Gate = "mtime"     -> MtimeStale
+      [] Gate = "mtimeContent" -> MtimeStale /\ (size /= readSize \/ HashDiffers)
       [] Gate = "content"   -> size /= readSize \/ (~SizeOnly /\ HashDiffers)
       [] Gate = "sizeMtime" -> \/ size /= readSize
                                \/ (ForceHash \/ MtimeStale) /\ HashDiffers

@@ -76,8 +76,8 @@ Registration follows the class, not a directory, through
 holding any file the config loader layers (`PROJECT_CONFIG_LOCATIONS`, else
 the session root), a `linked-worktree` file the
 same below the worktree root, spelled as the file spells it (the session-root
-registry contains lexically; the class compares identities, #4689), and an
-`adopted` or `none` file registers nothing —
+registry canonicalises keys through `normalizeMapKey`; the class
+compares identities, #4689), and an `adopted` or `none` file registers nothing —
 an adopted root reaches LSP only through `resolveServerRoot`'s adopted branch
 and `ClientRegistry.admitAdoptedRoot`. A linked worktree is its own workspace,
 so its edits take the same dispatch, formatting, autofix and LSP treatment as a
@@ -486,7 +486,16 @@ spans and never re-search stale bytes. Normalized oldText matches map back to
 one raw span only when the normalized span has no length-expanding fold (for
 example `ﬁ`→`fi`); the existing end validation remains the final guard. When
 oldText is absent, the preflight wording distinguishes an unchanged full-file
-read binding from actual content drift (#4265). Authorship (`writtenThisSession`)
+read binding from actual content drift (#4265). Native writes with a matching disk-derived pre-image and saved post-write
+hash refresh the newest bridge binding and retire older bindings; they add
+no read coverage or caller binding. Async writers leave bindings stale.
+A post-write hash mismatch retains the latest stale binding and refuses the
+refresh; deleting that binding would bypass range-free content checks. Without edit ranges, a newer
+non-provisional read supersedes a stale binding only when its hashes cover
+every real file line (excluding the trailing EOF phantom) and match disk
+(`newerReadSupersedesBinding`). A failed post-write binding capture retires
+all bindings. Unavailable capture or a post-write hash mismatch records
+`read-guard-binding-capture-failed` once per file per session. Authorship (`writtenThisSession`)
 follows content identity (#4131): it holds the bytes the conversation last
 wrote, `stat` only pre-filters the hash, and another writer's byte change ends
 it at the next zero-read edit, bash write or drain on the file

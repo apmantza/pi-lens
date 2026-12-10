@@ -1,0 +1,30 @@
+{
+  "files": {
+    "src/primary.ts": {
+      "modifiedRanges": [{ "start": 1, "end": 1 }],
+      "importsChanged": false,
+      "lastEdit": "2099-10-09T10:00:00.000Z"
+    }
+  },
+  "turnCycles": 0,
+  "maxCycles": 3,
+  "lastUpdated": "2099-10-09T10:00:00.000Z",
+  "sessionId": "pi-s",
+  "owner": { "kind": "pi", "id": "pi-s", "pid": 1, "lastSeen": "2099-10-09T10:00:00.000Z" },
+  "sessions": {
+    "pi-s": {
+      "files": {
+        "src/secondary.ts": {
+          "modifiedRanges": [{ "start": 1, "end": 1 }],
+          "importsChanged": false,
+          "lastEdit": "2099-10-09T10:00:00.000Z"
+        }
+      },
+      "turnCycles": 0,
+      "maxCycles": 3,
+      "lastUpdated": "2099-10-09T10:00:00.000Z",
+      "sessionId": "pi-s",
+      "owner": { "kind": "pi", "id": "pi-s", "pid": 1, "lastSeen": "2099-10-09T10:00:00.000Z" }
+    }
+  }
+}

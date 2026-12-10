@@ -62,7 +62,7 @@ import {
 	recordDegradation,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { lazyEnvNumber } from "./env-utils.js";
+import { toPositiveFinite } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
 import { compareOrdinal } from "./string-utils.js";
 
@@ -189,28 +189,40 @@ let contextObservationCounter = 0;
 const CHARS_PER_ESTIMATED_TOKEN = 4;
 
 /**
- * Idle gap after which a provider prompt cache entry is assumed expired.
+ * The TTL a zero-read gap is measured against, inferred per record (#5930).
  *
  * The gap this is compared against is measured to REQUEST time, not to the
  * `message_end` that follows it — see {@link resolveInterTurnGap}. The provider
  * looks the cache up when the request arrives, so the response's own generation
  * time is not idle time and must not count toward expiry.
  *
- * Evidence (2026-08-21 KV-cache investigation, 63 sessions, 2,288 turns): the
- * 34 zero-`cacheRead` turns had a MEDIAN inter-turn gap of 166s, against 9s for
- * every other turn. Those 34 turns carried 6.96M fresh input tokens, 35.1% of
- * all fresh input in the window. 60s sits between the two populations and
- * matches the documented 5-minute-minus-safety-margin behavior of the shortest
- * provider TTL tier we run against. Override with
- * `PI_LENS_PROVIDER_CACHE_TTL_MS` when a provider's TTL differs.
+ * There is no single default anymore. Real prompt-cache lifetimes are 5 minutes
+ * (Anthropic's documented default retention) or 1 hour (what Claude Code and
+ * the claude-bridge provider write, reported by pi-ai as `Usage.cacheWrite1h`),
+ * and #5930 found a 60s floor labeling full re-writes 2–59 minutes after the
+ * previous request as `ttl-expired`. {@link resolveProviderCacheTtl} therefore
+ * reads the PREVIOUS usage record's `cacheWrite1h`: above zero means the 1-hour
+ * tier, anything else (no previous record, or no reported split) means 5
+ * minutes. `PI_LENS_PROVIDER_CACHE_TTL_MS` still overrides both.
  */
-export const DEFAULT_PROVIDER_CACHE_TTL_MS = 60_000;
-const _providerCacheTtl = lazyEnvNumber(
-	"PI_LENS_PROVIDER_CACHE_TTL_MS",
-	DEFAULT_PROVIDER_CACHE_TTL_MS,
-);
-const getProviderCacheTtlMs = _providerCacheTtl.get;
-export const _resetProviderCacheTtlForTests = _providerCacheTtl._resetForTests;
+export const PROVIDER_CACHE_TTL_MS_5M = 300_000;
+export const PROVIDER_CACHE_TTL_MS_1H = 3_600_000;
+const PROVIDER_CACHE_TTL_ENV = "PI_LENS_PROVIDER_CACHE_TTL_MS";
+
+/** How the record's `cacheTtlThresholdMs` was chosen. */
+type CacheTtlBasis = "env-override" | "inferred-1h" | "inferred-5m";
+
+function resolveProviderCacheTtl(previousCacheWrite1h: number | undefined): {
+	ms: number;
+	basis: CacheTtlBasis;
+} {
+	const override = toPositiveFinite(process.env[PROVIDER_CACHE_TTL_ENV]);
+	if (override > 0) return { ms: override, basis: "env-override" };
+	if (previousCacheWrite1h !== undefined && previousCacheWrite1h > 0) {
+		return { ms: PROVIDER_CACHE_TTL_MS_1H, basis: "inferred-1h" };
+	}
+	return { ms: PROVIDER_CACHE_TTL_MS_5M, basis: "inferred-5m" };
+}
 
 /**
  * A turn counts as "anomalously low" when it reads back less than half of what
@@ -333,6 +345,17 @@ interface SessionAttributionState {
 	/** Full-identity SHA-256 evidence from the previous usage record. */
 	lastProviderIdentityHash?: string;
 	lastModelIdentityHash?: string;
+	/**
+	 * The validated `cacheWrite1h` of the previous usage record, or undefined
+	 * when that record did not report the 1-hour split (#5930). The next
+	 * record's TTL tier is inferred from it. A turn that neither writes the
+	 * cache nor reports the split keeps the stored value (#5933 review F1): a
+	 * cache read refreshes the entry at its own tier, so it carries no
+	 * evidence about retention. `| undefined` is load-bearing: the store
+	 * assigns undefined to retire the split, which
+	 * `exactOptionalPropertyTypes` refuses on a bare `?` optional.
+	 */
+	lastCacheWrite1h?: number | undefined;
 	/** Bounded process-local session summary, emitted at session shutdown. */
 	summary: CacheUsageSessionSummary;
 }
@@ -671,8 +694,10 @@ interface CacheMissVerdict {
  *      the request clock alone, so content-hash truncation does not gate it
  *      (#4687 item 4: a 20,000-character tool result is ordinary, not evidence
  *      that the gap is unreadable).
- *   6. `ttl-expired` — a REQUEST-time gap reached the configured provider TTL.
- *      A message-end fallback includes generation time and cannot prove this.
+ *   6. `ttl-expired` — a REQUEST-time gap reached the record's resolved TTL
+ *      (#5930: inferred from the previous usage's `cacheWrite1h` tier,
+ *      `PI_LENS_PROVIDER_CACHE_TTL_MS` overriding both). A message-end
+ *      fallback includes generation time and cannot prove this.
  *   7. `partial-eviction` — a non-zero but low read, where fresh input runs far
  *      above the new content we measured. pi-lens injections average ~2.7
  *      estimated tokens per turn, so they cannot account for a multiple of the
@@ -1694,11 +1719,19 @@ export function logCacheUsage(
 		const nowMs = Date.now();
 		const gap = resolveInterTurnGap(state, nowMs);
 		const interTurnGapMs = gap.gapMs;
-		const ttlMs = getProviderCacheTtlMs();
+		const ttl = resolveProviderCacheTtl(state.lastCacheWrite1h);
+		const ttlMs = ttl.ms;
 		const inputEvidence = readNumericEvidence(usageRecord, "input");
 		const outputEvidence = readNumericEvidence(usageRecord, "output");
 		const cacheReadEvidence = readNumericEvidence(usageRecord, "cacheRead");
 		const cacheWriteEvidence = readNumericEvidence(usageRecord, "cacheWrite");
+		// Optional (only Anthropic reports the split, pi-ai `Usage.cacheWrite1h`).
+		// Absent or malformed falls to the 5-minute tier; it is inference input
+		// only, so it does not join the malformed-usage gate below.
+		const cacheWrite1hEvidence = readNumericEvidence(
+			usageRecord,
+			"cacheWrite1h",
+		);
 		let costEvidence: NumericEvidence;
 		try {
 			const cost = usageRecord.cost;
@@ -1859,6 +1892,20 @@ export function logCacheUsage(
 		state.lastHealthyCacheRead = cacheBaseline.baseline;
 		state.lastProviderIdentityHash = currentProvider.hash;
 		state.lastModelIdentityHash = currentModel.hash;
+		// The NEXT record infers its TTL tier from this one's 1-hour split (#5930).
+		// A turn with no cache write and no reported 1-hour split carries no
+		// evidence about the entry's retention — a cache read refreshes the entry
+		// at its own tier — so such a turn keeps the stored tier instead of
+		// resetting it (#5933 review F1). Only a write that reports the split, or
+		// a provider/model change (the next entry is the new provider's own),
+		// restamps the tier.
+		const restampCacheTtlTier =
+			modelProviderChanged ||
+			(cacheWrite1hEvidence.value ?? 0) > 0 ||
+			((cacheWriteEvidence.value ?? 0) > 0 && cacheWrite1hEvidence.value === 0);
+		if (restampCacheTtlTier) {
+			state.lastCacheWrite1h = cacheWrite1hEvidence.value;
+		}
 		state.prefixBrokeSinceLastUsage = false;
 		state.prefixStableSinceLastUsage = false;
 		state.toolSetChangedSinceLastUsage = false;
@@ -1915,6 +1962,9 @@ export function logCacheUsage(
 				cacheMissUnknownReason: unknownReason ?? null,
 				modelProviderChanged,
 				cacheTtlThresholdMs: ttlMs,
+				// #5930: which choice produced the threshold above — the env
+				// override, or which tier the previous record's usage inferred.
+				cacheTtlBasis: ttl.basis,
 				priorCacheRead,
 				injectedCharsSinceLastTurn,
 				newTranscriptCharsSinceLastTurn,

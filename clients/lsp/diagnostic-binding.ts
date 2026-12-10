@@ -492,7 +492,8 @@ export function touchCompletedConfirmationPolicy(
  *   - `silent`   → the wait settled with nothing published for this touch. The
  *     usual cause is the auxiliary's own budget lapsing, but not the only one: a
  *     debounce-skipped notify (#743/#1253) leaves the auxiliary nothing new to
- *     answer, and a wait satisfied by a non-empty cache can settle at ~0ms, so
+ *     answer, and a wait satisfied by a stored answer (non-empty, or versioned
+ *     for the sent document version since #6013) can settle at ~0ms, so
  *     `silent` does NOT imply the auxiliary spent its budget. It means only
  *     that no publication landed during this wait — which is why the coverage
  *     policy below pairs it with `publishedThisContent`.

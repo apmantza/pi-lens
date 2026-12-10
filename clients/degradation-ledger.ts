@@ -790,6 +790,22 @@ export type DegradationKind =
 	 */
 	| "host-file-mutation-queue-unavailable"
 	/**
+	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
+	 * store, and the commit gate with it, because its own file changed on disk
+	 * after the verdict read it (the freshness kernel's `stale`). The change is
+	 * not a confirmed fix, so the file is not named resolved. Subject is the
+	 * file's map key; once per file per session.
+	 */
+	| "inline-blocker-file-changed"
+	/**
+	 * `inline-blocker-freshness-unknown`: #5932: an inline-blocker record was
+	 * kept as a blocker because pi-lens could not tell whether its file changed:
+	 * a stat failed with something other than a missing path (EACCES), or the
+	 * record carries no read stamp. Subject is the file's map key; once per file
+	 * per session, since every read of the store asks again.
+	 */
+	| "inline-blocker-freshness-unknown"
+	/**
 	 * `inline-blocker-unstructured`: #3246: a live inline-blocker record re-served at turn end carried no
 	 * structured diagnostics, so the shared finding policy had no identity to
 	 * anchor a stored disposition against and the record's rendered summary was
@@ -1351,6 +1367,14 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-diagnostic-timeout"
 	/**
+	 * `lsp-pull-failed`: A `textDocument/diagnostic` or `workspace/diagnostic` pull failed: a
+	 * timeout, an error reply, an empty reply, or a refusal (-32601, method not
+	 * found) (#6014). A refused document pull also makes the server push-only
+	 * for the session. One `lsp_pull_failed` record per server and method per
+	 * session; the count is every failure.
+	 */
+	| "lsp-pull-failed"
+	/**
 	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
@@ -1557,6 +1581,21 @@ export type DegradationKind =
 	 */
 	| "mcp-ignored-arguments"
 	/**
+	 * `mcp-warm-socket-held`: #5986: the project's workspace socket was taken
+	 * when this MCP server started, and a connect did not prove it stale (a live
+	 * listener answered, or the dial could not tell), so this server left it to
+	 * its owner and runs without the warm side-channel: hooks for the project
+	 * reach the owner. Subject is the bound socket path, the reason the probe
+	 * verdict, or `claim lock busy` / `claim lock failed: <code>` when the
+	 * claim lock (#5995) was not taken. `claim lock failed: <code>` (EACCES,
+	 * EROFS) alone names a server that bound a free socket without the lock;
+	 * with `; the socket is taken and is not reclaimed without the lock` it
+	 * names one that left a taken socket alone, since without the lock it
+	 * never dials or removes one. Process state: re-recorded after every
+	 * session start's reset, so once per session for the server's life.
+	 */
+	| "mcp-warm-socket-held"
+	/**
 	 * `mode-suppression`: #5400 narrows this to its one remaining meaning: a
 	 * user-facing notice the host mode cannot render, so it is logged instead of
 	 * shown in print/json mode (#1334, #1366). Subject is the notice surface
@@ -1627,7 +1666,12 @@ export type DegradationKind =
 	 * structural cap that no amount of time changes (#2449 review round 3).
 	 */
 	| "observed-mutation-dir-cap"
-	/** `observed-mutation-dispatch-cap`: An observed directory mutation exceeded the same-turn analysis fan-out. */
+	/**
+	 * `observed-mutation-dispatch-cap`: one tool_result changed more paths than the same-turn analysis
+	 * fan-out admits (`DISPATCH_MAX_PATHS`): an observed directory mutation, or a bash command whose
+	 * recovered writes exceeded it (#6009). Subject is the tool name. The capped paths are recorded
+	 * but not analysed, so they stay unconfirmed. Counted once per tool_result, never per path.
+	 */
 	| "observed-mutation-dispatch-cap"
 	/**
 	 * `opaque-baseline-lost`: #4137: a pending opaque baseline (a bash call's, or since #4732 any other
@@ -1700,6 +1744,19 @@ export type DegradationKind =
 	 * (#1857 class sweep).
 	 */
 	| "orphan-reap-kill-unverified"
+	/**
+	 * `own-store-unreadable`: #1741 (first #5983): a file pi-lens writes itself
+	 * could not be read as itself through `readOwnJson`
+	 * (`clients/json-cache-read.ts`): `unreadable` (a read error other than a
+	 * missing file, such as EACCES or a directory in its place, or UTF-16
+	 * text), `unparseable` (a truncated write, a trailing comma) or
+	 * `wrong-shape` (JSON the store's validator refused), in
+	 * `metadata.fault`. The reason's tail is what the store does about it: the
+	 * disposition and warning stores read as no marks and a commit refuses to
+	 * overwrite the file (`clients/durable-store.ts`). Subject is the file
+	 * path; once per file per session.
+	 */
+	| "own-store-unreadable"
 	/**
 	 * `path-attribution-orphan-unresolved`: A deferred-format record's origin (the cwd/worktree it was queued
 	 * under) does not match the flush attempting to claim it as an orphan,
@@ -1814,6 +1871,17 @@ export type DegradationKind =
 	 */
 	| "project-delta-generatedat-unparseable"
 	/**
+	 * `project-json-unreadable-encoding`: #5980: a JSON file the user owns
+	 * (`tsconfig.json`, `package.json`, `.pi-lens.json`, ...) is UTF-16, which
+	 * Windows PowerShell 5.1 writes for a `>` redirect. pi-lens reads UTF-8
+	 * only, so the file was not read: its aliases, scripts or settings do not
+	 * apply, and a UTF-8 reader would call the NUL-interleaved bytes "invalid
+	 * JSON" or, behind a bare catch, an absent file. Recorded once per file per
+	 * session by `clients/json-cache-read.ts`'s decode step; subject is the file
+	 * path, `metadata.encoding` the byte order.
+	 */
+	| "project-json-unreadable-encoding"
+	/**
 	 * `project-snapshot-lock-unavailable`: #3509: the project snapshot's cache-dir lock stayed held past its bounded
 	 * wait (or its directory failed), so an admission meta write was skipped or
 	 * a body promotion was dropped as a failed persist. Subject is the gz body
@@ -1859,7 +1927,8 @@ export type DegradationKind =
 	| "python-project-launch-failed"
 	/**
 	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing. Subject is
+	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
+	 * `pyproject.toml` through the same reader (#5978). Subject is
 	 * the manifest path; reason carries the error message.
 	 */
 	| "python-target-version-unreadable"
@@ -1875,6 +1944,12 @@ export type DegradationKind =
 	 * on the rising edge.
 	 */
 	| "read-guard-authorship-retired"
+	/**
+	 * `read-guard-binding-capture-failed`: #5925: post-write disk capture was
+	 * unavailable or differed from the saved write hash; refresh refused.
+	 * Once per file per session.
+	 */
+	| "read-guard-binding-capture-failed"
 	/**
 	 * `read-guard-edits-cap-trim`: `read-guard.ts`'s per-file edits-cap splice (`READ_GUARD_MAX_EDITS_PER_FILE`)
 	 * trimmed a file's edit history (#1918). The in-repo doc comment on that

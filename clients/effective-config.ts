@@ -89,6 +89,7 @@ import {
 import { isSameOrWithin } from "./lsp/server.js";
 import {
 	homeRelativePath,
+	isUnderDir,
 	realpathOrResolve,
 	resolveHostToolPath,
 } from "./path-utils.js";
@@ -552,7 +553,9 @@ export async function effectiveConfig(
 	// path-shape-aware comparator, not a hand-rolled prefix check, so a
 	// Windows-shaped `cwd`/`file` pair is judged the same way on every host OS.
 	const fileOutsideCwd =
-		requestedFile !== undefined && !isSameOrWithin(cwd, requestedFile);
+		requestedFile !== undefined &&
+		!isSameOrWithin(cwd, requestedFile) &&
+		!isUnderDir(requestedFile, cwd);
 	const absolute = fileOutsideCwd ? undefined : requestedFile;
 
 	// ONE RESOLUTION ANSWERS THE WHOLE QUERY (#2427 review round 5, F-R4-1),

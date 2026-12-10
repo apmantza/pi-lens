@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import {
 	demotePastEofDiagnostics,
@@ -11,6 +10,7 @@ import { visibleWidth } from "./deps/pi-tui.js";
 import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	pathToUri,
 	splitPathSegments,
 } from "./path-utils.js";
 import { fitLine } from "./tui-fit.js";
@@ -1114,7 +1114,7 @@ export function widgetDiagnosticUri(
 	line?: number,
 	column?: number,
 ): string {
-	const base = pathToFileURL(filePath).href;
+	const base = pathToUri(filePath);
 	return line != null
 		? `${base}#L${line}${column != null ? `:${column}` : ""}`
 		: base;
@@ -3004,7 +3004,7 @@ function formatFileTokenHorizontal(
 	const basenameBudget = remainingWidth - fixedWidth;
 	if (basenameBudget < 3) return "";
 	const truncated = truncateBasename(labelOf(rec), basenameBudget);
-	const linked = osc8(pathToFileURL(rec.filePath).href, truncated);
+	const linked = osc8(pathToUri(rec.filePath), truncated);
 	return `${dotChar} ${linked}${countsStyled}`;
 }
 

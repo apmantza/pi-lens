@@ -364,8 +364,8 @@ const CONFIG_RESOLVED_PHASE = "config_resolved";
  * diverging because two sites each folded the path their own way.
  *
  * It is also the key `clients/lsp/session-roots.ts` stores its roots under,
- * once composed: the registry key is `path.resolve(cwd)`, and this function
- * applied to it is idempotent, so `forgetConfigResolvedClaims` releases
+ * once composed: the registry key is `normalizeMapKey(cwd)` (#5954), and this
+ * function applied to it is idempotent, so `forgetConfigResolvedClaims` releases
  * exactly the claim `recordConfigResolved` took.
  */
 function configResolutionKey(cwd: string): string {

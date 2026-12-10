@@ -491,7 +491,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		// holding a `defer` the agent marked this session.
 		"clients/diagnostic-dispositions.ts#1c05c89b",
 		"clients/review-graph/builder.ts#recordPersistFailure:59b74176",
-		"clients/tree-sitter-client.ts#TYPESCRIPT_SQL_KNOWN_PACKAGES:95dcb590",
+		"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_KNOWN_PACKAGES:95dcb590",
 		"clients/widget-state.ts#wireWidgetDispositionSubscriber:d8f1770a",
 		"clients/widget-state.ts#isBlocking:a2265554",
 		"clients/agent-nudge.ts#MAX_NAMES_SHOWN:9593fa6b",
@@ -526,7 +526,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/latency-logger.ts#_setRecentPhasesForTest:b45c37e8",
 		"clients/latency-logger.ts#resetCurrentPhaseForSession:9d04beac",
 		"clients/lsp/client.ts#safeSendNotification:63295a96",
-		"clients/lsp/server.ts#PYTHON_EXTENSIONS:cc0fbaf1",
+		"clients/lsp/server.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
 		"clients/lsp/server.ts#loggedRootCeilingClamps:3e9d9204",
 		"clients/lsp/server.ts#DIRECT_LSP_NEGATIVE_TTL_MS:6f24c89e",
 		"clients/lsp/server.ts#directLspCommandUnavailableUntil:831316db",

@@ -244,22 +244,28 @@ jobs:
     runs-on: ubuntu-24.04
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 855s (14m15s); sized at
-    # ~2x + margin.
-    timeout-minutes: 35
+    # ~2x + margin. #5949: the phase grid took the clean-gate step from about
+    # 70 s to 12m12s (run 48260700687), which puts a full night near 26 min,
+    # so the bound moves to ~2x of that.
+    timeout-minutes: 55
     permissions:
       contents: read
+      # #5949: the clean-gate step reads the phase grid's cited issue states.
+      issues: read
       pull-requests: read
     outputs:
       tool_layer: ${{ steps.tool_layer.outcome }}
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
       lsp_gate: ${{ steps.lsp_gate.outcome }}
       lsp_cascade: ${{ steps.lsp_cascade.outcome }}
+      live_suites: ${{ steps.live_suites.outcome }}
       lens_full: ${{ steps.lens_full.outcome }}
       format_layer: ${{ steps.format_layer.outcome }}
       resolution_layer: ${{ steps.resolution_layer.outcome }}
       evaluated_floor: ${{ steps.evaluated_floor.outcome }}
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
+      runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
       census: ${{ steps.lsp_census.outcome }}
       seed_matrix: ${{ steps.seed_matrix.outcome }}
       lsp_matrix: ${{ steps.lsp_matrix.outcome }}
@@ -445,6 +451,32 @@ jobs:
           node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"
 
+      # #5951: the committed runner fixtures hold the bytes a tool printed the
+      # day they were captured, so a tool that changes its output (helm 4,
+      # golangci-lint v2, ast-grep 0.51.1) reaches a user while the replay stays
+      # green. This re-runs the capture manifest against the tools the layer
+      # above installed (the managed dirs are put on PATH the way the production
+      # tool environment does), keeps only the fixtures whose content moved and
+      # that were captured on this platform, and stages them for
+      # `tool-smoke-prs`, which opens them as a draft PR whose CI replays the new
+      # bytes through each parser. It writes `files/` and `runner-drift.md`
+      # straight into the `pr-inputs` hand-off the staging step below also fills
+      # (a file listing the staging step cannot derive would fail the artifact
+      # census in tests/config/lsp-capability-refresh-workflow.test.ts). The tree is restored before the script exits,
+      # so no later layer sees the recapture. Best-effort: a night that captured
+      # nothing exits 1 and moves no verdict of the layers above; the step is
+      # bounded below the job cap (55 minutes since #5949; measured job max
+      # 14m15s before it).
+      - name: Re-capture runner fixtures against the installed tools (drift diff)
+        id: runner_recapture
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set -uo pipefail
+          export PATH="$PI_LENS_HOME/bin:$PI_LENS_HOME/tools/node_modules/.bin:$PATH"
+          node scripts/runner-capture-drift.mjs --stage "$RUNNER_TEMP/pr-inputs"
+
       # --min-pass is the floor that keeps a green handshake honest (#4514): an
       # unavailable server reports a warning, never a failure, so a run where
       # every install failed would exit 0 having proved nothing. 46 passed on
@@ -461,13 +493,19 @@ jobs:
       # proves initialize only. This row family drives the real lsp_diagnostics
       # handler against every installed primary fixture and requires a finding
       # in its PRIMARY bucket. A server-authored source cannot make an
-      # auxiliary finding look like primary coverage.
+      # auxiliary finding look like primary coverage. Each row then runs its
+      # phase-grid cells (#5949). Before the gate, the grid's cited issues are
+      # read live: a cell whose issue closed since the committed snapshot, or
+      # a state the API cannot answer, reds the step (the gate still runs).
       - name: LSP diagnostics clean-gate (primary finding per installed server)
         id: lsp_gate
         timeout-minutes: 30
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log"
+          status=0
+          node scripts/smoke-tools.mjs --grid-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1
+          node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1
+          exit "$status"
 
       # #3401: the matrix refresh keeps its expiry/hysteresis bookkeeping in
       # docs/lsp-capability-matrix.md. This checkout is master, and the refresh
@@ -649,7 +687,7 @@ jobs:
       # promotion PR's body. Staged on every ref so a branch dispatch proves the
       # hand-off too; only the writer job's guard keeps a branch from acting on it.
       - name: Stage the refresh-PR inputs
-        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true')
+        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true' || steps.runner_recapture.outputs.drifted == 'true')
         env:
           DOCS_CHANGED: ${{ steps.docs_diff.outputs.changed }}
           PROMOTED: ${{ steps.idle_promote.outputs.promoted }}
@@ -672,7 +710,7 @@ jobs:
       # the staged set of every upload step and reds when one of them drops a
       # dot path.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true')
+        if: always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true' || steps.runner_recapture.outputs.drifted == 'true')
         with:
           name: tool-smoke-pr-inputs
           path: ${{ runner.temp }}/pr-inputs
@@ -833,6 +871,48 @@ jobs:
           overwrite: true
           retention-days: 90
 
+      # #5949: the live suites behind PI_LENS_INTEGRATION=1 ran nowhere, so they
+      # rotted unseen (the #4495 shape the cascade lane above fixed for one
+      # suite). This step runs them every night against the managed TypeScript
+      # the layers above installed under PI_LENS_HOME, named as the classic
+      # compiler. A missing compiler reds the step rather than letting the
+      # suites skip. It runs whenever the handshake layer ran, so a red gate or
+      # cascade does not hide it. It builds the in-place twins itself: on a red
+      # gate the census build above is skipped, and vitest's freshness guard
+      # aborts on a missing twin (run 48265220584).
+      #
+      # ADVISORY until #5965 (maintainer decision, 2026-12-09): four of the six
+      # files fail today, so the step is continue-on-error and its red is
+      # filed by its own notifier, `Notify on live LSP suites red`, not by the
+      # tool-smoke red notifier. Making it gating is one change, the reverse
+      # of these four edits: drop `continue-on-error` here; drop its row and
+      # its notifier's row from continue-on-error-sites.json; drop that
+      # notifier step; add `LIVE_SUITES_*` back to notify-tool-smoke-red.mjs's
+      # LAYERS and the notifier env, with the gating-layer pins in
+      # tests/config/tool-smoke-notify-gate.test.ts.
+      - name: Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)
+        id: live_suites
+        if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          PI_LENS_INTEGRATION: "1"
+        run: |
+          set -o pipefail
+          export PI_LENS_CLASSIC_TSC="$PI_LENS_HOME/tools/node_modules/typescript/bin/tsc"
+          {
+            test -f "$PI_LENS_CLASSIC_TSC" || { echo "no managed classic tsc at $PI_LENS_CLASSIC_TSC"; exit 1; }
+            echo "classic tsc: $(node "$PI_LENS_CLASSIC_TSC" --version)"
+            npm run build || exit 1
+            node_modules/.bin/vitest run \
+              tests/clients/installer/registry-resolve.integration.test.ts \
+              tests/clients/lsp/typescript-classic-repair.integration.test.ts \
+              tests/clients/lsp/created-module-classic-ts-live.test.ts \
+              tests/clients/lsp/crossfile-classic-ts-live.test.ts \
+              tests/clients/lsp/typescript-native-vitest.integration.test.ts \
+              tests/clients/cascade-classic-ts-live.test.ts
+          } 2>&1 | tee "$RUNNER_TEMP/tool-smoke-live-suites.log"
+
       # #4514: the four LSP producers above (characterize, clean-signal,
       # capabilities, idle-eviction) exit 0 by design under continue-on-error,
       # so a night that evaluated almost nothing read green for six days
@@ -872,21 +952,6 @@ jobs:
           mode: save
           prefix: tool-smoke-tools
 
-      # #3319: PR analyses cover only their diff, so a master-only SonarCloud
-      # quality regression otherwise stays invisible to the merge train. Keep
-      # this as a real gate, but let the script classify SonarCloud transport
-      # outages as visible fail-open warnings. `always()` ensures the master
-      # read happens even when an earlier smoke layer already failed; the
-      # final notifier job still runs after either result.
-      # Reads MASTER's gate, so it is meaningful only on the schedule and on
-      # master itself: a branch dispatch (a PR's exact-head nightly) must not
-      # go red on master's Sonar state. Same scoping as the drift notifier
-      # job below (#3346/#3352).
-      - name: SonarCloud master quality gate
-        id: sonar_master_gate
-        if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
-        run: node scripts/sonar-master-gate.mjs
-
       # The hand-off to `tool-smoke-notify` (#4077). Staged on every ref and
       # outcome so a branch dispatch proves the hand-off too; only the writer
       # job's guard keeps a branch from acting on it.
@@ -920,17 +985,59 @@ jobs:
           overwrite: true
           retention-days: 1
 
+  # #5944: the SonarCloud master quality gate, in its own job. It was the last
+  # step of `tool-smoke` and reddened the whole LSP job whenever master's gate
+  # was ERROR (15 of the 30 runs before the split, every night 2026-12-04 to
+  # 2026-12-08, while every LSP row passed), so a real LSP red read the same as
+  # a Sonar red. Nothing `needs` this job: `tool-smoke`'s conclusion, the
+  # notifier's `JOB_STATUS` and the refresh PRs depend only on the smoke rows.
+  # The gate stays visible: an ERROR still reds this job, and with it the run,
+  # as it did before the split. #3319: PR analyses cover only their diff, so a
+  # master-only quality regression otherwise stays invisible to the merge
+  # train; the script classifies SonarCloud transport outages as visible
+  # fail-open warnings. No tracking issue exists for it today (a Sonar-only red
+  # read `close-if-open` in `tool-smoke-notify`, measured with
+  # `node scripts/notify-tool-smoke-red.mjs --dry-run`), so none is added here.
+  # Reads MASTER's gate, so it is meaningful only on the schedule and on master
+  # itself: a branch dispatch (a PR's exact-head nightly) must not go red on
+  # master's Sonar state. Same scoping as the drift notifier job below
+  # (#3346/#3352). One unauthenticated fetch, no install: the script needs
+  # only Node, so the job skips `npm ci`.
+  sonar-master-gate:
+    name: SonarCloud master quality gate
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
+    # the 2026-12-08 scheduled run: job setup 6 s, checkout 9 s, setup-node
+    # 10 s, the gate under 1 s (0.4 s locally), about 30 s in all; the script
+    # also aborts its own fetch at 20 s. Sized at the 10-minute floor the
+    # sibling small jobs use.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: SonarCloud master quality gate
+        id: sonar_master_gate
+        run: node scripts/sonar-master-gate.mjs
+
   # The refresh PRs (#4077): the only job with `contents: write` and
   # `pull-requests: write`. It overlays the artifact's files on a fresh checkout
   # of the guarded ref and runs the same two create-pull-request steps with the
-  # same `add-paths` (#390 item 2, #3989). Skipped when neither PR has anything
-  # to carry.
+  # same `add-paths` (#390 item 2, #3989), plus the runner-fixture drift PR
+  # (#5951). Skipped when no PR has anything to carry.
   tool-smoke-prs:
     name: Open refresh PRs
     needs: tool-smoke
-    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true')
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')
     runs-on: ubuntu-latest
-    # Two create-pull-request calls (a push and an API call each).
+    # Three create-pull-request calls (a push and an API call each).
     timeout-minutes: 10
     permissions:
       actions: write # dispatch ci.yml and lint.yml on each bot PR head (#5062)
@@ -1058,6 +1165,28 @@ jobs:
           armed="$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null')"
           if [ "$armed" = true ]; then gh pr merge "$PR_NUMBER" --disable-auto; fi
 
+      # #5951: ONE draft bot PR (own branch) carrying the runner fixtures the
+      # nightly re-capture found drifted (scripts/runner-capture-drift.mjs). The
+      # repository token and permissions the promotion PR below uses; never
+      # auto-merged. Its CI replays the new bytes through each runner's parser:
+      # a red replay is a tool's output drifting from what the parser reads.
+      - name: Open/update runner-fixture drift PR
+        id: runner_drift_pr
+        if: needs.tool-smoke.outputs.runner_drift == 'true'
+        continue-on-error: true
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: bot/runner-fixture-drift
+          base: master
+          draft: true
+          add-paths: |
+            tests/fixtures/runner-output
+          commit-message: 'test(fixtures): re-capture drifted runner fixtures (refs #5951)'
+          title: 'test(fixtures): re-capture drifted runner fixtures (refs #5951)'
+          body-path: ${{ runner.temp }}/pr-inputs/runner-drift.md
+          delete-branch: false
+
       # #3989: ONE draft bot PR (own branch, never `bot/lsp-docs-refresh`, whose
       # body promises no policy change) carrying the promotion edit. The
       # repository token and the job permissions the docs-refresh PR above falls
@@ -1126,6 +1255,22 @@ jobs:
           gh workflow run ci.yml --ref bot/lsp-idle-evict-promote
           gh workflow run hot-path-latency.yml --ref bot/lsp-idle-evict-promote
           gh workflow run lint.yml --ref bot/lsp-idle-evict-promote
+
+      # #5951: opened with GITHUB_TOKEN like the promotion PR, so it needs the
+      # same dispatch. The promotion opener sits between this opener and this
+      # dispatch, but it opens another PR, so it is no failsafe for this one: the
+      # dispatch runs under `!cancelled()` like the promotion dispatch, and a
+      # failed dispatch above does not skip it (#5951 r5; tests/config/bot-pr-ci-start.test.ts).
+      - name: Start required CI on the runner-fixture drift branch
+        if: ${{ !cancelled() && (steps.runner_drift_pr.outputs.pull-request-operation == 'created' || steps.runner_drift_pr.outputs.pull-request-operation == 'updated') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh workflow run ci.yml --ref bot/runner-fixture-drift
+          gh workflow run hot-path-latency.yml --ref bot/runner-fixture-drift
+          gh workflow run lint.yml --ref bot/runner-fixture-drift
 
   # The tracking-issue writers (#4077): the only job here with `issues: write`
   # beside the snapshot notifier below. Every step is `continue-on-error`, and
@@ -1221,6 +1366,46 @@ jobs:
             node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
           fi
 
+      # #5949: the live suites step is advisory until #5965 (continue-on-error),
+      # so its red cannot reach the tool-smoke red notifier below, which reads
+      # only the gating layers. This step files that red on its own tracking
+      # issue with the failing suites from the step's log, refreshes it while
+      # the step stays red, and closes it on a green night. A skipped or
+      # cancelled step leaves the issue as it is.
+      - name: Notify on live LSP suites red (file/update/close tracking issue)
+        continue-on-error: true
+        env:
+          LIVE_SUITES_OUTCOME: ${{ needs.tool-smoke.outputs.live_suites }}
+          LIVE_SUITES_LOG: ${{ runner.temp }}/tool-smoke-live-suites.log
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: live LSP suites red'
+          if [ "$LIVE_SUITES_OUTCOME" = failure ]; then
+            body="$RUNNER_TEMP/live-suites-red.md"
+            {
+              echo "The advisory Live LSP suites step failed. It stays advisory until #5965."
+              echo
+              echo "Run: $RUN_URL"
+              echo
+              echo "Failing suites:"
+              echo
+              if [ -s "$LIVE_SUITES_LOG" ]; then
+                failures="$(node scripts/extract-vitest-failures.mjs "$LIVE_SUITES_LOG")"
+                if [ -z "$failures" ]; then
+                  failures="$(tail -n 20 "$LIVE_SUITES_LOG")"
+                fi
+                printf '%s\n%s\n%s\n' '```text' "$failures" '```'
+              else
+                echo "The step left no log."
+              fi
+            } > "$body"
+            gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
+          elif [ "$LIVE_SUITES_OUTCOME" = success ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+          fi
+
       # #2723: the ONLY tracking-issue writer this workflow had before this
       # step (`Notify on silentOnClean drift` above) sits behind the LSP
       # handshake layer with `continue-on-error: true` but no `if: always()`,
@@ -1233,8 +1418,8 @@ jobs:
       # independent notifier scoped to the job's actual pass/fail verdict,
       # placed last and gated on `if: always()` so it runs on every outcome,
       # mirroring install-smoke.yml's `Notify install drift` step. Reads the
-      # eight gating layers' outcomes + captured logs (the only eight steps
-      # above without `continue-on-error`, so the only eight whose outcome
+      # nine gating layers' outcomes + captured logs (the only nine steps
+      # above without `continue-on-error`, so the only nine whose outcome
       # can turn the job red) — see scripts/lib/tool-smoke-drift.mjs's module
       # doc. GITHUB_TOKEN is inherited from this job's own env (`issues:
       # write` already granted at job level, #529/#594). Best-effort:

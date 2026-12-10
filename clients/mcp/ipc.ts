@@ -20,6 +20,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writeFileAtomic } from "../atomic-write.js";
+import { acquireQuarantinePidFileLock } from "../bounded-pid-file-lock.js";
 import { hashContentBytes } from "../content-stamp.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "../spawn-output-cap.js";
@@ -299,6 +300,75 @@ export function probeIpcSocketListener(
 			finish(isNoListenerError(cause) ? "dead" : "indeterminate"),
 		);
 	});
+}
+
+/**
+ * The cross-process lock a workspace endpoint's claim runs under (#5986 r2):
+ * one per socket directory, so every MCP server that binds there serializes
+ * its listen, dial, stale unlink and re-listen. Without it two servers that
+ * both dialed a killed server's file as dead both unlinked and bound, and the
+ * orphan's exit removed the live server's file. A generation lock
+ * (`clients/generation-lock.ts`), so a holder that died is taken over and the
+ * lock stays two small entries beside the sockets.
+ */
+export function ipcClaimLockPath(boundEndpoint: string): string {
+	// The socket directory is `os.tmpdir()`, shared by every user of a Linux
+	// host, and the first user's 0755 lock directory refused every other
+	// user's write (EACCES, #5995 verify V1). The uid in the name gives each
+	// user its own, which also fits the sockets: two users on one project path
+	// already collide on the socket name, not on this lock. Windows has no
+	// uid, and its named pipe is never claimed under this lock (the server
+	// claims without it there), so the bare name only keeps the path total.
+	// The name is shared by every server version that takes the lock: an older
+	// and a newer one must agree on it, so do not change it after a release.
+	const uid = process.getuid?.();
+	const name =
+		uid === undefined
+			? "pi-lens-mcp-claim.lock"
+			: `pi-lens-mcp-claim-${uid}.lock`;
+	return path.join(path.dirname(boundEndpoint), name);
+}
+
+/**
+ * Run `claim` holding {@link ipcClaimLockPath}. `held: false` means the lock
+ * was not taken and `claim` did not run: `busy` is a live holder past the
+ * wait (the caller leaves the endpoint to it), else the filesystem refused
+ * the lock (EACCES, EROFS) and no holder is involved. `reason` says which.
+ */
+export async function withIpcClaimLock<T>(
+	boundEndpoint: string,
+	claim: () => Promise<T>,
+): Promise<
+	{ held: true; value: T } | { held: false; busy: boolean; reason: string }
+> {
+	let release: (() => Promise<void>) | null;
+	try {
+		release = await acquireQuarantinePidFileLock(
+			ipcClaimLockPath(boundEndpoint),
+			{
+				// A claim is one listen, one 250 ms dial and one re-listen.
+				waitMs: 5_000,
+				retryMs: 25,
+				staleMs: 10_000,
+				timeoutMessage: "claim lock busy",
+				onContention: "skip-log",
+				logContention: () => {},
+			},
+		);
+	} catch (cause) {
+		// none: the caller records the reason as mcp-warm-socket-held.
+		return {
+			held: false,
+			busy: false,
+			reason: `claim lock failed: ${(cause as NodeJS.ErrnoException).code ?? String(cause)}`,
+		};
+	}
+	if (!release) return { held: false, busy: true, reason: "claim lock busy" };
+	try {
+		return { held: true, value: await claim() };
+	} finally {
+		await release();
+	}
 }
 
 export interface WarmDiagnosticsRequest {

@@ -15,8 +15,8 @@
  * - **`..`-name (#4835):** the prefix test reads a directory named `..foo`,
  *   which is INSIDE the root it belongs to, as outside.
  *
- * Neither shape has a tree-wide layer: `tests/config/path-identity-sweep.test.ts`
- * reads map keys and raw `realpath` calls, `path-key-fold-sweep` reads equality
+ * Neither shape has a tree-wide layer: the kernel registry's `path-identity` row
+ * (`tests/support/kernel-registry.ts`) reads map keys and raw `realpath` calls, `path-key-fold-sweep` reads equality
  * folds, and `reported-path-attribution-sweep` deliberately drops a
  * `path.relative` result as a "fragment used for containment" (#4876 review r2
  * F5 records that blind spot). This ratchet is that layer, and the three stay

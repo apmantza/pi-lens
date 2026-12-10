@@ -14,6 +14,7 @@ import { createSubsystemLogger } from "./extension-log.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readProjectJson } from "./json-cache-read.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { HardFailureStamps } from "./hard-failure-summary.js";
 import {
@@ -138,14 +139,11 @@ const ANALYSIS_TIMEOUT_MS = 30_000;
  */
 export function readOverridePinnedPackageNames(targetDir: string): Set<string> {
 	const names = new Set<string>();
-	let pkg: Record<string, unknown>;
-	try {
-		pkg = JSON.parse(
-			fs.readFileSync(path.join(targetDir, "package.json"), "utf-8"),
-		);
-	} catch {
-		return names;
-	}
+	const read = readProjectJson<Record<string, unknown> | null>(
+		path.join(targetDir, "package.json"),
+	);
+	if (read.kind !== "ok") return names;
+	const pkg: Record<string, unknown> = read.value ?? {};
 
 	const collectKeys = (value: unknown): void => {
 		if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -196,15 +194,12 @@ export function resolveProjectKnipConfig(targetDir: string): string | null {
 	for (const name of KNIP_CONFIG_FILENAMES) {
 		if (fs.existsSync(path.join(targetDir, name))) return name;
 	}
-	try {
-		const pkg = JSON.parse(
-			fs.readFileSync(path.join(targetDir, "package.json"), "utf-8"),
-		);
-		if (pkg && typeof pkg === "object" && pkg.knip !== undefined) {
-			return "package.json#knip";
-		}
-	} catch {
-		// No/malformed package.json — "no project config" is the honest answer.
+	// No/malformed package.json — "no project config" is the honest answer.
+	const pkg = readProjectJson<{ knip?: unknown } | null>(
+		path.join(targetDir, "package.json"),
+	);
+	if (pkg.kind === "ok" && pkg.value?.knip !== undefined) {
+		return "package.json#knip";
 	}
 	return null;
 }
@@ -258,18 +253,11 @@ function readKnipShimVersion(binary: string): string | null {
 	if (!path.isAbsolute(binary)) return null;
 	const binDir = path.dirname(binary);
 	if (path.basename(binDir) !== ".bin") return null;
-	try {
-		const pkg = JSON.parse(
-			fs.readFileSync(
-				path.join(path.dirname(binDir), "knip", "package.json"),
-				"utf-8",
-			),
-		);
-		const version = (pkg as { version?: unknown }).version;
-		return typeof version === "string" ? version : null;
-	} catch {
-		return null;
-	}
+	const pkg = readProjectJson<{ version?: unknown } | null>(
+		path.join(path.dirname(binDir), "knip", "package.json"),
+	);
+	const version = pkg.kind === "ok" ? pkg.value?.version : undefined;
+	return typeof version === "string" ? version : null;
 }
 
 /** The linked worktrees nested under one scan root, and whether a file is in one. */

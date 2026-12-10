@@ -83,7 +83,10 @@ import {
 	runSessionStart,
 	runTurnEnd,
 	runTurnEndForIpc,
+	turnEndReply,
 } from "../../../clients/mcp/session.js";
+import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
+import { MCP_TURN_STATE_OWNER_ID } from "../../../clients/cache-manager.js";
 
 let tmpDir: string;
 let previousDataDir: string | undefined;
@@ -258,6 +261,168 @@ describe("runTurnEnd", () => {
 		} finally {
 			restore();
 		}
+	});
+
+	// RECURRENCE GUARDED: #5987 (review F2). The tool counted the `files`
+	// argument, so a no-argument turn end over the worklist the server had
+	// registered itself answered `Turn-end over 0 file(s)`.
+	it("counts the worklist a no-argument turn end covers (#5987)", async () => {
+		const file = path.join(tmpDir, "auto.ts");
+		fs.writeFileSync(file, "export const auto = 1;\n");
+		new CacheManager(false).addModifiedRange(
+			file,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+
+		const outcome = await runTurnEnd(tmpDir, []);
+
+		expect(outcome.filesRegistered).toBe(0);
+		expect(outcome.filesCovered).toBe(1);
+		expect(turnEndReply(outcome)).toEqual({
+			text: "Turn-end over 1 file(s).\nTURN ADVISORY\n\nTests:\nTESTS FAILED",
+			isError: false,
+		});
+	});
+
+	// RECURRENCE GUARDED: #5987 acceptance. The 3 s wall answered with the
+	// degraded outcome, which the tool printed as `Turn-end over 0 file(s)`
+	// under `result ok` while the pass was still running.
+	it("says the wall cut the pass and how many files it did not cover (#5987)", async () => {
+		const file = path.join(tmpDir, "slow.ts");
+		fs.writeFileSync(file, "export const slow = 1;\n");
+		const gate = gatedPromise<undefined>();
+		handleTurnEnd.mockImplementationOnce(() => gate.promise);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+		const pending = runTurnEnd(tmpDir, [file]);
+		await vi.advanceTimersByTimeAsync(HOOK_WALL_BUDGET_MS.turn_end + 1);
+		const outcome = await pending;
+		gate.resolve(undefined);
+
+		expect(outcome.cut).toEqual({
+			budgetMs: HOOK_WALL_BUDGET_MS.turn_end,
+			filesNotCovered: 1,
+		});
+		expect(turnEndReply(outcome)).toEqual({
+			text: "Turn-end cut by its 3 s wall before it covered 1 file(s); the pass keeps running in the background.\nNo turn-end advisory.",
+			isError: true,
+		});
+	});
+
+	// RECURRENCE GUARDED: #5994 r2. The Stop-hook route builds its outcome on
+	// its own branch; it counts the covered worklist too.
+	it("counts the covered worklist on the Stop-hook route (#5987)", async () => {
+		const file = path.join(tmpDir, "auto.ts");
+		fs.writeFileSync(file, "export const auto = 1;\n");
+		new CacheManager(false).addModifiedRange(
+			file,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+		runtimeContext.peekTurnEndFindings.mockReturnValueOnce({ messages: [] });
+		runtimeContext.peekTestFindings.mockReturnValueOnce({ messages: [] });
+
+		const delivery = await runTurnEndForIpc(tmpDir);
+
+		expect(delivery.outcome.filesCovered).toBe(1);
+	});
+
+	// RECURRENCE GUARDED: #5987. A second MCP server beside a live one that
+	// held the project worklist answered `Turn-end over 0 file(s)`: its file
+	// was refused. The holder is a real live process (`process.ppid`).
+	it("registers its file beside a live foreign worklist owner (#5987)", async () => {
+		const cache = new CacheManager(false);
+		const held = path.join(tmpDir, "held.ts");
+		const mine = path.join(tmpDir, "mine.ts");
+		fs.writeFileSync(held, "export const held = 1;\n");
+		fs.writeFileSync(mine, "export const mine = 1;\n");
+		cache.addModifiedRange(
+			held,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			`mcp-${process.ppid}`,
+			"mcp",
+		);
+		const state = cache.readTurnState(tmpDir);
+		state.owner!.pid = process.ppid;
+		cache.writeTurnState(state, tmpDir);
+
+		const outcome = await runTurnEnd(tmpDir, [mine]);
+
+		expect(outcome.filesRegistered).toBe(1);
+		expect(Object.keys(cache.readTurnState(tmpDir).files)).toEqual(["held.ts"]);
+	});
+
+	// RECURRENCE GUARDED: #5994 r2 verify V3 (Greptile PRRT_kwDORt8rec7B_PjQ).
+	// Once the envelope's holder exited, the access read `available` and the
+	// reply said `Turn-end over 0 file(s)`, though the pass ran over and
+	// cleared this server's own partition.
+	it("counts its own partition after the envelope holder exited (#5987)", async () => {
+		const cache = new CacheManager(false);
+		const held = path.join(tmpDir, "held.ts");
+		const mine = path.join(tmpDir, "mine.ts");
+		fs.writeFileSync(held, "export const held = 1;\n");
+		fs.writeFileSync(mine, "export const mine = 1;\n");
+		cache.addModifiedRange(
+			held,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			`mcp-${process.ppid}`,
+			"mcp",
+		);
+		const state = cache.readTurnState(tmpDir);
+		state.owner!.pid = process.ppid;
+		cache.writeTurnState(state, tmpDir);
+		cache.addModifiedRange(
+			mine,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+		// The holder's process ends.
+		const ended = cache.readTurnState(tmpDir);
+		ended.owner!.pid = 2_147_483_000;
+		cache.writeTurnState(ended, tmpDir);
+
+		const outcome = await runTurnEnd(tmpDir, []);
+
+		expect(outcome.filesCovered).toBe(1);
+		expect(turnEndReply(outcome).text).toMatch(/^Turn-end over 1 file\(s\)\./);
+	});
+
+	// RECURRENCE GUARDED: #5994 r3, the other half of V3's guard. An ended
+	// owner's envelope is evicted by the pass, not covered, so a server with
+	// no partition of its own must not count those files as its work.
+	it("does not count an ended owner's envelope it evicts (#5987)", async () => {
+		const cache = new CacheManager(false);
+		const held = path.join(tmpDir, "held.ts");
+		fs.writeFileSync(held, "export const held = 1;\n");
+		cache.addModifiedRange(
+			held,
+			{ start: 1, end: 1 },
+			false,
+			tmpDir,
+			"mcp-ended",
+			"mcp",
+		);
+		const ended = cache.readTurnState(tmpDir);
+		ended.owner!.pid = 2_147_483_000;
+		cache.writeTurnState(ended, tmpDir);
+
+		const outcome = await runTurnEnd(tmpDir, []);
+
+		expect(outcome.filesCovered).toBe(0);
 	});
 
 	// #2535 F2: both MCP entry points share runTurnEndNowImpl, so both must
@@ -466,7 +631,7 @@ describe("runTurnEndForIpc in-flight ABA release (#1968)", () => {
 		expect(third).toBe(successor.promise);
 
 		successor.resolve({
-			outcome: { turnEnd: "", tests: "", filesRegistered: 0 },
+			outcome: { turnEnd: "", tests: "", filesRegistered: 0, filesCovered: 0 },
 		});
 		await third;
 	});

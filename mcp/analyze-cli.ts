@@ -317,10 +317,12 @@ async function main(): Promise<void> {
 		let result = await requestWarmAnalyze(cwd, file);
 		if (!result) {
 			const { analyzeFile } = await import("../clients/mcp/analyze.js");
+			// #5987: no turn-state entry. This process is no session: its entry
+			// carried its own pid, dead on exit, so no turn end of its own read it
+			// and the next foreign writer or turn end adopted or evicted it.
 			result = await analyzeFile(file, cwd, {
 				flags: withLsp ? {} : { "no-lsp": true },
 				record: false,
-				registerTurnState: true,
 			});
 		}
 		// One-shot consumers cannot rely on the installer's unref'd debounce.

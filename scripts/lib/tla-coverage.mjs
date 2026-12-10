@@ -112,12 +112,119 @@ export function loadCoverageMap(rootDir = process.cwd()) {
  */
 export function parseChangedFiles(diff = "") {
 	const paths = new Set();
-	for (const line of String(diff).split(/\r?\n/)) {
-		const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-		if (!header) continue;
-		for (const side of [header[1], header[2]]) paths.add(toPosix(side));
+	for (const [pre, post] of diffHeaderPaths(diff)) {
+		paths.add(toPosix(pre));
+		paths.add(toPosix(post));
 	}
 	return [...paths];
+}
+
+/**
+ * Every repo-relative path that still exists after the diff: the post-image
+ * (b/) side of each `diff --git` section, minus the sections whose file the
+ * diff deletes (`deleted file mode`, `+++ /dev/null`). A rename counts as
+ * its target, the file the rename creates. A rule that means "the change
+ * edits this file in place" must not count what it removes (#5953 R2 F2).
+ */
+export function parsePostImageFiles(diff = "") {
+	const paths = new Set();
+	let pending = null;
+	let deleted = false;
+	const commit = () => {
+		if (pending !== null && !deleted) paths.add(toPosix(pending));
+		pending = null;
+		deleted = false;
+	};
+	for (const line of String(diff).split(/\r?\n/)) {
+		const header = /^diff --git (.+)$/.exec(line);
+		if (header) {
+			commit();
+			const sides = splitHeaderSides(header[1]);
+			pending = sides.length === 2 ? headerPath(sides[1], "b") : null;
+			continue;
+		}
+		if (pending === null) continue;
+		if (line.startsWith("deleted file mode ") || line === "+++ /dev/null")
+			deleted = true;
+	}
+	commit();
+	return [...paths];
+}
+
+// The [pre-image, post-image] path pair of each header, with the `a/` and
+// `b/` prefixes and any quoting removed. Git quotes a header side that
+// core.quotePath marks -- a non-ASCII path prints as `"a/caf\303\251.yml"`,
+// which the previous header regex never matched, so the whole side
+// disappeared (#5953 R2 CR2).
+function diffHeaderPaths(diff = "") {
+	const pairs = [];
+	for (const line of String(diff).split(/\r?\n/)) {
+		const header = /^diff --git (.+)$/.exec(line);
+		if (!header) continue;
+		const sides = splitHeaderSides(header[1]);
+		if (sides.length !== 2) continue;
+		const pre = headerPath(sides[0], "a");
+		const post = headerPath(sides[1], "b");
+		if (pre === null || post === null) continue;
+		pairs.push([pre, post]);
+	}
+	return pairs;
+}
+
+// One header side: a quoted `"a/…"` token or a bare `a/…` token, reduced to
+// the path without its `a/`/`b/` prefix. Null when the side does not name
+// that prefix.
+function headerPath(side, prefix) {
+	const quoted = /^"((?:[^"\\]|\\.)*)"$/.exec(side);
+	const raw = quoted ? quoted[1] : side;
+	if (!raw.startsWith(`${prefix}/`)) return null;
+	return unquoteGitBytes(raw.slice(prefix.length + 1));
+}
+
+// Git escapes the bytes core.quotePath marks as C-style escapes
+// (`caf\303\251.yml` for café-smoke.yml). The octal escapes are raw BYTES,
+// so consecutive ones form one UTF-8 sequence (\303\251 is é, not two code
+// points): collect every byte, encode the literal characters as UTF-8 too,
+// and decode the whole path once.
+function unquoteGitBytes(path) {
+	const bytes = [];
+	for (let index = 0; index < path.length;) {
+		const octal = /^\\([0-7]{3})/.exec(path.slice(index));
+		if (octal) {
+			bytes.push(parseInt(octal[1], 8));
+			index += 4;
+			continue;
+		}
+		const escaped = path[index] === "\\" && index + 1 < path.length;
+		const char = escaped ? path[index + 1] : path[index];
+		if (escaped && char === "n") bytes.push(0x0a);
+		else if (escaped && char === "t") bytes.push(0x09);
+		else if (escaped && char === "r") bytes.push(0x0d);
+		else bytes.push(...new TextEncoder().encode(char));
+		index += escaped ? 2 : 1;
+	}
+	return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+// The two sides of a `diff --git` header line: each is a quoted token or a
+// bare token, separated by one space, and the pair is the whole remainder.
+// A quoted first side spans to its closing quote. A quoted second side
+// starts at its opening quote, which the regex anchors at the tail. An
+// unquoted side may itself contain spaces (git quotes only the bytes
+// core.quotePath marks), so both-unquoted keeps the greedy split at the
+// last ` b/`, the same split the previous regex made.
+function splitHeaderSides(rest) {
+	if (rest.startsWith('"')) {
+		const end = rest.indexOf('"', 1);
+		return end === -1
+			? []
+			: [rest.slice(0, end + 1), rest.slice(end + 1).trimStart()];
+	}
+	const quotedPost = / "b\/(?:[^"\\]|\\.)*"$/.exec(rest);
+	if (quotedPost)
+		return [rest.slice(0, quotedPost.index), rest.slice(quotedPost.index + 1)];
+	const split = rest.lastIndexOf(" b/");
+	return split <= 0 ? [] : [rest.slice(0, split), rest.slice(split + 1)];
 }
 
 const CLOSER_START = /^[)}\]]/;

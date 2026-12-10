@@ -510,6 +510,9 @@ const lspSpawnHeavyInclude = [
 	// initialize handshake plus a pull round trip per case -- the same
 	// #1022/#2332 contention class as its lane siblings.
 	"tests/tools/lsp-diagnostics-root-fallback-3750.test.ts",
+	// #5954: the same RustServer PATH shim under a session rooted at a link;
+	// waits on a real initialize handshake plus a pull round trip like #3750's.
+	"tests/tools/lsp-diagnostics-symlink-root-5954.test.ts",
 	// #4532 gap 13: the production lsp_diagnostics handler and LSPService over
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
@@ -717,6 +720,11 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts",
 	// #2703 review r1: the push-wait settle guard drains one real setImmediate tick so Node can deliver `unhandledRejection` (flake-shape admission).
 	"tests/clients/lsp/push-wait-settle-rejection.test.ts",
+	// #5978: a real python3 venv and a real pyright-langserver child (skipped,
+	// with a named reason, when none is installed); each case waits on the
+	// handshake and one diagnostics round of up to 30 s, in the serialized lane
+	// (flake-shape admission).
+	"tests/clients/lsp/python-root-config-5978.integration.test.ts",
 	"tests/clients/lsp/refresh-and-sync-kind.test.ts",
 	// #5097: a real fake-server child that hangs one method, read through the wire trace and the busy count; the 500 ms abort bound is a wall-clock assertion (flake-shape admission).
 	"tests/clients/lsp/request-sender-5097.test.ts",
@@ -783,6 +791,9 @@ export const wallClockBudgetInclude = [
 	"tests/clients/opaque-any-tool-4732.test.ts",
 	// #4534: the read-guard-off recovery witness drives the real LSP service
 	// on the shared fake-server child to observe the recovered bytes arrive.
+	// #5973: a real `git ls-files --stage` over a conflicted repo is the subject
+	// (flake-shape admission).
+	"tests/clients/opaque-mutation-index-key.test.ts",
 	"tests/clients/opaque-mutation-scan.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk

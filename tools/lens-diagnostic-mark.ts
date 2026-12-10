@@ -50,6 +50,7 @@ import {
 	type Disposition,
 } from "../clients/diagnostic-dispositions.js";
 import { insertSuppressComment } from "../clients/dispatch/suppress-writer.js";
+import { DurableStoreUnreadableError } from "../clients/durable-store.js";
 import { getMutationBridge } from "../clients/mutation-bridge.js";
 import {
 	refuseOutOfRootWrites,
@@ -491,25 +492,43 @@ export function createLensDiagnosticMarkTool(
 			if ("refusal" in step) return step.refusal;
 			const { content, verifiedLine, reanchorNote } = step;
 
-			const anchor = markDisposition(
-				cwd,
-				{
+			// The store refuses to publish over a file it cannot read as itself
+			// (#5983): the mark did not land, and the caller is told why, not given a
+			// success the next dispatch would contradict. A suppress has already written
+			// its inline comment, which is the real enforcement, so say so.
+			let anchor: string;
+			try {
+				anchor = markDisposition(
 					cwd,
-					// The tool is the entry point for this path: the widget mirror keys
-					// syntactically (#1020), so it gets the identity the pipeline
-					// recorded the finding under, not the spelling the model typed
-					// (#4689 item 3). The file IO above keeps the spelling.
-					filePath: normalizeMapKey(absPath),
-					tool,
-					rule,
-					message,
-					line: verifiedLine,
-					content,
-				},
-				disposition,
-				reason,
-				getIdentity?.(),
-			);
+					{
+						cwd,
+						// The tool is the entry point for this path: the widget mirror keys
+						// syntactically (#1020), so it gets the identity the pipeline
+						// recorded the finding under, not the spelling the model typed
+						// (#4689 item 3). The file IO above keeps the spelling.
+						filePath: normalizeMapKey(absPath),
+						tool,
+						rule,
+						message,
+						line: verifiedLine,
+						content,
+					},
+					disposition,
+					reason,
+					getIdentity?.(),
+				);
+			} catch (err) {
+				// none: the refusal is returned to the caller below, and the seam
+				// recorded it once; any other failure is not this refusal.
+				if (!(err instanceof DurableStoreUnreadableError)) throw err;
+				const suppressNote =
+					disposition === "suppress"
+						? " The inline pi-lens-ignore comment was already written and still applies."
+						: "";
+				return refuse(
+					`${disposition} was not recorded: ${err.message}${suppressNote}`,
+				);
+			}
 
 			const verb =
 				disposition === "suppress"

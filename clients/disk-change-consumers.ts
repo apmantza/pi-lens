@@ -62,6 +62,8 @@ const NO_HEAD_SEQUENCE =
 	"a HEAD move allocates no sequence (#4493: it records no mutation)";
 const UNHELD_BY_LSP_CONSUMER =
 	"the LSP consumer's held-document phase (resyncHeldDocuments) sends the publish's paths no server holds as exact-URI watched-files events, so a closed module reaches a live primary (#4742)";
+const OWN_FILE_PULL =
+	"the session read and the commit gate retire a record whose own file's mtime moved past its read and whose bytes changed (#5932)";
 const INSTALL_ALLOCATES_NOTHING =
 	"a dependency install is unenumerable and allocates no sequence";
 const SEQUENCE_BY_PUBLISHER =
@@ -191,6 +193,25 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			),
 			"settled-sweep": pending(`${REMAINDER}: demoted at turn end only`),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+		},
+	},
+	{
+		// #5932: the same records as `inline-blocker-records`, as the session
+		// read's all-clear and the commit gate see them.
+		id: "inline-blocker-own-file-reads",
+		anchor: {
+			file: "clients/runtime-coordinator.ts",
+			symbol: "retireInlineBlockersChangedOnDisk",
+		},
+		kind: "marker",
+		cells: {
+			"out-of-band": na(
+				"an install changes dependencies, not the record's own file, which is all this rule reads",
+			),
+			"bash-recovery": fed(SYNTHETIC_WRITE),
+			"head-move": pull(OWN_FILE_PULL),
+			"settled-sweep": pull(OWN_FILE_PULL),
+			"drift-heartbeat": pull(OWN_FILE_PULL),
 		},
 	},
 	{

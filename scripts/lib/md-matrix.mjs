@@ -1449,7 +1449,14 @@ export function mergeCharacterization(
 		const prior = existingByLang.get(r.lang);
 		if (prior) {
 			const cell = { lang: r.lang, mode: r.mode };
-			if (r.mode === "pull") cell.tier = "1";
+			// #6014: a pull row carries no push measurement, the same cells a
+			// new pull row gets below; a push row that turns pull (pyright,
+			// once the client declares `textDocument.diagnostic`) drops its own.
+			if (r.mode === "pull") {
+				cell.tier = "1";
+				cell["clean-behavior"] = MATRIX_EMPTY_CELL;
+				cell["first-publish"] = "n/a (pull)";
+			}
 			cell.src = mergeSrc(prior[srcIdx], src);
 			cells.set(r.lang, cell);
 			continue;
@@ -1502,6 +1509,10 @@ export function mergeCharacterization(
 	const merged = mergeRows(tbl.rows, tbl.header, [...cells.values()], "lang", [
 		"mode",
 		"tier",
+		// #6014: written only for a pull row (above); a push row's cell has
+		// neither key, so probe-clean-signal keeps owning them there.
+		"clean-behavior",
+		"first-publish",
 		"src",
 		"version",
 		"install",

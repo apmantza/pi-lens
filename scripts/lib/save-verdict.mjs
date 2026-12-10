@@ -29,8 +29,9 @@
 //   `clean-behavior` column uses; the pending night lives in the refresh-state
 //   JSON under `save-verdict`, never in the table.
 //
-// Dependency-free on purpose (only `md-matrix.mjs`, itself dependency-free, for
-// the markdown table primitives): the nightly writes this doc on a checkout where
+// Dependency-free on purpose (only `md-matrix.mjs` for the markdown table
+// primitives and `lsp-phase-grid.mjs` for the fixture's gate cell, both
+// node-builtins only): the nightly writes this doc on a checkout where
 // `dist/` may not exist yet, and the tests drive every rule without a language
 // server.
 
@@ -44,6 +45,7 @@ import {
 	setRefreshStateKey,
 	TIER_CHANGE_AGREE_RUNS,
 } from "./md-matrix.mjs";
+import { cellKind } from "./lsp-phase-grid.mjs";
 
 /** The table this module owns, located by its header prefix. */
 export const SAVE_VERDICT_MARKER = "| server | save as declared |";
@@ -279,13 +281,13 @@ export function describeArm(arm, waitMs, unit = "finding") {
  * restated by hand: the table cannot then claim a policy the harness no longer
  * applies.
  *
- * @param {{ auxiliaryServerIds?: string[], lspGate?: boolean, lspGateExempt?: string }} fixture
+ * @param {{ auxiliaryServerIds?: string[], phases?: { appears?: unknown } }} fixture
  */
 export function fixturePolicy(fixture) {
 	if (fixture?.auxiliaryServerIds?.length) return "Auxiliary, not gated.";
-	if (fixture?.lspGate === true) return "Gated.";
-	if (typeof fixture?.lspGateExempt === "string")
-		return "Exempt from the clean gate.";
+	const kind = cellKind(fixture?.phases?.appears);
+	if (kind === "run" || kind === "knownRed") return "Gated.";
+	if (kind === "exempt") return "Exempt from the clean gate.";
 	return "";
 }
 
@@ -296,7 +298,7 @@ export function fixturePolicy(fixture) {
  *   server: string,
  *   save: string,
  *   mode: string,
- *   fixture: { lang: string, auxiliaryServerIds?: string[], lspGate?: boolean, lspGateExempt?: string },
+ *   fixture: { lang: string, auxiliaryServerIds?: string[], phases?: { appears?: unknown } },
  *   arms: Parameters<typeof classifySaveVerdict>[0],
  *   waitMs: number,
  *   failures?: string[],

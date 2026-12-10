@@ -6,7 +6,7 @@
  * bounds, the declines and their once-per-session records, a prefix changed in
  * place before an anchor, partitions, and an unhashable transcript.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	createInjectionLedger,
 	type LedgerMessage,
@@ -20,6 +20,11 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import {
+	resetUserNotifier,
+	type UserNotifyLevel,
+	wireUserNotifier,
+} from "../../clients/user-notify.js";
 
 /** The placement rule index.ts passes in: append text to a user prompt. */
 const append = (content: string | unknown[], text: string) =>
@@ -52,6 +57,11 @@ function declineCount(): number {
 
 beforeEach(() => {
 	resetDegradationLedger();
+	resetUserNotifier();
+});
+
+afterEach(() => {
+	resetUserNotifier();
 });
 
 describe("context-injection ledger (#4743)", () => {
@@ -355,5 +365,151 @@ describe("context-injection ledger (#4743)", () => {
 		);
 		expect(compacted.holds("BLOCKER-TEXT")).toBe(false);
 		expect(compacted.holds("AFTER-BLOCKER")).toBe(false);
+	});
+
+	it("warns the operator once per session across decline reasons while keeping per-reason degradation rows (#5935)", () => {
+		const notices: Array<{ message: string; level?: UserNotifyLevel }> = [];
+		wireUserNotifier(() => (message, level) => {
+			notices.push({ message, level });
+		});
+
+		const ledger = createInjectionLedger({
+			maxEntries: 1,
+			maxBytes: 100,
+			maxSessions: 4,
+		});
+		const first = [system, user("q0")];
+		expect(
+			ledger.rebuild("s1", first, append).retain({
+				kind: "user-text",
+				text: "ok",
+			}),
+		).toBeUndefined();
+		expect(notices).toHaveLength(0);
+
+		// First decline (entry-cap): emits one warning naming reason, setting, and prefix loss.
+		const second = [...first, assistant("a0"), user("q1")];
+		expect(
+			ledger.rebuild("s1", second, append).retain({
+				kind: "user-text",
+				text: "over-entry",
+			}),
+		).toBe("entry-cap");
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.level).toBe("warning");
+		expect(notices[0]?.message).toContain("entry-cap");
+		expect(notices[0]?.message).toContain("contextInjection.retainMaxEntries");
+		expect(notices[0]?.message).toMatch(/cached prefix/i);
+
+		// Second decline in the same session (same reason): no new warning.
+		const third = [...second, assistant("a1"), user("q2")];
+		expect(
+			ledger.rebuild("s1", third, append).retain({
+				kind: "user-text",
+				text: "over-entry-again",
+			}),
+		).toBe("entry-cap");
+		expect(notices).toHaveLength(1);
+
+		// Different decline reason in the same session (transcript-not-hashable):
+		// still no second warning, while the degradation ledger keeps its per-reason row.
+		const cyclic: Record<string, unknown> = { role: "user" };
+		cyclic.content = cyclic;
+		expect(
+			ledger.rebuild("s1", [...third, cyclic as LedgerMessage], append)
+				.declined,
+		).toBe("transcript-not-hashable");
+		expect(notices).toHaveLength(1);
+		expect(declineCount()).toBe(2);
+		expect(declines().map((entry) => entry.subject)).toEqual([
+			"entry-cap:s1",
+			"transcript-not-hashable:s1",
+		]);
+
+		// A distinct session warns again, naming contextInjection.retainMaxBytes for byte-cap.
+		expect(
+			ledger.rebuild("s2", first, append).retain({
+				kind: "user-text",
+				text: "x".repeat(101),
+			}),
+		).toBe("byte-cap");
+		expect(notices).toHaveLength(2);
+		expect(notices[1]?.level).toBe("warning");
+		expect(notices[1]?.message).toContain("byte-cap");
+		expect(notices[1]?.message).toContain("contextInjection.retainMaxBytes");
+		expect(notices[1]?.message).toMatch(/cached prefix/i);
+
+		// Missing session id and unhashable transcript also warn once for their session key.
+		expect(
+			ledger
+				.rebuild(undefined, first, append)
+				.retain({ kind: "user-text", text: "no-sid" }),
+		).toBe("no-session-id");
+		expect(notices).toHaveLength(3);
+		expect(notices[2]?.message).toContain("no-session-id");
+		expect(notices[2]?.message).toMatch(/cached prefix/i);
+	});
+
+	it("clearSession resets the warning latch for that session only (#5935)", () => {
+		const notices: Array<{ message: string; level?: UserNotifyLevel }> = [];
+		wireUserNotifier(() => (message, level) => {
+			notices.push({ message, level });
+		});
+
+		const ledger = createInjectionLedger({
+			maxEntries: 1,
+			maxBytes: 1024,
+			maxSessions: 4,
+		});
+		const first = [system, user("q0")];
+		const second = [...first, assistant("a0"), user("q1")];
+		const third = [...second, assistant("a1"), user("q2")];
+
+		// Both s1 and s2 fill cap=1 and decline once -> 1 warning each.
+		for (const id of ["s1", "s2"]) {
+			expect(
+				ledger.rebuild(id, first, append).retain({
+					kind: "user-text",
+					text: `ok-${id}`,
+				}),
+			).toBeUndefined();
+			expect(
+				ledger.rebuild(id, second, append).retain({
+					kind: "user-text",
+					text: `over-${id}`,
+				}),
+			).toBe("entry-cap");
+		}
+		expect(notices).toHaveLength(2);
+
+		// Clearing s1 resets s1's latch (and entries) while leaving s2 latched.
+		ledger.clearSession("s1");
+		expect(ledger.size("s1")).toBe(0);
+		expect(ledger.size("s2")).toBe(1);
+
+		// s2 declining again still emits no second warning.
+		expect(
+			ledger.rebuild("s2", third, append).retain({
+				kind: "user-text",
+				text: "over-s2-again",
+			}),
+		).toBe("entry-cap");
+		expect(notices).toHaveLength(2);
+
+		// s1 filling cap=1 and declining again warns a second time.
+		expect(
+			ledger.rebuild("s1", first, append).retain({
+				kind: "user-text",
+				text: "ok-s1-fresh",
+			}),
+		).toBeUndefined();
+		expect(
+			ledger.rebuild("s1", second, append).retain({
+				kind: "user-text",
+				text: "over-s1-fresh",
+			}),
+		).toBe("entry-cap");
+		expect(notices).toHaveLength(3);
+		expect(notices[2]?.message).toContain("entry-cap");
 	});
 });

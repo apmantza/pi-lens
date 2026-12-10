@@ -2081,6 +2081,14 @@
       "spawn:rust-analyzer via tests/tools/lsp-diagnostics-root-fallback-3750.test.ts:104"
     ]
   },
+  "tools/lsp-diagnostics-symlink-root-5954.test.ts": {
+    "reason": "#5954: the production lsp_diagnostics handler and LSPService over a real stdio fake-server child launched through the production RustServer entry (a rust-analyzer PATH shim); the session-root gate decides before that spawn, and the case reads the server's finding over the real wire, so a mocked child would skip the route under test.",
+    "routes": [
+      "spawn:which via tests/tools/lsp-diagnostics-symlink-root-5954.test.ts:93",
+      "spawn:npm via tests/tools/lsp-diagnostics-symlink-root-5954.test.ts:93",
+      "spawn:rust-analyzer via tests/tools/lsp-diagnostics-symlink-root-5954.test.ts:93"
+    ]
+  },
   "tools/lsp-diagnostics-unheld-import-4532.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/tools/lsp-diagnostics-unheld-import-4532.test.ts:55), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

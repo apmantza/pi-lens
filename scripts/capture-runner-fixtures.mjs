@@ -15,11 +15,15 @@
  * Usage:
  *   node scripts/capture-runner-fixtures.mjs [runnerId ...] [--bin-dir DIR]
  *   node scripts/capture-runner-fixtures.mjs --records-only [runnerId ...]
+ *   node scripts/capture-runner-fixtures.mjs --include-frozen [runnerId ...]
  *
  * Binaries are resolved as, in order: `<bin-dir>/<tool>[.exe|.bat]`, pi-lens's
  * own managed tool dirs, then bare `<tool>` on PATH. A tool that resolves
  * nowhere is REPORTED AND SKIPPED, never silently omitted: a capture run that
  * found no binaries must not look like a successful refresh.
+ *
+ * A manifest row with a `frozen` reason holds bytes from one specific tool
+ * version and is skipped (and reported) unless `--include-frozen` is given.
  *
  * `--records-only` is the retrofit for fixtures captured before #4473 and
  * #4522: it re-runs only the availability probe and the clean run against the
@@ -299,6 +303,8 @@ export const CAPTURES = [
 		// fixtures from the newer one.
 		runner: "fish-indent",
 		case: "syntax-stray-end-fish-3.3.1",
+		frozen:
+			"fish 3.3.1's `~`-prefixed header is the evidence; a newer fish would replace it with its own bytes (#4454)",
 		tool: "fish",
 		workspace: smoke("fish-syntax"),
 		file: "stray-end.fish",
@@ -592,27 +598,45 @@ export const CAPTURES = [
 	},
 ];
 
+/**
+ * The rows a run drives. A `frozen` row holds bytes from one specific tool
+ * version, so only `--include-frozen` re-captures it: a run on a newer tool
+ * would silently replace the evidence the row exists to keep (#5951). The
+ * nightly re-capture never passes the flag.
+ */
+export function selectCaptures(captures, only, includeFrozen) {
+	const named = only.length
+		? captures.filter((c) => only.includes(c.runner))
+		: captures;
+	return {
+		selected: named.filter((c) => includeFrozen || !c.frozen),
+		frozen: includeFrozen ? [] : named.filter((c) => c.frozen),
+	};
+}
+
 function main() {
 	const argv = process.argv.slice(2);
 	let binDir = null;
 	let recordsOnly = false;
+	let includeFrozen = false;
 	const only = [];
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--bin-dir") binDir = argv[++i];
 		else if (argv[i] === "--records-only") recordsOnly = true;
+		else if (argv[i] === "--include-frozen") includeFrozen = true;
 		else only.push(argv[i]);
 	}
 
-	const selected = only.length
-		? CAPTURES.filter((c) => only.includes(c.runner))
-		: CAPTURES;
+	const { selected, frozen } = selectCaptures(CAPTURES, only, includeFrozen);
 	if (selected.length === 0) {
 		console.error(`no capture matched: ${only.join(", ")}`);
 		process.exit(2);
 	}
 
 	let captured = 0;
-	const skipped = [];
+	const skipped = frozen.map(
+		(c) => `${c.runner}/${c.case ?? "real"}: frozen: ${c.frozen}`,
+	);
 	const scratch = [];
 	const tempWorkspace = (source, label) => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-capture-"));

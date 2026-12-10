@@ -341,7 +341,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`handleTurnEnd` sits beneath it.",
 		owner: "#2523 slice 2",
 	},
-	"clients/mcp/session.ts#runTurnEndNowImpl:e40e5ae4~fdec1c2f": {
+	"clients/mcp/session.ts#runTurnEndNowImpl:e40e5ae4~fa5d8081": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -787,7 +787,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#probePrettierInstall:d21c1bff~ff3e8c00": {
+	"clients/runtime-session.ts#probePrettierInstall:003d823f~c330dabd": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -1192,7 +1192,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, the stat walk's own budget). An admitted " +
+			"`captureGitDirtyPaths` 5s, `readGitHead` 3s alongside it, the stat walk's own budget). An admitted " +
 			"sibling worktree (#2050) takes the dirty set too (#5718), so a discard " +
 			"run in it has its evidence.",
 		owner: "#2050",
@@ -1212,7 +1212,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"still walks on every call.",
 		owner: "#2050",
 	},
-	"clients/runtime-tool-call.ts#captureOpaqueBaseline:98e63c47~d6d00a8b": {
+	"clients/runtime-tool-call.ts#captureOpaqueBaseline:6751de38~f07e0dd7": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1220,7 +1220,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, the stat walk's own budget).",
+			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
 	"clients/runtime-tool-call.ts#handleToolCall:a2e5cf7a~ab927364": {
@@ -1319,7 +1319,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"for tool_call, so this await has no number to be measured against. It is " +
 			"the pre-command opaque baseline: the command has not run yet, so the read " +
 			"cannot be taken later, and each leaf bounds itself (`isGitWorktree` 3s, " +
-			"`captureGitDirtyPaths` 5s, the stat walk's own budget).",
+			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
 	"clients/runtime-tool-call.ts#handleToolCallImpl:750505ab~c899dd87": {
@@ -1985,7 +1985,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"names it in the session_start list of unbounded awaits.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:09e7e2f1~960fbcc1": {
+	"mcp/server.ts#callTool:09e7e2f1~3e02ffec": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2063,7 +2063,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:8b574bae~7f0e398e": {
+	"mcp/server.ts#callTool:8b574bae~59871217": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2251,6 +2251,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
 	},
+	"mcp/server.ts#startIpcServer:5ab112f3~9d48088e": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"Server-start claim of the workspace socket (#5986): one dial of " +
+			"a path another server holds, once per process, before this " +
+			"server has a hook channel at all. No hook is waiting on it, and " +
+			"`probeIpcSocketListener` bounds it with its own 250 ms timer.",
+		owner: "#5986",
+	},
 	"mcp/server.ts#startIpcServer:69da6a7d~346d0967": {
 		family: "hook-await",
 		site: "turn_end",
@@ -2268,6 +2278,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"per inbound turn-end request. This is the MCP mirror of pi's " +
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
+	},
+	"mcp/server.ts#startIpcServer:b662ad9d~4bc328d1": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"Server-start claim of the workspace socket (#5995 F1): the first " +
+			"listen, inside the claim lock, once per process and before this " +
+			"server has a hook channel. A local bind settles on the next tick " +
+			"with `listening` or its error, and no hook is waiting on it.",
+		owner: "#5986",
 	},
 	"race:clients/dispatch/integration.ts#computeCascadeForFile:7c47013c~8d42d097":
 		{
@@ -2742,6 +2762,10 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// MCP `fresh` worker calls it, just before its own process.exit; no hook
 	// awaits it.
 	"clients/instance-registry.ts": 38,
+	// New (#5980): `runtime-session.ts` now imports the reader for its
+	// prettier-install probe. The two awaits are `readProjectJsonAsync`'s and
+	// `readJsonCacheAsync`'s file reads; the probe is their only hook-path caller.
+	"clients/json-cache-read.ts": 2,
 	"clients/language-profile.ts": 3,
 	// 1 → 2 (#1634): `projectScan` now awaits the cheap project scan it used
 	// to return unawaited, to pass its rows through the finding policy before
@@ -2816,7 +2840,18 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// (`AutomaticWorkspaceInit`) before returning. Same fsharp spawn path as
 	// the csharp-ls and native rows, which no hook awaits; hook-signal
 	// threading stays #2523 AC4.
-	"clients/lsp/server.ts": 143,
+	// #5937: 143 -> 148. `csharpSolutionRoot` awaits five local reads (the
+	// directory listing, the excluded-root check, the solution membership read
+	// and its file read, the `.git` probe) with no bound of their own: its one
+	// caller, `CSharpWorkspaceRoot`, awaits the whole climb under a single
+	// bounded() call and keeps the nearest `.csproj` root when it fires.
+	// #5978: 148 -> 152, four awaits on the Python root's walk: `NearestRoot`
+	// awaits `outranks` and `keepsOwnRoot` (the venv probe), `outranks` awaits
+	// the `pyproject.toml` check, and the check awaits the file read. None is
+	// bounded: the walk's own marker probes and file reads carry no bound either
+	// (only its directory-mtime reads run under `rootMtimeBound`), and no hook
+	// signal reaches the walk.
+	"clients/lsp/server.ts": 152,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,
 	// #4493: 10 -> 12, the `git rev-parse` in readGitHead and the `git diff`
@@ -2831,7 +2866,18 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// #5718 review r1: 15 -> 16. `seedGitHeadAt` awaits `readGitHead` (file
 	// reads, or one `git rev-parse` with its own 3s timeout) to record a sibling
 	// worktree's HEAD before tool_call releases the command.
-	"clients/opaque-mutation-scan.ts": 16,
+	// #5896 round 2: 16 -> 19. The clean/failed exclusion loop awaits
+	// `isChanged` per entry (a stat), the conflict-side verdict awaits one
+	// `Promise.all` over two new git reads, and each read is its own
+	// `safeSpawnAsync` with a 3s timeout (`git ls-files --stage` and
+	// `git hash-object`). Each is bounded one frame up: the whole recovery
+	// sits inside `primaryPhase`, awaited under `bounded()` with the
+	// tool_result_edit wall budget, so the spawn timeouts only tighten it.
+	// #5896: 19 -> 20, effect evidence joins HEAD and marker-path reads;
+	// the Git fallback and marker query each have a 3s spawn timeout.
+	// #5918 r5: 20 -> 25; marker reader moves into the pre/post shared seam,
+	// adding open/read/close and the joined per-marker reads (bounded bytes).
+	"clients/opaque-mutation-scan.ts": 25,
 	// #4476: new to the one-hop set. The out-of-band look: the root listing
 	// and the stat of each install stamp it holds, the declaration walk's
 	// directory reads and stats, the per-root chain, and the restart of a
@@ -3194,6 +3240,16 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"abandons auxiliary warmup without gating the edit hook) and defaulted to the " +
 			"ambient signal on the touchFile with-auxiliary path. LSP_SPAWN_BUDGET_MS wall-clock " +
 			"bound is live per server.",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:1969971c~fdacc8ec": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. One bound covers the whole solution climb (`csharpSolutionRoot`); a fired bound keeps the nearest `.csproj` root, so an unanswered probe never extends the root upward (#5937).",
+	},
+	"call:clients/lsp/server.ts#CSharpWorkspaceRoot:7c579b88~baf5023d": {
+		work: "pure-read",
+		signal:
+			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound returns `undefined` from the nearest-root lookup (#5937).",
 	},
 	"call:clients/lsp/server.ts#NearestRoot:1969971c~30941cd1": {
 		work: "pure-read",

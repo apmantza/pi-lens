@@ -327,7 +327,7 @@ describe("ReadGuard", () => {
 			}
 		});
 
-		it("keeps the stale block when no edit range is supplied", () => {
+		it("allows a complete real-line native re-read without an edit range", () => {
 			const env = setupTestEnvironment("read-guard-supersede-norange-");
 			try {
 				const filePath = path.join(env.tmpDir, "norange.ts");
@@ -338,8 +338,8 @@ describe("ReadGuard", () => {
 				recordNativeRead(guard, filePath, 1, 3);
 
 				const verdict = guard.checkEdit(filePath);
-				expect(verdict.action).toBe("block");
-				expect(verdict.reason).toContain("content no longer matches");
+				// #5925 F2: the EOF phantom is not an unread real line.
+				expect(verdict.action).toBe("allow");
 			} finally {
 				env.cleanup();
 			}

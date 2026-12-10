@@ -6,7 +6,6 @@
 
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { Type } from "../clients/deps/typebox.js";
 import { logLatency } from "../clients/latency-logger.js";
 import {
@@ -20,8 +19,11 @@ import {
 	type LspRequestTimeoutError,
 } from "../clients/lsp/request-timeout-error.js";
 import {
+	decodeFileUri,
+	pathToUri,
 	resolveHostToolPath,
 	toPosix,
+	uriKey,
 	uriToPath,
 } from "../clients/path-utils.js";
 import { escapeRegExp } from "../clients/string-utils.js";
@@ -525,7 +527,7 @@ function pickLocalSymbolLocation(
 		(symbol) => symbol.name === token,
 	);
 	if (flat.length === 0) return [];
-	const uri = pathToFileURL(filePath).href;
+	const uri = pathToUri(filePath);
 	return flat
 		.map((symbol) => {
 			if (symbol.location?.uri && symbol.location.range) {
@@ -550,7 +552,9 @@ function workspaceSymbolDedupeKey(symbol: SymbolNode): string {
 		symbol.name ?? "",
 		symbol.detail ?? "",
 		symbol.kind ?? "",
-		location?.uri ?? "",
+		// #5970: two servers spell one file differently (`c%3A` against `C:`),
+		// so the key holds the file's identity, not the URI text.
+		location?.uri ? uriKey(location.uri) : "",
 		start.line ?? "",
 		start.character ?? "",
 	].join(":");
@@ -583,25 +587,23 @@ function searchReadFromUriRange(
 	uri: unknown,
 	range: unknown,
 ): SearchReadLocation | undefined {
-	if (typeof uri !== "string" || !uri.startsWith("file:")) return undefined;
+	if (typeof uri !== "string") return undefined;
+	const file = decodeFileUri(uri);
+	if (file === undefined) return undefined;
 	const rangeLike = asRecord(range) as RangeLike | undefined;
 	const startLine = rangeLike?.start?.line;
 	if (typeof startLine !== "number" || !Number.isFinite(startLine)) {
 		return undefined;
 	}
 	const endLine = rangeLike?.end?.line;
-	try {
-		return {
-			file: fileURLToPath(uri),
-			startLine: Math.max(1, Math.floor(startLine) + 1),
-			endLine:
-				typeof endLine === "number" && Number.isFinite(endLine)
-					? Math.max(1, Math.floor(endLine) + 1)
-					: undefined,
-		};
-	} catch {
-		return undefined;
-	}
+	return {
+		file,
+		startLine: Math.max(1, Math.floor(startLine) + 1),
+		endLine:
+			typeof endLine === "number" && Number.isFinite(endLine)
+				? Math.max(1, Math.floor(endLine) + 1)
+				: undefined,
+	};
 }
 
 function pushSearchRead(

@@ -39,7 +39,7 @@ import {
 	isGitCommitOrPushAttempt,
 	collectGitInvocations,
 } from "../../clients/git-guard.js";
-import { isFailedGitIntegrationCommand } from "../../clients/runtime-tool-result.js";
+import { isGitIntegrationCommand } from "../../clients/runtime-tool-result.js";
 import { isWorktreeMutatingGitAttempt } from "../../clients/shared-checkout-guard.js";
 import { COMMAND_WRAPPERS, spellings } from "../support/shell-spellings.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
@@ -1838,7 +1838,7 @@ describe("what else reads the decoded word (#4739)", () => {
 		).toEqual([["git", "-C", "sub", "checkout", "."]]);
 		// The other reader of the public token stream sees `(` and `git` apart
 		// now and still names no git integration command: no gain, no loss.
-		expect(isFailedGitIntegrationCommand("(git merge x)", true)).toBe(false);
+		expect(isGitIntegrationCommand("(git merge x)")).toBe(false);
 	});
 
 	it("the write scan reads a redirect inside a subshell (r2 side effect)", () => {

@@ -46,8 +46,8 @@ import {
 	extractReadPathsFromCommand,
 	extractDeletedPathsFromCommand,
 	extractGrepSearchReadsFromOutput,
-	extractWrittenPathsFromCommand,
-	tokenizeShellCommand,
+	scanShellWriteScopes,
+	decodeShellCommand,
 } from "./bash-file-access.js";
 import type { BiomeClient } from "./biome-client.js";
 import {
@@ -210,7 +210,49 @@ const AUTHORITATIVE_CONTENT_MAX_BYTES = RUNTIME_CONFIG.pipeline.lspMaxFileBytes;
 
 // Keep same-turn analysis below the observed-directory capture bound so one
 // opaque codemod cannot monopolize the hook or analyzer fleet.
-const OBSERVED_DISPATCH_MAX_PATHS = 32;
+const DISPATCH_MAX_PATHS = 32;
+
+/**
+ * #6009: the one bound on how many paths a single `tool_result` dispatches.
+ * Both routes that fan a changed population out to one pipeline run per path
+ * take their dispatch set from it: the observed-mutation branch (its
+ * `observedChangedPaths`) and the bash / opaque-recovery loop (its `written`).
+ * The bash route had no bound of its own, so a command that wrote thousands of
+ * untracked files returned thousands of `unconfirmed` blocks (24,713 in the
+ * session behind the issue).
+ *
+ * A path past the bound is not dropped: the caller still records it (change
+ * log, receipt, cascade write) and only skips its analysis, so it stays
+ * unconfirmed rather than clean. The drop is ONE counted record per call,
+ * never one per path, and `notice` is the one line the caller appends to the
+ * result so the agent reads the bound (defect shape 10: a count in the latency
+ * log alone is not disclosure).
+ */
+function capDispatchPaths<T>(
+	paths: readonly T[],
+	toolName: string,
+): {
+	dispatch: readonly T[];
+	capped: readonly T[];
+	notice: { type: string; text: string } | undefined;
+} {
+	if (paths.length <= DISPATCH_MAX_PATHS)
+		return { dispatch: paths, capped: [], notice: undefined };
+	const capped = paths.slice(DISPATCH_MAX_PATHS);
+	incrementDegradationCount({
+		kind: "observed-mutation-dispatch-cap",
+		subject: toolName,
+		reason: `tool_result dispatch capped at ${DISPATCH_MAX_PATHS}; ${capped.length} path(s) not dispatched`,
+	});
+	return {
+		dispatch: paths.slice(0, DISPATCH_MAX_PATHS),
+		capped,
+		notice: {
+			type: "text",
+			text: `⚠ pi-lens analysed ${DISPATCH_MAX_PATHS} of ${paths.length} changed paths (cap ${DISPATCH_MAX_PATHS}); ${capped.length} not analysed: recorded as changed, unconfirmed, not clean`,
+		},
+	};
+}
 
 /**
  * Git subcommands that import ANOTHER commit's content into the index. The
@@ -226,8 +268,8 @@ const OBSERVED_DISPATCH_MAX_PATHS = 32;
  * - apply -3 / --3way: OUT. The patch is normally one the agent wrote, and
  *   `apply` is far more often used without conflicts, so the narrower default
  *   is to keep capturing.
- * Membership only ARMS the filter; it still needs a real unmerged entry to do
- * anything, so a non-integration use of a listed subcommand is inert.
+ * Membership only arms the filter; checkout evidence decides whether it
+ * excludes staged content.
  */
 const GIT_INTEGRATION_SUBCOMMANDS = new Set([
 	"merge",
@@ -247,18 +289,16 @@ const GIT_GLOBAL_OPTIONS_WITH_VALUE = new Set([
 ]);
 
 /**
- * Failed integration commands are the one opaque-recovery case where Git's
- * index contains changes made by the other branch rather than the agent.
- * Keep this narrow: ordinary scripts and successful Git operations retain the
- * normal recovery contract.
+ * Git integration commands are the one opaque-recovery family where Git's
+ * index can contain changes made by the other branch rather than the agent.
+ * Membership only ARMS the recovery policy that asks for it; it never filters
+ * on its own.
  */
-export function isFailedGitIntegrationCommand(
-	command: string,
-	isError: boolean | undefined,
-): boolean {
-	if (isError !== true) return false;
-	return tokenizeShellCommand(command).some(({ tokens, unsupported }) => {
-		if (unsupported) return false;
+export function isGitIntegrationCommand(command: string): boolean {
+	return decodeShellCommand(command).some(({ words, grouping }) => {
+		if (grouping || words.some((word) => word.hidden !== undefined))
+			return false;
+		const tokens = words.map((word) => word.text);
 		const executable = path.win32
 			.basename(tokens[0] ?? "")
 			.toLowerCase()
@@ -853,10 +893,18 @@ interface ToolResultDeps {
 	 * nothing about the nested tree's files. Absent means the session root.
 	 */
 	_ownerRoot?: string;
+	/**
+	 * Internal (#6009): this synthetic write is past the call's dispatch cap
+	 * (`capDispatchPaths`). It is recorded in full (read guard, receipt, exports,
+	 * turn-state range, change-log row, cascade write) and dispatched not at
+	 * all, the same split the observed branch makes for its own capped paths.
+	 */
+	_dispatchCapped?: boolean;
 }
 
 /** How the agent's own write/edit moves the read guard (#3524, #3525). */
 type OwnWriteStamp = {
+	preWriteBinding?: import("./read-guard.js").ReadContentBinding | undefined;
 	stampFileTime: boolean;
 	writtenContent?: string;
 	authoredRanges?: Array<[number, number]>;
@@ -1605,7 +1653,9 @@ function publishInlineVerdict(args: {
 							{
 								authored,
 								sha256: result.inlineBlockerFileContent?.sha256,
+								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
+								readAtMs: result.analysisReadAtMs,
 							},
 						),
 					) ?? false,
@@ -2852,14 +2902,18 @@ export async function handleToolResult(
 		const command = bashCommand ?? "";
 		/** What the rows below name the call by: its command, or its tool. */
 		const opaqueLabel = bashCommand ?? event.toolName;
-		const recognized = extractWrittenPathsFromCommand(command, workspaceRoot);
+		// The one walk of the command: its recognized writes, plus the paths it
+		// restored from another ref (`git checkout <ref> -- <files>`), which the
+		// authorship decision below withholds (#5896).
+		const scanRoot = opaquePrescanRoot(deps.cwd, workspaceRoot);
+		const writeScan = scanShellWriteScopes(command, scanRoot);
+		const recognized = writeScan.written;
 		// #2050: the trees this command's writes are recovered from. The session
 		// root is where the host ran it; every further root is a checkout the
 		// command ITSELF named and that is a linked worktree of this repository,
 		// so its writes are recovered from that root's own `git status`.
 		// #4504: one derivation from the command text and the session root, which
 		// is the same input the `tool_call` side took its baselines from.
-		const scanRoot = opaquePrescanRoot(deps.cwd, workspaceRoot);
 		const recoveryScopes = resolveOpaqueRecoveryRoots(command, scanRoot);
 		/**
 		 * The most specific recovery root holding `file`, so two roots that
@@ -2915,6 +2969,12 @@ export async function handleToolResult(
 		// #4737 r3: the recovered paths the observation answers for: sent with
 		// the call's population, never recorded or dispatched by this half.
 		let observedOpaquePaths: string[] = [];
+		// #5896 round 2: the restore-credit verdicts and the excluded incoming
+		// paths the recovery judged, collected across roots. Declared beside
+		// the populations they feed: the authorship subtraction and the
+		// awaited primary send.
+		const vcsRestoredWithheldKeys = new Set<string>();
+		const excludedResyncKeys: string[] = [];
 		let hadOpaqueRecovery = false;
 		/** Each root's own surviving recovery: what git reported AND we claim. */
 		const recoveredByRoot = new Map<string, Set<string>>();
@@ -2979,6 +3039,11 @@ export async function handleToolResult(
 			// a failed command's stay uncredited.
 			const scriptCreditable =
 				bashCommand !== undefined && event.isError !== true;
+			// Identify the integration family only. Recovery validates its effect
+			// in each checkout; the shell call's exit status cannot prove it.
+			const integrationOutcome = isGitIntegrationCommand(command)
+				? ("clean" as const)
+				: undefined;
 			// #5552: a scope the scan could not read (`"$D"`) is the working
 			// directory, and what it credits rests on that guess. A failed command
 			// credits no scope, so it has nothing to say.
@@ -3015,10 +3080,22 @@ export async function handleToolResult(
 									...(event.isError !== true ? recoveryScopes.writtenDirs : []),
 								],
 								dirtyBefore: pending.dirtyPaths,
-								excludeIndexOnlyWhenUnmerged: isFailedGitIntegrationCommand(
-									command,
-									event.isError,
-								),
+								integrationMarkersBefore: pending.integrationMarkersBefore,
+								...(integrationOutcome !== undefined && {
+									integration: integrationOutcome,
+								}),
+								...(writeScan.vcsRestored.length > 0 && {
+									vcsRestoredScopes: writeScan.vcsRestored,
+								}),
+								...(writeScan.vcsRestoredRewritten.length > 0 && {
+									vcsRestoredRewritten: writeScan.vcsRestoredRewritten,
+								}),
+								...(Object.keys(writeScan.conflictSides).length > 0 && {
+									vcsConflictSides: writeScan.conflictSides,
+								}),
+								...(writeScan.commandStaged.length > 0 && {
+									commandStaged: writeScan.commandStaged,
+								}),
 								// #5616: a successful bash call may be credited with what it
 								// changed without naming it; a write pi-lens recorded since the
 								// call's baseline is another observed writer's. Read after the
@@ -3031,6 +3108,13 @@ export async function handleToolResult(
 								}),
 							},
 						);
+						if (recovery.verdict === "recovered") {
+							for (const key of recovery.vcsRestoredWithheld ?? [])
+								vcsRestoredWithheldKeys.add(key);
+							excludedResyncKeys.push(
+								...(recovery.excludedIncomingPaths ?? []),
+							);
+						}
 						if (recovery.verdict === "unknown")
 							return {
 								root,
@@ -3367,6 +3451,15 @@ export async function handleToolResult(
 		// set must hold those exact strings - no re-resolution.
 		const opaqueSet = new Set(opaquePaths);
 		const written = [...recognizedWritten, ...opaquePaths];
+		// #6009: the same bound the observed branch has. The paths the command
+		// NAMED come first in `written`, so a cap never drops them for a
+		// recovered neighbour. A capped path is still re-entered below, to be
+		// recorded; only its analysis is skipped.
+		const { capped: cappedWrites, notice: cappedNotice } = capDispatchPaths(
+			written,
+			event.toolName,
+		);
+		const cappedWriteSet = new Set(cappedWrites);
 		// #2050: one bounded record when a single command's written population
 		// spans more than one checkout. Without it the recovered/primary rows read
 		// like any other multi-file write and nothing says the session reached
@@ -3395,7 +3488,13 @@ export async function handleToolResult(
 		// checked while z.ts was still unsent, and the phantom STOP came back.
 		// A live primary takes the capped sends far inside the budget; one that
 		// does not answers the dispatches after it no better (no verdict).
-		const sentPopulation = [...written, ...observedOpaquePaths];
+		// #5896 round 2 (CR3): an excluded integration path never dispatches,
+		// but a dependent dispatched in this awaited phase must still be checked
+		// against its new bytes, so it joins the send while staying out of the
+		// blocker channel (no authorship, no drift pass of its own).
+		const sentPopulation = [
+			...new Set([...written, ...observedOpaquePaths, ...excludedResyncKeys]),
+		];
 		if (workspaceRoot && sentPopulation.length > 0) {
 			const primaryStarted = Date.now();
 			// The servers must also have READ the sends before a dispatch reads a
@@ -3523,6 +3622,24 @@ export async function handleToolResult(
 					},
 				});
 		}
+		// #5896: content `git checkout <ref> -- <files>` (or `--ours/--theirs`)
+		// restored is VCS-introduced, not the agent's edit. It still dispatches
+		// (the #1668 freshness rule) but takes an uncredited write's verdict:
+		// blockers withheld, no read-guard authorship, no format/autofix.
+		// Round 2: the verdict is the recovery's — it read the status the
+		// verdict needs (Y blank, or the conflict side's blob) and every path a
+		// later segment of the command re-wrote keeps its credit. With no
+		// observed evidence the named write keeps its credit: in-doubt fails
+		// toward the agent, never toward silently skipping its edit.
+		if (recognizedAuthored.length > 0 && vcsRestoredWithheldKeys.size > 0) {
+			const stillAuthored: string[] = [];
+			for (const file of recognizedAuthored)
+				if (
+					!vcsRestoredWithheldKeys.has(normalizeMapKey(realpathOrResolve(file)))
+				)
+					stillAuthored.push(file);
+			recognizedAuthored = stillAuthored;
+		}
 		const recognizedAuthoredSet = new Set(recognizedAuthored);
 		bashAuthorshipConfirmed = recognizedAuthored.length > 0;
 		// #5616 review F1: a credited script write is judged against what its
@@ -3636,6 +3753,8 @@ export async function handleToolResult(
 				// path changed in this call's window; any other was named by it.
 				_withheldEvidence: isOpaque ? "changed" : "named",
 				_sessionGeneration: writeSession,
+				// #6009: past the cap the path is recorded and not analysed.
+				_dispatchCapped: cappedWriteSet.has(wp),
 			});
 			if (syntheticResult) {
 				// #1590: forward verbatim. The synthetic call already charged the
@@ -3647,6 +3766,10 @@ export async function handleToolResult(
 				);
 			}
 		}
+		// #6009: one line for the whole call, never one per capped path. The
+		// count is the paths left unconfirmed: recorded as changed, so the
+		// commit gate sees the write, but no analyzer read them.
+		if (cappedNotice) syntheticWriteContent.push(cappedNotice);
 		if (event.isError !== true && !getFlag("no-read-guard")) {
 			const truncation = (
 				event.details as {
@@ -4197,24 +4320,19 @@ export async function handleToolResult(
 			}
 			// Analyse the files the observation actually RECORDED, not merely the
 			// path the tool named. A directory is never a pipeline target.
-			const observedDispatchPaths = observedChangedPaths
-				.filter((candidate) => {
-					try {
-						return !nodeFs.statSync(candidate).isDirectory();
-					} catch {
-						return false;
-					}
-				})
-				.slice(0, OBSERVED_DISPATCH_MAX_PATHS);
-			const observedDispatchDropped =
-				observedChangedPaths.length - observedDispatchPaths.length;
-			if (observedDispatchDropped > 0) {
-				incrementDegradationCount({
-					kind: "observed-mutation-dispatch-cap",
-					subject: event.toolName,
-					reason: `observed mutation dispatch capped at ${OBSERVED_DISPATCH_MAX_PATHS}; ${observedDispatchDropped} path(s) not dispatched`,
-				});
-			}
+			const { dispatch: observedDispatchPaths, notice: observedCapNotice } =
+				capDispatchPaths(
+					observedChangedPaths.filter((candidate) => {
+						try {
+							return !nodeFs.statSync(candidate).isDirectory();
+						} catch {
+							return false;
+						}
+					}),
+					event.toolName,
+				);
+			// #6009: the agent reads the bound, as on the bash route.
+			if (observedCapNotice) syntheticWriteContent.push(observedCapNotice);
 			// #4737 r3 F1, r4: each recorded file's own receipt and exports, before
 			// the client wait below can return. The receipt is the write->edit
 			// turn transition (it releases a file an earlier write's autofix
@@ -4584,6 +4702,14 @@ export async function handleToolResult(
 	// `content` is ever read.
 	const executedContent = (event.input as { content?: unknown }).content;
 	const ownWriteStamp: OwnWriteStamp = deps._ownWriteStamp ?? {
+		// #5925 r6: the pre-image vouches for the file the tool_call captured it
+		// for. A retargeted result (path_attribution_refused only logs) must not
+		// refresh the executed file's binding from another file's pre-image.
+		preWriteBinding:
+			attribution?.resolvedPath !== undefined &&
+			pathsEqual(filePath, attribution.resolvedPath)
+				? attribution.preWriteBinding
+				: undefined,
 		stampFileTime: attribution?.fileTimeStale !== true,
 		...(typeof executedContent === "string" && {
 			writtenContent: executedContent,
@@ -4621,7 +4747,7 @@ export async function handleToolResult(
 				// #3596 G: the re-entry keeps the session this handler entered in.
 				_sessionGeneration: writeSession,
 				_autofixMode: autofixMode,
-				_ownWriteStamp: ownWriteStamp,
+				_ownWriteStamp: { ...ownWriteStamp, preWriteBinding: undefined },
 				_telemetryParticipantIds: [readGuardCorrelationId],
 				_telemetryParticipantTotal: 1,
 			});
@@ -4714,6 +4840,8 @@ export async function handleToolResult(
 					authoredRanges: nativeAuthoredRanges,
 				}),
 				...ownWriteStamp,
+				// No second write occurred during bootstrap; its pre-image is spent.
+				preWriteBinding: undefined,
 				contentHash: postWriteStateHash,
 			});
 		else
@@ -4879,7 +5007,9 @@ export async function handleToolResult(
 	// (defined above `handleToolResult`), shared with the observed-mutation
 	// early return. This call site is otherwise unchanged — same arguments, same
 	// crash-then-return / success-then-continue shape as before the split.
-	if (!classifiedClientsReady || !entryLive) return;
+	// #6009: a path past the dispatch cap has been recorded above; analysing it
+	// is what the cap bounds.
+	if (!classifiedClientsReady || !entryLive || deps._dispatchCapped) return;
 	const delivery = { abandoned: false };
 	const dispatching = dispatchPipelineAnalysis({
 		delivery,

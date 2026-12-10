@@ -1,7 +1,7 @@
 /**
  * Retained context injections (#4743, `--lens-retain-injections`; on by
- * default for the `anthropic-messages` API (#5770) and for a locally served
- * model (#5852), off for every other request).
+ * default for the `anthropic-messages` API (#5770), the `claude-bridge` API
+ * (#5931), and a locally served model (#5852), off for every other request).
  *
  * pi rebuilds every provider request from its own transcript, and pi-lens's
  * findings ride ONE request: `context_with_system` returns an amended copy and
@@ -30,7 +30,8 @@
  *   NEW injection is delivered once, as without the flag, and not retained: the
  *   prefix then breaks at the newest point, the cheapest one.
  * - Each decline records one `context-injection-retain-declined` degradation
- *   per session and reason.
+ *   per session and reason, and emits one operator warning per session through
+ *   {@link notifyUserDegradation}.
  */
 import { BoundedLruCache } from "./bounded-cache.js";
 import {
@@ -42,14 +43,22 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
 import type { ResolvedPiLensFlag } from "./lens-config.js";
 import { resolveLensToolName } from "./tool-config.js";
+import { notifyUserDegradation, type UserNotifier } from "./user-notify.js";
 
 /**
- * The APIs whose requests retain by default (#5770). Any other API keeps the
- * flag's own default, off, unless the model is served locally (#5852). Exact strings: a label that merely resembles one of
- * these (`anthropic-messages-v2`) is not the API.
+ * The APIs whose requests retain by default (#5770, #5931). Any other API
+ * keeps the flag's own default, off, unless the model is served locally
+ * (#5852). Exact strings: a label that merely resembles one of these
+ * (`anthropic-messages-v2`) is not the API.
+ *
+ * `claude-bridge` re-imports the session when an injected message vanishes
+ * from pi's history (#5931): it discards the parked query and re-writes the
+ * whole prompt cache, so retention defaults on for it as for the API whose
+ * engine caches the prefix by default (#5770).
  */
 const RETAIN_DEFAULT_APIS: ReadonlySet<string> = new Set([
 	"anthropic-messages",
+	"claude-bridge",
 ]);
 
 /**
@@ -136,9 +145,10 @@ function retainDefaultRule(
  * An explicit setting (the flag, or `contextInjection.retain` in either
  * direction) decides alone: only a setting that resolved to the registry
  * default, which nobody chose, falls back to the model. The default is on for
- * an `anthropic-messages` API, for pi's own llama.cpp provider, and for a base
- * URL on this machine or its own network ({@link isLocalEndpoint}); a model
- * with none of those, or no facts at all, keeps today's default, off. When a
+ * an `anthropic-messages` or `claude-bridge` API, for pi's own llama.cpp
+ * provider, and for a base URL on this machine or its own network
+ * ({@link isLocalEndpoint}); the API rule answers first. A model with none
+ * of those, or no facts at all, keeps today's default, off. When a
  * rule turned retention on, the session's first request it decided writes one
  * `context_injection_retain_default` latency row naming the rule, so a reader
  * can tell a default from a choice and which default.
@@ -280,6 +290,7 @@ export interface InjectionLedger {
 		sessionId: string | undefined,
 		raw: ReadonlyArray<LedgerMessage>,
 		appendToUserContent: AppendToUserContent,
+		notify?: UserNotifier,
 	): LedgerRebuild;
 	/** Forget a session's entries (context injection switched off). */
 	clearSession(sessionId: string | undefined): void;
@@ -311,7 +322,22 @@ function messagesBytes(messages: ReadonlyArray<LedgerMessage>): number {
 	return bytes;
 }
 
-function recordDecline(sessionId: string, reason: DeclineReason): void {
+function formatRetainDeclineWarning(reason: DeclineReason): string {
+	const settingHint =
+		reason === "entry-cap"
+			? " Raise or disable the cap with contextInjection.retainMaxEntries."
+			: reason === "byte-cap"
+				? " Raise or disable the cap with contextInjection.retainMaxBytes."
+				: "";
+	return `pi-lens: context-injection retention declined (${reason}); later requests in this session lose the cached prefix past this point.${settingHint}`;
+}
+
+function recordDecline(
+	sessionId: string,
+	reason: DeclineReason,
+	warnedSessions: BoundedLruCache<string, true>,
+	notify?: UserNotifier,
+): void {
 	// One row per session and reason: the ledger's once-keys reset at the
 	// primary session boundary, and the subject carries the session id.
 	recordDegradationOnce({
@@ -320,6 +346,17 @@ function recordDecline(sessionId: string, reason: DeclineReason): void {
 		reason: `retained context injection declined (${reason}); the injection reached one request only`,
 		metadata: { reason, sessionId },
 	});
+	// #5935: one operator warning per session at the first decline, through
+	// the existing user-notify channel (bound to the declining request's own
+	// ctx when provided).
+	if (!warnedSessions.has(sessionId)) {
+		warnedSessions.set(sessionId, true);
+		notifyUserDegradation(
+			formatRetainDeclineWarning(reason),
+			"warning",
+			notify ? { notifier: notify } : undefined,
+		);
+	}
 }
 
 export function createInjectionLedger(
@@ -328,8 +365,12 @@ export function createInjectionLedger(
 	const sessions = new BoundedLruCache<string, RetainedEntry[]>(
 		limits.maxSessions,
 	);
+	const warnedSessions = new BoundedLruCache<string, true>(limits.maxSessions);
 
-	const noSession = (raw: ReadonlyArray<LedgerMessage>): LedgerRebuild => ({
+	const noSession = (
+		raw: ReadonlyArray<LedgerMessage>,
+		notify?: UserNotifier,
+	): LedgerRebuild => ({
 		messages: raw as LedgerMessage[],
 		retainedPositions: [],
 		reemitted: 0,
@@ -337,7 +378,7 @@ export function createInjectionLedger(
 		pruned: 0,
 		holds: () => false,
 		retain: () => {
-			recordDecline("<no-session>", "no-session-id");
+			recordDecline("<no-session>", "no-session-id", warnedSessions, notify);
 			return "no-session-id";
 		},
 	});
@@ -346,8 +387,9 @@ export function createInjectionLedger(
 		sessionId: string | undefined,
 		raw: ReadonlyArray<LedgerMessage>,
 		appendToUserContent: AppendToUserContent,
+		notify?: UserNotifier,
 	): LedgerRebuild => {
-		if (!sessionId) return noSession(raw);
+		if (!sessionId) return noSession(raw, notify);
 		const held = sessions.get(sessionId) ?? [];
 		let digests: RollingDigests | undefined;
 		const rawDigests = (): RollingDigests => {
@@ -367,7 +409,7 @@ export function createInjectionLedger(
 				// Nothing can be verified, so nothing is re-sent, and entries that
 				// cannot be re-sent here can never line up again.
 				declined = "transcript-not-hashable";
-				recordDecline(sessionId, declined);
+				recordDecline(sessionId, declined, warnedSessions, notify);
 			}
 		}
 		const pruned = held.length - valid.length;
@@ -422,7 +464,7 @@ export function createInjectionLedger(
 			const prefixDigest = rollingDigestAt(rawDigests(), anchor);
 			if (prefixDigest === undefined) {
 				const reason = "transcript-not-hashable";
-				recordDecline(sessionId, reason);
+				recordDecline(sessionId, reason, warnedSessions, notify);
 				return reason;
 			}
 			const current = sessions.get(sessionId) ?? [];
@@ -438,7 +480,7 @@ export function createInjectionLedger(
 						? "byte-cap"
 						: undefined;
 			if (reason) {
-				recordDecline(sessionId, reason);
+				recordDecline(sessionId, reason, warnedSessions, notify);
 				return reason;
 			}
 			const entry: RetainedEntry =
@@ -487,7 +529,10 @@ export function createInjectionLedger(
 	return {
 		rebuild,
 		clearSession: (sessionId) => {
-			if (sessionId) sessions.delete(sessionId);
+			if (sessionId) {
+				sessions.delete(sessionId);
+				warnedSessions.delete(sessionId);
+			}
 		},
 		size: (sessionId) => sessions.get(sessionId)?.length ?? 0,
 	};

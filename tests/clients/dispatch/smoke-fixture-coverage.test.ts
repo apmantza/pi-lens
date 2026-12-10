@@ -57,6 +57,7 @@ import {
 // Typed via scripts/capture-runner-output.d.mts: the capture gate and this
 // census share one rule for what makes a record evidence.
 import { recordProblems } from "../../../scripts/capture-runner-output.mjs";
+import { EXEMPT } from "../../helpers/smoke-fixture-exemptions.js";
 import {
 	availabilityProblems,
 	CAPTURED_OUTPUT_DIR,
@@ -133,49 +134,6 @@ const PINNED_FACT_EXEMPTIONS: Readonly<Record<string, readonly string[]>> = {
 	toolchain: [],
 	platform: [],
 };
-
-/**
- * Runners with neither a live tool-smoke fixture nor captured real bytes.
- * Format: `"<category>: <detail>"`.
- */
-const EXEMPT = new Map<string, string>([
-	[
-		"tree-sitter",
-		"structural: in-process grammar queries on every dispatch; no external process emits output to parse",
-	],
-	[
-		"fact-rules",
-		"structural: in-process fact evaluation on every dispatch; no external process emits output to parse",
-	],
-	[
-		"ast-grep-napi",
-		"structural: in-process napi engine; real-engine coverage via ast-grep-rule-tests plus the sonar and utils-block suites",
-	],
-	[
-		"credo",
-		"alternate: elixir-check is the Elixir primary; credo is the config-gated alternate",
-	],
-	[
-		"prisma-validate",
-		"lsp: exercised through the --lsp prisma smoke lane; the runner shells out to the same @prisma/language-server package",
-	],
-	[
-		"spotbugs",
-		"pending: #1937 analyses a compiled .class tree and is flag-gated behind withSpotbugsGroup; ubuntu-latest ships a JDK, so a CI job that builds the smoke java project can capture it",
-	],
-	[
-		"lsp",
-		"lsp: the dispatch lsp runner relays language-server diagnostics rather than parsing a CLI; its evidence is the --lsp tool-smoke lane and the clients/lsp suites",
-	],
-	[
-		"psscriptanalyzer",
-		"pending: #1937 ubuntu-latest ships PowerShell 7 and the module installs from the PowerShell Gallery; the runner writes a per-pid temp script into its argv, which the replay argv tie does not model",
-	],
-	[
-		"helm-render",
-		"opt-in: helm.renderValidation.enabled is off by default because rendering executes chart templates",
-	],
-]);
 
 function liveFixtureRunnerIds(): Set<string> {
 	const ids = new Set<string>();

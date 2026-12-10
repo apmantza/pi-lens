@@ -1,3 +1,4 @@
+import { captureReadContentBinding } from "../../clients/read-guard.js";
 // lane: windows-vitest — #3294's case-spelling cell asserts the host
 // filesystem's own answer; no external toolchain is required because the
 // production handleToolResult path and pipeline boundary are in-process.
@@ -3368,6 +3369,293 @@ describe("monorepo turn-state cwd alignment", () => {
 // (#3528's stale-allow shape), its ranges into session 2's turn-state
 // worklist (#2504's shape), deferrals the drain then credits, the turn
 // summary, and the git-guard cache.
+it("keeps an external change during native analysis bootstrap outside the binding", async () => {
+	// #5925 review: the second native record follows an await, not a second write.
+	const env = setupTestEnvironment("pi-lens-native-binding-bootstrap-");
+	try {
+		const content = "export const x = 1;\n";
+		const filePath = createTempFile(env.tmpDir, "binding.ts", content);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		runtime.recordToolCallAttribution("binding-bootstrap", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding: runtime.readGuard.captureWriteBinding(filePath),
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => {
+			fs.writeFileSync(filePath, "export const x = 9;\n");
+			return { biomeClient: {}, ruffClient: {} };
+		});
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "binding-bootstrap",
+				input: { path: filePath, content },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		expect(requestBootstrapClients).toHaveBeenCalled();
+		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
+	} finally {
+		env.cleanup();
+	}
+});
+
+it("keeps bootstrap-external bytes out of a binding the write already replaced", async () => {
+	// #5925 review: an external writer during the bootstrap await must not be
+	// captured by the second record either, when the write replaced the bytes
+	// the binding vouched for. The pre-image comparison keeps it stale.
+	const env = setupTestEnvironment(
+		"pi-lens-native-binding-bootstrap-replaced-",
+	);
+	try {
+		const readContent = "export const x = 1;\n";
+		const writeContent = "export const x = 2;\n";
+		const filePath = createTempFile(
+			env.tmpDir,
+			"binding-replaced.ts",
+			readContent,
+		);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		// The tool_call captured the bytes before the write replaced them.
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+		fs.writeFileSync(filePath, writeContent);
+		runtime.recordToolCallAttribution("binding-bootstrap-replaced", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => {
+			fs.writeFileSync(filePath, "export const x = 9;\n");
+			return { biomeClient: {}, ruffClient: {} };
+		});
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "binding-bootstrap-replaced",
+				input: { path: filePath, content: writeContent },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		expect(requestBootstrapClients).toHaveBeenCalled();
+		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
+	} finally {
+		env.cleanup();
+	}
+});
+
+// #5925 r6 (state-table P1): a pre-image vouches for the file the tool_call
+// captured it for. A retargeted result (`path_attribution_refused` logs, but
+// gates nothing) must not refresh the executed file's binding from another
+// file's pre-image: the refreshed binding matches the post-write disk, so a
+// range-free edit sails past the content gate.
+it("keeps a retargeted write's pre-image out of the executed file's binding", async () => {
+	const env = setupTestEnvironment("pi-lens-5925-retarget-");
+	try {
+		const sameBytes = "export const x = 1;\n";
+		const callTarget = createTempFile(env.tmpDir, "call-target.ts", sameBytes);
+		const filePath = createTempFile(env.tmpDir, "executed.ts", sameBytes);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		const readArgs = {
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+		} as const;
+		runtime.readGuard.recordRead({
+			filePath: callTarget,
+			...readArgs,
+			contentBinding: captureReadContentBinding(callTarget, 1, 2),
+		});
+		runtime.readGuard.recordRead({
+			filePath,
+			...readArgs,
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		// Identical bytes arm the real laundering window: the other file's
+		// pre-image hash equals this file's binding hash.
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(callTarget);
+		expect(preWriteBinding?.hash).toBe(
+			captureReadContentBinding(filePath, 1, 2)?.hash,
+		);
+		const written = "export const x = 2;\n";
+		fs.writeFileSync(filePath, written);
+		runtime.recordToolCallAttribution("retargeted-write", {
+			resolvedPath: callTarget,
+			skipped: true,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => ({
+			biomeClient: {},
+			ruffClient: {},
+		}));
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "retargeted-write",
+				input: { path: filePath, content: written },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		// P1's named record: the retarget is legible, never silent.
+		expect(logLatency).toHaveBeenCalledWith(
+			expect.objectContaining({ phase: "path_attribution_refused" }),
+		);
+		// The stale binding must block the next range-free edit.
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
+	} finally {
+		env.cleanup();
+	}
+});
+
+// #5925 r6 (state-table P2): when the tool_result executes on the path the
+// tool_call attributed, the native write still refreshes the binding, so a
+// range-free edit on the written bytes is allowed.
+it("still refreshes a binding whose native write executed on the attributed path", async () => {
+	const env = setupTestEnvironment("pi-lens-5925-own-path-");
+	try {
+		const content = "export const x = 1;\n";
+		const filePath = createTempFile(env.tmpDir, "own-path.ts", content);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+		const written = "export const x = 2;\n";
+		fs.writeFileSync(filePath, written);
+		runtime.recordToolCallAttribution("own-path-write", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => ({
+			biomeClient: {},
+			ruffClient: {},
+		}));
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "own-path-write",
+				input: { path: filePath, content: written },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		// The own pre-image matched, so the binding refreshed to the written
+		// bytes and the next range-free edit is allowed.
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
+	} finally {
+		env.cleanup();
+	}
+});
+
 describe("runtime-tool-result writers across a replacement (#3596)", () => {
 	const LONG_AGO = new Date("2000-01-01T00:00:00Z");
 

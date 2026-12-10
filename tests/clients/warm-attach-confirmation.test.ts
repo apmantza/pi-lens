@@ -23,6 +23,7 @@
  */
 
 import * as fs from "node:fs";
+import { pathToUri } from "../../clients/path-utils.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -281,7 +282,7 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 			expect(projectInfo).toHaveBeenCalledExactlyOnceWith(
 				file,
 				"typescript.tsserverRequest",
-				["projectInfo", { file, needFileNameList: false }],
+				["projectInfo", { file: pathToUri(file), needFileNameList: false }],
 			);
 		});
 

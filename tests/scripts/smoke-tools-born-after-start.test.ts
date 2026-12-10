@@ -57,11 +57,13 @@ const importerText = (name: string) => `import "./${name}"\nconst v = 1;\n`;
 const staleLookupFixture = {
 	lang: "typescript",
 	serverHint: "stale-lookup fake",
-	createdModuleWitness: {
-		ext: ".ts",
-		importerText,
-		moduleText: "export {};\n",
-		reportsMissing,
+	kit: {
+		createdModule: {
+			ext: ".ts",
+			importerText,
+			moduleText: "export {};\n",
+			reportsMissing,
+		},
 	},
 };
 
@@ -72,11 +74,13 @@ const staleLookupFixture = {
 const silentAfterReportFixture = {
 	lang: "silent",
 	serverHint: "silent-after-report fake",
-	createdModuleWitness: {
-		ext: ".sl",
-		importerText,
-		moduleText: "return {}\n",
-		reportsMissing,
+	kit: {
+		createdModule: {
+			ext: ".sl",
+			importerText,
+			moduleText: "return {}\n",
+			reportsMissing,
+		},
 	},
 };
 
@@ -95,18 +99,19 @@ const configBoundFixture = {
 		configFile: "pyrightconfig.json",
 		configText: JSON.stringify({ extraPaths: ["libs"] }),
 		ancestorMarker: "requirements.txt",
-		rootMarker: "setup.py",
 	},
 };
 
 const neverPicksUpFixture = {
 	lang: "teal",
 	serverHint: "never-picks-up fake",
-	createdModuleWitness: {
-		ext: ".tl",
-		importerText,
-		moduleText: "return {}\n",
-		reportsMissing,
+	kit: {
+		createdModule: {
+			ext: ".tl",
+			importerText,
+			moduleText: "return {}\n",
+			reportsMissing,
+		},
 	},
 };
 

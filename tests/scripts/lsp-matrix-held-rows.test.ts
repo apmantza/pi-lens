@@ -382,3 +382,42 @@ describe("#5323 matrix rows for every measured server (run 42149703889)", () => 
 		);
 	});
 });
+
+describe("#6014 a curated push row measured pull", () => {
+	// Recurrence: #6014. Once pi-lens declares the `textDocument.diagnostic`
+	// capability, pyright registers its pull and the nightly measures python
+	// `pull`. The merge rewrote only mode, tier and src of an existing row, so
+	// the row kept its push measurements (`publishes-versioned`, `direct`) and
+	// the clean-behavior census redded the refresh PR.
+	it("reads as a pull row through both nightly writers, so the census holds", () => {
+		const run = recorded();
+		const pulled: Run = {
+			...run,
+			rows: run.rows.map((r: any) =>
+				r.lang === "python" ? { ...r, mode: "pull" } : r,
+			),
+			clean: run.clean.map((r: any) =>
+				r.lang === "python"
+					? { lang: "python", behavior: "n/a (pull)", tierLabel: "1" }
+					: r,
+			),
+		};
+		expect(curated(BASE).get("python")?.mode).toBe("push-only");
+
+		const doc = night(BASE, pulled, "2026-12-10");
+
+		expect(curated(doc).get("python")).toMatchObject({
+			mode: "pull",
+			"clean-behavior": "—",
+			"first-publish": "n/a (pull)",
+			tier: "1",
+		});
+		expect(
+			[...curated(doc).values()].filter(
+				(row) =>
+					row.mode !== "push-only" &&
+					MEASURED_CLEAN_BEHAVIORS.has(row["clean-behavior"]),
+			),
+		).toEqual([]);
+	});
+});

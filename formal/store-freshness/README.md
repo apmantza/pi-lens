@@ -8,7 +8,7 @@ imports (dependency axis). The `TLA+ models` CI job
 (`node scripts/check-tla-models.mjs`) checks every config here against its
 `\* expect:` line.
 
-Issues: #3503, #3504, #3505, #3573, #3574, #4620, #4625.
+Issues: #3503, #3504, #3505, #3573, #3574, #4620, #4625, #5932.
 
 `StoreRetire.tla` extends the model with what the widget store keeps once
 the gate has demoted a result (see Retirement below). The base module and its
@@ -29,6 +29,8 @@ configs are unchanged.
   bytes read, or the disk at record).
 - **The gate:**
   - `mtime`: `freshnessFromMtime`;
+  - `mtimeContent`: `freshnessFromMtime`, then the size and sha256 of the
+    bytes read must differ too (the pending inline-blocker record, #5932);
   - `content`: size, then sha256 of the bytes read;
   - `sizeMtime`: `detectSelfDrift`; `ForceHash` models it without its old
     mtime fast path;
@@ -65,6 +67,7 @@ The clock is explicit, one tick is about 25 ms, and events can share a tick.
 | inline blocker, import axis (`detectDrift`) | `recordedAtMs` = the pipeline's `analysisReadAtMs`, threaded through `recordInlineBlockers` (#3503) | before | mtime, latched | `BlockerDepLateStamp`: pass. Mutant `MutBlockerDepLateStamp`: violated |
 | inline blocker, own file, all-LSP | size+sha256 of the raw bytes the pipeline analysed (#3574: not of a decoded-then-re-encoded string) | at the read | content | `BlockerLspOwn`: pass, mtime regress included |
 | inline blocker, own file, non-LSP | size+sha256, with no mtime fast path (#3504) | at the read | content | `BlockerNonLspOwnFastPath`: pass. Mutant `MutBlockerNonLspOwnFastPath` (late stamp + fast path): violated; `FixBlockerReadStampStrict` (read stamp, fast path kept): violated |
+| inline blocker, own file, at the session read and the commit gate (`retireInlineBlockersChangedOnDisk`, #5932) | `recordedAtMs` = the pipeline's `analysisReadAtMs`, which a refused clear (`clearInlineBlockers`, a run that still observed a blocker) leaves as the verdict's, with the recorded size and sha256; the clear keeps its own read as `reobserved` (read time, size, sha256), and the newer of the two times is the reference | before | `mtimeContent`: mtime past that time, then the bytes must differ from the verdict's and from `reobserved`'s (size, then sha256) | `PendingOwnGate`: pass. Mutant `MutPendingOwnNoGate` (the code before #5932, no own-file check): violated |
 | workspace-diagnostics cache, own file, per-file sweep | stat mtime+size, taken before the pre-open read or `processFile`'s own read (#3505) | before | eq | `WorkspaceOwnStatAfterRead`: pass. Mutant `MutWorkspaceOwnStatAfterRead`: violated |
 | workspace-diagnostics cache, own file, pull | stat after the answer, and the hash of the content pi-lens sent (an open document at the reported version); an answer without that binding is not cached (#3505 b) | after the server answered; the binding at the server's read | eq | `WorkspaceOwnPullPostHocHash`: pass. Mutant `MutWorkspaceOwnPullPostHocHash` (a disk hash taken after the answer): violated; `WorkspaceOwnPullStatBeforeLag` (a stat before the request, no binding): violated |
 | workspace-diagnostics cache, own file, `lsp_diagnostics` | stat before its read | before | eq | the shape `WorkspaceOwnStatAfterRead` now models |

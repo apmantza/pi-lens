@@ -2,6 +2,7 @@ export declare function globToRegExp(glob: string): RegExp;
 export declare function matchGlob(glob: string, filePath: string): boolean;
 export declare function loadCoverageMap(rootDir?: string): TlaCoverageMap;
 export declare function parseChangedFiles(diff?: string): string[];
+export declare function parsePostImageFiles(diff?: string): string[];
 export declare function findHookRanges(
 	source: string,
 ): Map<string, Array<[number, number]>>;

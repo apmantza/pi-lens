@@ -110,6 +110,7 @@ const CELLS: Record<string, Cell> = {
 	// Default argv is an unknown flag: the usage line and exit 2, no write.
 	"lint-prose-files.mjs": {},
 	"lsp-refresh-landing.mjs": {},
+	"nightly-known-red.mjs": {},
 	"npm-retry.mjs": { args: [] },
 	"playground-verify-rule.mjs": { args: ["--help"] },
 	"pr-body-sections.mjs": {},
@@ -124,6 +125,7 @@ const CELLS: Record<string, Cell> = {
 	"release-qa.mjs": {},
 	"resolve-newest-in-range-host.mjs": {},
 	"rollup-changelog.mjs": {},
+	"runner-capture-drift.mjs": {},
 	"smoke-tools.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},

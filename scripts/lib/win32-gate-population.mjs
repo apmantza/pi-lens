@@ -30,6 +30,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 			"#4638 F5: the jedi spawn fixtures build the venv shape of the host (`.venv/Scripts/python.exe` vs `.venv/bin/python`), and only a real Windows host can exercise the Scripts branch; every boundary is mocked, so no Python toolchain is required.",
 	}),
 	Object.freeze({
+		file: "tests/clients/opaque-mutation-index-key.test.ts",
+		reason:
+			"#5973: the conflict-side stage lookup keys git's always-forward-slashed `ls-files --stage` text with the host's `path.relative`, so only a real Windows host shows the backslash key a Linux cell can merely inject; git is the only process started, so no other toolchain is required.",
+	}),
+	Object.freeze({
 		file: "tests/clients/ruff-client-reported-path.test.ts",
 		reason:
 			"#3286: ruff-client's case-variant cell asserts the host filesystem's own case-folding answer, and ruff echoes the absolute argv we hand it, so a real Windows host is the only lane where that direction can attach; safe-spawn is the only mock, so no ruff binary is required.",
@@ -38,6 +43,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 		file: "tests/clients/runtime-tool-result.test.ts",
 		reason:
 			"#3294: workspace-edit changed-file attribution asserts the host filesystem's own case-folding answer through handleToolResult; all pipeline and LSP boundaries are in-process, so no external toolchain is required.",
+	}),
+	Object.freeze({
+		file: "tests/mcp/harness-socket-teardown.test.ts",
+		reason:
+			"#5986 (#5995 review F6): the held-endpoint read-back binds a named pipe on win32 and a Unix socket elsewhere, and only a real Windows host runs the named-pipe branch (EADDRINUSE on a held pipe, then the dial); it spawns only the built MCP server, so no other toolchain is required.",
 	}),
 ]);
 

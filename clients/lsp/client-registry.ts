@@ -64,7 +64,6 @@ import {
 	getServerById,
 	hasProjectBoundaryMarker,
 	isDirectLspCommandTemporarilyUnavailable,
-	isSameOrWithin,
 	resolveLspServerCwd,
 	type LSPServerInfo,
 	type LSPSpawnResult,
@@ -471,9 +470,7 @@ export class ClientRegistry {
 	}
 
 	fileIsOutsideRegisteredRoots(filePath: string): boolean {
-		const roots = getSessionRootsForTelemetry(128);
-		if (roots.length === 0) return isOutsideAllSessionRoots(filePath);
-		return !roots.some((root) => isSameOrWithin(root, filePath));
+		return isOutsideAllSessionRoots(filePath);
 	}
 
 	private admitAdoptedRoot(root: string, filePath: string): boolean {

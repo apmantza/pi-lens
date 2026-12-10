@@ -21,15 +21,20 @@ import {
 import {
 	augmentPythonEnvironment,
 	detectPythonEnvironment,
+	hasProjectVenv,
 	PYTHON_COMPILE_VERDICT_SERVER_ID,
 	pythonEnvironmentToolCandidates,
+	readDeclarationFile,
 } from "../python-environment.js";
 
 // Re-exported for the callers that ask this module for the venv probe (#4638).
 export { detectPythonVenv } from "../python-environment.js";
+import { readProjectJsonAsync } from "../json-cache-read.js";
 import { STAGE_TMP_PATTERN } from "../atomic-write-staging.js";
 import {
+	DOTNET_CSHARP_PROJECT_MARKERS,
 	DOTNET_CSHARP_ROOT_MARKERS,
+	DOTNET_CSHARP_SOLUTION_MARKERS,
 	DOTNET_FSHARP_ROOT_MARKERS,
 	KIND_EXTENSIONS,
 	LEAN_ROOT_MARKERS,
@@ -106,6 +111,7 @@ import {
 } from "../degradation-ledger.js";
 import {
 	hasCargoWorkspaceTable,
+	hasTomlTable,
 	readCargoWorkspaceExclude,
 	readCargoWorkspaceMembers,
 	readTextFileOrUndefined,
@@ -361,9 +367,6 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"Cargo.toml",
 	"Cargo.lock",
 	"pyproject.toml",
-	"setup.py",
-	"setup.cfg",
-	"requirements.txt",
 	"uv.lock",
 	"poetry.lock",
 	"Pipfile",
@@ -378,12 +381,45 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"Package.swift",
 	"buildServer.json",
 ] as const;
-const PYTHON_BOUNDARY_MARKERS = new Set([
-	"setup.py",
-	"setup.cfg",
-	"requirements.txt",
-]);
-const PYTHON_EXTENSIONS = new Set(extensionsForLanguage("python"));
+/**
+ * The config files the Python checkers read for themselves: pyright and
+ * basedpyright share `pyrightconfig.json`, ty reads `ty.toml`. A directory that
+ * holds one is the project the checker was configured for, so it outranks the
+ * generic markers below it, and a nested one keeps its own client (#5978,
+ * #4547). The same three checkers read a table of `pyproject.toml`, which
+ * needs a content check (`pyprojectDeclaresChecker`).
+ */
+const PYTHON_CHECKER_CONFIG_FILES = ["pyrightconfig.json", "ty.toml"] as const;
+/**
+ * The checker's table or any dotted sub-table of it (`[tool.ty.rules]`,
+ * `[tool.pyright.defineConstant]`). `tool.tyx` and `tool.pyrightx` stay out:
+ * the optional suffix starts with a dot. The array-table form
+ * (`[[tool.pyright.executionEnvironments]]`) is the same source in its own
+ * brackets (`pyprojectDeclaresChecker`).
+ */
+const PYTHON_CHECKER_PYPROJECT_TABLE = String.raw`tool\.(?:pyright|basedpyright|ty)(?:\.[^\]\n]+)?`;
+
+/**
+ * Markers that make a nested root a boundary only for the servers of one
+ * language, keyed by language id. A `requirements.txt` or a `.csproj` marks a
+ * Python or .NET project, while a TypeScript, YAML or Markdown client in the
+ * same directory still shares its ancestor's client (#4548, #5937). A server
+ * is in scope when it handles one of the language's extensions.
+ */
+const LANGUAGE_BOUNDARY_MARKERS: ReadonlyArray<
+	readonly [language: string, markers: readonly string[]]
+> = [
+	[
+		"python",
+		[
+			"setup.py",
+			"setup.cfg",
+			"requirements.txt",
+			...PYTHON_CHECKER_CONFIG_FILES,
+		],
+	],
+	["csharp", DOTNET_CSHARP_ROOT_MARKERS],
+];
 
 // This is process-global state, so each candidate pair is logged once per
 // process (not once per session). Keep the root-boundary marker below aligned
@@ -484,8 +520,14 @@ export function enforceLspRootCeiling(
 	const resolvedCwd = pathApi.resolve(sessionCwd);
 	// Callers may explicitly inspect an out-of-session file (notably isolated
 	// tests and API consumers). The cwd ceiling governs roots for files that are
-	// actually inside the declared session project.
-	if (filePath && !isSameOrWithin(resolvedCwd, pathApi.resolve(filePath))) {
+	// actually inside the declared session project. Compare both lexical
+	// spelling and canonical identity so an 8.3/symlink sessionCwd matches a
+	// normalizeMapKey filePath (#5954), mirroring the root check below (#4689).
+	if (
+		filePath &&
+		!isSameOrWithin(resolvedCwd, pathApi.resolve(filePath)) &&
+		!isUnderDir(filePath, resolvedCwd)
+	) {
 		return resolvedRoot;
 	}
 	// #4689: the root walks return the root's path identity, and a session cwd
@@ -515,12 +557,18 @@ export async function hasProjectBoundaryMarker(
 	// no language manifest. Keep this directory boundary aligned with the shared
 	// FALLBACK_PROJECT_MARKERS policy used by nearestNonExcludedFallbackRoot.
 	if (await markerExists(dir, ".git")) return true;
-	for (const marker of PROJECT_BOUNDARY_MARKERS) {
-		if (
-			PYTHON_BOUNDARY_MARKERS.has(marker) &&
-			!server.extensions.some((extension) => PYTHON_EXTENSIONS.has(extension))
-		)
-			continue;
+	const markers = [
+		...PROJECT_BOUNDARY_MARKERS,
+		...LANGUAGE_BOUNDARY_MARKERS.flatMap(([language, scoped]) => {
+			const extensions = extensionsForLanguage(language);
+			return server.extensions.some((extension) =>
+				extensions.includes(extension),
+			)
+				? scoped
+				: [];
+		}),
+	];
+	for (const marker of markers) {
 		if (await markerExists(dir, marker)) return true;
 	}
 	return false;
@@ -2190,6 +2238,20 @@ const rootMtimeBound = (label: string) =>
  *   matches an exclude pattern is simply never returned as a root; the walk still
  *   continues past it looking for an include-pattern hit higher up (#1671).
  * - stopDir: walk stops here (defaults to filesystem root; set to project cwd for safety)
+ * - rank.outranks: says whether a hit outranks the others at ANY distance.
+ *   A hit that does not is remembered and the walk goes on looking for one that
+ *   does: the nearest outranking hit wins, else the remembered nearest hit. One
+ *   walk, one memo entry (#5978: a project's own config above a nearer
+ *   manifest). The answer may read the marker's bytes (a `pyproject.toml` that
+ *   carries a checker's table); the memo revalidates directory mtimes, not file
+ *   bytes, so an edit that flips it in place is served stale for one freshness
+ *   cadence (2 s). Without `rank` the first hit wins, as before. A hit above
+ *   the session cwd never outranks: the root ceiling would clamp it to the cwd
+ *   and discard the nearer hit (#5978).
+ * - rank.keepsOwnRoot: a veto, asked only once an outranking hit is found. The
+ *   nearest remembered hit it answers `true` for keeps the root instead. It
+ *   never outranks anything itself: with no outranking hit the nearest hit
+ *   wins whatever it answers (#5978 review V2).
  *
  * Equivalent to createRootDetector; exported under both names for clarity.
  */
@@ -2197,6 +2259,10 @@ export function NearestRoot(
 	includePatterns: string[],
 	excludePatterns?: string[],
 	stopDir?: string,
+	rank?: {
+		outranks: (dir: string, marker: string) => Promise<boolean>;
+		keepsOwnRoot?: (dir: string) => Promise<boolean>;
+	},
 ): RootFunction {
 	// Per-instance caches — each NearestRoot(markers) call gets its own Map so
 	// different servers (e.g. TypeScript vs Go) with different marker sets never
@@ -2270,11 +2336,24 @@ export function NearestRoot(
 		// — the conservative direction, by the walk's runtime (~0.2 ms measured).
 		const walkedAt = Date.now();
 		const promise = (async (): Promise<string | undefined> => {
+			// The hits that do not outrank the rest, nearest first, kept while the
+			// walk looks for one that does: the first is the fallback, and each may
+			// veto an outranking hit above it.
+			const remembered: string[] = [];
 			const fsRoot = path.parse(startDir).root;
 			// #4689: the stop is the walk's other end, so it is an identity too; a
 			// stop spelled through a link (a junction or subst cwd) never contains
 			// an identity and the walk would break on its first step.
 			const stop = stopDir ? realpathOrResolve(stopDir) : fsRoot;
+			// The session cwd is the root ceiling (`enforceLspRootCeiling`): a root
+			// above it is clamped to the cwd. A hit above the cwd therefore cannot
+			// outrank a nearer one, whose answer the clamp would otherwise throw away
+			// (#5978 review F3); it is remembered like any ordinary hit.
+			let cwdIdentity: string | undefined;
+			const strictlyAboveCwd = (dir: string): boolean => {
+				cwdIdentity ??= realpathOrResolve(process.cwd());
+				return (relativeInside(dir, cwdIdentity) ?? "") !== "";
+			};
 
 			for (const currentDir of walkUpDirs(startDir)) {
 				if (stop !== fsRoot && relativeInside(stop, currentDir) === undefined) {
@@ -2315,10 +2394,25 @@ export function NearestRoot(
 							currentDir !== realpathOrResolve(os.tmpdir())) &&
 						!(await isExcludedLspRoot(currentDir))
 					) {
+						if (
+							rank &&
+							(strictlyAboveCwd(currentDir) ||
+								!(await rank.outranks(currentDir, pattern)))
+						) {
+							remembered.push(currentDir);
+							continue;
+						}
+						let root = currentDir;
+						for (const dir of remembered) {
+							if (await rank?.keepsOwnRoot?.(dir)) {
+								root = dir;
+								break;
+							}
+						}
 						// The identity, not the spelling: the memo stores this answer
 						// under the identity's directory, so it may depend on nothing
 						// the spelling adds.
-						return enforceLspRootCeiling(currentDir, process.cwd(), identity);
+						return enforceLspRootCeiling(root, process.cwd(), identity);
 					}
 				}
 
@@ -2327,7 +2421,9 @@ export function NearestRoot(
 				}
 			}
 
-			return undefined;
+			return remembered[0] === undefined
+				? undefined
+				: enforceLspRootCeiling(remembered[0], process.cwd(), identity);
 		})();
 
 		inFlight.set(dirKey, promise);
@@ -2509,27 +2605,28 @@ async function typescriptVersionForTsc(
 ): Promise<{ version: string; major: number } | undefined> {
 	if (!path.isAbsolute(tscPath)) return undefined;
 	for (const dir of typescriptDirsForTsc(tscPath)) {
-		let manifest: string;
-		try {
-			manifest = await readFile(path.join(dir, "package.json"), "utf8");
-		} catch {
+		const read = await readProjectJsonAsync<unknown>(
+			path.join(dir, "package.json"),
+		);
+		// A manifest that cannot be read (absent, no access) moves on to the next
+		// candidate; one that is read and does not parse ends the search.
+		if (
+			read.kind === "missing" ||
+			(read.kind === "error" && read.sourceText === undefined)
+		) {
 			continue;
 		}
-		let version: string;
-		try {
-			const parsed: unknown = JSON.parse(manifest);
-			if (
-				typeof parsed !== "object" ||
-				parsed === null ||
-				!("version" in parsed) ||
-				typeof parsed.version !== "string"
-			) {
-				return undefined;
-			}
-			version = parsed.version;
-		} catch {
+		if (read.kind !== "ok") return undefined;
+		const parsed = read.value;
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			!("version" in parsed) ||
+			typeof parsed.version !== "string"
+		) {
 			return undefined;
 		}
+		const version = parsed.version;
 		const majorText = version.split(".", 1)[0] ?? "";
 		const major = /^\d+$/.test(majorText) ? Number(majorText) : Number.NaN;
 		if (!Number.isFinite(major)) return undefined;
@@ -2592,12 +2689,11 @@ async function findTsserverPath(
 				!(await fs.stat(real)).isFile()
 			)
 				return undefined;
-			const manifest = JSON.parse(
-				await fs.readFile(
-					path.join(path.dirname(real), "..", "package.json"),
-					"utf8",
-				),
+			const read = await readProjectJsonAsync<{ version?: unknown } | null>(
+				path.join(path.dirname(real), "..", "package.json"),
 			);
+			if (read.kind !== "ok") return undefined;
+			const manifest = read.value;
 			// The wrapper ignores an explicit path without a package version, then
 			// searches the workspace (#4299 F1). Never hand it such a path.
 			if (typeof manifest?.version !== "string" || !manifest.version)
@@ -2742,15 +2838,12 @@ async function findTypeScriptNativeAlias(
 	nodeModulesDir: string,
 ): Promise<{ command: string; version: string } | undefined> {
 	const aliasDir = path.join(nodeModulesDir, "@typescript", "native");
-	let manifest: unknown;
-	try {
-		manifest = JSON.parse(
-			await readFile(path.join(aliasDir, "package.json"), "utf8"),
-		);
-	} catch {
-		// none: an absent or unreadable alias is the common layout; classic answers.
-		return undefined;
-	}
+	const read = await readProjectJsonAsync<unknown>(
+		path.join(aliasDir, "package.json"),
+	);
+	// none: an absent or unreadable alias is the common layout; classic answers.
+	if (read.kind !== "ok") return undefined;
+	const manifest = read.value;
 	if (typeof manifest !== "object" || manifest === null) return undefined;
 	const { name, version, bin } = manifest as Record<string, unknown>;
 	if (name !== "typescript") return undefined;
@@ -2796,13 +2889,8 @@ async function findNativeTypeScriptLsp(
 		const typescriptDir = path.join(nodeModulesDir, "typescript");
 		const packageJsonPath = path.join(typescriptDir, "package.json");
 
-		let packageJsonText: string;
-		try {
-			packageJsonText = await readFile(packageJsonPath, "utf8");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-				return undefined;
-			}
+		const read = await readProjectJsonAsync<unknown>(packageJsonPath);
+		if (read.kind === "missing") {
 			// A `node_modules/typescript/` directory that exists but has no
 			// `package.json` is a malformed/partial install at THIS level, not an
 			// absent one — stop here (fall back to classic) rather than walking up
@@ -2816,22 +2904,17 @@ async function findNativeTypeScriptLsp(
 			}
 			continue;
 		}
-
-		let version: string;
-		try {
-			const parsed: unknown = JSON.parse(packageJsonText);
-			if (
-				typeof parsed !== "object" ||
-				parsed === null ||
-				!("version" in parsed) ||
-				typeof parsed.version !== "string"
-			) {
-				return undefined;
-			}
-			version = parsed.version;
-		} catch {
+		if (read.kind !== "ok") return undefined;
+		const parsed = read.value;
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			!("version" in parsed) ||
+			typeof parsed.version !== "string"
+		) {
 			return undefined;
 		}
+		const version = parsed.version;
 
 		// The nearest installed package shadows any ancestor TypeScript package,
 		// matching Node/package-manager resolution. Never skip a local TS <=6 or
@@ -2978,21 +3061,15 @@ interface EffectTsgoLsp {
 async function findEffectTsgoLsp(
 	nodeModulesDir: string,
 ): Promise<EffectTsgoLsp | undefined> {
-	let release: unknown;
-	try {
-		const manifest: unknown = JSON.parse(
-			await readFile(
-				path.join(nodeModulesDir, "@effect", "tsgo", "package.json"),
-				"utf8",
-			),
-		);
-		release =
-			typeof manifest === "object" && manifest !== null && "version" in manifest
-				? manifest.version
-				: undefined;
-	} catch {
-		return undefined;
-	}
+	const read = await readProjectJsonAsync<unknown>(
+		path.join(nodeModulesDir, "@effect", "tsgo", "package.json"),
+	);
+	if (read.kind !== "ok") return undefined;
+	const manifest = read.value;
+	const release =
+		typeof manifest === "object" && manifest !== null && "version" in manifest
+			? manifest.version
+			: undefined;
 	if (typeof release !== "string" || !release) return undefined;
 
 	const localBin = path.join(nodeModulesDir, ".bin", "effect-tsgo");
@@ -3552,6 +3629,63 @@ export function pyrightInitialization(
 	};
 }
 
+const PYTHON_GENERIC_ROOT_MARKERS = [
+	".git",
+	"pyproject.toml",
+	"setup.py",
+	"setup.cfg",
+	"requirements.txt",
+	"Pipfile",
+	"poetry.lock",
+];
+
+/** Does `dir/pyproject.toml` carry a table one of the Python checkers reads? */
+async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
+	const text = await readDeclarationFile(path.join(dir, "pyproject.toml"));
+	return (
+		text !== undefined &&
+		(hasTomlTable(text, PYTHON_CHECKER_PYPROJECT_TABLE) ||
+			hasTomlTable(text, "\\[" + PYTHON_CHECKER_PYPROJECT_TABLE + "\\]"))
+	);
+}
+
+/**
+ * #5978: the nearest ancestor holding a Python checker's own config is the
+ * root, and only without one do the generic project markers apply. A nested
+ * `requirements.txt` under a repo-root `pyrightconfig.json` used to win by
+ * being nearer, so pyright started below its config and never read it, nor
+ * found the venv it names. One server row launches pyright, basedpyright and
+ * ty, so the rule names every one's config. Shared by the Jedi fallback so both
+ * servers host the same project.
+ *
+ * A nearer generic marker still keeps the root where its directory holds its
+ * own project venv (`hasProjectVenv`: the names and trust gate
+ * `detectPythonEnvironment` uses): the venv lookup runs at the root, so moving
+ * that directory up to a config that names no venv left every installed import
+ * unresolved. The venv only vetoes the config: it is asked only once a config
+ * is found above, so without one the nearest marker wins as before, and a root
+ * `.venv` never outranks a nearer marker (#5978 review V2: a configless uv
+ * workspace with a root `.venv` kept one root per member). A nested manifest
+ * without a venv has nothing to lose and yields to the config. With trust
+ * unknown or refused no directory counts as holding a venv, so the config's
+ * directory is the root.
+ */
+const PythonProjectRoot: RootFunction = RootWithFallback(
+	NearestRoot(
+		[...PYTHON_CHECKER_CONFIG_FILES, ...PYTHON_GENERIC_ROOT_MARKERS],
+		undefined,
+		undefined,
+		{
+			outranks: async (dir, marker) =>
+				(PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker) ||
+				// `pyproject.toml` is a generic marker, and a checker's config only
+				// when it carries one of the tables.
+				(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))),
+			keepsOwnRoot: hasProjectVenv,
+		},
+	),
+);
+
 export const PythonServer: LSPServerInfo = {
 	orphanProcess: {
 		names: ["pyright", "basedpyright", "ty"],
@@ -3569,17 +3703,7 @@ export const PythonServer: LSPServerInfo = {
 	resendRecheck: "rechecks",
 	name: "Pyright Language Server",
 	extensions: KIND_EXTENSIONS["python"],
-	root: RootWithFallback(
-		createRootDetector([
-			".git",
-			"pyproject.toml",
-			"setup.py",
-			"setup.cfg",
-			"requirements.txt",
-			"Pipfile",
-			"poetry.lock",
-		]),
-	),
+	root: PythonProjectRoot,
 	async spawn(root, options) {
 		const pythonEnvironment = await detectPythonEnvironment(root);
 		const toolEnvironment = await getToolEnvironment();
@@ -3724,17 +3848,7 @@ export const PythonJediServer: LSPServerInfo = {
 	name: "Jedi Language Server",
 	fallbackFor: "python",
 	extensions: KIND_EXTENSIONS["python"],
-	root: RootWithFallback(
-		createRootDetector([
-			".git",
-			"pyproject.toml",
-			"setup.py",
-			"setup.cfg",
-			"requirements.txt",
-			"Pipfile",
-			"poetry.lock",
-		]),
-	),
+	root: PythonProjectRoot,
 	async spawn(root, options) {
 		// #4638: launch jedi from the project's own interpreter first, exactly as
 		// pyright does, so it parses with the environment the project declared
@@ -3901,8 +4015,14 @@ function sessionHoistCeiling(
 	sessionCwd: string,
 	file: string,
 ): string | undefined {
-	return isSameOrWithin(path.resolve(sessionCwd), path.resolve(file))
-		? path.resolve(sessionCwd)
+	// #5954: the file arrives as a key (its path identity) while the cwd can be
+	// spelled through a link or an 8.3 short name, so containment asks both
+	// axes. The ceiling is the cwd's identity: the walks it bounds climb from a
+	// root the root detector returned as an identity, so a spelled ceiling is
+	// never met and the walk runs past the session.
+	return isSameOrWithin(path.resolve(sessionCwd), path.resolve(file)) ||
+		isUnderDir(file, sessionCwd)
+		? realpathOrResolve(sessionCwd)
 		: undefined;
 }
 
@@ -4271,6 +4391,139 @@ export const PowerShellServer: LSPServerInfo = {
 	},
 };
 
+/**
+ * Extract relative project paths declared inside a `.sln` or `.slnx` file.
+ *
+ * - `.sln`: `Project("{type-guid}") = "Name", "Relative\Path.csproj", "{guid}"`
+ * - `.slnx`: `<Project Path="Relative/Path.csproj" ... />` (after stripping XML
+ *   comments so commented-out entries are ignored).
+ */
+function parseDotnetSolutionProjectPaths(
+	solutionFileName: string,
+	content: string,
+): string[] {
+	const results: string[] = [];
+	if (solutionFileName.toLowerCase().endsWith(".slnx")) {
+		const cleaned = stripXmlComments(content);
+		for (const match of cleaned.matchAll(
+			/<Project\b[^<>]*\bPath\s*=\s*(?:"([^"]+)"|'([^']+)')/gi,
+		)) {
+			const raw = (match[1] ?? match[2] ?? "").trim();
+			if (raw) results.push(raw);
+		}
+		return results;
+	}
+	for (const line of content.split(/\r?\n/)) {
+		const match = line.match(
+			/^\s*Project\s*\(\s*"[^"]*"\s*\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,/,
+		);
+		const raw = match?.[1]?.trim();
+		if (raw) results.push(raw);
+	}
+	return results;
+}
+
+async function solutionDeclaresAnyProject(
+	solutionDir: string,
+	solutionFileName: string,
+	projectFiles: readonly string[],
+): Promise<boolean | undefined> {
+	const content = await readTextFileOrUndefined(
+		path.join(solutionDir, solutionFileName),
+	);
+	if (content === undefined) return undefined;
+	const declared = parseDotnetSolutionProjectPaths(solutionFileName, content);
+	for (const rel of declared) {
+		// `.sln` files commonly use Windows backslashes on every platform.
+		const normalized = rel.replaceAll("\\", path.sep).replaceAll("/", path.sep);
+		const resolved = path.resolve(solutionDir, normalized);
+		if (projectFiles.some((projectFile) => pathsEqual(resolved, projectFile))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * The folder csharp-ls should open for the project in `root`, the nearest
+ * project directory (#5937): the nearest folder, from `root` up to the session
+ * cwd or the Git root, that holds exactly one solution file (`.sln` and
+ * `.slnx` counted together) listing one of `root`'s projects. csharp-ls opens
+ * its root with no arguments and loads one solution from it, so a folder with
+ * two can load the one without the project (CR4): such a folder is climbed
+ * past, as is one whose solution does not list the project. A solution that
+ * cannot be read ends the climb at `root`.
+ */
+async function csharpSolutionRoot(root: string, file: string): Promise<string> {
+	const sessionCwd = process.cwd();
+	const stop = sessionHoistCeiling(sessionCwd, file);
+	const fsRoot = path.parse(root).root;
+	let projectFiles: string[] = [];
+	for (const current of walkUpDirs(root, { spelling: true })) {
+		if (current === fsRoot) break;
+		const entries = await readDirEntriesSafeAsync(current);
+		const named = (patterns: readonly string[]) =>
+			entries.flatMap((entry) =>
+				patterns.some((pattern) => direntsHaveMarkerGlobMatch([entry], pattern))
+					? [entry.name]
+					: [],
+			);
+		if (current === root) {
+			projectFiles = named(DOTNET_CSHARP_PROJECT_MARKERS).map((name) =>
+				path.join(root, name),
+			);
+			if (projectFiles.length === 0) return root;
+		}
+		const [solution, ...others] = named(DOTNET_CSHARP_SOLUTION_MARKERS);
+		if (
+			solution !== undefined &&
+			others.length === 0 &&
+			!(await isExcludedLspRoot(current))
+		) {
+			const declares = await solutionDeclaresAnyProject(
+				current,
+				solution,
+				projectFiles,
+			);
+			if (declares === undefined) break;
+			if (declares)
+				return current === root
+					? root
+					: enforceLspRootCeiling(current, sessionCwd, file);
+		}
+		if (stop !== undefined && pathsEqual(current, stop)) break;
+		if (await markerExists(current, ".git")) break;
+	}
+	return root;
+}
+
+/**
+ * Resolve a C# file to its solution folder ({@link csharpSolutionRoot}),
+ * falling back to the nearest `.csproj` (or solution) root (#5937).
+ *
+ * Without hoisting, each `.csproj` in a multi-project solution spawns its own
+ * `csharp-ls` / OmniSharp instance, so edits in a referenced project never
+ * reach referencing projects' servers and fixed errors stay stale.
+ */
+function CSharpWorkspaceRoot(): RootFunction {
+	const nearestRoot = createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]);
+	return withRootMarkers(async (file: string): Promise<string | undefined> => {
+		const root = await bounded(
+			nearestRoot(file),
+			rootMtimeBound("lsp-csharp-nearest-root"),
+		);
+		if (!root) return undefined;
+		// One bound for the whole climb. A climb it cuts short keeps the nearest
+		// project root: an unanswered probe never extends the root upward.
+		return (
+			(await bounded(
+				csharpSolutionRoot(root, file),
+				rootMtimeBound("lsp-csharp-solution-root"),
+			)) ?? root
+		);
+	}, nearestRoot.rootMarkers ?? []);
+}
+
 export const CSharpServer: LSPServerInfo = {
 	orphanProcess: {
 		names: ["csharp-ls"],
@@ -4289,8 +4542,9 @@ export const CSharpServer: LSPServerInfo = {
 	// No FileDirRoot fallback (#201): csharp-ls is a workspace server and should
 	// not spawn once per source directory before a .sln/.csproj exists. Glob root
 	// markers match real project filenames such as `App.csproj` / `App.sln`
-	// (shared marker list — see file-kinds.ts, refs #895).
-	root: createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]),
+	// (shared marker list — see file-kinds.ts, refs #895). Hoist to a containing
+	// ancestor `.sln`/`.slnx` so multi-project solutions share one server (#5937).
+	root: CSharpWorkspaceRoot(),
 	async spawn(root, options) {
 		const candidates = dotnetToolCandidates("csharp-ls");
 
@@ -4322,7 +4576,7 @@ export const OmniSharpServer = createInteractiveServer({
 	requiresProjectRoot: true,
 	fallbackFor: "csharp",
 	extensions: KIND_EXTENSIONS["csharp"],
-	root: createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]),
+	root: CSharpWorkspaceRoot(),
 	language: "csharp",
 	command: "OmniSharp",
 	args: ["--languageserver"],

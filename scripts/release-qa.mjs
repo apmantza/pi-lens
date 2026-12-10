@@ -691,96 +691,6 @@ export function classifyLanguagesConfig(text, projectConfigPath) {
 			};
 }
 
-/** Schema keys whose members are property NAMES, not schema keywords. */
-const SCHEMA_NAME_MAPS = new Set([
-	"properties",
-	"patternProperties",
-	"$defs",
-	"definitions",
-	"dependentSchemas",
-]);
-/** Schema keys that hold data, not schemas. */
-const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
-
-/**
- * Walk one schema and report every array-valued `type` that sits at or below
- * an `items` keyword, and how many `items` nodes it read (#5873).
- *
- * @param {unknown} node
- * @param {boolean} underItems
- * @param {string} where
- * @param {{ offenders: string[], itemsNodes: number }} acc
- */
-function walkSchemaItems(node, underItems, where, acc) {
-	if (Array.isArray(node)) {
-		node.forEach((member, index) => {
-			walkSchemaItems(member, underItems, `${where}[${index}]`, acc);
-		});
-		return;
-	}
-	if (node === null || typeof node !== "object") return;
-	for (const [key, value] of Object.entries(node)) {
-		if (SCHEMA_NAME_MAPS.has(key)) {
-			for (const [name, sub] of Object.entries(value ?? {})) {
-				walkSchemaItems(sub, underItems, `${where}.${key}.${name}`, acc);
-			}
-		} else if (SCHEMA_DATA_KEYS.has(key)) {
-			continue;
-		} else if (key === "type" && underItems && Array.isArray(value)) {
-			acc.offenders.push(`${where}.type`);
-		} else {
-			const isItems = key === "items" || key === "prefixItems";
-			if (isItems && value !== null && typeof value === "object") {
-				acc.itemsNodes += 1;
-			}
-			walkSchemaItems(value, underItems || isItems, `${where}.${key}`, acc);
-		}
-	}
-}
-
-/**
- * Judge the `tool-schema-no-array-type` row from the raw `tools/list` result
- * (#5873): GitHub Copilot's Gemini endpoint rejects an array-valued `type`
- * under `items`, and fails every request that carries the tool. The row also
- * requires `pilens_lsp_navigation.commandArguments` to exist as an array with
- * an object `items`, so a schema that lost the property reads FAIL and not a
- * vacuous pass.
- *
- * @param {any} listResult
- * @returns {{ status: "pass" | "fail", shows: string }}
- */
-export function classifyToolSchemaItems(listResult) {
-	const tools = Array.isArray(listResult?.tools) ? listResult.tools : [];
-	if (tools.length === 0) {
-		return { status: "fail", shows: "tools/list advertised no tool" };
-	}
-	const navigation = tools.find(
-		(tool) => tool?.name === "pilens_lsp_navigation",
-	);
-	const args = navigation?.inputSchema?.properties?.commandArguments;
-	const items = args?.items;
-	if (
-		args?.type !== "array" ||
-		items === null ||
-		typeof items !== "object" ||
-		Array.isArray(items)
-	) {
-		return {
-			status: "fail",
-			shows: `pilens_lsp_navigation commandArguments is not an array with an object items schema: ${JSON.stringify(args ?? null).slice(0, 200)}`,
-		};
-	}
-	const acc = { offenders: [], itemsNodes: 0 };
-	for (const tool of tools) {
-		walkSchemaItems(tool?.inputSchema, false, tool?.name ?? "(unnamed)", acc);
-	}
-	const shows =
-		`${acc.itemsNodes} items node(s) read across ${tools.length} tool(s); ` +
-		`commandArguments.items = ${JSON.stringify(items)}; ` +
-		`${acc.offenders.length} array-valued type under items (${acc.offenders.join(", ") || "none"})`;
-	return { status: acc.offenders.length === 0 ? "pass" : "fail", shows };
-}
-
 /**
  * The `install-selftest` row's verdict, as a pure function of the packaged
  * selftest's exit code and stdout (#2619 review N6).
@@ -2679,27 +2589,6 @@ const ROW_PROBES = {
 			detail: shows,
 			shows,
 			// Raw tools/list result, not the extracted names (#2619 review F3).
-			witness: {
-				ext: "json",
-				content: JSON.stringify(listed.result ?? null, null, 2),
-			},
-		};
-	},
-
-	"tool-schema-no-array-type": async (ctx) => {
-		const listed = ctx.mcpTools;
-		if (!listed?.ok) {
-			return {
-				status: "fail",
-				detail: listed?.reason ?? "no tools/list result",
-			};
-		}
-		const judged = classifyToolSchemaItems(listed.result);
-		return {
-			status: judged.status,
-			detail: judged.shows,
-			shows: judged.shows,
-			// The raw tools/list result, as `mcp-tools-registered` keeps it.
 			witness: {
 				ext: "json",
 				content: JSON.stringify(listed.result ?? null, null, 2),

@@ -1,0 +1,114 @@
+{
+ "numTotalTestSuites": 6,
+ "numPassedTestSuites": 0,
+ "numFailedTestSuites": 6,
+ "numPendingTestSuites": 0,
+ "numTotalTests": 4,
+ "numPassedTests": 2,
+ "numFailedTests": 2,
+ "numPendingTests": 0,
+ "numTodoTests": 0,
+ "snapshot": {
+  "added": 0,
+  "failure": false,
+  "filesAdded": 0,
+  "filesRemoved": 0,
+  "filesRemovedList": [],
+  "filesUnmatched": 0,
+  "filesUpdated": 0,
+  "matched": 0,
+  "total": 0,
+  "unchecked": 0,
+  "uncheckedKeysByFile": [],
+  "unmatched": 0,
+  "updated": 0,
+  "didUpdate": false
+ },
+ "startTime": 0,
+ "success": false,
+ "testResults": [
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "outer",
+      "inner"
+     ],
+     "fullName": "outer inner hangs",
+     "status": "failed",
+     "title": "hangs",
+     "duration": 0,
+     "failureMessages": [
+      "TestTimeoutError: Test timed out in 50ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".\n    at task (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2763:43)\n    at Object.<anonymous> (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2780:16)\n    at Object.<anonymous> (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2549:28)\n    at chain (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1933:14)\n    at /work/vt-fixture/tests/nested.test.ts:5:5\n    at file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2844:52\n    at runWithSuite (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3330:8)\n    at Object.collect (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2844:22)\n    at Object.collect (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2849:51)\n    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)"
+     ],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    },
+    {
+     "ancestorTitles": [
+      "outer",
+      "inner"
+     ],
+     "fullName": "outer inner ok",
+     "status": "passed",
+     "title": "ok",
+     "duration": 0,
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    }
+   ],
+   "startTime": 0,
+   "endTime": 0,
+   "status": "failed",
+   "message": "",
+   "name": "/work/vt-fixture/tests/nested.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "only-pass"
+     ],
+     "fullName": "only-pass ok",
+     "status": "passed",
+     "title": "ok",
+     "duration": 0,
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    }
+   ],
+   "startTime": 0,
+   "endTime": 0,
+   "status": "failed",
+   "message": "",
+   "name": "/work/vt-fixture/tests/nested2.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [],
+     "fullName": "hang",
+     "status": "failed",
+     "title": "hang",
+     "duration": 0,
+     "failureMessages": [
+      "TestTimeoutError: Test timed out in 50ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".\n    at task (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2763:43)\n    at Object.<anonymous> (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2780:16)\n    at Object.<anonymous> (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2549:28)\n    at chain (file:///work/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1933:14)\n    at /work/vt-fixture/tests/top.test.ts:3:1\n    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at async VitestModuleEvaluator._runInlinedModule (file:///work/node_modules/vitest/dist/module-evaluator.js:261:4)\n    at async VitestModuleRunner.directRequest (file:///work/node_modules/vite/dist/node/module-runner.js:1581:64)\n    at async VitestModuleRunner.cachedRequest (file:///work/node_modules/vite/dist/node/module-runner.js:1492:73)\n    at async VitestModuleRunner.import (file:///work/node_modules/vite/dist/node/module-runner.js:1436:69)"
+     ],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    }
+   ],
+   "startTime": 0,
+   "endTime": 0,
+   "status": "failed",
+   "message": "file-level afterAll failure",
+   "name": "/work/vt-fixture/tests/top.test.ts"
+  }
+ ]
+}

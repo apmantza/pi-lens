@@ -51,11 +51,46 @@ describe("tsconfig paths import resolution (#775 R2)", () => {
 		expect(resolve("@app/utils/x")).toEqual(["src/utils/x.ts"]);
 	});
 
+	// Recurrence (#5980): Visual Studio and Windows PowerShell 5.1 write a UTF-8
+	// BOM; tsc accepts it, but `JSON.parse` threw on it, so every alias dropped
+	// from the review graph with no record.
+	it("resolves a baseUrl + paths alias when tsconfig.json starts with a UTF-8 BOM (#5980)", () => {
+		write(
+			"tsconfig.json",
+			`\uFEFF${JSON.stringify({
+				compilerOptions: { baseUrl: ".", paths: { "@app/*": ["src/*"] } },
+			})}`,
+		);
+		write("src/utils/x.ts");
+		expect(resolve("@app/utils/x")).toEqual(["src/utils/x.ts"]);
+	});
+
+	it("resolves an alias inherited through an extends parent that starts with a BOM (#5980)", () => {
+		write(
+			"tsconfig.base.json",
+			`\uFEFF${JSON.stringify({
+				compilerOptions: { baseUrl: ".", paths: { "@app/*": ["src/*"] } },
+			})}`,
+		);
+		write("tsconfig.json", JSON.stringify({ extends: "./tsconfig.base" }));
+		write("src/utils/x.ts");
+		expect(resolve("@app/utils/x")).toEqual(["src/utils/x.ts"]);
+	});
+
 	it("keeps a string value that contains a brace and a comma (#4638 F8)", () => {
 		// The trailing-comma strip is string-aware: only real separators go.
 		expect(parseJsonc('{ "include": ["a, }.ts"], }')).toEqual({
 			include: ["a, }.ts"],
 		});
+	});
+
+	it("parses JSONC text that starts with a UTF-8 BOM (#5980)", () => {
+		// parseJsonc takes text from callers that do not go through the project
+		// reader (the pyrightconfig declaration read), so it strips the BOM
+		// itself; a BOM there made `JSON.parse` throw and the whole file read as
+		// absent.
+		const BOM = String.fromCharCode(0xfeff);
+		expect(parseJsonc(BOM + '{ "a": 1, }')).toEqual({ a: 1 });
 	});
 
 	it("uses the longest matching prefix", () => {

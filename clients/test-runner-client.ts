@@ -57,6 +57,7 @@ import {
 } from "./path-utils.js";
 import { findNearestDirWithAnyBasename } from "./workspace-topology.js";
 import { findCommandOnPath } from "./command-path.js";
+import { readProjectJson } from "./json-cache-read.js";
 import { isMeasuredDuration, toMeasuredDurationMs } from "./run-duration.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
@@ -809,6 +810,18 @@ function canonicalProjectRoot(cwd: string): {
 
 export const MAX_CANONICAL_ROOT_MEMO_ENTRIES = 512;
 
+/** The `package.json` fields runner detection reads. */
+interface PackageManifest {
+	dependencies?: Record<string, unknown>;
+	devDependencies?: Record<string, unknown>;
+}
+
+/** The `composer.json` fields runner detection reads. */
+interface ComposerManifest {
+	require?: Record<string, unknown>;
+	"require-dev"?: Record<string, unknown>;
+}
+
 interface RunnerAvailability {
 	available: boolean;
 	evidencePath?: string;
@@ -1157,19 +1170,17 @@ export class TestRunnerClient {
 				}
 				if (name === "phpunit" && cf === "composer.json") {
 					const composerPath = path.join(cwd, cf);
-					if (!fs.existsSync(composerPath)) return false;
-					try {
-						const composer = JSON.parse(fs.readFileSync(composerPath, "utf-8"));
-						const allDeps = {
-							...composer.require,
-							...composer["require-dev"],
-						};
-						const matches = Boolean(allDeps["phpunit/phpunit"]);
-						if (matches) configEvidencePath = composerPath;
-						return matches;
-					} catch {
-						return false;
-					}
+					const composer = readProjectJson<ComposerManifest | null>(
+						composerPath,
+					);
+					if (composer.kind !== "ok") return false;
+					const allDeps: Record<string, unknown> = {
+						...composer.value?.require,
+						...composer.value?.["require-dev"],
+					};
+					const matches = Boolean(allDeps["phpunit/phpunit"]);
+					if (matches) configEvidencePath = composerPath;
+					return matches;
 				}
 				const candidate = path.join(cwd, cf);
 				const matches = fs.existsSync(candidate);
@@ -1185,11 +1196,14 @@ export class TestRunnerClient {
 		}
 
 		const packageJsonPath = path.join(cwd, "package.json");
-		try {
-			const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
-			const allDeps = {
-				...pkg.dependencies,
-				...pkg.devDependencies,
+		const packageJson = readProjectJson<PackageManifest | null>(
+			packageJsonPath,
+		);
+		if (packageJson.kind === "ok") {
+			const pkg = packageJson.value;
+			const allDeps: Record<string, unknown> = {
+				...pkg?.dependencies,
+				...pkg?.devDependencies,
 			};
 
 			// Check for vitest first (more specific than jest)
@@ -1211,9 +1225,6 @@ export class TestRunnerClient {
 				this.setRunnerAvailability(byRunner, "pytest", true, packageJsonPath);
 				return { runner: "pytest", config: RUNNERS.pytest };
 			}
-		} catch (err) {
-			void err;
-			// package.json parse error or file not found
 		}
 
 		// Priority 3: Check node_modules for installed packages, including a

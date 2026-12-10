@@ -165,6 +165,18 @@ describe("detectNodePackageManager", () => {
 		expect(detectNodePackageManager(dir)).toBe("pnpm");
 	});
 
+	it("reads the packageManager field of a package.json that starts with a UTF-8 BOM (#5980)", () => {
+		// Windows editors and PowerShell write the BOM; `JSON.parse` threw on it
+		// and the field was silently ignored, so npm was picked over the declared
+		// pnpm.
+		const dir = projectWith({
+			"package.json":
+				String.fromCharCode(0xfeff) +
+				JSON.stringify({ packageManager: "pnpm@8.15.0" }),
+		});
+		expect(detectNodePackageManager(dir)).toBe("pnpm");
+	});
+
 	it("prefers the lockfile over the packageManager field", () => {
 		const dir = projectWith({
 			"bun.lock": "",

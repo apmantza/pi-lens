@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
 	assertNonEmptyScan,
 	listSourceFiles,
+	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
@@ -23,11 +24,13 @@ describe("turn-state partition ownership sweep", () => {
 			const sourceFiles = listSourceFiles(path.join(ROOT, "clients"));
 			for (const file of sourceFiles) {
 				const source = stripSource(fs.readFileSync(file, "utf8"));
+				// #5994 r2 V1: posix relative, or a Windows path never matches.
+				const relative = relativePosix(ROOT, file);
 				if (
 					/sessions\s*\[/.test(source) &&
-					!file.endsWith("clients/cache-manager.ts")
+					relative !== "clients/cache-manager.ts"
 				) {
-					offenders.push(path.relative(ROOT, file));
+					offenders.push(relative);
 				}
 			}
 			assertNonEmptyScan(

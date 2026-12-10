@@ -78,7 +78,6 @@ export { clearLatencyReports, formatLatencyReport, getLatencyReports };
 import { randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs";
 import * as nodePath from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	CASCADE_NEIGHBOUR_BUDGET,
 	type CascadeBudgetZone,
@@ -132,6 +131,7 @@ import {
 	isExternalOrVendorFile,
 	normalizeMapKey,
 	toPosix,
+	uriToDiskPath,
 	walkUpDirs,
 } from "../path-utils.js";
 import { getProjectIgnoreMatcher } from "../file-utils.js";
@@ -1742,14 +1742,9 @@ export async function computeCascadeForFile(
 							}),
 						]);
 						for (const ref of refs) {
-							let resolved: string;
-							try {
-								resolved = ref.uri.startsWith("file://")
-									? fileURLToPath(ref.uri)
-									: ref.uri;
-							} catch {
-								continue;
-							}
+							// A URI that is not a decodable file URI stays as spelled and
+							// fails the existence check below.
+							const resolved = uriToDiskPath(ref.uri);
 							if (
 								normalizeMapKey(resolved) !== normalizedFileKey &&
 								nodeFs.existsSync(resolved)

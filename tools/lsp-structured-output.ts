@@ -1,4 +1,4 @@
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { decodeFileUri, pathToUri, uriKey } from "../clients/path-utils.js";
 
 type LspToolName = "lsp_navigation" | "lsp_diagnostics";
 
@@ -102,7 +102,9 @@ function lspToolLocationFromUriRange(
 	uri: unknown,
 	range: unknown,
 ): LspToolLocation | undefined {
-	if (typeof uri !== "string" || !uri.startsWith("file:")) return undefined;
+	if (typeof uri !== "string") return undefined;
+	const filePath = decodeFileUri(uri);
+	if (filePath === undefined) return undefined;
 	const rangeLike = asRecord(range) as RangeLike | undefined;
 	const startLine = finiteNumber(rangeLike?.start?.line);
 	const startCharacter = finiteNumber(rangeLike?.start?.character);
@@ -116,25 +118,21 @@ function lspToolLocationFromUriRange(
 	) {
 		return undefined;
 	}
-	try {
-		return {
-			uri,
-			filePath: fileURLToPath(uri),
-			// LLM-facing coordinates: 1-based, matching editor/tool params.
-			range: {
-				start: {
-					line: Math.floor(startLine) + 1,
-					character: Math.floor(startCharacter) + 1,
-				},
-				end: {
-					line: Math.floor(endLine) + 1,
-					character: Math.floor(endCharacter) + 1,
-				},
+	return {
+		uri,
+		filePath,
+		// LLM-facing coordinates: 1-based, matching editor/tool params.
+		range: {
+			start: {
+				line: Math.floor(startLine) + 1,
+				character: Math.floor(startCharacter) + 1,
 			},
-		};
-	} catch {
-		return undefined;
-	}
+			end: {
+				line: Math.floor(endLine) + 1,
+				character: Math.floor(endCharacter) + 1,
+			},
+		},
+	};
 }
 
 function lspToolLocationFromFileRange(
@@ -156,7 +154,7 @@ function lspToolLocationFromFileRange(
 		return undefined;
 	}
 	return {
-		uri: pathToFileURL(filePath).href,
+		uri: pathToUri(filePath),
 		filePath,
 		range: {
 			start: {
@@ -196,9 +194,12 @@ function collectLocationSummaries(
 		);
 		if (!record.uri && !record.targetUri) {
 			const local = lspToolLocationFromFileRange(filePath, record.range);
+			// #5970: a server spells the drive its own way (`c%3A` against
+			// `C:`), so the file's identity decides, not the URI text.
+			const localKey = local?.uri ? uriKey(local.uri) : undefined;
 			let alreadyIncluded = false;
 			for (const loc of out) {
-				if (loc.uri === local?.uri) {
+				if (loc.uri !== undefined && uriKey(loc.uri) === localKey) {
 					alreadyIncluded = true;
 					break;
 				}

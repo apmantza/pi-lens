@@ -664,6 +664,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "deletes a stale .tsbuildinfo from the project root at session start, and passes two fs reads on as an object",
 		routes: ["tsbuildinfo-cleanup"],
 	},
+	"mcp/server.ts": {
+		sites: 1,
+		cls: "state",
+		why: "the exit removes the server's own workspace socket file, only while the name is still the dev and inode it bound (#5986)",
+	},
 	"tools/lens-diagnostic-mark.ts": {
 		sites: 2,
 		cls: "user-source",

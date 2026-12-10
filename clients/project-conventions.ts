@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readProjectJson } from "./json-cache-read.js";
 
 type FrameworkConfidence = "high" | "medium" | "low";
 
@@ -30,12 +31,8 @@ interface PackageJsonShape {
 
 function readPackageJson(cwd: string): PackageJsonShape | undefined {
 	const pkgPath = path.join(cwd, "package.json");
-	try {
-		const raw = fs.readFileSync(pkgPath, "utf-8");
-		return JSON.parse(raw) as PackageJsonShape;
-	} catch {
-		return undefined;
-	}
+	const read = readProjectJson<PackageJsonShape>(pkgPath);
+	return read.kind === "ok" ? read.value : undefined;
 }
 
 function hasDep(pkg: PackageJsonShape | undefined, name: string): boolean {

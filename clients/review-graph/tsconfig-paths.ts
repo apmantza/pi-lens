@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { BoundedLruCache } from "../bounded-cache.js";
+import { stripBom } from "../host-edit-normalize.js";
+import { readProjectJson } from "../json-cache-read.js";
 import * as path from "node:path";
 import {
 	findGoverningTsconfigDir,
@@ -113,7 +115,8 @@ export function parseJsonc<T = TsconfigJson>(content: string): T {
 			output += char;
 		}
 	}
-	return JSON.parse(stripTrailingCommas(output)) as T;
+	// A leading BOM is no JSON token (#5980): text a caller read itself still parses.
+	return JSON.parse(stripBom(stripTrailingCommas(output)).text) as T;
 }
 
 function configSignature(configPath: string): string {
@@ -131,12 +134,9 @@ function configDependencyPaths(configPath: string): string[] {
 		const normalized = path.resolve(currentPath);
 		if (paths.has(normalized)) return;
 		paths.add(normalized);
-		let json: TsconfigJson;
-		try {
-			json = parseJsonc(fs.readFileSync(normalized, "utf8"));
-		} catch {
-			return;
-		}
+		const read = readProjectJson<TsconfigJson>(normalized, parseJsonc);
+		if (read.kind !== "ok") return;
+		const json = read.value;
 		if (typeof json.extends === "string") {
 			const parent = resolveExtends(normalized, json.extends);
 			if (parent) visit(parent);
@@ -172,12 +172,9 @@ function readConfig(
 	const normalized = path.resolve(configPath);
 	if (seen.has(normalized)) return undefined;
 	seen.add(normalized);
-	let json: TsconfigJson;
-	try {
-		json = parseJsonc(fs.readFileSync(normalized, "utf8")) as TsconfigJson;
-	} catch {
-		return undefined;
-	}
+	const read = readProjectJson<TsconfigJson>(normalized, parseJsonc);
+	if (read.kind !== "ok") return undefined;
+	const json = read.value;
 	let inherited: ParsedConfig | undefined;
 	if (typeof json.extends === "string") {
 		const parentPath = resolveExtends(normalized, json.extends);
@@ -293,15 +290,11 @@ function collectReferencedProjects(
 			).packageJsonPath;
 			const entry = firstSourceEntry(referencedConfig, referenced);
 			if (packageJsonPath && entry) {
-				try {
-					const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
-						name?: unknown;
-					};
-					if (typeof pkg.name === "string" && !result.has(pkg.name)) {
-						result.set(pkg.name, entry);
-					}
-				} catch {
-					// An unreadable adjacent package.json does not define a mapping.
+				// An unreadable adjacent package.json does not define a mapping.
+				const pkg = readProjectJson<{ name?: unknown } | null>(packageJsonPath);
+				const name = pkg.kind === "ok" ? pkg.value?.name : undefined;
+				if (typeof name === "string" && !result.has(name)) {
+					result.set(name, entry);
 				}
 			}
 		}

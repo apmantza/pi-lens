@@ -12,7 +12,7 @@ import {
 	probeTsserverProjectIdentity,
 	type TsserverProjectIdentityCommandChannel,
 } from "../../../clients/lsp/tsserver-sync.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
 
 function options(
 	executeCommand: NonNullable<
@@ -49,7 +49,7 @@ describe("classic TypeScript project-identity telemetry (#1412)", () => {
 
 		expect(executeCommand).toHaveBeenCalledWith("typescript.tsserverRequest", [
 			"projectInfo",
-			{ file: "/repo/src/app.ts", needFileNameList: false },
+			{ file: pathToUri("/repo/src/app.ts"), needFileNameList: false },
 		]);
 		expect(logLatency).toHaveBeenCalledWith(
 			expect.objectContaining({

@@ -17,8 +17,8 @@
  *   drives `path.relative` returns an ABSOLUTE path, which does not start with
  *   `..`, so a file on another drive read as inside and 26 cells of
  *   `Unit tests Windows` failed. No Linux lane can see it.
- * - **#4876 review r2 F5:** `tests/config/path-identity-sweep.test.ts` reads
- *   map keys and raw `realpath` calls only, so a containment test over a
+ * - **#4876 review r2 F5:** the path-identity sweep (now the kernel registry's
+ *   `path-identity` row) reads map keys and raw `realpath` calls only, so a containment test over a
  *   relative result is outside every shipped census.
  * - **#4835 residual:** 13 live sites read a `..`-prefixed directory NAME
  *   (`..foo/x`) as outside, because they test the prefix rather than a segment.

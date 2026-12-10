@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { load as loadYaml } from "./deps/js-yaml.js";
+import { readProjectJson } from "./json-cache-read.js";
 import { findNearestMarkerRoot, toPosix } from "./path-utils.js";
 import { getDegradationLedgerGeneration } from "./degradation-ledger.js";
 import {
@@ -302,16 +303,20 @@ type JsonRead =
 	| { kind: "value"; value: Record<string, unknown> };
 
 function readJson(filePath: string): JsonRead {
-	if (!fs.existsSync(filePath)) return { kind: "missing" };
-	try {
-		const value: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
-		return value && typeof value === "object"
-			? { kind: "value", value: value as Record<string, unknown> }
-			: { kind: "unparseable" };
-	} catch (error) {
-		return {
-			kind: error instanceof SyntaxError ? "unparseable" : "unreadable",
-		};
+	const read = readProjectJson(filePath);
+	switch (read.kind) {
+		case "missing":
+			return { kind: "missing" };
+		case "unreadable-encoding":
+			return { kind: "unreadable" };
+		case "error":
+			return {
+				kind: read.error instanceof SyntaxError ? "unparseable" : "unreadable",
+			};
+		case "ok":
+			return read.value && typeof read.value === "object"
+				? { kind: "value", value: read.value as Record<string, unknown> }
+				: { kind: "unparseable" };
 	}
 }
 

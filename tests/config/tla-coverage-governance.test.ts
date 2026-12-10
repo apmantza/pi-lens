@@ -10,6 +10,7 @@ import {
 	loadCoverageMap,
 	matchGlob,
 	parseChangedFiles,
+	parsePostImageFiles,
 	validateCoverageMap,
 	withoutDeclaredFamilies,
 } from "../../scripts/lib/tla-coverage.mjs";
@@ -881,6 +882,46 @@ describe("TLA+ coverage map (#3802)", () => {
 			"clients/read-guard-branch.ts",
 			"clients/read-guard.ts",
 		]);
+	});
+
+	// #5953 R2 (CR2): git quotes a header side that core.quotePath marks — a
+	// non-ASCII path prints as "a/caf\303\251.yml" — and the quoted form must
+	// decode to the real path, not disappear.
+	it("decodes a quoted non-ASCII header side to its path", () => {
+		const diff =
+			'diff --git "a/.github/workflows/caf\\303\\251-smoke.yml" "b/.github/workflows/caf\\303\\251-smoke.yml"';
+		const expected = ".github/workflows/caf\u00e9-smoke.yml";
+		expect(parseChangedFiles(diff)).toEqual([expected]);
+		expect(parsePostImageFiles(diff)).toEqual([expected]);
+	});
+
+	it("decodes a quoted side in a rename and keeps the pre-image side", () => {
+		const diff =
+			'diff --git a/foo bar.yml "b/.github/workflows/caf\\303\\251-smoke.yml"';
+		expect(parseChangedFiles(diff).sort(compareStrings)).toEqual([
+			".github/workflows/caf\u00e9-smoke.yml",
+			"foo bar.yml",
+		]);
+		expect(parsePostImageFiles(diff)).toEqual([
+			".github/workflows/caf\u00e9-smoke.yml",
+		]);
+	});
+
+	// #5953 R2 (F2): the post-image parser keeps a modified file and a rename
+	// target, and never a deleted file, which has no post-image side.
+	it("keeps no post-image for a deleted file", () => {
+		const diff =
+			"diff --git a/scripts/smoke-tools.mjs b/scripts/smoke-tools.mjs\n" +
+			"deleted file mode 100644\n" +
+			"--- a/scripts/smoke-tools.mjs\n" +
+			"+++ /dev/null";
+		expect(parsePostImageFiles(diff)).toEqual([]);
+		expect(parseChangedFiles(diff)).toEqual(["scripts/smoke-tools.mjs"]);
+	});
+
+	it("keeps only the post-image side of a rename away", () => {
+		const diff = "diff --git a/tool-smoke.yml b/tool.yml";
+		expect(parsePostImageFiles(diff)).toEqual(["tool.yml"]);
 	});
 });
 

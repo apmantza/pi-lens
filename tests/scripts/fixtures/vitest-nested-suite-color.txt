@@ -1,0 +1,86 @@
+
+<ESC>[1m<ESC>[30m<ESC>[46m RUN <ESC>[49m<ESC>[39m<ESC>[22m <ESC>[36mv5.1.2 <ESC>[39m<ESC>[90m/work/vt-fixture<ESC>[39m
+
+ <ESC>[31m❯<ESC>[39m tests/nested2.test.ts <ESC>[2m(<ESC>[22m<ESC>[2m1 test<ESC>[22m<ESC>[2m)<ESC>[22m<ESC>[32m 4<ESC>[2mms<ESC>[22m<ESC>[39m
+   <ESC>[31m❯<ESC>[39m only-pass <ESC>[2m(1)<ESC>[22m
+     <ESC>[32m✓<ESC>[39m ok<ESC>[32m 1<ESC>[2mms<ESC>[22m<ESC>[39m
+ <ESC>[31m❯<ESC>[39m tests/nested.test.ts <ESC>[2m(<ESC>[22m<ESC>[2m2 tests<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[31m1 failed<ESC>[39m<ESC>[2m)<ESC>[22m<ESC>[32m 55<ESC>[2mms<ESC>[22m<ESC>[39m
+   <ESC>[31m❯<ESC>[39m outer <ESC>[2m(2)<ESC>[22m
+     <ESC>[31m❯<ESC>[39m inner <ESC>[2m(2)<ESC>[22m
+<ESC>[31m       <ESC>[31m×<ESC>[31m hangs<ESC>[39m<ESC>[32m 53<ESC>[2mms<ESC>[22m<ESC>[39m
+       <ESC>[32m✓<ESC>[39m ok<ESC>[32m 0<ESC>[2mms<ESC>[22m<ESC>[39m
+ <ESC>[31m❯<ESC>[39m tests/top.test.ts <ESC>[2m(<ESC>[22m<ESC>[2m1 test<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[31m1 failed<ESC>[39m<ESC>[2m)<ESC>[22m<ESC>[32m 54<ESC>[2mms<ESC>[22m<ESC>[39m
+<ESC>[31m   <ESC>[31m×<ESC>[31m hang<ESC>[39m<ESC>[32m 53<ESC>[2mms<ESC>[22m<ESC>[39m
+
+<ESC>[31m⎯⎯⎯⎯⎯⎯<ESC>[39m<ESC>[1m<ESC>[41m Failed Suites 3 <ESC>[49m<ESC>[22m<ESC>[31m⎯⎯⎯⎯⎯⎯⎯<ESC>[39m
+
+<ESC>[41m<ESC>[1m FAIL <ESC>[22m<ESC>[49m tests/nested.test.ts<ESC>[2m > <ESC>[22mouter<ESC>[2m > <ESC>[22minner
+<ESC>[31m<ESC>[1mError<ESC>[22m: nested afterAll REAL failure<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/nested.test.ts:<ESC>[2m4:28<ESC>[22m<ESC>[39m
+    <ESC>[90m  2|<ESC>[39m <ESC>[34mdescribe<ESC>[39m(<ESC>[32m"outer"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m {
+    <ESC>[90m  3|<ESC>[39m   <ESC>[34mdescribe<ESC>[39m(<ESC>[32m"inner"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m {
+    <ESC>[90m  4|<ESC>[39m     afterAll(() => { throw new Error("nested afterAll REAL failure"); …
+    <ESC>[90m   |<ESC>[39m                            <ESC>[31m^<ESC>[39m
+    <ESC>[90m  5|<ESC>[39m     it("hangs", async () => { await new Promise((r) => setTimeout(r, 5…
+    <ESC>[90m  6|<ESC>[39m     <ESC>[34mit<ESC>[39m(<ESC>[32m"ok"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m { <ESC>[34mexpect<ESC>[39m(<ESC>[34m1<ESC>[39m)<ESC>[33m.<ESC>[39m<ESC>[34mtoBe<ESC>[39m(<ESC>[34m1<ESC>[39m)<ESC>[33m;<ESC>[39m })<ESC>[33m;<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯<ESC>[22m<ESC>[39m
+
+<ESC>[41m<ESC>[1m FAIL <ESC>[22m<ESC>[49m tests/nested2.test.ts<ESC>[2m > <ESC>[22monly-pass
+<ESC>[31m<ESC>[1mError<ESC>[22m: nested afterAll REAL failure 2<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/nested2.test.ts:<ESC>[2m3:26<ESC>[22m<ESC>[39m
+    <ESC>[90m  1|<ESC>[39m <ESC>[35mimport<ESC>[39m { describe<ESC>[33m,<ESC>[39m it<ESC>[33m,<ESC>[39m afterAll<ESC>[33m,<ESC>[39m expect } <ESC>[35mfrom<ESC>[39m <ESC>[32m"vitest"<ESC>[39m<ESC>[33m;<ESC>[39m
+    <ESC>[90m  2|<ESC>[39m <ESC>[34mdescribe<ESC>[39m(<ESC>[32m"only-pass"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m {
+    <ESC>[90m  3|<ESC>[39m   afterAll(() => { throw new Error("nested afterAll REAL failure 2"); …
+    <ESC>[90m   |<ESC>[39m                          <ESC>[31m^<ESC>[39m
+    <ESC>[90m  4|<ESC>[39m   <ESC>[34mit<ESC>[39m(<ESC>[32m"ok"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m { <ESC>[34mexpect<ESC>[39m(<ESC>[34m1<ESC>[39m)<ESC>[33m.<ESC>[39m<ESC>[34mtoBe<ESC>[39m(<ESC>[34m1<ESC>[39m)<ESC>[33m;<ESC>[39m })<ESC>[33m;<ESC>[39m
+    <ESC>[90m  5|<ESC>[39m })<ESC>[33m;<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯<ESC>[22m<ESC>[39m
+
+<ESC>[41m<ESC>[1m FAIL <ESC>[22m<ESC>[49m tests/top.test.ts<ESC>[2m [ tests/top.test.ts ]<ESC>[22m
+<ESC>[31m<ESC>[1mError<ESC>[22m: file-level afterAll failure<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/top.test.ts:<ESC>[2m2:24<ESC>[22m<ESC>[39m
+    <ESC>[90m  1|<ESC>[39m <ESC>[35mimport<ESC>[39m { it<ESC>[33m,<ESC>[39m afterAll<ESC>[33m,<ESC>[39m expect } <ESC>[35mfrom<ESC>[39m <ESC>[32m"vitest"<ESC>[39m<ESC>[33m;<ESC>[39m
+    <ESC>[90m  2|<ESC>[39m <ESC>[34mafterAll<ESC>[39m(() <ESC>[33m=><ESC>[39m { <ESC>[35mthrow<ESC>[39m <ESC>[35mnew<ESC>[39m <ESC>[33mError<ESC>[39m(<ESC>[32m"file-level afterAll failure"<ESC>[39m)<ESC>[33m;<ESC>[39m })<ESC>[33m;<ESC>[39m
+    <ESC>[90m   |<ESC>[39m                        <ESC>[31m^<ESC>[39m
+    <ESC>[90m  3|<ESC>[39m it("hang", async () => { await new Promise((r) => setTimeout(r, 500));…
+    <ESC>[90m  4|<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯<ESC>[22m<ESC>[39m
+
+
+<ESC>[31m⎯⎯⎯⎯⎯⎯⎯<ESC>[39m<ESC>[1m<ESC>[41m Failed Tests 2 <ESC>[49m<ESC>[22m<ESC>[31m⎯⎯⎯⎯⎯⎯⎯<ESC>[39m
+
+<ESC>[41m<ESC>[1m FAIL <ESC>[22m<ESC>[49m tests/nested.test.ts<ESC>[2m > <ESC>[22mouter<ESC>[2m > <ESC>[22minner<ESC>[2m > <ESC>[22mhangs
+<ESC>[31m<ESC>[1mTestTimeoutError<ESC>[22m: Test timed out in 50ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/nested.test.ts:<ESC>[2m5:5<ESC>[22m<ESC>[39m
+    <ESC>[90m  3|<ESC>[39m   <ESC>[34mdescribe<ESC>[39m(<ESC>[32m"inner"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m {
+    <ESC>[90m  4|<ESC>[39m     afterAll(() => { throw new Error("nested afterAll REAL failure"); …
+    <ESC>[90m  5|<ESC>[39m     it("hangs", async () => { await new Promise((r) => setTimeout(r, 5…
+    <ESC>[90m   |<ESC>[39m     <ESC>[31m^<ESC>[39m
+    <ESC>[90m  6|<ESC>[39m     <ESC>[34mit<ESC>[39m(<ESC>[32m"ok"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m { <ESC>[34mexpect<ESC>[39m(<ESC>[34m1<ESC>[39m)<ESC>[33m.<ESC>[39m<ESC>[34mtoBe<ESC>[39m(<ESC>[34m1<ESC>[39m)<ESC>[33m;<ESC>[39m })<ESC>[33m;<ESC>[39m
+    <ESC>[90m  7|<ESC>[39m   })<ESC>[33m;<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯<ESC>[22m<ESC>[39m
+
+<ESC>[41m<ESC>[1m FAIL <ESC>[22m<ESC>[49m tests/top.test.ts<ESC>[2m > <ESC>[22mhang
+<ESC>[31m<ESC>[1mTestTimeoutError<ESC>[22m: Test timed out in 50ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/top.test.ts:<ESC>[2m3:1<ESC>[22m<ESC>[39m
+    <ESC>[90m  1|<ESC>[39m <ESC>[35mimport<ESC>[39m { it<ESC>[33m,<ESC>[39m afterAll<ESC>[33m,<ESC>[39m expect } <ESC>[35mfrom<ESC>[39m <ESC>[32m"vitest"<ESC>[39m<ESC>[33m;<ESC>[39m
+    <ESC>[90m  2|<ESC>[39m <ESC>[34mafterAll<ESC>[39m(() <ESC>[33m=><ESC>[39m { <ESC>[35mthrow<ESC>[39m <ESC>[35mnew<ESC>[39m <ESC>[33mError<ESC>[39m(<ESC>[32m"file-level afterAll failure"<ESC>[39m)<ESC>[33m;<ESC>[39m })<ESC>[33m;<ESC>[39m
+    <ESC>[90m  3|<ESC>[39m it("hang", async () => { await new Promise((r) => setTimeout(r, 500));…
+    <ESC>[90m   |<ESC>[39m <ESC>[31m^<ESC>[39m
+    <ESC>[90m  4|<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯<ESC>[22m<ESC>[39m
+
+
+<ESC>[2m Test Files <ESC>[22m <ESC>[1m<ESC>[31m3 failed<ESC>[39m<ESC>[22m<ESC>[90m (3)<ESC>[39m
+<ESC>[2m      Tests <ESC>[22m <ESC>[1m<ESC>[31m2 failed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[1m<ESC>[32m2 passed<ESC>[39m<ESC>[22m<ESC>[90m (4)<ESC>[39m
+<ESC>[2m   Start at <ESC>[22m 03:10:29
+<ESC>[2m   Duration <ESC>[22m 219ms<ESC>[2m (tests 64%, transform 19%, import 12%, worker 5%)<ESC>[22m
+
+JSON report written to /work/vt-fixture-run/shard-1/vitest-results.json

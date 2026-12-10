@@ -751,6 +751,164 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		resetDegradationLedger();
 	});
 
+	// Recurrence: #6013. The demotion measured the aux's wait from the
+	// primaries' settle, so an aux that took 93% of its own budget from the
+	// notify read 400 ms behind a 1000 ms primary and was never demoted.
+	it("demotes an auxiliary measured from the notify behind a slow primary", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { clearPendingAuxiliaryCoverage } =
+			await import("../../../clients/lsp/pending-aux-coverage.js");
+		const { getDegradationSummary, resetDegradationLedger } =
+			await import("../../../clients/degradation-ledger.js");
+		resetDegradationLedger();
+		const service = new LSPService();
+		const primaryClient = makeClient(1000, [makeDiagnostic("primary")], {
+			serverId: "ts-primary",
+		});
+		const auxiliaryClient = makeClient(1400, [makeDiagnostic("late typos")], {
+			serverId: "typos",
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			makePrimaryServer("ts-primary"),
+			makeAuxServer("typos"),
+		]);
+		createLSPClient
+			.mockResolvedValueOnce(primaryClient)
+			.mockResolvedValueOnce(auxiliaryClient);
+		await service.getClientsForFile(FILE);
+
+		const firstRow = logLatency.mock.calls.length;
+		for (let i = 0; i < 6; i += 1) {
+			const touch = service.touchFile(FILE, `slow-primary-${i}`, {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["typos"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+			});
+			await vi.advanceTimersByTimeAsync(1500);
+			await touch;
+		}
+
+		const outcomes = logLatency.mock.calls
+			.slice(firstRow)
+			.map(([entry]) => entry)
+			.filter((entry) => entry.phase === "lsp_aux_wait_outcome")
+			.map(
+				(entry) =>
+					entry.metadata?.outcomes?.find(
+						(o: { serverId: string }) => o.serverId === "typos",
+					)?.outcome,
+			);
+		expect(outcomes).toEqual([
+			"answered",
+			"answered",
+			"answered",
+			"answered",
+			"answered",
+			"demoted",
+		]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "aux_wait_demoted")?.count,
+		).toBe(1);
+		clearPendingAuxiliaryCoverage(FILE, "typos");
+		resetDegradationLedger();
+	});
+
+	// Recurrence: the measure is the aux's own wait, not the time the grace
+	// race resolved. A fast aux behind a primary slower than 90% of the aux's
+	// budget must never be demoted for the primary's time.
+	it("never demotes a fast auxiliary for a slow primary", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary, resetDegradationLedger } =
+			await import("../../../clients/degradation-ledger.js");
+		resetDegradationLedger();
+		const service = new LSPService();
+		const primaryClient = makeClient(1400, [makeDiagnostic("primary")], {
+			serverId: "ts-primary",
+		});
+		const auxiliaryClient = makeClient(10, [makeDiagnostic("fast typos")], {
+			serverId: "typos",
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			makePrimaryServer("ts-primary"),
+			makeAuxServer("typos"),
+		]);
+		createLSPClient
+			.mockResolvedValueOnce(primaryClient)
+			.mockResolvedValueOnce(auxiliaryClient);
+		await service.getClientsForFile(FILE);
+
+		for (let i = 0; i < 6; i += 1) {
+			const touch = service.touchFile(FILE, `fast-aux-${i}`, {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["typos"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+			});
+			await vi.advanceTimersByTimeAsync(1500);
+			await touch;
+		}
+
+		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "aux_wait_demoted"),
+		).toBeUndefined();
+		resetDegradationLedger();
+	});
+
+	// Recurrence: review of #6021 (C4). The measure started before the
+	// capability-snapshot awaits that precede the waits, so a slow snapshot
+	// counted against a fast auxiliary's budget and demoted it.
+	it("never demotes a fast auxiliary for a slow capability snapshot", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getDegradationSummary, resetDegradationLedger } =
+			await import("../../../clients/degradation-ledger.js");
+		resetDegradationLedger();
+		const service = new LSPService();
+		// The snapshot stays open until the test releases it, 1400 ms into the
+		// touch on the fake clock.
+		const releaseSnapshot: Array<() => void> = [];
+		vi.spyOn(service, "getCapabilitySnapshots").mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					releaseSnapshot.push(() => resolve([]));
+				}),
+		);
+		const primaryClient = makeClient(10, [makeDiagnostic("primary")], {
+			serverId: "ts-primary",
+		});
+		const auxiliaryClient = makeClient(10, [makeDiagnostic("fast typos")], {
+			serverId: "typos",
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			makePrimaryServer("ts-primary"),
+			{ ...makeAuxServer("typos"), custom: true },
+		]);
+		createLSPClient
+			.mockResolvedValueOnce(primaryClient)
+			.mockResolvedValueOnce(auxiliaryClient);
+		await service.getClientsForFile(FILE);
+
+		for (let i = 0; i < 6; i += 1) {
+			const touch = service.touchFile(FILE, `slow-snapshot-`, {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["typos"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+			});
+			await vi.advanceTimersByTimeAsync(1400);
+			releaseSnapshot.shift()?.();
+			await vi.advanceTimersByTimeAsync(200);
+			await touch;
+		}
+
+		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "aux_wait_demoted"),
+		).toBeUndefined();
+		resetDegradationLedger();
+	});
+
 	it("keeps a published demoted auxiliary covered on a small file under a demoted root", async () => {
 		await exerciseDemotedCoverageCell({
 			filePath: OTHER_FILE,
