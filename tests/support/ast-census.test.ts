@@ -209,6 +209,13 @@ const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
 			"#5418: reads ONE call's own argument list to classify its first argument; nothing is visited",
 	},
 	{
+		file: "tests/config/install-kill-switch-census.test.ts",
+		text: "const kids: Kids = (node) => node.children();",
+		count: 1,
+		reason:
+			"#5981: `kids` answers one node's child list on demand, where the parent-keyed index it replaced took three native calls per node of every file; the file's one pre-order walk is still parseNodes",
+	},
+	{
 		file: "tests/clients/abort-listener-release-sweep.test.ts",
 		text: 'const args: SgNode[] = node.field("arguments")?.namedChildren() ?? [];',
 		count: 1,

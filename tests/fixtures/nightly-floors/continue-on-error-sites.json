@@ -125,7 +125,7 @@
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: the windows-compare job's own result is the verdict, and this job only files, refreshes or closes the Windows nightly tracking issue by fixed title (#5981). A cancelled or skipped comparison leaves the issue untouched rather than reading clean."
 		},
-		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#Notify on Windows nightly drift (file/update/close tracking issue)": {
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#Notify on Windows weekly drift (file/update/close tracking issue)": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance over the comparison's result: a failure files the report, a success closes the issue, and any other result leaves it as it is."
 		},
