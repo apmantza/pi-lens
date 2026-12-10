@@ -1461,13 +1461,30 @@ function activateExtension(hostPi: ExtensionAPI) {
 		retainLimitsFromConfig(globalConfig?.contextInjection),
 	);
 	let lensWidgetVisible = globalConfig?.widget?.visible !== false;
+	// The header row is a click target: a plain left click hides every row below
+	// it until the next header click. Session-scoped, so a widget hidden and
+	// mounted again keeps the user's choice.
+	let lensWidgetCollapsed = false;
 	let mountedLensWidgetUi: LensWidgetUi | undefined;
 	let widgetMountFailureLogged = false;
-	type LensWidgetTui = { requestRender: () => void };
+	type LensWidgetTui = { requestRender: (force?: boolean) => void };
 	type LensWidgetTheme = { fg: (color: string, s: string) => string };
+	/** The subset of pi-tui's `TuiMouseEvent` the header click reads. */
+	type LensWidgetMouseEvent = {
+		type: string;
+		button: string;
+		y: number;
+		shift: boolean;
+		alt: boolean;
+		ctrl: boolean;
+	};
 	type LensWidgetComponent = {
 		render: (width: number) => string[];
 		invalidate: () => void;
+		/** Optional: hosts predating mouse dispatch never call it. */
+		handleMouse?: (
+			event: LensWidgetMouseEvent,
+		) => { handled: true } | undefined;
 	};
 	type LensWidgetFactory = (
 		tui: LensWidgetTui,
@@ -1483,6 +1500,38 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const widgetPlacement: "aboveEditor" | "belowEditor" =
 		globalConfig?.widget?.position ?? "belowEditor";
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
+
+	/** True when a mouse event is the widget's collapse toggle: an unmodified
+	 * left `click` on row 0, or on row 1 while collapsed. A one-line frame has no
+	 * body to hide, so it takes no toggle at all (#6049 review). */
+	function isWidgetCollapseClick(
+		event: LensWidgetMouseEvent,
+		collapsed: boolean,
+		contentLines: number,
+	): boolean {
+		if (contentLines <= 1) return false;
+		if (event.type !== "click" || event.button !== "left") return false;
+		if (event.shift || event.alt || event.ctrl) return false;
+		return event.y === 0 || (collapsed && event.y === 1);
+	}
+
+	/** Flip the widget's collapsed state for one event. Kept beside the mount
+	 * rather than inside it so its branches do not raise that function's
+	 * complexity (#6049 review). */
+	function toggleWidgetCollapsed(
+		event: LensWidgetMouseEvent,
+		tui: LensWidgetTui,
+		contentLines: number,
+	): { handled: true } | undefined {
+		if (!isWidgetCollapseClick(event, lensWidgetCollapsed, contentLines)) {
+			return undefined;
+		}
+		lensWidgetCollapsed = !lensWidgetCollapsed;
+		// The collapsed↔expanded step changes the widget's height, so the host
+		// needs a forced repaint, not a plain invalidation.
+		tui.requestRender(true);
+		return { handled: true as const };
+	}
 
 	/**
 	 * #1334 S2: the widget is a terminal-only custom component. The host's own
@@ -1517,18 +1566,31 @@ function activateExtension(hostPi: ExtensionAPI) {
 			(tui: LensWidgetTui, theme: LensWidgetTheme) => {
 				// #3959: read once per mount, like the other session-scoped flags.
 				const compactWidget = getLensFlag("lens-compact-widget") === true;
+				// The CONTENT lines this component drew last, separator excluded. A
+				// click on a one-line widget (an LSP-only session's header) has no body
+				// to hide, and flipping the state unseen would make the next blocker
+				// frame open collapsed (#6049 review).
+				let renderedLines = 0;
 				renderInvalidator = () => tui.requestRender();
 				setRenderCallback(() => {
 					scheduleStaleReconcile();
 					hostPorts.render.invalidate();
 				});
+				// `ui.compactWidget` already draws the header alone, so there is no
+				// body left to collapse there.
+				const handleMouse = compactWidget
+					? undefined
+					: (event: LensWidgetMouseEvent) =>
+							toggleWidgetCollapsed(event, tui, renderedLines);
 				return {
 					render: (width: number) => {
 						scheduleStaleReconcile();
 						const lines = renderWidget(width, theme, {
 							compact: compactWidget,
 							hideWhenClean: widgetHideWhenClean,
+							collapsed: lensWidgetCollapsed,
 						});
+						renderedLines = lines.length;
 						// Above the editor, a trailing blank line separates the
 						// widget from the next widget stacked beneath it.
 						return widgetPlacement === "aboveEditor" && lines.length > 0
@@ -1539,6 +1601,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 						renderInvalidator = undefined;
 						setRenderCallback(() => {});
 					},
+					// exactOptionalPropertyTypes: only present when it exists, so the
+					// strict-optional ratchet sees no new `undefined` assignment.
+					...(handleMouse ? { handleMouse } : {}),
 				};
 			},
 			{ placement: widgetPlacement },
