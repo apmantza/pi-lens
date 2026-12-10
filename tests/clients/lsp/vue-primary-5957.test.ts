@@ -502,6 +502,19 @@ describe("Vue primary admission (#5957)", () => {
 			]);
 		});
 	});
+	// Decision (#5957 r2): a plugin the user lists by that name is their own
+	// choice, so a launch that admitted nothing still serves Vue through it.
+	it("a user-listed Vue plugin is served when the launch admits none", async () => {
+		const { init } = await classicInit({
+			trust: "unknown",
+			copy: "managed",
+			userPlugins: [{ name: "@vue/typescript-plugin", location: "/mine" }],
+		});
+		expect(init.plugins).toEqual([
+			{ name: "@vue/typescript-plugin", location: "/mine" },
+		]);
+		expect(await service.hasWarmLSP(file)).toBe(true);
+	});
 	// A malformed user entry (JSON `null`) must reach the wrapper as written,
 	// not throw inside the merge and fail the whole TypeScript launch.
 	it("a malformed user plugin entry does not break the Vue launch", async () => {
