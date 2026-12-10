@@ -1892,6 +1892,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(
 			run(fine, ["--base", "HEAD~1", "--mutate-only"]).stdout,
 		).not.toContain("driver output");
+		expect(readReport(fine).mutate.driverOutput).toBeUndefined();
 		expectCleanedUp(fine);
 	});
 });
