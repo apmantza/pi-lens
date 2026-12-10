@@ -412,7 +412,7 @@
 			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}.`": 1,
 			"\" \"": 2,
 			"\"\\n\"": 5,
-			"`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}):`": 1,
+			"`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}; auxiliary rows dropped first):`": 1,
 			"\"unstarted\"": 1,
 			"\"so the language itself was not confirmed.\"": 1,
 			"`${head}.`": 2,

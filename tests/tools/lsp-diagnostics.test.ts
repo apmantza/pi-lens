@@ -3473,7 +3473,9 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 			.mockResolvedValue({ diags: auxRows, confirmation: "confirmed" });
 		syncAnswers([tsError]);
 		const result = await check({ severity: "all" });
-		expect(result.text).toContain("Found 201 diagnostics (showing first 200)");
+		expect(result.text).toContain(
+			"Found 201 diagnostics (showing first 200; auxiliary rows dropped first)",
+		);
 		expect(result.text).not.toContain("confirmed clean");
 		expect(result.text).toContain("Primary LSP (typescript): 1 diagnostic.");
 		expect(result.text).toContain(tsError.message);

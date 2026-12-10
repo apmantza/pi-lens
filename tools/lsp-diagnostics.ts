@@ -2347,7 +2347,7 @@ async function runFileDiagnostics(
 		if (unavailable) lines.unshift(unavailable, "");
 		if (truncated) {
 			lines.unshift(
-				`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}):`,
+				`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}; auxiliary rows dropped first):`,
 			);
 		}
 		text = lines.join("\n");
