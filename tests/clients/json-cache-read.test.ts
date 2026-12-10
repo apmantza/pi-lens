@@ -11,6 +11,7 @@ import {
 	parseProjectJsonBytes,
 	readJsonCache,
 	readJsonCacheAsync,
+	readOwnJson,
 	readProjectJson,
 	readProjectJsonAsync,
 } from "../../clients/json-cache-read.js";
@@ -315,5 +316,105 @@ describe("readJsonCache decodes like the project reader (#5980)", () => {
 		expect(readJsonCache(wide, (parsed) => parsed)).toBeUndefined();
 		expect(await readJsonCacheAsync(wide, (parsed) => parsed)).toBeUndefined();
 		expect(await encodingRows()).toHaveLength(1);
+	});
+});
+
+describe("readOwnJson, the read of a file pi-lens writes itself (#1741)", () => {
+	// Recurrence (#5983, #5996): own stores read every failure as "no record",
+	// so a broken store was overwritten and its marks lost with no row; eight
+	// private readers each re-derived "missing or broken" differently.
+	const objectOnly = (parsed: unknown): { n: number } | undefined =>
+		typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+			? (parsed as { n: number })
+			: undefined;
+	const CONSEQUENCE = "the probe store reads as empty";
+
+	function ownRows(): Array<{ subject: string; reason: string }> {
+		return (
+			getDegradationSummary().find(
+				(entry) => entry.kind === "own-store-unreadable",
+			)?.latestReasons ?? []
+		);
+	}
+
+	const canChmod = process.platform !== "win32" && process.getuid?.() !== 0;
+
+	// One table: the bytes on disk, the kind the read answers, and whether the
+	// read leaves a row (every kind but ok and missing does).
+	it.each([
+		["absent", "missing", undefined, false],
+		["zero bytes", "missing", Buffer.alloc(0), false],
+		["blank", "missing", Buffer.from(" \n\t"), false],
+		["valid", "ok", Buffer.from('{"n":1}'), false],
+		["valid with a UTF-8 BOM", "ok", Buffer.from(BOM + '{"n":1}'), false],
+		["truncated", "unparseable", Buffer.from('{"n":'), true],
+		["a trailing comma", "unparseable", Buffer.from('{"n":1,}'), true],
+		["a top-level array", "wrong-shape", Buffer.from("[1]"), true],
+		["a top-level null", "wrong-shape", Buffer.from("null"), true],
+		["UTF-16LE", "unreadable", utf16le('{"n":1}', true), true],
+	] as const)("answers %s as %s", (_label, kind, bytes, recorded) => {
+		const file = path.join(tmpDir, "store.json");
+		if (bytes !== undefined) fs.writeFileSync(file, bytes);
+		const read = readOwnJson(file, objectOnly, CONSEQUENCE);
+		expect(read.kind).toBe(kind);
+		if (read.kind === "ok") expect(read.value).toEqual({ n: 1 });
+		expect(ownRows()).toHaveLength(recorded ? 1 : 0);
+		if (recorded) {
+			expect(ownRows()[0]?.subject).toBe(file);
+			expect(ownRows()[0]?.reason.split(" ")[0]).toBe(kind);
+			expect(ownRows()[0]?.reason).toContain(CONSEQUENCE);
+		}
+	});
+
+	it("answers a directory in the file's place as unreadable, naming the errno", () => {
+		const read = readOwnJson(tmpDir, objectOnly, CONSEQUENCE);
+		expect(read.kind).toBe("unreadable");
+		expect(ownRows()[0]?.reason).toMatch(/^unreadable \(EISDIR\)/);
+	});
+
+	it.skipIf(!canChmod)("answers mode 000 as unreadable (EACCES)", () => {
+		const file = writeFile("locked.json", '{"n":1}');
+		fs.chmodSync(file, 0o000);
+		try {
+			expect(readOwnJson(file, objectOnly, CONSEQUENCE).kind).toBe(
+				"unreadable",
+			);
+			expect(ownRows()[0]?.reason).toMatch(/^unreadable \(EACCES\)/);
+		} finally {
+			fs.chmodSync(file, 0o644);
+		}
+	});
+
+	it("answers a throwing validate as wrong-shape and keeps its error", () => {
+		const file = writeFile("shape.json", '{"n":"x"}');
+		const read = readOwnJson(
+			file,
+			() => {
+				throw new RangeError("n is not a number");
+			},
+			CONSEQUENCE,
+		);
+		expect(read).toMatchObject({ kind: "wrong-shape" });
+		expect((read as { cause: unknown }).cause).toBeInstanceOf(RangeError);
+		expect(ownRows()[0]?.reason).toMatch(/^wrong-shape \(RangeError\)/);
+	});
+
+	// Observability: one row per file per session, however many reads, and a
+	// session reset re-arms it.
+	it("records each broken file once per session", () => {
+		const a = writeFile("a.json", "{");
+		const b = writeFile("b.json", "[]");
+		for (let i = 0; i < 3; i += 1) {
+			readOwnJson(a, objectOnly, CONSEQUENCE);
+			readOwnJson(b, objectOnly, CONSEQUENCE);
+		}
+		expect(
+			ownRows()
+				.map((row) => row.subject)
+				.sort(),
+		).toEqual([a, b].sort());
+		resetDegradationLedger();
+		readOwnJson(a, objectOnly, CONSEQUENCE);
+		expect(ownRows().map((row) => row.subject)).toEqual([a]);
 	});
 });
