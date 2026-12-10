@@ -767,7 +767,9 @@ describe("the nightly driver, end to end on files (#3989)", () => {
 		const first = `export const MarksmanServer: LSPServerInfo = {\n\tid: "marksman",\n\tidleEviction: "transparent",\n};\n`;
 		fs.writeFileSync(path.join(defs, "a.ts"), first);
 		fs.writeFileSync(path.join(defs, "b.ts"), FIXTURE_SERVER_TS);
-		fs.writeFileSync(path.join(defs, "b.js"), "compiled twin, never read\n");
+		// A non-.ts file with the same rows: read into the corpus, it would make
+		// `id: "json"` ambiguous and the promotion would skip.
+		fs.writeFileSync(path.join(defs, "b.js"), FIXTURE_SERVER_TS);
 		const run = (today: string) =>
 			promoteFromSummary({
 				summaryPath: ws.summary([row("json")]),
@@ -790,7 +792,37 @@ describe("the nightly driver, end to end on files (#3989)", () => {
 			),
 		);
 		expect(fs.readFileSync(path.join(defs, "b.js"), "utf8")).toBe(
-			"compiled twin, never read\n",
+			FIXTURE_SERVER_TS,
+		);
+	});
+
+	// The corpus is split back on a NUL-delimited separator line. A module that
+	// itself holds one would split into the wrong files, so the run refuses and
+	// writes no definition (#277).
+	it("refuses a definitions corpus that does not split back into its files", () => {
+		const ws = workspace();
+		const defs = path.join(ws.dir, "servers");
+		fs.mkdirSync(defs);
+		const odd = "// planted\n\0" + "9\0\nconst x = 1;\n";
+		fs.writeFileSync(path.join(defs, "a.ts"), odd);
+		fs.writeFileSync(path.join(defs, "b.ts"), FIXTURE_SERVER_TS);
+		const run = (today: string) =>
+			promoteFromSummary({
+				summaryPath: ws.summary([row("json")]),
+				bodyPath: ws.bodyPath,
+				matrixPath: ws.matrixPath,
+				serverPath: defs,
+				reasonsPath: ws.reasonsPath,
+				registryPath: ws.registryPath,
+				changelogPath: ws.changelogPath,
+				today,
+				log: () => {},
+			});
+		expect(run(D1)).toEqual([]);
+		expect(run(D2)).toEqual([]);
+		expect(fs.readFileSync(path.join(defs, "a.ts"), "utf8")).toBe(odd);
+		expect(fs.readFileSync(path.join(defs, "b.ts"), "utf8")).toBe(
+			FIXTURE_SERVER_TS,
 		);
 	});
 

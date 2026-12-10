@@ -152,7 +152,7 @@ export function promoteFromSummary(opts) {
 		if (plan.promoted.length === 0) return [];
 		const edited = splitServerCorpus(plan.serverSource, serverFiles.length);
 		for (const [i, file] of serverFiles.entries())
-			if (edited[i] !== serverTexts[i]) fs.writeFileSync(file, edited[i]);
+			fs.writeFileSync(file, edited[i]);
 		fs.writeFileSync(opts.reasonsPath, plan.reasonsText);
 		fs.writeFileSync(opts.registryPath, plan.registrySource);
 		if (opts.bodyPath && plan.body) fs.writeFileSync(opts.bodyPath, plan.body);
