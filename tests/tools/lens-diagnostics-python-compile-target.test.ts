@@ -73,7 +73,12 @@ function pyrightFinding() {
  */
 function makeService(diags: Array<Record<string, unknown>>) {
 	return makeLspServiceDouble(
-		{ touchFile: vi.fn(async () => ({ diags })) },
+		{
+			touchFile: vi.fn(async () => ({
+				diags,
+				confirmation: "confirmed" as const,
+			})),
+		},
 		{ omit: ["supportsLSP", "hasLSP"] },
 	);
 }

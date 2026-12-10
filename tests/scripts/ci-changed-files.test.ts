@@ -23,6 +23,7 @@ import {
 	TRUST_BOUNDARY_PATHS,
 	TRUST_LABEL,
 	ghPrFiles,
+	gitPushFiles,
 	run,
 } from "../../scripts/ci-changed-files.mjs";
 
@@ -958,6 +959,8 @@ describe("run (the CLI the changes job calls)", () => {
 			repo: "apmantza/pi-lens",
 			pr: "",
 			labels: [],
+			before: null,
+			after: null,
 		});
 	});
 
@@ -978,6 +981,225 @@ describe("run (the CLI the changes job calls)", () => {
 			repo: "apmantza/pi-lens",
 			pr: "5855",
 			labels: ["area:security", "priority:p3"],
+			before: null,
+			after: null,
 		});
+	});
+});
+
+// #3878: a master push model-checks only a model or tooling change; the full
+// TLC run is the nightly's. The range comes from git, injected here at the
+// process boundary; the real step's inputs are ci.yml's BEFORE and AFTER.
+describe("run on a push (#3878)", () => {
+	const BEFORE = "a".repeat(40);
+	const AFTER = "b".repeat(40);
+	const pushArgs = [
+		"--event",
+		"push",
+		"--repo",
+		"apmantza/pi-lens",
+		"--pr",
+		"",
+		"--before",
+		BEFORE,
+		"--after",
+		AFTER,
+	];
+	const FULL = {
+		code: "true",
+		smoke: "true",
+		hotpath: "true",
+		install: "true",
+		trust: "true",
+	};
+	function push(
+		args: string[],
+		fetchPushFiles: (before: string, after: string) => string[],
+	) {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-push-files-"));
+		try {
+			const output = path.join(dir, "output");
+			const lines: string[] = [];
+			expect(
+				run(args, {
+					env: { GITHUB_OUTPUT: output },
+					fetchPushFiles,
+					log: (line) => lines.push(line),
+				}),
+			).toBe(0);
+			return {
+				out: Object.fromEntries(
+					fs
+						.readFileSync(output, "utf8")
+						.trim()
+						.split("\n")
+						.map((line) => line.split("=")),
+				),
+				line: lines.join("\n"),
+			};
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	// Recurrence: master model-checked on every push (63% of 13,800 TLC runner
+	// minutes in the 2026-12-10 audit). A push that moves no model must not.
+	it.each([
+		["a source file", ["clients/index.ts"]],
+		["a docs file", ["docs/ci.md"]],
+		["a test file", ["tests/a.test.ts", ".changelog/1-x.md"]],
+	])("leaves TLC to the nightly for a push of %s", (_label, files) => {
+		const seen: string[][] = [];
+		const { out, line } = push(pushArgs, (before, after) => {
+			seen.push([before, after]);
+			return files;
+		});
+		expect(seen).toEqual([[BEFORE, AFTER]]);
+		expect(out).toEqual({ ...FULL, formal: "false" });
+		expect(line).toContain("waits for the nightly");
+	});
+
+	it.each([
+		["a model", ["clients/index.ts", "formal/file-locks/FileLock.tla"]],
+		["a model config", ["formal/read-guard/ReadGuard.cfg"]],
+		["the checker", ["scripts/check-tla-models.mjs"]],
+		["the cost table", ["scripts/tla-model-costs.json"]],
+		["ci.yml", [".github/workflows/ci.yml"]],
+	])("model-checks a push that moves %s", (_label, files) => {
+		expect(push(pushArgs, () => files).out).toEqual({
+			...FULL,
+			formal: "true",
+		});
+	});
+
+	// Recurrence: the failure direction of every classifier is the full suite
+	// (AGENTS.md shape 48). A range this run cannot read must not read as
+	// "no model moved".
+	it.each([
+		[
+			"a thrown diff",
+			() => {
+				throw new Error("fatal: bad object\nsecond line");
+			},
+		],
+		["an empty diff", () => []],
+		[
+			"a capped diff",
+			() =>
+				Array.from({ length: PR_FILES_API_CAP }, (_, i) => "docs/" + i + ".md"),
+		],
+	])("model-checks a push whose range is %s", (_label, fetch) => {
+		const { out, line } = push(pushArgs, fetch);
+		expect(out).toEqual({ ...FULL, formal: "true" });
+		expect(line).not.toContain("second line");
+	});
+
+	// Recurrence: a push event with no range (an older caller, the empty
+	// `github.event.before` of a first push) keeps the unconditional run.
+	it.each([
+		["no --before or --after", ["--event", "push"]],
+		[
+			"an empty --before",
+			[...pushArgs.slice(0, 6), "--before", "", "--after", AFTER],
+		],
+		[
+			"an empty --after",
+			[...pushArgs.slice(0, 6), "--before", BEFORE, "--after", ""],
+		],
+	])("model-checks a push given %s without reading git", (_label, args) => {
+		const { out } = push(args, () => {
+			throw new Error("git must not be read without a range");
+		});
+		expect(out).toEqual({ ...FULL, formal: "true" });
+	});
+
+	// Recurrence: only a push narrows. A merge-queue run and a dispatch keep
+	// formal=true, and a docs-only list never turns them off.
+	it.each(["merge_group", "workflow_dispatch"])(
+		"keeps formal=true for a %s event that carries a range",
+		(event) => {
+			const args = ["--event", event, ...pushArgs.slice(2)];
+			expect(push(args, () => ["docs/ci.md"]).out).toEqual({
+				...FULL,
+				formal: "true",
+			});
+		},
+	);
+});
+
+describe("gitPushFiles (#3878)", () => {
+	const BEFORE = "a".repeat(40);
+	const AFTER = "b".repeat(40);
+	// git's documented contract at the process boundary: without -z, a path with
+	// a non-ASCII byte prints C-quoted (core.quotePath); with -z it prints raw
+	// and NUL-terminated. A real git was probed for both forms (see the PR body).
+	const fakeGit = (_file: string, args: string[]) =>
+		args.includes("-z")
+			? "formal/\u00e9/M.cfg\0clients/a.ts\0"
+			: '"formal/\\303\\251/M.cfg"\nclients/a.ts\n';
+
+	// Recurrence: CodeRabbit on PR #6036. The newline form printed a quoted
+	// path no classifier rule matches, so a push that only moved
+	// formal/<non-ASCII>/M.cfg read formal=false and skipped TLC.
+	it("returns an unquoted non-ASCII path, so a model change there is still a model change", () => {
+		const files = gitPushFiles(BEFORE, AFTER, fakeGit);
+		expect(files).toEqual(["formal/\u00e9/M.cfg", "clients/a.ts"]);
+		expect(classifyChangedFiles(files).formal).toBe(true);
+	});
+
+	it("diffs without rename detection, so a rename contributes both paths", () => {
+		let argv: string[] = [];
+		gitPushFiles(BEFORE, AFTER, (_file, args) => {
+			argv = args;
+			return "";
+		});
+		expect(argv).toEqual([
+			"diff",
+			"-z",
+			"--no-renames",
+			"--name-only",
+			BEFORE,
+			AFTER,
+		]);
+	});
+
+	// SHA-1 and SHA-256 object ids are the two shapes git has.
+	it.each([[40], [64]])(
+		"passes a %d-digit object id through to git",
+		(size) => {
+			const id = "c".repeat(size);
+			let argv: string[] = [];
+			gitPushFiles(id, id, (_file, args) => {
+				argv = args;
+				return "";
+			});
+			expect(argv.slice(-2)).toEqual([id, id]);
+		},
+	);
+
+	// Recurrence: an option-shaped ref reaching git (`--output=<file>` writes a
+	// file). Only full object ids pass; run() falls back to the full suite.
+	it.each([
+		["--output=x"],
+		["HEAD~1"],
+		["main"],
+		[""],
+		["a".repeat(39)],
+		["a".repeat(41)],
+		["a".repeat(63)],
+		["a".repeat(65)],
+		["--" + "a".repeat(40)],
+		["a".repeat(40) + "\n--output=x"],
+		["A".repeat(40)],
+	])("refuses %j as a ref before spawning git", (ref) => {
+		const exec = () => {
+			throw new Error("git was spawned");
+		};
+		expect(() => gitPushFiles(ref, AFTER, exec)).toThrow(
+			"not a full commit id",
+		);
+		expect(() => gitPushFiles(BEFORE, ref, exec)).toThrow(
+			"not a full commit id",
+		);
 	});
 });

@@ -396,15 +396,20 @@ const boundary = vi.hoisted(() => {
 							? reject(
 									new Error("connection closed: the JSON RPC server exited"),
 								)
-							: resolve({ diags: lsp.diagnose(content) }),
+							: resolve({
+									diags: lsp.diagnose(content),
+									confirmation: "confirmed",
+								}),
 					);
 					lsp.onHold?.();
 				});
 			// #5812 r5: a server with `diag` answers these bytes, which the real
 			// service names in `answeredServerIds` on every collecting touch
-			// (tests/scripts/touch-result.test.ts pins it).
+			// (tests/scripts/touch-result.test.ts pins it). #5258: a collecting
+			// touch that completed its policy says so, as the real service does.
 			return {
 				diags: lsp.diagnose(content),
+				confirmation: "confirmed",
 				...(ag.diag && { answeredServerIds: ["ast-grep"] }),
 			};
 		},
@@ -570,6 +575,10 @@ beforeEach(async () => {
 		supportsLSP: () => boundary.lsp.enabled,
 		hasLSP: async () => boundary.lsp.enabled,
 		touchFile: boundary.lsp.touch,
+		// #5258: the live TypeScript client's snapshot (no pull support, so the
+		// wait tier is `waits`): an all-scope `lsp_diagnostics` read proves its
+		// primary from it once the aggregate touch confirmed.
+		getCapabilitySnapshots: async () => [{ serverId: "typescript" }],
 		hasServerPublishedForFileRoot: async (serverId: string) =>
 			serverId === "ast-grep" && boundary.ag.published,
 	});
