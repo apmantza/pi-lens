@@ -2058,6 +2058,14 @@ export interface SymbolCountAuditInput {
 	pinned: Readonly<Record<string, number>>;
 	/** Appended to the drift message: what the author should do. */
 	remediation?: string;
+	/**
+	 * One-sided mode (#6001): a pin is a ceiling. A count at or below its pin
+	 * passes, so a change that removes a site needs no pin edit; only a count
+	 * above its pin, or a counted file with no pin, reds. A pin for a file the
+	 * scan no longer measures still reds as stale, so pass a `0` count for a
+	 * measured file that has none left.
+	 */
+	oneSided?: boolean;
 }
 
 /**
@@ -2089,6 +2097,7 @@ export interface SymbolCountAuditInput {
  */
 export function auditSymbolCounts(input: SymbolCountAuditInput): RegistryAudit {
 	const key = (file: string, count: number) => `${file}@${count}`;
+	if (input.oneSided) return withStalePins(input, auditCeilings(input));
 	const audit = auditRegistry({
 		sweepName: input.sweepName,
 		flagged: Object.entries(input.counts).map(([file, count]) =>
@@ -2109,6 +2118,40 @@ export function auditSymbolCounts(input: SymbolCountAuditInput): RegistryAudit {
 				"import-time constant the scan cannot distinguish (SWEEP_HEURISTIC_LIMITS " +
 				"item 5) — THEN update the pin to the new count.",
 	});
+	return withStalePins(input, audit);
+}
+
+/** {@link auditSymbolCounts}'s one-sided half: each pin is a ceiling. */
+function auditCeilings(input: SymbolCountAuditInput): RegistryAudit {
+	const pinOf = (file: string): number | undefined =>
+		Object.hasOwn(input.pinned, file) ? input.pinned[file] : undefined;
+	const unaccounted = Object.entries(input.counts)
+		.filter(([file, count]) => count > (pinOf(file) ?? 0))
+		.map(
+			([file, count]) =>
+				`${file}@${count} (pinned ${pinOf(file) ?? "nothing"})`,
+		);
+	const problems =
+		unaccounted.length === 0
+			? []
+			: [
+					`${input.sweepName}: ${unaccounted.length} count(s) rose above their pin:\n` +
+						unaccounted.map((item) => `  ${item}`).join("\n") +
+						(input.remediation ? `\n\n${input.remediation}` : ""),
+				];
+	return {
+		flaggedCount: Object.keys(input.counts).length,
+		unaccounted,
+		staleExemptions: [],
+		reasonlessExemptions: [],
+		problems,
+	};
+}
+
+function withStalePins(
+	input: SymbolCountAuditInput,
+	audit: RegistryAudit,
+): RegistryAudit {
 	// A pin for a file the scan no longer measures at all is invisible to the
 	// registered-or-fail audit above, which permits a registered id nothing
 	// flags: the row stays and pre-admits the file's old count if the file comes

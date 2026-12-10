@@ -76,6 +76,11 @@ extend-ignore-re = [
   # spell a flagged trigram by chance (`abd`, `ded`). Ignore the VALUE, not a
   # word, so a re-pin is not a coin flip and no real trigram is blinded.
   'identities: "[0-9a-f]{16}"',
+  # #6019: the kernel registry pins each site by `<declaration>:<8 hex>` (or
+  # the 8 hex alone) in quotes, and a re-pin can spell a flagged trigram
+  # (`"35f7afe3"` split into `afe`). Ignore the quoted hash with its colon or
+  # quote, not the declaration name before it and not a word.
+  '[":][0-9a-f]{8}"',
   # A backticked hex token with a digit is a commit or digest, not prose:
   # `3dbe85a2b4e1` (docs/lsp-capability-matrix.md) split into the flagged `dbe`
   # and redded master after #4848. All-letter words stay checked.

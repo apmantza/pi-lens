@@ -1206,6 +1206,53 @@ describe("sweep-kit: auditSymbolCounts", () => {
 		});
 		expect(audit.unaccounted).toEqual(["a.ts@3"]);
 	});
+
+	// #6001: the process-fire census counted 801 of 1,827 PRs editing a pin
+	// file, 47% of fires were re-pins, and a fix that removed a site had to
+	// lower an exact pin before it could merge. In one-sided mode a pin is a
+	// ceiling: a fall needs no edit, and only a rise or an unpinned count reds.
+	describe("one-sided mode", () => {
+		const oneSided = (
+			measured: Record<string, number>,
+			pinned: Record<string, number> = counts,
+		) =>
+			auditSymbolCounts({
+				sweepName: "probe ceilings",
+				counts: measured,
+				pinned,
+				oneSided: true,
+			});
+
+		it("passes a count that fell below its pin, to zero included", () => {
+			expect(oneSided({ "a.ts": 1, "b.ts": 0 }).problems).toEqual([]);
+		});
+
+		it("reds a count that rose above its pin", () => {
+			const audit = oneSided({ "a.ts": 3, "b.ts": 5 });
+			expect(audit.unaccounted).toEqual(["a.ts@3 (pinned 2)"]);
+			expect(audit.problems[0]).toContain("1 count(s) rose above their pin");
+		});
+
+		it("reds a counted file with no pin, and admits an unpinned zero", () => {
+			expect(
+				oneSided({ ...counts, "new.ts": 1, "clean.ts": 0 }).unaccounted,
+			).toEqual(["new.ts@1 (pinned nothing)"]);
+		});
+
+		it("reads a pin by own property only", () => {
+			// `constructor` is on every object's prototype chain: an `in` or a
+			// plain index would read Object as its pin and admit any count.
+			expect(oneSided({ constructor: 1 }, {}).unaccounted).toEqual([
+				"constructor@1 (pinned nothing)",
+			]);
+		});
+
+		it("still reds a pin for a file the scan no longer measures", () => {
+			const audit = oneSided({ "a.ts": 2 });
+			expect(audit.problems).toHaveLength(1);
+			expect(audit.problems[0]).toContain("b.ts");
+		});
+	});
 });
 
 describe("sweep-kit: assertNonEmptyScan", () => {
