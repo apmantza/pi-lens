@@ -126,7 +126,7 @@
 	"tests/tools/lens-diagnostics-rule-policy.test.ts:../../clients/project-diagnostics/cache.js:[\"PROJECT_DIAGNOSTICS_CACHE_VERSION\",\"loadProjectDiagnosticsDeltaReport\",\"loadProjectDiagnosticsSnapshot\",\"reconcileProjectDiagnosticsSnapshot\"]": ["saveProjectDiagnosticsSnapshot","writeProjectDiagnosticsDeltaReport"],
 	"tests/tools/lens-diagnostics.test.ts:../../clients/project-diagnostics/cache.js:[\"PROJECT_DIAGNOSTICS_CACHE_VERSION\",\"loadProjectDiagnosticsDeltaReport\",\"loadProjectDiagnosticsSnapshot\",\"reconcileProjectDiagnosticsSnapshot\"]": ["saveProjectDiagnosticsSnapshot","writeProjectDiagnosticsDeltaReport"],
 	"tests/tools/lsp-diagnostics-cache.test.ts:../../clients/widget-state.js:[\"reconcileScanDiagnostics\"]": ["countRetainedSuppressedRows","isBlocking","recordLsp"],
-	"tests/tools/lsp-diagnostics-inferred-project.test.ts:../../clients/lsp/wait-policy/index.js:[\"classifyCascadeWaitTier\"]": ["classifyServerWaitTier","getStrategy","resolveAstGrepNativeExe"],
-	"tests/tools/lsp-diagnostics.test.ts:../../clients/lsp/wait-policy/index.js:[\"classifyCascadeWaitTier\"]": ["classifyServerWaitTier","getStrategy","resolveAstGrepNativeExe"],
+	"tests/tools/lsp-diagnostics-inferred-project.test.ts:../../clients/lsp/wait-policy/index.js:[\"classifyCascadeWaitTier\"]": ["classifyServerWaitTier","getStrategy"],
+	"tests/tools/lsp-diagnostics.test.ts:../../clients/lsp/wait-policy/index.js:[\"classifyCascadeWaitTier\"]": ["classifyServerWaitTier","getStrategy"],
 	"tests/tools/lsp-diagnostics.test.ts:../../clients/widget-state.js:[\"reconcileScanDiagnostics\"]": ["countRetainedSuppressedRows","isBlocking","recordLsp"]
 }
