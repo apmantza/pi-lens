@@ -2,7 +2,7 @@ import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "../test-utils.js";
 import { useConfigPath } from "../../support/global-config.js";
 const setConfigPath = useConfigPath();
@@ -31,6 +31,16 @@ function tmpDir(prefix: string): string {
 	dirs.push(dir);
 	return dir;
 }
+
+beforeEach(async () => {
+	// #6040: the ledger row lookup matches the capped subject, and at a
+	// 181-byte TMPDIR every fixture in this file caps to the same prefix. A row
+	// an earlier case recorded then answers this case's lookup, so each case
+	// starts from an empty ledger.
+	const { resetDegradationLedger } =
+		await import("../../../clients/degradation-ledger.js");
+	resetDegradationLedger();
+});
 
 afterEach(async () => {
 	vi.restoreAllMocks();
