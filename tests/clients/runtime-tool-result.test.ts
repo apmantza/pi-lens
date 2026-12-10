@@ -8640,7 +8640,7 @@ describe("the read-guard refresh tells the edited file by identity (#2556)", () 
 	// does not exist and lost its stamp. Windows folds `..` before the kernel
 	// sees the path, so the two readings agree there and the cell is POSIX-only.
 	it.skipIf(process.platform === "win32")(
-		"stamps a side-effect file the pipeline names through a link followed by '..'",
+		"stamps a side-effect file the pipeline names through a link and a dot-dot segment",
 		async () => {
 			const env = setupTestEnvironment("pi-lens-2556-own-dotdot-");
 			const previousDataDir = process.env.PILENS_DATA_DIR;

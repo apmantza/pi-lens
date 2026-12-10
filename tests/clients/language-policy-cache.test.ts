@@ -94,7 +94,7 @@ describe("language policy cache", () => {
 	// compare. Windows folds `..` before the kernel sees the path, so the two
 	// readings agree there and the cell is POSIX-only.
 	it.skipIf(process.platform === "win32")(
-		"re-resolves after pi writes the global config through a link followed by '..' (#2556)",
+		"re-resolves after pi writes the global config through a link and a dot-dot segment (#2556)",
 		() => {
 			fx.writeProject(python("python-jedi"));
 			fx.writeGlobal({});
