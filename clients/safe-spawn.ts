@@ -842,9 +842,11 @@ function endHeldGroup(pid: number, child: HeldChild, site: string): boolean {
 }
 
 // #5699: the registry asks these through `held-children.ts`; importing this
-// module there would close a module cycle.
+// module there would close a module cycle. An evicted live group (#5985 F7)
+// still needs the host entry for the exit kill's verdict, so it counts here.
 provideHeldChildrenLedger({
-	holds: () => heldChildren().size > 0,
+	holds: () =>
+		heldChildren().size > 0 || [...evictedGroups()].some(groupLingers),
 	end: endHeldChildren,
 	settleOwnedRows: settleOwnedChildLedger,
 	releaseWhenGroupGone,

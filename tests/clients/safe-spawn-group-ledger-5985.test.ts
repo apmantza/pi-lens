@@ -35,7 +35,16 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
-import { safeSpawnAsync } from "../../clients/safe-spawn.js";
+import {
+	endHeldChildren,
+	holdsChildren,
+	releaseWhenGroupGone,
+} from "../../clients/held-children.js";
+import {
+	deregisterInstance,
+	registerInstance,
+} from "../../clients/instance-registry.js";
+import { holdOwnChildPid, safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
 /**
@@ -91,6 +100,8 @@ afterEach(() => {
 	// The F4 case's doMock is undone here, not in the case: a timed-out case
 	// would leave it for the next shuffled one (AGENTS.md).
 	vi.doUnmock("../../clients/lsp/client.js");
+	// The evicted-group case's PI_LENS_HOME stub, for the same reason.
+	vi.unstubAllEnvs();
 	vi.resetModules();
 });
 
@@ -569,3 +580,64 @@ describe("a group signal past a dead leader is refused or recorded (#5985)", () 
 		}, 60_000);
 	}
 });
+
+describe.skipIf(process.platform !== "linux")(
+	"a live group evicted at the held-pid cap still holds the host's exit ledger (#5699)",
+	() => {
+		// Recurrence (#5699 r4, PRRT_kwDORt8rec7CUGUE, greptile P1): `holds`
+		// read only the held map. A live group evicted at the cap is kept in
+		// `evictedGroups()` alone, so once the newer groups ended and were
+		// swept, the host's `processExiting` deregister dropped its registry
+		// entry before the exit kill ran, and the evicted group outlived the
+		// host with nothing left to reap it.
+		it("holds the host and keeps its registry entry until the exit kill runs", async () => {
+			const ws = workspace();
+			vi.stubEnv("PI_LENS_HOME", path.join(ws.home, ".pi-lens"));
+			resetDegradationLedger();
+			// A detached `sleep` leads its own group and ends with its leader.
+			// The held-pid cap (`HELD_OWN_PID_SWEEP_AT`, 256 in safe-spawn.ts)
+			// is not exported, so the case fills past it and reads the eviction
+			// back below.
+			const group = () =>
+				spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+			const evicted = group();
+			const newer: ChildProcess[] = [];
+			try {
+				expect(holdOwnChildPid(evicted, "held-cap-6038")).toBe(true);
+				for (let i = 0; i < 256; i++) {
+					const child = group();
+					newer.push(child);
+					expect(holdOwnChildPid(child, "held-cap-6038")).toBe(true);
+				}
+				// Precondition: the oldest live group was evicted, not dropped.
+				expect(
+					getDegradationSummary().find(
+						(row) => row.kind === "held-own-pid-evicted",
+					)?.count,
+				).toBe(1);
+
+				// The newer groups end; each owner's row release then sweeps it.
+				for (const child of newer) child.kill("SIGKILL");
+				await Promise.all(newer.map(exited));
+				for (const child of newer)
+					releaseWhenGroupGone(child.pid as number, () => {});
+
+				await registerInstance(ws.project);
+				expect(entryPids(ws)).toContain(process.pid);
+				// The evicted group still runs, so the host still holds it.
+				expect(holdsChildren()).toBe(true);
+				deregisterInstance({ processExiting: true });
+				expect(entryPids(ws)).toContain(process.pid);
+				// The exit kill runs after the deregister. It cannot confirm the
+				// evicted group's end, so its verdict is unclean.
+				expect(endHeldChildren()).toBe(false);
+				expect(isGone(evicted.pid as number)).toBe(false);
+			} finally {
+				for (const child of [evicted, ...newer])
+					if (child.exitCode === null && child.signalCode === null)
+						child.kill("SIGKILL");
+				await Promise.all([evicted, ...newer].map(exited));
+			}
+		}, 60_000);
+	},
+);
