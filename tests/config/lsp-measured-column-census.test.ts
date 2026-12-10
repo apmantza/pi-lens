@@ -102,7 +102,7 @@ const TABLES: Array<{
 			lang: key,
 			server: key,
 			mode: handshake(
-				"the advertised diagnostic mode (pull or push) read from the initialize reply",
+				"the advertised diagnostic mode (pull or push) read from the initialize reply, and `pull` only after a document pull answered (#6014): a server whose pulls only time out reads push-only and its row moves to the held table",
 			),
 			"clean-behavior": heldByMatrix("clean-behavior"),
 			"first-publish": heldByMatrix("first-publish"),
@@ -122,7 +122,7 @@ const TABLES: Array<{
 		columns: {
 			lang: key,
 			mode: handshake(
-				"the advertised diagnostic mode read from the initialize reply",
+				"the advertised diagnostic mode read from the initialize reply; a pull server reads here as push-only once its pulls only time out (#6014)",
 			),
 			server: key,
 			src: provenance,

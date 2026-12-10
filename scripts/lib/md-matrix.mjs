@@ -1439,6 +1439,11 @@ export function mergeCharacterization(
 	const serverLangs = new Set(opts.serverLangs ?? []);
 	const probed = opts.probedLangs ? new Set(opts.probedLangs) : null;
 	const held = readHeldRows(migrated);
+	const modeIdx = tbl.header.indexOf("mode");
+	const serverIdx = tbl.header.indexOf("server");
+	const versionIdx = tbl.header.indexOf("version");
+	const installIdx = tbl.header.indexOf("install");
+	const demoted = new Set();
 	// pull => Tier 1 by protocol; push-only tier is decided by the clean-behavior
 	// probe, so `tier` stays untouched for push rows (don't clobber a probed value).
 	const cells = new Map();
@@ -1447,6 +1452,24 @@ export function mergeCharacterization(
 		if (r.mode !== "pull" && r.mode !== "push-only") continue;
 		measuredLangs.add(r.lang);
 		const prior = existingByLang.get(r.lang);
+		if (prior && r.mode === "push-only" && prior[modeIdx] === "pull") {
+			// #6014: a curated `pull` row whose pulls did not answer is a push
+			// server (`measuredDiagnosticMode`). Its Tier 1 and `n/a (pull)` cells
+			// are the pull claim, and a curated push row with no measured
+			// clean-behavior is a census admission, so the row waits in the held
+			// table until probe-clean-signal commits its clean-behavior.
+			demoted.add(r.lang);
+			held.set(r.lang, {
+				lang: r.lang,
+				mode: r.mode,
+				server: prior[serverIdx] || r.server || MATRIX_EMPTY_CELL,
+				src: mergeSrc(prior[srcIdx], src),
+				version: prior[versionIdx] || MATRIX_EMPTY_CELL,
+				install: prior[installIdx] || MATRIX_EMPTY_CELL,
+				stale: MATRIX_EMPTY_CELL,
+			});
+			continue;
+		}
 		if (prior) {
 			const cell = { lang: r.lang, mode: r.mode };
 			// #6014: a pull row carries no push measurement, the same cells a
@@ -1506,17 +1529,23 @@ export function mergeCharacterization(
 		if (!/^since \d{4}-\d{2}-\d{2}$/.test(row.stale))
 			row.stale = `since ${today}`;
 	}
-	const merged = mergeRows(tbl.rows, tbl.header, [...cells.values()], "lang", [
-		"mode",
-		"tier",
-		// #6014: written only for a pull row (above); a push row's cell has
-		// neither key, so probe-clean-signal keeps owning them there.
-		"clean-behavior",
-		"first-publish",
-		"src",
-		"version",
-		"install",
-	]);
+	const merged = mergeRows(
+		tbl.rows.filter((row) => !demoted.has(row[langIdx])),
+		tbl.header,
+		[...cells.values()],
+		"lang",
+		[
+			"mode",
+			"tier",
+			// #6014: written only for a pull row (above); a push row's cell has
+			// neither key, so probe-clean-signal keeps owning them there.
+			"clean-behavior",
+			"first-publish",
+			"src",
+			"version",
+			"install",
+		],
+	);
 	return {
 		text: writeHeldRows(
 			replaceTable(migrated, marker, tbl.header, tbl.sep, merged),

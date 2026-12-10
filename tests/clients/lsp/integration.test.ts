@@ -821,6 +821,56 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 		).toBe(1);
 		resetDegradationLedger();
 	});
+
+	// Recurrence: #6014 remainder. `characterize-lsp` wrote `pull` for a server
+	// whose pulls only ever timed out, because `mode` reads the advertised
+	// capability. The outcome field separates a pull that answered from one
+	// that was only advertised.
+	it("reads no pull outcome before a pull, and answered after one stores a report", async () => {
+		const client = await startClient({
+			FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY: "1",
+		});
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+		const filePath = path.join(process.cwd(), "pull-outcome-answered.json");
+		await client.notify.open(filePath, '{ "a": }\n', "json");
+
+		await client.waitForDiagnostics(filePath, 3_000);
+
+		expect(client.getWorkspaceDiagnosticsSupport()).toMatchObject({
+			mode: "pull",
+			pullOutcome: "answered",
+		});
+	});
+
+	// Recurrence: #6014 review r1 F4. A project-wide `workspace/diagnostic`
+	// timeout is no document pull: the matrix claims what the document pulls
+	// did, so it must not read `failed` for a server that was never asked one.
+	it("a timed-out workspace pull leaves the document pull outcome unread", async () => {
+		const client = await startClient({
+			FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+			FAKE_LSP_HANG_METHODS: "workspace/diagnostic",
+		});
+
+		const result = await client.requestWorkspaceDiagnostics(600);
+
+		expect(result).toBeUndefined();
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+	});
+
+	it("a server whose pulls only time out keeps mode pull and reads failed", async () => {
+		const client = await startClient({
+			FAKE_LSP_HANG_METHODS: "textDocument/diagnostic",
+		});
+		const filePath = path.join(process.cwd(), "pull-outcome-timeout.json");
+		await client.notify.open(filePath, '{ "a": 1 }\n', "json");
+
+		await client.waitForDiagnostics(filePath, 400);
+
+		expect(client.getWorkspaceDiagnosticsSupport()).toMatchObject({
+			mode: "pull",
+			pullOutcome: "failed",
+		});
+	});
 });
 
 describe("LSP Client Integration — cold start", () => {
