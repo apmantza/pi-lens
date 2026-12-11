@@ -3814,15 +3814,18 @@ describe("lsp_diagnostics auxiliary rows beside an unproven primary (#6034)", ()
 			expect(result.text).toContain("untagged finding");
 			expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
 		});
+	}
 
-		// A file kind no primary server handles: its auxiliaries are the only
-		// check it has, so their rows keep reaching the footer.
-		it(`${label} on a file no primary handles keeps writing its auxiliary rows`, async () => {
+	// A file kind no primary server handles: its auxiliaries are the only
+	// check it has, so their rows keep reaching the footer.
+	it("a file no primary handles keeps writing its auxiliary rows beside an unproven read", async () => {
+		for (const [, touch] of unprovenReads) {
+			reconcileScanDiagnosticsMock.mockClear();
 			const result = await run(touch(auxRow), { name: "notes.unserved" });
 			expect(result.text).toContain("aux finding");
 			expect(reconcileScanDiagnosticsMock).toHaveBeenCalledTimes(1);
-		});
-	}
+		}
+	});
 
 	// The batch and the directory scan name the missing answer beside the
 	// rows, as they do for an unanswered read (#5258 G1).
