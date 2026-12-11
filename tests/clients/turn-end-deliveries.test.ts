@@ -673,7 +673,7 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		const write = cache.writeCache.bind(cache);
 		cache.writeCache = (scanner, data, cwd, meta) => {
 			if (scanner === "turn-end-findings") {
-				slotBeforeWrite = told();
+				slotBeforeWrite ??= told();
 				throw new Error("stop between the gate's writes");
 			}
 			return write(scanner, data, cwd, meta);
