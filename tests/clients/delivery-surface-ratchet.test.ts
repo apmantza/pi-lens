@@ -147,74 +147,90 @@ function registeredSourceFiles(): Set<string> {
 }
 
 describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
-	it("every advisory-marker file is registered or exempted", () => {
-		const registered = registeredSourceFiles();
-		const unregistered: string[] = [];
+	it(
+		"every advisory-marker file is registered or exempted",
+		() => {
+			const registered = registeredSourceFiles();
+			const unregistered: string[] = [];
 
-		for (const full of collectSourceFiles(CLIENTS_DIR)) {
-			const rel = path.relative(CLIENTS_DIR, full);
-			const base = path.basename(rel);
-			const content = fs.readFileSync(full, "utf8");
-			if (!isMarkerFile(rel, content)) continue;
-			if (registered.has(base) || EXEMPT[base] || EXEMPT[rel]) continue;
-			unregistered.push(rel);
-		}
+			for (const full of collectSourceFiles(CLIENTS_DIR)) {
+				const rel = path.relative(CLIENTS_DIR, full);
+				const base = path.basename(rel);
+				const content = fs.readFileSync(full, "utf8");
+				if (!isMarkerFile(rel, content)) continue;
+				if (registered.has(base) || EXEMPT[base] || EXEMPT[rel]) continue;
+				unregistered.push(rel);
+			}
 
-		expect(unregistered).toEqual([]);
-	});
+			expect(unregistered).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("exempted files still contain their marker (no stale exemptions)", () => {
-		// Resolve each exempt key to its actual location (some are nested).
-		const allFiles = collectSourceFiles(CLIENTS_DIR);
-		for (const base of Object.keys(EXEMPT)) {
-			// A key is either a basename or a clients/-relative path (#1892: a
-			// nested lane needs the narrower spelling, and a stale exemption of
-			// either spelling must still be reported by this test).
-			const match = allFiles.find(
-				(f) =>
-					path.basename(f) === base || path.relative(CLIENTS_DIR, f) === base,
-			);
+	it(
+		"exempted files still contain their marker (no stale exemptions)",
+		() => {
+			// Resolve each exempt key to its actual location (some are nested).
+			const allFiles = collectSourceFiles(CLIENTS_DIR);
+			for (const base of Object.keys(EXEMPT)) {
+				// A key is either a basename or a clients/-relative path (#1892: a
+				// nested lane needs the narrower spelling, and a stale exemption of
+				// either spelling must still be reported by this test).
+				const match = allFiles.find(
+					(f) =>
+						path.basename(f) === base || path.relative(CLIENTS_DIR, f) === base,
+				);
+				expect(
+					match,
+					`exempt file not found under clients/: ${base}`,
+				).toBeDefined();
+				const content = fs.readFileSync(match!, "utf8");
+				expect(
+					isMarkerFile(base, content),
+					`exempt file ${base} no longer matches advisory markers`,
+				).toBe(true);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"ratchet floor: at least one advisory-marker file detected",
+		() => {
+			let count = 0;
+			for (const full of collectSourceFiles(CLIENTS_DIR)) {
+				const rel = path.relative(CLIENTS_DIR, full);
+				if (isMarkerFile(rel, fs.readFileSync(full, "utf8"))) count++;
+			}
+			expect(count).toBeGreaterThanOrEqual(3);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"classifies every marker spelling in clients/ (#4429)",
+		() => {
+			// Recurrence: #4411 review F3, a population scanner that skipped
+			// spellings it did not recognise and passed. Also catches a stale
+			// admission, so the list can only shrink with the code.
+			const unclassified = collectSourceFiles(CLIENTS_DIR).flatMap((full) => {
+				const rel = path.relative(CLIENTS_DIR, full).split(path.sep).join("/");
+				return scanMarkers(rel, fs.readFileSync(full, "utf8")).unclassified;
+			});
 			expect(
-				match,
-				`exempt file not found under clients/: ${base}`,
-			).toBeDefined();
-			const content = fs.readFileSync(match!, "utf8");
+				unclassified
+					.filter((entry) => !Object.hasOwn(ADMITTED_UNCLASSIFIED, entry))
+					.map((entry) => `unclassified spelling at ${entry}`),
+			).toEqual([]);
 			expect(
-				isMarkerFile(base, content),
-				`exempt file ${base} no longer matches advisory markers`,
-			).toBe(true);
-		}
-	});
-
-	it("ratchet floor: at least one advisory-marker file detected", () => {
-		let count = 0;
-		for (const full of collectSourceFiles(CLIENTS_DIR)) {
-			const rel = path.relative(CLIENTS_DIR, full);
-			if (isMarkerFile(rel, fs.readFileSync(full, "utf8"))) count++;
-		}
-		expect(count).toBeGreaterThanOrEqual(3);
-	});
-
-	it("classifies every marker spelling in clients/ (#4429)", () => {
-		// Recurrence: #4411 review F3, a population scanner that skipped
-		// spellings it did not recognise and passed. Also catches a stale
-		// admission, so the list can only shrink with the code.
-		const unclassified = collectSourceFiles(CLIENTS_DIR).flatMap((full) => {
-			const rel = path.relative(CLIENTS_DIR, full).split(path.sep).join("/");
-			return scanMarkers(rel, fs.readFileSync(full, "utf8")).unclassified;
-		});
-		expect(
-			unclassified
-				.filter((entry) => !Object.hasOwn(ADMITTED_UNCLASSIFIED, entry))
-				.map((entry) => `unclassified spelling at ${entry}`),
-		).toEqual([]);
-		expect(
-			Object.keys(ADMITTED_UNCLASSIFIED).filter(
-				(entry) => !unclassified.includes(entry),
-			),
-			"stale ADMITTED_UNCLASSIFIED entries",
-		).toEqual([]);
-	});
+				Object.keys(ADMITTED_UNCLASSIFIED).filter(
+					(entry) => !unclassified.includes(entry),
+				),
+				"stale ADMITTED_UNCLASSIFIED entries",
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("reads a marker by value through every escape spelling (#4429)", () => {
 		// The raw-character needle missed `clients/mutating-tool.ts`'s
