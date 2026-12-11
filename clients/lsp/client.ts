@@ -5832,7 +5832,7 @@ export async function clientWaitForDiagnostics(
 	if (settled !== PULL_REGISTERED) return settled;
 	// #6073: this wait was armed for a publish and the server now answers pulls.
 	// Enter again, so the pull branch above decides by its own rules (the
-	// readiness gate, the cold-empty retry, the abort outcomes) and a failed
+	// readiness gate, the cold-empty window, the abort outcomes) and a failed
 	// pull returns to a push wait that ends at the deadline this one had.
 	return clientWaitForDiagnostics(
 		state,

@@ -21,6 +21,7 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import { createMockState } from "./mock-client-state.js";
 
 const FILE = "/project/Program.cs";
@@ -91,6 +92,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		resetDegradationLedger();
 	});
 	afterEach(() => {
+		setAmbientAbortSignal(undefined);
 		resetDegradationLedger();
 		vi.useRealTimers();
 	});
@@ -109,9 +111,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(state.diagnosticEmitter.eventNames()).toEqual([]);
 	});
 
-	// The rule for a cold empty answer stays the pull branch's: an empty first
-	// pull is not the end of the wait until the strategy's retry budget is spent.
-	it("takes an empty pull only after the pull branch's retry budget", async () => {
+	// The rule for a cold empty answer stays the pull branch's: an empty pull
+	// ends the wait once the strategy's retry window (250 ms) has passed.
+	it("takes an empty pull only after the pull branch's retry window", async () => {
 		const { state } = pullingState(clean);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		await vi.advanceTimersByTimeAsync(50);
@@ -231,6 +233,24 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(pulls).toHaveLength(2);
 		expect(seen.outcome).toBe("deadline-expired");
 		expect(seen.atMs).toBeLessThanOrEqual(LATEST);
+	});
+
+	// #5911 captured the ambient abort once, at the call's start; the re-entry
+	// must carry it, because the hook has cleared the slot by then.
+	it("the woken pull keeps the ambient abort captured when the wait began", async () => {
+		const turn = new AbortController();
+		const { state, pulls } = pullingState(never);
+		setAmbientAbortSignal(turn.signal);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		setAmbientAbortSignal(undefined);
+		register(state);
+		await vi.advanceTimersByTimeAsync(100);
+		expect(pulls).toHaveLength(1);
+
+		turn.abort();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(seen).toEqual({ outcome: "aborted", atMs: 100 });
 	});
 
 	it("an abort, a race cancel and a death during the woken pull keep their own names", async () => {
