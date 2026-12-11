@@ -396,6 +396,28 @@ describe("lsp server policy", () => {
 		await expect(FSharpServer.root(file)).resolves.toBe(project);
 	});
 
+	// Recurrence guarded (#6051 class sweep): the .NET list carried one solution
+	// spelling and missed the other; the Lua list carried `.luarc.json` and
+	// missed `.luarc.jsonc`, the second spelling lua-language-server reads for
+	// the same config (script/provider/provider.lua loads either). Lua has no
+	// fallback root, so a project with only the `.jsonc` form got no server.
+	it.each([".luarc.json", ".luarc.jsonc"])(
+		"roots a lua file at its %s config",
+		async (marker) => {
+			const { LuaServer } = await import("../../../clients/lsp/server.js");
+			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lua-root-"));
+			dirs.push(tmp);
+
+			const project = path.join(tmp, "game");
+			const file = path.join(project, "src", "main.lua");
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(path.join(project, marker), "{}\n");
+			fs.writeFileSync(file, "print('ok')\n");
+
+			await expect(LuaServer.root(file)).resolves.toBe(project);
+		},
+	);
+
 	it("skips standalone fsharp files without a project marker (#201)", async () => {
 		const { FSharpServer } = await import("../../../clients/lsp/server.js");
 		const tmp = fs.mkdtempSync(

@@ -176,6 +176,26 @@ export function withRepoBinOnPath(
 	return { ...env, [key]: entries.filter(Boolean).join(path.delimiter) };
 }
 
+/**
+ * How to start the real pi. POSIX runs the `pi` bin the PATH head names.
+ * Windows cannot start that npm `.cmd` shim without a shell (#5699: the host
+ * exit proof runs on Windows), so it runs the package's own CLI script under
+ * this node, the file the shim points at.
+ */
+function piCommand(args: readonly string[]): [string, readonly string[]] {
+	if (process.platform !== "win32") return ["pi", args];
+	const packageDir = path.join(
+		repoRoot,
+		"node_modules",
+		"@earendil-works",
+		"pi-coding-agent",
+	);
+	const manifest = JSON.parse(
+		readFileSync(path.join(packageDir, "package.json"), "utf8"),
+	) as { bin: { pi: string } };
+	return [process.execPath, [path.join(packageDir, manifest.bin.pi), ...args]];
+}
+
 function startRealPi(
 	scenario: string,
 	scriptFile: string,
@@ -271,7 +291,8 @@ function startRealPi(
 	};
 	const attachChild = (resume: boolean) => {
 		childFailure = undefined;
-		child = spawn("pi", spawnArgs(resume), {
+		const [command, commandArgs] = piCommand(spawnArgs(resume));
+		child = spawn(command, commandArgs, {
 			cwd: project,
 			stdio: ["pipe", "pipe", "pipe"],
 			env: childEnv,

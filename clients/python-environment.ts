@@ -7,6 +7,7 @@ import {
 	parseTomlScalarString,
 	parseTomlStringArray,
 } from "./cargo-manifest.js";
+import { readProjectJsonAsync } from "./json-cache-read.js";
 import { resolveLanguage } from "./language-registry.js";
 import { parseJsonc } from "./review-graph/tsconfig-paths.js";
 import {
@@ -706,6 +707,15 @@ function withSource(
 	return level ? { ...level, source, file } : undefined;
 }
 
+/** Record one unreadable manifest or config, once per file (not a missing one). */
+function recordDeclarationUnreadable(filePath: string, err: unknown): void {
+	recordDegradationOnce({
+		kind: "python-target-version-unreadable",
+		subject: filePath,
+		reason: `Python manifest or config could not be read (target version or checker-config probe): ${err instanceof Error ? err.message : String(err)}`,
+	});
+}
+
 /**
  * Read a declaration file. A missing file declares nothing, which is what the
  * walk is for; any other read failure is recorded once and also declares
@@ -723,34 +733,23 @@ export async function readDeclarationFile(
 			// to keep looking; every other failure is recorded just below.
 			return undefined;
 		}
-		recordDegradationOnce({
-			kind: "python-target-version-unreadable",
-			subject: filePath,
-			reason: `Python manifest or config could not be read (target version or checker-config probe): ${err instanceof Error ? err.message : String(err)}`,
-		});
+		recordDeclarationUnreadable(filePath, err);
 		return undefined;
 	}
 }
 
 /**
- * pyright's `pythonVersion`, from its own JSON config, decoded through the
- * review graph's `parseJsonc` — the one JSONC reader in the tree (comments and
- * trailing commas, outside string literals). Text that does not parse is no
- * declaration: inventing a failure record for a commented config would
- * misreport a file pyright accepts.
+ * pyright's `pythonVersion` out of its parsed JSON config. The file is read
+ * through the shared project-JSON reader (BOM dropped, UTF-16 named and
+ * recorded) with the review graph's `parseJsonc` as its grammar: the one JSONC
+ * reader in the tree (comments and trailing commas, outside string literals).
+ * A value that is not an object with a string `pythonVersion` is no
+ * declaration: inventing a failure record for a config pyright accepts would
+ * misreport it.
  */
-function parsePyrightJsonVersion(
-	content: string,
+function pyrightJsonVersion(
+	parsed: unknown,
 ): DeclaredPythonVersion | undefined {
-	let parsed: unknown;
-	try {
-		parsed = parseJsonc<unknown>(content);
-	} catch {
-		// none: unparseable text is no declaration (pyright reads JSONC, so a
-		// commented config is a file pyright still accepts, not a failure); the
-		// read that could fail is recorded as `python-target-version-unreadable`.
-		return undefined;
-	}
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		return undefined;
 	}
@@ -828,11 +827,19 @@ async function readPyrightTier(
 	pyprojectPath: string,
 ): Promise<TierRead> {
 	const configPath = join(dir, "pyrightconfig.json");
-	const config = await readDeclarationFile(configPath);
-	if (config !== undefined) {
+	const read = await readProjectJsonAsync<unknown>(configPath, (text) =>
+		parseJsonc<unknown>(text),
+	);
+	// The file owns the directory whether or not it declares a level: text that
+	// does not parse, or UTF-16 (recorded by the reader), is no declaration but
+	// still pyright's config. A read that failed (EACCES, a directory) is
+	// recorded and falls through, as `readDeclarationFile` does.
+	if (read.kind === "error" && read.sourceText === undefined) {
+		recordDeclarationUnreadable(configPath, read.error);
+	} else if (read.kind !== "missing") {
 		return {
 			declaration: withSource(
-				parsePyrightJsonVersion(config),
+				read.kind === "ok" ? pyrightJsonVersion(read.value) : undefined,
 				"pyright-python-version",
 				configPath,
 			),

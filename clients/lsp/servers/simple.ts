@@ -280,7 +280,7 @@ export const LuaServer: LSPServerInfo = createTreeBinaryServer({
 	id: "lua",
 	name: "Lua Language Server",
 	extensions: KIND_EXTENSIONS["lua"],
-	root: createRootDetector([".luarc.json", ".luacheckrc"]),
+	root: createRootDetector([".luarc.json", ".luarc.jsonc", ".luacheckrc"]),
 	binaryName: "lua-language-server",
 	binRelPath: "bin/lua-language-server",
 });
