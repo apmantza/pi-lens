@@ -11,10 +11,11 @@
  * returns its finding; untrusted, the override is refused and so is the
  * catalog server behind it, without a spawn.
  *
- * Recurrence guarded: #6098. In an untrusted project the edit result, the
- * `lens_diagnostics` per-file and sweep answers and the footer all read "it
- * could not be started, or was still starting", and nothing told the model or
- * the user that pi's trust answer was the reason.
+ * Recurrence guarded: #6098. In an untrusted project nothing told the model
+ * or the user that pi's trust answer was why the checks came back silent.
+ * The per-surface refusal wording moved to its own file
+ * (`a/tests/index-6098-untrusted-refusal.test.ts`, round 3 review F2) so the
+ * session that needs the LSP answer runs first in its worker.
  *
  * Does not prove: a real typescript-language-server (the PR body quotes that
  * probe), and a pi CLI process (the SettingsManager is the CLI's own seam).
@@ -24,49 +25,12 @@ import { UNTRUSTED_PROJECT_NOTICE } from "../clients/project-trust.js";
 import { endTurn } from "./support/pi-session-commit-gate.js";
 import {
 	drive,
-	FAKE_FINDING,
-	NOTICE_ROW,
 	notices,
-	REFUSED,
 	SESSION_TIMEOUT_MS,
 	sentToModel,
-	STALE_WORDING,
 } from "./support/untrusted-session-kit.js";
 
 describe("#6098 an untrusted project says why its checks are off", () => {
-	it(
-		"names the refusal on every surface",
-		{ timeout: SESSION_TIMEOUT_MS },
-		async () => {
-			const run = await drive("untrusted-full", { trusted: false });
-			try {
-				// The first edit's coverage notice states the lsp row's own cause.
-				expect(run.edit).toContain(NOTICE_ROW);
-				expect(run.edit).not.toContain(FAKE_FINDING);
-				expect(run.perFile).toContain(REFUSED);
-				expect(run.sweep).toContain(REFUSED);
-				// A denial is not retried: the sweep does not suggest it.
-				expect(run.sweep).not.toContain("re-run mode=full to retry");
-				// A refusal is not retried and not remembered as a cold server: each
-				// sweep makes one warm-up attempt of its own and states the cause
-				// again, where a cached skip would read "could not be started".
-				expect(run.secondSweep).toContain(REFUSED);
-				expect(run.secondSweep).not.toContain(STALE_WORDING);
-				const warmups = (await run.handle.latencyRows()).rows.filter(
-					(row) => row.phase === "lsp_sweep_warmup_start",
-				);
-				expect(
-					warmups.map((row) => (row.metadata as { attempt?: number }).attempt),
-				).toEqual([1, 1]);
-				for (const text of [run.edit, run.perFile, run.sweep])
-					expect(text).not.toContain(STALE_WORDING);
-				expect(run.handle.errors).toEqual([]);
-			} finally {
-				await run.handle.dispose();
-			}
-		},
-	);
-
 	// The model's copy rides the first request's context message; later
 	// requests of the same session do not repeat it.
 	async function toldOnce(startupMode: "full" | "quick") {

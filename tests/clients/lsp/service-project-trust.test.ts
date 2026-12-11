@@ -448,6 +448,87 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			expect(result?.primaryUnavailableCause).toBe("eitherTrust");
 			trust.resetProjectTrust();
 		});
+
+		it("getDiagnostics' health states the refusal, not an unstarted start", async () => {
+			// Round 3 review F3b: the no-client read collects the refused ids too,
+			// so an agent reading `getDiagnosticsHealth` sees the trust cause, not
+			// "could not be started". `spawn` staying silent is the guard: the
+			// refusal happens before any process.
+			const { trust, service, spawn } = await setup(false, "json", true);
+			trust.setProjectTrustState("untrusted");
+
+			const diags = await service.getDiagnostics(FIXTURE_FILE, "full");
+			expect(diags).toEqual([]);
+			expect(spawn).not.toHaveBeenCalled();
+			const health = service.getDiagnosticsHealth(FIXTURE_FILE);
+			expect(String(health?.failureKind ?? "")).toMatch(/^no_clients/);
+			expect(health?.unavailablePrimaryServerIds).toContain("json");
+			expect(health?.primaryUnavailableCause).toBe("trustRefused");
+			trust.resetProjectTrust();
+		});
+
+		it("a refused warm-up beside a failing admitted server is not retried and states the mixed cause", async () => {
+			// Round 3 review F3c: the sweep's warm-up accepts `eitherTrust` (a
+			// refusal beside any other id) like a plain refusal: no backoff, no
+			// second attempt, and the group's files name `primary_trust_mixed`.
+			// The sweep reads the representative file from disk, so this one lives
+			// in a real probe-home fixture (the touch-only cells above never read).
+			const base = fs.mkdtempSync(
+				path.join(process.cwd(), ".probe-home", "trust-mixed-"),
+			);
+			const mixedFile = path.join(base, "main.py");
+			fs.writeFileSync(mixedFile, "x = 1\n");
+			try {
+				await mixedWarmup(base, mixedFile);
+			} finally {
+				fs.rmSync(base, { recursive: true, force: true });
+			}
+		});
+
+		async function mixedWarmup(root: string, file: string) {
+			const { trust, service, spawn } = await setup();
+			const admittedSpawn = vi.fn(async () => undefined);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					root: async () => root,
+					spawn,
+				},
+				{
+					id: "pyright",
+					name: "Pyright",
+					extensions: [".py"],
+					trustAllowed: true,
+					root: async () => root,
+					spawn: admittedSpawn,
+				},
+			]);
+			trust.setProjectTrustState("untrusted");
+
+			const first = await service.runWorkspaceDiagnostics(root, {
+				files: [file],
+			});
+			expect(first.length).toBeGreaterThan(0);
+			for (const result of first)
+				expect(result.unconfirmedReason).toBe("primary_trust_mixed");
+			// One warm-up touch per sweep: the admitted-but-failing server was
+			// asked once, where a retried cause would ask twice.
+			expect(admittedSpawn).toHaveBeenCalledTimes(1);
+
+			const second = await service.runWorkspaceDiagnostics(root, {
+				files: [file],
+			});
+			// A refusal is not cached cold, so the next sweep re-derives the
+			// cause and names the mix again (a cached skip would fall back to
+			// "unstarted"). The spawn count is not asserted here: a first-sweep
+			// failure's breaker may suppress the second attempt's spawn without
+			// changing the touch or its cause.
+			for (const result of second)
+				expect(result.unconfirmedReason).toBe("primary_trust_mixed");
+			trust.resetProjectTrust();
+		}
 	});
 
 	it("forces allowInstall=false for the spawn options under denial", async () => {

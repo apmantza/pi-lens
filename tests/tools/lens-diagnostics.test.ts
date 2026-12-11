@@ -6464,3 +6464,64 @@ describe("lens_diagnostics severity validation (#5138 D9)", () => {
 		}
 	});
 });
+
+// #6098 round 3 (review F3c): the full-sweep answer's text, as the agent
+// reads it, for a warm-up whose touch stated `eitherTrust` (a refused
+// project-code primary beside an admitted one that failed for another
+// reason). Real service and real renderer; only the servers are test
+// doubles, so the reason is the sweep's own derivation.
+describe("lens_diagnostics mode=full names a mixed trust refusal (#6098)", () => {
+	it(
+		"renders the mixed sentence for a refused-beside-failing sweep",
+		{ timeout: 60_000 },
+		async () => {
+			const base = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-mixed-"));
+			const file = path.join(base, "main.py");
+			fs.writeFileSync(file, "x = 1\n");
+			const trust = await import("../../clients/project-trust.js");
+			const lspConfig = await import("../../clients/lsp/config.js");
+			const { LSPService } = await import("../../clients/lsp/index.js");
+			const refusedSpawn = vi.fn(async () => undefined);
+			const admittedSpawn = vi.fn(async () => undefined);
+			const servers: import("../../clients/lsp/server.js").LSPServerInfo[] = [
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					idleEviction: "resident",
+					role: "language",
+					root: async () => base,
+					spawn: refusedSpawn,
+				},
+				{
+					id: "pyright",
+					name: "Pyright",
+					extensions: [".py"],
+					idleEviction: "resident",
+					role: "language",
+					trustAllowed: true,
+					root: async () => base,
+					spawn: admittedSpawn,
+				},
+			];
+			lspConfig._setServersForFileForTests(() => servers);
+			trust.setProjectTrustState("untrusted");
+			const service = new LSPService();
+			try {
+				const tool = makeTool({}, service);
+				const result = await run(tool, { mode: "full", paths: [file] }, base);
+				const text = String(result.content[0].text);
+				expect(text).toContain(
+					"no primary language server answered (it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers)",
+				);
+				expect(refusedSpawn).not.toHaveBeenCalled();
+				expect(admittedSpawn).toHaveBeenCalledTimes(1);
+			} finally {
+				await service.shutdown();
+				lspConfig._setServersForFileForTests(undefined);
+				trust.resetProjectTrust();
+				removeTempDirSync(base);
+			}
+		},
+	);
+});

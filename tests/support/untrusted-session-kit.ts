@@ -1,11 +1,12 @@
 /**
- * #6098: the shared project, scripted model and read-outs of the two tier-2
- * files `tests/index-6098-untrusted-session.test.ts` (the refusal) and
- * `tests/index-6098-trusted-control.test.ts` (the same project once pi trusts
- * it). Two files because a second session in one worker process starts the
- * catalog server instead of the project's command override (seen on the base
- * sources too: trusted twice in a row); each file runs the session that
- * needs it first.
+ * #6098: the shared project, scripted model and read-outs of the three tier-2
+ * files `tests/index-6098-untrusted-session.test.ts` (the notices),
+ * `a/tests/index-6098-untrusted-refusal.test.ts` (the refusal on every surface,
+ * round 3 review F2) and `tests/index-6098-trusted-control.test.ts` (the same
+ * project once pi trusts it). One file per session because a second session
+ * in one worker process starts the catalog server instead of the project's
+ * command override (seen on the base sources too: trusted twice in a row);
+ * each file runs the session that needs it first.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
