@@ -1032,8 +1032,14 @@ for (;;) {
 			(pattern) => pattern === target || pattern.startsWith(`${target}:`),
 		);
 	});
+	// Without the dropped tests: one that was the only candidate for this
+	// source would leave `kept` empty after the filter below, and a run with no
+	// test file runs the whole suite (#6062). `measuredTests` minus the drops is
+	// never empty (`droppableFailedTests` keeps at least one).
 	const scopedChoice = selectMutationTests({
-		related: measuredTests,
+		related: measuredTests.filter(
+			(test) => !droppedForFailure.some(({ file }) => file === test),
+		),
 		ownTests,
 		priorities: selection.priorities,
 		lines: probeLines,
@@ -1048,7 +1054,7 @@ for (;;) {
 			"mutation diff: source scoping found no kept tests; retaining the measured nonempty population",
 		);
 	}
-	// The reselection draws on every measured test, the dropped ones too (#6062).
+	// The fallback `choice` is the first pass's, which still lists the drops (#6062).
 	tests = attemptChoice.kept.filter(
 		(test) => !droppedForFailure.some(({ file }) => file === test),
 	);

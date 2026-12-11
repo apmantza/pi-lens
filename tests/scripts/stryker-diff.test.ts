@@ -2073,6 +2073,84 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		);
 	}, 150_000);
 
+	// Recurrence (#6062 verify r2 F6, Greptile P1, CodeRabbit): the per-source
+	// reselection drew on every measured test, the dropped one included. A
+	// dropped test that was the only candidate for the sampled source left the
+	// scoped list empty-after-the-filter, and the real run's command carried no
+	// test file: `vitest run` with none runs the whole suite (2018 files against
+	// a 10 minute dry-run bound). Test A covers X (clients/thing.ts), test B
+	// covers Y (scripts/thing.mjs) with no probe answer and is dropped after
+	// passing alone; the sample must land on Y. It is deterministic in the head
+	// sha, so empty commits walk it until it does.
+	it("never hands the real run an empty test list when the dropped test was the only one for the sampled source (#6062)", () => {
+		const fixture = buildDriverFixture({
+			covering: true,
+			includeCompiled: true,
+		});
+		try {
+			const binary = join(fixture.root, "node_modules", ".bin", "stryker");
+			writeFileSync(
+				binary,
+				readFileSync(binary, "utf8").replace(
+					"in 1 seconds (net 12 ms",
+					"in 5000 seconds (net 5000000 ms",
+				),
+			);
+			const flaky = "tests/scripts/thing.test.ts";
+			writeFileSync(
+				join(fixture.root, flaky),
+				'import { existsSync, writeFileSync } from "node:fs";\nimport { changed } from "../../scripts/thing.mjs";\nimport { it } from "vitest";\nconst marker = new URL("../../.flaky-ran", import.meta.url);\nit("fails only its first run", () => {\n\tconst ran = existsSync(marker);\n\twriteFileSync(marker, String(changed));\n\tif (!ran) throw new Error("first run fails");\n});\n',
+			);
+			mkdirSync(join(fixture.root, ".fake-stryker"), { recursive: true });
+			writeFileSync(
+				join(fixture.root, ".fake-stryker", "control.json"),
+				JSON.stringify({ defaultDensity: 1, dryRunFailsOn: [flaky] }),
+			);
+			let landed: ReturnType<typeof fakeStrykerInvocations>[number] | null =
+				null;
+			let output = "";
+			for (let attempt = 0; attempt < 10 && !landed; attempt++) {
+				rmSync(join(fixture.root, ".flaky-ran"), { force: true });
+				rmSync(join(fixture.root, ".fake-stryker", "invocations.jsonl"), {
+					force: true,
+				});
+				const result = runDriverResult(
+					fixture.root,
+					["--base", "main"],
+					120_000,
+				);
+				output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+				const real = fakeStrykerInvocations(fixture.root).find(
+					(call) => !call.dryRun,
+				);
+				// Every real run, on either source, names a test file: never the suite.
+				expect(real?.command, output).toMatch(/\.test\.ts/);
+				if (real.patterns[0].startsWith("scripts/thing.mjs:")) landed = real;
+				else fixture.git(["commit", "-q", "--allow-empty", "-m", "walk seed"]);
+			}
+			expect(landed, "the sample never landed on scripts/thing.mjs").not.toBe(
+				null,
+			);
+			expect(output).toContain(`dropping ${flaky} from the run`);
+			// The dropped test is gone and the measured population that remains is
+			// kept: never an empty list, never `ok` over a run that tested nothing.
+			expect(landed!.command).toContain("tests/clients/thing.test.ts");
+			expect(landed!.command).not.toContain(flaky);
+			const meta = JSON.parse(
+				readFileSync(
+					join(fixture.root, "reports", "mutation", "mutation.json"),
+					"utf8",
+				),
+			).piLensMutationDiff;
+			expect(meta.testsRun).toEqual(["tests/clients/thing.test.ts"]);
+			expect(meta.testsDroppedAfterFailure).toEqual([
+				expect.objectContaining({ file: flaky }),
+			]);
+		} finally {
+			fixture.cleanup();
+		}
+	}, 600_000);
+
 	// A timeout is not a failed test, and only Stryker's own failed-run exit counts
 	// (a crash exits otherwise); both name a failing file in their output.
 	it.each([
