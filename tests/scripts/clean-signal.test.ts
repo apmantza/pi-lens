@@ -2105,6 +2105,8 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			);
 			expect(row.openClean).toBe("unknown");
 			expect(sim.touches.some(isControl)).toBe(false);
+			// Refused for the stated reason, not by the write of a missing text.
+			expect(row.detail).toContain("published no finding to put to it");
 		});
 
 		it("reads an empty window unknown when the control publishes only an empty set (the finding is what it must re-publish)", async () => {
@@ -2499,7 +2501,10 @@ describe("probeWithinDeadline (#5960 r4)", () => {
 		});
 	});
 
-	it("takes the row a probe finished inside the deadline", async () => {
+	it("takes the row a probe finished inside the deadline and leaves no timer behind", async () => {
+		// The deadline's timer must not outlive a probe that finished: the script
+		// runs one per fixture, and a live 55 s timer holds the process open.
+		vi.useFakeTimers();
 		const row = newRow();
 		await probeWithinDeadline(
 			async (_fx, _dst, own) => {
@@ -2516,6 +2521,7 @@ describe("probeWithinDeadline (#5960 r4)", () => {
 			row,
 			1000,
 		);
+		expect(vi.getTimerCount()).toBe(0);
 		expect(row).toMatchObject({
 			mode: "push-only",
 			behavior: "silent",
