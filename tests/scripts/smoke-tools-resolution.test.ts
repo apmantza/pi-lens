@@ -159,6 +159,31 @@ describe.skipIf(process.platform === "win32")(
 			expect(row.detail).toContain('via rung "path"');
 		});
 
+		// Recurrence: #6084 r1 F1. Without the `fs.existsSync` guard in `sameFile`,
+		// `pathIdentity` answers a missing path with its own spelling, so a finder
+		// that names the expected binary while it is not on disk reads as "pass".
+		// The precondition keeps the case honest: a setup that planted the file
+		// would turn this into the pass case.
+		it("reds a runner answer that names the expected venv binary when that file was never created", async () => {
+			const root = scratchRoot();
+			const runnerCase = RESOLUTION_CASES.find((c) => c.seam === "runner");
+			if (!runnerCase) throw new Error("no runner case");
+			const expected = path.join(root, runnerCase.bin);
+			expect(fs.existsSync(expected)).toBe(false);
+			const namesMissing = {
+				...deps,
+				createVenvFinder: () => async () => ({
+					path: expected,
+					rung: "venv",
+				}),
+			};
+			const row = await evaluateResolutionCase(namesMissing, root, runnerCase);
+			expect(row.state).toBe("fail");
+			expect(row.detail).toContain(
+				`expected ${runnerCase.bin} via rung "venv"`,
+			);
+		});
+
 		it("fails a case whose resolver never returns instead of hanging the layer", async () => {
 			vi.useFakeTimers();
 			const root = scratchRoot();
