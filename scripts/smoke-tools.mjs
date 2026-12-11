@@ -1390,11 +1390,10 @@ const LSP_FIXTURES = [
 		},
 		setup: "dotnet restore",
 		// #5904 (fixed by #5916): fsautocomplete loads its project only with
-		// AutomaticWorkspaceInit, and the load lands about 5 s after spawn
-		// (measured 2026-12-03, fsautocomplete 0.87.0), so a cold call can
-		// answer before the project is loaded. Poll the real handler to a
-		// deadline, as expert does (#3405).
-		lspGateReadiness: { deadlineMs: 60_000, intervalMs: 1000 },
+		// AutomaticWorkspaceInit. The cold gate call answered on its first call
+		// in every run read for #6050 (nine nightly and branch runs, 4.1 to 6.1 s
+		// after the restore, inside the gate's own 8000 ms), so the readiness
+		// poll that expert needs (#3405) is not set here.
 		lspGateMarker: 'let gateSeed : int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/fsharp",
 		file: "Program.fs",
