@@ -503,7 +503,7 @@ export function createProbeFixture(deps) {
 				return step(...args);
 			};
 		const drain = Object.assign(live(drainPublishTrace), {
-			reset: live(drainPublishTrace.reset),
+			reset: drainPublishTrace.reset,
 		});
 		const mkdir = live(fs.mkdirSync);
 		// `dst` is pre-created by the caller (mkdtemp'd BEFORE `withTimeout` starts

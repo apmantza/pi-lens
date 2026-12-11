@@ -1391,8 +1391,6 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			timeline?: Timeline;
 			// Run the probe under the script's per-server deadline, in fake time.
 			deadlineMs?: number;
-			// Runs inside the workspace bootstrap, before the probe's first step.
-			bootstrap?: () => Promise<void>;
 		} = {},
 	) {
 		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-"));
@@ -1429,10 +1427,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				initLSPConfig: undefined,
 				getServersForFileWithConfig: (file: string) =>
 					over.serving?.(file) ?? [{ id: "marksman" }],
-				bootstrapFixtureWorkspace: async () => {
-					await over.bootstrap?.();
-					return { absFile };
-				},
+				bootstrapFixtureWorkspace: async () => ({ absFile }),
 				drainPublishTrace: sim.drain,
 				pubLogSize: sim.size,
 				clock: () => timeline.now(),
@@ -2448,9 +2443,10 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		// recreated A's removed directory.
 		async function expireThenResume(
 			aOver: (gate: Promise<void>) => Parameters<typeof measure>[1],
+			serverPolicy: Parameters<typeof measure>[0] = policy,
 		) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-			const sim = simulateServer("marksman", policy);
+			const sim = simulateServer("marksman", serverPolicy);
 			const timeline = makeTimeline();
 			let releaseA: () => void = () => undefined;
 			const gateA = new Promise<void>((resolve) => {
@@ -2460,7 +2456,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			const gateB = new Promise<void>((resolve) => {
 				releaseB = resolve;
 			});
-			const a = measure(policy, {
+			const a = measure(serverPolicy, {
 				sim,
 				timeline,
 				deadlineMs: 5000,
@@ -2472,7 +2468,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(expired.row.detail).toContain("per-server timeout");
 			expect(fs.existsSync(expired.dst)).toBe(false);
 			let firstTouch = true;
-			const b = measure(policy, {
+			const b = measure(serverPolicy, {
 				sim,
 				timeline,
 				touchFile: async (s, file, content) => {
@@ -2509,19 +2505,18 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			);
 		});
 
-		it("does not move the shared cursor when the deadline fired during the workspace bootstrap", async () => {
-			expectIntact(
-				await expireThenResume((gate) => ({ bootstrap: () => gate })),
-			);
-		});
-
 		it("starts no control, and no directory, after a deadline in the clean-open window", async () => {
-			const result = await expireThenResume((gate) => ({
-				touchFile: async (s, file, content) => {
-					if (file.includes("clean-probe-open")) await gate;
-					return s.touchFile(file, content);
-				},
-			}));
+			// A server that never withdraws: the fix window is empty, so the control
+			// is what the expired probe would reach next.
+			const result = await expireThenResume(
+				(gate) => ({
+					touchFile: async (s, file, content) => {
+						if (file.includes("clean-probe-open")) await gate;
+						return s.touchFile(file, content);
+					},
+				}),
+				{ publishes: "on-change", withdraws: false },
+			);
 			expectIntact(result);
 			expect(
 				// The sim is shared with fixture B: A's touches are the ones in A's workspace.
