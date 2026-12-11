@@ -2293,7 +2293,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `version` field (35 -> 38), a protocol name that cannot be renamed.
 		// 38 -> 37 (#4907): the folded didChange send names its parameter
 		// `documentVersion` and keeps `version` only as the wire field.
-		"clients/lsp/client.ts": 37,
+		// 37 -> 39 (#6050): `fsharp/documentAnalyzed` names the document it checked
+		// by the same wire field, declared once and read once.
+		"clients/lsp/client.ts": 39,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,

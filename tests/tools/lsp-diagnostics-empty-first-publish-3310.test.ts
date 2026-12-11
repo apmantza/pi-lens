@@ -231,4 +231,146 @@ describe("#3310 empty first publish from an indexing push server", () => {
 		expect(second.text).toContain("Primary LSP (php): confirmed clean.");
 		expect(second.text).not.toContain("check timed out");
 	});
+
+	/**
+	 * #6050: fsautocomplete publishes `[]` for a script BEFORE it type checks it,
+	 * on every open and every edit, and then sends `fsharp/documentAnalyzed` after
+	 * the real set. These cells replay recorded runs of fsautocomplete 0.87.0
+	 * through the same handler, service and wire.
+	 */
+	describe("#6050 fsautocomplete's empty publish before it checks a script", () => {
+		const recorded = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../fixtures/lsp-wait-measurements/fsharp-script-6050.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as { cells: Record<string, unknown[][]> };
+		const trace = (cell: string) => {
+			const run = recorded.cells[cell]?.[0];
+			if (!run) throw new Error(`no recorded cell ${cell}`);
+			return run;
+		};
+
+		/** A workspace whose fsharp server replays `steps`, one per open or edit. */
+		function createScriptWorkspace(
+			name: string,
+			steps: unknown[][],
+			project: boolean,
+		): string {
+			const workspace = path.join(root, name);
+			fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
+			if (project)
+				fs.writeFileSync(
+					path.join(workspace, "app.fsproj"),
+					'<Project Sdk="Microsoft.NET.Sdk" />\n',
+				);
+			const stepsFile = path.join(workspace, "trace.json");
+			fs.writeFileSync(stepsFile, JSON.stringify(steps));
+			const shim = path.join(workspace, "fsharp-server.mjs");
+			fs.writeFileSync(
+				shim,
+				[
+					'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
+					`process.env.FAKE_LSP_REPLAY_TRACE = ${JSON.stringify(stepsFile)};`,
+					`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(workspace, ".pi-lens", "lsp.json"),
+				JSON.stringify({
+					serverOverrides: {
+						fsharp: { command: [process.execPath, shim] },
+					},
+				}),
+			);
+			return workspace;
+		}
+
+		const CLEAN = "Primary LSP (fsharp): confirmed clean.";
+		const FOUND = "Primary LSP (fsharp): 1 diagnostic.";
+		const check = async (workspace: string, name: string, text: string) => {
+			const file = path.join(workspace, name);
+			fs.writeFileSync(file, text);
+			return (await runDiagnostics(workspace, file, 5000)).text;
+		};
+
+		it.each([
+			["a loose script", false, "loose-err: open a err"],
+			["a script beside a project", true, "proj-script: open script err"],
+		])(
+			"%s with a type error: the first check reports it",
+			async (_name, project, cell) => {
+				const workspace = createScriptWorkspace(
+					`fs-cold-${project}`,
+					[trace(cell)],
+					project,
+				);
+				const text = await check(workspace, "tool.fsx", "let a: int = 1.0\n");
+				expect(text).toContain(FOUND);
+				expect(text).toContain("replayed type error");
+				expect(text).not.toContain("confirmed clean");
+			},
+		);
+
+		it("every later check of the client waits for its own answer too", async () => {
+			// The one publish per client that `emptyFirstPublish` holds is spent by
+			// the first check, so it read the second file and the edit clean.
+			const workspace = createScriptWorkspace(
+				"fs-later",
+				[
+					trace("loose-err: 3rd file c clean"),
+					trace("slow: open big err"),
+					trace("slow: break big"),
+				],
+				true,
+			);
+			expect(await check(workspace, "a.fsx", "let a = 1\n")).toContain(CLEAN);
+			expect(
+				await check(workspace, "b.fsx", "let b: int = 1.0\n"),
+				"second file of the client",
+			).toContain(FOUND);
+			expect(
+				await check(workspace, "a.fsx", "let a: int = 1.0\n"),
+				"clean file broken by an edit",
+			).toContain(FOUND);
+		});
+
+		it("a clean project file reads clean on the answer, not at the budget", async () => {
+			// The overcorrection guard: a hold that a clean file never releases
+			// costs every clean F# check the whole 5000 ms budget.
+			const workspace = createScriptWorkspace(
+				"fs-project",
+				[
+					trace("proj-err: 2nd Lib.fs clean"),
+					trace("proj-clean: edit Lib clean"),
+				],
+				true,
+			);
+			const first = await check(workspace, "Lib.fs", "module Lib\n");
+			const second = await check(workspace, "Lib.fs", "module Lib\n// x\n");
+			expect(first).toContain(CLEAN);
+			expect(second).toContain(CLEAN);
+			expect(first + second).not.toContain("check timed out");
+		});
+
+		it("a script whose check never finishes reads timed out, never clean", async () => {
+			const workspace = createScriptWorkspace(
+				"fs-unfinished",
+				[[{ atMs: 10, publish: 0 }]],
+				true,
+			);
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "800");
+			try {
+				const text = await check(workspace, "a.fsx", "let a = 1\n");
+				expect(text).toContain("check timed out");
+				expect(text).not.toContain(CLEAN);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		});
+	});
 });

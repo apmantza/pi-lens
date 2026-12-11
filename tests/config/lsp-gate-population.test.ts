@@ -293,7 +293,9 @@ describe("LSP clean-gate population (#3217)", () => {
 				).toBe(true);
 				checked += 1;
 			}
-			if (fsproj) {
+			// A script is never a Compile item: the server checks it on its own
+			// (#6050), so this rule has nothing to say about a `.fsx` seed.
+			if (fsproj && !fixture.file.endsWith(".fsx")) {
 				const project = readFileSync(path.join(dir, fsproj), "utf8");
 				expect(
 					fsprojCompileIncludes(project),

@@ -10,5 +10,6 @@ area: lsp
   `lens_diagnostics` with `source=lsp` now waits up to five seconds, so the
   first one returns the errors instead of an unconfirmed result. The automatic
   check after an edit still waits at most two and a half seconds, so on a slow
-  machine the first one can still end unconfirmed. F# scripts are not fixed yet.
+  machine the first one can still end unconfirmed. An empty answer for an F# script now waits until the server confirms
+  that it checked that document version.
   Thanks to rtmigo for the report and the measurements. (refs #6050)

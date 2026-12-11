@@ -193,11 +193,12 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 	});
 
 	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
-	// that was measured. Only the budget was measured.
-	it("moves the measured aggregate budget and no other field", () => {
+	// that was measured. The trace also measures the analysis notification.
+	it("moves the two measured fields and no other", () => {
 		expect(getStrategy("fsharp")).toEqual({
 			...defaults,
 			aggregateWaitMs: 5000,
+			emptyUntilAnalyzed: "fsharp/documentAnalyzed",
 		});
 	});
 });

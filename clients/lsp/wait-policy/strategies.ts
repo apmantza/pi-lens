@@ -204,6 +204,32 @@ export interface DiagnosticStrategy {
 	 */
 	emptyFirstPublish?: "indexing";
 	/**
+	 * #6050: the notification by which this server says it has finished with one
+	 * document version. Its params carry `textDocument: { uri, version }`. Until
+	 * it arrives for the version an EMPTY publish was sent under, that publish is
+	 * not an answer: the client stores it, and `storedAnswerStands` in
+	 * clients/lsp/client.ts refuses it, so it neither ends a wait nor reads as
+	 * clean. A finding always stands.
+	 *
+	 * fsautocomplete 0.87.0 resolves a script's project options before it type
+	 * checks the script, and publishes the set it already holds at that point,
+	 * stamped with the NEW version: `[]` for a file it has not checked yet, the
+	 * last answer after an edit (ionide/FsAutoComplete v0.87.0,
+	 * AdaptiveServerState.fs, the "F# Script Project Options" `SetFor`). It sends
+	 * the notification after the last publish of every check, findings or not
+	 * (`NotifyDocumentAnalyzed`, after each awaited `SetForAndWait`). Measured
+	 * over raw stdio, five runs a cell
+	 * (tests/fixtures/lsp-wait-measurements/fsharp-script-6050.json): the early
+	 * set comes on every open and every edit of an `.fsx`, never for an `.fs` in
+	 * a project.
+	 *
+	 * `emptyFirstPublish` does not fit: it holds one publish per client, so the
+	 * second script and every edit read the early set, and its release is the
+	 * next publish, which says nothing about the check. A server that stops
+	 * sending the notification reads `inconclusive` at its budget, never clean.
+	 */
+	emptyUntilAnalyzed?: string;
+	/**
 	 * #3484 — the MEASURED order in which a push server that publishes WITHOUT
 	 * a version answers a `textDocument/documentSymbol` request sent in the
 	 * same tick as a content notification, relative to its publish for that new
@@ -679,6 +705,7 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			debounceMs: 150,
 			aggregateWaitMs: 5000,
 			expectSemanticSecondPush: false,
+			emptyUntilAnalyzed: "fsharp/documentAnalyzed",
 		},
 		// deno (the typescript alternate) is a PULL server (`mode=pull`,
 		// docs/lsp-capability-matrix.md) that answers every cold touch, but the
@@ -837,6 +864,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	emptyFirstPublish: {
 		keep: "inherit",
 		why: "Holds the empty pre-index first publish (#3310); dropping it reads that empty as clean.",
+	},
+	emptyUntilAnalyzed: {
+		keep: "inherit",
+		why: "Holds an empty publish until the server says it analyzed that version (#6050); dropping it reads an early empty as clean.",
 	},
 	diagnosticsFence: {
 		keep: "inherit",
