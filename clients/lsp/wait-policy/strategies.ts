@@ -618,21 +618,54 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// nothing has measured its pull retry, so this entry moves the one field
 		// that was measured and no other (pinned in
 		// tests/clients/lsp/server-strategies.test.ts).
-		// fsharp/expert/vue deliberately have NO entry: the same two runs show
+		// expert/vue deliberately have NO entry: the same two runs show
 		// `touched=0` at BOTH 1500 and 8000, so the budget is not what stops them
 		// publishing and an 8000 entry would buy nothing while costing every
-		// uncapped production call 6.5 extra seconds. fsharp's cause was the
-		// missing `AutomaticWorkspaceInit` option (#5904, fixed by #5916), and
-		// expert's a project that boots after the cold call (#3405); both gate
-		// rows poll to a readiness deadline instead (`lspGateReadiness` in
+		// uncapped production call 6.5 extra seconds. Expert's cause is a project
+		// that boots after the cold call (#3405); its gate row polls to a
+		// readiness deadline instead (`lspGateReadiness` in
 		// `scripts/smoke-tools.mjs`). A probe that wants a long window sets
 		// `PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS` — a flat harness override that
-		// needs no production budget.
+		// needs no production budget. fsharp had no entry for the same reason
+		// until #5916 sent `AutomaticWorkspaceInit` (#5904); it has one now, below.
 		csharp: {
 			seedFirstPush: false,
 			pullRetryBudgetMs: 250,
 			debounceMs: 150,
 			aggregateWaitMs: 6000,
+			expectSemanticSecondPush: false,
+		},
+		// fsautocomplete (#6050) loads the project and type-checks it after
+		// `initialize` returns, so the publish for a seeded FS0001 lands inside the
+		// touch's wait, about 2 s after the spawn ends, past the 1500 default: the
+		// first F# check of a session read `inconclusive` and the second, 0.34 s
+		// later, `confirmed`. MEASURED with the option #5916 sends in force, on
+		// fsautocomplete 0.87.0, a cold .fsproj touch with the budget lifted to
+		// 30 s, spawn end to publish: 1.95 to 2.20 s (five runs, no CPU limit),
+		// 1.90 to 2.22 s (five runs on two cores, the CI runner's shape), 2.22 to
+		// 3.12 s (three runs on one core, not covered). With no row, five of five
+		// cold touches ended `inconclusive`, and the nightly handshake row reads
+		// `touched=0` on every night (runs 48390639786, 48655704336, 48693170792,
+		// 48709031128). Raw numbers: tests/fixtures/lsp-wait-measurements/
+		// fsharp-6050.json, pinned by tests/clients/lsp/server-strategies.test.ts.
+		// 3000 = 1.25 x the slowest COMPLETED touch on that shape (2.22 s, 2770 ms)
+		// rounded up. It is a ceiling, not a delay: a touch that publishes returns
+		// at once, and the budget is paid in full only when fsautocomplete never
+		// publishes an uncapped call (+1.5 s over the default, still under the
+		// tool-smoke gate's 8000 ms ceiling). The first-touch-only alternative has
+		// no seam: `workspaceIndexing` exists only inside one sweep, a per-edit or
+		// single-file touch always counts as a first touch.
+		// A loose `.fsx` is NOT helped by this number: fsautocomplete publishes `[]`
+		// about 0.3 s after didOpen and the finding about 0.8 s later, so the cold
+		// touch ends on the `[]` whatever the budget (see the PR for #6050).
+		// Every other field is DEFAULT_STRATEGY's on purpose: nothing measured
+		// fsautocomplete's pull retry or debounce, so this entry moves the one field
+		// that was.
+		fsharp: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 3000,
 			expectSemanticSecondPush: false,
 		},
 		// deno (the typescript alternate) is a PULL server (`mode=pull`,

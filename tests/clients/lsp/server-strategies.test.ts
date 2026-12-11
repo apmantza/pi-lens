@@ -88,15 +88,72 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 		});
 	});
 
-	// The same two runs measured `touched=0` for these three at BOTH 1500 and
+	// The same two runs measured `touched=0` for these two at BOTH 1500 and
 	// 8000, so their budget is not what stops them publishing. An entry here
 	// would cost every uncapped production call the difference for nothing —
 	// which is exactly what r2 shipped. They stay on the default until a run
-	// records a publish.
-	it("gives fsharp/expert/vue no strategy entry at all", () => {
-		for (const serverId of ["fsharp", "expert", "vue"]) {
+	// records a publish. (fsharp left this list in #6050: its reason was a
+	// missing initialization option, #5916, and with it the publish lands at
+	// about 2 s, see below.)
+	it("gives expert/vue no strategy entry at all", () => {
+		for (const serverId of ["expert", "vue"]) {
 			expect(getStrategy(serverId), serverId).toEqual(defaults);
 		}
+	});
+});
+
+describe("fsharp diagnostic strategy (#6050) — measured against the real fsautocomplete 0.87.0 binary", () => {
+	/** DEFAULT_STRATEGY is not exported; this is it, through the real seam. */
+	const defaults = getStrategy("__no_such_server_id__");
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/fsharp-6050.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		defaultBudget: { coldTouchMs: number[]; inconclusive: number };
+		completed: Record<string, { spawnMs: number[]; coldTouchMs: number[] }>;
+	};
+
+	// Recurrence (#6050): fsharp sat on the 1500 ms default, the cold touch of a
+	// project file published its FS0001 about 2 s after the spawn ended, and the
+	// first F# check of a session read `inconclusive` 5 of 5 times (the nightly
+	// handshake row reads `touched=0` on every night). The budget is a CEILING
+	// over a publish fsautocomplete always makes once the project is loaded, so
+	// it must clear the slowest COMPLETED cold touch the artifact records with
+	// the margin the deno row carries (1.25).
+	it("clears the slowest completed cold publish the artifact records", () => {
+		const waits = Object.values(measured.completed).flatMap((group) =>
+			group.coldTouchMs.map((ms, i) => ms - group.spawnMs[i]),
+		);
+		expect(waits.length).toBeGreaterThanOrEqual(10);
+		const slowest = Math.max(...waits);
+		expect(getStrategy("fsharp").aggregateWaitMs).toBeGreaterThanOrEqual(
+			Math.ceil(slowest * 1.25),
+		);
+		// The same artifact's default-budget runs are the red this row fixes: every
+		// one of them is shorter than spawn + 1500 + a little, so the default
+		// cannot have been enough.
+		expect(measured.defaultBudget.inconclusive).toBe(
+			measured.defaultBudget.coldTouchMs.length,
+		);
+		expect(defaults.aggregateWaitMs).toBeLessThan(slowest);
+		// Recurrence (#3402 r3 shape): an uncapped call pays this number in full
+		// whenever the server never publishes, so it is pinned exactly. Moving it
+		// needs a new measurement, not a silent edit.
+		expect(getStrategy("fsharp").aggregateWaitMs).toBe(3000);
+	});
+
+	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
+	// that was measured. Only the budget was measured.
+	it("moves the measured aggregate budget and no other field", () => {
+		expect(getStrategy("fsharp")).toEqual({
+			...defaults,
+			aggregateWaitMs: 3000,
+		});
 	});
 });
 

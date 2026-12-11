@@ -1,0 +1,57 @@
+{
+	"issue": 6050,
+	"server": "fsharp",
+	"what": "Wall time from the end of the fsautocomplete spawn (lsp_server_spawned) to the return of the cold touch that waited for the first publish of a seeded FS0001 in a .fsproj project: the touch's own wait, with the server's project load and type check inside it. The nightly tool-smoke LSP handshake row reads touched=0 when this is longer than the strategy budget.",
+	"host": "Linux x86_64, .NET SDK 10.0.405 installed from dot.net/v1/dotnet-install.sh, fsautocomplete 0.87.0 from NuGet (dotnet tool), AutomaticWorkspaceInit sent by pi-lens (#5916). Each run is a fresh process, a fresh PI_LENS_HOME, a fresh restored copy of tests/fixtures/tool-smoke/fsharp, and one cold touchFile with the options tools/lsp-diagnostics.ts passes (diagnostics document, collectDiagnostics, saved, no waitMs). The budget was lifted with PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS=30000 so the touch ends at the publish, not at the budget.",
+	"defaultBudget": {
+		"what": "The same cold touch with no override (aggregateWaitMs 1500, no fsharp row), five runs: every one returned inconclusive (diagnostics-wait), 0 diagnostics, after 2.53 to 2.61 s (spawn 1.0 to 1.1 s plus the 1500 ms wait). The next touch, 3 s later, answered confirmed with 1 diagnostic (FS0001) in 0.34 to 0.35 s.",
+		"coldTouchMs": [2567, 2595, 2610, 2593, 2534],
+		"inconclusive": 5
+	},
+	"completed": {
+		"unconstrained": {
+			"what": "no CPU limit, 5 runs",
+			"spawnMs": [1059, 1109, 1085, 1123, 1040],
+			"coldTouchMs": [3258, 3196, 3124, 3113, 2993]
+		},
+		"twoCpus": {
+			"what": "taskset -c 0,1, the CI runner's shape (spawn 2.0 to 2.1 s here against about 1.8 to 2.5 s derived from the CI handshake rows), 5 runs",
+			"spawnMs": [1975, 2049, 2124, 2094, 2068],
+			"coldTouchMs": [3874, 4156, 4304, 4237, 4284]
+		}
+	},
+	"starvedNotCovered": {
+		"what": "taskset -c 0, one core shared with the .NET host's own threads, 3 runs. The slowest (3124 ms) is above the chosen budget; the touch then reads inconclusive, which is the honest answer, and the next touch confirms.",
+		"spawnMs": [2070, 2648, 2070],
+		"coldTouchMs": [5194, 4869, 5189]
+	},
+	"ci": {
+		"command": "tool-smoke.yml, Live tool + LSP smoke. Handshake row: from the `Restored .../app.fsproj` line of the fsharp setup to the `[fsharp] touched=N` line (spawn + initialize + one 1500 ms wait). Gate row: from the same line of the gate's own fsharp setup to `[fsharp] lsp_diagnostics returned 1 primary finding` (waitMs 8000 is a ceiling over the strategy's 1500, so the gate polls to its readiness deadline).",
+		"runs": [
+			{
+				"run": "48390639786 (2026-12-09, master)",
+				"handshakeSeconds": 3.39,
+				"handshakeTouched": 0,
+				"gateSeconds": 4.09
+			},
+			{
+				"run": "48655704336 (2026-12-10, master)",
+				"handshakeSeconds": 4.02,
+				"handshakeTouched": 0,
+				"gateSeconds": 4.73
+			},
+			{
+				"run": "48693170792 (2026-12-11, fix/6073-pull-registered-wake)",
+				"handshakeSeconds": 3.33,
+				"handshakeTouched": 0,
+				"gateSeconds": 4.56
+			},
+			{
+				"run": "48709031128 (2026-12-11, fix/6073-pull-registered-wake)",
+				"handshakeSeconds": 3.39,
+				"handshakeTouched": 0,
+				"gateSeconds": 4.58
+			}
+		]
+	}
+}
