@@ -1242,7 +1242,7 @@ describe("#5960 S1 the silence columns are held like first-publish and stay unkn
 		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
 		expect(cellOf(r.text, "php", "open-clean")).toBe("—");
 		expect(state(r.text).withdrawal).toEqual({
-			php: { pendingValue: "yes", runs: 1 },
+			php: { pendingValue: "yes", runs: 1, day: day(0) },
 		});
 		r = nightly(r.text, 1, [silent({})]);
 		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
@@ -1256,7 +1256,7 @@ describe("#5960 S1 the silence columns are held like first-publish and stay unkn
 		r = nightly(r.text, 1, [silent({ withdrawal: "no" })]);
 		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
 		expect(state(r.text).withdrawal).toEqual({
-			php: { pendingValue: "no", runs: 1 },
+			php: { pendingValue: "no", runs: 1, day: day(1) },
 		});
 		// Two agreeing `yes` nights commit; a single `no` night then holds.
 		r = nightly(r.text, 2, [silent({})]);
@@ -1322,7 +1322,86 @@ describe("#5960 S1 the silence columns are held like first-publish and stay unkn
 		r = nightly(r.text, 1, [silent({})], { probedLangs: ["vue"] });
 		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
 		expect(state(r.text).withdrawal?.php?.runs).toBe(1);
+		// Night 1 never probed php: night 2 is not the night after night 0, so
+		// it restarts the hold; night 3 is the second consecutive night.
 		r = nightly(r.text, 2, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+			day: day(2),
+		});
+		r = nightly(r.text, 3, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+	});
+
+	// Recurrence it prevents (#6079 review F2): the hold counted runs, so two
+	// runs on one day (a manual dispatch beside the nightly) committed a value
+	// no second night had agreed on.
+	it("never advances the hold on a rerun of the same night", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 0, [silent({})]);
+		r = nightly(r.text, 0, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("—");
+		expect(state(r.text).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+			day: day(0),
+		});
+		// The next real night is the second agreeing night.
+		r = nightly(r.text, 1, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("silent");
+	});
+
+	it("restarts the hold across a skipped night, however long the gap", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 2, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php?.runs).toBe(1);
+		r = nightly(r.text, 9, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		r = nightly(r.text, 10, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+	});
+
+	it("holds a change of a committed cell the same way: a rerun or a gap does not flip it", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 1, [silent({})]);
+		r = nightly(r.text, 2, [silent({ withdrawal: "no" })]);
+		r = nightly(r.text, 2, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		r = nightly(r.text, 4, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		r = nightly(r.text, 5, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("no");
+	});
+
+	// Fixture-corpus rule: a pending record written before it carried a day (the
+	// r1 head of #6079, `tests/fixtures/lsp-nightly/`) still parses. It has no
+	// night to prove consecutiveness from, so it counts as no prior agreement:
+	// tonight restarts it at one with today's day, and the next night commits.
+	it("parses a pending record written without a day and restarts it, never commits it", () => {
+		const legacy = fs.readFileSync(
+			path.join(
+				repoRoot,
+				"tests/fixtures/lsp-nightly/matrix-pending-silence-without-day.md",
+			),
+			"utf8",
+		);
+		expect(state(legacy).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+		});
+		let r = nightly(legacy, 5, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+			day: day(5),
+		});
+		r = nightly(r.text, 6, [silent({})]);
 		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
 	});
 

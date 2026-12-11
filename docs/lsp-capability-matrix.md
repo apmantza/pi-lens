@@ -171,7 +171,9 @@ sibling the registry does not map to the server all read `unknown` in the
 probe's output, and `unknown` is never written to a cell: the cell keeps its
 last known value (`—` before the first measurement) and the `stale` column
 marks the miss. A value is written after two consecutive
-nights agree on it, the first measurement included.
+nights agree on it, the first measurement included. The refresh state keeps
+the day each hold last counted: a rerun on that day does not advance it, and a
+skipped night restarts it. (`first-publish` and `clean-behavior` count runs.)
 
 `tests/config/lsp-clean-behavior-census.test.ts` reds in both directions and
 moves no marker: a `silentOnClean` marker on a server whose row measured

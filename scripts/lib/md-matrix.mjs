@@ -639,25 +639,53 @@ export const TIER_CHANGE_AGREE_RUNS = 2;
  * axis-specific persisted shape after this seam decides whether to hold or
  * commit the observation.
  *
+ * `today` (UTC `YYYY-MM-DD`) makes the count nights, not runs (#5960 r2): the
+ * pending record carries the `day` of the last night it counted, a rerun on that
+ * day neither advances nor restarts it, and a pending that is not from the night
+ * before (a skipped night, or a record written without a day) restarts at one,
+ * so only distinct consecutive nights commit. Omitted, the count is runs, as it
+ * is for the axes whose persisted pending records carry no day yet.
+ *
  * @param {string} confirmed
- * @param {{ value: string, runs: number } | undefined} pending
+ * @param {{ value: string, runs: number, day?: string } | undefined} pending
  * @param {string} observed
  * @param {number} agreeRuns
- * @returns {{ confirmed: string, pending?: { value: string, runs: number }, committed: boolean }}
+ * @param {string} [today]
+ * @returns {{ confirmed: string, pending?: { value: string, runs: number, day?: string }, committed: boolean }}
  */
-export function advancePendingClass(confirmed, pending, observed, agreeRuns) {
+export function advancePendingClass(
+	confirmed,
+	pending,
+	observed,
+	agreeRuns,
+	today,
+) {
 	if (!observed || observed === confirmed)
 		return { confirmed, pending: undefined, committed: false };
 	const samePending = pending?.value === observed;
-	const runs = samePending ? Number(pending.runs ?? 1) + 1 : 1;
+	const dated = today !== undefined;
+	if (dated && samePending && pending.day === today)
+		return {
+			confirmed,
+			pending: { value: observed, runs: Number(pending.runs ?? 1), day: today },
+			committed: false,
+		};
+	const continues =
+		samePending && (!dated || pending.day === previousUtcDay(today));
+	const runs = continues ? Number(pending.runs ?? 1) + 1 : 1;
 	const requiredRuns = Math.max(2, Number(agreeRuns));
-	if (samePending && runs >= requiredRuns)
+	if (continues && runs >= requiredRuns)
 		return { confirmed: observed, pending: undefined, committed: true };
 	return {
 		confirmed,
-		pending: { value: observed, runs },
+		pending: { value: observed, runs, ...(dated && { day: today }) },
 		committed: false,
 	};
+}
+
+/** @param {string} day UTC `YYYY-MM-DD` @returns {string} the day before it */
+function previousUtcDay(day) {
+	return utcDay(Date.parse(day) - 86_400_000);
 }
 
 /**
@@ -724,7 +752,7 @@ const REFRESH_STATE_FENCE_END = "```";
  * to "no memory this run", never a crash.
  *
  * @param {string} text
- * @returns {{ "first-publish"?: Record<string, { firstMissed?: string, pendingFirstPublish?: string, runs?: number }>, "clean-behavior"?: Record<string, { pendingBehavior: string, pendingTier: string, runs: number }>, withdrawal?: Record<string, { pendingValue: string, runs: number }>, "open-clean"?: Record<string, { pendingValue: string, runs: number }> }}
+ * @returns {{ "first-publish"?: Record<string, { firstMissed?: string, pendingFirstPublish?: string, runs?: number }>, "clean-behavior"?: Record<string, { pendingBehavior: string, pendingTier: string, runs: number }>, withdrawal?: Record<string, { pendingValue: string, runs: number, day?: string }>, "open-clean"?: Record<string, { pendingValue: string, runs: number, day?: string }> }}
  */
 export function parseRefreshState(text) {
 	const lines = String(text ?? "").split("\n");
@@ -831,7 +859,12 @@ export function sanitizePendingFlips(map, field) {
 			Number.isInteger(e.runs) &&
 			e.runs > 0
 		)
-			out[server] = { [field]: e[field], runs: e.runs };
+			out[server] = {
+				[field]: e[field],
+				runs: e.runs,
+				// #5960 r2: the night the hold last counted, when the writer dated it.
+				...(isUtcDay(e.day) && { day: e.day }),
+			};
 	}
 	return out;
 }
@@ -1282,10 +1315,15 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 			const advanced = advancePendingClass(
 				cells[at],
 				held
-					? { value: held.pendingValue, runs: Number(held.runs) }
+					? {
+							value: held.pendingValue,
+							runs: Number(held.runs),
+							day: held.day,
+						}
 					: undefined,
 				observedValue,
 				agreeRuns,
+				today,
 			);
 			if (advanced.committed) {
 				cell[axis.column] = advanced.confirmed;
@@ -1294,6 +1332,7 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 				nextState[axis.column][lang] = {
 					pendingValue: advanced.pending.value,
 					runs: advanced.pending.runs,
+					day: advanced.pending.day,
 				};
 				pendingLangs.push(lang);
 			}

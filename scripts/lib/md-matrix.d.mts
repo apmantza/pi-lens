@@ -153,14 +153,20 @@ export function mergeCharacterization(
 /** #3401: consecutive agreeing runs before a `clean-behavior`/`tier` change is written. */
 export const TIER_CHANGE_AGREE_RUNS: number;
 
+/**
+ * `today` (UTC day) counts nights, not runs: a rerun on the pending's `day`
+ * does not advance it, and a pending that is not from the night before restarts
+ * (#5960 r2). Omitted, the count is runs.
+ */
 export function advancePendingClass(
 	confirmed: string,
-	pending: { value: string; runs: number } | undefined,
+	pending: { value: string; runs: number; day?: string } | undefined,
 	observed: string,
 	agreeRuns: number,
+	today?: string,
 ): {
 	confirmed: string;
-	pending?: { value: string; runs: number };
+	pending?: { value: string; runs: number; day?: string };
 	committed: boolean;
 };
 
@@ -188,9 +194,15 @@ export interface RefreshState {
 		string,
 		{ pendingBehavior: string; pendingTier: string; runs: number }
 	>;
-	/** #5960: the pending silence cells, by lang. */
-	withdrawal?: Record<string, { pendingValue: string; runs: number }>;
-	"open-clean"?: Record<string, { pendingValue: string; runs: number }>;
+	/** #5960: the pending silence cells, by lang, with the night each last counted. */
+	withdrawal?: Record<
+		string,
+		{ pendingValue: string; runs: number; day?: string }
+	>;
+	"open-clean"?: Record<
+		string,
+		{ pendingValue: string; runs: number; day?: string }
+	>;
 	"idle-eviction"?: Record<string, { nights: IdleEvictionNight[] }>;
 	/** #3405: the settled save verdict a night measured against the published one. */
 	"save-verdict"?: Record<string, { pendingSaveVerdict: string; runs: number }>;
