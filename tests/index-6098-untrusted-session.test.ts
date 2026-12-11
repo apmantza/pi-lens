@@ -47,6 +47,17 @@ describe("#6098 an untrusted project says why its checks are off", () => {
 				expect(run.sweep).toContain(REFUSED);
 				// A denial is not retried: the sweep does not suggest it.
 				expect(run.sweep).not.toContain("re-run mode=full to retry");
+				// A refusal is not retried and not remembered as a cold server: each
+				// sweep makes one warm-up attempt of its own and states the cause
+				// again, where a cached skip would read "could not be started".
+				expect(run.secondSweep).toContain(REFUSED);
+				expect(run.secondSweep).not.toContain(STALE_WORDING);
+				const warmups = (await run.handle.latencyRows()).rows.filter(
+					(row) => row.phase === "lsp_sweep_warmup_start",
+				);
+				expect(
+					warmups.map((row) => (row.metadata as { attempt?: number }).attempt),
+				).toEqual([1, 1]);
 				for (const text of [run.edit, run.perFile, run.sweep])
 					expect(text).not.toContain(STALE_WORDING);
 				expect(run.handle.errors).toEqual([]);

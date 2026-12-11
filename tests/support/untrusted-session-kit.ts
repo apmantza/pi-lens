@@ -78,6 +78,9 @@ function script(target: string) {
 		),
 		step(fauxToolCall("lens_diagnostics", { source: "lsp", path: target })),
 		step(fauxToolCall("lens_diagnostics", { mode: "full", paths: [target] })),
+		// A second sweep: a refused warm-up must not be cached as cold, or this
+		// one would skip it and lose the cause.
+		step(fauxToolCall("lens_diagnostics", { mode: "full", paths: [target] })),
 		endTurn(),
 	];
 }
@@ -118,5 +121,6 @@ export async function drive(
 		edit: toolResults(last, "edit").at(-1)?.text ?? "",
 		perFile: lens.at(1)?.text ?? "",
 		sweep: lens.at(2)?.text ?? "",
+		secondSweep: lens.at(3)?.text ?? "",
 	};
 }

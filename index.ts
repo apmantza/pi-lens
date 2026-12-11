@@ -2743,12 +2743,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
 						);
 					}
-					// #6098: told once per session start, to the user below and to the
+					// #6098: told once per session start, to the user here and to the
 					// model through the session-start guidance. `unknown` (an MCP host, a
 					// pi without the accessor) stays silent: nothing says the project is
 					// untrusted.
 					const projectTrustNotice =
 						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
+					if (projectTrustNotice !== undefined)
+						notifyUi(ctx, projectTrustNotice, "warning");
 
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager
@@ -2804,13 +2806,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 					ownedSessionRole = sessionStartDecision.runFullSessionStart
 						? "primary"
 						: "concurrent-secondary";
-					// #6098: the user hears it from the session that owns the start; a
-					// concurrent subagent bind repeats nothing.
-					if (
-						projectTrustNotice !== undefined &&
-						sessionStartDecision.runFullSessionStart
-					)
-						notifyUi(ctx, projectTrustNotice, "warning");
 					// #4554: every start of this activation is one live member, declined
 					// or not; the full start is also what makes the shared teardown this
 					// activation's to run.
