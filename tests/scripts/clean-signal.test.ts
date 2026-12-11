@@ -153,16 +153,17 @@ describe("createPublishTraceDrainer: whether the log was read to its end (#5960 
 		["nothing new", { text: row, offset: row.length }, true, 0],
 		["a read that failed", { text: row, read: () => null }, false, 0],
 		[
+			// The read ended on a line boundary but short of the log's size.
 			"a short read",
 			{
-				text: row,
+				text: row + row,
 				read: (start: number) => ({
-					chunk: row.slice(start, start + 10),
-					bytesRead: 10,
+					chunk: (row + row).slice(start, start + row.length),
+					bytesRead: row.length,
 				}),
 			},
 			false,
-			0,
+			1,
 		],
 		["a partial last line", { text: row + row.slice(0, 20) }, false, 1],
 		["no complete line", { text: row.trimEnd() }, false, 0],
@@ -2787,6 +2788,25 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(row.withdrawal).toBe("unknown");
 			expect(row.openClean).toBe("unknown");
 			expect(row.detail).toContain("the publish trace could not be read");
+		});
+
+		it("reads the fix window unknown when the read that closed it failed, and reads no further", async () => {
+			// Only the window being closed is open at that read, so only its own
+			// verdict can hold the failure: the touch's answer must not overwrite it.
+			const { row } = await measure(never, {
+				touchFile: async (sim, file, content) => {
+					if (isFixFile(file, content)) {
+						sim.append(pubLine("other-server", 1, file));
+						sim.state.failReads = true;
+					} else sim.state.failReads = false;
+					return sim.touchFile(file, content);
+				},
+			});
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain(
+				"fix window not measured: the publish trace could not be read",
+			);
 		});
 
 		it("does not let a later good read hide a failed read inside an earlier window", async () => {
