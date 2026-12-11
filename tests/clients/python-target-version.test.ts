@@ -12,6 +12,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	detectPythonTargetVersion,
 	isJediCompileVerdict,
@@ -412,6 +413,84 @@ describe("detectPythonTargetVersion reductions", () => {
 			source: "pyright-python-version",
 			file,
 		});
+	});
+
+	// Recurrence (#5980): Visual Studio and Windows PowerShell 5.1 save a
+	// UTF-8 BOM that `JSON.parse` rejects; pyright accepts it. Not red on
+	// the pre-fix head (the JSONC reader dropped the BOM itself): it pins the
+	// setting applying through the shared reader's decode.
+	it("applies pythonVersion from a pyrightconfig.json that starts with a UTF-8 BOM (#5980)", async () => {
+		const file = project("pyrightconfig.json");
+		fs.writeFileSync(
+			file,
+			Buffer.from('﻿{\n\t// note\n\t"pythonVersion": "3.14",\n}\n', "utf8"),
+		);
+		await expect(resolveFor()).resolves.toMatchObject({
+			major: 3,
+			minor: 14,
+			source: "pyright-python-version",
+			file,
+		});
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "project-json-unreadable-encoding",
+			),
+		).toEqual([]);
+	});
+
+	// Recurrence (#5980): a UTF-16 pyrightconfig.json (PowerShell `>` before
+	// 7) read as UTF-8 is NUL-interleaved text; the declaration probe declined
+	// it with no record. The reader names the encoding once, and the file
+	// still owns its directory (an ancestor's level never reaches it).
+	it("names a UTF-16 pyrightconfig.json and still lets it own its directory (#5980)", async () => {
+		write("pyrightconfig.json", '{"pythonVersion": "3.14"}\n');
+		const nested = project("services/api/pyrightconfig.json");
+		fs.mkdirSync(path.dirname(nested), { recursive: true });
+		fs.writeFileSync(
+			nested,
+			Buffer.concat([
+				Buffer.from([0xff, 0xfe]),
+				Buffer.from('{"pythonVersion": "3.13"}\n', "utf16le"),
+			]),
+		);
+		await expect(resolveFor("services/api/app.py")).resolves.toBeUndefined();
+		await expect(resolveFor("services/api/app.py")).resolves.toBeUndefined();
+		const rows = getDegradationSummary().filter(
+			(entry) => entry.kind === "project-json-unreadable-encoding",
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.count).toBe(1);
+		expect(rows[0]?.latestReasons[0]?.subject).toBe(truncateForLedger(nested));
+		expect(rows[0]?.latestReasons[0]?.reason).toContain("UTF-16LE");
+	});
+
+	// A pyrightconfig.json the reader cannot open (here a directory) is recorded
+	// once as an unreadable config and does not own the directory, so the
+	// `[tool.pyright]` table beside it still declares.
+	it("records an unopenable pyrightconfig.json and falls through to [tool.pyright] (#5980)", async () => {
+		fs.mkdirSync(project("pyrightconfig.json"), { recursive: true });
+		write("pyproject.toml", '[tool.pyright]\npythonVersion = "3.14"\n');
+		await expect(resolveFor()).resolves.toMatchObject({
+			minor: 14,
+			source: "pyright-python-version",
+			file: project("pyproject.toml"),
+		});
+		const rows = getDegradationSummary().filter(
+			(entry) => entry.kind === "python-target-version-unreadable",
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.latestReasons[0]?.subject).toBe(
+			truncateForLedger(project("pyrightconfig.json")),
+		);
+	});
+
+	// Recurrence (#5980 r1 review, F2): a pyrightconfig.json whose text does not
+	// parse is no declaration, yet it still owns its directory. If the parse-error
+	// arm fell through, the `[tool.pyright]` table beside it would declare 3.13.
+	it("keeps a malformed pyrightconfig.json owning its directory over [tool.pyright] (#5980)", async () => {
+		write("pyrightconfig.json", '{ "pythonVersion": "3.14"\n');
+		write("pyproject.toml", '[tool.pyright]\npythonVersion = "3.13"\n');
+		await expect(resolveFor()).resolves.toBeUndefined();
 	});
 
 	it("still reads a declaration inside the nested project", async () => {
