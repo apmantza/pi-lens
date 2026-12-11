@@ -273,16 +273,36 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		state.serverStatus = { quiescent: true, failed: false, revision: 2 };
 	}
 
+	it("a server that loads again after every answer ends at the first deadline", async () => {
+		const { state, pulls } = pullingState(clean);
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		for (let revision = 1; revision <= 60; revision++) {
+			await vi.advanceTimersByTimeAsync(200);
+			state.serverStatus = { quiescent: true, failed: false, revision };
+		}
+
+		expect(pulls.length).toBeGreaterThan(5);
+		expect(seen.outcome).toBe("deadline-expired");
+		expect(seen.atMs).toBeLessThanOrEqual(LATEST);
+	});
+
 	it("a pull that fails after a dropped answer still ends at the first deadline", async () => {
+		let fail = (): void => undefined;
+		const failSecond = new Promise<void>((resolve) => {
+			fail = resolve;
+		});
 		const { state, pulls } = pullingState(async (n) => {
 			if (n === 1) return clean();
-			await new Promise((resolve) => setTimeout(resolve, 2_000));
+			await failSecond;
 			throw Object.assign(new Error("internal"), { code: -32603 });
 		});
 		register(state);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		await vi.advanceTimersByTimeAsync(100);
 		loadingPassed(state);
+		await vi.advanceTimersByTimeAsync(2_000);
+		fail();
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
 		expect(pulls).toHaveLength(2);

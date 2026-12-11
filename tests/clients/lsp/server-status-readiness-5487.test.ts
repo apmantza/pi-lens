@@ -567,7 +567,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 30_000);
 
 		// Every answer is followed by another loading phase, so no answer is ever
-		// current. The wait ends at its own deadline, inconclusive, once.
+		// current. The wait ends inconclusive; `pull-registered-wait-6073.test.ts`
+		// pins the deadline on a fake clock.
 		it("ends at the deadline when every answer is followed by loading", async () => {
 			const filePath = register({
 				...env,
@@ -575,15 +576,11 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
 				FAKE_LSP_LOADING_AFTER_EVERY_PULL: "1",
 			});
-			const started = Date.now();
 			const result = await touch(filePath, DIRTY);
-			const elapsedMs = Date.now() - started;
 
 			expect(result?.diags).toEqual([]);
 			expect(result?.confirmation).not.toBe("confirmed");
 			expect(result?.inconclusive).toBe(true);
-			// 1500 ms budget plus process start; a second budget would end past 3 s.
-			expect(elapsedMs).toBeLessThan(2_900);
 		}, 30_000);
 
 		it("names the failed load when that is what followed the answer", async () => {
