@@ -1225,6 +1225,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6055: the defect is the client's push-finding record after a real publish stream from a server that publishes only when its diagnostic set changes, read by the clean-confirm gates through touchFile and the lsp_diagnostics tool; the record lives in the client's publish handler, so a stub of the child cannot hold it",
 	},
+	// 2026-12-11 (#2556): createLSPClient records the live child's pid and start
+	// in the instance registry, and the spawn marker is read from that child's
+	// launch arguments; a stub process has no start to record.
+	"real-process-spawn:clients/lsp/spawn-marker-containment-2556.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#2556: the registry row is keyed by the live child's pid and start, which a stub process cannot supply, and the marker is read from that child's real launch arguments",
+	},
 	"real-process-spawn:clients/lsp/teardown-logging.test.ts": {
 		detector: "real-process-spawn",
 		reason:

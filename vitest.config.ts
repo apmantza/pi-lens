@@ -745,6 +745,10 @@ export const wallClockBudgetInclude = [
 	// #5775: client doubles sleep their own 50 ms diagnostics budget (flake-shape
 	// admission, raw-timer-wait).
 	"tests/clients/lsp/silent-clean-auxiliary.test.ts",
+	// #2556: spawns the fake server with a `--config` argument and reads the
+	// client's registry row for that child (flake-shape admission,
+	// real-process-spawn; the row is in flake-shape-baseline.json).
+	"tests/clients/lsp/spawn-marker-containment-2556.test.ts",
 	"tests/clients/lsp/teardown-logging.test.ts",
 	// #4742: a real git checkout and a real pyright-langserver child (skipped,
 	// with a named reason, when none is installed): the stale bytes live only in

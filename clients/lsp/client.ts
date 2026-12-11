@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
 import {
 	combineAbortSignals,
@@ -156,7 +156,12 @@ function extractSpawnMarker(
 		const flag = args[i];
 		if (flag === "--config" || flag === "-c") {
 			const value = args[i + 1];
-			if (value?.startsWith(tmpDir)) return value;
+			// An absolute value in the host's dialect, strictly inside the temp
+			// directory: `relativeInside` anchors a relative value at the cwd, and
+			// the Windows reaper kills by a text match on this marker, so `config.yml`,
+			// `""` or the temp directory itself must never become one (#2556).
+			if (value === undefined || !isAbsolute(value)) continue;
+			if (relativeInside(tmpDir, value)) return value;
 		}
 	}
 	return undefined;
