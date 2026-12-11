@@ -349,10 +349,10 @@ function combineRanges(ranges: [number, number][]): MutationLineResult {
  * A 1-indexed closed `[start, end]` line range. The one range check every
  * producer shares: `clients/mutation-bridge.ts`'s v1 entries,
  * `clients/io-bridge.ts`'s v2 facets (#3654), and the resolved-range adapter
- * below (#5920). It lives here because the bridge imports this module. Both
- * endpoints must be safe integers: a bridge read can hash the lines of its
- * range, the read guard steps `lineNo += 1` from one hashed line to the next,
- * and at 2 ** 53 that stops advancing (#5920).
+ * below (#5920). It lives here because the bridge imports this module. The
+ * end, and so the start, must be a safe integer: a bridge read can hash the
+ * lines of its range, the read guard steps `lineNo += 1` from one hashed line
+ * to the next, and at 2 ** 53 that stops advancing (#5920).
  */
 export function isValidRange(value: unknown): value is [number, number] {
 	if (!Array.isArray(value) || value.length !== 2) return false;
@@ -360,7 +360,7 @@ export function isValidRange(value: unknown): value is [number, number] {
 	return (
 		typeof start === "number" &&
 		typeof end === "number" &&
-		Number.isSafeInteger(start) &&
+		Number.isInteger(start) &&
 		Number.isSafeInteger(end) &&
 		start >= 1 &&
 		end >= start

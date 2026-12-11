@@ -907,17 +907,12 @@ export function deliveredLineEvidence(
 /** How many line numbers one snapshot validation lists, beside its counts. */
 const SNAPSHOT_LINE_SAMPLE = 20;
 
-/** The lines of `(after, last]` that any read hashed, ascending. */
-function hashedLinesAfter(
-	reads: readonly ReadRecord[],
-	after: number,
-	last: number,
-): number[] {
+/** Every line any read hashed, ascending. */
+function hashedLinesOf(reads: readonly ReadRecord[]): number[] {
 	const lines = new Set<number>();
 	for (const read of reads) {
 		for (const key of Object.keys(read.lineHashes ?? {})) {
-			const lineNo = Number(key);
-			if (lineNo > after && lineNo <= last) lines.add(lineNo);
+			lines.add(Number(key));
 		}
 	}
 	return [...lines].sort((a, b) => a - b);
@@ -2710,7 +2705,7 @@ export class ReadGuard {
 		// advances by one only from a hashed line, and no line past the safe
 		// integers is hashed (`isValidRange`), so `lineNo += 1` always moves.
 		let currentLines: string[] | undefined;
-		let hashedAhead: number[] | undefined;
+		let hashedLines: number[] | undefined;
 		let nextHashed = 0;
 		let runCount = 0;
 		let lastView: ReadRecord | undefined;
@@ -2734,9 +2729,9 @@ export class ReadGuard {
 				continue;
 			}
 			lastView = undefined;
-			hashedAhead ??= hashedLinesAfter(reads, lineNo, endLine);
-			while (hashedAhead[nextHashed] <= lineNo) nextHashed += 1;
-			const next = hashedAhead[nextHashed] ?? Number.POSITIVE_INFINITY;
+			hashedLines ??= hashedLinesOf(reads);
+			while (hashedLines[nextHashed] <= lineNo) nextHashed += 1;
+			const next = hashedLines[nextHashed] ?? Number.POSITIVE_INFINITY;
 			const gapEnd = Math.min(next - 1, endLine);
 			missingLineCount += gapEnd - lineNo + 1;
 			for (

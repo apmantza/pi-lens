@@ -189,20 +189,28 @@ describe.each(Object.entries(SHAPES))(
 
 		it("finds the one changed line among sparse hashes", async () => {
 			// The walk skips the lines no read hashed, and must land on every hashed
-			// one: line 5 matches, line 30 does not.
+			// one in line order, whichever read holds it: only line 10 changed.
+			const hash = (n: number) => lineContentHash(LINES[n - 1]);
 			bridge({ read: { ranges: WHOLE_FILE, evidence: "disk" } });
+			bridge({ read: { ranges: WHOLE_FILE, lineHashes: { 30: hash(30) } } });
 			bridge({
 				read: {
-					ranges: WHOLE_FILE,
-					lineHashes: {
-						5: lineContentHash(LINES[4]),
-						30: lineContentHash("const line30 = 'as the agent saw it';"),
-					},
+					ranges: [[1, 12]],
+					lineHashes: { 5: hash(5), 10: lineContentHash("as it was") },
 				},
 			});
-			expect(await edit(range(5, 29))).toBeUndefined();
+			expect(await edit(range(11, WIDE_END))).toBeUndefined();
 			const wide = await edit(range(5, WIDE_END));
-			expect(wide?.block).toBe(true);
+			expect(wide?.reason).toContain("Edit range changed since read");
+		});
+
+		it("blocks when a hashed line is past the end of the file", async () => {
+			bridge({ read: { ranges: WHOLE_FILE, evidence: "disk" } });
+			bridge({
+				read: { ranges: WHOLE_FILE, lineHashes: { 3e9: lineContentHash("") } },
+			});
+			expect(await edit(range(5, 2e9))).toBeUndefined();
+			const wide = await edit(range(5, WIDE_END));
 			expect(wide?.reason).toContain("Edit range changed since read");
 		});
 
