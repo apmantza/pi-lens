@@ -30,7 +30,10 @@ export function classifyVersions(
 	| { held: "CI tool older than fixture" | "version unknown" };
 
 /** The held fixtures as a list with both versions. */
-export function renderHeld(held: readonly HeldFixture[]): string;
+export function renderHeld(
+	held: readonly HeldFixture[],
+	limit?: number,
+): string;
 
 /** `text` with the tool's own run measurements (clock stamps, dates, durations) replaced, for comparison only. */
 export function stableText(text: unknown): string;
@@ -52,7 +55,7 @@ export function diffFixtureTrees(
 	total: number;
 };
 
-/** The refresh PR's body. */
+/** The nightly fixture drift PR body, in the shared bot PR template shape. */
 export function renderDriftBody(
 	drifted: readonly DriftedFixture[],
 	skipped: readonly string[],

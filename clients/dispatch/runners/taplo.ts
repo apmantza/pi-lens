@@ -179,7 +179,7 @@ const taploRunner: RunnerDefinition = {
 		// wins outright. `findLocalBinUpwards` defaults to `.cmd` on Windows,
 		// matching that npm shim. Only when it is absent does the shared
 		// resolver (`resolveToolCommandWithInstallFallback`) run its ladder:
-		// the project rung at exactly `cwd` (trusted), then pi-lens's managed
+		// the project rung from `cwd` to the trusted root, then pi-lens's managed
 		// install, then PATH. Its `.exe` (the registry spec) matches pi-lens's
 		// OWN managed install, a GitHub-release binary
 		// (`clients/installer/index.ts` taplo entry), a different artifact.

@@ -119,7 +119,9 @@ function rowOwner(home: string, child: number): number | undefined {
 	)?.pid;
 }
 
-describe.runIf(process.platform === "linux")(
+// lane: real-harness (Linux), `Install test` (macOS; #5699). Windows has no
+// owner tag and no group: its runner ends with the host's job (#5694).
+describe.runIf(process.platform !== "win32")(
 	"a SIGKILLed pi host's safeSpawnAsync child is reaped by the next pi host (#5703)",
 	() => {
 		it("records, survives host death, then reaps the runner at session start", async () => {
@@ -150,7 +152,12 @@ describe.runIf(process.platform === "linux")(
 				async (pi) => {
 					const runner = await startRunner(pi, pidFile);
 					const ownerTag = await waitOwnerTag(ownerFile);
-					expect(ownerTag).toMatch(/^\d+:\d+@[0-9a-f-]{36}$/);
+					// Linux: clock ticks and the boot id; macOS: an ISO-8601 UTC instant.
+					expect(ownerTag).toMatch(
+						process.platform === "linux"
+							? /^\d+:\d+@[0-9a-f-]{36}$/
+							: /^\d+:\d{4}-\d{2}-\d{2}T[\d:.]+Z$/,
+					);
 					let host: number | undefined;
 					const ledgerDeadline = Date.now() + REAP_WAIT_MS;
 					while (host === undefined && Date.now() < ledgerDeadline) {

@@ -8,7 +8,8 @@
 //
 // argv: mode, dir, [projectRoot]. The runner writes `leader.pid` and
 // `member.pid` into `dir`; the host writes `ready` once the case's state is
-// set, then exits or waits as the mode says.
+// set, then exits or waits as the mode says. Every runner mode registers the
+// host first, so its registry row exists for the case to read (#5699 F2).
 //
 // - `success-exit`: the leader exits 0 at once; the host exits when the
 //   result arrives (L2).
@@ -192,7 +193,14 @@ function rowListed(pid) {
 async function runRunner(leader) {
 	if (leader === undefined) throw new Error(`unknown mode ${mode}`);
 	const untagged = mode === "untagged-exit";
-	if (mode.endsWith("-wait") || untagged) await registry.registerInstance(root);
+	// Every runner mode registers the host: the registration arms the exit
+	// removal and writes the row the L2/L3 pins read (#5699 F2). A host runs on
+	// regardless. On macOS nothing here kept the loop alive while the
+	// registration was pending, so the process exited with its top-level await
+	// unsettled, before any runner started (#5699, the macOS leg of
+	// `Install test`; the LSP path holds the loop the same way).
+	setInterval(() => {}, 1000);
+	await registry.registerInstance(root);
 	const script = `echo $$ > "$1/leader.pid"; ${untagged ? untaggedMember : member}; ${leader}`;
 	const run = safeSpawnAsync("/bin/sh", ["-c", script, "sh", dir], {
 		timeout: mode === "timeout-exit" ? 300 : 30_000,
@@ -213,7 +221,7 @@ async function runRunner(leader) {
 		ready({ status: result.status });
 		setInterval(() => {}, 1000);
 	} else {
-		if (untagged) await registry.settleRegistryWritesBeforeExit();
+		await registry.settleRegistryWritesBeforeExit();
 		ready({ status: result.status, failure: result.failure ?? null });
 		process.exit(0);
 	}

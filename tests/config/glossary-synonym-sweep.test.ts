@@ -524,6 +524,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/project-snapshot-persist-worker.ts": 1,
 		"clients/project-snapshot.ts": 7,
 		"clients/project-trust.ts": 1,
+		// New (#5980): the pyrightconfig read branches on the reader's `error` kind and
+		// hands its `error` field to the unreadable record, not a delivery tier.
+		"clients/python-environment.ts": 1,
 		"clients/review-graph-logger.ts": 1,
 		"clients/review-graph/builder.ts": 17,
 		"clients/ruff-client.ts": 7,
@@ -554,6 +557,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/test-runner-delivery.ts": 7,
 		// 2 -> 1 (#5980): `readJson` reads the status the reader returns.
 		"clients/tool-agreement.ts": 1,
+		// New (#5980): the rules read rethrows the reader's `error` into its one
+		// handler, not a delivery tier.
+		"clients/tool-config-presence.ts": 1,
 		"clients/tree-sitter-cache.ts": 4,
 		// #3605: 18 -> 6. The rewritten wasm classifier, `reportWasmAbort` and
 		// the `parseFileAndUse` consume catch name their parameter `thrown`.

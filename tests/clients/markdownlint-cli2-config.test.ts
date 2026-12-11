@@ -6,6 +6,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	findMarkdownlintConfigFiles,
 	markdownlintCli2AllowsNoGlobs,
@@ -125,6 +126,83 @@ describe("markdownlint-cli2 config helpers (F4)", () => {
 
 			fs.writeFileSync(cfg, " ".repeat(1024 * 1024 + 2) + "{}");
 			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+		});
+
+		// Recurrence (#5980): a rules file saved with a UTF-8 BOM (Visual Studio,
+		// Windows PowerShell 5.1) must still apply. The negative glob proves the
+		// parse happened and its setting took effect: a dropped config would
+		// decline as unparseable instead. Not red on the pre-fix head (the JSONC
+		// reader dropped the BOM itself); it pins the shared reader's decode.
+		it.each([".markdownlint-cli2.jsonc", ".markdownlint-cli2.json"])(
+			"applies the globs rule of a %s that starts with a UTF-8 BOM (#5980)",
+			(name) => {
+				const cfg = path.join(tmpDir, name);
+				fs.writeFileSync(cfg, "﻿" + '{ "globs": ["**/*.md", "!x.md"] }');
+				expect(markdownlintCli2DeclineReason(cfg)).toBe(
+					"the markdownlint config cannot be used without its globs",
+				);
+				fs.writeFileSync(cfg, "﻿" + '// c\n{ "globs": ["**/*.md"], }');
+				expect(markdownlintCli2DeclineReason(cfg)).toBeUndefined();
+			},
+		);
+
+		it("admits a plain .markdownlint.json that starts with a UTF-8 BOM (#5980)", () => {
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.writeFileSync(cfg, "﻿" + '{ "default": true, "MD013": false }');
+			expect(markdownlintCli2DeclineReason(cfg)).toBeUndefined();
+		});
+
+		// Recurrence (#5980): UTF-16 text reached the parser as NUL-interleaved
+		// garbage and declined as "cannot be parsed", so the user was told to fix
+		// JSON that was fine. The decline names the encoding, and the shared
+		// reader records it once.
+		it("declines a UTF-16 rules file by its encoding, with one record (#5980)", () => {
+			resetDegradationLedger();
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.writeFileSync(
+				cfg,
+				Buffer.concat([
+					Buffer.from([0xff, 0xfe]),
+					Buffer.from('{ "default": true }\n', "utf16le"),
+				]),
+			);
+			const reason = markdownlintCli2DeclineReason(cfg);
+			expect(reason).toContain("UTF-16LE");
+			expect(reason).not.toContain("cannot be parsed");
+			expect(markdownlintCli2AllowsNoGlobs(cfg)).toBe(false);
+			const summary = getDegradationSummary();
+			const encoding = summary.filter(
+				(entry) => entry.kind === "project-json-unreadable-encoding",
+			);
+			expect(encoding).toHaveLength(1);
+			expect(encoding[0]?.count).toBe(1);
+			expect(encoding[0]?.latestReasons[0]?.subject).toBe(
+				truncateForLedger(cfg),
+			);
+			expect(
+				summary.find((entry) => entry.kind === "autofix-agreement-unavailable")
+					?.latestReasons[0]?.reason,
+			).toContain("UTF-16LE");
+		});
+
+		// The YAML parser (js-yaml) drops a BOM itself, so a BOM YAML rules file
+		// applies its globs without the JSON reader.
+		it("applies the globs rule of a .markdownlint-cli2.yaml that starts with a UTF-8 BOM (#5980)", () => {
+			const cfg = path.join(tmpDir, ".markdownlint-cli2.yaml");
+			fs.writeFileSync(cfg, "\uFEFF" + "globs:\n  - '**/*.md'\n  - '!x.md'\n");
+			expect(markdownlintCli2DeclineReason(cfg)).toBe(
+				"the markdownlint config cannot be used without its globs",
+			);
+		});
+
+		// A rules file the reader cannot open (here a directory) keeps the read
+		// reason, not "cannot be parsed": the decline names which stage failed.
+		it("keeps the read reason when the JSON rules file cannot be opened (#5980)", () => {
+			const cfg = path.join(tmpDir, ".markdownlint.json");
+			fs.mkdirSync(cfg);
+			expect(markdownlintCli2DeclineReason(cfg)).toMatch(
+				/^failed to read markdownlint-cli2 config: /,
+			);
 		});
 
 		// Recurrence: #5891 r4 (Greptile P1). The parser was chosen by a

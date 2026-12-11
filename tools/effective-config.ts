@@ -20,10 +20,12 @@ import {
 import { compactRenderResult } from "./render-compact.js";
 import { readFilePath } from "./shared.js";
 
-/** How many decisions a config denial decided (`disabled-by-config`). */
-function countDenied(entries: readonly { reason: string }[]): number {
-	return entries.filter((entry) => entry.reason === "disabled-by-config")
-		.length;
+/** How many decisions carry `reason` (`disabled-by-config`, `tool-not-found`). */
+function countReason(
+	entries: readonly { reason: string }[],
+	reason: string,
+): number {
+	return entries.filter((entry) => entry.reason === reason).length;
 }
 
 /** One line per decision, for the compact renderer. */
@@ -34,9 +36,10 @@ function summarize(view: EffectiveConfigView): string {
 		return `effective_config — ${documents} · ${view.file.error}`;
 	}
 	const selected = view.file.servers.filter((entry) => entry.selected).length;
-	const denied = countDenied(view.file.servers);
+	const denied = countReason(view.file.servers, "disabled-by-config");
+	const notFound = countReason(view.file.servers, "tool-not-found");
 	const tools = view.file.tools.filter((entry) => entry.selected).length;
-	const deniedTools = countDenied(view.file.tools);
+	const deniedTools = countReason(view.file.tools, "disabled-by-config");
 	// The denial clause is built first rather than nested inside the summary
 	// template: a conditional expression inside a template inside a template is
 	// the S3358/nested-template shape SonarCloud flags, and it hid the one
@@ -44,9 +47,10 @@ function summarize(view: EffectiveConfigView): string {
 	const deniedClause = denied > 0 ? `, ${denied} denied by config` : "";
 	const deniedToolsClause =
 		deniedTools > 0 ? `, ${deniedTools} denied by config` : "";
+	const notFoundClause = notFound > 0 ? `, ${notFound} tool-not-found` : "";
 	return (
 		`effective_config ${view.file.path} — ${documents} · ` +
-		`${selected} server(s) selected${deniedClause} · ` +
+		`${selected} server(s) selected${deniedClause}${notFoundClause} · ` +
 		`${tools} tool(s)${deniedToolsClause}`
 	);
 }
