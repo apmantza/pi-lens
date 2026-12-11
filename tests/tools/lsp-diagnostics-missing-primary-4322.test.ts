@@ -324,6 +324,38 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 		);
 	}, 60_000);
 
+	// Recurrence (#6034): a primary that held its answer past the wait budget
+	// left typos' row as the whole result, and the non-empty rule (#570) wrote
+	// it as the file's current view: the footer lost the primary's last row
+	// and the blocker it spoke for was retired.
+	it("does not retire a language-server blocker or replace its footer rows when the primary timed out beside typos' finding", async () => {
+		const slow = path.join(workspace, "timed-out-6034.css");
+		fs.writeFileSync(slow, "a { colour: red; }\n");
+		const retired: string[][] = [];
+		const lastAnswer = [
+			{ severity: "error", message: "CSS server's last answer", tool: "lsp" },
+		];
+		expect(reconcileScanDiagnostics(slow, lastAnswer, true)).toBe(true);
+
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
+		let result: Awaited<ReturnType<typeof diagnose>>;
+		try {
+			result = await diagnose("all", { path: slow }, (info) =>
+				retired.push(info.coveredSources),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+
+		expect(result.text).toContain("Primary LSP: check timed out");
+		expect(result.details.auxiliaryDiagnosticsCount).toBe(1);
+		expect(result.text).toContain(TYPOS_FINDING);
+		expect(retired).toEqual([]);
+		expect(getFileDiagnostics(slow)?.map((d) => d.message)).toEqual([
+			"CSS server's last answer",
+		]);
+	}, 60_000);
+
 	it("still shows typos' findings while the JSON check is unavailable", async () => {
 		fs.writeFileSync(probe, '{"probe": }\n');
 
