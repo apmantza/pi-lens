@@ -786,6 +786,61 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 		});
 	});
 
+	// Recurrence: #6073. csharp-ls 0.28.0 registers its pull about 50 ms after
+	// `initialize` and never publishes. The case above waits for mode pull
+	// first; a wait already armed as a push wait never read the mode again, sent
+	// no pull and ran out its whole budget on the first C# check of a session.
+	async function waitAcrossRegistration(
+		env: Record<string, string>,
+		text: string,
+	) {
+		const client = await startClient({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+			...env,
+		});
+		const pulls: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "textDocument/diagnostic")
+					pulls.push(params.method);
+			},
+		);
+		const filePath = path.join(process.cwd(), "pull-registered-late.cs");
+		await client.notify.open(filePath, text, "csharp");
+		expect(client.getWorkspaceDiagnosticsSupport().mode).toBe("push-only");
+		const wait = client.waitForDiagnostics(filePath, 3_000);
+		await client.connection.sendNotification("$/test/registerPull");
+		const outcome = await wait;
+		return {
+			outcome,
+			pulls: pulls.length,
+			messages: client.getDiagnostics(filePath).map((d) => d.message),
+		};
+	}
+
+	it("a pull registered after the wait is armed answers that wait", async () => {
+		expect(await waitAcrossRegistration({}, "int x = a;\n")).toEqual({
+			outcome: "answered",
+			pulls: 1,
+			messages: ["actual diagnostic"],
+		});
+	});
+
+	// The false-clean side of #6073: the woken wait takes the pull path's own
+	// readiness gate (#5487), so the empty report of a server that announced it
+	// is loading is held, and the finding of the loaded server is the answer.
+	it("a woken wait holds the empty pull of a server that is still loading", async () => {
+		const result = await waitAcrossRegistration(
+			{ FAKE_LSP_LOADING_MS: "400" },
+			"int x = a;\n",
+		);
+
+		expect(result.outcome).toBe("answered");
+		expect(result.messages).toEqual(["actual diagnostic"]);
+	});
+
 	// Recurrence: #6014. A refusal was dropped without a trace and re-pulled on
 	// every edit: the server reads push-only after its first refusal, the next
 	// wait sends no pull, and the ledger counts it.

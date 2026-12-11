@@ -148,6 +148,24 @@ describe("#4782: a later receipt in the quiet window outranks the stored answer"
 		expect(settled.at).toBeLessThanOrEqual(QUIET_MS);
 	});
 
+	// Recurrence: #6073 review r1 F1. An empty receipt sent before the server
+	// announced loading is refused when its quiet window ends; the wait that
+	// deferred to it settles then, not at its deadline.
+	it("settles on the stored answer as soon as the pending receipt is refused for a readiness change", async () => {
+		const { state, publish } = harness();
+		publish({ uri: URI, diagnostics: [FOUND] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		publish({ uri: URI, diagnostics: [] });
+		state.serverStatus = { quiescent: false, failed: false, revision: 1 };
+
+		const { wait, settled } = startWait(state);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await wait;
+
+		expect(settled.read).toEqual([FOUND]);
+		expect(settled.at).toBeLessThanOrEqual(QUIET_MS);
+	});
+
 	// Recurrence: a quiet window that came due while a receipt was pending is
 	// owed its settle when that receipt is dropped, even on an empty answer
 	// (an empty cache alone never ends a wait at its start).
