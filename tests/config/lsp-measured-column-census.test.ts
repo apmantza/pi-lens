@@ -298,16 +298,41 @@ function tableHeaders(text: string): string[][] {
 const seamCall = (seam: string) =>
 	new RegExp("(?<!function\\s)\\b" + seam + "\\(");
 
+/** One source text twice, offset-aligned: comments and strings blanked, and comments blanked with strings kept. */
+type Texts = { code: string; kept: string };
+
 /**
- * The text of the innermost `{ }` block around each call to `seam`, comments
- * blanked and strings kept (a state key is a string). The brace walk runs over
- * the strings-blanked text, so a brace in a literal cannot move it; both texts
- * keep every offset.
+ * Whether `needle` is written as code in `texts` (#5960 r5, PRRT_kwDORt8rec7CvzMj).
+ * A needle with no quote is read in the blanked text alone, so a comment or a
+ * string holding it counts for nothing. A needle that carries a string key
+ * (`nextState["clean-behavior"]`) is read in the strings-kept text, and only a
+ * match whose first character is code counts: the same text inside a string
+ * literal or a comment starts in a blanked position.
  */
-function seamBlocks(source: string, seam: string): string[] {
-	const code = stripCommentsAndStrings(source);
-	const kept = stripSource(source, { strings: "keep" });
-	const blocks: string[] = [];
+function holdsAsCode(texts: Texts, needle: string): boolean {
+	if (!/["'`]/.test(needle)) return texts.code.includes(needle);
+	for (
+		let at = texts.kept.indexOf(needle);
+		at >= 0;
+		at = texts.kept.indexOf(needle, at + 1)
+	)
+		if (texts.code[at] === needle[0]) return true;
+	return false;
+}
+
+const textsOf = (source: string): Texts => ({
+	code: stripCommentsAndStrings(source),
+	kept: stripSource(source, { strings: "keep" }),
+});
+
+/**
+ * The innermost `{ }` block around each call to `seam`, as both texts. The
+ * brace walk runs over the strings-blanked text, so a brace in a literal cannot
+ * move it; both texts keep every offset.
+ */
+function seamBlocks(source: string, seam: string): Texts[] {
+	const { code, kept } = textsOf(source);
+	const blocks: Texts[] = [];
 	for (const call of code.matchAll(new RegExp(seamCall(seam), "g"))) {
 		let depth = 0;
 		let open = -1;
@@ -316,7 +341,11 @@ function seamBlocks(source: string, seam: string): string[] {
 			else if (code[i] === "{" && depth-- === 0) open = i;
 		}
 		const close = open < 0 ? -1 : matchingCloseIndex(code, open, "{", "}");
-		if (close >= 0) blocks.push(kept.slice(open, close + 1));
+		if (close >= 0)
+			blocks.push({
+				code: code.slice(open, close + 1),
+				kept: kept.slice(open, close + 1),
+			});
 	}
 	return blocks;
 }
@@ -407,15 +436,15 @@ describe("every generated measured column is held or says why not (#5667)", () =
 			// #5960 r4 C: the column's own path, not any call in the module.
 			expect(
 				seamBlocks(read(h.via), h.seam).some((block) =>
-					block.includes(h.commits as string),
+					holdsAsCode(block, h.commits as string),
 				),
 				`${h.name} persists its pending (${h.commits}) in a block that calls ${h.seam} in ${h.via}`,
 			).toBe(true);
 			if (h.declared !== undefined)
 				expect(
-					stripSource(read(h.via), { strings: "keep" }),
+					holdsAsCode(textsOf(read(h.via)), h.declared),
 					`${h.name} is declared (${h.declared}) in ${h.via}`,
-				).toContain(h.declared);
+				).toBe(true);
 		}
 	});
 });
