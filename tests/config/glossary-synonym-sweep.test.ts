@@ -652,7 +652,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 5 -> 7 (#5287): `auxiliaryNotRunSentences` splits the not-run servers
 		// into switched-off and opt-in ones, two `Array.prototype.filter` calls,
 		// not a delivery filter.
-		"clients/dispatch/auxiliary-lsp.ts": 7,
+		// 7 -> 8 (#6105): `dropExcludedServers` filters the answered server ids
+		// beside the coverage-gap names, one more `Array.prototype.filter` call.
+		"clients/dispatch/auxiliary-lsp.ts": 8,
 		// 16 -> 17 (#4484): `heldBackBlockers` keeps the blocking findings the
 		// delta calls not new, an `Array.prototype.filter` call, not a delivery
 		// filter.

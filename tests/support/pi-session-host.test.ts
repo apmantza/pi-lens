@@ -28,6 +28,10 @@ const SESSION_API = [
 	"AgentSessionRuntime",
 	"ModelRuntime",
 	"SessionManager",
+	// #6098 round 3: the tier builds an untrusted session on a host
+	// `SettingsManager.create(...)` (the CLI's own trust seam), so the fixture
+	// hosts must answer for it too.
+	"SettingsManager",
 	"createAgentSessionServices",
 	"createAgentSessionFromServices",
 ] as const;

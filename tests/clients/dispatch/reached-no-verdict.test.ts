@@ -14,6 +14,7 @@ import {
 	RUNNER_SKIP_REASONS,
 	checkedWholeFile,
 	reachedNoVerdict,
+	verdictSourceIds,
 } from "../../../clients/dispatch/types.js";
 
 describe("reachedNoVerdict (#4484 round 3)", () => {
@@ -216,4 +217,47 @@ describe("checkedWholeFile (#4733 r1 F2)", () => {
 			cells.map(([label, result]) => [label, checkedWholeFile(result)]),
 		).toEqual(cells.map(([label, , want]) => [label, want]));
 	});
+});
+
+// #6105 r2: source selection is narrower than a runner's aggregate status.
+// The index-4484 witness proves that its cascade caller actually retires rows.
+describe("independently answered verdict sources (#6105 r2)", () => {
+	it.each(["skipped", "failed", "deferred"] as const)(
+		"keeps auxiliary proof with a %s primary, excluding held and edit-scoped rows",
+		(status) => {
+			const dispatch = dispatchOf([["lsp", status]]);
+			const runner = dispatch.latencyReport!.runners[0];
+			runner.answeredServerIds = ["ast-grep"];
+			if (status === "failed") {
+				runner.inconclusive = true;
+				runner.failureKind = "blocking_diagnostics";
+			}
+			expect(verdictSourceIds(dispatch)).toEqual(["ast-grep"]);
+			expect(
+				verdictSourceIds({ ...dispatch, editScopedRunnerIds: ["lsp"] }),
+			).toEqual([]);
+			expect(
+				verdictSourceIds({
+					...dispatch,
+					stillObserved: [
+						{
+							id: "held",
+							filePath: "/p/a.ts",
+							severity: "error",
+							message: "held",
+							tool: "ast-grep",
+							semantic: "blocking",
+						},
+					],
+				}),
+			).toEqual([]);
+			delete runner.answeredServerIds;
+			expect(verdictSourceIds(dispatch)).toEqual([]);
+			runner.status = "succeeded";
+			delete runner.inconclusive;
+			delete dispatch.inconclusiveSources;
+			runner.answeredServerIds = ["ast-grep"];
+			expect(verdictSourceIds(dispatch)).toEqual(["lsp", "ast-grep"]);
+		},
+	);
 });

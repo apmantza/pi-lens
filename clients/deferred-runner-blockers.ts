@@ -185,9 +185,9 @@ export function recordDeferredRunnerBlockers(
  * #4484 round 2: retire the blockers a settled run of their own runner no
  * longer observes. `kept` is the run's policy survivors from
  * {@link judgeDeferredRunnerFindings}. A run that reached no verdict retires
- * nothing. The coordinator requires the run to be about the recorded bytes
- * (read time and content hash), which also refuses an answer about older
- * bytes.
+ * only rows of independently answered servers. The coordinator requires the
+ * run to be about the recorded bytes (read time and content hash), which also
+ * refuses an answer about older bytes.
  *
  * @returns how many recorded blockers the run retired.
  */
@@ -203,7 +203,7 @@ export function retireSettledRunnerBlockers(
 	// #4509: a covered run read the bytes itself, so it retires as any run.
 	if (
 		!result ||
-		reachedNoVerdict(result) ||
+		(reachedNoVerdict(result) && !result.answeredServerIds?.length) ||
 		(result.coveredBy !== undefined &&
 			result.skipReason === "covered-by-primary")
 	)
@@ -243,6 +243,9 @@ export function retireSettledRunnerBlockers(
 		],
 		markedAtMs: pending.markedAtMs,
 		sha256: bytes ? hashContentBytes(bytes) : undefined,
+		...(reachedNoVerdict(result) && {
+			answeredServerIds: result.answeredServerIds,
+		}),
 		...(result.unconfirmedServerIds !== undefined && {
 			unconfirmedServerIds: result.unconfirmedServerIds,
 		}),

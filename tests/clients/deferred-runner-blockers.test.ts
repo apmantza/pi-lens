@@ -574,6 +574,106 @@ describe("deferred blocker recording (#3814)", () => {
 		}
 	});
 
+	// Recurrence (#6105 r2): a settled run without a primary verdict retired
+	// nothing, so a blocker its auxiliary had just answered clean held the gate.
+	it.each([
+		"clean",
+		"reported",
+		"out-of-edit",
+		"stale",
+		"silent",
+		"confirmed",
+		"unconfirmed",
+	] as const)(
+		"a settled skipped primary retires only answered auxiliary blockers (%s)",
+		(answer) => {
+			const env = setupTestEnvironment("pi-lens-6105-settle-");
+			try {
+				const filePath = path.join(env.tmpDir, "app.ts");
+				fs.writeFileSync(filePath, "alpha();\n");
+				const runtime = new RuntimeCoordinator();
+				const primary = {
+					...blocking(filePath),
+					runnerId: "lsp",
+					serverId: "python",
+				};
+				const auxiliary = {
+					...primary,
+					id: "aux:1",
+					tool: "ast-grep",
+					serverId: "ast-grep",
+					rule: "aux-rule",
+				};
+				const untagged = {
+					...primary,
+					id: "untagged:1",
+					serverId: undefined,
+					rule: "untagged",
+				};
+				const other = {
+					...auxiliary,
+					id: "other:1",
+					runnerId: "other",
+					rule: "other",
+				};
+				const rows = [primary, auxiliary, untagged, other];
+				runtime.recordInlineBlockers(
+					filePath,
+					"🔴 STOP",
+					4,
+					undefined,
+					[1],
+					{
+						size: 9,
+						sha256: createHash("sha256")
+							.update(fs.readFileSync(filePath))
+							.digest("hex"),
+					},
+					rows,
+					undefined,
+					500,
+				);
+				const result: RunnerResult = {
+					status: answer === "confirmed" ? "succeeded" : "skipped",
+					diagnostics: [],
+					semantic: "none",
+					...(answer === "unconfirmed" && {
+						unconfirmedServerIds: ["ast-grep"],
+					}),
+					...(answer !== "silent" && { answeredServerIds: ["ast-grep"] }),
+					...(answer === "out-of-edit" && { outOfEditScope: [auxiliary] }),
+				};
+				const retired = retireSettledRunnerBlockers(
+					runtime,
+					{
+						filePath,
+						cwd: env.tmpDir,
+						projectRoot: env.tmpDir,
+						runnerId: "lsp",
+						markedAtMs: 1000,
+						result,
+					},
+					{
+						kept: answer === "reported" ? [auxiliary] : [],
+						stale: answer === "stale" ? [auxiliary] : [],
+					},
+				);
+				expect(retired).toBe(
+					answer === "confirmed" ? 3 : answer === "clean" ? 1 : 0,
+				);
+				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual(
+					answer === "confirmed"
+						? [other]
+						: answer === "clean"
+							? [primary, untagged, other]
+							: rows,
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	// #5998 remainder: a settled answer the freshness gate called stale says
 	// nothing about the recorded blocker, so it retires nothing. Recurrence:
 	// the same bytes written again after a collect-later typescript run

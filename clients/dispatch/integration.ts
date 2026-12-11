@@ -115,6 +115,7 @@ import {
 	type TouchFileResult,
 	bindingStateLabel,
 	readBoundToCurrentDisk,
+	touchCompletedConfirmationPolicy,
 	touchCoverageGap,
 } from "../lsp/diagnostic-binding.js";
 import { getServersForFileWithConfig } from "../lsp/config.js";
@@ -787,6 +788,9 @@ function cascadeReconcilableLspErrors(
  *    the coverage-gap bullet below instead of collapsing the whole touch, so this
  *    predicate still fails closed for it while the primary's findings survive —
  *    which is the point: the two disqualifiers were doing one job for two causes.
+ *    #6105: read as the missing proof, not as the flag. A touch that declined
+ *    the file (`skipReason`) or whose server publishes no diagnostics carries no
+ *    flag, and its empty list confirmed a neighbour nobody had checked.
  *  - a COVERAGE GAP (#1470/#1493): an auxiliary never reported — its push wait was
  *    cut off by the aux grace timer (#1470), or it stayed silent with no stored
  *    publication for this content (#1493) — so the merged result is missing whatever
@@ -804,8 +808,8 @@ function cascadeReconcilableLspErrors(
  * `TouchFileResult` wrapper — read them off the wrapper (`rawDiags`), whose
  * `.diags` a downstream `.filter()`/copy operates on without touching the flags.
  */
-function readInconclusive(rawDiags: unknown): boolean {
-	return (rawDiags as { inconclusive?: boolean })?.inconclusive === true;
+function readInconclusive(rawDiags: TouchFileResult): boolean {
+	return !touchCompletedConfirmationPolicy(rawDiags);
 }
 
 /**
@@ -819,12 +823,15 @@ function readInconclusive(rawDiags: unknown): boolean {
 function readInconclusiveAttribution(rawDiags: unknown): {
 	inconclusiveServerIds?: string[];
 	inconclusiveReason?: string;
+	skipReason?: string;
 } {
 	const wrapper = rawDiags as {
 		inconclusiveServerIds?: string[];
 		inconclusiveReason?: string;
+		skipReason?: string;
 	};
 	return {
+		...(wrapper?.skipReason && { skipReason: wrapper.skipReason }),
 		...(wrapper?.inconclusiveServerIds?.length && {
 			inconclusiveServerIds: [...wrapper.inconclusiveServerIds],
 		}),
