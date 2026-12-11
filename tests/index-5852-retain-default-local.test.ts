@@ -97,6 +97,7 @@ async function start(
 	fs.mkdirSync(cwd, { recursive: true });
 	return startPiSession({
 		root: fixture.root,
+		retainInjectionsDefault: true,
 		cwd,
 		startupMode: "quick",
 		modelApi: OPENAI,
@@ -133,6 +134,21 @@ async function defaultRows(handle: PiSession) {
 			row.phase === DEFAULT_ROW &&
 			(row.metadata as { sessionId?: string } | undefined)?.sessionId ===
 				sessionId,
+	);
+}
+
+/**
+ * #6109: the rules the default decided with, in order. A remote endpoint still
+ * gets no local rule; the evidence rule fires on the request AFTER the scripted
+ * provider answered from its cache, which is one request too late to re-send a
+ * finding, so nothing is retained.
+ */
+async function ruleNames(
+	handle: PiSession,
+): Promise<Array<string | undefined>> {
+	const rows = await defaultRows(handle);
+	return rows.map(
+		(row) => (row.metadata as { rule?: string } | undefined)?.rule,
 	);
 }
 
@@ -180,7 +196,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 				const { injecting, quiet } = await injectThenQuiet(handle);
 				expect(count(injecting)).toBe(1);
 				expect(count(quiet)).toBe(0);
-				expect(await defaultRows(handle)).toHaveLength(0);
+				expect(await ruleNames(handle)).toEqual(["observed-cache"]);
 			} finally {
 				await handle.dispose();
 			}
@@ -194,7 +210,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 			const { injecting, quiet } = await injectThenQuiet(handle);
 			expect(count(injecting)).toBe(1);
 			expect(count(quiet)).toBe(0);
-			expect(await defaultRows(handle)).toHaveLength(0);
+			expect(await ruleNames(handle)).toEqual(["observed-cache"]);
 		} finally {
 			await handle.dispose();
 		}

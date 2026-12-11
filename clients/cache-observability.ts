@@ -325,6 +325,15 @@ interface SessionAttributionState {
 	lastInjectedPositions?: readonly number[] | undefined;
 	/** Unknown-cause misses recorded for this session (#4687 item 5). */
 	unexplainedMisses: number;
+	/**
+	 * #6109: the provider/model endpoint (see {@link providerCacheEvidenceKey})
+	 * that has already returned prompt tokens from ITS cache in this session.
+	 * Not a per-turn flag — a hit is a property of that endpoint, and the
+	 * retention default reads it on every later request. A different model or
+	 * provider is a different endpoint and gets today's default, off; only a
+	 * session reset (`clearCachePrefixSession`) drops it.
+	 */
+	providerCacheHitFor?: string;
 	/** Characters pi-lens injected since the previous usage record. */
 	injectedCharsSinceLastUsage: number;
 	/** Characters of transcript growth observed since the previous usage record. */
@@ -1825,6 +1834,20 @@ export function logCacheUsage(
 			(currentProvider.hash !== state.lastProviderIdentityHash ||
 				currentModel.hash !== state.lastModelIdentityHash),
 		);
+		// #6109: a cache READ is proof this endpoint serves prompts from a prefix
+		// cache; a cache WRITE is not (it only says the request accepted the
+		// provider's cache parameters). Recorded here, at the one site every
+		// assistant usage passes, so the retention default reads it on the next
+		// request without new state of its own. Keyed by the endpoint that read
+		// it: a mid-session switch to another model or provider is a different
+		// cache, and gets today's default back. `> 0` only: an endpoint that
+		// reports `cacheRead: 0` on every turn keeps today's default, off.
+		const cacheEvidenceKey = providerCacheEvidenceKey(
+			currentProvider.display,
+			currentModel.display,
+		);
+		if ((cacheRead ?? 0) > 0 && cacheEvidenceKey)
+			state.providerCacheHitFor = cacheEvidenceKey;
 		const estimatedNewTokens = estimateTokens(
 			state.injectedCharsSinceLastUsage +
 				state.newTranscriptCharsSinceLastUsage,
@@ -2343,6 +2366,33 @@ export function observeCachePrefix(
  * reclaimed promptly rather than only when the LRU evicts it. Idempotent and
  * never throws.
  */
+/** The `provider`/`model` pair a cache hit is evidence for (#6109). */
+export function providerCacheEvidenceKey(
+	provider: string | undefined,
+	model: string | undefined,
+): string | undefined {
+	if (!provider || !model) return undefined;
+	return `${provider}\u0000${model}`;
+}
+
+/**
+ * #6109: whether this session's CURRENT endpoint has already served a cached
+ * prompt (see `SessionAttributionState.providerCacheHitFor`). A non-creating
+ * read, so the retention decision for a session that has never reported usage
+ * costs no cell, and a session whose id this process never saw answers `false`.
+ */
+export function observedProviderCacheHit(
+	sessionId: string | undefined,
+	provider: string | undefined,
+	model: string | undefined,
+	sessionRole?: "primary" | "concurrent-secondary",
+): boolean {
+	const evidence = providerCacheEvidenceKey(provider, model);
+	if (!evidence) return false;
+	const key = sessionLookupKey(sessionId, sessionRole);
+	return cacheCellOf(key, false)?.attribution?.providerCacheHitFor === evidence;
+}
+
 export function clearCachePrefixSession(
 	sessionId?: string,
 	sessionRole?: "primary" | "concurrent-secondary",

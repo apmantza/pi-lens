@@ -760,6 +760,17 @@ export interface PiSessionOptions {
 	modelBaseUrl?: string | null;
 	modelProvider?: string;
 	/**
+	 * Leave `contextInjection.retain` to its compiled default for this session
+	 * (#6109). A tier-2 session pins the switch OFF otherwise, the way
+	 * {@link PiSessionOptions.flags} pins the analyzers: the scripted provider
+	 * reports a cache read from its second request on, so the evidence rule
+	 * retains injections by default and every cell whose subject is not
+	 * retention would read a different request shape than the one it was
+	 * written against. A case about the default passes `true`; a case that
+	 * writes its own config through `PI_LENS_CONFIG_PATH` needs neither.
+	 */
+	retainInjectionsDefault?: boolean;
+	/**
 	 * Bind a RECORDING UI context instead of pi's no-op one. A case that asserts
 	 * what pi-lens asked the UI to show (a notification, the LSP status line)
 	 * reads it back from {@link PiSession.notifications} / `.statuses`; the
@@ -885,6 +896,9 @@ const liveFixtures: Array<() => void> = [];
 const liveHandles: PiSession[] = [];
 
 const PINNED_KEYS = [
+	// #6109: `startPiSession` pins the retention switch through this file unless
+	// a case set its own before the call; restored with the other pins.
+	"PI_LENS_CONFIG_PATH",
 	"PI_LENS_HOME",
 	"PILENS_DATA_DIR",
 	"PI_LENS_TEST_MODE",
@@ -1353,6 +1367,29 @@ export async function startPiSession(
 	process.env.PI_LENS_HOME = path.join(options.root, "home");
 	process.env.PILENS_DATA_DIR = path.join(options.root, "data");
 	process.env.PI_LENS_TEST_MODE = "0";
+	// #6109: the retention default, pinned off unless the case is about it. An
+	// explicit configuration path set before this call (`vi.stubEnv`) wins: a
+	// case stating its own config states its own retention too. The setup's
+	// hermetic "no config at all" placeholder does not count as one — it would
+	// leave the retention switch to its compiled default, which is the one thing
+	// this pin exists to keep out of a cell that is not about it.
+	const NO_CONFIG_PLACEHOLDER = "/nonexistent-pi-lens-tests/config.json";
+	const configuredByCase =
+		process.env.PI_LENS_CONFIG_PATH !== undefined &&
+		process.env.PI_LENS_CONFIG_PATH !== NO_CONFIG_PLACEHOLDER;
+	if (!configuredByCase) {
+		const pinnedConfig = path.join(options.root, "home", "pinned-config.json");
+		fs.mkdirSync(path.dirname(pinnedConfig), { recursive: true });
+		fs.writeFileSync(
+			pinnedConfig,
+			JSON.stringify(
+				options.retainInjectionsDefault === true
+					? {}
+					: { contextInjection: { retain: false } },
+			),
+		);
+		process.env.PI_LENS_CONFIG_PATH = pinnedConfig;
+	}
 	// The slow-filesystem probe posts a user notice and reduces its scans when
 	// the runner's stat latency clears its threshold, so a case's notification
 	// list would depend on the runner (#5602). The kill switch reads "not slow"
