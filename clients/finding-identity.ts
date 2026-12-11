@@ -231,7 +231,7 @@ export function standingFindings<T>(
 			if (lane === standing || lane.size > standing.size)
 				for (const index of lane.values()) kept.add(index);
 	}
-	return rows.filter((_row, index) => kept.has(index));
+	return rows.flatMap((row, index) => (kept.has(index) ? [row] : []));
 }
 
 /**
