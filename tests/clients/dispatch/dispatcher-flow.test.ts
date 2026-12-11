@@ -23,6 +23,10 @@ import {
 	resetObservedRunnerLatency,
 } from "../../../clients/dispatch/collect-later-tier.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
+import { parseRenderedTrivyOutput } from "../../../clients/dispatch/runners/helm-render.js";
+import { parseMypyOutput } from "../../../clients/dispatch/runners/mypy.js";
+import { parsePhpstanJson } from "../../../clients/dispatch/runners/phpstan.js";
+import { parseClippyOutput } from "../../../clients/dispatch/runners/rust-clippy.js";
 import { resetPendingRunnerFindings } from "../../../clients/dispatch/pending-runner-findings.js";
 import {
 	type Diagnostic,
@@ -1168,7 +1172,7 @@ describe("Dispatch Flow", () => {
 
 		// Recurrence: a message match that read the message alone held back a
 		// finding on another line as seen, and one that read it exactly missed the
-		// dedupe's own case and space fold, so a reworded-in-case row blocked.
+		// dedupe's own space fold, so a respaced row blocked.
 		it("reads the seen message at its own place, through the dedupe's fold (#6085)", async () => {
 			const write = writes();
 			const at = (line: number, message: string, tool: string): Diagnostic => ({
@@ -1185,11 +1189,145 @@ describe("Dispatch Flow", () => {
 			).toHaveLength(2);
 
 			expect(
-				await write(at(3, "ALPHA ", "reporter"), at(3, "bravo", "reporter")),
+				await write(at(3, " alpha", "reporter"), at(3, "bravo", "reporter")),
 			).toEqual([]);
 			expect(
 				await write(at(4, "alpha", "reporter"), at(3, "bravo", "reporter")),
 			).toEqual(["reporter: alpha"]);
+		});
+
+		// #6085 r4: an earlier row holds back one later row. Ids repeat or shift
+		// within a lane, so a set of seen ids, or a message match beside it, held
+		// back two rows for one and the added blocker never showed. Each pair of
+		// writes runs both ways: the added row is new, then it is fixed.
+		const mypy = (...names: Array<[column: number, name: string]>) =>
+			parseMypyOutput(
+				names
+					.map(
+						([column, name]) =>
+							`test.ts:3:${column}: error: Name "${name}" is not defined  [name-defined]`,
+					)
+					.join("\n"),
+				"test.ts",
+				"/project",
+			);
+		const clippy = (...lines: number[]) =>
+			parseClippyOutput(
+				lines
+					.map((line) =>
+						JSON.stringify({
+							reason: "compiler-message",
+							message: {
+								message: `mismatched types (line ${line})`,
+								level: "error",
+								code: { code: "E0308" },
+								spans: [
+									{ file_name: "test.ts", line_start: line, column_start: 5 },
+								],
+							},
+						}),
+					)
+					.join("\n"),
+				"test.ts",
+			);
+		const trivy = (...lines: number[]) =>
+			parseRenderedTrivyOutput(
+				JSON.stringify({
+					Results: [
+						{
+							Target: "d.yaml",
+							Misconfigurations: lines.map((StartLine) => ({
+								ID: "KSV017",
+								Title: "Privileged",
+								Severity: "CRITICAL",
+								CauseMetadata: { StartLine },
+							})),
+						},
+					],
+				}),
+				() => ({ filePath: "test.ts", detail: "d.yaml" }),
+			).diagnostics;
+		const phpstan = (...names: string[]) =>
+			parsePhpstanJson(
+				JSON.stringify({
+					files: {
+						"test.ts": {
+							messages: names.map((name) => ({
+								message: `Undefined variable: ${name}`,
+								line: 3,
+								identifier: "variable.undefined",
+							})),
+						},
+					},
+				}),
+				"test.ts",
+				"/project",
+			);
+		it.each<[string, Diagnostic[], Diagnostic[], string[]]>([
+			[
+				"mypy's id holds no column: a name before the seen one on its line",
+				mypy([9, "x"]),
+				mypy([1, "y"], [9, "x"]),
+				['mypy: [name-defined] Name "y" is not defined'],
+			],
+			[
+				"clippy's id holds no line: a second finding of one code",
+				clippy(10),
+				clippy(10, 50),
+				["rust-clippy: mismatched types (line 50)"],
+			],
+			[
+				"trivy's copies are numbered from the top: one above the others",
+				trivy(11, 21),
+				trivy(5, 11, 21),
+				["helm-render: [KSV017] Privileged (CRITICAL) in d.yaml:5."],
+			],
+			[
+				"trivy's copies that all move keep their numbers",
+				trivy(10, 20),
+				trivy(11, 21),
+				[],
+			],
+			[
+				"phpstan's two variables that differ in case (H2)",
+				phpstan("$foo"),
+				phpstan("$foo", "$Foo"),
+				["phpstan: Undefined variable: $Foo"],
+			],
+			[
+				"another tool's two rows where the first tool named one",
+				[byMessage("alpha", "eslint")],
+				[byMessage("bravo", "reporter"), byMessage("charlie", "reporter")],
+				["reporter: charlie"],
+			],
+		])(
+			"shows each added blocker once, and calls it fixed when it goes: %s (#6085)",
+			async (_name, fewer, more, added) => {
+				const here = (rows: Diagnostic[]) =>
+					rows.map((d) => ({ ...d, filePath: "test.ts" }));
+				const write = writes();
+				await write(...here(fewer));
+
+				expect(await write(...here(more))).toEqual(added);
+				expect(write.resolved()).toBe(0);
+				expect(await write(...here(fewer))).toEqual([]);
+				expect(write.resolved()).toBe(added.length);
+			},
+		);
+
+		// #6085 r4 (H3): the baseline's one row of the place is the other tool's,
+		// and it is still there, so it cannot hold back the finding that returned.
+		it("calls a finding that went and came back through another tool new (#6085)", async () => {
+			const write = writes();
+			const all = [
+				byMessage("alpha", "eslint"),
+				byMessage("alpha", "reporter"),
+				byMessage("bravo", "reporter"),
+			];
+			await write(...all);
+			expect(await write(...all.slice(2))).toEqual([]);
+
+			expect(await write(...all)).toEqual(["eslint: alpha"]);
 		});
 
 		it("reports baseline issues when delta mode is disabled", async () => {

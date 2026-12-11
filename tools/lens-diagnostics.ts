@@ -2317,22 +2317,16 @@ function mergeDiagnosticsWithWidgetSummaries(
 	const byFile = new Map<string, FileDiagnosticSummary>();
 	// Every row the merge may list, in the order the sources come, collected
 	// first: which of them stand is decided once over the whole set
-	// (`standingFindings`, #6085), never as a row arrives. A source that comes
-	// earlier outranks a later one, as the first row at a place did before; the
-	// first stored summary's rows are the report's base, listed as stored; they
-	// take part only as the lane that stands.
+	// (`standingFindings`, #6085), never as a row arrives. On a tie the
+	// first lane stands, so an earlier source's does; the first stored summary's
+	// rows are the report's base, listed as stored, and outrank every other row.
 	interface Candidate {
 		readonly filePath: string;
 		readonly fileKey: string;
 		readonly diagnostic: WidgetDiagnostic;
-		readonly rank: number;
 		readonly stored: boolean;
 	}
 	const candidates: Candidate[] = [];
-	let sourceRank = Number.MAX_SAFE_INTEGER;
-	const nextSource = () => {
-		sourceRank -= 1;
-	};
 
 	const addDiagnostic = (
 		filePath: string,
@@ -2342,7 +2336,6 @@ function mergeDiagnosticsWithWidgetSummaries(
 			filePath,
 			fileKey: normalizeMapKey(filePath),
 			diagnostic: widgetDiagnostic,
-			rank: sourceRank,
 			stored: false,
 		});
 	};
@@ -2362,7 +2355,6 @@ function mergeDiagnosticsWithWidgetSummaries(
 		);
 	};
 
-	nextSource();
 	for (const summary of widgetSummaries) {
 		const filePath = path.resolve(summary.filePath);
 		const fileKey = normalizeMapKey(summary.filePath);
@@ -2420,12 +2412,10 @@ function mergeDiagnosticsWithWidgetSummaries(
 				filePath,
 				fileKey,
 				diagnostic,
-				rank: Number.MAX_SAFE_INTEGER,
 				stored: true,
 			});
 	}
 
-	nextSource();
 	for (const result of lspResults) {
 		const filePath = path.resolve(result.filePath);
 		for (const diagnostic of result.diagnostics ?? []) {
@@ -2455,14 +2445,12 @@ function mergeDiagnosticsWithWidgetSummaries(
 				"projectDelta rows fell back to the fold time because generatedAt could not be parsed",
 		});
 	}
-	nextSource();
 	for (const diagnostic of projectSnapshot?.diagnostics ?? []) {
 		addDiagnostic(
 			path.resolve(diagnostic.filePath),
 			projectDiagnosticToWidget(diagnostic, diagnostic.filePath),
 		);
 	}
-	nextSource();
 	for (const diagnostic of deltaDiagnostics) {
 		const widget = projectDiagnosticToWidget(diagnostic, diagnostic.filePath);
 		const observedAt = widget.observedAt ?? deltaObservedAt;
@@ -2482,7 +2470,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 			tool: c.diagnostic.tool,
 			message: c.diagnostic.message,
 		}),
-		(c) => c.rank,
+		(c) => (c.stored ? 1 : 0),
 	))
 		if (!candidate.stored) listDiagnostic(candidate);
 

@@ -58,12 +58,21 @@ import { normalizeMapKey, relativeInside } from "./path-utils.js";
  * 10-vs-12 split did. */
 export const FINDING_ID_HASH_LENGTH = 12;
 
+/**
+ * A message with its spacing folded and its case KEPT: what tells two findings
+ * at one place apart (#6085). PHPStan names `$foo` and `$Foo` there, two
+ * variables, so {@link normalizeMessage}'s case fold would hide one.
+ */
+export function foldSpace(message: string): string {
+	return message.replace(/\s+/g, " ").trim();
+}
+
 /** Exported so a cross-check against a live diagnostic's message (e.g.
  * lens-diagnostic-mark's widget match) folds whitespace/case the same way id
  * derivation does — a second, slightly different normalizer would make a
  * real match invisible. */
 export function normalizeMessage(message: string): string {
-	return message.replace(/\s+/g, " ").trim().toLowerCase();
+	return foldSpace(message).toLowerCase();
 }
 
 /** How many characters a rendered finding line prints of its message before
@@ -183,7 +192,7 @@ export function crossLaneKey(d: {
  * listed one message twice and dropped another for 42 of 135 orders).
  *
  * Per {@link crossLaneKey}, one tool's findings are one per message
- * (`normalizeMessage`; the best-ranked copy stands, the first on a tie), and
+ * (`foldSpace`; the best-ranked copy stands, the first on a tie), and
  * another tool's are copies of the standing lane's: the lane holding the
  * best-ranked copy stands (the first lane on a tie), and another lane is
  * dropped unless it reports MORE messages there than the standing one, because
@@ -207,7 +216,7 @@ export function standingFindings<T>(
 	},
 	rank: (row: T) => number,
 ): T[] {
-	// crossLaneKey -> tool -> normalized message -> the standing copy's index
+	// crossLaneKey -> tool -> message -> the standing copy's index
 	const byKey = new Map<string, Map<string, Map<string, number>>>();
 	const kept = new Set<number>();
 	const score = (index: number): number => rank(rows[index] as T);
@@ -218,7 +227,7 @@ export function standingFindings<T>(
 		byKey.set(key, tools);
 		const lane = tools.get(d.tool ?? "") ?? new Map<string, number>();
 		tools.set(d.tool ?? "", lane);
-		const message = normalizeMessage(d.message);
+		const message = foldSpace(d.message);
 		const current = lane.get(message);
 		if (current === undefined || score(index) > score(current))
 			lane.set(message, index);

@@ -34,8 +34,6 @@ const MESSAGES = {
 	charlie: "charlie: argument missing for parameter",
 	// One finding of the first, worded differently by the server.
 	delta: "delta: str cannot be assigned to int",
-	// The first, in capitals: one message by the kernel's own fold.
-	shout: "ALPHA: TYPE STR IS NOT ASSIGNABLE TO TYPE INT",
 } as const;
 type Name = keyof typeof MESSAGES;
 const NAMES = Object.keys(MESSAGES) as Name[];
@@ -225,12 +223,6 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 			"one tool's repeated row is one finding",
 			[],
 			["alpha", "alpha"],
-			["alpha"],
-		],
-		[
-			"one tool's row in capitals is the same message",
-			[],
-			["alpha", "shout"],
 			["alpha"],
 		],
 	])("%s", async (_name, stored, sweep, expected) => {

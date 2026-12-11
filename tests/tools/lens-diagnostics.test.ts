@@ -4002,6 +4002,11 @@ describe("lens_diagnostics mode=full", () => {
 			// The stored row, and the scan's message the stored lane lacks: its copy
 			// of the stored one is not a second row (#6085).
 			expect(result.details).toMatchObject({ totalWarnings: 2 });
+			const text = String(result.content[0].text);
+			expect(text.match(/Avoid alert\(\)(?: twice)?/g)?.sort()).toEqual([
+				"Avoid alert()",
+				"Avoid alert() twice",
+			]);
 		},
 	);
 

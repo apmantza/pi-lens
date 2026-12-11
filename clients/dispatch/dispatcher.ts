@@ -52,7 +52,7 @@ import { createAvailabilityChecker } from "./runners/utils/runner-helpers.js";
 import type { FactStore } from "./fact-store.js";
 import {
 	crossLaneKey,
-	normalizeMessage,
+	foldSpace,
 	standingFindings,
 } from "../finding-identity.js";
 import { linesOfRanges, rangesOfLines } from "../line-alignment.js";
@@ -396,50 +396,50 @@ export function deltaBaselineFactKey(filePath: string): string {
 }
 
 /**
- * Filter diagnostics to only show NEW issues (delta mode). Two diagnostics are
- * one finding when they share an id, when they carry the same normalized
- * message at the same `copyOf.key` whatever tool reports it (#6085: the dedupe
- * lists a message once, so the baseline names it under one tool and a later
- * write may report it under another), or when ANOTHER lane reports the same
- * key (#4629: a language server's copy and its CLI's copy of one finding carry
- * two ids). A lane the other side holds at that key matches by id and message
- * alone there (#5816: both lanes can be kept at one key). Two ids of ONE lane
- * with two messages stay two findings, as the id decides alone: an ordinal or a
- * message in the id marks a different finding at the same place and rule
- * (#5816: a parser whose ids must tell messages apart builds them with
- * `withMessageIds`).
+ * Filter diagnostics to only show NEW issues (delta mode). Each earlier row
+ * holds back ONE later row, so a write that adds a row always shows one
+ * (#6085: ids repeat or shift within a lane. Clippy's id holds no line, mypy's
+ * no column, and `withMessageIds` numbers copies from the top). Rows pair off,
+ * the surest evidence first:
+ *
+ * 1. the same message at the same `copyOf.key`, whatever tool reports it: the
+ *    dedupe lists a message once, so the baseline names it under one tool and a
+ *    later write may report it under another;
+ * 2. the same id;
+ * 3. the same key from a lane the earlier side does not hold there (#4629: a
+ *    language server and its CLI word one finding differently). One lane's other
+ *    message there is another finding (#5816).
+ *
+ * What is left is new after, and fixed before.
  */
 function filterDelta<T extends { id: string; message: string }>(
 	after: T[],
-	before: T[] | undefined,
+	before: T[],
 	copyOf: { key: (d: T) => string; lane: (d: T) => string },
 ): { new: T[]; fixed: T[] } {
-	const namedBy = (side: T[]) => {
-		const ids = new Set(side.map((d) => d.id));
-		const worded = (d: T) =>
-			JSON.stringify([copyOf.key(d), normalizeMessage(d.message)]);
-		const messages = new Set(side.map(worded));
-		const lanesByKey = new Map<string, Set<string>>();
-		for (const d of side) {
-			const key = copyOf.key(d);
-			const lanes = lanesByKey.get(key) ?? new Set<string>();
-			lanes.add(copyOf.lane(d));
-			lanesByKey.set(key, lanes);
+	const unpaired = new Set(before);
+	let fresh = after;
+	const pair = (nameOf: (d: T) => string, mayPair?: (d: T) => boolean) => {
+		const named = new Map<string, T[]>();
+		for (const d of unpaired) {
+			const rows = named.get(nameOf(d));
+			if (rows) rows.push(d);
+			else named.set(nameOf(d), [d]);
 		}
-		return (d: T) => {
-			if (ids.has(d.id)) return true;
-			if (messages.has(worded(d))) return true;
-			const lanes = lanesByKey.get(copyOf.key(d));
-			return lanes !== undefined && !lanes.has(copyOf.lane(d));
-		};
+		fresh = fresh.filter((d) => {
+			if (mayPair?.(d) === false) return true;
+			const seen = named.get(nameOf(d))?.shift();
+			return seen === undefined || !unpaired.delete(seen);
+		});
 	};
-	const inBefore = namedBy(before ?? []);
-	const inAfter = namedBy(after);
+	const laneAt = (d: T) => JSON.stringify([copyOf.key(d), copyOf.lane(d)]);
+	const lanesBefore = new Set(before.map(laneAt));
 
-	const fixed = (before ?? []).filter((d) => !inAfter(d));
-	const newItems = after.filter((d) => !inBefore(d));
+	pair((d) => JSON.stringify([copyOf.key(d), foldSpace(d.message)]));
+	pair((d) => d.id);
+	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
 
-	return { new: newItems, fixed };
+	return { new: fresh, fixed: [...unpaired] };
 }
 
 function toolPriority(tool: string, defectClass: string): number {

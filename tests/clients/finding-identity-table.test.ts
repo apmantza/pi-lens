@@ -725,10 +725,11 @@ describe("standingFindings (#6085)", () => {
 		).toEqual(["a:x", "b:x reworded", "b:y"]);
 	});
 
-	it("reads messages through the case and space fold", () => {
-		expect(stand(row("a", "X  y", 2), row("b", "x Y"), row("b", "z"))).toEqual([
-			"a:X  y",
-			"b:z",
-		]);
+	// Recurrence (r4): PHPStan's `$foo` and `$Foo` are two variables at one
+	// place, and a case fold listed one of them. Spacing alone tells nothing.
+	it("folds a message's spacing, never its case", () => {
+		expect(
+			stand(row("a", "x  y", 2), row("a", " x y"), row("a", "X y")),
+		).toEqual(["a:x  y", "a:X y"]);
 	});
 });
