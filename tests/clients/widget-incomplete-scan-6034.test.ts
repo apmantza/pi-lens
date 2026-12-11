@@ -1,6 +1,6 @@
 /**
  * #6034: a check that reached some of the servers that speak for a file and
- * not the others (`reconcileScanDiagnostics(..., "incomplete")`) only ADDS its
+ * not the others (`reconcileScanDiagnostics(..., incomplete)`) only ADDS its
  * findings to the footer. The store cannot say which server a row came from,
  * so a row the check did not report is kept: it may be the unfinished server's.
  *
@@ -25,6 +25,10 @@ import {
 afterEach(() => clearWidgetState());
 
 const file = "/repo/twin.css";
+
+/** A check that did not hear every server (`incomplete`), as the tool hands it over. */
+const addIncomplete = (rows: Parameters<typeof reconcileScanDiagnostics>[1]) =>
+	reconcileScanDiagnostics(file, rows, true, undefined, undefined, true);
 
 /** One finding as the scan reconcile hands it over (tool `lsp`, as LSP rows are). */
 const finding = (
@@ -59,11 +63,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		]);
 
 		// The touch timed out: css answered again, the second server did not.
-		const wrote = reconcileScanDiagnostics(
-			file,
-			[finding("css warning", "warning")],
-			"incomplete",
-		);
+		const wrote = addIncomplete([finding("css warning", "warning")]);
 
 		expect(messages()).toEqual(["css warning", "second server error"]);
 		// An incomplete check is never the answer: no caller retires on it.
@@ -76,11 +76,9 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		// Ten timed-out checks in a row, the finding's message and column drifting
 		// a little each time (the same tool, rule, severity and line).
 		for (let attempt = 0; attempt < 10; attempt += 1) {
-			reconcileScanDiagnostics(
-				file,
-				[finding(`css warning, attempt ${attempt}`, "warning", 1, attempt + 1)],
-				"incomplete",
-			);
+			addIncomplete([
+				finding(`css warning, attempt ${attempt}`, "warning", 1, attempt + 1),
+			]);
 		}
 
 		expect(messages()).toEqual([
@@ -96,11 +94,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 			finding("second server's warning", "warning"),
 		]);
 
-		reconcileScanDiagnostics(
-			file,
-			[finding("first server's warning", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("first server's warning", "warning")]);
 		expect(messages()).toEqual([
 			"first server's warning",
 			"second server's warning",
@@ -108,11 +102,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 
 		// Only the second server re-reports: its own row is the one replaced, not
 		// the first (the same message claims its row before any other of the place).
-		reconcileScanDiagnostics(
-			file,
-			[finding("second server's warning", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("second server's warning", "warning")]);
 		expect(messages()).toEqual([
 			"first server's warning",
 			"second server's warning",
@@ -120,11 +110,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 
 		// The first server's message moved: it replaces one row of the place and
 		// the count never falls.
-		reconcileScanDiagnostics(
-			file,
-			[finding("first server's other warning", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("first server's other warning", "warning")]);
 		expect(messages()).toHaveLength(2);
 	});
 
@@ -135,14 +121,10 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		]);
 
 		// Both reworded: each claims one row, none is claimed twice.
-		reconcileScanDiagnostics(
-			file,
-			[
-				finding("first server's reworded warning", "warning"),
-				finding("second server's reworded warning", "warning"),
-			],
-			"incomplete",
-		);
+		addIncomplete([
+			finding("first server's reworded warning", "warning"),
+			finding("second server's reworded warning", "warning"),
+		]);
 
 		expect(messages()).toEqual([
 			"first server's reworded warning",
@@ -157,11 +139,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		]);
 
 		// Another line, same tool, rule and severity as the old warning: a new place.
-		reconcileScanDiagnostics(
-			file,
-			[finding("new warning", "warning", 7)],
-			"incomplete",
-		);
+		addIncomplete([finding("new warning", "warning", 7)]);
 
 		expect(messages()).toEqual(["new warning", "old error", "old warning"]);
 	});
@@ -174,11 +152,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 			finding("css warning", "warning"),
 		]);
 
-		reconcileScanDiagnostics(
-			file,
-			[finding("css warning, reworded", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("css warning, reworded", "warning")]);
 
 		expect(messages()).toEqual([
 			"css warning, reworded",
@@ -197,11 +171,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		}
 		importWidgetState(saved);
 
-		reconcileScanDiagnostics(
-			file,
-			[finding("live warning", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("live warning", "warning")]);
 
 		expect(getFileDiagnostics(file)).toEqual([
 			expect.objectContaining({ message: "live warning" }),
@@ -213,27 +183,19 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 	});
 
 	it("leaves a record it creates unfinished, and a final one final", () => {
-		reconcileScanDiagnostics(
-			file,
-			[finding("css warning", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("css warning", "warning")]);
 		expect(messages()).toEqual(["css warning"]);
 		expect(finalSnapshot()).toBe(false);
 
 		clearWidgetState();
 		recordDiagnostics(file, [finding("old error", "error")]);
 		expect(finalSnapshot()).toBe(true);
-		reconcileScanDiagnostics(
-			file,
-			[finding("css warning", "warning")],
-			"incomplete",
-		);
+		addIncomplete([finding("css warning", "warning")]);
 		expect(finalSnapshot()).toBe(true);
 	});
 
 	it("creates no record when it has nothing to add", () => {
-		expect(reconcileScanDiagnostics(file, [], "incomplete")).toBe(false);
+		expect(addIncomplete([])).toBe(false);
 		expect(getFileDiagnostics(file)).toBeUndefined();
 		expect(finalSnapshot()).toBeUndefined();
 	});

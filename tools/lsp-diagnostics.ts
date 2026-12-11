@@ -1761,9 +1761,10 @@ function reconcileWidgetFromLspResult(
 		const reconciled = reconcileScanDiagnostics(
 			file,
 			retagged,
-			incomplete ? "incomplete" : true,
+			true,
 			writeIndex,
 			observedAt,
+			incomplete,
 		);
 		// An incomplete check adds rows and is never the answer (`false`).
 		if (!reconciled) return { confirmed: false, blocking: true };

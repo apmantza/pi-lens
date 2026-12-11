@@ -1726,12 +1726,13 @@ export function reconcileCascadeNeighborLspErrors(
  * it for genuinely fresh observations (a just-completed touch/scan), which are
  * observed now.
  *
- * #6034: `confirmed` is `"incomplete"` for a check that reached some of the
- * servers that speak for the file and not the others (one timed out, has not
+ * #6034: `incomplete` is true for a check that reached some of the servers
+ * that speak for the file and not the others (one timed out, has not
  * published, is still loading). The servers that did not answer still hold
  * their earlier rows, and the store cannot say which row is whose, so such a
- * check removes nothing: its findings are added (see {@link addIncompleteScanRows})
- * and the record is not finished. Returns `false`: it is not authoritative.
+ * check removes nothing: its findings are added (see
+ * {@link addIncompleteScanRows}) and the record is not finished. Returns
+ * `false`: it is not authoritative.
  */
 export function reconcileScanDiagnostics(
 	filePath: string,
@@ -1746,15 +1747,16 @@ export function reconcileScanDiagnostics(
 		semantic?: string;
 		filePath?: string;
 	}>,
-	confirmed: boolean | "incomplete",
+	confirmed: boolean,
 	writeIndex?: number,
 	observedAt?: number,
+	incomplete = false,
 ): boolean {
-	if (confirmed === "incomplete") {
+	if (!confirmed) return false;
+	if (incomplete) {
 		addIncompleteScanRows(filePath, diagnostics, writeIndex, observedAt);
 		return false;
 	}
-	if (!confirmed) return false;
 	return recordDiagnostics(filePath, diagnostics, writeIndex, observedAt);
 }
 
@@ -1765,12 +1767,7 @@ export function reconcileScanDiagnostics(
  * is another server's row (two servers on one file report one place).
  */
 function placeOf(d: WidgetDiagnostic): string {
-	return JSON.stringify([
-		d.tool ?? "",
-		d.rule ?? "",
-		d.severity,
-		d.line ?? null,
-	]);
+	return JSON.stringify([d.tool, d.rule, d.severity, d.line ?? null]);
 }
 
 /**

@@ -3712,10 +3712,10 @@ describe("lsp_diagnostics auxiliary-only unconfirmed reason (#5943)", () => {
 // The first fix skipped the write and so left a second language server that
 // DID answer unable to update the footer, while the old rule still let a
 // primary-tagged row replace the rows of a server that had not answered. The
-// rule now: a read that did not prove the file only ADDS its rows (the third
-// argument is "incomplete", never `true`), whoever tagged them, and never
-// retires a blocker; the store tests of the added rows are in
-// widget-state-incomplete-scan-6034.test.ts and the real-stack file.
+// rule now: a read that did not prove the file only ADDS its rows (the sixth
+// argument, `incomplete`, is true), whoever tagged them, and never retires a
+// blocker; the store tests of the added rows are in
+// widget-incomplete-scan-6034.test.ts and the real-stack file.
 describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 	beforeEach(resetServiceDouble);
 
@@ -3794,9 +3794,12 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 			],
 		];
 
-	// What the footer write was asked to do, by the third argument.
+	// What each footer write was asked to do: add (the sixth argument,
+	// `incomplete`) or replace (the confirmed answer).
 	const footerWrites = () =>
-		reconcileScanDiagnosticsMock.mock.calls.map((call) => call[2]);
+		reconcileScanDiagnosticsMock.mock.calls.map((call) =>
+			call[2] === true && call[5] === true ? "adds" : "replaces",
+		);
 
 	for (const [label, touch, primaryLine] of unprovenReads) {
 		for (const mode of ["path", "paths", "directory"] as const) {
@@ -3809,7 +3812,7 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 					const result = await run(touch(auxRow), { mode });
 					expect(result.text).toContain("aux finding");
 					if (mode === "path") expect(result.text).toContain(primaryLine);
-					expect(footerWrites()).toEqual(["incomplete"]);
+					expect(footerWrites()).toEqual(["adds"]);
 				},
 			);
 		}
@@ -3822,7 +3825,7 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 			async () => {
 				const result = await run(touch(primaryRow, auxRow));
 				expect(result.text).toContain("primary finding");
-				expect(footerWrites()).toEqual(["incomplete"]);
+				expect(footerWrites()).toEqual(["adds"]);
 			},
 		);
 
@@ -3832,7 +3835,7 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 			async () => {
 				const result = await run(touch(row("untagged finding")));
 				expect(result.text).toContain("untagged finding");
-				expect(footerWrites()).toEqual(["incomplete"]);
+				expect(footerWrites()).toEqual(["adds"]);
 			},
 		);
 
@@ -3865,12 +3868,12 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 			{ name: "notes.unserved" },
 		);
 		expect(complete.text).toContain("aux finding");
-		expect(footerWrites()).toEqual([true]);
+		expect(footerWrites()).toEqual(["replaces"]);
 		for (const [, touch] of unprovenReads) {
 			reconcileScanDiagnosticsMock.mockClear();
 			const result = await run(touch(auxRow), { name: "notes.unserved" });
 			expect(result.text).toContain("aux finding");
-			expect(footerWrites()).toEqual(["incomplete"]);
+			expect(footerWrites()).toEqual(["adds"]);
 		}
 	});
 
