@@ -48,6 +48,21 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 		expect(result.lines[0]).toBe("run 1/2: FAIL (exit null)");
 	});
 
+	// Recurrence: maxBuffer can produce an error while the child reports status
+	// zero; that interrupted capture is not a successful probe result.
+	it("counts a zero-status run with a spawn error as a failure", () => {
+		const result = repeatRuns({
+			repeat: 2,
+			runOnce: (i) =>
+				i === 1
+					? { status: 0, error: new Error("ENOBUFS"), output: "truncated" }
+					: { status: 0, output: "ok" },
+		});
+		expect(result.passed).toBe(1);
+		expect(result.failed).toBe(1);
+		expect(result.lines[0]).toBe("run 1/2: FAIL (exit 0)");
+	});
+
 	it("reports no failure when every run passes", () => {
 		const result = repeatRuns({
 			repeat: 3,

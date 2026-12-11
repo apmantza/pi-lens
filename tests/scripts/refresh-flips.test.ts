@@ -133,10 +133,10 @@ describe("#4512 every other difference is a flip (fail closed)", () => {
 		const flips = listRefreshFlips(HEAD, withDocs(flipped));
 		expect(flips).toHaveLength(2);
 		expect(flips[0]).toBe(
-			`${MATRIX}: - | typescript | typescript-language-server | push-only | silent | direct | 3 |`,
+			`${MATRIX}: - | typescript | typescript-language-server | push-only | silent | direct | 3 | — | — |`,
 		);
 		expect(flips[1]).toBe(
-			`${MATRIX}: + | typescript | typescript-language-server | push-only | publishes-versioned | direct | 3 |`,
+			`${MATRIX}: + | typescript | typescript-language-server | push-only | publishes-versioned | direct | 3 | — | — |`,
 		);
 	});
 

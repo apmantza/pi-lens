@@ -35,7 +35,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isAuxiliary } from "../../dist/clients/lsp/server-traits.js";
-import { MEASURED_CLEAN_BEHAVIORS } from "./md-matrix.mjs";
+import {
+	MEASURED_CLEAN_BEHAVIORS,
+	MEASURED_OPEN_CLEANS,
+	MEASURED_WITHDRAWALS,
+} from "./md-matrix.mjs";
 
 // #594: the fixed path probe-clean-signal.mjs (writer) and
 // notify-clean-signal-drift.mjs (reader) agree on for the machine-readable
@@ -68,6 +72,14 @@ export const STALE_CELLS_STATE_PATH = path.join(
  * @property {number} [cleanTransitionPublishes] publishes during the clean
  *   transitions (dirty→clean and/or clean→clean touches) — the discriminator
  * @property {number} [cleanTransitionVersioned] of those, how many carried a version
+ * @property {number} [dirtyNonEmpty]            of the dirty publishes, how many
+ *   carried at least one diagnostic (the server diagnoses this fixture)
+ * @property {number} [withdrawPublishes]        publishes for the fixed file, after
+ *   the dirty one; `undefined` when that phase was not reached or not trustworthy
+ *   (no fixed text, a thrown touch, the server gone, a cold client)
+ * @property {number} [withdrawEmpty]            of those, how many were the empty set
+ * @property {number} [openCleanPublishes]       publishes for a never-opened clean
+ *   sibling document; `undefined` as for `withdrawPublishes`
  */
 
 /**
@@ -78,13 +90,35 @@ export const STALE_CELLS_STATE_PATH = path.join(
  * at all is `unknown`, NOT silently downgraded to Tier 3 — a slow/absent server
  * must not be mislabeled as a measured-silent one.
  *
+ * The same observations carry the two silence columns (#5960), because `silent`
+ * alone cannot tell "silent because nothing changed" from "silent because the
+ * file is clean": a server silent on a same-dirty edit may still withdraw its
+ * finding when the file is fixed (marksman, lua), or may not (docker-official,
+ * #5961). Each column is `unknown` unless its phase ran and the dirty phase
+ * proved the server live: a cold client, a crash, a timeout or a fixture with no
+ * fixed text never reads as `yes`, `no`, `publishes` or `silent`.
+ *   - `withdrawal`: after the dirty phase published a finding, did fixing the file
+ *     publish the empty set? `no` is silence for the whole window; a non-empty
+ *     republish says nothing about withdrawal and reads `unknown`.
+ *   - `openClean`: did a never-opened clean document publish at all?
+ *
  * @param {CleanSignalObservations} obs
- * @returns {{ behavior: "publishes-versioned" | "publishes-unversioned" | "silent" | "unknown", tier: 2 | 3 | 0, tierLabel: "2" | "2*" | "3" | "", reason: string }}
+ * @returns {{ behavior: "publishes-versioned" | "publishes-unversioned" | "silent" | "unknown", tier: 2 | 3 | 0, tierLabel: "2" | "2*" | "3" | "", reason: string, withdrawal: "yes" | "no" | "unknown", openClean: "publishes" | "silent" | "unknown" }}
  */
 export function classifyCleanBehavior(obs) {
 	const dirtyPublishes = Number(obs?.dirtyPublishes ?? 0);
 	const cleanPublishes = Number(obs?.cleanTransitionPublishes ?? 0);
 	const cleanVersioned = Number(obs?.cleanTransitionVersioned ?? 0);
+	let withdrawal = "unknown";
+	// An unmeasured phase leaves `withdrawPublishes` undefined, which is neither
+	// an empty publish nor `=== 0`: it stays unknown.
+	if (Number(obs?.dirtyNonEmpty ?? 0) > 0) {
+		if (Number(obs?.withdrawEmpty ?? 0) > 0) withdrawal = "yes";
+		else if (obs?.withdrawPublishes === 0) withdrawal = "no";
+	}
+	let openClean = "unknown";
+	if (dirtyPublishes > 0 && typeof obs?.openCleanPublishes === "number")
+		openClean = obs.openCleanPublishes > 0 ? "publishes" : "silent";
 
 	// Published on a clean transition WITH a version → affirmative clean signal,
 	// currency-proven (correlatable to the live document version).
@@ -94,6 +128,8 @@ export function classifyCleanBehavior(obs) {
 			tier: 2,
 			tierLabel: "2",
 			reason: `published ${cleanVersioned}/${cleanPublishes} versioned set(s) on clean transitions — affirmative + currency-proven`,
+			withdrawal,
+			openClean,
 		};
 	}
 
@@ -107,6 +143,8 @@ export function classifyCleanBehavior(obs) {
 			tier: 2,
 			tierLabel: "2*",
 			reason: `published ${cleanPublishes} version-less set(s) on clean transitions — early-returns the wait; currency only temporally correlated`,
+			withdrawal,
+			openClean,
 		};
 	}
 
@@ -118,6 +156,8 @@ export function classifyCleanBehavior(obs) {
 			tier: 3,
 			tierLabel: "3",
 			reason: `alive (${dirtyPublishes} dirty publish(es)) but silent on clean transitions — budget-wait bound`,
+			withdrawal,
+			openClean,
 		};
 	}
 
@@ -127,6 +167,8 @@ export function classifyCleanBehavior(obs) {
 		tier: 0,
 		tierLabel: "",
 		reason: "no publish observed (server slow/absent — not classifiable)",
+		withdrawal,
+		openClean,
 	};
 }
 
@@ -155,18 +197,58 @@ export function resolveProbeServerId(fx, servers) {
  *
  * @param {Array<{ server?: string, path?: string }>} publishes
  * @param {string} serverId
- * @param {string} fixturePath  the fixture's OWN document, compared as a key
+ * @param {string | string[]} fixturePath  the fixture's OWN document, compared as
+ *   a key. A list keeps the rows of each listed document, and tags every kept row
+ *   with the listed path it matched (`document`), so one pass over the log serves
+ *   several documents without a second cursor (#5960 r5).
  * @param {(path: string) => string} documentPathKey  client and probe normalize
  *   the same document through the same function (the client stamps its map key)
  */
 function filterPublishTrace(publishes, serverId, fixturePath, documentPathKey) {
-	const fixtureKey = documentPathKey(fixturePath);
-	return (publishes ?? []).filter(
-		(publish) =>
-			publish?.server === serverId &&
-			typeof publish.path === "string" &&
-			documentPathKey(publish.path) === fixtureKey,
+	const wanted = (Array.isArray(fixturePath) ? fixturePath : [fixturePath]).map(
+		(documentPath) => [documentPathKey(documentPath), documentPath],
 	);
+	return (publishes ?? []).flatMap((publish) => {
+		if (publish?.server !== serverId || typeof publish.path !== "string")
+			return [];
+		const key = documentPathKey(publish.path);
+		const hit = wanted.find(([wantedKey]) => wantedKey === key);
+		if (!hit) return [];
+		return [
+			Array.isArray(fixturePath) ? { ...publish, document: hit[1] } : publish,
+		];
+	});
+}
+
+// A version the trace wrote as whole-number text. Number() would also read `0x1`
+// and `1e3`, so the test is the text itself (fail closed, #5960 r8).
+const WHOLE_VERSION_RE = /^\d+$/;
+
+/**
+ * #5960 r7, r8: how a drained publish bears on its document's current text. The
+ * trace writes each version as the text the server sent (PUB_MESSAGE_RE reads it
+ * as `\S+`), so the answer reads that text.
+ *   - `counts`: the literal `undefined` (nothing says the publish is stale), or
+ *     two whole numbers with the publish's version not below the document's.
+ *   - `stale`: two whole numbers with the publish's version below the document's.
+ *     A publish for version 2 that lands after version 3 went out is the client's
+ *     own "reject for storage" case: no withdrawal.
+ *   - `unreadable`: anything else (`null`, `3.5`, text, or a missing or unreadable
+ *     document version beside a version). The caller marks its window unmeasured.
+ *
+ * @param {{ pubVersion?: string, docVersion?: string }} publish a drained row
+ * @returns {"counts" | "stale" | "unreadable"}
+ */
+export function classifyPublish(publish) {
+	if (publish.pubVersion === "undefined") return "counts";
+	if (
+		!WHOLE_VERSION_RE.test(publish.pubVersion) ||
+		!WHOLE_VERSION_RE.test(publish.docVersion)
+	)
+		return "unreadable";
+	return Number(publish.pubVersion) < Number(publish.docVersion)
+		? "stale"
+		: "counts";
 }
 
 const PUB_MESSAGE_RE =
@@ -189,21 +271,34 @@ export function createPublishTraceDrainer({
 	documentPathKey = (path) => path,
 }) {
 	let offset = 0;
+	/**
+	 * @returns {boolean} whether the log was read to its current end (#5960 r7):
+	 *   a failed or short read, a partial last line and a log that shrank all
+	 *   return false, so an empty sink after them is not evidence of silence. A
+	 *   read with nothing new returns true.
+	 */
 	function drainPublishTrace(sink, serverId, fixturePath) {
 		const { size, read } = readLog(offset);
-		if (size < offset) offset = 0;
-		if (size === offset) return;
-		const result = read(offset);
-		if (!result) return;
+		let complete = true;
+		if (size < offset) {
+			offset = 0;
+			complete = false;
+		}
+		if (size === offset) return complete;
+		const start = offset;
+		const result = read(start);
+		if (!result) return false;
 		const { chunk, bytesRead } = result;
 		offset += bytesRead;
 		const lastNewline = chunk.lastIndexOf("\n");
 		if (lastNewline < 0) {
 			offset -= Buffer.byteLength(chunk, "utf8");
-			return;
+			return false;
 		}
 		const consumed = chunk.slice(0, lastNewline + 1);
-		offset -= Buffer.byteLength(chunk.slice(lastNewline + 1), "utf8");
+		const partialTail = chunk.slice(lastNewline + 1);
+		offset -= Buffer.byteLength(partialTail, "utf8");
+		complete = complete && bytesRead === size - start && partialTail === "";
 		const publishes = [];
 		for (const line of consumed.split("\n")) {
 			if (!line.trim()) continue;
@@ -224,6 +319,7 @@ export function createPublishTraceDrainer({
 			publishes.push({
 				server: match[1],
 				pubVersion: match[2],
+				docVersion: match[3],
 				diags: Number(match[4]),
 				versioned: match[2] !== "undefined",
 				...(typeof documentPath === "string" ? { path: documentPath } : {}),
@@ -232,6 +328,7 @@ export function createPublishTraceDrainer({
 		sink.push(
 			...filterPublishTrace(publishes, serverId, fixturePath, documentPathKey),
 		);
+		return complete;
 	}
 	drainPublishTrace.reset = (nextOffset) => {
 		offset = nextOffset;
@@ -515,14 +612,35 @@ export function targetLangForFixture(lang, clean) {
 }
 
 /**
+ * #5960: the probe report's two silence tally lines. Counted over push rows
+ * only: a pull row carries no silence measurement, so its default `unknown`
+ * must not be tallied as a push row the probe could not reach. `unknown` is
+ * counted on its own, never folded into a yes/no or publishes/silent count.
+ *
+ * @param {ReadonlyArray<{ mode?: string, withdrawal?: string, openClean?: string }>} rows
+ * @returns {{ withdrawal: string, openClean: string }}
+ */
+export function tallySilenceColumns(rows) {
+	const pushRows = rows.filter((r) => r.mode !== "pull");
+	const tally = (field, values) =>
+		[...values, "unknown"]
+			.map((v) => `${v}=${pushRows.filter((r) => r[field] === v).length}`)
+			.join(" ");
+	return {
+		withdrawal: `withdrawal (fix publishes the empty set):  ${tally("withdrawal", ["yes", "no"])}`,
+		openClean: `open-clean (clean open publishes):         ${tally("openClean", ["publishes", "silent"])}`,
+	};
+}
+
+/**
  * Map the probe's resolved per-lang rows onto the observations
  * `refreshCapabilityMatrix` consumes (#3401). Only a COMPARABLE axis is passed
  * through; every other value is `null`, so an `empty-only`/`unknown` run can
  * never blank a prior good cell (the #3310/#390 merge-guard rule, which now
  * lives at this seam instead of inline in the probe script).
  *
- * @param {Array<{ targetLang: string, firstPublish?: string, behavior?: string, tierLabel?: string, tier?: number }>} targetLangRows
- * @returns {Array<{ lang: string, firstPublish: string | null, cleanBehavior: string | null, tier: string }>}
+ * @param {Array<{ targetLang: string, firstPublish?: string, behavior?: string, tierLabel?: string, tier?: number, withdrawal?: string, openClean?: string }>} targetLangRows
+ * @returns {Array<{ lang: string, firstPublish: string | null, cleanBehavior: string | null, tier: string, withdrawal?: string, openClean?: string }>}
  */
 export function buildMatrixObservations(targetLangRows) {
 	return targetLangRows.map((r) => ({
@@ -532,6 +650,15 @@ export function buildMatrixObservations(targetLangRows) {
 			: null,
 		cleanBehavior: MEASURED_CLEAN_BEHAVIORS.has(r.behavior) ? r.behavior : null,
 		tier: r.tierLabel || String(r.tier),
+		// #5960: the silence columns are present only when measured, so a row the
+		// probe could not reach never hands the matrix a value (`unknown` is not
+		// one) and an old observation shape stays valid.
+		...(MEASURED_WITHDRAWALS.has(r.withdrawal)
+			? { withdrawal: r.withdrawal }
+			: {}),
+		...(MEASURED_OPEN_CLEANS.has(r.openClean)
+			? { openClean: r.openClean }
+			: {}),
 	}));
 }
 
@@ -617,6 +744,11 @@ export function resolveTargetLangRows(measuredRows) {
 			firstPublish:
 				firstPublishArm?.firstPublish ?? cleanBehaviorRow.firstPublish,
 			firstPublishFrom: firstPublishArm?.firstPublishFrom,
+			// #5960: the silence columns are defined on a DIRTY file (a finding to
+			// withdraw, fixed text to write), so the dirty fixture authors them as it
+			// does first-publish; the clean fixture's own spread must not blank them.
+			withdrawal: firstPublishRow.withdrawal,
+			openClean: firstPublishRow.openClean,
 		});
 	}
 	return [...byTargetLang.values()];
@@ -681,7 +813,7 @@ export const STALE_CELLS_ISSUE_TITLE =
  * keeps each cell's last known value and marks it stale; this body names them
  * so a dead probe is read by a person instead of standing in the doc.
  *
- * @param {Array<{ lang: string, server: string, cleanBehavior: string, firstPublish: string, since: string, misses: number }>} cells
+ * @param {Array<{ lang: string, server: string, cleanBehavior: string, firstPublish: string, withdrawal?: string, openClean?: string, since: string, misses: number }>} cells
  * @param {{ runUrl?: string | null }} [opts]
  * @returns {string}
  */
@@ -691,11 +823,11 @@ export function buildStaleCellsBody(cells, opts = {}) {
 		"",
 		"Each row below is a matrix cell the nightly probe did not re-observe on two or more consecutive nights. `docs/lsp-capability-matrix.md` keeps the last known value and marks the row `stale` with the date of the first miss; it is never rewritten to `unknown`. A cell stays stale until a night observes the server again.",
 		"",
-		"| lang | server | clean-behavior (last known) | first-publish (last known) | stale since | consecutive misses |",
-		"|---|---|---|---|---|---|",
+		"| lang | server | clean-behavior (last known) | first-publish (last known) | withdrawal (last known) | open-clean (last known) | stale since | consecutive misses |",
+		"|---|---|---|---|---|---|---|---|",
 		...cells.map(
 			(c) =>
-				`| ${c.lang} | ${c.server} | ${c.cleanBehavior} | ${c.firstPublish} | ${c.since} | ${c.misses} |`,
+				`| ${c.lang} | ${c.server} | ${c.cleanBehavior} | ${c.firstPublish} | ${c.withdrawal ?? "—"} | ${c.openClean ?? "—"} | ${c.since} | ${c.misses} |`,
 		),
 	];
 	if (opts.runUrl) lines.push("", `Workflow run: ${opts.runUrl}`);

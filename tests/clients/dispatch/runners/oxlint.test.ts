@@ -169,6 +169,8 @@ describe("oxlint runner", () => {
 			"probe-rejected",
 			"trust-refused",
 			"runtime-missing",
+			// #6105: the touch declined the file and asked no language server.
+			"outside-project-root",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",

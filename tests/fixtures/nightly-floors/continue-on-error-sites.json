@@ -117,9 +117,9 @@
 			"status": "no-floor",
 			"reason": "Dart toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
-		".github/workflows/tool-smoke-windows.yml#windows-smoke#erlef/setup-beam": {
-			"status": "no-floor",
-			"reason": "Elixir/Gleam toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+	".github/workflows/tool-smoke-windows.yml#windows-smoke#erlef/setup-beam": {
+		"status": "no-floor",
+		"reason": "Elixir/Gleam toolchain install, not a producer: OTP supplies Erlang's escript, and without it gleam-check fails loudly rather than reading as a skipped row. A whole missing toolchain reports unavailable rows; the Windows tool layer's `--min-pass` floor (#4514) covers that case."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#mlugg/setup-zig": {
 			"status": "no-floor",

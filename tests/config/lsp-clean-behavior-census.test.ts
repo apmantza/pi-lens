@@ -46,10 +46,15 @@ import {
 } from "../../scripts/lib/clean-signal.mjs";
 import {
 	HELD_ROWS_MARKER,
+	MEASURED_OPEN_CLEANS,
+	MEASURED_WITHDRAWALS,
 	mergeCharacterization,
 	parseTable,
 } from "../../scripts/lib/md-matrix.mjs";
+import { LSP_SERVERS } from "../../clients/lsp/server.js";
+import { isAuxiliary } from "../../clients/lsp/server-traits.js";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../clients/lsp/wait-policy/strategies.js";
+import { assertNonEmptyScan, auditRegistry } from "../support/sweep-kit.js";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -87,6 +92,9 @@ interface MatrixRow {
 	server: string;
 	mode: string;
 	cleanBehavior: string;
+	/** #5960: absent on a row built before the silence columns existed (`—`). */
+	withdrawal?: string;
+	openClean?: string;
 }
 
 const liveMatrixText = () => fs.readFileSync(MATRIX_PATH, "utf8");
@@ -112,11 +120,15 @@ function matrixRows(text: string = liveMatrixText()): MatrixRow[] {
 	const server = index("server");
 	const mode = index("mode");
 	const cleanBehavior = index("clean-behavior");
+	const withdrawal = index("withdrawal");
+	const openClean = index("open-clean");
 	return table!.rows.map((cells) => ({
 		lang: cells[lang] ?? "",
 		server: cells[server] ?? "",
 		mode: cells[mode] ?? "",
 		cleanBehavior: cells[cleanBehavior] ?? "",
+		withdrawal: cells[withdrawal] ?? "",
+		openClean: cells[openClean] ?? "",
 	}));
 }
 
@@ -515,5 +527,506 @@ describe("#5464 pull-strategy census", () => {
 				reason,
 			).toHaveLength(3);
 		}
+	});
+});
+
+/**
+ * #5960 S1: the silence census. `silentOnClean` (S2 renames it
+ * `silenceMeansUnchanged`) lets a lapsed wait read clean. That is sound only for
+ * a server whose silence means "my set did not change", which needs two facts
+ * the `clean-behavior` column cannot give: the server withdraws a finding when
+ * the file is fixed (`withdrawal=yes`), and a never-dirty clean open is silent
+ * (`open-clean=silent`), so silence on it is the clean answer. The census reds
+ * in both directions and moves no marker (telemetry first):
+ *
+ *  1. a marker on a server whose matrix row measured `withdrawal=no`: silence
+ *     after a fix is then a missed withdrawal, and a lapsed wait read as clean
+ *     would certify a file that still has its finding (#5961's shape);
+ *  2. a push row measured `withdrawal=yes` and `open-clean=silent` with no
+ *     marker: the source does not reflect the measurement, so a never-dirty file
+ *     on that server never reads clean (#5960's five rows).
+ *
+ * ## State table
+ *
+ * The detector admits a short list of known-good forms and reports every other
+ * value, so a spelling nobody planned never passes:
+ *
+ *   cell `withdrawal`: `yes` or `no` = measured; `—` or `unknown` = unmeasured;
+ *   cell `open-clean`: `publishes` or `silent` = measured; `—` or `unknown` =
+ *   unmeasured; ANY other spelling ("Yes", "yes (held)", "") is reported.
+ *   A measured cell on a non-push row is reported (a pull row measures neither).
+ *
+ *   marker  withdrawal measured  admitted   verdict
+ *   ------  -------------------  --------   -------
+ *   set     `no`                 any        reported (contradicted)
+ *   set     `yes`                no         clean
+ *   set     `yes`                yes        the admission is stale, reported
+ *   set     unmeasured           no         reported (nothing backs the marker)
+ *   set     unmeasured           yes        clean (named, shrink-only)
+ *
+ *   row (push, non-auxiliary)  marker  admitted  verdict
+ *   -------------------------  ------  --------  -------
+ *   `yes` + `silent`           unset   no        reported (not reflected)
+ *   `yes` + `silent`           unset   yes       clean (named, shrink-only)
+ *   `yes` + `silent`           set     any       clean; an admission is stale
+ *   unmeasured cell(s)         unset   yes       clean (named ahead of its first
+ *                                                measurement)
+ *   both cells measured, not
+ *   `yes` + `silent`           any     yes       the admission is stale
+ *   no push row for the lang   any     yes       the admission is stale
+ *
+ * The reason strings are documentation only and never read (see
+ * UNMEASURED_PUSH_ADMISSIONS).
+ */
+const UNMEASURED_SILENCE_CELLS = new Set(["—", "unknown"]);
+
+/**
+ * Marker keys whose server has no measured `withdrawal` cell yet: key → why.
+ * S1 adds the column; the nightly writes a value after two agreeing nights.
+ * Shrink-only: `staleSilenceMarkerAdmissions` reds once the cell is measured,
+ * so a landed measurement cannot leave an exemption behind.
+ */
+const UNMEASURED_SILENCE_MARKERS = new Map<string, string>([
+	["typescript", "wire probe 2026-12-10: publishes the empty set on a fix"],
+	["marksman", "wire probe 2026-12-10: publishes the empty set on a fix"],
+	["lua", "wire probe 2026-12-10: publishes the empty set on a fix"],
+]);
+
+/**
+ * Rows measured `withdrawal=yes` and `open-clean=silent` that the source does
+ * not reflect yet: lang → why. S2 marks them after two agreeing nights; S1 may
+ * not move a marker, and without these names the first refresh PR that carries
+ * the measurement would red this census before S2 could read it. Shrink-only:
+ * `staleSilenceRowAdmissions` reds once the row is marked or no longer reads
+ * that pair.
+ */
+const UNREFLECTED_SILENCE_ROWS = new Map<string, string>([
+	["cue", "#5960 S2 marks it"],
+	["dart", "#5960 S2 marks it"],
+	["expert", "#5960 S2 marks it"],
+	["typst", "#5960 S2 marks it"],
+]);
+
+/**
+ * The identities the two silence admission maps may hold: name → why it is
+ * named. The maps above expire a name on measurement, but nothing stopped a new
+ * name being added to them: an unmeasured row keeps its name by design, so any
+ * unmeasured row (groovy, planted in the #6079 review) could be admitted with
+ * the suite green. These records are the ceiling, checked through the sweep
+ * kit's registered-or-fail audit (`auditRegistry`): a name in a map but not
+ * here is unaccounted, a name here but not in the map is a stale exemption, and
+ * a reason under 15 characters is refused. Growing an admission therefore
+ * needs a second, visible edit here, and S2 deleting one must delete it here
+ * too.
+ */
+const UNMEASURED_SILENCE_MARKER_CEILING: Readonly<Record<string, string>> = {
+	typescript: "wire probe 2026-12-10: publishes the empty set on a fix",
+	marksman: "wire probe 2026-12-10: publishes the empty set on a fix",
+	lua: "wire probe 2026-12-10: publishes the empty set on a fix",
+};
+const UNREFLECTED_SILENCE_ROW_CEILING: Readonly<Record<string, string>> = {
+	cue: "#5960 S2 marks it",
+	dart: "#5960 S2 marks it",
+	expert: "#5960 S2 marks it",
+	typst: "#5960 S2 marks it",
+};
+
+/** The audit's problems for one admission map against its ceiling; empty means the map did not grow. */
+function admissionGrowth(
+	sweepName: string,
+	admissions: ReadonlyMap<string, string>,
+	ceiling: Readonly<Record<string, string>>,
+): string[] {
+	return auditRegistry({
+		sweepName,
+		flagged: admissions.keys(),
+		registered: [],
+		exemptions: ceiling,
+		// A map S2 has emptied is shrunk, not dead.
+		minFlagged: 0,
+		minReasonLength: 15,
+		remediation:
+			"A named admission is shrink-only: measure the row, or add its identity to the ceiling record in this file with its reason, where a reviewer reads it.",
+	}).problems;
+}
+
+const withdrawalOf = (row: MatrixRow) => row.withdrawal ?? "—";
+const openCleanOf = (row: MatrixRow) => row.openClean ?? "—";
+const pushRowsOf = (rows: MatrixRow[], key: string) =>
+	rows.filter(
+		(row) => row.mode === "push-only" && strategyKeyForLang(row.lang) === key,
+	);
+
+/** Silence cells no gate can resolve to a known-good value, and measurements off a push row. */
+function unrecognizedSilenceCells(rows: MatrixRow[]): string[] {
+	const out: string[] = [];
+	for (const row of rows) {
+		for (const [column, value, measured] of [
+			["withdrawal", withdrawalOf(row), MEASURED_WITHDRAWALS],
+			["open-clean", openCleanOf(row), MEASURED_OPEN_CLEANS],
+		] as const) {
+			const known = measured.has(value) || UNMEASURED_SILENCE_CELLS.has(value);
+			if (!known)
+				out.push(
+					`${row.lang}: ${column}=${JSON.stringify(value)} is neither a measured value nor an unmeasured one, so no census can judge it`,
+				);
+			else if (measured.has(value) && row.mode !== "push-only")
+				out.push(
+					`${row.lang}: mode=${row.mode} carries ${column}=${value} — a silence measurement is a push-wait measurement`,
+				);
+		}
+	}
+	return out;
+}
+
+/** Markers whose server the matrix contradicts, or that nothing measured backs. */
+function unbackedSilenceMarkers(
+	rows: MatrixRow[],
+	marked: readonly string[],
+	admissions: Map<string, string>,
+): string[] {
+	const out: string[] = [];
+	for (const key of marked) {
+		const owned = pushRowsOf(rows, key);
+		// A marker with no push row at all is the marker census's case 3.
+		if (owned.length === 0) continue;
+		const values = owned.map(withdrawalOf);
+		if (values.includes("no"))
+			out.push(
+				`${key}: silentOnClean:true but its matrix row measured withdrawal=no — silence after a fix is a missed withdrawal there, and a lapsed wait read as clean would certify a file that still holds its finding`,
+			);
+		else if (!values.includes("yes") && !admissions.has(key))
+			out.push(
+				`${key}: silentOnClean:true with no measured withdrawal=yes row and no named admission — nothing backs the marker`,
+			);
+	}
+	return out;
+}
+
+/** Marker admissions whose justification is gone: the key is unmarked or its cell is measured. */
+function staleSilenceMarkerAdmissions(
+	rows: MatrixRow[],
+	marked: readonly string[],
+	admissions: Map<string, string>,
+): string[] {
+	return [...admissions.keys()]
+		.filter(
+			(key) =>
+				!marked.includes(key) ||
+				pushRowsOf(rows, key).some((row) =>
+					MEASURED_WITHDRAWALS.has(withdrawalOf(row)),
+				),
+		)
+		.map(
+			(key) =>
+				`${key}: stale unmeasured-marker admission — the key is unmarked or its withdrawal cell is measured, so the admission must be deleted`,
+		);
+}
+
+const isSilentWithdrawing = (row: MatrixRow) =>
+	row.mode === "push-only" &&
+	withdrawalOf(row) === "yes" &&
+	openCleanOf(row) === "silent";
+
+/** Rows measured withdrawing and silent on a clean open that no marker reflects. */
+function unreflectedSilenceRows(
+	rows: MatrixRow[],
+	marked: readonly string[],
+	auxiliary: ReadonlySet<string>,
+	admissions: Map<string, string>,
+): string[] {
+	return rows
+		.filter((row) => {
+			const key = strategyKeyForLang(row.lang);
+			return (
+				isSilentWithdrawing(row) &&
+				!marked.includes(key) &&
+				!auxiliary.has(key) &&
+				!admissions.has(row.lang)
+			);
+		})
+		.map(
+			(row) =>
+				`${row.lang} (${row.server}): withdrawal=yes and open-clean=silent but ${strategyKeyForLang(row.lang)} has no silentOnClean marker — a never-dirty file never reads clean there (#5960)`,
+		);
+}
+
+/** Row admissions whose justification is gone. */
+function staleSilenceRowAdmissions(
+	rows: MatrixRow[],
+	marked: readonly string[],
+	admissions: Map<string, string>,
+): string[] {
+	const measuredPair = (row: MatrixRow) =>
+		MEASURED_WITHDRAWALS.has(withdrawalOf(row)) &&
+		MEASURED_OPEN_CLEANS.has(openCleanOf(row));
+	return [...admissions.keys()]
+		.filter((lang) => {
+			if (marked.includes(strategyKeyForLang(lang))) return true;
+			const owned = rows.filter(
+				(row) => row.lang === lang && row.mode === "push-only",
+			);
+			// Gone from the push population, or measured as something other than
+			// the pair: the name has nothing left to cover. An unmeasured row keeps
+			// its name (it is registered ahead of its first measurement). An empty
+			// `owned` is "gone from the push population": `every` is true on it.
+			return owned.every(
+				(row) => measuredPair(row) && !isSilentWithdrawing(row),
+			);
+		})
+		.map(
+			(lang) =>
+				`${lang}: stale unreflected-row admission — the row is marked, left the push population, or measured something other than withdrawal=yes with open-clean=silent, so the admission must be deleted`,
+		);
+}
+
+const AUXILIARY_SERVER_IDS: ReadonlySet<string> = new Set(
+	LSP_SERVERS.filter((server) => isAuxiliary(server)).map(
+		(server) => server.id,
+	),
+);
+
+describe("#5960 silence census (withdrawal and open-clean)", () => {
+	// Recurrence it prevents: the nightly measured `silent` from a same-dirty edit
+	// only, so a marker that lets a lapsed wait read clean had no evidence about
+	// withdrawal or a clean open behind it (#6055: marksman and lua stayed
+	// silent on a dirty file, and the gates read that as clean), and five rows
+	// (cue, dart, expert, gleam, typst) never read a never-dirty file clean with
+	// nothing connecting that to a marker.
+	it("matches every marker and every measured silent-withdrawing row of the live matrix", () => {
+		const rows = matrixRows();
+		const marked = markedServers();
+		expect(unrecognizedSilenceCells(rows)).toEqual([]);
+		expect(
+			unbackedSilenceMarkers(rows, marked, UNMEASURED_SILENCE_MARKERS),
+		).toEqual([]);
+		expect(
+			staleSilenceMarkerAdmissions(rows, marked, UNMEASURED_SILENCE_MARKERS),
+		).toEqual([]);
+		expect(
+			unreflectedSilenceRows(
+				rows,
+				marked,
+				AUXILIARY_SERVER_IDS,
+				UNREFLECTED_SILENCE_ROWS,
+			),
+		).toEqual([]);
+		expect(
+			staleSilenceRowAdmissions(rows, marked, UNREFLECTED_SILENCE_ROWS),
+		).toEqual([]);
+		// The admissions are shrink-only: neither map holds a name its ceiling
+		// does not, and neither ceiling holds a name its map has dropped.
+		expect(
+			admissionGrowth(
+				"unmeasured-marker admissions",
+				UNMEASURED_SILENCE_MARKERS,
+				UNMEASURED_SILENCE_MARKER_CEILING,
+			),
+		).toEqual([]);
+		expect(
+			admissionGrowth(
+				"unreflected-row admissions",
+				UNREFLECTED_SILENCE_ROWS,
+				UNREFLECTED_SILENCE_ROW_CEILING,
+			),
+		).toEqual([]);
+		// A floor, not a ratchet: the census must never pass by judging nothing.
+		assertNonEmptyScan("silentOnClean markers", marked.length, 3);
+		assertNonEmptyScan("auxiliary registry servers", AUXILIARY_SERVER_IDS.size);
+	});
+
+	const row = (over: Partial<MatrixRow>): MatrixRow => ({
+		lang: "fixturelang",
+		server: "fixture-language-server",
+		mode: "push-only",
+		cleanBehavior: "silent",
+		withdrawal: "—",
+		openClean: "—",
+		...over,
+	});
+	const none = new Map<string, string>();
+	const admitted = (key: string) => new Map([[key, "plain reason"]]);
+
+	it("reds a marker whose row measured no withdrawal, whatever an admission says", () => {
+		const rows = [row({ withdrawal: "no", openClean: "silent" })];
+		expect(unbackedSilenceMarkers(rows, ["fixturelang"], none)).toHaveLength(1);
+		expect(
+			unbackedSilenceMarkers(rows, ["fixturelang"], admitted("fixturelang")),
+		).toHaveLength(1);
+	});
+
+	it("reds a marker with nothing measured behind it unless it is named, and expires the name on measurement", () => {
+		const unmeasured = [row({})];
+		const measured = [row({ withdrawal: "yes", openClean: "silent" })];
+		// Unmeasured and not named: nothing backs the marker.
+		expect(
+			unbackedSilenceMarkers(unmeasured, ["fixturelang"], none),
+		).toHaveLength(1);
+		// Named: accepted while the cell is unmeasured, stale once it is measured.
+		const named = admitted("fixturelang");
+		expect(unbackedSilenceMarkers(unmeasured, ["fixturelang"], named)).toEqual(
+			[],
+		);
+		expect(
+			staleSilenceMarkerAdmissions(unmeasured, ["fixturelang"], named),
+		).toEqual([]);
+		expect(
+			staleSilenceMarkerAdmissions(measured, ["fixturelang"], named),
+		).toHaveLength(1);
+		// Measured withdrawing and marked: backed, no admission needed.
+		expect(unbackedSilenceMarkers(measured, ["fixturelang"], none)).toEqual([]);
+		// An admission for an unmarked key is stale whatever the row says.
+		expect(staleSilenceMarkerAdmissions(unmeasured, [], named)).toHaveLength(1);
+	});
+
+	it("reds a measured silent-withdrawing row no marker reflects, and expires the name", () => {
+		const silentWithdrawing = [row({ withdrawal: "yes", openClean: "silent" })];
+		const none_ = none;
+		const aux = new Set<string>();
+		expect(
+			unreflectedSilenceRows(silentWithdrawing, [], aux, none_),
+		).toHaveLength(1);
+		// Named (S2 pending): accepted; the name goes stale once marked or unmeasured.
+		const named = admitted("fixturelang");
+		expect(unreflectedSilenceRows(silentWithdrawing, [], aux, named)).toEqual(
+			[],
+		);
+		expect(staleSilenceRowAdmissions(silentWithdrawing, [], named)).toEqual([]);
+		expect(
+			staleSilenceRowAdmissions(silentWithdrawing, ["fixturelang"], named),
+		).toHaveLength(1);
+		// Measured as something else: the name has nothing left to cover. Still
+		// unmeasured (or half measured): it keeps its name. Gone from the push
+		// population: stale.
+		expect(
+			staleSilenceRowAdmissions(
+				[row({ withdrawal: "no", openClean: "silent" })],
+				[],
+				named,
+			),
+		).toHaveLength(1);
+		expect(
+			staleSilenceRowAdmissions([row({ withdrawal: "no" })], [], named),
+		).toEqual([]);
+		expect(staleSilenceRowAdmissions([row({})], [], named)).toEqual([]);
+		expect(staleSilenceRowAdmissions([], [], named)).toHaveLength(1);
+		expect(
+			staleSilenceRowAdmissions([row({ mode: "pull" })], [], named),
+		).toHaveLength(1);
+		// Marked: reflected. An auxiliary's marker is unreadable (#5348): not owed.
+		expect(
+			unreflectedSilenceRows(silentWithdrawing, ["fixturelang"], aux, none_),
+		).toEqual([]);
+		expect(
+			unreflectedSilenceRows(
+				silentWithdrawing,
+				[],
+				new Set(["fixturelang"]),
+				none_,
+			),
+		).toEqual([]);
+		// Any other pair owes nothing: a server that publishes on a clean open, or
+		// one that never withdraws, needs no marker to read a never-dirty file.
+		for (const over of [
+			{ withdrawal: "yes", openClean: "publishes" },
+			{ withdrawal: "no", openClean: "silent" },
+			{ withdrawal: "unknown", openClean: "silent" },
+			{ withdrawal: "—", openClean: "—" },
+		]) {
+			expect(
+				unreflectedSilenceRows([row(over)], [], aux, none_),
+				JSON.stringify(over),
+			).toEqual([]);
+		}
+		// A pull row never reads as one, even carrying the pair.
+		expect(
+			unreflectedSilenceRows(
+				[row({ mode: "pull", withdrawal: "yes", openClean: "silent" })],
+				[],
+				aux,
+				none_,
+			),
+		).toEqual([]);
+	});
+
+	it("resolves a lang alias to its strategy key like the live rows (markdown is marksman)", () => {
+		const rows = [
+			row({ lang: "markdown", withdrawal: "yes", openClean: "silent" }),
+		];
+		expect(unreflectedSilenceRows(rows, ["marksman"], new Set(), none)).toEqual(
+			[],
+		);
+		expect(unreflectedSilenceRows(rows, [], new Set(), none)).toHaveLength(1);
+		expect(
+			unbackedSilenceMarkers([row({ lang: "markdown" })], ["marksman"], none),
+		).toHaveLength(1);
+	});
+
+	// Recurrence it prevents (#6079 review F3): a fifth name (groovy, an
+	// unmeasured row that keeps its name by design) joined the shrink-only map
+	// and the census stayed green.
+	it("reds a fifth admission identity, a dropped name's leftover ceiling entry and a reasonless one", () => {
+		const grown = new Map(UNREFLECTED_SILENCE_ROWS).set(
+			"groovy",
+			"review plant: expands shrink-only list",
+		);
+		const problems = admissionGrowth(
+			"unreflected-row admissions",
+			grown,
+			UNREFLECTED_SILENCE_ROW_CEILING,
+		);
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("groovy");
+		expect(problems[0]).toContain("neither registered nor exempted");
+		// S2 deletes `cue` from the map but not from the ceiling: the ceiling shrinks too.
+		const shrunk = new Map(UNREFLECTED_SILENCE_ROWS);
+		shrunk.delete("cue");
+		expect(
+			admissionGrowth(
+				"unreflected-row admissions",
+				shrunk,
+				UNREFLECTED_SILENCE_ROW_CEILING,
+			).join("\n"),
+		).toContain("cue");
+		// A ceiling entry with no real reason is refused.
+		expect(
+			admissionGrowth("unreflected-row admissions", new Map([["cue", "x"]]), {
+				cue: "x",
+			}).join("\n"),
+		).toContain("no real reason");
+		// The marker map is held the same way.
+		expect(
+			admissionGrowth(
+				"unmeasured-marker admissions",
+				new Map(UNMEASURED_SILENCE_MARKERS).set("groovy", "a plant, no more"),
+				UNMEASURED_SILENCE_MARKER_CEILING,
+			),
+		).toHaveLength(1);
+		// An emptied map is a shrunk one, not a dead sweep.
+		expect(
+			admissionGrowth("unreflected-row admissions", new Map(), {}),
+		).toEqual([]);
+	});
+
+	it("reports a spelling nobody planned instead of passing it", () => {
+		// Planted forms: a re-cased value, a compound value, an empty cell, and a
+		// measurement on a pull row. Each is neither measured nor unmeasured.
+		expect(
+			unrecognizedSilenceCells([
+				row({ withdrawal: "Yes" }),
+				row({ withdrawal: "yes (held)" }),
+				row({ openClean: "" }),
+				row({ openClean: "SILENT" }),
+				row({ mode: "pull", withdrawal: "yes" }),
+			]),
+		).toHaveLength(5);
+		expect(
+			unrecognizedSilenceCells([
+				row({}),
+				row({ withdrawal: "unknown", openClean: "unknown" }),
+				row({ withdrawal: "no", openClean: "publishes" }),
+				row({ mode: "pull", withdrawal: "—", openClean: "—" }),
+			]),
+		).toEqual([]);
 	});
 });

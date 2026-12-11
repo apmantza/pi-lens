@@ -17,9 +17,9 @@ import path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 /**
- * Run `runOnce(i)` for i = 1..repeat. It returns `{ status, output }`; a run
- * passes when `status === 0` (a signal or spawn failure is `null`, a failure).
- * Never stops early: the whole point is the rate over all `repeat` runs.
+ * Run `runOnce(i)` for i = 1..repeat. It returns `{ status, output, error? }`; a
+ * run passes only when it exited zero without a spawn error. Never stops early:
+ * the whole point is the rate over all `repeat` runs.
  */
 export function repeatRuns({ repeat, runOnce, label = "command" }) {
 	const lines = [];
@@ -27,9 +27,10 @@ export function repeatRuns({ repeat, runOnce, label = "command" }) {
 	let passed = 0;
 	let failed = 0;
 	for (let i = 1; i <= repeat; i++) {
-		const { status, output } = runOnce(i);
+		const { status, output, error } = runOnce(i);
+		const failedRun = status !== 0 || Boolean(error);
 		logs.push(output);
-		if (status === 0) {
+		if (!failedRun) {
 			passed++;
 			lines.push(`run ${i}/${repeat}: PASS`);
 		} else {
@@ -75,8 +76,9 @@ function main() {
 			const output = `${run.stdout ?? ""}${run.stderr ?? ""}${run.error ? `\n${run.error.message}\n` : ""}`;
 			fs.writeFileSync(path.join(logDir, `run-${i}.log`), output);
 			// Live progress: a long probe must not be silent until the end.
-			console.log(`run ${i}/${repeat}: ${run.status === 0 ? "PASS" : "FAIL"}`);
-			return { status: run.status, output };
+			const failed = run.status !== 0 || Boolean(run.error);
+			console.log(`run ${i}/${repeat}: ${failed ? "FAIL" : "PASS"}`);
+			return { status: run.status, output, error: run.error };
 		},
 	});
 	const summary = `${result.lines.join("\n")}\n`;

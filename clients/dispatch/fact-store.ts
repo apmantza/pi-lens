@@ -10,9 +10,9 @@ import { normalizeMapKey } from "../path-utils.js";
 // owns the store and already sits above that cycle, so it wires this to
 // `recordDegradationOnce`. Unset (a plain LRU with no telemetry) is a safe
 // no-op for the scanner's local store and for tests that never load dispatch.
-// #2243 review round 3 (F1): SIX production FactStore instances share this one
+// #2243 review round 3 (F1): the production FactStore instances share this one
 // module-scope reporter slot (dispatch/integration.ts, mcp/analyze.ts,
-// lens-map.ts, project-diagnostics/scanner.ts, runtime-session.ts's
+// project-diagnostics/scanner.ts, runtime-session.ts's
 // session-start call-graph task, mcp/cli.ts). A constant subject collapsed
 // their eviction records into one: runtime-session's session-start
 // review-graph walk — which runs before any dispatch and floods a store with

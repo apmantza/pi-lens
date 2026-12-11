@@ -275,6 +275,9 @@ describe("tool-smoke-windows.yml runs the subset weekly on Windows and never sil
 		);
 		expect(pin?.shell).toBe("bash");
 		expect(String(pin?.run)).toContain("$RUNNER_TEMP");
+		expect(String(pin?.run)).toContain("HOME=$probe_home");
+		expect(String(pin?.run)).toContain("USERPROFILE=$probe_home");
+		expect(String(pin?.run)).toContain("XDG_CACHE_HOME=$probe_home/.cache");
 	});
 
 	// Recurrence: #4514, a handshake whose every install failed reports only
@@ -366,7 +369,10 @@ describe("the Windows layers each report on their own and none ends the next (#5
 	it("has one step per layer, running after a red one, with a log the notifier globs", () => {
 		for (const [id, log] of LAYERS) {
 			const s = step(smoke, id);
-			expect(s.if, id).toBe("${{ !cancelled() }}");
+			const expected = ["tool_layer", "format_layer", "lens_full"].includes(id)
+				? "${{ !cancelled() && steps.rows.outcome == 'success' }}"
+				: "${{ !cancelled() }}";
+			expect(s.if, id).toBe(expected);
 			expect(String(s.run), id).toContain("tool-smoke-windows-" + log + ".log");
 		}
 	});

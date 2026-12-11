@@ -285,11 +285,7 @@ function scanUnnamespacedMkdtempRoots(): {
 		listSourceFiles(path.join(REPO_ROOT, "tests"), { extensions: [".ts"] }),
 	)) {
 		const relative = path.relative(REPO_ROOT, file).replace(/\\/g, "/");
-		if (
-			relative === "tests/support/vitest-setup.ts" ||
-			relative === "tests/clients/lens-map.test.ts"
-		)
-			continue;
+		if (relative === "tests/support/vitest-setup.ts") continue;
 		sites.push(...scanUnnamespacedMkdtempSource(source, relative));
 	}
 	return sites;

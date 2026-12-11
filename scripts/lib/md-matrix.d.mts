@@ -94,6 +94,10 @@ export const MISSED_PROBE_RAISE_RUNS: number;
 /** #4512: the `first-publish` values that are a measurement. */
 export const MEASURED_FIRST_PUBLISHES: Set<string>;
 
+/** #5960: the `withdrawal` / `open-clean` values that are a measurement. */
+export const MEASURED_WITHDRAWALS: Set<string>;
+export const MEASURED_OPEN_CLEANS: Set<string>;
+
 /** #4512: the columns an older matrix doc gains (`version`, `install`, `stale`). */
 export const MATRIX_ADDED_COLUMNS: string[];
 
@@ -114,6 +118,9 @@ export interface RaisedCell {
 	server: string;
 	cleanBehavior: string;
 	firstPublish: string;
+	/** #5960: the last known silence cells (`—` when never measured). */
+	withdrawal: string;
+	openClean: string;
 	since: string;
 	misses: number;
 }
@@ -146,14 +153,20 @@ export function mergeCharacterization(
 /** #3401: consecutive agreeing runs before a `clean-behavior`/`tier` change is written. */
 export const TIER_CHANGE_AGREE_RUNS: number;
 
+/**
+ * `today` (UTC day) counts nights, not runs: a rerun on the pending's `day`
+ * does not advance it, and a pending that is not from the night before restarts
+ * (#5960 r2). Omitted, the count is runs.
+ */
 export function advancePendingClass(
 	confirmed: string,
-	pending: { value: string; runs: number } | undefined,
+	pending: { value: string; runs: number; day?: string } | undefined,
 	observed: string,
 	agreeRuns: number,
+	today?: string,
 ): {
 	confirmed: string;
-	pending?: { value: string; runs: number };
+	pending?: { value: string; runs: number; day?: string };
 	committed: boolean;
 };
 
@@ -162,6 +175,10 @@ export interface MatrixObservation {
 	firstPublish?: string | null;
 	cleanBehavior?: string | null;
 	tier?: string | null;
+	/** #5960: `yes` | `no`; absent or `null` when the night could not tell. */
+	withdrawal?: string | null;
+	/** #5960: `publishes` | `silent`; absent or `null` when the night could not tell. */
+	openClean?: string | null;
 }
 
 export interface RefreshState {
@@ -176,6 +193,15 @@ export interface RefreshState {
 	"clean-behavior"?: Record<
 		string,
 		{ pendingBehavior: string; pendingTier: string; runs: number }
+	>;
+	/** #5960: the pending silence cells, by lang, with the night each last counted. */
+	withdrawal?: Record<
+		string,
+		{ pendingValue: string; runs: number; day?: string }
+	>;
+	"open-clean"?: Record<
+		string,
+		{ pendingValue: string; runs: number; day?: string }
 	>;
 	"idle-eviction"?: Record<string, { nights: IdleEvictionNight[] }>;
 	/** #3405: the settled save verdict a night measured against the published one. */

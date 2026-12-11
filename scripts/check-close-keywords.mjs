@@ -254,7 +254,7 @@ export async function verifyMergedPullRequest(
 	if (closedByAccident.length > 0) {
 		const details = closedByAccident.map((number) => `#${number}`).join(", ");
 		console.error(
-			`Post-merge close verification found issue(s) closed only through a table row or hedged close keyword: ${details}. Reopen them if the work is not done. ${NEGATED_CLOSE_KEYWORD_MESSAGE}`,
+			`Post-merge close verification found issue(s) closed only through a table row, a hedged or a colon close keyword: ${details}. Reopen them if the work is not done. ${NEGATED_CLOSE_KEYWORD_MESSAGE}`,
 		);
 		process.exitCode = 1;
 	}

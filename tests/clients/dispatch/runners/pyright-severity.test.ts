@@ -196,7 +196,7 @@ describe("pyright information tier agrees across the CLI and the LSP (#5412)", (
 /**
  * #5412: a pyright finding with no rule (a syntax error, say) took its id from
  * the line alone, `pyright-<line>`. Two such findings on one line therefore
- * shared an id, and the dispatcher's `findingKey` (which reads `rule || id`)
+ * shared an id, and the dispatcher's `crossLaneKey` (which reads `rule || id`)
  * kept one. Recurrence: the same audit, `pyright-${rule || line}` in pyright.ts.
  */
 describe("rule-less pyright findings keep distinct identities (#5412)", () => {

@@ -93,6 +93,14 @@ export function plantDecoyBash(dir, basePath) {
 	};
 }
 
+/** Keep probe state out of the user's home while preserving an explicit pin. */
+export function probeChildEnvironment(env = process.env, root = repoRoot) {
+	return {
+		...env,
+		PI_LENS_HOME: env.PI_LENS_HOME ?? path.join(root, ".pi-lens-probe-home"),
+	};
+}
+
 /**
  * The child's half: show the decoy is what `bash` resolves to, then search.
  * `client` and `spawn` are injectable so a test can show the verdict follows
@@ -162,7 +170,10 @@ export async function runProbe({ allowNonWindows = false } = {}) {
 			process.execPath,
 			[SELF, "--child", `--dir=${dir}`, `--marker=${decoy.marker}`],
 			{
-				env: mergeWindowsEnvironment(process.env, decoy.overrides),
+				env: mergeWindowsEnvironment(
+					probeChildEnvironment(process.env),
+					decoy.overrides,
+				),
 				timeout: 240_000,
 			},
 		);

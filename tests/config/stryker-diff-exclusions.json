@@ -55,5 +55,8 @@
   },
   "tests/scripts/smoke-tools-entry.test.ts": {
     "reason": "Reads the text of scripts/smoke-tools.mjs, which Stryker rewrites, so the dry run fails before any mutant runs; the behaviour cases stay in test-runner-smoke.test.ts (#5944)."
+  },
+  "tests/config/lsp-measured-column-census.test.ts": {
+    "reason": "reads scripts/lib/md-matrix.mjs as text for string-keyed needles (nextState[\"clean-behavior\"], column: \"withdrawal\"); Stryker's instrumenter wraps every string literal in a mutant switch, so the needles vanish and the dry run fails (#5960 r5)"
   }
 }

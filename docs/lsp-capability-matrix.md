@@ -27,7 +27,8 @@ confirmed against Neovim's LSP client, which sidesteps this entirely by being as
 Generate/refresh this matrix with `node scripts/characterize-lsp.mjs [--install]`
 (the `mode` column) and `node scripts/probe-clean-signal.mjs [--install]
 --write-matrix` (the `clean-behavior` column — 4-way: 2 / 2* / 3 / unknown — and
-the `first-publish` column, #3310; without `--write-matrix` the probe leaves
+the `first-publish` column, #3310, and the `withdrawal` and `open-clean`
+columns, #5960; without `--write-matrix` the probe leaves
 this tracked file alone, #5348). Both **merge** in place: a server the
 running host couldn't spawn keeps its prior row, so an ubuntu-poor run can't
 regress a richer one (#390). The nightly **tool-smoke** workflow runs both (plus
@@ -144,6 +145,51 @@ clean file has no finding to publish, so its trace can only ever be `empty-only`
 Before #4615 the clean fixture supplied both axes, which is how a publish that
 belonged to another live client of the same server id became `typescript`'s
 `empty-first`.
+
+## Silence: does the server withdraw, and is a clean open silent? (#5960)
+
+`clean-behavior=silent` means a server published nothing for a same-dirty edit.
+It cannot say whether that silence means "nothing changed" or "clean": marksman
+and lua-language-server stay silent on an unchanged set, the dirty one
+included. Two further columns, measured by the same probe run on the same
+client, separate the two. Both are push measurements, so a pull row keeps `—`.
+
+- `withdrawal`: after the dirty fixture's finding was published, the probe
+  writes the fixture's fixed text. `yes`: the server published the empty set.
+  `no`: it published nothing for the whole 2.5 s window, so its silence after a
+  fix is a missed withdrawal (docker-official, #5961). A non-empty republish, or
+  a dirty phase that never published a finding, is not a measurement.
+- `open-clean`: the same fixed text in a document the client has never opened
+  (a sibling directory, so the basename still selects the same server).
+  `publishes`: the server published for it. `silent`: it published nothing, the
+  never-dirty shape behind #5960.
+
+A window that published is its own proof. A window that published nothing
+counts as silence only after a control: the same client, after the last
+window, publishes the dirty text's finding for a fresh sibling it has never
+opened. A hung or dead server, a client of another root and a client replaced
+during the phases fail it, and the empty windows read `unknown`. A row whose
+nested copy needs a sibling project root (Prisma) has no control, and neither
+does a row whose dirty phase published no finding.
+
+`unknown` is its own value, never `yes`, `no`, `publishes` or `silent`. A row
+the probe could not reach, a client that was cold, absent or gone when a window
+closed, a touch that threw or timed out, a fixture with no fixed text, and a
+sibling the registry does not map to the server, and an empty window whose
+control the same client did not answer all read `unknown` in the
+probe's output, and `unknown` is never written to a cell: the cell keeps its
+last known value (`—` before the first measurement) and the `stale` column
+marks the miss. A value is written after two consecutive
+nights agree on it, the first measurement included. The refresh state keeps
+the day each hold last counted: a rerun on that day does not advance it, and a
+skipped night restarts it. (`first-publish` and `clean-behavior` count runs.)
+
+`tests/config/lsp-clean-behavior-census.test.ts` reds in both directions and
+moves no marker: a `silentOnClean` marker on a server whose row measured
+`withdrawal=no` (a lapsed wait read as clean would certify a file that still
+holds its finding), and a push row measured `withdrawal=yes` with
+`open-clean=silent` that no marker reflects. Rows the census names ahead of
+their first measurement are shrink-only admissions in that file.
 
 ## The strategies
 
@@ -271,48 +317,48 @@ to be cleared by hand. It stays `unknown` until a run observes
 `@vue/language-server` publish; `tests/config/lsp-clean-behavior-census.test.ts`
 carries the named admission until then.
 
-| lang | server | mode | clean-behavior | first-publish | tier | src | version | install | stale |
-|---|---|---|---|---|---|---|---|---|---|
-| json | vscode-json-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — |
-| css | vscode-css-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — |
-| html | vscode-html-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — |
-| rust | rust-analyzer | pull | — | n/a (pull) | 1 | dev+ci | 0.3.3146-standalone | global-path | — |
-| svelte | svelte-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — |
-| deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.8 | global-path | — |
-| ruby | ruby-lsp | pull | — | n/a (pull) | 1 | ci | — | — | — |
-| csharp | csharp-ls | pull | — | n/a (pull) | 1 | ci | — | — | — |
-| typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — |
-| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — |
-| lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — |
-| python | pyright | pull | — | n/a (pull) | 1 | dev+ci | 1.1.414 | pi-lens-auto | — |
-| jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — |
-| yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — |
-| shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — |
-| dockerfile | docker-langserver | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — |
-| dockerfile-official | docker-language-server (official) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — |
-| toml | taplo | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.10.0 | global-path | — |
-| terraform | terraform-ls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.39.1 | global-path | — |
-| prisma | @prisma/language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — |
-| php | intelephense | push-only | publishes-unversioned | empty-first | 2* | dev+ci | — | pi-lens-auto | — |
-| zig | zls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.17.0 | global-path | — |
-| vue | @vue/language-server | push-only | unknown | unknown | 2/3? | dev+ci | 3.4.1 | pi-lens-auto | — |
-| groovy | groovy-language-server (built-in, no fixture) | push-only | unknown | unknown | 3? | — | — | — | — |
-| dart | dart language-server | push-only | publishes-unversioned | direct | 2* | ci | — | — | — |
-| gleam | gleam lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.19.2 | global-path | — |
-| clojure | clojure-lsp | push-only | publishes-unversioned | direct | 2* | ci | 2026.10.15-11.42.38 | global-path | — |
-| opengrep | opengrep (aux) | push-only | publishes-unversioned | direct | 2* | dev+ci | — | global-path | — |
-| ast-grep | ast-grep (aux) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — |
-| cue | CUE Language Server (cue lsp serve) | push-only | publishes-versioned | direct | 2 | dev+ci | 0.18.0 | global-path | — |
-| powershell | PowerShell Editor Services (pwsh Start-EditorServices.ps1 -Stdio) | push-only | publishes-unversioned | direct | 2* | ci | — | archive-dist | — |
-| go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — |
-| kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — |
-| cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — |
-| expert | Expert (alternate of ElixirLS) | push-only | publishes-unversioned | unknown | 2* | ci | 17.0.1 | global-path | — |
-| typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — |
-| fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — |
-| zizmor | zizmor (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | 1.33.1 | global-path | — |
-| typos | typos (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | — | global-path | — |
-| fsharp | fsautocomplete | push-only | publishes-versioned | direct | 2 | ci | — | — | — |
+| lang | server | mode | clean-behavior | first-publish | tier | src | version | install | stale | withdrawal | open-clean |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| json | vscode-json-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
+| css | vscode-css-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
+| html | vscode-html-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
+| rust | rust-analyzer | pull | — | n/a (pull) | 1 | dev+ci | 0.3.3146-standalone | global-path | — | — | — |
+| svelte | svelte-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
+| deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.8 | global-path | — | — | — |
+| ruby | ruby-lsp | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
+| csharp | csharp-ls | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
+| typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | — | — |
+| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | — | — |
+| lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | — | — |
+| python | pyright | pull | — | n/a (pull) | 1 | dev+ci | 1.1.414 | pi-lens-auto | — | — | — |
+| jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — | — | — |
+| yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — | — | — |
+| shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — | — | — |
+| dockerfile | docker-langserver | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | — | — |
+| dockerfile-official | docker-language-server (official) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — | — | — |
+| toml | taplo | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.10.0 | global-path | — | — | — |
+| terraform | terraform-ls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.39.1 | global-path | — | — | — |
+| prisma | @prisma/language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | — | — |
+| php | intelephense | push-only | publishes-unversioned | empty-first | 2* | dev+ci | — | pi-lens-auto | — | — | — |
+| zig | zls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.17.0 | global-path | — | — | — |
+| vue | @vue/language-server | push-only | unknown | unknown | 2/3? | dev+ci | 3.4.1 | pi-lens-auto | — | — | — |
+| groovy | groovy-language-server (built-in, no fixture) | push-only | unknown | unknown | 3? | — | — | — | — | — | — |
+| dart | dart language-server | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | — | — |
+| gleam | gleam lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.19.2 | global-path | — | — | — |
+| clojure | clojure-lsp | push-only | publishes-unversioned | direct | 2* | ci | 2026.10.15-11.42.38 | global-path | — | — | — |
+| opengrep | opengrep (aux) | push-only | publishes-unversioned | direct | 2* | dev+ci | — | global-path | — | — | — |
+| ast-grep | ast-grep (aux) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — | — | — |
+| cue | CUE Language Server (cue lsp serve) | push-only | publishes-versioned | direct | 2 | dev+ci | 0.18.0 | global-path | — | — | — |
+| powershell | PowerShell Editor Services (pwsh Start-EditorServices.ps1 -Stdio) | push-only | publishes-unversioned | direct | 2* | ci | — | archive-dist | — | — | — |
+| go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
+| kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — | — | — |
+| cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — | — | — |
+| expert | Expert (alternate of ElixirLS) | push-only | publishes-unversioned | unknown | 2* | ci | 17.0.1 | global-path | — | — | — |
+| typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — | — | — |
+| fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — | — | — |
+| zizmor | zizmor (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | 1.33.1 | global-path | — | — | — |
+| typos | typos (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | — | global-path | — | — | — |
+| fsharp | fsautocomplete | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
 
 **Servers without a row.** A server gets a row the first night characterize-lsp
 measures its mode (`pull` or `push-only`); a server it has never measured has
@@ -585,7 +631,8 @@ _None observed as of the last probe run._
 
 ## Capability matrix refresh state (nightly-generated)
 
-Bookkeeping for the two-run `first-publish`/`clean-behavior` hysteresis, the
+Bookkeeping for the two-run `first-publish`/`clean-behavior`/`withdrawal`/
+`open-clean` hysteresis, the
 first-miss stamps (#3401, #4615), the consecutive-night `missed-probe`
 streaks behind the `stale` column (#4512), consecutive-night
 `idle-eviction` counts (#3989), the pending `save-verdict` flips (#3405) and

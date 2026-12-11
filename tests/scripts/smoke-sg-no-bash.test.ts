@@ -11,6 +11,7 @@ import {
 	childProbe,
 	environmentProblems,
 	plantDecoyBash,
+	probeChildEnvironment,
 	resultProblems,
 } from "../../scripts/smoke-sg-no-bash.mjs";
 
@@ -147,6 +148,16 @@ describe("assertions 2 to 4: the verdict follows what the decoy and the search s
 });
 
 describe("the decoy is first on the child's PATH and launches observably (#5944)", () => {
+	it("pins an unconfigured child home without overwriting a caller pin", () => {
+		const root = path.join(scratch(), "repo");
+		const fallback = probeChildEnvironment({ PATH: "/bin" }, root);
+		expect(fallback.PI_LENS_HOME).toBe(path.join(root, ".pi-lens-probe-home"));
+		expect(
+			probeChildEnvironment({ PI_LENS_HOME: "/caller/home" }, root)
+				.PI_LENS_HOME,
+		).toBe("/caller/home");
+	});
+
 	it("plants a bash ahead of the base PATH and a preload that records its launch", () => {
 		const dir = scratch();
 		const { marker, overrides } = plantDecoyBash(dir, "/usr/bin");

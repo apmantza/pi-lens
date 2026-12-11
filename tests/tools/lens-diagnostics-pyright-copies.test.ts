@@ -3,7 +3,7 @@
  * CLI runner's stored row meets the language server's sweep copy of it.
  *
  * The CLI keeps the bare code (`reportAssignmentType`), the server publishes
- * `<source>:<code>` (`Pyright:reportAssignmentType`). `diagnosticDedupKey`
+ * `<source>:<code>` (`Pyright:reportAssignmentType`). `crossLaneKey`
  * normalizes both, so the merge sees one finding.
  *
  * Driven through the real tool and the real widget store, with the sweep's

@@ -79,8 +79,16 @@ jobs:
       - name: Pin the managed tool tree under the runner temp dir
         shell: bash
         run: |
-          echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
-          echo "PILENS_DATA_DIR=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
+          probe_home="$RUNNER_TEMP/pi-lens-probe-home"
+          {
+            echo "HOME=$probe_home"
+            echo "USERPROFILE=$probe_home"
+            echo "XDG_CONFIG_HOME=$probe_home/.config"
+            echo "XDG_CACHE_HOME=$probe_home/.cache"
+            echo "XDG_DATA_HOME=$probe_home/.local/share"
+            echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home"
+            echo "PILENS_DATA_DIR=$RUNNER_TEMP/pi-lens-home"
+          } >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -168,7 +176,7 @@ jobs:
       # `tool-smoke-windows-*.log`.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.rows.outcome == 'success' }}
         timeout-minutes: 25
         shell: bash
         env:
@@ -189,7 +197,7 @@ jobs:
 
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.rows.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         env:
@@ -201,7 +209,7 @@ jobs:
 
       - name: lens_diagnostics mode=full row (LSP primary finding)
         id: lens_full
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.rows.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
         env:

@@ -41,6 +41,7 @@ import {
 	runAutofix,
 	runFormatPhase,
 } from "./pipeline.js";
+import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import { queueAgentAdvisory } from "./agent-nudge.js";
 import { holdFileMutationQueue } from "./file-mutation-queue.js";
 import { renderFixRunLoss } from "./fix-run-restore.js";
@@ -272,6 +273,9 @@ export async function handleAgentEnd({
 	// #3576: the LSP service the drain started against. session_shutdown and
 	// the idle reset retire it without bumping the session above.
 	const lspService = captureLspServiceGeneration();
+	// #5998: nothing re-checks what this drain writes, so the files' blocker
+	// records follow its bytes.
+	const ownWrite = holdBlockersOverOwnWrite(runtime);
 	/**
 	 * #3576: the drain's resync of a file it wrote. While its session and its
 	 * LSP service are current, a stamped `resyncLspFile` of `read()`. Once
@@ -680,6 +684,7 @@ export async function handleAgentEnd({
 				getFlagSource,
 				fixHold,
 				ctxCwd ?? runtime.projectRoot,
+				ownWrite,
 			);
 			restoring = result.restoring;
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
@@ -919,6 +924,7 @@ export async function handleAgentEnd({
 						"agent_settled",
 						formatHold,
 						ctxCwd ?? runtime.projectRoot,
+						ownWrite,
 					).finally(() => formatHold?.release());
 					work[index] = {
 						record,
@@ -1436,6 +1442,7 @@ export async function handleAgentEnd({
 					maxFixes: getGlobalActionableWarningMaxFixes(),
 					dbg,
 					mutationContext,
+					ownWrite,
 				});
 				if (fixSummary.changedFiles.length > 0) {
 					publishFilesTouched({

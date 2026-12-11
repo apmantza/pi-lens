@@ -11,6 +11,11 @@ export function plantDecoyBash(
 	basePath: string,
 ): { marker: string; overrides: Record<string, string> };
 
+export function probeChildEnvironment(
+	env: Record<string, string | undefined>,
+	root?: string,
+): Record<string, string | undefined>;
+
 export interface ChildProbeResult {
 	decoyReached: boolean;
 	available: boolean;
