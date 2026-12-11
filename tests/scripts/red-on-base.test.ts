@@ -35,6 +35,9 @@ type Scenario = {
 		{ tests: TestSpec[] } | { suiteFailure: true | string }
 	>;
 	buildExit?: number;
+	// The tree declares `build:dist`, which exits `distExit` (default 0).
+	distBuild?: boolean;
+	distExit?: number;
 	noReport?: boolean;
 	failExit?: boolean;
 	signalParent?: boolean;
@@ -77,7 +80,14 @@ function makeRepo(base: Scenario, head: Scenario) {
 		fs.rmSync(path.join(root, "tests"), { recursive: true, force: true });
 		fs.writeFileSync(
 			path.join(root, "package.json"),
-			JSON.stringify({ scripts: { build: `node ${FAKE} --build` } }),
+			JSON.stringify({
+				scripts: {
+					build: `node ${FAKE} --build`,
+					...(scenario.distBuild
+						? { "build:dist": `node ${FAKE} --build-dist` }
+						: {}),
+				},
+			}),
 		);
 		fs.writeFileSync(path.join(root, ".gitignore"), "node_modules\n");
 		fs.writeFileSync(path.join(root, ".gitattributes"), "*.mjs text eol=lf\n");
@@ -590,6 +600,40 @@ describe("red-on-base usage and build failures", () => {
 		expect(result.status).toBe(3);
 		expect(result.stderr).toContain("red-on-base:");
 		expect(result.stdout).not.toContain("VERDICT");
+		expectCleanedUp(repo);
+	});
+
+	// Recurrence (#6062, the Prove diff jobs of #6056 and #6059): a tree cut here
+	// has no dist/, so a test that imports it failed to load on the base side
+	// while HEAD, the caller's own checkout, ran it. HEAD keeps its own dist/.
+	it("builds dist/ in the base tree after its build, and leaves the HEAD checkout's alone (#6062)", () => {
+		const repo = makeRepo(
+			{ files: { [A]: file(pass("t")) }, distBuild: true },
+			{ files: { [A]: file(red("t")) }, distBuild: true },
+		);
+		const result = run(repo, [A, "--base", "HEAD~1"]);
+		expect(result.status).toBe(1);
+		expect(
+			probes(repo)
+				.filter((e) => e.phase !== "test")
+				.map((e) => [e.phase, e.cwd === repo.root]),
+		).toEqual([
+			["build", true],
+			["build", false],
+			["build-dist", false],
+		]);
+	});
+
+	it("a base dist build failure is exit 4 like a base build failure: no verdict, no test (#6062)", () => {
+		const repo = makeRepo(
+			{ files: { [A]: file(pass("t")) }, distBuild: true, distExit: 1 },
+			{ files: { [A]: file(red("t")) } },
+		);
+		const result = run(repo, [A, "--base", "HEAD~1"]);
+		expect(result.status).toBe(4);
+		expect(result.stderr).toContain("base build failed");
+		expect(result.stdout).not.toContain("VERDICT");
+		expect(probes(repo).filter((e) => e.phase === "test")).toEqual([]);
 		expectCleanedUp(repo);
 	});
 

@@ -1,5 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import {
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	unlinkSync,
+} from "node:fs";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
@@ -22,6 +29,25 @@ function git(args, cwd) {
 
 /** Thrown out of a run once SIGINT or SIGTERM reached the tool. */
 export class Interrupted extends Error {}
+
+/**
+ * Build a tree this tool cut: `npm run build`, then `npm run build:dist` when
+ * the tree's own package.json declares it (a base that predates the script
+ * builds without it). scripts/lib modules and tests import `dist/`, and a cut
+ * tree has none, so every test that reached one failed to load there (#6062).
+ * `run` is a group runner's `run`; the result is the failing step's, else the
+ * last one's.
+ */
+export async function buildTree(run, options) {
+	const built = await run("npm", ["run", "build"], options);
+	if (built.timedOut || built.status !== 0) return built;
+	const { scripts = {} } = JSON.parse(
+		readFileSync(join(options.cwd, "package.json"), "utf8"),
+	);
+	return "build:dist" in scripts
+		? run("npm", ["run", "build:dist"], options)
+		: built;
+}
 
 /** Unlink the shared-install symlink BEFORE git sees the worktree: a forced
  *  remove that follows it can delete the shared install (#3173). An archive

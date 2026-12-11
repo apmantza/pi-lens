@@ -22,6 +22,8 @@ import {
 	describePartialMutationOutcome,
 	describeSampledMutants,
 	describeStrykerFailure,
+	droppableFailedTests,
+	failureExcerpt,
 	estimateAffordableMutants,
 	fitSampleToMutantAllowance,
 	formatCapNotice,
@@ -337,9 +339,12 @@ function writeReport(strykerReport, meta) {
 let costEstimate = null;
 let testSelectionMeta = null;
 let incrementalMeta = null;
+// Tests a failed dry run left out (#6062). Declared here for the reason above:
+// `baseMeta` reads it from every report, the early exits included.
+let droppedForFailure = [];
 
 function baseMeta(extra) {
-	return {
+	const meta = {
 		generatedAt: new Date().toISOString(),
 		base: baseRef,
 		headSha: sha,
@@ -366,6 +371,10 @@ function baseMeta(extra) {
 		filesSelected: files,
 		...extra,
 	};
+	// Every report that follows a drop names it, whichever path writes it, under
+	// its own field: a registry exclusion is a choice, a failure drop a finding.
+	meta.testsDroppedAfterFailure = droppedForFailure;
+	return meta;
 }
 
 // #4092: a dry run that outlasts Stryker's `dryRunTimeoutMinutes` is its own
@@ -738,20 +747,93 @@ if (tests.length === 0) {
 console.log(
 	`mutation diff: measuring dry-run cost for ${allPatterns.length} candidate range(s)`,
 );
-const measureConfigFile = writeRunConfig(tests);
-const measureResult = spawnSync(
-	"node_modules/.bin/stryker",
-	["run", "--mutate", allPatterns.join(","), "--dryRunOnly", measureConfigFile],
-	{
-		stdio: ["ignore", "pipe", "pipe"],
-		encoding: "utf8",
-		timeout: childBudgetMs(),
-		killSignal: "SIGTERM",
-	},
-);
-rmSync(STRYKER_LOG_PATH, { force: true });
-const measureOutput = `${measureResult.stdout ?? ""}${measureResult.stderr ?? ""}`;
-console.log(measureOutput);
+function measureDryRun() {
+	const result = spawnSync(
+		"node_modules/.bin/stryker",
+		[
+			"run",
+			"--mutate",
+			allPatterns.join(","),
+			"--dryRunOnly",
+			writeRunConfig(tests),
+		],
+		{
+			stdio: ["ignore", "pipe", "pipe"],
+			encoding: "utf8",
+			timeout: childBudgetMs(),
+			killSignal: "SIGTERM",
+		},
+	);
+	rmSync(STRYKER_LOG_PATH, { force: true });
+	const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+	console.log(output);
+	return { result, output };
+}
+
+// The excerpt goes before the reason line: prove-diff keeps the tail of this
+// console, and the job log carries nothing else of Stryker's words (#6062).
+function printFailureExcerpt(output) {
+	console.error(
+		"mutation diff: the dry run's own output, from its first failure:\n" +
+			failureExcerpt(output),
+	);
+}
+let { result: measureResult, output: measureOutput } = measureDryRun();
+
+// #6062: a dry run that failed on tests the diff does not reach says nothing
+// about the diff, so those tests leave the run and the report names them. A test
+// leaves only when it also passes alone on this tree: an unanswered coverage
+// probe proves nothing, because a test the PR breaks fails its own probe. One
+// retry: a run that still fails reports the failure it has. Only Stryker's own
+// failed-initial-run exit (status 1) qualifies: a kill, a crash or a dry-run
+// timeout, a failure naming no droppable test, or one that would empty the run
+// keeps the failure it was.
+function passesAloneOnTree(test) {
+	const alone = spawnSync(
+		"node_modules/.bin/vitest",
+		[
+			"run",
+			"--configLoader",
+			"runner",
+			"--testTimeout",
+			String(MUTATION_TEST_TIMEOUT_MS),
+			test,
+		],
+		{
+			stdio: "ignore",
+			timeout: Math.min(PROBE_TIMEOUT_MS, childBudgetMs()),
+			killSignal: "SIGTERM",
+		},
+	);
+	// One line per candidate, so a kept failure says whether it failed alone,
+	// timed out or was never run for want of budget (#6062).
+	const outcome = alone.error
+		? `did not run alone (${alone.error.code ?? alone.error.message})`
+		: alone.status === 0
+			? "passes alone"
+			: `fails alone (exit ${alone.status ?? alone.signal})`;
+	console.log(`mutation diff: ${test} ${outcome} on this tree`);
+	return alone.status === 0;
+}
+const retryDrop =
+	measureResult.status === 1 && !isDryRunTimeout(measureOutput)
+		? droppableFailedTests({
+				output: measureOutput,
+				tests,
+				ownTests,
+				lines: probeLines,
+				passesAlone: passesAloneOnTree,
+			})
+		: [];
+if (retryDrop.length > 0) {
+	const reason =
+		"failed Stryker's initial test run, passes when run alone, and no coverage probe showed it executing a changed line";
+	droppedForFailure = retryDrop.map((file) => ({ file, reason }));
+	for (const file of retryDrop)
+		console.log(`mutation diff: dropping ${file} from the run: ${reason}`);
+	tests = tests.filter((test) => !retryDrop.includes(test));
+	({ result: measureResult, output: measureOutput } = measureDryRun());
+}
 
 let patterns = allPatterns;
 let sampled = false;
@@ -794,6 +876,7 @@ if (measureResult.error || measureResult.status !== 0) {
 		output: measureOutput,
 		dryRunTimeoutMinutes: base.dryRunTimeoutMinutes,
 	});
+	printFailureExcerpt(measureOutput);
 	console.error(reason);
 	writeReport(
 		null,
@@ -949,8 +1032,14 @@ for (;;) {
 			(pattern) => pattern === target || pattern.startsWith(`${target}:`),
 		);
 	});
+	// Without the dropped tests: one that was the only candidate for this
+	// source would leave `kept` empty after the filter below, and a run with no
+	// test file runs the whole suite (#6062). `measuredTests` minus the drops is
+	// never empty (`droppableFailedTests` keeps at least one).
 	const scopedChoice = selectMutationTests({
-		related: measuredTests,
+		related: measuredTests.filter(
+			(test) => !droppedForFailure.some(({ file }) => file === test),
+		),
 		ownTests,
 		priorities: selection.priorities,
 		lines: probeLines,
@@ -965,7 +1054,10 @@ for (;;) {
 			"mutation diff: source scoping found no kept tests; retaining the measured nonempty population",
 		);
 	}
-	tests = attemptChoice.kept;
+	// The fallback `choice` is the first pass's, which still lists the drops (#6062).
+	tests = attemptChoice.kept.filter(
+		(test) => !droppedForFailure.some(({ file }) => file === test),
+	);
 	testSelectionMeta = {
 		mode: attemptChoice.mode,
 		pool: choice.pool,
@@ -1138,6 +1230,7 @@ for (;;) {
 				}),
 			);
 		} else {
+			printFailureExcerpt(strykerLog);
 			console.error(
 				describeStrykerFailure(result, budgetMinutes, failureDetails),
 			);
