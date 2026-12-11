@@ -2246,7 +2246,14 @@
 						"ClearIntent"
 					]
 				}
-			]
+			],
+			"pins": {
+				"QueuedRemoval": {
+					"value": "TRUE",
+					"test": "tests/clients/instance-registry-session-replacement.test.ts",
+					"title": "joins its own held write before a quitting caller exits (#6081)"
+				}
+			}
 		},
 		"session-straddle": {
 			"notCodeChoice": [

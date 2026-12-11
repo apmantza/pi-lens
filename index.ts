@@ -4866,12 +4866,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// itself join the same serialized writer drain. Returning the promise keeps
 			// pi's awaited shutdown boundary without delaying synchronous lifecycle work
 			// for existing embedders that call handlers directly.
-			const ndjsonDrain = bounded(flushAllNdjsonWriters(), {
-				ms: HOOK_WALL_BUDGET_MS[shutdownBudgetKey],
-				signal: undefined,
-				hook: "session_shutdown",
-				label: "ndjson-writers",
-			});
+			const ndjsonDrain = flushAllNdjsonWriters();
 
 			const switchesSessionFile =
 				typeof shutdownEvent?.targetSessionFile === "string" &&
@@ -4932,7 +4927,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// process from exiting (the #1097 lesson: what survives IS the leak).
 			// No-op unless PI_LENS_DEBUG_HANDLES=1.
 			dumpActiveHandles("session_shutdown");
-			return registryDrain?.then(() => ndjsonDrain) ?? ndjsonDrain;
+			return bounded(Promise.all([registryDrain, ndjsonDrain]), {
+				ms: HOOK_WALL_BUDGET_MS[shutdownBudgetKey],
+				signal: undefined,
+				hook: "session_shutdown",
+				label: "shutdown-writers",
+			});
 		} finally {
 			// A non-last leave keeps the activation current for its siblings,
 			// and gives its session id back to the lookup (#4965).

@@ -299,6 +299,29 @@ afterAll(async () => {
 });
 
 describe("#4554 one activation, four live sessions", () => {
+	it("removes the registry row synchronously on replacement (#6081 F4)", async () => {
+		const { pi } = await bootActivation();
+		const ctx = makeCtx({ cwd: project, sessionId: "replacement-sync" });
+		await start(pi, ctx);
+		await settleRegistryWrites();
+		const file = path.join(process.env.PI_LENS_HOME!, "instances.json");
+		expect(
+			JSON.parse(fs.readFileSync(file, "utf8")).instances.some(
+				(row: { pid: number }) => row.pid === process.pid,
+			),
+		).toBe(true);
+		const pending = pi.getHandlerOrThrow("session_shutdown")(
+			{ type: "session_shutdown", reason: "reload" },
+			ctx,
+		);
+		expect(
+			JSON.parse(fs.readFileSync(file, "utf8")).instances.some(
+				(row: { pid: number }) => row.pid === process.pid,
+			),
+		).toBe(false);
+		await pending;
+	}, 45_000);
+
 	it("r5 reconciles the superseded primary on sequential admission", async () => {
 		// Greptile F1: a stale primary without a delivered shutdown stranded the replacement.
 		const { pi, resetLSPService } = await bootActivation();

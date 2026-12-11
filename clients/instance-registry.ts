@@ -1153,9 +1153,11 @@ export function deregisterInstance(
 	if (!isInstanceRegistryEnabled()) return;
 	if (options.processExiting) {
 		// The pi quit hook caps this join at its existing 500 ms wall.
-		return settleRegistryWritesBeforeExit().then(() => {
-			if (!holdsChildren()) deregisterInstance();
-		});
+		return settleRegistryWritesBeforeExit().then(() =>
+			queueRegistryMutation(async () => {
+				if (!holdsChildren()) return deregisterInstanceAfterHolder();
+			}),
+		);
 	}
 	const selfStart = ownProcessStartIfKnown();
 	const removed = withInstanceRegistryLockSync(registryPath(), () => {

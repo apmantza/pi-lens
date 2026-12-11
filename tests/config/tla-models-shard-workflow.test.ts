@@ -54,7 +54,6 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		);
 		const measured = costsFromLog(raw);
 		expect([...measured.keys()]).toEqual([
-			"formal/session-registry/Pre6081Quit.cfg",
 			"formal/session-registry/Quit6081BudgetResidue.cfg",
 			"formal/session-registry/Quit6081Joined.cfg",
 		]);

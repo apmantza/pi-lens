@@ -21,7 +21,9 @@ export default function registryQuit6081(pi) {
 	});
 	pi.registerCommand("registry-quit-6081", {
 		description: "Quit while a registry heartbeat holds its lock",
-		handler: async (_args, ctx) => {
+		handler: async (args, ctx) => {
+			const stall = Number(args) || 0;
+			let quitAt;
 			const target = path.join(process.env.PI_LENS_HOME, "instances.json");
 			const trace = (event) =>
 				fs.appendFileSync(
@@ -34,11 +36,12 @@ export default function registryQuit6081(pi) {
 			const admission = new Promise((resolve) => {
 				entered = resolve;
 			});
-			fs.promises.readFile = function (file, ...args) {
+			fs.promises.readFile = async function (file, ...args) {
 				if (file === target) {
 					fs.promises.readFile = read;
 					trace("heartbeat lock held; read start");
 					entered();
+					if (stall) await new Promise((resolve) => setTimeout(resolve, stall));
 				}
 				return read.call(this, file, ...args);
 			};
@@ -49,13 +52,14 @@ export default function registryQuit6081(pi) {
 			};
 			process.once("exit", (code) =>
 				trace(
-					`exit ${code}; row=${fs.readFileSync(target, "utf8").includes(`"pid":${process.pid}`)}`,
+					`quit-ms=${Date.now() - quitAt}; exit ${code}; row=${fs.readFileSync(target, "utf8").includes(`"pid":${process.pid}`)}`,
 				),
 			);
 			trace("heartbeat queued");
 			void updateHeartbeat();
 			await admission;
 			trace("quit requested while read in flight");
+			quitAt = Date.now();
 			ctx.shutdown();
 		},
 	});

@@ -3663,12 +3663,12 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 				"remain blockers.",
 		},
 	"call:index.ts#activateExtension:8d9498e9~d5ee5018": {
-		work: "outlives:flushAllNdjsonWriters (the flush completes on its own at shutdown)",
+		work: "outlives:shutdown writers (registry and log writes settle after the wall)",
 		signal:
 			"`undefined` is intentional: pi provides no caller abort signal for " +
 			"session_shutdown. The handler returns this promise to pi, which awaits " +
 			"the extension shutdown event before closing stdin or exiting. The " +
-			"quit-only session_shutdown_quit wall bound is 500ms; replacement " +
+			"quit-only session_shutdown_quit wall bounds both registry and log drains at 500ms; replacement " +
 			"reasons use the zero session_shutdown budget to preserve successor " +
 			"ordering, and a wedged quit sink records one hook-await-exceeded row.",
 	},

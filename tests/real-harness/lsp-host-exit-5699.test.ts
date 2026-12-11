@@ -90,7 +90,7 @@ afterEach(() => {
 
 /** A pinned home whose `rust` server is the stubborn fixture, and a project
  *  both sessions of a case share. */
-function stubbornHome() {
+function stubbornHome(ordinary = false) {
 	const home = claimScratchDir(SCRATCH_DIR_ROOT, "lsp-host-exit-home");
 	dirs.push(home);
 	const pidFile = path.join(home, "server.pid");
@@ -98,12 +98,34 @@ function stubbornHome() {
 		path.join(home, "lsp.json"),
 		JSON.stringify({
 			serverOverrides: {
-				rust: { command: [process.execPath, STUBBORN_SERVER, pidFile] },
+				...(ordinary
+					? {
+							typescript: {
+								command: [
+									process.execPath,
+									fs.realpathSync(
+										path.join(process.cwd(), "node_modules/.bin/tsc"),
+									),
+									"--lsp",
+									"--stdio",
+								],
+							},
+						}
+					: {
+							rust: { command: [process.execPath, STUBBORN_SERVER, pidFile] },
+						}),
 			},
 			disabledServers: ["ast-grep", "typos", "opengrep"],
 		}),
 	);
 	const project = createRealPiProject(FIXTURE, home);
+	if (ordinary) {
+		fs.writeFileSync(
+			path.join(project, "src/main.ts"),
+			"export const value = 1;\n",
+		);
+		fs.writeFileSync(path.join(project, "tsconfig.json"), "{}");
+	}
 	return { home, project, pidFile };
 }
 
@@ -136,12 +158,20 @@ function readPids(
 async function launchServer(
 	pi: Parameters<Parameters<typeof withRealPi>[1]>[0],
 	pidFile: string,
+	ordinary = false,
 ): Promise<{ server: number; host: number }> {
 	await pi.prompt("check the file");
 	await pi.awaitToolResult("lens_diagnostics");
 	const pids = await vi.waitFor(
 		() => {
-			const read = readPids(pidFile);
+			const row = ordinary
+				? registryRows(path.dirname(pidFile)).find(
+						(entry) => entry.lspChildren.length > 0,
+					)
+				: undefined;
+			const read = row
+				? { host: row.pid, server: row.lspChildren[0].pid }
+				: readPids(pidFile);
 			if (!read) throw new Error("still waiting for the server pid");
 			return read;
 		},
@@ -204,14 +234,16 @@ function registryRows(home: string): RegistryRow[] {
 async function quitOutcome(
 	options: {
 		command?: string;
+		ordinary?: boolean;
+		prune?: boolean;
 		observe?: (home: string) => void;
 	} = {},
 ) {
-	const ws = stubbornHome();
+	const ws = stubbornHome(options.ordinary);
 	const pids = await withRealPi(
 		{
 			fixture: FIXTURE,
-			script: "script.json",
+			script: options.ordinary ? "typescript-script.json" : "script.json",
 			home: ws.home,
 			project: ws.project,
 			env: ENV,
@@ -228,16 +260,40 @@ async function quitOutcome(
 				: [],
 		},
 		async (pi) => {
-			const launched = await launchServer(pi, ws.pidFile);
+			const launched = await launchServer(pi, ws.pidFile, options.ordinary);
 			if (options.command) await pi.prompt(options.command);
 			await pi.quit();
 			return launched;
 		},
 	);
 	options.observe?.(ws.home);
+	const hostRowLeft = registryRows(ws.home).some(
+		(row) => row.pid === pids.host,
+	);
+	if (options.prune) {
+		await withRealPi(
+			{
+				fixture: FIXTURE,
+				script: "typescript-script.json",
+				home: ws.home,
+				project: ws.project,
+				env: ENV,
+				args: ARGS,
+			},
+			async () => {
+				await vi.waitFor(
+					() =>
+						expect(
+							registryRows(ws.home).some((row) => row.pid === pids.host),
+						).toBe(false),
+					{ timeout: 30_000, interval: 50 },
+				);
+			},
+		);
+	}
 	return {
 		serverSurvives: await survives(pids.server, DEATH_WAIT_MS),
-		hostRowLeft: registryRows(ws.home).some((row) => row.pid === pids.host),
+		hostRowLeft,
 	};
 }
 
@@ -311,12 +367,47 @@ describe.runIf(process.platform !== "win32")(
 							path.join(home, "registry-order.log"),
 							"utf8",
 						);
-						console.log(order);
 						expect(order).toContain("rename committed");
 						expect(order).toContain("exit 0; row=false");
 					},
 				}),
 			).toEqual({ serverSurvives: false, hostRowLeft: false });
+		}, 180_000);
+
+		it("joins the server-kill write after a slow heartbeat with an ordinary TypeScript server (#6081 F2)", async () => {
+			expect(
+				await quitOutcome({
+					ordinary: true,
+					command: "/registry-quit-6081 150",
+				}),
+			).toEqual({ serverSurvives: false, hostRowLeft: false });
+		}, 180_000);
+
+		it("bounds a stalled own write at quit and the next session prunes its row (#6081 F1)", async () => {
+			expect(
+				await quitOutcome({
+					ordinary: true,
+					command: "/registry-quit-6081 3000",
+					prune: true,
+					observe: (home) => {
+						const order = fs.readFileSync(
+							path.join(home, "registry-order.log"),
+							"utf8",
+						);
+						const elapsed = Number(/quit-ms=(\d+)/.exec(order)?.[1]);
+						expect(elapsed).toBeLessThan(1500);
+						const sink = readNdjsonRows<{ metadata?: { kind?: string } }>(
+							path.join(home, "latency.log"),
+						);
+						expect(sink.skipped).toBe(0);
+						expect(
+							sink.rows.filter(
+								(row) => row.metadata?.kind === "hook-await-exceeded",
+							),
+						).toHaveLength(1);
+					},
+				}),
+			).toEqual({ serverSurvives: false, hostRowLeft: true });
 		}, 180_000);
 
 		it("ends the server and drops pi's row when pi quits", async () => {
