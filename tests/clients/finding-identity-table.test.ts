@@ -84,7 +84,7 @@ interface Finding {
 	tool: string;
 	rule?: string;
 	message: string;
-	line: number;
+	line?: number;
 	column?: number;
 	id?: string;
 }
@@ -94,7 +94,7 @@ function diag(f: Finding, filePath = "test.ts"): Diagnostic {
 		id: f.id ?? `${f.tool}:${f.rule ?? ""}:${f.line}:${f.column ?? 0}`,
 		message: f.message,
 		filePath,
-		line: f.line,
+		...(f.line !== undefined && { line: f.line }),
 		...(f.column !== undefined && { column: f.column }),
 		...(f.rule !== undefined && { rule: f.rule }),
 		severity: "error",
@@ -501,6 +501,17 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		name: "#4640 the same pair, the CLI stating no line and the server line 1",
+		a: { ...PYRIGHT_CLI, line: undefined, column: 1 },
+		b: { ...PYRIGHT_SERVER, line: 1, column: 1 },
+		cells: {
+			dedupe: {
+				verdict: "apart",
+				why: "a lane that states no line says nothing about where, as with the column",
+			},
+		},
+	},
+	{
 		name: "#5816 one tool's two messages at one place and rule",
 		a: EVAL_FIRST,
 		b: EVAL_SECOND,
@@ -678,7 +689,7 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		return {
 			...(f.rule !== undefined && { source, code }),
 			message: f.message,
-			line: f.line,
+			line: f.line ?? 1,
 			column: f.column ?? 1,
 		};
 	};
