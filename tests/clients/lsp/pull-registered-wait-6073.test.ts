@@ -304,6 +304,26 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(seen).toEqual({ outcome: "answered", atMs: 250 });
 	});
 
+	// The hold sends a second pull only with the interval below the budget, and
+	// the interval is read when the module loads. A finding that pull returns is
+	// the answer at once, though the server started loading in between.
+	it("a finding pulled during the hold answers, whatever the readiness", async () => {
+		vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "50");
+		vi.resetModules();
+		const fresh =
+			(await import("../../../clients/lsp/client.js")) as typeof import("../../../clients/lsp/client.js");
+		vi.unstubAllEnvs();
+		const { state, pulls } = pullingState((n) => (n === 1 ? clean() : found()));
+		register(state);
+		const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(20);
+		state.serverStatus = { quiescent: false, failed: false, revision: 1 };
+		await vi.advanceTimersByTimeAsync(BUDGET);
+
+		expect(pulls).toHaveLength(2);
+		expect(seen).toEqual({ outcome: "answered", atMs: 50 });
+	});
+
 	it("a dropped answer takes no stored finding with it", async () => {
 		const { state } = pullingState((n, token) =>
 			n === 1 ? clean() : held(n, token),
