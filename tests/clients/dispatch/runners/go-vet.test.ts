@@ -310,7 +310,7 @@ describe("go-vet path identity through dispatch (#3277)", () => {
 
 /**
  * #5412: two go vet findings on one line:column. The parser gave both the same
- * line-only id (`go-vet-<line>`) and no rule, so `findingKey` (which reads
+ * line-only id (`go-vet-<line>`) and no rule, so `crossLaneKey` (which reads
  * `rule || id`) made them one key and the dispatcher's dedupe kept one. The
  * tool printed both lines; the agent saw one. Recurrence: the 2026-11-08
  * tool-alignment audit (origin/master 90724817f).
