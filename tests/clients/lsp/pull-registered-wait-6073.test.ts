@@ -306,6 +306,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		loadingPassed(state);
 		await vi.advanceTimersByTimeAsync(2_000);
 		fail();
+		// Read before the deadline: see "a failing pull of a ready server".
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(pulls).toHaveLength(2);
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
 		expect(pulls).toHaveLength(2);
@@ -359,6 +362,47 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 
 		expect(seen.outcome).toBeDefined();
 		expect(state.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([FINDING]);
+	});
+
+	// Recurrence (review r3, F7): nothing is stored after a failed pull, and the
+	// hold went back to the readiness gate for that alone. Past the deadline the
+	// pull is skipped and the hold is empty, so the re-entry never yielded and the
+	// process froze. The pulls are counted BEFORE the deadline, so a lost guard
+	// fails here and does not hang the file.
+	it("a failing pull of a ready server is not asked again by the hold", async () => {
+		const { state, pulls } = pullingState(async () => {
+			throw Object.assign(new Error("internal"), { code: -32603 });
+		});
+		register(state);
+		loadingPassed(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(BUDGET - 1_000);
+		expect(pulls).toHaveLength(1);
+
+		await vi.advanceTimersByTimeAsync(BUDGET);
+
+		expect(seen.outcome).toBe("deadline-expired");
+		expect(seen.atMs).toBeLessThanOrEqual(LATEST);
+	});
+
+	// Recurrence: a record for a file this client never heard an answer about,
+	// which no clear or close of an open document removes.
+	it("an unchanged report about an unknown related file leaves no record", async () => {
+		const { state } = pullingState(async () => ({
+			...(await found()),
+			relatedDocuments: {
+				"file:///project/Unknown.cs": { kind: "unchanged", resultId: "r" },
+			},
+		}));
+		register(state);
+
+		expect(await clientWaitForDiagnostics(state, FILE, BUDGET)).toBe(
+			"answered",
+		);
+
+		const known = [normalizeMapKey(FILE)];
+		expect([...(state.answeredUnder?.keys() ?? [])]).toEqual(known);
+		expect([...state.documentPullDiagnosticTimestamps.keys()]).toEqual(known);
 	});
 
 	// Recurrence: a per-path record kept for every file a session ever opened.

@@ -730,7 +730,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			);
 			expect((await touch(filePath, CLEAN))?.confirmation).toBe("confirmed");
 
-			const warm = await touch(filePath, `// edit\n`);
+			const warm = await touch(filePath, `${CLEAN}// edit\n`);
 
 			expect(warm?.inconclusive).not.toBe(true);
 			expect(warm?.confirmation).toBe("confirmed");
@@ -850,6 +850,51 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 
 			expect(result?.confirmation).toBe("confirmed");
 			expect(await heldPaths()).toHaveLength(1);
+		}, 30_000);
+
+		// F6: the related branch dated the confirmation and not the readiness it
+		// was given under, so the confirmed file left `getAllDiagnostics`.
+		it("an unchanged report about a related file, given after loading, makes its stored answer stand", async () => {
+			const first = register(
+				script({
+					pulls: ["empty", "empty+related"],
+					edits: [
+						[],
+						[
+							[0, "loading"],
+							[20, "ready"],
+						],
+					],
+				}),
+			);
+			const second = path.join(tmp, "second.fkr");
+			expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+
+			const result = await touch(second, CLEAN);
+
+			expect(result?.confirmation).toBe("confirmed");
+			expect(
+				(await heldPaths()).map((held) => path.basename(held)).sort(),
+			).toEqual(["main.fkr", "second.fkr"]);
+		}, 30_000);
+
+		it("an unchanged report about a related file, given while loading, does not", async () => {
+			const first = register(
+				script({
+					pulls: ["empty", "loading+finding+related", "finding"],
+					edits: [[], [], [[0, "ready"]]],
+				}),
+			);
+			const second = path.join(tmp, "second.fkr");
+			expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+			expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+			// The server is ready again and said nothing more about the first file.
+			expect((await touch(second, `${DIRTY}// edit\n`))?.diags).toHaveLength(1);
+
+			expect((await heldPaths()).map((held) => path.basename(held))).toEqual([
+				"second.fkr",
+			]);
 		}, 30_000);
 
 		// F5: the wait went back to the readiness gate with the finding already

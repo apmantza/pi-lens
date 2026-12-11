@@ -2287,7 +2287,6 @@ function storePullSourceDiagnostics(
 		normalizedPath,
 		mergeDiagnosticLists(...sources.values()),
 	);
-	noteAnsweredUnder(state, normalizedPath);
 }
 
 /** #1667: the pull generation for a path. The fan-out deliberately lets losing
@@ -4800,11 +4799,6 @@ async function pullDiagnosticSource(
 				normalizedPath,
 				identifier,
 			).length;
-			// Still a fresh confirmation as of `now` even though the content is
-			// unchanged — bump the timestamp so `getAllDiagnostics()` doesn't read
-			// this entry as aging purely because the server had nothing new to say.
-			state.documentPullDiagnosticTimestamps.set(normalizedPath, now);
-			noteAnsweredUnder(state, normalizedPath);
 		} else {
 			const primaryItems = normalizeLspDiagnostics(report.items ?? []);
 			// #1667: replace only this source's slice; `documentPullDiagnostics`
@@ -4815,11 +4809,11 @@ async function pullDiagnosticSource(
 				identifier,
 				primaryItems,
 			);
-			state.documentPullDiagnosticTimestamps.set(normalizedPath, now);
 			bumpDiagnosticsVersion(state, normalizedPath);
 			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
 			primaryCount = primaryItems.length;
 		}
+		noteAnsweredUnder(state, normalizedPath, now);
 		let totalCount = primaryCount;
 		if (report.resultId !== undefined) {
 			state.pullResultIds.set(sourceKey, report.resultId);
@@ -4850,7 +4844,6 @@ async function pullDiagnosticSource(
 						relatedNormalized,
 						identifier,
 					).length;
-					state.documentPullDiagnosticTimestamps.set(relatedNormalized, now);
 				} else {
 					const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
 					storePullSourceDiagnostics(
@@ -4859,7 +4852,6 @@ async function pullDiagnosticSource(
 						identifier,
 						relatedItems,
 					);
-					state.documentPullDiagnosticTimestamps.set(relatedNormalized, now);
 					// #1104: a related document's diagnostics were NOT computed against
 					// content we independently sent/fingerprinted (we never requested
 					// it directly) — its binding stays honestly "unknown" rather than
@@ -4867,6 +4859,7 @@ async function pullDiagnosticSource(
 					state.diagnosticBindings.delete(relatedNormalized);
 					totalCount += relatedItems.length;
 				}
+				noteAnsweredUnder(state, relatedNormalized, now);
 				if (related?.resultId !== undefined) {
 					state.pullResultIds.set(
 						pullSourceKey(relatedNormalized, identifier),
@@ -5532,11 +5525,22 @@ function storedAnswerStands(
 	);
 }
 
-/** #6073: date the answer just stored for a path by the server's readiness. */
+/**
+ * #6073: date the answer held for a path by the server's readiness. A pull
+ * passes `pulledAt`, and this is the only writer of the pull time: an `unchanged`
+ * report is a fresh answer too, so `getAllDiagnostics()` must not read the entry
+ * as aging because the server had nothing new to say. One about a file this
+ * client holds no pulled answer for dates nothing.
+ */
 function noteAnsweredUnder(
 	state: LSPClientState,
 	normalizedPath: string,
+	pulledAt?: number,
 ): void {
+	if (pulledAt !== undefined) {
+		if (!state.documentPullDiagnostics.has(normalizedPath)) return;
+		state.documentPullDiagnosticTimestamps.set(normalizedPath, pulledAt);
+	}
 	state.answeredUnder ??= new Map();
 	state.answeredUnder.set(normalizedPath, state.serverStatus?.revision);
 }

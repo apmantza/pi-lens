@@ -1141,24 +1141,36 @@ function cancelPullAfterLoading() {
 // `firstPull` after the first pull's reply. Events: `empty`, `finding` (PUB1)
 // and `superseded` (empty, one version old) publish; `ready`, `warning`,
 // `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
-// pulls in order, the last entry repeating: `empty`, `unchanged`, `fail`.
+// pulls in order, the last entry repeating: `empty`, `finding`, `unchanged`,
+// `fail`. Words joined with `+` add to one reply: a status event goes out just
+// before it, and `related` reports the first pulled document as `unchanged`.
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
+let firstPulledUri;
+const WIRE_FINDING = {
+	severity: 1,
+	code: "PUB1",
+	message: "scripted finding",
+	range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+};
+/** True when `event` is a status notice, which this sends. */
+function sendWireStatus(event) {
+	if (!["ready", "warning", "loading", "failed"].includes(event)) return false;
+	send({
+		jsonrpc: "2.0",
+		method: "experimental/serverStatus",
+		params: {
+			quiescent: event !== "loading",
+			health: { failed: "error", warning: "warning" }[event] ?? "ok",
+		},
+	});
+	return true;
+}
 function playWireSteps(steps, uri, version) {
 	for (const [ms, event] of steps ?? []) {
 		setTimeout(() => {
-			if (["ready", "warning", "loading", "failed"].includes(event)) {
-				send({
-					jsonrpc: "2.0",
-					method: "experimental/serverStatus",
-					params: {
-						quiescent: event !== "loading",
-						health: { failed: "error", warning: "warning" }[event] ?? "ok",
-					},
-				});
-				return;
-			}
+			if (sendWireStatus(event)) return;
 			send({
 				jsonrpc: "2.0",
 				method: "textDocument/publishDiagnostics",
@@ -1167,17 +1179,7 @@ function playWireSteps(steps, uri, version) {
 					...(version !== undefined && {
 						version: event === "superseded" ? version - 1 : version,
 					}),
-					diagnostics:
-						event === "finding"
-							? [
-									{
-										severity: 1,
-										code: "PUB1",
-										message: "scripted finding",
-										range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
-									},
-								]
-							: [],
+					diagnostics: event === "finding" ? [WIRE_FINDING] : [],
 				},
 			});
 		}, ms).unref?.();
@@ -1187,14 +1189,18 @@ function playWireSteps(steps, uri, version) {
 function answerScriptedPull(id, uri) {
 	if (!WIRE_SCRIPT.pulls) return false;
 	const answer = WIRE_SCRIPT.pulls[Math.min(wirePulls, WIRE_SCRIPT.pulls.length - 1)];
+	const words = answer.split("+").filter((word) => !sendWireStatus(word));
 	wirePulls += 1;
-	if (answer === "fail") {
+	firstPulledUri ??= uri;
+	if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
-		const result =
-			answer === "unchanged"
-				? { kind: "unchanged", resultId: "wire" }
-				: { kind: "full", resultId: "wire", items: [] };
+		const unchanged = { kind: "unchanged", resultId: "wire" };
+		const items = words.includes("finding") ? [WIRE_FINDING] : [];
+		const result = {
+			...(words.includes("unchanged") ? unchanged : { kind: "full", resultId: "wire", items }),
+			...(words.includes("related") && { relatedDocuments: { [firstPulledUri]: unchanged } }),
+		};
 		send({ jsonrpc: "2.0", id, result });
 	}
 	if (wirePulls === 1) playWireSteps(WIRE_SCRIPT.firstPull, uri);
