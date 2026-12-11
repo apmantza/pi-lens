@@ -1978,7 +1978,8 @@ export type DegradationKind =
 	/**
 	 * `read-guard-edit-range-malformed`: #5920: a pi-better-edit `edits[].range` was present, not
 	 * null, and not exactly `{ from, to }` over 1 <= from <= to within the span cap, so the
-	 * resolved-range adapter refused it and the call was judged as if it named no range. Subject
+	 * resolved-range adapter refused it and the call was judged as if it named no range, except
+	 * that a value which also carries native range keys still reaches the native reader. Subject
 	 * is the refusal reason (`not-an-object`, `unexpected-keys`, `bad-bounds`, `span-too-wide`);
 	 * once per reason per session.
 	 */

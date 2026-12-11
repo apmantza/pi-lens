@@ -281,6 +281,33 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 		},
 	);
 
+	it("names the refusal and its item index, and keeps the first record only", async () => {
+		// #5920 review r1 F2: the record read "refused ()". Its reason now carries the
+		// refusal and the item index, but the dedupe key stays the reason, so a later
+		// refusal of the same reason at another index adds no row.
+		const fixture = staleBindingFixture("refusal-text", {
+			offset: 1,
+			limit: 20,
+		});
+		try {
+			await betterEdit(fixture, [
+				item({ from: 2, to: 3 }),
+				item({ from: 9, to: 4 }, ["cD4e", "eF5g"]),
+			]);
+			expect(malformedRows()).toEqual([
+				{
+					subject: "bad-bounds",
+					reason:
+						"edits[1].range refused (bad-bounds); the call is judged as if it named no range",
+				},
+			]);
+			await betterEdit(fixture, [item({ from: 9, to: 4 })]);
+			expect(malformedRows()).toHaveLength(1);
+		} finally {
+			fixture.cleanup();
+		}
+	});
+
 	it("claims no call with an empty edits list, and a path-less ask records nothing", () => {
 		// Recurrence guard for combineRanges([]): Math.min() of nothing is
 		// Infinity, so an empty batch must never reach it. The record is the
@@ -388,6 +415,39 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 			fixture.cleanup();
 		}
 	});
+
+	it.each([
+		["oldText and newText", { oldText: "a", newText: "b" }],
+		["oldText alone", { oldText: "a" }],
+		["newText alone", { newText: "b" }],
+	] as const)(
+		"does not claim a call whose item carries %s, and judges its range as absent",
+		async (_name, builtinKeys) => {
+			// #5920 review r1 F1: the adapter matches by wire shape, not by tool name.
+			// A built-in edit item with two anchor strings and a range was admitted.
+			// pi-better-edit's item never carries oldText or newText (its item key
+			// sets are fixed upstream), so the call is not its wire. The verdict to
+			// match is the same call with no range key.
+			const fixture = staleBindingFixture("builtin-keys", {
+				offset: 1,
+				limit: 20,
+			});
+			try {
+				const anchors = { anchor_from: "aB3d", anchor_to: "aB3d" };
+				const withRange = await betterEdit(fixture, [
+					{ ...anchors, ...builtinKeys, range: { from: 5, to: 6 } },
+				]);
+				const noRange = await betterEdit(fixture, [
+					{ ...anchors, ...builtinKeys },
+				]);
+				expect(withRange?.block).toBe(true);
+				expect(withRange).toEqual(noRange);
+				expect(malformedRows()).toEqual([]);
+			} finally {
+				fixture.cleanup();
+			}
+		},
+	);
 
 	it("makes a supplied range a coverage requirement (the no_line_info allow no longer applies)", async () => {
 		// Decision recorded in the PR body: with no stale binding, an edit that

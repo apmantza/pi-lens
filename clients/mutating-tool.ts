@@ -766,11 +766,20 @@ function readResolvedRange(
 	return { range: pair };
 }
 
-/** An `edits[]` item in pi-better-edit's wire: both anchors are strings. */
+/**
+ * An `edits[]` item in pi-better-edit's wire: both anchors are strings, and no
+ * built-in edit key is present. pi-better-edit's item never carries `oldText`
+ * or `newText` (its item key sets are fixed upstream), so an item that does is
+ * a built-in edit that also names anchors. This adapter does not claim it
+ * (#5920 review r1, F1).
+ */
 function isAnchoredEditItem(value: unknown): value is Record<string, unknown> {
 	const item = asRecord(value);
 	return (
-		typeof item.anchor_from === "string" && typeof item.anchor_to === "string"
+		typeof item.anchor_from === "string" &&
+		typeof item.anchor_to === "string" &&
+		!("oldText" in item) &&
+		!("newText" in item)
 	);
 }
 
@@ -790,9 +799,12 @@ function isAnchoredEditItem(value: unknown): value is Record<string, unknown> {
  * ranges are a signal that narrows what the guard checks, so a partial one
  * would let the items that carried it speak for the items that did not. Every
  * other outcome returns `undefined` and the call is classified and judged as
- * before: an input that is not this shape, a `null` or absent `range` (the
- * contract's "no signal": a mixed-snapshot batch, `dry_run`), and a malformed
- * one, which also leaves one record per reason per session.
+ * before: an input that is not this shape, an item that carries `oldText` or
+ * `newText` (a built-in edit, not pi-better-edit's wire), a `null` or absent
+ * `range` (the contract's "no signal": a mixed-snapshot batch, `dry_run`), and
+ * a malformed one. A malformed one also leaves one record per reason per
+ * session, and is judged as if it named no range. A value that also carries
+ * native range keys still reaches the native reader.
  *
  * The `tool_result` side (`recognizeOnly`) never reads it: the ranges are a
  * read-guard signal, in the read snapshot's lines, not post-edit lines for
@@ -823,7 +835,7 @@ const piBetterEditAdapter: ShapeAdapter = (input, ctx) => {
 			recordDegradationOnce({
 				kind: "read-guard-edit-range-malformed",
 				subject: refused.reason,
-				reason: `edits[].range refused (); the call is judged as if it named no range`,
+				reason: `edits[${refused.item}].range refused (${refused.reason}); the call is judged as if it named no range`,
 			});
 		return undefined;
 	}
