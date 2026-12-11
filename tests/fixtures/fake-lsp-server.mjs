@@ -1012,6 +1012,20 @@ function send(msg) {
 // it with `quiescent` still true, with no loading phase between.
 // `FAKE_LSP_LOADING_REFRESH=1` also sends `workspace/diagnostic/refresh` when
 // loading starts, as rust-analyzer does. Off by default.
+// `FAKE_LSP_LOADING_AFTER_PULL_MS=N` (#6073): the server is silent until it has
+// answered a pull. It answers that one EMPTY, then starts the loading phase
+// above N ms later, so the client already holds the empty answer when
+// `quiescent:false` arrives. `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
+// every pull and never finds anything: a server that never settles.
+// `FAKE_LSP_LOADING_PUBLISH_BEFORE_START=1` publishes an empty set right before
+// the notice: still in the client's quiet window when loading is announced.
+const LOADING_AFTER_PULL_MS = Number.parseInt(
+	process.env.FAKE_LSP_LOADING_AFTER_PULL_MS ?? "-1",
+	10,
+);
+const LOADING_AFTER_EVERY_PULL =
+	process.env.FAKE_LSP_LOADING_AFTER_EVERY_PULL === "1";
+let loadingAfterPullSpent = false;
 const LOADING_MS = Number.parseInt(process.env.FAKE_LSP_LOADING_MS ?? "0", 10);
 const LOADING_REFRESH_ID = "fake-loading-refresh";
 const OPEN_REFRESH_ID = "fake-open-refresh";
@@ -1041,6 +1055,21 @@ function announceStatus(quiescent) {
 			message: workspaceFailed() ? "Failed to load workspaces." : null,
 		},
 	});
+}
+function loadAfterPull(uri) {
+	if (LOADING_AFTER_PULL_MS < 0) return;
+	if (loadingAfterPullSpent && !LOADING_AFTER_EVERY_PULL) return;
+	loadingAfterPullSpent = true;
+	setTimeout(() => {
+		if (process.env.FAKE_LSP_LOADING_PUBLISH_BEFORE_START === "1") {
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri, diagnostics: [] },
+			});
+		}
+		startLoading();
+	}, LOADING_AFTER_PULL_MS).unref?.();
 }
 function startLoading() {
 	if (!(LOADING_MS > 0)) return;
@@ -1106,6 +1135,96 @@ function cancelPullAfterLoading() {
 	return true;
 }
 
+// #6073 r3: an exact wire order for the diagnostics wait. `FAKE_LSP_WIRE_SCRIPT`
+// is JSON `{ edits?: Step[][], firstPull?: Step[], pulls?: string[] }`, a Step
+// being `[ms, event]`. `edits[n]` plays after the n-th didOpen or didChange,
+// `firstPull` after the first pull's reply. Events: `empty`, `finding` (PUB1)
+// and `superseded` (empty, one version old) publish; `ready`, `warning`,
+// `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
+// pulls in order, the last entry repeating: `empty`, `finding`, `unchanged`,
+// `fail`. Words joined with `+` add to one reply: a status event goes out just
+// before it, `related` reports the first pulled document as `unchanged` and
+// `related-empty` as a full report with no finding, and `after<ms>` holds the
+// reply, so a request the server got before a notice is answered after it. The
+// step `refresh` sends `workspace/diagnostic/refresh`.
+const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
+let wireEdits = 0;
+let wirePulls = 0;
+let firstPulledUri;
+const WIRE_FINDING = {
+	severity: 1,
+	code: "PUB1",
+	message: "scripted finding",
+	range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+};
+/** True when `event` is a status notice, which this sends. */
+function sendWireStatus(event) {
+	if (!["ready", "warning", "loading", "failed"].includes(event)) return false;
+	send({
+		jsonrpc: "2.0",
+		method: "experimental/serverStatus",
+		params: {
+			quiescent: event !== "loading",
+			health: { failed: "error", warning: "warning" }[event] ?? "ok",
+		},
+	});
+	return true;
+}
+function playWireSteps(steps, uri, version) {
+	for (const [ms, event] of steps ?? []) {
+		setTimeout(() => {
+			if (sendWireStatus(event)) return;
+			if (event === "refresh") {
+				send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+				return;
+			}
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					...(version !== undefined && {
+						version: event === "superseded" ? version - 1 : version,
+					}),
+					diagnostics: event === "finding" ? [WIRE_FINDING] : [],
+				},
+			});
+		}, ms).unref?.();
+	}
+}
+/** True when the script answered this pull. */
+function answerScriptedPull(id, uri) {
+	if (!WIRE_SCRIPT.pulls) return false;
+	const answer = WIRE_SCRIPT.pulls[Math.min(wirePulls, WIRE_SCRIPT.pulls.length - 1)];
+	const first = wirePulls === 0;
+	wirePulls += 1;
+	firstPulledUri ??= uri;
+	const holdMs = /(?:^|\+)after(\d+)/.exec(answer)?.[1];
+	if (holdMs === undefined) replyToScriptedPull(id, uri, answer, first);
+	else setTimeout(() => replyToScriptedPull(id, uri, answer, first), Number(holdMs)).unref?.();
+	return true;
+}
+function replyToScriptedPull(id, uri, answer, first) {
+	const words = answer.split("+").filter((word) => !sendWireStatus(word));
+	if (words.includes("fail")) {
+		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
+	} else {
+		const unchanged = { kind: "unchanged", resultId: "wire" };
+		const full = (items) => ({ kind: "full", resultId: "wire", items });
+		const related = words.includes("related")
+			? unchanged
+			: words.includes("related-empty") && full([]);
+		const result = {
+			...(words.includes("unchanged")
+				? unchanged
+				: full(words.includes("finding") ? [WIRE_FINDING] : [])),
+			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
+		};
+		send({ jsonrpc: "2.0", id, result });
+	}
+	if (first) playWireSteps(WIRE_SCRIPT.firstPull, uri);
+}
+
 // #4758: the settings a client delivers, read off the wire. With
 // FAKE_LSP_TRACE_CONFIG=1 the trace file gets one line each for the
 // initializationOptions, a didChangeConfiguration payload, and (when
@@ -1124,6 +1243,30 @@ const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
 const REGISTER_PULL_ID = "fake-register-pull";
 let clientDeclaresPull = false;
 let clientRegistersPullDynamically = false;
+// #6073: csharp-ls registers its pull about 50 ms after `initialize`, while the
+// first wait is armed. A `$/test/registerPull` notification sends the same
+// registration on demand, so a test places it after the wait without a timer.
+// `FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS=N` sends it N ms after each didOpen, for
+// a test that drives the whole touch and has no handle on the connection.
+function registerPull() {
+	send({
+		jsonrpc: "2.0",
+		id: REGISTER_PULL_ID,
+		method: "client/registerCapability",
+		params: {
+			registrations: [
+				{
+					id: "fake-pull-registration",
+					method: "textDocument/diagnostic",
+					registerOptions: {
+						interFileDependencies: false,
+						workspaceDiagnostics: false,
+					},
+				},
+			],
+		},
+	});
+}
 
 /**
  * #5970: every URI-valued field a message carries (a key named `uri` or ending
@@ -1497,30 +1640,20 @@ function handle(raw) {
 		});
 	}
 
+	if (data.method === "$/test/registerPull") {
+		if (clientRegistersPullDynamically) registerPull();
+		return;
+	}
+
 	// Ignore notifications without id
 	if (data.method === "initialized") {
-		startLoading();
+		if (LOADING_AFTER_PULL_MS >= 0) loadingUntil = Number.POSITIVE_INFINITY;
+		else startLoading();
 		if (
 			process.env.FAKE_LSP_REGISTER_PULL_DYNAMICALLY === "1" &&
 			clientRegistersPullDynamically
 		) {
-			send({
-				jsonrpc: "2.0",
-				id: REGISTER_PULL_ID,
-				method: "client/registerCapability",
-				params: {
-					registrations: [
-						{
-							id: "fake-pull-registration",
-							method: "textDocument/diagnostic",
-							registerOptions: {
-								interFileDependencies: false,
-								workspaceDiagnostics: false,
-							},
-						},
-					],
-				},
-			});
+			registerPull();
 		}
 		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
 			send({
@@ -1636,6 +1769,20 @@ function handle(raw) {
 			data.params?.textDocument?.text ?? "",
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
+		playWireSteps(
+			WIRE_SCRIPT.edits?.[wireEdits++],
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
+		if (
+			clientRegistersPullDynamically &&
+			process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS !== undefined
+		) {
+			setTimeout(
+				registerPull,
+				Number.parseInt(process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS, 10),
+			).unref?.();
+		}
 		if (JDTLS_LIKE) jdtlsOnOpen(data.params?.textDocument?.uri);
 		// #5097: "FAKE_LSP_REFRESH_ON_OPEN=1" sends a server-initiated
 		// `workspace/diagnostic/refresh` shortly after each didOpen, so a client
@@ -1751,6 +1898,11 @@ function handle(raw) {
 			openDocuments.set(data.params?.textDocument?.uri, text);
 		}
 		recoverHealthOn(text);
+		playWireSteps(
+			WIRE_SCRIPT.edits?.[wireEdits++],
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		if (JDTLS_LIKE) jdtlsOnChange(data.params?.textDocument?.uri);
 		// #4782: a dependency whose change takes the checker long to analyze.
 		// The work runs BEFORE the republish below, so the dependents' previous
@@ -2069,6 +2221,7 @@ function handle(raw) {
 		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
+		if (answerScriptedPull(data.id, uri)) return;
 		if (process.env.FAKE_LSP_LOADING_IGNORE_PULL_AFTER === "1" && LOADING_MS > 0 && !isLoading()) return;
 		if (cancelPullAfterLoading()) {
 			send({
@@ -2099,6 +2252,7 @@ function handle(raw) {
 			const items = CLOSED_FILE_CACHE
 				? checkerDiagnostics(uri)
 				: isLoading() ||
+				LOADING_AFTER_EVERY_PULL ||
 				workspaceFailed() ||
 				PULL_RESPONSE === "empty" ||
 				(text.includes("fake-lsp-clean") && PULL_RESPONSE !== "items")
@@ -2139,6 +2293,7 @@ function handle(raw) {
 				},
 			});
 			if (flipped) loadingUntil = 0;
+			loadAfterPull(uri);
 		};
 		pullCount += 1;
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {

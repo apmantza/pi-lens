@@ -409,12 +409,25 @@ export interface WarmDiagnosticsResponse {
 	 * auxiliary that never reported, whether the aux grace timer cut its push wait
 	 * off (#1470) or it stayed silent with no stored publication for this content
 	 * (#1493). Both shapes cross this boundary under the one name; a consumer must
-	 * not assume a hung server. Present only alongside `confirmation: "partial"`.
+	 * not assume a hung server. Comes with `confirmation: "partial"`, or with no
+	 * confirmation when the primary gives no diagnostics (#6105).
 	 * Re-surfaced as an EXPLICIT enumerable DTO field for the same reason
 	 * `inconclusive` is: no side-channel survives `JSON.stringify` of the
 	 * diagnostics array.
 	 */
 	unconfirmedServerIds?: string[];
+	/**
+	 * #6105: the auxiliaries that answered for these bytes
+	 * (`TouchFileResult.answeredServerIds`). Absent when none did, and from an
+	 * incumbent built before the field, whose reader then retires no row of one.
+	 */
+	answeredServerIds?: string[];
+	/**
+	 * #6105: the incumbent's touch declined the file and asked no server
+	 * (`TouchFileResult.skipReason`). Absent otherwise, and from an incumbent
+	 * built before the field, whose decline then carries no `confirmation`.
+	 */
+	skipReason?: "outside-project-root";
 	/**
 	 * #4645: the incumbent's own tsserver answer to "which project owns this
 	 * file", asked only when a row could be demoted by it. `diagnostics` stay the

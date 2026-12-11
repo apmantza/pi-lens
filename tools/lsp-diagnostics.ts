@@ -59,7 +59,11 @@ import {
 	loadProjectRulePolicy,
 } from "../clients/dispatch/finding-policy.js";
 import { readFileContent } from "../clients/dispatch/runners/utils.js";
-import { cleanVerdict, NO_SERVER_REASON } from "../clients/dispatch/types.js";
+import {
+	cleanVerdict,
+	NO_SERVER_REASON,
+	SKIP_REASON_PHRASE,
+} from "../clients/dispatch/types.js";
 import { lookForOutOfBandChanges } from "../clients/out-of-band-changes.js";
 import { hasStrictDispositionMarks } from "../clients/diagnostic-dispositions.js";
 import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
@@ -281,6 +285,8 @@ type FileDiagnosticResult = {
 	primaryUnavailable?: string;
 	/** #4403: see `DiagnosticsCollectionResult.primaryUnavailableCause`. */
 	primaryUnavailableCause?: PrimaryUnavailableCause;
+	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
+	skipReason?: "outside-project-root";
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
 	noClientAnswered?: true;
 	/**
@@ -1095,6 +1101,9 @@ async function collectDiagnosticsForFile(
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
 					diagnosticsUnsupportedServerIds: [],
+					...(answer.skipReason !== undefined && {
+						skipReason: answer.skipReason,
+					}),
 					content,
 					...(attached.response.projectIdentity !== undefined && {
 						projectIdentity: attached.response.projectIdentity,
@@ -2288,6 +2297,10 @@ async function runFileDiagnostics(
 			const why = describeUnavailableReason(primaryId, rootFallback);
 			return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
 		}
+		// #6105: nothing was asked, so no server-shaped cause fits.
+		if (skipReason !== undefined) {
+			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
+		}
 		if (diagnosticsUnsupportedServerIds.length > 0) {
 			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
 		}
@@ -2520,6 +2533,8 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 			if (result.serverNotReady)
 				notChecked.push(serverNotReadyText(result.serverNotReady));
 			else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
+			else if (result.skipReason)
+				notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
 			else if (result.timedOut) timedOut += 1;
 			// #4322: so is a file whose language server never answered.
 			if (result.primaryUnavailable !== undefined) {
@@ -2622,6 +2637,9 @@ function inconclusiveBatchResult(
 function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 	return (
 		result.tooLargeReason ??
+		(result.skipReason !== undefined
+			? SKIP_REASON_PHRASE[result.skipReason]
+			: undefined) ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
 		// #5258: only an inconclusive file carries the no-answer wording; an

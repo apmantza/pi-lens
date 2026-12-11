@@ -30,7 +30,7 @@
  * | `iterator-head` | `clients/lsp/index.ts`, `clients/lsp/client.ts`, `scripts/check-pr-body.mjs` |
  * | `ordered-victim` | the comparator family: `clients/dispatch/integration.ts`, `clients/lsp/client-registry.ts` ×2, `clients/mcp/analyze.ts`, `clients/project-snapshot.ts`, `clients/read-guard.ts` ×2, `clients/review-graph/builder.ts`, `clients/workspace-topology.ts` ×2, `clients/widget-state.ts#pruneInactiveFileRecords` |
  * | `ordered-scan` | `clients/debug-handles.ts`, `clients/lsp/document-drift.ts`, `clients/observed-mutation.ts`, `clients/resource-sampler.ts` |
- * | `count-truncation` | `clients/sgconfig.ts`, `clients/cache-manager.ts`, `clients/mutation-attribution.ts`, `clients/widget-state.ts` (retention cap), `clients/lens-map.ts`, `scripts/analyze-pi-lens-logs.mjs#pushTop` |
+ * | `count-truncation` | `clients/sgconfig.ts`, `clients/cache-manager.ts`, `clients/mutation-attribution.ts`, `clients/widget-state.ts` (retention cap), `scripts/analyze-pi-lens-logs.mjs#pushTop` |
  *
  * Selection is structural, not a spelling: an iterator's `.next()` head, an
  * array-destructured head (`const [oldest] = m.keys()`), and a `for…of` head
@@ -208,7 +208,8 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"would cross the script/runtime dependency boundary. This admission names " +
 		"one pre-existing bounded script cache, not a shipped runtime policy.",
 
-	// #4606 S1: the seven live programs the lexical detector could not see.
+	// #4606 S1: the seven live programs the lexical detector could not see
+	// (six once #6090 deleted the /lens-map row).
 	"clients/sgconfig.ts#enforceBaselineEntryCap:1ee0be8a":
 		"Baseline artifacts on DISK, not map entries: eligibility is a keep-set " +
 		"plus mtime recency over directory entries, the victim is removed with " +
@@ -231,12 +232,6 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"with one degradation record per capped file and re-emitted retained rows. " +
 		"External recency plus a degradation record no bounded class carries; the " +
 		"sibling policy in the same file is already an exemption.",
-	"clients/lens-map.ts#aggregateGraphToFiles:140b5988":
-		"Non-member: a degree-ranked render view capped for output (#679). Nothing " +
-		"is evicted from a stored container — the graph keeps every file — so no " +
-		"bounded class applies. The row stays because the structural recognizer " +
-		"cannot distinguish a capped view from a capped retention without knowing " +
-		"who owns the survivors, and a silent absence would read as a judgement.",
 	"clients/observed-mutation.ts#budgetFor:44e908ca":
 		"Minimum dead-turn scan (#4606): the victim is the smallest turn index " +
 		"that is not live, with `Math.min(...keys())` as the all-live fallback, so " +
@@ -1308,10 +1303,10 @@ describe("#2442 no new hand-rolled evict-oldest program outside bounded-cache.ts
 				// tests/support/index.ts as of #4606 S1; half rounded down is
 				// comfortably under that.
 				minScanned: 300,
-				// The structural population is 24 programs: 16 the lexical detector also
-				// saw, 8 it could not (7 from #4606's measurement plus the script-side
+				// The structural population is 23 programs: 16 the lexical detector also
+				// saw, 7 it could not (6 from #4606's measurement plus the script-side
 				// `pushTop` cap). A lost member must red, so the floor is the count.
-				minFlagged: 24,
+				minFlagged: 23,
 				remediation:
 					"Migrate the site to BoundedLruCache (get() re-inserts — LRU), " +
 					"BoundedFifoMap (get() never re-inserts — FIFO), or BoundedSet " +

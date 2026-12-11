@@ -1,6 +1,6 @@
 /**
- * Shared "untracked AND ignored" file-id computation (#679's `/lens-map`,
- * reused by #694's review-graph ignore-gated node creation) — and, since
+ * Shared "untracked AND ignored" file-id computation (reused by #694's
+ * review-graph ignore-gated node creation) — and, since
  * #703, the sibling "tracked files" set that lets `getProjectIgnoreMatcher`
  * (`file-utils.ts`) honor the OTHER half of the same git semantic.
  *
@@ -116,7 +116,7 @@ interface CacheEntry {
 }
 
 // #694: the review-graph build calls this on EVERY incremental/cascade
-// rebuild (a hot, per-edit path), not just `/lens-map`'s one-shot generation —
+// rebuild (a hot, per-edit path) —
 // spawning `git ls-files` per edit would be a real per-keystroke cost. Memoize
 // per cwd with a short time bound: cheap enough that a `.gitignore` edit or a
 // newly-untracked file takes effect within a few seconds, but a burst of

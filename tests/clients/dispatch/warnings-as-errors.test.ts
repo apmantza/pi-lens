@@ -477,6 +477,29 @@ describe("warnings as errors and a stored false-positive mark", () => {
 		expect(result.heldBackPromoted ?? []).toEqual([]);
 	});
 
+	// #6085 review F5: the promotion set holds the baseline's finding keys, so a
+	// copy another lane listed before (another id, another tool) is one the delta
+	// already held back. Recurrence: keying the set by id made a marked copy of
+	// another lane come back as an advisory warning.
+	it("honours a STOP-row mark on a warning whose baseline copy is another lane's", async () => {
+		const fileAbs = path.join(projectRoot, "t.ts");
+		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		const before = {
+			...sameMessageAt(fileAbs, 41),
+			id: "lsp-41",
+			tool: "lsp",
+		};
+		const now = sameMessageAt(fileAbs, 41);
+		await markFromStopRow(fileAbs, now);
+		const result = await dispatchOnce([now], {
+			baseline: [before],
+			cwd: projectRoot,
+			file: fileAbs,
+			content: MARKED_CONTENT,
+		});
+		expect(result.diagnostics).toEqual([]);
+	});
+
 	it("keeps a tool-less mark off an edited-line finding the dispatch never promotes", async () => {
 		// An info finding is never promoted, nor is a warning with the toggle
 		// off: no STOP row shows either.

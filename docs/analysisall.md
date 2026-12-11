@@ -1,5 +1,7 @@
 # Graph and code-understanding inspiration for pi-lens
 
+`/lens-map` was deleted in #6090; the `lens-map` rows below describe the code as of this 2026-08-02 analysis.
+
 **Date:** 2026-08-02
 **Scope:** Source-oriented review of four public repositories, followed by a comparison with the existing pi-lens review graph, Tree-sitter extraction, word index, report tools, snapshot lifecycle, and MCP seam. This is a research document, not an endorsement of any upstream implementation.
 

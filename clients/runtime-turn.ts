@@ -1879,8 +1879,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// the freshness gate first, then the policy against the file's CURRENT
 		// bytes; an unreadable file fails open inside it.
 		const verdict = judgeDeferredRunnerFindings(pending, cwd);
-		runnerFindingsStale += verdict.stale;
-		if (verdict.stale > 0) {
+		runnerFindingsStale += verdict.stale.length;
+		if (verdict.stale.length > 0) {
 			// The runner answered for bytes older than the latest edit. Do not
 			// re-arm this completed answer: only a new runner query can restore
 			// coverage for the refreshed bytes.

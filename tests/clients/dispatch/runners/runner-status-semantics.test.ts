@@ -34,6 +34,9 @@ const diagsResult = (
 		unconfirmedServerIds?: string[];
 		deferredServerIds?: string[];
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
+		diagnosticsUnsupportedServerIds?: string[];
+		answeredServerIds?: string[];
+		skipReason?: "outside-project-root";
 	} = {},
 ) => ({ diags, ...extra });
 const readFileContent = vi.fn(() => "const x = 1;\n");
@@ -458,6 +461,108 @@ describe("runner status/semantic edge cases", () => {
 		}
 	});
 
+	// #6105 r2: a primary that gives no diagnostics reached no verdict, also
+	// when an auxiliary reported findings, and the auxiliary's own answer must
+	// survive beside it. Recurrence: the run read as the primary's verdict and
+	// retired its blockers, and an early "inconclusive" mark published rows
+	// computed for older bytes and lost the name of a deferred auxiliary.
+	const auxRow = {
+		severity: 1,
+		code: "rule",
+		source: "ast-grep",
+		message: "aux finding",
+		serverId: "ast-grep",
+		range: {
+			start: { line: 0, character: 0 },
+			end: { line: 0, character: 5 },
+		},
+	};
+	const answeredNow = { binding: { boundToCurrentDisk: true } };
+	it.each([
+		[
+			"no diagnostics from the primary, auxiliary findings",
+			diagsResult([auxRow], {
+				...answeredNow,
+				diagnosticsUnsupportedServerIds: ["python"],
+				answeredServerIds: ["ast-grep"],
+			}),
+			{ status: "failed", inconclusive: true, answeredServerIds: ["ast-grep"] },
+			1,
+		],
+		[
+			"no diagnostics from the primary, auxiliary deferred",
+			diagsResult([], {
+				...answeredNow,
+				diagnosticsUnsupportedServerIds: ["python"],
+				unconfirmedServerIds: ["ast-grep"],
+				deferredServerIds: ["ast-grep"],
+			}),
+			{
+				status: "deferred",
+				deferredServerIds: ["ast-grep"],
+				unconfirmedServerIds: ["ast-grep"],
+			},
+			0,
+		],
+		[
+			"no diagnostics from the primary, auxiliary answer for older bytes",
+			diagsResult([auxRow], {
+				binding: { boundToCurrentDisk: false },
+				diagnosticsUnsupportedServerIds: ["python"],
+				answeredServerIds: ["ast-grep"],
+			}),
+			{ status: "skipped" },
+			0,
+		],
+		[
+			"the primary's answer for older bytes, an auxiliary without diagnostics",
+			diagsResult([{ ...auxRow, serverId: "python" }], {
+				binding: { boundToCurrentDisk: false },
+				confirmation: "partial",
+				diagnosticsUnsupportedServerIds: ["ast-grep"],
+				unconfirmedServerIds: ["ast-grep"],
+			}),
+			{ status: "skipped", unconfirmedServerIds: ["ast-grep"] },
+			0,
+		],
+		[
+			"the primary's answer, an auxiliary without diagnostics",
+			diagsResult([{ ...auxRow, serverId: "python" }], {
+				...answeredNow,
+				confirmation: "partial",
+				diagnosticsUnsupportedServerIds: ["ast-grep"],
+				unconfirmedServerIds: ["ast-grep"],
+			}),
+			{ status: "failed", unconfirmedServerIds: ["ast-grep"] },
+			1,
+		],
+	] as const)(
+		"keeps the primary's verdict apart from the auxiliary's: %s (#6105)",
+		async (_cell, touch, expected, rows) => {
+			const runner = (
+				await import("../../../../clients/dispatch/runners/lsp.js")
+			).default;
+			const env = setupTestEnvironment("pi-lens-6105-primary-");
+			try {
+				const file = path.join(env.tmpDir, "main.py");
+				fs.writeFileSync(file, "value = 1\n");
+				codeAction.mockResolvedValue([]);
+				touchFile.mockResolvedValue(touch);
+				const result = await runner.run(ctx(file, env.tmpDir) as never);
+				expect({
+					status: result.status,
+					inconclusive: result.inconclusive,
+					answeredServerIds: result.answeredServerIds,
+					deferredServerIds: result.deferredServerIds,
+					unconfirmedServerIds: result.unconfirmedServerIds,
+				}).toEqual(expected);
+				expect(result.diagnostics).toHaveLength(rows);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("lsp runner uses bounded document touch instead of unbounded aggregate diagnostics", async () => {
 		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
 			.default;
@@ -467,7 +572,9 @@ describe("runner status/semantic edge cases", () => {
 			fs.writeFileSync(filePath, "const x = 1;\n");
 
 			supportsLSP.mockReturnValue(true);
-			touchFile.mockResolvedValue(diagsResult([]));
+			touchFile.mockResolvedValue(
+				diagsResult([], { confirmation: "confirmed" }),
+			);
 
 			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
 			expect(result.status).toBe("succeeded");
@@ -952,6 +1059,56 @@ describe("runner status/semantic edge cases", () => {
 		}
 	});
 
+	// #6105: the runner read an empty list as clean unless something spoke
+	// against it, so a touch that asked no server was `succeeded` and the write
+	// read "✓ clean". Clean now needs the proof that the primary answered; the
+	// confirmed control is "uses bounded document touch" above.
+	it.each([
+		[
+			"declined the file",
+			{ skipReason: "outside-project-root" as const },
+			"outside-project-root",
+		],
+		[
+			"names a server that publishes no diagnostics",
+			{ diagnosticsUnsupportedServerIds: ["dexter"] },
+			undefined,
+		],
+		["says nothing about the primary", {}, undefined],
+	] as const)(
+		"reads no verdict from an empty touch that %s (#6105)",
+		async (_label, extra, skipReason) => {
+			const runner = (
+				await import("../../../../clients/dispatch/runners/lsp.js")
+			).default;
+			const { reachedNoVerdict } =
+				await import("../../../../clients/dispatch/types.js");
+			const env = setupTestEnvironment("pi-lens-lsp-6105-unproven-");
+			try {
+				const filePath = path.join(env.tmpDir, "main.ts");
+				fs.writeFileSync(filePath, "const x = 1;\n");
+				supportsLSP.mockReturnValue(true);
+				touchFile.mockResolvedValue(
+					diagsResult([], {
+						...extra,
+						diagnosticsUnsupportedServerIds:
+							"diagnosticsUnsupportedServerIds" in extra
+								? [...extra.diagnosticsUnsupportedServerIds]
+								: undefined,
+					}),
+				);
+
+				const result = await runner.run(ctx(filePath, env.tmpDir) as never);
+				expect(result.status).toBe("skipped");
+				expect(result.skipReason).toBe(skipReason);
+				expect(result.primaryUnavailableCause).toBeUndefined();
+				expect(reachedNoVerdict(result)).toBe(true);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	// Review r2 (F4), the arm with no named gap: the same stale-bound answer
 	// with nothing unconfirmed. Every server answered, so no id names the gap and
 	// only the binding says the answer was computed for other bytes; a
@@ -1282,6 +1439,73 @@ describe("runner status/semantic edge cases", () => {
 					);
 
 					expect(await verdictOf(runner, env.tmpDir)).toEqual(expected);
+				} finally {
+					env.cleanup();
+				}
+			},
+		);
+
+		// #6105: the incumbent's decline crossed the socket as an empty, fresh,
+		// conclusive answer. A build before the field sends only that, and its
+		// missing confirmation is what withholds the verdict.
+		it.each([
+			["states its decline", false, "outside-project-root"],
+			["was built before the field", true, undefined],
+		] as const)(
+			"reads no verdict from an incumbent that declined the file and %s (#6105)",
+			async (_label, dropField, skipReason) => {
+				const runner = (
+					await import("../../../../clients/dispatch/runners/lsp.js")
+				).default;
+				const env = setupTestEnvironment("pi-lens-lsp-6105-warm-");
+				try {
+					fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
+					const answer = await incumbentAnswer(
+						env.tmpDir,
+						diagsResult([], { skipReason: "outside-project-root" }),
+					);
+					if (dropField) delete answer.response.skipReason;
+					warmAttach.diagnostics.mockResolvedValue(answer);
+
+					const result = await runner.run(
+						ctx(warmFile(env.tmpDir), env.tmpDir) as never,
+					);
+					expect(result.status).toBe("skipped");
+					expect(result.skipReason).toBe(skipReason);
+				} finally {
+					env.cleanup();
+				}
+			},
+		);
+
+		// #6105 r2: the incumbent's auxiliary answer stayed on its side, and a
+		// primary that gives no diagnostics crossed as `partial`, so the attached
+		// session kept a fixed auxiliary blocker or read the primary as clean.
+		it.each([
+			["answered", { answeredServerIds: ["ast-grep"] }, ["ast-grep"]],
+			["silent", { unconfirmedServerIds: ["ast-grep"] }, undefined],
+		] as const)(
+			"reads no primary verdict from an incumbent whose primary gives no diagnostics (auxiliary %s, #6105)",
+			async (_label, aux, answered) => {
+				const runner = (
+					await import("../../../../clients/dispatch/runners/lsp.js")
+				).default;
+				const env = setupTestEnvironment("pi-lens-lsp-6105-warm-aux-");
+				try {
+					fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
+					warmAttach.diagnostics.mockResolvedValue(
+						await incumbentAnswer(env.tmpDir, {
+							diags: [],
+							diagnosticsUnsupportedServerIds: ["custom"],
+							binding: { boundToCurrentDisk: true },
+							...aux,
+						}),
+					);
+					const result = await runner.run(
+						ctx(warmFile(env.tmpDir), env.tmpDir) as never,
+					);
+					expect(result.status).toBe("skipped");
+					expect(result.answeredServerIds).toEqual(answered);
 				} finally {
 					env.cleanup();
 				}
@@ -2218,7 +2442,9 @@ describe("per-edit blocker scope (#4481)", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "main.ts");
 			fs.writeFileSync(filePath, "const a: string = 1;\nconst b = 2;\n");
-			touchFile.mockResolvedValue(diagsResult(diags));
+			touchFile.mockResolvedValue(
+				diagsResult(diags, { confirmation: "confirmed" }),
+			);
 			const registry = new RunnerRegistry();
 			registry.register(runner);
 			return await dispatchForFile(

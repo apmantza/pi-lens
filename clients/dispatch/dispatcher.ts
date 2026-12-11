@@ -50,6 +50,11 @@ import { RUNTIME_CONFIG, getRunnerTimeoutFloorMs } from "../runtime-config.js";
 import { classifyDiagnostic } from "./diagnostic-taxonomy.js";
 import { createAvailabilityChecker } from "./runners/utils/runner-helpers.js";
 import type { FactStore } from "./fact-store.js";
+import {
+	crossLaneKey,
+	foldSpace,
+	standingFindings,
+} from "../finding-identity.js";
 import { linesOfRanges, rangesOfLines } from "../line-alignment.js";
 import {
 	applyFindingPolicyByOwner,
@@ -73,11 +78,7 @@ import {
 } from "./adopted-root-runners.js";
 
 import { laneCopyStandsFor, semanticRank } from "./lane-copies.js";
-import {
-	findingClassKey,
-	normalizeRuleId,
-	withClassSeverity,
-} from "./rule-id-normalize.js";
+import { findingClassKey, withClassSeverity } from "./rule-id-normalize.js";
 import {
 	applyRulePolicy,
 	projectRulePolicy,
@@ -395,67 +396,58 @@ export function deltaBaselineFactKey(filePath: string): string {
 }
 
 /**
- * Filter diagnostics to only show NEW issues (delta mode). Two diagnostics are
- * one finding when they share an id, or when ANOTHER lane reports the same
- * `copyOf.key` (#4629: a language server's copy and its CLI's copy of one
- * finding carry two ids). A lane the other side holds at that key matches by id
- * alone there (#5816: both lanes can be kept at one key). Two ids of ONE lane
- * stay two findings, as the id decides alone: an ordinal or a message in the id
- * marks a different finding at the same place and rule (#5816: a parser whose
- * ids must tell messages apart builds them with `withMessageIds`).
+ * Filter diagnostics to only show NEW issues (delta mode). Each earlier row
+ * holds back ONE later row, so a write that adds a row always shows one
+ * (#6085: ids repeat or shift within a lane. Clippy's id holds no line, mypy's
+ * no column, and `withMessageIds` numbers copies from the top). Rows pair off,
+ * the surest evidence first:
+ *
+ * 1. the same message at the same `copyOf.key`, whatever tool reports it: the
+ *    dedupe lists a message once, so the baseline names it under one tool and a
+ *    later write may report it under another;
+ * 2. the same id and message: clippy's one id for two findings would otherwise
+ *    hold back the added one and show the one that moved;
+ * 3. the same key from a lane the earlier side does not hold there (#4629: a
+ *    language server and its CLI word one finding differently). One lane's other
+ *    message there is another finding (#5816);
+ * 4. the same id, the weakest: it may name no place, and the words changed.
+ *
+ * What is left is new after, and fixed before.
  */
-function filterDelta<T extends { id: string }>(
+function filterDelta<T extends { id: string; message: string }>(
 	after: T[],
-	before: T[] | undefined,
+	before: T[],
 	copyOf: { key: (d: T) => string; lane: (d: T) => string },
 ): { new: T[]; fixed: T[] } {
-	const namedBy = (side: T[]) => {
-		const ids = new Set(side.map((d) => d.id));
-		const lanesByKey = new Map<string, Set<string>>();
-		for (const d of side) {
-			const key = copyOf.key(d);
-			const lanes = lanesByKey.get(key) ?? new Set<string>();
-			lanes.add(copyOf.lane(d));
-			lanesByKey.set(key, lanes);
+	const unpaired = new Set(before);
+	let fresh = after;
+	const pair = (nameOf: (d: T) => string, mayPair?: (d: T) => boolean) => {
+		const named = new Map<string, T[]>();
+		for (const d of unpaired) {
+			const rows = named.get(nameOf(d));
+			if (rows) rows.push(d);
+			else named.set(nameOf(d), [d]);
 		}
-		return (d: T) => {
-			if (ids.has(d.id)) return true;
-			const lanes = lanesByKey.get(copyOf.key(d));
-			return lanes !== undefined && !lanes.has(copyOf.lane(d));
-		};
+		fresh = fresh.filter((d) => {
+			if (mayPair?.(d) === false) return true;
+			const seen = named.get(nameOf(d))?.shift();
+			if (seen) unpaired.delete(seen);
+			return !seen;
+		});
 	};
-	const inBefore = namedBy(before ?? []);
-	const inAfter = namedBy(after);
+	const laneAt = (d: T) => JSON.stringify([copyOf.key(d), copyOf.lane(d)]);
+	const lanesBefore = new Set(before.map(laneAt));
 
-	const fixed = (before ?? []).filter((d) => !inAfter(d));
-	const newItems = after.filter((d) => !inBefore(d));
+	pair((d) => JSON.stringify([copyOf.key(d), foldSpace(d.message)]));
+	pair((d) => JSON.stringify([d.id, foldSpace(d.message)]));
+	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
+	pair((d) => d.id);
 
-	return { new: newItems, fixed };
+	return { new: fresh, fixed: [...unpaired] };
 }
 
 function toolPriority(tool: string, defectClass: string): number {
 	return getToolProfile(tool, defectClass).dedupPriority;
-}
-
-/**
- * One finding's identity across lanes (#4629): its place, its defect class and
- * its rule. A language server renders the rule `<source>:<code>` where its CLI
- * prints `<code>`, so the normalized rule is the key, as `lens_diagnostics` and
- * `laneCopyStandsFor` read it: one finding has one identity on every surface.
- * The two lanes' copies carry different ids and wordings and one `findingKey`.
- * The overlap dedupe merges across lanes on this key and the delta reads the
- * same key, so a lane that goes silent does not make the other lane's copy a
- * new finding. It does not name a finding WITHIN a lane: the dedupe keeps one
- * tool's two messages at one key apart (#5816).
- */
-function findingKey(
-	d: Diagnostic,
-	defectClass: string = d.defectClass ?? classifyDiagnostic(d),
-): string {
-	const line = d.line ?? 1;
-	const column = d.column ?? 1;
-	const ruleKey = normalizeRuleId(d.rule || d.id || "unknown");
-	return `${d.filePath}:${line}:${column}:${defectClass}:${ruleKey}`;
 }
 
 /** Which of two copies of one finding stands: severity, then tool priority. */
@@ -465,40 +457,17 @@ function copyScore(d: Diagnostic): number {
 }
 
 /**
- * Per `findingKey`, one tool's findings are one per message, and another tool's
- * are copies of them. The tool holding the best copy stands. Another tool's are
- * dropped unless it reports more messages there than that one: wordings differ
- * between tools, so which of its findings is uncopied is unknown (#5816).
+ * One copy per finding across lanes: `standingFindings`
+ * (clients/finding-identity.ts, #6085), the rule `lens_diagnostics` applies to
+ * its own merge too, ranked here by `copyScore`. The delta reads the same
+ * `crossLaneKey`, so a lane that goes silent does not make the other lane's
+ * copy a new finding.
  */
 function dedupeOverlappingDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] {
-	// findingKey -> tool -> message -> the standing copy
-	const byKey = new Map<string, Map<string, Map<string, Diagnostic>>>();
-
-	for (const d of diagnostics) {
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		const key = findingKey(d, defectClass);
-		const tools = byKey.get(key) ?? new Map();
-		byKey.set(key, tools);
-		const messages = tools.get(d.tool) ?? new Map<string, Diagnostic>();
-		tools.set(d.tool, messages);
-		const current = messages.get(d.message);
-		if (!current || copyScore(d) > copyScore(current)) {
-			messages.set(d.message, { ...d, defectClass });
-		}
-	}
-
-	const best = (messages: Map<string, Diagnostic>) =>
-		[...messages.values()].reduce((top, d) => Math.max(top, copyScore(d)), 0);
-	return [...byKey.values()].flatMap((tools) => {
-		const lanes = [...tools.values()];
-		const standing = lanes.reduce(
-			(a, b) => (best(b) > best(a) ? b : a),
-			lanes[0] as (typeof lanes)[number],
-		);
-		return lanes.flatMap((lane) =>
-			lane === standing || lane.size > standing.size ? [...lane.values()] : [],
-		);
-	});
+	return standingFindings(diagnostics, (d) => d, copyScore).map((d) => ({
+		...d,
+		defectClass: d.defectClass ?? classifyDiagnostic(d),
+	}));
 }
 
 /** #5416: a class member the class's blocking tier raises (`withClassSeverity`). */
@@ -2078,12 +2047,12 @@ export async function dispatchForFile(
 	// calls new is promoted on the edited lines, and one it holds back on any
 	// line (`heldBackPromoted`).
 	const seenBefore = warningsAsErrorsOn
-		? new Set(previousBaseline?.map((d) => findingKey(d)))
+		? new Set(previousBaseline?.map(crossLaneKey))
 		: undefined;
 	const mayPromote = (d: Diagnostic): boolean =>
 		seenBefore !== undefined &&
 		isPromotableWarning(d) &&
-		(seenBefore.has(findingKey(d)) || warningsAsErrors?.(d) === true);
+		(seenBefore.has(crossLaneKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
 		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
 		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
@@ -2156,13 +2125,13 @@ export async function dispatchForFile(
 		// #4629: the id alone is one lane's name for a finding. The baseline keeps
 		// the language server's copy of a finding both lanes reported, so when that
 		// lane goes silent, the CLI's copy of the unchanged finding carries another
-		// id. `findingKey` is the identity the dedupe merged the two copies on, so
+		// id. `crossLaneKey` is the identity the dedupe merged the two copies on, so
 		// a copy that another tool reports under it is the same finding, and the
 		// delta calls it neither new nor fixed. Two ids of one tool stay apart.
 		const filtered = filterDelta(
 			visibleDiagnostics,
 			applyOutputFilters(previousBaseline),
-			{ key: (d) => findingKey(d), lane: (d) => d.tool },
+			{ key: crossLaneKey, lane: (d) => d.tool },
 		);
 		const isNew = new Set(filtered.new);
 		heldBackBlockers = visibleDiagnostics.filter(

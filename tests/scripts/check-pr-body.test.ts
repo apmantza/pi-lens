@@ -1,4 +1,4 @@
-// flake-shape: real-process-spawn — the exact local CLI, shallow checkout and gh label read are the subject; an in-process call cannot prove any of those command boundaries.
+// flake-shape: real-process-spawn — the exact local CLI, shallow checkout and gh label read are the subject; an in-process call cannot prove any of those command boundaries. The #6090 deleted-path case also reads the real `git ls-files` listing.
 import {
 	appendFileSync,
 	existsSync,
@@ -1049,6 +1049,26 @@ describe("test-reference positive recognition (#3013)", () => {
 	// End-to-end proof: three real merged bodies that fail pre-fix pass
 	// post-fix. Only test-reference errors are asserted — the citation and
 	// master-claim surfaces belong to #2904 and are unaffected.
+	// #6090 deletes tests/clients/lens-map.test.ts, which pr-3008 names as its
+	// test reference. A merged body keeps the paths it named on its merge day,
+	// so the lint reads a path deleted since then as missing. Each later deletion
+	// adds its own row here, for that one body. The saved body and the linter
+	// stay as they are.
+	const deletedSinceMerge: Readonly<Record<string, readonly string[]>> = {
+		"pr-3008.md": ["tests/clients/lens-map.test.ts"],
+	};
+	// Real git for every call, except two. `ls-files` also lists the deleted
+	// paths. `rev-parse HEAD` answers nothing, so the corpus is not cached under
+	// this head, where a later lint would read the injected path.
+	const withDeleted =
+		(deleted: readonly string[]) =>
+		(args: string[], options: Record<string, unknown> = {}) => {
+			if (args[0] === "rev-parse" && args[1] === "HEAD") return "";
+			const output = fixtureGit(args, { encoding: "utf8", ...options });
+			return args[0] === "ls-files"
+				? `${output}${deleted.map((path) => `${path}\n`).join("")}`
+				: output;
+		};
 	it.each(["pr-3008.md", "pr-2979.md", "pr-3006.md"])(
 		"passes the fixed checker on real merged body %s",
 		(file) => {
@@ -1056,9 +1076,28 @@ describe("test-reference positive recognition (#3013)", () => {
 				join(repositoryRoot, "tests", "fixtures", "ci-pr-bodies", file),
 				"utf8",
 			);
-			expect(testErrors(lintPrBody(fixture))).toEqual([]);
+			const git = withDeleted(deletedSinceMerge[file] ?? []);
+			expect(testErrors(lintPrBody(fixture, { git }))).toEqual([]);
 		},
 	);
+	// The added path must not hide the rest of the listing: a misspelt test
+	// path in the same body is still reported as missing.
+	it("still reports a misspelt test path in a body with a deleted one", () => {
+		const fixture = readFileSync(
+			join(repositoryRoot, "tests", "fixtures", "ci-pr-bodies", "pr-3008.md"),
+			"utf8",
+		);
+		const git = withDeleted(deletedSinceMerge["pr-3008.md"]);
+		expect(
+			testErrors(
+				lintPrBody(`${fixture}\nSee \`tests/clients/lens-mapp.test.ts\`.`, {
+					git,
+				}),
+			),
+		).toEqual([
+			"PR body test reference is missing under tests/: tests/clients/lens-mapp.test.ts",
+		]);
+	});
 });
 
 const escapedNewlineFlattenedBody =

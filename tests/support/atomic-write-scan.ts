@@ -194,10 +194,6 @@ export const EXEMPT_RAW_WRITE_FILES: Readonly<Record<string, string>> = {
 	"bounded-pid-file-lock.ts":
 		"lock-file token writes; O_EXCL exclusive-create is the atomicity primitive, not tmp+rename, and stale/short lock bodies are handled by the existing stale-owner recovery path",
 
-	// --- Human-facing report output, not machine-parsed session state. ---
-	"lens-map.ts":
-		"writes a human-facing HTML report for a browser, never re-read by pi-lens itself as state",
-
 	// --- Edits to the USER's own source files (LSP applyEdit), not pi-lens's
 	// own persisted state. A crash mid-write here is a normal
 	// editor/VCS-recoverable risk (the user's own editor/undo history, not

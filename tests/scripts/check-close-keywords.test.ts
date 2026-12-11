@@ -5,8 +5,10 @@ import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	closeKeywordErrors,
 	commitCloseKeywordErrors,
 	INVALID_CLOSE_KEYWORD_MESSAGE,
+	lintCloseKeywordPlacement,
 	lintCloseKeywords,
 	lintCommitCloseKeywords,
 	NEGATED_CLOSE_KEYWORD_MESSAGE,
@@ -730,6 +732,78 @@ describe("negated and hedged close keywords (#4371)", () => {
 		expect(NEGATED_CLOSE_KEYWORD_MESSAGE).toContain("not directly followed");
 	});
 
+	// #5941: #5994's body wrote "Fix: #5996" to mean the fix belongs to #5996.
+	// GitHub read it as a close and closed #5996 with its work undone. A colon
+	// does not make the keyword a reference, so the colon form is an accident
+	// unless the same body also closes that issue plainly.
+	it("refuses the colon form #5994's body used for an issue it did not close", () => {
+		const sentence =
+			"- MEDIUM (live: concurrent sessions): unlocked cross-process read-modify-write; 24/300 edits lost at ~5 ms gaps. Fix: #5996.";
+		const result = lintCloseKeywords(sentence);
+		expect(result.negatedIssues).toEqual([5996]);
+		expect(result.valid).toBe(false);
+		expect(closeKeywordErrors(result)).toEqual([
+			NEGATED_CLOSE_KEYWORD_MESSAGE,
+			`  offending line: ${sentence}`,
+		]);
+	});
+
+	it("names the remedy for a colon form: Closes to close, refs to leave open", () => {
+		const result = lintCloseKeywords("Fixes: #12");
+		expect(result.valid).toBe(false);
+		expect(NEGATED_CLOSE_KEYWORD_MESSAGE).toContain('"Closes #N"');
+		expect(NEGATED_CLOSE_KEYWORD_MESSAGE).toContain('"refs #N"');
+		expect(closeKeywordErrors(result).at(-1)).toBe(
+			"  offending line: Fixes: #12",
+		);
+	});
+
+	it("refuses a colon form beside a plain close of another issue", () => {
+		const result = lintCloseKeywords("Closes #5995.\nFix: #5996.");
+		expect(result.negatedIssues).toEqual([5996]);
+		expect(result.valid).toBe(false);
+	});
+
+	it.each([
+		["plain close first", "Closes #5996.\nFix: #5996."],
+		["colon form first", "Fix: #5996.\nCloses #5996."],
+	])(
+		"accepts a colon form beside a plain close of the same issue (%s)",
+		(_name, body) => {
+			const result = lintCloseKeywords(body);
+			expect(result.negatedIssues).toEqual([]);
+			expect(result.valid).toBe(true);
+		},
+	);
+
+	it.each([
+		["a space before the colon", "Fixes : #12"],
+		["no space after the colon", "Fixes:#12"],
+		["a tab after the colon", "FIXES:\t#12"],
+	])("refuses the colon form with %s", (_name, body) => {
+		expect(lintCloseKeywords(body).valid).toBe(false);
+	});
+
+	// A conventional title is not a colon close: the colon never sits on the number.
+	it("accepts a conventional title whose colon does not touch a number", () => {
+		expect(
+			lintCloseKeywordPlacement("fix: something (#12)", "Refs #12.").valid,
+		).toBe(true);
+		expect(
+			lintCommitCloseKeywords(
+				[{ sha: "abc1234", message: "fix: something (#12)" }],
+				"fix: something (#12)",
+				"Refs #12.",
+			).valid,
+		).toBe(true);
+	});
+
+	it("accepts a colon form in a table row that another line closes plainly", () => {
+		expect(lintCloseKeywords("Closes #12.\n| pre-fix | Fix: #12 |").valid).toBe(
+			true,
+		);
+	});
+
 	it("verify-merged reports a closed issue named only on a hedged line", async () => {
 		vi.stubEnv("GITHUB_API_URL", "https://api.github.test");
 		vi.stubEnv("GITHUB_REPOSITORY", "apmantza/pi-lens");
@@ -750,7 +824,34 @@ describe("negated and hedged close keywords (#4371)", () => {
 		);
 		expect(process.exitCode).toBe(1);
 		expect(errorLog.mock.calls[0]?.[0]).toContain(
-			"closed only through a table row or hedged close keyword: #4346",
+			"closed only through a table row, a hedged or a colon close keyword: #4346",
+		);
+		errorLog.mockRestore();
+		process.exitCode = undefined;
+	});
+
+	// #5941: a colon form is an accident like a hedged one. This PR closed the
+	// issue that the body named only with the colon.
+	it("verify-merged reports a closed issue named only with a colon", async () => {
+		vi.stubEnv("GITHUB_API_URL", "https://api.github.test");
+		vi.stubEnv("GITHUB_REPOSITORY", "apmantza/pi-lens");
+		vi.stubEnv("GITHUB_TOKEN", "test-token");
+		const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+		const body = "Closes #5995.\nFix: #5996.";
+		const fetchImpl = vi.fn().mockResolvedValue(
+			new Response(JSON.stringify({ title: "fix: x", body }), {
+				status: 200,
+			}),
+		);
+		await verifyMergedPullRequest(
+			fetchImpl,
+			{ pull_request: { number: 5994, body } },
+			vi.fn().mockReturnValue("closed"),
+			() => 5994,
+		);
+		expect(process.exitCode).toBe(1);
+		expect(errorLog.mock.calls[0]?.[0]).toContain(
+			"closed only through a table row, a hedged or a colon close keyword: #5996",
 		);
 		errorLog.mockRestore();
 		process.exitCode = undefined;
@@ -810,7 +911,7 @@ describe("negated and hedged close keywords (#4371)", () => {
 		const output = errorLog.mock.calls
 			.map((call) => String(call[0]))
 			.join("\n");
-		expect(output).toContain("hedged close keyword: #4346");
+		expect(output).toContain("a hedged or a colon close keyword: #4346");
 		expect(output).toContain("#4320 (open)");
 		expect(vi.mocked(childProcess.execFileSync)).toHaveBeenCalledWith(
 			"gh",
@@ -921,6 +1022,14 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`;
 		expect(offended([commit(message)], "fix: x (refs #7)", "Refs #7.")).toEqual(
 			[7],
 		);
+	});
+
+	// #5941: a colon form in the body is a negated close, so the body no longer
+	// intends the issue and a plain close in a commit is an unintended close.
+	it("flags a plain close in a commit when the body closes the issue only with a colon", () => {
+		expect(
+			offended([commit("fix: x\n\nCloses #7")], "fix: x", "Fixes: #7."),
+		).toEqual([7]);
 	});
 
 	it("accepts any form of the keyword once the PR body closes the issue", () => {
