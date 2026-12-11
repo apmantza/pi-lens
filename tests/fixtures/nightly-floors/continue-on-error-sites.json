@@ -111,27 +111,27 @@
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#actions/setup-java": {
 			"status": "no-floor",
-			"reason": "Java toolchain install, not a producer: an absent toolchain reports its rows as unavailable, which the Windows tool layer's `--min-pass` floor (#4514) in the same job counts, so an install that silently did nothing cannot read green (#5944)."
+			"reason": "Java toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#dart-lang/setup-dart": {
 			"status": "no-floor",
-			"reason": "Dart toolchain install, not a producer: an absent toolchain reports its rows as unavailable, which the Windows tool layer's `--min-pass` floor (#4514) in the same job counts, so an install that silently did nothing cannot read green (#5944)."
+			"reason": "Dart toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#erlef/setup-beam": {
 			"status": "no-floor",
-			"reason": "Elixir/Gleam toolchain install, not a producer: an absent toolchain reports its rows as unavailable, which the Windows tool layer's `--min-pass` floor (#4514) in the same job counts, so an install that silently did nothing cannot read green (#5944)."
+			"reason": "Elixir/Gleam toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#mlugg/setup-zig": {
 			"status": "no-floor",
-			"reason": "Zig toolchain install, not a producer: an absent toolchain reports its rows as unavailable, which the Windows tool layer's `--min-pass` floor (#4514) in the same job counts, so an install that silently did nothing cannot read green (#5944)."
+			"reason": "Zig toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#ruby/setup-ruby": {
 			"status": "no-floor",
-			"reason": "Ruby toolchain install, not a producer: an absent toolchain reports its rows as unavailable, which the Windows tool layer's `--min-pass` floor (#4514) in the same job counts, so an install that silently did nothing cannot read green (#5944)."
+			"reason": "Ruby toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke#shivammathur/setup-php": {
 			"status": "no-floor",
-			"reason": "PHP toolchain install, not a producer: an absent toolchain reports its rows as unavailable, which the Windows tool layer's `--min-pass` floor (#4514) in the same job counts, so an install that silently did nothing cannot read green (#5944)."
+			"reason": "PHP toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
 			"status": "no-floor",

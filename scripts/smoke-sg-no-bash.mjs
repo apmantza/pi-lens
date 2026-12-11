@@ -86,7 +86,8 @@ export function plantDecoyBash(dir, basePath) {
 		marker,
 		overrides: {
 			PATH: `${bin}${path.delimiter}${basePath}`,
-			NODE_OPTIONS: `--require=${preload.replaceAll("\\", "/")}`,
+			// Quoted: NODE_OPTIONS splits at a space, and a temp directory can hold one.
+			NODE_OPTIONS: `--require="${preload.replaceAll("\\", "/")}"`,
 			PI_LENS_SG_PROBE_MARKER: marker,
 		},
 	};

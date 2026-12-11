@@ -158,7 +158,18 @@ describe("the decoy is first on the child's PATH and launches observably (#5944)
 			),
 		).toBe(true);
 		expect(overrides.PI_LENS_SG_PROBE_MARKER).toBe(marker);
-		const preload = /--require=(.+)$/.exec(overrides.NODE_OPTIONS)?.[1];
+		const preload = /^--require="(.+)"$/.exec(overrides.NODE_OPTIONS)?.[1];
 		expect(preload && fs.existsSync(preload)).toBe(true);
+	});
+
+	// Recurrence: Node splits NODE_OPTIONS at a space outside quotes. Under a
+	// temp directory such as `C:/Users/Jane Doe` the child died on half a path,
+	// and the probe blamed ast-grep's host.
+	it("keeps a preload path with a space in one piece", () => {
+		const dir = path.join(scratch(), "with space");
+		fs.mkdirSync(dir);
+		const { overrides } = plantDecoyBash(dir, "");
+		const pieces = overrides.NODE_OPTIONS.match(/(?:[^\s"]|"[^"]*")+/g);
+		expect(pieces).toHaveLength(1);
 	});
 });

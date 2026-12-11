@@ -52,5 +52,8 @@
   },
   "tests/scripts/lint-js.test.ts": {
     "reason": "oxlint lints Stryker's in-place instrumented .mjs and fires no-func-assign on the stryMutAct_* helpers whenever an .mjs file is a mutate target (#4108 verify N1)"
+  },
+  "tests/scripts/smoke-tools-entry.test.ts": {
+    "reason": "Reads the text of scripts/smoke-tools.mjs, which Stryker rewrites, so the dry run fails before any mutant runs; the behaviour cases stay in test-runner-smoke.test.ts (#5944)."
   }
 }
