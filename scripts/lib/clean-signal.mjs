@@ -557,6 +557,27 @@ export function targetLangForFixture(lang, clean) {
 }
 
 /**
+ * #5960: the probe report's two silence tally lines. Counted over push rows
+ * only: a pull row carries no silence measurement, so its default `unknown`
+ * must not be tallied as a push row the probe could not reach. `unknown` is
+ * counted on its own, never folded into a yes/no or publishes/silent count.
+ *
+ * @param {ReadonlyArray<{ mode?: string, withdrawal?: string, openClean?: string }>} rows
+ * @returns {{ withdrawal: string, openClean: string }}
+ */
+export function tallySilenceColumns(rows) {
+	const pushRows = rows.filter((r) => r.mode !== "pull");
+	const tally = (field, values) =>
+		[...values, "unknown"]
+			.map((v) => `${v}=${pushRows.filter((r) => r[field] === v).length}`)
+			.join(" ");
+	return {
+		withdrawal: `withdrawal (fix publishes the empty set):  ${tally("withdrawal", ["yes", "no"])}`,
+		openClean: `open-clean (clean open publishes):         ${tally("openClean", ["publishes", "silent"])}`,
+	};
+}
+
+/**
  * Map the probe's resolved per-lang rows onto the observations
  * `refreshCapabilityMatrix` consumes (#3401). Only a COMPARABLE axis is passed
  * through; every other value is `null`, so an `empty-only`/`unknown` run can

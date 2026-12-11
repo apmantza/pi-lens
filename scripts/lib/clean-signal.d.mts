@@ -182,6 +182,15 @@ export function describeFirstPublishAuthors(
 	}>,
 ): string;
 
+/** #5960: the report's withdrawal and open-clean tally lines, over push rows only. */
+export function tallySilenceColumns(
+	rows: ReadonlyArray<{
+		mode?: string;
+		withdrawal?: string;
+		openClean?: string;
+	}>,
+): { withdrawal: string; openClean: string };
+
 /** #3401: resolved probe rows -> `refreshCapabilityMatrix` observations. */
 export function buildMatrixObservations(
 	targetLangRows: ReadonlyArray<{

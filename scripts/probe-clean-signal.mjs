@@ -71,6 +71,7 @@ import {
 	findCleanSignalDrift,
 	resolveTargetLangRows,
 	strategyKeyForLang,
+	tallySilenceColumns,
 	targetLangForFixture,
 } from "./lib/clean-signal.mjs";
 import {
@@ -401,17 +402,9 @@ console.log(
 console.log("  n/a (pull) rows are Tier 1 by protocol (#240), not probed.\n");
 // #5960: the silence columns, per push row. Unknown is counted on its own line,
 // never folded into a yes/no or publishes/silent count.
-const pushRows = rows.filter((r) => r.mode !== "pull");
-const tally = (field, values) =>
-	[...values, "unknown"]
-		.map((v) => `${v}=${pushRows.filter((r) => r[field] === v).length}`)
-		.join(" ");
-console.log(
-	`  withdrawal (fix publishes the empty set):  ${tally("withdrawal", ["yes", "no"])}`,
-);
-console.log(
-	`  open-clean (clean open publishes):         ${tally("openClean", ["publishes", "silent"])}\n`,
-);
+const silenceTally = tallySilenceColumns(rows);
+console.log(`  ${silenceTally.withdrawal}`);
+console.log(`  ${silenceTally.openClean}\n`);
 // #4514: the step exits 0 by design, so the nightly's floor step reads this.
 // A pull row is answered by protocol; a push row is answered when classified.
 writeEvaluatedRecord({ producer: "probe-clean-signal", input: rows });

@@ -29,6 +29,7 @@ import {
 	resolveProbeServerId,
 	resolveTargetLangRows,
 	strategyKeyForLang,
+	tallySilenceColumns,
 	targetLangForFixture,
 } from "../../scripts/lib/clean-signal.mjs";
 import * as fs from "node:fs";
@@ -1737,6 +1738,22 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(verdict.behavior).toBe("silent");
 		},
 	);
+
+	// Recurrence it prevents (#6079 review F5): the report filtered pull rows out
+	// of the tally, and no test failed without the filter. A pull row keeps the
+	// row's default `unknown` on both columns, so tallied it reads as a push row
+	// the probe could not reach, and the run's "unknown" count lies.
+	it("tallies the silence columns over push rows only, unknown on its own count", () => {
+		const tally = tallySilenceColumns([
+			{ mode: "push-only", withdrawal: "yes", openClean: "silent" },
+			{ mode: "push-only", withdrawal: "no", openClean: "publishes" },
+			{ mode: "push-only", withdrawal: "unknown", openClean: "unknown" },
+			{ mode: "pull", withdrawal: "unknown", openClean: "unknown" },
+			{ mode: "pull", withdrawal: "unknown", openClean: "unknown" },
+		]);
+		expect(tally.withdrawal).toContain("yes=1 no=1 unknown=1");
+		expect(tally.openClean).toContain("publishes=1 silent=1 unknown=1");
+	});
 
 	it("needs a finding published in the dirty phase for withdrawal and any dirty publish for open-clean", () => {
 		const phases = {
