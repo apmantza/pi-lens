@@ -13,16 +13,21 @@
  * F4: a length check passed while the wrong row was lost). The real handler's
  * side of the same rule is in tests/tools/lsp-diagnostics-missing-primary-4322.test.ts.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { strictAnchorSpan } from "../../clients/diagnostic-dispositions.js";
 import {
 	clearWidgetState,
 	exportWidgetState,
 	getFileDiagnosticSummaries,
 	getFileDiagnostics,
+	getSuppressedDiagnostics,
 	importWidgetState,
 	reconcileScanDiagnostics,
 	recordDiagnostics,
 } from "../../clients/widget-state.js";
+import { setupTestEnvironment } from "./test-utils.js";
 
 afterEach(() => clearWidgetState());
 
@@ -255,6 +260,42 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 			["dismissed warning", undefined],
 			["dismissed warning", "suppress"],
 		]);
+	});
+
+	// Recurrence (PR #6082 round 3, F7): with `retainSuppressed` on, a
+	// false-positive mark whose line moved was stored once more per incomplete
+	// check, and the "suppressed: N" chip read 1, 2, 4, 8.
+	it("stores a marked row once when its line moved, over several checks", () => {
+		const env = setupTestEnvironment("pi-lens-incomplete-scan-6034-");
+		try {
+			const marked = path.join(env.tmpDir, "marked.css");
+			const content = "a { color: rde }\n";
+			fs.writeFileSync(marked, content);
+			recordDiagnostics(marked, [finding("marked error", "error")]);
+			const saved = exportWidgetState();
+			for (const row of saved.files[0]?.allDiagnostics ?? []) {
+				row.disposition = "false-positive";
+				row.suppressedRetained = true;
+				row.anchorSpan = strictAnchorSpan(content, 1);
+			}
+			importWidgetState(saved);
+			expect(getSuppressedDiagnostics(marked)).toHaveLength(1);
+
+			fs.writeFileSync(marked, `/* one */\n/* two */\n${content}`);
+			for (let check = 0; check < 3; check++)
+				reconcileScanDiagnostics(
+					marked,
+					[finding("other warning", "warning", 2)],
+					true,
+					undefined,
+					undefined,
+					true,
+				);
+
+			expect(getSuppressedDiagnostics(marked)).toHaveLength(1);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	it("leaves a record it creates unfinished, and a final one final", () => {
