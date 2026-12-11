@@ -2210,6 +2210,78 @@ describe("ReadGuard", () => {
 
 			expect(verdict.action).toBe("block");
 		});
+
+		it("builds the missing-line index once per multi-range edit", () => {
+			const filePath = "/src/api.ts";
+			let indexEnumerations = 0;
+			const lineHashes = new Proxy(
+				{ 1: lineContentHash("line1") },
+				{
+					ownKeys(target) {
+						indexEnumerations += 1;
+						return Reflect.ownKeys(target);
+					},
+				},
+			);
+			const guard = createReadGuard("test-session");
+			for (let i = 0; i < 64; i += 1) {
+				guard.recordRead(
+					createReadRecord(filePath, {
+						effectiveLimit: 100,
+						lineHashes,
+					}),
+				);
+			}
+			const editRanges = Array.from(
+				{ length: 20 },
+				(_, i) => [i + 2, i + 2] as [number, number],
+			);
+
+			indexEnumerations = 0;
+			guard.checkEdit(filePath, [2, 21], editRanges);
+
+			// Each stored read contributes one own-key enumeration to the single
+			// index construction; the old per-range implementation multiplied this
+			// count by the number of ranges.
+			expect(indexEnumerations).toBe(64);
+
+			indexEnumerations = 0;
+			const completeHashes = new Proxy(
+				Object.fromEntries(
+					Array.from({ length: 21 }, (_, i) => [
+						i + 1,
+						lineContentHash(`line${i + 1}`),
+					]),
+				),
+				{
+					ownKeys(target) {
+						indexEnumerations += 1;
+						return Reflect.ownKeys(target);
+					},
+				},
+			);
+			const cleanGuard = createReadGuard("test-session-clean");
+			for (let i = 0; i < 64; i += 1) {
+				cleanGuard.recordRead(
+					createReadRecord(filePath, {
+						effectiveLimit: 100,
+						lineHashes: completeHashes,
+					}),
+				);
+			}
+			expect(cleanGuard.getReadHistory(filePath).at(-1)?.lineHashes?.[2]).toBe(
+				lineContentHash("line2"),
+			);
+
+			indexEnumerations = 0;
+			cleanGuard.checkEdit(
+				filePath,
+				[1, 1],
+				Array.from({ length: 20 }, () => [1, 1] as [number, number]),
+			);
+
+			expect(indexEnumerations).toBe(0);
+		});
 	});
 
 	describe("Edge cases and error handling", () => {

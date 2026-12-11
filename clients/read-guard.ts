@@ -1771,6 +1771,7 @@ export class ReadGuard {
 			return verdict;
 		}
 
+		const hashedLinesCache: { value?: number[] } = {};
 		let viaSymbol = false;
 		for (const range of rangesToCheck) {
 			const coverage = this.checkCoverage(filePath, range);
@@ -1814,6 +1815,7 @@ export class ReadGuard {
 				filePath,
 				range,
 				!!options?.skipSnapshotCheck,
+				hashedLinesCache,
 			);
 			if (snapshotValidation.shouldBlock && !options?.skipSnapshotCheck) {
 				const [editStart, editEnd] = range;
@@ -2688,6 +2690,7 @@ export class ReadGuard {
 		 * `shouldBlock` verdict may never reach the gate (#1904 item 1).
 		 */
 		snapshotCheckSkipped: boolean,
+		hashedLinesCache: { value?: number[] },
 	): {
 		status: "match" | "mismatch" | "unavailable";
 		missingLines: number[];
@@ -2706,7 +2709,6 @@ export class ReadGuard {
 		// advances by one only from a hashed line, and no line past the safe
 		// integers is hashed (`isValidRange`), so `lineNo += 1` always moves.
 		let currentLines: string[] | undefined;
-		let hashedLines: number[] | undefined;
 		let nextHashed = 0;
 		let runCount = 0;
 		let lastView: ReadRecord | undefined;
@@ -2730,11 +2732,11 @@ export class ReadGuard {
 				continue;
 			}
 			lastView = undefined;
-			hashedLines ??= hashedLinesOf(reads);
-			let next = hashedLines[nextHashed] ?? Number.POSITIVE_INFINITY;
+			hashedLinesCache.value ??= hashedLinesOf(reads);
+			let next = hashedLinesCache.value[nextHashed] ?? Number.POSITIVE_INFINITY;
 			while (next <= lineNo) {
 				nextHashed += 1;
-				next = hashedLines[nextHashed] ?? Number.POSITIVE_INFINITY;
+				next = hashedLinesCache.value[nextHashed] ?? Number.POSITIVE_INFINITY;
 			}
 			const gapEnd = Math.min(next - 1, endLine);
 			missingLineCount += gapEnd - lineNo + 1;
