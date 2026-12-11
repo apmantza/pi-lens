@@ -156,7 +156,8 @@ function extractSpawnMarker(
 		const flag = args[i];
 		if (flag === "--config" || flag === "-c") {
 			const value = args[i + 1];
-			if (value?.startsWith(tmpDir)) return value;
+			if (value !== undefined && relativeInside(tmpDir, value) !== undefined)
+				return value;
 		}
 	}
 	return undefined;

@@ -50,6 +50,10 @@ export interface SpawnFakeLspServerOptions {
 	cwd?: string;
 	/** Defaults to `process.env` (unmodified) if omitted. */
 	env?: NodeJS.ProcessEnv;
+	/** Argv after the fixture path. The fixture ignores them; the launch
+	 *  records them as the child's args (#2556: a `--config` argument there is
+	 *  what the spawn marker reads). Omitted, the argv is the fixture alone. */
+	args?: readonly string[];
 }
 
 /**
@@ -61,11 +65,15 @@ export interface SpawnFakeLspServerOptions {
 export async function spawnFakeLspServer(
 	options: SpawnFakeLspServerOptions = {},
 ): Promise<LSPProcess> {
-	const { cwd = process.cwd(), env } = options;
-	const proc = await launchLSP(process.execPath, [FAKE_LSP_SERVER_PATH], {
-		cwd,
-		...(env ? { env } : {}),
-	});
+	const { cwd = process.cwd(), env, args = [] } = options;
+	const proc = await launchLSP(
+		process.execPath,
+		[FAKE_LSP_SERVER_PATH, ...args],
+		{
+			cwd,
+			...(env ? { env } : {}),
+		},
+	);
 	onTestFinished(() => {
 		const { process: child } = proc;
 		if (child.exitCode !== null || child.signalCode !== null) return;
