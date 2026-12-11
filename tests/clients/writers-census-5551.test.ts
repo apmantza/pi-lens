@@ -36,11 +36,14 @@ import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 
+/** Named as the pre-push scanner census (#3426) reads a root list. */
+const SCAN_ROOTS = ["clients", "tools", "mcp"] as const;
+
 /** The census population: the audit's roots (writer-route audit, section 4). */
 function productionSources(): string[] {
 	const sources = [
 		path.join(repoRoot, "index.ts"),
-		...["clients", "tools", "mcp"].flatMap((root) =>
+		...SCAN_ROOTS.flatMap((root) =>
 			listSourceFiles(path.join(repoRoot, root), { skipTests: true }),
 		),
 	];
@@ -656,6 +659,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 1,
 		cls: "no-write",
 		why: 'the string "fs" is trivy\'s filesystem scan mode, not a module',
+	},
+	"clients/turn-end-deliveries.ts": {
+		sites: 2,
+		cls: "state",
+		why: "the turn-end delivery slot file under the project data directory's cache: one slot per addressee (its staged message and last-delivery signature); the addressee's own turn end and shutdown write its slot, and the reader that takes its message clears it; at most MAX_DELIVERY_SLOTS (16) slots, and a part ends when taken or DEFAULT_MAX_AGE_MS after it was written",
 	},
 	"clients/write-source-file.ts": {
 		sites: 0,

@@ -82,7 +82,7 @@ export class DurableStoreUnreadableError extends Error {
 		const what =
 			fault === "unreadable" ? "unreadable" : "not valid store content";
 		super(
-			`${storePath} is ${what} (${faultDetail(cause)}). It was left unchanged, and the marks in it are not applied while it stays this way. Repair it (fix the JSON or its permissions) or move it aside to start a fresh store.`,
+			`${storePath} is ${what} (${faultDetail(cause)}). It was left unchanged, and what it holds is not applied while it stays this way. Repair it (fix the JSON or its permissions) or move it aside to start a fresh store.`,
 			{ cause },
 		);
 		this.name = "DurableStoreUnreadableError";
@@ -93,7 +93,7 @@ export class DurableStoreUnreadableError extends Error {
 
 /** The tail of a gate store's `own-store-unreadable` row. */
 const STORE_FAULT_CONSEQUENCE =
-	"marks in this store are not applied, and a commit refuses to overwrite it";
+	"what this store holds is not applied, and a commit refuses to overwrite it";
 
 /**
  * Record a gate store's fault the way {@link readDurableStore} does, for a

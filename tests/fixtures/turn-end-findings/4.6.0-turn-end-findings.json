@@ -1,0 +1,49 @@
+{
+	"content": "Unresolved from this turn — a.ts:\n🔴 STOP — 1 issue(s) must be fixed:\n  L1: OLD-RECORD-BLOCKER",
+	"blockerContent": "Unresolved from this turn — a.ts:\n🔴 STOP — 1 issue(s) must be fixed:\n  L1: OLD-RECORD-BLOCKER",
+	"blockingFiles": [
+		"/home/user/proj/a.ts"
+	],
+	"blockerWrittenAt": 1796950267690,
+	"hasBlockers": true,
+	"affectedFiles": [
+		"/home/user/proj/a.ts"
+	],
+	"provenance": {
+		"revision": {
+			"sessionId": "session-old",
+			"projectSeq": 1,
+			"turnIndex": 1,
+			"generation": 0,
+			"capturedAt": 1796950267690
+		},
+		"files": [
+			{
+				"path": "/home/user/proj/a.ts",
+				"role": "affected",
+				"mtimeMs": 1796950267669.799,
+				"size": 10,
+				"sha256": "2242ca78ff9aff3dab9c00c6dfa5dafb0b61daa31a9ea7845fd0dcfb6a9f76f8"
+			}
+		]
+	},
+	"sessionId": "session-old",
+	"deliverTo": "session-old",
+	"projectSeqStart": 0,
+	"projectSeqEnd": 1,
+	"fileSeqByPath": {
+		"/home/user/proj/a.ts": 1
+	},
+	"fileContentHashes": {
+		"/home/user/proj/a.ts": "2242ca78ff9aff3dab9c00c6dfa5dafb0b61daa31a9ea7845fd0dcfb6a9f76f8"
+	},
+	"consumed": false,
+	"blockerDeliveries": [
+		{
+			"filePath": "/home/user/proj/a.ts",
+			"displayPath": "a.ts",
+			"shown": "full"
+		}
+	],
+	"affectedFilesTruncated": false
+}

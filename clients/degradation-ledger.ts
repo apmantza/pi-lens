@@ -2541,6 +2541,16 @@ export type DegradationKind =
 	 */
 	| "turn-end-delivery-addressed-elsewhere"
 	/**
+	 * `turn-end-delivery-slot-lost`: #5999 S1: a session's own turn-end delivery
+	 * slot lost an unread message or was not written. Subject is
+	 * `expired:<address>:<staged ms>` (no request took the message inside the
+	 * delivery window), `cap:<address>:<staged ms>` (the slot cap dropped it),
+	 * both from the process that dropped it, or `write:<address>` (a held lock,
+	 * a full disk, an unreadable file: the change lives in this process until
+	 * its next write). Once per subject; a taken message leaves no row.
+	 */
+	| "turn-end-delivery-slot-lost"
+	/**
 	 * `turn-end-knip-nested-worktrees`: A turn_end knip scan did not fit the budget in a root that has linked
 	 * worktrees nested under it (#3872): knip walks them as project files
 	 * because the project never ignored them. The subject is the scan root.

@@ -4,7 +4,7 @@
  *
  * The defect: `handleTurnEnd` rebuilds the "Unresolved from this turn" section
  * from `runtime.getInlineBlockersSnapshot()` every turn, and its only
- * duplicate suppressor (`turn-end-findings-last`) keyed the sorted file set of
+ * duplicate suppressor (the last-delivery signature) keyed the sorted file set of
  * THAT TURN plus the rendered content. A turn that wrote another file changed
  * the key, so the unchanged blocker reached the model again on every such turn
  * (investigator probe s9: delivered on turns 1 to 6 while `src/bad.ts` stayed
@@ -21,10 +21,8 @@
  *
  * Lane: ubuntu Unit tests.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { CacheManager } from "../clients/cache-manager.js";
 import {
 	AUTOMATION_FRAMING,
 	BLOCKER_CAPPED_MARK,
@@ -310,57 +308,6 @@ describe("#4921: the commit gate does not depend on re-delivery (--lens-guard)",
 			expect(verdict?.text).toMatch(/debugger/i);
 			expect(verdict?.text).not.toContain(RAN_MARKER);
 			expect(verdict?.isError).toBe(true);
-			expect(handle.errors).toEqual([]);
-		},
-		LONG_SESSION_TIMEOUT_MS,
-	);
-});
-
-describe("#4921: a dedupe record the previous release wrote still parses", () => {
-	it(
-		"replaces a 4.4.6 dedupe record with the content-keyed one",
-		async () => {
-			// RECURRENCE GUARDED: the signature's shape changed (the file-set prefix
-			// is empty unless a count-driven hold is in the message). A record a
-			// release wrote with the old prefix must neither throw nor suppress a
-			// turn whose key it does not match; the next delivery replaces it.
-			const old = JSON.parse(
-				fs.readFileSync(
-					path.join(
-						import.meta.dirname,
-						"fixtures/turn-end-findings-last/4.4.6-turn-end-findings-last.json",
-					),
-					"utf-8",
-				),
-			) as { signature: string; sessionId: string };
-			const { handle, proj } = await openCell("old-record", false, (dir) => [
-				...write(dir, "bad.ts", BLOCKING_FILE),
-				...write(dir, "f1.ts"),
-				...write(dir, "f2.ts"),
-				...listen(),
-			]);
-			const cacheManager = new CacheManager(false);
-			await handle.prompt("p1");
-			// The record the previous release left for this session.
-			cacheManager.writeCache(
-				"turn-end-findings-last",
-				{
-					...old,
-					sessionId: handle.session.sessionManager.getSessionId(),
-				},
-				proj,
-			);
-			await handle.prompt("p2");
-			await handle.prompt("p3");
-			await handle.prompt("p4");
-			const last = cacheManager.readCache<{ signature: string }>(
-				"turn-end-findings-last",
-				proj,
-			)?.data;
-			// Written by this release: no file-set prefix.
-			expect(last?.signature.startsWith("::")).toBe(true);
-			// The old key matched nothing, so the blocker came once more, then held.
-			expect(sections(handle, "bad.ts")).toBe(2);
 			expect(handle.errors).toEqual([]);
 		},
 		LONG_SESSION_TIMEOUT_MS,
