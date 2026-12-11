@@ -724,10 +724,10 @@ function staleSilenceRowAdmissions(
 			);
 			// Gone from the push population, or measured as something other than
 			// the pair: the name has nothing left to cover. An unmeasured row keeps
-			// its name (it is registered ahead of its first measurement).
-			return (
-				owned.length === 0 ||
-				owned.every((row) => measuredPair(row) && !isSilentWithdrawing(row))
+			// its name (it is registered ahead of its first measurement). An empty
+			// `owned` is "gone from the push population": `every` is true on it.
+			return owned.every(
+				(row) => measuredPair(row) && !isSilentWithdrawing(row),
 			);
 		})
 		.map(
