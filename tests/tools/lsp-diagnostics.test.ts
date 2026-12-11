@@ -3705,14 +3705,18 @@ describe("lsp_diagnostics auxiliary-only unconfirmed reason (#5943)", () => {
 	});
 });
 
-// Recurrence (#6034, from PR #6027 round 3): a timed-out primary, or a custom
-// primary that has not published, beside an auxiliary row reconciled that
-// auxiliary-only view into the footer ("non-empty counts as confirmed", #570)
-// and retired the blocker the read could not speak for. The rule is the
-// B3 rule for a failed sync: a row speaks for the primary only when the
-// primary published it, and every other row of an unproven read is shown, not
-// written.
-describe("lsp_diagnostics auxiliary rows beside an unproven primary (#6034)", () => {
+// Recurrence (#6034, from PR #6027 round 3, and its round-2 review): a
+// timed-out primary, or a custom primary that has not published, beside an
+// auxiliary row reconciled that view into the footer ("non-empty counts as
+// confirmed", #570) and retired the blocker the read could not speak for.
+// The first fix skipped the write and so left a second language server that
+// DID answer unable to update the footer, while the old rule still let a
+// primary-tagged row replace the rows of a server that had not answered. The
+// rule now: a read that did not prove the file only ADDS its rows (the third
+// argument is "incomplete", never `true`), whoever tagged them, and never
+// retires a blocker; the store tests of the added rows are in
+// widget-state-incomplete-scan-6034.test.ts and the real-stack file.
+describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 	beforeEach(resetServiceDouble);
 
 	const row = (message: string, serverId?: string) => ({
@@ -3790,40 +3794,83 @@ describe("lsp_diagnostics auxiliary rows beside an unproven primary (#6034)", ()
 			],
 		];
 
+	// What the footer write was asked to do, by the third argument.
+	const footerWrites = () =>
+		reconcileScanDiagnosticsMock.mock.calls.map((call) => call[2]);
+
 	for (const [label, touch, primaryLine] of unprovenReads) {
 		for (const mode of ["path", "paths", "directory"] as const) {
-			it(`${label} beside an auxiliary row writes no footer row (${mode})`, async () => {
-				const result = await run(touch(auxRow), { mode });
-				expect(result.text).toContain("aux finding");
-				if (mode === "path") expect(result.text).toContain(primaryLine);
-				expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
-			});
+			it(
+				label +
+					" beside an auxiliary row only adds it to the footer (" +
+					mode +
+					")",
+				async () => {
+					const result = await run(touch(auxRow), { mode });
+					expect(result.text).toContain("aux finding");
+					if (mode === "path") expect(result.text).toContain(primaryLine);
+					expect(footerWrites()).toEqual(["incomplete"]);
+				},
+			);
 		}
 
-		// The #570 exception: a row the primary itself published is a finding
-		// of the primary, written with the verdict still unconfirmed.
-		it(`${label} that published a finding still writes it (#570)`, async () => {
-			const result = await run(touch(primaryRow, auxRow));
-			expect(result.text).toContain("primary finding");
-			expect(reconcileScanDiagnosticsMock).toHaveBeenCalledTimes(1);
-		});
+		// The #570 exception, narrowed: a row the primary itself published is
+		// still delivered to the footer, but added, not replacing the rows of a
+		// server that has not answered (the F1 shape).
+		it(
+			label + " that published a finding adds it, replacing nothing (#570)",
+			async () => {
+				const result = await run(touch(primaryRow, auxRow));
+				expect(result.text).toContain("primary finding");
+				expect(footerWrites()).toEqual(["incomplete"]);
+			},
+		);
 
-		// Fails closed: an untagged row cannot pass as the primary's answer.
-		it(`${label} beside an untagged row writes no footer row`, async () => {
-			const result = await run(touch(row("untagged finding")));
-			expect(result.text).toContain("untagged finding");
+		// An untagged row is no different: it is added, never a replacement.
+		it(
+			label + " beside an untagged row only adds it to the footer",
+			async () => {
+				const result = await run(touch(row("untagged finding")));
+				expect(result.text).toContain("untagged finding");
+				expect(footerWrites()).toEqual(["incomplete"]);
+			},
+		);
+
+		// Nothing to add writes nothing: an empty unproven read must not touch
+		// the footer (#533), and must not create a record.
+		it(label + " with no rows writes nothing", async () => {
+			await run(touch());
 			expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
 		});
+
+		// A stale view is not added either (#1095).
+		it(
+			label + " whose content binding mismatches disk adds nothing",
+			async () => {
+				await run({
+					...touch(primaryRow),
+					binding: { contentHash: "stale", boundToCurrentDisk: false },
+				});
+				expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+			},
+		);
 	}
 
 	// A file kind no primary server handles: its auxiliaries are the only
-	// check it has, so their rows keep reaching the footer.
-	it("a file no primary handles keeps writing its auxiliary rows beside an unproven read", async () => {
+	// check it has. One that answered completely replaces as before; one that
+	// timed out is incomplete like any other.
+	it("a file no primary handles keeps replacing from a complete read and only adds from an unproven one", async () => {
+		const complete = await run(
+			{ diags: [auxRow], confirmation: "confirmed" },
+			{ name: "notes.unserved" },
+		);
+		expect(complete.text).toContain("aux finding");
+		expect(footerWrites()).toEqual([true]);
 		for (const [, touch] of unprovenReads) {
 			reconcileScanDiagnosticsMock.mockClear();
 			const result = await run(touch(auxRow), { name: "notes.unserved" });
 			expect(result.text).toContain("aux finding");
-			expect(reconcileScanDiagnosticsMock).toHaveBeenCalledTimes(1);
+			expect(footerWrites()).toEqual(["incomplete"]);
 		}
 	});
 
