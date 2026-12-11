@@ -197,6 +197,18 @@ const diagnoseParams = (file: string, waitMs: number) => ({
 	},
 });
 
+/** A `pilens_turn_end` with no files. On master the turn end is the only arm of
+ *  the idle window, so sending one first leaves the window pending when the
+ *  case's call enters; without it the pre-fix tree never has a window to reset
+ *  and the case passes there (#5700 review r3 F11). */
+async function turnEnd(child: McpHarness, id: number, cwd: string) {
+	const response = await child.request(id, "tools/call", {
+		name: "pilens_turn_end",
+		arguments: { cwd },
+	});
+	expect(response.error).toBeUndefined();
+}
+
 /** One `analyze` request over the workspace socket, the way the PostToolUse
  *  hook bin sends it; resolves with the reply line. */
 function askWarmAnalyze(
@@ -265,6 +277,7 @@ describe.skipIf(process.platform === "win32")(
 			fs.writeFileSync(notes, "no language server reads this\n");
 			const child = residentChild(workspace);
 			try {
+				await turnEnd(child, 5710, env.tmpDir);
 				await child.request(5711, "tools/call", diagnoseParams(notes, 3000));
 				await new Promise((resolve) =>
 					setTimeout(resolve, IDLE_WINDOW_MS - 9_000),
@@ -287,6 +300,12 @@ describe.skipIf(process.platform === "win32")(
 			}
 		}, 150_000);
 
+		// Recurrence (review r1 F1): the PostToolUse hook's warm `analyze` route
+		// spawns the same resident server but never armed the window. A tool call
+		// opened it, the hook's analyze requests kept using the server, and the server
+		// was shut down and respawned under an analyze in flight, 61 s after the last
+		// tool call. The server starts 12 s late, so the request holds ~13 s and
+		// straddles the end of the window.
 		it.skipIf(ambientSocketNameIsShared())(
 			"does not reset the service under a hook analyze that spans the idle window",
 			async () => {
@@ -299,6 +318,7 @@ describe.skipIf(process.platform === "win32")(
 				const child = residentChild(workspace);
 				try {
 					await child.waitForStderr("warm side-channel listening at", 20_000);
+					await turnEnd(child, 5720, env.tmpDir);
 					await child.request(5721, "tools/call", diagnoseParams(notes, 3000));
 					await new Promise((resolve) =>
 						setTimeout(resolve, IDLE_WINDOW_MS - 11_000),
@@ -321,10 +341,3 @@ describe.skipIf(process.platform === "win32")(
 		);
 	},
 );
-
-// Recurrence (review r1 F1): the PostToolUse hook's warm `analyze` route
-// spawns the same resident server but never armed the window. A tool call
-// opened it, the hook's analyze requests kept using the server, and the server
-// was shut down and respawned under an analyze in flight, 61 s after the last
-// tool call. The server starts 12 s late, so the request holds ~13 s and
-// straddles the end of the window.
