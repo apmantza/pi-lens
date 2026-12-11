@@ -565,7 +565,7 @@ describe("deferred blocker recording (#3814)", () => {
 						outOfEditScope: [blocking(filePath)],
 					},
 				},
-				{ kept: [], stale: 0 },
+				{ kept: [], stale: [] },
 			);
 			expect(retired).toBe(0);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
@@ -620,7 +620,7 @@ describe("deferred blocker recording (#3814)", () => {
 			},
 		});
 
-		it("retires nothing for a verdict that dropped a finding as stale, and retires for one that dropped none", () => {
+		it("keeps the blocker that a stale finding still reports, and retires it when the stale finding is another one", () => {
 			const env = setupTestEnvironment("pi-lens-5998-stale-unit-");
 			try {
 				const filePath = path.join(env.tmpDir, "app.ts");
@@ -631,20 +631,31 @@ describe("deferred blocker recording (#3814)", () => {
 				expect(
 					retireSettledRunnerBlockers(runtime, pending, {
 						kept: [],
-						stale: 1,
+						stale: [blocking(filePath)],
 					}),
 				).toBe(0);
 				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
 					recorded,
 				]);
-				// Control: the same answer with nothing dropped is a clean one.
-				expect(
-					retireSettledRunnerBlockers(runtime, pending, {
-						kept: [],
-						stale: 0,
-					}),
-				).toBe(1);
-				expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+				// A run that names only another finding saw this one gone. Holding on
+				// any stale finding kept a fixed blocker: mypy reports the files it
+				// imports, so an edit of b.py held the fixed error of a.py.
+				const otherFile = path.join(env.tmpDir, "b.ts");
+				fs.writeFileSync(otherFile, "alpha();\n");
+				for (const other of [
+					{ ...blocking(filePath), rule: "other", message: "another error" },
+					{ ...blocking(filePath), line: 7 },
+					blocking(otherFile),
+				]) {
+					recordBlocker(runtime, filePath);
+					expect(
+						retireSettledRunnerBlockers(runtime, pending, {
+							kept: [],
+							stale: [other],
+						}),
+					).toBe(1);
+					expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+				}
 			} finally {
 				env.cleanup();
 			}
@@ -736,7 +747,7 @@ describe("deferred blocker recording (#3814)", () => {
 				const verdict = judgeDeferredRunnerFindings(stalePending, env.tmpDir, {
 					quiet: true,
 				});
-				expect(verdict.stale).toBe(1);
+				expect(verdict.stale).toHaveLength(1);
 				expect(verdict.kept).toEqual([]);
 				expect(
 					retireSettledRunnerBlockers(runtime, stalePending, verdict),
@@ -750,7 +761,7 @@ describe("deferred blocker recording (#3814)", () => {
 				const cleanVerdict = judgeDeferredRunnerFindings(clean, env.tmpDir, {
 					quiet: true,
 				});
-				expect(cleanVerdict.stale).toBe(0);
+				expect(cleanVerdict.stale).toHaveLength(0);
 				expect(retireSettledRunnerBlockers(runtime, clean, cleanVerdict)).toBe(
 					1,
 				);
@@ -819,7 +830,7 @@ describe("deferred blocker recording (#3814)", () => {
 			const retired = retireSettledRunnerBlockers(
 				runtime,
 				pending(settled, 2_000),
-				{ kept: settled, stale: 0 },
+				{ kept: settled, stale: [] },
 			);
 			expect(retired).toBe(1);
 			// The recorded row itself stays, promotion note and all.
@@ -891,7 +902,7 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(
 				retireSettledRunnerBlockers(runtime, pending(settled, 2_000), {
 					kept: settled,
-					stale: 0,
+					stale: [],
 				}),
 			).toBe(1);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
@@ -938,7 +949,7 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(
 				retireSettledRunnerBlockers(runtime, pending(settled, 2_000), {
 					kept: settled,
-					stale: 0,
+					stale: [],
 				}),
 			).toBe(1);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
@@ -988,7 +999,7 @@ describe("deferred blocker recording (#3814)", () => {
 							...(coveredBy ? { coveredBy } : {}),
 						},
 					},
-					{ kept: [], stale: 0 },
+					{ kept: [], stale: [] },
 				);
 			expect(settled({ runnerId: "lsp", serverId: "ast-grep" })).toBe(0);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
@@ -1009,7 +1020,7 @@ describe("deferred blocker recording (#3814)", () => {
 						coveredBy: { runnerId: "lsp", serverId: "ast-grep" },
 					},
 				},
-				{ kept: [], stale: 0 },
+				{ kept: [], stale: [] },
 			);
 			expect(ran).toBe(1);
 			runtime.recordInlineBlockers(
@@ -1057,6 +1068,7 @@ describe("deferred blocker recording (#3814)", () => {
 					runnerId: "lsp",
 					serverId: "ast-grep",
 				},
+				stale = false,
 			) => {
 				const pending = {
 					filePath,
@@ -1084,13 +1096,13 @@ describe("deferred blocker recording (#3814)", () => {
 					1_000,
 				);
 				const retired = retireSettledRunnerBlockers(runtime, pending, {
-					kept: [napiCopy],
-					stale: 0,
+					kept: stale ? [] : [napiCopy],
+					stale: stale ? [napiCopy] : [],
 				});
 				const recorded = recordDeferredRunnerBlockers(
 					runtime,
 					pending,
-					[napiCopy],
+					stale ? [] : [napiCopy],
 					bytes,
 				);
 				return {
@@ -1103,6 +1115,19 @@ describe("deferred blocker recording (#3814)", () => {
 			};
 			expect(
 				settle(laneCopy("ast-grep:no-unknown-returns", "ast-grep")),
+			).toEqual({
+				retired: 1,
+				recorded: 0,
+				left: ["lsp:ast-grep:no-unknown-returns"],
+			});
+			// #5998: the same when the freshness gate called the run's copy stale.
+			// Reading it raw would hold the run's own row beside the lane's copy.
+			expect(
+				settle(
+					laneCopy("ast-grep:no-unknown-returns", "ast-grep"),
+					undefined,
+					true,
+				),
 			).toEqual({
 				retired: 1,
 				recorded: 0,

@@ -68,7 +68,7 @@ export interface DeferredBlockerRecording {
 
 export interface DeferredRunnerVerdict {
 	/** Findings the freshness gate called stale: the answer is about older bytes. */
-	stale: number;
+	stale: readonly Diagnostic[];
 	/** Findings the freshness gate called current. */
 	live: number;
 	/** Current findings that survived the finding policy: what the agent is shown. */
@@ -94,7 +94,7 @@ export function judgeDeferredRunnerFindings(
 		d.runnerFault === true ? [] : [d],
 	);
 	if (findings.length === 0) {
-		return { stale: 0, live: 0, kept: [], suppressed: 0, bytes: undefined };
+		return { stale: [], live: 0, kept: [], suppressed: 0, bytes: undefined };
 	}
 	const { "late-runner-findings": gate } = gateFindingsByPathFreshness({
 		cwd,
@@ -109,7 +109,7 @@ export function judgeDeferredRunnerFindings(
 	});
 	if (gate.live.length === 0) {
 		return {
-			stale: gate.stale.length,
+			stale: gate.stale,
 			live: 0,
 			kept: [],
 			suppressed: 0,
@@ -123,7 +123,7 @@ export function judgeDeferredRunnerFindings(
 		content: bytes?.toString("utf-8"),
 	});
 	return {
-		stale: gate.stale.length,
+		stale: gate.stale,
 		live: gate.live.length,
 		kept,
 		suppressed,
@@ -184,9 +184,8 @@ export function recordDeferredRunnerBlockers(
 /**
  * #4484 round 2: retire the blockers a settled run of their own runner no
  * longer observes. `kept` is the run's policy survivors from
- * {@link judgeDeferredRunnerFindings}. A run that reached no verdict, or whose
- * answer the freshness gate dropped a finding from as stale, retires nothing.
- * The coordinator requires the run to be about the recorded bytes
+ * {@link judgeDeferredRunnerFindings}. A run that reached no verdict retires
+ * nothing. The coordinator requires the run to be about the recorded bytes
  * (read time and content hash), which also refuses an answer about older
  * bytes.
  *
@@ -209,15 +208,19 @@ export function retireSettledRunnerBlockers(
 			result.skipReason === "covered-by-primary")
 	)
 		return 0;
-	// #5998: a finding the freshness gate called stale is about older bytes, so
-	// an answer that dropped one is no observation: "no finding kept" would read
-	// as "no longer reported". The blocker waits for a current answer.
-	if (verdict.stale > 0) return 0;
 	const bytes = readBytes(pending.filePath);
 	// #4484 round 3: what the run's edit-range gate withheld is still
 	// observed, at its own line.
+	// #5998: so is a "stale" finding of this file. The freshness gate reads the
+	// mtime, the coordinator the bytes: the recorded bytes were only written
+	// again. One that cites another file says nothing about this file's blockers.
 	const reported = [
-		...withoutLaneCopies(runtime, pending, verdict.kept),
+		...withoutLaneCopies(runtime, pending, [
+			...verdict.kept,
+			...verdict.stale.flatMap((d) =>
+				pathsEqual(d.filePath, pending.filePath) ? [d] : [],
+			),
+		]),
 		...(result.outOfEditScope ?? []),
 	];
 	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
