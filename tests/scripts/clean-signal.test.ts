@@ -15,7 +15,7 @@
  * helpers, not the scripts, per tests/scripts/changelog.test.ts).
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	aggregateDriftRows,
 	buildMatrixObservations,
@@ -37,6 +37,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
 	createProbeFixture,
+	probeWithinDeadline,
 	SILENCE_PHASES_MS,
 	type ProbeRow,
 } from "../../scripts/lib/probe-fixture.mjs";
@@ -2445,5 +2446,101 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(resolved.withdrawal).toBe("yes");
 			expect(resolved.openClean).toBe("silent");
 		}
+	});
+});
+
+// #5960 r4 B (PRRT_kwDORt8rec7Cuu1T). Recurrence it prevents: `withTimeout`
+// rejected the race and the script went on, but the probe kept running and
+// wrote measured values into the row the report already held as timed out.
+describe("probeWithinDeadline (#5960 r4)", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+	const newRow = () => ({
+		lang: "markdown",
+		behavior: "unknown",
+		tierLabel: "",
+		mode: "?",
+		detail: "",
+		withdrawal: "unknown",
+		openClean: "unknown",
+	});
+
+	it("keeps a row the deadline timed out unknown when the probe finishes late", async () => {
+		vi.useFakeTimers();
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const row = newRow();
+		const late = async (
+			_fx: object,
+			_dst: string,
+			own: Record<string, unknown>,
+		) => {
+			own.mode = "push-only";
+			await gate;
+			Object.assign(own, {
+				behavior: "silent",
+				tierLabel: "3",
+				withdrawal: "no",
+				openClean: "silent",
+				detail: "measured late",
+			});
+		};
+		const finished = probeWithinDeadline(late, {}, "/x", row, 1000);
+		await vi.advanceTimersByTimeAsync(1000);
+		await finished;
+		release();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(row).toEqual({
+			...newRow(),
+			detail: "error: per-server timeout after 1000ms",
+		});
+	});
+
+	it("takes the row a probe finished inside the deadline", async () => {
+		const row = newRow();
+		await probeWithinDeadline(
+			async (_fx, _dst, own) => {
+				Object.assign(own, {
+					mode: "push-only",
+					behavior: "silent",
+					withdrawal: "no",
+					openClean: "silent",
+					detail: "measured",
+				});
+			},
+			{},
+			"/x",
+			row,
+			1000,
+		);
+		expect(row).toMatchObject({
+			mode: "push-only",
+			behavior: "silent",
+			withdrawal: "no",
+			openClean: "silent",
+			detail: "measured",
+		});
+	});
+
+	it("reports a probe that threw as unknown on both columns, naming the error", async () => {
+		const row = { ...newRow(), behavior: "silent", withdrawal: "no" };
+		await probeWithinDeadline(
+			async () => {
+				throw new Error("spawn failed");
+			},
+			{},
+			"/x",
+			row,
+			1000,
+		);
+		expect(row).toMatchObject({
+			behavior: "unknown",
+			withdrawal: "unknown",
+			openClean: "unknown",
+			detail: "error: spawn failed",
+		});
 	});
 });

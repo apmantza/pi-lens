@@ -95,3 +95,16 @@ export const SILENCE_PHASES_MS: number;
  * does not, so it is one comment-syntax table, not a sibling per probe.
  */
 export function commentFor(file: string): string;
+
+/**
+ * The per-server deadline over one fixture's probe (#5960 r4): the probe works
+ * on a private copy of `row`, which takes it only when the probe finished inside
+ * `ms`. A throw or the deadline writes `unknown` and the reason.
+ */
+export function probeWithinDeadline(
+	probeFixture: (fx: never, dst: string, row: never) => Promise<void>,
+	fx: object,
+	dst: string,
+	row: Record<string, unknown>,
+	ms: number,
+): Promise<void>;

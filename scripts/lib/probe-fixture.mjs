@@ -330,6 +330,46 @@ async function measureSilencePhases({
 }
 
 /**
+ * The per-server deadline over one fixture's probe (#5960 r4 B). The probe
+ * writes into a row as it goes, so after a deadline that rejected it the row
+ * kept changing: a window that closed late wrote its measured values into a row
+ * the report already holds as timed out. The probe works on a private copy and
+ * the row takes it only when the probe finished inside the deadline; any other
+ * end (a throw, the deadline) writes the unknown values the script reports.
+ *
+ * @param {(fx: object, dst: string, row: object) => Promise<void>} probeFixture
+ * @param {object} fx
+ * @param {string} dst
+ * @param {Record<string, unknown>} row the row the report holds
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+export async function probeWithinDeadline(probeFixture, fx, dst, row, ms) {
+	let timer;
+	const deadline = new Promise((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`per-server timeout after ${ms}ms`)),
+			ms,
+		);
+	});
+	const own = { ...row };
+	try {
+		await Promise.race([probeFixture(fx, dst, own), deadline]);
+		Object.assign(row, own);
+	} catch (e) {
+		Object.assign(row, {
+			behavior: "unknown",
+			tierLabel: "",
+			withdrawal: "unknown",
+			openClean: "unknown",
+			detail: `error: ${e?.message ?? e}`,
+		});
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
  * @param {object} deps the script's live collaborators: `lsp`, `repoRoot`,
  *   `install`, `ensureTool`, `initLSPConfig`, `getServersForFileWithConfig`,
  *   `bootstrapFixtureWorkspace`, `trustRefusal`, `drainPublishTrace`,

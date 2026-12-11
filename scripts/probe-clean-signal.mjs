@@ -80,7 +80,11 @@ import {
 	fixtureTrustRefusal,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
-import { createProbeFixture, SILENCE_PHASES_MS } from "./lib/probe-fixture.mjs";
+import {
+	createProbeFixture,
+	probeWithinDeadline,
+	SILENCE_PHASES_MS,
+} from "./lib/probe-fixture.mjs";
 import {
 	describeRaisedCells,
 	refreshCapabilityMatrix,
@@ -271,13 +275,13 @@ for (const fx of fixtures) {
 	};
 	const dst = fs.mkdtempSync(path.join(os.tmpdir(), "clean-probe-"));
 	try {
-		await withTimeout(probeFixture(fx, dst, row), PER_SERVER_TIMEOUT_MS, row);
-	} catch (e) {
-		row.behavior = "unknown";
-		row.tierLabel = "";
-		row.withdrawal = "unknown";
-		row.openClean = "unknown";
-		row.detail = `error: ${e?.message ?? e}`;
+		await probeWithinDeadline(
+			probeFixture,
+			fx,
+			dst,
+			row,
+			PER_SERVER_TIMEOUT_MS,
+		);
 	} finally {
 		try {
 			fs.rmSync(dst, { recursive: true, force: true });
@@ -287,17 +291,6 @@ for (const fx of fixtures) {
 	console.error(
 		`[${fx.lang}] mode=${row.mode} clean-behavior=${row.behavior}${row.tierLabel ? ` (tier ${row.tierLabel})` : ""} withdrawal=${row.withdrawal} open-clean=${row.openClean} — ${row.detail}`,
 	);
-}
-
-function withTimeout(promise, ms, row) {
-	let timer;
-	const guard = new Promise((_, reject) => {
-		timer = setTimeout(() => {
-			row.detail = `per-server timeout after ${ms}ms`;
-			reject(new Error(`per-server timeout after ${ms}ms`));
-		}, ms);
-	});
-	return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
 }
 
 // ---- report ---------------------------------------------------------------
