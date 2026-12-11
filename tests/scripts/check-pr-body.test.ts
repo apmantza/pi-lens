@@ -1,4 +1,4 @@
-// flake-shape: real-process-spawn — the exact local CLI, shallow checkout and gh label read are the subject; an in-process call cannot prove any of those command boundaries.
+// flake-shape: real-process-spawn — the exact local CLI, shallow checkout and gh label read are the subject; an in-process call cannot prove any of those command boundaries. The #6090 deleted-path case also reads the real `git ls-files` listing.
 import {
 	appendFileSync,
 	existsSync,
