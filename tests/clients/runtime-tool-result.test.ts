@@ -425,6 +425,11 @@ it("announces a linked-worktree edit the pipeline found nothing in (#2050 AC3)",
 		fs.writeFileSync(worktreeFile, "export const value = 2;\n");
 		await handleToolResult(editResult());
 		expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 2);
+		// #5998: a run given no hold lets its late formatter child, or a
+		// package-wide fixer's sibling rewrite, end a blocker nobody re-checked.
+		expect(vi.mocked(runPipeline).mock.lastCall?.[0].ownWrite).toBeTypeOf(
+			"function",
+		);
 		expect(
 			getDegradationSummary().filter(
 				(entry) => entry.kind === "tool-result-linked-worktree",

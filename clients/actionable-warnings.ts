@@ -2152,6 +2152,8 @@ export async function applyConservativeActionableWarningFixes(args: {
 	maxFixes?: number;
 	dbg?: (msg: string) => void;
 	mutationContext?: LspMutationContext;
+	/** #5998: keeps the fixed file's blocker record across each fix. */
+	ownWrite?: (filePath: string) => (wrote?: boolean) => void;
 }): Promise<ActionableWarningsAutofixSummary> {
 	const summary: ActionableWarningsAutofixSummary = {
 		considered: 0,
@@ -2276,6 +2278,7 @@ export async function applyConservativeActionableWarningFixes(args: {
 					summary.skipped.push({ id: warning.id, reason: "multi_file_edit" });
 					continue;
 				}
+				const settleOwnWrite = args.ownWrite?.(target);
 				const applied = await applyWorkspaceEdit(edit, args.cwd, {
 					// #3541: the code action's positions are the server's view of
 					// `content`; inside pi's queue the edit applies only to it. A
@@ -2289,7 +2292,13 @@ export async function applyConservativeActionableWarningFixes(args: {
 								},
 							}
 						: {}),
+				}).catch((err: unknown) => {
+					// A refused edit wrote nothing: the bytes that made it stale are
+					// somebody else's.
+					settleOwnWrite?.(false);
+					throw err;
 				});
+				settleOwnWrite?.();
 				appliedResults.push(applied);
 				for (const changedFile of applied.files) changedFiles.add(changedFile);
 				summary.applied++;

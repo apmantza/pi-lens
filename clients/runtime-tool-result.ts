@@ -132,6 +132,7 @@ import {
 	runPipeline,
 	type WithheldEvidence,
 } from "./pipeline.js";
+import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import {
 	type AuthoritativeAttachmentDecision,
 	renderPostAutofixNotice,
@@ -1914,6 +1915,7 @@ async function dispatchPipelineAnalysis(args: {
 			priorInlineBlockers: () => runtime.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
 			priorAnalysisAnchor: () => runtime.getAnalysisAnchor(filePath),
+			ownWrite: holdBlockersOverOwnWrite(runtime),
 			telemetry: {
 				model: runtime.telemetryModel,
 				// #4943: the writing session, which the log rows and a collect-later

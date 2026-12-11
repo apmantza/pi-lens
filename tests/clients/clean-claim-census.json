@@ -981,8 +981,6 @@
 			"` ... and ${blockers.length - 10} more\\n`": 1,
 			"\"blocker-carried-unobserved\"": 1,
 			"\"a recorded blocker's source reached no verdict on this write, so the blocker stays pending (#4484)\"": 1,
-			"\"blocker-position-unaligned\"": 1,
-			"\"a recorded blocker could not be placed in the write's bytes (no alignment, or its line no longer holds its text); it matches its identity only on a line with its own text, and owed lines are matched by content (#4484)\"": 1,
 			"`autoformat: skipped for ${filePath} (mutation ownership is unproven)`": 1,
 			"`autoformat: skipped for ${filePath} (--no-autoformat${source ? `, source=${source}` : \"\"})`": 1,
 			"`autofix: skipped for ${filePath} (mutation ownership is unproven)`": 1,

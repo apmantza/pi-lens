@@ -2817,7 +2817,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// input object, so no session reads another's entry and none needs a reset.
 	// #5551: 32 -> 33 for _callWrites, a per-call written set the session
 	// reset clears (session-scope-sweep pins it "reset").
-	"runtime-coordinator.ts": 33,
+	// #5998: 33 -> 34 for _ownWritesRunning, a count each running own writer
+	// releases when it ends, so a session reset has nothing to clear.
+	"runtime-coordinator.ts": 34,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,
