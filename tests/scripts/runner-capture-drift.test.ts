@@ -28,6 +28,7 @@ import {
 	CAPTURES,
 	selectCaptures,
 } from "../../scripts/capture-runner-fixtures.mjs";
+import { markdownTokens } from "../../scripts/lib/markdown-lexer.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { listCapturedOutputs } from "../helpers/captured-runner-output.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
@@ -725,6 +726,15 @@ describe("platform and frozen rows", () => {
 	});
 });
 
+// The body's pipe table as the lexer the PR body lint reads places it:
+// the header is not a row, a backslash escapes the next character.
+function tableRows(body: string): { text: string }[][] {
+	const table = markdownTokens(body)
+		.map(({ token }) => token)
+		.find((token) => token.type === "table");
+	return (table?.rows as { text: string }[][] | undefined) ?? [];
+}
+
 describe("diffFixtureTrees and renderDriftBody", () => {
 	it("caps the table and counts the rest", () => {
 		const drifted = Array.from({ length: 45 }, (_, i) => ({
@@ -738,5 +748,52 @@ describe("diffFixtureTrees and renderDriftBody", () => {
 		expect(body).toContain("5 more");
 		expect(body).toContain("Every fixture was re-captured.");
 		expect(diffFixtureTrees(root, root).total).toBe(0);
+	});
+
+	// Recurrence: #6011. The PR body lint caps visible text at 5000 characters
+	// and a bad night lists dozens of rows with 100-character diffs, so the body
+	// that listed them all was refused as generated. The lists shrink, and the
+	// rows not shown stay counted.
+	it("shrinks the lists to fit the body cap and counts the rows not shown", () => {
+		const drifted = Array.from({ length: 45 }, (_, i) => ({
+			rel: `r${i}/real.captured.json`,
+			kind: "changed" as const,
+			tool: `t${i}`,
+			changes: [`stdout ${"x".repeat(150)}`],
+		}));
+		const body = renderDriftBody(drifted, [], 51);
+		const rows = tableRows(body);
+		const more = /^\| … \| \| (\d+) more \|$/m.exec(body);
+		expect(more).not.toBeNull();
+		// The last row is the "N more" row, not a fixture.
+		expect(rows.length - 1 + Number(more?.[1])).toBe(45);
+		expect(rows.length - 1).toBeLessThan(45);
+		expect(body.length).toBeLessThanOrEqual(4800);
+	});
+
+	// Recurrence: CodeQL alert #88 (js/incomplete-sanitization): the cell escape
+	// handled `|` and not `\`, so a `\|` already in the text came out as an
+	// escaped backslash plus a bare pipe, and the row grew a cell. The lexer is
+	// the one the PR body lint reads (a backslash escapes the next character).
+	it("keeps three cells when a change holds `\\|` and ends in a backslash", () => {
+		const changes = ["stdout a\\|b | c", "path C:\\tmp\\"];
+		const body = renderDriftBody(
+			[
+				{
+					rel: "taplo/real.captured.json",
+					kind: "changed",
+					tool: "taplo",
+					changes,
+				},
+			],
+			[],
+			1,
+		);
+		const rows = tableRows(body);
+		expect(rows).toHaveLength(1);
+		const row = rows[0];
+		expect(row).toHaveLength(3);
+		// The lexer keeps the escapes; a renderer reverses them.
+		expect(row[2].text.replace(/\\([\\|])/g, "$1")).toBe(changes.join("; "));
 	});
 });

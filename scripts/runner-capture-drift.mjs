@@ -47,7 +47,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { renderBotPrBody } from "./lib/bot-pr-body.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { escapeMarkdownCell } from "./lib/markdown-cell.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -56,6 +58,12 @@ const repoRoot = path.resolve(__dirname, "..");
 export const FIXTURE_ROOT = "tests/fixtures/runner-output";
 
 const MAX_TABLE_ROWS = 40;
+/**
+ * Raw characters the body may take. The PR body lint caps visible text at 5000
+ * (`VISIBLE_BODY_MAX_CHARS`, scripts/check-pr-body.mjs); raw text is never
+ * shorter than what the lint counts, and the margin covers the title line.
+ */
+const BODY_BUDGET = 4800;
 const MAX_LINE = 100;
 
 /** `*.captured.json` files under `root`, as paths relative to it. */
@@ -269,7 +277,13 @@ export function diffFixtureTrees(baselineRoot, currentRoot) {
 	return { drifted, held, otherPlatform, total: files.length };
 }
 
-/** The refresh PR's body. */
+/**
+ * The refresh PR's body, in the template shape every bot PR shares
+ * (`scripts/lib/bot-pr-body.mjs`, #6011). The PR body lint caps visible text at
+ * 5000 characters and a bad night lists dozens of rows, so the lists shrink
+ * (40, 20, 10 ... 0 rows each, the rest counted) until the body fits
+ * `BODY_BUDGET`; the held list is also in the job summary in full.
+ */
 export function renderDriftBody(
 	drifted,
 	skipped,
@@ -277,53 +291,87 @@ export function renderDriftBody(
 	otherPlatform = [],
 	held = [],
 ) {
-	const rows = drifted
-		.slice(0, MAX_TABLE_ROWS)
-		.map(
-			({ rel, tool, changes }) =>
-				`| \`${rel}\` | ${tool} | ${changes.join("; ").replace(/\|/g, "\\|")} |`,
-		);
-	return [
-		"## Runner fixture drift (nightly re-capture)",
-		"",
-		`The nightly re-captured the runner fixtures against the tools installed on the tool-smoke runner. ${drifted.length} of ${total - otherPlatform.length} comparable fixture(s) differ from the committed bytes; a fixture that differs only by its capture date is not listed. ${otherPlatform.length} fixture(s) were committed from another platform and are not compared.`,
-		"",
-		"CI on this PR replays the new bytes through each runner's parser. A red replay is the tool's output drifting from what the parser reads: fix the parser (a user would hit it next). A green replay means the parser already reads the new bytes, and merging only refreshes the corpus.",
-		"",
-		"| Fixture | Tool | What moved |",
-		"| --- | --- | --- |",
-		...rows,
-		...(drifted.length > MAX_TABLE_ROWS
-			? [`| … | | ${drifted.length - MAX_TABLE_ROWS} more |`]
-			: []),
-		"",
-		...(held.length > 0 ? [renderHeld(held), ""] : []),
-		skipped.length > 0
-			? `Not re-captured tonight (tool not installed, the capture refused, or the row is frozen): ${skipped.length}. They keep their committed bytes.\n\n${skipped
-					.slice(0, MAX_TABLE_ROWS)
-					.map((line) => `- ${clip(line)}`)
-					.join("\n")}`
-			: "Every fixture was re-captured.",
-		"",
-		"Refs #5951",
-		"",
-	].join("\n");
+	const compose = (limit) => {
+		const rows = drifted
+			.slice(0, limit)
+			.map(
+				({ rel, tool, changes }) =>
+					`| \`${rel}\` | ${tool} | ${escapeMarkdownCell(changes.join("; "))} |`,
+			);
+		return renderBotPrBody({
+			summary: [
+				`Automated nightly re-capture of ${drifted.length} runner output fixture(s) against the tool-smoke runner's tools (test data only, no runtime code).`,
+			],
+			refs: [5951],
+			// #5951 stays open, and the land gate wants a remainder line for every
+			// open Refs issue (#6011): the PR refreshes the corpus and closes nothing.
+			remaining: {
+				issue: 5951,
+				text: "this PR only refreshes the fixture corpus; the rest of #5951's acceptance stays on it.",
+			},
+			notes: [
+				"- CI replays the new bytes through each runner's parser. A red replay is the tool's output drifting from what the parser reads: fix the parser (a user would hit it next). A green replay means the parser already reads the new bytes, and merging only refreshes the corpus.",
+				`- ${drifted.length} of ${total - otherPlatform.length} comparable fixture(s) differ from the committed bytes; a fixture that differs only by its capture date is not listed. ${otherPlatform.length} fixture(s) were committed from another platform and are not compared.`,
+				"- The bot pushed this draft with the repository `GITHUB_TOKEN`, so the nightly dispatches the required checks on its head (#5062). Nothing arms auto-merge; a maintainer merges it.",
+			],
+			outline: [
+				`- \`${FIXTURE_ROOT}/*/*.captured.json\`: ${drifted.length} re-captured fixture(s), one row each below.`,
+				"",
+				"| Fixture | Tool | What moved |",
+				"| --- | --- | --- |",
+				...rows,
+				...(drifted.length > limit
+					? [`| … | | ${drifted.length - limit} more |`]
+					: []),
+				...(held.length > 0 ? ["", renderHeld(held, limit)] : []),
+				"",
+				...(skipped.length > 0
+					? [
+							`Not re-captured tonight (tool not installed, the capture refused, or the row is frozen): ${skipped.length}. They keep their committed bytes.`,
+							"",
+							...skipped.slice(0, limit).map((line) => `- ${clip(line)}`),
+							...(skipped.length > limit
+								? [`- … ${skipped.length - limit} more`]
+								: []),
+						]
+					: ["Every fixture was re-captured."]),
+			],
+			tests: [
+				"Control: tests/clients/dispatch/runners/captured-real-output.test.ts: the replay suite on this head parses each re-captured fixture through its runner's parser; a red replay there is the drift.",
+			],
+			classSweep: [
+				"none: a test-data refresh with no code.",
+				"",
+				"Alignment: none: fixture bytes touch no alignment-family member",
+			],
+			observability: [
+				"none: test-data refresh with no runtime code and no new failure path.",
+			],
+			foldCheck: [
+				"none: bot-generated fixture refresh with no code mechanism to fold into.",
+			],
+		});
+	};
+	// The first limit whose body fits, else the bare counts (limit 0).
+	for (const limit of [MAX_TABLE_ROWS, 20, 10, 5, 2, 1]) {
+		const body = compose(limit);
+		if (body.length <= BODY_BUDGET) return body;
+	}
+	return compose(0);
 }
 
 /** The fixtures a night held back, with both versions: a stale CI pin shows here. */
-export function renderHeld(held) {
+export function renderHeld(held, limit = MAX_TABLE_ROWS) {
 	return [
 		`Held, not re-captured (${held.length}): the runner's tool is older than the fixture's, or a version cannot be read. They keep their committed bytes.`,
 		"",
 		...held
-			.slice(0, MAX_TABLE_ROWS)
+			.slice(0, limit)
 			.map(
 				({ rel, reason, fixtureVersion, runnerVersion }) =>
 					`- \`${rel}\`: ${reason} (fixture ${clip(fixtureVersion)}, runner ${clip(runnerVersion)})`,
 			),
-		...(held.length > MAX_TABLE_ROWS
-			? [`- … ${held.length - MAX_TABLE_ROWS} more`]
-			: []),
+		...(held.length > limit ? [`- … ${held.length - limit} more`] : []),
 	].join("\n");
 }
 
