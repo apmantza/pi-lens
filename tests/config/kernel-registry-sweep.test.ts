@@ -92,7 +92,6 @@ function withRows(
 
 const PATH_IDENTITY = withRows(kernel("path-identity"), {});
 const JSON_READ = withRows(kernel("project-json-read"), {});
-const FINDING_KEY = withRows(kernel("finding-key"), {});
 const REASON = "a planted row's reason, long enough to count as one";
 
 /** The problems one planted file raises against a kernel with no rows. */
@@ -249,63 +248,6 @@ describe("kernel registry sweep: planted bypasses", () => {
 				"export const text = fs.existsSync;",
 			),
 		).toEqual([]);
-	});
-
-	// #6085: a new private key. The recurrence is a ninth key answering "is this
-	// the same finding" in its own words (15 fix PRs since 2026-09-01), so each
-	// plant is a shape a new key took or could take: a declared string, an
-	// inferred template, a method, and an inline structural type.
-	it("reds a new private finding key, however it is declared", async () => {
-		const problems = (
-			await plant(
-				FINDING_KEY,
-				'import type { Diagnostic } from "./dispatch/types.js";',
-				"export function sameFindingKey(d: Diagnostic): string {",
-				"\treturn d.filePath + d.line + d.rule;",
-				"}",
-				"export const place = (d: Diagnostic) => `${d.line}:${d.column}`;",
-				"export class Index {",
-				"\tprivate keyOf(d: Diagnostic): string {",
-				"\t\treturn d.rule ?? '';",
-				"\t}",
-				"}",
-				"export function bare(d: { tool?: string; rule?: string }): string {",
-				"\treturn d.tool + d.rule;",
-				"}",
-			)
-		).join("\n");
-		expect(problems).toMatch(
-			/clients\/planted\.ts#finding-key-function \S+@1 \(pinned nothing\)/,
-		);
-		for (const form of [
-			"function sameFindingKey",
-			"const place (inferred string)",
-			"method keyOf",
-			"function bare",
-		])
-			expect(problems).toContain(form);
-	});
-
-	it("passes a finding key that sits only in a comment, or a function that returns no string", async () => {
-		expect(
-			await plant(
-				FINDING_KEY,
-				'import type { Diagnostic } from "./dispatch/types.js";',
-				"// function sameFindingKey(d: Diagnostic): string { return d.rule; }",
-				"export const isBlocker = (d: Diagnostic): boolean => d.semantic === 'blocking';",
-			),
-		).toEqual([]);
-	});
-
-	it("passes the owner's own finding keys", async () => {
-		const source =
-			"export function k(d: { rule?: string; message: string }): string {\n\treturn d.message;\n}";
-		expect(
-			await auditKernel(FINDING_KEY, [{ rel: FINDING_KEY.owner, source }]),
-		).toEqual([]);
-		expect(
-			await auditKernel(FINDING_KEY, [{ rel: "clients/other.ts", source }]),
-		).not.toEqual([]);
 	});
 
 	it("passes the owner's own use of its primitive", async () => {

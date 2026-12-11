@@ -3943,6 +3943,67 @@ describe("lens_diagnostics mode=full", () => {
 		expect(result.details).toMatchObject({ totalWarnings: 1 });
 	});
 
+	// #6085 review F1: the project scan is the third lane of the merge. The scan
+	// returns more messages at the place than the stored lane holds, so it keeps
+	// them all, in whatever order the scan lists them. Recurrence: a merge that
+	// decided as rows arrived listed one message twice and dropped the other for
+	// one of the two orders.
+	it.each([
+		["first message first", ["Avoid alert()", "Avoid alert() twice"]],
+		["second message first", ["Avoid alert() twice", "Avoid alert()"]],
+	])(
+		"lists the project scan's messages once whatever the order (%s)",
+		async (_name, messages) => {
+			mockSummaries.length = 0;
+			mockSummaries.push(
+				sum(
+					"/proj/src/ui.ts",
+					{ warnings: 1 },
+					{
+						diagnostics: [
+							{
+								severity: "warning",
+								message: "Avoid alert()",
+								line: 5,
+								rule: "ast-grep:no-alert",
+								tool: "ast-grep",
+							},
+						],
+					},
+				),
+			);
+			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue({
+				version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
+				cwd: "/proj",
+				tier: "cheap",
+				scannedAt: "2026-01-01T00:00:00.000Z",
+				filesScanned: 1,
+				runners: ["ast-grep-napi"],
+				diagnostics: messages.map((message) => ({
+					filePath: "/proj/src/ui.ts",
+					line: 5,
+					severity: "warning",
+					semantic: "warning",
+					tool: "ast-grep-napi",
+					runner: "ast-grep-napi",
+					rule: "no-alert",
+					message,
+					source: "project-scan",
+				})),
+			});
+			const result = await run(
+				makeTool(
+					{},
+					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
+				),
+				{ mode: "full", refreshRunners: "cached" },
+			);
+			// The stored row, and the scan's two messages (the larger lane keeps its
+			// copy of the stored one, #5816).
+			expect(result.details).toMatchObject({ totalWarnings: 3 });
+		},
+	);
+
 	it("filters ignored cached/widget/project diagnostics when merging full mode (#279)", async () =>
 		withIgnoredFixture(async (cwd) => {
 			const keep = path.join(cwd, "src", "keep.ts");

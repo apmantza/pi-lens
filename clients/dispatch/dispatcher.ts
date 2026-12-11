@@ -50,7 +50,7 @@ import { RUNTIME_CONFIG, getRunnerTimeoutFloorMs } from "../runtime-config.js";
 import { classifyDiagnostic } from "./diagnostic-taxonomy.js";
 import { createAvailabilityChecker } from "./runners/utils/runner-helpers.js";
 import type { FactStore } from "./fact-store.js";
-import { crossLaneKey } from "../finding-identity.js";
+import { crossLaneKey, standingFindings } from "../finding-identity.js";
 import { linesOfRanges, rangesOfLines } from "../line-alignment.js";
 import {
 	applyFindingPolicyByOwner,
@@ -441,43 +441,17 @@ function copyScore(d: Diagnostic): number {
 }
 
 /**
- * Per `crossLaneKey` (clients/finding-identity.ts: the place and the normalized
- * rule, #4629), one tool's findings are one per message, and another tool's
- * are copies of them. The tool holding the best copy stands. Another tool's are
- * dropped unless it reports more messages there than that one: wordings differ
- * between tools, so which of its findings is uncopied is unknown (#5816). The
- * delta reads the same key, so a lane that goes silent does not make the other
- * lane's copy a new finding.
+ * One copy per finding across lanes: `standingFindings`
+ * (clients/finding-identity.ts, #6085), the rule `lens_diagnostics` applies to
+ * its own merge too, ranked here by `copyScore`. The delta reads the same
+ * `crossLaneKey`, so a lane that goes silent does not make the other lane's
+ * copy a new finding.
  */
 function dedupeOverlappingDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] {
-	// crossLaneKey -> tool -> message -> the standing copy
-	const byKey = new Map<string, Map<string, Map<string, Diagnostic>>>();
-
-	for (const d of diagnostics) {
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		const key = crossLaneKey(d);
-		const tools = byKey.get(key) ?? new Map();
-		byKey.set(key, tools);
-		const messages = tools.get(d.tool) ?? new Map<string, Diagnostic>();
-		tools.set(d.tool, messages);
-		const current = messages.get(d.message);
-		if (!current || copyScore(d) > copyScore(current)) {
-			messages.set(d.message, { ...d, defectClass });
-		}
-	}
-
-	const best = (messages: Map<string, Diagnostic>) =>
-		[...messages.values()].reduce((top, d) => Math.max(top, copyScore(d)), 0);
-	return [...byKey.values()].flatMap((tools) => {
-		const lanes = [...tools.values()];
-		const standing = lanes.reduce(
-			(a, b) => (best(b) > best(a) ? b : a),
-			lanes[0] as (typeof lanes)[number],
-		);
-		return lanes.flatMap((lane) =>
-			lane === standing || lane.size > standing.size ? [...lane.values()] : [],
-		);
-	});
+	return standingFindings(diagnostics, (d) => d, copyScore).map((d) => ({
+		...d,
+		defectClass: d.defectClass ?? classifyDiagnostic(d),
+	}));
 }
 
 /** #5416: a class member the class's blocking tier raises (`withClassSeverity`). */

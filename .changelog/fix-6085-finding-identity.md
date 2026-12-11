@@ -4,4 +4,4 @@ audience: user
 area: blockers
 ---
 
-- **A language server's second finding at one place is no longer hidden in `lens_diagnostics`.** The dispatcher also lists a finding once when two lanes word it so that the old defect class told the copies apart, and it keeps a finding with no column apart from one at column 1. (refs #6085)
+- **`lens_diagnostics` lists a tool's second finding at one place, whatever the row order.** The dispatcher and the report now share one rule for which copy stands. A finding whose wording tripped a defect class in one lane only is listed once, a finding with no column stays apart from one at column 1, and messages that differ only in case or spacing are one. A second tool that reports more messages at a place keeps all of them, the copy of the listed one included. (refs #6085)

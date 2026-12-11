@@ -29,8 +29,9 @@
  * answers a question none of them does and says so where it lives.
  *
  * 1. The same finding from ANOTHER LANE, at one look: {@link crossLaneKey}
- *    (place and normalized rule). The dispatcher's overlap dedupe and delta
- *    and the `lens_diagnostics` merge read it.
+ *    (place and normalized rule), and {@link standingFindings} over a whole
+ *    collected set. The dispatcher's overlap dedupe and delta and the
+ *    `lens_diagnostics` merge read them.
  * 2. The same finding at a LATER LOOK, wherever it moved: {@link findingIdentity}
  *    (tool, rule, normalized message), {@link foldedFindingIdentity} where the
  *    message cites its own line. The widget's retention match, the recorded
@@ -43,8 +44,8 @@
  * answering lane already deliver this", not "is this the same finding") and
  * `cascadeErrorKey` (the id, position and EXACT message of one lane's output
  * across turns: the line the agent read, so a reworded line is another line).
- * `tests/support/kernel-registry.ts` refuses a new key of this shape anywhere
- * else.
+ * `tests/clients/finding-identity-table.test.ts` runs the keys over the same
+ * cells; a new key of this shape joins that table.
  */
 
 import { createHash } from "node:crypto";
@@ -146,8 +147,9 @@ export function messageWithoutRulePrefix(
  *   the message TEXT, so it is the one field of the old dispatcher key that
  *   a second lane's wording can change while the finding stays the same: a
  *   copy whose wording tripped a hint split from its twin and was listed
- *   twice. No case separates two findings the rule and the place keep
- *   together.
+ *   twice. The price, accepted: two tools whose rule strings are equal at one
+ *   place are one finding even when they mean different things (no shipped
+ *   runner's rule literal collides across tools today).
  * - a missing line or column reads as unknown (`?`), never as 1: a lane that
  *   states no column says nothing about where, and a pair that may be two
  *   findings stays apart (a duplicate costs a line, a merge can hide a
@@ -171,6 +173,65 @@ export function crossLaneKey(d: {
 }): string {
 	const rule = normalizeRuleId(d.rule || d.id || d.tool || "unknown");
 	return `${d.filePath}:${d.line ?? "?"}:${d.column ?? "?"}:${rule}`;
+}
+
+/**
+ * Which findings of one collected set stand, when lanes report the same place
+ * (#6085). The one rule the dispatcher's overlap dedupe and the
+ * `lens_diagnostics` merge both apply, over the WHOLE set, never row by row:
+ * a decision taken as rows arrive depends on their order (a merge that did so
+ * listed one message twice and dropped another for 42 of 135 orders).
+ *
+ * Per {@link crossLaneKey}, one tool's findings are one per message
+ * (`normalizeMessage`; the best-ranked copy stands, the first on a tie), and
+ * another tool's are copies of the standing lane's: the lane holding the
+ * best-ranked copy stands (the first lane on a tie), and another lane is
+ * dropped unless it reports MORE messages there than the standing one, because
+ * wordings differ between tools and which of its findings is uncopied is then
+ * unknown (#5816). The kept rows come back in input order.
+ */
+export function standingFindings<T>(
+	rows: readonly T[],
+	read: (row: T) => {
+		filePath: string;
+		line?: number | undefined;
+		column?: number | undefined;
+		rule?: string | undefined;
+		id?: string | undefined;
+		tool?: string | undefined;
+		message: string;
+	},
+	rank: (row: T) => number,
+): T[] {
+	// crossLaneKey -> tool -> normalized message -> the standing copy's index
+	const byKey = new Map<string, Map<string, Map<string, number>>>();
+	const kept = new Set<number>();
+	const score = (index: number): number => rank(rows[index] as T);
+	rows.forEach((row, index) => {
+		const d = read(row);
+		const key = crossLaneKey(d);
+		const tools = byKey.get(key) ?? new Map<string, Map<string, number>>();
+		byKey.set(key, tools);
+		const lane = tools.get(d.tool ?? "") ?? new Map<string, number>();
+		tools.set(d.tool ?? "", lane);
+		const message = normalizeMessage(d.message);
+		const current = lane.get(message);
+		if (current === undefined || score(index) > score(current))
+			lane.set(message, index);
+	});
+	const best = (lane: Map<string, number>) =>
+		[...lane.values()].reduce((top, index) => Math.max(top, score(index)), 0);
+	for (const tools of byKey.values()) {
+		const lanes = [...tools.values()];
+		const standing = lanes.reduce(
+			(a, b) => (best(b) > best(a) ? b : a),
+			lanes[0] as (typeof lanes)[number],
+		);
+		for (const lane of lanes)
+			if (lane === standing || lane.size > standing.size)
+				for (const index of lane.values()) kept.add(index);
+	}
+	return rows.filter((_row, index) => kept.has(index));
 }
 
 /**

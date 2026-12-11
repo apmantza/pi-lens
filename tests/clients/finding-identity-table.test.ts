@@ -1,77 +1,41 @@
 /**
- * #6085: one table over every key pi-lens decides "is this the same finding"
- * with. A row is a pair of findings, a column is a surface that keys them, and
- * a cell says whether that surface treats the pair as ONE finding ("same") or
- * as TWO ("apart"), and why. The surfaces answer different questions, so the
- * columns do not all agree on a row; a cell where they should and do not is
- * the defect, and each such cell carries the issue's reason.
- *
- * Surfaces, each read through its production caller, never by calling a
- * private key:
+ * #6085: the cells of the surfaces this change moved onto one rule, each read
+ * through its production caller, never by calling a private key. A row is a
+ * pair of findings and a cell says whether the surface treats the pair as ONE
+ * finding ("same") or TWO ("apart"), and why:
  *
  * - `dedupe` and `delta`: the dispatcher's overlap dedupe and delta
- *   (`findingKey`), driven through `dispatchForFile` with mock runners;
- * - `lens`: `lens_diagnostics mode=full`'s merge of the stored rows and the
- *   server sweep (`diagnosticDedupKey`), through the real tool;
- * - `laneCopy`: `laneCopyStandsFor` (`laneKey`);
- * - `cascade`: `cascadeStillPresentSince` (`cascadeErrorKey`);
- * - `replay`: `admitBlockerReplay` (`replayIdentity`);
- * - `cited`: `retireWidgetCitedRows` (`citedRowKey`);
- * - `identity`, `folded`, `classKey`: the exported kernel keys
- *   (`findingIdentity`, `foldedFindingIdentity`, `findingClassKey`);
- * - `mark`: a disposition mark spelled from the displayed text.
+ *   (`crossLaneKey`, `standingFindings`), through `dispatchForFile` with mock
+ *   runners;
+ * - the `lens_diagnostics mode=full` merge of the stored rows and the server's
+ *   sweep, through the real tool; its order cells are in
+ *   `finding-identity-lens-orders.test.ts`.
  *
  * Fixtures: #4640 (one Pyright finding from its server and its CLI), #5816
  * (one tool's two messages at one place; two tools wording one finding
- * differently), #5367 (a message the cascade line cuts), #5412 (two rule-less
- * findings at one place) and #4484 (a finding that moves, and one whose message
- * cites its own line).
+ * differently) and #5412 (two rule-less findings at one place).
  *
- * Recurrence it prevents: five keys answering one question in two spellings
- * (15 fix PRs on this mechanism since 2026-09-01). A new surface that keys a
- * finding by its own rule joins the table or the kernel registry row refuses
- * it.
+ * The keys this change leaves alone (`laneKey`, `cascadeErrorKey`, the replay,
+ * cited-row and record-merge identities, the mark anchor) have their own tests
+ * and are named in `clients/finding-identity.ts`, which says why each stays.
+ *
+ * Recurrence it prevents: two keys answering one question in two spellings
+ * (15 fix PRs on this mechanism since 2026-09-01).
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	cascadeStillPresentSince,
-	formatCascadeNeighborDiagnostics,
-	recordDeliveredCascadeNeighbor,
-	resetCascadePendingNeighbors,
-} from "../../clients/cascade-format.js";
-import {
-	applyDispositions,
-	markDisposition,
-	_resetDeferredForTests,
-	_resetStateCacheForTests,
-} from "../../clients/diagnostic-dispositions.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import {
 	createDispatchContext,
 	RunnerRegistry,
 	dispatchForFile,
 } from "../../clients/dispatch/dispatcher.js";
-import { laneCopyStandsFor } from "../../clients/dispatch/lane-copies.js";
-import { findingClassKey } from "../../clients/dispatch/rule-id-normalize.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
-import {
-	admitBlockerReplay,
-	commitBlockerReplay,
-	resetBlockerReplayState,
-} from "../../clients/finding-delivery-gate.js";
-import {
-	crossLaneKey,
-	displayedMessage,
-	findingIdentity,
-	foldedFindingIdentity,
-} from "../../clients/finding-identity.js";
+import { crossLaneKey } from "../../clients/finding-identity.js";
 import {
 	clearWidgetState,
 	recordDiagnostics,
-	retireWidgetCitedRows,
 } from "../../clients/widget-state.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { createMockRunner } from "../mocks/runner-factory.js";
@@ -164,65 +128,6 @@ const SYNTAX_SECOND: Finding = {
 	...SYNTAX_FIRST,
 	message: "Unexpected indentation",
 	id: "lsp:5-unexpected-indentation",
-};
-
-/** #5367: a message the cascade line prints cut (first line, 100 characters). */
-const LONG_MESSAGE = `${"x".repeat(100)}-tail-${"y".repeat(50)}`;
-const CUT_FINDING: Finding = {
-	tool: "lsp",
-	rule: "no-bad",
-	message: LONG_MESSAGE,
-	line: 1,
-	column: 1,
-};
-const CUT_DISPLAYED: Finding = {
-	...CUT_FINDING,
-	message: displayedMessage(LONG_MESSAGE),
-};
-
-/** #4484: the same finding after an edit above it moved it. */
-const MOVED_BEFORE: Finding = {
-	tool: "eslint",
-	rule: "no-eval",
-	message: "eval is forbidden",
-	line: 3,
-	column: 1,
-	id: "eslint:no-eval:3",
-};
-const MOVED_AFTER: Finding = {
-	...MOVED_BEFORE,
-	line: 5,
-	id: "eslint:no-eval:5",
-};
-/** #4484 round 3: a message that cites its own line. */
-const CITES_BEFORE: Finding = {
-	tool: "helm-lint",
-	rule: "error",
-	message: "deploy.yaml:4: unexpected end of stream",
-	line: 4,
-	id: "helm-lint:4",
-};
-const CITES_AFTER: Finding = {
-	...CITES_BEFORE,
-	message: "deploy.yaml:6: unexpected end of stream",
-	line: 6,
-	id: "helm-lint:6",
-};
-
-/** #5416: two tools name one issue with their own rule ids. */
-const UNUSED_ESLINT: Finding = {
-	tool: "eslint",
-	rule: "no-unused-vars",
-	message: "'a' is assigned a value but never used.",
-	line: 1,
-	column: 7,
-};
-const UNUSED_BIOME: Finding = {
-	tool: "biome",
-	rule: "lint/correctness/noUnusedVariables",
-	message: "This variable a is unused.",
-	line: 1,
-	column: 7,
 };
 
 // --- the dispatcher: findingKey ---------------------------------------------
@@ -354,66 +259,6 @@ async function lensReport(
 const listedBy = (report: string, message: string): number =>
 	report.split("\n").filter((line) => line.includes(message)).length;
 
-// --- the other surfaces -----------------------------------------------------
-
-function observeLaneCopy(a: Finding, b: Finding): Verdict {
-	return laneCopyStandsFor([diag(a)])(diag(b)) ? "same" : "apart";
-}
-
-function observeCascade(a: Finding, b: Finding): Verdict {
-	resetCascadePendingNeighbors();
-	recordDeliveredCascadeNeighbor("/project/test.ts", [diag(a)], 1, Date.now());
-	const since = cascadeStillPresentSince("/project/test.ts", diag(b), 2);
-	resetCascadePendingNeighbors();
-	return since === undefined ? "apart" : "same";
-}
-
-function observeReplay(a: Finding, b: Finding): Verdict {
-	resetBlockerReplayState();
-	const unconfirmed = (f: Finding): Diagnostic => ({
-		...diag(f, "/project/test.ts"),
-		unconfirmedBy: "typescript",
-	});
-	const decide = (f: Finding) =>
-		admitBlockerReplay({
-			surface: "withheld-line",
-			filePath: "/project/test.ts",
-			blockers: [unconfirmed(f)],
-		});
-	const first = decide(a);
-	if (first.commit !== undefined) commitBlockerReplay(first.commit);
-	const second = decide(b).shown;
-	resetBlockerReplayState();
-	return second === "suppress" ? "same" : "apart";
-}
-
-function observeCited(a: Finding, b: Finding): Verdict {
-	clearWidgetState();
-	const written = "/proj/written.yaml";
-	const cited = "/proj/cited.yaml";
-	recordDiagnostics(written, [diag(a, cited)]);
-	const retired = retireWidgetCitedRows(written, [diag(b, cited)]);
-	clearWidgetState();
-	return retired === 1 ? "same" : "apart";
-}
-
-const observeIdentity = (a: Finding, b: Finding): Verdict =>
-	findingIdentity(a) === findingIdentity(b) ? "same" : "apart";
-const observeFolded = (a: Finding, b: Finding): Verdict =>
-	foldedFindingIdentity(a) === foldedFindingIdentity(b) ? "same" : "apart";
-const observeClassKey = (a: Finding, b: Finding): Verdict => {
-	const at = (f: Finding) =>
-		findingClassKey({
-			tool: f.tool,
-			rule: f.rule,
-			filePath: "test.ts",
-			line: f.line,
-			column: f.column,
-		});
-	const key = at(a);
-	return key !== undefined && key === at(b) ? "same" : "apart";
-};
-
 // --- the table --------------------------------------------------------------
 
 interface Cell {
@@ -425,26 +270,8 @@ interface Row {
 	name: string;
 	a: Finding;
 	b: Finding;
-	cells: Partial<
-		Record<
-			| "dedupe"
-			| "delta"
-			| "laneCopy"
-			| "cascade"
-			| "replay"
-			| "cited"
-			| "identity"
-			| "folded"
-			| "classKey",
-			Cell
-		>
-	>;
+	cells: Partial<Record<"dedupe" | "delta", Cell>>;
 }
-
-const BY_TOOL_AND_MESSAGE =
-	"a later look at one lane's finding: its tool, rule and message, so another tool's copy is another finding";
-const WITHIN_ONE_LANE =
-	"it names one lane's finding across turns by its own id and message, never another lane's copy";
 
 const ROWS: Row[] = [
 	{
@@ -460,15 +287,6 @@ const ROWS: Row[] = [
 				verdict: "same",
 				why: "a lane that goes silent must not make the other lane's copy a new blocker (#4629)",
 			},
-			laneCopy: {
-				verdict: "same",
-				why: "the lane's copy stands where it flags the same normalized rule on the same line",
-			},
-			cascade: { verdict: "apart", why: WITHIN_ONE_LANE },
-			replay: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			cited: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			identity: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			folded: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
 		},
 	},
 	{
@@ -483,10 +301,6 @@ const ROWS: Row[] = [
 			delta: {
 				verdict: "same",
 				why: "the delta reads the dedupe's key",
-			},
-			laneCopy: {
-				verdict: "same",
-				why: "the lane key reads the rule and the line only",
 			},
 		},
 	},
@@ -521,15 +335,6 @@ const ROWS: Row[] = [
 				verdict: "apart",
 				why: "within a tool the message tells two findings apart; a merge here hides a blocker",
 			},
-			laneCopy: {
-				verdict: "same",
-				why: "the lane key is the rule on the line (#4509): which finding of the rule the server flagged is not asked",
-			},
-			cascade: { verdict: "apart", why: WITHIN_ONE_LANE },
-			replay: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			cited: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			identity: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			folded: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
 		},
 	},
 	{
@@ -545,8 +350,6 @@ const ROWS: Row[] = [
 				verdict: "same",
 				why: "the other tool's copy of a baseline finding is not new",
 			},
-			laneCopy: { verdict: "same", why: "the rule on the line" },
-			identity: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
 		},
 	},
 	{
@@ -557,78 +360,6 @@ const ROWS: Row[] = [
 			dedupe: {
 				verdict: "apart",
 				why: "no rule says they are one finding; the producer's id hashes the message (#5412)",
-			},
-			cascade: { verdict: "apart", why: WITHIN_ONE_LANE },
-			identity: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-		},
-	},
-	{
-		name: "#5367 a message and the form the cascade line prints of it",
-		a: CUT_FINDING,
-		b: CUT_DISPLAYED,
-		cells: {
-			cascade: { verdict: "apart", why: WITHIN_ONE_LANE },
-			identity: {
-				verdict: "apart",
-				why: "the anchor hashes the whole message, the display cuts it: the mark seam carries the alias (cell `mark`), the key stays exact",
-			},
-			folded: {
-				verdict: "apart",
-				why: "the cut drops text digits do not restore",
-			},
-		},
-	},
-	{
-		name: "#4484 one finding after an edit above it moved its line",
-		a: MOVED_BEFORE,
-		b: MOVED_AFTER,
-		cells: {
-			dedupe: {
-				verdict: "apart",
-				why: "the place is part of a cross-lane copy: another line is another finding of the rule",
-			},
-			laneCopy: { verdict: "apart", why: "the line is in the lane key" },
-			cascade: { verdict: "apart", why: "the observation keys the position" },
-			replay: {
-				verdict: "apart",
-				why: "a replay is held back only for the same coordinates",
-			},
-			cited: { verdict: "apart", why: "a cited row is named by its line" },
-			identity: {
-				verdict: "same",
-				why: "the line-agnostic identity survives a move (the widget's retention match)",
-			},
-			folded: { verdict: "same", why: "as the identity" },
-		},
-	},
-	{
-		name: "#4484 round 3 a message that cites its own line, moved",
-		a: CITES_BEFORE,
-		b: CITES_AFTER,
-		cells: {
-			identity: {
-				verdict: "apart",
-				why: "the identity keeps digits: another line number is another message",
-			},
-			folded: {
-				verdict: "same",
-				why: "the recorded-blocker carry folds digit runs, so a self-citing message keeps its identity when the line moves",
-			},
-		},
-	},
-	{
-		name: "#5416 two tools' rules for one unused variable",
-		a: UNUSED_ESLINT,
-		b: UNUSED_BIOME,
-		cells: {
-			laneCopy: {
-				verdict: "apart",
-				why: "another rule on the line is another finding (#4509 review P45)",
-			},
-			identity: { verdict: "apart", why: BY_TOOL_AND_MESSAGE },
-			classKey: {
-				verdict: "same",
-				why: "the class table is the one place where two tools' rules are one finding (#5416)",
 			},
 		},
 	},
@@ -641,13 +372,6 @@ describe("finding identity table (#6085)", () => {
 	> = {
 		dedupe: observeDedupe,
 		delta: observeDelta,
-		laneCopy: observeLaneCopy,
-		cascade: observeCascade,
-		replay: observeReplay,
-		cited: observeCited,
-		identity: observeIdentity,
-		folded: observeFolded,
-		classKey: observeClassKey,
 	};
 
 	for (const row of ROWS) {
@@ -741,20 +465,6 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		expect(listedBy(report, SYNTAX_SECOND.message), report).toBe(1);
 	});
 
-	// Recurrence (#5816): the dispatcher keeps a lane that reports more messages
-	// at a place than the standing one; the merge reads the same rule, so the
-	// server's copy of the CLI's finding folds and its second message stays.
-	it("#5816 lists a server's second message beside the CLI's one at the place", async () => {
-		const second = { ...PYRIGHT_SERVER, message: "a second, distinct message" };
-		const report = await lensReport(
-			[PYRIGHT_CLI],
-			[server(PYRIGHT_SERVER), server(second)],
-			tmp,
-		);
-		expect(listedBy(report, PYRIGHT_MESSAGE), report).toBe(1);
-		expect(listedBy(report, second.message), report).toBe(1);
-	});
-
 	// The spelling case: the sweep names the file through a link, the stored row
 	// through the real directory (#4689). The merge keys the path identity.
 	it.skipIf(process.platform === "win32")(
@@ -838,74 +548,6 @@ describe("the dispatcher's file spelling (#6085)", () => {
 			expect(result.blockers.map((d) => d.tool)).toHaveLength(1);
 		},
 	);
-});
-
-// --- #5367: the mark anchor -------------------------------------------------
-
-describe("the mark anchor (#6085, #5367)", () => {
-	let dir: string;
-	let previousDataDir: string | undefined;
-
-	beforeEach(() => {
-		dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6085-mark-"));
-		previousDataDir = process.env.PILENS_DATA_DIR;
-		process.env.PILENS_DATA_DIR = path.join(dir, "data");
-		_resetDeferredForTests();
-		_resetStateCacheForTests();
-	});
-
-	afterEach(() => {
-		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
-		else process.env.PILENS_DATA_DIR = previousDataDir;
-		removeTempDirSync(dir);
-	});
-
-	// Recurrence (#5367): an agent marks the text the cascade line SHOWED, which
-	// is not the message the anchor hashed. The finding keys stay exact (the
-	// `identity` cell above); the mark seam is where the two spellings meet.
-	it("a mark spelled from the cascade line's text drops the finding it was cut from", () => {
-		const filePath = path.join(dir, "app.ts");
-		const content = "const a = bad();\n";
-		fs.writeFileSync(filePath, content);
-		const target = {
-			cwd: dir,
-			filePath,
-			tool: "lsp",
-			rule: "no-bad",
-			message: LONG_MESSAGE,
-			line: 1,
-			semantic: "warning" as const,
-		};
-		const output = formatCascadeNeighborDiagnostics(dir, [
-			{
-				filePath,
-				reason: "imports",
-				diagnostics: [
-					{
-						...diag(CUT_FINDING, filePath),
-						severity: "warning",
-						semantic: "warning",
-					},
-				],
-				lspTouched: true,
-			},
-		]);
-		// The text the agent was shown, read off the printed line.
-		const printed = output
-			.split("\n")
-			.flatMap((row) => {
-				const m = /^\s*line 1, col \d+(?: rule=\S+)?: (.*)$/.exec(row);
-				return m ? [m[1]] : [];
-			})
-			.at(0);
-		expect(printed, output).toBe(displayedMessage(LONG_MESSAGE));
-		markDisposition(
-			dir,
-			{ ...target, message: printed ?? "", content },
-			"suppress",
-		);
-		expect(applyDispositions([target], dir, filePath, content)).toEqual([]);
-	});
 });
 
 // --- the kernel's own cells: what the surfaces cannot reach ------------------

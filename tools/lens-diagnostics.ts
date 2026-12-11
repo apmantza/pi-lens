@@ -62,7 +62,7 @@ import {
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { crossLaneKey, normalizeMessage } from "../clients/finding-identity.js";
+import { standingFindings } from "../clients/finding-identity.js";
 import {
 	applyRulePolicy,
 	type RulePolicy,
@@ -1986,59 +1986,14 @@ function projectDiagnosticToWidget(
 // lsp-diagnostics.ts), while the napi runner — per-edit AND the project scan
 // (#308) — emits the bare `<id>`. Both run the same shipped ruleset, so the same
 // violation must collapse to one finding in mode=full's merge regardless of which
-// engine produced it. `crossLaneKey` (clients/finding-identity.ts, #6085) is the
-// one answer to "the same finding from another lane" the dispatcher's dedupe
-// reads too; it strips the source prefix and the language suffix through
-// `normalizeRuleId`. `fileKey` is the file's path identity (`normalizeMapKey`),
-// never a spelling, so one file reached through a link dedups against its real
-// path (#4689).
-//
-// The key names another LANE's copy, not a second finding of one lane: as the
-// dispatcher's dedupe does (#5816), one tool's findings at one place and rule
-// are one per message, and another tool's are copies unless it lists more. A
-// merge that read the key alone kept the first row at a place and dropped the
-// rest, so a server's second message there, or its second rule-less finding
-// (Pyright's syntax errors carry no code), never reached the report (#6085).
-function listedFindings() {
-	// crossLaneKey -> tool -> the messages that tool has listed there.
-	const byKey = new Map<string, Map<string, Set<string>>>();
-	const at = (fileKey: string, d: WidgetDiagnostic) =>
-		crossLaneKey({
-			filePath: fileKey,
-			line: d.line,
-			column: d.col,
-			rule: d.rule,
-			tool: d.tool,
-		});
-	const listedBy = (key: string, tool: string): Set<string> => {
-		const tools = byKey.get(key) ?? new Map<string, Set<string>>();
-		byKey.set(key, tools);
-		const messages = tools.get(tool) ?? new Set<string>();
-		tools.set(tool, messages);
-		return messages;
-	};
-	return {
-		/**
-		 * Records `d` and says whether it is new: not a copy of a row already
-		 * listed. A copy is recorded too, so a lane's count at the place stays its
-		 * count and a lane with more messages than the standing one is not hidden
-		 * behind it.
-		 */
-		admit(fileKey: string, d: WidgetDiagnostic): boolean {
-			const key = at(fileKey, d);
-			const tool = d.tool ?? "";
-			const message = normalizeMessage(d.message);
-			const mine = listedBy(key, tool);
-			const copy =
-				mine.has(message) ||
-				[...(byKey.get(key) ?? [])].some(
-					([other, theirs]) => other !== tool && theirs.size > mine.size,
-				);
-			mine.add(message);
-			return !copy;
-		},
-	};
-}
+// engine produced it. `standingFindings` (clients/finding-identity.ts, #6085) is
+// the one rule for that, the dispatcher's overlap dedupe reads it too: it keys
+// the place and the rule through `crossLaneKey` (which strips the source prefix
+// and the language suffix through `normalizeRuleId`), keeps one tool's second
+// message there, and decides over the whole collected set, so the report does
+// not depend on the order the sweep returned its rows. The path in the key is
+// the file's identity (`normalizeMapKey`), never a spelling, so one file reached
+// through a link dedups against its real path (#4689).
 
 /**
  * Which project runner produced a retained row (#2154). ONE derivation, used by
@@ -2360,16 +2315,41 @@ function mergeDiagnosticsWithWidgetSummaries(
 	authoritativeRunnerCoverage?: readonly ProjectRunnerCoverage[],
 ): FileDiagnosticSummary[] {
 	const byFile = new Map<string, FileDiagnosticSummary>();
-	const listed = listedFindings();
+	// Every row the merge may list, in the order the sources come, collected
+	// first: which of them stand is decided once over the whole set
+	// (`standingFindings`, #6085), never as a row arrives. A source that comes
+	// earlier outranks a later one, as the first row at a place did before; the
+	// first stored summary's rows are the report's base, listed as stored; they
+	// take part only as the lane that stands.
+	interface Candidate {
+		readonly filePath: string;
+		readonly fileKey: string;
+		readonly diagnostic: WidgetDiagnostic;
+		readonly rank: number;
+		readonly stored: boolean;
+	}
+	const candidates: Candidate[] = [];
+	let sourceRank = Number.MAX_SAFE_INTEGER;
+	const nextSource = () => {
+		sourceRank -= 1;
+	};
 
 	const addDiagnostic = (
 		filePath: string,
 		widgetDiagnostic: WidgetDiagnostic,
 	) => {
-		const fileKey = normalizeMapKey(filePath);
+		candidates.push({
+			filePath,
+			fileKey: normalizeMapKey(filePath),
+			diagnostic: widgetDiagnostic,
+			rank: sourceRank,
+			stored: false,
+		});
+	};
+	const listDiagnostic = (candidate: Candidate) => {
+		const { filePath, fileKey, diagnostic: widgetDiagnostic } = candidate;
 		const existing = byFile.get(fileKey);
 		const diagnostics = existing ? [...existing.diagnostics] : [];
-		if (!listed.admit(fileKey, widgetDiagnostic)) return;
 		diagnostics.push(widgetDiagnostic);
 		byFile.set(
 			fileKey,
@@ -2382,6 +2362,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 		);
 	};
 
+	nextSource();
 	for (const summary of widgetSummaries) {
 		const filePath = path.resolve(summary.filePath);
 		const fileKey = normalizeMapKey(summary.filePath);
@@ -2434,9 +2415,17 @@ function mergeDiagnosticsWithWidgetSummaries(
 						summary,
 					),
 		);
-		for (const diagnostic of diagnostics) listed.admit(fileKey, diagnostic);
+		for (const diagnostic of diagnostics)
+			candidates.push({
+				filePath,
+				fileKey,
+				diagnostic,
+				rank: Number.MAX_SAFE_INTEGER,
+				stored: true,
+			});
 	}
 
+	nextSource();
 	for (const result of lspResults) {
 		const filePath = path.resolve(result.filePath);
 		for (const diagnostic of result.diagnostics ?? []) {
@@ -2466,12 +2455,14 @@ function mergeDiagnosticsWithWidgetSummaries(
 				"projectDelta rows fell back to the fold time because generatedAt could not be parsed",
 		});
 	}
+	nextSource();
 	for (const diagnostic of projectSnapshot?.diagnostics ?? []) {
 		addDiagnostic(
 			path.resolve(diagnostic.filePath),
 			projectDiagnosticToWidget(diagnostic, diagnostic.filePath),
 		);
 	}
+	nextSource();
 	for (const diagnostic of deltaDiagnostics) {
 		const widget = projectDiagnosticToWidget(diagnostic, diagnostic.filePath);
 		const observedAt = widget.observedAt ?? deltaObservedAt;
@@ -2480,6 +2471,20 @@ function mergeDiagnosticsWithWidgetSummaries(
 			...(observedAt !== undefined && { observedAt }),
 		});
 	}
+
+	for (const candidate of standingFindings(
+		candidates,
+		(c) => ({
+			filePath: c.fileKey,
+			line: c.diagnostic.line,
+			column: c.diagnostic.col,
+			rule: c.diagnostic.rule,
+			tool: c.diagnostic.tool,
+			message: c.diagnostic.message,
+		}),
+		(c) => c.rank,
+	))
+		if (!candidate.stored) listDiagnostic(candidate);
 
 	return [...byFile.values()];
 }
