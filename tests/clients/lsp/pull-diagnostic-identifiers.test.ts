@@ -13,6 +13,7 @@
  * (#1660).
  */
 
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 // Capture `lsp_typescript_diagnostic_sequence` phase records. That record is
@@ -684,6 +685,82 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 		failing.clear();
 		await pull();
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+	});
+
+	it("an unchanged report of a source that holds no answer dates nobody's", async () => {
+		const failing = new Set(["semantic"]);
+		const { state, pull } = await emptySources(failing);
+		await pull();
+		failing.add("bare").add("syntax").delete("semantic");
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			if (identifierOf(params) !== "semantic") throw new Error("no answer");
+			return { kind: "unchanged", resultId: "semantic" };
+		});
+		loadingPassed(state);
+
+		await pull();
+
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+		// The report itself was taken: only the two sources that threw failed.
+		expect(state.pullFailureHistory.map((failure) => failure.message)).toEqual([
+			"no answer",
+			"no answer",
+			"no answer",
+		]);
+	});
+
+	/** Two files: `other`'s pull, sent first, is answered last and reports on both. */
+	async function lateReport(own: LSPDiagnostic[], related: LSPDiagnostic[]) {
+		const state = pullState();
+		await register(state, [{ id: "pull", method: "textDocument/diagnostic" }]);
+		let answerOther: () => void = () => {};
+		installSendRequest(state, (method, params) => {
+			if (method !== "textDocument/diagnostic") return Promise.resolve();
+			const { uri } = (params as { textDocument: { uri: string } })
+				.textDocument;
+			if (!uri.endsWith("other.cs"))
+				return Promise.resolve({ kind: "full", items: own });
+			return new Promise((resolve) => {
+				answerOther = () =>
+					resolve({
+						kind: "full",
+						items: [diagnostic(1, "other")],
+						relatedDocuments: {
+							[pathToFileURL(TEST_FILE).href]: { kind: "full", items: related },
+						},
+					});
+			});
+		});
+		const other = clientWaitForDiagnostics(state, "/project/other.cs", 2000, {
+			pullOnly: true,
+		});
+		return {
+			state,
+			answer: async () => {
+				await clientWaitForDiagnostics(state, TEST_FILE, 2000, {
+					pullOnly: true,
+				});
+				answerOther();
+				await other;
+				return state.documentPullDiagnostics
+					.get(TEST_KEY)
+					?.map((d) => d.message);
+			},
+		};
+	}
+
+	it("a late report about another file adds its finding to a newer empty answer", async () => {
+		const { state, answer } = await lateReport([], [diagnostic(2, "late")]);
+		loadingPassed(state);
+
+		expect(await answer()).toEqual(["late"]);
+	});
+
+	it("an empty report about another file clears its finding when no loading came between", async () => {
+		const { answer } = await lateReport([diagnostic(2, "fixed")], []);
+
+		expect(await answer()).toEqual([]);
 	});
 
 	it("a retired source leaves no date behind", async () => {

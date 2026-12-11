@@ -262,9 +262,13 @@
   refresh re-pulls and sweeps share); an empty `publishDiagnostics` received
   while `quiescent` is false is dropped; the touch's first pull waits for
   quiescence inside the touch budget (`pullDiagnosticsWhenReady`). Every
-  stored answer records the readiness revision it was given under, and an empty
-  one is evidence only while the server is ready and has announced no loading or
-  failed load since (`emptyAnswerStands`, #6073). The question is asked when the
+  stored answer records the readiness revision it was given under: a publish when
+  it is stored, a pull when its request leaves, a report about a related file
+  included. An empty one is evidence only while the server is ready and has
+  announced no loading or failed load since (`emptyAnswerStands`, #6073). The date
+  belongs to the answer, not to the file (`answeredUnder`): no answer renews
+  another one's, and a dropped answer takes its own with it. Of several pull
+  sources the oldest decides. The question is asked when the
   answer is used: by the wait, by the client's readers (the path version and
   `getAllDiagnostics`), and by an empty publish that leaves its quiet window to
   replace an older answer. Findings stand at any readiness. A first notice of
