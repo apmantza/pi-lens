@@ -106,6 +106,18 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 			"second server's warning",
 		]);
 
+		// Only the second server re-reports: its own row is the one replaced, not
+		// the first (the same message claims its row before any other of the place).
+		reconcileScanDiagnostics(
+			file,
+			[finding("second server's warning", "warning")],
+			"incomplete",
+		);
+		expect(messages()).toEqual([
+			"first server's warning",
+			"second server's warning",
+		]);
+
 		// The first server's message moved: it replaces one row of the place and
 		// the count never falls.
 		reconcileScanDiagnostics(
@@ -117,15 +129,39 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 	});
 
 	it("adds a finding at a new place beside the old rows", () => {
-		recordDiagnostics(file, [finding("old error", "error", 2)]);
+		recordDiagnostics(file, [
+			finding("old error", "error", 2),
+			finding("old warning", "warning", 2),
+		]);
 
+		// Another line, same tool, rule and severity as the old warning: a new place.
 		reconcileScanDiagnostics(
 			file,
 			[finding("new warning", "warning", 7)],
 			"incomplete",
 		);
 
-		expect(messages()).toEqual(["new warning", "old error"]);
+		expect(messages()).toEqual(["new warning", "old error", "old warning"]);
+	});
+
+	it("tells two servers' rows at one line apart by severity when a message moved", () => {
+		// The second server's error is stored before css's warning, so a place that
+		// ignored severity would hand css's moved report the error's row.
+		recordDiagnostics(file, [
+			finding("second server error", "error"),
+			finding("css warning", "warning"),
+		]);
+
+		reconcileScanDiagnostics(
+			file,
+			[finding("css warning, reworded", "warning")],
+			"incomplete",
+		);
+
+		expect(messages()).toEqual([
+			"css warning, reworded",
+			"second server error",
+		]);
 	});
 
 	it("never replaces a row a mark tagged, and still adds the finding", () => {

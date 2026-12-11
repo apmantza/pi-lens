@@ -3888,6 +3888,14 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 		expect(result.details?.timedOutFiles).toBe(1);
 	});
 
+	// One flag answers both readers: a timed-out read is not the file's view
+	// whoever tagged its rows, so the tally counts the primary's own finding too.
+	it("a directory scan counts a timed-out primary's own finding as not confirmed", async () => {
+		const result = await run(timedOut(primaryRow), { mode: "directory" });
+		expect(result.details?.unconfirmedFiles).toBe(1);
+		expect(result.details?.timedOutFiles).toBe(1);
+	});
+
 	// The two reads that speak for nothing, whoever tagged the rows (the
 	// pre-#6034 rule, kept as one term of the same predicate): a primary row
 	// on a read no confirmation answered, or on one whose primary never
