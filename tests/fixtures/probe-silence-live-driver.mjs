@@ -49,6 +49,7 @@ const { getServersForFileWithConfig, initLSPConfig } = await load(
 );
 const { getLSPService } = await load("dist/clients/lsp/index.js");
 const { normalizeMapKey } = await load("dist/clients/path-utils.js");
+const { flushAllNdjsonWriters } = await load("dist/clients/ndjson-logger.js");
 
 await adoptFixtureProjectTrust({ repoRoot });
 
@@ -105,6 +106,7 @@ const probeFixture = createProbeFixture({
 	getServersForFileWithConfig,
 	bootstrapFixtureWorkspace,
 	drainPublishTrace,
+	flushPublishTrace: flushAllNdjsonWriters,
 	pubLogSize,
 	sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });

@@ -130,6 +130,9 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 // row; the drainer must key the probe's fixture file the same way, or one
 // live fixture's row would attribute to another fixture of the same server.
 const { normalizeMapKey } = await imp("dist/clients/path-utils.js");
+// #5960 r7: the same logger that writes `[lsp-pub]` rows queues them; a silence
+// window flushes it before it reads the sink.
+const { flushAllNdjsonWriters } = await imp("dist/clients/ndjson-logger.js");
 const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
 	"dist/clients/lsp/wait-policy/strategies.js",
 );
@@ -245,6 +248,7 @@ const probeFixture = createProbeFixture({
 	bootstrapFixtureWorkspace,
 	trustRefusal: () => fixtureTrustRefusal(repoRoot),
 	drainPublishTrace,
+	flushPublishTrace: flushAllNdjsonWriters,
 	pubLogSize,
 	sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });

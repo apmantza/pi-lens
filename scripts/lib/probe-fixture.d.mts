@@ -64,9 +64,14 @@ export function createProbeFixture(deps: {
 			sink: Array<{ server?: string; path?: string; document?: string }>,
 			serverId: string,
 			fixturePath: string | string[],
-		): void;
+		): boolean | void;
 		reset(offset: number): void;
 	};
+	/**
+	 * #5960 r7: the logger's own flush, awaited before a silence window reads the
+	 * sink, so a publish still queued in the logger is on disk first.
+	 */
+	flushPublishTrace(): Promise<void>;
 	pubLogSize(): number;
 	sleep(ms: number): Promise<void>;
 	/** #5960 r3 F9: wall time in ms; a window lasts its full length from its start. */

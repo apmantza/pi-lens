@@ -220,6 +220,23 @@ function filterPublishTrace(publishes, serverId, fixturePath, documentPathKey) {
 	});
 }
 
+/**
+ * #5960 r7: whether a publish can speak for the document's current text. A
+ * server that sends no version is eligible (nothing says it is stale); one that
+ * does is eligible only when its version is not below the version the client
+ * had sent when the row was written. A publish for version 2 that lands after
+ * version 3 went out is the client's own "reject for storage" case, no
+ * withdrawal. Anything else, an unreadable version included, is not evidence.
+ *
+ * @param {{ pubVersion?: string, docVersion?: string }} publish a drained row
+ */
+export function isCurrentPublish(publish) {
+	if (publish.pubVersion === "undefined") return true;
+	const pub = Number(publish.pubVersion);
+	const doc = Number(publish.docVersion);
+	return Number.isInteger(pub) && Number.isInteger(doc) && pub >= doc;
+}
+
 const PUB_MESSAGE_RE =
 	/^server=(\S+) pubVersion=(\S+) docVersion=(\S+) diags=(\d+)/;
 
@@ -240,21 +257,34 @@ export function createPublishTraceDrainer({
 	documentPathKey = (path) => path,
 }) {
 	let offset = 0;
+	/**
+	 * @returns {boolean} whether the log was read to its current end (#5960 r7):
+	 *   a failed or short read, a partial last line and a log that shrank all
+	 *   return false, so an empty sink after them is not evidence of silence. A
+	 *   read with nothing new returns true.
+	 */
 	function drainPublishTrace(sink, serverId, fixturePath) {
 		const { size, read } = readLog(offset);
-		if (size < offset) offset = 0;
-		if (size === offset) return;
-		const result = read(offset);
-		if (!result) return;
+		let complete = true;
+		if (size < offset) {
+			offset = 0;
+			complete = false;
+		}
+		if (size === offset) return complete;
+		const start = offset;
+		const result = read(start);
+		if (!result) return false;
 		const { chunk, bytesRead } = result;
 		offset += bytesRead;
 		const lastNewline = chunk.lastIndexOf("\n");
 		if (lastNewline < 0) {
 			offset -= Buffer.byteLength(chunk, "utf8");
-			return;
+			return false;
 		}
 		const consumed = chunk.slice(0, lastNewline + 1);
-		offset -= Buffer.byteLength(chunk.slice(lastNewline + 1), "utf8");
+		const partialTail = chunk.slice(lastNewline + 1);
+		offset -= Buffer.byteLength(partialTail, "utf8");
+		complete = complete && bytesRead === size - start && partialTail === "";
 		const publishes = [];
 		for (const line of consumed.split("\n")) {
 			if (!line.trim()) continue;
@@ -275,6 +305,7 @@ export function createPublishTraceDrainer({
 			publishes.push({
 				server: match[1],
 				pubVersion: match[2],
+				docVersion: match[3],
 				diags: Number(match[4]),
 				versioned: match[2] !== "undefined",
 				...(typeof documentPath === "string" ? { path: documentPath } : {}),
@@ -283,6 +314,7 @@ export function createPublishTraceDrainer({
 		sink.push(
 			...filterPublishTrace(publishes, serverId, fixturePath, documentPathKey),
 		);
+		return complete;
 	}
 	drainPublishTrace.reset = (nextOffset) => {
 		offset = nextOffset;

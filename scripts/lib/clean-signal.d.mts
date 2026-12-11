@@ -89,9 +89,16 @@ export function createPublishTraceDrainer(options: {
 		serverId: string,
 		/** One document, or a list: each kept row then names the listed path it matched (`document`). */
 		fixturePath: string | string[],
-	): void;
+		/** #5960 r7: whether the log was read to its current end. */
+	): boolean;
 	reset(offset: number): void;
 };
+
+/** #5960 r7: whether a drained publish can speak for the document's current text. */
+export function isCurrentPublish(publish: {
+	pubVersion?: string;
+	docVersion?: string;
+}): boolean;
 
 export interface DriftInput {
 	lang: string;

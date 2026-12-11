@@ -106,11 +106,16 @@ function drainFixtureLog(
 }
 
 /** One `[lsp-pub]` sink line, as the client's `logExtension` writes it. */
-function pubLine(server: string, diags: number, documentPath?: string): string {
+function pubLine(
+	server: string,
+	diags: number,
+	documentPath?: string,
+	versions: { pub: string; doc: string } = { pub: "undefined", doc: "1" },
+): string {
 	return `${JSON.stringify({
 		subsystem: "lsp-pub",
 		level: "debug",
-		message: `server=${server} pubVersion=undefined docVersion=1 diags=${diags}`,
+		message: `server=${server} pubVersion=${versions.pub} docVersion=${versions.doc} diags=${diags}`,
 		...(documentPath === undefined ? {} : { metadata: { path: documentPath } }),
 	})}\n`;
 }
@@ -234,6 +239,7 @@ describe("classifyCleanBehavior (phase-aware 4-way)", () => {
 				],
 				bootstrapFixtureWorkspace: async () => ({ absFile }),
 				drainPublishTrace: drain,
+				flushPublishTrace: async () => undefined,
 				pubLogSize: () => log.length,
 				sleep: async () => undefined,
 			});
@@ -417,7 +423,7 @@ describe("classifyCleanBehavior (phase-aware 4-way)", () => {
 									Buffer.from(buildLines(absFile).join("")),
 								]);
 							}
-							return { diags: [], inconclusive: false };
+							return { diags: [], confirmation: "confirmed" };
 						},
 						getWorkspaceDiagnosticsSupport: async () => ({
 							mode: "push-only",
@@ -429,6 +435,7 @@ describe("classifyCleanBehavior (phase-aware 4-way)", () => {
 					getServersForFileWithConfig: () => [{ id: "typescript" }],
 					bootstrapFixtureWorkspace: async () => ({ absFile }),
 					drainPublishTrace: drain,
+					flushPublishTrace: async () => undefined,
 					pubLogSize: () => log.length,
 					sleep: async () => undefined,
 				});
@@ -581,6 +588,7 @@ describe("classifyCleanBehavior (phase-aware 4-way)", () => {
 						drainPublishTrace: Object.assign(() => undefined, {
 							reset: () => undefined,
 						}),
+						flushPublishTrace: async () => undefined,
 						pubLogSize: () => 0,
 						sleep: async () => undefined,
 					});
@@ -906,6 +914,7 @@ describe("auxiliary rows are not drift inputs (#5348)", () => {
 					drainPublishTrace: Object.assign(() => undefined, {
 						reset: () => undefined,
 					}),
+					flushPublishTrace: async () => undefined,
 					pubLogSize: () => 0,
 					sleep: async () => undefined,
 				});
@@ -1294,7 +1303,12 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 	function simulateServer(serverId: string, policy: Policy) {
 		const lastSet = new Map<string, number>();
 		let log = Buffer.alloc(0);
+		// Rows the client has queued for the sink but the logger has not written
+		// (#5960 r7, PRRT_kwDORt8rec7Cybof): `flush` writes them.
+		let queued = Buffer.alloc(0);
 		const touches: string[] = [];
+		// A read of the sink that fails (#5960 r7, PRRT_kwDORt8rec7Cyboi).
+		const state = { failReads: false };
 		const touchFile = async (file: string, content: string) => {
 			touches.push(file);
 			const set = (content.match(/ERROR/g) ?? []).length;
@@ -1312,21 +1326,43 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 					Buffer.from(pubLine(serverId, published, file)),
 				]);
 			}
-			return { diags: [], inconclusive: false };
+			// The production answer of a ready server that took the send.
+			return { diags: [], confirmation: "confirmed" };
 		};
 		const drain = createPublishTraceDrainer({
 			readLog: () => ({
 				size: log.length,
-				read: (start) => ({
-					chunk: log.subarray(start).toString("utf8"),
-					bytesRead: log.length - start,
-				}),
+				read: (start) =>
+					state.failReads
+						? null
+						: {
+								chunk: log.subarray(start).toString("utf8"),
+								bytesRead: log.length - start,
+							},
 			}),
 		});
-		const late = (file: string) => {
-			log = Buffer.concat([log, Buffer.from(pubLine(serverId, 0, file))]);
+		const append = (line: string) => {
+			log = Buffer.concat([log, Buffer.from(line)]);
 		};
-		return { touchFile, drain, touches, late, size: () => log.length };
+		const late = (file: string) => append(pubLine(serverId, 0, file));
+		const lateQueued = (file: string) => {
+			queued = Buffer.concat([queued, Buffer.from(pubLine(serverId, 0, file))]);
+		};
+		const flush = async () => {
+			log = Buffer.concat([log, queued]);
+			queued = Buffer.alloc(0);
+		};
+		return {
+			touchFile,
+			drain,
+			touches,
+			late,
+			lateQueued,
+			append,
+			flush,
+			state,
+			size: () => log.length,
+		};
 	}
 
 	const fixture = {
@@ -1391,6 +1427,9 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			timeline?: Timeline;
 			// Run the probe under the script's per-server deadline, in fake time.
 			deadlineMs?: number;
+			// The tool install the probe awaits first (#5960 r7); it gets the
+			// fixture's document.
+			ensureTool?: (absFile: string) => Promise<void>;
 		} = {},
 	) {
 		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-"));
@@ -1402,6 +1441,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			const timeline = over.timeline ?? makeTimeline();
 			const client = {};
 			let silenceStartedAt = 0;
+			const ensureFixtureTool = over.ensureTool;
 			const probeFixture = createProbeFixture({
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
@@ -1423,12 +1463,16 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 							: undefined,
 				}) as never,
 				repoRoot: process.cwd(),
-				install: false,
+				install: ensureFixtureTool !== undefined,
+				ensureTool: ensureFixtureTool
+					? () => ensureFixtureTool(absFile)
+					: undefined,
 				initLSPConfig: undefined,
 				getServersForFileWithConfig: (file: string) =>
 					over.serving?.(file) ?? [{ id: "marksman" }],
 				bootstrapFixtureWorkspace: async () => ({ absFile }),
 				drainPublishTrace: sim.drain,
+				flushPublishTrace: sim.flush,
 				pubLogSize: sim.size,
 				clock: () => timeline.now(),
 				sleep: (ms: number) => timeline.advance(ms),
@@ -1549,7 +1593,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		);
 		expect(row.withdrawal).toBe("unknown");
 		expect(row.openClean).toBe("unknown");
-		expect(row.detail).toContain("client not alive before the fix");
+		expect(row.detail).toContain("no client held the dirty finding");
 		expect(sim.touches).toHaveLength(2);
 	});
 
@@ -1689,12 +1733,51 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			"a partial answer whose unconfirmed list is not a list",
 			{ ...PARTIAL_ANSWER, unconfirmedServerIds: "typos" },
 		],
+		// #5960 r7 (PRRT_kwDORt8rec7Cyboo): a result is a measurement only in the two
+		// forms the probe admits (an answer that says "confirmed", and the quiet
+		// deadline of this server alone). Every other value is refused, whether or
+		// not anyone named it: `touchFile` resolves `undefined` when no client took
+		// the send, and the earlier gate read that, `{}` and a bare `{ diags }` as
+		// answers. A partial answer is refused too: it speaks for no one server.
+		["no result at all (no client took the send)", undefined],
+		["a null result", null],
+		["an empty object", {}],
+		["diagnostics with no verdict", { diags: [] }],
+		["a confirmation over no diagnostics list", { confirmation: "confirmed" }],
+		[
+			"a confirmation over a diagnostics list that is not a list",
+			{ diags: "none", confirmation: "confirmed" },
+		],
+		[
+			"a partial answer that answers for this server",
+			{
+				...PARTIAL_ANSWER,
+				answeredServerIds: ["marksman"],
+				unconfirmedServerIds: ["typos"],
+			},
+		],
+		[
+			"a quiet deadline that names no server",
+			{ ...QUIET_DEADLINE, inconclusiveServerIds: [] },
+		],
+		[
+			"a quiet deadline with an unreadable server list",
+			{ ...QUIET_DEADLINE, inconclusiveServerIds: "marksman" },
+		],
+		[
+			"a confirmation beside a send that was superseded",
+			{
+				diags: [],
+				confirmation: "confirmed",
+				supersededServerIds: ["marksman"],
+			},
+		],
 	];
 
-	// #5960 r5 F16: in every case the dirty publish stands and the control
-	// publishes, so a window left empty would read `no`; only the refusal of its
-	// touch result keeps it `unknown`. Neutering the unconfirmed/deferred loop reds
-	// 10 of these, the lapsed-on-another-server refusal 2, the unreadable flag 2.
+	// #5960 r5 F16, turned round in r7: in every case the dirty publish stands and
+	// the control publishes, so a window left empty would read `no`; only the
+	// refusal of its touch result keeps it `unknown`. The refusal is one rule (two
+	// admitted forms), so its mutation is the admitted-form check itself.
 	it.each(unmeasuredTouches)(
 		"reads both columns unknown when the fix touch's own result says: %s",
 		async (_name, touched) => {
@@ -1746,30 +1829,6 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				touchFile: async (sim, file, content) => {
 					const real = await sim.touchFile(file, content);
 					return content === fixture.kit.cleanText ? QUIET_DEADLINE : real;
-				},
-			},
-		);
-		expect(row.withdrawal).toBe("yes");
-		expect(row.openClean).toBe("silent");
-		expect(row.detail).not.toContain("not measured");
-	});
-
-	it("measures silence from a partial answer that names another server and answers for this one", async () => {
-		// #5960 r3 F6 control: an auxiliary row whose own server answered is still
-		// measured. The unanswered server is `typos`, not this row's `marksman`.
-		const { row } = await measure(
-			{ publishes: "on-change", withdraws: true },
-			{
-				touchFile: async (sim, file, content) => {
-					const real = await sim.touchFile(file, content);
-					return content === fixture.kit.cleanText
-						? {
-								...PARTIAL_ANSWER,
-								answeredServerIds: ["marksman"],
-								unconfirmedServerIds: ["typos"],
-								deferredServerIds: ["typos"],
-							}
-						: real;
 				},
 			},
 		);
@@ -1859,7 +1918,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 					return sim.touchFile(file, content);
 				timeline.at(timeline.now() + publishAfter, () => sim.late(file));
 				await timeline.advance(1500);
-				return { diags: [], inconclusive: false };
+				return { diags: [], confirmation: "confirmed" };
 			};
 
 		it("counts a publish that lands inside the full window after a touch that returned early", async () => {
@@ -1892,7 +1951,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 							return sim.touchFile(file, content);
 						timeline.at(timeline.now() + 3500, () => sim.late(file));
 						await timeline.advance(3400);
-						return { diags: [], inconclusive: false };
+						return { diags: [], confirmation: "confirmed" };
 					},
 				},
 			);
@@ -2125,7 +2184,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 					touchFile: async (sim, file, content) => {
 						if (isControl(file)) {
 							sim.late(file);
-							return { diags: [], inconclusive: false };
+							return { diags: [], confirmation: "confirmed" };
 						}
 						return sim.touchFile(file, content);
 					},
@@ -2154,7 +2213,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			);
 			expect(row.withdrawal).toBe("unknown");
 			expect(row.openClean).toBe("unknown");
-			expect(row.detail).toContain("client not alive before the fix");
+			expect(row.detail).toContain("no client held the dirty finding");
 		});
 
 		it("reads an empty window unknown when the control touch throws", async () => {
@@ -2227,7 +2286,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 					fx: { ...lspRow("fsharp") },
 					touchFile: async (sim, file, content) =>
 						isSibling(file)
-							? { diags: [], inconclusive: false }
+							? { diags: [], confirmation: "confirmed" }
 							: sim.touchFile(file, content),
 				},
 			);
@@ -2585,6 +2644,27 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			).toBe(false);
 		});
 
+		// PRRT_kwDORt8rec7Cybov: A is parked at its tool install when its deadline
+		// fires and its file is still readable (the caller's removal can fail
+		// quietly). Recurrence: A's tail moved the shared cursor to the end of the log
+		// before its first guarded touch threw, and B lost its own dirty publish.
+		it("moves no cursor after the deadline: a probe parked at its tool install leaves the next fixture its dirty publish", async () => {
+			const result = await expireThenResume((gate) => ({
+				fx: { tools: ["probe-tool"] },
+				ensureTool: async (absFile) => {
+					await gate;
+					fs.mkdirSync(path.dirname(absFile), { recursive: true });
+					fs.writeFileSync(absFile, "# t\n[[nope]] ERROR\n");
+				},
+			}));
+			try {
+				expect(result.measured.row.detail).toContain("dirtyPubs=1");
+				expect(result.measured.row.behavior).toBe("silent");
+			} finally {
+				fs.rmSync(result.expired.dst, { recursive: true, force: true });
+			}
+		});
+
 		it("starts no touch once the deadline fired between two steps", async () => {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			const timeline = makeTimeline();
@@ -2602,6 +2682,177 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			});
 			await flush();
 			expect(sim.touches).toHaveLength(1);
+		});
+	});
+
+	// #5960 r7: a window counts only with positive evidence at every step, and
+	// each case below is one step a review thread found failing without a word.
+	// Recurrence they prevent: a step that failed (an unflushed sink, a failed
+	// read, a touch that reached no client, a stale publish, another client, an
+	// expired probe) left a trace that read as a quiet server, and the nightly
+	// wrote `silent` into the matrix. In every case the dirty publish stands and
+	// the control publishes, so the window would read `no` or `silent` but for the
+	// step under test.
+	describe("positive evidence at every step (#5960 r7)", () => {
+		const never = { publishes: "on-change", withdraws: false } as const;
+		const isOpenAgain = (file: string) =>
+			file.includes("clean-probe-open-again");
+		const isFixFile = (file: string, content: string) =>
+			content === fixture.kit.cleanText &&
+			!file.includes("clean-probe-") &&
+			file.endsWith("note.md");
+
+		// PRRT_kwDORt8rec7Cybof: the last repeat's publish is still queued in the
+		// logger when the window closes.
+		it("reads the clean open unknown when the last repeat's publish is still queued for the sink", async () => {
+			const { row } = await measure(never, {
+				touchFile: async (sim, file, content) => {
+					if (isOpenAgain(file)) sim.lateQueued(file);
+					return sim.touchFile(file, content);
+				},
+			});
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain(
+				"the clean-open repeat published after the control",
+			);
+		});
+
+		// PRRT_kwDORt8rec7Cyboi: the closing read of the last repeat fails.
+		it("reads both columns unknown when the closing read of the last repeat failed", async () => {
+			const { row } = await measure(never, {
+				touchFile: async (sim, file, content) => {
+					if (isOpenAgain(file)) {
+						sim.late(file);
+						sim.state.failReads = true;
+					}
+					return sim.touchFile(file, content);
+				},
+			});
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("the publish trace could not be read");
+		});
+
+		it("does not let a later good read hide a failed read inside an earlier window", async () => {
+			// Another server's row sits in the log while the fix repeat's read fails;
+			// every later read succeeds and sees nothing for this server.
+			const { row } = await measure(never, {
+				touchFile: async (sim, file, content) => {
+					if (
+						file.includes("clean-probe-control") &&
+						content === fixture.kit.cleanText
+					) {
+						sim.append(pubLine("other-server", 1, file));
+						sim.state.failReads = true;
+					} else if (isOpenAgain(file)) sim.state.failReads = false;
+					return sim.touchFile(file, content);
+				},
+			});
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+		});
+
+		// PRRT_kwDORt8rec7Cyboo, in the repeat: the first clean-open window was
+		// measured, the repeat's touch is the unplanned result.
+		it.each(
+			unmeasuredTouches.filter(
+				([name]) =>
+					name.startsWith("no result") ||
+					name.startsWith("an empty") ||
+					name.startsWith("diagnostics with no verdict") ||
+					name.startsWith("a quiet deadline that names no server"),
+			),
+		)(
+			"reads the clean open unknown when only its repeat's touch result is: %s",
+			async (_name, touched) => {
+				const { row } = await measure(never, {
+					touchFile: async (sim, file, content) => {
+						const real = await sim.touchFile(file, content);
+						return isOpenAgain(file) ? touched : real;
+					},
+				});
+				expect(row.openClean).toBe("unknown");
+				expect(row.detail).toContain("the clean-open repeat not measured");
+			},
+		);
+
+		// PRRT_kwDORt8rec7Cybot: an empty publish for the dirty edit's version 2
+		// arrives after the fix (version 3) was sent.
+		describe("a publish the document has moved past", () => {
+			const late =
+				(versions: { pub: string; doc: string }) =>
+				async (
+					sim: ReturnType<typeof simulateServer>,
+					file: string,
+					content: string,
+				) => {
+					if (isFixFile(file, content))
+						sim.append(pubLine("marksman", 0, file, versions));
+					return sim.touchFile(file, content);
+				};
+			it("is no withdrawal", async () => {
+				const { row } = await measure(never, {
+					touchFile: late({ pub: "2", doc: "3" }),
+				});
+				expect(row.withdrawal).toBe("no");
+			});
+			it.each([
+				["the document's own version", { pub: "3", doc: "3" }],
+				["a server that sends no version", { pub: "undefined", doc: "3" }],
+			])("stays a withdrawal when it carries %s", async (_name, versions) => {
+				const { row } = await measure(never, { touchFile: late(versions) });
+				expect(row.withdrawal).toBe("yes");
+			});
+			it("is no publish on a clean open either", async () => {
+				const { row } = await measure(never, {
+					touchFile: async (sim, file, content) => {
+						if (file.includes("clean-probe-open/"))
+							sim.append(pubLine("marksman", 0, file, { pub: "1", doc: "2" }));
+						return sim.touchFile(file, content);
+					},
+				});
+				expect(row.openClean).toBe("silent");
+			});
+		});
+
+		// PRRT_kwDORt8rec7Cybo1: the client that published the dirty finding is gone
+		// before the mode read, and another one under the same server id is there for
+		// the windows. The windows hold the client of the dirty drain, not the one
+		// that happens to serve when they start.
+		it("reads both columns unknown when the dirty finding came from a client that was replaced before the mode read", async () => {
+			const first = {};
+			const second = {};
+			let replaced = false;
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					client: () => (replaced ? second : first),
+					onModeRead: () => {
+						replaced = true;
+					},
+				},
+			);
+			expect(row.behavior).toBe("silent");
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("client gone after the fix window");
+		});
+
+		it("reads both columns unknown when no client held the dirty finding", async () => {
+			let modeRead = false;
+			const { row, sim } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					alive: () => (modeRead ? ["marksman"] : []),
+					onModeRead: () => {
+						modeRead = true;
+					},
+				},
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("no client held the dirty finding");
+			expect(sim.touches).toHaveLength(2);
 		});
 	});
 

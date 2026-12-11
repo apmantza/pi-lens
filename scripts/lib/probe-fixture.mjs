@@ -9,6 +9,7 @@ import {
 	classifyCleanBehavior,
 	classifyFirstPublish,
 	COMPARABLE_FIRST_PUBLISH,
+	isCurrentPublish,
 	resolveProbeServerId,
 } from "./clean-signal.mjs";
 import { isAuxiliary } from "../../dist/clients/lsp/server-traits.js";
@@ -61,41 +62,31 @@ export function commentFor(file) {
 	return "//"; // js/ts/go/rust/c/cpp/java/kotlin/php/dart/zig/vue/svelte/prisma…
 }
 
-// #5960 r2: the keys of a `touchFile` result a silence window may be read
-// from. Admitted, not enumerated-bad (principles 1, "Gates fail closed"):
-// `diags` and `binding` are the answer; `confirmation` and `answeredServerIds`
-// describe auxiliaries' coverage (an auxiliary row's own silence is what a window
-// measures); `unconfirmedServerIds` and `deferredServerIds` are admitted here but
-// refused by `unmeasuredTouch` when they name the measured server (#5960 r3);
-// `inconclusive*` is read below. Any other key (`skipReason`, `supersededServerIds`,
-// `diagnosticsUnsupportedServerIds`, `reusedAnswer`, `primaryUnavailableCause`,
-// `inconclusiveDetail`, and every key not yet written) means the touch did not
-// put this content in front of this server and read the answer: unmeasured.
-const SILENCE_WINDOW_TOUCH_KEYS = new Set([
+// #5960 r7: the two `touchFile` results a silence window may be read from, each
+// with the exact keys it may carry. Admitted, never enumerated-bad (principles 1,
+// "Gates fail closed"): every other value, `undefined` (no client took the send),
+// a partial answer, a skipped or superseded send and every shape not yet written,
+// means the touch did not put this content in front of this server and read the
+// answer, so the window is unmeasured.
+const ANSWERED_KEYS = ["diags", "binding", "confirmation"];
+const QUIET_DEADLINE_KEYS = [
 	"diags",
 	"binding",
-	"confirmation",
-	"answeredServerIds",
-	"unconfirmedServerIds",
-	"deferredServerIds",
 	"inconclusive",
-	"inconclusiveServerIds",
 	"inconclusiveReason",
-]);
+	"inconclusiveServerIds",
+];
 
 /**
- * #5960 r2: why a silence window's touch result cannot count as silence, or
- * `undefined` when it can. A live server that says it is still loading, a write
- * that failed, a superseded or skipped send leave the trace empty, which reads
- * exactly like a quiet server. Only two results admit the trace: a conclusive
- * answer, and the one inconclusive reason that IS the quiet deadline of a ready
- * server (`diagnostics-wait`, naming only this server). What the control (#5960
- * r4) replaces: a touch that resolved nothing, or no diagnostics list, is a
- * client that is gone, hung or another root's, and the control that follows is
- * equally empty. What it cannot replace is every verdict about THIS send: the
- * control shows the client can publish at the end, not that the window's text
- * reached it, so a server that was loading or whose write failed and is ready
- * again for the control still reads unmeasured here.
+ * Why a silence window's touch result cannot count as silence, or `undefined`
+ * when it can. Admitted: (1) a conclusive answer (`confirmation: "confirmed"`
+ * over a diagnostics list), and (2) the one inconclusive reason that IS the quiet
+ * deadline of a ready server: the wait lapsed with nothing published
+ * (`diagnostics-wait`), naming this server and no other. A server that says it
+ * is still loading, a write that failed and a superseded send leave the trace
+ * empty, which reads exactly like a quiet server. The control (#5960 r4) shows
+ * the client can publish at the end, not that this window's text reached it, so
+ * it cannot stand in for this verdict.
  *
  * @param {unknown} touched what `lsp.touchFile` resolved
  * @param {string} serverId the server the row measures
@@ -103,30 +94,28 @@ const SILENCE_WINDOW_TOUCH_KEYS = new Set([
  */
 function unmeasuredTouch(touched, serverId) {
 	const result = /** @type {Record<string, unknown>} */ (touched ?? {});
-	const stray = Object.keys(result).find(
-		(key) => !SILENCE_WINDOW_TOUCH_KEYS.has(key),
-	);
-	if (stray !== undefined) return `the touch reported ${stray}`;
-	// #5960 r3 F6: a touch that names this server among the ones it did not hear
-	// from (`unconfirmedServerIds`, or `deferredServerIds`, the subset whose answer
-	// is still pending) is an auxiliary whose own wait ended before its answer: cut
-	// off, silent, died or aborted. Its silence is not this window's, whatever the
-	// rest of the result says. A list this gate cannot read counts as naming it.
-	for (const key of ["unconfirmedServerIds", "deferredServerIds"]) {
-		const named = result[key];
-		if (named === undefined) continue;
-		if (!Array.isArray(named) || named.includes(serverId))
-			return `the touch did not get this server's answer inside its budget (${key})`;
-	}
-	if (result.inconclusive === undefined || result.inconclusive === false)
+	if (!Array.isArray(result.diags)) return "the touch returned no diagnostics";
+	const only = (/** @type {string[]} */ keys) =>
+		Object.keys(result).every((key) => keys.includes(key));
+	if (
+		result.confirmation === "confirmed" &&
+		result.inconclusive === undefined &&
+		only(ANSWERED_KEYS)
+	)
 		return undefined;
-	if (result.inconclusive !== true) return "an unreadable inconclusive flag";
-	if (result.inconclusiveReason !== "diagnostics-wait")
-		return `the touch was inconclusive: ${String(result.inconclusiveReason)}`;
 	const named = result.inconclusiveServerIds;
-	return Array.isArray(named) && named.every((id) => id === serverId)
-		? undefined
-		: "the wait lapsed on a server this row does not measure";
+	if (
+		result.inconclusive === true &&
+		result.inconclusiveReason === "diagnostics-wait" &&
+		Array.isArray(named) &&
+		named.length > 0 &&
+		named.every((id) => id === serverId) &&
+		only(QUIET_DEADLINE_KEYS)
+	)
+		return undefined;
+	return result.inconclusive === true
+		? `the touch was inconclusive: ${String(result.inconclusiveReason)}`
+		: "the touch did not answer this send";
 }
 
 /**
@@ -157,12 +146,12 @@ function needsSiblingProjectRoot(fx) {
  *     server). A server that publishes nothing for it is silent on a clean open.
  * A window is skipped, never guessed, when it cannot be trusted: no fixed text, a
  * touch that threw, a touch whose own result is not an answer or the expected
- * quiet deadline (`unmeasuredTouch`: still loading, load failed, write failed,
- * superseded, skipped, an auxiliary that did not answer), a row whose nested copy
- * needs a sibling project root (`needsSiblingProjectRoot`), a sibling the
- * registry does not map to this server, or a client that is not the one the
- * phases started on when the window closed (a crash, or a crash and a respawn,
- * reads as silence). A refused fix window ends the windows (the same unready
+ * quiet deadline (`unmeasuredTouch`: only its two admitted forms count), a row
+ * whose nested copy needs a sibling project root (`needsSiblingProjectRoot`), a
+ * sibling the registry does not map to this server, or a client that is not the
+ * one that published the dirty finding (`baseline`, taken where that evidence was
+ * drained) when the window closed (a crash, or a crash and a respawn, reads as
+ * silence). A refused fix window ends the windows (the same unready
  * server would refuse the clean open); a window that already closed measured
  * keeps its reading.
  *
@@ -188,6 +177,12 @@ function needsSiblingProjectRoot(fx) {
  * Skipped windows leave their publishes `undefined`, which the classifier reads
  * as `unknown`; `notes` names each skip for the row's detail.
  *
+ * #5960 r7: a window counts only with positive evidence at every step, and
+ * everything else is `unknown`. Every read first awaits the logger's flush, then
+ * drains, and a drain that did not read the log to its end taints every window
+ * open at that moment for good (a later good read does not clear it). A publish
+ * the document has moved past (`isCurrentPublish`) is no evidence.
+ *
  * @returns {Promise<{ withdrawPubs?: Array<{ diags: number }>, openCleanPubs?: Array<{ diags: number }>, notes: string[] }>}
  */
 async function measureSilencePhases({
@@ -197,7 +192,9 @@ async function measureSilencePhases({
 	knownFinding,
 	touch,
 	drainPublishTrace,
-	lsp,
+	flushPublishTrace,
+	baseline,
+	servingClient,
 	servesFile,
 	sleep,
 	clock,
@@ -207,29 +204,25 @@ async function measureSilencePhases({
 	const fixed = fx.kit?.cleanText;
 	if (typeof fixed !== "string" || fixed === "")
 		return { notes: ["no fixed text"] };
-	// The client that serves this row's server for `file`, held by object
-	// identity: an id in `getAliveServerIds()` cannot tell a client from the one
-	// that replaced it after a crash, or from another root's. The service looks it
-	// up without spawning. It names the file's warm primary, so an auxiliary row
-	// (no fixture of one carries fixed text today) finds no client of its own id
-	// and reads `unknown`, the closed direction.
-	const servingClient = async (file) => {
-		const warm = await lsp.getWarmClientForFile?.(file);
-		return warm?.info.id === serverId ? warm.client : undefined;
-	};
-	const baseline = await servingClient(absFile);
 	if (baseline === undefined)
-		return { notes: ["client not alive before the fix"] };
+		return { notes: ["no client held the dirty finding"] };
 	const held = async (file) => (await servingClient(file)) === baseline;
 	// Every document a window opened, and the publishes the trace attributed to
 	// its latest window. One drain serves all of them: a publish that lands during
 	// a later window is kept for the document it belongs to, not lost to the
 	// later window's filter (#5960 r5).
 	const windows = new Map();
-	const collect = () => {
+	const collect = async () => {
 		const rows = [];
-		drainPublishTrace(rows, serverId, [...windows.keys()]);
-		for (const row of rows) windows.get(row.document)?.pubs.push(row);
+		// The logger queues each publish row: write them out, then read with
+		// nothing awaited in between (#5960 r7).
+		await flushPublishTrace();
+		const read = drainPublishTrace(rows, serverId, [...windows.keys()]);
+		if (read !== true)
+			for (const win of windows.values())
+				win.unmeasured ??= "the publish trace could not be read";
+		for (const row of rows)
+			if (isCurrentPublish(row)) windows.get(row.document)?.pubs.push(row);
 	};
 	const phaseWindow = async (file, content) => {
 		const win = { pubs: [], closed: 0, unmeasured: undefined };
@@ -241,7 +234,7 @@ async function measureSilencePhases({
 		// A publish that landed after the previous phase was drained (the mode
 		// read can wait seconds) is not this phase's: it goes to the document it
 		// names, or is dropped.
-		collect();
+		await collect();
 		windows.set(file, win);
 		let touched;
 		try {
@@ -253,10 +246,10 @@ async function measureSilencePhases({
 				),
 			);
 		} finally {
-			collect();
+			await collect();
 			win.closed = win.pubs.length;
 		}
-		win.unmeasured = unmeasuredTouch(touched, serverId);
+		win.unmeasured ??= unmeasuredTouch(touched, serverId);
 		return win;
 	};
 	const dir = path.dirname(absFile);
@@ -340,8 +333,7 @@ async function measureSilencePhases({
 			const file = await prepare();
 			if (file === undefined) return "the registry does not serve the sibling";
 			const window = await phaseWindow(file, fixed);
-			if (!(await held(file))) return "the serving client changed";
-			return window.unmeasured ? `not measured: ${window.unmeasured}` : window;
+			return (await held(file)) ? window : "the serving client changed";
 		} catch (e) {
 			return `threw: ${e?.message ?? e}`;
 		}
@@ -387,6 +379,10 @@ async function measureSilencePhases({
 				if (typeof repeat === "string")
 					notes.push(
 						`silence not proven, the ${column.label} repeat ${repeat}`,
+					);
+				else if (window.unmeasured || repeat.unmeasured)
+					notes.push(
+						`silence not proven, the ${column.label} ${window.unmeasured ? "window" : "repeat"} not measured: ${window.unmeasured ?? repeat.unmeasured}`,
 					);
 				else if (window.pubs.length > 0)
 					notes.push(
@@ -471,7 +467,8 @@ export async function probeWithinDeadline(probeFixture, fx, dst, row, ms) {
  * @param {object} deps the script's live collaborators: `lsp`, `repoRoot`,
  *   `install`, `ensureTool`, `initLSPConfig`, `getServersForFileWithConfig`,
  *   `bootstrapFixtureWorkspace`, `trustRefusal`, `drainPublishTrace`,
- *   `pubLogSize`, `sleep`, and `clock` (ms, defaults to the wall clock; a test
+ *   `flushPublishTrace` (the logger's flush, awaited before a silence window
+ *   reads the sink), `pubLogSize`, `sleep`, and `clock` (ms, defaults to the wall clock; a test
  *   passes its own so a window runs without a real wait).
  */
 export function createProbeFixture(deps) {
@@ -485,6 +482,7 @@ export function createProbeFixture(deps) {
 		bootstrapFixtureWorkspace,
 		trustRefusal,
 		drainPublishTrace,
+		flushPublishTrace,
 		pubLogSize,
 		sleep,
 		clock = () => Date.now(),
@@ -502,10 +500,12 @@ export function createProbeFixture(deps) {
 				run?.signal.throwIfAborted();
 				return step(...args);
 			};
+		// #5960 r7: the cursor reset is a step too: an expired probe moves no cursor.
 		const drain = Object.assign(live(drainPublishTrace), {
-			reset: drainPublishTrace.reset,
+			reset: live(drainPublishTrace.reset),
 		});
 		const mkdir = live(fs.mkdirSync);
+		const flush = live(flushPublishTrace);
 		// `dst` is pre-created by the caller (mkdtemp'd BEFORE `withTimeout` starts
 		// the race, so its `finally` can always clean it up, even if bootstrapping
 		// itself times out) — pass it straight through as `workspace`.
@@ -548,6 +548,17 @@ export function createProbeFixture(deps) {
 			}),
 		);
 
+		// The client that serves this row's server for `file`, held by object
+		// identity: an id in `getAliveServerIds()` cannot tell a client from the one
+		// that replaced it after a crash, or from another root's. The service looks it
+		// up without spawning. It names the file's warm primary, so an auxiliary row
+		// (no fixture of one carries fixed text today) finds no client of its own id
+		// and reads `unknown`, the closed direction.
+		const servingClient = async (file) => {
+			const warm = await lsp.getWarmClientForFile?.(file);
+			return warm?.info.id === row.serverId ? warm.client : undefined;
+		};
+
 		const dirtyContent = fs.readFileSync(absFile, "utf8");
 
 		// PHASE-AWARE capture: one sink per phase, switched between touches (a
@@ -564,6 +575,9 @@ export function createProbeFixture(deps) {
 		const dirtyPubs = [];
 		const cleanPubs = [];
 		let dirtyResult;
+		// #5960 r7: the client that held the dirty finding, taken where that
+		// evidence is drained (the mode read below can acquire another one).
+		let dirtyClient;
 		try {
 			drain.reset(pubLogSize());
 			dirtyResult = await touch(dirtyContent, PROVE_LIVE_WAIT_MS);
@@ -574,6 +588,7 @@ export function createProbeFixture(deps) {
 			// flush position, not the arrival position, so a foreign client's late
 			// line can land inside this phase (#4615).
 			drain(dirtyPubs, row.serverId, absFile);
+			if (dirtyPubs.length > 0) dirtyClient = await servingClient(absFile);
 
 			fs.writeFileSync(
 				absFile,
@@ -702,7 +717,9 @@ export function createProbeFixture(deps) {
 				: undefined,
 			touch,
 			drainPublishTrace: drain,
-			lsp,
+			flushPublishTrace: flush,
+			baseline: dirtyClient,
+			servingClient,
 			servesFile: (file) =>
 				lsp.supportsLSP(file) &&
 				getServersForFileWithConfig(file).some(
