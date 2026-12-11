@@ -56,7 +56,7 @@
   changed on disk (#5932), so a pi-lens writer whose file no dispatch checks
   afterwards takes `holdBlockersOverOwnWrite` (`clients/own-write-blockers.ts`)
   right before its first byte and settles it once the writer has ended, late
-  children included. The record moves to the new bytes only when the bytes
+  children included; a writer still running retires nothing. The record moves to the new bytes only when the bytes
   before the write were the recorded ones; an outside edit keeps its own rule.
 - The commit gate is keyed by the repository being committed (#4941), not by
   session. A commit/push is judged by the unresolved blockers whose files lie

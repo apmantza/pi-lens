@@ -884,6 +884,13 @@ export class RuntimeCoordinator {
 	private readonly _pendingInlineBlockers =
 		new PathKeyedMap<InlineBlockerRecord>(normalizeMapKey);
 	/**
+	 * #5998: how many own writes of each file are running ({@link holdOwnWrite}).
+	 * Until one settles, nobody can tell its bytes from an outside change.
+	 */
+	private readonly _ownWritesRunning = new PathKeyedMap<number>(
+		normalizeMapKey,
+	);
+	/**
 	 * #4484 round 4: per file, what its last applied inline verdict left owed
 	 * (`setAnalysisAnchor`), for a file whose record is gone or has no anchor.
 	 * The positions live on the blocker record
@@ -2962,7 +2969,8 @@ export class RuntimeCoordinator {
 	 * snapshot's own reconcile (#1245).
 	 *
 	 * pi-lens's own write is no outside change (#5998): it proves nothing was
-	 * fixed, so each writer moves the baselines over it (`followOwnWrite`).
+	 * fixed, so each writer moves the baselines over it (`followOwnWrite`), and
+	 * until that writer has ended its file's record stays (`holdOwnWrite`).
 	 *
 	 * The session read and the commit gate call this before they read the
 	 * store, each for its own session, as `retireForeignRowsOfMissingFiles`.
@@ -2975,6 +2983,7 @@ export class RuntimeCoordinator {
 	}): Array<{ filePath: string; owner: string | undefined }> {
 		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
 		for (const existing of this.getInlineBlockersSnapshot(of)) {
+			if (this._ownWritesRunning.has(existing.filePath)) continue;
 			const facts = statFindingPath(existing.filePath);
 			const readAtMs = existing.reobserved?.atMs ?? existing.recordedAtMs;
 			const freshness =
@@ -3014,6 +3023,20 @@ export class RuntimeCoordinator {
 			});
 		}
 		return retired;
+	}
+
+	/**
+	 * #5998: one of pi-lens's own writers starts on the file. The returned
+	 * release runs once, when it has ended.
+	 */
+	holdOwnWrite(filePath: string): () => void {
+		const running = this._ownWritesRunning;
+		running.set(filePath, (running.get(filePath) ?? 0) + 1);
+		return () => {
+			const left = (running.get(filePath) ?? 1) - 1;
+			if (left > 0) running.set(filePath, left);
+			else running.delete(filePath);
+		};
 	}
 
 	/**

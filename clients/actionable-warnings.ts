@@ -2153,7 +2153,7 @@ export async function applyConservativeActionableWarningFixes(args: {
 	dbg?: (msg: string) => void;
 	mutationContext?: LspMutationContext;
 	/** #5998: keeps the fixed file's blocker record across each fix. */
-	ownWrite?: (filePath: string) => () => void;
+	ownWrite?: (filePath: string) => (wrote?: boolean) => void;
 }): Promise<ActionableWarningsAutofixSummary> {
 	const summary: ActionableWarningsAutofixSummary = {
 		considered: 0,
@@ -2292,9 +2292,12 @@ export async function applyConservativeActionableWarningFixes(args: {
 								},
 							}
 						: {}),
+				}).catch((err: unknown) => {
+					// A refused edit wrote nothing: the bytes that made it stale are
+					// somebody else's.
+					settleOwnWrite?.(false);
+					throw err;
 				});
-				// A refused edit throws: it wrote nothing, and the bytes that made it
-				// stale are somebody else's.
 				settleOwnWrite?.();
 				appliedResults.push(applied);
 				for (const changedFile of applied.files) changedFiles.add(changedFile);

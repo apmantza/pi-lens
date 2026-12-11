@@ -14,14 +14,15 @@ import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 /**
  * #5998: a hold on the blocker records of the file a pi-lens writer is about to
  * rewrite. It is taken once the writer has the file to itself, right before its
- * first byte; the returned settle runs once that writer has ended. A
+ * first byte; the returned settle runs once that writer has ended, with
+ * `wrote` false when it refused to write. Until then the records stay. A
  * package-wide fixer may rewrite any file that holds a record, so `packageWide`
  * holds them all.
  */
 export type OwnWriteHold = (
 	filePath: string,
 	packageWide?: boolean,
-) => () => void;
+) => (wrote?: boolean) => void;
 
 /**
  * #5998: the {@link OwnWriteHold} over `runtime`'s records: the bytes before
@@ -33,7 +34,10 @@ export function holdBlockersOverOwnWrite(
 	runtime: RuntimeCoordinator,
 ): OwnWriteHold {
 	return (filePath, packageWide = false) => {
-		const held = new Map<string, string>();
+		const held = new Map<
+			string,
+			{ release: () => void; before: string | undefined }
+		>();
 		const files = packageWide
 			? [
 					filePath,
@@ -41,11 +45,20 @@ export function holdBlockersOverOwnWrite(
 				]
 			: [filePath];
 		for (const file of files) {
-			const before = readBytesIfPresent(file);
-			if (before) held.set(file, hashContentBytes(before));
+			if (held.has(file)) continue;
+			const bytes = readBytesIfPresent(file);
+			held.set(file, {
+				release: runtime.holdOwnWrite(file),
+				// Read with no record too: the dispatch may record one over these
+				// bytes while a formatter that outlived its bound still runs.
+				before: bytes && hashContentBytes(bytes),
+			});
 		}
-		return () => {
-			for (const [file, before] of held) {
+		return (wrote = true) => {
+			for (const [file, { release, before }] of held) {
+				release();
+				if (!wrote || before === undefined || !runtime.hasInlineBlocker(file))
+					continue;
 				const bytes = readBytesIfPresent(file);
 				if (bytes) followOwnWrite(runtime, file, before, bytes);
 			}

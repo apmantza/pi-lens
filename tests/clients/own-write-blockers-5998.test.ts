@@ -197,6 +197,20 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		});
 	});
 
+	it("gives the file back to the disk rule once every writer has ended", () => {
+		// A hold that outlives its writer would keep a blocker forever, and one
+		// that ends with the first of two would open the gate under the second.
+		const file = blocked("two-writers.ts");
+		const first = holdBlockersOverOwnWrite(runtime)(file);
+		const second = holdBlockersOverOwnWrite(runtime)(file);
+		fs.writeFileSync(file, "somebody else's\n");
+		first(false);
+		expect(heldAtGate(file)).toBe(true);
+		second(false);
+		expect(record(file)?.recordedHash).toBe(baseline(BEFORE).sha256);
+		expect(heldAtGate(file)).toBe(false);
+	});
+
 	describe("a collect-later run around the write", () => {
 		const settled = (file: string, markedAtMs: number, text: string) =>
 			runtime.retireUnobservedRunnerBlockers(file, {
@@ -249,10 +263,10 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		let finish: () => void = () => {};
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
 			if (args.includes("format")) {
+				fs.writeFileSync(file, AFTER);
 				await new Promise<void>((resolve) => {
 					finish = resolve;
 				});
-				fs.writeFileSync(file, AFTER);
 			}
 			return { status: 0, stdout: "", stderr: "" };
 		});
@@ -265,6 +279,9 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			ownWrite: holdBlockersOverOwnWrite(runtime),
 		});
 		expect(result.abandoned).toBeDefined();
+		// It wrote and still runs: a commit now must not end the record.
+		expect(fs.readFileSync(file, "utf8")).toBe(AFTER);
+		expect(heldAtGate(file)).toBe(true);
 		expect(record(file)?.recordedHash).toBe(baseline(BEFORE).sha256);
 		finish();
 		await result.abandoned;
@@ -402,7 +419,10 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		);
 	});
 
-	it("follows the agent_end quick fix", async () => {
+	it.each([
+		["applies", true],
+		["refuses as stale", false],
+	] as const)("follows a quick fix agent_end %s", async (_name, applied) => {
 		const file = blocked("quickfix.ts");
 		fs.writeFileSync(
 			path.join(env.tmpDir, "package.json"),
@@ -418,20 +438,24 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		await installLspServiceDouble({
 			supportsLSP: () => true,
 			openFile: async () => undefined,
-			codeAction: async () => [
-				{
-					title: "Fix it",
-					kind: "quickfix",
-					isPreferred: true,
-					edit: {
-						changes: {
-							[pathToFileURL(file).href]: [
-								{ range: { start: at, end: at }, newText: "// fixed\n" },
-							],
+			codeAction: async () => {
+				// Somebody else fixes the file while the server answers.
+				if (!applied) fs.writeFileSync(file, "const a = 1;\n");
+				return [
+					{
+						title: "Fix it",
+						kind: "quickfix",
+						isPreferred: true,
+						edit: {
+							changes: {
+								[pathToFileURL(file).href]: [
+									{ range: { start: at, end: at }, newText: "// fixed\n" },
+								],
+							},
 						},
 					},
-				},
-			],
+				];
+			},
 		});
 		runtime.seedProjectSequence(1);
 		const report = {
@@ -486,8 +510,8 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			} as never,
 			getFormatService: () => ({ recordRead: () => {} }) as never,
 		});
-		expect(fs.readFileSync(file, "utf8")).toMatch(/^\/\/ fixed/);
-		expect(heldAtGate(file)).toBe(true);
-		expect(record(file)?.lines).toEqual([3]);
+		expect(fs.readFileSync(file, "utf8").startsWith("// fixed")).toBe(applied);
+		expect(heldAtGate(file)).toBe(applied);
+		expect(record(file)?.lines).toEqual(applied ? [3] : undefined);
 	});
 });
