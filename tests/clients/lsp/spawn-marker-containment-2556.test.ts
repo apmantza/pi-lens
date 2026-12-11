@@ -42,13 +42,15 @@ async function recordedChildFor(
 	const home = fs.mkdtempSync(
 		path.join(os.tmpdir(), "pi-lens-spawn-marker-home-"),
 	);
-	// Registered before the spawn, so a failed start leaves nothing behind. The
-	// `afterEach` above restores the stubbed home.
+	const previousHome = process.env.PI_LENS_HOME;
+	// Registered before the spawn, so a failed start leaves nothing behind.
 	onTestFinished(() => {
+		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = previousHome;
 		removeTempDirSync(home);
 		fixture.cleanup();
 	});
-	vi.stubEnv("PI_LENS_HOME", home);
+	process.env.PI_LENS_HOME = home;
 	const proc = await spawnFakeLspServer({
 		cwd: fixture.tmpDir,
 		args: ["--config", configPath],
