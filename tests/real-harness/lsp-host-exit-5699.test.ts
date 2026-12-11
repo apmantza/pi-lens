@@ -50,6 +50,7 @@ import {
 } from "../../scripts/lib/scratch-dir.mjs";
 import { removeTempDirSync } from "../clients/test-utils.js";
 import { adoptProcessTree } from "../support/kill-guard.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import {
 	createRealPiProject,
@@ -148,10 +149,8 @@ async function launchServer(
 	);
 	adoptProcessTree(pids.host, [pids.server]);
 	servers.push(pids.server);
-	// The settle's heartbeat writes the row under the registry lock. Quit only
-	// once it landed: a quit while this process's own async registry write
-	// holds the lock cannot remove the row by any route (the sync removal
-	// refuses to wait on its own process), and that race is not the subject.
+	// Observe the settle's heartbeat independently of the quit. The #6081
+	// case below then starts another write and quits during its real read.
 	await pi.events("agent_end");
 	await vi.waitFor(
 		() => {
@@ -202,7 +201,12 @@ function registryRows(home: string): RegistryRow[] {
 }
 
 /** pi quits: the server is gone and pi's row is gone with it. */
-async function quitOutcome() {
+async function quitOutcome(
+	options: {
+		command?: string;
+		observe?: (home: string) => void;
+	} = {},
+) {
 	const ws = stubbornHome();
 	const pids = await withRealPi(
 		{
@@ -212,13 +216,25 @@ async function quitOutcome() {
 			project: ws.project,
 			env: ENV,
 			args: ARGS,
+			extensions: options.command
+				? [
+						fileURLToPath(
+							new URL(
+								"../fixtures/real-harness/registry-quit-6081-extension.mjs",
+								import.meta.url,
+							),
+						),
+					]
+				: [],
 		},
 		async (pi) => {
 			const launched = await launchServer(pi, ws.pidFile);
+			if (options.command) await pi.prompt(options.command);
 			await pi.quit();
 			return launched;
 		},
 	);
+	options.observe?.(ws.home);
 	return {
 		serverSurvives: await survives(pids.server, DEATH_WAIT_MS),
 		hostRowLeft: registryRows(ws.home).some((row) => row.pid === pids.host),
@@ -266,6 +282,43 @@ async function crashOutcome() {
 describe.runIf(process.platform !== "win32")(
 	"a language server that ignores EOF and SIGTERM ends with a pi quit (#5699)",
 	() => {
+		it("records a peer lock that leaves pi's row after a normal quit (#6081)", async () => {
+			expect(
+				await quitOutcome({
+					command: "/registry-peer-quit-6081",
+					observe: (home) => {
+						const sink = readNdjsonRows<{ metadata?: { kind?: string } }>(
+							path.join(home, "latency.log"),
+						);
+						expect(sink.skipped).toBe(0);
+						expect(
+							sink.rows.filter(
+								(row) =>
+									row.metadata?.kind === "instance-registry-lock-timeout",
+							),
+						).toHaveLength(1);
+					},
+				}),
+			).toEqual({ serverSurvives: false, hostRowLeft: true });
+		}, 180_000);
+
+		it("drops pi's row when quit starts during its own registry write (#6081)", async () => {
+			expect(
+				await quitOutcome({
+					command: "/registry-quit-6081",
+					observe: (home) => {
+						const order = fs.readFileSync(
+							path.join(home, "registry-order.log"),
+							"utf8",
+						);
+						console.log(order);
+						expect(order).toContain("rename committed");
+						expect(order).toContain("exit 0; row=false");
+					},
+				}),
+			).toEqual({ serverSurvives: false, hostRowLeft: false });
+		}, 180_000);
+
 		it("ends the server and drops pi's row when pi quits", async () => {
 			expect(await quitOutcome()).toEqual({
 				serverSurvives: false,
@@ -382,7 +435,9 @@ describe.runIf(process.platform !== "win32")(
 					);
 				},
 			);
-			expect(marker()).toMatch(/exited without shutdown$/);
+			expect(marker()).toMatch(
+				/registry entry remained after exit; shutdown unconfirmed$/,
+			);
 		}, 240_000);
 	},
 );

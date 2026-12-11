@@ -1,0 +1,62 @@
+// Force the host to request a normal quit while its real heartbeat owns the
+// registry lock. The read and rename remain real I/O; no timer releases them.
+import fs from "node:fs";
+import path from "node:path";
+import {
+	settleRegistryWritesBeforeExit,
+	updateHeartbeat,
+} from "../../../clients/instance-registry.js";
+
+export default function registryQuit6081(pi) {
+	pi.registerCommand("registry-peer-quit-6081", {
+		description: "Quit behind a live peer lock",
+		handler: async (_args, ctx) => {
+			await settleRegistryWritesBeforeExit();
+			fs.writeFileSync(
+				path.join(process.env.PI_LENS_HOME, "instances.json.lock"),
+				`${process.ppid} ${Date.now()}\n`,
+			);
+			ctx.shutdown();
+		},
+	});
+	pi.registerCommand("registry-quit-6081", {
+		description: "Quit while a registry heartbeat holds its lock",
+		handler: async (_args, ctx) => {
+			const target = path.join(process.env.PI_LENS_HOME, "instances.json");
+			const trace = (event) =>
+				fs.appendFileSync(
+					path.join(process.env.PI_LENS_HOME, "registry-order.log"),
+					`${event}\n`,
+				);
+			const read = fs.promises.readFile;
+			const rename = fs.promises.rename;
+			let entered;
+			const admission = new Promise((resolve) => {
+				entered = resolve;
+			});
+			fs.promises.readFile = function (file, ...args) {
+				if (file === target) {
+					fs.promises.readFile = read;
+					trace("heartbeat lock held; read start");
+					entered();
+				}
+				return read.call(this, file, ...args);
+			};
+			fs.promises.rename = async function (from, to) {
+				const result = await rename.call(this, from, to);
+				if (to === target) trace("rename committed");
+				return result;
+			};
+			process.once("exit", (code) =>
+				trace(
+					`exit ${code}; row=${fs.readFileSync(target, "utf8").includes(`"pid":${process.pid}`)}`,
+				),
+			);
+			trace("heartbeat queued");
+			void updateHeartbeat();
+			await admission;
+			trace("quit requested while read in flight");
+			ctx.shutdown();
+		},
+	});
+}

@@ -1,0 +1,430 @@
+Measuring command: Java 21 -Xmx768m, check-tla-models.mjs buildJavaArgs, one TLC worker; wall seconds include JVM startup.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 118 and seed -3103482957866179418 with 1 worker on 32 cores with 736MB heap and 64MB offheap memory [pid: 3087595] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxiwbqqi-235/formal/session-registry/SessionRegistry.tla
+Parsing file /home/akis/.plegma/tmp/sub-mxiwbqqi-235/pi-lens-6081/tlc-cost-dJaCTz/Naturals.tla
+Parsing file /home/akis/.plegma/tmp/sub-mxiwbqqi-235/pi-lens-6081/tlc-cost-dJaCTz/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module SessionRegistry
+Starting... (2026-12-11 13:46:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-11 13:46:18.
+Error: Invariant NoExitWhileHeld is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ tail = <<>>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 0
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 0
+
+State 2: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = <<[gen |-> 0, kind |-> "reg", root |-> "A"]>>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 1
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = TRUE
+/\ gen = 0
+
+State 3: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = <<[gen |-> 0, kind |-> "reg", root |-> "A"]>>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 1
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 1
+
+State 4: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = TRUE
+/\ gen = 1
+
+State 5: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "acq">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = TRUE
+/\ gen = 1
+
+State 6: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "acq">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+State 7: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "held">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "hb"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+State 8: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "held">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "hb"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "done"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+706 states generated, 490 distinct states found, 296 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 6 and the 95th percentile is 5).
+Finished in 00s at (2026-12-11 13:46:18)
+
+ok   formal/session-registry/Pre6081Quit.cfg: expected violated NoExitWhileHeld, got violated NoExitWhileHeld (0.7s, 490 distinct states)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 100 and seed -3016431300107069826 with 1 worker on 32 cores with 736MB heap and 64MB offheap memory [pid: 3087640] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxiwbqqi-235/formal/session-registry/SessionRegistry.tla
+Parsing file /home/akis/.plegma/tmp/sub-mxiwbqqi-235/pi-lens-6081/tlc-cost-mIEx3d/Naturals.tla
+Parsing file /home/akis/.plegma/tmp/sub-mxiwbqqi-235/pi-lens-6081/tlc-cost-mIEx3d/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module SessionRegistry
+Starting... (2026-12-11 13:46:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-11 13:46:18.
+Error: Invariant NoExitWhileHeld is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ tail = <<>>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 0
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 0
+
+State 2: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = <<[gen |-> 0, kind |-> "reg", root |-> "A"]>>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 1
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = TRUE
+/\ gen = 0
+
+State 3: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = <<[gen |-> 0, kind |-> "reg", root |-> "A"]>>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 1
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 1
+
+State 4: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "idle">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = TRUE
+/\ gen = 1
+
+State 5: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "acq">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = TRUE
+/\ gen = 1
+
+State 6: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "acq">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "run"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+State 7: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "acq">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "none"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "join"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+State 8: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "held">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "hb"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "join"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+State 9: <Next line 534, col 10 to line 534, col 28 of module SessionRegistry>
+/\ tail = << [gen |-> 0, kind |-> "reg", root |-> "A"],
+   [gen |-> 1, kind |-> "reg", root |-> "B"] >>
+/\ rpPc = "idle"
+/\ hbPc = <<"idle", "held">>
+/\ sess = 2
+/\ stuck = FALSE
+/\ entry = {}
+/\ tpc = "idle"
+/\ secDone = <<FALSE, FALSE>>
+/\ lock = "hb"
+/\ rmLanded = <<0, 0>>
+/\ intent = "none"
+/\ hbMissing = <<FALSE, FALSE>>
+/\ rec = <<FALSE, FALSE, FALSE>>
+/\ secReg = <<FALSE, FALSE>>
+/\ td = "done"
+/\ hs = <<"none", "none", "none">>
+/\ spawned = <<FALSE, FALSE>>
+/\ live = FALSE
+/\ gen = 2
+
+1835 states generated, 1213 distinct states found, 719 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 5).
+Finished in 00s at (2026-12-11 13:46:18)
+
+ok   formal/session-registry/Quit6081BudgetResidue.cfg: expected violated NoExitWhileHeld, got violated NoExitWhileHeld (0.7s, 1213 distinct states)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 45 and seed -8312736521129691495 with 1 worker on 32 cores with 736MB heap and 64MB offheap memory [pid: 3087680] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxiwbqqi-235/formal/session-registry/SessionRegistry.tla
+Parsing file /home/akis/.plegma/tmp/sub-mxiwbqqi-235/pi-lens-6081/tlc-cost-jZx9rj/Naturals.tla
+Parsing file /home/akis/.plegma/tmp/sub-mxiwbqqi-235/pi-lens-6081/tlc-cost-jZx9rj/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module SessionRegistry
+Starting... (2026-12-11 13:46:19)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-11 13:46:19.
+Progress(20) at 2026-12-11 13:46:22: 721,376 states generated (721,376 s/min), 305,393 distinct states found (305,393 ds/min), 54,912 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.6E-8
+  based on the actual fingerprints:  val = 4.0E-8
+1684147 states generated, 636891 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 44.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 07s at (2026-12-11 13:46:26)
+
+ok   formal/session-registry/Quit6081Joined.cfg: expected pass, got pass (7.4s, 636891 distinct states)

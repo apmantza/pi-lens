@@ -1131,9 +1131,9 @@ async function removeLspChildNow(
 }
 
 /**
- * Remove this process's entry entirely. SYNC fs only — safe to call from
- * `session_shutdown` (#234: no child spawns permitted at teardown; this
- * function spawns nothing).
+ * Remove this process's entry entirely. Replacement shutdown stays synchronous.
+ * A quitting caller joins the existing registry tail before removal, and must
+ * return that promise to its host. No child is spawned at teardown (#234).
  *
  * `processExiting` (#5699): the host quits next. While it still holds LSP
  * children the entry stays, because it is the only record of them a later
@@ -1141,13 +1141,22 @@ async function removeLspChildNow(
  * hook ({@link armExitRemoval}) removes the entry once every kill is
  * confirmed. A host killed in between leaves the entry for the next sweep.
  */
+export function deregisterInstance(): void;
+export function deregisterInstance(options: {
+	processExiting: boolean;
+}): void | Promise<void>;
 export function deregisterInstance(
 	options: { processExiting?: boolean } = {},
-): void {
+): void | Promise<void> {
 	rememberRegistrationRoot(undefined);
 	registrationGeneration().bump();
 	if (!isInstanceRegistryEnabled()) return;
-	if (options.processExiting && holdsChildren()) return;
+	if (options.processExiting) {
+		// The pi quit hook caps this join at its existing 500 ms wall.
+		return settleRegistryWritesBeforeExit().then(() => {
+			if (!holdsChildren()) deregisterInstance();
+		});
+	}
 	const selfStart = ownProcessStartIfKnown();
 	const removed = withInstanceRegistryLockSync(registryPath(), () => {
 		const next = withoutOwnEntry(readRegistrySync(), selfStart);
@@ -1201,7 +1210,8 @@ function armExitRemoval(): void {
 	state.target = registryPath();
 	if (state.armed) return;
 	state.armed = true;
-	process.once("exit", (code) => {
+	// Removal may record a refused lock. Run before the NDJSON exit flush.
+	process.prependOnceListener("exit", (code) => {
 		if (state.target) removeOwnEntryAtExit(state.target, code);
 	});
 }

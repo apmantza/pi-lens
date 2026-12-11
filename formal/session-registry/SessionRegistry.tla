@@ -105,7 +105,7 @@ CONSTANTS
     FixParts,          \* subset of {"generation","child","rootIntent","retry",
                        \*            "holderSet","holderOthers","holderEvict"}
     RootRemoval,       \* "off"|"sync"|"syncQueued"|"syncAlways"|"asyncBounded"|"queued"
-    Teardown,          \* "off"|"kill"|"join"|"bounded"
+    Teardown,          \* "off"|"kill"|"join"|"bounded"|"quitBounded"
     PeerStuck,         \* the other process may hold the lock and never release
     Reaper,            \* the reaper may prune dead pids, off the tail, in this process
     SharedSec          \* holders 1..3 of the shared secondary root "T" (#3849)
@@ -508,10 +508,11 @@ TdJoined ==
     /\ UNCHANGED <<sess, live, entry, intent, tail, tpc, lock, hbPc, hbMissing,
                    spawned, secDone, gen, secReg, rmLanded, stuck, rpPc, hs, rec>>
 
-\* The real-time bound on the join ran out (the `[registry-settle]` line).
+\* The real-time bound on the join ran out. #6081: pi's existing quit
+\* hook wall can also end a join while its own I/O is still stalled.
 TdGiveUp ==
-    /\ Teardown = "bounded" /\ td = "join" /\ ~Drained
-    /\ lock \notin {"tail", "hb", "reaper"}
+    /\ Teardown \in {"bounded", "quitBounded"} /\ td = "join" /\ ~Drained
+    /\ (Teardown = "quitBounded" \/ lock \notin {"tail", "hb", "reaper"})
     /\ td' = "done"
     /\ UNCHANGED <<sess, live, entry, intent, tail, tpc, lock, hbPc, hbMissing,
                    spawned, secDone, gen, secReg, rmLanded, stuck, rpPc, hs, rec>>

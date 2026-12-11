@@ -171,6 +171,33 @@ describe("instance registry across a session replacement (#3498)", () => {
 		expect(removalStarted).toBe(true);
 	}
 
+	it("joins its own held write before a quitting caller exits (#6081)", async () => {
+		await registry.registerInstance(ROOT_A);
+		const readFile = fs.promises.readFile.bind(fs.promises);
+		let quitStarted!: (ends: void | Promise<void>) => void;
+		const quit = new Promise<void>((resolve) => {
+			quitStarted = resolve;
+		});
+		let once = false;
+		vi.spyOn(fs.promises, "readFile").mockImplementation((async (
+			...args: Parameters<typeof fs.promises.readFile>
+		) => {
+			if (!once && args[0] === registryFilePath()) {
+				once = true;
+				quitStarted(registry.deregisterInstance({ processExiting: true }));
+			}
+			return readFile(...args);
+		}) as typeof fs.promises.readFile);
+		const heartbeat = registry.updateHeartbeat();
+		try {
+			await quit;
+			expect(ownEntry()).toBeUndefined();
+		} finally {
+			await heartbeat;
+			await registry._settleRegistryMutationsForTests();
+		}
+	});
+
 	it("removes the entry when shutdown lands while this process's heartbeat holds the lock", async () => {
 		await registry.registerInstance(ROOT_A);
 		await shutdownDuringHeartbeat();

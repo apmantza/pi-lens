@@ -47,6 +47,25 @@ const asList = (needs: string | string[] | undefined) =>
 	Array.isArray(needs) ? needs : needs ? [needs] : [];
 
 describe("#3918 sharded TLA+ models workflow contract", () => {
+	it("pins #6081 model costs to measured TLC output", () => {
+		const raw = readFileSync(
+			join(ROOT, "tests/fixtures/tla-model-costs/6081-registry-quit.txt"),
+			"utf8",
+		);
+		const measured = costsFromLog(raw);
+		expect([...measured.keys()]).toEqual([
+			"formal/session-registry/Pre6081Quit.cfg",
+			"formal/session-registry/Quit6081BudgetResidue.cfg",
+			"formal/session-registry/Quit6081Joined.cfg",
+		]);
+		const table = loadModelCosts(ROOT);
+		const states = statesFromLog(raw);
+		for (const [id, seconds] of measured) {
+			expect(table.files[id], id).toBe(seconds);
+			expect(table.states[id], id).toBe(states.get(id));
+		}
+	});
+
 	// Recurrence: a required check that is SKIPPED (its `needs` failed) counts
 	// as passing in branch protection. An aggregate that drops the shard job
 	// from `needs`, loses `if: always()`, or exits 0 on a non-success result
