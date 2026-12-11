@@ -640,10 +640,10 @@ export const TIER_CHANGE_AGREE_RUNS = 2;
  * commit the observation.
  *
  * `today` (UTC `YYYY-MM-DD`) makes the count nights, not runs (#5960 r2): the
- * pending record carries the `day` of the last night it counted, a rerun on that
- * day neither advances nor restarts it, and a pending that is not from the night
- * before (a skipped night, or a record written without a day) restarts at one,
- * so only distinct consecutive nights commit. Omitted, the count is runs, as it
+ * pending record carries the `day` of the last night it counted; only a pending
+ * from the night before advances, so a rerun on that day (its pending is
+ * today's) and a skipped night (or a record written without a day) leave it at
+ * one, and only distinct consecutive nights commit. Omitted, the count is runs, as it
  * is for the axes whose persisted pending records carry no day yet.
  *
  * @param {string} confirmed
@@ -664,12 +664,6 @@ export function advancePendingClass(
 		return { confirmed, pending: undefined, committed: false };
 	const samePending = pending?.value === observed;
 	const dated = today !== undefined;
-	if (dated && samePending && pending.day === today)
-		return {
-			confirmed,
-			pending: { value: observed, runs: Number(pending.runs ?? 1), day: today },
-			committed: false,
-		};
 	const continues =
 		samePending && (!dated || pending.day === previousUtcDay(today));
 	const runs = continues ? Number(pending.runs ?? 1) + 1 : 1;

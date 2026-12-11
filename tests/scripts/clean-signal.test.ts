@@ -1591,6 +1591,10 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			{ ...QUIET_DEADLINE, inconclusiveServerIds: ["typos"] },
 		],
 		["a key no one has written yet", { diags: [], futureVerdict: "skipped" }],
+		[
+			"an inconclusive flag that is not a boolean",
+			{ ...QUIET_DEADLINE, inconclusive: "yes" },
+		],
 	];
 
 	it.each(unmeasuredTouches)(
