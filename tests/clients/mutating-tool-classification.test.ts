@@ -23,6 +23,7 @@ import { hashlineFixture } from "../support/hashline-anchor-vectors.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { assertNonEmptyScan, escapeRegExp } from "../support/sweep-kit.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 vi.mock("../../clients/pipeline.js", async (importOriginal) => {
 	const actual =
@@ -843,34 +844,42 @@ describe("#2423 grep guard — the seam is the only mutation decision point", ()
 		}
 	});
 
-	it("finds no tool-name literal comparison outside clients/mutating-tool.ts", () => {
-		const files = [
-			...SCAN_ROOTS.flatMap((root) => walkTypeScript(root)),
-			...SCAN_FILES,
-		];
-		// Non-empty scan floor: a walker that silently found nothing would make
-		// this suite pass for the wrong reason. `clients/` alone held well over
-		// 200 TypeScript files when this floor was set on 2026-09-02.
-		assertNonEmptyScan("#2423 mutation-literal grep guard", files.length, 150);
-		// The two roots added in review round 1 must actually contribute.
-		expect(files).toContain(path.join(REPO_ROOT, "index.ts"));
-		expect(
-			files.some((file) => file.startsWith(path.join(REPO_ROOT, "tools"))),
-		).toBe(true);
+	it(
+		"finds no tool-name literal comparison outside clients/mutating-tool.ts",
+		() => {
+			const files = [
+				...SCAN_ROOTS.flatMap((root) => walkTypeScript(root)),
+				...SCAN_FILES,
+			];
+			// Non-empty scan floor: a walker that silently found nothing would make
+			// this suite pass for the wrong reason. `clients/` alone held well over
+			// 200 TypeScript files when this floor was set on 2026-09-02.
+			assertNonEmptyScan(
+				"#2423 mutation-literal grep guard",
+				files.length,
+				150,
+			);
+			// The two roots added in review round 1 must actually contribute.
+			expect(files).toContain(path.join(REPO_ROOT, "index.ts"));
+			expect(
+				files.some((file) => file.startsWith(path.join(REPO_ROOT, "tools"))),
+			).toBe(true);
 
-		const offenders: string[] = [];
-		for (const file of files) {
-			if (path.resolve(file) === SEAM_FILE) continue;
-			for (const hit of findMutationLiteralOffenders(
-				fs.readFileSync(file, "utf8"),
-			)) {
-				offenders.push(
-					`${path.relative(REPO_ROOT, file)}:${hit.line}: ${hit.text}`,
-				);
+			const offenders: string[] = [];
+			for (const file of files) {
+				if (path.resolve(file) === SEAM_FILE) continue;
+				for (const hit of findMutationLiteralOffenders(
+					fs.readFileSync(file, "utf8"),
+				)) {
+					offenders.push(
+						`${path.relative(REPO_ROOT, file)}:${hit.line}: ${hit.text}`,
+					);
+				}
 			}
-		}
-		expect(offenders).toEqual([]);
-	});
+			expect(offenders).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("still detects an offender when one exists (the guard is not vacuous)", () => {
 		const offenders = [

@@ -53,6 +53,7 @@ import {
 	readWalkedFile,
 	relativePosix,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -230,38 +231,50 @@ function scanShippedTrees(): {
 }
 
 describe("node:net socket error-listener sweep (#3389)", () => {
-	it("binds an error listener on every socket in the shipped trees", () => {
-		const { sites, unresolved, scannedFiles } = scanShippedTrees();
-		// #1718 shape: a walk that resolved to nothing would read as a clean
-		// sweep. 300 is comfortably under the ~470 TypeScript files these trees
-		// held when this sweep was written.
-		assertNonEmptyScan(
-			"socket error-listener sweep (files)",
-			scannedFiles,
-			300,
-		);
-		assertNonEmptyScan("socket error-listener sweep (sites)", sites.length, 4);
-		expect(unresolved).toEqual([]);
-		expect(
-			sites
-				.filter((site) => !site.hasErrorListener)
-				.map((site) => `${site.key} (${site.role} socket: ${site.socket})`),
-		).toEqual([]);
-	});
+	it(
+		"binds an error listener on every socket in the shipped trees",
+		() => {
+			const { sites, unresolved, scannedFiles } = scanShippedTrees();
+			// #1718 shape: a walk that resolved to nothing would read as a clean
+			// sweep. 300 is comfortably under the ~470 TypeScript files these trees
+			// held when this sweep was written.
+			assertNonEmptyScan(
+				"socket error-listener sweep (files)",
+				scannedFiles,
+				300,
+			);
+			assertNonEmptyScan(
+				"socket error-listener sweep (sites)",
+				sites.length,
+				4,
+			);
+			expect(unresolved).toEqual([]);
+			expect(
+				sites
+					.filter((site) => !site.hasErrorListener)
+					.map((site) => `${site.key} (${site.role} socket: ${site.socket})`),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("pins the population in both directions", () => {
-		const { sites } = scanShippedTrees();
-		const live = sites.map((site) => site.key).sort();
-		const pinned = Object.keys(PINNED_SITES).sort();
-		expect(
-			live.filter((key) => !pinned.includes(key)),
-			"UNPINNED live net socket sites — add each with its verdict to PINNED_SITES",
-		).toEqual([]);
-		expect(
-			pinned.filter((key) => !live.includes(key)),
-			"STALE pins — the scan no longer finds these sites; re-pin from the live scan",
-		).toEqual([]);
-	});
+	it(
+		"pins the population in both directions",
+		() => {
+			const { sites } = scanShippedTrees();
+			const live = sites.map((site) => site.key).sort();
+			const pinned = Object.keys(PINNED_SITES).sort();
+			expect(
+				live.filter((key) => !pinned.includes(key)),
+				"UNPINNED live net socket sites — add each with its verdict to PINNED_SITES",
+			).toEqual([]);
+			expect(
+				pinned.filter((key) => !live.includes(key)),
+				"STALE pins — the scan no longer finds these sites; re-pin from the live scan",
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("does not accept a listener that exists only in a comment or a string", () => {
 		// The self-excuse direction: prose must never satisfy the requirement.

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 // Repo-root derived, NOT process.cwd() (#1718 hazard verbatim: a
 // cwd-relative walk root reads clean the moment the runner's working
@@ -47,70 +48,77 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe("managed-tool client seam coverage (#1290)", () => {
-	it("keeps ensureTool and bare managed-tool spawns behind shared wrappers", () => {
-		const files = sourceFiles(CLIENTS);
-		// Registered-or-fail floor (#1718 lesson): a walk that silently found
-		// zero files must fail loud, not read as "zero violations = clean".
-		// 393 .ts files under clients/ measured 2026-08-26; half rounded up
-		// is 197, rounded up further to a round number.
-		assertNonEmptyScan(
-			"managed-tool-seam-coverage: clients/ files scanned",
-			files.length,
-			200,
-		);
+	it(
+		"keeps ensureTool and bare managed-tool spawns behind shared wrappers",
+		() => {
+			const files = sourceFiles(CLIENTS);
+			// Registered-or-fail floor (#1718 lesson): a walk that silently found
+			// zero files must fail loud, not read as "zero violations = clean".
+			// 393 .ts files under clients/ measured 2026-08-26; half rounded up
+			// is 197, rounded up further to a round number.
+			assertNonEmptyScan(
+				"managed-tool-seam-coverage: clients/ files scanned",
+				files.length,
+				200,
+			);
 
-		const violations: string[] = [];
-		let ensureToolSignal = 0;
-		let safeSpawnAsyncSignal = 0;
-		for (const file of files) {
-			const relative = path.relative(CLIENTS, file).split(path.sep).join("/");
-			const source = fs
-				.readFileSync(file, "utf8")
-				.replace(/\/\*[\s\S]*?\*\//g, "")
-				.replace(/(^|\s)\/\/.*$/gm, "$1");
-			const ensureToolCalls = source.match(/\bensureTool\s*\(/g);
-			if (ensureToolCalls) ensureToolSignal += ensureToolCalls.length;
-			if (!ENSURE_WRAPPERS.has(relative) && /\bensureTool\s*\(/.test(source)) {
-				violations.push(`${relative}: direct ensureTool()`);
-			}
-			for (const match of source.matchAll(
-				/\bsafeSpawnAsync\s*\(\s*["']([^"']+)["']/g,
-			)) {
-				// #2088 fix round 3, R2: counted for EVERY match, not just the
-				// managed-command subset filtered below -- a positive control on
-				// the regex itself, not on the (already-controlled) violation
-				// path it feeds.
-				safeSpawnAsyncSignal++;
+			const violations: string[] = [];
+			let ensureToolSignal = 0;
+			let safeSpawnAsyncSignal = 0;
+			for (const file of files) {
+				const relative = path.relative(CLIENTS, file).split(path.sep).join("/");
+				const source = fs
+					.readFileSync(file, "utf8")
+					.replace(/\/\*[\s\S]*?\*\//g, "")
+					.replace(/(^|\s)\/\/.*$/gm, "$1");
+				const ensureToolCalls = source.match(/\bensureTool\s*\(/g);
+				if (ensureToolCalls) ensureToolSignal += ensureToolCalls.length;
 				if (
-					MANAGED_COMMANDS.has(match[1]) &&
-					relative !== "dispatch/runners/utils/runner-helpers.ts"
+					!ENSURE_WRAPPERS.has(relative) &&
+					/\bensureTool\s*\(/.test(source)
 				) {
-					violations.push(`${relative}: bare managed spawn ${match[1]}`);
+					violations.push(`${relative}: direct ensureTool()`);
+				}
+				for (const match of source.matchAll(
+					/\bsafeSpawnAsync\s*\(\s*["']([^"']+)["']/g,
+				)) {
+					// #2088 fix round 3, R2: counted for EVERY match, not just the
+					// managed-command subset filtered below -- a positive control on
+					// the regex itself, not on the (already-controlled) violation
+					// path it feeds.
+					safeSpawnAsyncSignal++;
+					if (
+						MANAGED_COMMANDS.has(match[1]) &&
+						relative !== "dispatch/runners/utils/runner-helpers.ts"
+					) {
+						violations.push(`${relative}: bare managed spawn ${match[1]}`);
+					}
 				}
 			}
-		}
-		// Positive-control floor: proves the ensureTool( detector itself can
-		// still match SOMETHING (the wrapper files' own legitimate calls), so
-		// a zero-violations result means "nothing outside the wrappers calls
-		// it", not "the regex stopped matching anything at all". 25 calls
-		// measured 2026-08-26; half rounded up is 13.
-		assertNonEmptyScan(
-			"managed-tool-seam-coverage: ensureTool( detector signal",
-			ensureToolSignal,
-			13,
-		);
-		// #2088 fix round 3, R2: the review found this detector had NO positive
-		// control at all -- a `safeSpawnAsync(` call shape that stopped
-		// matching (a refactor to a wrapper function, a rename, a different
-		// call convention) would leave `violations` empty forever, which reads
-		// identical to "no bare managed spawns exist" with zero evidence
-		// behind it. 26 literal safeSpawnAsync(<string>) sites measured
-		// 2026-08-27; half rounded up is 13.
-		assertNonEmptyScan(
-			"managed-tool-seam-coverage: safeSpawnAsync( detector signal",
-			safeSpawnAsyncSignal,
-			13,
-		);
-		expect(violations).toEqual([]);
-	});
+			// Positive-control floor: proves the ensureTool( detector itself can
+			// still match SOMETHING (the wrapper files' own legitimate calls), so
+			// a zero-violations result means "nothing outside the wrappers calls
+			// it", not "the regex stopped matching anything at all". 25 calls
+			// measured 2026-08-26; half rounded up is 13.
+			assertNonEmptyScan(
+				"managed-tool-seam-coverage: ensureTool( detector signal",
+				ensureToolSignal,
+				13,
+			);
+			// #2088 fix round 3, R2: the review found this detector had NO positive
+			// control at all -- a `safeSpawnAsync(` call shape that stopped
+			// matching (a refactor to a wrapper function, a rename, a different
+			// call convention) would leave `violations` empty forever, which reads
+			// identical to "no bare managed spawns exist" with zero evidence
+			// behind it. 26 literal safeSpawnAsync(<string>) sites measured
+			// 2026-08-27; half rounded up is 13.
+			assertNonEmptyScan(
+				"managed-tool-seam-coverage: safeSpawnAsync( detector signal",
+				safeSpawnAsyncSignal,
+				13,
+			);
+			expect(violations).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

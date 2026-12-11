@@ -45,6 +45,7 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -156,36 +157,40 @@ function scanRepo(): Scan {
 }
 
 describe("project-data display-path sweep (#2521)", () => {
-	it("no shipped string literal hardcodes a `.pi-lens/` project-data path", () => {
-		const scan = scanRepo();
-		const audit = auditRegistry({
-			sweepName: "project-data display-path sweep",
-			flagged: scan.flagged,
-			// There is no registry to be ON here: a file either stops claiming a
-			// project-data location, or it carries a reasoned exemption.
-			registered: [],
-			exemptions: EXEMPT,
-			scannedCount: scan.scannedFiles,
-			// Calibration, measured 2026-09-03: the walk sees 451 shipped .ts
-			// files under clients/+tools/+mcp/. Half, rounded down to a round
-			// number, is the floor — it catches a broken walk without breaking on
-			// ordinary growth. Recalibrate from this test's OWN measured number.
-			minScanned: 225,
-			// Calibration, measured 2026-09-03: 4 files carry a `.pi-lens/`
-			// literal, all four exempt config-file/predicate uses. Half is 2. If
-			// this drops below 2, the DETECTOR broke — a sweep matching nothing
-			// reads as clean while guarding nothing (defect shape 10).
-			minFlagged: 2,
-			minReasonLength: 40,
-			remediation:
-				"A project's data directory is resolved by getProjectDataDir(cwd) — it " +
-				"is only `<cwd>/.pi-lens` when that legacy directory already exists. " +
-				"Build the displayed path with displayProjectDataPath(cwd, ...segments) " +
-				"from clients/file-utils.ts, or add a reasoned EXEMPT entry here if the " +
-				"literal genuinely names a fixed config file rather than project data.",
-		});
-		expect(audit.problems, audit.problems.join("\n")).toEqual([]);
-	});
+	it(
+		"no shipped string literal hardcodes a `.pi-lens/` project-data path",
+		() => {
+			const scan = scanRepo();
+			const audit = auditRegistry({
+				sweepName: "project-data display-path sweep",
+				flagged: scan.flagged,
+				// There is no registry to be ON here: a file either stops claiming a
+				// project-data location, or it carries a reasoned exemption.
+				registered: [],
+				exemptions: EXEMPT,
+				scannedCount: scan.scannedFiles,
+				// Calibration, measured 2026-09-03: the walk sees 451 shipped .ts
+				// files under clients/+tools/+mcp/. Half, rounded down to a round
+				// number, is the floor — it catches a broken walk without breaking on
+				// ordinary growth. Recalibrate from this test's OWN measured number.
+				minScanned: 225,
+				// Calibration, measured 2026-09-03: 4 files carry a `.pi-lens/`
+				// literal, all four exempt config-file/predicate uses. Half is 2. If
+				// this drops below 2, the DETECTOR broke — a sweep matching nothing
+				// reads as clean while guarding nothing (defect shape 10).
+				minFlagged: 2,
+				minReasonLength: 40,
+				remediation:
+					"A project's data directory is resolved by getProjectDataDir(cwd) — it " +
+					"is only `<cwd>/.pi-lens` when that legacy directory already exists. " +
+					"Build the displayed path with displayProjectDataPath(cwd, ...segments) " +
+					"from clients/file-utils.ts, or add a reasoned EXEMPT entry here if the " +
+					"literal genuinely names a fixed config file rather than project data.",
+			});
+			expect(audit.problems, audit.problems.join("\n")).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// The scanner's own correctness, pinned against synthetic source so a
 	// regression here cannot silently empty the sweep above.

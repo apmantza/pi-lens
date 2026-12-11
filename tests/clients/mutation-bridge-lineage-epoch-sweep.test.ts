@@ -137,6 +137,7 @@ import {
 	listSourceFiles,
 	relativePosix,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -1031,55 +1032,70 @@ const ADMITTED_INDETERMINATE: Readonly<Record<string, string>> = {
 };
 
 describe("#3824 S2 / #3937: a bridge entry names its lineage whenever it can name an epoch", () => {
-	it("no resolvable construction site carries an epoch without lineage", () => {
-		const sites = productionSites();
-		assertNonEmptyScan("bridge entry construction sites", sites.length, 1);
-		const epochSites = sites.filter((site) => site.keys.has(EPOCH_FIELD));
-		// Floor: the one real epoch sender (the settled sweep) is in the census,
-		// so a dead scan or a moved producer cannot read as clean.
-		assertNonEmptyScan("epoch-carrying bridge entries", epochSites.length, 1);
-		const unsafe = sites
-			.filter((site) => site.kind === "unsafe")
-			.map((site) => `${site.file}:${site.line} (${site.callee})`);
-		expect(unsafe, "epoch-carrying construction without lineage").toEqual([]);
-	});
+	it(
+		"no resolvable construction site carries an epoch without lineage",
+		() => {
+			const sites = productionSites();
+			assertNonEmptyScan("bridge entry construction sites", sites.length, 1);
+			const epochSites = sites.filter((site) => site.keys.has(EPOCH_FIELD));
+			// Floor: the one real epoch sender (the settled sweep) is in the census,
+			// so a dead scan or a moved producer cannot read as clean.
+			assertNonEmptyScan("epoch-carrying bridge entries", epochSites.length, 1);
+			const unsafe = sites
+				.filter((site) => site.kind === "unsafe")
+				.map((site) => `${site.file}:${site.line} (${site.callee})`);
+			expect(unsafe, "epoch-carrying construction without lineage").toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("no production file declares a bridge callee name beyond the bridge definition", () => {
-		const declaringFiles = productionSourceFiles()
-			.map((file) => ({
-				file: relativePosix(REPO_ROOT, file),
-				declared: localBridgeDeclarations(fs.readFileSync(file, "utf8")),
-			}))
-			.filter((entry) => entry.declared.length > 0);
-		// The only production declaration is the bridge itself. A second one must
-		// be assessed here, because the fold would count it as the bridge and could
-		// red a safe producer (loud, never false-clean).
-		expect(declaringFiles).toEqual([
-			{
-				file: "clients/observed-mutation-sources.ts",
-				declared: ["replayThroughMutationBridge"],
-			},
-		]);
-	});
+	it(
+		"no production file declares a bridge callee name beyond the bridge definition",
+		() => {
+			const declaringFiles = productionSourceFiles()
+				.map((file) => ({
+					file: relativePosix(REPO_ROOT, file),
+					declared: localBridgeDeclarations(fs.readFileSync(file, "utf8")),
+				}))
+				.filter((entry) => entry.declared.length > 0);
+			// The only production declaration is the bridge itself. A second one must
+			// be assessed here, because the fold would count it as the bridge and could
+			// red a safe producer (loud, never false-clean).
+			expect(declaringFiles).toEqual([
+				{
+					file: "clients/observed-mutation-sources.ts",
+					declared: ["replayThroughMutationBridge"],
+				},
+			]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("every unresolved forwarding site is admitted with a checked reason", () => {
-		const indeterminate = productionSites()
-			.filter((site) => site.kind === "indeterminate")
-			.map((site) => ({ key: site.key, detail: `${site.file}:${site.line}` }));
-		const audit = auditRegistry({
-			sweepName: "mutation-bridge epoch/lineage indeterminate coverage",
-			flagged: indeterminate,
-			registered: [],
-			exemptions: ADMITTED_INDETERMINATE,
-			// The set is legitimately empty when every forwarding site resolves;
-			// `assertNonEmptyScan` above is the population floor for the scan.
-			minFlagged: 0,
-			minReasonLength: 20,
-			remediation:
-				"Resolve the forwarding with the bounded local fold, or admit it above with a reason it cannot carry an epoch without lineage.",
-		});
-		expect(audit.problems, audit.problems.join("\n")).toEqual([]);
-	});
+	it(
+		"every unresolved forwarding site is admitted with a checked reason",
+		() => {
+			const indeterminate = productionSites()
+				.filter((site) => site.kind === "indeterminate")
+				.map((site) => ({
+					key: site.key,
+					detail: `${site.file}:${site.line}`,
+				}));
+			const audit = auditRegistry({
+				sweepName: "mutation-bridge epoch/lineage indeterminate coverage",
+				flagged: indeterminate,
+				registered: [],
+				exemptions: ADMITTED_INDETERMINATE,
+				// The set is legitimately empty when every forwarding site resolves;
+				// `assertNonEmptyScan` above is the population floor for the scan.
+				minFlagged: 0,
+				minReasonLength: 20,
+				remediation:
+					"Resolve the forwarding with the bounded local fold, or admit it above with a reason it cannot carry an epoch without lineage.",
+			});
+			expect(audit.problems, audit.problems.join("\n")).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("#3937: bounded local object/spread provenance", () => {

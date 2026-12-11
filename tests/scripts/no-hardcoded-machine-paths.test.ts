@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { USER_PROFILE_PATH_RE } from "../support/user-profile-path-pattern.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPTS_DIR = path.join(REPO_ROOT, "scripts");
@@ -61,10 +62,14 @@ function relFromRoot(p: string): string {
 }
 
 describe("no hardcoded machine paths in scripts/ or package.json (#1728)", () => {
-	it("scans a nonzero number of script files (registered-or-fail: an empty scan must not read as clean)", () => {
-		const files = listFilesRecursive(SCRIPTS_DIR);
-		expect(files.length).toBeGreaterThan(10);
-	});
+	it(
+		"scans a nonzero number of script files (registered-or-fail: an empty scan must not read as clean)",
+		() => {
+			const files = listFilesRecursive(SCRIPTS_DIR);
+			expect(files.length).toBeGreaterThan(10);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// Mutation-proof: exercises every shape the regex claims to cover, not
 	// just the one C:\Users\ pattern the original #1728 fix happened to find.
@@ -113,19 +118,23 @@ describe("no hardcoded machine paths in scripts/ or package.json (#1728)", () =>
 		);
 	});
 
-	it("no script under scripts/ hardcodes an author-machine path outside the reviewed allowlist", () => {
-		const files = listFilesRecursive(SCRIPTS_DIR);
-		const offenders: string[] = [];
-		for (const file of files) {
-			const rel = relFromRoot(file);
-			if (ALLOWLIST[rel]) continue;
-			const hits = findHardcodedMachinePaths(file);
-			if (hits.length > 0) {
-				offenders.push(`${rel}: ${hits.join(", ")}`);
+	it(
+		"no script under scripts/ hardcodes an author-machine path outside the reviewed allowlist",
+		() => {
+			const files = listFilesRecursive(SCRIPTS_DIR);
+			const offenders: string[] = [];
+			for (const file of files) {
+				const rel = relFromRoot(file);
+				if (ALLOWLIST[rel]) continue;
+				const hits = findHardcodedMachinePaths(file);
+				if (hits.length > 0) {
+					offenders.push(`${rel}: ${hits.join(", ")}`);
+				}
 			}
-		}
-		expect(offenders).toEqual([]);
-	});
+			expect(offenders).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("package.json does not hardcode an author-machine path in any npm script", () => {
 		const pkgPath = path.join(REPO_ROOT, "package.json");

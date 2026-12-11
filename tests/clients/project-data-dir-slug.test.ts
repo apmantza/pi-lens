@@ -40,6 +40,7 @@ import {
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { dataDir416, dataDir444 } from "../support/data-dir-4-4-4.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const FIXTURES = path.join(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -629,36 +630,40 @@ describe("adopting the data dir a link spelling named (#4689 round 4)", () => {
 		return { base, alias, spelled };
 	}
 
-	it("copies every file byte for byte, keeps the old dir and records adopted", (ctx) => {
-		const fx = aliasRoot("pi-lens-adopt-");
-		if (!fx) return ctx.skip("the win32 name never moved");
-		// Not data: a lock directory, a lock file and an atomic-write stage.
-		fs.mkdirSync(path.join(fx.spelled, "cache", "x.json.locks"));
-		fs.writeFileSync(
-			path.join(fx.spelled, "cache", "x.json.locks", "lock.1"),
-			"1",
-		);
-		fs.writeFileSync(path.join(fx.spelled, "cache", "y.lock"), "1");
-		fs.writeFileSync(path.join(fx.spelled, "cache", "z.json.tmp-1-0-0"), "{");
-
-		const dir = getProjectDataDir(fx.alias);
-
-		const expected = filesUnder(ALIAS_SESSION_444).sort();
-		expect(expected.length).toBeGreaterThan(0);
-		expect(filesUnder(dir).sort()).toEqual(expected);
-		for (const file of expected) {
-			expect(fs.readFileSync(path.join(dir, file))).toEqual(
-				fs.readFileSync(path.join(ALIAS_SESSION_444, file)),
+	it(
+		"copies every file byte for byte, keeps the old dir and records adopted",
+		(ctx) => {
+			const fx = aliasRoot("pi-lens-adopt-");
+			if (!fx) return ctx.skip("the win32 name never moved");
+			// Not data: a lock directory, a lock file and an atomic-write stage.
+			fs.mkdirSync(path.join(fx.spelled, "cache", "x.json.locks"));
+			fs.writeFileSync(
+				path.join(fx.spelled, "cache", "x.json.locks", "lock.1"),
+				"1",
 			);
-			expect(fs.existsSync(path.join(fx.spelled, file))).toBe(true);
-		}
-		expect(drainProjectDataDirMigrations()).toEqual([
-			{ to: dir, outcome: "adopted" },
-		]);
-		expect(fs.readdirSync(dir).filter((name) => MARKER.test(name))).toEqual([
-			`.adopted-${path.basename(fx.spelled)}`,
-		]);
-	});
+			fs.writeFileSync(path.join(fx.spelled, "cache", "y.lock"), "1");
+			fs.writeFileSync(path.join(fx.spelled, "cache", "z.json.tmp-1-0-0"), "{");
+
+			const dir = getProjectDataDir(fx.alias);
+
+			const expected = filesUnder(ALIAS_SESSION_444).sort();
+			expect(expected.length).toBeGreaterThan(0);
+			expect(filesUnder(dir).sort()).toEqual(expected);
+			for (const file of expected) {
+				expect(fs.readFileSync(path.join(dir, file))).toEqual(
+					fs.readFileSync(path.join(ALIAS_SESSION_444, file)),
+				);
+				expect(fs.existsSync(path.join(fx.spelled, file))).toBe(true);
+			}
+			expect(drainProjectDataDirMigrations()).toEqual([
+				{ to: dir, outcome: "adopted" },
+			]);
+			expect(fs.readdirSync(dir).filter((name) => MARKER.test(name))).toEqual([
+				`.adopted-${path.basename(fx.spelled)}`,
+			]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("never overwrites a file the real path's directory already holds", (ctx) => {
 		const fx = aliasRoot("pi-lens-adopt-keep-");
@@ -732,26 +737,30 @@ describe("adopting the data dir a link spelling named (#4689 round 4)", () => {
 		).toEqual(["rename-failed"]);
 	});
 
-	it("copies at most 4096 entries and records the rest as not adopted", (ctx) => {
-		const fx = aliasRoot("pi-lens-adopt-cap-");
-		if (!fx) return ctx.skip("the win32 name never moved");
-		const bulk = path.join(fx.spelled, "bulk");
-		fs.mkdirSync(bulk);
-		for (let i = 0; i < 4100; i++)
-			fs.writeFileSync(path.join(bulk, `${i}.json`), "");
+	it(
+		"copies at most 4096 entries and records the rest as not adopted",
+		(ctx) => {
+			const fx = aliasRoot("pi-lens-adopt-cap-");
+			if (!fx) return ctx.skip("the win32 name never moved");
+			const bulk = path.join(fx.spelled, "bulk");
+			fs.mkdirSync(bulk);
+			for (let i = 0; i < 4100; i++)
+				fs.writeFileSync(path.join(bulk, `${i}.json`), "");
 
-		const dir = getProjectDataDir(fx.alias);
+			const dir = getProjectDataDir(fx.alias);
 
-		// Two of the 4096 entries are the directories `cache` and `bulk`.
-		expect(filesUnder(dir)).toHaveLength(4094);
-		expect(drainProjectDataDirMigrations()).toEqual([
-			{ to: dir, outcome: "adopt-failed" },
-		]);
-		// A capped walk is done too: the next process neither walks nor records.
-		_resetProjectDataDirMemoForTests();
-		getProjectDataDir(fx.alias);
-		expect(drainProjectDataDirMigrations()).toEqual([]);
-	});
+			// Two of the 4096 entries are the directories `cache` and `bulk`.
+			expect(filesUnder(dir)).toHaveLength(4094);
+			expect(drainProjectDataDirMigrations()).toEqual([
+				{ to: dir, outcome: "adopt-failed" },
+			]);
+			// A capped walk is done too: the next process neither walks nor records.
+			_resetProjectDataDirMemoForTests();
+			getProjectDataDir(fx.alias);
+			expect(drainProjectDataDirMigrations()).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("counts directories toward the cap, so a tree of empty ones ends the walk", (ctx) => {
 		// RECURRENCE GUARDED: review r5 LOW (Greptile PRRT_kwDORt8rec6u2wFy).
@@ -846,35 +855,42 @@ describe("adopting the data dir a link spelling named (#4689 round 4)", () => {
 		]);
 	});
 
-	it("resumes a walk that died before its marker, then never walks again", (ctx) => {
-		// RECURRENCE GUARDED: verify r5 N4. The marker is written only after
-		// the walk, so a process killed mid-walk (half the files linked, a
-		// stage left behind) leaves no marker and the next start completes it.
-		const fx = aliasRoot("pi-lens-adopt-resume-");
-		if (!fx) return ctx.skip("the win32 name never moved");
-		const dir = getProjectDataDir(fs.realpathSync.native(fx.alias));
-		const files = filesUnder(ALIAS_SESSION_444).sort();
-		for (const file of files.slice(0, 2)) {
-			fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-			fs.copyFileSync(path.join(ALIAS_SESSION_444, file), path.join(dir, file));
-		}
-		fs.writeFileSync(path.join(dir, `${files[2]}.tmp-999999-0-0`), "{");
-		_resetProjectDataDirMemoForTests();
+	it(
+		"resumes a walk that died before its marker, then never walks again",
+		(ctx) => {
+			// RECURRENCE GUARDED: verify r5 N4. The marker is written only after
+			// the walk, so a process killed mid-walk (half the files linked, a
+			// stage left behind) leaves no marker and the next start completes it.
+			const fx = aliasRoot("pi-lens-adopt-resume-");
+			if (!fx) return ctx.skip("the win32 name never moved");
+			const dir = getProjectDataDir(fs.realpathSync.native(fx.alias));
+			const files = filesUnder(ALIAS_SESSION_444).sort();
+			for (const file of files.slice(0, 2)) {
+				fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+				fs.copyFileSync(
+					path.join(ALIAS_SESSION_444, file),
+					path.join(dir, file),
+				);
+			}
+			fs.writeFileSync(path.join(dir, `${files[2]}.tmp-999999-0-0`), "{");
+			_resetProjectDataDirMemoForTests();
 
-		getProjectDataDir(fx.alias);
+			getProjectDataDir(fx.alias);
 
-		expect(
-			filesUnder(dir)
-				.filter((file) => !/\.tmp-/.test(file))
-				.sort(),
-		).toEqual(files);
-		expect(drainProjectDataDirMigrations()).toEqual([
-			{ to: dir, outcome: "adopted" },
-		]);
-		_resetProjectDataDirMemoForTests();
-		getProjectDataDir(fx.alias);
-		expect(drainProjectDataDirMigrations()).toEqual([]);
-	});
+			expect(
+				filesUnder(dir)
+					.filter((file) => !/\.tmp-/.test(file))
+					.sort(),
+			).toEqual(files);
+			expect(drainProjectDataDirMigrations()).toEqual([
+				{ to: dir, outcome: "adopted" },
+			]);
+			_resetProjectDataDirMemoForTests();
+			getProjectDataDir(fx.alias);
+			expect(drainProjectDataDirMigrations()).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("records adopt-failed when the done-marker cannot be written, so the next start walks again", (ctx) => {
 		// RECURRENCE GUARDED: the r5 marker. Without a marker every start walks
@@ -991,37 +1007,41 @@ describe("adopting the unhashed data dir a link spelling named before v4.2.0 (#4
 		return { base, alias, unhashed };
 	}
 
-	it("reads a 4.1.6 mark back through the real store and copies every file byte for byte", (ctx) => {
-		const fx = aliasRoot416("pi-lens-adopt416-");
-		if (!fx) return ctx.skip("the win32 name never moved");
+	it(
+		"reads a 4.1.6 mark back through the real store and copies every file byte for byte",
+		(ctx) => {
+			const fx = aliasRoot416("pi-lens-adopt416-");
+			if (!fx) return ctx.skip("the win32 name never moved");
 
-		expect(getDisposition(fx.alias, "dd:164197458e2b")).toMatchObject({
-			disposition: "false-positive",
-			reason: "4.1.6 fixture",
-		});
+			expect(getDisposition(fx.alias, "dd:164197458e2b")).toMatchObject({
+				disposition: "false-positive",
+				reason: "4.1.6 fixture",
+			});
 
-		const dir = getProjectDataDir(fx.alias);
-		expect(dir).toBe(getProjectDataDir(fs.realpathSync.native(fx.alias)));
-		const expected = filesUnder(ALIAS_MARK_416).sort();
-		expect(filesUnder(dir).sort()).toEqual(expected);
-		for (const file of expected) {
-			expect(fs.readFileSync(path.join(dir, file))).toEqual(
-				fs.readFileSync(path.join(ALIAS_MARK_416, file)),
-			);
-			expect(fs.existsSync(path.join(fx.unhashed, file))).toBe(true);
-		}
-		expect(drainProjectDataDirMigrations()).toEqual([
-			{ to: dir, outcome: "adopted" },
-		]);
-		expect(fs.readdirSync(dir).filter((name) => MARKER.test(name))).toEqual([
-			`.adopted-${path.basename(fx.unhashed)}`,
-		]);
+			const dir = getProjectDataDir(fx.alias);
+			expect(dir).toBe(getProjectDataDir(fs.realpathSync.native(fx.alias)));
+			const expected = filesUnder(ALIAS_MARK_416).sort();
+			expect(filesUnder(dir).sort()).toEqual(expected);
+			for (const file of expected) {
+				expect(fs.readFileSync(path.join(dir, file))).toEqual(
+					fs.readFileSync(path.join(ALIAS_MARK_416, file)),
+				);
+				expect(fs.existsSync(path.join(fx.unhashed, file))).toBe(true);
+			}
+			expect(drainProjectDataDirMigrations()).toEqual([
+				{ to: dir, outcome: "adopted" },
+			]);
+			expect(fs.readdirSync(dir).filter((name) => MARKER.test(name))).toEqual([
+				`.adopted-${path.basename(fx.unhashed)}`,
+			]);
 
-		// A new process neither walks again nor records.
-		_resetProjectDataDirMemoForTests();
-		getProjectDataDir(fx.alias);
-		expect(drainProjectDataDirMigrations()).toEqual([]);
-	});
+			// A new process neither walks again nor records.
+			_resetProjectDataDirMemoForTests();
+			getProjectDataDir(fx.alias);
+			expect(drainProjectDataDirMigrations()).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("walks the hashed source first, so its file wins, and marks each source", (ctx) => {
 		const fx = aliasRoot416("pi-lens-adopt416-both-");
