@@ -14,7 +14,7 @@ const HEDGE =
 	/\b(?:not|never|no|cannot|neither|nor|hardly|partial(?:ly)?|whether|if|unless|without|until)\b|n't\b/i;
 
 export const NEGATED_CLOSE_KEYWORD_MESSAGE =
-	'Invalid close-keyword usage: GitHub closes the issue for any "keyword #N" or "keyword: #N", even inside a table row or after "not", "never", "partially" or "whether". Rephrase so the keyword is not directly followed by the number, for example "#N stays open" or "refs #N".';
+	'Invalid close-keyword usage: GitHub closes the issue for any "keyword #N" or "keyword: #N", even inside a table row or after "not", "never", "partially" or "whether". Rephrase so the keyword is not directly followed by the number, for example "#N stays open" or "refs #N". To close an issue, write "Closes #N"; a colon form ("Fixes: #N") is refused unless the same body also writes a plain "Closes #N" for that issue.';
 
 export const INVALID_CLOSE_KEYWORD_MESSAGE =
 	'Invalid close-keyword syntax: GitHub only applies the first issue in a comma-separated close list. Use one close keyword per issue, for example "Closes #123. Closes #456." (not "Closes #123, #456").';
@@ -30,6 +30,7 @@ function* closeMatches(text) {
 			number: Number(issue[1]),
 			index: match.index,
 			end: match.index + match[0].length + issue[0].length,
+			colon: issue[0].includes(":"),
 		};
 	}
 }
@@ -52,14 +53,16 @@ function scanCloseIssues(text = "") {
 	const offendingLines = [];
 	const negatedMatches = [];
 	const cleanIssues = [];
-	for (const { number, index, end } of closeMatches(scanned)) {
+	for (const { number, index, end, colon } of closeMatches(scanned)) {
 		if (!issues.includes(number)) issues.push(number);
 		const lineStart = scanned.lastIndexOf("\n", index) + 1;
 		const lineEnd = scanned.indexOf("\n", index);
 		const line = scanned
 			.slice(lineStart, lineEnd === -1 ? undefined : lineEnd)
 			.trim();
-		if (line.startsWith("|") || isHedged(scanned, index, lineStart)) {
+		// #5941: GitHub closes on the colon spelling too, but the colon says the
+		// author meant a reference. It counts as a close only beside a plain close.
+		if (line.startsWith("|") || colon || isHedged(scanned, index, lineStart)) {
 			negatedMatches.push({ number, line });
 		} else if (!cleanIssues.includes(number)) cleanIssues.push(number);
 		COMMA_ISSUE.lastIndex = 0;
