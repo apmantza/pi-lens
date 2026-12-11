@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { mapGeneratedLineToOriginal } from "./mutation-source-map.mjs";
+import { parseVitestSummary, stripAnsi } from "./vitest-summary.mjs";
 
 const IMPORT_SPECIFIER_RE =
 	/(?:from\s+|import\s*(?:\(\s*)?|require\(\s*)["']([^"']+)["']/g;
@@ -636,33 +637,6 @@ const DRY_RUN_TESTS_FAILED_RE =
 export const isDryRunTimeout = (output = "") =>
 	DRY_RUN_TIMEOUT_RE.test(output) && !DRY_RUN_TESTS_FAILED_RE.test(output);
 
-// A failing vitest file as the default reporter prints it, colour codes
-// stripped: ` FAIL  |project| tests/x.test.ts > case`, ` ❯ |project| tests/x.test.ts
-// (3 tests | 1 failed)`, ` × tests/x.test.ts`, and a stack frame ` ❯ tests/x.test.ts:4:1`.
-// The project tag sits between the marker and the path; the first reading of
-// this line missed it, so a dry run's `tests involved` list named only the
-// files that happened to appear as stack frames (#6062).
-const ANSI_CODES = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
-const FAILED_TEST_LINE =
-	/^\s*(?:FAIL|×|❯)\s+(?:\|[^|\s]*\|\s+)?(tests\/[^\s:]+)/gm;
-
-/**
- * The test files a vitest run's console text names as failed, in first-seen
- * order. Text only: a file the text does not name is not in the answer.
- *
- * @param {string} [output]
- * @returns {string[]}
- */
-export function failedTestFiles(output = "") {
-	return [
-		...new Set(
-			[...output.replace(ANSI_CODES, "").matchAll(FAILED_TEST_LINE)].map(
-				(match) => match[1],
-			),
-		),
-	];
-}
-
 /**
  * The first lines of a failed dry run's console that say why it failed: from
  * the first failure marker or error line, colour codes stripped, bounded. The
@@ -677,7 +651,7 @@ export function failureExcerpt(
 	output = "",
 	{ maxLines = 30, maxChars = 2500 } = {},
 ) {
-	const lines = output.replace(ANSI_CODES, "").split("\n");
+	const lines = stripAnsi(output).split("\n");
 	const first = lines.findIndex((line) =>
 		/^\s*(?:FAIL|×|❯)\s|\b(?:\w*Error|ERROR)\b/.test(line),
 	);
@@ -712,7 +686,7 @@ export function droppableFailedTests({
 	lines,
 	passesAlone = () => false,
 }) {
-	const failed = new Set(failedTestFiles(output));
+	const failed = new Set(parseVitestSummary(output).failedFiles);
 	const own = new Set(ownTests);
 	const droppable = tests.filter(
 		(test) =>
@@ -736,7 +710,7 @@ export function describeStrykerFailure(
 	budgetMinutes,
 	{ tests = [], output = "", dryRunTimeoutMinutes } = {},
 ) {
-	const failed = failedTestFiles(output);
+	const failed = parseVitestSummary(output).failedFiles;
 	const named = failed.length > 0 ? failed : tests;
 	const suffix =
 		named.length > 0

@@ -1888,10 +1888,15 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(out).toContain("    FAIL  tests/scripts/x.test.ts > a case");
 		expect(out).toContain("    AssertionError: boom");
 		expectCleanedUp(failed);
-		const fine = makeRepo(driver({ say: said, report: report([]) }));
+		// An `ok` report, not an empty one (`report([])` reads `zero_mutants`): the
+		// output must stay out of a measured run, not only out of a zero-mutant one.
+		const fine = makeRepo(
+			driver({ say: said, report: report([mutant("Killed", 580)]) }),
+		);
 		expect(
 			run(fine, ["--base", "HEAD~1", "--mutate-only"]).stdout,
 		).not.toContain("driver output");
+		expect(readReport(fine).mutate.status).toBe("ok");
 		expect(readReport(fine).mutate.driverOutput).toBeUndefined();
 		expectCleanedUp(fine);
 	});

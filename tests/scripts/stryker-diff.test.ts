@@ -44,7 +44,6 @@ import {
 	describeZeroMutantOutcome,
 	droppableFailedTests,
 	failureExcerpt,
-	failedTestFiles,
 	DEFAULT_MAX_RANGES,
 	DEFAULT_MAX_TESTS,
 	DEFAULT_MUTATION_FIXED_OVERHEAD_MS,
@@ -3573,10 +3572,13 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 		throw new Error("expected the marker admission to fail");
 	});
 
-	// Recurrence (#6062): the pattern read `FAIL tests/...` and missed vitest's
-	// project tag, so a failed dry run named only files that were also stack
-	// frames, and the other failing files were absent from `tests involved`.
-	it("reads a failing file as vitest prints it: project tag, colour codes, summary rows, stack frames", () => {
+	// Recurrence (#6062, shape 63): the first private pattern read `FAIL tests/...`
+	// and missed vitest's project tag, so a failed dry run named only the files
+	// that were also stack frames. The reader is now `parseVitestSummary`, the
+	// one reader of vitest output: it reads FAIL and summary rows, colour codes
+	// included, and not a `x` row or a stack frame (a file merely named in another
+	// test's stack is not a failing file, and naming it feeds the drop gate).
+	it("reads a failing file as vitest prints it: project tag, colour codes, summary rows; not a stack frame or a x row", () => {
 		const output = [
 			" FAIL  |wall-clock-budget| tests/clients/a.test.ts [ tests/clients/a.test.ts ]",
 			" \u001b[31m\u001b[1m FAIL \u001b[22m\u001b[39m |default| tests/scripts/b.test.ts > suite > case",
@@ -3588,17 +3590,36 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 			"an assertion text that quotes FAIL tests/never.test.ts mid-line",
 			" ✓ |default| tests/scripts/passes.test.ts (4 tests) 9ms",
 		].join("\n");
-		expect(failedTestFiles(output)).toEqual([
+		const named = [
 			"tests/clients/a.test.ts",
 			"tests/scripts/b.test.ts",
 			"tests/scripts/c.test.ts",
+		];
+		const everyTest = [
+			...named,
 			"tests/scripts/d.test.ts",
 			"tests/scripts/e.test.ts",
-		]);
-		expect(failedTestFiles("")).toEqual([]);
+			"tests/scripts/never.test.ts",
+			"tests/scripts/passes.test.ts",
+			"tests/scripts/unrelated.test.ts",
+		];
+		expect(
+			droppableFailedTests({
+				output,
+				tests: everyTest,
+				ownTests: [],
+				lines: new Map(),
+				passesAlone: () => true,
+			}),
+		).toEqual(named);
 		expect(
 			describeStrykerFailure({ status: 1 }, 60, { output, tests: ["x"] }),
-		).toContain("tests involved: tests/clients/a.test.ts, tests/scripts/b");
+		).toContain(
+			"tests involved: tests/clients/a.test.ts, tests/scripts/b.test.ts, tests/scripts/c.test.ts",
+		);
+		expect(
+			describeStrykerFailure({ status: 1 }, 60, { output: "", tests: ["x"] }),
+		).toContain("tests involved: x");
 	});
 
 	// Recurrence (#6062): which failing tests the diff does not reach.
