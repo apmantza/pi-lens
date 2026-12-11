@@ -1143,7 +1143,10 @@ function cancelPullAfterLoading() {
 // `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
 // pulls in order, the last entry repeating: `empty`, `finding`, `unchanged`,
 // `fail`. Words joined with `+` add to one reply: a status event goes out just
-// before it, and `related` reports the first pulled document as `unchanged`.
+// before it, `related` reports the first pulled document as `unchanged` and
+// `related-empty` as a full report with no finding, and `after<ms>` holds the
+// reply, so a request the server got before a notice is answered after it. The
+// step `refresh` sends `workspace/diagnostic/refresh`.
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
@@ -1171,6 +1174,10 @@ function playWireSteps(steps, uri, version) {
 	for (const [ms, event] of steps ?? []) {
 		setTimeout(() => {
 			if (sendWireStatus(event)) return;
+			if (event === "refresh") {
+				send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+				return;
+			}
 			send({
 				jsonrpc: "2.0",
 				method: "textDocument/publishDiagnostics",
@@ -1189,22 +1196,33 @@ function playWireSteps(steps, uri, version) {
 function answerScriptedPull(id, uri) {
 	if (!WIRE_SCRIPT.pulls) return false;
 	const answer = WIRE_SCRIPT.pulls[Math.min(wirePulls, WIRE_SCRIPT.pulls.length - 1)];
-	const words = answer.split("+").filter((word) => !sendWireStatus(word));
+	const first = wirePulls === 0;
 	wirePulls += 1;
 	firstPulledUri ??= uri;
+	const holdMs = /(?:^|\+)after(\d+)/.exec(answer)?.[1];
+	if (holdMs === undefined) replyToScriptedPull(id, uri, answer, first);
+	else setTimeout(() => replyToScriptedPull(id, uri, answer, first), Number(holdMs)).unref?.();
+	return true;
+}
+function replyToScriptedPull(id, uri, answer, first) {
+	const words = answer.split("+").filter((word) => !sendWireStatus(word));
 	if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
 		const unchanged = { kind: "unchanged", resultId: "wire" };
-		const items = words.includes("finding") ? [WIRE_FINDING] : [];
+		const full = (items) => ({ kind: "full", resultId: "wire", items });
+		const related = words.includes("related")
+			? unchanged
+			: words.includes("related-empty") && full([]);
 		const result = {
-			...(words.includes("unchanged") ? unchanged : { kind: "full", resultId: "wire", items }),
-			...(words.includes("related") && { relatedDocuments: { [firstPulledUri]: unchanged } }),
+			...(words.includes("unchanged")
+				? unchanged
+				: full(words.includes("finding") ? [WIRE_FINDING] : [])),
+			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
 		};
 		send({ jsonrpc: "2.0", id, result });
 	}
-	if (wirePulls === 1) playWireSteps(WIRE_SCRIPT.firstPull, uri);
-	return true;
+	if (first) playWireSteps(WIRE_SCRIPT.firstPull, uri);
 }
 
 // #4758: the settings a client delivers, read off the wire. With

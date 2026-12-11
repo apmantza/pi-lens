@@ -27,10 +27,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
+import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { computeCascadeForFile } from "../../../clients/dispatch/integration.js";
 import {
 	clearLatencyLog,
 	flushLatencyLog,
@@ -39,8 +41,15 @@ import {
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
+import {
+	markPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../../clients/lsp/pending-aux-coverage.js";
+import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { installLspService } from "../../support/lsp-service-seam.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { waitFor } from "../interleaving-kit.js";
@@ -98,13 +107,18 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	});
 
 	/** One pull-mode "rust" server on `.fkr` files whose fixture env is `fixtureEnv`. */
-	function register(fixtureEnv: Record<string, string>): string {
-		const filePath = path.join(tmp, "main.fkr");
+	function register(
+		fixtureEnv: Record<string, string>,
+		extension = ".fkr",
+	): string {
+		const filePath = path.join(tmp, `main${extension}`);
 		const server = {
 			id: "fake-rust",
 			name: "fake-rust",
-			extensions: [".fkr"],
+			extensions: [extension],
 			idleEviction: "resident",
+			// The cascade reads a TypeScript neighbour from the client's store.
+			autoPropagateDiagnostics: extension === ".ts",
 			root: async () => tmp,
 			spawn: async () => {
 				const proc = await spawnFakeLspServer({
@@ -116,7 +130,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			},
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
-			fp.endsWith(".fkr") ? [server] : [],
+			fp.endsWith(extension) ? [server] : [],
 		);
 		return filePath;
 	}
@@ -661,6 +675,12 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const heldPaths = async () => [
 			...(await service.getAllDiagnostics()).keys(),
 		];
+		const heldNames = async () =>
+			(await heldPaths()).map((held) => path.basename(held)).sort();
+		/** The document pulls the server has received. */
+		const pullsSeen = (trace: string) =>
+			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
+				?.length ?? 0;
 
 		it.each<[string, Steps]>([
 			[
@@ -822,16 +842,19 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			30_000,
 		);
 
-		// A second pull would fail here, so the clean answer shows that none was
-		// needed: the first ready notice takes nothing back.
+		// The count shows that the first ready notice takes nothing back: a needless
+		// second pull fails here and would leave the first answer clean all the same.
 		it("a pull server is clean, with no second pull, when its first notice is ready", async () => {
-			const filePath = register(
-				script({ pulls: ["empty", "fail"], firstPull: [[30, "ready"]] }),
-			);
+			const trace = path.join(tmp, "trace.log");
+			const filePath = register({
+				...script({ pulls: ["empty", "fail"], firstPull: [[30, "ready"]] }),
+				FAKE_LSP_TRACE_FILE: trace,
+			});
 			const result = await touch(filePath, CLEAN);
 
 			expect(result?.inconclusive).not.toBe(true);
 			expect(result?.confirmation).toBe("confirmed");
+			expect(pullsSeen(trace)).toBe(1);
 		}, 30_000);
 
 		// The server vouches for its earlier empty report after it loaded, without
@@ -945,6 +968,252 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			expect(result?.inconclusive).not.toBe(true);
 			expect(result?.confirmation).toBe("confirmed");
 		}, 30_000);
+
+		// F8 and CodeRabbit C2WUz (review r4): one date per path, taken when the
+		// answer was stored, let an answer borrow the readiness of a later one.
+		describe("a date belongs to one answer", () => {
+			/** How often the real turn-end drain confirms `filePath` clean. */
+			async function cleanConfirmed(filePath: string, markedAt: number) {
+				writeDurableLatencyRows();
+				installLspService(service);
+				const runtime = new RuntimeCoordinator();
+				runtime.setTelemetryIdentity({ sessionId: "dated-6073" });
+				runtime.beginTurn();
+				const cacheManager = new CacheManager(false);
+				cacheManager.addModifiedRange(
+					filePath,
+					{ start: 1, end: 1 },
+					false,
+					tmp,
+					"dated-6073",
+				);
+				markPendingAuxiliaryCoverage(filePath, ["fake-rust"], markedAt);
+				await handleTurnEnd({
+					ctxCwd: tmp,
+					getFlag: () => false,
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					knipClient: {
+						ensureAvailable: async () => false,
+						analyze: async () => ({
+							success: true,
+							issues: [],
+							unusedExports: [],
+							unusedFiles: [],
+							unusedDeps: [],
+							unlistedDeps: [],
+							summary: "skipped",
+						}),
+					},
+					deadCodeClients: [],
+					depChecker: { ensureAvailable: async () => false },
+					testRunnerClient: { getTestRunTarget: () => null },
+					resetLSPService: () => {},
+					resetFormatService: () => {},
+				} as never);
+				await flushLatencyLog();
+				return readNdjsonRows<{
+					phase?: string;
+					metadata?: Record<string, unknown>;
+				}>(getLatencyLogPath()).rows.find(
+					(row) => row.phase === "late_auxiliary_findings",
+				)?.metadata?.cleanConfirmed;
+			}
+
+			afterEach(() => resetPendingAuxiliaryCoverage());
+
+			it.each(["related", "related-empty"])(
+				"a %s report asked for before a loading cycle is no answer after it",
+				async (related) => {
+					const first = register(
+						script({
+							pulls: ["empty", `loading+ready+finding+${related}`, "fail"],
+							firstPull: [[10, "ready"]],
+						}),
+					);
+					expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+					const markedAt = Date.now();
+
+					const second = path.join(tmp, "second.fkr");
+					expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(first, markedAt),
+					}).toEqual({ held: ["second.fkr"], clean: 0 });
+				},
+				30_000,
+			);
+
+			it.each(["related", "related-empty"])(
+				"a %s report asked for after the loading cycle is a clean answer",
+				async (related) => {
+					// The second file's first pull crosses the cycle and is asked again.
+					const first = register(
+						script({
+							pulls: ["empty", "after100+empty", `finding+${related}`, "fail"],
+							edits: [
+								[],
+								[
+									[0, "loading"],
+									[20, "ready"],
+								],
+							],
+						}),
+					);
+					expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+					const markedAt = Date.now();
+
+					const second = path.join(tmp, "second.fkr");
+					expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(first, markedAt),
+					}).toEqual({ held: ["main.fkr", "second.fkr"], clean: 1 });
+				},
+				30_000,
+			);
+
+			it.each(["related", "related-empty"])(
+				"a late %s report takes nothing from a newer answer",
+				async (related) => {
+					const trace = path.join(tmp, "trace.log");
+					const first = register({
+						...script({
+							pulls: [
+								"empty",
+								`after800+finding+${related}`,
+								"after100+empty",
+								"empty",
+								"fail",
+							],
+							edits: [
+								[],
+								[],
+								[
+									[0, "loading"],
+									[20, "ready"],
+								],
+							],
+						}),
+						FAKE_LSP_TRACE_FILE: trace,
+					});
+					await touch(first, CLEAN);
+					const second = path.join(tmp, "second.fkr");
+					const late = touch(second, DIRTY);
+					await waitFor(
+						() => pullsSeen(trace),
+						(n) => n === 2,
+					);
+					const markedAt = Date.now();
+					expect((await touch(first, `${CLEAN}// edit\n`))?.confirmation).toBe(
+						"confirmed",
+					);
+					expect((await late)?.diags).toHaveLength(1);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(first, markedAt),
+					}).toEqual({ held: ["main.fkr", "second.fkr"], clean: 1 });
+				},
+				30_000,
+			);
+
+			it.each<[string, string[], Steps, string[]]>([
+				[
+					"an empty publish older than the loading cycle is no answer",
+					// The first pull crosses the cycle and is asked again after it.
+					["after400+empty", "finding", "fail"],
+					[
+						[10, "empty"],
+						[250, "loading"],
+						[280, "ready"],
+					],
+					[],
+				],
+				[
+					"an empty publish newer than the loading cycle still is one",
+					["after600+empty", "finding", "fail"],
+					[
+						[0, "loading"],
+						[20, "ready"],
+						[60, "empty"],
+					],
+					["main.fkr"],
+				],
+			])(
+				"when a refresh drops a pulled finding, %s",
+				async (_, pulls, edit, held) => {
+					const trace = path.join(tmp, "trace.log");
+					const filePath = register({
+						...script({ pulls, edits: [edit], firstPull: [[100, "refresh"]] }),
+						FAKE_LSP_TRACE_FILE: trace,
+					});
+					const markedAt = Date.now();
+					expect((await touch(filePath, DIRTY))?.diags).toHaveLength(1);
+					// The pull that follows the refresh is sent after the drop.
+					await waitFor(
+						() => pullsSeen(trace),
+						(n) => n === 3,
+					);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(filePath, markedAt),
+					}).toEqual({ held: held, clean: held.length });
+				},
+				30_000,
+			);
+
+			it.each([
+				["asked for before a loading cycle", "loading+ready+", false],
+				["of a server that stayed ready", "", true],
+			])(
+				"the cascade reads a related empty report %s as it stands",
+				async (_, cycle, clean) => {
+					const importer = register(
+						script({
+							pulls: [
+								"empty",
+								`after100+${cycle}finding+related-empty`,
+								"fail",
+							],
+							firstPull: [[10, "ready"]],
+						}),
+						".ts",
+					);
+					const edited = path.join(tmp, "edited.ts");
+					fs.writeFileSync(path.join(tmp, "package.json"), "{}\n");
+					fs.writeFileSync(edited, "export const n = 1;\n");
+					await touch(
+						importer,
+						'import { n } from "./edited";\nexport const m = n;\n',
+					);
+					installLspService(service);
+					// The answer lands after the cascade starts and before it reads the
+					// store: the order is fixed here, the store and the read are real.
+					const read = service.getAllDiagnostics.bind(service);
+					vi.spyOn(service, "getAllDiagnostics").mockImplementationOnce(
+						async () => {
+							await touch(path.join(tmp, "other.ts"), DIRTY);
+							return read();
+						},
+					);
+
+					const run = await computeCascadeForFile(edited, tmp);
+
+					if (clean) {
+						expect(run).toMatchObject({ skipReason: "clean" });
+						return;
+					}
+					expect(run?.skipReason).toBeUndefined();
+					expect(run?.result?.formatted).toContain("inconclusive");
+				},
+				60_000,
+			);
+		});
 	});
 
 	// Recurrence (review of #5495, F3): `clientShutdownOnce` removed the emitter's

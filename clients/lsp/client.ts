@@ -1545,9 +1545,12 @@ export interface LSPClientState {
 		message?: string;
 		revision: number;
 	};
-	/** #6073: the `serverStatus.revision` each path's stored answer was given
-	 *  under; `undefined` when the server had announced nothing. */
-	answeredUnder?: Map<string, number | undefined>;
+	/** #6073: the `serverStatus.revision` each stored answer was given under: a
+	 *  publish's when it was stored, a pull's when its request left. `undefined`
+	 *  when the server had announced nothing. Keyed by the stored answer itself (a
+	 *  `pushDiagnostics` value or one source's slice), so an answer that goes away
+	 *  takes its date with it and no answer dates another one. */
+	answeredUnder?: WeakMap<LSPDiagnostic[], number | undefined>;
 	/**
 	 * #3310: whether this client's ONE-SHOT empty-first-publish hold has been
 	 * spent. Only ever set for a server the matrix measures as
@@ -2256,6 +2259,17 @@ function pullSourcesFor(
 	return sources;
 }
 
+/** The answer one pull source last gave for a path. */
+function pulledAnswer(
+	state: LSPClientState,
+	normalizedPath: string,
+	identifier: string | undefined,
+): LSPDiagnostic[] | undefined {
+	return state.documentPullDiagnosticsBySource
+		?.get(normalizedPath)
+		?.get(identifier ?? BARE_PULL_SOURCE);
+}
+
 /** This source's currently stored findings for a path - what an `unchanged`
  *  report inherits. Falls back to the whole per-path list when the source map
  *  has no entry yet, so a state that pulled before this change (or a caller
@@ -2266,7 +2280,7 @@ function pullSourceDiagnostics(
 	identifier: string | undefined,
 ): LSPDiagnostic[] {
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
-	const stored = sources?.get(identifier ?? BARE_PULL_SOURCE);
+	const stored = pulledAnswer(state, normalizedPath, identifier);
 	if (stored) return stored;
 	return sources && sources.size > 0
 		? []
@@ -2571,7 +2585,8 @@ function noteStoredPublication(
 	normalizedPath: string,
 	versionless: boolean,
 ): void {
-	noteAnsweredUnder(state, normalizedPath);
+	const stored = state.pushDiagnostics.get(normalizedPath);
+	noteAnsweredUnder(state, stored, state.serverStatus?.revision);
 	const answerable = state.answerableSends?.get(normalizedPath);
 	if (!answerable) return;
 	answerable.unattributed = versionless && answerable.hashes.size > 1;
@@ -2834,7 +2849,6 @@ export function clearDiagnosticsForPath(
 	}
 	state.pendingDiagnostics?.delete(normalizedPath);
 	state.pushDiagnosticTimestamps?.delete(normalizedPath);
-	state.answeredUnder?.delete(normalizedPath);
 	state.diagnosticDocVersions?.delete(normalizedPath);
 	// #4786: the finding this phase stamp stood for is gone with the cache.
 	state.nonEmptyAnswerPhases?.delete(normalizedPath);
@@ -4750,6 +4764,17 @@ async function pullDiagnosticSource(
 		}
 
 		const now = Date.now();
+		// #6073: dates the answer this source holds for a path, by the readiness the
+		// request left under. The only writer of the pull time: an `unchanged` report
+		// is a fresh answer too, so `getAllDiagnostics()` must not read the entry as
+		// aging because the server had nothing new to say. One about a file this
+		// client holds no pulled answer for dates nothing.
+		const dateAnswer = (answered: string): void => {
+			if (!state.documentPullDiagnostics.has(answered)) return;
+			state.documentPullDiagnosticTimestamps.set(answered, now);
+			const answer = pulledAnswer(state, answered, identifier);
+			noteAnsweredUnder(state, answer, statusAtSend?.revision);
+		};
 		// #1104: the fingerprint of the content we last sent for this document —
 		// the SAME `documentContentHashes` entry the push binding path uses
 		// (`recordSentContent` runs unconditionally on every didOpen/didChange,
@@ -4813,7 +4838,7 @@ async function pullDiagnosticSource(
 			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
 			primaryCount = primaryItems.length;
 		}
-		noteAnsweredUnder(state, normalizedPath, now);
+		dateAnswer(normalizedPath);
 		let totalCount = primaryCount;
 		if (report.resultId !== undefined) {
 			state.pullResultIds.set(sourceKey, report.resultId);
@@ -4835,6 +4860,16 @@ async function pullDiagnosticSource(
 			)) {
 				const relatedPath = uriToPath(relatedUri);
 				const relatedNormalized = normalizeMapKey(relatedPath);
+				// #6073: this request left before the one that brought the answer held
+				// now, and has no finding: it says nothing newer about the file.
+				const held = pulledAnswer(state, relatedNormalized, identifier);
+				const heldUnder = held && state.answeredUnder?.get(held);
+				if (
+					reportCarriesNothing(related ?? {}) &&
+					(heldUnder ?? 0) > (statusAtSend?.revision ?? 0)
+				) {
+					continue;
+				}
 				// #1667: a related document's report belongs to the SAME source as
 				// the request that carried it, so it stores and inherits under that
 				// source's key too.
@@ -4859,7 +4894,7 @@ async function pullDiagnosticSource(
 					state.diagnosticBindings.delete(relatedNormalized);
 					totalCount += relatedItems.length;
 				}
-				noteAnsweredUnder(state, relatedNormalized, now);
+				dateAnswer(relatedNormalized);
 				if (related?.resultId !== undefined) {
 					state.pullResultIds.set(
 						pullSourceKey(relatedNormalized, identifier),
@@ -5514,35 +5549,30 @@ function emptyAnswerStands(
 }
 
 /** #6073: {@link emptyAnswerStands} for what is stored for a path, asked when it
- *  is read. A finding is evidence at any readiness. */
+ *  is read. A finding is evidence at any readiness. The publish speaks for the
+ *  whole file, and so do the pulls; each pull source is one part of the pulls'
+ *  answer, so the oldest of them decides. */
 function storedAnswerStands(
 	state: LSPClientState,
 	normalizedPath: string,
 ): boolean {
+	const stands = (answer: LSPDiagnostic[] | undefined): boolean =>
+		emptyAnswerStands(state, answer && state.answeredUnder?.get(answer));
+	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
-		emptyAnswerStands(state, state.answeredUnder?.get(normalizedPath)) ||
+		stands(state.pushDiagnostics?.get(normalizedPath)) ||
+		(!!sources?.size && [...sources.values()].every(stands)) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
 	);
 }
 
-/**
- * #6073: date the answer held for a path by the server's readiness. A pull
- * passes `pulledAt`, and this is the only writer of the pull time: an `unchanged`
- * report is a fresh answer too, so `getAllDiagnostics()` must not read the entry
- * as aging because the server had nothing new to say. One about a file this
- * client holds no pulled answer for dates nothing.
- */
+/** #6073: the only writer of {@link LSPClientState.answeredUnder}. */
 function noteAnsweredUnder(
 	state: LSPClientState,
-	normalizedPath: string,
-	pulledAt?: number,
+	answer: LSPDiagnostic[] | undefined,
+	given: number | undefined,
 ): void {
-	if (pulledAt !== undefined) {
-		if (!state.documentPullDiagnostics.has(normalizedPath)) return;
-		state.documentPullDiagnosticTimestamps.set(normalizedPath, pulledAt);
-	}
-	state.answeredUnder ??= new Map();
-	state.answeredUnder.set(normalizedPath, state.serverStatus?.revision);
+	if (answer) (state.answeredUnder ??= new WeakMap()).set(answer, given);
 }
 
 /** #5487: the {@link LSPClientInfo.readinessBlock} answer for one client. */

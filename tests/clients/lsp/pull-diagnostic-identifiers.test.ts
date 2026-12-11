@@ -39,6 +39,7 @@ import {
 	applyDynamicCapabilities,
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
+	diagnosticsVersionForPath,
 	type LSPClientState,
 	type LSPDiagnostic,
 	pullDiagnosticSources,
@@ -643,5 +644,56 @@ describe("#1667 a partially-errored fan-out is not clean", () => {
 		// never obtained, so "clean" would be a false clean.
 		expect(pullSettleEvents).toEqual([]);
 		expect(state.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual([]);
+	});
+});
+
+// Recurrence (#6073 review r4): one readiness date per path, so the answer of
+// one source made an older empty answer of another one current.
+describe("#6073 each source's empty answer keeps its own readiness date", () => {
+	/** Both sources and the bare one, each empty unless `failing` names it. */
+	async function emptySources(failing: Set<string>) {
+		const state = pullState();
+		await register(state, TWO_SOURCES);
+		state.openDocuments.add(TEST_KEY);
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			const id = identifierOf(params) ?? "bare";
+			if (failing.has(id)) throw new Error("no answer");
+			return { kind: "full", resultId: id, items: [] };
+		});
+		const pull = () =>
+			clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
+		return { state, pull };
+	}
+	/** What the server's loading, then ready, notices leave behind. */
+	const loadingPassed = (state: LSPClientState): void => {
+		state.serverStatus = { quiescent: true, failed: false, revision: 3 };
+	};
+
+	it("the oldest source decides until it answers again", async () => {
+		const failing = new Set<string>();
+		const { state, pull } = await emptySources(failing);
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+
+		loadingPassed(state);
+		failing.add("semantic");
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+
+		failing.clear();
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+	});
+
+	it("a retired source leaves no date behind", async () => {
+		const { state, pull } = await emptySources(new Set(["bare", "syntax"]));
+		loadingPassed(state);
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+
+		await unregister(state, ["semantic-1"]);
+
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
 	});
 });
