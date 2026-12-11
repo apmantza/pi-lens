@@ -99,7 +99,7 @@ export interface TurnEndFindingsCache {
 	testFailureContent?: string;
 	testFailureFiles?: string[];
 	blockerContent?: string | undefined;
-	provenance?: AdvisoryProvenance;
+	provenance?: AdvisoryProvenance | undefined;
 	/**
 	 * Other sessions' blocker sections this record carries (#4738), one entry
 	 * per owner, none of them `sessionId`. The top-level `blockerContent` and
