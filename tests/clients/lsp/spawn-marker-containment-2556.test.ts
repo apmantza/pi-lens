@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { settleRegistryWritesBeforeExit } from "../../../clients/instance-registry.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -42,8 +42,13 @@ async function recordedChildFor(
 	const home = fs.mkdtempSync(
 		path.join(os.tmpdir(), "pi-lens-spawn-marker-home-"),
 	);
-	const previousHome = process.env.PI_LENS_HOME;
-	process.env.PI_LENS_HOME = home;
+	// Registered before the spawn, so a failed start leaves nothing behind. The
+	// `afterEach` above restores the stubbed home.
+	onTestFinished(() => {
+		removeTempDirSync(home);
+		fixture.cleanup();
+	});
+	vi.stubEnv("PI_LENS_HOME", home);
 	const proc = await spawnFakeLspServer({
 		cwd: fixture.tmpDir,
 		args: ["--config", configPath],
@@ -72,10 +77,6 @@ async function recordedChildFor(
 			.find((child) => child.pid === proc.pid);
 	} finally {
 		await client.shutdown();
-		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
-		else process.env.PI_LENS_HOME = previousHome;
-		removeTempDirSync(home);
-		fixture.cleanup();
 	}
 }
 
