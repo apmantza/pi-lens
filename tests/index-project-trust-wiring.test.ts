@@ -193,7 +193,7 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		const noticesOf = (ctx: ReturnType<typeof makeCtx>) =>
 			ctx.notifications.filter((n) => n.message === UNTRUSTED_PROJECT_NOTICE);
 
-		it("tells the user once, as a warning, when the host denies trust", async () => {
+		it("warns once when the host denies trust", async () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
 			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: false });
@@ -205,7 +205,7 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			]);
 		});
 
-		it("says nothing when the host grants trust", async () => {
+		it("silent when the host grants trust", async () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
 			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
@@ -215,7 +215,7 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			expect(noticesOf(ctx)).toEqual([]);
 		});
 
-		it("says nothing on a host with no trust accessor (unknown is not a refusal)", async () => {
+		it("silent with no trust accessor", async () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
 			const ctx = makeCtx({ cwd: tmpProject() });
@@ -226,7 +226,7 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			expect(noticesOf(ctx)).toEqual([]);
 		});
 
-		it("says nothing on a headless print or json run, which have no user to tell", async () => {
+		it("silent in print mode", async () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
 			const ctx = makeCtx({

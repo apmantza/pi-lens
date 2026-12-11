@@ -365,7 +365,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			return { trust, service, spawn };
 		}
 
-		it("says trustRefused when the only primary was refused by an untrusted project", async () => {
+		it("only primary refused", async () => {
 			const { trust, service, spawn } = await setup();
 			trust.setProjectTrustState("untrusted");
 
@@ -383,7 +383,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			trust.resetProjectTrust();
 		});
 
-		it("says trustRefused for a project-code server refused under untrusted", async () => {
+		it("project-code server refused", async () => {
 			const { trust, service, spawn } = await setup(false, "rust", true);
 			trust.setProjectTrustState("untrusted");
 
@@ -396,7 +396,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			trust.resetProjectTrust();
 		});
 
-		it("never calls an unknown-trust refusal a trust refusal", async () => {
+		it("unknown trust is not a refusal", async () => {
 			// Unknown trust is an older host with no signal: pi has not said no.
 			const { service, spawn } = await setup(false, "rust", true);
 
@@ -409,7 +409,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			expect(result?.primaryUnavailableCause).toBe("unstarted");
 		});
 
-		it("keeps a primary that failed for another reason out of the trust cause", async () => {
+		it("failure for another reason is not a refusal", async () => {
 			// An admitted server (the user's own config) whose binary is missing
 			// fails whatever pi says about the project: not a trust refusal.
 			const { trust, service, spawn } = await setup();
@@ -437,7 +437,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			trust.resetProjectTrust();
 		});
 
-		it("says eitherTrust when one primary was refused and another failed", async () => {
+		it("refused beside a failure", async () => {
 			const { trust, service } = await twoPrimaries(true);
 			trust.setProjectTrustState("untrusted");
 

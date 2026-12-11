@@ -19,7 +19,7 @@ import {
 
 describe("#6098 the same project, trusted", () => {
 	it(
-		"returns the real finding for the same project once pi trusts it",
+		"returns the real finding once pi trusts it",
 		{ timeout: SESSION_TIMEOUT_MS },
 		async () => {
 			const run = await drive("trusted-control", { trusted: true });

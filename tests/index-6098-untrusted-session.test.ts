@@ -35,7 +35,7 @@ import {
 
 describe("#6098 an untrusted project says why its checks are off", () => {
 	it(
-		"names the refusal on the edit result, lens_diagnostics and its sweep",
+		"names the refusal on every surface",
 		{ timeout: SESSION_TIMEOUT_MS },
 		async () => {
 			const run = await drive("untrusted-full", { trusted: false });
@@ -67,37 +67,41 @@ describe("#6098 an untrusted project says why its checks are off", () => {
 		},
 	);
 
-	it.each(["full", "quick"] as const)(
-		"tells the user once and the model once, in a %s start",
-		{ timeout: SESSION_TIMEOUT_MS },
-		async (startupMode) => {
-			const run = await drive(`notice-${startupMode}`, {
-				trusted: false,
-				startupMode,
-			});
-			try {
-				expect(notices(run.handle)).toHaveLength(1);
-				expect(notices(run.handle)[0]?.type).toBe("warning");
-				// The model's copy rides the first request's context message; later
-				// requests of the same session do not repeat it.
-				expect(sentToModel(run.handle, UNTRUSTED_PROJECT_NOTICE)).toBe(1);
+	// The model's copy rides the first request's context message; later
+	// requests of the same session do not repeat it.
+	async function toldOnce(startupMode: "full" | "quick") {
+		const run = await drive(`notice-${startupMode}`, {
+			trusted: false,
+			startupMode,
+		});
+		try {
+			expect(notices(run.handle)).toHaveLength(1);
+			expect(notices(run.handle)[0]?.type).toBe("warning");
+			expect(sentToModel(run.handle, UNTRUSTED_PROJECT_NOTICE)).toBe(1);
+			expect(JSON.stringify(run.handle.requests[0])).toContain(
+				UNTRUSTED_PROJECT_NOTICE,
+			);
+			// A full start renders the notice beside the orientation, so the
+			// orientation is not displaced.
+			if (startupMode === "full")
 				expect(JSON.stringify(run.handle.requests[0])).toContain(
-					UNTRUSTED_PROJECT_NOTICE,
+					"pi-lens active",
 				);
-				// A full start renders the notice beside the orientation, so the
-				// orientation is not displaced.
-				if (startupMode === "full")
-					expect(JSON.stringify(run.handle.requests[0])).toContain(
-						"pi-lens active",
-					);
-			} finally {
-				await run.handle.dispose();
-			}
-		},
+		} finally {
+			await run.handle.dispose();
+		}
+	}
+
+	it("full start: told once", { timeout: SESSION_TIMEOUT_MS }, () =>
+		toldOnce("full"),
+	);
+
+	it("quick start: told once", { timeout: SESSION_TIMEOUT_MS }, () =>
+		toldOnce("quick"),
 	);
 
 	it(
-		"tells each new session once, after /new",
+		"tells a new session once, after /new",
 		{ timeout: SESSION_TIMEOUT_MS },
 		async () => {
 			const first = await drive("notice-new", { trusted: false });

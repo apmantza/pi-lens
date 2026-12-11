@@ -112,7 +112,7 @@ describe("#6098 project-trust primary cause", () => {
 			["z"],
 			"unstarted",
 		],
-	] as const)("%s -> %s", (_name, ids, disabled, fallback, trust, cause) => {
+	] as const)("%s", (_name, ids, disabled, fallback, trust, cause) => {
 		expect(
 			primaryUnavailableCause(ids, disabled, fallback, refused(...trust)),
 		).toBe(cause);
