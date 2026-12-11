@@ -41,7 +41,9 @@ it(
 			});
 			expect(run.everything).not.toMatch(CLEAN_CLAIM);
 			// Four declined reads of one root, one record.
-			expect(run.declines).toHaveLength(1);
+			expect(run.declines.map((row) => row.phase)).toEqual([
+				"lsp_capability_skip",
+			]);
 			expect(run.handle.errors).toEqual([]);
 		} finally {
 			await run.handle.dispose();
