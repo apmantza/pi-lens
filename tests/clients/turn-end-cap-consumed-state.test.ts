@@ -2821,6 +2821,26 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 		});
 	}
 
+	it("leaves the last full delivery's key and time alone when it stages a repeat", async () => {
+		// RECURRENCE GUARDED: the duplicate check reads `last` for 30 minutes
+		// after a full delivery. Renewed by each repeat, a blocker's one-line
+		// repeats would go on for a whole session and its full text never again.
+		const rig = makeRig("pi-lens-5999-repeat-key-");
+		try {
+			fillerBlocker(rig, 300);
+			await endTurn(rig);
+			const told = readDeliverySlot(rig.cwd, SESSION).last;
+			expect(told?.signature).toContain("filler.ts");
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			await readOnlyTurn(rig);
+			const after = readDeliverySlot(rig.cwd, SESSION);
+			expect(after.staged?.repeat).toBe(true);
+			expect(after.last).toEqual(told);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("stages its repeat while another session's first delivery waits in the record", async () => {
 		// RECURRENCE GUARDED: #5999 N3. The duplicate turn end asked whether ANY
 		// message waited, so another session's unread one held back this

@@ -397,11 +397,34 @@ describe("#5999 S1: a store another process holds", () => {
 		});
 		record("S-BLOCKER", "S");
 		expect(readDeliverySlot(env.tmpDir, "P").last?.signature).toBe("told");
-		// Any later write of this process stores what it held back.
+		// Any later write of this process stores what it held back, and then the
+		// file alone answers.
 		stage("S", "S-BLOCKER");
-		_resetProcessSingletonsForTests();
+		expect(fs.readFileSync(storeFile(), "utf8")).toContain("P-BLOCKER");
+		updateDeliverySlot(env.tmpDir, "P", { last: undefined });
 		expect(ask("P")).toContain("P-BLOCKER");
 		expect(ask("P")).toBeUndefined();
+	});
+
+	it("holds a message back for its own project only", () => {
+		// RECURRENCE GUARDED: an MCP host has one address in every project it
+		// serves. A message held back for one must not be told in another, nor
+		// dropped by that one's next write.
+		const other = setupTestEnvironment("pi-lens-5999-slots-other-");
+		try {
+			const ask2 = (): string | undefined =>
+				consumeTurnEndFindings(cache, other.tmpDir, undefined, "mcp-host")
+					?.messages[0]?.content;
+			underHeldLock(() => stage("mcp-host", "FIRST-PROJECT"));
+			expect(ask2()).toBeUndefined();
+			updateDeliverySlot(other.tmpDir, "mcp-host", {
+				staged: { content: "OTHER-PROJECT" },
+			});
+			expect(ask2()).toContain("OTHER-PROJECT");
+			expect(ask("mcp-host")).toContain("FIRST-PROJECT");
+		} finally {
+			other.cleanup();
+		}
 	});
 
 	it("yields to a message another process staged for the same address since", () => {
@@ -448,15 +471,19 @@ describe("#5999 S1: a store another process holds", () => {
 		// grow this process by one message per session it ever ran.
 		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
 		fs.writeFileSync(storeFile(), "{ broken");
-		for (let index = 0; index <= MAX_DELIVERY_SLOTS; index++)
+		for (let index = 0; index < MAX_DELIVERY_SLOTS; index++)
 			stage(`s${index}`, `MESSAGE-${index}`);
-		expect(ask("s0")).toBeUndefined();
-		expect(ask("s1")).toContain("MESSAGE-1");
+		// The session that stages again is the newest, so the next oldest goes.
+		stage("s0", "AGAIN");
+		stage("late", "LATE");
+		expect(ask("s1")).toBeUndefined();
+		expect(ask("s0")).toContain("AGAIN");
+		expect(ask("s2")).toContain("MESSAGE-2");
 		expect(
 			lostSlots()
 				.map((row) => row.subject.split(":").slice(0, 2).join(":"))
 				.filter((subject) => subject.startsWith("cap:")),
-		).toEqual(["cap:s0"]);
+		).toEqual(["cap:s1"]);
 	});
 });
 
@@ -485,10 +512,37 @@ describe("#5999 S1: a damaged store", () => {
 		],
 		[
 			"a blocker delivery with no file",
-			() => ({ staged: { ...GOOD, at: at(), blockerDeliveries: [{}] } }),
+			() => ({
+				staged: {
+					...GOOD,
+					at: at(),
+					blockerDeliveries: [{ displayPath: "a.ts" }],
+				},
+			}),
+		],
+		[
+			"a blocker delivery with no display path",
+			() => ({
+				staged: {
+					...GOOD,
+					at: at(),
+					blockerDeliveries: [{ filePath: "/p/a.ts" }],
+				},
+			}),
 		],
 		["a null last delivery", () => ({ last: null })],
-		["a last delivery with no key", () => ({ last: { at: at() } })],
+		[
+			"a last delivery with no key",
+			() => ({ last: { sessionId: "P", at: at() } }),
+		],
+		[
+			"a last delivery with no session",
+			() => ({ last: { signature: "told", at: at() } }),
+		],
+		[
+			"a last delivery with no time",
+			() => ({ last: { signature: "told", sessionId: "P" } }),
+		],
 	] as const) {
 		it(`drops ${name} alone: the record is delivered and other slots work`, () => {
 			// RECURRENCE GUARDED: PR #6075 review F2. `{staged: null}` threw out of
