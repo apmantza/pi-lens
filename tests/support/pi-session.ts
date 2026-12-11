@@ -165,6 +165,7 @@ import type {
 	ExtensionUIContext,
 	ModelRuntime,
 	SessionManager,
+	SettingsManager,
 	ToolDefinition,
 	createAgentSessionFromServices,
 	createAgentSessionServices,
@@ -369,6 +370,7 @@ interface HostModule {
 	readonly AgentSessionRuntime: typeof AgentSessionRuntime;
 	readonly ModelRuntime: typeof ModelRuntime;
 	readonly SessionManager: typeof SessionManager;
+	readonly SettingsManager: typeof SettingsManager;
 	readonly createAgentSessionServices: typeof createAgentSessionServices;
 	readonly createAgentSessionFromServices: typeof createAgentSessionFromServices;
 }
@@ -415,6 +417,7 @@ export function hostModuleFor(packageDir: string): HostModule {
 			"AgentSessionRuntime",
 			"ModelRuntime",
 			"SessionManager",
+			"SettingsManager",
 			"createAgentSessionServices",
 			"createAgentSessionFromServices",
 		],
@@ -779,6 +782,14 @@ export interface PiSessionOptions {
 	 */
 	captureUi?: boolean;
 	/**
+	 * The host's own project-trust answer (`ctx.isProjectTrusted()`), set the
+	 * way pi's CLI sets it: through the `SettingsManager` the session is built
+	 * on. Omitted, pi's SDK default stands (trusted). `false` is the project a
+	 * headless `pi --mode rpc` run has not approved (#6098). Every session of
+	 * the handle (resume, restart) keeps it.
+	 */
+	projectTrusted?: boolean;
+	/**
 	 * Tools another extension (or an SDK host) registers beside the loaded
 	 * copy's, handed to pi's own `customTools` option. pi runs them through its
 	 * tool loop and fires the loaded copy's `tool_call`/`tool_result` hooks for
@@ -1027,6 +1038,8 @@ interface SessionArgs {
 	/** {@link PiSessionOptions.modelBaseUrl} and `modelProvider`. */
 	readonly modelBaseUrl?: string | null;
 	readonly modelProvider?: string;
+	/** {@link PiSessionOptions.projectTrusted}. */
+	readonly projectTrusted?: boolean;
 	/** Present only when the case asked for a recording UI context. */
 	readonly ui?: UiRecorder;
 	/** {@link PiSessionOptions.customTools}. */
@@ -1087,6 +1100,15 @@ async function createSession(
 			agentDir: options.agentDir,
 			modelRuntime,
 			extensionFlagValues: new Map(args.flags),
+			...(args.projectTrusted !== undefined
+				? {
+						settingsManager: hostModule().SettingsManager.create(
+							options.cwd,
+							options.agentDir,
+							{ projectTrusted: args.projectTrusted },
+						),
+					}
+				: {}),
 			resourceLoaderOptions: {
 				...(args.inlineFactory
 					? { extensionFactories: [args.inlineFactory] }
@@ -1455,6 +1477,9 @@ export async function startPiSession(
 			? { modelBaseUrl: options.modelBaseUrl }
 			: {}),
 		...(options.modelProvider ? { modelProvider: options.modelProvider } : {}),
+		...(options.projectTrusted !== undefined
+			? { projectTrusted: options.projectTrusted }
+			: {}),
 		...(options.captureUi ? { ui: createUiRecorder() } : {}),
 		...(options.customTools ? { customTools: options.customTools } : {}),
 		...(options.extraExtensions

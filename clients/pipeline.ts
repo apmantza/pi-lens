@@ -554,7 +554,7 @@ export interface PipelineResult {
 	verdictRunnerIds?: string[];
 	/**
 	 * #5812 r5: `verdictRunnerIds` plus the auxiliary servers that answered
-	 * these bytes inside them (`verdictSourceIds`): the sources whose pending
+	 * these bytes (`verdictSourceIds`): the sources whose pending
 	 * cascade rows on this file the write speaks for.
 	 */
 	verdictSourceIds?: string[];

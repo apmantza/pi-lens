@@ -16,6 +16,206 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.6.1] - 2026-12-11
+
+### Added
+
+#### Hosts and integrations
+
+- **The diagnostics widget collapses with a click on its header.** A left click on the `pi-lens` header row hides every row below it behind a one-line hint, and the next click on the header or that hint expands it again; `ui.compactWidget` keeps its one-line summary. (refs #6049)
+
+### Changed
+
+#### Configuration and flags
+
+- **Context-injection retention now defaults on for claude-bridge.** The bridge re-imports the session when an injected finding vanishes from history, which re-writes the whole prompt cache. With nothing set, pi-lens now re-sends each injection unchanged in later requests, as it already does for anthropic-messages and locally served models; `contextInjection.retain=false` opts out. (refs #5931)
+
+### Removed
+
+#### Hosts and integrations
+
+- **The `/lens-map` command is gone.** It wrote an HTML map of the project to disk, and nothing replaces that page. For the project view, `project_report` still ranks hubs and entry points from the review graph, and `lens_diagnostics` still reports project-wide diagnostics. The `PI_LENS_MAP_MAX_NODES` variable has no effect any more. (refs #6090)
+
+### Fixed
+
+#### Language servers
+
+- **`lsp_diagnostics` reads "confirmed clean" only when a language server answered for this content.** A second pi-lens session sharing a checkout read "confirmed clean" when the first session's reply carried no confirmation. The same happened to a file whose check returned no answer, which then fell back to the last stored diagnostics. Both now read unconfirmed and say that no language server answer arrived. These rows do not update the footer and do not retire a blocker, and a confirmation kind that pi-lens does not recognize is never read as clean. For TypeScript, a row from tsserver, a capability that publishes on a clean file, or the tsserver sync request is still enough to confirm clean. Workspace results cached before this change are checked again, and a result that stays unconfirmed is not cached. (refs #5258)
+
+- **An MCP session that never sends `pilens_turn_end` now releases its language servers when it idles.** The MCP host restarts the session idle window when every tool call and every hook-driven analyze request starts and when it ends, so the five servers that stay up for a whole session (rust, kotlin, powershell, expert, svelte) are released after the idle window (six minutes by default) and start again on the next call. Before, only a turn end armed that release, and a client that only read diagnostics kept them until the process exited. (refs #5700)
+
+- **Shared diagnostics probes now live until their last caller leaves.** A file that shares a server's first-contact probe is confirmed only from its own diagnostics, and keeps waiting for them within its own budget. Escape cancels an in-flight pull through the caller's captured signal and stops the readiness retry within one retry interval; another call's Escape no longer cancels a wait that captured none. Failed workspace loads record their cause instead of timeout reports, and superseded warmups save no project snapshot. A rejected probe records an error, not a timeout, and neither a probe a replacement server superseded nor a failed workspace load marks a server unsupported. (refs #5911)
+
+- **A TypeScript check on an edit now keeps its hints and your excluded codes.** When pi-lens asked the TypeScript server for an answer after an edit, deprecation and unreachable-code hints went missing. The `lsp_diagnostics` tool also listed codes that `diagnostics.ignoredCodes` excludes. (refs #6043)
+
+- **A Markdown or Lua file that still holds its error no longer reads clean.** The marksman and lua-language-server servers publish nothing while a file's findings stay the same, and an edit that kept the error, or `lsp_diagnostics` on such a file, read that silence as clean. Silence now reads clean only when the server has no finding left to withdraw, was running before the check, and answers a liveness check within 1.5 s (an idle lua-language-server takes up to about 1.1 s). Otherwise the file reads unconfirmed, as does the first check on a server pi-lens has just started and any server launched from a user override. (refs #6055)
+
+- **An error a language server has just reported is no longer lost.** An error
+  was dropped when it arrived while pi-lens checked which files still exist, or
+  when the server sent an empty report about the file that it had been asked for
+  before it reloaded the project. On Windows, each cross-file check after an
+  edit also emptied the stored results. That check now keeps these errors.
+  (refs #6104)
+
+- **A file in another worktree no longer reads "clean" when nothing checked it.** When a shell command changed a file in a linked worktree outside the session's project, no language server was asked about it, and pi-lens still told the agent the file was clean. It now says that the file is outside the project and was not checked, and it keeps any problem it had already reported there. A file whose language server gives no diagnostics at all is no longer called clean either. (refs #6105)
+
+- **C# language servers now share a solution root across multi-project repositories.** `csharp-ls` and OmniSharp now start at the nearest folder (up to the workspace or Git root) that holds one `.sln` or `.slnx` listing the file's project, so a cross-project edit reaches the projects that reference it. A folder with two solution files is never used as the root. (refs #5937)
+
+- **Windows TypeScript re-checks now confirm clean and auxiliary gaps name the unconfirmed server.** `tsserver-sync.ts` now passes `file://` URIs to `typescript.tsserverRequest` so bundled `typescript-language-server` 5.3.0 resolves open Windows documents, and batch/directory LSP diagnostics name unconfirmed auxiliary servers instead of blaming a silent primary. (refs #5943)
+
+- **Windows 8.3 short-name session roots now receive LSP diagnostics.** Session roots and file keys are now canonicalised through `normalizeMapKey`, so workspaces under short-name paths like `C:\Users\RUNNER~1` or symlinked directories are no longer declined as outside the session. (refs #5954)
+
+- **Vue components now receive TypeScript diagnostics through the Vue plugin.** Classic TypeScript checks Vue files when project code is permitted and the plugin is available. Native TypeScript declines Vue files so an unanswered check stays inconclusive. Plugins you list under `serverOverrides.typescript` stay loaded beside the Vue plugin. (refs #5957)
+
+- **A nested Ruby, F# or Lean project now gets its own language-server client.** A directory holding only a `Gemfile`, an `.fsproj` or `.sln`, or a Lake file (`lakefile.lean`, `lakefile.toml`, `lean-toolchain`) used to share an ancestor client's root, so the server read the ancestor's bundle or project instead of its own. (refs #5964)
+
+- **A Windows file that two language servers spell differently is now listed once.** `lsp_navigation` workspace symbols compare files by path, so `file:///c%3A/...` and `file:///C:/...` name one file instead of two results, and structured output drops its local fallback location when a server location names the same file. (refs #5970)
+
+- **Python imports now clear after pi creates a module in a linked or short-name folder.** When the session folder is reached through a link, or on Windows through a short 8.3 name such as `RUNNER~1`, pyright now hears about files pi-lens writes and about a `pyrightconfig.json` created after it started, so the missing-import finding clears. (refs #5974)
+
+- **Python files now use the repo's pyright config even below a nested requirements.txt.** The Python project root is the nearest directory holding pyrightconfig.json, ty.toml or a pyproject.toml with a pyright, basedpyright or ty table (a sub-table such as `[tool.ty.rules]` counts), and only without one does a nearer requirements.txt or setup.py decide it. A nested project with its own config, or with its own Python environment (a `.venv` or `venv` when the project is trusted, or one a relative `UV_PROJECT_ENVIRONMENT` names inside it), keeps its own root. A config above the session directory never replaces a nearer project. (refs #5978)
+
+- **A language server's refresh request no longer erases the errors it just reported.** A Rust edit with an error only `cargo check` finds (a borrow of a moved value) could read `✓ Rust clean`: rust-analyzer publishes those errors and sends `workspace/diagnostic/refresh` a few milliseconds later, and pi-lens cleared the published findings along with its pull results. A refresh now drops only what pi-lens pulled and asks again, and leaves what the server pushed in place. (refs #6012)
+
+- **Pull-capable language servers answer edits at once instead of on a timer.** The client now declares the `textDocument.diagnostic` client capability, so the JSON, CSS, HTML and Svelte servers answer the diagnostics pull they used to refuse, and pyright registers its pull. A clean warm edit on those servers went from about 800 ms to 250 to 500 ms on the primary-only path, and pyright's from about 850 ms to about 450 ms. A server that still refuses the pull is treated as a push server for the session, and every failed pull is recorded. An empty answer that names the edited document version (typos) now settles a wait that sent that version, and an auxiliary server that keeps running to its own deadline is demoted again even behind a slow primary. (refs #6014)
+
+- **TypeScript edits are confirmed by tsserver's answer on the default path.** The tsserver diagnostics confirm used to run only when no auxiliary scanner was enabled, so with the default scanners a clean TypeScript edit waited the server's full 1000 ms and was called clean because nothing was published. The confirm now runs beside the scanners: a clean warm edit took about 700 ms instead of about 1020 ms, and the scanners' findings stay in the result. tsserver's answer now decides the edit even when an earlier edit's publish lands first, so back-to-back edits no longer read the previous edit's errors or its clean result. (refs #6015)
+
+- **An incomplete check no longer replaces the footer or retires a blocker.** When one language server timed out, had not published yet or was still loading, `lsp_diagnostics` wrote what the others reported over the footer and retired the blocker the silent server had raised, so a second server's still-valid error vanished. Such a check now only adds its findings to the footer and retires nothing, and a directory scan counts the file as unconfirmed. The error a server that did answer has fixed stays until the next complete check. A finding whose message changed shows beside its old row until then, or until the next edit. A complete check replaces the footer as before, a file kind with no language server is unchanged, and a read nothing answered still writes nothing. (refs #6034)
+
+- **Kotlin files created after the language server starts now receive diagnostics immediately.** `kotlin-language-server` treats a `workspace/didChangeWatchedFiles` `Created` notice for an unopened file as a temporary source file and then withholds `publishDiagnostics` on `didOpen`; pi-lens now skips that pre-open `Created` notice for Kotlin so post-start files publish normally. (refs #6039)
+
+- **A slow opengrep scan no longer confirms the next edit with the previous edit's findings.** When opengrep's scan outlived its wait, its late findings could land during the next edit and read as that edit's confirmed answer, even on content that no longer had them. Opengrep's answers carry no version, so pi-lens now takes one as an edit's answer only when every scan it may answer was of that edit's content. Otherwise opengrep is named unconfirmed and those findings stay out, on that edit and on a later check of the same content. Opengrep reports each scan it drops, and pi-lens counts it for the one file that owes an answer. When two files both lost a scan, neither is credited: the lost file reads unconfirmed, never clean, until its edits pause for 5 minutes. (refs #6041)
+
+- **`effective_config` no longer shows a server as selected when its binary was not found.** When a launch this session found no binary at any candidate path, the server's decision is now `tool-not-found` with the paths tried, as `lsp_diagnostics` names them (the MCP text lists them too), and it is counted out of the selected servers. A server whose command a trusted project overrides keeps its own verdict. A project whose only solution file is a `.slnx` is now an F# project root, and a Lua project with only a `.luarc.jsonc` now gets its language server. (refs #6051)
+
+- **A language server that was not found is reported as missing, not as a missing project.** When every launch path for a server such as fsautocomplete came back not-found, `lsp_diagnostics` and `lens_diagnostics` told the agent that no project root was found and to look for a `.fsproj`; they now name the server and the paths tried, and keep the project sentence for a server that did run at a directory it cannot analyse. (refs #6051)
+
+- **The first C# check of a session now returns its diagnostics.** A language
+  server that registers pull diagnostics after a check has started, as
+  csharp-ls does, is now asked for them at once. The check used to wait for a
+  message that never came and then reported a timeout. A file is also no longer
+  reported clean on an answer asked for or given before the server announced
+  that it was loading the project. (refs #6073)
+
+#### Blockers and sessions
+
+- **Circular dependencies and config writes are no longer missed through a link.** Three places compared two spellings of one path as two paths. A circular dependency the whole-project scan found was missed on a later check of the same file under another spelling, the read guard stamped the edited file again when the pipeline named it through a link, and a write to the global config through a link left the language policy cache stale. (refs #2556)
+
+- **A formatted file no check covered no longer reads clean.** Below 70 columns, a generated file that a formatter rewrote had a check mark and the word `clean`, although nothing had analysed it. The row now gives the reason, and a formatted file whose checks are still running reads `pending`. A `lens_diagnostics` full scan and a resumed session no longer turn such a file into a clean one: it stays `pending` until a check completes on it. (refs #5258)
+
+- **Files a git merge brings in are no longer checked as the agent's own edits.** After a successful `git merge --no-commit`, `pull --no-commit` or `merge --squash`, the other side's staged files are skipped instead of reported as blockers. A `git checkout <ref> -- <file>` restore keeps its diagnostic refresh but withholds edit credit. Named later edits, file-specific staging, an indexed agent patch after a completed merge, and a file named after `--` (even one starting with a dash) keep their checks; scope-wide staging such as `git add -A` can still hide later edits. A refused integration keeps checks even when the shell masks its failure or an earlier call left a merge marker. (refs #5896)
+
+- **A second live session on one project now gets its own turn-end pass.** A pi session or MCP server that edits while another live one holds the project's turn-end worklist keeps its edits in a worklist of its own, and its turn end runs over them. It used to report `Turn-end over 0 file(s)` and deliver no turn-end findings. Two processes writing the worklist in the same instant can still lose one write. A worklist left by an exited process is no longer run as the next session's edits, and the cold `pi-lens-analyze` fallback no longer registers files no turn end reads. `pilens_turn_end` now counts the files it covered, and when its 3 s wall cuts the pass it says so, as an error result with the count it left uncovered. (refs #5987, #5996)
+
+- **A mark store saved with a UTF-8 BOM keeps its marks.** An editor such as Visual Studio or Windows PowerShell 5.1 can put a byte-order mark at the start of a hand-edited diagnostic-disposition or actionable-warning store. Such a store is now read as itself and accepts new marks; it was refused as broken before. A store that is still broken is noted once per session as `own-store-unreadable`, and the note says whether the file could not be read, does not parse, or has the wrong shape. (refs #1741)
+
+- **A blocker no longer outlives its file being changed outside the agent's edits.** When a file with a recorded blocker is changed by something pi-lens did not analyse (an editor, a script, a checkout) and the language server cannot confirm the change, `lens_diagnostics` and the commit gate now drop the record instead of holding the commit forever. The file reads as not checked, never as clean. Deleting such a file releases the commit gate too. A re-check that times out or says nothing still clears nothing, a file whose bytes are unchanged keeps its blocker, and a file pi-lens cannot read keeps its blocker and says so once in the session log. (refs #5932)
+
+- **pi-lens now warns once per session when context-injection retention declines a batch.**
+  The warning names the decline reason, states that later requests lose the
+  cached prefix past that point, and points to `contextInjection.retainMaxEntries`
+  or `contextInjection.retainMaxBytes` when a cap is reached. (refs #5935)
+
+- **A Windows `git checkout --theirs` restore no longer keeps the agent's credit.** The opaque-mutation scan looked up git's forward-slashed index listing with a backslash key for any file below the repo root, so the conflict-side comparison never ran there; the pathspec and the key now use git's spelling. (refs #5973)
+
+- **A corrupt or unreadable mark store is no longer overwritten by the next mark.** A diagnostic-disposition store that fails to parse or cannot be read is left untouched, and `lens_diagnostic_mark` reports that the mark did not land and names the file. The actionable-warning store is also kept and recorded, and its report still builds. Each store is noted once per session in the health summary. While a file stays broken its marks are not applied, so the findings it hid show again. (refs #5983)
+
+- **A damaged commit-gate record no longer refuses every commit for good.** When the `--lens-guard` record is not valid JSON, the next clean write by a session that holds no blocker replaces it, and the commit goes through. That holds whether or not its freshness stamp is damaged. The replacement is noted once in the health summary. A record that cannot be read at all (a permission error) now reads as unreadable instead of malformed, and its refusal names the file to repair. A record whose data parses, in any shape, is still refused, and so is one whose freshness stamp is damaged beside readable data. (refs #5997)
+
+- **A blocked commit no longer goes through after the same content is saved again.** When a slow type check answered late and the file was then written again with the same bytes, pi-lens dropped the blocker and let `git commit` pass with the error still in the file. The blocker now stays until a current check no longer reports it. (refs #5998)
+
+- **Each session in a shared project now keeps its own turn-end message.** When two sessions worked in one project, the second session's turn end replaced the first one's unread blocker message, and the first session was not told about that blocker again. Each session now gets its own message, advisories included, on its next prompt, and a blocker that was fixed since, or a test failure a newer run replaced, is no longer told from it. (refs #5999)
+
+- **A bash command that writes many files no longer returns one line per file.** The first 32 changed paths are analysed and one line names how many were not. Every changed path is still recorded, and the commit gate still checks the ones that were not analysed. The default delta read of `lens_diagnostics` does not list them; `mode=all` shows them as pending. (refs #6009)
+
+- **Long project paths now keep their cache directories usable.** Project data directory names stay within the filesystem component limit, so cache inspection no longer blocks commits solely because the project root is long. Existing writable directory names stay unchanged. (refs #6047)
+
+- **A new blocker shows even when its id repeats or shifts an earlier one.** Each finding already seen now holds back one later finding, so a second clippy error of one code, a second mypy error on one line, or a trivy copy above the others blocks as new. The dispatcher and `lens_diagnostics` share one rule for which copy stands: each message at a place is listed once, whatever tool reports it, and messages that differ in case stay two findings. (refs #6085)
+
+#### Runners and scanners
+
+- **Tools hoisted to a monorepo root are now found from a subpackage.** For a file in the session's repository, a trusted project's root `node_modules/.bin` or `.venv/bin` serves a nested package, nearest first, and the lookup stops at the file's git checkout root, so a repo inside a folder of repos no longer picks up that folder's tools. Files outside the session's repository resolve as before. (refs #5410)
+
+#### Tools and reports
+
+- **Reads with hashes for every line now unblock opaque edits.** Native writes whose disk pre-image and saved post-write hash match refresh disk read bindings, and a newer read with hashes for every current file line can supersede a stale binding. A pre-image refreshes only the file its tool call captured it for: a result that executed on another path keeps that file's binding stale. Files without whole-file hashes still need resolved edit ranges. (refs #5920)
+
+#### Configuration and flags
+
+- **Retained injections now keep working in sessions with many screenshots.** Past about ten screenshots, pi-lens stopped sending its messages again, so the prompt cache was rewritten on every request. Images no longer count toward the size limit of that check. (refs #6093)
+
+- **Prompt-cache `ttl-expired` now uses the provider's real retention.** The miss verdict infers the TTL from the most recent cache-write evidence — 1 hour when the provider wrote 1-hour cache entries (Claude Code, claude-bridge), carried across cache-read turns that report no write, otherwise Anthropic's 5-minute default — instead of assuming 60 seconds, so a full rewrite minutes after the previous request is no longer labeled as expiry. Each `cache_usage` record now also names its `cacheTtlBasis`, and `PI_LENS_PROVIDER_CACHE_TTL_MS` still overrides both tiers. (refs #5930)
+
+- **A UTF-16 `pyrightconfig.json` or markdownlint JSON rules file is now reported by its encoding.** Both read through the same JSON reader as `tsconfig.json`, so the encoding is logged once, and the markdownlint autofix decline says to re-save the file as UTF-8 instead of "cannot be parsed". (refs #5980)
+
+- **pi-lens now reads project JSON files that start with a UTF-8 byte order mark.** Path aliases from a `tsconfig.json` saved by Visual Studio or Windows PowerShell apply again, and a `.pi-lens.json` written that way loads. A UTF-16 file is reported by its encoding instead of as invalid JSON. (refs #5980)
+
+#### Hosts and integrations
+
+- **Helper processes a tool or language server leaves behind now end with pi-lens.** A runner or language server can start helpers that outlive it in its process group, such as a build server or a process that ignores SIGTERM after a timeout. pi-lens now keeps owning that group after the tool exits, and ends it only while a member still carries pi-lens's own owner tag. On Linux the group ends when pi-lens exits; on macOS, after a SIGKILL, or when the owner check cannot run, pi-lens keeps a record that the next start uses to end it. A language server launch cancelled by a session reset now ends its whole process group. (refs #5985)
+
+- **A second MCP server on a project no longer takes the first server's hooks.** Before, the newer server replaced the project's hook socket, so it answered the first session's PostToolUse and Stop hooks, and once it exited the first session got `turn-end skipped (no-listener)` on every Stop. A server now takes the socket over only when nothing answers on it, such as a killed server's leftover file. Two servers started together over a killed server's leftover file no longer both take it. A server that does not take the socket runs without the hook channel, and `pilens_health` shows `mcp-warm-socket-held` once per session. A server whose lock file cannot be written still takes a free socket, but never removes a taken one. (refs #5986)
+
+- **Anchor edits from pi-better-edit now clear a stale read binding when it sends ranges.** The extension reports the line range each edit resolves to, and the read guard accepts the edit when a newer read delivered exactly those lines unchanged, even after another writer changed the file elsewhere or the file passes 3,000 lines. A range that is not exactly `{ from, to }` is ignored with one record per reason per session. A supplied range now also has to fall inside a read, as for every other range-reporting edit tool. An edit that sends malformed line numbers is now blocked, and one that names billions of lines is now checked; both used to pass unchecked. (refs #5920)
+
+- **On Windows, a Git Bash drive path in a bash command now names the tracked file.** A `cat /c/repo/a.ts` is credited as a read, and a redirect, `rm`, `mv`, `cd` or `git -C /c/repo` resolves to `C:\repo` instead of `C:\c\repo`. A POSIX host keeps `/c/...` as a real directory. (refs #5972)
+
+### Internal
+
+<details>
+<summary>24 internal changes: tests, CI, tooling, and refactors</summary>
+
+- The LSP spawn marker takes only an absolute `--config` path strictly inside the temp directory, on whole path segments: a sibling of the temp directory, a relative or empty value and the temp directory itself get no registry marker, and `pr-worktree close` refuses a worktree on another Windows drive (refs #2556).
+
+- The LSP server registry is split by job (refs #277): `clients/lsp/server.ts` keeps `LSPServerInfo`, `LSP_SERVERS` and its lookups and re-exports the rest; root resolution moves to `server-roots.ts`, launch resolution to `server-launch.ts`, and the definitions to one module per language family under `clients/lsp/servers/`. A declarative `launch` field (`launchedServer`) replaces the hand-written `spawn` bodies that only passed data to `resolveAndLaunch`.
+
+- Moved the tree-sitter rule post-filters (`applyPostFilter`, its 74 rule cases and the 23 helper predicates only it called) out of `clients/tree-sitter-client.ts` into `clients/tree-sitter-post-filters.ts` behind one `evaluatePostFilter` entry; rule output is unchanged. (refs #277)
+
+- Use TLA+ at lifecycle design time and nightly; retain per-PR declarations for six families and remove hook anchors. (refs #3878)
+
+- The host-exit leak tests now run on macOS and Windows, not only Linux: a language server that ignores stdin EOF and SIGTERM must be gone after the MCP host and pi end, and a runner's process group must end with its host. (refs #5699)
+
+- Kept the dev-minor dependency bump (oxlint 1.96.0, oxfmt 0.81.0, oxc-parser 0.161.0, knip 6.51.1, biome 2.6.10, marked 18.4.0, pi-coding-agent and pi-tui 1.8.0) green: adapted the oxlint `--fix` fixture to oxc #30349's script-scope `no-var` exclusion, dropped three redundant `length > 0` guards `unicorn/no-useless-length-check` now flags, four unused exported client types knip 6.51.1 now reports, the pi 1.8.0 `appendUsage` host action in the tier-1 double, and two `if (!(...))` rewraps oxfmt 0.81.0 makes.
+
+- The close-keyword lint refuses a close keyword with a colon before its number unless the same body also closes that issue plainly. Its error names the remedy: `Closes #N` to close the issue, `refs #N` to leave it open (refs #5941).
+
+- Split the SonarCloud master quality gate out of the nightly `tool-smoke` job into its own job, so a Sonar ERROR no longer reds the LSP job, and added a weekly `tool-smoke-windows.yml` that runs a named subset of the live smoke rows (the bundled TypeScript rows and the servers pi-lens installs or launches through `.cmd` shims, `.exe` binaries and archives) on `windows-latest`, filing a tracking issue on a red week. (refs #5944)
+
+- Add the blocker lifecycle grid's first rows (tool runner, record read by another session, marks) as tier-2 tests, with the open defects of #5998, #5967 and #5968 as `it.fails` cells. (refs #5950, #5999)
+
+- Tool schemas are checked against one allowlist per provider profile over every tool on the pi and MCP surfaces, the runner replay descriptors and the re-capture manifest are tied to the runner registry, the nightly re-captures the runner fixtures and opens the drift as a refresh PR, and the schema walkers they replace are retired. (refs #5951)
+
+- The nightly clean-signal probe measures two more columns, `withdrawal` (does a fix publish the empty set) and `open-clean` (does a never-opened clean document publish), so "silent because unchanged" is told from "silent because clean"; a window that published nothing counts as silence only after the same client publishes the dirty text's finding for a fresh sibling, and a census reds when a marker contradicts a measurement or a measured row has no marker. (refs #5960)
+
+- The LSP smoke grid compares paths by their identity, not their spelling, so a Windows runner's 8.3 TEMP path no longer hides the record and the live client roots from the `fixToClean` and `secondProject` cells. (refs #5971)
+
+- Added a weekly full Vitest run on `windows-latest` (`unit-windows-nightly.yml`, advisory, never a PR gate) that compares its failures with a committed known-red baseline (`tests/support/windows-nightly-known-red.json`) through `scripts/nightly-known-red.mjs`, and files one tracking issue when the run differs from it; a test that only hit its 5 s budget is listed apart and never counted as new, but their count is held to a budget; each shard's console log supplies what the JSON report leaves out (failed suites, unhandled errors), and a shard whose failures do not add up to vitest's own counts, or whose log carries anything but the json report line after its summary, reads as incomplete, never clean, and an incomplete run advises no baseline row removal. (refs #5981)
+
+- The full Windows unit suite runs weekly (Saturday 01:45 UTC) instead of nightly, leaves out the files the per-PR Windows lane runs, and the install kill-switch census no longer builds a parent index of every syntax node (19.6 s to 9.3 s). (refs #5981)
+
+- Folded the path-identity sweep and the project JSON read ratchet into one kernel registry (`tests/support/kernel-registry.ts`) and one sweep. Each kernel row names its owner module, its primitives and pinned exceptions with reasons. A row pins each site's key, and the live keys must be a sub-multiset of them: a fix that removes a site needs no re-pin while its primitive stays at or above its floor, and a swap or a new site is red. Each primitive's floor is four fifths of its pinned keys, rounded up; a fall past it is red until the fallen keys are pruned, so a partly blind matcher is red. `auditSymbolCounts` gained the one-sided mode the subset check runs on.
+
+- Forwarded `options.testCorpus` through `lintLocalPrBody` (`scripts/check-pr-body.mjs`) and reused one per-file `testCorpus` walk in `tests/scripts/bot-refresh-pr-body-lint.test.ts`, cutting per-test duration from ~1.05 s to ~6-53 ms so CI shard 1 no longer times out at 5000 ms. (refs #6044)
+
+- **The nightly LSP smoke runs a phase grid on every gated row.** Each row answers six phases (finding appears, fix reads confirmed clean, an identical rewrite still reads confirmed clean with an empty record, created module seen, a second project gets its own client, never-dirty file confirmed clean), or cites an open issue for the phase it cannot run; a governance census fails closed on a missing cell or a cell citing only closed issues. The nightly also runs the opt-in live suites against the managed TypeScript, and a failure there fails the nightly. (refs #5949)
+
+- The PR body lint refuses a `Gap:` that is not a filed row when the Detection lesson says a smoke or nightly layer should have caught the bug: the Gap must name an open follow-up issue (a pull request number refuses), an existing test path, or the diff must keep (add or modify) `scripts/smoke-tools.mjs`, a smoke workflow, or — for a `nightly:<workflow>` layer — the workflow the layer names. (refs #5953)
+
+- Fix the four failing opt-in live LSP suites (`cascade-classic-ts-live`, `crossfile-classic-ts-live`, `typescript-classic-repair`, `typescript-native-vitest`) and flip the nightly `Live LSP suites` step in `tool-smoke.yml` from advisory to gating. (refs #5965)
+
+- A write by pi-lens itself (the deferred format at the end of a turn, an autofix, a quick fix) no longer reads as an outside change that ends the file's recorded blocker, so the commit gate keeps refusing over it; no released version had the fault. (refs #5998)
+
+- The nightly runner-fixture drift PR now opens with a body in the PR template shape and a `Remaining #5951:` line, built by one `renderBotPrBody` the LSP-docs refresh and idle-eviction promotion bodies also use; its drift table escapes a backslash before the pipe (code scanning alert #88). (refs #6011)
+
+- The capability matrix writes `pull` for a server only after a document pull answered. A server whose pulls only time out reads push-only, and its row moves to the held table until its clean-behavior settles. (refs #6014)
+
+- `Prove diff` no longer ends in `tool failure` on tests that import `dist/` or fail the mutation dry run outside the diff (refs #6062): both trees now run `build:dist` after the build, and a dry run that fails on a test that is not the PR's own, covers no changed line and passes when run alone drops it, names it under `mutate ... test file(s) dropped after failing the dry run` and retries once.
+
+- **Every test that walks the repo tree now has the shared 30-second budget.** `tests/config/tree-census-timeout.baseline.json` excused 87 such tests from the rule, and one of them timed out in CI at vitest's 5-second default. All 87 carry `TREE_WALK_TIMEOUT_MS` and the baseline is gone, so a new walk without a budget cannot be excused. (refs #6072)
+
+</details>
+
 ## [4.6.0] - 2026-12-07
 
 ### Added
