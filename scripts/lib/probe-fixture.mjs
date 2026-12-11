@@ -58,6 +58,61 @@ export function commentFor(file) {
 	return "//"; // js/ts/go/rust/c/cpp/java/kotlin/php/dart/zig/vue/svelte/prisma…
 }
 
+// #5960 r2: the keys of a `touchFile` result a silence window may be read
+// from. Admitted, not enumerated-bad (principles 1, "Gates fail closed"):
+// `diags` and `binding` are the answer; `confirmation`, `answeredServerIds`,
+// `unconfirmedServerIds` and `deferredServerIds` describe auxiliaries' coverage
+// (an auxiliary row's own silence is what a window measures); `inconclusive*`
+// is read below. Any other key (`skipReason`, `supersededServerIds`,
+// `diagnosticsUnsupportedServerIds`, `reusedAnswer`, `primaryUnavailableCause`,
+// `inconclusiveDetail`, and every key not yet written) means the touch did not
+// put this content in front of this server and read the answer: unmeasured.
+const SILENCE_WINDOW_TOUCH_KEYS = new Set([
+	"diags",
+	"binding",
+	"confirmation",
+	"answeredServerIds",
+	"unconfirmedServerIds",
+	"deferredServerIds",
+	"inconclusive",
+	"inconclusiveServerIds",
+	"inconclusiveReason",
+]);
+
+/**
+ * #5960 r2: why a silence window's touch result cannot count as silence, or
+ * `undefined` when it can. A live server that says it is still loading, a write
+ * that failed, a superseded or skipped send and a touch that found no client all
+ * leave the trace empty, which reads exactly like a quiet server. Only two
+ * results admit the trace: a conclusive answer, and the one inconclusive reason
+ * that IS the quiet deadline of a ready server (`diagnostics-wait`, naming only
+ * this server). Every other shape, `undefined` included, is unmeasured.
+ *
+ * @param {unknown} touched what `lsp.touchFile` resolved
+ * @param {string} serverId the server the row measures
+ * @returns {string | undefined}
+ */
+function unmeasuredTouch(touched, serverId) {
+	if (touched === null || typeof touched !== "object")
+		return "the touch returned no result";
+	const result = /** @type {Record<string, unknown>} */ (touched);
+	if (!Array.isArray(result.diags))
+		return "the touch carried no diagnostics list";
+	const stray = Object.keys(result).find(
+		(key) => !SILENCE_WINDOW_TOUCH_KEYS.has(key),
+	);
+	if (stray !== undefined) return `the touch reported ${stray}`;
+	if (result.inconclusive === undefined || result.inconclusive === false)
+		return undefined;
+	if (result.inconclusive !== true) return "an unreadable inconclusive flag";
+	if (result.inconclusiveReason !== "diagnostics-wait")
+		return `the touch was inconclusive: ${String(result.inconclusiveReason)}`;
+	const named = result.inconclusiveServerIds;
+	return Array.isArray(named) && named.every((id) => id === serverId)
+		? undefined
+		: "the wait lapsed on a server this row does not measure";
+}
+
 /**
  * #5960: the two silence phases. Both run on the client the dirty phase already
  * proved live, over the production `touchFile`, and drain the same publish trace:
@@ -68,10 +123,15 @@ export function commentFor(file) {
  *     (a sibling directory, so its basename and extension still select the same
  *     server). A server that publishes nothing for it is silent on a clean open.
  * A phase is skipped, never guessed, when it cannot be trusted: no fixed text, a
- * touch that threw, a sibling the registry does not map to this server, or a
- * client no longer alive when the window closed (a crash reads as silence, so it
- * must not be read). A skipped phase leaves its publishes `undefined`, which the
- * classifier reads as `unknown`; `notes` names each skip for the row's detail.
+ * touch that threw, a touch whose own result is not an answer or the expected
+ * quiet deadline (`unmeasuredTouch`: still loading, load failed, write failed,
+ * superseded, skipped, no client), a sibling the registry does not map to this
+ * server, or a client no longer alive when the window closed (a crash reads as
+ * silence, so it must not be read). A skipped phase leaves its publishes
+ * `undefined`, which the classifier reads as `unknown`; `notes` names each skip
+ * for the row's detail. A refused withdrawal ends the silence phases (the same
+ * unready server would refuse the clean open); a phase that already closed
+ * measured keeps its reading.
  *
  * @returns {Promise<{ withdrawPubs?: Array<{ diags: number }>, openCleanPubs?: Array<{ diags: number }>, notes: string[] }>}
  */
@@ -93,26 +153,31 @@ async function measureSilencePhases({
 	if (!alive()) return { notes: ["client not alive before the fix"] };
 	const phaseWindow = async (file, content) => {
 		const pubs = [];
+		let touched;
 		// A publish that landed after the previous phase was drained (the mode
 		// read can wait seconds) is not this phase's: discard it first.
 		drainPublishTrace([], serverId, file);
 		try {
-			await touch(content, STEP_WAIT_MS, file);
+			touched = await touch(content, STEP_WAIT_MS, file);
 			await sleep(2 * SETTLE_MS);
 		} finally {
 			drainPublishTrace(pubs, serverId, file);
 		}
-		return pubs;
+		return { pubs, unmeasured: unmeasuredTouch(touched, serverId) };
 	};
 	const result = { notes };
 	try {
 		fs.writeFileSync(absFile, fixed);
-		const withdrawPubs = await phaseWindow(absFile, fixed);
+		const withdrawWindow = await phaseWindow(absFile, fixed);
 		if (!alive()) {
 			notes.push("client gone after the fix window");
 			return result;
 		}
-		result.withdrawPubs = withdrawPubs;
+		if (withdrawWindow.unmeasured) {
+			notes.push(`fix window not measured: ${withdrawWindow.unmeasured}`);
+			return result;
+		}
+		result.withdrawPubs = withdrawWindow.pubs;
 		const sibling = path.join(
 			path.dirname(absFile),
 			"clean-probe-open",
@@ -124,9 +189,13 @@ async function measureSilencePhases({
 			notes.push("the registry does not serve the clean sibling");
 			return result;
 		}
-		const openCleanPubs = await phaseWindow(sibling, fixed);
-		if (alive()) result.openCleanPubs = openCleanPubs;
-		else notes.push("client gone after the clean-open window");
+		const openCleanWindow = await phaseWindow(sibling, fixed);
+		if (!alive()) notes.push("client gone after the clean-open window");
+		else if (openCleanWindow.unmeasured)
+			notes.push(
+				`clean-open window not measured: ${openCleanWindow.unmeasured}`,
+			);
+		else result.openCleanPubs = openCleanWindow.pubs;
 	} catch (e) {
 		// A touch that threw proves nothing about the phase it was in; a phase
 		// that already closed alive keeps its reading.

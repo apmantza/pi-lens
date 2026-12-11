@@ -1514,6 +1514,143 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		expect(row.detail).toContain("phase threw: touch timed out");
 	});
 
+	// #5960 r2 F1 and the #6079 review thread "Failed writes look like silence":
+	// the phases threw the touch's result away, so a live server whose own touch
+	// said it was loading, failed to load, never took the write, or had the send
+	// superseded left an empty trace that read as a quiet server. Each shape below
+	// is a result production `touchFile` produced (the loading shape and the
+	// write-failure shape are also recorded off a real stdio child in
+	// probe-matrix-write-gate.test.ts); the phase the touch ran in reads unknown.
+	const QUIET_DEADLINE = {
+		diags: [],
+		inconclusive: true,
+		inconclusiveServerIds: ["marksman"],
+		inconclusiveReason: "diagnostics-wait",
+		binding: { boundToCurrentDisk: "unknown" },
+	};
+	const unmeasuredTouches: Array<[string, unknown]> = [
+		[
+			"still loading",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveServerIds: ["marksman"],
+				inconclusiveReason: "server-loading",
+			},
+		],
+		[
+			"failed to load",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveServerIds: ["marksman"],
+				inconclusiveReason: "server-load-failed",
+				inconclusiveDetail: "Failed to load workspaces.",
+			},
+		],
+		[
+			"the write failed beside a lapsed wait",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveServerIds: ["marksman"],
+				inconclusiveReason: "mixed",
+			},
+		],
+		[
+			"the write failed alone",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveServerIds: ["marksman"],
+				inconclusiveReason: "notify-write",
+			},
+		],
+		[
+			"no primary answered",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveServerIds: ["marksman"],
+				inconclusiveReason: "primary-unavailable",
+			},
+		],
+		[
+			"the file was declined",
+			{ diags: [], skipReason: "outside-project-root" },
+		],
+		[
+			"the send was superseded",
+			{ diags: [], supersededServerIds: ["marksman"] },
+		],
+		["no client was acquired", undefined],
+		["a result with no diagnostics list", { inconclusive: false }],
+		[
+			"a wait that lapsed on another server",
+			{ ...QUIET_DEADLINE, inconclusiveServerIds: ["typos"] },
+		],
+		["a key no one has written yet", { diags: [], futureVerdict: "skipped" }],
+	];
+
+	it.each(unmeasuredTouches)(
+		"reads both columns unknown when the fix touch's own result says: %s",
+		async (_name, touched) => {
+			const { row, sim } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					touchFile: async (sim, file, content) =>
+						content === fixture.kit.cleanText
+							? touched
+							: sim.touchFile(file, content),
+				},
+			);
+			// The classification the earlier phases made stands.
+			expect(row.behavior).toBe("silent");
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("fix window not measured");
+			// A server that is not ready for the fix is not asked about a clean open.
+			expect(sim.touches.some((f) => f.includes("clean-probe-open"))).toBe(
+				false,
+			);
+		},
+	);
+
+	it.each(unmeasuredTouches)(
+		"keeps the withdrawal and reads open-clean unknown when the clean-open touch's result says: %s",
+		async (_name, touched) => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					touchFile: async (sim, file, content) => {
+						const real = await sim.touchFile(file, content);
+						return file.includes("clean-probe-open") ? touched : real;
+					},
+				},
+			);
+			expect(row.withdrawal).toBe("yes");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("clean-open window not measured");
+		},
+	);
+
+	it("measures silence from the expected quiet deadline of a ready server", async () => {
+		// The one inconclusive reason that IS a ready server's silence: the wait
+		// ran out with nothing published. Refusing it would blank every row.
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				touchFile: async (sim, file, content) => {
+					const real = await sim.touchFile(file, content);
+					return content === fixture.kit.cleanText ? QUIET_DEADLINE : real;
+				},
+			},
+		);
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("silent");
+		expect(row.detail).not.toContain("not measured");
+	});
+
 	it("reads both columns unknown for a fixture with no fixed text", async () => {
 		const { row } = await measure(
 			{ publishes: "on-change", withdraws: true },
