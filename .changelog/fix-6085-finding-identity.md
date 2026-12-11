@@ -4,4 +4,4 @@ audience: user
 area: blockers
 ---
 
-- **One finding that two lanes word differently is now listed once.** The dispatcher no longer tells a language server's copy from its CLI's copy by a defect class read off the wording, and it keeps a finding with no column apart from one at column 1. (refs #6085)
+- **A language server's second finding at one place is no longer hidden in `lens_diagnostics`.** The dispatcher also lists a finding once when two lanes word it so that the old defect class told the copies apart, and it keeps a finding with no column apart from one at column 1. (refs #6085)

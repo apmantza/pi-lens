@@ -6220,6 +6220,9 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 	// RECURRENCE GUARDED: the dedup key and the per-file grouping took the
 	// session's spelling, so a partially covered sweep of the real path added
 	// the row the widget already held under the link, in a second file group.
+	// #6085: the stored row and the sweep's copy carry ONE message, so they are
+	// one finding of one lane; a lane's second message at a place is another
+	// finding (the finding identity table), so a reworded copy would list twice.
 	it("renders one row in one group for a finding held under the link and swept under the real path", async (ctx) => {
 		if (fx.skipReason) return ctx.skip(fx.skipReason);
 		mockSummaries.push(
@@ -6235,7 +6238,7 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fullTool([
 				{
 					filePath: fx.realFile,
-					diagnostics: [lspRow("swept under the real path")],
+					diagnostics: [lspRow("held under the link")],
 					count: 1,
 					unconfirmedServerIds: ["other-server"],
 				},
@@ -6244,8 +6247,9 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fx.repo,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("held under the link");
-		expect(text).not.toContain("swept under the real path");
+		expect(
+			text.split("\n").filter((line) => line.includes("held under the link")),
+		).toHaveLength(1);
 		expect(result.details).toMatchObject({ totalBlocking: 1 });
 		const headers = text
 			.split("\n")
@@ -6375,6 +6379,7 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 	// RECURRENCE GUARDED: the dedup key took the sweep's spelling while the
 	// stored row's key was recorded under the identity, so the same finding
 	// swept under the link rendered twice beside the widget's row.
+	// #6085: one message on both sides, as above.
 	it("renders one row for a finding held under the real path and swept under the link", async (ctx) => {
 		if (fx.skipReason) return ctx.skip(fx.skipReason);
 		mockSummaries.push(
@@ -6392,7 +6397,7 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fullTool([
 				{
 					filePath: fx.fileLink,
-					diagnostics: [lspRow("swept under the link")],
+					diagnostics: [lspRow("held under the real path")],
 					count: 1,
 					unconfirmedServerIds: ["other-server"],
 				},
@@ -6401,8 +6406,11 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fx.repo,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("held under the real path");
-		expect(text).not.toContain("swept under the link");
+		expect(
+			text
+				.split("\n")
+				.filter((line) => line.includes("held under the real path")),
+		).toHaveLength(1);
 		expect(result.details).toMatchObject({ totalBlocking: 1 });
 	});
 

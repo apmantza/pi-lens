@@ -62,7 +62,7 @@ import {
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { crossLaneKey } from "../clients/finding-identity.js";
+import { crossLaneKey, normalizeMessage } from "../clients/finding-identity.js";
 import {
 	applyRulePolicy,
 	type RulePolicy,
@@ -1992,17 +1992,52 @@ function projectDiagnosticToWidget(
 // `normalizeRuleId`. `fileKey` is the file's path identity (`normalizeMapKey`),
 // never a spelling, so one file reached through a link dedups against its real
 // path (#4689).
-function diagnosticDedupKey(
-	fileKey: string,
-	diagnostic: WidgetDiagnostic,
-): string {
-	return crossLaneKey({
-		filePath: fileKey,
-		line: diagnostic.line,
-		column: diagnostic.col,
-		rule: diagnostic.rule,
-		tool: diagnostic.tool,
-	});
+//
+// The key names another LANE's copy, not a second finding of one lane: as the
+// dispatcher's dedupe does (#5816), one tool's findings at one place and rule
+// are one per message, and another tool's are copies unless it lists more. A
+// merge that read the key alone kept the first row at a place and dropped the
+// rest, so a server's second message there, or its second rule-less finding
+// (Pyright's syntax errors carry no code), never reached the report (#6085).
+function listedFindings() {
+	// crossLaneKey -> tool -> the messages that tool has listed there.
+	const byKey = new Map<string, Map<string, Set<string>>>();
+	const at = (fileKey: string, d: WidgetDiagnostic) =>
+		crossLaneKey({
+			filePath: fileKey,
+			line: d.line,
+			column: d.col,
+			rule: d.rule,
+			tool: d.tool,
+		});
+	const listedBy = (key: string, tool: string): Set<string> => {
+		const tools = byKey.get(key) ?? new Map<string, Set<string>>();
+		byKey.set(key, tools);
+		const messages = tools.get(tool) ?? new Set<string>();
+		tools.set(tool, messages);
+		return messages;
+	};
+	return {
+		/**
+		 * Records `d` and says whether it is new: not a copy of a row already
+		 * listed. A copy is recorded too, so a lane's count at the place stays its
+		 * count and a lane with more messages than the standing one is not hidden
+		 * behind it.
+		 */
+		admit(fileKey: string, d: WidgetDiagnostic): boolean {
+			const key = at(fileKey, d);
+			const tool = d.tool ?? "";
+			const message = normalizeMessage(d.message);
+			const mine = listedBy(key, tool);
+			const copy =
+				mine.has(message) ||
+				[...(byKey.get(key) ?? [])].some(
+					([other, theirs]) => other !== tool && theirs.size > mine.size,
+				);
+			mine.add(message);
+			return !copy;
+		},
+	};
 }
 
 /**
@@ -2325,7 +2360,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 	authoritativeRunnerCoverage?: readonly ProjectRunnerCoverage[],
 ): FileDiagnosticSummary[] {
 	const byFile = new Map<string, FileDiagnosticSummary>();
-	const seen = new Set<string>();
+	const listed = listedFindings();
 
 	const addDiagnostic = (
 		filePath: string,
@@ -2334,9 +2369,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 		const fileKey = normalizeMapKey(filePath);
 		const existing = byFile.get(fileKey);
 		const diagnostics = existing ? [...existing.diagnostics] : [];
-		const key = diagnosticDedupKey(fileKey, widgetDiagnostic);
-		if (seen.has(key)) return;
-		seen.add(key);
+		if (!listed.admit(fileKey, widgetDiagnostic)) return;
 		diagnostics.push(widgetDiagnostic);
 		byFile.set(
 			fileKey,
@@ -2401,9 +2434,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 						summary,
 					),
 		);
-		for (const diagnostic of diagnostics) {
-			seen.add(diagnosticDedupKey(fileKey, diagnostic));
-		}
+		for (const diagnostic of diagnostics) listed.admit(fileKey, diagnostic);
 	}
 
 	for (const result of lspResults) {

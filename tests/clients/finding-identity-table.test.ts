@@ -706,7 +706,7 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 	// A blocker that disappears in a merge is the worst outcome (#5816): the
 	// merge keeps the first row at a key and drops the rest, where the dispatcher
 	// keeps one tool's messages apart.
-	it.fails("#5816 keeps a server's two messages at one place and rule apart (red: the second is dropped)", async () => {
+	it("#5816 keeps a server's two messages at one place and rule apart", async () => {
 		const row = (message: string): LensRow => ({
 			source: "Pyright",
 			code: "reportAttributeAccessIssue",
@@ -719,7 +719,7 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		expect(listedBy(report, "second"), report).toBe(1);
 	});
 
-	it.fails("#5412 keeps a server's two rule-less findings at one place apart (red: the second is dropped)", async () => {
+	it("#5412 keeps a server's two rule-less findings at one place apart", async () => {
 		const report = await lensReport(
 			[],
 			[server(SYNTAX_FIRST), server(SYNTAX_SECOND)],
