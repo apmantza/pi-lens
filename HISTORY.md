@@ -1,5 +1,16 @@
 # HISTORY
 
+## 2026-12-11 — a default checked against one peer (shape 95)
+
+Source: the judgement line of #5951. Its problem statement says the replay
+fixtures for external peers are frozen and listed by hand, so a peer's drift
+shows up only when a user hits it. #5959 added the provider schema allowlist,
+the runner descriptor tie and the nightly drift script, and #6010 re-captured
+the runner fixtures; those deliver the other two acceptance items. The
+enforcers are `tests/config/parameter-schema-structure.test.ts` and
+`tests/clients/dispatch/runner-capture-coverage.test.ts`. Each checks the whole
+population, not the peers a default names, so that check stays with review.
+
 ## 2026-11-08 — incident stories moved out of the shape catalog and AGENTS.md (#4361)
 
 `docs/defect-shapes.md` keeps a lean screen per shape (`docs/pi-lens-retro.md`

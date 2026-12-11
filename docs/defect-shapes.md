@@ -389,6 +389,15 @@ file-scoped worklist and receives no project-wide scanner output.
     same file under `<root>/.claude/worktrees/<lane>` and a neutral ancestor,
     relative vs absolute argv)?
 
+95. **Default checked against one peer:** a default or guard derived from one
+    provider or edit tool names the peers it was not checked against. Census:
+    not countable as one command. Enforcer:
+    `tests/config/parameter-schema-structure.test.ts` and
+    `tests/clients/dispatch/runner-capture-coverage.test.ts` (partial: each
+    checks every provider profile or runner descriptor over the whole
+    population, not the peers a default names). Screen: which provider or edit
+    tool was this checked against, and which peers were not?
+
 3. **Wrong argv transform:** verify a command is the wrapper shape before
    dropping an argv element or launcher name.
 
