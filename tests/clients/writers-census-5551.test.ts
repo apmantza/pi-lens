@@ -36,11 +36,14 @@ import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 
+/** Named as the pre-push scanner census (#3426) reads a root list. */
+const SCAN_ROOTS = ["clients", "tools", "mcp"] as const;
+
 /** The census population: the audit's roots (writer-route audit, section 4). */
 function productionSources(): string[] {
 	const sources = [
 		path.join(repoRoot, "index.ts"),
-		...["clients", "tools", "mcp"].flatMap((root) =>
+		...SCAN_ROOTS.flatMap((root) =>
 			listSourceFiles(path.join(repoRoot, root), { skipTests: true }),
 		),
 	];
