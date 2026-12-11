@@ -677,6 +677,13 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		];
 		const heldNames = async () =>
 			(await heldPaths()).map((held) => path.basename(held)).sort();
+		const heldFindings = async () =>
+			[...(await service.getAllDiagnostics())]
+				.map(
+					([held, { diags }]) =>
+						`${path.basename(held)}:${diags.map((d) => d.code).join()}`,
+				)
+				.sort();
 		/** The document pulls the server has received. */
 		const pullsSeen = (trace: string) =>
 			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
@@ -1121,6 +1128,43 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				30_000,
 			);
 
+			// #6104: an empty report the server no longer stood behind took a stored
+			// finding away, and the file left `getAllDiagnostics` with its error.
+			it.each<[string, string, string, string[]]>([
+				[
+					"that a loading cycle overtook takes no finding away",
+					"ready+finding",
+					"loading+ready+finding+related-empty",
+					["main.fkr:PUB1", "second.fkr:PUB1"],
+				],
+				[
+					"that the first notice overtook takes no finding away",
+					"finding",
+					"ready+finding+related-empty",
+					["main.fkr:PUB1", "second.fkr:PUB1"],
+				],
+				[
+					"of a server that stayed ready clears a finding",
+					"ready+finding",
+					"finding+related-empty",
+					["main.fkr:", "second.fkr:PUB1"],
+				],
+			])(
+				"a related empty report %s",
+				async (_, firstAnswer, answer, held) => {
+					const first = register(
+						script({ pulls: [firstAnswer, answer, "fail"] }),
+					);
+					expect((await touch(first, DIRTY))?.diags).toHaveLength(1);
+
+					const second = path.join(tmp, "second.fkr");
+					expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+					expect(await heldFindings()).toEqual(held);
+				},
+				30_000,
+			);
+
 			it.each<[string, string[], Steps, string[]]>([
 				[
 					"an empty publish older than the loading cycle is no answer",
@@ -1214,6 +1258,89 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				60_000,
 			);
 		});
+	});
+
+	// #6104: `getAllDiagnostics` listed the stored files, awaited `access()` on
+	// each, then dropped every file not found by that check, a first answer that
+	// landed during the await included. The order is fixed by answering inside the
+	// first `access()`; the store, the server and the prune are real.
+	describe("an answer that lands while getAllDiagnostics checks the disk", () => {
+		const access = fs.promises.access;
+		const duringCheck = (during: () => Promise<unknown>) =>
+			vi
+				.spyOn(fs.promises, "access")
+				.mockImplementationOnce(async (checked) => {
+					const found = await access(checked).then(
+						() => true,
+						() => false,
+					);
+					await during();
+					if (!found) throw new Error("ENOENT");
+				});
+		const held = async () =>
+			[...(await service.getAllDiagnostics())]
+				.map(([key, { diags }]) => `${path.basename(key)}:${diags.length}`)
+				.sort();
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("keeps the first answer about a new file", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			const second = path.join(tmp, "second.fkr");
+			duringCheck(() => touch(second, DIRTY));
+
+			expect(await held()).toEqual(["main.fkr:1", "second.fkr:1"]);
+			expect(await held()).toEqual(["main.fkr:1", "second.fkr:1"]);
+		}, 30_000);
+
+		it("drops only files it had listed", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			const second = path.join(tmp, "second.fkr");
+			duringCheck(async () => {
+				await touch(second, DIRTY);
+				fs.rmSync(second);
+			});
+
+			expect(await held()).toEqual(["main.fkr:1", "second.fkr:1"]);
+			// The next read lists it, and finds it gone.
+			expect(await held()).toEqual(["main.fkr:1"]);
+		}, 30_000);
+
+		it("keeps the answer about a file that was gone and came back", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			fs.rmSync(first);
+			duringCheck(() => touch(first, `${DIRTY}// again\n`));
+
+			expect(await held()).toEqual(["main.fkr:1"]);
+
+			// Still gone at the delete: its answer goes.
+			fs.rmSync(first);
+			expect(await held()).toEqual([]);
+		}, 30_000);
+
+		// The list spelled its paths with `\\` on Windows and the store's keys use
+		// `/`, so no stored file was ever "found" and each read emptied the store.
+		it("keeps a stored answer on Windows until its file is gone", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			vi.spyOn(fs.promises, "access").mockImplementation((checked) =>
+				access(String(checked).replaceAll("\\", "/")),
+			);
+			const platform = vi
+				.spyOn(process, "platform", "get")
+				.mockReturnValue("win32");
+			try {
+				expect(await held()).toEqual(["main.fkr:1"]);
+				fs.rmSync(first);
+				expect(await held()).toEqual([]);
+			} finally {
+				platform.mockRestore();
+			}
+		}, 30_000);
 	});
 
 	// Recurrence (review of #5495, F3): `clientShutdownOnce` removed the emitter's
