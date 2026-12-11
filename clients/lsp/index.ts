@@ -113,6 +113,7 @@ import {
 	type TouchFileResult,
 	warmAnswerBinding,
 } from "./diagnostic-binding.js";
+import { getProjectTrustState } from "../project-trust.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { lspLanguageIdForFile } from "./language-id.js";
 import { serverIdsForConfigFile } from "./server-config-files.js";
@@ -676,6 +677,12 @@ export function unansweredPrimaries(
 		if (!acquired.has(id)) missing.add(id);
 	for (const id of disabledServerIds) missing.add(id);
 	const serverIds = [...missing];
+	const trustRefusedServerIds =
+		getProjectTrustState() === "untrusted"
+			? serverIds.filter(
+					(id) => getServerById(id)?.executesProjectCode === true,
+				)
+			: [];
 	return {
 		serverIds,
 		disabledServerIds,
@@ -683,6 +690,7 @@ export function unansweredPrimaries(
 			serverIds,
 			disabledServerIds,
 			fallbackServerIds,
+			trustRefusedServerIds,
 		),
 	};
 }
@@ -942,6 +950,7 @@ const SWEEP_REASON_FOR_CAUSE: Record<
 > = {
 	unstarted: "primary_unavailable",
 	either: "primary_unavailable",
+	trustRefused: "primary_unavailable",
 	disabled: "primary_disabled",
 	disabledFallback: "primary_disabled_fallback",
 };

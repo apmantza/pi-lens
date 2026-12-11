@@ -1427,6 +1427,17 @@ describe("context injection framing", () => {
 		expect(text).toContain("lsp_navigation");
 	});
 
+	it("adds a trust refusal to session guidance without changing the default", () => {
+		const notice =
+			"pi-lens: this project is not trusted. Language servers, the project's own linters and formatters, and tool installs are disabled. Run /trust, or use --approve for a headless run.";
+		expect(
+			renderSessionStartGuidance({ projectTrustNotice: notice }).join("\n"),
+		).toContain(notice);
+		expect(renderSessionStartGuidance().join("\n")).not.toContain(
+			"project is not trusted",
+		);
+	});
+
 	it("drops only the situational clauses whose member is disabled (#2967)", () => {
 		const text = renderSessionStartGuidance({
 			disabledToolNames: ["ast_grep_search", "lens_diagnostics"],

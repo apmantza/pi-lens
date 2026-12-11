@@ -2737,10 +2737,13 @@ function activateExtension(hostPi: ExtensionAPI) {
 					if (trustState !== "unknown") {
 						dbg(`session_start: project trust = ${trustState}`);
 					}
+					const projectTrustNotice =
+						trustState === "untrusted"
+							? "pi-lens: this project is not trusted. Language servers, the project's own linters and formatters, and tool installs are disabled. Run /trust, or use --approve for a headless run."
+							: undefined;
 					if (trustState === "untrusted") {
-						dbg(
-							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
-						);
+						dbg(`session_start: ${projectTrustNotice}`);
+						notifyUi(ctx, projectTrustNotice!, "warning");
 					}
 
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
@@ -3075,6 +3078,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 						handlerEnteredAt,
 						globalConfig,
 						projectConfig: loadPiLensProjectConfig(runtime.projectRoot),
+						projectTrustNotice,
 						// #2967: the session-start orientation renders from the set the
 						// registration predicate actually loaded, never a constant.
 						disabledToolNames: disabledTools,

@@ -744,6 +744,27 @@ describe("the primary-unavailable note's cause (#4403)", () => {
 		scaledTestTimeout(10_000),
 	);
 
+	it(
+		"names a primary refused by project trust",
+		async () => {
+			const { describePrimaryUnavailable } =
+				await import("../../tools/lsp-diagnostics.js");
+			const result = describePrimaryUnavailable(
+				{
+					diags: [],
+					inconclusiveReason: "primary-unavailable",
+					inconclusiveServerIds: ["typescript"],
+					primaryUnavailableCause: "trustRefused",
+				},
+				undefined,
+			);
+			expect(result?.text).toContain(
+				"(it was refused because the project is not trusted)",
+			);
+		},
+		scaledTestTimeout(10_000),
+	);
+
 	// #4403 F7: review r1 read the raw `server.root` detectors, found rust
 	// rootless outside a crate, and asked that a disabled primary be named only
 	// where it would root. The service's own root rule has a marker fallback

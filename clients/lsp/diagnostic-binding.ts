@@ -407,6 +407,7 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
  */
 export const PRIMARY_UNAVAILABLE_CAUSE = {
 	unstarted: "it could not be started, or was still starting",
+	trustRefused: "it was refused because the project is not trusted",
 	disabled: "it is disabled in config by lsp.disabledServers",
 	disabledFallback:
 		"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting",
@@ -427,8 +428,12 @@ export function primaryUnavailableCause(
 	serverIds: readonly string[],
 	disabledServerIds: readonly string[],
 	fallbackServerIds: readonly string[] = [],
+	trustRefusedServerIds: readonly string[] = [],
 ): PrimaryUnavailableCause {
 	const disabled = new Set(disabledServerIds);
+	const trustRefused = new Set(trustRefusedServerIds);
+	if (serverIds.length > 0 && serverIds.every((id) => trustRefused.has(id)))
+		return "trustRefused";
 	if (disabled.size === 0) return "unstarted";
 	if (serverIds.every((id) => disabled.has(id))) return "disabled";
 	const fallback = new Set(fallbackServerIds);

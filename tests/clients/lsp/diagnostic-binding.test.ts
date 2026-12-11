@@ -7,6 +7,8 @@ import {
 	composeBoundToCurrentDisk,
 	createDiskBindingCache,
 	hashDiagnosticContent,
+	primaryUnavailableCause,
+	PRIMARY_UNAVAILABLE_CAUSE,
 } from "../../../clients/lsp/diagnostic-binding.js";
 
 const tmpDirs: string[] = [];
@@ -45,6 +47,20 @@ describe("#1095 diagnostic-binding — bindingStateLabel", () => {
 		expect(bindingStateLabel(true)).toBe("bound");
 		expect(bindingStateLabel(false)).toBe("mismatch");
 		expect(bindingStateLabel("unknown")).toBe("unknown");
+	});
+});
+
+describe("#6098 project-trust primary cause", () => {
+	it("only names trust refusal when every unanswered primary was refused", () => {
+		expect(
+			primaryUnavailableCause(["typescript"], [], [], ["typescript"]),
+		).toBe("trustRefused");
+		expect(PRIMARY_UNAVAILABLE_CAUSE.trustRefused).toBe(
+			"it was refused because the project is not trusted",
+		);
+		expect(
+			primaryUnavailableCause(["typescript", "json"], [], [], ["typescript"]),
+		).toBe("unstarted");
 	});
 });
 
