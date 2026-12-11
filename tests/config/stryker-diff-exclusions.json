@@ -23,6 +23,9 @@
   "tests/mcp/server.readiness-5487.test.ts": {
     "reason": "real stdio child plus a fake-LSP rust server; the loading and failed-load wording is scheduling-sensitive"
   },
+  "tests/mcp/effective-config-launch-not-found-6051.smoke.test.ts": {
+    "reason": "real stdio child makes a real failed launch of an absent binary and is scheduling-sensitive"
+  },
   "tests/mcp/module-report.smoke.test.ts": {
     "reason": "real stdio child starts the built MCP entry and is scheduling-sensitive"
   },

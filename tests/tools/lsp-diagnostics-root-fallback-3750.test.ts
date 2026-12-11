@@ -653,7 +653,7 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				const { text } = await runTool(dir, { path: file });
 
 				expect(text).toContain(
-					"FSAutocomplete: no project root found for this file (looked for *.fsproj / *.sln); the server was started at the file's directory and may not have analysed it",
+					"FSAutocomplete: no project root found for this file (looked for *.fsproj / *.sln / *.slnx); the server was started at the file's directory and may not have analysed it",
 				);
 				expect(text).not.toContain("was not found at any launch path");
 			} finally {
