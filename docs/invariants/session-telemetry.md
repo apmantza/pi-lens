@@ -112,17 +112,24 @@
   return read. Only the addressee's own turn end and request write it, under
   the `durable-store` lock, so a message another session's turn end or
   commit-gate write replaced in the record still reaches its session's next
-  request. A reader takes the record while it is addressed to it (the record
-  is written with or after the slot) and its slot otherwise, and settles both.
+  request. A turn end writes its slot, then the record. A reader takes the
+  newer of its slot and a record addressed to it, and settles both. A slot
+  write that fails (a lock held past 500 ms, a full disk, an unreadable file)
+  holds in that process until its next write, so it never takes a message
+  twice; a process that dies first repeats the message, it does not lose it.
   A message leaves when it is taken, when a session that does not hold the
   primary registration shuts down, 30 minutes after it was staged
   (`DEFAULT_MAX_AGE_MS`), or past the 16 most recently written slots. An
-  unread message the cap drops, and a store that cannot be written, leave one
-  `turn-end-delivery-slot-lost` ledger record per addressee; with no store the
-  record is the only copy. pi-lens 4.6.0 and older read and write the record
-  alone, whose shape is unchanged, so an older process in the same project
-  cannot take a newer session's message but still loses its own when the
-  record is replaced.
+  unread message the window or the cap drops leaves one
+  `turn-end-delivery-slot-lost` ledger record, and so does, once per
+  addressee, a store that cannot be written. A damaged part of one slot is
+  dropped alone with an `own-store-unreadable` record; a file that is no
+  store at all is left as it is, and each process then keeps its own
+  messages in memory. Modelled by
+  `formal/session-lifecycle/TurnEndDelivery.tla`. pi-lens 4.6.0 and older
+  read and write the record alone, whose shape is unchanged, so an older
+  process in the same project cannot take a newer session's message but
+  still loses its own when the record is replaced.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):
   `session_handoff_slot`, `session_handoff_adopt`, `session_store_action`

@@ -2142,6 +2142,27 @@
 					"value": "FALSE",
 					"test": "tests/index-4751-newsession-turn-end-scope.test.ts",
 					"title": "keeps the primary's worklist when a subagent runs a turn inside the primary's writing turn"
+				},
+				"KeepFailed": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-deliveries.test.ts",
+					"title": "takes the record's text while the lock is held, never the older slot after, and counts it once",
+					"also": [
+						{
+							"test": "tests/clients/turn-end-deliveries.test.ts",
+							"title": "keeps a message staged while the lock is held, whoever replaces the record"
+						}
+					]
+				},
+				"SlotFirst": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-cap-consumed-state.test.ts",
+					"title": "stages the session's own copy before the record (--lens-guard ${lensGuard ? \"on\" : \"off\"})"
+				},
+				"NewestWins": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-deliveries.test.ts",
+					"title": "takes a slot staged after the record was written, and settles both"
 				}
 			},
 			"notCodeChoice": [

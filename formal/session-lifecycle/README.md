@@ -460,9 +460,9 @@ the slot names no reader, so the subagent's request takes the message the
 primary's `turn_end` staged. `Fix4943SlotAddressed` adds `slotAddressed` and
 passes. The slot lives in one coordinator generation here, since neither
 config takes a replacement transition. An overwrite drops the earlier message
-from the record, and the model says nothing about that loss: since #5999 S1
-each addressee also keeps its own copy (`clients/turn-end-deliveries.ts`),
-which no other session's `Stage` writes and which is not modelled. `Current` does not take
+from the record. Since #5999 S1 each addressee also keeps its own copy, which
+no other session's `Stage` writes; that copy, and the two writes a message now
+takes, are `TurnEndDelivery`'s (below). `Current` does not take
 `Stage` or `TakeSlot`, so its verdict says nothing about the slot; the
 #4943 configs are the slot's only evidence.
 
@@ -1258,6 +1258,33 @@ goes at the next process read. Three constants, each as-built `TRUE`, and
 - `SweepAtStart`: every start reads the process. `= FALSE` read it only at a
   full start and a leave; alone it is violated on the same schedule: a run
   of subagent starts never finds the disposed ones.
+
+### TurnEndDelivery (#5999 S1)
+
+`TurnEndDelivery` models the two copies of one turn-end message: the project's
+record and its addressee's slot (`clients/turn-end-deliveries.ts`). A turn end
+writes both and a request or an MCP acknowledge empties both, so each is two
+steps. Another process can hold the slot store's lock across the second one, and
+P's process can die between them. `NoReplay`: one life of P's process delivers no
+message twice. `NoLoss`: a staged message no request took is what the next
+request finds. A crash may repeat a message, never lose one.
+
+- `KeepFailed` (as-built `TRUE`): a slot write that fails holds in the process,
+  over the file. `Pre6075HeldLockReplay` is the first round of PR #6075: the
+  take settles the record, the held lock refuses the slot write, and the next
+  request takes the slot's copy again.
+- `SlotFirst` (as-built `TRUE`): a turn end writes the slot before the record.
+  `Mut6075RecordFirst` dies between the writes and another session's turn end
+  replaces the only copy.
+- `NewestWins` (as-built `TRUE`): a reader takes the slot's copy when it is the
+  newer one. `Mut6075RecordWins` takes the older record after such a crash and
+  empties the newer slot with it.
+
+A crash while a held lock keeps a staged message in memory leaves it to the
+record alone, as every release before #5999 S1 did; the model then no longer
+counts it as owed. Not modelled: the 30-minute window, the slot cap, a damaged
+slot part, a subagent's shutdown, and a second MCP server on the host's one
+address.
 
 ### TurnStateOwner (#4751)
 
