@@ -28,6 +28,7 @@ type Step = {
 	shell?: unknown;
 	run?: unknown;
 	env?: Record<string, unknown>;
+	"timeout-minutes"?: unknown;
 };
 type Job = {
 	if?: unknown;
@@ -346,5 +347,82 @@ describe("tool-smoke-windows.yml runs the subset weekly on Windows and never sil
 			String(s.uses ?? "").includes("actions/download-artifact@"),
 		) as Step & { with?: Record<string, unknown> };
 		expect(download.with?.name).toBe("tool-smoke-windows-notify-inputs");
+	});
+});
+
+describe("the Windows layers each report on their own and none ends the next (#5944)", () => {
+	const LAYERS = [
+		["tool_layer", "tool"],
+		["test_runners", "test-runners"],
+		["format_layer", "format"],
+		["lens_full", "lens-full"],
+		["resolution_layer", "resolution"],
+		["sg_pwsh", "sg-pwsh"],
+	] as const;
+	const smoke = loadWorkflow().jobs?.[SMOKE_JOB] as Job;
+
+	// Recurrence: the first Windows run covered only the LSP layers, so 13 spawn
+	// bugs in the other layers (5 user-found) were never seen on Windows.
+	it("has one step per layer, running after a red one, with a log the notifier globs", () => {
+		for (const [id, log] of LAYERS) {
+			const s = step(smoke, id);
+			expect(s.if, id).toBe("${{ !cancelled() }}");
+			expect(String(s.run), id).toContain("tool-smoke-windows-" + log + ".log");
+		}
+	});
+
+	// Recurrence: without `set -o pipefail` the step's status is `tee`'s, so a red
+	// layer reads as success (#2723 review F4).
+	it("pipes each smoke-tools layer through tee under bash with pipefail", () => {
+		for (const [id] of LAYERS.filter(([id]) => id !== "sg_pwsh")) {
+			const s = step(smoke, id);
+			expect(s.shell, id).toBe("bash");
+			expect(String(s.run), id).toContain("set -o pipefail");
+			expect(String(s.run), id).toContain("scripts/smoke-tools.mjs");
+		}
+	});
+
+	// Recurrence: a layer whose toolchain install silently did nothing reads
+	// green; the floor makes a lost toolchain read red (#4514).
+	it("floors the tool layer and runs it on the opt-out row list", () => {
+		const s = step(smoke, "tool_layer");
+		expect(String(s.run)).toMatch(/--min-pass=\d+/);
+		expect(s.env?.ROWS).toBe("${{ steps.rows.outputs.tool }}");
+	});
+
+	// Recurrence: acceptance 2, the `MSYSTEM`/`GIT_SHELL` branch of sg-runner.ts
+	// is reached only from a host without Git Bash; every `shell: bash` step
+	// above has both set.
+	it("runs the no-bash probe under pwsh with MSYSTEM and GIT_SHELL removed", () => {
+		const s = step(smoke, "sg_pwsh");
+		expect(s.shell).toBe("pwsh");
+		expect(String(s.run)).toContain("Remove-Item Env:MSYSTEM");
+		expect(String(s.run)).toContain("Remove-Item Env:GIT_SHELL");
+		expect(String(s.run)).toContain("scripts/smoke-sg-no-bash.mjs");
+	});
+
+	// Recurrence: a layer with no cap hangs the job to the 360-minute default;
+	// every layer step names its own (sized from runs 48772388627, 48778726118).
+	it("caps every layer step and the job", () => {
+		for (const [id] of LAYERS) {
+			const cap = step(smoke, id)["timeout-minutes"];
+			expect(typeof cap, id).toBe("number");
+			expect(cap as number, id).toBeLessThanOrEqual(25);
+		}
+		expect(smoke["timeout-minutes"] as number).toBeLessThanOrEqual(90);
+	});
+
+	// Recurrence: #5970, a failing run under bash `-e` ended the repeat loop, so
+	// the summary counted fewer runs than asked. The loop lives in a script with
+	// a test (tests/scripts/repeat-command.test.ts); the step must call it.
+	it("windows-repeat-probe.yml calls the loop script and keeps no inline loop", () => {
+		const probe = loadWorkflow(".github/workflows/windows-repeat-probe.yml");
+		const runs = (probe.jobs?.repeat?.steps ?? []).map((s) =>
+			String(s.run ?? ""),
+		);
+		const loop = runs.find((r) => r.includes("scripts/repeat-command.mjs"));
+		expect(loop).toBeDefined();
+		for (const r of runs)
+			expect(r).not.toMatch(/\bfor\b[^\n]*\bin\b|\bwhile\b/);
 	});
 });

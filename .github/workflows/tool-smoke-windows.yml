@@ -49,12 +49,16 @@ jobs:
   windows-smoke:
     name: Windows subset of the live tool + LSP smoke
     runs-on: windows-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
-    # three windows-latest runs of this job (2026-12-09, runs 48246580399,
-    # 48247896329, 48249569617), cold tool tree each time: 6m54s, 6m51s and
-    # 6m43s (install 30 s, handshake 4m35s to 5m16s, gate 30 s to 64 s); sized
-    # at about 3x for a slow registry night.
-    timeout-minutes: 120
+    # refs #3123, #5944: bounds a hang against GitHub's 360-min default. With
+    # the tool, test-runner, format, lens-full, resolution and no-bash layers
+    # added, measured on two windows-latest runs of this job (2026-12-11, runs
+    # 48772388627 and 48778726118, cold tool tree each time): 28m31s and
+    # 25m34s end to end (3 to 7 min of toolchain setup, handshake 4m54s to
+    # 5m04s, gate 6m42s to 6m44s, tool layer 7m15s, test runners 24 s to 1m29s,
+    # format 1m05s, lens-full 40 s, resolution 1 s to 2 s, no-bash 8 s to 9 s);
+    # sized at about 3x for a slow registry night. Each layer step below
+    # carries its own cap on the same rule.
+    timeout-minutes: 75
     permissions:
       contents: read
     # The installer hits the GitHub REST API to resolve release assets;
@@ -165,7 +169,7 @@ jobs:
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
+        timeout-minutes: 25
         shell: bash
         env:
           ROWS: ${{ steps.rows.outputs.tool }}
@@ -177,7 +181,7 @@ jobs:
       - name: Test-runner layer (planted failing test reported failing)
         id: test_runners
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 5
         shell: bash
         run: |
           set -o pipefail
@@ -186,7 +190,7 @@ jobs:
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 5
         shell: bash
         env:
           ROWS: ${{ steps.rows.outputs.format }}
@@ -198,7 +202,7 @@ jobs:
       - name: lens_diagnostics mode=full row (LSP primary finding)
         id: lens_full
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 3
         shell: bash
         env:
           ROWS: ${{ steps.rows.outputs.lens_full }}
@@ -210,7 +214,7 @@ jobs:
       - name: Resolution layer (project-local venv / vendor/bin / node_modules/.bin)
         id: resolution_layer
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 2
         shell: bash
         run: |
           set -o pipefail
@@ -226,25 +230,12 @@ jobs:
       - name: ast-grep spawn without Git Bash (PowerShell host)
         id: sg_pwsh
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 2
         shell: pwsh
         run: |
           Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue
           Remove-Item Env:GIT_SHELL -ErrorAction SilentlyContinue
           node scripts/smoke-sg-no-bash.mjs "--log=$env:RUNNER_TEMP\tool-smoke-windows-sg-pwsh.log"
-
-      # TEMP (exploration run 2, removed before the PR): why helm reads
-      # "unavailable (transient)" and oxlint times out on a cold first start.
-      - name: TEMP probes
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          which -a helm || true
-          time helm version --short || true
-          time helm version --short || true
-          ls "$PI_LENS_HOME/tools/node_modules/.bin" | head -80 || true
-          time "$PI_LENS_HOME/tools/node_modules/.bin/oxlint.cmd" --version || true
-          time "$PI_LENS_HOME/tools/node_modules/.bin/oxlint.cmd" --version || true
 
       # The hand-off to `windows-smoke-notify`, staged on every outcome.
       # `staged.txt` keeps the artifact non-empty when the job failed before

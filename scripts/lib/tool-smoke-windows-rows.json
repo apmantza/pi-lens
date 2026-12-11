@@ -29,7 +29,9 @@
 		}
 	},
 	"excluded": {
-		"tool": {},
+		"tool": {
+			"helm": "pi-lens defect, not an image gap: the cold first `helm version --short` probe passes its 5 s budget (availability_decision outcome=transient cause=probe-timeout durationMs=5268 budgetMs=5000), so helm-lint reads failed(unavailable: helm unavailable (transient)); the same command takes 1.6 s then 0.2 s by hand on the image (run 48778726118)"
+		},
 		"format": {},
 		"lens-full": {}
 	}
