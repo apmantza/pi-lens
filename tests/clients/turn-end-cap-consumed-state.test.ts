@@ -77,6 +77,7 @@ import {
 	writeGitGuardRecord,
 } from "../../clients/git-guard.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
+import { readDeliverySlot } from "../../clients/turn-end-deliveries.js";
 import {
 	AUTOMATION_FRAMING,
 	BLOCKER_CAPPED_MARK,
@@ -2776,6 +2777,44 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				const taken = takeAs(rig, SESSION);
 				expect(taken).toContain("Unresolved from this turn — filler.ts");
 				expect(taken).not.toContain(BLOCKER_REPEAT_HEADING);
+			} finally {
+				rig.cleanup();
+			}
+		});
+	}
+
+	for (const lensGuard of [false, true]) {
+		it(`stages the session's own copy before the record (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
+			// RECURRENCE GUARDED: PR #6075 review F1's cause, two copies written in
+			// two steps. Record first, a turn end that stopped between the two left
+			// only the copy another session's turn end replaces.
+			const rig = makeRig("pi-lens-5999-order-");
+			rig.lensGuard = lensGuard;
+			const atRecordWrite: Array<string | undefined> = [];
+			const write = rig.cacheManager.writeCache.bind(rig.cacheManager);
+			rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
+				if (scanner === "turn-end-findings") {
+					atRecordWrite.push(readDeliverySlot(cwd, SESSION).staged?.content);
+					throw new Error("the disk refuses the record");
+				}
+				write(scanner, data, cwd, meta);
+			};
+			try {
+				fillerBlocker(rig, 300);
+				// Off the gate the turn end reports the refused write by throwing.
+				await readOnlyTurn(rig).catch(() => undefined);
+				expect(atRecordWrite).toEqual([
+					expect.stringContaining("Unresolved from this turn — filler.ts"),
+				]);
+				rig.cacheManager.writeCache = write;
+				write(
+					"turn-end-findings",
+					{ content: "OTHER-SESSION-BLOCKER", deliverTo: "other-session" },
+					rig.cwd,
+				);
+				expect(takeAs(rig, SESSION)).toContain(
+					"Unresolved from this turn — filler.ts",
+				);
 			} finally {
 				rig.cleanup();
 			}

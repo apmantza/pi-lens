@@ -2516,11 +2516,13 @@ export type DegradationKind =
 	 */
 	| "turn-end-delivery-addressed-elsewhere"
 	/**
-	 * `turn-end-delivery-slot-lost`: #5999 S1: a session's own turn-end delivery slot lost a message or was not
-	 * updated. Subject is `cap:<address>` (the store's slot cap dropped an
-	 * unread message) or `write:<address>` (the store could not be written: a
-	 * held lock, a full disk, an unreadable file; the project's one record is
-	 * then the only copy). Once per subject.
+	 * `turn-end-delivery-slot-lost`: #5999 S1: a session's own turn-end delivery
+	 * slot lost an unread message or was not written. Subject is
+	 * `expired:<address>:<staged ms>` (no request took the message inside the
+	 * delivery window), `cap:<address>:<staged ms>` (the slot cap dropped it),
+	 * both from the process that dropped it, or `write:<address>` (a held lock,
+	 * a full disk, an unreadable file: the change lives in this process until
+	 * its next write). Once per subject; a taken message leaves no row.
 	 */
 	| "turn-end-delivery-slot-lost"
 	/**

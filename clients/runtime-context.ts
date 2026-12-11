@@ -175,12 +175,14 @@ function addressedElsewhere(
 }
 
 /**
- * #5999 S1: the turn-end message waiting for this reader. `persisted` is set
- * when it is the project record's: that record is written with or after the
- * reader's own slot (`updateDeliverySlot`), so while it is addressed to the reader it is
- * the newer of the two, and a record of any released shape reads as it did.
- * Once another session's write took the record, the reader's slot still holds
- * its message. A reader with no address has no slot.
+ * #5999 S1: the turn-end message waiting for this reader. `persisted` is the
+ * project's record while it is addressed to the reader. A turn end writes the
+ * reader's own slot first and the record after it, so the record is the same
+ * message or a later commit-gate rewrite, and its text is taken; a slot staged
+ * after the record was written holds a message the record never got. A record
+ * of any released shape reads as it did. Once another session's write took the
+ * record, the reader's slot still holds its message. A reader with no address
+ * has no slot.
  */
 export function waitingTurnEnd(
 	cacheManager: CacheManager,
@@ -190,39 +192,42 @@ export function waitingTurnEnd(
 ):
 	| { message: StagedTurnEnd; persisted?: Partial<TurnEndFindingsCache> }
 	| undefined {
-	const persisted = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
+	const stored = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
 		"turn-end-findings",
 		cwd,
-	)?.data;
-	if (
-		persisted?.content &&
-		persisted.consumed !== true &&
-		addressedElsewhere(persisted, sessionId, address) === undefined
-	)
-		return { message: { ...persisted, content: persisted.content }, persisted };
+	);
 	const staged =
 		address === undefined ? undefined : readDeliverySlot(cwd, address).staged;
-	return staged?.content ? { message: staged } : undefined;
+	const persisted = stored?.data;
+	if (
+		!persisted?.content ||
+		persisted.consumed === true ||
+		addressedElsewhere(persisted, sessionId, address) !== undefined
+	)
+		return staged && { message: staged };
+	const message =
+		staged && staged.at > Date.parse(stored?.meta.timestamp ?? "")
+			? staged
+			: { ...persisted, content: persisted.content };
+	return { message, persisted };
 }
 
 /**
- * Settle a message the reader takes, in the record and in its slot. False when
- * the slot was the only copy and could not be emptied: the reader leaves the
- * message, or every later request would take it again.
+ * Settle a message the reader takes, in the record and in its slot. Both hold
+ * for this process even when the slot's file cannot be written
+ * (`updateDeliverySlot`), so the reader may deliver it.
  */
 function settleWaiting(
 	cacheManager: CacheManager,
 	cwd: string,
 	persisted: Partial<TurnEndFindingsCache> | undefined,
 	address: string | undefined,
-): boolean {
+): void {
 	if (persisted) settleStagedTurnEnd(cacheManager, cwd, persisted);
 	// A reader that names no session takes any record: the addressee's copy goes.
 	const addressee = persisted?.deliverTo ?? address;
-	const emptied =
-		addressee === undefined ||
+	if (addressee !== undefined)
 		updateDeliverySlot(cwd, addressee, { staged: undefined });
-	return emptied || persisted !== undefined;
 }
 
 /**
@@ -279,8 +284,7 @@ export function consumeTurnEndFindings(
 	if (message.repeat === true && !repeat.atPromptTail) return;
 	const validation = validateAdvisoryProvenance(message, cwd, runtime);
 	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
-	if (!settleWaiting(cacheManager, cwd, persisted, address ?? sessionId))
-		return;
+	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
 	if (validation.allFilesDeleted) return;
 	// Marked, fixed or retired since it was staged: nothing is left to repeat.
 	// #5999 S1: not when the coordinator took a new session since (a primary's

@@ -21,13 +21,22 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
-import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import {
+	acknowledgeTurnEndFindings,
+	consumeTurnEndFindings,
+	peekTurnEndFindings,
+} from "../../clients/runtime-context.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { _resetProcessSingletonsForTests } from "../../clients/process-singletons.js";
 import {
 	MAX_DELIVERY_SLOTS,
 	readDeliverySlot,
 	updateDeliverySlot,
 } from "../../clients/turn-end-deliveries.js";
+import { installBusSinkReader } from "../support/bus-sink-reader.js";
 import { setupTestEnvironment } from "./test-utils.js";
+
+const { latencyRows } = installBusSinkReader();
 
 let env: ReturnType<typeof setupTestEnvironment>;
 let cache: CacheManager;
@@ -61,8 +70,35 @@ const ask = (session?: string): string | undefined =>
 	consumeTurnEndFindings(cache, env.tmpDir, undefined, session)?.messages[0]
 		?.content;
 
-const stage = (address: string, content: string): boolean =>
+const stage = (address: string, content: string): void =>
 	updateDeliverySlot(env.tmpDir, address, { staged: { content } });
+
+/** The project's record, written as a turn end or a commit-gate writer does. */
+const record = (content: string, deliverTo: string): void =>
+	cache.writeCache("turn-end-findings", { content, deliverTo }, env.tmpDir);
+
+/** Run `work` while another process holds the store's lock. */
+function underHeldLock(work: () => void): void {
+	const release = holdStoreLock();
+	try {
+		work();
+	} finally {
+		release();
+	}
+}
+
+/** The rows the real sink holds for this kind, as their subjects. */
+async function lostRows(): Promise<unknown[]> {
+	return (await latencyRows()).flatMap((row) => {
+		const metadata = row.metadata as
+			| { kind?: string; subject?: string }
+			| undefined;
+		return row.phase === "degradation_ledger" &&
+			metadata?.kind === "turn-end-delivery-slot-lost"
+			? [metadata.subject]
+			: [];
+	});
+}
 
 const lostSlots = (): Array<{ subject: string }> =>
 	getDegradationSummary().find(
@@ -136,6 +172,18 @@ describe("#5999 S1: the project's one record beside the slots", () => {
 		expect(ask("P")).toContain("REWRITTEN-SINCE");
 		expect(ask("P")).toBeUndefined();
 	});
+
+	it("takes a slot staged after the record was written, and settles both", () => {
+		// RECURRENCE GUARDED: a turn end that wrote its slot and not the record (a
+		// crash between the two, a refused record write) leaves an older message
+		// in the record. Read record-first, the newer one was dropped unread.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		record("OLDER-RECORD", "P");
+		vi.setSystemTime(Date.now() + 1_000);
+		stage("P", "NEWER-SLOT");
+		expect(ask("P")).toContain("NEWER-SLOT");
+		expect(ask("P")).toBeUndefined();
+	});
 });
 
 describe("#5999 S1: what ends a slot", () => {
@@ -157,7 +205,9 @@ describe("#5999 S1: what ends a slot", () => {
 		// s0 went first and lost nothing; s1 went next, unread.
 		expect(ask("s1")).toBeUndefined();
 		expect(ask("s2")).toContain("MESSAGE-2");
-		expect(lostSlots().map((row) => row.subject)).toEqual(["cap:s1"]);
+		expect(lostSlots().map((row) => row.subject)).toEqual([
+			`cap:s1:${start + 1}`,
+		]);
 	});
 
 	it("stops serving a slot after the delivery window, and the next write removes it", () => {
@@ -207,43 +257,293 @@ describe("#5999 S1: what ends a slot", () => {
 	});
 });
 
+describe("#5999 S1: an unread message that is dropped leaves one row", () => {
+	const WINDOW_OVER = DEFAULT_MAX_AGE_MS + 1;
+
+	it("records a message its own session finds expired, once", async () => {
+		// RECURRENCE GUARDED: PR #6075 review F4. The expired slot was hidden from
+		// its reader with no trace, so a lost blocker read as "nothing to say".
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		stage("exp-own", "P-BLOCKER");
+		vi.setSystemTime(start + WINDOW_OVER);
+		expect(ask("exp-own")).toBeUndefined();
+		expect(ask("exp-own")).toBeUndefined();
+		expect(await lostRows()).toEqual([`expired:exp-own:${start}`]);
+	});
+
+	it("records each message another address's write prunes, and none that was taken", async () => {
+		// RECURRENCE GUARDED: PR #6075 review F4, the prune half. A taken slot
+		// keeps only its last delivery, which is no loss when it expires.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		for (const address of ["prune-unread", "prune-taken"])
+			updateDeliverySlot(env.tmpDir, address, {
+				staged: { content: `${address}-BLOCKER` },
+				last: { signature: "told", sessionId: address },
+			});
+		expect(ask("prune-taken")).toContain("prune-taken-BLOCKER");
+		vi.setSystemTime(start + WINDOW_OVER);
+		stage("S", "S-BLOCKER");
+		expect(storedAddresses()).toEqual(["S"]);
+		expect(ask("prune-unread")).toBeUndefined();
+		expect(await lostRows()).toEqual([`expired:prune-unread:${start}`]);
+
+		// A second loss of the same address is its own row.
+		const again = Date.now();
+		stage("prune-unread", "SECOND");
+		vi.setSystemTime(again + WINDOW_OVER);
+		stage("S", "S-BLOCKER");
+		expect((await lostRows()).slice(1)).toEqual([
+			`expired:S:${start + WINDOW_OVER}`,
+			`expired:prune-unread:${again}`,
+		]);
+	});
+
+	it("does not call a message lost that this process took while the store was held", async () => {
+		// RECURRENCE GUARDED: the file still holds the taken message after a
+		// failed write; pruned by this process later, it is no loss.
+		stage("held-taken", "P-BLOCKER");
+		// The real clock: the lock's bounded wait ends on it.
+		underHeldLock(() => {
+			expect(ask("held-taken")).toContain("P-BLOCKER");
+		});
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + WINDOW_OVER);
+		stage("S", "S-BLOCKER");
+		expect(storedAddresses()).toEqual(["S"]);
+		expect(await lostRows()).toEqual(["write:held-taken"]);
+	});
+});
+
 describe("#5999 S1: a store another process holds", () => {
-	it("leaves the message waiting when its slot cannot be emptied, records it once, and delivers it once after", () => {
-		// RECURRENCE GUARDED: delivered without being settled, the same blocker
-		// would ride every request while the lock is held or the disk refuses.
-		// The held lock is also the proof that a write takes it: without it, two
+	it("delivers a slot's message once while the lock is held, and not again after", () => {
+		// RECURRENCE GUARDED: PR #6075 review F1. The take could not empty the
+		// slot's file, so the same message would ride the next request too. The
+		// held lock is also the proof that a write takes it: without it, two
 		// processes' read-modify-writes drop each other's slots.
 		stage("P", "P-BLOCKER");
-		const release = holdStoreLock();
-		try {
+		underHeldLock(() => {
+			expect(ask("P")).toContain("P-BLOCKER");
 			expect(ask("P")).toBeUndefined();
-			expect(ask("P")).toBeUndefined();
-			expect(stage("S", "S-BLOCKER")).toBe(false);
-		} finally {
-			release();
-		}
-		expect(lostSlots().map((row) => row.subject)).toEqual([
-			"write:P",
-			"write:S",
-		]);
+		});
+		expect(lostSlots().map((row) => row.subject)).toEqual(["write:P"]);
+		expect(ask("P")).toBeUndefined();
+	});
+
+	it("takes the record's text while the lock is held, never the older slot after, and counts it once", () => {
+		// RECURRENCE GUARDED: PR #6075 review F1/B3. The record was settled and
+		// the slot was not, so the request after the lock was released replayed
+		// the superseded text and counted the blocker's delivery twice.
+		const runtime = new RuntimeCoordinator();
+		runtime.setTelemetryIdentity({ sessionId: "P" });
+		const file = path.join(env.tmpDir, "a.ts");
+		fs.writeFileSync(file, "debugger;\n");
+		runtime.recordInlineBlockers(file, "STOP", runtime.nextWriteIndex());
+		const blockerDeliveries = [
+			{ filePath: file, displayPath: "a.ts", shown: "full" as const },
+		];
+		updateDeliverySlot(env.tmpDir, "P", {
+			staged: { content: "AT-TURN-END", blockerDeliveries },
+		});
+		cache.writeCache(
+			"turn-end-findings",
+			{ content: "REWRITTEN-SINCE", deliverTo: "P", blockerDeliveries },
+			env.tmpDir,
+		);
+		const request = (): string | undefined =>
+			consumeTurnEndFindings(cache, env.tmpDir, runtime, "P")?.messages[0]
+				?.content;
+		underHeldLock(() => {
+			expect(request()).toContain("REWRITTEN-SINCE");
+		});
+		expect(request()).toBeUndefined();
+		expect(runtime.peekBlockerFullDeliveryCount(file)).toBe(1);
+	});
+
+	it("holds an MCP acknowledge that could not empty the slot, and shows the next message", () => {
+		// RECURRENCE GUARDED: PR #6075 review B1. The Stop hook had delivered the
+		// message when its acknowledge failed on the held lock, so the next Stop
+		// delivered it again.
+		const peek = (): string | undefined =>
+			peekTurnEndFindings(
+				cache,
+				env.tmpDir,
+				undefined,
+				false,
+				"server-1",
+				"mcp-host",
+			)?.messages[0]?.content;
+		stage("mcp-host", "FIRST");
+		record("FIRST", "mcp-host");
+		expect(peek()).toContain("FIRST");
+		underHeldLock(() => {
+			acknowledgeTurnEndFindings(cache, env.tmpDir, "server-1", "mcp-host");
+		});
+		expect(peek()).toBeUndefined();
+		stage("mcp-host", "SECOND");
+		expect(peek()).toContain("SECOND");
+	});
+
+	it("keeps a message staged while the lock is held, whoever replaces the record", () => {
+		// RECURRENCE GUARDED: #5999 N3 behind a failed write. The record was the
+		// message's only copy, and another session's turn end replaced it.
+		stage("P", "SUPERSEDED");
+		underHeldLock(() => {
+			updateDeliverySlot(env.tmpDir, "P", {
+				staged: { content: "P-BLOCKER" },
+				last: { signature: "told", sessionId: "P" },
+			});
+		});
+		record("S-BLOCKER", "S");
+		expect(readDeliverySlot(env.tmpDir, "P").last?.signature).toBe("told");
+		// Any later write of this process stores what it held back.
+		stage("S", "S-BLOCKER");
+		_resetProcessSingletonsForTests();
 		expect(ask("P")).toContain("P-BLOCKER");
 		expect(ask("P")).toBeUndefined();
 	});
 
-	it("still delivers the record's message when the slot cannot be emptied", () => {
-		// RECURRENCE GUARDED: the record is settled on its own; a held slot store
-		// must not cost the session a message the record holds.
-		stage("P", "P-BLOCKER");
-		cache.writeCache(
-			"turn-end-findings",
-			{ content: "P-BLOCKER", deliverTo: "P" },
-			env.tmpDir,
+	it("yields to a message another process staged for the same address since", () => {
+		// RECURRENCE GUARDED: two MCP servers share one address. This server's
+		// held-back take must not hide, or remove, what the other staged later.
+		stage("mcp-host", "TAKEN");
+		underHeldLock(() => {
+			expect(ask("mcp-host")).toContain("TAKEN");
+		});
+		fs.writeFileSync(
+			storeFile(),
+			JSON.stringify({
+				slots: {
+					"mcp-host": { staged: { content: "THEIRS", at: Date.now() } },
+				},
+			}),
 		);
-		const release = holdStoreLock();
-		try {
+		stage("S", "S-BLOCKER");
+		expect(ask("mcp-host")).toContain("THEIRS");
+	});
+
+	it("repeats a taken message to the next process, and to no reload of this one", async () => {
+		// RECURRENCE GUARDED: pi re-evaluates pi-lens in one process on /reload;
+		// module state would forget the take there and replay the message. A
+		// process that died with the slot unwritten may repeat it, never lose it.
+		stage("P", "P-BLOCKER");
+		underHeldLock(() => {
 			expect(ask("P")).toContain("P-BLOCKER");
-		} finally {
-			release();
-		}
+		});
+		vi.resetModules();
+		const reloaded = await import("../../clients/runtime-context.js");
+		expect(reloaded.consumeTurnEndFindings).not.toBe(consumeTurnEndFindings);
+		const next = (): string | undefined =>
+			reloaded.consumeTurnEndFindings(cache, env.tmpDir, undefined, "P")
+				?.messages[0]?.content;
+		expect(next()).toBeUndefined();
+		_resetProcessSingletonsForTests();
+		expect(next()).toContain("P-BLOCKER");
+		expect(next()).toBeUndefined();
+	});
+
+	it("holds at most the store's own number of slots back, with a row for a dropped message", () => {
+		// RECURRENCE GUARDED: shape 46. A store that stays unwritable must not
+		// grow this process by one message per session it ever ran.
+		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+		fs.writeFileSync(storeFile(), "{ broken");
+		for (let index = 0; index <= MAX_DELIVERY_SLOTS; index++)
+			stage(`s${index}`, `MESSAGE-${index}`);
+		expect(ask("s0")).toBeUndefined();
+		expect(ask("s1")).toContain("MESSAGE-1");
+		expect(
+			lostSlots()
+				.map((row) => row.subject.split(":").slice(0, 2).join(":"))
+				.filter((subject) => subject.startsWith("cap:")),
+		).toEqual(["cap:s0"]);
+	});
+});
+
+describe("#5999 S1: a damaged store", () => {
+	const faults = (): number =>
+		getDegradationSummary().find(
+			(group) => group.kind === "own-store-unreadable",
+		)?.count ?? 0;
+	const at = (): number => Date.now();
+	const GOOD = { content: "SLOT-TEXT" };
+
+	for (const [name, damaged] of [
+		["a null slot", () => null],
+		["a null message", () => ({ staged: null })],
+		["a message that is a list", () => ({ staged: [] })],
+		["a message with no time", () => ({ staged: GOOD })],
+		["a message with no text", () => ({ staged: { at: at() } })],
+		["an empty message", () => ({ staged: { content: "", at: at() } })],
+		[
+			"a null repeat body",
+			() => ({ staged: { ...GOOD, at: at(), repeatBodies: [null] } }),
+		],
+		[
+			"a null blocker delivery",
+			() => ({ staged: { ...GOOD, at: at(), blockerDeliveries: [null] } }),
+		],
+		[
+			"a blocker delivery with no file",
+			() => ({ staged: { ...GOOD, at: at(), blockerDeliveries: [{}] } }),
+		],
+		["a null last delivery", () => ({ last: null })],
+		["a last delivery with no key", () => ({ last: { at: at() } })],
+	] as const) {
+		it(`drops ${name} alone: the record is delivered and other slots work`, () => {
+			// RECURRENCE GUARDED: PR #6075 review F2. `{staged: null}` threw out of
+			// the request after the good record was already deleted, so the blocker
+			// reached nobody, and every other address's write was refused.
+			fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+			fs.writeFileSync(
+				storeFile(),
+				JSON.stringify({
+					slots: {
+						P: damaged(),
+						S: { staged: { content: "S-BLOCKER", at: at() } },
+					},
+				}),
+			);
+			record("P-BLOCKER", "P");
+			const runtime = new RuntimeCoordinator();
+			const request = (session: string): string | undefined =>
+				consumeTurnEndFindings(cache, env.tmpDir, runtime, session)?.messages[0]
+					?.content;
+			expect(request("P")).toContain("P-BLOCKER");
+			expect(request("P")).toBeUndefined();
+			expect(request("S")).toContain("S-BLOCKER");
+			stage("T", "T-BLOCKER");
+			expect(storedAddresses()).toEqual(["T"]);
+			expect(lostSlots()).toEqual([]);
+			expect(faults()).toBe(1);
+		});
+	}
+
+	it("keeps the good part of a slot whose other part is damaged", () => {
+		// RECURRENCE GUARDED: PR #6075 review F2. Dropped whole, the slot's damage
+		// in one part would cost the session a message it still holds.
+		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+		fs.writeFileSync(
+			storeFile(),
+			JSON.stringify({
+				slots: { P: { staged: { ...GOOD, at: at() }, last: null } },
+			}),
+		);
+		expect(ask("P")).toContain("SLOT-TEXT");
+	});
+
+	it("leaves a file it cannot read alone, and still delivers this process's messages", () => {
+		// RECURRENCE GUARDED: PR #6075 review F2. With every write refused, a
+		// project lost each replaced turn-end message until a human moved the
+		// file aside.
+		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+		fs.writeFileSync(storeFile(), '{"slots":[]}');
+		stage("P", "P-BLOCKER");
+		record("S-BLOCKER", "S");
+		expect(ask("P")).toContain("P-BLOCKER");
+		expect(ask("P")).toBeUndefined();
+		expect(ask("S")).toContain("S-BLOCKER");
+		expect(fs.readFileSync(storeFile(), "utf8")).toBe('{"slots":[]}');
+		expect(faults()).toBe(1);
 	});
 });

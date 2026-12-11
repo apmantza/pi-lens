@@ -7042,8 +7042,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					(affectedFiles.length === 0 && unaccountedPartReached),
 			});
 		};
-		// What the reader takes, the same in the record and in this session's slot.
-		let staged: StagedTurnEnd;
+		// #5999 S1: this session's own copy, which no other session's turn end or
+		// commit-gate write replaces. Written before the record: a process that
+		// dies between the two leaves the copy no other session can replace.
+		const stageOwnCopy = (staged: StagedTurnEnd): void =>
+			updateDeliverySlot(cwd, deliveryAddress, {
+				staged,
+				// #4921: the dedupe is per turn session (`last.sessionId` above). A
+				// repeat leaves the last full delivery's key.
+				...(repeatContent === undefined
+					? { last: { signature, sessionId: deliverySessionId } }
+					: {}),
+			});
 		if (getFlag("lens-guard") || carried.length > 0) {
 			// With `--lens-guard` off this session claims nothing, so a record that
 			// holds another session's blocker keeps theirs alone.
@@ -7071,13 +7081,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					]
 				: [];
 			const blockers = blockerPartitionFields([...own, ...carried]);
-			staged = {
+			const staged: StagedTurnEnd = {
 				content: [stagedContent, existingGuard?.testFailureContent]
 					.filter((value): value is string => !!value)
 					.join("\n\n"),
 				provenance: stampProvenance(affectedFiles),
 				...repeatFields,
 			};
+			stageOwnCopy(staged);
 			writeGitGuardRecord(cacheManager, runtime, cwd, {
 				...staged,
 				blockerContent: blockers.blockerContent,
@@ -7115,11 +7126,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			);
 			const affectedFilesTruncated =
 				new Set(allAffectedFiles).size > affectedFiles.length;
-			staged = {
+			const staged: StagedTurnEnd = {
 				content: stagedContent,
 				provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
 				...repeatFields,
 			};
+			stageOwnCopy(staged);
 			cacheManager.writeCache(
 				"turn-end-findings",
 				{
@@ -7132,15 +7144,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				cwd,
 			);
 		}
-		// #5999 S1: this session's own copy, which no other session's turn end or
-		// commit-gate write replaces. A repeat leaves the last full delivery's key.
-		updateDeliverySlot(cwd, deliveryAddress, {
-			staged,
-			// #4921: the dedupe is per turn session (`last.sessionId` above).
-			...(repeatContent === undefined
-				? { last: { signature, sessionId: deliverySessionId } }
-				: {}),
-		});
 		// #4750: either write above replaced the record; it, not the read,
 		// records what it left out of the other sessions' sections.
 		logCarriedDrops(cwd, dropped);
