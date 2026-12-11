@@ -54,7 +54,7 @@ jobs:
     # 48247896329, 48249569617), cold tool tree each time: 6m54s, 6m51s and
     # 6m43s (install 30 s, handshake 4m35s to 5m16s, gate 30 s to 64 s); sized
     # at about 3x for a slow registry night.
-    timeout-minutes: 20
+    timeout-minutes: 120
     permissions:
       contents: read
     # The installer hits the GitHub REST API to resolve release assets;
@@ -82,6 +82,36 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+
+      # The toolchains the tool layers need, as tool-smoke.yml provisions them
+      # for the Linux job. Best-effort: a setup failure reads as an unavailable
+      # row (a warning), never a red nightly. Python is the image's own: the
+      # interpreter-pin census (tests/config/action-pin-split.test.ts) counts
+      # every setup-python step, and no row here needs a pinned minor.
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        continue-on-error: true
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
+        continue-on-error: true
+        with:
+          ruby-version: '3.3'
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        continue-on-error: true
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        continue-on-error: true
+        with:
+          php-version: '8.3'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        continue-on-error: true
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        continue-on-error: true
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+          gleam-version: '1'
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
@@ -129,6 +159,72 @@ jobs:
           set -o pipefail
           # shellcheck disable=SC2086  # ROWS is a space-separated row list
           node scripts/smoke-tools.mjs --lsp-gate --install --verbose $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-gate.log"
+
+      # The layers below run in the order tool-smoke.yml runs them, each in its
+      # own step with its own log, and each after a red one (`!cancelled()`), so
+      # one night reports every layer. The notifier reads every
+      # `tool-smoke-windows-*.log`.
+      - name: Tool layer (install + run each tool through real dispatch)
+        id: tool_layer
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-tool.log"
+
+      - name: Test-runner layer (planted failing test reported failing)
+        id: test_runners
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-test-runners.log"
+
+      - name: Format layer (select + reformat through formatter pipeline)
+        id: format_layer
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-format.log"
+
+      - name: lens_diagnostics mode=full row (LSP primary finding)
+        id: lens_full
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --lens-full --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-lens-full.log"
+
+      - name: Resolution layer (project-local venv / vendor/bin / node_modules/.bin)
+        id: resolution_layer
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --resolution --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-resolution.log"
+
+      # The one step under PowerShell: `clients/sg-runner.ts` `exec` spawns
+      # ast-grep through Git Bash when `MSYSTEM` or `GIT_SHELL` is set, which
+      # every `shell: bash` step above guarantees. Both are removed here and the
+      # script asserts they are gone, so the branch for a host without Git Bash
+      # runs through `AstGrepClient.search`. The script writes its own log
+      # (`--log`): piping a native command's output through PowerShell would
+      # re-encode the cross the notifier greps for.
+      - name: ast-grep spawn without Git Bash (PowerShell host)
+        id: sg_pwsh
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue
+          Remove-Item Env:GIT_SHELL -ErrorAction SilentlyContinue
+          node scripts/smoke-sg-no-bash.mjs "--log=$env:RUNNER_TEMP\tool-smoke-windows-sg-pwsh.log"
 
       # The hand-off to `windows-smoke-notify`, staged on every outcome.
       # `staged.txt` keeps the artifact non-empty when the job failed before

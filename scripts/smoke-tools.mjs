@@ -5561,12 +5561,17 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
  * install dir (`ensureTool`'s own tool tree, already exercised by every
  * `--install` layer above).
  *
- * POSIX only: the stubs are `sh` scripts. The nightly runs on ubuntu.
+ * The stubs are spelled the way each package manager writes its launcher on
+ * the host (#5944): `sh` scripts on POSIX; on Windows pip's `Scripts\x.exe`,
+ * npm's `.bin\x.cmd` and Composer's `vendor\bin\x.bat`, because the Windows
+ * candidate order (a mapped extension, then `.cmd`, then the bare name) is
+ * the part of the walk a POSIX run never reaches.
  */
 const RESOLUTION_STUB = "#!/bin/sh\nexit 0\n";
+const RESOLUTION_STUB_WINDOWS = "@exit /b 0\r\n";
 const RESOLUTION_CASE_BUDGET_MS = 30_000;
 
-/** @type {ReadonlyArray<{id: string, source: string, seam: "formatter" | "runner", tool: string, bin: string, file?: string, marker?: string}>} */
+/** @type {ReadonlyArray<{id: string, source: string, seam: "formatter" | "runner", tool: string, bin: string, winBin: string, file?: string, marker?: string}>} */
 export const RESOLUTION_CASES = [
 	{
 		id: "formatter-venv",
@@ -5574,6 +5579,7 @@ export const RESOLUTION_CASES = [
 		seam: "formatter",
 		tool: "sqlfluff",
 		bin: path.join(".venv", "bin", "sqlfluff"),
+		winBin: path.join(".venv", "Scripts", "sqlfluff.exe"),
 		file: path.join("src", "deep", "query.sql"),
 		// A formatter finds a `.venv` only at the project root it spawns in
 		// (#5410), so the root carries sqlfluff's own marker.
@@ -5585,6 +5591,7 @@ export const RESOLUTION_CASES = [
 		seam: "formatter",
 		tool: "php-cs-fixer",
 		bin: path.join("vendor", "bin", "php-cs-fixer"),
+		winBin: path.join("vendor", "bin", "php-cs-fixer.bat"),
 		file: path.join("src", "deep", "index.php"),
 	},
 	{
@@ -5593,6 +5600,7 @@ export const RESOLUTION_CASES = [
 		seam: "formatter",
 		tool: "oxfmt",
 		bin: path.join("node_modules", ".bin", "oxfmt"),
+		winBin: path.join("node_modules", ".bin", "oxfmt.cmd"),
 		file: path.join("src", "deep", "index.js"),
 	},
 	{
@@ -5601,15 +5609,27 @@ export const RESOLUTION_CASES = [
 		seam: "runner",
 		tool: "ruff",
 		bin: path.join(".venv", "bin", "ruff"),
+		winBin: path.join(".venv", "Scripts", "ruff.exe"),
 	},
 ];
+
+/** The planted binary's project-relative spelling on this host. */
+export function resolutionBin(c, platform = process.platform) {
+	return platform === "win32" ? c.winBin : c.bin;
+}
 
 /** Write each case's stub executable (and its nested start dir) under `root`. */
 export function plantResolutionFixture(root, cases = RESOLUTION_CASES) {
 	for (const c of cases) {
-		const bin = path.join(root, c.bin);
+		const bin = path.join(root, resolutionBin(c));
 		fs.mkdirSync(path.dirname(bin), { recursive: true });
-		fs.writeFileSync(bin, RESOLUTION_STUB, { mode: 0o755 });
+		if (process.platform !== "win32")
+			fs.writeFileSync(bin, RESOLUTION_STUB, { mode: 0o755 });
+		// A launcher the resolver may run for a version probe, so `.exe` is a
+		// real executable (node, which answers `--version`) and the rest a
+		// batch file that exits 0.
+		else if (bin.endsWith(".exe")) fs.copyFileSync(process.execPath, bin);
+		else fs.writeFileSync(bin, RESOLUTION_STUB_WINDOWS);
 		if (c.file)
 			fs.mkdirSync(path.dirname(path.join(root, c.file)), { recursive: true });
 		if (c.marker) fs.writeFileSync(path.join(root, c.marker), "");
@@ -5653,7 +5673,8 @@ export async function evaluateResolutionCase(deps, root, c) {
 		diags: 0,
 		detail,
 	});
-	const expected = path.join(root, c.bin);
+	const expected = path.join(root, resolutionBin(c));
+	const bin = resolutionBin(c);
 	try {
 		if (c.seam === "runner") {
 			const found = await withResolutionDeadline(
@@ -5663,10 +5684,10 @@ export async function evaluateResolutionCase(deps, root, c) {
 			if (found.rung !== "venv" || !sameFile(found.path, expected)) {
 				return row(
 					"fail",
-					`expected ${c.bin} via rung "venv", got ${JSON.stringify(found.path)} via rung "${found.rung}"`,
+					`expected ${bin} via rung "venv", got ${JSON.stringify(found.path)} via rung "${found.rung}"`,
 				);
 			}
-			return row("pass", `${c.bin} via rung "venv"`);
+			return row("pass", `${bin} via rung "venv"`);
 		}
 		const formatter = deps.formatters[c.tool];
 		const file = path.join(root, c.file);
@@ -5678,12 +5699,12 @@ export async function evaluateResolutionCase(deps, root, c) {
 		if (!resolved || !sameFile(resolved, expected)) {
 			return row(
 				"fail",
-				`expected ${c.bin} (walk-up from ${path.dirname(c.file)}), resolver returned ${JSON.stringify(argv)}`,
+				`expected ${bin} (walk-up from ${path.dirname(c.file)}), resolver returned ${JSON.stringify(argv)}`,
 			);
 		}
 		return row(
 			"pass",
-			`${c.bin} resolved by walk-up from ${path.dirname(c.file)}`,
+			`${bin} resolved by walk-up from ${path.dirname(c.file)}`,
 		);
 	} catch (err) {
 		return row("fail", `${err instanceof Error ? err.message : String(err)}`);
@@ -5692,10 +5713,6 @@ export async function evaluateResolutionCase(deps, root, c) {
 
 /** Resolution layer entry. Returns the failure count. */
 export async function runResolutionSmoke({ verbose, deps } = {}) {
-	if (process.platform === "win32") {
-		console.error("resolution layer is POSIX-only (sh stubs); skipped.");
-		return 0;
-	}
 	let resolved = deps;
 	if (!resolved) {
 		// #4300/#4301: like the handshake and diagnostics layers, this harness is a

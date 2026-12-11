@@ -481,6 +481,8 @@ export interface ResolutionCase {
 	seam: "formatter" | "runner";
 	tool: string;
 	bin: string;
+	/** The same binary spelled as the package manager writes it on Windows. */
+	winBin: string;
 	file?: string;
 	/** A file at the root that makes it the formatter's project root. */
 	marker?: string;
@@ -497,6 +499,8 @@ export interface ResolutionDeps {
 }
 /** The project-local resolution rungs the nightly pins (venv, vendor/bin, node_modules/.bin). */
 export const RESOLUTION_CASES: readonly ResolutionCase[];
+/** The planted binary's project-relative spelling on this host (#5944). */
+export function resolutionBin(c: ResolutionCase, platform?: string): string;
 /** Write each case's stub executable (and its nested start dir) under `root`. */
 export function plantResolutionFixture(
 	root: string,
