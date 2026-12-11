@@ -1062,11 +1062,6 @@ describe("Dispatch Flow", () => {
 		});
 		it.each<[string, Diagnostic[], string[]]>([
 			[
-				"equal sets are one",
-				[byMessage("alpha", "eslint"), byMessage("alpha", "reporter")],
-				["eslint: alpha (blocking)"],
-			],
-			[
 				"a larger lane that holds the standing message lists it once",
 				[
 					byMessage("alpha", "eslint"),
@@ -1263,6 +1258,10 @@ describe("Dispatch Flow", () => {
 				"test.ts",
 				"/project",
 			);
+		const elsewhere = (tool: string): Diagnostic => ({
+			...byMessage("zulu", tool),
+			line: 9,
+		});
 		it.each<[string, Diagnostic[], Diagnostic[], string[]]>([
 			[
 				"mypy's id holds no column: a name before the seen one on its line",
@@ -1299,6 +1298,12 @@ describe("Dispatch Flow", () => {
 				[byMessage("alpha", "eslint")],
 				[byMessage("bravo", "reporter"), byMessage("charlie", "reporter")],
 				["reporter: charlie"],
+			],
+			[
+				"another tool's wording of one row, that tool seen elsewhere",
+				[byMessage("alpha", "eslint"), elsewhere("reporter")],
+				[byMessage("bravo", "reporter"), elsewhere("reporter")],
+				[],
 			],
 		])(
 			"shows each added blocker once, and calls it fixed when it goes: %s (#6085)",

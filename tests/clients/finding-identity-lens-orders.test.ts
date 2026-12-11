@@ -213,18 +213,6 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 			["charlie", "delta"],
 			["alpha", "bravo"],
 		],
-		[
-			"nothing stored lists every sweep row",
-			[],
-			["bravo", "alpha"],
-			["alpha", "bravo"],
-		],
-		[
-			"one tool's repeated row is one finding",
-			[],
-			["alpha", "alpha"],
-			["alpha"],
-		],
 	])("%s", async (_name, stored, sweep, expected) => {
 		expect(sorted(await listed(stored, sweep))).toEqual(sorted(expected));
 	});

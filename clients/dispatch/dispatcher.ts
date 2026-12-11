@@ -429,7 +429,8 @@ function filterDelta<T extends { id: string; message: string }>(
 		fresh = fresh.filter((d) => {
 			if (mayPair?.(d) === false) return true;
 			const seen = named.get(nameOf(d))?.shift();
-			return seen === undefined || !unpaired.delete(seen);
+			if (seen) unpaired.delete(seen);
+			return !seen;
 		});
 	};
 	const laneAt = (d: T) => JSON.stringify([copyOf.key(d), copyOf.lane(d)]);

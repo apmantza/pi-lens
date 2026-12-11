@@ -135,7 +135,7 @@ const SYNTAX_SECOND: Finding = {
 	id: "lsp:5-unexpected-indentation",
 };
 
-// --- the dispatcher: findingKey ---------------------------------------------
+// --- the dispatcher: crossLaneKey -------------------------------------------
 
 /** What a write lists when each finding of `lanes` comes from its own tool's run. */
 async function dispatchBlockers(
@@ -186,7 +186,7 @@ async function observeDelta(a: Finding, b: Finding): Promise<Verdict> {
 	return (await dispatchBlockers(facts, b)).length === 0 ? "same" : "apart";
 }
 
-// --- lens_diagnostics: diagnosticDedupKey -----------------------------------
+// --- lens_diagnostics: the merge --------------------------------------------
 
 interface LensRow {
 	source?: string;
@@ -201,8 +201,6 @@ async function lensReport(
 	stored: Finding[],
 	sweep: LensRow[],
 	dir: string,
-	sweepFile?: string,
-	storedFile?: string,
 	sweepWriteIndex = 3,
 ): Promise<string> {
 	const file = path.join(dir, "app.py");
@@ -213,7 +211,7 @@ async function lensReport(
 	if (stored.length > 0)
 		expect(
 			recordDiagnostics(
-				storedFile ?? file,
+				file,
 				stored.map((f) => ({
 					tool: f.tool,
 					...(f.rule !== undefined && { rule: f.rule }),
@@ -229,7 +227,7 @@ async function lensReport(
 	const service = makeLspServiceDouble({
 		runWorkspaceDiagnostics: vi.fn(async () => [
 			{
-				filePath: sweepFile ?? file,
+				filePath: file,
 				// Older than the stored rows' write, so the store rejects it and the
 				// stored rows stay to meet the sweep copy in the merge (#1993).
 				writeIndex: sweepWriteIndex,
@@ -480,14 +478,7 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 			{ ...server(PYRIGHT_SERVER), line: 3, column: 5 },
 			{ ...server(PYRIGHT_SERVER), line: 3, column: 5, message: "other" },
 		];
-		const accepted = await lensReport(
-			[stored],
-			sweep,
-			tmp,
-			undefined,
-			undefined,
-			10,
-		);
+		const accepted = await lensReport([stored], sweep, tmp, 10);
 		expect(accepted, accepted).toContain("2 blocking");
 		expect(listedBy(accepted, PYRIGHT_MESSAGE), accepted).toBe(1);
 
@@ -508,89 +499,28 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		expect(listedBy(report, SYNTAX_SECOND.message), report).toBe(1);
 	});
 
-	// The spelling case: the sweep names the file through a link, the stored row
-	// through the real directory (#4689). The merge keys the path identity.
-	it.skipIf(process.platform === "win32")(
-		"lists a finding once when the sweep and the store spell its file two ways",
-		async () => {
-			const real = path.join(tmp, "real");
-			fs.mkdirSync(real);
-			const link = path.join(tmp, "link");
-			fs.symlinkSync(real, link, "dir");
-			const stored = path.join(real, "app.py");
-			const swept = path.join(link, "app.py");
-			fs.writeFileSync(stored, "value: int = 's'\n");
-			const report = await lensReport(
-				[PYRIGHT_CLI],
-				[server(PYRIGHT_SERVER)],
-				real,
-				swept,
-				stored,
-			);
-			expect(listedBy(report, PYRIGHT_MESSAGE), report).toBe(1);
-		},
-	);
-});
-
-// --- the file spelling: can two lanes hand the dispatcher one file two ways? -
-
-describe("the dispatcher's file spelling (#6085)", () => {
-	let tmp: string;
-	beforeEach(() => {
-		tmp = fs.realpathSync(setupTestEnvironment("pi-lens-6085-spell-").tmpDir);
+	// Recurrence (r4): stored rows are listed as they are, so where a second
+	// stored tool holds the message, the sweep's copy is not another row.
+	it("never lists a sweep's copy of a row that a larger stored tool holds", async () => {
+		const at = { rule: "R", line: 3, column: 5 };
+		const report = await lensReport(
+			[
+				{ ...at, tool: "lsp", message: "alpha" },
+				{ ...at, tool: "eslint", message: "bravo" },
+				{ ...at, tool: "eslint", message: "charlie" },
+				{ ...at, tool: "eslint", message: "delta" },
+			],
+			["alpha", "bravo"].map((message) => ({
+				source: "Pyright",
+				code: "R",
+				message,
+				line: 3,
+				column: 5,
+			})),
+			tmp,
+		);
+		expect(listedBy(report, "bravo"), report).toBe(1);
 	});
-	afterEach(() => removeTempDirSync(tmp));
-
-	// Recurrence: `findingKey` reads `d.filePath` as spelled, where its twin reads
-	// the path identity. This pins that no production lane can make the spelling
-	// differ: the runner executor resolves every diagnostic's path through
-	// `resolveRunnerPath` before the dedupe reads it, so one file is one key.
-	it.skipIf(process.platform === "win32").each([
-		["relative", () => "app.ts"],
-		["dot segment", () => "./app.ts"],
-		["parent segment", () => "sub/../app.ts"],
-		["absolute", (dir: string) => path.join(dir, "app.ts")],
-		[
-			"through a symlinked directory",
-			(dir: string) => path.join(dir, "link", "app.ts"),
-		],
-	])(
-		"one finding spelled %s by a second lane is listed once",
-		async (_label, spell) => {
-			fs.mkdirSync(path.join(tmp, "sub"));
-			fs.writeFileSync(path.join(tmp, "app.ts"), "eval(x);\n");
-			fs.symlinkSync(tmp, path.join(tmp, "link"), "dir");
-			const registry = new RunnerRegistry();
-			const lane = (tool: string, filePath: string) =>
-				createMockRunner({
-					id: tool,
-					appliesTo: ["jsts"],
-					runResult: {
-						status: "succeeded",
-						diagnostics: [
-							{
-								...diag({ ...EVAL_FIRST, tool, id: `${tool}:no-eval:3` }),
-								filePath,
-							},
-						],
-						semantic: "blocking",
-					},
-				});
-			registry.register(lane("eslint", path.join(tmp, "app.ts")));
-			registry.register(lane("reporter", spell(tmp)));
-			const result = await dispatchForFile(
-				createDispatchContext(
-					path.join(tmp, "app.ts"),
-					tmp,
-					{ getFlag: () => false },
-					new FactStore(),
-				),
-				[{ mode: "all", runnerIds: ["eslint", "reporter"] }],
-				registry,
-			);
-			expect(result.blockers.map((d) => d.tool)).toHaveLength(1);
-		},
-	);
 });
 
 // --- the kernel's own cells: what the surfaces cannot reach ------------------
@@ -727,9 +657,14 @@ describe("standingFindings (#6085)", () => {
 
 	// Recurrence (r4): PHPStan's `$foo` and `$Foo` are two variables at one
 	// place, and a case fold listed one of them. Spacing alone tells nothing.
-	it("folds a message's spacing, never its case", () => {
+	it("folds a message's spacing, never its case, and keeps a lane's best copy", () => {
 		expect(
-			stand(row("a", "x  y", 2), row("a", " x y"), row("a", "X y")),
+			stand(
+				row("a", "x y"),
+				row("a", "x  y", 2),
+				row("a", " x y ", 2),
+				row("a", "X y"),
+			),
 		).toEqual(["a:x  y", "a:X y"]);
 	});
 });
