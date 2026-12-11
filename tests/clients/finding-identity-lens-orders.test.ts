@@ -82,24 +82,29 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 		stored: Name[],
 		sweep: Name[],
 		storedByEslint: Name[] = [],
+		eslintLine = 3,
 	): Promise<Name[]> {
 		clearWidgetState();
 		const file = path.join(tmp, "app.py");
 		fs.writeFileSync(file, "value: int = 's'\n".repeat(10));
 		const past = (Date.now() - 60_000) / 1000;
 		fs.utimesSync(file, past, past);
-		if (stored.length > 0)
+		if (stored.length + storedByEslint.length > 0)
 			expect(
 				recordDiagnostics(
 					file,
 					[
-						...stored.map((name) => ({ name, tool: "pyright" })),
-						...storedByEslint.map((name) => ({ name, tool: "eslint" })),
-					].map(({ name, tool }) => ({
+						...stored.map((name) => ({ name, tool: "pyright", line: 3 })),
+						...storedByEslint.map((name) => ({
+							name,
+							tool: "eslint",
+							line: eslintLine,
+						})),
+					].map(({ name, tool, line }) => ({
 						tool,
 						rule: RULE,
 						message: MESSAGES[name],
-						line: 3,
+						line,
 						column: 5,
 						severity: "error",
 						semantic: "blocking",
@@ -236,5 +241,15 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 		expect(
 			await listed(["alpha"], ["alpha", "charlie"], ["delta", "charlie"]),
 		).toEqual(["alpha", "delta", "charlie"]);
+	});
+
+	// #6085 r5: the same words at another line are another finding. Read by the
+	// message alone, a stored row took the sweep's new blocker out of the report.
+	it("lists a message again at a line that no stored row holds", async () => {
+		expect(sorted(await listed([], ["alpha", "bravo"], ["alpha"], 4))).toEqual([
+			"alpha",
+			"alpha",
+			"bravo",
+		]);
 	});
 });

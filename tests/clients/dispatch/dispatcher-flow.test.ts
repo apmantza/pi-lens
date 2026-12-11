@@ -1288,6 +1288,12 @@ describe("Dispatch Flow", () => {
 				["rust-clippy: mismatched types: expected String"],
 			],
 			[
+				"the same, where the tool spaced the seen one's words differently",
+				clippy([10, "i32,  found bool"]),
+				clippy([5, "String"], [20, "i32, found bool"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
 				"trivy's copies are numbered from the top: one above the others",
 				trivy(11, 21),
 				trivy(5, 11, 21),
