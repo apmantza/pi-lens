@@ -740,7 +740,7 @@
 			"\"session_shutdown: concurrent secondary — skipping shared-infra teardown\"": 1,
 			"\"session_shutdown: not the last live session — skipping shared-infra teardown\"": 1,
 			"\"session_shutdown_quit\"": 1,
-			"\"ndjson-writers\"": 1,
+			"\"shutdown-writers\"": 1,
 			"\"message_end\"": 3,
 			"\"unknown\"": 1,
 			"`${content}\\n\\n${injectedText}`": 1,
