@@ -3941,8 +3941,7 @@ function addJsTsFile(
 	// The function-facts provider uses the shared tree-sitter integration for
 	// both TypeScript and JavaScript-family grammars. Do not suppress JS call
 	// evidence merely because import resolution may canonicalize a compiled twin
-	// onto its source; the graph must describe every supported source file. A
-	// view that shows one node per source file merges the compiled twin itself.
+	// onto its source; the graph must describe every supported source file.
 	const warmCallCoverage =
 		facts.getFileFact<string>(normalized, "file.functionFactsCoverage") ??
 		"unavailable";

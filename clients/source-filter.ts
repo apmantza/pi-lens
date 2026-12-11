@@ -119,8 +119,8 @@ export const SOURCE_PRECEDENCE: Record<string, string[]> = {
 /**
  * Return source-twin candidates in the policy order for a compiled path.
  * This is the pure counterpart to {@link findSourceSibling}: callers that
- * already have a complete file identity set (the review graph)
- * must not probe the filesystem or reimplement the extension matrix.
+ * already have a complete file identity set must not probe the filesystem or
+ * reimplement the extension matrix.
  */
 export function sourceTwinCandidates(filePath: string): string[] {
 	const ext = path.extname(filePath).toLowerCase();
