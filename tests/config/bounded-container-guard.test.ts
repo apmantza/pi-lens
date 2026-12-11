@@ -46,10 +46,6 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// the scan so a cache-hit lookup compares strings.
 	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
 		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
-	// #6093: one data digest per live image part of a message pi hands the
-	// request hooks; entries die with the transcript's message objects.
-	"clients/cache-observability.ts#MAX_ROLLING_DIGEST_CHARS:1395a33b":
-		"WeakMap keyed by the image content-part objects of pi's live transcript; an entry is reclaimed with its message, so it cannot grow with files, paths or sessions",
 	// #4496: one literal requirement per loaded ast-grep rule object.
 	"clients/dispatch/runners/ast-grep-literal-anchors.ts#satisfied:c607e2fd":
 		"WeakMap keyed by the YamlRule objects the rule loaders cache; entries are reclaimed with those objects, so it cannot grow with files, paths or sessions",

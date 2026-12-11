@@ -1229,16 +1229,6 @@ export type RollingDigests =
 	| { complete: true; count: number; digests: Buffer }
 	| { complete: false; gap: RollingDigestGap };
 
-/**
- * The digest of an image part's data, cached per part object. The cache keeps
- * the data string it was computed from and is used only while the part still
- * holds that string, so a part whose data was replaced is hashed again.
- */
-const imageDataDigests = new WeakMap<
-	ImagePart,
-	{ data: string; digest: string }
->();
-
 /** An image content part as pi sends it: `{ type: "image", data, mimeType }`. */
 interface ImagePart {
 	readonly type: "image";
@@ -1251,20 +1241,14 @@ function isImagePart(value: unknown): value is ImagePart {
 	return part.type === "image" && typeof part.data === "string";
 }
 
-function imageDataDigest(part: ImagePart): string {
-	const cached = imageDataDigests.get(part);
-	if (cached?.data === part.data) return cached.digest;
-	const digest = createHash("sha256").update(part.data).digest("hex");
-	imageDataDigests.set(part, { data: part.data, digest });
-	return digest;
-}
-
 /**
  * One message as the rolling digest sees it: `JSON.stringify` (insertion order,
  * every field), except that an image part's `data` becomes
  * `sha256:<hex>:<length>`. Two parts get the same text exactly when their data
  * is equal (up to a SHA-256 collision), so prefix equality is unchanged, and
- * the character bound measures the transcript's text, not its base64.
+ * the character bound measures the transcript's text, not its base64. The hash
+ * runs on every call and nothing is cached: pi clones the transcript for each
+ * request, so a per-part cache would only hit within one request.
  */
 function rollingDigestSerialize(message: unknown): string {
 	return (
@@ -1272,7 +1256,7 @@ function rollingDigestSerialize(message: unknown): string {
 			isImagePart(value)
 				? {
 						...value,
-						data: `sha256:${imageDataDigest(value)}:${value.data.length}`,
+						data: `sha256:${createHash("sha256").update(value.data).digest("hex")}:${value.data.length}`,
 					}
 				: value,
 		) ?? "undefined"

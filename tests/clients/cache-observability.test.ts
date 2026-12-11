@@ -2812,9 +2812,32 @@ describe("rollingMessageDigests bounds (#4743)", () => {
 		expect(digestA).toBeDefined();
 		expect(rollingDigestAt(rollingMessageDigests([b]), 0)).not.toBe(digestA);
 		expect(rollingDigestAt(rollingMessageDigests([a]), 0)).toBe(digestA);
-		// The same part object with new data must not reuse a cached digest.
+		// The same part object with new data gets the digest of its new data.
 		(a.content[1] as { data: string }).data = `${"A".repeat(4095)}C`;
 		expect(rollingDigestAt(rollingMessageDigests([a]), 0)).not.toBe(digestA);
+	});
+
+	// #6095 review F2: a serializer that drops the spread of an image part, or the
+	// string check on its data, read two different images as one digest, and no
+	// case saw it. Each field and the data type must move the digest.
+	it("digests the whole image part: a changed mimeType, an added field and non-string data each change the digest", () => {
+		const base = { type: "image", data: "QUJD", mimeType: "image/png" };
+		const digestOf = (part: unknown) =>
+			rollingDigestAt(
+				rollingMessageDigests([{ role: "user", content: [part] }]),
+				0,
+			);
+		const digest = digestOf(base);
+		expect(digestOf({ ...base, mimeType: "image/jpeg" })).not.toBe(digest);
+		expect(digestOf({ ...base, note: "a" })).not.toBe(digest);
+		expect(digestOf({ ...base, note: "a" })).not.toBe(
+			digestOf({ ...base, note: "b" }),
+		);
+		// Data that is not a string is not an image part: it is serialized in full.
+		const objectData = (data: unknown) =>
+			digestOf({ type: "image", data, mimeType: "image/png" });
+		expect(objectData({ x: 1 })).toBeDefined();
+		expect(objectData({ x: 1 })).not.toBe(objectData({ x: 2 }));
 	});
 
 	it("hashes only image data: text digests are stable and other parts' data still counts", () => {
