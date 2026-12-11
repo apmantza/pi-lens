@@ -6111,6 +6111,14 @@ export class LSPService {
 										"server-load-failed"
 									)
 										return "unmeasured" as const;
+									// #6073: a server that registered its pull during the probe has
+									// a pull provider. Its lapse is a slow pull, not a server
+									// without diagnostics.
+									if (
+										entry.client.getWorkspaceDiagnosticsSupport().mode ===
+										"pull"
+									)
+										return "unmeasured" as const;
 									// #5940 (F10): a replacement process re-armed first contact
 									// while this probe ran. Its silence measured the process it
 									// replaced, so it latches nothing for the new one.
