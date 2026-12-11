@@ -110,12 +110,11 @@ export function classifyCleanBehavior(obs) {
 	const cleanPublishes = Number(obs?.cleanTransitionPublishes ?? 0);
 	const cleanVersioned = Number(obs?.cleanTransitionVersioned ?? 0);
 	let withdrawal = "unknown";
-	if (
-		Number(obs?.dirtyNonEmpty ?? 0) > 0 &&
-		typeof obs?.withdrawPublishes === "number"
-	) {
+	// An unmeasured phase leaves `withdrawPublishes` undefined, which is neither
+	// an empty publish nor `=== 0`: it stays unknown.
+	if (Number(obs?.dirtyNonEmpty ?? 0) > 0) {
 		if (Number(obs?.withdrawEmpty ?? 0) > 0) withdrawal = "yes";
-		else if (obs.withdrawPublishes === 0) withdrawal = "no";
+		else if (obs?.withdrawPublishes === 0) withdrawal = "no";
 	}
 	let openClean = "unknown";
 	if (dirtyPublishes > 0 && typeof obs?.openCleanPublishes === "number")
