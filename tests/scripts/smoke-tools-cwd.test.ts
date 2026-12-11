@@ -329,10 +329,10 @@ describe("tool-smoke cwd resolution log check (#5944)", () => {
 		);
 	});
 
-	it("throws when the log names the right directory for another reason", async () => {
-		await expect(check([line(expectedDir, "fallback")])).rejects.toThrow(
-			/missing cwd resolution log/,
-		);
+	it("throws when the log names the right directory for another reason of the same length", async () => {
+		await expect(
+			check([line(expectedDir, String(reason).replace(/.$/, "X"))]),
+		).rejects.toThrow(/missing cwd resolution log/);
 	});
 
 	it("throws when the log has no resolution line at all", async () => {
