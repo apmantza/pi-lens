@@ -62,7 +62,11 @@ import {
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { standingFindings } from "../clients/finding-identity.js";
+import {
+	crossLaneKey,
+	foldSpace,
+	standingFindings,
+} from "../clients/finding-identity.js";
 import {
 	applyRulePolicy,
 	type RulePolicy,
@@ -2460,19 +2464,25 @@ function mergeDiagnosticsWithWidgetSummaries(
 		});
 	}
 
-	for (const candidate of standingFindings(
-		candidates,
-		(c) => ({
-			filePath: c.fileKey,
-			line: c.diagnostic.line,
-			column: c.diagnostic.col,
-			rule: c.diagnostic.rule,
-			tool: c.diagnostic.tool,
-			message: c.diagnostic.message,
-		}),
-		(c) => (c.stored ? 1 : 0),
+	const read = (c: Candidate) => ({
+		filePath: c.fileKey,
+		line: c.diagnostic.line,
+		column: c.diagnostic.col,
+		rule: c.diagnostic.rule,
+		tool: c.diagnostic.tool,
+		message: c.diagnostic.message,
+	});
+	const nameOf = (c: Candidate) =>
+		JSON.stringify([crossLaneKey(read(c)), foldSpace(c.diagnostic.message)]);
+	// Every stored row is in the report, also one of a lane that does not stand,
+	// so a later copy of its message is never a second row.
+	const listed = new Set<string>();
+	for (const c of candidates) if (c.stored) listed.add(nameOf(c));
+	for (const candidate of standingFindings(candidates, read, (c) =>
+		c.stored ? 1 : 0,
 	))
-		if (!candidate.stored) listDiagnostic(candidate);
+		if (!candidate.stored && !listed.has(nameOf(candidate)))
+			listDiagnostic(candidate);
 
 	return [...byFile.values()];
 }

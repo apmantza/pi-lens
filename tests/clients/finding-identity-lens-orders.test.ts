@@ -78,7 +78,11 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 	});
 
 	/** The names `mode=full` lists, in report order, for one stored set and sweep. */
-	async function listed(stored: Name[], sweep: Name[]): Promise<Name[]> {
+	async function listed(
+		stored: Name[],
+		sweep: Name[],
+		storedByEslint: Name[] = [],
+	): Promise<Name[]> {
 		clearWidgetState();
 		const file = path.join(tmp, "app.py");
 		fs.writeFileSync(file, "value: int = 's'\n".repeat(10));
@@ -88,8 +92,11 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 			expect(
 				recordDiagnostics(
 					file,
-					stored.map((name) => ({
-						tool: "pyright",
+					[
+						...stored.map((name) => ({ name, tool: "pyright" })),
+						...storedByEslint.map((name) => ({ name, tool: "eslint" })),
+					].map(({ name, tool }) => ({
+						tool,
 						rule: RULE,
 						message: MESSAGES[name],
 						line: 3,
@@ -215,5 +222,19 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 		],
 	])("%s", async (_name, stored, sweep, expected) => {
 		expect(sorted(await listed(stored, sweep))).toEqual(sorted(expected));
+	});
+
+	// #6085 r5 (H6): the report keeps every stored row, so a smaller stored
+	// lane's message is in it although the merge chose the other lane. The
+	// sweep's copy of it became a second row; master listed one.
+	it("lists no second row for a message that another stored lane holds", async () => {
+		expect(await listed(["alpha"], ["bravo", "charlie"], ["bravo"])).toEqual([
+			"alpha",
+			"bravo",
+			"charlie",
+		]);
+		expect(
+			await listed(["alpha"], ["alpha", "charlie"], ["delta", "charlie"]),
+		).toEqual(["alpha", "delta", "charlie"]);
 	});
 });
