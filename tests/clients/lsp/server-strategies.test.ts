@@ -171,6 +171,27 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 		expect(budget).toBe(5000);
 	});
 
+	// Recurrence (#6050): the budget was sized from a project file alone, while
+	// the report was a script. fsautocomplete's real set for a script comes after
+	// an early `[]`, so the number to clear is the last publish, not the first.
+	it("clears the slowest script answer the artifact records", () => {
+		const { cells } = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../../fixtures/lsp-wait-measurements/fsharp-script-6050.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as { cells: Record<string, { atMs: number }[][]> };
+		const runs = Object.values(cells).flat();
+		expect(runs.length).toBeGreaterThanOrEqual(34 * 5);
+		const slowest = Math.max(...runs.flat().map((event) => event.atMs));
+		expect(getStrategy("fsharp").aggregateWaitMs).toBeGreaterThanOrEqual(
+			slowest * 1.25,
+		);
+	});
+
 	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
 	// that was measured. Only the budget was measured.
 	it("moves the measured aggregate budget and no other field", () => {

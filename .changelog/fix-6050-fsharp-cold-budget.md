@@ -4,10 +4,11 @@ audience: user
 area: lsp
 ---
 
-- **The first check of an F# project file now returns its finding.** The F#
-  language server needs two to four seconds to load a project and report its
-  first error. pi-lens used to stop waiting after one and a half seconds and
-  report the check as inconclusive, and only the second check showed the error.
-  It now waits up to five seconds. A loose `.fsx` script outside a project is
-  not changed by this. Thanks to rtmigo for the report and the measurements.
-  (refs #6050)
+- **The first check of an F# project file now waits for its result.** The F#
+  language server needs two to four seconds for the first file of a project, and
+  pi-lens stopped waiting after one and a half. A check through
+  `lens_diagnostics` with `source=lsp` now waits up to five seconds, so the
+  first one returns the errors instead of an unconfirmed result. The automatic
+  check after an edit still waits at most two and a half seconds, so on a slow
+  machine the first one can still end unconfirmed. F# scripts are not fixed yet.
+  Thanks to rtmigo for the report and the measurements. (refs #6050)

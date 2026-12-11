@@ -658,13 +658,16 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// returns at once. It is paid in full when fsautocomplete never publishes
 		// for an uncapped call (+3.5 s over the default, under the tool-smoke
 		// gate's 8000 ms ceiling), and by a capped one up to its cap: the per-edit
-		// runner's 2500 ms cap still ends a cold per-edit touch before the publish.
+		// runner's 2500 ms cap can still end a cold per-edit touch before the publish.
 		// A budget for the first touch of a session only has no seam:
 		// `workspaceIndexing` exists only inside one sweep, a per-edit or
 		// single-file touch always counts as a first touch.
-		// A loose `.fsx` is NOT helped by this number: fsautocomplete publishes `[]`
-		// about 0.3 s after didOpen and the finding about 0.8 s later, so the cold
-		// touch ends on the `[]` whatever the budget (see the PR for #6050).
+		// This number alone does not help a script (`.fsx`), loose or beside a
+		// project: on every open and edit fsautocomplete first publishes the set it
+		// already holds, `[]` for a script it has not checked, so the cold touch
+		// ends on that `[]` at any budget. The real set follows 0.7 to 1.2 s later
+		// on a cold server, then `fsharp/documentAnalyzed` with the URI and version
+		// (five runs a cell, fsharp-script-6050.json beside the file above).
 		// Every other field is DEFAULT_STRATEGY's on purpose: nothing measured
 		// fsautocomplete's pull retry or debounce, so this entry moves the one field
 		// that was.
