@@ -2831,12 +2831,13 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			await endTurn(rig);
 			const told = readDeliverySlot(rig.cwd, SESSION).last;
 			expect(told?.signature).toContain("filler.ts");
-			await new Promise((resolve) => setTimeout(resolve, 5));
+			vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
 			await readOnlyTurn(rig);
 			const after = readDeliverySlot(rig.cwd, SESSION);
 			expect(after.staged?.repeat).toBe(true);
 			expect(after.last).toEqual(told);
 		} finally {
+			vi.useRealTimers();
 			rig.cleanup();
 		}
 	});
