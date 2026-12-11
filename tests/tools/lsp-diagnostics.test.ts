@@ -3848,6 +3848,26 @@ describe("lsp_diagnostics auxiliary rows beside an unproven primary (#6034)", ()
 		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
 	});
 
+	// The unavailable primary keeps its own line; the unconfirmed tally does
+	// not count the same file a second time (#4322, kept by #6034's tally).
+	it("an unavailable primary beside an auxiliary row is named once, not tallied again", async () => {
+		for (const mode of ["paths", "directory"] as const) {
+			const result = await run(
+				{
+					diags: [auxRow],
+					inconclusive: true,
+					inconclusiveReason: "primary-unavailable",
+					inconclusiveServerIds: ["typescript"],
+				},
+				{ mode },
+			);
+			expect(result.text).toContain(
+				"1 file with auxiliary or fallback findings only",
+			);
+			expect(result.text).not.toContain("unconfirmed:");
+		}
+	});
+
 	it("a primary-tagged row on a read whose primary is unavailable writes no footer row", async () => {
 		const result = await run({
 			diags: [primaryRow],
