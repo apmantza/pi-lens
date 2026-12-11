@@ -5,6 +5,10 @@
  * `bravo, alpha` it listed `alpha` twice and dropped `bravo`, while the sweep
  * `alpha, bravo` listed both once (42 of 135 orders listed a message twice).
  *
+ * Round 3 (#6085): a sweep of more rows than the stored lane kept its copy of the
+ * stored row too, so `alpha, bravo` against stored `alpha` listed `alpha` twice
+ * (72 of 160 orders; master 0). Each message is now one row in every order.
+ *
  * Driven through the real tool, the real widget store and the real sweep path
  * (the same drive as `finding-identity-table.test.ts`), over every ordered
  * sweep of up to three of four messages against four stored sets. Recurrence
@@ -139,7 +143,7 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 
 	const sorted = (names: Name[]) => [...names].sort();
 
-	it("lists the same findings for every order of the sweep, and never loses one", async () => {
+	it("lists each finding once, the same for every order of the sweep, and never loses one", async () => {
 		const print: string[] = [];
 		const problems: string[] = [];
 		for (const stored of STORED) {

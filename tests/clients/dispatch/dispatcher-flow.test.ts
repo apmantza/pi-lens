@@ -1166,6 +1166,32 @@ describe("Dispatch Flow", () => {
 			expect(write.resolved()).toBe(1);
 		});
 
+		// Recurrence: a message match that read the message alone held back a
+		// finding on another line as seen, and one that read it exactly missed the
+		// dedupe's own case and space fold, so a reworded-in-case row blocked.
+		it("reads the seen message at its own place, through the dedupe's fold (#6085)", async () => {
+			const write = writes();
+			const at = (line: number, message: string, tool: string): Diagnostic => ({
+				...byMessage(message, tool),
+				line,
+				id: [tool, message, line].join(":"),
+			});
+			expect(
+				await write(
+					at(3, "alpha", "eslint"),
+					at(3, "alpha", "reporter"),
+					at(3, "bravo", "reporter"),
+				),
+			).toHaveLength(2);
+
+			expect(
+				await write(at(3, "ALPHA ", "reporter"), at(3, "bravo", "reporter")),
+			).toEqual([]);
+			expect(
+				await write(at(4, "alpha", "reporter"), at(3, "bravo", "reporter")),
+			).toEqual(["reporter: alpha"]);
+		});
+
 		it("reports baseline issues when delta mode is disabled", async () => {
 			const facts = new FactStore();
 			setBaselineFacts(facts, "/project/test.ts", [

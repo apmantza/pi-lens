@@ -685,6 +685,20 @@ describe("standingFindings (#6085)", () => {
 		).toEqual(["a:x", "b:y", "b:z", "c:w"]);
 	});
 
+	// Recurrence: "the first in input order" read as the first lane's, so a later
+	// row of an earlier lane outranked an earlier row of a later lane.
+	it("takes the first copy in input order among larger lanes, not the first lane's", () => {
+		expect(
+			stand(
+				row("s", "p", 2),
+				row("a", "u"),
+				row("b", "m"),
+				row("a", "m"),
+				row("b", "v"),
+			),
+		).toEqual(["s:p", "a:u", "b:m", "b:v"]);
+	});
+
 	// Recurrence: the larger lane's copy lost to the standing lane's regardless
 	// of rank, so a blocker stood behind a warning of the same message.
 	it("lets the best-ranked copy stand, the standing lane's on a tie", () => {
