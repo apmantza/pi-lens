@@ -2458,7 +2458,7 @@ describe("probeWithinDeadline (#5960 r4)", () => {
 		});
 		const row = newRow();
 		const late = async (
-			_fx: object,
+			_fx: Record<string, unknown>,
 			_dst: string,
 			own: Record<string, unknown>,
 		) => {
