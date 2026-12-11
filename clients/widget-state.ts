@@ -1762,22 +1762,30 @@ export function reconcileScanDiagnostics(
 
 /**
  * #6034: the place an incomplete check's finding sits at, which is how it is
- * told from a row it already reported. The same tool, rule and severity on the
- * same line is one row whatever its message or column says; another severity
- * is another server's row (two servers on one file report one place).
+ * told from a row it already reported. The same tool, rule, severity, line and
+ * message is one row whatever its column says. Another severity, or a message
+ * that moved, is another row: two servers on one file can report one place.
  */
 function placeOf(d: WidgetDiagnostic): string {
-	return JSON.stringify([d.tool, d.rule, d.severity, d.line ?? null]);
+	return JSON.stringify([
+		d.tool,
+		d.rule,
+		d.severity,
+		d.line ?? null,
+		d.message,
+	]);
 }
 
 /**
  * #6034: add an incomplete check's findings to the record without removing a
- * row. A row already at the same place (`placeOf`) is replaced by its fresh
- * report, the same message first, so the union holds one row per place however
- * many checks repeat it, and a place whose server did not answer keeps its row.
- * A row a mark tagged keeps its tag and is never replaced. The record is stored
- * unfinished (`keepUnfinished`, #5258): the rows are not a final snapshot, and
- * a check that adds nothing writes nothing, so it creates no record either.
+ * row the check did not re-report. Each incoming finding replaces one stored
+ * row at its `placeOf` (the same message at the same place), and a stored row
+ * is claimed once, so repeats leave one row and a server that did not answer
+ * keeps its row. A finding whose message moved shows beside its old row until a
+ * complete check or the stale sweep after an edit. A row a mark tagged keeps its
+ * tag and is never replaced. The record is stored unfinished (`keepUnfinished`,
+ * #5258): the rows are not a final snapshot, and a check that adds nothing
+ * writes nothing, so it creates no record either.
  */
 function addIncompleteScanRows(
 	filePath: string,
@@ -1792,34 +1800,18 @@ function addIncompleteScanRows(
 	const observedTs = observedAt ?? Date.now();
 	const rec = getOrCreate(filePath, key);
 	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
-	const replaced = new Set<WidgetDiagnostic>();
+	const kept = [...rec.allDiagnostics];
 	for (const row of incoming) {
-		const place = placeOf(row);
-		let match: WidgetDiagnostic | undefined;
-		for (const d of rec.allDiagnostics) {
-			if (d.disposition !== undefined || replaced.has(d)) continue;
-			if (placeOf(d) !== place) continue;
-			// The row it re-reports (the same message), else any row of the place.
-			if (d.message === row.message) {
-				match = d;
-				break;
-			}
-			match ??= d;
-		}
-		if (match) replaced.add(match);
+		const i = kept.findIndex(
+			(d) => d.disposition === undefined && placeOf(d) === placeOf(row),
+		);
+		if (i >= 0) kept.splice(i, 1);
 	}
-	commitDiagnostics(
-		rec,
-		filePath,
-		[
-			...incoming,
-			...rec.allDiagnostics.flatMap((d) => (replaced.has(d) ? [] : [d])),
-		],
-		observedTs,
-		key,
+	commitDiagnostics(rec, filePath, [...incoming, ...kept], observedTs, key, {
 		// The record's own rows are in the set already, marks and all.
-		{ retainSuppressed: false, keepUnfinished: true },
-	);
+		retainSuppressed: false,
+		keepUnfinished: true,
+	});
 }
 
 /**

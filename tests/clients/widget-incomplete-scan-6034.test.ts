@@ -3,13 +3,15 @@
  * not the others (`reconcileScanDiagnostics(..., incomplete)`) only ADDS its
  * findings to the footer. The store cannot say which server a row came from,
  * so a row the check did not report is kept: it may be the unfinished server's.
+ * A finding the check re-reports with the same message replaces its own row. A
+ * finding whose message moved shows beside its old row until a complete check.
  *
  * The recurrences these cases name: PR #6082 round 2 (F1: a timed-out touch
- * replaced the footer and dropped a second server's still-valid error;
- * F2's limit: an error stays until the next complete check) and the growth
- * the union could have shown (one row per repeat of one finding). The real
- * handler's side of the same rule is in
- * tests/tools/lsp-diagnostics-missing-primary-4322.test.ts.
+ * replaced the footer and dropped a second server's still-valid error; F2's
+ * limit: an error stays until the next complete check; F3: a reworded row
+ * replaced the first stored row of its place, which can be another server's;
+ * F4: a length check passed while the wrong row was lost). The real handler's
+ * side of the same rule is in tests/tools/lsp-diagnostics-missing-primary-4322.test.ts.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -30,6 +32,10 @@ const file = "/repo/twin.css";
 const addIncomplete = (rows: Parameters<typeof reconcileScanDiagnostics>[1]) =>
 	reconcileScanDiagnostics(file, rows, true, undefined, undefined, true);
 
+/** A check that heard every server: it replaces the footer. */
+const addComplete = (rows: Parameters<typeof reconcileScanDiagnostics>[1]) =>
+	reconcileScanDiagnostics(file, rows, true);
+
 /** One finding as the scan reconcile hands it over (tool `lsp`, as LSP rows are). */
 const finding = (
 	message: string,
@@ -46,10 +52,13 @@ const finding = (
 	column,
 });
 
-const messages = () =>
-	getFileDiagnostics(file)
-		?.map((d) => d.message)
-		.sort();
+/**
+ * The stored messages in the order the store holds them. Not sorted: a sort
+ * would let a wrong survivor pass as the right one.
+ */
+const messages = () => getFileDiagnostics(file)?.map((d) => d.message);
+const tagged = () =>
+	getFileDiagnostics(file)?.map((d) => `${d.severity}: ${d.message}`);
 const finalSnapshot = () =>
 	getFileDiagnosticSummaries().find((f) => f.filePath === file)
 		?.hasFinalSnapshot;
@@ -70,24 +79,18 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		expect(wrote).toBe(false);
 	});
 
-	it("holds one row per place however often the check repeats a finding", () => {
+	it("holds one row per finding however often the check repeats it, its column moving", () => {
 		recordDiagnostics(file, [finding("second server error", "error", 3)]);
 
-		// Ten timed-out checks in a row, the finding's message and column drifting
-		// a little each time (the same tool, rule, severity and line).
+		// Ten timed-out checks in a row report one finding, its column moving.
 		for (let attempt = 0; attempt < 10; attempt += 1) {
-			addIncomplete([
-				finding(`css warning, attempt ${attempt}`, "warning", 1, attempt + 1),
-			]);
+			addIncomplete([finding("css warning", "warning", 1, attempt + 1)]);
 		}
 
-		expect(messages()).toEqual([
-			"css warning, attempt 9",
-			"second server error",
-		]);
+		expect(messages()).toEqual(["css warning", "second server error"]);
 	});
 
-	it("keeps two rows of one place when only one of them is re-reported", () => {
+	it("keeps both rows of one place when each server re-reports its own finding", () => {
 		// Two servers, one severity, one place: told apart by their messages.
 		recordDiagnostics(file, [
 			finding("first server's warning", "warning"),
@@ -100,36 +103,122 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 			"second server's warning",
 		]);
 
-		// Only the second server re-reports: its own row is the one replaced, not
-		// the first (the same message claims its row before any other of the place).
+		// Only the second server re-reports: its own row is the one replaced.
 		addIncomplete([finding("second server's warning", "warning")]);
 		expect(messages()).toEqual([
-			"first server's warning",
 			"second server's warning",
+			"first server's warning",
 		]);
-
-		// The first server's message moved: it replaces one row of the place and
-		// the count never falls.
-		addIncomplete([finding("first server's other warning", "warning")]);
-		expect(messages()).toHaveLength(2);
 	});
 
-	it("lets two re-reports of one place each replace a row of its own", () => {
+	// Recurrence: PR #6082 round 2, F3 and F4. The first server's rewording used
+	// to replace the first stored row of its place; it now shows beside it.
+	it("shows the first server's reworded row beside its old row until a complete check leaves one", () => {
 		recordDiagnostics(file, [
 			finding("first server's warning", "warning"),
 			finding("second server's warning", "warning"),
 		]);
 
-		// Both reworded: each claims one row, none is claimed twice.
-		addIncomplete([
-			finding("first server's reworded warning", "warning"),
-			finding("second server's reworded warning", "warning"),
+		// The first server's message moved. Its old row stays: the check cannot
+		// tell whose row it is.
+		addIncomplete([finding("first server's other warning", "warning")]);
+		expect(messages()).toEqual([
+			"first server's other warning",
+			"first server's warning",
+			"second server's warning",
 		]);
 
+		// It moved again: the earlier rewording stays too.
+		addIncomplete([finding("first server's third warning", "warning")]);
 		expect(messages()).toEqual([
-			"first server's reworded warning",
-			"second server's reworded warning",
+			"first server's third warning",
+			"first server's other warning",
+			"first server's warning",
+			"second server's warning",
 		]);
+
+		// A complete check: both servers answered, so one row per finding.
+		expect(
+			addComplete([
+				finding("first server's third warning", "warning"),
+				finding("second server's warning", "warning"),
+			]),
+		).toBe(true);
+		expect(messages()).toEqual([
+			"first server's third warning",
+			"second server's warning",
+		]);
+	});
+
+	// Recurrence: PR #6082 round 2, F3. The second server's rewording used to
+	// replace the first server's row, which is the row the place stores first.
+	it("shows the second server's reworded row beside its old row, and keeps the first server's row", () => {
+		recordDiagnostics(file, [
+			finding("first server's warning", "warning"),
+			finding("second server's warning", "warning"),
+		]);
+
+		addIncomplete([finding("second server's other warning", "warning")]);
+
+		expect(messages()).toEqual([
+			"second server's other warning",
+			"first server's warning",
+			"second server's warning",
+		]);
+	});
+
+	// Recurrence: PR #6082 round 2, F3. A place that ignored severity would hand
+	// a reworded warning the error's row.
+	it("tells two servers' rows at one line apart by severity when a message moved", () => {
+		recordDiagnostics(file, [
+			finding("second server error", "error"),
+			finding("css warning", "warning"),
+		]);
+
+		addIncomplete([finding("css warning, reworded", "warning")]);
+
+		expect(messages()).toEqual([
+			"css warning, reworded",
+			"second server error",
+			"css warning",
+		]);
+	});
+
+	// Recurrence: PR #6082 round 2, F3. Severity still tells two rows of one text
+	// apart: a warning report never takes the error's row.
+	it("keeps an error and a warning of one text at one line as two rows", () => {
+		recordDiagnostics(file, [
+			finding("same text", "error"),
+			finding("same text", "warning"),
+		]);
+
+		addIncomplete([finding("same text", "warning")]);
+
+		expect(tagged()).toEqual(["warning: same text", "error: same text"]);
+	});
+
+	// Recurrence: PR #6082 round 2, F4 (the pairing claims each stored row once).
+	it("claims a stored row once: two equal re-reports leave two rows, not three", () => {
+		recordDiagnostics(file, [finding("css warning", "warning", 1, 1)]);
+
+		// Two identical findings on one line (two columns). The one stored row
+		// answers the first; the second is a new row.
+		addIncomplete([
+			finding("css warning", "warning", 1, 1),
+			finding("css warning", "warning", 1, 5),
+		]);
+
+		expect(messages()).toEqual(["css warning", "css warning"]);
+	});
+
+	// Recurrence: PR #6082 round 3. The place holds the line, so the same message
+	// at another line is another row; without this case the line axis is unpinned.
+	it("keeps the same finding at another line as its own row", () => {
+		recordDiagnostics(file, [finding("css warning", "warning", 2)]);
+
+		addIncomplete([finding("css warning", "warning", 7)]);
+
+		expect(getFileDiagnostics(file)?.map((d) => d.line)).toEqual([7, 2]);
 	});
 
 	it("adds a finding at a new place beside the old rows", () => {
@@ -144,25 +233,12 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		expect(messages()).toEqual(["new warning", "old error", "old warning"]);
 	});
 
-	it("tells two servers' rows at one line apart by severity when a message moved", () => {
-		// The second server's error is stored before css's warning, so a place that
-		// ignored severity would hand css's moved report the error's row.
-		recordDiagnostics(file, [
-			finding("second server error", "error"),
-			finding("css warning", "warning"),
-		]);
-
-		addIncomplete([finding("css warning, reworded", "warning")]);
-
-		expect(messages()).toEqual([
-			"css warning, reworded",
-			"second server error",
-		]);
-	});
-
+	// Recurrence: #3183, the chip lost a mark that was still applying. The place
+	// now holds the message, so only a re-report of the marked message reaches
+	// the mark guard: a case with another message never exercises it.
 	it("never replaces a row a mark tagged, and still adds the finding", () => {
-		// A suppressed row at the very place the finding reports. It is the mark's,
-		// not a report of the finding.
+		// A suppressed row, and the same finding re-reported at its place. The mark's
+		// row keeps its tag; the report is added beside it.
 		recordDiagnostics(file, [finding("dismissed warning", "warning")]);
 		const saved = exportWidgetState();
 		for (const row of saved.files[0]?.allDiagnostics ?? []) {
@@ -171,14 +247,13 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		}
 		importWidgetState(saved);
 
-		addIncomplete([finding("live warning", "warning")]);
+		addIncomplete([finding("dismissed warning", "warning")]);
 
-		expect(getFileDiagnostics(file)).toEqual([
-			expect.objectContaining({ message: "live warning" }),
-			expect.objectContaining({
-				message: "dismissed warning",
-				disposition: "suppress",
-			}),
+		expect(
+			getFileDiagnostics(file)?.map((d) => [d.message, d.disposition]),
+		).toEqual([
+			["dismissed warning", undefined],
+			["dismissed warning", "suppress"],
 		]);
 	});
 
@@ -207,9 +282,7 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 			finding("second server error", "error"),
 		]);
 
-		expect(
-			reconcileScanDiagnostics(file, [finding("css warning", "warning")], true),
-		).toBe(true);
+		expect(addComplete([finding("css warning", "warning")])).toBe(true);
 
 		expect(messages()).toEqual(["css warning"]);
 	});
