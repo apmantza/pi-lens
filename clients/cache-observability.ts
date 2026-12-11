@@ -1212,6 +1212,9 @@ const ROLLING_DIGEST_BYTES = 8;
  * digest, so the divergence reads `unavailable` and a retained injection is
  * not re-sent. 10,000 messages is `MAX_REPORTED_MESSAGES`; 16 Mi characters
  * is four times a one-million-token context at four characters per token.
+ * Image data does not count: an image part is serialized as a hash of its
+ * data (see {@link rollingDigestSerialize}), so a session full of screenshots
+ * (each 1-3 Mi characters of base64, a few thousand tokens) stays hashable.
  */
 export const MAX_ROLLING_DIGEST_MESSAGES = MAX_REPORTED_MESSAGES;
 export const MAX_ROLLING_DIGEST_CHARS = 16 * 1024 * 1024;
@@ -1227,9 +1230,60 @@ export type RollingDigests =
 	| { complete: false; gap: RollingDigestGap };
 
 /**
+ * The digest of an image part's data, cached per part object. The cache keeps
+ * the data string it was computed from and is used only while the part still
+ * holds that string, so a part whose data was replaced is hashed again.
+ */
+const imageDataDigests = new WeakMap<
+	ImagePart,
+	{ data: string; digest: string }
+>();
+
+/** An image content part as pi sends it: `{ type: "image", data, mimeType }`. */
+interface ImagePart {
+	readonly type: "image";
+	readonly data: string;
+}
+
+function isImagePart(value: unknown): value is ImagePart {
+	if (value === null || typeof value !== "object") return false;
+	const part = value as Partial<Record<keyof ImagePart, unknown>>;
+	return part.type === "image" && typeof part.data === "string";
+}
+
+function imageDataDigest(part: ImagePart): string {
+	const cached = imageDataDigests.get(part);
+	if (cached?.data === part.data) return cached.digest;
+	const digest = createHash("sha256").update(part.data).digest("hex");
+	imageDataDigests.set(part, { data: part.data, digest });
+	return digest;
+}
+
+/**
+ * One message as the rolling digest sees it: `JSON.stringify` (insertion order,
+ * every field), except that an image part's `data` becomes
+ * `sha256:<hex>:<length>`. Two parts get the same text exactly when their data
+ * is equal (up to a SHA-256 collision), so prefix equality is unchanged, and
+ * the character bound measures the transcript's text, not its base64.
+ */
+function rollingDigestSerialize(message: unknown): string {
+	return (
+		JSON.stringify(message, (_key, value: unknown) =>
+			isImagePart(value)
+				? {
+						...value,
+						data: `sha256:${imageDataDigest(value)}:${value.data.length}`,
+					}
+				: value,
+		) ?? "undefined"
+	);
+}
+
+/**
  * A rolling digest of a message list (#4743): entry `i` hashes messages
  * `0..i`, each serialized the way a provider receives it (`JSON.stringify`,
- * insertion order, every field), so two lists share digest `i` exactly when
+ * insertion order, every field; an image's data as its hash, see
+ * {@link rollingDigestSerialize}), so two lists share digest `i` exactly when
  * they share their first `i + 1` messages. Unbounded per message, unlike the
  * sampled `hashMessageSequence`: one long tool result must not hide where a
  * request stopped repeating the one before it. Never throws.
@@ -1245,7 +1299,7 @@ export function rollingMessageDigests(
 		const hash = createHash("sha256");
 		let chars = 0;
 		for (let index = 0; index < count; index++) {
-			const serialized = JSON.stringify(messages[index]) ?? "undefined";
+			const serialized = rollingDigestSerialize(messages[index]);
 			chars += serialized.length;
 			if (chars > MAX_ROLLING_DIGEST_CHARS)
 				return { complete: false, gap: "too-many-chars" };
