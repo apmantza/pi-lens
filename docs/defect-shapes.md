@@ -48,10 +48,13 @@ fixes its members says so instead of quoting a before and after.
     `toProjectRelativePath` for relative text); deleting that module would send
     ten runtime copies back to hand-rolling a `..` test. A file's identity in a
     keyed set or an equality goes through `normalizeMapKey` or `pathsEqual`.
-    Stays distributed: the four bare-Node `scripts/` rows that cannot import
-    the TypeScript seam, the frozen `legacyActionableWarningId`, and the
-    prefix-spelled copies in `clients/lsp/` and `tree-sitter-query-loader.ts`
-    until their lanes land.
+    Stays distributed: the bare-Node `scripts/` predicates that cannot import
+    the TypeScript seam (two in `scripts/hooks/guard-bash.mjs`, and
+    `isOutsideRelative` in `scripts/lib/pr-worktree.mjs`, which both of that
+    file's rails share), the frozen `legacyActionableWarningId`, and
+    `isSameOrWithin` in `clients/lsp/server-roots.ts`, which folds the drive
+    case already. `extractSpawnMarker` takes an absolute value, then
+    `relativeInside`.
 
 39. **Walk-up result used as eligibility:** return ownership and start-directory
     identity separately; enumerate root-position by ambient-input cells.
@@ -357,6 +360,17 @@ file-scoped worklist and receives no project-wide scanner output.
     each proof sentence a composer emits, which input proves the step ran,
     and does the failed branch render something else?
 
+95. **Default checked against one peer:** a default or guard derived from one
+    provider or edit tool names the peers it was not checked against. Census:
+    not countable as one command. Enforcer:
+    `tests/config/parameter-schema-structure.test.ts` and
+    `tests/clients/dispatch/runner-capture-coverage.test.ts` (partial). The
+    schema test runs two provider profiles: `PORTABLE_WIRE` over every
+    registered pi and MCP tool, and `STRICT_CONVERTED` over the pi tools that
+    carry `constrainedSampling`. It checks no other provider's defaults and
+    not the peers a default names. Screen: which provider or edit tool was
+    this checked against, and which peers were not?
+
 </important>
 
 <important if="a runner outcome or tool execution">
@@ -388,15 +402,6 @@ file-scoped worklist and receives no project-wide scanner output.
     the tool matches its ignore globs against the argument string (probe the
     same file under `<root>/.claude/worktrees/<lane>` and a neutral ancestor,
     relative vs absolute argv)?
-
-95. **Default checked against one peer:** a default or guard derived from one
-    provider or edit tool names the peers it was not checked against. Census:
-    not countable as one command. Enforcer:
-    `tests/config/parameter-schema-structure.test.ts` and
-    `tests/clients/dispatch/runner-capture-coverage.test.ts` (partial: each
-    checks every provider profile or runner descriptor over the whole
-    population, not the peers a default names). Screen: which provider or edit
-    tool was this checked against, and which peers were not?
 
 3. **Wrong argv transform:** verify a command is the wrapper shape before
    dropping an argv element or launcher name.
