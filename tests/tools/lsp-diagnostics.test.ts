@@ -3837,4 +3837,26 @@ describe("lsp_diagnostics auxiliary rows beside an unproven primary (#6034)", ()
 		expect(result.details?.unconfirmedFiles).toBe(1);
 		expect(result.details?.timedOutFiles).toBe(1);
 	});
+
+	// The two reads that speak for nothing, whoever tagged the rows (the
+	// pre-#6034 rule, kept as one term of the same predicate): a primary row
+	// on a read no confirmation answered, or on one whose primary never
+	// started, is the last known answer, not this content's.
+	it("a primary-tagged row on a read nothing answered writes no footer row", async () => {
+		const result = await run({ diags: [primaryRow] });
+		expect(result.text).toContain("primary finding");
+		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+	});
+
+	it("a primary-tagged row on a read whose primary is unavailable writes no footer row", async () => {
+		const result = await run({
+			diags: [primaryRow],
+			inconclusive: true,
+			inconclusiveReason: "primary-unavailable",
+			inconclusiveServerIds: ["typescript"],
+		});
+		expect(result.text).toContain("primary finding");
+		expect(result.text).toContain("not available");
+		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+	});
 });
