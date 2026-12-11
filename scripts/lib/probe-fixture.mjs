@@ -201,7 +201,6 @@ async function measureSilencePhases({
 	servesFile,
 	sleep,
 	clock,
-	writeFile,
 	mkdir,
 }) {
 	const notes = [];
@@ -265,13 +264,13 @@ async function measureSilencePhases({
 	const openSibling = async (name) => {
 		const file = sibling(name);
 		mkdir(path.dirname(file), { recursive: true });
-		writeFile(file, fixed);
+		fs.writeFileSync(file, fixed);
 		return file;
 	};
 	let fixWindow;
 	let openWindow;
 	const firstWindows = async () => {
-		writeFile(absFile, fixed);
+		fs.writeFileSync(absFile, fixed);
 		const fix = await phaseWindow(absFile, fixed);
 		if (!(await held(absFile))) {
 			notes.push("client gone after the fix window");
@@ -323,7 +322,7 @@ async function measureSilencePhases({
 			return "the dirty phase published no finding to put to it";
 		try {
 			mkdir(path.dirname(control), { recursive: true });
-			writeFile(control, knownFinding);
+			fs.writeFileSync(control, knownFinding);
 			const window = await phaseWindow(control, knownFinding);
 			if (!(await held(control))) return "the serving client changed";
 			return window.pubs.some((p) => p.diags > 0)
@@ -355,7 +354,7 @@ async function measureSilencePhases({
 			window: fixWindow,
 			again: () =>
 				repeatOf(async () => {
-					writeFile(control, fixed);
+					fs.writeFileSync(control, fixed);
 					return control;
 				}),
 		},
@@ -492,9 +491,11 @@ export function createProbeFixture(deps) {
 	} = deps;
 	return async function probeFixture(fx, dst, row, run) {
 		// #5960 r5: the one place the probe asks whether its deadline passed. A step
-		// that touches the server, the shared publish cursor or the filesystem goes
-		// through `live`, so an expired probe starts none of them; a touch already in
-		// flight still returns late, and the next step it would take throws.
+		// that touches the server, moves the shared publish cursor or creates a
+		// directory goes through `live`, so an expired probe starts none of them (a
+		// plain file write into the removed workspace fails on its own). A touch
+		// already in flight still returns late, and the next step it would take
+		// throws.
 		const live =
 			(step) =>
 			(...args) => {
@@ -504,7 +505,6 @@ export function createProbeFixture(deps) {
 		const drain = Object.assign(live(drainPublishTrace), {
 			reset: live(drainPublishTrace.reset),
 		});
-		const writeFile = live(fs.writeFileSync);
 		const mkdir = live(fs.mkdirSync);
 		// `dst` is pre-created by the caller (mkdtemp'd BEFORE `withTimeout` starts
 		// the race, so its `finally` can always clean it up, even if bootstrapping
@@ -575,7 +575,7 @@ export function createProbeFixture(deps) {
 			// line can land inside this phase (#4615).
 			drain(dirtyPubs, row.serverId, absFile);
 
-			writeFile(
+			fs.writeFileSync(
 				absFile,
 				`${dirtyContent}\n${commentFor(fx.file)} clean-probe edit\n`,
 			);
@@ -710,7 +710,6 @@ export function createProbeFixture(deps) {
 				),
 			sleep,
 			clock,
-			writeFile,
 			mkdir,
 		});
 		const measured = classifyCleanBehavior({

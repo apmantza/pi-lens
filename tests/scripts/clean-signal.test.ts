@@ -1391,6 +1391,8 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			timeline?: Timeline;
 			// Run the probe under the script's per-server deadline, in fake time.
 			deadlineMs?: number;
+			// Runs inside the workspace bootstrap, before the probe's first step.
+			bootstrap?: () => Promise<void>;
 		} = {},
 	) {
 		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-"));
@@ -1427,7 +1429,10 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				initLSPConfig: undefined,
 				getServersForFileWithConfig: (file: string) =>
 					over.serving?.(file) ?? [{ id: "marksman" }],
-				bootstrapFixtureWorkspace: async () => ({ absFile }),
+				bootstrapFixtureWorkspace: async () => {
+					await over.bootstrap?.();
+					return { absFile };
+				},
 				drainPublishTrace: sim.drain,
 				pubLogSize: sim.size,
 				clock: () => timeline.now(),
@@ -2436,7 +2441,14 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(row.detail).toBe("error: per-server timeout after 5000ms");
 		});
 
-		it("does nothing after the deadline: the next fixture keeps its own rows and the workspace stays gone", async () => {
+		// Fixture A is parked at a step `aOver` gates when its deadline fires; the
+		// caller removes its workspace. Fixture B then publishes its dirty finding
+		// and parks before it drains. A's step returns now, after its deadline.
+		// Recurrence: A's tail drained B's publish off the shared cursor and
+		// recreated A's removed directory.
+		async function expireThenResume(
+			aOver: (gate: Promise<void>) => Parameters<typeof measure>[1],
+		) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			const sim = simulateServer("marksman", policy);
 			const timeline = makeTimeline();
@@ -2448,22 +2460,17 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			const gateB = new Promise<void>((resolve) => {
 				releaseB = resolve;
 			});
-			// Fixture A: parked in its fix window's touch when the deadline fires.
 			const a = measure(policy, {
 				sim,
 				timeline,
 				deadlineMs: 5000,
-				touchFile: async (s, file, content) => {
-					if (isFix(content)) await gateA;
-					return s.touchFile(file, content);
-				},
+				...aOver(gateA),
 			});
 			await flush();
 			await vi.advanceTimersByTimeAsync(5000);
 			const expired = await a;
 			expect(expired.row.detail).toContain("per-server timeout");
 			expect(fs.existsSync(expired.dst)).toBe(false);
-			// Fixture B: published its dirty finding and is parked before it drains.
 			let firstTouch = true;
 			const b = measure(policy, {
 				sim,
@@ -2478,14 +2485,71 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				},
 			});
 			await flush();
-			// A's touch returns now, after its deadline.
 			releaseA();
 			await flush();
 			releaseB();
-			const measured = await b;
-			expect(measured.row.detail).toContain("dirtyPubs=1");
-			expect(measured.row.behavior).toBe("silent");
-			expect(fs.existsSync(expired.dst)).toBe(false);
+			return { expired, measured: await b };
+		}
+		const expectIntact = (
+			result: Awaited<ReturnType<typeof expireThenResume>>,
+		) => {
+			expect(result.measured.row.detail).toContain("dirtyPubs=1");
+			expect(result.measured.row.behavior).toBe("silent");
+			expect(fs.existsSync(result.expired.dst)).toBe(false);
+		};
+
+		it("drains nothing after the deadline: the next fixture keeps its dirty publish", async () => {
+			expectIntact(
+				await expireThenResume((gate) => ({
+					touchFile: async (s, file, content) => {
+						if (isFix(content)) await gate;
+						return s.touchFile(file, content);
+					},
+				})),
+			);
+		});
+
+		it("does not move the shared cursor when the deadline fired during the workspace bootstrap", async () => {
+			expectIntact(
+				await expireThenResume((gate) => ({ bootstrap: () => gate })),
+			);
+		});
+
+		it("starts no control, and no directory, after a deadline in the clean-open window", async () => {
+			const result = await expireThenResume((gate) => ({
+				touchFile: async (s, file, content) => {
+					if (file.includes("clean-probe-open")) await gate;
+					return s.touchFile(file, content);
+				},
+			}));
+			expectIntact(result);
+			expect(
+				// The sim is shared with fixture B: A's touches are the ones in A's workspace.
+				result.expired.sim.touches.some(
+					(f) =>
+						f.startsWith(result.expired.dst) &&
+						f.includes("clean-probe-control"),
+				),
+			).toBe(false);
+		});
+
+		it("starts no touch once the deadline fired between two steps", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const timeline = makeTimeline();
+			const { sim } = await measure(policy, {
+				timeline,
+				deadlineMs: 5000,
+				touchFile: async (s, file, content) => {
+					// The deadline passes during the settle after the transition's write.
+					if (!s.touches.length)
+						timeline.at(timeline.now() + 900, () =>
+							vi.advanceTimersByTime(5000),
+						);
+					return s.touchFile(file, content);
+				},
+			});
+			await flush();
+			expect(sim.touches).toHaveLength(1);
 		});
 	});
 
