@@ -42,6 +42,11 @@ let env: ReturnType<typeof setupTestEnvironment>;
 let cache: CacheManager;
 
 beforeEach(() => {
+	// RECURRENCE GUARDED: CI "Changed tests shuffled", seed 202 (PR #6075). The
+	// refused writes of an earlier case stay in the process-wide `unwrittenSlots`
+	// singleton, and filled its cap of 16; a later case's refused write then
+	// evicted one of them and recorded a `cap:` row as its own lost message.
+	_resetProcessSingletonsForTests();
 	env = setupTestEnvironment("pi-lens-5999-slots-");
 	cache = new CacheManager(false);
 	resetDegradationLedger();
