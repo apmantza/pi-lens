@@ -495,7 +495,15 @@ export interface ResolutionDeps {
 	>;
 	createVenvFinder: (
 		command: string,
+		windowsExt?: string,
+		versionArgs?: string[],
+		allowProjectLocal?: boolean,
+		projectBinDirs?: readonly string[],
+		projectBinDirWindowsExt?: Readonly<Record<string, string>>,
 	) => (cwd: string) => Promise<{ path: string; rung: string }>;
+	/** The bin dirs and Windows extensions the production checker passes (#5944). */
+	projectBinDirs?: readonly string[];
+	projectBinDirWindowsExt?: Readonly<Record<string, string>>;
 }
 /** The project-local resolution rungs the nightly pins (venv, vendor/bin, node_modules/.bin). */
 export const RESOLUTION_CASES: readonly ResolutionCase[];

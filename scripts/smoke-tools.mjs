@@ -5688,8 +5688,18 @@ export async function evaluateResolutionCase(deps, root, c) {
 	const bin = resolutionBin(c);
 	try {
 		if (c.seam === "runner") {
+			// The arguments the production checker passes (`toolBinaryChecker` in
+			// runner-helpers.ts): without the per-dir Windows extension map the
+			// finder looks for a bare `ruff` in `.venv\Scripts` and never an `.exe`.
 			const found = await withResolutionDeadline(
-				deps.createVenvFinder(c.tool)(root),
+				deps.createVenvFinder(
+					c.tool,
+					"",
+					["--version"],
+					true,
+					deps.projectBinDirs,
+					deps.projectBinDirWindowsExt,
+				)(root),
 				c.id,
 			);
 			if (found.rung !== "venv" || !sameFile(found.path, expected)) {
@@ -5755,7 +5765,17 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 		}
 		const fmt = await import(pathToFileURL(formattersEntry).href);
 		const helpers = await import(pathToFileURL(helpersEntry).href);
+		const repository = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "session-repository.js"),
+			).href
+		);
 		resolved = {
+			projectBinDirs: [
+				...repository.VENV_BIN_DIRS,
+				...repository.NODE_MODULES_BIN_DIRS,
+			],
+			projectBinDirWindowsExt: repository.PROJECT_BIN_DIR_WINDOWS_EXT,
 			formatters: {
 				sqlfluff: fmt.sqlfluffFormatter,
 				"php-cs-fixer": fmt.phpCsFixerFormatter,
@@ -6197,10 +6217,22 @@ async function main() {
 				const desc = runners
 					.map((r) => {
 						const { status, failureKind, failureMessage } = r.result;
+						const skipWhy =
+							status === "skipped"
+								? [
+										r.result.skipReason,
+										r.result.skipFault,
+										r.result.primaryUnavailableCause,
+									]
+										.filter(Boolean)
+										.join("/")
+								: "";
 						const why =
 							status === "failed" && failureKind
 								? `(${failureKind}: ${(failureMessage ?? "").slice(0, 100)})`
-								: "";
+								: skipWhy
+									? `(${skipWhy})`
+									: "";
 						return `${r.runnerId}:${status}${why}`;
 					})
 					.join(", ");

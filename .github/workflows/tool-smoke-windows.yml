@@ -226,6 +226,20 @@ jobs:
           Remove-Item Env:GIT_SHELL -ErrorAction SilentlyContinue
           node scripts/smoke-sg-no-bash.mjs "--log=$env:RUNNER_TEMP\tool-smoke-windows-sg-pwsh.log"
 
+      # TEMP (exploration run 2, removed before the PR): why helm reads
+      # "unavailable (transient)" and oxlint times out on a cold first start.
+      - name: TEMP probes
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          which -a helm || true
+          time helm version --short || true
+          time helm version --short || true
+          ls "$PI_LENS_HOME/tools/node_modules/.bin" | head -80 || true
+          time "$PI_LENS_HOME/tools/node_modules/.bin/oxlint.cmd" --version || true
+          time "$PI_LENS_HOME/tools/node_modules/.bin/oxlint.cmd" --version || true
+
       # The hand-off to `windows-smoke-notify`, staged on every outcome.
       # `staged.txt` keeps the artifact non-empty when the job failed before
       # any layer wrote a log.
@@ -237,6 +251,11 @@ jobs:
           stage="$RUNNER_TEMP/windows-notify-inputs"
           mkdir -p "$stage"
           cp -f "$RUNNER_TEMP"/tool-smoke-windows-*.log "$stage/" 2>/dev/null || true
+          # pi-lens's own logs hold the availability and skip decisions behind a
+          # skipped row; named so the notifier's `tool-smoke-windows-*.log` glob
+          # does not read them as layer logs.
+          cp -f "$PI_LENS_HOME/extension.log" "$stage/pi-lens-extension.txt" 2>/dev/null || true
+          cp -f "$PI_LENS_HOME/latency.log" "$stage/pi-lens-latency.txt" 2>/dev/null || true
           echo "staged by ${GITHUB_JOB}" > "$stage/staged.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
