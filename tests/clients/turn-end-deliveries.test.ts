@@ -600,21 +600,40 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 	});
 
 	it("leaves another session's message alone when this one settles", () => {
-		// The record leads with P's blocker and carries S's; P settles.
-		stage("S", HEAD("a.ts"));
+		// The record leads with P's blocker and carries S's, a lane's report
+		// included; P settles.
+		const theirs = join(HEAD("a.ts"), REPORT);
+		stage("S", theirs);
 		turnEnd(HEAD("a.ts"), {
 			blockerContent: HEAD("a.ts"),
 			carriedBlockers: [
 				{
 					sessionId: "S",
-					blockerContent: HEAD("a.ts"),
+					blockerContent: theirs,
 					blockingFiles: ["a.ts"],
 				},
 			],
 		});
 		expect(settle("P")).toBe(false);
 		expect(told()).toBeUndefined();
-		expect(ask("S")).toContain(HEAD("a.ts"));
+		expect(told("S")).toBe(theirs);
+		expect(ask("S")).toContain(theirs);
+	});
+
+	it("drops a blocker whose file is gone when another session settles", () => {
+		turnEnd(join(HEAD("a.ts"), ADVISORY), { blockerContent: HEAD("a.ts") });
+		fs.rmSync(path.join(env.tmpDir, "a.ts"));
+		expect(settle("S")).toBe(true);
+		expect(told()).toBe(ADVISORY);
+	});
+
+	it("leaves the waiting messages alone when the record's blocker text is no text", () => {
+		// A stored field is untrusted: the writer must still clear the record.
+		turnEnd(ADVISORY, {
+			blockerContent: ["not text"] as unknown as string,
+		});
+		expect(settle("P")).toBe(true);
+		expect(told()).toBe(ADVISORY);
 	});
 
 	it("keeps a message with no blocker when a gate writer clears its record", () => {
@@ -640,6 +659,7 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 
 		turnEnd(HEAD("a.ts"), { blockerContent: HEAD("a.ts") });
 		recheck("S", "a.ts");
+		expect(storedAddresses()).toEqual([]);
 		expect(ask("P")).toBeUndefined();
 	});
 
@@ -666,7 +686,10 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		};
 		// Beside a live blocker the record is rewritten, alone it is cleared.
 		for (const blockerContent of [HEAD("b.ts"), undefined]) {
-			stage("S", join(ADVISORY, FAILURE));
+			updateDeliverySlot(env.tmpDir, "S", {
+				staged: { content: join(ADVISORY, FAILURE) },
+				last: { signature: "told", sessionId: "S" },
+			});
 			turnEnd(join(HEAD("b.ts"), FAILURE), { ...failing, blockerContent });
 			clearGitGuardTestFailure(cache, env.tmpDir, coordinator("P"), [
 				path.join(env.tmpDir, "a.test.ts"),
