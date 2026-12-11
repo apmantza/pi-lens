@@ -505,7 +505,6 @@ export function createProbeFixture(deps) {
 			reset: live(drainPublishTrace.reset),
 		});
 		const mkdir = live(fs.mkdirSync);
-		const flush = live(flushPublishTrace);
 		// `dst` is pre-created by the caller (mkdtemp'd BEFORE `withTimeout` starts
 		// the race, so its `finally` can always clean it up, even if bootstrapping
 		// itself times out) — pass it straight through as `workspace`.
@@ -717,7 +716,7 @@ export function createProbeFixture(deps) {
 				: undefined,
 			touch,
 			drainPublishTrace: drain,
-			flushPublishTrace: flush,
+			flushPublishTrace,
 			baseline: dirtyClient,
 			servingClient,
 			servesFile: (file) =>

@@ -120,6 +120,62 @@ function pubLine(
 	})}\n`;
 }
 
+// #5960 r7 (PRRT_kwDORt8rec7Cyboi): a window that reads as empty is silence only
+// if the read reached the end of the log. The drainer says so, and a sink that is
+// empty after a read that did not is not evidence. Recurrence: the drainer
+// returned normally with an untouched sink after a failed read, and the last
+// repeat read `silent`.
+describe("createPublishTraceDrainer: whether the log was read to its end (#5960 r7)", () => {
+	const row = pubLine("marksman", 0, "/proj/a.md");
+	const drainOnce = (opts: {
+		text: string;
+		offset?: number;
+		read?: (start: number) => { chunk: string; bytesRead: number } | null;
+	}) => {
+		const bytes = Buffer.from(opts.text);
+		const drain = createPublishTraceDrainer({
+			readLog: () => ({
+				size: bytes.length,
+				read:
+					opts.read ??
+					((start) => {
+						const chunk = bytes.subarray(start).toString("utf8");
+						return { chunk, bytesRead: bytes.length - start };
+					}),
+			}),
+		});
+		drain.reset(opts.offset ?? 0);
+		const sink: DrainedPublish[] = [];
+		return { done: drain(sink, "marksman", "/proj/a.md"), sink };
+	};
+	it.each([
+		["a complete read", { text: row }, true, 1],
+		["nothing new", { text: row, offset: row.length }, true, 0],
+		["a read that failed", { text: row, read: () => null }, false, 0],
+		[
+			"a short read",
+			{
+				text: row,
+				read: (start: number) => ({
+					chunk: row.slice(start, start + 10),
+					bytesRead: 10,
+				}),
+			},
+			false,
+			0,
+		],
+		["a partial last line", { text: row + row.slice(0, 20) }, false, 1],
+		["no complete line", { text: row.trimEnd() }, false, 0],
+		// The log is smaller than the cursor: it was rotated or truncated, and
+		// whatever was in it before is gone.
+		["a log that shrank", { text: row, offset: row.length + 50 }, false, 1],
+	])("returns the read's verdict for %s", (_name, opts, done, kept) => {
+		const read = drainOnce(opts);
+		expect(read.done).toBe(done);
+		expect(read.sink).toHaveLength(kept);
+	});
+});
+
 describe("classifyCleanBehavior (phase-aware 4-way)", () => {
 	it("scopes an interleaved extension.log trace to the row's server and document", () => {
 		// #3390 recurrence: a shared extension.log lets another live server's
