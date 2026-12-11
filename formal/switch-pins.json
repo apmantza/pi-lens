@@ -2163,6 +2163,11 @@
 					"value": "TRUE",
 					"test": "tests/clients/turn-end-deliveries.test.ts",
 					"title": "takes a slot staged after the record was written, and settles both"
+				},
+				"GateEditsSlot": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-deliveries.test.ts",
+					"title": "edits the waiting slot before a gate record write that never completes"
 				}
 			},
 			"notCodeChoice": [

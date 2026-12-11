@@ -16,7 +16,9 @@ EXTENDS Naturals
 \* SlotFirst: a turn end writes the slot before the record (TRUE, as-built).
 \* NewestWins: a reader takes the slot's copy when it is newer than the
 \*   record's (TRUE, as-built). FALSE always takes the record's.
-CONSTANTS KeepFailed, SlotFirst, NewestWins
+\* GateEditsSlot: settleGuardRecord edits the waiting slot before rewriting
+\*   the record (TRUE). FALSE is round 3's record-only retirement.
+CONSTANTS KeepFailed, SlotFirst, NewestWins, GateEditsSlot
 
 \* Two messages reach every order of an older and a newer copy.
 MaxMsg == 2
@@ -32,16 +34,18 @@ VARIABLES
     slot,    \* the slot's copy in the file
     held,    \* P's failed slot write: [on, over (the file's copy then), val]
     locked,  \* another process holds the store's lock
-    step,    \* the write P's process still owes: [k, m, told, backed]
+    step,    \* the write P's process still owes: [k, m, told, backed, v]
     staged,  \* the last message P's turn ends staged
     owed,    \* the staged message no request took yet; a newer one replaces it
     got,     \* per message, its deliveries to this life of P's process
     crashed, \* P's process died once
+    retired, \* per message: 0 not retired, 1 slot edited, 2 slot edit refused
+    retold,  \* messages whose retired blocker (v = 0) was later delivered
     forgot   \* the message owed then that only its memory held, or 0
-vars == <<rec, slot, held, locked, step, staged, owed, got, crashed, forgot>>
+vars == <<rec, slot, held, locked, step, staged, owed, got, crashed, forgot, retired, retold>>
 
 NotHeld == [on |-> FALSE, over |-> None, val |-> None]
-Idle == [k |-> "idle", m |-> 0, told |-> FALSE, backed |-> FALSE]
+Idle == [k |-> "idle", m |-> 0, told |-> FALSE, backed |-> FALSE, v |-> 0]
 
 Init ==
     /\ rec = None /\ slot = None /\ held = NotHeld
@@ -49,6 +53,7 @@ Init ==
     /\ staged = 0 /\ owed = 0
     /\ got = [m \in 1..MaxMsg |-> 0]
     /\ crashed = FALSE /\ forgot = 0
+    /\ retired = [m \in 1..MaxMsg |-> 0] /\ retold = {}
 
 \* `currentSlots`: the file's slot, with P's own failed write over it.
 Slot == IF held.on /\ slot \in {held.over, None} THEN held.val ELSE slot
@@ -75,7 +80,7 @@ Stage ==
        /\ step' = [Idle EXCEPT !.k = "stage", !.m = m]
        /\ IF SlotFirst THEN WriteSlot(copy) /\ rec' = rec
                        ELSE rec' = copy /\ UNCHANGED <<slot, held>>
-    /\ UNCHANGED <<locked, got, crashed, forgot>>
+    /\ UNCHANGED <<locked, got, crashed, forgot, retired, retold>>
 
 StageEnd ==
     /\ step.k = "stage"
@@ -83,9 +88,10 @@ StageEnd ==
        IF SlotFirst THEN rec' = copy /\ UNCHANGED <<slot, held>>
                     ELSE WriteSlot(copy) /\ rec' = rec
     /\ step' = Idle
-    /\ UNCHANGED <<locked, staged, owed, got, crashed, forgot>>
+    /\ UNCHANGED <<locked, staged, owed, got, crashed, forgot, retired, retold>>
 
-Deliver(m) ==
+Deliver(m, v) ==
+    /\ retold' = IF v = 0 /\ retired[m] # 0 THEN retold \cup {m} ELSE retold
     /\ got' = [got EXCEPT ![m] = @ + 1]
     /\ owed' = IF owed = m THEN 0 ELSE owed
 
@@ -95,32 +101,56 @@ Deliver(m) ==
 Take(told) ==
     /\ step = Idle /\ Waiting # None
     /\ step' = [k |-> "take", m |-> Waiting.m, told |-> told,
-                backed |-> rec # None]
+                backed |-> rec # None, v |-> Waiting.v]
     /\ rec' = None
-    /\ IF told THEN Deliver(Waiting.m) ELSE UNCHANGED <<got, owed>>
-    /\ UNCHANGED <<slot, held, locked, staged, crashed, forgot>>
+    /\ IF told THEN Deliver(Waiting.m, Waiting.v) ELSE UNCHANGED <<got, owed, retold>>
+    /\ UNCHANGED <<slot, held, locked, staged, crashed, forgot, retired>>
 
 TakeEnd ==
     /\ step.k = "take"
     /\ WriteSlot(None)
     /\ step' = Idle
     /\ IF ~step.told /\ (KeepFailed \/ ~locked \/ step.backed)
-          THEN Deliver(step.m) ELSE UNCHANGED <<got, owed>>
-    /\ UNCHANGED <<rec, locked, staged, crashed, forgot>>
+          THEN Deliver(step.m, step.v) ELSE UNCHANGED <<got, owed, retold>>
+    /\ UNCHANGED <<rec, locked, staged, crashed, forgot, retired>>
 
-\* A commit-gate write rewrites the unread record as its owner's blockers.
-GateRewrite ==
+\* settleGuardRecord first calls retireFromSlots, which edits the message the
+\* reader sees (`Slot`) and only if the record's blocker is in it. An edit that
+\* is written also writes what P held over the file. A refused edit is not
+\* held for a file-backed slot (it could undo another process's later take),
+\* but an already held message is edited in this process even on refusal.
+\* keep retains the live advisory (v = 1); otherwise both copies are cleared.
+\* The edit acts only on the message selected (`at` under the lock), and stamps
+\* are taken as distinct: the model keeps selection and edit one step.
+GateRewrite(keep) ==
     /\ rec # None /\ rec.v = 0 /\ step = Idle
-    /\ rec' = [rec EXCEPT !.v = 1]
-    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed, forgot>>
+    /\ LET edited(copy) == IF keep THEN [copy EXCEPT !.v = 1] ELSE None
+           edits == GateEditsSlot /\ Slot.m = rec.m IN
+       /\ slot' = IF edits /\ ~locked THEN edited(Slot) ELSE slot
+       /\ held' = IF ~edits THEN held
+                  ELSE IF ~locked THEN NotHeld
+                  ELSE IF held.on /\ held.val.m = rec.m
+                       THEN [held EXCEPT !.val = edited(held.val)] ELSE held
+    /\ owed' = IF ~keep /\ owed = rec.m THEN 0 ELSE owed
+    /\ step' = [Idle EXCEPT !.k = "gate", !.m = rec.m, !.backed = locked, !.v = IF keep THEN 1 ELSE 0]
+    /\ UNCHANGED <<rec, locked, staged, got, crashed, forgot, retired, retold>>
+
+\* Only the second write completes retirement. Crash between the writes
+\* leaves the old record, so it has not committed a retirement of that copy.
+GateEnd ==
+    /\ step.k = "gate"
+    /\ rec' = IF step.v = 1 THEN [m |-> step.m, v |-> 1] ELSE None
+    /\ retired' = [retired EXCEPT ![step.m] = IF step.backed THEN 2 ELSE 1]
+    /\ step' = Idle
+    /\ UNCHANGED <<slot, held, locked, staged, owed, got, crashed, forgot, retold>>
 
 OtherStage ==
     /\ rec # None /\ rec' = None
-    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed, forgot>>
+    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed, forgot, retired, retold>>
 
 Lock ==
     /\ locked' = ~locked
-    /\ UNCHANGED <<rec, slot, held, step, staged, owed, got, crashed, forgot>>
+    /\ UNCHANGED <<rec, slot, held, step, staged, owed, got, crashed, forgot, retired, retold>>
 
 \* P's process dies and its session resumes in another. What only its memory
 \* held is gone: a message staged under a held lock is left to the record, the
@@ -131,19 +161,20 @@ Crash ==
     /\ forgot' = IF held.on /\ held.val.m = owed THEN owed ELSE 0
     /\ held' = NotHeld /\ step' = Idle
     /\ got' = [m \in 1..MaxMsg |-> 0]
-    /\ UNCHANGED <<rec, slot, locked, staged, owed>>
+    /\ UNCHANGED <<rec, slot, locked, staged, owed, retired, retold>>
 
 Next ==
     \/ Stage \/ StageEnd
     \/ \E told \in BOOLEAN : Take(told)
-    \/ TakeEnd \/ GateRewrite \/ OtherStage \/ Lock \/ Crash
+    \/ TakeEnd \/ (\E keep \in BOOLEAN : GateRewrite(keep)) \/ GateEnd \/ OtherStage \/ Lock \/ Crash
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ rec \in Copies /\ slot \in Copies
     /\ held \in [on : BOOLEAN, over : Copies, val : Copies]
-    /\ step.k \in {"idle", "stage", "take"}
+    /\ step.k \in {"idle", "stage", "take", "gate"}
+    /\ retired \in [1..MaxMsg -> 0..2] /\ retold \subseteq 1..MaxMsg
     /\ owed \in 0..MaxMsg /\ forgot \in 0..MaxMsg
 
 \* One life of P's process delivers no message twice.
@@ -156,5 +187,11 @@ NoLoss == (step = Idle /\ owed \notin {0, forgot}) => Waiting.m = owed
 \* The same with no exception: the as-built code does not hold it
 \* (`Open6075CrashForgets`).
 NoLossEver == (step = Idle /\ owed # 0) => Waiting.m = owed
+
+\* A completed retirement does not later deliver its removed blocker,
+\* except when the slot edit was refused. The strict property exposes that
+\* known gap under as-built switches (Open6075GateLockRefused).
+NoRetiredDelivery == \A m \in retold : retired[m] = 2
+NoRetiredDeliveryEver == retold = {}
 
 =============================================================================

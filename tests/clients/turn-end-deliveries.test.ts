@@ -23,6 +23,7 @@ import {
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import {
 	clearGitGuardTestFailure,
+	mergeGitGuardTestFailure,
 	retireSettledGitGuardRecord,
 	syncGitGuardRecord,
 	type TurnEndFindingsCache,
@@ -663,6 +664,34 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		expect(ask("P")).toBeUndefined();
 	});
 
+	it("edits the waiting slot before a gate record write that never completes", () => {
+		// RECURRENCE GUARDED: PR #6075 F3. A crash between the gate's writes
+		// must leave the edited slot and the unretired record, in that order.
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		turnEnd(both, { blockerContent: both });
+		let slotBeforeWrite: string | undefined;
+		const write = cache.writeCache.bind(cache);
+		cache.writeCache = (scanner, data, cwd, meta) => {
+			if (scanner === "turn-end-findings") {
+				slotBeforeWrite = told();
+				throw new Error("stop between the gate's writes");
+			}
+			return write(scanner, data, cwd, meta);
+		};
+		try {
+			recheck("S", "a.ts");
+		} finally {
+			cache.writeCache = write;
+		}
+		expect(slotBeforeWrite).toBe(HEAD("b.ts"));
+		expect(
+			cache.readCache<TurnEndFindingsCache>("turn-end-findings", env.tmpDir)
+				?.data.blockerContent,
+		).toBe(both);
+		record("OTHER-SESSION", "S");
+		expect(ask("P")).toContain(HEAD("b.ts"));
+	});
+
 	it("takes the gate's newer text while the record is there, and keeps the slot's time", () => {
 		// An edit that renewed the slot's time would beat the record the same
 		// writer rewrites next, and hold the message past its window.
@@ -697,6 +726,37 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 			expect(told("P")).toBe(HEAD("b.ts"));
 			expect(told("S")).toBe(ADVISORY);
 		}
+	});
+
+	it("retires a replaced test failure from waiting slots without dropping live sections", () => {
+		// RECURRENCE GUARDED: PR #6075 F7. A new failed run replaced the record's
+		// text but another session's turn end uncovered the old failure in P's slot.
+		turnEnd(join(HEAD("b.ts"), FAILURE, ADVISORY), {
+			blockerContent: HEAD("b.ts"),
+			testFailures: true,
+			testFailureContent: FAILURE,
+			testFailureFiles: ["a.test.ts"],
+		});
+		stage("S", join(FAILURE, ADVISORY));
+		// A session whose message holds none of the replaced text is no concern of
+		// the new run.
+		stage("Q", REPORT);
+		mergeGitGuardTestFailure(
+			cache,
+			env.tmpDir,
+			coordinator("P"),
+			"NEW_FAILURE",
+			["a.test.ts"],
+		);
+		expect(
+			cache.readCache<TurnEndFindingsCache>("turn-end-findings", env.tmpDir)
+				?.data.content,
+		).toContain("NEW_FAILURE");
+		record("OTHER-SESSION", "T");
+		expect(ask("P")).toContain(join(HEAD("b.ts"), ADVISORY));
+		expect(told("S")).toBe(ADVISORY);
+		expect(ask("S")).toContain(ADVISORY);
+		expect(told("Q")).toBe(REPORT);
 	});
 
 	it("finds an MCP host's slot by the session that last told it", () => {

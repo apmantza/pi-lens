@@ -1287,9 +1287,41 @@ then has the message, as in every release before #5999 S1, until another
 session's turn end replaces it. `forgot` names that one message; every other
 message still falls under `NoLoss`.
 
+`GateEditsSlot` (as-built `TRUE`) models `settleGuardRecord`: `GateRewrite`
+edits the slot, then `GateEnd` clears or rewrites the record. A held lock refuses the
+file edit; an edit to a message already held in the process stays there.
+A crash between the writes leaves the old record, whose retirement has not
+completed. Version 0 carries the blocker; version 1 keeps the live advisory.
+`NoRetiredDelivery` forbids delivering version 0 after a completed retirement,
+except when the slot edit was refused. `Pre6075GateRecordOnly` switches the
+edit off (round 3) and violates that property. `Open6075GateLockRefused` uses
+the as-built switches and violates `NoRetiredDeliveryEver`, which has no
+refusal exception: another session replaces the rewritten record, exposing
+the unedited slot. Neither property bounds how many writes can be refused.
+
+Round-5 TLC 1.7.4 measurements (`java -cp <tla2tools.jar> tlc2.TLC -workers 1
+-config <config>.cfg TurnEndDelivery`, isolated JVM temp and metadir):
+
+| Config | Before distinct states | After distinct states | Expected result |
+|---|---:|---:|---|
+| TurnEndDelivery | 504 | 4972 | pass |
+| Pre6075HeldLockReplay | 132 | 219 | violated NoReplay |
+| Mut6075RecordFirst | 19 | 20 | violated NoLoss |
+| Mut6075RecordWins | 30 | 31 | violated NoLoss |
+| Open6075CrashForgets | 24 | 25 | violated NoLossEver |
+| Pre6075GateRecordOnly | absent | 94 | violated NoRetiredDelivery |
+| Open6075GateLockRefused | absent | 263 | violated NoRetiredDeliveryEver |
+
+Every run finishes in less than one second locally. The state space grows
+because each gate can clear or rewrite, and can die between its two writes;
+`scripts/tla-model-costs.json` retains the 1.7-second CI estimate.
+
 Not modelled: the 30-minute window, the slot cap, a damaged slot part, a
-subagent's shutdown, a second MCP server on the host's one address, and the
-commit gate taking a resolved blocker out of the slot (`retireFromSlots`).
+subagent's shutdown, a second MCP server on the host's one address, slot edits
+that retire only some of several blocker sections, and a message staged between
+the gate's unlocked selection and its locked edit (the edit compares the
+message's `at` under the lock, so the model keeps selection and edit one step;
+two stamps are taken as distinct).
 
 ### TurnStateOwner (#4751)
 

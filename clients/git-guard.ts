@@ -3105,7 +3105,7 @@ export function mergeGitGuardTestFailure(
 				(candidate) => guardPathKey(candidate, cwd) === guardPathKey(file, cwd),
 			) === index,
 	);
-	writeGitGuardRecord(cacheManager, runtime, cwd, {
+	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		content: [blockerContent, content].filter(Boolean).join("\n\n"),
 		blockerContent,
 		blockingFiles: existing?.blockingFiles ?? [],

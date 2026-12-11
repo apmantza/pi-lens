@@ -32,6 +32,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { updateDeliverySlot } from "../../../clients/turn-end-deliveries.js";
 import { getProjectDataDir } from "../../../clients/file-utils.js";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 import type { TestRunnerFindingsCache } from "../../../clients/project-diagnostics/runner-adapters/runner-findings.js";
@@ -202,6 +203,33 @@ describe("#4943 R2: the MCP host reads the turn-end slot as its own address", ()
 		expect(skips?.latestReasons.map((entry) => entry.subject)).toEqual([
 			PI_SESSION,
 		]);
+	});
+
+	it("acknowledges a slot-only MCP message after another session replaces the record", async () => {
+		// RECURRENCE GUARDED: PR #6075 F6. Using address && sessionId settles
+		// the server's id instead of mcp-host and replays the acknowledged slot.
+		const cache = new CacheManager(false);
+		updateDeliverySlot(tmpDir, MCP_DELIVERY_ADDRESS, {
+			staged: { content: "the MCP message still waiting" },
+		});
+		stage(cache, {
+			content: "the MCP message still waiting",
+			deliverTo: MCP_DELIVERY_ADDRESS,
+		});
+		const piStaged = stage(cache, {
+			content: "the pi session's newer message",
+			deliverTo: PI_SESSION,
+		});
+		const delivery = await runTurnEndForIpc(tmpDir);
+		expect(delivery.outcome.turnEnd).toContain("the MCP message still waiting");
+		expect(delivery.deliveryId).toBeTruthy();
+		expect(acknowledgeTurnEnd(tmpDir, delivery.deliveryId as string)).toBe(
+			true,
+		);
+		const next = await runTurnEndForIpc(tmpDir);
+		expect(next.outcome.turnEnd).toBeUndefined();
+		expect(next.deliveryId).toBeUndefined();
+		expect(stored()).toBe(piStaged);
 	});
 
 	it("acknowledges only the message it delivered, not one a pi turn end staged since", async () => {
