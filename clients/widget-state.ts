@@ -2866,6 +2866,9 @@ function formatFileRowVertical(
 	const errors = rec.diagnosticCounts.errors;
 	const warnings = rec.diagnosticCounts.warnings;
 	const formatterFailed = hasFailedFormatter(rec);
+	// #5258: a formatter row is drawn for a file no check completed on (still
+	// running, or one no check can cover), so the row says which, not `clean`.
+	const unproven = isPendingAnalysis(rec) ? "pending" : rec.uncheckedReason;
 	// Diagnostic severity outranks formatter failure (#1348 review): a file
 	// with blocking diagnostics shows the blocking dot even if a format also
 	// failed -- same precedence as the horizontal renderer.
@@ -2878,7 +2881,9 @@ function formatFileRowVertical(
 					? yellow("!")
 					: isUncheckedClean(rec)
 						? yellow("⚠")
-						: green("✓");
+						: unproven !== undefined
+							? dim("·")
+							: green("✓");
 	const runnerNames = [...rec.runners.entries()]
 		.filter(([, r]) => r.status !== "skipped")
 		.map(([id]) => id)
@@ -2892,7 +2897,7 @@ function formatFileRowVertical(
 				? " " + yellow(`${warnings}W`)
 				: isUncheckedClean(rec)
 					? " " + yellow("unchecked")
-					: " " + dim("clean");
+					: " " + dim(unproven ?? "clean");
 	const changedFormatters = [...rec.formatters.entries()]
 		.filter(([, f]) => f.changed && f.success)
 		.map(([name]) => name);

@@ -3536,6 +3536,7 @@ describe("a file no check completed on is not clean in the footer (#5258)", () =
 		delete older.files[0].uncheckedReason;
 		expect(importWidgetState(older)).toBe(true);
 		expect(renderWidget(120, theme).join("\n")).toContain("✓ clean");
+		expect(visibleFrame(renderWidget(60, theme))).toContain("✓ open.ts");
 	});
 });
 
@@ -3584,6 +3585,51 @@ describe("a file no check can ever cover (#5287)", () => {
 
 		recordDiagnostics("/repo/checked.ts", []);
 		expect(renderWidget(120, theme).join("\n")).toContain("✓ clean");
+	});
+
+	// Recurrence prevented: #5258 r7. The header withheld `✓ clean`, and the
+	// narrow frame's row for the same file read `✓ gen.ts  fmt:biome clean`:
+	// the row's dot and word were the fall-through after the coverable
+	// unchecked case, so a formatted file nothing analysed read clean.
+	it.each([
+		["a generated file", { changed: true, success: true }, "· gen.ts"],
+		["a failed format", { changed: false, success: false }, "x gen.ts"],
+	])(
+		"the vertical row names the reason, never clean (%s)",
+		(_name, run, lead) => {
+			recordFormatter("/repo/gen.ts", "biome", run.changed, run.success);
+			recordDiagnostics("/repo/gen.ts", [], undefined, undefined, flagged);
+			const row = visibleFrame(renderWidget(69, theme))
+				.split("\n")
+				.find((line) => line.includes("gen.ts"));
+			expect(row?.trimStart().startsWith(lead), row).toBe(true);
+			expect(row).toContain(inapplicable.reason);
+			expect(row).not.toContain("✓");
+			expect(row).not.toContain("clean");
+		},
+	);
+
+	// The same fall-through drew a formatted file's next edit as clean while its
+	// checks were still running: a runner completion drops the final snapshot.
+	it("a formatted file's vertical row reads pending until its check completes", () => {
+		const rowOf = () =>
+			visibleFrame(renderWidget(69, theme))
+				.split("\n")
+				.find((line) => line.includes("a.ts")) ?? "";
+		recordFormatter("/repo/a.ts", "biome", true, true);
+		recordDiagnostics("/repo/a.ts", [], undefined, undefined, {
+			reason: "no primary checker is enabled for this kind",
+		});
+		recordRunner("/repo/a.ts", "tree-sitter", "succeeded", 0);
+		expect(rowOf().trimStart().startsWith("· a.ts"), rowOf()).toBe(true);
+		expect(rowOf()).toContain("pending");
+		expect(rowOf()).not.toContain("clean");
+		// The last run's reason is not this run's answer.
+		expect(rowOf()).not.toContain("no primary checker");
+
+		recordDiagnostics("/repo/a.ts", []);
+		expect(rowOf().trimStart().startsWith("✓ a.ts"), rowOf()).toBe(true);
+		expect(rowOf()).toContain("clean");
 	});
 
 	it("still draws a finding the file holds", () => {
