@@ -42,12 +42,32 @@ interface CancelToken {
 	onCancellationRequested(listener: () => void): unknown;
 }
 
+/** Every entry into the wait reads the pull support. Past the deadline a re-entry
+ *  sends nothing and sleeps on nothing, so a wait that enters again without end
+ *  holds the thread and the runner could report no failure (review r3, F7). */
+const MAX_SUPPORT_READS = 1_000;
+function boundReentries(state: LSPClientState): void {
+	let support = state.workspaceDiagnosticsSupport;
+	let reads = 0;
+	Object.defineProperty(state, "workspaceDiagnosticsSupport", {
+		get: () => {
+			reads += 1;
+			if (reads > MAX_SUPPORT_READS) throw new Error("re-entered without end");
+			return support;
+		},
+		set: (next: typeof support) => {
+			support = next;
+		},
+	});
+}
+
 /** A state whose document pulls are answered by `answer`, in request order. */
 function pullingState(
 	answer: (n: number, token: CancelToken) => Promise<unknown>,
 	serverId = "csharp",
 ) {
 	const state = createMockState({ serverId });
+	boundReentries(state);
 	const pulls: string[] = [];
 	state.connection.sendRequest = vi.fn(
 		(method: string, _params: unknown, token: CancelToken) => {
@@ -93,10 +113,11 @@ const clean = async () => ({ kind: "full", items: [] });
 function track(wait: Promise<string>) {
 	const startedAt = Date.now();
 	const seen: { outcome?: string; atMs?: number } = {};
-	void wait.then((outcome) => {
+	const settle = (outcome: string): void => {
 		seen.outcome = outcome;
 		seen.atMs = Date.now() - startedAt;
-	});
+	};
+	void wait.then(settle, (error: unknown) => settle(String(error)));
 	return seen;
 }
 
@@ -306,9 +327,6 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		loadingPassed(state);
 		await vi.advanceTimersByTimeAsync(2_000);
 		fail();
-		// Read before the deadline: see "a failing pull of a ready server".
-		await vi.advanceTimersByTimeAsync(1_000);
-		expect(pulls).toHaveLength(2);
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
 		expect(pulls).toHaveLength(2);
@@ -367,8 +385,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 	// Recurrence (review r3, F7): nothing is stored after a failed pull, and the
 	// hold went back to the readiness gate for that alone. Past the deadline the
 	// pull is skipped and the hold is empty, so the re-entry never yielded and the
-	// process froze. The pulls are counted BEFORE the deadline, so a lost guard
-	// fails here and does not hang the file.
+	// process froze.
 	it("a failing pull of a ready server is not asked again by the hold", async () => {
 		const { state, pulls } = pullingState(async () => {
 			throw Object.assign(new Error("internal"), { code: -32603 });
