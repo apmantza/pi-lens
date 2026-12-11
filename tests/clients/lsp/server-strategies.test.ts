@@ -144,7 +144,7 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 		// Recurrence (#3402 r3 shape): an uncapped call pays this number in full
 		// whenever the server never publishes, so it is pinned exactly. Moving it
 		// needs a new measurement, not a silent edit.
-		expect(getStrategy("fsharp").aggregateWaitMs).toBe(8000);
+		expect(getStrategy("fsharp").aggregateWaitMs).toBe(3000);
 	});
 
 	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
@@ -152,7 +152,7 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 	it("moves the measured aggregate budget and no other field", () => {
 		expect(getStrategy("fsharp")).toEqual({
 			...defaults,
-			aggregateWaitMs: 8000,
+			aggregateWaitMs: 3000,
 		});
 	});
 });

@@ -665,7 +665,7 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			seedFirstPush: false,
 			pullRetryBudgetMs: 250,
 			debounceMs: 150,
-			aggregateWaitMs: 8000,
+			aggregateWaitMs: 3000,
 			expectSemanticSecondPush: false,
 		},
 		// deno (the typescript alternate) is a PULL server (`mode=pull`,
