@@ -3548,7 +3548,8 @@ describe("mapRelatedTests generalized to compiled sources", () => {
 			60,
 			{
 				tests: ["tests/fallback.test.ts"],
-				output: "FAIL tests/first.test.ts:12\n❯ tests/second.test.ts:4",
+				output:
+					" FAIL  tests/first.test.ts > case\n ❯ tests/second.test.ts (2 tests | 1 failed)",
 			},
 		);
 		expect(reason).toContain("tests/first.test.ts, tests/second.test.ts");
