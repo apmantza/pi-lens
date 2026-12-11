@@ -378,6 +378,13 @@ export interface InlineBlockerRecord {
 		sha256?: string | undefined;
 	};
 	/**
+	 * #5998: when pi-lens's own write last moved `recordedHash`
+	 * (`followOwnWrite`). A run marked before it read the bytes that write
+	 * replaced, so it retires none of this record's rows. `recordedAtMs` stays
+	 * the verdict's: the import axis orders the dependencies against it.
+	 */
+	rewrittenAtMs?: number;
+	/**
 	 * #1641: the 1-based cited lines of the diagnostics behind `summary`,
 	 * captured at write time (`dispatchResult.blockers[].line` in
 	 * `pipeline.ts`) rather than re-parsed from the rendered text — see
@@ -1087,18 +1094,23 @@ export class RuntimeCoordinator {
 		// rather than filtering (AGENTS.md shape 10); it just stops counting for
 		// the gate the agent was shown nothing for.
 		this._gitGuardMemo = {
-			entries: this.getInlineBlockersSnapshot()
-				.filter((entry) => !entry.policySuppressed)
-				.map((entry) => ({
-					filePath: entry.filePath,
-					summary: entry.summary.trim(),
-				})),
+			entries: this.gitGuardEntries(),
 			verdict: hasBlockers ? { filePath: blockerFile } : undefined,
 			firstLine: output
 				.split("\n")
 				.map((line) => line.trim())
 				.find((line) => line.length > 0),
 		};
+	}
+
+	/** The live records the commit gate counts, with the text it quotes. */
+	private gitGuardEntries(): GitGuardMemo["entries"] {
+		return this.getInlineBlockersSnapshot()
+			.filter((entry) => !entry.policySuppressed)
+			.map((entry) => ({
+				filePath: entry.filePath,
+				summary: entry.summary.trim(),
+			}));
 	}
 
 	/**
@@ -2236,7 +2248,8 @@ export class RuntimeCoordinator {
 	 * unconfirmed, stay. A blocker is still observed only at its own line, in
 	 * range or withheld by the run's edit-range gate (#4484 round 3). The run
 	 * must be about the recorded bytes: marked after
-	 * they were read (`recordedAtMs`), with the file still holding them
+	 * they were read (`recordedAtMs`, or `rewrittenAtMs` once pi-lens's own
+	 * write moved the record, #5998), with the file still holding them
 	 * (`recordedHash`). An emptied record is deleted and its file is noted
 	 * Resolved for turn end, as a clean write's clear does.
 	 *
@@ -2259,7 +2272,7 @@ export class RuntimeCoordinator {
 			run.sha256 === undefined ||
 			existing.recordedHash !== run.sha256 ||
 			existing.recordedAtMs === undefined ||
-			run.markedAtMs < existing.recordedAtMs
+			run.markedAtMs < (existing.rewrittenAtMs ?? existing.recordedAtMs)
 		)
 			return 0;
 		const unconfirmed = new Set(run.unconfirmedServerIds);
@@ -2998,6 +3011,60 @@ export class RuntimeCoordinator {
 			});
 		}
 		return retired;
+	}
+
+	/**
+	 * #5998: pi-lens's own writer (a formatter, an autofix) replaced the bytes
+	 * with hash `beforeSha256` by `after`. No check ran, so nothing was fixed:
+	 * each baseline of the file's record that was those bytes moves to the new
+	 * ones, and the record stays a blocker for the gate, the turn end and the
+	 * session read. A baseline that was not those bytes does not move: somebody
+	 * else had changed the file first, and their change keeps its own rule.
+	 *
+	 * `rewrite` places the record's rows in the new bytes and says whether the
+	 * disposition policy still suppresses them all there; it runs only when the
+	 * verdict's own baseline moves. Returns whether that one did, so the caller
+	 * moves the anchor with it.
+	 */
+	followOwnWrite(
+		filePath: string,
+		beforeSha256: string,
+		after: { size: number; sha256: string },
+		rewrite: (record: {
+			diagnostics: readonly Diagnostic[];
+			policySuppressed: boolean;
+		}) => { diagnostics: Diagnostic[]; policySuppressed: boolean },
+	): boolean {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		// A writer that changed nothing is no write: moving `rewrittenAtMs` for it
+		// would refuse the answer of a run that did read these bytes.
+		if (!existing || after.sha256 === beforeSha256) return false;
+		if (existing.reobserved?.sha256 === beforeSha256)
+			this._pendingInlineBlockers.set(filePath, {
+				...existing,
+				reobserved: { ...existing.reobserved, ...after },
+			});
+		if (existing.recordedHash !== beforeSha256) return false;
+		const { diagnostics, policySuppressed } = rewrite({
+			diagnostics: existing.diagnostics ?? [],
+			policySuppressed: existing.policySuppressed === true,
+		});
+		this._pendingInlineBlockers.set(filePath, {
+			// A record that holds text only has no row to place.
+			...(existing.diagnostics
+				? narrowedRecord(existing, diagnostics, this.projectRoot || undefined)
+				: existing),
+			recordedSize: after.size,
+			recordedHash: after.sha256,
+			rewrittenAtMs: Date.now(),
+			policySuppressed,
+		});
+		// The gate quotes the memo, which still cites the lines from before.
+		this._gitGuardMemo = {
+			...this._gitGuardMemo,
+			entries: this.gitGuardEntries(),
+		};
+		return true;
 	}
 
 	/**

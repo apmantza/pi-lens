@@ -49,6 +49,11 @@ export interface FormatOptions {
 	 */
 	writeHold?: FileMutationHold;
 	/**
+	 * #5998: taken by each formatter right before it writes, and settled when its
+	 * child has ended, whatever bound gave up on it.
+	 */
+	ownWrite?: (filePath: string) => () => void;
+	/**
 	 * The session root the file is classified against (#4689). A file whose
 	 * identity is not in a writable root (`session`, `linked-worktree`) is
 	 * refused and nothing is written, whichever spelling named it.
@@ -171,6 +176,7 @@ export class FormatService {
 			options.hook,
 			abandoned,
 			options.writeHold,
+			options.ownWrite,
 		);
 
 		// Record new file state after formatting
@@ -222,6 +228,7 @@ export class FormatService {
 		hook: LedgerHookKey = "tool_result_edit",
 		abandoned: Promise<unknown>[] = [],
 		writeHold?: FileMutationHold,
+		ownWrite?: FormatOptions["ownWrite"],
 	): Promise<FormatterResult[]> {
 		const results: FormatterResult[] = [];
 		const startedAt = Date.now();
@@ -241,14 +248,15 @@ export class FormatService {
 			// This keeps one total formatter budget per file instead of re-arming a
 			// 30s timer for every formatter.
 			try {
-				const run: Promise<FormatterResult> = loadFormatters().then(
-					({ formatFile }) =>
-						formatFile(
-							filePath,
-							formatter,
-							writeHold && (() => writeHold.enter(run)),
-						),
-				);
+				let settleOwnWrite: (() => void) | undefined;
+				const run: Promise<FormatterResult> = loadFormatters()
+					.then(({ formatFile }) =>
+						formatFile(filePath, formatter, async () => {
+							await writeHold?.enter(run);
+							settleOwnWrite = ownWrite?.(filePath);
+						}),
+					)
+					.finally(() => settleOwnWrite?.());
 				const result = await bounded(run, {
 					ms: remainingMs,
 					signal,
