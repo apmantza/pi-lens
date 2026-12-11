@@ -9,10 +9,14 @@
 // Recurrence each case names: the real-server rows passed 12 of 12 nights
 // while each of these phases was broken for users; a phase that cannot red
 // here would be a vacuous nightly cell.
-import * as fs from "node:fs";
+// The default export is the one CommonJS `fs` object `scripts/smoke-tools.mjs`
+// reads, so the #5971 emulation below reaches the harness. An ESM namespace
+// import cannot be spied (`Module namespace is not configurable`).
+import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import * as widgetState from "../../clients/widget-state.js";
 import { LSP_FIXTURES, runLspGate } from "../../scripts/smoke-tools.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
@@ -67,18 +71,26 @@ function scriptedTool(
 		onConfirmedNoBlockers?: (info: { filePath: string }) => void,
 	) => ({
 		async execute(_id: string, params: { path: string }) {
-			const file = params.path;
-			calls.push(file);
+			// Production normalizes the path before it keys a record or a live
+			// root (tools/lsp-diagnostics.ts `absPath`, clients/pipeline.ts
+			// `widgetKey`), so the record and the roots carry the identity
+			// spelling. `calls` keeps the spelling the harness asked with (#5971).
+			const file = normalizeMapKey(params.path);
+			calls.push(params.path);
 			const content = fs.readFileSync(file, "utf8");
-			const second = path.join(workspace, "second-project");
+			const second = normalizeMapKey(path.join(workspace, "second-project"));
 			roots.add(
 				file.startsWith(second + path.sep) &&
 					fs.existsSync(path.join(second, ".git")) &&
 					!faults.has("secondShared")
 					? second
-					: workspace,
+					: normalizeMapKey(workspace),
 			);
-			if (faults.has("throws") && file === absFile() && !content.includes(SEED))
+			if (
+				faults.has("throws") &&
+				file === normalizeMapKey(absFile()) &&
+				!content.includes(SEED)
+			)
 				throw new Error("HARNESS BUG: the scripted tool exploded");
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
 			const missing =
@@ -87,7 +99,7 @@ function scriptedTool(
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
 			const nested = (name: string) =>
 				file.includes(`${path.sep}${name}${path.sep}`);
-			const isMain = file === absFile();
+			const isMain = file === normalizeMapKey(absFile());
 			let message: string | undefined;
 			// #5784's shape: a carried finding re-announced in the answer while the
 			// record was already retired, so only the render shows it.
@@ -175,17 +187,35 @@ async function runRow(
 	{
 		file = typescript.file,
 		handshake = "pass",
-	}: { file?: string; handshake?: string } = {},
+		spelling = "real",
+	}: {
+		file?: string;
+		handshake?: string;
+		/** `link` spells the workspace through a symlink (#5971). */
+		spelling?: "real" | "link";
+	} = {},
 ) {
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-grid-home-"));
-	const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-grid-ws-"));
-	temps.push(home, workspace);
+	const real = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-grid-ws-"));
+	temps.push(home, real);
+	// #5971: on Windows the runner's TEMP is an 8.3 short name for the real
+	// directory. A symlink is the Linux shape of that split: the same directory
+	// under a second spelling. Production keys by the identity (`real`).
+	let workspace = real;
+	if (spelling === "link") {
+		workspace = path.join(
+			os.tmpdir(),
+			`pi-lens-grid-link-${path.basename(real)}`,
+		);
+		fs.symlinkSync(real, workspace, "dir");
+		temps.push(workspace);
+	}
 	process.env.PI_LENS_HOME = home;
 	fs.writeFileSync(
 		path.join(home, "lsp-handshake-census.json"),
 		JSON.stringify({ typescript: { state: handshake } }),
 	);
-	fs.cpSync(path.resolve(typescript.dir), workspace, { recursive: true });
+	fs.cpSync(path.resolve(typescript.dir), real, { recursive: true });
 	const absFile = path.join(workspace, file);
 	if (file !== typescript.file) {
 		fs.mkdirSync(path.dirname(absFile), { recursive: true });
@@ -259,6 +289,44 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(text).toContain("LSP phase grid: 1 rows, cells run 6");
 		expect(text).toContain("phases reached 5 of 5");
 		expect(text).toContain("from its own client at second-project");
+	});
+
+	// #5971 (#5954's sibling, run 48391760476: 41 cells on 21 rows): on Windows
+	// the TEMP path is an 8.3 short name. Production keys the record and the
+	// live roots by the identity, and the harness asked with the workspace's
+	// spelling, so the record was never found. The symlink is the Linux shape
+	// of that split. Recurrence: `fixToClean` read "no record" on every row.
+	it("finds the record a finding left when the workspace is spelled through a link (#5971)", async () => {
+		const { state, text } = await runRow([], typescript.phases, {
+			spelling: "link",
+		});
+		expect(text).not.toContain("precondition: the finding left no record");
+		expect(state("fixToClean")).toBe("✓");
+	});
+
+	// Linux's `realpathSync` resolves a link, so the link alone does not split
+	// the spellings the way Windows' 8.3 TEMP does: there the JS form keeps the
+	// short name and `realpathSync.native`, the identity production keys by,
+	// expands it. Emulate that split on this host, at the OS boundary only: the
+	// JS form answers the spelled path, the native form is kept. Restored in
+	// `finally`. Does not prove: Windows' own 8.3 expansion (that is the
+	// tool-smoke-windows run).
+	it("finds its own client when the workspace is spelled differently from the live roots (#5971)", async () => {
+		const realpathSync = fs.realpathSync;
+		fs.realpathSync = Object.assign(
+			((p: string) => path.resolve(p)) as typeof realpathSync,
+			{ native: realpathSync.native },
+		);
+		try {
+			const { state, text } = await runRow([], typescript.phases, {
+				spelling: "link",
+			});
+			expect(text).not.toContain("with no client rooted in it");
+			expect(state("secondProject")).toBe("✓");
+			expect(text).toContain("from its own client at second-project");
+		} finally {
+			fs.realpathSync = realpathSync;
+		}
 	});
 
 	// #5937 (review 5966 R3): a nested copy answered by the first project's
