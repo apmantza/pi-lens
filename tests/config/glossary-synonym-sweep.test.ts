@@ -746,7 +746,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// end's rewrite keep the sections and files nothing re-checked.
 		// 14 -> 15 (#5553): the staged-delta planner keeps the commands that
 		// may commit, one `Array.prototype.filter`.
-		"clients/git-guard.ts": 15,
+		// 15 -> 18 (#5999 S1): three `Array.prototype.filter` calls that take a
+		// resolved blocker out of a waiting message.
+		"clients/git-guard.ts": 18,
 		"clients/gitleaks-client.ts": 1,
 		"clients/govulncheck-client.ts": 1,
 		"clients/gradle-ktfmt-style.ts": 1,
