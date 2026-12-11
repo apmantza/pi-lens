@@ -37,18 +37,25 @@ const FINDING = {
 	message: "CS0029",
 };
 
+interface CancelToken {
+	onCancellationRequested(listener: () => void): unknown;
+}
+
 /** A state whose document pulls are answered by `answer`, in request order. */
 function pullingState(
-	answer: (n: number) => Promise<unknown>,
+	answer: (n: number, token: CancelToken) => Promise<unknown>,
 	serverId = "csharp",
 ) {
 	const state = createMockState({ serverId });
 	const pulls: string[] = [];
-	state.connection.sendRequest = vi.fn((method: string) => {
-		if (method !== "textDocument/diagnostic") return Promise.resolve(undefined);
-		pulls.push(method);
-		return answer(pulls.length);
-	}) as unknown as typeof state.connection.sendRequest;
+	state.connection.sendRequest = vi.fn(
+		(method: string, _params: unknown, token: CancelToken) => {
+			if (method !== "textDocument/diagnostic")
+				return Promise.resolve(undefined);
+			pulls.push(method);
+			return answer(pulls.length, token);
+		},
+	) as unknown as typeof state.connection.sendRequest;
 	return { state, pulls };
 }
 
@@ -71,7 +78,13 @@ function publish(state: LSPClientState): void {
 	state.diagnosticEmitter.emit("diagnostics", key);
 }
 
-const never = () => new Promise<unknown>(() => {});
+/** A server that holds the pull until the client cancels it. */
+const held = (_n: number, token: CancelToken) =>
+	new Promise<unknown>((_resolve, reject) => {
+		token.onCancellationRequested(() =>
+			reject(Object.assign(new Error("cancelled"), { code: -32800 })),
+		);
+	});
 const found = async () => ({ kind: "full", items: [FINDING] });
 const clean = async () => ({ kind: "full", items: [] });
 
@@ -139,7 +152,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 	});
 
 	it("a pull that never answers ends at the first deadline, recorded", async () => {
-		const { state, pulls } = pullingState(never);
+		const { state, pulls } = pullingState(held);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		await vi.advanceTimersByTimeAsync(1_000);
 
@@ -175,7 +188,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 	});
 
 	it("a publish that lands while the pull hangs settles the wait at the deadline", async () => {
-		const { state } = pullingState(never);
+		const { state } = pullingState(held);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		register(state);
 		await vi.advanceTimersByTimeAsync(100);
@@ -198,7 +211,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 	});
 
 	it("a second registration of a pull server wakes nothing", async () => {
-		const { state, pulls } = pullingState(never);
+		const { state, pulls } = pullingState(held);
 		const seen = track(clientWaitForDiagnostics(state, FILE, 1_000));
 		register(state, "first");
 		await vi.advanceTimersByTimeAsync(0);
@@ -215,9 +228,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 
 	it("an unregistration keeps the push wait, and a new registration wakes it at the same deadline", async () => {
 		// `typescript` has no pull retry: one wake sends one pull.
-		const { state, pulls } = pullingState(async (n) => {
+		const { state, pulls } = pullingState(async (n, token) => {
 			if (n === 1) throw Object.assign(new Error("internal"), { code: -32603 });
-			return never();
+			return held(n, token);
 		}, "typescript");
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		register(state);
@@ -239,7 +252,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 	// must carry it, because the hook has cleared the slot by then.
 	it("the woken pull keeps the ambient abort captured when the wait began", async () => {
 		const turn = new AbortController();
-		const { state, pulls } = pullingState(never);
+		const { state, pulls } = pullingState(held);
 		setAmbientAbortSignal(turn.signal);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		setAmbientAbortSignal(undefined);
@@ -255,21 +268,21 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 
 	it("an abort, a race cancel and a death during the woken pull keep their own names", async () => {
 		const abort = new AbortController();
-		const aborted = pullingState(never);
+		const aborted = pullingState(held);
 		const abortSeen = track(
 			clientWaitForDiagnostics(aborted.state, FILE, BUDGET, {
 				abortSignal: abort.signal,
 			}),
 		);
 		const cancel = new AbortController();
-		const cancelled = pullingState(never);
+		const cancelled = pullingState(held);
 		const cancelSeen = track(
 			clientWaitForDiagnostics(cancelled.state, FILE, BUDGET, {
 				abortSignal: undefined,
 				cancelSignal: cancel.signal,
 			}),
 		);
-		const died = pullingState(never);
+		const died = pullingState(held);
 		const diedSeen = track(
 			clientWaitForDiagnostics(died.state, FILE, BUDGET, {
 				abortSignal: undefined,
