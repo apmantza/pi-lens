@@ -109,14 +109,21 @@
   `clients/turn-end-deliveries.ts`, `cache/turn-end-deliveries.json`): its
   last staged message, whole (one-shot advisories included), and its
   last-delivery signature, which the duplicate check and the read-only early
-  return read. Only the addressee's own turn end and request write it, under
-  the `durable-store` lock, so a message another session's turn end or
-  commit-gate write replaced in the record still reaches its session's next
-  request. A turn end writes its slot, then the record. A reader takes the
+  return read. Only the addressee's own turn end and request put a message
+  there or take it, under the `durable-store` lock, so a message another
+  session's turn end replaced in the record still reaches its session's next
+  request. The one other writer is the commit gate: a blocker that leaves its
+  owner's part of the record (fixed, marked, its file gone) also leaves the
+  owner's waiting message, a test failure that passed leaves every waiting
+  message, and the rest of the message stays (`settleGuardRecord`, the one way
+  a gate writer changes a record whose blockers it judged). A turn end writes its slot, then the record. A reader takes the
   newer of its slot and a record addressed to it, and settles both. A slot
   write that fails (a lock held past 500 ms, a full disk, an unreadable file)
   holds in that process until its next write, so it never takes a message
-  twice; a process that dies first repeats the message, it does not lose it.
+  twice. If the process dies first, a message it took is delivered once more,
+  and a message it staged has only the record: it is lost if another session's
+  turn end replaces that one unread, as before #5999 (accepted gap,
+  `Open6075CrashForgets`).
   A message leaves when it is taken, when a session that does not hold the
   primary registration shuts down, 30 minutes after it was staged
   (`DEFAULT_MAX_AGE_MS`), or past the 16 most recently written slots. An

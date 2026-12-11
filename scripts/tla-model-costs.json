@@ -27,7 +27,7 @@
 		"local-5986 (formal/ipc-endpoint-identity/README.md; Servers, Kill and the Probe/Unlink/Listen claim split added, then LockRefused and FixedLockRefused.cfg, TLC 2.19 local runs)",
 		"local-5987 (formal/turn-state-worklist: TLC 1.7.4, -workers 1, local wall seconds)",
 		"local-5957 (formal/lsp-diagnostics-freshness: DeclinedPrimary and its three Mut configs, TLC 1.7.4 one worker, 0.6 s each locally; seconds set to the family's 1.2 s CI figure; states 15, 5, 12, 5)",
-		"local-5999 (formal/session-lifecycle: TurnEndDelivery and its three failing configs, TLC 1.7.4 one worker, under 1 s each locally; seconds set to a 1.7 s CI figure small configs of the family have; states 396, 132, 19, 30)"
+		"local-5999 (formal/session-lifecycle: TurnEndDelivery and its four failing configs, TLC 1.7.4 one worker, under 1 s each locally; seconds set to a 1.7 s CI figure small configs of the family have; states 504, 132, 19, 30, 24)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -775,6 +775,7 @@
 		"formal/session-lifecycle/MutWidgetDropAfterReEval.cfg": 2.1,
 		"formal/session-lifecycle/MutWidgetTieDrop.cfg": 1.8,
 		"formal/session-lifecycle/NewestReadTreeFork.cfg": 2.9,
+		"formal/session-lifecycle/Open6075CrashForgets.cfg": 1.7,
 		"formal/session-lifecycle/OpenComplexityBaselineUnfenced.cfg": 1.8,
 		"formal/session-lifecycle/OpenExpiredUnstarted.cfg": 2.5,
 		"formal/session-lifecycle/OpenWidgetUnfenced.cfg": 2.1,
@@ -1744,6 +1745,7 @@
 		"formal/session-lifecycle/MutWidgetDropAfterReEval.cfg": 70,
 		"formal/session-lifecycle/MutWidgetTieDrop.cfg": 11,
 		"formal/session-lifecycle/NewestReadTreeFork.cfg": 42,
+		"formal/session-lifecycle/Open6075CrashForgets.cfg": 24,
 		"formal/session-lifecycle/OpenComplexityBaselineUnfenced.cfg": 23,
 		"formal/session-lifecycle/OpenExpiredUnstarted.cfg": 33,
 		"formal/session-lifecycle/OpenWidgetUnfenced.cfg": 26,
@@ -1779,7 +1781,7 @@
 		"formal/session-lifecycle/SecondaryTurnEnd.cfg": 24,
 		"formal/session-lifecycle/SecondaryTurnEndScoped.cfg": 398844,
 		"formal/session-lifecycle/StateWLate.cfg": 11178,
-		"formal/session-lifecycle/TurnEndDelivery.cfg": 396,
+		"formal/session-lifecycle/TurnEndDelivery.cfg": 504,
 		"formal/session-lifecycle/TurnStateOwner.cfg": 669,
 		"formal/session-registry/FixNoChildGate.cfg": 797,
 		"formal/session-registry/FixNoClearIntent.cfg": 21256,

@@ -36,8 +36,9 @@ VARIABLES
     staged,  \* the last message P's turn ends staged
     owed,    \* the staged message no request took yet; a newer one replaces it
     got,     \* per message, its deliveries to this life of P's process
-    crashed  \* P's process died once
-vars == <<rec, slot, held, locked, step, staged, owed, got, crashed>>
+    crashed, \* P's process died once
+    forgot   \* the message owed then that only its memory held, or 0
+vars == <<rec, slot, held, locked, step, staged, owed, got, crashed, forgot>>
 
 NotHeld == [on |-> FALSE, over |-> None, val |-> None]
 Idle == [k |-> "idle", m |-> 0, told |-> FALSE, backed |-> FALSE]
@@ -47,7 +48,7 @@ Init ==
     /\ locked = FALSE /\ step = Idle
     /\ staged = 0 /\ owed = 0
     /\ got = [m \in 1..MaxMsg |-> 0]
-    /\ crashed = FALSE
+    /\ crashed = FALSE /\ forgot = 0
 
 \* `currentSlots`: the file's slot, with P's own failed write over it.
 Slot == IF held.on /\ slot \in {held.over, None} THEN held.val ELSE slot
@@ -74,7 +75,7 @@ Stage ==
        /\ step' = [Idle EXCEPT !.k = "stage", !.m = m]
        /\ IF SlotFirst THEN WriteSlot(copy) /\ rec' = rec
                        ELSE rec' = copy /\ UNCHANGED <<slot, held>>
-    /\ UNCHANGED <<locked, got, crashed>>
+    /\ UNCHANGED <<locked, got, crashed, forgot>>
 
 StageEnd ==
     /\ step.k = "stage"
@@ -82,7 +83,7 @@ StageEnd ==
        IF SlotFirst THEN rec' = copy /\ UNCHANGED <<slot, held>>
                     ELSE WriteSlot(copy) /\ rec' = rec
     /\ step' = Idle
-    /\ UNCHANGED <<locked, staged, owed, got, crashed>>
+    /\ UNCHANGED <<locked, staged, owed, got, crashed, forgot>>
 
 Deliver(m) ==
     /\ got' = [got EXCEPT ![m] = @ + 1]
@@ -97,7 +98,7 @@ Take(told) ==
                 backed |-> rec # None]
     /\ rec' = None
     /\ IF told THEN Deliver(Waiting.m) ELSE UNCHANGED <<got, owed>>
-    /\ UNCHANGED <<slot, held, locked, staged, crashed>>
+    /\ UNCHANGED <<slot, held, locked, staged, crashed, forgot>>
 
 TakeEnd ==
     /\ step.k = "take"
@@ -105,31 +106,32 @@ TakeEnd ==
     /\ step' = Idle
     /\ IF ~step.told /\ (KeepFailed \/ ~locked \/ step.backed)
           THEN Deliver(step.m) ELSE UNCHANGED <<got, owed>>
-    /\ UNCHANGED <<rec, locked, staged, crashed>>
+    /\ UNCHANGED <<rec, locked, staged, crashed, forgot>>
 
 \* A commit-gate write rewrites the unread record as its owner's blockers.
 GateRewrite ==
     /\ rec # None /\ rec.v = 0 /\ step = Idle
     /\ rec' = [rec EXCEPT !.v = 1]
-    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed>>
+    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed, forgot>>
 
 OtherStage ==
     /\ rec # None /\ rec' = None
-    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed>>
+    /\ UNCHANGED <<slot, held, locked, step, staged, owed, got, crashed, forgot>>
 
 Lock ==
     /\ locked' = ~locked
-    /\ UNCHANGED <<rec, slot, held, step, staged, owed, got, crashed>>
+    /\ UNCHANGED <<rec, slot, held, step, staged, owed, got, crashed, forgot>>
 
 \* P's process dies and its session resumes in another. What only its memory
 \* held is gone: a message staged under a held lock is left to the record, the
-\* one copy every release before #5999 S1 had, so it is owed no more here.
+\* one copy every release before #5999 S1 had. It is still owed; `forgot` names
+\* it, so `NoLoss` excuses that one message and `NoLossEver` does not.
 Crash ==
     /\ ~crashed /\ crashed' = TRUE
-    /\ owed' = IF held.on /\ held.val.m = owed THEN 0 ELSE owed
+    /\ forgot' = IF held.on /\ held.val.m = owed THEN owed ELSE 0
     /\ held' = NotHeld /\ step' = Idle
     /\ got' = [m \in 1..MaxMsg |-> 0]
-    /\ UNCHANGED <<rec, slot, locked, staged>>
+    /\ UNCHANGED <<rec, slot, locked, staged, owed>>
 
 Next ==
     \/ Stage \/ StageEnd
@@ -142,12 +144,17 @@ TypeOK ==
     /\ rec \in Copies /\ slot \in Copies
     /\ held \in [on : BOOLEAN, over : Copies, val : Copies]
     /\ step.k \in {"idle", "stage", "take"}
-    /\ owed \in 0..MaxMsg
+    /\ owed \in 0..MaxMsg /\ forgot \in 0..MaxMsg
 
 \* One life of P's process delivers no message twice.
 NoReplay == \A m \in 1..MaxMsg : got[m] <= 1
 
-\* A staged message no request took is what the next request finds.
-NoLoss == (step = Idle /\ owed # 0) => Waiting.m = owed
+\* A staged message no request took is what the next request finds, unless
+\* P's process died with the only copy of its slot write (`forgot`).
+NoLoss == (step = Idle /\ owed \notin {0, forgot}) => Waiting.m = owed
+
+\* The same with no exception: the as-built code does not hold it
+\* (`Open6075CrashForgets`).
+NoLossEver == (step = Idle /\ owed # 0) => Waiting.m = owed
 
 =============================================================================

@@ -1267,7 +1267,7 @@ writes both and a request or an MCP acknowledge empties both, so each is two
 steps. Another process can hold the slot store's lock across the second one, and
 P's process can die between them. `NoReplay`: one life of P's process delivers no
 message twice. `NoLoss`: a staged message no request took is what the next
-request finds. A crash may repeat a message, never lose one.
+request finds, except one that only the memory of a dead process held.
 
 - `KeepFailed` (as-built `TRUE`): a slot write that fails holds in the process,
   over the file. `Pre6075HeldLockReplay` is the first round of PR #6075: the
@@ -1280,11 +1280,16 @@ request finds. A crash may repeat a message, never lose one.
   newer one. `Mut6075RecordWins` takes the older record after such a crash and
   empties the newer slot with it.
 
-A crash while a held lock keeps a staged message in memory leaves it to the
-record alone, as every release before #5999 S1 did; the model then no longer
-counts it as owed. Not modelled: the 30-minute window, the slot cap, a damaged
-slot part, a subagent's shutdown, and a second MCP server on the host's one
-address.
+`Open6075CrashForgets` is the exception, an accepted gap at the as-built
+switches. `NoLossEver` is `NoLoss` without it, and is violated: P stages under a
+held lock, and its process dies before its next slot write. The record alone
+then has the message, as in every release before #5999 S1, until another
+session's turn end replaces it. `forgot` names that one message; every other
+message still falls under `NoLoss`.
+
+Not modelled: the 30-minute window, the slot cap, a damaged slot part, a
+subagent's shutdown, a second MCP server on the host's one address, and the
+commit gate taking a resolved blocker out of the slot (`retireFromSlots`).
 
 ### TurnStateOwner (#4751)
 
