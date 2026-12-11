@@ -15,10 +15,14 @@ import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 // #2556 sweep left in `extractSpawnMarker` after its siblings moved onto
 // `relativeInside`.
 
+const previousHome = process.env.PI_LENS_HOME;
+
 beforeEach(() => {
 	vi.stubEnv("PI_LENS_TEST_MODE", "0");
 });
 afterEach(() => {
+	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+	else process.env.PI_LENS_HOME = previousHome;
 	vi.unstubAllEnvs();
 });
 
@@ -42,11 +46,9 @@ async function recordedChildFor(
 	const home = fs.mkdtempSync(
 		path.join(os.tmpdir(), "pi-lens-spawn-marker-home-"),
 	);
-	const previousHome = process.env.PI_LENS_HOME;
-	// Registered before the spawn, so a failed start leaves nothing behind.
+	// Registered before the spawn, so a failed start leaves nothing behind. The
+	// `afterEach` above restores the home.
 	onTestFinished(() => {
-		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
-		else process.env.PI_LENS_HOME = previousHome;
 		removeTempDirSync(home);
 		fixture.cleanup();
 	});
