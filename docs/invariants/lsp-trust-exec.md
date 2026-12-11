@@ -261,7 +261,11 @@
   never stored as an answer (`pullDiagnosticSource`, the one primitive touch,
   refresh re-pulls and sweeps share); an empty `publishDiagnostics` received
   while `quiescent` is false is dropped; the touch's first pull waits for
-  quiescence inside the touch budget (`pullDiagnosticsWhenReady`). A touch whose
+  quiescence inside the touch budget (`pullDiagnosticsWhenReady`). An empty
+  answer stands only at the readiness it was given under: when the readiness
+  changes while the wait holds it (250 ms), the wait drops what it stored and
+  pulls again inside the same deadline, and an empty publish still in its quiet
+  window is refused (#6073). A touch whose
   budget lapses on a loading server is inconclusive with reason `server-loading`
   (`resolveTouchVerdict`), never clean. A workspace the server says failed to
   load (`health: "error"`) is not ready either: its touch is inconclusive with

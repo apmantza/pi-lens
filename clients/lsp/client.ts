@@ -5798,7 +5798,7 @@ export async function clientWaitForDiagnostics(
 			return "answered";
 		}
 		let sawClean = outcome.status === "clean";
-		// #6073: the readiness the gate took that answer under.
+		// #6073: the readiness the gate took that pull under.
 		const answeredUnder = state.serverStatus;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
@@ -5846,10 +5846,10 @@ export async function clientWaitForDiagnostics(
 		// hold, or went through a whole loading phase in it, had not read the
 		// workspace when it answered. The answer is dropped and this call enters
 		// again with the deadline it already has, so the readiness gate above
-		// takes the next one.
+		// takes the next one. A pull that failed before the change is asked
+		// again the same way.
 		if (
 			outcome.status !== "found" &&
-			sawClean &&
 			!pullAnswerIsSettled(state, answeredUnder)
 		) {
 			noteReadinessGate(state);
@@ -6054,7 +6054,7 @@ export async function clientWaitForDiagnostics(
 	if (settled !== PULL_REGISTERED) return settled;
 	// #6073: this wait was armed for a publish and the server now answers pulls.
 	// Enter again, so the pull branch above decides by its own rules (the
-	// readiness gate, the cold-empty window, the abort outcomes) and a failed
+	// readiness gate, the hold on an empty answer, the abort outcomes) and a failed
 	// pull returns to a push wait that ends at the deadline this one had.
 	return clientWaitForDiagnostics(
 		state,

@@ -266,6 +266,79 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(seen).toEqual({ outcome: "aborted", atMs: 100 });
 	});
 
+	// #6073 review r1 F1, the cells the touch cases in
+	// `server-status-readiness-5487.test.ts` cannot place exactly: the readiness
+	// changes while the wait holds a first pull that answered nothing.
+	function loadingPassed(state: LSPClientState): void {
+		state.serverStatus = { quiescent: true, failed: false, revision: 2 };
+	}
+
+	it("a pull that fails after a dropped answer still ends at the first deadline", async () => {
+		const { state, pulls } = pullingState(async (n) => {
+			if (n === 1) return clean();
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+			throw Object.assign(new Error("internal"), { code: -32603 });
+		});
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(100);
+		loadingPassed(state);
+		await vi.advanceTimersByTimeAsync(BUDGET * 2);
+
+		expect(pulls).toHaveLength(2);
+		expect(seen).toEqual({ outcome: "deadline-expired", atMs: BUDGET });
+	});
+
+	it("a pull that failed before loading is asked again after it", async () => {
+		const { state, pulls } = pullingState(async (n) => {
+			if (n === 1) throw Object.assign(new Error("cancel"), { code: -32802 });
+			return found();
+		});
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(100);
+		loadingPassed(state);
+		await vi.advanceTimersByTimeAsync(BUDGET);
+
+		expect(pulls).toHaveLength(2);
+		expect(seen).toEqual({ outcome: "answered", atMs: 250 });
+	});
+
+	it("a dropped answer takes no stored finding with it", async () => {
+		const { state } = pullingState((n, token) =>
+			n === 1 ? clean() : held(n, token),
+		);
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(50);
+		publish(state);
+		loadingPassed(state);
+		await vi.advanceTimersByTimeAsync(BUDGET * 2);
+
+		expect(seen.outcome).toBeDefined();
+		expect(state.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([FINDING]);
+	});
+
+	it("the pull after a dropped answer keeps the ambient abort captured at the start", async () => {
+		const turn = new AbortController();
+		const { state, pulls } = pullingState((n, token) =>
+			n === 1 ? clean() : held(n, token),
+		);
+		register(state);
+		setAmbientAbortSignal(turn.signal);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		setAmbientAbortSignal(undefined);
+		await vi.advanceTimersByTimeAsync(100);
+		loadingPassed(state);
+		await vi.advanceTimersByTimeAsync(300);
+		expect(pulls).toHaveLength(2);
+
+		turn.abort();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(seen).toEqual({ outcome: "aborted", atMs: 400 });
+	});
+
 	it("an abort, a race cancel and a death during the woken pull keep their own names", async () => {
 		const abort = new AbortController();
 		const aborted = pullingState(held);
