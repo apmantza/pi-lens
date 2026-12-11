@@ -1964,7 +1964,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(row.behavior).toBe("silent");
 			expect(row.withdrawal).toBe("unknown");
 			expect(row.openClean).toBe("unknown");
-			expect(row.detail).toContain("control");
+			expect(row.detail).toContain("silence not proven, the control failed");
 		});
 
 		it("reads a quiet ready server as silence once a fresh sibling of the dirty text publishes", async () => {
