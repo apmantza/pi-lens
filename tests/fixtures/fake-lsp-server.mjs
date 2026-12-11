@@ -1124,6 +1124,28 @@ const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
 const REGISTER_PULL_ID = "fake-register-pull";
 let clientDeclaresPull = false;
 let clientRegistersPullDynamically = false;
+// #6073: csharp-ls registers its pull about 50 ms after `initialize`, while the
+// first wait is armed. A `$/test/registerPull` notification sends the same
+// registration on demand, so a test places it after the wait without a timer.
+function registerPull() {
+	send({
+		jsonrpc: "2.0",
+		id: REGISTER_PULL_ID,
+		method: "client/registerCapability",
+		params: {
+			registrations: [
+				{
+					id: "fake-pull-registration",
+					method: "textDocument/diagnostic",
+					registerOptions: {
+						interFileDependencies: false,
+						workspaceDiagnostics: false,
+					},
+				},
+			],
+		},
+	});
+}
 
 /**
  * #5970: every URI-valued field a message carries (a key named `uri` or ending
@@ -1497,6 +1519,11 @@ function handle(raw) {
 		});
 	}
 
+	if (data.method === "$/test/registerPull") {
+		if (clientRegistersPullDynamically) registerPull();
+		return;
+	}
+
 	// Ignore notifications without id
 	if (data.method === "initialized") {
 		startLoading();
@@ -1504,23 +1531,7 @@ function handle(raw) {
 			process.env.FAKE_LSP_REGISTER_PULL_DYNAMICALLY === "1" &&
 			clientRegistersPullDynamically
 		) {
-			send({
-				jsonrpc: "2.0",
-				id: REGISTER_PULL_ID,
-				method: "client/registerCapability",
-				params: {
-					registrations: [
-						{
-							id: "fake-pull-registration",
-							method: "textDocument/diagnostic",
-							registerOptions: {
-								interFileDependencies: false,
-								workspaceDiagnostics: false,
-							},
-						},
-					],
-				},
-			});
+			registerPull();
 		}
 		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
 			send({

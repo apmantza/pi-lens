@@ -2511,6 +2511,14 @@ export function diagnosticsPublishedAtForPath(
 const PENDING_RECEIPT_DROPPED = "pending-receipt-dropped";
 
 /**
+ * #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
+ * push-only server into a pull server. A wait armed before it would wait for a
+ * publish the server may never send: csharp-ls 0.22 to 0.28 registers its pull
+ * 20 to 50 ms after `initialize` and publishes nothing.
+ */
+const PULL_REGISTERED = "pull-registered";
+
+/**
  * #5487: emitted on `diagnosticEmitter` when the readiness the server announced
  * (`experimental/serverStatus`) changes, and when the connection is disposed, so
  * a pull gated on quiescence ({@link pullDiagnosticsWhenReady}) decides again.
@@ -3009,6 +3017,7 @@ export function applyDynamicCapabilities(state: LSPClientState): void {
 		registeredMethods.has("workspace/diagnostic");
 
 	if (hasDynamicPull) {
+		const wasPull = state.workspaceDiagnosticsSupport.mode === "pull";
 		state.workspaceDiagnosticsSupport = {
 			advertised: true,
 			mode: "pull",
@@ -3024,6 +3033,7 @@ export function applyDynamicCapabilities(state: LSPClientState): void {
 				registeredMethods.has("workspace/diagnostic"),
 			diagnosticProviderKind: "dynamic",
 		};
+		if (!wasPull) state.diagnosticEmitter.emit(PULL_REGISTERED);
 	} else if (
 		state.staticDiagnosticsMode === "push-only" &&
 		state.workspaceDiagnosticsSupport.diagnosticProviderKind === "dynamic"
@@ -5485,6 +5495,10 @@ export type PushWaitOutcome =
 	| "client-died"
 	| "aborted";
 
+/** #6073: how the armed push wait ends: an outcome, or the pull registration
+ *  that sends the call back through the pull branch. */
+type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
+
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
 	filePath: string,
@@ -5497,6 +5511,9 @@ export async function clientWaitForDiagnostics(
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
 		abortSignal?: AbortSignal | undefined;
+		/** #6073: the deadline of the push wait this call continues. Set only by
+		 *  the re-entry at the end of this function, never by a caller. */
+		pushDeadlineAt?: number;
 	} = {},
 ): Promise<PushWaitOutcome> {
 	const normalizedPath = normalizeMapKey(filePath);
@@ -5693,7 +5710,12 @@ export async function clientWaitForDiagnostics(
 		(state.pushDiagnostics.has(normalizedPath) ||
 			state.documentPullDiagnostics.has(normalizedPath));
 
-	return new Promise<PushWaitOutcome>((resolve) => {
+	const pushBudgetMs =
+		options.pushDeadlineAt === undefined
+			? timeoutMs
+			: Math.max(0, options.pushDeadlineAt - Date.now());
+	const pushDeadlineAt = Date.now() + pushBudgetMs;
+	const settled = await new Promise<PushWaitSettle>((resolve) => {
 		// #5895 r8: die-then-arm. The r7 cancel walk runs from
 		// `disposeClientConnection`, which is latched by then — a wait armed
 		// after the client died would otherwise have no exit left but its own
@@ -5717,13 +5739,14 @@ export async function clientWaitForDiagnostics(
 			callerSignal,
 		);
 
-		const finish = (outcome: PushWaitOutcome = "answered"): void => {
+		const finish = (outcome: PushWaitSettle = "answered"): void => {
 			// #5940 F2: push-only failures use the same bounded readiness record.
 			if (readinessBlockOf(state)?.reason === "server-load-failed")
 				noteReadinessGate(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+			state.diagnosticEmitter.off(PULL_REGISTERED, onPullRegistered);
 			clearTimeout(timeout);
 			cancelSignal?.removeEventListener("abort", onAborted);
 			state.pendingPushWaits.delete(shutdownCancel);
@@ -5790,12 +5813,15 @@ export async function clientWaitForDiagnostics(
 			if (settleDeferred && answerStored()) finish();
 		};
 
+		const onPullRegistered = (): void => finish(PULL_REGISTERED);
+
 		state.diagnosticEmitter.on("diagnostics", onDiagnostics);
 		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
+		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
 		const timeout = setTimeout(
 			() => finish(answerStored() ? "answered" : "deadline-expired"),
-			timeoutMs,
+			pushBudgetMs,
 		);
 
 		if (cancelSignal) {
@@ -5803,6 +5829,17 @@ export async function clientWaitForDiagnostics(
 			else cancelSignal.addEventListener("abort", onAborted, { once: true });
 		}
 	});
+	if (settled !== PULL_REGISTERED) return settled;
+	// #6073: this wait was armed for a publish and the server now answers pulls.
+	// Enter again, so the pull branch above decides by its own rules (the
+	// readiness gate, the cold-empty retry, the abort outcomes) and a failed
+	// pull returns to a push wait that ends at the deadline this one had.
+	return clientWaitForDiagnostics(
+		state,
+		filePath,
+		Math.max(0, pushDeadlineAt - Date.now()),
+		{ ...options, abortSignal: callerSignal, pushDeadlineAt },
+	);
 }
 
 /**
