@@ -43,6 +43,7 @@ import {
 	VANISHED_PATH_RECORD_CAP,
 	walkedFilesVanished,
 } from "./sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "./test-timeout-scale.js";
 
 describe("sweep-kit: callSites", () => {
 	it("uses AST boundaries and returns only the last top-level object literal", () => {
@@ -411,26 +412,38 @@ describe("sweep-kit: listSourceFiles", () => {
 	fs.writeFileSync(path.join(root, "nested", "b.ts"), "");
 	fs.writeFileSync(path.join(root, "nested", "c.mjs"), "");
 
-	it("recurses, skips declarations, and returns sorted posix-relative paths", () => {
-		const found = listSourceFiles(root).map((p) => relativePosix(root, p));
-		expect(found).toEqual(["a.test.ts", "a.ts", "nested/b.ts", "skip-me.ts"]);
-	});
+	it(
+		"recurses, skips declarations, and returns sorted posix-relative paths",
+		() => {
+			const found = listSourceFiles(root).map((p) => relativePosix(root, p));
+			expect(found).toEqual(["a.test.ts", "a.ts", "nested/b.ts", "skip-me.ts"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("skipTests drops *.test.ts", () => {
-		const found = listSourceFiles(root, { skipTests: true }).map((p) =>
-			relativePosix(root, p),
-		);
-		expect(found).toEqual(["a.ts", "nested/b.ts", "skip-me.ts"]);
-	});
+	it(
+		"skipTests drops *.test.ts",
+		() => {
+			const found = listSourceFiles(root, { skipTests: true }).map((p) =>
+				relativePosix(root, p),
+			);
+			expect(found).toEqual(["a.ts", "nested/b.ts", "skip-me.ts"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("honours extensions and the exclude predicate", () => {
-		const found = listSourceFiles(root, {
-			extensions: [".ts", ".mjs"],
-			skipTests: true,
-			exclude: (rel) => rel === "skip-me.ts",
-		}).map((p) => relativePosix(root, p));
-		expect(found).toEqual(["a.ts", "nested/b.ts", "nested/c.mjs"]);
-	});
+	it(
+		"honours extensions and the exclude predicate",
+		() => {
+			const found = listSourceFiles(root, {
+				extensions: [".ts", ".mjs"],
+				skipTests: true,
+				exclude: (rel) => rel === "skip-me.ts",
+			}).map((p) => relativePosix(root, p));
+			expect(found).toEqual(["a.ts", "nested/b.ts", "nested/c.mjs"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("sweep-kit: listSourceFiles scratch roots (#4097)", () => {
@@ -442,56 +455,64 @@ describe("sweep-kit: listSourceFiles scratch roots (#4097)", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-4097-walk-"));
 	afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-	it("never descends into runtime scratch or third-party trees", () => {
-		for (const dir of [".git", ".probe-home", ".claude", "node_modules"]) {
-			fs.mkdirSync(path.join(root, "pruned", dir, "inner"), {
-				recursive: true,
-			});
-			fs.writeFileSync(path.join(root, "pruned", dir, "inner", "x.ts"), "");
-		}
-		fs.writeFileSync(path.join(root, "pruned", "kept.ts"), "");
-		const found = listSourceFiles(path.join(root, "pruned")).map((p) =>
-			relativePosix(root, p),
-		);
-		expect(found).toEqual(["pruned/kept.ts"]);
-	});
+	it(
+		"never descends into runtime scratch or third-party trees",
+		() => {
+			for (const dir of [".git", ".probe-home", ".claude", "node_modules"]) {
+				fs.mkdirSync(path.join(root, "pruned", dir, "inner"), {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(root, "pruned", dir, "inner", "x.ts"), "");
+			}
+			fs.writeFileSync(path.join(root, "pruned", "kept.ts"), "");
+			const found = listSourceFiles(path.join(root, "pruned")).map((p) =>
+				relativePosix(root, p),
+			);
+			expect(found).toEqual(["pruned/kept.ts"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("skips a directory that vanished between its parent's listing and its own", () => {
-		const vanishRoot = path.join(root, "vanish");
-		const names = ["d0", "d1", "d2", "d3"];
-		for (const name of names) {
-			fs.mkdirSync(path.join(vanishRoot, name), { recursive: true });
-			fs.writeFileSync(path.join(vanishRoot, name, "f.ts"), "");
-		}
-		// `exclude` runs for a file after the walk root's listing was already
-		// returned and before the sibling directories are descended. The first
-		// directory walked deletes every other one, whatever readdir order
-		// the filesystem uses: a real sibling-removes-its-home schedule.
-		const write = vi
-			.spyOn(process.stderr, "write")
-			.mockImplementation(() => true);
-		let removed = false;
-		try {
-			const found = listSourceFiles(vanishRoot, {
-				exclude: (rel) => {
-					if (removed) return false;
-					removed = true;
-					const keep = rel.split("/")[0];
-					for (const name of names) {
-						if (name !== keep) {
-							fs.rmSync(path.join(vanishRoot, name), { recursive: true });
+	it(
+		"skips a directory that vanished between its parent's listing and its own",
+		() => {
+			const vanishRoot = path.join(root, "vanish");
+			const names = ["d0", "d1", "d2", "d3"];
+			for (const name of names) {
+				fs.mkdirSync(path.join(vanishRoot, name), { recursive: true });
+				fs.writeFileSync(path.join(vanishRoot, name, "f.ts"), "");
+			}
+			// `exclude` runs for a file after the walk root's listing was already
+			// returned and before the sibling directories are descended. The first
+			// directory walked deletes every other one, whatever readdir order
+			// the filesystem uses: a real sibling-removes-its-home schedule.
+			const write = vi
+				.spyOn(process.stderr, "write")
+				.mockImplementation(() => true);
+			let removed = false;
+			try {
+				const found = listSourceFiles(vanishRoot, {
+					exclude: (rel) => {
+						if (removed) return false;
+						removed = true;
+						const keep = rel.split("/")[0];
+						for (const name of names) {
+							if (name !== keep) {
+								fs.rmSync(path.join(vanishRoot, name), { recursive: true });
+							}
 						}
-					}
-					return false;
-				},
-			});
-			expect(found).toHaveLength(1);
-			expect(write).toHaveBeenCalledTimes(3);
-			expect(write.mock.calls[0]?.[0]).toMatch(/vanished between the walk/);
-		} finally {
-			write.mockRestore();
-		}
-	});
+						return false;
+					},
+				});
+				expect(found).toHaveLength(1);
+				expect(write).toHaveBeenCalledTimes(3);
+				expect(write.mock.calls[0]?.[0]).toMatch(/vanished between the walk/);
+			} finally {
+				write.mockRestore();
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("prunes exactly the four runtime scratch names (review F1)", () => {
 		// Recurrence: widening this set silently empties every sweep that walks
@@ -504,35 +525,43 @@ describe("sweep-kit: listSourceFiles scratch roots (#4097)", () => {
 		]);
 	});
 
-	it("rethrows a non-ENOENT readdir failure on a non-root directory (review F2)", () => {
-		// Recurrence: only a vanished directory may be skipped; a directory that
-		// turned into a file (ENOTDIR) is a real fault and must stay loud.
-		const notDirRoot = path.join(root, "notdir");
-		for (const name of ["a", "b"]) {
-			fs.mkdirSync(path.join(notDirRoot, name), { recursive: true });
-			fs.writeFileSync(path.join(notDirRoot, name, "f.ts"), "");
-		}
-		let swapped = false;
-		expect(() =>
-			listSourceFiles(notDirRoot, {
-				exclude: (rel) => {
-					if (!swapped) {
-						swapped = true;
-						const other = rel.split("/")[0] === "a" ? "b" : "a";
-						fs.rmSync(path.join(notDirRoot, other), { recursive: true });
-						fs.writeFileSync(path.join(notDirRoot, other), "not a directory");
-					}
-					return false;
-				},
-			}),
-		).toThrow(/ENOTDIR/);
-	});
+	it(
+		"rethrows a non-ENOENT readdir failure on a non-root directory (review F2)",
+		() => {
+			// Recurrence: only a vanished directory may be skipped; a directory that
+			// turned into a file (ENOTDIR) is a real fault and must stay loud.
+			const notDirRoot = path.join(root, "notdir");
+			for (const name of ["a", "b"]) {
+				fs.mkdirSync(path.join(notDirRoot, name), { recursive: true });
+				fs.writeFileSync(path.join(notDirRoot, name, "f.ts"), "");
+			}
+			let swapped = false;
+			expect(() =>
+				listSourceFiles(notDirRoot, {
+					exclude: (rel) => {
+						if (!swapped) {
+							swapped = true;
+							const other = rel.split("/")[0] === "a" ? "b" : "a";
+							fs.rmSync(path.join(notDirRoot, other), { recursive: true });
+							fs.writeFileSync(path.join(notDirRoot, other), "not a directory");
+						}
+						return false;
+					},
+				}),
+			).toThrow(/ENOTDIR/);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("still throws for a missing walk root", () => {
-		expect(() => listSourceFiles(path.join(root, "no-such-root"))).toThrow(
-			/ENOENT/,
-		);
-	});
+	it(
+		"still throws for a missing walk root",
+		() => {
+			expect(() => listSourceFiles(path.join(root, "no-such-root"))).toThrow(
+				/ENOENT/,
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("sweep-kit: readWalkedFile (#3082)", () => {
@@ -550,30 +579,34 @@ describe("sweep-kit: readWalkedFile (#3082)", () => {
 		expect(readWalkedFile(present)).toBe("export const x = 1;\n");
 	});
 
-	it("returns undefined, and warns once, for a file that vanished after the walk", () => {
-		const vanished = path.join(root, "vanished.ts");
-		fs.writeFileSync(vanished, "gone soon");
-		const walked = listSourceFiles(root);
-		expect(walked).toContain(vanished);
-		fs.rmSync(vanished);
+	it(
+		"returns undefined, and warns once, for a file that vanished after the walk",
+		() => {
+			const vanished = path.join(root, "vanished.ts");
+			fs.writeFileSync(vanished, "gone soon");
+			const walked = listSourceFiles(root);
+			expect(walked).toContain(vanished);
+			fs.rmSync(vanished);
 
-		// The record goes through a raw stderr write, not console.warn (#3107):
-		// Vitest's default reporter swallows a worker's console.warn on a
-		// passing run, so the record would never reach CI's job log otherwise.
-		const write = vi
-			.spyOn(process.stderr, "write")
-			.mockImplementation(() => true);
-		try {
-			expect(readWalkedFile(vanished)).toBeUndefined();
-			// Second read of the SAME path: still tolerated, still one record.
-			expect(readWalkedFile(vanished)).toBeUndefined();
-			expect(write).toHaveBeenCalledTimes(1);
-			expect(write.mock.calls[0]?.[0]).toMatch(/vanished between the walk/);
-		} finally {
-			write.mockRestore();
-		}
-		expect(walkedFilesVanished()).toContain(vanished);
-	});
+			// The record goes through a raw stderr write, not console.warn (#3107):
+			// Vitest's default reporter swallows a worker's console.warn on a
+			// passing run, so the record would never reach CI's job log otherwise.
+			const write = vi
+				.spyOn(process.stderr, "write")
+				.mockImplementation(() => true);
+			try {
+				expect(readWalkedFile(vanished)).toBeUndefined();
+				// Second read of the SAME path: still tolerated, still one record.
+				expect(readWalkedFile(vanished)).toBeUndefined();
+				expect(write).toHaveBeenCalledTimes(1);
+				expect(write.mock.calls[0]?.[0]).toMatch(/vanished between the walk/);
+			} finally {
+				write.mockRestore();
+			}
+			expect(walkedFilesVanished()).toContain(vanished);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("bounds the vanished-path record at VANISHED_PATH_RECORD_CAP", () => {
 		// AGENTS.md shape 9 (#3104 review F5): the diagnostic set is per-fork and

@@ -17,6 +17,7 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const ROOT = fileURLToPath(new URL("../../clients", import.meta.url));
 const NEEDLE = "--target-version";
@@ -74,34 +75,40 @@ describe("ruff syntax-level overrides stay out of clients/ (#4638)", () => {
 		).toContain(NEEDLE);
 	});
 
-	it("admits only black's CLI shape and no ruff invocation", () => {
-		// A dead walk must never read as clean (#1718).
-		assertNonEmptyScan(
-			"ruff target-version sweep (clients/)",
-			FILES.length,
-			40,
-		);
-		const found = scan();
+	it(
+		"admits only black's CLI shape and no ruff invocation",
+		() => {
+			// A dead walk must never read as clean (#1718).
+			assertNonEmptyScan(
+				"ruff target-version sweep (clients/)",
+				FILES.length,
+				40,
+			);
+			const found = scan();
 
-		const unadmitted = found.filter(
-			(entry) => !ADMITTED.some((admitted) => admitted.file === entry.file),
-		);
-		expect(
-			unadmitted,
-			`unclassified ${NEEDLE} site(s): ${JSON.stringify(unadmitted, null, 2)}`,
-		).toEqual([]);
+			const unadmitted = found.filter(
+				(entry) => !ADMITTED.some((admitted) => admitted.file === entry.file),
+			);
+			expect(
+				unadmitted,
+				`unclassified ${NEEDLE} site(s): ${JSON.stringify(unadmitted, null, 2)}`,
+			).toEqual([]);
 
-		const stale = ADMITTED.filter(
-			(admitted) => !found.some((entry) => entry.file === admitted.file),
-		);
-		expect(stale, "stale admission(s)").toEqual([]);
+			const stale = ADMITTED.filter(
+				(admitted) => !found.some((entry) => entry.file === admitted.file),
+			);
+			expect(stale, "stale admission(s)").toEqual([]);
 
-		// Counts, not line numbers: only the population is pinned.
-		expect(
-			found.map((entry) => `${entry.file}:${entry.hits.length}`).sort(),
-		).toEqual(ADMITTED.map((entry) => `${entry.file}:${entry.hits}`).sort());
-		expect(found.some((entry) => entry.file === "ruff-client.ts")).toBe(false);
-	});
+			// Counts, not line numbers: only the population is pinned.
+			expect(
+				found.map((entry) => `${entry.file}:${entry.hits.length}`).sort(),
+			).toEqual(ADMITTED.map((entry) => `${entry.file}:${entry.hits}`).sort());
+			expect(found.some((entry) => entry.file === "ruff-client.ts")).toBe(
+				false,
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("admits every surviving site with a stated reason", () => {
 		for (const entry of ADMITTED) {
