@@ -47,6 +47,17 @@ import {
 
 export type ProjectTrustState = "trusted" | "untrusted" | "unknown";
 
+/**
+ * #6098: what an `untrusted` answer switches off, in the one sentence the user
+ * (`ui.notify`) and the model (the session-start guidance) are told once per
+ * session start. Each clause is what a real untrusted session showed: the
+ * registry refuses every language server not admitted from the user's own
+ * config, a binary inside the project is refused and every install is blocked,
+ * while the in-process tree-sitter, ast-grep and fact-rule checks keep running.
+ */
+export const UNTRUSTED_PROJECT_NOTICE =
+	"pi-lens: pi has not trusted this project, so some checks are off: language servers (no type errors), the project's own linters and formatters, and tool installs. The built-in tree-sitter and ast-grep checks still run. A file reported as unchecked is not clean. Run /trust, or start a headless run with --approve.";
+
 let trustState: ProjectTrustState = "unknown";
 const installRefusalWarnings = new Set<string>();
 // Bounded (#1363 review): dynamic contexts (per-formatter/per-server strings)

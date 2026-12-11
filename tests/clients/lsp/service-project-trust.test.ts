@@ -334,6 +334,122 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 		scaledTestTimeout(60_000),
 	);
 
+	describe("#6098 the touch names why a primary did not answer", () => {
+		// Recurrence: an untrusted project's edit result, `lens_diagnostics` and
+		// sweep all said "could not be started, or was still starting", because
+		// the verdict re-derived the cause and never read the refusal.
+		async function twoPrimaries(admittedFails: boolean) {
+			const { trust, service, spawn } = await setup();
+			const admittedSpawn = vi.fn(async () => undefined);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					root: async () => FIXTURE_ROOT,
+					spawn,
+				},
+				...(admittedFails
+					? [
+							{
+								id: "pyright",
+								name: "Pyright",
+								extensions: [".py"],
+								trustAllowed: true,
+								root: async () => FIXTURE_ROOT,
+								spawn: admittedSpawn,
+							},
+						]
+					: []),
+			]);
+			return { trust, service, spawn };
+		}
+
+		it("says trustRefused when the only primary was refused by an untrusted project", async () => {
+			const { trust, service, spawn } = await setup();
+			trust.setProjectTrustState("untrusted");
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+			});
+
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result).toMatchObject({
+				diags: [],
+				inconclusive: true,
+				inconclusiveReason: "primary-unavailable",
+				primaryUnavailableCause: "trustRefused",
+			});
+			trust.resetProjectTrust();
+		});
+
+		it("says trustRefused for a project-code server refused under untrusted", async () => {
+			const { trust, service, spawn } = await setup(false, "rust", true);
+			trust.setProjectTrustState("untrusted");
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+			});
+
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result?.primaryUnavailableCause).toBe("trustRefused");
+			trust.resetProjectTrust();
+		});
+
+		it("never calls an unknown-trust refusal a trust refusal", async () => {
+			// Unknown trust is an older host with no signal: pi has not said no.
+			const { service, spawn } = await setup(false, "rust", true);
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+				nameUnansweredPrimaries: true,
+			});
+
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result?.primaryUnavailableCause).toBe("unstarted");
+		});
+
+		it("keeps a primary that failed for another reason out of the trust cause", async () => {
+			// An admitted server (the user's own config) whose binary is missing
+			// fails whatever pi says about the project: not a trust refusal.
+			const { trust, service, spawn } = await setup();
+			trust.setProjectTrustState("untrusted");
+			const spawnMissing = vi.fn(async () => undefined);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					trustAllowed: true,
+					root: async () => FIXTURE_ROOT,
+					spawn: spawnMissing,
+				},
+			]);
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+				nameUnansweredPrimaries: true,
+			});
+
+			expect(spawnMissing).toHaveBeenCalled();
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result?.primaryUnavailableCause).toBe("unstarted");
+			trust.resetProjectTrust();
+		});
+
+		it("says eitherTrust when one primary was refused and another failed", async () => {
+			const { trust, service } = await twoPrimaries(true);
+			trust.setProjectTrustState("untrusted");
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+			});
+
+			expect(result?.primaryUnavailableCause).toBe("eitherTrust");
+			trust.resetProjectTrust();
+		});
+	});
+
 	it("forces allowInstall=false for the spawn options under denial", async () => {
 		// Trust denial short-circuits before spawn, so the install policy is
 		// asserted on the granted path: the gate must not leak into it.

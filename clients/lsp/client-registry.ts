@@ -1504,15 +1504,22 @@ export class ClientRegistry {
 		allowInstall: boolean,
 	): Promise<SpawnedServer | undefined> {
 		const adopted = this.analysisRootModeForFile(filePath) === "adopted";
+		// #6098: the trust answer the refusal below is decided on. The verdict
+		// reads the same value, so an `unknown` answer (a host that gave none) is
+		// recorded as a failed start and only an `untrusted` one as a refusal.
+		let refusalTrust: ProjectTrustState | undefined;
 		try {
 			if (server.executesProjectCode === true) {
+				refusalTrust = adopted
+					? await this.trustForAdoptedRoot(root)
+					: getProjectTrustState();
 				refuseUntrustedLspExecution(
 					{
 						kind: "project-code-server",
 						serverId: server.id,
 						root,
 					},
-					adopted ? await this.trustForAdoptedRoot(root) : undefined,
+					refusalTrust,
 				);
 			}
 		} catch (error) {
@@ -1521,10 +1528,7 @@ export class ClientRegistry {
 			);
 			this.noteSpawnVerdict(
 				key,
-				server.executesProjectCode === true &&
-					getProjectTrustState() === "untrusted"
-					? "trust-refused"
-					: "failed",
+				refusalTrust === "untrusted" ? "trust-refused" : "failed",
 			);
 			return undefined;
 		}

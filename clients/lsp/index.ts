@@ -113,7 +113,6 @@ import {
 	type TouchFileResult,
 	warmAnswerBinding,
 } from "./diagnostic-binding.js";
-import { getProjectTrustState } from "../project-trust.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { lspLanguageIdForFile } from "./language-id.js";
 import { serverIdsForConfigFile } from "./server-config-files.js";
@@ -655,6 +654,12 @@ export function unansweredPrimaries(
 	spawned: readonly SpawnedServer[],
 	resolvedPrimaryRoots: ReadonlyMap<string, string>,
 	filePath: string,
+	/**
+	 * #6098: the primaries whose acquisition this read saw end as `trust-refused`
+	 * (the registry's own outcome, `ClientRegistry.spawnClient`). The cause reads
+	 * this record and never re-derives a refusal from the trust state.
+	 */
+	trustRefusedServerIds: ReadonlySet<string> = new Set(),
 ): UnansweredPrimaries {
 	const { disabledServerIds, fallbackServerIds } = disabledPrimaries(filePath);
 	// #5014 (shape 10): a primary answered only when the acquired server is not
@@ -677,12 +682,6 @@ export function unansweredPrimaries(
 		if (!acquired.has(id)) missing.add(id);
 	for (const id of disabledServerIds) missing.add(id);
 	const serverIds = [...missing];
-	const trustRefusedServerIds =
-		getProjectTrustState() === "untrusted"
-			? serverIds.filter(
-					(id) => getServerById(id)?.executesProjectCode === true,
-				)
-			: [];
 	return {
 		serverIds,
 		disabledServerIds,
@@ -936,6 +935,13 @@ export type LSPWorkspaceUnconfirmedReason =
 	// #4403: no primary answered: it could not start, or was still starting
 	// (a #744 warm-up failure). Not a deadline, so it must not render as one.
 	| "primary_unavailable"
+	// #6098: no primary answered because the registry refused every one that
+	// would serve the file: pi has not trusted the project. A retry cannot
+	// change that.
+	| "primary_trust_refused"
+	// #6098: at least one primary was refused for that reason and another did not
+	// answer for another one (not started, still starting, or disabled).
+	| "primary_trust_mixed"
 	// #4403: no primary answered because the operator disabled every one that
 	// would serve the file. A retry cannot change that.
 	| "primary_disabled"
@@ -950,7 +956,8 @@ const SWEEP_REASON_FOR_CAUSE: Record<
 > = {
 	unstarted: "primary_unavailable",
 	either: "primary_unavailable",
-	trustRefused: "primary_unavailable",
+	trustRefused: "primary_trust_refused",
+	eitherTrust: "primary_trust_mixed",
 	disabled: "primary_disabled",
 	disabledFallback: "primary_disabled_fallback",
 };
@@ -3045,6 +3052,11 @@ export class LSPService {
 		hardCapMs?: number,
 		resolvedRoots?: Map<string, string>,
 		waitSkipReasons?: Set<string>,
+		/**
+		 * #6098: collects the servers whose acquisition ended `trust-refused`, the
+		 * registry's own outcome for the attempt this call just made.
+		 */
+		trustRefusedServerIds?: Set<string>,
 	): Promise<SpawnedServer | undefined> {
 		if (this.checkDestroyed()) return undefined;
 		// Primary selection considers language servers only — auxiliary servers
@@ -3217,6 +3229,8 @@ export class LSPService {
 					});
 					return spawned;
 				}
+				if (acquisition.outcome === "trust-refused")
+					trustRefusedServerIds?.add(server.id);
 				if (
 					acquisition.outcome === "spawn-failure" ||
 					acquisition.outcome === "spawn-failure-joined"
@@ -3470,6 +3484,8 @@ export class LSPService {
 		 * never consults an opt-in server it did not name.
 		 */
 		syncOnly = false,
+		/** #6098: see `getClientForFile`'s `trustRefusedServerIds`. */
+		trustRefusedServerIds?: Set<string>,
 	): Promise<{ clients: SpawnedServer[]; serverCountAttempted: number }> {
 		const allServers = syncOnly
 			? this.serversWithLiveReaderRoots(filePath)
@@ -3511,6 +3527,11 @@ export class LSPService {
 				filePath,
 				server,
 				resolvedRoots,
+				undefined,
+				(outcome) => {
+					if (outcome === "trust-refused")
+						trustRefusedServerIds?.add(server.id);
+				},
 			);
 		};
 
@@ -4640,6 +4661,7 @@ export class LSPService {
 		const resolvedPrimaryRoots = new Map<string, string>();
 		const attemptedAuxiliaryRoots = new Map<string, string>();
 		const waitSkipReasons = new Set<string>();
+		const trustRefusedServerIds = new Set<string>();
 		const coldAuxiliaryServerIds = new Set<string>();
 		// The live clients this touch INHERITED, by identity (#silent-clean). A server
 		// this touch had to start is not evidence for the gate below: its own
@@ -4666,6 +4688,7 @@ export class LSPService {
 				resolvedPrimaryRoots,
 				attemptedAuxiliaryRoots,
 				diagnosticsMode === "none",
+				trustRefusedServerIds,
 			);
 			spawned = result.clients;
 			serverCountAttempted = result.serverCountAttempted;
@@ -4680,6 +4703,7 @@ export class LSPService {
 					undefined,
 					resolvedPrimaryRoots,
 					waitSkipReasons,
+					trustRefusedServerIds,
 				),
 				this.getAuxiliaryClientsForFile(
 					filePath,
@@ -4715,6 +4739,7 @@ export class LSPService {
 				undefined,
 				resolvedPrimaryRoots,
 				waitSkipReasons,
+				trustRefusedServerIds,
 			);
 			spawned = entry ? [entry] : [];
 			serverCountAttempted =
@@ -4739,7 +4764,12 @@ export class LSPService {
 			const unanswered =
 				diagnosticsMode === "none"
 					? undefined
-					: unansweredPrimaries(spawned, resolvedPrimaryRoots, filePath);
+					: unansweredPrimaries(
+							spawned,
+							resolvedPrimaryRoots,
+							filePath,
+							trustRefusedServerIds,
+						);
 			const disabledPrimaryServerIds = unanswered?.disabledServerIds ?? [];
 			logLatency({
 				type: "phase",
@@ -4768,9 +4798,12 @@ export class LSPService {
 					),
 				},
 			});
+			// #6098: a primary the registry refused for project trust will not answer
+			// however long a caller waits either, so the touch says so.
 			if (
 				unanswered !== undefined &&
 				(disabledPrimaryServerIds.length > 0 ||
+					trustRefusedServerIds.size > 0 ||
 					(options.nameUnansweredPrimaries === true &&
 						unanswered.serverIds.length > 0))
 			) {
@@ -4795,6 +4828,7 @@ export class LSPService {
 			spawned,
 			resolvedPrimaryRoots,
 			filePath,
+			trustRefusedServerIds,
 		);
 		const unavailablePrimaryServerIds = unanswered.serverIds;
 		const leaseKeys = await this.clientRegistry.acquireClientLeases(
@@ -8110,11 +8144,15 @@ export class LSPService {
 			excludeServerIds?.has(s.id) ? [] : [s.id],
 		);
 		const resolvedPrimaryRoots = new Map<string, string>();
+		const trustRefusedServerIds = new Set<string>();
 		const { clients: spawned, serverCountAttempted } =
 			await this.getClientsForFile(
 				filePath,
 				excludeServerIds,
 				resolvedPrimaryRoots,
+				undefined,
+				false,
+				trustRefusedServerIds,
 			);
 		if (spawned.length === 0) {
 			// #4323: an excluded server's last answer is not this read's answer.
@@ -8143,6 +8181,7 @@ export class LSPService {
 				spawned,
 				resolvedPrimaryRoots,
 				filePath,
+				trustRefusedServerIds,
 			);
 			const unavailablePrimaryServerIds = unanswered.serverIds;
 			this.lastDiagnosticsHealth.set(normalizedPath, {
@@ -8351,6 +8390,7 @@ export class LSPService {
 			spawned,
 			resolvedPrimaryRoots,
 			filePath,
+			trustRefusedServerIds,
 		);
 		const unavailablePrimaryServerIds = unanswered.serverIds;
 		const timedOut = answeredCount === 0;
@@ -9572,6 +9612,15 @@ export class LSPService {
 		 * caller/log distinguish "we already knew this was cold" from "this
 		 * attempt just failed". */
 		skippedFromCache?: boolean;
+		/**
+		 * #6098: the cause the warm-up's own touch stated when it named a refusal
+		 * (`trust-refused`). Absent otherwise: the sweep then derives the cause
+		 * from the ids as before.
+		 */
+		trustRefusedCause?: Extract<
+			PrimaryUnavailableCause,
+			"trustRefused" | "eitherTrust"
+		>;
 	}> {
 		if (this.checkDestroyed() || options.signal?.aborted) {
 			return { performedWarmup: false, failedServerIds: [] };
@@ -9709,6 +9758,9 @@ export class LSPService {
 			return cold;
 		};
 
+		let trustRefusedCause:
+			| Extract<PrimaryUnavailableCause, "trustRefused" | "eitherTrust">
+			| undefined;
 		const runWarmupTouch = async (attempt: number): Promise<void> => {
 			if (options.signal?.aborted) return;
 			const startedAt = Date.now();
@@ -9748,13 +9800,18 @@ export class LSPService {
 				// `warmupAttempt` doc on `LSPTouchFileOptions`.
 				warmupAttempt: attempt,
 			});
-			await untilAborted(
+			const warmed = await untilAborted(
 				withDeadline(warmupAttempt, {
 					ms: timeoutMs,
 					onTimeout: "undefined",
 				}),
 				options.signal,
 			);
+			const stated = warmed?.primaryUnavailableCause;
+			trustRefusedCause =
+				stated === "trustRefused" || stated === "eitherTrust"
+					? stated
+					: undefined;
 			const coldServerIds = stillColdServerIds();
 			logLatency({
 				type: "phase",
@@ -9789,7 +9846,13 @@ export class LSPService {
 		// One retry, and only when the first attempt actually left a server cold —
 		// a short backoff first so a server mid-relaunch/index gets a breather
 		// rather than an immediate second hammer.
-		if (failedServerIds.length > 0 && !options.signal?.aborted) {
+		// #6098: a trust refusal is instant and a retry cannot change it, so it
+		// pays no backoff and no second attempt.
+		if (
+			failedServerIds.length > 0 &&
+			trustRefusedCause === undefined &&
+			!options.signal?.aborted
+		) {
 			const backoffMs = warmupRetryBackoffMs();
 			if (backoffMs > 0) {
 				await untilAborted(
@@ -9812,7 +9875,13 @@ export class LSPService {
 		const abandoned =
 			options.signal?.aborted === true ||
 			getAmbientAbortSignal()?.aborted === true;
-		if (failedServerIds.length > 0 && !abandoned) {
+		// #6098: a refusal is not cached cold: the cached skip carries no cause,
+		// and the next sweep's own refused touch is instant and states it again.
+		if (
+			failedServerIds.length > 0 &&
+			!abandoned &&
+			trustRefusedCause === undefined
+		) {
 			// #799: record the negative cache so a LATER sweep this session
 			// skips straight past re-paying this warm-up (initial + retry).
 			// Cleared automatically the moment the server demonstrates
@@ -9828,7 +9897,11 @@ export class LSPService {
 				}
 			}
 		}
-		return { performedWarmup: true, failedServerIds };
+		return {
+			performedWarmup: true,
+			failedServerIds,
+			...(trustRefusedCause !== undefined && { trustRefusedCause }),
+		};
 	}
 
 	/**
@@ -10670,11 +10743,12 @@ export class LSPService {
 									timedOut: true,
 									unconfirmedReason:
 										SWEEP_REASON_FOR_CAUSE[
-											primaryUnavailableCause(
-												[...warmup.failedServerIds, ...disabledServerIds],
-												disabledServerIds,
-												fallbackServerIds,
-											)
+											warmup.trustRefusedCause ??
+												primaryUnavailableCause(
+													[...warmup.failedServerIds, ...disabledServerIds],
+													disabledServerIds,
+													fallbackServerIds,
+												)
 										],
 									skippedWarmupFailure: true,
 								});

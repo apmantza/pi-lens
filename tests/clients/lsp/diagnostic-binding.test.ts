@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	bindingStateLabel,
+	combinePrimaryUnavailableCauses,
 	composeBoundToCurrentDisk,
 	createDiskBindingCache,
 	hashDiagnosticContent,
@@ -51,16 +52,101 @@ describe("#1095 diagnostic-binding — bindingStateLabel", () => {
 });
 
 describe("#6098 project-trust primary cause", () => {
-	it("only names trust refusal when every unanswered primary was refused", () => {
+	// The service records which primaries it refused (client-registry's per-
+	// attempt outcome); this is the one table that turns that set, the
+	// operator's denials and the unanswered ids into the cause every surface
+	// words. Recurrence: the cause was re-derived from the trust latch, so a
+	// refusal read "could not be started" and an unrelated failure in an
+	// untrusted project read as a refusal.
+	const refused = (...ids: string[]) => new Set(ids);
+
+	it.each([
+		["every unanswered primary refused", ["a"], [], [], ["a"], "trustRefused"],
+		[
+			"two primaries, both refused",
+			["a", "b"],
+			[],
+			[],
+			["a", "b"],
+			"trustRefused",
+		],
+		[
+			"one refused beside one that failed",
+			["a", "b"],
+			[],
+			[],
+			["a"],
+			"eitherTrust",
+		],
+		[
+			"one refused beside one disabled",
+			["a", "b"],
+			["b"],
+			[],
+			["a"],
+			"eitherTrust",
+		],
+		["none refused, none disabled", ["a"], [], [], [], "unstarted"],
+		["none refused, all disabled", ["a"], ["a"], [], [], "disabled"],
+		[
+			"none refused, an alternate stands in",
+			["a", "b"],
+			["a"],
+			["b"],
+			[],
+			"disabledFallback",
+		],
+		[
+			"none refused, disabled beside failed",
+			["a", "b"],
+			["a"],
+			[],
+			[],
+			"either",
+		],
+		[
+			"a refusal of a server that is not unanswered",
+			["a"],
+			[],
+			[],
+			["z"],
+			"unstarted",
+		],
+	] as const)("%s -> %s", (_name, ids, disabled, fallback, trust, cause) => {
 		expect(
-			primaryUnavailableCause(["typescript"], [], [], ["typescript"]),
+			primaryUnavailableCause(ids, disabled, fallback, refused(...trust)),
+		).toBe(cause);
+	});
+
+	it("keeps a trust refusal named when several files' causes are combined", () => {
+		expect(combinePrimaryUnavailableCauses(["trustRefused"])).toBe(
+			"trustRefused",
+		);
+		expect(
+			combinePrimaryUnavailableCauses(["trustRefused", "trustRefused"]),
 		).toBe("trustRefused");
+		expect(combinePrimaryUnavailableCauses(["trustRefused", "unstarted"])).toBe(
+			"eitherTrust",
+		);
+		expect(combinePrimaryUnavailableCauses(["eitherTrust", "disabled"])).toBe(
+			"eitherTrust",
+		);
+		expect(combinePrimaryUnavailableCauses(["disabled", "unstarted"])).toBe(
+			"either",
+		);
+		expect(combinePrimaryUnavailableCauses([])).toBeUndefined();
+	});
+
+	it("words the refusal on its own and beside the other causes", () => {
 		expect(PRIMARY_UNAVAILABLE_CAUSE.trustRefused).toBe(
 			"it was refused because the project is not trusted",
 		);
-		expect(
-			primaryUnavailableCause(["typescript", "json"], [], [], ["typescript"]),
-		).toBe("unstarted");
+		expect(PRIMARY_UNAVAILABLE_CAUSE.eitherTrust).toContain(
+			"refused because the project is not trusted",
+		);
+		expect(PRIMARY_UNAVAILABLE_CAUSE.eitherTrust).toContain(
+			"lsp.disabledServers",
+		);
 	});
 });
 
