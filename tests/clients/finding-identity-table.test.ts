@@ -63,6 +63,7 @@ import {
 	resetBlockerReplayState,
 } from "../../clients/finding-delivery-gate.js";
 import {
+	crossLaneKey,
 	displayedMessage,
 	findingIdentity,
 	foldedFindingIdentity,
@@ -740,18 +741,6 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		expect(listedBy(report, SYNTAX_SECOND.message), report).toBe(1);
 	});
 
-	// Recurrence: without the tool as the rule-less fallback, two tools' rule-less
-	// findings at one place share one key and the later one reads as a copy.
-	it("#5412 lists two tools' rule-less findings at one place as two", async () => {
-		const report = await lensReport(
-			[{ ...SYNTAX_FIRST, tool: "pyright" }],
-			[server(SYNTAX_SECOND)],
-			tmp,
-		);
-		expect(listedBy(report, SYNTAX_FIRST.message), report).toBe(1);
-		expect(listedBy(report, SYNTAX_SECOND.message), report).toBe(1);
-	});
-
 	// Recurrence (#5816): the dispatcher keeps a lane that reports more messages
 	// at a place than the standing one; the merge reads the same rule, so the
 	// server's copy of the CLI's finding folds and its second message stays.
@@ -916,5 +905,55 @@ describe("the mark anchor (#6085, #5367)", () => {
 			"suppress",
 		);
 		expect(applyDispositions([target], dir, filePath, content)).toEqual([]);
+	});
+});
+
+// --- the kernel's own cells: what the surfaces cannot reach ------------------
+
+describe("crossLaneKey (#6085)", () => {
+	const at = { filePath: "/p/a.ts", line: 3, column: 5 };
+
+	// Recurrence: a rule-less finding keyed by nothing, or by the tool alone
+	// where an id exists. Two tools' rule-less findings at one place are two
+	// findings (the dispatcher's runners carry an id, the lens rows a tool).
+	it("keys a rule-less finding by its id, then its tool", () => {
+		expect(crossLaneKey({ ...at, id: "a:1" })).not.toBe(
+			crossLaneKey({ ...at, id: "b:1" }),
+		);
+		expect(crossLaneKey({ ...at, tool: "a" })).not.toBe(
+			crossLaneKey({ ...at, tool: "b" }),
+		);
+		expect(crossLaneKey({ ...at, id: "a:1", tool: "x" })).toBe(
+			crossLaneKey({ ...at, id: "a:1", tool: "y" }),
+		);
+	});
+
+	// Recurrence: the lens read `rule ?? tool`, so an empty rule keyed as "" and
+	// two tools' findings with an empty rule merged. An empty rule is no rule.
+	it("reads an empty rule as no rule", () => {
+		expect(crossLaneKey({ ...at, rule: "", tool: "a" })).not.toBe(
+			crossLaneKey({ ...at, rule: "", tool: "b" }),
+		);
+	});
+
+	// Recurrence (#4629): a server's `<source>:<code>` and its CLI's `<code>`.
+	it("reads a server's rule and its CLI's as one", () => {
+		expect(crossLaneKey({ ...at, rule: "Pyright:reportAssignmentType" })).toBe(
+			crossLaneKey({ ...at, rule: "reportAssignmentType" }),
+		);
+		expect(
+			crossLaneKey({ ...at, rule: "Other:reportAssignmentType" }),
+		).not.toBe(crossLaneKey({ ...at, rule: "reportAssignmentType" }));
+	});
+
+	it("keeps another file, line, column and rule apart", () => {
+		const base = crossLaneKey({ ...at, rule: "r" });
+		for (const other of [
+			{ ...at, filePath: "/p/b.ts", rule: "r" },
+			{ ...at, line: 4, rule: "r" },
+			{ ...at, column: 6, rule: "r" },
+			{ ...at, rule: "s" },
+		])
+			expect(crossLaneKey(other)).not.toBe(base);
 	});
 });
