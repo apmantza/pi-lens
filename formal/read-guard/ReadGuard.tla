@@ -328,7 +328,7 @@ Covered(lo, hi) ==
 HashRescueCode(lo, hi) == \E i \in Idx(reads) : CtxCovers(reads[i], lo, hi) /\ HashesMatch(reads[i], lo, hi)
 
 \* validateRangeSnapshot. A candidate is "checked" when it delivered
-\* and hashed every line of the range (currentLinesMatchReadSnapshot);
+\* and hashed every line of the range;
 \* otherwise it is "unavailable". The block is suppressed when an unavailable
 \* candidate is newer than the newest mismatch.
 Cands(lo, hi) == {i \in Idx(reads) : CtxCovers(reads[i], lo, hi)}

@@ -16,7 +16,6 @@ import { normalizeFilePath } from "../../clients/path-utils.js";
 import {
 	captureReadContentBinding,
 	createReadGuard,
-	currentLinesMatchReadSnapshot,
 	lineContentHash,
 	type ReadRecord,
 } from "../../clients/read-guard.js";
@@ -874,32 +873,6 @@ describe("ReadGuard", () => {
 	});
 
 	describe("Range snapshot validation building blocks", () => {
-		it("detects when current lines still match the remembered read snapshot", () => {
-			const env = setupTestEnvironment("read-guard-snapshot-match-");
-			try {
-				const filePath = path.join(env.tmpDir, "api.ts");
-				fs.writeFileSync(filePath, "one\ntwo\nthree\n");
-				const guard = createReadGuard("test-session");
-				const read = createReadRecord(filePath, {
-					effectiveOffset: 1,
-					effectiveLimit: 3,
-				});
-				guard.recordRead(read);
-				const storedRead = guard.getReadHistory(filePath)[0];
-
-				expect(
-					currentLinesMatchReadSnapshot(filePath, storedRead, [2, 3]),
-				).toMatchObject({
-					checked: true,
-					matches: true,
-					missingLines: [],
-					mismatchedLines: [],
-				});
-			} finally {
-				env.cleanup();
-			}
-		});
-
 		it("blocks stale target lines when the remembered read snapshot differs", () => {
 			const env = setupTestEnvironment("read-guard-snapshot-stale-");
 			try {
@@ -912,16 +885,7 @@ describe("ReadGuard", () => {
 						effectiveLimit: 3,
 					}),
 				);
-				const storedRead = guard.getReadHistory(filePath)[0];
 				fs.writeFileSync(filePath, "one\nTWO\nthree\n");
-
-				expect(
-					currentLinesMatchReadSnapshot(filePath, storedRead, [2, 2]),
-				).toMatchObject({
-					checked: true,
-					matches: false,
-					mismatchedLines: [2],
-				});
 				fileTimeState.hasChanged = false;
 				const verdict = guard.checkEdit(filePath, [2, 2]);
 				expect(verdict.action).toBe("block");
@@ -1248,29 +1212,6 @@ describe("ReadGuard", () => {
 
 				const verdict = guard.checkEdit(filePath, [2, 2]);
 				expect(verdict.action).toBe("allow");
-			} finally {
-				env.cleanup();
-			}
-		});
-
-		it("reports unavailable when a read lacks line hashes for the range", () => {
-			const env = setupTestEnvironment("read-guard-snapshot-missing-");
-			try {
-				const filePath = path.join(env.tmpDir, "api.ts");
-				fs.writeFileSync(filePath, "one\ntwo\n");
-				const read = createReadRecord(filePath, {
-					effectiveOffset: 1,
-					effectiveLimit: 2,
-					lineHashes: {},
-				});
-
-				expect(
-					currentLinesMatchReadSnapshot(filePath, read, [1, 1]),
-				).toMatchObject({
-					checked: false,
-					matches: false,
-					missingLines: [1],
-				});
 			} finally {
 				env.cleanup();
 			}
@@ -2268,6 +2209,78 @@ describe("ReadGuard", () => {
 			const verdict = guard.checkEdit("/src/api.ts", boundingBox, editRanges);
 
 			expect(verdict.action).toBe("block");
+		});
+
+		it("builds the missing-line index once per multi-range edit", () => {
+			const filePath = "/src/api.ts";
+			let indexEnumerations = 0;
+			const lineHashes = new Proxy(
+				{ 1: lineContentHash("line1") },
+				{
+					ownKeys(target) {
+						indexEnumerations += 1;
+						return Reflect.ownKeys(target);
+					},
+				},
+			);
+			const guard = createReadGuard("test-session");
+			for (let i = 0; i < 64; i += 1) {
+				guard.recordRead(
+					createReadRecord(filePath, {
+						effectiveLimit: 100,
+						lineHashes,
+					}),
+				);
+			}
+			const editRanges = Array.from(
+				{ length: 20 },
+				(_, i) => [i + 2, i + 2] as [number, number],
+			);
+
+			indexEnumerations = 0;
+			guard.checkEdit(filePath, [2, 21], editRanges);
+
+			// Each stored read contributes one own-key enumeration to the single
+			// index construction; the old per-range implementation multiplied this
+			// count by the number of ranges.
+			expect(indexEnumerations).toBe(64);
+
+			indexEnumerations = 0;
+			const completeHashes = new Proxy(
+				Object.fromEntries(
+					Array.from({ length: 21 }, (_, i) => [
+						i + 1,
+						lineContentHash(`line${i + 1}`),
+					]),
+				),
+				{
+					ownKeys(target) {
+						indexEnumerations += 1;
+						return Reflect.ownKeys(target);
+					},
+				},
+			);
+			const cleanGuard = createReadGuard("test-session-clean");
+			for (let i = 0; i < 64; i += 1) {
+				cleanGuard.recordRead(
+					createReadRecord(filePath, {
+						effectiveLimit: 100,
+						lineHashes: completeHashes,
+					}),
+				);
+			}
+			expect(cleanGuard.getReadHistory(filePath).at(-1)?.lineHashes?.[2]).toBe(
+				lineContentHash("line2"),
+			);
+
+			indexEnumerations = 0;
+			cleanGuard.checkEdit(
+				filePath,
+				[1, 1],
+				Array.from({ length: 20 }, () => [1, 1] as [number, number]),
+			);
+
+			expect(indexEnumerations).toBe(0);
 		});
 	});
 
