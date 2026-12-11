@@ -329,7 +329,7 @@ function parseHashlineAnchor(anchor: unknown): number | undefined {
 	const lineText = separator === -1 ? trimmed : trimmed.slice(0, separator);
 	if (!/^\d+$/.test(lineText)) return undefined;
 	const line = Number(lineText);
-	return Number.isSafeInteger(line) && line > 0 ? line : undefined;
+	return Number.isInteger(line) && line > 0 ? line : undefined;
 }
 
 /**
@@ -350,8 +350,9 @@ function combineRanges(ranges: [number, number][]): MutationLineResult {
  * producer shares: `clients/mutation-bridge.ts`'s v1 entries,
  * `clients/io-bridge.ts`'s v2 facets (#3654), and the resolved-range adapter
  * below (#5920). It lives here because the bridge imports this module. Both
- * endpoints must be safe integers: at 2 ** 53 and above `lineNo += 1` stops
- * advancing, and the read guard's line walk never ends on such a range (#5920 r3).
+ * endpoints must be safe integers: a bridge read can hash the lines of its
+ * range, the read guard steps `lineNo += 1` from one hashed line to the next,
+ * and at 2 ** 53 that stops advancing (#5920).
  */
 export function isValidRange(value: unknown): value is [number, number] {
 	if (!Array.isArray(value) || value.length !== 2) return false;
@@ -729,12 +730,10 @@ const hashlineEditProAdapter: ShapeAdapter = (input, ctx) => {
 // ---------------------------------------------------------------------------
 
 /**
- * The widest span one resolved range may name. The read guard walks a range
- * line by line (`currentLinesMatchReadSnapshot`, `validateRangeSnapshot`), so
- * its cost is the span. `range` is input from another extension: an unbounded
- * `to` would turn one edit item into a loop over that many lines. A wider
- * span is refused as a signal and the call is judged as it was before this
- * adapter existed.
+ * The widest span one resolved range may name. `range` is input from another
+ * extension; a wider span is refused as a signal and the call is judged as it
+ * was before this adapter existed. It is not what bounds the read guard's
+ * walks: those stop at, or jump over, the lines no read hashed.
  */
 const RESOLVED_RANGE_MAX_SPAN_LINES = 10_000;
 

@@ -1297,8 +1297,8 @@ export function getTouchedLinesForGuard(
 			replace_lines?: unknown;
 			replace_symbol?: unknown;
 		};
-		// #5920: a line past the safe integers made the guard's line walk throw, and
-		// the handler then let the edit through unchecked.
+		// #5920: a missing endpoint threw here, and the handler turned the throw
+		// into "no opinion", so the edit passed unchecked.
 		const refuseNativeRange = (field: "oldRange" | "edits[].range") => {
 			const reason = `${field} start.line and end.line must be whole numbers with 1 <= start <= end`;
 			recordDegradationOnce({

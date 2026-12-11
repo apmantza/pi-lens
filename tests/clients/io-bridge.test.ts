@@ -551,8 +551,8 @@ describe("io-bridge v2", () => {
 		["inverted", [[10, 5]]],
 		["non-integer", [[1.5, 3]]],
 		["non-numeric", [["1", "3"]]],
-		// #5920 r3: an endpoint above Number.MAX_SAFE_INTEGER walked past the
-		// read guard's line loop, so both facets refuse it like any other bound.
+		// #5920: `lineHashes` of such a range would put a hash at 2 ** 53 or above,
+		// where the read guard's `lineNo += 1` no longer advances.
 		["above the safe-integer range", [[2 ** 60, 2 ** 60]]],
 		// The end alone: a start of 1 passes its own check, so only the end check refuses it.
 		["an end above the safe-integer range", [[1, 2 ** 60]]],

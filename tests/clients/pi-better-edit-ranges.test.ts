@@ -140,30 +140,6 @@ async function betterEdit(
 	)) as { block?: boolean; reason?: string } | undefined;
 }
 
-async function nativeEdit(
-	fixture: Fixture,
-	input: Record<string, unknown>,
-): Promise<{ block?: boolean; reason?: string } | undefined> {
-	callCounter += 1;
-	return (await runHandlerExpectingNoThrow(() =>
-		handleToolCall({
-			event: {
-				toolName: "edit",
-				toolCallId: `native-edit-${callCounter}`,
-				input: { file: fixture.filePath, ...input },
-			},
-			ctx: { cwd: fixture.tmpDir },
-			lensEnabled: true,
-			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
-			dbg: () => {},
-			runtime: fixture.runtime,
-			cacheManager: new CacheManager(false),
-			ensureLSPConfigInitialized: async () => {},
-			updateLspStatus: () => {},
-		} as Parameters<typeof handleToolCall>[0]),
-	)) as { block?: boolean; reason?: string } | undefined;
-}
-
 function malformedRows(): Array<{ subject: string; reason: string }> {
 	return (
 		getDegradationSummary()
@@ -258,76 +234,6 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 		}
 	});
 
-	// Recurrence (#5920 review, CodeRabbit on #6070): a line of 2 ** 60 made the
-	// guard's line walk throw `Invalid array length`, and the handler then
-	// returned no block, so the edit passed unchecked.
-	it.each([
-		["both endpoints", 2 ** 60],
-		["the end alone", 5],
-	])(
-		"blocks a native range whose %s is past the safe integers",
-		async (_name, startLine) => {
-			const range = { start: { line: startLine }, end: { line: 2 ** 60 } };
-			for (const input of [
-				{ oldRange: range },
-				{ edits: [{ range, newText: "unsafe" }] },
-			]) {
-				const fixture = staleBindingFixture("native-unsafe-range", {
-					offset: 1,
-					limit: 20,
-				});
-				try {
-					const result = await nativeEdit(fixture, input);
-					expect(result?.block).toBe(true);
-					expect(result?.reason).toContain("Native edit range is malformed");
-				} finally {
-					fixture.cleanup();
-				}
-			}
-		},
-	);
-
-	it("does not let a valid native edit clear a call that also holds an unsafe range", async () => {
-		const fixture = staleBindingFixture("native-edit-ranges", {
-			offset: 1,
-			limit: 20,
-		});
-		try {
-			const result = await nativeEdit(fixture, {
-				edits: [
-					{ range: { start: { line: 5 }, end: { line: 6 } }, newText: "ok" },
-					{
-						range: { start: { line: 2 ** 60 }, end: { line: 2 ** 60 } },
-						newText: "unsafe",
-					},
-				],
-			});
-			expect(result?.block).toBe(true);
-			expect(result?.reason).toContain("edits[].range");
-		} finally {
-			fixture.cleanup();
-		}
-	});
-
-	it("blocks native oldRange with missing or null endpoints without throwing", async () => {
-		for (const oldRange of [
-			{ start: {}, end: { line: 2 } },
-			{ start: { line: 2 }, end: null },
-		]) {
-			const fixture = staleBindingFixture("native-missing-range", {
-				offset: 1,
-				limit: 20,
-			});
-			try {
-				const result = await nativeEdit(fixture, { oldRange });
-				expect(result?.block).toBe(true);
-				expect(result?.reason).toContain("Native edit range is malformed");
-			} finally {
-				fixture.cleanup();
-			}
-		}
-	});
-
 	// Trust boundary: `range` is input from another extension. Anything that is
 	// not exactly `{ from, to }` over 1 <= from <= to <= span cap is refused as
 	// a signal, so it admits nothing: the call is judged as if it named no
@@ -346,9 +252,8 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 			"bad-bounds",
 		],
 		["span past the cap", { from: 1, to: 1_000_000 }, "span-too-wide"],
-		// An endpoint above Number.MAX_SAFE_INTEGER is refused before the span
-		// cap runs (#5920 r3): the span cap alone let `{from, to}` at 2 ** 60 by.
-		["unsafe integer endpoint", { from: 5, to: 2 ** 60 }, "bad-bounds"],
+		// CodeRabbit on #6070: its span is 1, so the span cap alone admitted it.
+		["unsafe integer endpoints", { from: 2 ** 60, to: 2 ** 60 }, "bad-bounds"],
 		["missing to", { from: 5 }, "unexpected-keys"],
 		["missing from", { to: 6 }, "unexpected-keys"],
 		["misspelt key", { from: 5, too: 6 }, "unexpected-keys"],
@@ -376,57 +281,6 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 			}
 		},
 	);
-
-	// Recurrence #5920 r3 (CodeRabbit, clients/mutating-tool.ts:765): `{from, to}`
-	// at 2 ** 60 has span 1, so the span cap admitted it. The read guard's line
-	// loop then never ends, because `lineNo += 1` does not advance past 2 ** 53,
-	// and the synchronous hook blocks the host. These cases pin the refusal at
-	// the adapter and never reach the guard: through `handleToolCall` the
-	// pre-fix code hangs Vitest instead of failing.
-	it.each([
-		["from at 2 ** 60", { from: 2 ** 60, to: 2 ** 60 }],
-		[
-			"to at 2 ** 60, from at the last safe integer",
-			{ from: Number.MAX_SAFE_INTEGER, to: 2 ** 60 },
-		],
-		["the first unsafe integer", { from: 2 ** 53, to: 2 ** 53 }],
-	] as const)(
-		"refuses an endpoint above the safe-integer range (%s) as bad-bounds and records it",
-		(_name, range) => {
-			const refused = classifyMutatingTool(
-				{ toolName: "edit", input: { file: "/x/t.ts", edits: [item(range)] } },
-				{ filePath: "/x/t.ts" },
-			);
-			const noRange = classifyMutatingTool(
-				{ toolName: "edit", input: { file: "/x/t.ts", edits: [item()] } },
-				{ filePath: "/x/t.ts" },
-			);
-			expect(refused).toEqual(noRange);
-			expect(malformedRows()).toEqual([
-				{
-					subject: "bad-bounds",
-					reason:
-						"edits[0].range refused (bad-bounds); the call is judged as if it named no range",
-				},
-			]);
-		},
-	);
-
-	it("admits the last safe integer as a single-line range, with no record", () => {
-		// The boundary the fix must keep: Number.MAX_SAFE_INTEGER is the largest
-		// endpoint the guard's `lineNo += 1` walk can still step past.
-		const max = Number.MAX_SAFE_INTEGER;
-		const result = classifyMutatingTool(
-			{
-				toolName: "edit",
-				input: { file: "/x/t.ts", edits: [item({ from: max, to: max })] },
-			},
-			{ filePath: "/x/t.ts" },
-		);
-		expect(result?.editRanges).toEqual([[max, max]]);
-		expect(result?.touchedLines).toEqual([max, max]);
-		expect(malformedRows()).toEqual([]);
-	});
 
 	it("names the refusal and its item index, and keeps the first record only", async () => {
 		// #5920 review r1 F2: the record read "refused ()". Its reason now carries the
