@@ -1798,18 +1798,26 @@ function addIncompleteScanRows(
 	const replaced = new Set<WidgetDiagnostic>();
 	for (const row of incoming) {
 		const place = placeOf(row);
-		const sameFinding = rec.allDiagnostics.filter(
-			(d) =>
-				d.disposition === undefined && !replaced.has(d) && placeOf(d) === place,
-		);
-		const match =
-			sameFinding.find((d) => d.message === row.message) ?? sameFinding[0];
+		let match: WidgetDiagnostic | undefined;
+		for (const d of rec.allDiagnostics) {
+			if (d.disposition !== undefined || replaced.has(d)) continue;
+			if (placeOf(d) !== place) continue;
+			// The row it re-reports (the same message), else any row of the place.
+			if (d.message === row.message) {
+				match = d;
+				break;
+			}
+			match ??= d;
+		}
 		if (match) replaced.add(match);
 	}
 	commitDiagnostics(
 		rec,
 		filePath,
-		[...incoming, ...rec.allDiagnostics.filter((d) => !replaced.has(d))],
+		[
+			...incoming,
+			...rec.allDiagnostics.flatMap((d) => (replaced.has(d) ? [] : [d])),
+		],
 		observedTs,
 		key,
 		// The record's own rows are in the set already, marks and all.
