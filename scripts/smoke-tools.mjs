@@ -104,6 +104,7 @@ import {
 	gridPopulation,
 	gridProblems,
 	LSP_PHASES,
+	PRISMA_NESTED,
 	readIssueSnapshot,
 	RUN,
 	rowRuns,
@@ -641,17 +642,6 @@ const FIXTURES = [
  */
 const NOT_BUILT = {
 	exempt: "the phase runner is not built for this row yet #5956",
-};
-
-/**
- * Prisma reads every `.prisma` file under the project as one multi-file
- * schema, so a nested copy of the fixture redeclares its datasource and model
- * (2 primary findings on every call, measured 2026-12-09). The nested phases
- * need a sibling project root.
- */
-const PRISMA_NESTED = {
-	exempt:
-		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5956",
 };
 
 /**

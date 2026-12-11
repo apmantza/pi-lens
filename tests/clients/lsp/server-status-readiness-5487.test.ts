@@ -564,6 +564,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				},
 				{ reset: () => undefined },
 			),
+			flushPublishTrace: async () => undefined,
 			pubLogSize: () => 0,
 			sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
 		});

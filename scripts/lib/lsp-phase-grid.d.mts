@@ -10,6 +10,8 @@ export type LspPhase =
 /** One grid cell: runs, runs as a declared known red, or does not run. */
 export type LspPhaseCell = "run" | { knownRed: string } | { exempt: string };
 export type LspPhaseCells = Record<LspPhase, LspPhaseCell>;
+/** #5960 r3: the nested-copy cell the smoke record shares with the nightly probe. */
+export const PRISMA_NESTED: { exempt: string };
 export const LSP_PHASES: readonly LspPhase[];
 export const RUN: "run";
 export function cellKind(cell: unknown): "run" | "knownRed" | "exempt" | null;

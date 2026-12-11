@@ -62,7 +62,7 @@ describe("a probe row names the launch it measured (#5348)", () => {
 					supportsLSP: () => true,
 					touchFile: async () => {
 						touches += 1;
-						return { diags: [], inconclusive: false };
+						return { diags: [], confirmation: "confirmed" };
 					},
 					getWorkspaceDiagnosticsSupport: async () => {
 						reads += 1;
@@ -81,6 +81,7 @@ describe("a probe row names the launch it measured (#5348)", () => {
 				getServersForFileWithConfig: () => [{ id: "typescript" }],
 				bootstrapFixtureWorkspace: async () => ({ absFile }),
 				drainPublishTrace,
+				flushPublishTrace: async () => undefined,
 				pubLogSize: () => 0,
 				sleep: async () => undefined,
 			});
