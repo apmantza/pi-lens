@@ -551,6 +551,11 @@ describe("io-bridge v2", () => {
 		["inverted", [[10, 5]]],
 		["non-integer", [[1.5, 3]]],
 		["non-numeric", [["1", "3"]]],
+		// #5920 r3: an endpoint above Number.MAX_SAFE_INTEGER walked past the
+		// read guard's line loop, so both facets refuse it like any other bound.
+		["above the safe-integer range", [[2 ** 60, 2 ** 60]]],
+		// The end alone: a start of 1 passes its own check, so only the end check refuses it.
+		["an end above the safe-integer range", [[1, 2 ** 60]]],
 	])("rejects %s ranges as malformed", (_label, ranges) => {
 		const filePath = writeFile();
 		expect(

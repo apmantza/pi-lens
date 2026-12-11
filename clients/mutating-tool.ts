@@ -329,7 +329,7 @@ function parseHashlineAnchor(anchor: unknown): number | undefined {
 	const lineText = separator === -1 ? trimmed : trimmed.slice(0, separator);
 	if (!/^\d+$/.test(lineText)) return undefined;
 	const line = Number(lineText);
-	return Number.isInteger(line) && line > 0 ? line : undefined;
+	return Number.isSafeInteger(line) && line > 0 ? line : undefined;
 }
 
 /**
@@ -349,7 +349,9 @@ function combineRanges(ranges: [number, number][]): MutationLineResult {
  * A 1-indexed closed `[start, end]` line range. The one range check every
  * producer shares: `clients/mutation-bridge.ts`'s v1 entries,
  * `clients/io-bridge.ts`'s v2 facets (#3654), and the resolved-range adapter
- * below (#5920). It lives here because the bridge imports this module.
+ * below (#5920). It lives here because the bridge imports this module. Both
+ * endpoints must be safe integers: at 2 ** 53 and above `lineNo += 1` stops
+ * advancing, and the read guard's line walk never ends on such a range (#5920 r3).
  */
 export function isValidRange(value: unknown): value is [number, number] {
 	if (!Array.isArray(value) || value.length !== 2) return false;
@@ -357,8 +359,8 @@ export function isValidRange(value: unknown): value is [number, number] {
 	return (
 		typeof start === "number" &&
 		typeof end === "number" &&
-		Number.isInteger(start) &&
-		Number.isInteger(end) &&
+		Number.isSafeInteger(start) &&
+		Number.isSafeInteger(end) &&
 		start >= 1 &&
 		end >= start
 	);
@@ -747,7 +749,7 @@ type ResolvedRangeRefusal =
  * One `range` as pi-better-edit's `prepareArguments` writes it:
  * `{ from, to }`, 1-based inclusive, in the lines of the read snapshot the
  * item's anchors came from. The gate admits that one form and refuses every
- * other: a missing or extra key, a non-integer, a value below 1, `from > to`,
+ * other: a missing or extra key, a non-safe integer, a value below 1, `from > to`,
  * a native-reader `{ start, end }`, an array, a string.
  */
 function readResolvedRange(

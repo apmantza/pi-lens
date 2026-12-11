@@ -96,6 +96,64 @@ describe("mutation bridge payload validation", () => {
 			}),
 		).toBe(false);
 	});
+
+	it("refuses an endpoint above the safe-integer range, and the caller sees malformed with no receipt", () => {
+		// #5920 r3: `[2 ** 60, 2 ** 60]` passed the shared range check (span 1), and
+		// the read guard's line loop never ends on it. A foreign producer must get
+		// the refusal back and leave no receipt behind.
+		const env = setupTestEnvironment("pi-lens-5920-r3-bridge-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const filePath = path.join(env.tmpDir, "bridged.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			const deps = makeDeps({
+				tmpDir: env.tmpDir,
+				runtime,
+				cacheManager: new CacheManager(false),
+			});
+			const unsafe = 2 ** 60;
+			expect(
+				isValidMutationEntry({
+					filePath,
+					kind: "edit",
+					touchedLines: [unsafe, unsafe],
+				}),
+			).toBe(false);
+			// The end alone: a start of 1 passes its own check, so only the end check refuses it.
+			expect(
+				isValidMutationEntry({
+					filePath,
+					kind: "edit",
+					editRanges: [[1, unsafe]],
+				}),
+			).toBe(false);
+			expect(
+				recordMutationOutcome(
+					{
+						filePath,
+						kind: "edit",
+						consumer: "any_tool",
+						touchedLines: [unsafe, unsafe],
+					},
+					deps,
+				),
+			).toMatchObject({
+				recorded: false,
+				accepted: false,
+				reason: "malformed",
+				detail: "touchedLines must be 1-indexed [start, end]",
+			});
+			expect(runtime.getMutationsSince(0)).toEqual([]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
 });
 
 describe("mutation bridge bookkeeping", () => {

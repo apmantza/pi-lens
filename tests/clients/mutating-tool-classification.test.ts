@@ -534,6 +534,35 @@ describe("#2423 — classification contract", () => {
 		});
 	});
 
+	it("refuses a readmap anchor above the safe-integer range, and admits the last one (#5920 r3)", async () => {
+		// A decimal anchor past 2 ** 53 parses to a number the read guard's line walk
+		// cannot step past, so the adapter refuses it as malformed. The last safe
+		// integer is the boundary that still classifies.
+		const { classifyMutatingTool } =
+			await import("../../clients/mutating-tool.js");
+		const unsafe = classifyMutatingTool({
+			toolName: "hashline_edit",
+			input: {
+				path: "/a.ts",
+				operations: [{ set_line: { anchor: "9007199254740993" } }],
+			},
+		});
+		expect(unsafe?.touchedLines).toBeUndefined();
+		expect(unsafe?.preflightError).toContain("set_line.anchor is malformed");
+		expect(
+			classifyMutatingTool({
+				toolName: "hashline_edit",
+				input: {
+					path: "/a.ts",
+					operations: [{ set_line: { anchor: "9007199254740991" } }],
+				},
+			}),
+		).toMatchObject({
+			source: "hashline-readmap",
+			touchedLines: [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+		});
+	});
+
 	it("resolves the hashline-edit-pro shape (red if that adapter is removed)", async () => {
 		const { classifyMutatingTool } =
 			await import("../../clients/mutating-tool.js");

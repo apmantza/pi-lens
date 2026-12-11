@@ -252,7 +252,9 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 			"bad-bounds",
 		],
 		["span past the cap", { from: 1, to: 1_000_000 }, "span-too-wide"],
-		["unsafe integer endpoint", { from: 5, to: 2 ** 60 }, "span-too-wide"],
+		// An endpoint above Number.MAX_SAFE_INTEGER is refused before the span
+		// cap runs (#5920 r3): the span cap alone let `{from, to}` at 2 ** 60 by.
+		["unsafe integer endpoint", { from: 5, to: 2 ** 60 }, "bad-bounds"],
 		["missing to", { from: 5 }, "unexpected-keys"],
 		["missing from", { to: 6 }, "unexpected-keys"],
 		["misspelt key", { from: 5, too: 6 }, "unexpected-keys"],
@@ -280,6 +282,57 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 			}
 		},
 	);
+
+	// Recurrence #5920 r3 (CodeRabbit, clients/mutating-tool.ts:765): `{from, to}`
+	// at 2 ** 60 has span 1, so the span cap admitted it. The read guard's line
+	// loop then never ends, because `lineNo += 1` does not advance past 2 ** 53,
+	// and the synchronous hook blocks the host. These cases pin the refusal at
+	// the adapter and never reach the guard: through `handleToolCall` the
+	// pre-fix code hangs Vitest instead of failing.
+	it.each([
+		["from at 2 ** 60", { from: 2 ** 60, to: 2 ** 60 }],
+		[
+			"to at 2 ** 60, from at the last safe integer",
+			{ from: Number.MAX_SAFE_INTEGER, to: 2 ** 60 },
+		],
+		["the first unsafe integer", { from: 2 ** 53, to: 2 ** 53 }],
+	] as const)(
+		"refuses an endpoint above the safe-integer range (%s) as bad-bounds and records it",
+		(_name, range) => {
+			const refused = classifyMutatingTool(
+				{ toolName: "edit", input: { file: "/x/t.ts", edits: [item(range)] } },
+				{ filePath: "/x/t.ts" },
+			);
+			const noRange = classifyMutatingTool(
+				{ toolName: "edit", input: { file: "/x/t.ts", edits: [item()] } },
+				{ filePath: "/x/t.ts" },
+			);
+			expect(refused).toEqual(noRange);
+			expect(malformedRows()).toEqual([
+				{
+					subject: "bad-bounds",
+					reason:
+						"edits[0].range refused (bad-bounds); the call is judged as if it named no range",
+				},
+			]);
+		},
+	);
+
+	it("admits the last safe integer as a single-line range, with no record", () => {
+		// The boundary the fix must keep: Number.MAX_SAFE_INTEGER is the largest
+		// endpoint the guard's `lineNo += 1` walk can still step past.
+		const max = Number.MAX_SAFE_INTEGER;
+		const result = classifyMutatingTool(
+			{
+				toolName: "edit",
+				input: { file: "/x/t.ts", edits: [item({ from: max, to: max })] },
+			},
+			{ filePath: "/x/t.ts" },
+		);
+		expect(result?.editRanges).toEqual([[max, max]]);
+		expect(result?.touchedLines).toEqual([max, max]);
+		expect(malformedRows()).toEqual([]);
+	});
 
 	it("names the refusal and its item index, and keeps the first record only", async () => {
 		// #5920 review r1 F2: the record read "refused ()". Its reason now carries the
