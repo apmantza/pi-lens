@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
-// flake-shape: elapsed-time-assertion — two cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
+// flake-shape: elapsed-time-assertion — three cases assert a real touch ends well inside its budget (a failed workspace load, and a finding stored in the hold, must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
 // flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
@@ -639,6 +639,267 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 
 			expect(result?.confirmation).not.toBe("confirmed");
 			expect(result?.inconclusive).toBe(true);
+		}, 30_000);
+	});
+
+	// Recurrence: #6073 review r2. An empty answer was judged where an event
+	// happened to look at it, so an order no branch had listed still read clean
+	// while the server loaded (F3), and a server whose first notice was "ready"
+	// lost its answer (F2). Each case is one order of the server's notices around
+	// its answer; `empty` leaves the client's quiet window 150 ms after it is
+	// sent, and the wait settles up to 150 ms after that.
+	describe("an empty answer stands until the server says it was not ready", () => {
+		type Steps = Array<[number, string]>;
+		const script = (wire: {
+			edits?: Steps[];
+			firstPull?: Steps;
+			pulls?: string[];
+		}): Record<string, string> => ({
+			FAKE_LSP_WIRE_SCRIPT: JSON.stringify(wire),
+			...(wire.pulls === undefined && { FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1" }),
+		});
+		const heldPaths = async () => [
+			...(await service.getAllDiagnostics()).keys(),
+		];
+
+		it.each<[string, Steps]>([
+			[
+				"its first notice is ready, inside the quiet window",
+				[
+					[10, "empty"],
+					[60, "ready"],
+				],
+			],
+			[
+				"its first notice is ready, after the answer is stored",
+				[
+					[10, "empty"],
+					[220, "ready"],
+				],
+			],
+			[
+				"its first notice is ready, with a second empty in its quiet window",
+				[
+					[10, "empty"],
+					[250, "empty"],
+					[270, "ready"],
+				],
+			],
+			[
+				"its health turns to warning and it stays ready",
+				[
+					[0, "ready"],
+					[20, "empty"],
+					[220, "warning"],
+				],
+			],
+			[
+				"it answers again after the loading phase",
+				[
+					[10, "empty"],
+					[200, "loading"],
+					[230, "ready"],
+					[250, "empty"],
+				],
+			],
+		])(
+			"a push server is clean when %s",
+			async (_, steps) => {
+				const filePath = register(script({ edits: [steps] }));
+				const result = await touch(filePath, CLEAN);
+
+				expect(result?.diags).toEqual([]);
+				expect(result?.inconclusive).not.toBe(true);
+				expect(result?.confirmation).toBe("confirmed");
+				expect(await heldPaths()).toHaveLength(1);
+			},
+			30_000,
+		);
+
+		it("a warm push check is clean when the first notice of the session is ready", async () => {
+			const filePath = register(
+				script({
+					edits: [
+						[[10, "empty"]],
+						[
+							[10, "empty"],
+							[40, "ready"],
+						],
+					],
+				}),
+			);
+			expect((await touch(filePath, CLEAN))?.confirmation).toBe("confirmed");
+
+			const warm = await touch(filePath, `// edit\n`);
+
+			expect(warm?.inconclusive).not.toBe(true);
+			expect(warm?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		it.each<[string, Steps, string]>([
+			[
+				"loading starts after the answer is stored",
+				[
+					[10, "empty"],
+					[220, "loading"],
+				],
+				"server-loading",
+			],
+			[
+				"loading starts with a second empty in its quiet window",
+				[
+					[10, "empty"],
+					[250, "empty"],
+					[270, "loading"],
+				],
+				"server-loading",
+			],
+			[
+				"loading starts with a superseded empty in its quiet window",
+				[
+					[10, "empty"],
+					[250, "superseded"],
+					[270, "loading"],
+				],
+				"server-loading",
+			],
+			[
+				"a whole loading phase follows and no answer does",
+				[
+					[0, "ready"],
+					[20, "empty"],
+					[200, "loading"],
+					[230, "ready"],
+				],
+				"diagnostics-wait",
+			],
+			[
+				"the workspace fails to load after the answer is stored",
+				[
+					[10, "empty"],
+					[220, "failed"],
+				],
+				"server-load-failed",
+			],
+		])(
+			"a push server is not clean when %s",
+			async (_, steps, reason) => {
+				const filePath = register(script({ edits: [steps] }));
+				const result = await touch(filePath, DIRTY, {
+					maxDiagnosticsWaitMs: 700,
+				});
+
+				expect(result?.confirmation).not.toBe("confirmed");
+				expect(result?.inconclusive).toBe(true);
+				expect(result?.inconclusiveReason).toBe(reason);
+				// No reader of the client's store takes it for a clean file either.
+				expect(await heldPaths()).toEqual([]);
+			},
+			30_000,
+		);
+
+		it.each(["empty", "superseded"])(
+			"a stored finding answers when an %s receipt is dropped while loading",
+			async (second) => {
+				const filePath = register(
+					script({
+						edits: [
+							[
+								[10, "finding"],
+								[250, second],
+								[270, "loading"],
+							],
+						],
+					}),
+				);
+				const result = await touch(filePath, DIRTY);
+
+				expect(result?.diags).toEqual([
+					expect.objectContaining({ code: "PUB1" }),
+				]);
+				expect(result?.confirmation).toBe("confirmed");
+			},
+			30_000,
+		);
+
+		// A second pull would fail here, so the clean answer shows that none was
+		// needed: the first ready notice takes nothing back.
+		it("a pull server is clean, with no second pull, when its first notice is ready", async () => {
+			const filePath = register(
+				script({ pulls: ["empty", "fail"], firstPull: [[30, "ready"]] }),
+			);
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// The server vouches for its earlier empty report after it loaded, without
+		// sending it again.
+		it("an unchanged report given after loading makes the stored answer stand", async () => {
+			const filePath = register(
+				script({
+					pulls: ["empty", "unchanged"],
+					firstPull: [
+						[10, "loading"],
+						[40, "ready"],
+					],
+				}),
+			);
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.confirmation).toBe("confirmed");
+			expect(await heldPaths()).toHaveLength(1);
+		}, 30_000);
+
+		// F5: the wait went back to the readiness gate with the finding already
+		// stored and delivered it at the deadline, 60 s here.
+		it("a finding published during the hold answers when the hold ends", async () => {
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "60000";
+			const filePath = register(
+				script({
+					pulls: ["empty"],
+					firstPull: [
+						[10, "loading"],
+						[30, "finding"],
+					],
+				}),
+			);
+			const started = Date.now();
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.diags).toEqual([
+				expect.objectContaining({ code: "PUB1" }),
+			]);
+			expect(result?.confirmation).toBe("confirmed");
+			expect(Date.now() - started).toBeLessThan(8_000);
+		}, 40_000);
+
+		// F4: the interval is read when the module loads, so this touch runs on a
+		// fresh copy. The second pull answers after the loading phase; every later
+		// one fails, so only that answer can make the file clean.
+		it("a later pull's empty answer is judged by its own readiness", async () => {
+			vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "50");
+			vi.resetModules();
+			const config =
+				(await import("../../../clients/lsp/config.js")) as typeof import("../../../clients/lsp/config.js");
+			const lsp =
+				(await import("../../../clients/lsp/index.js")) as typeof import("../../../clients/lsp/index.js");
+			config._setServersForFileForTests(getServersForFileWithConfig);
+			service = new lsp.LSPService();
+			const filePath = register(
+				script({
+					pulls: ["empty", "empty", "fail"],
+					firstPull: [
+						[10, "loading"],
+						[20, "ready"],
+					],
+				}),
+			);
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.confirmation).toBe("confirmed");
 		}, 30_000);
 	});
 

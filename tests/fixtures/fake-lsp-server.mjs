@@ -1135,6 +1135,72 @@ function cancelPullAfterLoading() {
 	return true;
 }
 
+// #6073 r3: an exact wire order for the diagnostics wait. `FAKE_LSP_WIRE_SCRIPT`
+// is JSON `{ edits?: Step[][], firstPull?: Step[], pulls?: string[] }`, a Step
+// being `[ms, event]`. `edits[n]` plays after the n-th didOpen or didChange,
+// `firstPull` after the first pull's reply. Events: `empty`, `finding` (PUB1)
+// and `superseded` (empty, one version old) publish; `ready`, `warning`,
+// `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
+// pulls in order, the last entry repeating: `empty`, `unchanged`, `fail`.
+const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
+let wireEdits = 0;
+let wirePulls = 0;
+function playWireSteps(steps, uri, version) {
+	for (const [ms, event] of steps ?? []) {
+		setTimeout(() => {
+			if (["ready", "warning", "loading", "failed"].includes(event)) {
+				send({
+					jsonrpc: "2.0",
+					method: "experimental/serverStatus",
+					params: {
+						quiescent: event !== "loading",
+						health: { failed: "error", warning: "warning" }[event] ?? "ok",
+					},
+				});
+				return;
+			}
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					...(version !== undefined && {
+						version: event === "superseded" ? version - 1 : version,
+					}),
+					diagnostics:
+						event === "finding"
+							? [
+									{
+										severity: 1,
+										code: "PUB1",
+										message: "scripted finding",
+										range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+									},
+								]
+							: [],
+				},
+			});
+		}, ms).unref?.();
+	}
+}
+/** True when the script answered this pull. */
+function answerScriptedPull(id, uri) {
+	if (!WIRE_SCRIPT.pulls) return false;
+	const answer = WIRE_SCRIPT.pulls[Math.min(wirePulls, WIRE_SCRIPT.pulls.length - 1)];
+	wirePulls += 1;
+	if (answer === "fail") {
+		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
+	} else {
+		const result =
+			answer === "unchanged"
+				? { kind: "unchanged", resultId: "wire" }
+				: { kind: "full", resultId: "wire", items: [] };
+		send({ jsonrpc: "2.0", id, result });
+	}
+	if (wirePulls === 1) playWireSteps(WIRE_SCRIPT.firstPull, uri);
+	return true;
+}
+
 // #4758: the settings a client delivers, read off the wire. With
 // FAKE_LSP_TRACE_CONFIG=1 the trace file gets one line each for the
 // initializationOptions, a didChangeConfiguration payload, and (when
@@ -1679,6 +1745,11 @@ function handle(raw) {
 			data.params?.textDocument?.text ?? "",
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
+		playWireSteps(
+			WIRE_SCRIPT.edits?.[wireEdits++],
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		if (
 			clientRegistersPullDynamically &&
 			process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS !== undefined
@@ -1803,6 +1874,11 @@ function handle(raw) {
 			openDocuments.set(data.params?.textDocument?.uri, text);
 		}
 		recoverHealthOn(text);
+		playWireSteps(
+			WIRE_SCRIPT.edits?.[wireEdits++],
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		if (JDTLS_LIKE) jdtlsOnChange(data.params?.textDocument?.uri);
 		// #4782: a dependency whose change takes the checker long to analyze.
 		// The work runs BEFORE the republish below, so the dependents' previous
@@ -2121,6 +2197,7 @@ function handle(raw) {
 		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
+		if (answerScriptedPull(data.id, uri)) return;
 		if (process.env.FAKE_LSP_LOADING_IGNORE_PULL_AFTER === "1" && LOADING_MS > 0 && !isLoading()) return;
 		if (cancelPullAfterLoading()) {
 			send({

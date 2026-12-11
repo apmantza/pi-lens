@@ -278,7 +278,8 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		const { state, pulls } = pullingState(clean);
 		register(state);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
-		for (let revision = 1; revision <= 60; revision++) {
+		// Revision 1 would be a first notice of "ready", which no loading precedes.
+		for (let revision = 2; revision <= 60; revision++) {
 			await vi.advanceTimersByTimeAsync(200);
 			state.serverStatus = { quiescent: true, failed: false, revision };
 		}

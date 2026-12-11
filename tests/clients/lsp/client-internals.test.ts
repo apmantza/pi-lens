@@ -1931,6 +1931,23 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		);
 	});
 
+	// Recurrence: a per-path record kept for every file a session ever opened
+	// (#6073 adds one, dated by the server's readiness).
+	it("a cleared path keeps no readiness record of its old answer", async () => {
+		const { state, emitPublishDiagnostics } = createCapturingState();
+		state.serverStatus = { quiescent: true, failed: false, revision: 2 };
+		emitPublishDiagnostics({
+			uri: pathToFileURL(TEST_FILE).href,
+			diagnostics: [],
+		});
+		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
+		expect(state.answeredUnder?.get(TEST_KEY)).toBe(2);
+
+		clearDiagnosticsForPath(state, TEST_KEY);
+
+		expect(state.answeredUnder?.size).toBe(0);
+	});
+
 	it("cancels a pending native TS7 quiet-window timer on clear/resync", async () => {
 		// The headline #1412 safety property: a versionless publication armed
 		// BEFORE a resync must never land its (stale) diagnostics AFTER the

@@ -1545,6 +1545,9 @@ export interface LSPClientState {
 		message?: string;
 		revision: number;
 	};
+	/** #6073: the `serverStatus.revision` each path's stored answer was given
+	 *  under; `undefined` when the server had announced nothing. */
+	answeredUnder?: Map<string, number | undefined>;
 	/**
 	 * #3310: whether this client's ONE-SHOT empty-first-publish hold has been
 	 * spent. Only ever set for a server the matrix measures as
@@ -2284,6 +2287,7 @@ function storePullSourceDiagnostics(
 		normalizedPath,
 		mergeDiagnosticLists(...sources.values()),
 	);
+	noteAnsweredUnder(state, normalizedPath);
 }
 
 /** #1667: the pull generation for a path. The fan-out deliberately lets losing
@@ -2568,6 +2572,7 @@ function noteStoredPublication(
 	normalizedPath: string,
 	versionless: boolean,
 ): void {
+	noteAnsweredUnder(state, normalizedPath);
 	const answerable = state.answerableSends?.get(normalizedPath);
 	if (!answerable) return;
 	answerable.unattributed = versionless && answerable.hashes.size > 1;
@@ -2624,11 +2629,13 @@ function noteScanReplyFailure(state: LSPClientState, params: unknown): void {
 /** #1531: the global counter's value when diagnostics were last stored for
  * `normalizedPath`, or 0 when nothing is stored. 0 is a safe floor because the
  * counter starts at 0 and only ever increases, so any later publication for the
- * path compares greater than a baseline read while it was absent. */
+ * path compares greater than a baseline read while it was absent. #6073: 0 too
+ * for an empty answer that no longer stands. */
 export function diagnosticsVersionForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): number {
+	if (!storedAnswerStands(state, normalizedPath)) return 0;
 	return state.diagnosticsVersionsByPath?.get(normalizedPath) ?? 0;
 }
 
@@ -2661,12 +2668,10 @@ export function diagnosticsPublishedAtForPath(
  */
 const PENDING_RECEIPT_DROPPED = "pending-receipt-dropped";
 
-/**
- * #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
- * push-only server into a pull server. A wait armed before it would wait for a
- * publish the server may never send: csharp-ls 0.22 to 0.28 registers its pull
- * 20 to 50 ms after `initialize` and publishes nothing.
- */
+/** #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
+ * push-only server into a pull server. A wait armed before it may wait for a
+ * publish that never comes: csharp-ls 0.22 to 0.28 registers its pull 20 to
+ * 50 ms after `initialize` and publishes nothing. */
 const PULL_REGISTERED = "pull-registered";
 
 /**
@@ -2830,6 +2835,7 @@ export function clearDiagnosticsForPath(
 	}
 	state.pendingDiagnostics?.delete(normalizedPath);
 	state.pushDiagnosticTimestamps?.delete(normalizedPath);
+	state.answeredUnder?.delete(normalizedPath);
 	state.diagnosticDocVersions?.delete(normalizedPath);
 	// #4786: the finding this phase stamp stood for is gone with the cache.
 	state.nonEmptyAnswerPhases?.delete(normalizedPath);
@@ -3460,32 +3466,6 @@ function auxiliaryEmptyIsNotEvidence(
 	return true;
 }
 
-/** A path's stored publication: its cache entry, stamps, version and binding.
- *  A receipt still in its quiet window is not stored and stays pending. */
-function dropStoredPublication(
-	state: LSPClientState,
-	normalizedPath: string,
-): void {
-	state.pushDiagnostics.delete(normalizedPath);
-	state.pushDiagnosticTimestamps.delete(normalizedPath);
-	state.diagnosticDocVersions.delete(normalizedPath);
-	state.diagnosticBindings.delete(normalizedPath);
-	state.diagnosticsVersionsByPath.delete(normalizedPath);
-}
-
-/**
- * #6073 (F1): forget an empty answer the server gave before its readiness
- * changed. The touch reads the stored entry and its stamp as proof that the
- * server answered, whatever the wait returned, so both go, and an empty publish
- * from the same time with them. A path with a finding keeps everything: a
- * finding is evidence at any readiness.
- */
-function dropEmptyAnswer(state: LSPClientState, normalizedPath: string): void {
-	if (getMergedDiagnosticsForPath(state, normalizedPath).length > 0) return;
-	invalidatePullStateForPath(state, normalizedPath);
-	dropStoredPublication(state, normalizedPath);
-}
-
 /**
  * #4764: the empty answers this client stored BEFORE it reported its config
  * failure came from the same rule-less server, so they are retracted rather
@@ -3506,7 +3486,11 @@ function retractUnscannedEmptyPublications(state: LSPClientState): number {
 		if (diags.length === 0) emptyStoredPaths.push(normalizedPath);
 	}
 	for (const normalizedPath of emptyStoredPaths) {
-		dropStoredPublication(state, normalizedPath);
+		state.pushDiagnostics.delete(normalizedPath);
+		state.pushDiagnosticTimestamps.delete(normalizedPath);
+		state.diagnosticDocVersions.delete(normalizedPath);
+		state.diagnosticBindings.delete(normalizedPath);
+		state.diagnosticsVersionsByPath.delete(normalizedPath);
 		retracted += 1;
 		emitBounded(
 			"lsp_publish_dropped_server_config_failed",
@@ -3610,7 +3594,7 @@ export function setupIncomingHandlers(
 			// to when that timer actually fires, i.e. the real debounce wait, not
 			// time-since-didOpen.
 			const publishReceivedAt = Date.now();
-			const statusAtReceipt = state.serverStatus;
+			const receivedUnder = state.serverStatus?.revision;
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
 			const docVersion = params.version;
@@ -4002,13 +3986,9 @@ export function setupIncomingHandlers(
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
 				}
-				// #6073 (F1): nor may an empty set the server sent before its readiness
-				// changed. The gate at receipt saw a ready server; loading was
-				// announced inside this window.
-				if (
-					newDiags.length === 0 &&
-					!pullAnswerIsSettled(state, statusAtReceipt)
-				) {
+				// #6073: an empty set the server has since taken back (loading was
+				// announced inside this window) replaces nothing, a finding least.
+				if (newDiags.length === 0 && !emptyAnswerStands(state, receivedUnder)) {
 					countPublication(state, normalizedPath);
 					noteReadinessGate(state);
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
@@ -4824,6 +4804,7 @@ async function pullDiagnosticSource(
 			// unchanged — bump the timestamp so `getAllDiagnostics()` doesn't read
 			// this entry as aging purely because the server had nothing new to say.
 			state.documentPullDiagnosticTimestamps.set(normalizedPath, now);
+			noteAnsweredUnder(state, normalizedPath);
 		} else {
 			const primaryItems = normalizeLspDiagnostics(report.items ?? []);
 			// #1667: replace only this source's slice; `documentPullDiagnostics`
@@ -5501,9 +5482,8 @@ const PULL_UNSETTLED = Symbol("pull-unsettled");
 const REFRESH_REPULL_SIGNAL = new AbortController().signal;
 
 /**
- * #5487: has the server been ready, with no change, since it had announced
- * `sentAt`: when a pull left, when its empty answer was taken, or when an empty
- * publish arrived (#6073)? A server that announced nothing is, as today. One that
+ * #5487: was the server ready for the whole of a request that left when it had
+ * announced `sentAt`? A server that announced nothing is, as today. One that
  * announced loading, or whose readiness changed in flight (its first notice
  * included), is not.
  */
@@ -5524,6 +5504,41 @@ function serverNotReady(state: LSPClientState): boolean {
 	return (
 		state.serverStatus?.quiescent === false || !!state.serverStatus?.failed
 	);
+}
+
+/** #6073: is an empty answer given at readiness revision `given` still evidence
+ * of a clean file? Only while the server is ready and announced no loading or
+ * failure since. Two ready revisions always have one between them; a first notice
+ * of "ready" says what the silence before it did, so it counts as no change. */
+function emptyAnswerStands(
+	state: LSPClientState,
+	given: number | undefined,
+): boolean {
+	return (
+		!serverNotReady(state) &&
+		(given ?? 1) === (state.serverStatus?.revision ?? 1)
+	);
+}
+
+/** #6073: {@link emptyAnswerStands} for what is stored for a path, asked when it
+ *  is read. A finding is evidence at any readiness. */
+function storedAnswerStands(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	return (
+		emptyAnswerStands(state, state.answeredUnder?.get(normalizedPath)) ||
+		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
+	);
+}
+
+/** #6073: date the answer just stored for a path by the server's readiness. */
+function noteAnsweredUnder(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	state.answeredUnder ??= new Map();
+	state.answeredUnder.set(normalizedPath, state.serverStatus?.revision);
 }
 
 /** #5487: the {@link LSPClientInfo.readinessBlock} answer for one client. */
@@ -5689,8 +5704,6 @@ export type PushWaitOutcome =
 	| "client-died"
 	| "aborted";
 
-/** #6073: how the armed push wait ends: an outcome, or the pull registration
- *  that sends the call back through the pull branch. */
 type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
 
 export async function clientWaitForDiagnostics(
@@ -5705,8 +5718,7 @@ export async function clientWaitForDiagnostics(
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
 		abortSignal?: AbortSignal | undefined;
-		/** #6073: the deadline of the wait this call continues. Set only by the
-		 *  two re-entries in this function, never by a caller. */
+		/** #6073: the deadline this call continues; only `enterAgain` sets it. */
 		pushDeadlineAt?: number;
 	} = {},
 ): Promise<PushWaitOutcome> {
@@ -5719,6 +5731,14 @@ export async function clientWaitForDiagnostics(
 	// captured no signal must not adopt another hook's Escape from the slot.
 	const callerSignal =
 		"abortSignal" in options ? options.abortSignal : getAmbientAbortSignal();
+	/** #6073: run this wait again from the top, ending at the same deadline. */
+	const enterAgain = (deadlineAt: number): Promise<PushWaitOutcome> =>
+		clientWaitForDiagnostics(
+			state,
+			filePath,
+			Math.max(0, deadlineAt - Date.now()),
+			{ ...options, abortSignal: callerSignal, pushDeadlineAt: deadlineAt },
+		);
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
@@ -5798,8 +5818,7 @@ export async function clientWaitForDiagnostics(
 			return "answered";
 		}
 		let sawClean = outcome.status === "clean";
-		// #6073: the readiness the gate took that pull under.
-		const answeredUnder = state.serverStatus;
+		const heldUnder = state.serverStatus?.revision;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
 		const retryBudgetMs =
@@ -5808,15 +5827,12 @@ export async function clientWaitForDiagnostics(
 				: 0;
 		const startedAt = Date.now();
 
-		// Hold an answer that is not `found` for the retry budget, so a publish
-		// or a readiness notice that follows it still counts for this touch. The
-		// hold asks the server again only when PI_LENS_LSP_PULL_RETRY_INTERVAL_MS
-		// is set below the budget: at their defaults both are 250 ms, so the
-		// budget is spent when the sleep ends and no second pull is sent. #5911
-		// r2: a caller that left ends the hold (a sleep already running ends on
-		// its own, within one retry interval). A death or a race cancel runs to
-		// the budget, which sends nothing to a dead client and is settled by the
-		// push wait's arm.
+		// Hold an answer that is not `found` for the retry budget, so a publish or
+		// a readiness notice that follows still counts. A second pull is sent only
+		// with PI_LENS_LSP_PULL_RETRY_INTERVAL_MS below the budget (both default to
+		// 250 ms). #5911 r2: a caller that left ends the hold (a sleep already
+		// running ends on its own). A death or a race cancel runs to the budget,
+		// which sends nothing to a dead client; the push wait's arm settles it.
 		while (
 			outcome.status !== "found" &&
 			// #6014: a refused pull made the server push-only
@@ -5841,32 +5857,19 @@ export async function clientWaitForDiagnostics(
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}
-		const found = outcome.status === "found";
-		// #6073 (F1): an empty answer counts only while the server's readiness is
-		// the one it was given under. A server that announced loading during the
-		// hold, or went through a whole loading phase in it, had not read the
-		// workspace when it answered. The answer is dropped and this call enters
-		// again with the deadline it already has, so the readiness gate above
-		// takes the next one. A pull that failed before the change is asked
-		// again the same way.
-		if (!found && !pullAnswerIsSettled(state, answeredUnder)) {
+		// #6073: loading or a failed load was announced during the hold and nothing
+		// stored stands: the readiness gate above takes the next answer.
+		if (
+			!emptyAnswerStands(state, heldUnder) &&
+			!storedAnswerStands(state, normalizedPath)
+		) {
 			noteReadinessGate(state);
-			dropEmptyAnswer(state, normalizedPath);
-			return clientWaitForDiagnostics(
-				state,
-				filePath,
-				Math.max(0, pullDeadlineAt - Date.now()),
-				{
-					...options,
-					abortSignal: callerSignal,
-					pushDeadlineAt: pullDeadlineAt,
-				},
-			);
+			return enterAgain(pullDeadlineAt);
 		}
 		// #5097: an abort that cut the pull leaves nothing to wait for: the push
 		// wait below would run out the whole budget. #5911 r2: the outcome names
 		// the abort (or a death that came with it).
-		if (!sawClean && !found && callerSignal?.aborted) {
+		if (!sawClean && outcome.status !== "found" && callerSignal?.aborted) {
 			return unansweredPullOutcome();
 		}
 		if (options.pullOnly) {
@@ -5927,6 +5930,7 @@ export async function clientWaitForDiagnostics(
 	const answerStored = (): boolean =>
 		hasFreshDiagnostics() &&
 		!isVersionStale() &&
+		storedAnswerStands(state, normalizedPath) &&
 		(state.pushDiagnostics.has(normalizedPath) ||
 			state.documentPullDiagnostics.has(normalizedPath));
 
@@ -6049,17 +6053,9 @@ export async function clientWaitForDiagnostics(
 			else cancelSignal.addEventListener("abort", onAborted, { once: true });
 		}
 	});
-	if (settled !== PULL_REGISTERED) return settled;
-	// #6073: this wait was armed for a publish and the server now answers pulls.
-	// Enter again, so the pull branch above decides by its own rules (the
-	// readiness gate, the hold on an empty answer, the abort outcomes) and a failed
-	// pull returns to a push wait that ends at the deadline this one had.
-	return clientWaitForDiagnostics(
-		state,
-		filePath,
-		Math.max(0, pushDeadlineAt - Date.now()),
-		{ ...options, abortSignal: callerSignal, pushDeadlineAt },
-	);
+	// #6073: armed for a publish, and the server now answers pulls: the pull
+	// branch decides by its own rules, and a failed pull comes back here.
+	return settled === PULL_REGISTERED ? enterAgain(pushDeadlineAt) : settled;
 }
 
 /**
@@ -9032,6 +9028,7 @@ export async function createLSPClient(options: {
 				...state.documentPullDiagnostics.keys(),
 			]);
 			for (const key of keys) {
+				if (!storedAnswerStands(state, key)) continue;
 				result.set(key, {
 					diags: getMergedDiagnosticsForPath(state, key),
 					ts: diagnosticsPublishedAtForPath(state, key) ?? 0,
