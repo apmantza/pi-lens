@@ -164,10 +164,19 @@ client, separate the two. Both are push measurements, so a pull row keeps `—`.
   `publishes`: the server published for it. `silent`: it published nothing, the
   never-dirty shape behind #5960.
 
+A window that published is its own proof. A window that published nothing
+counts as silence only after a control: the same client, after the last
+window, publishes the dirty text's finding for a fresh sibling it has never
+opened. A hung or dead server, a client of another root and a client replaced
+during the phases fail it, and the empty windows read `unknown`. A row whose
+nested copy needs a sibling project root (Prisma) has no control, and neither
+does a row whose dirty phase published no finding.
+
 `unknown` is its own value, never `yes`, `no`, `publishes` or `silent`. A row
 the probe could not reach, a client that was cold, absent or gone when a window
 closed, a touch that threw or timed out, a fixture with no fixed text, and a
-sibling the registry does not map to the server all read `unknown` in the
+sibling the registry does not map to the server, and an empty window whose
+control the same client did not answer all read `unknown` in the
 probe's output, and `unknown` is never written to a cell: the cell keeps its
 last known value (`—` before the first measurement) and the `stale` column
 marks the miss. A value is written after two consecutive

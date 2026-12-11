@@ -1366,8 +1366,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			// holds the serving client by identity, so a test replaces it by
 			// returning another object.
 			client?: (file: string) => object;
-			// The server the row measures (default the markdown primary); `typos`
-			// reads the auxiliary door for its client.
+			// The server the row measures (default the markdown primary).
 			serverId?: string;
 			touchFile?: (
 				sim: ReturnType<typeof simulateServer>,
@@ -1416,16 +1415,6 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 									info: { id: "marksman" },
 								}
 							: undefined,
-					getAuxiliaryClientsForFile: async (
-						file: string,
-						ids: ReadonlySet<string>,
-					) =>
-						(over.alive?.() ?? [serverId])
-							.filter((id) => ids.has(id))
-							.map((id) => ({
-								client: over.client?.(file) ?? client,
-								info: { id },
-							})),
 				}) as never,
 				repoRoot: process.cwd(),
 				install: false,
@@ -2126,29 +2115,22 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(row.openClean).toBe("unknown");
 		});
 
-		// An auxiliary's client is not the file's warm client (that is the
-		// primary), so the row reads it off the auxiliary door: a primary that is
-		// alive says nothing about it.
-		const auxRow = {
-			serverId: "typos",
-			serving: () => [{ id: "marksman" }, { id: "typos", role: "auxiliary" }],
-			fx: { auxiliaryServerIds: ["typos"], serverHint: "typos" },
-		};
-
-		it("holds an auxiliary row's own client and measures it through the same control", async () => {
-			const { row, sim } = await measure(
-				{ publishes: "on-change", withdraws: false },
-				{ ...auxRow, alive: () => ["marksman", "typos"] },
-			);
-			expect(row.withdrawal).toBe("no");
-			expect(row.openClean).toBe("silent");
-			expect(sim.touches.some(isControl)).toBe(true);
-		});
-
-		it("reads an auxiliary row unknown when only the primary is alive", async () => {
+		// An auxiliary's client is not the file's warm client (that is the primary).
+		// No auxiliary fixture carries fixed text today, so no live row takes this
+		// path; one that did would read `unknown`, the closed direction, until the
+		// probe learned to hold the auxiliary's own client.
+		it("reads an auxiliary row unknown: the warm client the service names is the primary's", async () => {
 			const { row } = await measure(
 				{ publishes: "on-change", withdraws: false },
-				{ ...auxRow, alive: () => ["marksman"] },
+				{
+					serverId: "typos",
+					serving: () => [
+						{ id: "marksman" },
+						{ id: "typos", role: "auxiliary" },
+					],
+					fx: { auxiliaryServerIds: ["typos"], serverHint: "typos" },
+					alive: () => ["marksman", "typos"],
+				},
 			);
 			expect(row.withdrawal).toBe("unknown");
 			expect(row.openClean).toBe("unknown");

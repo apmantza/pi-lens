@@ -183,7 +183,6 @@ async function measureSilencePhases({
 	fx,
 	absFile,
 	serverId,
-	auxiliary,
 	knownFinding,
 	touch,
 	drainPublishTrace,
@@ -199,18 +198,12 @@ async function measureSilencePhases({
 	// The client that serves this row's server for `file`, held by object
 	// identity: an id in `getAliveServerIds()` cannot tell a client from the one
 	// that replaced it after a crash, or from another root's. The service looks it
-	// up without spawning (`getWarmClientForFile`); an auxiliary is not the file's
-	// warm client, so it is read off the auxiliary door, bounded.
+	// up without spawning. It names the file's warm primary, so an auxiliary row
+	// (no fixture of one carries fixed text today) finds no client of its own id
+	// and reads `unknown`, the closed direction.
 	const servingClient = async (file) => {
-		const found = auxiliary
-			? await lsp.getAuxiliaryClientsForFile?.(
-					file,
-					new Set([serverId]),
-					undefined,
-					STEP_WAIT_MS,
-				)
-			: [await lsp.getWarmClientForFile?.(file)];
-		return found?.find((entry) => entry?.info.id === serverId)?.client;
+		const warm = await lsp.getWarmClientForFile?.(file);
+		return warm?.info.id === serverId ? warm.client : undefined;
 	};
 	const baseline = await servingClient(absFile);
 	if (baseline === undefined)
@@ -513,7 +506,6 @@ export function createProbeFixture(deps) {
 						fx,
 						absFile,
 						serverId: row.serverId,
-						auxiliary: row.auxiliary,
 						// The finding the dirty phase published, to put to the control.
 						knownFinding: dirtyPubs.some((p) => p.diags > 0)
 							? dirtyContent

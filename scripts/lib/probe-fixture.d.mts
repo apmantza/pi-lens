@@ -27,17 +27,11 @@ export function createProbeFixture(deps: {
 		/**
 		 * #5960 r4: the client that serves a file, held by object identity from before
 		 * the silence windows to after the control; another or none reads the empty
-		 * windows `unknown`. An auxiliary row reads it off `getAuxiliaryClientsForFile`.
+		 * windows `unknown`.
 		 */
 		getWarmClientForFile?(
 			file: string,
 		): Promise<{ client: object; info: { id: string } } | undefined>;
-		getAuxiliaryClientsForFile?(
-			file: string,
-			enabledIds: ReadonlySet<string>,
-			onOutcome?: undefined,
-			maxWaitMs?: number,
-		): Promise<Array<{ client: object; info: { id: string } }>>;
 		/** Read only for a fixture that sets `expectLaunchVariant` (#5348). */
 		getCapabilitySnapshots?(
 			file: string,

@@ -30,7 +30,10 @@
  *     opened. A server that publishes nothing for it is `open-clean=silent`.
  *     These two columns separate "silent because nothing changed" from "silent
  *     because the file is clean", which `clean-behavior=silent` alone cannot.
- *     A row the probe could not reach, a cold client, a crash or a timeout reads
+ *     A window that published is its own proof; one that published nothing
+ *     counts as silence only if the same client then publishes the dirty text's
+ *     finding for a fresh sibling (the control, #5960 r4). A row the probe could
+ *     not reach, a cold client, a crash, a hung server or a timeout reads
  *     `unknown` on both, never yes/no or publishes/silent.
  * Classification lives in scripts/lib/clean-signal.mjs (pure, unit-tested).
  *
@@ -173,7 +176,7 @@ function lookupSilentOnClean(lang) {
 
 // Hard per-server cap so one wedged server can't eat the nightly. Sized to cover
 // a cold spawn (CLIENT_WAIT_MS) + the two probe steps + settle, with margin, plus
-// the two silence phases (#5960) so they do not eat that margin.
+// the two silence windows and their control (#5960) so they do not eat that margin.
 const PER_SERVER_TIMEOUT_MS = 45000 + SILENCE_PHASES_MS;
 
 const src = process.env.CI ? "ci" : "dev";
