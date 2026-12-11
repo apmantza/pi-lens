@@ -32,9 +32,12 @@
  *     because the file is clean", which `clean-behavior=silent` alone cannot.
  *     A window that published is its own proof; one that published nothing
  *     counts as silence only if the same client then publishes the dirty text's
- *     finding for a fresh sibling (the control, #5960 r4). A row the probe could
- *     not reach, a cold client, a crash, a hung server or a timeout reads
- *     `unknown` on both, never yes/no or publishes/silent.
+ *     finding for a fresh sibling (the control, #5960 r4), and its measurement
+ *     is repeated on that client (the fixed text into the control's document,
+ *     and into one more fresh sibling), and no publish for the window's document
+ *     lands before the last window ends (#5960 r5). A row the probe could not
+ *     reach, a cold client, a crash, a hung server or a timeout reads `unknown`
+ *     on both, never yes/no or publishes/silent.
  * Classification lives in scripts/lib/clean-signal.mjs (pure, unit-tested).
  *
  * Enumerates the same LSP_FIXTURES as characterize-lsp.mjs, one isolated temp

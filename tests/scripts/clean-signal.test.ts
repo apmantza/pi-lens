@@ -1691,6 +1691,10 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		],
 	];
 
+	// #5960 r5 F16: in every case the dirty publish stands and the control
+	// publishes, so a window left empty would read `no`; only the refusal of its
+	// touch result keeps it `unknown`. Neutering the unconfirmed/deferred loop reds
+	// 10 of these, the lapsed-on-another-server refusal 2, the unreadable flag 2.
 	it.each(unmeasuredTouches)(
 		"reads both columns unknown when the fix touch's own result says: %s",
 		async (_name, touched) => {
