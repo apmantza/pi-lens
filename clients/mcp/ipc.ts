@@ -416,6 +416,12 @@ export interface WarmDiagnosticsResponse {
 	 */
 	unconfirmedServerIds?: string[];
 	/**
+	 * #6105: the incumbent's touch declined the file and asked no server
+	 * (`TouchFileResult.skipReason`). Absent otherwise, and from an incumbent
+	 * built before the field, whose decline then carries no `confirmation`.
+	 */
+	skipReason?: "outside-project-root";
+	/**
 	 * #4645: the incumbent's own tsserver answer to "which project owns this
 	 * file", asked only when a row could be demoted by it. `diagnostics` stay the
 	 * server's raw rows: the reader runs the one demotion pipeline itself with

@@ -10348,6 +10348,11 @@ export class LSPService {
 							...(answer.unconfirmedServerIds !== undefined && {
 								unconfirmedServerIds: answer.unconfirmedServerIds,
 							}),
+							// #6105: the incumbent declined the file, so this sweep reads
+							// the decline as it reads its own.
+							...(answer.skipReason !== undefined && {
+								skipReason: answer.skipReason,
+							}),
 							// #5030: the incumbent's content binding, read below as a local
 							// touch's is. An incumbent that sends none reads as not current.
 							binding: warmAnswerBinding(answer),

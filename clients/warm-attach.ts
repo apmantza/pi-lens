@@ -272,6 +272,9 @@ async function serveRequest(
 						unconfirmedServerIds: [...coverageGap],
 					}
 				: {}),
+			...(touched?.skipReason !== undefined && {
+				skipReason: touched.skipReason,
+			}),
 		},
 	};
 }

@@ -555,8 +555,11 @@ export interface RunnerDefinition {
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
  * `trust-refused` (the project's own binary was refused by pi project trust)
- * and `runtime-missing` (a runtime it needs, such as Java, is absent). None of
- * them is a verdict on the file ({@link VERDICT_SKIP_REASONS}). */
+ * and `runtime-missing` (a runtime it needs, such as Java, is absent).
+ * `outside-project-root` (#6105) is the language server's: the touch declined a
+ * file outside every registered session root and asked no server
+ * (`TouchFileResult.skipReason`). None of them is a verdict on the file
+ * ({@link VERDICT_SKIP_REASONS}). */
 export const RUNNER_SKIP_REASONS = [
 	"no-files-matched",
 	"configured-non-biome-linter",
@@ -573,6 +576,7 @@ export const RUNNER_SKIP_REASONS = [
 	"probe-rejected",
 	"trust-refused",
 	"runtime-missing",
+	"outside-project-root",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -647,6 +651,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"trust-refused":
 		"the project's own binary was refused (pi project trust is not granted)",
 	"runtime-missing": "a runtime it needs is not installed",
+	"outside-project-root":
+		"the file is outside this session's project and no language server was asked",
 };
 
 /**

@@ -106,6 +106,16 @@ describe("a follower's clean needs the incumbent's confirmation (#5258)", () => 
 		30_000,
 	);
 
+	// #6105: the incumbent asked no server, so no server-shaped cause fits.
+	it("an incumbent's decline names the decline, not a server", async () => {
+		answerWith({ skipReason: "outside-project-root" });
+		const result = await diagnose("declined.ts");
+		expect(result.text).toContain(
+			"Primary LSP (typescript): unconfirmed — the file is outside this session's project and no language server was asked.",
+		);
+		expect(result.details.unconfirmed).toBe(true);
+	}, 30_000);
+
 	// The control: the incumbent confirmed these bytes, so the follower reads
 	// the same clean a local session does.
 	it("an empty answer the incumbent confirmed reads confirmed clean", async () => {

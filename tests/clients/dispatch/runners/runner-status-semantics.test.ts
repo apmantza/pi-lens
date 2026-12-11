@@ -34,6 +34,8 @@ const diagsResult = (
 		unconfirmedServerIds?: string[];
 		deferredServerIds?: string[];
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
+		diagnosticsUnsupportedServerIds?: string[];
+		skipReason?: "outside-project-root";
 	} = {},
 ) => ({ diags, ...extra });
 const readFileContent = vi.fn(() => "const x = 1;\n");
@@ -467,7 +469,9 @@ describe("runner status/semantic edge cases", () => {
 			fs.writeFileSync(filePath, "const x = 1;\n");
 
 			supportsLSP.mockReturnValue(true);
-			touchFile.mockResolvedValue(diagsResult([]));
+			touchFile.mockResolvedValue(
+				diagsResult([], { confirmation: "confirmed" }),
+			);
 
 			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
 			expect(result.status).toBe("succeeded");
@@ -952,6 +956,56 @@ describe("runner status/semantic edge cases", () => {
 		}
 	});
 
+	// #6105: the runner read an empty list as clean unless something spoke
+	// against it, so a touch that asked no server was `succeeded` and the write
+	// read "✓ clean". Clean now needs the proof that the primary answered; the
+	// confirmed control is "uses bounded document touch" above.
+	it.each([
+		[
+			"declined the file",
+			{ skipReason: "outside-project-root" as const },
+			"outside-project-root",
+		],
+		[
+			"names a server that publishes no diagnostics",
+			{ diagnosticsUnsupportedServerIds: ["dexter"] },
+			undefined,
+		],
+		["says nothing about the primary", {}, undefined],
+	] as const)(
+		"reads no verdict from an empty touch that %s (#6105)",
+		async (_label, extra, skipReason) => {
+			const runner = (
+				await import("../../../../clients/dispatch/runners/lsp.js")
+			).default;
+			const { reachedNoVerdict } =
+				await import("../../../../clients/dispatch/types.js");
+			const env = setupTestEnvironment("pi-lens-lsp-6105-unproven-");
+			try {
+				const filePath = path.join(env.tmpDir, "main.ts");
+				fs.writeFileSync(filePath, "const x = 1;\n");
+				supportsLSP.mockReturnValue(true);
+				touchFile.mockResolvedValue(
+					diagsResult([], {
+						...extra,
+						diagnosticsUnsupportedServerIds:
+							"diagnosticsUnsupportedServerIds" in extra
+								? [...extra.diagnosticsUnsupportedServerIds]
+								: undefined,
+					}),
+				);
+
+				const result = await runner.run(ctx(filePath, env.tmpDir) as never);
+				expect(result.status).toBe("skipped");
+				expect(result.skipReason).toBe(skipReason);
+				expect(result.primaryUnavailableCause).toBeUndefined();
+				expect(reachedNoVerdict(result)).toBe(true);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	// Review r2 (F4), the arm with no named gap: the same stale-bound answer
 	// with nothing unconfirmed. Every server answered, so no id names the gap and
 	// only the binding says the answer was computed for other bytes; a
@@ -1282,6 +1336,39 @@ describe("runner status/semantic edge cases", () => {
 					);
 
 					expect(await verdictOf(runner, env.tmpDir)).toEqual(expected);
+				} finally {
+					env.cleanup();
+				}
+			},
+		);
+
+		// #6105: the incumbent's decline crossed the socket as an empty, fresh,
+		// conclusive answer. A build before the field sends only that, and its
+		// missing confirmation is what withholds the verdict.
+		it.each([
+			["states its decline", false, "outside-project-root"],
+			["was built before the field", true, undefined],
+		] as const)(
+			"reads no verdict from an incumbent that declined the file and %s (#6105)",
+			async (_label, dropField, skipReason) => {
+				const runner = (
+					await import("../../../../clients/dispatch/runners/lsp.js")
+				).default;
+				const env = setupTestEnvironment("pi-lens-lsp-6105-warm-");
+				try {
+					fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
+					const answer = await incumbentAnswer(
+						env.tmpDir,
+						diagsResult([], { skipReason: "outside-project-root" }),
+					);
+					if (dropField) delete answer.response.skipReason;
+					warmAttach.diagnostics.mockResolvedValue(answer);
+
+					const result = await runner.run(
+						ctx(warmFile(env.tmpDir), env.tmpDir) as never,
+					);
+					expect(result.status).toBe("skipped");
+					expect(result.skipReason).toBe(skipReason);
 				} finally {
 					env.cleanup();
 				}

@@ -202,6 +202,7 @@ const boundary = vi.hoisted(() => {
 			| "inconclusive"
 			| "inconclusiveReport"
 			| "partial"
+			| "declined"
 			| "stale"
 			| "throw"
 			| "hold",
@@ -366,6 +367,11 @@ const boundary = vi.hoisted(() => {
 					inconclusive: true,
 					inconclusiveServerIds: ["typescript"],
 				};
+			// #6105: the service's answer for a file outside every registered
+			// session root (tests/clients/lsp/deno-root-decline-5720.test.ts reads
+			// it off the real one). No server was asked.
+			if (lsp.mode === "declined")
+				return { diags: [], skipReason: "outside-project-root" };
 			if (lsp.mode === "stale")
 				return {
 					diags: [
@@ -1371,6 +1377,26 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		expect(w2).toMatch(STILL_UNFIXED);
 		expect(await s.commitBlocked()).toBe(true);
 		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// #6105 recurrence: the touch declined the file and asked no server. The run
+	// read as a clean verdict, so the recorded BAD_CALL, still on disk, left the
+	// record, the footer and the commit gate.
+	it("keeps a blocker, its footer row and the gate when the touch declines the file (#6105)", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("declined", "src/carry-declined.ts", V_FIXED);
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		expect(s.widgetBlocking()).toBe(1);
+		boundary.lsp.mode = "declined";
+		const w2 = await s.write(V2_OTHER_LINE);
+		expect(w2).not.toMatch(/✓ .*clean/);
+		expect(w2).toMatch(STILL_UNFIXED);
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		expect(s.widgetBlocking()).toBe(1);
 		boundary.lsp.mode = "answer";
 		await fixAndDrain(s);
 	}, 120_000);

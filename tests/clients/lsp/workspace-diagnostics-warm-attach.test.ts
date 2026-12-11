@@ -258,8 +258,22 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 				bound: result?.boundToCurrentDisk,
 				contentHash: result?.contentHash,
 				cached: loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(file)],
+				unconfirmedReason: result?.unconfirmedReason,
 			};
 		};
+
+		// #6105: the sweep took the incumbent's decline for an answer, reported
+		// the file confirmed clean and cached that (#2052's shape on the warm
+		// route).
+		it("reads an incumbent's decline as its own and does not cache it (#6105)", async () => {
+			const swept = await sweepOne({
+				diags: [],
+				skipReason: "outside-project-root",
+			});
+
+			expect(swept.unconfirmedReason).toBe("outside_project_root");
+			expect(swept.cached).toBeUndefined();
+		});
 		const touch = (binding: Record<string, unknown>) => ({
 			diags: [{ ...diagnostic("older bytes"), serverId: "typescript" }],
 			confirmation: "confirmed",

@@ -127,6 +127,21 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 		);
 	});
 
+	// #6105: the decline stayed on the incumbent, so the follower read its empty
+	// list as a fresh, conclusive answer.
+	it("carries the touch's decline across the wire, and no key without one (#6105)", async () => {
+		touchFile.mockResolvedValueOnce({
+			diags: [],
+			skipReason: "outside-project-root",
+		});
+		const declined = JSON.parse(JSON.stringify(await serve()));
+		expect(declined.skipReason).toBe("outside-project-root");
+		expect(declined).not.toHaveProperty("confirmation");
+
+		touchFile.mockResolvedValueOnce({ diags: [], confirmation: "confirmed" });
+		expect("skipReason" in (await serve())).toBe(false);
+	});
+
 	it("never fabricates a confirmation for an inconclusive touch", async () => {
 		// An inconclusive touch is the case the field must not launder: the
 		// server's silence is unexplained, so the far side has to stay unconfirmed.
