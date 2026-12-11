@@ -1252,6 +1252,12 @@ export type DegradationKind =
 	 */
 	| "lsp-idle-eviction-declined"
 	/**
+	 * `lsp-idle-reset-failed`: #5700: the MCP host's session idle reset threw
+	 * while releasing the language-server fleet, so the servers stay up until the
+	 * next tool call re-arms it. Subject is `mcp-host`, ONCE per session.
+	 */
+	| "lsp-idle-reset-failed"
+	/**
 	 * `lsp-implicit-scope-unknown`: #4596: an implicit-scope question could not be answered — a JS/TS file
 	 * that cannot be read or parsed, a Go package directory that cannot be
 	 * listed, a Go package's mtime, or a Go peer's header

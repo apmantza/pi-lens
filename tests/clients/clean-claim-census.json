@@ -781,12 +781,12 @@
 			"\"clean\"": {
 				"count": 2,
 				"producer": "own",
-				"why": "file tier with zero counts; rendered only through isUncheckedClean"
+				"why": "file tier with zero counts; the row draws it only for a final snapshot with no unchecked reason"
 			},
 			"\"✓\"": {
 				"count": 1,
 				"producer": "own",
-				"why": "per-file glyph decided by isUncheckedClean"
+				"why": "per-file glyph, drawn only for a final snapshot with no unchecked reason"
 			}
 		},
 		"finding": {
@@ -867,7 +867,8 @@
 			"`+${dropped}`": 2,
 			"\"?\"": 1,
 			"\"✎\"": 1,
-			"\"·\"": 1,
+			"\"·\"": 2,
+			"\"pending\"": 1,
 			"`${dotChar} ${linked}${countsStyled}`": 1,
 			"`\\x1b]8;;${uri}\\x1b\\\\${label}\\x1b]8;;\\x1b\\\\`": 1,
 			"\"/\"": 1,

@@ -816,7 +816,13 @@ function reportIdleResetError(
 	}
 }
 
-function scheduleLSPIdleReset(
+/**
+ * The ONE session idle-reset timer: it replaces any timer already pending, and
+ * `cancelLSPIdleReset` cancels it. Two hosts arm it: `handleTurnEnd` on a pi
+ * turn end, and since #5700 the MCP host after every tool call (a client that
+ * never sends `pilens_turn_end` still idles).
+ */
+export function scheduleLSPIdleReset(
 	resetFn: () => void,
 	delayMs: number,
 	options: {
