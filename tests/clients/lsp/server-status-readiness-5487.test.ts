@@ -799,7 +799,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		);
 
 		it.each(["empty", "superseded"])(
-			"a stored finding answers when an %s receipt is dropped while loading",
+			"a stored finding answers when the second receipt (%s) is dropped while loading",
 			async (second) => {
 				const filePath = register(
 					script({
