@@ -1,0 +1,73 @@
+{
+	"version": 3,
+	"sessionLanguages": [],
+	"files": [
+		{
+			"filePath": "/repo/gen.ts",
+			"runners": [],
+			"formatters": [
+				[
+					"biome",
+					{
+						"changed": true,
+						"success": true
+					}
+				]
+			],
+			"diagnostics": [],
+			"allDiagnostics": [],
+			"diagnosticCounts": {
+				"blocking": 0,
+				"errors": 0,
+				"warnings": 0
+			},
+			"hasFinalDiagnosticsSnapshot": true,
+			"touchedAt": 1796957739931
+		},
+		{
+			"filePath": "/repo/checked.ts",
+			"runners": [
+				[
+					"tree-sitter",
+					{
+						"status": "succeeded",
+						"count": 0,
+						"durationMs": 5
+					}
+				]
+			],
+			"formatters": [
+				[
+					"biome",
+					{
+						"changed": true,
+						"success": true
+					}
+				]
+			],
+			"diagnostics": [],
+			"allDiagnostics": [],
+			"diagnosticCounts": {
+				"blocking": 0,
+				"errors": 0,
+				"warnings": 0
+			},
+			"hasFinalDiagnosticsSnapshot": true,
+			"touchedAt": 1796957739932
+		},
+		{
+			"filePath": "/repo/scanned.ts",
+			"runners": [],
+			"formatters": [],
+			"diagnostics": [],
+			"allDiagnostics": [],
+			"diagnosticCounts": {
+				"blocking": 0,
+				"errors": 0,
+				"warnings": 0
+			},
+			"hasFinalDiagnosticsSnapshot": true,
+			"touchedAt": 1796957739932
+		}
+	]
+}
