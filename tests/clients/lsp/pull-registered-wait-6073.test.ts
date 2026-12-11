@@ -105,6 +105,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		resetDegradationLedger();
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		setAmbientAbortSignal(undefined);
 		resetDegradationLedger();
 		vi.useRealTimers();
@@ -332,7 +333,6 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		vi.resetModules();
 		const fresh =
 			(await import("../../../clients/lsp/client.js")) as typeof import("../../../clients/lsp/client.js");
-		vi.unstubAllEnvs();
 		const { state, pulls } = pullingState((n) => (n === 1 ? clean() : found()));
 		register(state);
 		const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));

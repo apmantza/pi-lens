@@ -5841,6 +5841,7 @@ export async function clientWaitForDiagnostics(
 			);
 			if (outcome.status === "clean") sawClean = true;
 		}
+		const found = outcome.status === "found";
 		// #6073 (F1): an empty answer counts only while the server's readiness is
 		// the one it was given under. A server that announced loading during the
 		// hold, or went through a whole loading phase in it, had not read the
@@ -5848,10 +5849,7 @@ export async function clientWaitForDiagnostics(
 		// again with the deadline it already has, so the readiness gate above
 		// takes the next one. A pull that failed before the change is asked
 		// again the same way.
-		if (
-			outcome.status !== "found" &&
-			!pullAnswerIsSettled(state, answeredUnder)
-		) {
+		if (!found && !pullAnswerIsSettled(state, answeredUnder)) {
 			noteReadinessGate(state);
 			dropEmptyAnswer(state, normalizedPath);
 			return clientWaitForDiagnostics(
@@ -5868,7 +5866,7 @@ export async function clientWaitForDiagnostics(
 		// #5097: an abort that cut the pull leaves nothing to wait for: the push
 		// wait below would run out the whole budget. #5911 r2: the outcome names
 		// the abort (or a death that came with it).
-		if (!sawClean && outcome.status !== "found" && callerSignal?.aborted) {
+		if (!sawClean && !found && callerSignal?.aborted) {
 			return unansweredPullOutcome();
 		}
 		if (options.pullOnly) {
