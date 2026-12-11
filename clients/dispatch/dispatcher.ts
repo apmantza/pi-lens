@@ -405,10 +405,12 @@ export function deltaBaselineFactKey(filePath: string): string {
  * 1. the same message at the same `copyOf.key`, whatever tool reports it: the
  *    dedupe lists a message once, so the baseline names it under one tool and a
  *    later write may report it under another;
- * 2. the same id;
+ * 2. the same id and message: clippy's one id for two findings would otherwise
+ *    hold back the added one and show the one that moved;
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
- *    message there is another finding (#5816).
+ *    message there is another finding (#5816);
+ * 4. the same id, the weakest: it may name no place, and the words changed.
  *
  * What is left is new after, and fixed before.
  */
@@ -437,8 +439,9 @@ function filterDelta<T extends { id: string; message: string }>(
 	const lanesBefore = new Set(before.map(laneAt));
 
 	pair((d) => JSON.stringify([copyOf.key(d), foldSpace(d.message)]));
-	pair((d) => d.id);
+	pair((d) => JSON.stringify([d.id, foldSpace(d.message)]));
 	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
+	pair((d) => d.id);
 
 	return { new: fresh, fixed: [...unpaired] };
 }

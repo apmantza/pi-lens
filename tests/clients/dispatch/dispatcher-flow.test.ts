@@ -1206,14 +1206,14 @@ describe("Dispatch Flow", () => {
 				"test.ts",
 				"/project",
 			);
-		const clippy = (...lines: number[]) =>
+		const clippy = (...found: Array<[line: number, expected: string]>) =>
 			parseClippyOutput(
-				lines
-					.map((line) =>
+				found
+					.map(([line, expected]) =>
 						JSON.stringify({
 							reason: "compiler-message",
 							message: {
-								message: `mismatched types (line ${line})`,
+								message: `mismatched types: expected ${expected}`,
 								level: "error",
 								code: { code: "E0308" },
 								spans: [
@@ -1271,9 +1271,21 @@ describe("Dispatch Flow", () => {
 			],
 			[
 				"clippy's id holds no line: a second finding of one code",
-				clippy(10),
-				clippy(10, 50),
-				["rust-clippy: mismatched types (line 50)"],
+				clippy([10, "i32"]),
+				clippy([10, "i32"], [50, "String"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
+				"clippy's one id for two findings: the added one first, the seen one moved",
+				clippy([10, "i32"]),
+				clippy([5, "String"], [20, "i32"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
+				"the same two, the seen one first",
+				clippy([10, "i32"]),
+				clippy([20, "i32"], [5, "String"]),
+				["rust-clippy: mismatched types: expected String"],
 			],
 			[
 				"trivy's copies are numbered from the top: one above the others",
@@ -1319,6 +1331,39 @@ describe("Dispatch Flow", () => {
 				expect(write.resolved()).toBe(added.length);
 			},
 		);
+
+		// #6085 r5: clippy's id names no place. Paired before the lane rule, a
+		// reworded row took the baseline row of another line, and the language
+		// server's wording of that line blocked as new.
+		it("pairs another lane's wording of a place before a bare id (#6085)", async () => {
+			const write = writes();
+			const here = (rows: Diagnostic[]) =>
+				rows.map((d) => ({ ...d, filePath: "test.ts" }));
+			const [bool, string] = here(clippy([10, "bool"], [20, "String"]));
+			await write(bool!, string!);
+
+			expect(
+				await write(...here(clippy([20, "Vec"])), {
+					...bool!,
+					tool: "lsp",
+					id: "rust-analyzer:E0308:10",
+					message: "expected bool, found integer",
+				}),
+			).toEqual([]);
+			expect(write.resolved()).toBe(0);
+
+			// The clippy row moved with its words, so the other lane's row at the
+			// place it left is new.
+			expect(
+				await write(...here(clippy([30, "Vec"])), {
+					...bool!,
+					tool: "lsp",
+					id: "rust-analyzer:E0308:20",
+					line: 20,
+					message: "expected char, found integer",
+				}),
+			).toEqual(["lsp: expected char, found integer"]);
+		});
 
 		// #6085 r4 (H3): the baseline's one row of the place is the other tool's,
 		// and it is still there, so it cannot hold back the finding that returned.
