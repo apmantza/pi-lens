@@ -523,6 +523,11 @@ export function touchCompletedConfirmationPolicy(
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
  *     scanner that HAD the content and published nothing, which is the whole
  *     subject of #1493 — recording a deferral there would corrupt it.
+ *   - `unbound` (#6041) → a publication without a version landed while the
+ *     auxiliary still owed an answer for a send of other bytes, so it may be
+ *     that send's answer (opengrep answers out of order). Not an answer and no
+ *     collect-later mark: the stored publication stays unattributed until the
+ *     next one is stored, so the drain could not deliver it either.
  */
 type AuxiliaryWaitOutcome =
 	| "answered"
@@ -531,7 +536,8 @@ type AuxiliaryWaitOutcome =
 	| "cut_off"
 	| "deferred"
 	| "demoted"
-	| "aborted";
+	| "aborted"
+	| "unbound";
 
 /** One auxiliary's contribution to a touch, as {@link auxiliaryCoverageGap} reads it. */
 export interface AuxiliaryWaitEvidence {
@@ -563,22 +569,32 @@ export interface AuxiliaryWaitEvidence {
  * aggregate rows compute that field from `auxCoversThisContent` directly
  * (#2914), while their `outcome` field still reads the stamp through this
  * predicate. Absent evidence fails closed.
+ *
+ * #6041: the stamp proves a publication landed, not which send it answers. A
+ * late answer to an earlier send of other bytes moves it just the same.
+ * `earlierSendMayAnswer` is the client's verdict on the stored publication
+ * (`answerBacklogForPath`: a send of other bytes was owed when it was stored);
+ * undefined means the client cannot say (a double that predates the
+ * accessor) and keeps the stamp rule.
  */
 export function auxiliaryPublicationEvidence({
 	bindingMatchesContent,
 	baseline,
 	currentPathVersion,
 	raced = true,
+	earlierSendMayAnswer,
 }: {
 	bindingMatchesContent: boolean;
 	baseline: number | undefined;
 	currentPathVersion: number | undefined;
 	/** Whether the raced wait established the stamp evidence for this row. */
 	raced?: boolean;
+	earlierSendMayAnswer?: boolean | undefined;
 }): boolean {
 	return (
 		bindingMatchesContent ||
-		(raced &&
+		(earlierSendMayAnswer !== true &&
+			raced &&
 			Number.isFinite(baseline) &&
 			currentPathVersion !== undefined &&
 			currentPathVersion > (baseline as number))

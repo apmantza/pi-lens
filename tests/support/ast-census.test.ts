@@ -61,6 +61,7 @@ import { describe, expect, it } from "vitest";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { censusSourceFiles, parseNodes } from "./ast-census.js";
 import { readWalkedFile, relativePosix, stripSource } from "./sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "./test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -681,63 +682,71 @@ function auditAccessorSites(
 }
 
 describe("one census seam for the AST sweeps (#4606 S0)", () => {
-	it("derives its consumer population from the seam's imports", () => {
-		const derived = derivedCensusConsumers();
-		const unlisted = derived.filter((file) => !CONSUMERS.includes(file));
-		expect(
-			unlisted,
-			"a file that loads the census seam joins the population: add it to CONSUMERS and give its accessor sites a reasoned row",
-		).toEqual([]);
-		const stopped = CONSUMERS.filter((file) => !derived.includes(file));
-		expect(
-			stopped,
-			"a listed consumer that no longer loads the census seam leaves the population with its rows",
-		).toEqual([]);
-		// A consumer that loads a COPY of the seam is not the seam.
-		const seamAbsolute = path.join(REPO_ROOT, SEAM);
-		for (const consumer of CONSUMERS)
+	it(
+		"derives its consumer population from the seam's imports",
+		() => {
+			const derived = derivedCensusConsumers();
+			const unlisted = derived.filter((file) => !CONSUMERS.includes(file));
 			expect(
-				censusImportTargets(sourceOf(consumer), consumer),
-				`${consumer} must load the census seam`,
-			).toContain(seamAbsolute);
-	});
+				unlisted,
+				"a file that loads the census seam joins the population: add it to CONSUMERS and give its accessor sites a reasoned row",
+			).toEqual([]);
+			const stopped = CONSUMERS.filter((file) => !derived.includes(file));
+			expect(
+				stopped,
+				"a listed consumer that no longer loads the census seam leaves the population with its rows",
+			).toEqual([]);
+			// A consumer that loads a COPY of the seam is not the seam.
+			const seamAbsolute = path.join(REPO_ROOT, SEAM);
+			for (const consumer of CONSUMERS)
+				expect(
+					censusImportTargets(sourceOf(consumer), consumer),
+					`${consumer} must load the census seam`,
+				).toContain(seamAbsolute);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("derives the population from a tree, not from a list", () => {
-		const fixture = setupTestEnvironment("pi-lens-ast-census-population-");
-		try {
-			for (const [relative, content] of Object.entries({
-				// A stub seam: the fixture asks who loads it, not what it does.
-				"tests/support/ast-census.ts": "export function walkAst(): void {}\n",
-				"tests/support/consumer.ts":
-					'import { walkAst } from "./ast-census.js";\nexport const load = walkAst;\n',
-				"tests/config/re-export.ts":
-					'export { walkAst } from "../support/ast-census.js";\n',
-				"tests/config/dynamic.ts":
-					'export const load = () => import("../support/ast-census.js");\n',
-				// Neither a string nor a comment is a declaration.
-				"tests/support/string-only.ts":
-					"export const EXAMPLE = 'import { walkAst } from \"./ast-census.js\";';\n",
-				"tests/support/comment-only.ts":
-					'// import { walkAst } from "./ast-census.js";\nexport const y = 1;\n',
-				"tests/support/unrelated.ts":
-					'import { stripSource } from "./sweep-kit.js";\n',
-			})) {
-				const target = path.join(fixture.tmpDir, relative);
-				fs.mkdirSync(path.dirname(target), { recursive: true });
-				fs.writeFileSync(target, content);
+	it(
+		"derives the population from a tree, not from a list",
+		() => {
+			const fixture = setupTestEnvironment("pi-lens-ast-census-population-");
+			try {
+				for (const [relative, content] of Object.entries({
+					// A stub seam: the fixture asks who loads it, not what it does.
+					"tests/support/ast-census.ts": "export function walkAst(): void {}\n",
+					"tests/support/consumer.ts":
+						'import { walkAst } from "./ast-census.js";\nexport const load = walkAst;\n',
+					"tests/config/re-export.ts":
+						'export { walkAst } from "../support/ast-census.js";\n',
+					"tests/config/dynamic.ts":
+						'export const load = () => import("../support/ast-census.js");\n',
+					// Neither a string nor a comment is a declaration.
+					"tests/support/string-only.ts":
+						"export const EXAMPLE = 'import { walkAst } from \"./ast-census.js\";';\n",
+					"tests/support/comment-only.ts":
+						'// import { walkAst } from "./ast-census.js";\nexport const y = 1;\n',
+					"tests/support/unrelated.ts":
+						'import { stripSource } from "./sweep-kit.js";\n',
+				})) {
+					const target = path.join(fixture.tmpDir, relative);
+					fs.mkdirSync(path.dirname(target), { recursive: true });
+					fs.writeFileSync(target, content);
+				}
+				expect(
+					derivedCensusConsumers(fixture.tmpDir),
+					"the population is what the tree declares, not what a list claims",
+				).toEqual([
+					"tests/config/dynamic.ts",
+					"tests/config/re-export.ts",
+					"tests/support/consumer.ts",
+				]);
+			} finally {
+				fixture.cleanup();
 			}
-			expect(
-				derivedCensusConsumers(fixture.tmpDir),
-				"the population is what the tree declares, not what a list claims",
-			).toEqual([
-				"tests/config/dynamic.ts",
-				"tests/config/re-export.ts",
-				"tests/support/consumer.ts",
-			]);
-		} finally {
-			fixture.cleanup();
-		}
-	});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("reads a declaration, not a string that spells one", () => {
 		const file = "tests/support/probe.ts";
@@ -958,113 +967,125 @@ describe("one census seam for the AST sweeps (#4606 S0)", () => {
 		expect(textPosition("c")).toBeLessThan(textPosition("d"));
 	});
 
-	it("skips a .js twin only when its .ts twin is on disk", () => {
-		const fixture = setupTestEnvironment("pi-lens-ast-census-");
-		try {
-			const files: Record<string, string> = {
-				"a.ts": "export const a = 1;\n",
-				"a.js": "exports.a = 1;\n",
-				"b.js": "exports.b = 1;\n",
-				"c.mjs": "export const c = 1;\n",
-				"c.mts": "export const c: number = 1;\n",
-				"d.ts": "export const d = 1;\n",
-				"nested/e.ts": "export const e = 1;\n",
-				"nested/e.js": "exports.e = 1;\n",
-				"x.test.ts": "// a test file, excluded by skipTests\n",
-			};
-			for (const [relative, content] of Object.entries(files)) {
-				const target = path.join(fixture.tmpDir, relative);
-				fs.mkdirSync(path.dirname(target), { recursive: true });
-				fs.writeFileSync(target, content);
+	it(
+		"skips a .js twin only when its .ts twin is on disk",
+		() => {
+			const fixture = setupTestEnvironment("pi-lens-ast-census-");
+			try {
+				const files: Record<string, string> = {
+					"a.ts": "export const a = 1;\n",
+					"a.js": "exports.a = 1;\n",
+					"b.js": "exports.b = 1;\n",
+					"c.mjs": "export const c = 1;\n",
+					"c.mts": "export const c: number = 1;\n",
+					"d.ts": "export const d = 1;\n",
+					"nested/e.ts": "export const e = 1;\n",
+					"nested/e.js": "exports.e = 1;\n",
+					"x.test.ts": "// a test file, excluded by skipTests\n",
+				};
+				for (const [relative, content] of Object.entries(files)) {
+					const target = path.join(fixture.tmpDir, relative);
+					fs.mkdirSync(path.dirname(target), { recursive: true });
+					fs.writeFileSync(target, content);
+				}
+				const census = (skipTests: boolean) =>
+					censusSourceFiles([fixture.tmpDir], {
+						extensions: [".ts", ".mjs", ".js"],
+						skipTests,
+					}).map((file) => relativePosix(fixture.tmpDir, file));
+
+				// `a.js` and `nested/e.js` have a `.ts` twin and are the same code.
+				// `b.js` is a hand-written script with no twin and stays. `c.mjs` is
+				// kept: the twin rule derives `c.ts`, and `c.mjs`'s own `.d.mts`
+				// declaration is excluded by `skipDeclarations`, not by this rule.
+				expect(census(true)).toEqual([
+					"a.ts",
+					"b.js",
+					"c.mjs",
+					"d.ts",
+					"nested/e.ts",
+				]);
+				expect(census(false)).toEqual([
+					"a.ts",
+					"b.js",
+					"c.mjs",
+					"d.ts",
+					"nested/e.ts",
+					"x.test.ts",
+				]);
+			} finally {
+				fixture.cleanup();
 			}
-			const census = (skipTests: boolean) =>
-				censusSourceFiles([fixture.tmpDir], {
-					extensions: [".ts", ".mjs", ".js"],
-					skipTests,
-				}).map((file) => relativePosix(fixture.tmpDir, file));
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-			// `a.js` and `nested/e.js` have a `.ts` twin and are the same code.
-			// `b.js` is a hand-written script with no twin and stays. `c.mjs` is
-			// kept: the twin rule derives `c.ts`, and `c.mjs`'s own `.d.mts`
-			// declaration is excluded by `skipDeclarations`, not by this rule.
-			expect(census(true)).toEqual([
-				"a.ts",
-				"b.js",
-				"c.mjs",
-				"d.ts",
-				"nested/e.ts",
-			]);
-			expect(census(false)).toEqual([
-				"a.ts",
-				"b.js",
-				"c.mjs",
-				"d.ts",
-				"nested/e.ts",
-				"x.test.ts",
-			]);
-		} finally {
-			fixture.cleanup();
-		}
-	});
-
-	it("admits a file root as its own census entry", () => {
-		const fixture = setupTestEnvironment("pi-lens-ast-census-file-");
-		try {
-			for (const [relative, content] of Object.entries({
-				"only.ts": "export const only = 1;\n",
-				"twinned.ts": "export const twinned = 1;\n",
-				"twinned.js": "exports.twinned = 1;\n",
-				"sibling.ts": "export const sibling = 1;\n",
-			})) {
-				fs.writeFileSync(path.join(fixture.tmpDir, relative), content);
+	it(
+		"admits a file root as its own census entry",
+		() => {
+			const fixture = setupTestEnvironment("pi-lens-ast-census-file-");
+			try {
+				for (const [relative, content] of Object.entries({
+					"only.ts": "export const only = 1;\n",
+					"twinned.ts": "export const twinned = 1;\n",
+					"twinned.js": "exports.twinned = 1;\n",
+					"sibling.ts": "export const sibling = 1;\n",
+				})) {
+					fs.writeFileSync(path.join(fixture.tmpDir, relative), content);
+				}
+				// A root that is a file is the census entry itself, not a directory
+				// to list: `index.ts` in the live roots depends on this branch.
+				expect(
+					censusSourceFiles([path.join(fixture.tmpDir, "only.ts")], {
+						extensions: [".ts"],
+					}),
+				).toEqual([path.join(fixture.tmpDir, "only.ts")]);
+				// A file root goes through the `.js`-twin rule like any other entry.
+				expect(
+					censusSourceFiles([path.join(fixture.tmpDir, "twinned.js")], {
+						extensions: [".ts", ".js"],
+					}),
+				).toEqual([]);
+				expect(
+					censusSourceFiles([path.join(fixture.tmpDir, "sibling.ts")], {
+						extensions: [".ts"],
+					}),
+				).toEqual([path.join(fixture.tmpDir, "sibling.ts")]);
+			} finally {
+				fixture.cleanup();
 			}
-			// A root that is a file is the census entry itself, not a directory
-			// to list: `index.ts` in the live roots depends on this branch.
-			expect(
-				censusSourceFiles([path.join(fixture.tmpDir, "only.ts")], {
-					extensions: [".ts"],
-				}),
-			).toEqual([path.join(fixture.tmpDir, "only.ts")]);
-			// A file root goes through the `.js`-twin rule like any other entry.
-			expect(
-				censusSourceFiles([path.join(fixture.tmpDir, "twinned.js")], {
-					extensions: [".ts", ".js"],
-				}),
-			).toEqual([]);
-			expect(
-				censusSourceFiles([path.join(fixture.tmpDir, "sibling.ts")], {
-					extensions: [".ts"],
-				}),
-			).toEqual([path.join(fixture.tmpDir, "sibling.ts")]);
-		} finally {
-			fixture.cleanup();
-		}
-	});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("keeps the live census floor and never returns a compiled twin", () => {
-		const roots = [
-			"clients",
-			"tools",
-			"mcp",
-			"scripts",
-			"tests/support",
-			"index.ts",
-		].map((root) => path.join(REPO_ROOT, root));
-		const files = censusSourceFiles(roots, {
-			extensions: [".ts", ".mjs", ".js"],
-			skipTests: true,
-		});
-		// Calibration: 787 files on 2026-10-18 (#4606's measurement at
-		// 55b3651a7 plus the seam, on the merge with origin/master c7219849f);
-		// 700 keeps a real floor while a root that stops resolving reds instead
-		// of reading as clean.
-		expect(files.length).toBeGreaterThanOrEqual(700);
-		// The `index.ts` root is a file, not a directory: it must be listed.
-		expect(files).toContain(path.join(REPO_ROOT, "index.ts"));
-		const twins = files.filter(
-			(file) =>
-				file.endsWith(".js") && fs.existsSync(file.slice(0, -3) + ".ts"),
-		);
-		expect(twins.map((file) => relativePosix(REPO_ROOT, file))).toEqual([]);
-	});
+	it(
+		"keeps the live census floor and never returns a compiled twin",
+		() => {
+			const roots = [
+				"clients",
+				"tools",
+				"mcp",
+				"scripts",
+				"tests/support",
+				"index.ts",
+			].map((root) => path.join(REPO_ROOT, root));
+			const files = censusSourceFiles(roots, {
+				extensions: [".ts", ".mjs", ".js"],
+				skipTests: true,
+			});
+			// Calibration: 787 files on 2026-10-18 (#4606's measurement at
+			// 55b3651a7 plus the seam, on the merge with origin/master c7219849f);
+			// 700 keeps a real floor while a root that stops resolving reds instead
+			// of reading as clean.
+			expect(files.length).toBeGreaterThanOrEqual(700);
+			// The `index.ts` root is a file, not a directory: it must be listed.
+			expect(files).toContain(path.join(REPO_ROOT, "index.ts"));
+			const twins = files.filter(
+				(file) =>
+					file.endsWith(".js") && fs.existsSync(file.slice(0, -3) + ".ts"),
+			);
+			expect(twins.map((file) => relativePosix(REPO_ROOT, file))).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
