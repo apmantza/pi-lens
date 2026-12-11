@@ -68,7 +68,7 @@ export interface DeferredBlockerRecording {
 
 export interface DeferredRunnerVerdict {
 	/** Findings the freshness gate called stale: the answer is about older bytes. */
-	stale: number;
+	stale: readonly Diagnostic[];
 	/** Findings the freshness gate called current. */
 	live: number;
 	/** Current findings that survived the finding policy: what the agent is shown. */
@@ -94,7 +94,7 @@ export function judgeDeferredRunnerFindings(
 		d.runnerFault === true ? [] : [d],
 	);
 	if (findings.length === 0) {
-		return { stale: 0, live: 0, kept: [], suppressed: 0, bytes: undefined };
+		return { stale: [], live: 0, kept: [], suppressed: 0, bytes: undefined };
 	}
 	const { "late-runner-findings": gate } = gateFindingsByPathFreshness({
 		cwd,
@@ -109,7 +109,7 @@ export function judgeDeferredRunnerFindings(
 	});
 	if (gate.live.length === 0) {
 		return {
-			stale: gate.stale.length,
+			stale: gate.stale,
 			live: 0,
 			kept: [],
 			suppressed: 0,
@@ -123,7 +123,7 @@ export function judgeDeferredRunnerFindings(
 		content: bytes?.toString("utf-8"),
 	});
 	return {
-		stale: gate.stale.length,
+		stale: gate.stale,
 		live: gate.live.length,
 		kept,
 		suppressed,
@@ -194,7 +194,7 @@ export function recordDeferredRunnerBlockers(
 export function retireSettledRunnerBlockers(
 	runtime: RuntimeCoordinator,
 	pending: PendingRunnerFindings,
-	verdict: Pick<DeferredRunnerVerdict, "kept">,
+	verdict: Pick<DeferredRunnerVerdict, "kept" | "stale">,
 ): number {
 	const result = pending.result;
 	// #4484 round 7: a settled skip that defers to a covering lane retires
@@ -211,8 +211,16 @@ export function retireSettledRunnerBlockers(
 	const bytes = readBytes(pending.filePath);
 	// #4484 round 3: what the run's edit-range gate withheld is still
 	// observed, at its own line.
+	// #5998: so is a "stale" finding of this file. The freshness gate reads the
+	// mtime, the coordinator the bytes: the recorded bytes were only written
+	// again. One that cites another file says nothing about this file's blockers.
 	const reported = [
-		...withoutLaneCopies(runtime, pending, verdict.kept),
+		...withoutLaneCopies(runtime, pending, [
+			...verdict.kept,
+			...verdict.stale.flatMap((d) =>
+				pathsEqual(d.filePath, pending.filePath) ? [d] : [],
+			),
+		]),
 		...(result.outOfEditScope ?? []),
 	];
 	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
