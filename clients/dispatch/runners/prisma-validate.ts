@@ -62,7 +62,7 @@ function parsePrismaValidateOutput(
 
 /**
  * The command that runs prisma for `cwd`: the registry ladder (the project's
- * own copy at exactly `cwd`, then PATH with a version check, the verdict held
+ * own copy from `cwd` to the trusted root, then PATH with a version check, the verdict held
  * in the shared latch, #5410), then a package manager's global bin dir, then
  * the cache-only `npx --no prisma`, which never downloads.
  */

@@ -181,7 +181,9 @@ import {
 	classifyCascadeWaitTier,
 	classifyServerWaitTier,
 	getStrategy,
+	judgeSilence,
 	type LSPCapabilitySnapshot,
+	type SilentServer,
 } from "./wait-policy/index.js";
 import { classifyCascadeWaitTier as classifyCascadeLaneTier } from "./cascade-tier.js";
 export type { LSPCapabilitySnapshot } from "./wait-policy/index.js";
@@ -5356,6 +5358,56 @@ export class LSPService {
 					(id) => !primaryServerIds.has(id),
 				);
 			};
+			// #6055: the facts `judgeSilence` reads for one outstanding primary, the
+			// same for every clean-confirm gate below. Each gate decides only the tier.
+			const silentServerOf = (
+				entry: SpawnedServer,
+				tier3Silent: boolean,
+				capabilities: LSPCapabilitySnapshot | undefined,
+			): SilentServer => ({
+				tier3Silent,
+				heldBeforeTouch:
+					clientsInheritedByTouch.has(entry.client) ||
+					options.collectDiagnostics !== true,
+				// #5775 review F8: with no probeable method the probe answers from
+				// process state alone (#1969), which is not proof.
+				probeable:
+					capabilities?.operationSupport?.workspaceSymbol === true ||
+					capabilities?.operationSupport?.documentSymbol === true ||
+					capabilities?.operationSupport?.hover === true,
+				// #5775 review F1: the CLIENT's own wire record, not the service's
+				// last-known cache, which skips every partial touch.
+				unwithdrawn: () => entry.client.hasUnwithdrawnPushFindings?.(filePath),
+				ping: async () => {
+					try {
+						// A client with no probe is unknown, and unknown is never clean.
+						return (
+							(await entry.client.pingLiveness?.(
+								undefined,
+								touchAbortSignal,
+							)) ?? false
+						);
+					} catch (livenessError) {
+						// A probe that THREW is a wedged server: the verdict is a dead
+						// server's, and the record says the probe itself failed.
+						incrementDegradationCount({
+							kind: "lsp-liveness-probe-failed",
+							subject: entry.info.id,
+							reason: `liveness probe threw: ${livenessError instanceof Error ? livenessError.message : String(livenessError)}`,
+						});
+						return false;
+					}
+				},
+				// #6061 r2 F3: which check refused, counted per server and check, so
+				// the cost of each refusal is visible without instrumenting the build.
+				refused: (check) => {
+					incrementDegradationCount({
+						kind: "lsp-silence-refused",
+						subject: `${entry.info.id}:${check}`,
+						reason: `silence not read clean: the ${check} check refused (${clientScope} scope)`,
+					});
+				},
+			});
 			// R8 (#714): server ids of aux-role servers whose push wait was cut off by
 			// the aux grace window. Undefined when no aux was cut off (primary-only
 			// paths never set this). Logged in lsp_touch_file metadata.
@@ -5981,12 +6033,12 @@ export class LSPService {
 								unlapsedWaitServerIds.add(entry.info.id);
 								diedWaitServerIds.add(entry.info.id);
 							}
-							if (
-								unanswered &&
-								!isAuxiliary(entry.info) &&
-								(outcome !== "deadline-expired" ||
-									!isSilentOnCleanServer(entry))
-							) {
+							// #6055: a silent-on-clean primary's lapse is recorded like any
+							// other. Whether its silence is clean is `judgeSilence`'s question,
+							// asked by the clean-confirm gates; skipping the record here (#5306)
+							// read an edit that kept its error clean whenever an auxiliary's
+							// budget outlasted the primary's.
+							if (unanswered && !isAuxiliary(entry.info)) {
 								expiredWaitServerIds.add(entry.info.id);
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
@@ -6752,7 +6804,7 @@ export class LSPService {
 					//
 					// #5306: a primary's client wait that RETURNED "deadline-expired" is
 					// a lapsed wait whatever the clock says (`expiredWaitServerIds`, which
-					// excludes silent-on-clean primaries and auxiliaries). Elapsed time
+					// excludes auxiliaries; #6055 dropped its silent-on-clean exclusion). Elapsed time
 					// alone read it as a confirmed clean whenever another server's budget
 					// was larger. Whether the server still answered is decided below from
 					// evidence, as for any other lapse.
@@ -6918,53 +6970,39 @@ export class LSPService {
 						);
 						if (outstanding.length > 0) {
 							const snapshots = await this.getCapabilitySnapshots(filePath);
-							const allSilent = outstanding.every(
-								(entry) =>
+							// Each outstanding server is classified on its own capabilities;
+							// `judgeSilence` (#6055) decides whether the silence is clean.
+							const silent = outstanding.map((entry) => {
+								const capabilities = snapshots.find(
+									(s) => s.serverId === entry.client.serverId,
+								);
+								return silentServerOf(
+									entry,
 									classifyServerWaitTier(
 										entry.client.serverId,
-										snapshots.find((s) => s.serverId === entry.client.serverId),
+										capabilities,
 									) === "tier3-silent",
-							);
-							if (allSilent) {
-								// #1277: the static tier3-silent classification alone can't
-								// tell a genuinely clean server from one that accepted the
-								// notify write and then wedged — both look identical to
-								// `classifyServerWaitTier`, which only reads the capability
-								// snapshot, never the server's actual current responsiveness.
-								// Require every still-outstanding server to answer a cheap
-								// bounded round-trip before trusting the silence as clean;
-								// any server that doesn't respond in time keeps the touch
-								// inconclusive rather than confirming a possibly-dead server
-								// clean.
-								const liveness = await Promise.all(
-									outstanding.map((entry) =>
-										(
-											entry.client.pingLiveness?.(
-												undefined,
-												touchAbortSignal,
-											) ?? Promise.resolve(true)
-										).catch(() => false),
-									),
+									capabilities,
 								);
-								if (liveness.every(Boolean)) {
-									diagnosticsTimedOut = false;
-									retractPrimaryTimeoutAttribution(); // #1549
-									logLatency({
-										type: "phase",
-										phase: "lsp_silent_clean_confirm",
-										filePath: normalizedPath,
-										durationMs: Date.now() - startedAt,
-										metadata: {
-											source,
-											clientScope,
-											diagnosticsMode,
-											aggregate: true,
-											serverIds: outstanding.map(
-												(entry) => entry.client.serverId,
-											),
-										},
-									});
-								}
+							});
+							if (await judgeSilence(silent)) {
+								diagnosticsTimedOut = false;
+								retractPrimaryTimeoutAttribution(); // #1549
+								logLatency({
+									type: "phase",
+									phase: "lsp_silent_clean_confirm",
+									filePath: normalizedPath,
+									durationMs: Date.now() - startedAt,
+									metadata: {
+										source,
+										clientScope,
+										diagnosticsMode,
+										aggregate: true,
+										serverIds: outstanding.map(
+											(entry) => entry.client.serverId,
+										),
+									},
+								});
 							}
 						}
 					} catch {
@@ -7029,116 +7067,40 @@ export class LSPService {
 							// would otherwise have its silence confirmed by a verdict about a
 							// different server, which is the unsound direction this gate exists to
 							// avoid, and failing closed costs only today's inconclusive verdict.
-							//
-							// `clientsInheritedByTouch` is the other half of that soundness: a client
-							// THIS touch started pays its own handshake before it reads the document,
-							// and that time is not analysis — measured at 2.07 s against a 1500 ms
-							// budget, 8 of 8 cold starts over it, while the same server already up
-							// answers in 0.33 s. Confirming there would report a file clean whose
-							// finding was simply queued behind `initialize`.
 							const classifiedServerId = getServersForFileWithConfig(
 								filePath,
 							).find((server) => !isAuxiliary(server))?.id;
-							// The third condition, and the one that makes the whole gate safe under
-							// load. A silent-on-clean server does not stay silent when its answer
-							// CHANGES: marksman publishes an empty set to withdraw findings it
-							// reported before (measured — fix a broken link and `[]` arrives in
-							// ~200 ms). So a path the server pushed findings for and never
-							// withdrew, which now says nothing, has not been re-examined at all —
-							// silence is a missed publish, never "clean". Without this, a finding
-							// delayed past the budget by machine load (measured at 10.5 s under 14
-							// competing CPU hogs) would be reported as clean.
-							//
-							// #5775 review F1: the fact is the primary CLIENT's, read from its own
-							// wire record. The service's last-known cache skips every partial
-							// touch, so a finding seen beside an unanswered auxiliary was
-							// forgotten by the next edit. A client that cannot answer the question
-							// is unknown and refuses (`=== false`, never `!== true`).
-							// Read again at the decision, below: the probe's await is a window in
-							// which the server can publish the finding this record names.
-							const noUnwithdrawnFindings = () =>
-								outstanding.every(
-									(entry) =>
-										entry.client.hasUnwithdrawnPushFindings?.(filePath) ===
-										false,
-								);
-							// #5775 review F8: `clientPingLiveness` has nothing to send to a
-							// server that advertises none of the probe's methods and answers
-							// from process state alone (#1969), which is the check the probe
-							// exists to strengthen. That answer is not proof, so a primary
-							// whose snapshot offers no probeable method is refused. The probe
-							// still runs, so `lsp-liveness-probe-unsupported` stays the record.
-							const probeable = outstanding.every((entry) => {
-								const support = snapshots.find(
-									(s) => s.serverId === entry.client.serverId,
-								)?.operationSupport;
-								return (
-									support?.workspaceSymbol === true ||
-									support?.documentSymbol === true ||
-									support?.hover === true
-								);
-							});
-							const judged =
-								primaryClass === "tier3-silent" &&
-								classifiedServerId !== undefined &&
-								outstanding.every((entry) =>
-									clientsInheritedByTouch.has(entry.client),
-								) &&
-								noUnwithdrawnFindings();
-							if (judged) {
-								// #1277: the class is static capability data and cannot tell "silent
-								// because clean" from "silent because wedged", so every
-								// still-outstanding primary must answer a cheap bounded round-trip.
-								const liveness = await Promise.all(
-									outstanding.map(async (entry) => {
-										try {
-											// A client with no probe is unknown, and unknown is never clean.
-											return (
-												(await entry.client.pingLiveness?.(
-													undefined,
-													touchAbortSignal,
-												)) ?? false
-											);
-										} catch (livenessError) {
-											// A probe that THREW is a wedged server, so the verdict is the same
-											// as a probe that answered false — recorded rather than swallowed,
-											// because "the liveness check itself failed" and "the server is
-											// dead" are different facts and the verdict alone cannot tell
-											// them apart.
-											incrementDegradationCount({
-												kind: "lsp-liveness-probe-failed",
-												subject: entry.info.id,
-												reason: `liveness probe threw: ${livenessError instanceof Error ? livenessError.message : String(livenessError)}`,
-											});
-											return false;
-										}
-									}),
-								);
-								// #1586: the record is read again here, with no await between it and
-								// the commit, because the probe's await just ran.
-								if (
-									liveness.every(Boolean) &&
-									probeable &&
-									noUnwithdrawnFindings()
-								) {
-									diagnosticsTimedOut = false;
-									retractPrimaryTimeoutAttribution(); // #1549
-									logLatency({
-										type: "phase",
-										phase: "lsp_silent_clean_confirm",
-										filePath: normalizedPath,
-										durationMs: Date.now() - startedAt,
-										metadata: {
-											source,
-											clientScope,
-											diagnosticsMode,
-											aggregate: true,
-											serverIds: outstanding.map(
-												(entry) => entry.client.serverId,
-											),
-										},
-									});
-								}
+							// #6055: `judgeSilence` holds the rest of this gate's soundness (a
+							// client inherited by the touch, no unwithdrawn push finding read
+							// before and after the probe, a probeable server that answers).
+							// No await sits between its last read and the commit below: its
+							// return resumes this frame as a microtask, before any publish.
+							const silent = outstanding.map((entry) =>
+								silentServerOf(
+									entry,
+									classifiedServerId !== undefined &&
+										primaryClass === "tier3-silent",
+									snapshots.find((s) => s.serverId === entry.client.serverId),
+								),
+							);
+							if (await judgeSilence(silent)) {
+								diagnosticsTimedOut = false;
+								retractPrimaryTimeoutAttribution(); // #1549
+								logLatency({
+									type: "phase",
+									phase: "lsp_silent_clean_confirm",
+									filePath: normalizedPath,
+									durationMs: Date.now() - startedAt,
+									metadata: {
+										source,
+										clientScope,
+										diagnosticsMode,
+										aggregate: true,
+										serverIds: outstanding.map(
+											(entry) => entry.client.serverId,
+										),
+									},
+								});
 							}
 						}
 					} catch {
@@ -7413,37 +7375,33 @@ export class LSPService {
 			) {
 				try {
 					const snapshots = await this.getCapabilitySnapshots(filePath);
-					if (
-						classifyCascadeWaitTier(this, filePath, snapshots) ===
-						"tier3-silent"
-					) {
-						// #1277: same liveness precondition as the aggregate gate above —
-						// `tier3-silent` is a static capability classification and can't
-						// distinguish "silent because clean" from "silent because wedged".
-						// A cheap bounded round-trip proves the server is still actually
-						// responding before its silence is trusted as a clean confirm; a
-						// server that doesn't answer in time leaves the touch inconclusive.
-						const alive = await (
-							spawned[0].client.pingLiveness?.(undefined, touchAbortSignal) ??
-							Promise.resolve(true)
-						).catch(() => false);
-						if (alive) {
-							diagnosticsTimedOut = false;
-							retractPrimaryTimeoutAttribution(); // #1549
-							if (collected !== undefined) collected = mergeLspDiagnostics([]);
-							logLatency({
-								type: "phase",
-								phase: "lsp_silent_clean_confirm",
-								filePath: normalizedPath,
-								durationMs: Date.now() - startedAt,
-								metadata: {
-									source,
-									clientScope,
-									diagnosticsMode,
-									serverId: spawned[0].client.serverId,
-								},
-							});
-						}
+					// #6055: the same verdict as the aggregate gates above, so an edit
+					// that keeps a published error is never read clean from silence.
+					const [primary] = spawned;
+					const silent =
+						primary &&
+						silentServerOf(
+							primary,
+							classifyCascadeWaitTier(this, filePath, snapshots) ===
+								"tier3-silent",
+							snapshots.find((s) => s.serverId === primary.client.serverId),
+						);
+					if (silent && (await judgeSilence([silent]))) {
+						diagnosticsTimedOut = false;
+						retractPrimaryTimeoutAttribution(); // #1549
+						if (collected !== undefined) collected = mergeLspDiagnostics([]);
+						logLatency({
+							type: "phase",
+							phase: "lsp_silent_clean_confirm",
+							filePath: normalizedPath,
+							durationMs: Date.now() - startedAt,
+							metadata: {
+								source,
+								clientScope,
+								diagnosticsMode,
+								serverId: primary?.client.serverId,
+							},
+						});
 					}
 				} catch {
 					// Fail-safe: leave `diagnosticsTimedOut` as-is — today's inconclusive

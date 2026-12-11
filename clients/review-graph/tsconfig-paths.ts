@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { BoundedLruCache } from "../bounded-cache.js";
-import { stripBom } from "../host-edit-normalize.js";
 import { readProjectJson } from "../json-cache-read.js";
 import * as path from "node:path";
 import {
@@ -115,8 +114,8 @@ export function parseJsonc<T = TsconfigJson>(content: string): T {
 			output += char;
 		}
 	}
-	// A leading BOM is no JSON token (#5980): text a caller read itself still parses.
-	return JSON.parse(stripBom(stripTrailingCommas(output)).text) as T;
+	// Text only: the reader decodes first (`readProjectJson` drops a BOM, #5980).
+	return JSON.parse(stripTrailingCommas(output)) as T;
 }
 
 function configSignature(configPath: string): string {

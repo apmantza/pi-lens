@@ -1,0 +1,34 @@
+{
+	"issue": 6055,
+	"server": "lua",
+	"what": "Time for a live, idle lua-language-server to answer the silence gates' liveness probe (workspace/symbol, the method clientPingLiveness picks for lua). Its event loop polls in 100 ms slices while idle and parks on a 1 s timer worker, so an answer lands in about 100 ms steps, up to about 1.1 s after an idle gap. The default probe bound must cover the slowest answer, or a live server's clean silence reads inconclusive.",
+	"measuredAt": "2026-12-10",
+	"host": "AMD RYZEN AI MAX+ 395, 32 logical CPUs, load average under 1.3, Linux 7.0.0-43-generic, node v22.22.1",
+	"serverVersion": "lua-language-server 3.18.2-dev",
+	"rawIdle": {
+		"command": "Raw JSON-RPC client, no pi-lens: spawn lua-language-server, initialize, didOpen a two-line a.lua, wait 4 s, then repeat 20 times for each idle gap of 1000, 2000 and 3000 ms: sleep the gap, send workspace/symbol {query:\"__pi_lens_liveness_ping__\"} and time the reply; sleep the gap, send textDocument/documentSymbol and time the reply.",
+		"workspaceSymbolMs": {
+			"afterIdle1000": [106, 388, 292, 286, 106, 106, 104, 888, 106, 105, 883, 104, 105, 108, 891, 106, 387, 389, 285, 106],
+			"afterIdle2000": [201, 193, 193, 196, 178, 181, 183, 204, 103, 180, 196, 174, 185, 182, 201, 205, 203, 195, 201, 106],
+			"afterIdle3000": [104, 106, 105, 104, 103, 106, 104, 106, 105, 106, 106, 103, 105, 106, 103, 106, 105, 106, 103, 103]
+		},
+		"documentSymbolMs": {
+			"afterIdle1000": [989, 105, 103, 103, 103, 103, 104, 997, 104, 103, 104, 104, 102, 103, 997, 279, 997, 102, 996, 105],
+			"afterIdle2000": [197, 195, 198, 194, 197, 193, 194, 195, 166, 198, 195, 197, 193, 196, 197, 195, 195, 199, 195, 167],
+			"afterIdle3000": [102, 102, 103, 103, 102, 103, 101, 102, 103, 103, 101, 102, 102, 102, 102, 101, 103, 103, 101, 102]
+		}
+	},
+	"rawEditCycle": {
+		"command": "Same client, 10 cycles: didChange + didSave, sleep 2000 ms, workspace/symbol; sleep 2000 ms, workspace/symbol again with no edit between; didChange + didSave, sleep 4200 ms, workspace/symbol.",
+		"workspaceSymbolMs": {
+			"twoSecondsAfterSave": [196, 107, 173, 106, 170, 103, 198, 199, 199, 197],
+			"twoSecondsAfterPreviousProbe": [109, 109, 109, 110, 111, 1087, 396, 394, 395, 392],
+			"fourSecondsAfterSave": [183, 2, 184, 1, 187, 198, 198, 200, 202, 199]
+		}
+	},
+	"productPath": {
+		"command": "The #6055 design probe (prod.mjs, SEQ=cleantool lua) on the built head, homes pinned under the lane TMPDIR, with PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS=8000 and the judgeSilence ping timed in the built classification.js: two clean edits, lens_diagnostics source=lsp in all and primary scope, then two disk-only clean changes with an all-scope call each.",
+		"pingMs": [142, 137, 230, 114, 167, 559],
+		"at300Ms": "the same sequence with the 300 ms bound: the all-scope calls read inconclusive 8 of 8 (cleantool x2 and toolcoldall), every one refused by the probe alone (PING [false] ms=301-303)."
+	}
+}

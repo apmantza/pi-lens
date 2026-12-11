@@ -673,9 +673,9 @@ const PROJECT_JSON_READ: Kernel = {
 			reason: OWN + " (the gzip graph cache and checkpoint)",
 		},
 		"clients/review-graph/tsconfig-paths.ts#json-parse-of-file-text": {
-			sites: ["parseJsonc:2ca1bec4"],
+			sites: ["parseJsonc:3279c3d4"],
 			reason:
-				"parseJsonc, the JSONC text decoder: it takes text, never a path, and strips a BOM itself; readProjectJson is one caller, and tool-config-presence.ts and python-environment.ts read their own text and hand it over",
+				"parseJsonc, the JSONC text decoder: it takes text, never a path, and every caller (the tsconfig reads, the pyrightconfig read, the markdownlint rules read) hands it the text readProjectJson decoded",
 		},
 		"clients/ruff-client.ts#json-parse-of-file-text": {
 			sites: ["RuffClient:50cf4f43"],

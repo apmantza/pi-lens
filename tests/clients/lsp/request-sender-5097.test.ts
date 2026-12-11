@@ -720,20 +720,18 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 		"the %s-scope clean-confirm ping is cancelled when the bound aborts, and the touch stays unconfirmed",
 		async (clientScope) => {
 			const filePath = register("workspace/symbol", "lua");
-			if (clientScope === "with-auxiliary") {
-				// The with-auxiliary gate refuses a client the touch itself started, so
-				// a cold touch never reaches the ping this row is about (#5775 review
-				// F2). Warm the client first with a touch that waits for nothing, and
-				// show it sent no ping of its own.
-				await service.touchFile(filePath, "fn main() {}\n", {
-					diagnostics: "none",
-					clientScope,
-					source: "dispatch",
-				});
-				expect(
-					lines().some((line) => line.startsWith("recv workspace/symbol")),
-				).toBe(false);
-			}
+			// Every gate refuses a collecting touch on a client it started itself
+			// (#5775 review F2, all three gates since #6055), so a cold touch never
+			// reaches the ping this row is about. Warm the client first with a touch
+			// that waits for nothing, and show it sent no ping of its own.
+			await service.touchFile(filePath, "fn main() {}\n", {
+				diagnostics: "none",
+				clientScope,
+				source: "dispatch",
+			});
+			expect(
+				lines().some((line) => line.startsWith("recv workspace/symbol")),
+			).toBe(false);
 			const turn = new AbortController();
 			const touch = bounded(
 				() =>
