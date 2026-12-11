@@ -270,6 +270,11 @@ describe("#5999 S1: an unread message that is dropped leaves one row", () => {
 		expect(ask("exp-own")).toBeUndefined();
 		expect(ask("exp-own")).toBeUndefined();
 		expect(await lostRows()).toEqual([`expired:exp-own:${start}`]);
+		expect(
+			(await latencyRows())
+				.filter((row) => row.phase === "degradation_ledger")
+				.map((row) => (row.metadata as { kind: string }).kind),
+		).toEqual(["turn-end-delivery-slot-lost"]);
 	});
 
 	it("records each message another address's write prunes, and none that was taken", async () => {
