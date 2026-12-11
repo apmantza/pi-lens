@@ -54,6 +54,7 @@ import {
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { isAuxiliary } from "../../clients/lsp/server-traits.js";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../clients/lsp/wait-policy/strategies.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -771,8 +772,8 @@ describe("#5960 silence census (withdrawal and open-clean)", () => {
 			staleSilenceRowAdmissions(rows, marked, UNREFLECTED_SILENCE_ROWS),
 		).toEqual([]);
 		// A floor, not a ratchet: the census must never pass by judging nothing.
-		expect(marked.length).toBeGreaterThanOrEqual(3);
-		expect(AUXILIARY_SERVER_IDS.size).toBeGreaterThan(0);
+		assertNonEmptyScan("silentOnClean markers", marked.length, 3);
+		assertNonEmptyScan("auxiliary registry servers", AUXILIARY_SERVER_IDS.size);
 	});
 
 	const row = (over: Partial<MatrixRow>): MatrixRow => ({
