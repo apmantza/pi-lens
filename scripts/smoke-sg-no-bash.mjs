@@ -98,7 +98,7 @@ export function plantDecoyBash(dir, basePath) {
  * the client's answer; the workflow uses the production modules.
  */
 export async function childProbe({ dir, marker, client, spawn }) {
-	await adoptFixtureProjectTrust({ repoRoot });
+	if (!client) await adoptFixtureProjectTrust({ repoRoot });
 	const safeSpawn = spawn ?? (await dist("safe-spawn.js")).safeSpawnAsync;
 	await safeSpawn("bash", ["-c", "probe"], { timeout: 30_000 });
 	const decoyReached = fs.existsSync(marker);

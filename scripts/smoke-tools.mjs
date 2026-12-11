@@ -2609,8 +2609,19 @@ function parseArgs(argv) {
 
 const TMP_PREFIX = "pi-lens-smoke-";
 
-async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
-	const extensionLog = await import(
+/**
+ * Throws unless the extension log holds the fixture's cwd resolution line for
+ * this tool. `extensionLog` is the module the production code logs through;
+ * the dist build by default, injectable so a test writes the line it judges.
+ */
+export async function assertCwdResolutionLog(
+	fixture,
+	workspace,
+	kind,
+	tool,
+	extensionLog = undefined,
+) {
+	extensionLog ??= await import(
 		pathToFileURL(path.join(repoRoot, "dist", "clients", "extension-log.js"))
 			.href
 	);

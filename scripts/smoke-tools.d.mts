@@ -517,3 +517,17 @@ export function runResolutionSmoke(options?: {
 	verbose?: boolean;
 	deps?: ResolutionDeps;
 }): Promise<number>;
+/**
+ * Throws unless the extension log holds the fixture's cwd resolution line for
+ * `tool`; `extensionLog` defaults to the dist build's module (#5944).
+ */
+export function assertCwdResolutionLog(
+	fixture: { expectedCwd?: string; expectedReason?: string },
+	workspace: string,
+	kind: string,
+	tool: string,
+	extensionLog?: {
+		flushExtensionLog(): Promise<void>;
+		getExtensionLogPath(): string;
+	},
+): Promise<void>;

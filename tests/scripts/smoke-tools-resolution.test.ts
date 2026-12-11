@@ -51,8 +51,9 @@ afterEach(() => {
 		fs.rmSync(root, { recursive: true, force: true });
 });
 
-// lane: Linux Unit tests. The stubs are `sh` scripts and the nightly layer is
-// POSIX-only (it returns 0 on win32), so there is nothing to run elsewhere.
+// lane: Linux Unit tests. These cases plant `sh` stubs under the POSIX spelling
+// of each bin dir. The layer's Windows spelling (`.exe`, `.cmd`, `.bat`) runs
+// in the weekly Windows smoke (`tool-smoke-windows.yml`, #5944), not here.
 describe.skipIf(process.platform === "win32")(
 	"nightly Resolution layer cases (#1513)",
 	() => {
@@ -182,6 +183,60 @@ describe.skipIf(process.platform === "win32")(
 			expect(row.detail).toContain(
 				`expected ${runnerCase.bin} via rung "venv"`,
 			);
+		});
+
+		// Recurrence: #5944 (found by #6084's mutation job). The test above holds
+		// the expected file missing, so only `sameFile`'s existence guard is
+		// judged; with `pathIdentity(a) === pathIdentity(b)` replaced by `true`
+		// every case still passed. Here BOTH files exist and differ, so only the
+		// identity comparison can tell the answer is another file's.
+		it("reds a runner answer that names another binary that exists, rung venv", async () => {
+			const root = scratchRoot();
+			const runnerCase = RESOLUTION_CASES.find((c) => c.seam === "runner");
+			if (!runnerCase) throw new Error("no runner case");
+			const other = path.join(root, "elsewhere", path.basename(runnerCase.bin));
+			plantResolutionFixture(root, [runnerCase]);
+			fs.mkdirSync(path.dirname(other), { recursive: true });
+			fs.writeFileSync(other, "");
+			expect(fs.existsSync(path.join(root, runnerCase.bin))).toBe(true);
+			expect(fs.existsSync(other)).toBe(true);
+			const namesOther = {
+				...deps,
+				createVenvFinder: () => async () => ({ path: other, rung: "venv" }),
+			};
+			const row = await evaluateResolutionCase(namesOther, root, runnerCase);
+			expect(row.state).toBe("fail");
+			expect(row.detail).toContain(
+				`expected ${runnerCase.bin} via rung "venv"`,
+			);
+		});
+
+		it("reds a formatter answer that names another binary that exists", async () => {
+			const root = scratchRoot();
+			const formatterCase = RESOLUTION_CASES.find(
+				(c) => c.seam === "formatter",
+			);
+			if (!formatterCase) throw new Error("no formatter case");
+			const other = path.join(
+				root,
+				"elsewhere",
+				path.basename(formatterCase.bin),
+			);
+			plantResolutionFixture(root, [formatterCase]);
+			fs.mkdirSync(path.dirname(other), { recursive: true });
+			fs.writeFileSync(other, "");
+			expect(fs.existsSync(path.join(root, formatterCase.bin))).toBe(true);
+			expect(fs.existsSync(other)).toBe(true);
+			const namesOther = {
+				...deps,
+				formatters: {
+					...deps.formatters,
+					[formatterCase.tool]: { resolveCommand: async () => [other] },
+				},
+			};
+			const row = await evaluateResolutionCase(namesOther, root, formatterCase);
+			expect(row.state).toBe("fail");
+			expect(row.detail).toContain(`expected ${formatterCase.bin}`);
 		});
 
 		it("fails a case whose resolver never returns instead of hanging the layer", async () => {
