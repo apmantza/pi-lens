@@ -765,8 +765,8 @@ file-scoped worklist and receives no project-wide scanner output.
     admitted and an import alias of the shared one is refused (no live member
     either way). Screen: does this case call a walker or read a binding one
     produced, and is its budget one of those two forms? Census: 399
-    under `tests/` (158 in `tests/config`, 241 outside it), all budgeted: #6072
-    retired the baseline that excused 87, after one timed out in CI. Enforcer:
+    under `tests/` (158 in `tests/config`, 241 outside it), all budgeted, with no baseline to
+    excuse one. Enforcer:
     `tests/config/tree-census-timeout.test.ts` (it derives the declaration
     callee from the file's vitest imports, resolves walker aliases, reads a walk
     reached through a helper module under `tests/` — its verdict derived from
