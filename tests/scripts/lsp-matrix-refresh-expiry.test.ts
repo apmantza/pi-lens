@@ -1347,7 +1347,7 @@ describe("#5960 S1 the silence columns are held like first-publish and stay unkn
 	});
 
 	// Fixture-corpus rule: the record the nightly wrote before S1 (the committed
-	// matrix at 96aa39ded, with its refresh-state block) still parses, keeps
+	// matrix before S1, with its refresh-state block) still parses, keeps
 	// every cell byte for byte, and gains only the two `—` columns.
 	it("parses the pre-S1 record, keeps every cell, and adds only the two new columns", () => {
 		const oldRecord = fs.readFileSync(
