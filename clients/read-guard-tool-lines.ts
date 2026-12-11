@@ -2,13 +2,19 @@ import type { EditToolInput } from "@earendil-works/pi-coding-agent";
 import * as nodeFs from "node:fs";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { hashContentBytes } from "./content-stamp.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	hostWouldApplyOldText,
 	normalizeForGuardMatch,
 	normalizeToLF,
 	stripBom,
 } from "./host-edit-normalize.js";
-import { classifyMutatingTool } from "./mutating-tool.js";
+import {
+	blockedByAdapter,
+	classifyMutatingTool,
+	isValidRange,
+	type MutatingToolContext,
+} from "./mutating-tool.js";
 import {
 	isExactAppliedRetry,
 	type EditSnapshotIdentity,
@@ -1251,11 +1257,8 @@ export function getTouchedLinesForGuard(
 	// #2423: the seam decides whether this event mutates a file, and which shape
 	// adapter (if any) already resolved its ranges. A tool named `replace` or
 	// `insert` reaches the native-shape ladder below exactly like `edit` does.
-	const mutation = classifyMutatingTool(event, {
-		filePath,
-		sessionId,
-		correlationId,
-	});
+	const ctx: MutatingToolContext = { filePath, sessionId, correlationId };
+	const mutation = classifyMutatingTool(event, ctx);
 	if (mutation === undefined) return { touchedLines: undefined };
 
 	if (mutation.kind === "edit") {
@@ -1294,11 +1297,34 @@ export function getTouchedLinesForGuard(
 			replace_lines?: unknown;
 			replace_symbol?: unknown;
 		};
+		// #5920: a line past the safe integers made the guard's line walk throw, and
+		// the handler then let the edit through unchecked.
+		const refuseNativeRange = (field: "oldRange" | "edits[].range") => {
+			const reason = `${field} start.line and end.line must be whole numbers with 1 <= start <= end`;
+			recordDegradationOnce({
+				kind: "read-guard-edit-range-malformed",
+				subject: `native:${field}`,
+				reason,
+			});
+			return blockedByAdapter({
+				adapterSource: "native-ranged-edit",
+				reasonKind: "malformed-range",
+				title: "Native edit range is malformed",
+				errors: [reason],
+				operationCount: editInput.edits?.length ?? 1,
+				retryHint:
+					"Re-read the relevant section to get valid 1-based line ranges, then retry the edit.",
+				ctx,
+			});
+		};
 		if (editInput.oldRange) {
-			const touchedLines: [number, number] = [
-				editInput.oldRange.start.line,
-				editInput.oldRange.end.line,
+			const touchedLines: unknown = [
+				editInput.oldRange.start?.line,
+				editInput.oldRange.end?.line,
 			];
+			if (!isValidRange(touchedLines)) {
+				return refuseNativeRange("oldRange");
+			}
 			if (filePath) {
 				logReadGuardEvent({
 					event: "touched_lines_detected",
@@ -1315,6 +1341,21 @@ export function getTouchedLinesForGuard(
 			return { touchedLines };
 		}
 		if (editInput.edits?.length) {
+			for (const edit of editInput.edits) {
+				if (edit.range === undefined || edit.range === null) continue;
+				// `{ from, to }` belongs to pi-better-edit and is handled by its
+				// adapter above. Only inspect the native `{ start, end }` shape here.
+				if (
+					typeof edit.range !== "object" ||
+					(!("start" in edit.range) && !("end" in edit.range))
+				)
+					continue;
+				const start = edit.range.start?.line;
+				const end = edit.range.end?.line ?? start;
+				if (!isValidRange([start, end])) {
+					return refuseNativeRange("edits[].range");
+				}
+			}
 			const rangedEdits = editInput.edits
 				.map((edit) => {
 					const start = edit.range?.start?.line;

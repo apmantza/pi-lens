@@ -374,7 +374,7 @@ export function isValidRange(value: unknown): value is [number, number] {
  * Every blocking verdict ends with one concrete next-action line so the agent
  * recovers in a single turn (#328).
  */
-function blockedByAdapter(args: {
+export function blockedByAdapter(args: {
 	adapterSource: string;
 	reasonKind: string;
 	title: string;

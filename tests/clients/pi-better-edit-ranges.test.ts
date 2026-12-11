@@ -140,6 +140,30 @@ async function betterEdit(
 	)) as { block?: boolean; reason?: string } | undefined;
 }
 
+async function nativeEdit(
+	fixture: Fixture,
+	input: Record<string, unknown>,
+): Promise<{ block?: boolean; reason?: string } | undefined> {
+	callCounter += 1;
+	return (await runHandlerExpectingNoThrow(() =>
+		handleToolCall({
+			event: {
+				toolName: "edit",
+				toolCallId: `native-edit-${callCounter}`,
+				input: { file: fixture.filePath, ...input },
+			},
+			ctx: { cwd: fixture.tmpDir },
+			lensEnabled: true,
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime: fixture.runtime,
+			cacheManager: new CacheManager(false),
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+		} as Parameters<typeof handleToolCall>[0]),
+	)) as { block?: boolean; reason?: string } | undefined;
+}
+
 function malformedRows(): Array<{ subject: string; reason: string }> {
 	return (
 		getDegradationSummary()
@@ -231,6 +255,76 @@ describe("pi-better-edit resolved edit ranges (#5920)", () => {
 			expect(bad?.block).toBe(true);
 		} finally {
 			fixture.cleanup();
+		}
+	});
+
+	// Recurrence (#5920 review, CodeRabbit on #6070): a line of 2 ** 60 made the
+	// guard's line walk throw `Invalid array length`, and the handler then
+	// returned no block, so the edit passed unchecked.
+	it.each([
+		["both endpoints", 2 ** 60],
+		["the end alone", 5],
+	])(
+		"blocks a native range whose %s is past the safe integers",
+		async (_name, startLine) => {
+			const range = { start: { line: startLine }, end: { line: 2 ** 60 } };
+			for (const input of [
+				{ oldRange: range },
+				{ edits: [{ range, newText: "unsafe" }] },
+			]) {
+				const fixture = staleBindingFixture("native-unsafe-range", {
+					offset: 1,
+					limit: 20,
+				});
+				try {
+					const result = await nativeEdit(fixture, input);
+					expect(result?.block).toBe(true);
+					expect(result?.reason).toContain("Native edit range is malformed");
+				} finally {
+					fixture.cleanup();
+				}
+			}
+		},
+	);
+
+	it("does not let a valid native edit clear a call that also holds an unsafe range", async () => {
+		const fixture = staleBindingFixture("native-edit-ranges", {
+			offset: 1,
+			limit: 20,
+		});
+		try {
+			const result = await nativeEdit(fixture, {
+				edits: [
+					{ range: { start: { line: 5 }, end: { line: 6 } }, newText: "ok" },
+					{
+						range: { start: { line: 2 ** 60 }, end: { line: 2 ** 60 } },
+						newText: "unsafe",
+					},
+				],
+			});
+			expect(result?.block).toBe(true);
+			expect(result?.reason).toContain("edits[].range");
+		} finally {
+			fixture.cleanup();
+		}
+	});
+
+	it("blocks native oldRange with missing or null endpoints without throwing", async () => {
+		for (const oldRange of [
+			{ start: {}, end: { line: 2 } },
+			{ start: { line: 2 }, end: null },
+		]) {
+			const fixture = staleBindingFixture("native-missing-range", {
+				offset: 1,
+				limit: 20,
+			});
+			try {
+				const result = await nativeEdit(fixture, { oldRange });
+				expect(result?.block).toBe(true);
+				expect(result?.reason).toContain("Native edit range is malformed");
+			} finally {
+				fixture.cleanup();
+			}
 		}
 	});
 
