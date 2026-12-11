@@ -1290,6 +1290,25 @@ describe("#5960 S1 the silence columns are held like first-publish and stay unkn
 		expect(cellOf(r.text, "php", "stale")).toBe("—");
 	});
 
+	it("fails closed on a value outside the measured sets: never held, never written", () => {
+		// Recurrence it prevents: a probe that grows a third spelling (or a typo)
+		// must not reach the doc as a committed cell after two nights, the way an
+		// enumerated gate admits the spelling nobody planned for.
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [
+			silent({ withdrawal: "maybe", openClean: "unknown" }),
+		]);
+		r = nightly(r.text, 1, [
+			silent({ withdrawal: "maybe", openClean: "unknown" }),
+		]);
+		r = nightly(r.text, 2, [
+			silent({ withdrawal: "maybe", openClean: "unknown" }),
+		]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("\u2014");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("\u2014");
+		expect(state(r.text).withdrawal).toBeUndefined();
+		expect(state(r.text)["open-clean"]).toBeUndefined();
+	});
+
 	it("never writes a cell for a lang that was never measured and an unknown night", () => {
 		const r = nightly(ensureMatrixColumns(FIXTURE), 0, [quiet()]);
 		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
