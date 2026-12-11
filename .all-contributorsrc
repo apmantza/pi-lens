@@ -2328,7 +2328,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/79549610?v=4",
       "profile": "https://github.com/rtmigo",
       "contributions": [
-        "bug"
+        "bug",
+        "ideas"
       ]
     },
     {
@@ -2363,6 +2364,54 @@
       "name": "acefei",
       "avatar_url": "https://avatars.githubusercontent.com/u/1448772?v=4",
       "profile": "https://acefei.github.io/",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "bromoket",
+      "name": "bromoket",
+      "avatar_url": "https://avatars.githubusercontent.com/u/159978013?v=4",
+      "profile": "https://github.com/bromoket",
+      "contributions": [
+        "code",
+        "bug",
+        "ideas"
+      ]
+    },
+    {
+      "login": "Z-an-K",
+      "name": "Z-an-K",
+      "avatar_url": "https://avatars.githubusercontent.com/u/56447034?v=4",
+      "profile": "https://github.com/Z-an-K",
+      "contributions": [
+        "code",
+        "ideas"
+      ]
+    },
+    {
+      "login": "Slach",
+      "name": "Eugene Klimov",
+      "avatar_url": "https://avatars.githubusercontent.com/u/105560?v=4",
+      "profile": "https://github.com/Slach",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "micahlt",
+      "name": "Micah Lindley",
+      "avatar_url": "https://avatars.githubusercontent.com/u/28816297?v=4",
+      "profile": "https://github.com/micahlt",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "mystery4f",
+      "name": "mystery4f",
+      "avatar_url": "https://avatars.githubusercontent.com/u/40482524?v=4",
+      "profile": "https://github.com/mystery4f",
       "contributions": [
         "bug"
       ]
