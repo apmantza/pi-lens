@@ -116,8 +116,12 @@
   owner's part of the record (fixed, marked, its file gone) also leaves the
   owner's waiting message, a test failure that passed leaves every waiting
   message, and the rest of the message stays (`settleGuardRecord`, the one way
-  a gate writer changes a record whose blockers it judged). A turn end writes its slot, then the record. A reader takes the
-  newer of its slot and a record addressed to it, and settles both. A slot
+  a gate writer changes a record whose blockers it judged). A turn end writes its slot, then the record.
+  The slot owns the message: a reader is told its slot's text whole, then each
+  paragraph a record addressed to it has and the slot lacks, and settles both.
+  No write time and no `deliverTo` decides between them, so a gate rewrite,
+  which holds blockers alone, never takes the message's place. Text the slot
+  already dropped and the record still holds is told once more. A slot
   write that fails (a lock held past 500 ms, a full disk, an unreadable file)
   holds in that process until its next write, so it never takes a message
   twice, while at most 16 slots wait for a failed write. A gate retirement

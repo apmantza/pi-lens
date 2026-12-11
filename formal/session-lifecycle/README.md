@@ -1276,9 +1276,15 @@ request finds, except one that only the memory of a dead process held.
 - `SlotFirst` (as-built `TRUE`): a turn end writes the slot before the record.
   `Mut6075RecordFirst` dies between the writes and another session's turn end
   replaces the only copy.
-- `NewestWins` (as-built `TRUE`): a reader takes the slot's copy when it is the
-  newer one. `Mut6075RecordWins` takes the older record after such a crash and
-  empties the newer slot with it.
+- `ReadRule` (as-built `"both"`): a request is told the slot's copy whole, and
+  what the record has beside it; neither copy's age decides. `"newest"` is round
+  5, which took the copy written last. `Pre6075NewestWins` (review F8): the
+  record write of P's second message is refused, the gate rewrites the first,
+  and that rewrite, now the newest, settles the second unread.
+  `Pre6075RewriteWins` (F9): the gate rewrites the message P still owes, and
+  its blockers are told without the one-shot parts (`NoPartLoss`).
+  `"record"` always takes the record: `Mut6075RecordWins` empties a newer slot
+  with the older record.
 
 `Open6075CrashForgets` is the exception, an accepted gap at the as-built
 switches. `NoLossEver` is `NoLoss` without it, and is violated: P stages under a
@@ -1290,30 +1296,35 @@ message still falls under `NoLoss`.
 `GateEditsSlot` (as-built `TRUE`) models `settleGuardRecord`: `GateRewrite`
 edits the slot, then `GateEnd` clears or rewrites the record. A held lock refuses the
 file edit; an edit to a message already held in the process stays there.
-A crash between the writes leaves the old record, whose retirement has not
-completed. Version 0 carries the blocker; version 1 keeps the live advisory.
+A crash between the writes, or a refused record write, leaves the old record,
+whose retirement has not completed. Version 0 is the whole message, version 1
+the slot's without its blocker, version 2 the record's blockers alone.
 `NoRetiredDelivery` forbids delivering version 0 after a completed retirement,
-except when the slot edit was refused. `Pre6075GateRecordOnly` switches the
+except when the slot edit did not reach the file: a held lock refused it, or
+a newer message P held over the file hid it (both writes of that message were
+refused, and P then died). `Pre6075GateRecordOnly` switches the
 edit off (round 3) and violates that property. `Open6075GateLockRefused` uses
 the as-built switches and violates `NoRetiredDeliveryEver`, which has no
 refusal exception: another session replaces the rewritten record, exposing
 the unedited slot. Neither property bounds how many writes can be refused.
 
-Round-5 TLC 1.7.4 measurements (`java -cp <tla2tools.jar> tlc2.TLC -workers 1
+Round-6 TLC 1.7.4 measurements (`java -cp <tla2tools.jar> tlc2.TLC -workers 1
 -config <config>.cfg TurnEndDelivery`, isolated JVM temp and metadir):
 
-| Config | Before distinct states | After distinct states | Expected result |
+| Config | Round 5 distinct states | Round 6 distinct states | Expected result |
 |---|---:|---:|---|
-| TurnEndDelivery | 504 | 4972 | pass |
-| Pre6075HeldLockReplay | 132 | 219 | violated NoReplay |
-| Mut6075RecordFirst | 19 | 20 | violated NoLoss |
-| Mut6075RecordWins | 30 | 31 | violated NoLoss |
-| Open6075CrashForgets | 24 | 25 | violated NoLossEver |
-| Pre6075GateRecordOnly | absent | 94 | violated NoRetiredDelivery |
-| Open6075GateLockRefused | absent | 263 | violated NoRetiredDeliveryEver |
+| TurnEndDelivery | 4972 | 10268 | pass |
+| Pre6075HeldLockReplay | 219 | 234 | violated NoReplay |
+| Pre6075NewestWins | absent | 259 | violated NoLoss |
+| Pre6075RewriteWins | absent | 52 | violated NoPartLoss |
+| Mut6075RecordFirst | 20 | 20 | violated NoLoss |
+| Mut6075RecordWins | 31 | 42 | violated NoLoss |
+| Open6075CrashForgets | 25 | 30 | violated NoLossEver |
+| Pre6075GateRecordOnly | 94 | 119 | violated NoRetiredDelivery |
+| Open6075GateLockRefused | 263 | 347 | violated NoRetiredDeliveryEver |
 
 Every run finishes in less than one second locally. The state space grows
-because each gate can clear or rewrite, and can die between its two writes;
+because a record write can be refused while its process lives;
 `scripts/tla-model-costs.json` retains the 1.7-second CI estimate.
 
 Not modelled: the 30-minute window, the slot cap, a damaged slot part, a

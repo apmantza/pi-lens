@@ -179,6 +179,24 @@ function isWellFormed(value: unknown): value is AdvisoryProvenance {
 	);
 }
 
+/**
+ * The stamp of one message made of two stamped texts (#5999 S1): current only
+ * while both are, and deleted only when every file of both is. A text with no
+ * well-formed stamp leaves the message without one, so it reads historical and
+ * is never dropped.
+ */
+export function joinProvenance(
+	first: unknown,
+	second: unknown,
+): AdvisoryProvenance | undefined {
+	if (!isWellFormed(first) || !isWellFormed(second)) return undefined;
+	return {
+		...first,
+		files: [...first.files, ...second.files],
+		truncated: first.truncated === true || second.truncated === true,
+	};
+}
+
 export function validateAdvisoryProvenance(
 	record: { provenance?: unknown },
 	cwd: string,

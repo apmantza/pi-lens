@@ -14,42 +14,46 @@ EXTENDS Naturals
 \*   first round of #6075: a take the record backs ignored the failure, one
 \*   the slot alone backs was refused, a stage was dropped.
 \* SlotFirst: a turn end writes the slot before the record (TRUE, as-built).
-\* NewestWins: a reader takes the slot's copy when it is newer than the
-\*   record's (TRUE, as-built). FALSE always takes the record's.
+\* ReadRule: what `waitingTurnEnd` tells when both copies wait. "both"
+\*   (as-built): the slot's copy whole, and what the record has beside it.
+\*   "newest": the copy written last (round 5). "record": always the record's.
 \* GateEditsSlot: settleGuardRecord edits the waiting slot before rewriting
 \*   the record (TRUE). FALSE is round 3's record-only retirement.
-CONSTANTS KeepFailed, SlotFirst, NewestWins, GateEditsSlot
+CONSTANTS KeepFailed, SlotFirst, ReadRule, GateEditsSlot
+ASSUME ReadRule \in {"both", "newest", "record"}
 
 \* Two messages reach every order of an older and a newer copy.
 MaxMsg == 2
 
-\* A copy is message m, rewritten (v = 1) by the commit gate or not. The pair
-\* orders as the write times do: the gate rewrites a record after its turn end.
-\* Write times are taken as distinct: the code stamps both copies to the
-\* millisecond, and two turn ends of one address in the same millisecond with a
-\* failed record write are outside the model (the reader then prefers the
-\* record, as its comparison is strict).
-None == [m |-> 0, v |-> 0]
-Copies == [m : 0..MaxMsg, v : 0..1]
-Newer(a, b) == a.m > b.m \/ (a.m = b.m /\ a.v > b.v)
+\* A copy of message m, by what it holds (v): 0 all of it; 1 the gate took its
+\* blocker out and left the rest (a slot edit); 2 the gate rewrote it as its
+\* blockers alone (a record rewrite), so its one-shot parts are gone.
+\* at: the last message staged when the copy was written. Only "newest" reads
+\* it: a record is older than a slot's copy staged after it, and a rewrite is
+\* newer than every copy there is, whatever message it rewrites.
+None == [m |-> 0, v |-> 0, at |-> 0]
+Copies == [m : 0..MaxMsg, v : 0..2, at : 0..MaxMsg]
+Whole(m) == [m |-> m, v |-> 0, at |-> m]
 
 VARIABLES
     rec,     \* the record's copy, None when absent, consumed or another's
     slot,    \* the slot's copy in the file
     held,    \* P's failed slot write: [on, over (the file's copy then), val]
     locked,  \* another process holds the store's lock
-    step,    \* the write P's process still owes: [k, m, told, backed, v]
+    step,    \* the write P's process still owes: [k, m, told, backed, v, took]
     staged,  \* the last message P's turn ends staged
     owed,    \* the staged message no request took yet; a newer one replaces it
     got,     \* per message, its deliveries to this life of P's process
     crashed, \* P's process died once
-    retired, \* per message: 0 not retired, 1 slot edited, 2 slot edit refused
+    retired, \* per message: 0 not retired, 1 slot edited, 2 the edit did not
+             \*   reach the file: refused, or hidden by a newer held message
     retold,  \* messages whose retired blocker (v = 0) was later delivered
     forgot   \* the message owed then that only its memory held, or 0
 vars == <<rec, slot, held, locked, step, staged, owed, got, crashed, forgot, retired, retold>>
 
 NotHeld == [on |-> FALSE, over |-> None, val |-> None]
-Idle == [k |-> "idle", m |-> 0, told |-> FALSE, backed |-> FALSE, v |-> 0]
+Idle == [k |-> "idle", m |-> 0, told |-> FALSE, backed |-> FALSE, v |-> 0,
+         took |-> {}]
 
 Init ==
     /\ rec = None /\ slot = None /\ held = NotHeld
@@ -62,11 +66,13 @@ Init ==
 \* `currentSlots`: the file's slot, with P's own failed write over it.
 Slot == IF held.on /\ slot \in {held.over, None} THEN held.val ELSE slot
 
-\* `waitingTurnEnd`.
+\* `waitingTurnEnd`: the copies the next request is told.
 Waiting ==
-    IF rec = None THEN Slot
-    ELSE IF NewestWins /\ Newer(Slot, rec) THEN Slot
-    ELSE rec
+    LET both == {Slot, rec} \ {None} IN
+    CASE ReadRule = "both" \/ None \in {Slot, rec} -> both
+      [] ReadRule = "newest" /\ None \notin {Slot, rec} ->
+            IF Slot.m > rec.at THEN {Slot} ELSE {rec}
+      [] ReadRule = "record" /\ None \notin {Slot, rec} -> {rec}
 
 \* `updateDeliverySlot`.
 WriteSlot(val) ==
@@ -79,35 +85,40 @@ WriteSlot(val) ==
 Stage ==
     /\ step = Idle /\ staged < MaxMsg
     /\ LET m == staged + 1
-           copy == [m |-> m, v |-> 0] IN
+           copy == Whole(m) IN
        /\ staged' = m /\ owed' = m
        /\ step' = [Idle EXCEPT !.k = "stage", !.m = m]
        /\ IF SlotFirst THEN WriteSlot(copy) /\ rec' = rec
                        ELSE rec' = copy /\ UNCHANGED <<slot, held>>
     /\ UNCHANGED <<locked, got, crashed, forgot, retired, retold>>
 
+\* The record write can be refused while P lives (`cache_write_failed`, or a
+\* turn end that throws off the gate). The slot then has the only new copy.
 StageEnd ==
     /\ step.k = "stage"
-    /\ LET copy == [m |-> step.m, v |-> 0] IN
-       IF SlotFirst THEN rec' = copy /\ UNCHANGED <<slot, held>>
+    /\ LET copy == Whole(step.m) IN
+       IF SlotFirst THEN rec' \in {copy, rec} /\ UNCHANGED <<slot, held>>
                     ELSE WriteSlot(copy) /\ rec' = rec
     /\ step' = Idle
     /\ UNCHANGED <<locked, staged, owed, got, crashed, forgot, retired, retold>>
 
-Deliver(m, v) ==
-    /\ retold' = IF v = 0 /\ retired[m] # 0 THEN retold \cup {m} ELSE retold
-    /\ got' = [got EXCEPT ![m] = @ + 1]
-    /\ owed' = IF owed = m THEN 0 ELSE owed
+\* A request is told each copy in `copies`; two copies of one message are one
+\* delivery of it.
+Deliver(copies) ==
+    LET ms == {c.m : c \in copies} IN
+    /\ retold' = retold \cup {c.m : c \in {d \in copies : d.v = 0 /\ retired[d.m] # 0}}
+    /\ got' = [m \in 1..MaxMsg |-> got[m] + IF m \in ms THEN 1 ELSE 0]
+    /\ owed' = IF owed \in ms THEN 0 ELSE owed
 
 \* P takes the waiting message and settles the record. `told`: the MCP Stop
 \* hook has delivered it before its acknowledge settles anything; a pi request
 \* delivers it once both copies are settled.
 Take(told) ==
-    /\ step = Idle /\ Waiting # None
-    /\ step' = [k |-> "take", m |-> Waiting.m, told |-> told,
-                backed |-> rec # None, v |-> Waiting.v]
+    /\ step = Idle /\ Waiting # {}
+    /\ step' = [Idle EXCEPT !.k = "take", !.told = told, !.backed = rec # None,
+                            !.took = Waiting]
     /\ rec' = None
-    /\ IF told THEN Deliver(Waiting.m, Waiting.v) ELSE UNCHANGED <<got, owed, retold>>
+    /\ IF told THEN Deliver(Waiting) ELSE UNCHANGED <<got, owed, retold>>
     /\ UNCHANGED <<slot, held, locked, staged, crashed, forgot, retired>>
 
 TakeEnd ==
@@ -115,15 +126,21 @@ TakeEnd ==
     /\ WriteSlot(None)
     /\ step' = Idle
     /\ IF ~step.told /\ (KeepFailed \/ ~locked \/ step.backed)
-          THEN Deliver(step.m, step.v) ELSE UNCHANGED <<got, owed, retold>>
+          THEN Deliver(step.took) ELSE UNCHANGED <<got, owed, retold>>
     /\ UNCHANGED <<rec, locked, staged, crashed, forgot, retired>>
+
+\* P holds a newer message over the file's copy of the record's, so the gate
+\* judges the held one and the file keeps the blocker. Only a P that dies there,
+\* with the newer message in neither file, shows it again.
+Hidden == GateEditsSlot /\ slot.m = rec.m /\ Slot.m # rec.m
 
 \* settleGuardRecord first calls retireFromSlots, which edits the message the
 \* reader sees (`Slot`) and only if the record's blocker is in it. An edit that
 \* is written also writes what P held over the file. A refused edit is not
 \* held for a file-backed slot (it could undo another process's later take),
 \* but an already held message is edited in this process even on refusal.
-\* keep retains the live advisory (v = 1); otherwise both copies are cleared.
+\* keep: something in the message is still true, so the slot keeps the rest
+\* (v = 1) and the record its blockers (v = 2); otherwise both are cleared.
 \* The edit acts only on the message selected (`at` under the lock), and stamps
 \* are taken as distinct: the model keeps selection and edit one step.
 GateRewrite(keep) ==
@@ -136,15 +153,19 @@ GateRewrite(keep) ==
                   ELSE IF held.on /\ held.val.m = rec.m
                        THEN [held EXCEPT !.val = edited(held.val)] ELSE held
     /\ owed' = IF ~keep /\ owed = rec.m THEN 0 ELSE owed
-    /\ step' = [Idle EXCEPT !.k = "gate", !.m = rec.m, !.backed = locked, !.v = IF keep THEN 1 ELSE 0]
+    /\ step' = [Idle EXCEPT !.k = "gate", !.m = rec.m, !.backed = locked \/ Hidden,
+                            !.v = IF keep THEN 1 ELSE 0]
     /\ UNCHANGED <<rec, locked, staged, got, crashed, forgot, retired, retold>>
 
-\* Only the second write completes retirement. Crash between the writes
-\* leaves the old record, so it has not committed a retirement of that copy.
+\* Only the second write completes retirement. A crash between the writes, or
+\* a refused record write, leaves the old record, so it has not committed a
+\* retirement of that copy.
 GateEnd ==
     /\ step.k = "gate"
-    /\ rec' = IF step.v = 1 THEN [m |-> step.m, v |-> 1] ELSE None
-    /\ retired' = [retired EXCEPT ![step.m] = IF step.backed THEN 2 ELSE 1]
+    /\ \/ /\ rec' = IF step.v = 1
+                     THEN [m |-> step.m, v |-> 2, at |-> staged] ELSE None
+          /\ retired' = [retired EXCEPT ![step.m] = IF step.backed THEN 2 ELSE 1]
+       \/ UNCHANGED <<rec, retired>>
     /\ step' = Idle
     /\ UNCHANGED <<slot, held, locked, staged, owed, got, crashed, forgot, retold>>
 
@@ -184,17 +205,24 @@ TypeOK ==
 \* One life of P's process delivers no message twice.
 NoReplay == \A m \in 1..MaxMsg : got[m] <= 1
 
-\* A staged message no request took is what the next request finds, unless
-\* P's process died with the only copy of its slot write (`forgot`).
-NoLoss == (step = Idle /\ owed \notin {0, forgot}) => Waiting.m = owed
+\* A staged message no request took is in what the next request is told,
+\* unless P's process died with the only copy of its slot write (`forgot`).
+Told == {c.m : c \in Waiting}
+NoLoss == (step = Idle /\ owed \notin {0, forgot}) => owed \in Told
 
-\* The same with no exception: the as-built code does not hold it
+\* And it is told with its one-shot parts, which no later turn end composes
+\* again: not from the gate's rewrite alone.
+NoPartLoss ==
+    (step = Idle /\ owed \notin {0, forgot}) =>
+        \E c \in Waiting : c.m = owed /\ c.v # 2
+
+\* The same as NoLoss with no exception: the as-built code does not hold it
 \* (`Open6075CrashForgets`).
-NoLossEver == (step = Idle /\ owed # 0) => Waiting.m = owed
+NoLossEver == (step = Idle /\ owed # 0) => owed \in Told
 
 \* A completed retirement does not later deliver its removed blocker,
-\* except when the slot edit was refused. The strict property exposes that
-\* known gap under as-built switches (Open6075GateLockRefused).
+\* except when the slot edit did not reach the file. The strict property
+\* exposes that known gap under as-built switches (Open6075GateLockRefused).
 NoRetiredDelivery == \A m \in retold : retired[m] = 2
 NoRetiredDeliveryEver == retold = {}
 

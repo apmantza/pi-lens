@@ -893,6 +893,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/review-graph/workspace-modules.ts": 6,
 		"clients/ruff-client.ts": 1,
 		"clients/runtime-agent-end.ts": 7,
+		// 0 -> 1 (#5999 S1): one `Array.prototype.filter`, the record's paragraphs
+		// the slot lacks.
+		"clients/runtime-context.ts": 1,
 		// 3 -> 4 (#4921): `getInlineBlockersSnapshot` keeps one turn session's
 		// records, an `Array.prototype.filter` call, not a delivery gate.
 		// 4 -> 5 (#4990): the per-source row retirement keeps the rows the clean

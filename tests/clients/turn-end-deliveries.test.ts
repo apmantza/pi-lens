@@ -165,29 +165,34 @@ describe("#5999 S1: the project's one record beside the slots", () => {
 		expect(ask("session-old")).toBeUndefined();
 	});
 
-	it("takes the record's text over an older slot, and settles both", () => {
+	it("adds what a later record says to the slot's message, and settles both", () => {
 		// RECURRENCE GUARDED: a commit-gate write after the turn end rewrites the
-		// record as the owner's current blockers. Read slot-first, the next
-		// request got the superseded text and the one after it got it twice.
-		stage("P", "AT-TURN-END");
+		// record as the owner's current blockers. Read from the slot alone, the
+		// next request missed a blocker only the rewrite holds.
+		stage("P", "AT-TURN-END\n\nIN-BOTH");
 		cache.writeCache(
 			"turn-end-findings",
-			{ content: "REWRITTEN-SINCE", sessionId: "P", hasBlockers: true },
+			{
+				content: "IN-BOTH\n\nREWRITTEN-SINCE",
+				sessionId: "P",
+				hasBlockers: true,
+			},
 			env.tmpDir,
 		);
-		expect(ask("P")).toContain("REWRITTEN-SINCE");
+		expect(ask("P")).toMatch(/AT-TURN-END\n\nIN-BOTH\n\nREWRITTEN-SINCE$/);
 		expect(ask("P")).toBeUndefined();
 	});
 
-	it("takes a slot staged after the record was written, and settles both", () => {
+	it("tells a slot staged after the record whole, and settles both", () => {
 		// RECURRENCE GUARDED: a turn end that wrote its slot and not the record (a
 		// crash between the two, a refused record write) leaves an older message
-		// in the record. Read record-first, the newer one was dropped unread.
+		// in the record. Read record-first, the newer one was dropped unread. The
+		// older text, which no request took, follows it once.
 		vi.useFakeTimers({ toFake: ["Date"] });
 		record("OLDER-RECORD", "P");
 		vi.setSystemTime(Date.now() + 1_000);
 		stage("P", "NEWER-SLOT");
-		expect(ask("P")).toContain("NEWER-SLOT");
+		expect(ask("P")).toMatch(/NEWER-SLOT\n\nOLDER-RECORD$/);
 		expect(ask("P")).toBeUndefined();
 	});
 });
@@ -721,18 +726,23 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		// RECURRENCE GUARDED: PR #6075 round 5 I (`docs/invariants/session-telemetry.md`).
 		// An edit held for a slot another process may have taken could undo that
 		// take, so the refused retirement is not held and leaves its row.
+		// The same with the rewritten record still there: the slot owns the message.
 		const both = join(HEAD("a.ts"), HEAD("b.ts"));
-		turnEnd(both, { blockerContent: both });
-		underHeldLock(() => recheck("S", "a.ts"));
-		expect(lostSlots().map((row) => row.subject)).toEqual(["write:P"]);
-		record("OTHER-SESSION", "S");
-		expect(ask("P")).toContain(HEAD("a.ts"));
-		expect(ask("P")).toBeUndefined();
+		for (const replaced of [true, false]) {
+			resetDegradationLedger();
+			turnEnd(both, { blockerContent: both });
+			underHeldLock(() => recheck("S", "a.ts"));
+			expect(lostSlots().map((row) => row.subject)).toEqual(["write:P"]);
+			if (replaced) record("OTHER-SESSION", "S");
+			expect(ask("P")).toContain(both);
+			expect(ask("P")).toBeUndefined();
+		}
 	});
 
-	it("takes the gate's newer text while the record is there, and keeps the slot's time", () => {
-		// An edit that renewed the slot's time would beat the record the same
-		// writer rewrites next, and hold the message past its window.
+	it("tells the slot's whole message once the gate rewrote the record, and keeps the slot's time", () => {
+		// This case asserted F9's loss until PR #6075 round 6: the rewrite, the
+		// newest copy, was told without the advisory the slot still held. An edit
+		// that renewed the slot's time would hold the message past its window.
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const start = Date.now();
 		const both = join(HEAD("a.ts"), HEAD("b.ts"));
@@ -740,7 +750,11 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		vi.setSystemTime(start + 1_000);
 		recheck("S", "a.ts");
 		expect(readDeliverySlot(env.tmpDir, "P").staged?.at).toBe(start);
-		expect(ask("P")).toMatch(/ {2}L1: b\.ts is unsafe$/);
+		const told = ask("P");
+		expect(told).toContain(join(HEAD("b.ts"), ADVISORY));
+		// Once, though both copies hold it.
+		expect(told?.split(HEAD("b.ts"))).toHaveLength(2);
+		expect(told).not.toContain("a.ts");
 		expect(ask("P")).toBeUndefined();
 	});
 

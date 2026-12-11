@@ -2,6 +2,7 @@ import type { CacheManager } from "./cache-manager.js";
 import type { TurnEndFindingsCache } from "./git-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
+	joinProvenance,
 	provenanceStamp,
 	validateAdvisoryProvenance,
 	type AdvisoryProvenance,
@@ -175,14 +176,38 @@ function addressedElsewhere(
 }
 
 /**
+ * `slot` whole, and after it each paragraph of `persisted` that it lacks. What
+ * the record adds is news: the message is then no repeat, which would wait for
+ * a new prompt and go untold once no blocker is live.
+ */
+function withRecordNews(
+	slot: StagedTurnEnd,
+	persisted: StagedTurnEnd,
+): StagedTurnEnd {
+	const told = new Set(slot.content.split("\n\n"));
+	const news = persisted.content
+		.split("\n\n")
+		.filter((paragraph) => !told.has(paragraph));
+	if (news.length === 0) return slot;
+	return {
+		...slot,
+		content: [slot.content, ...news].join("\n\n"),
+		provenance: joinProvenance(slot.provenance, persisted.provenance),
+		repeat: undefined,
+	};
+}
+
+/**
  * #5999 S1: the turn-end message waiting for this reader. `persisted` is the
- * project's record while it is addressed to the reader. A turn end writes the
- * reader's own slot first and the record after it, so the record is the same
- * message or a later commit-gate rewrite, and its text is taken; a slot staged
- * after the record was written holds a message the record never got. A record
- * of any released shape reads as it did. Once another session's write took the
- * record, the reader's slot still holds its message. A reader with no address
- * has no slot.
+ * project's record while it is addressed to the reader.
+ *
+ * The reader's own slot owns the message and is told whole. The record, whoever
+ * wrote it last, only adds what the slot lacks: a commit-gate rewrite holds the
+ * blockers alone, and may rewrite a message older than the slot's. The two
+ * copies are not ordered, so a paragraph the slot already dropped can be told
+ * once more; a live one is never lost to the other copy. With no waiting slot
+ * the record is the message, as in every release before the slots. A reader
+ * with no address has no slot.
  */
 export function waitingTurnEnd(
 	cacheManager: CacheManager,
@@ -205,11 +230,11 @@ export function waitingTurnEnd(
 		addressedElsewhere(persisted, sessionId, address) !== undefined
 	)
 		return staged && { message: staged };
-	const message =
-		staged && staged.at > Date.parse(stored?.meta.timestamp ?? "")
-			? staged
-			: { ...persisted, content: persisted.content };
-	return { message, persisted };
+	const recorded = { ...persisted, content: persisted.content };
+	return {
+		message: staged ? withRecordNews(staged, recorded) : recorded,
+		persisted,
+	};
 }
 
 /**

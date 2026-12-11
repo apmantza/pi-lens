@@ -2159,10 +2159,16 @@
 					"test": "tests/clients/turn-end-cap-consumed-state.test.ts",
 					"title": "stages the session's own copy before the record (--lens-guard ${lensGuard ? \"on\" : \"off\"})"
 				},
-				"NewestWins": {
-					"value": "TRUE",
+				"ReadRule": {
+					"value": "\"both\"",
 					"test": "tests/clients/turn-end-deliveries.test.ts",
-					"title": "takes a slot staged after the record was written, and settles both"
+					"title": "adds what a later record says to the slot's message, and settles both",
+					"also": [
+						{
+							"test": "tests/clients/turn-end-cap-consumed-state.test.ts",
+							"title": "tells a newer message the record alone holds, beside the slot's older one"
+						}
+					]
 				},
 				"GateEditsSlot": {
 					"value": "TRUE",

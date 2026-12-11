@@ -72,7 +72,9 @@ import {
 	markDisposition,
 } from "../../clients/diagnostic-dispositions.js";
 import {
+	clearGitGuardTestFailure,
 	evaluateGitGuard,
+	mergeGitGuardTestFailure,
 	syncGitGuardRecord,
 	writeGitGuardRecord,
 } from "../../clients/git-guard.js";
@@ -81,8 +83,10 @@ import { readDeliverySlot } from "../../clients/turn-end-deliveries.js";
 import {
 	AUTOMATION_FRAMING,
 	BLOCKER_CAPPED_MARK,
+	acknowledgeTurnEndFindings,
 	BLOCKER_REPEAT_HEADING,
 	consumeTurnEndFindings,
+	peekTurnEndFindings,
 } from "../../clients/runtime-context.js";
 import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -2880,6 +2884,301 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 		} finally {
 			rig.cleanup();
 		}
+	});
+
+	// The slot owns P's message; the record only adds what the slot lacks.
+	// RECURRENCE GUARDED, every cell below: PR #6075 verify r5 F8 and F9. The
+	// reader compared write times, so a gate rewrite, always the newest, took
+	// the place of a message it carried only the blockers of.
+	describe("a gate rewrite never takes the place of the waiting message", () => {
+		const FAILURE = "❌ 1 test failed\n  adds numbers";
+		const other = (): RuntimeCoordinator => {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "session-other" });
+			runtime.beginTurn();
+			return runtime;
+		};
+		const cleans = (rig: Rig, name: string): void =>
+			syncGitGuardRecord(
+				other(),
+				rig.cacheManager,
+				rig.cwd,
+				path.join(rig.cwd, name),
+				undefined,
+				true,
+			);
+		const fails = (rig: Rig, runtime = rig.runtime): void => {
+			fs.writeFileSync(path.join(rig.cwd, "t.test.ts"), "test();\n");
+			mergeGitGuardTestFailure(rig.cacheManager, rig.cwd, runtime, FAILURE, [
+				path.join(rig.cwd, "t.test.ts"),
+			]);
+		};
+		/** Which parts of P's messages a text holds. */
+		const parts = (text = "") =>
+			["a.ts", "b.ts", "c.ts"]
+				.filter((name) => text.includes(`Unresolved from this turn — ${name}`))
+				.concat(
+					text.includes("past.ts cited past EOF") ? ["advisory"] : [],
+					text.includes("Resolved this turn: fixed.ts") ? ["resolved"] : [],
+					text.includes(FAILURE) ? ["failure"] : [],
+				);
+		/** P, resumed in a new process, as each host reads its message. */
+		const readers = {
+			pi: {
+				address: undefined,
+				take: (rig: Rig): string | undefined => {
+					const resumed = new RuntimeCoordinator();
+					resumed.setTelemetryIdentity({ sessionId: SESSION });
+					return consumeTurnEndFindings(
+						rig.cacheManager,
+						rig.cwd,
+						resumed,
+						SESSION,
+						SESSION,
+					)?.messages[0]?.content;
+				},
+			},
+			mcp: {
+				address: "host-address",
+				take: (rig: Rig): string | undefined => {
+					const args = [SESSION, "host-address"] as const;
+					const told = peekTurnEndFindings(
+						rig.cacheManager,
+						rig.cwd,
+						rig.runtime,
+						false,
+						...args,
+					)?.messages[0]?.content;
+					acknowledgeTurnEndFindings(rig.cacheManager, rig.cwd, ...args);
+					return told;
+				},
+			},
+		};
+		const turnEnd = (rig: Rig, deliveryAddress?: string): Promise<void> =>
+			handleTurnEnd({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd, undefined, true),
+				...(deliveryAddress === undefined ? {} : { deliveryAddress }),
+			});
+
+		for (const [host, { address, take: request }] of Object.entries(readers)) {
+			for (const [write, act, expected] of [
+				["nothing", () => {}, ["a.ts", "b.ts", "c.ts"]],
+				[
+					"a clean write of a.ts",
+					(rig: Rig) => cleans(rig, "a.ts"),
+					["b.ts", "c.ts"],
+				],
+				[
+					"a failing run",
+					(rig: Rig) => fails(rig),
+					["a.ts", "b.ts", "c.ts", "failure"],
+				],
+			] as const) {
+				it(`tells c.ts, staged in the slot alone, after ${write} (${host})`, async () => {
+					const rig = makeRig("pi-lens-5999-slot-owns-");
+					try {
+						namedBlocker(rig, "a.ts", 60);
+						namedBlocker(rig, "b.ts", 60);
+						await turnEnd(rig, address);
+						rig.runtime.beginTurn();
+						namedBlocker(rig, "c.ts", 60);
+						const store = rig.cacheManager.writeCache.bind(rig.cacheManager);
+						rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
+							if (scanner === "turn-end-findings")
+								throw new Error("the disk refuses the record");
+							store(scanner, data, cwd, meta);
+						};
+						await turnEnd(rig, address);
+						rig.cacheManager.writeCache = store;
+						act(rig);
+						expect(parts(request(rig))).toEqual(expected);
+						expect(request(rig)).toBeUndefined();
+					} finally {
+						rig.cleanup();
+					}
+				});
+			}
+
+			for (const [write, act, expected] of [
+				[
+					"a clean write of one blocker",
+					(rig: Rig) => cleans(rig, "a.ts"),
+					["b.ts", "resolved"],
+				],
+				[
+					"a failing run",
+					(rig: Rig) => fails(rig),
+					["a.ts", "b.ts", "resolved", "failure"],
+				],
+				[
+					"a failing run that passed since",
+					(rig: Rig) => {
+						fails(rig);
+						clearGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, [
+							path.join(rig.cwd, "t.test.ts"),
+						]);
+					},
+					["a.ts", "b.ts", "resolved"],
+				],
+			] as const) {
+				it(`keeps the message's other parts after ${write} (${host})`, async () => {
+					const rig = makeRig("pi-lens-5999-parts-");
+					try {
+						const { file } = namedBlocker(rig, "fixed.ts", 60);
+						rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+						namedBlocker(rig, "a.ts", 60);
+						namedBlocker(rig, "b.ts", 60);
+						await turnEnd(rig, address);
+						act(rig);
+						const told = request(rig);
+						expect(parts(told)).toEqual(expected);
+						// Nothing changed on disk since either copy was stamped.
+						expect(told).toContain("Address 🔴 blockers before continuing");
+						expect(request(rig)).toBeUndefined();
+					} finally {
+						rig.cleanup();
+					}
+				});
+			}
+		}
+
+		it("tells a one-shot advisory that no later turn end composes again", async () => {
+			const rig = makeRig("pi-lens-5999-one-shot-");
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				namedBlocker(rig, "b.ts", 60);
+				pastEofRecord(rig, "past.ts", "z");
+				await turnEnd(rig);
+				cleans(rig, "a.ts");
+				expect(parts(readers.pi.take(rig))).toEqual(["b.ts", "advisory"]);
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("tells a newer message the record alone holds, beside the slot's older one", async () => {
+			// The turn end's slot write was refused and its process died, so the
+			// slot's file has the message before it. A slot told alone would settle
+			// the record with c.ts unread.
+			const rig = makeRig("pi-lens-5999-record-only-");
+			const store = path.join(
+				getProjectDataDir(rig.cwd),
+				"cache",
+				"turn-end-deliveries.json",
+			);
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await turnEnd(rig);
+				const older = fs.readFileSync(store, "utf8");
+				rig.runtime.beginTurn();
+				namedBlocker(rig, "c.ts", 60);
+				await turnEnd(rig);
+				fs.writeFileSync(store, older);
+				expect(parts(readers.pi.take(rig))).toEqual(["a.ts", "c.ts"]);
+				expect(readers.pi.take(rig)).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("tells what the record adds though every file the slot's message names is deleted", async () => {
+			// A message whose every file is gone is settled untold. Judged by the
+			// slot's stamp alone, the failure went with it.
+			const rig = makeRig("pi-lens-5999-deleted-");
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await turnEnd(rig);
+				fails(rig);
+				fs.rmSync(path.join(rig.cwd, "a.ts"));
+				const told = readers.pi.take(rig);
+				expect(parts(told)).toContain("failure");
+				expect(told).toContain("Historical finding");
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("reads historical when either copy's files moved on, or its stamp cannot say", async () => {
+			const rig = makeRig("pi-lens-5999-stale-copy-");
+			try {
+				const { file } = namedBlocker(rig, "a.ts", 60);
+				const cases: Array<() => void> = [
+					// The slot's: edited after the turn end, before the rewrite.
+					() => {
+						fs.appendFileSync(file, "// since\n");
+						fails(rig);
+					},
+					// The record's, by a writer that stamps nothing, or part of it.
+					...[undefined, true].map((truncated) => () => {
+						const stamp = readDeliverySlot(rig.cwd, SESSION).staged?.provenance;
+						rig.cacheManager.writeCache(
+							"turn-end-findings",
+							{
+								content: FAILURE,
+								deliverTo: SESSION,
+								provenance: truncated && stamp && { ...stamp, truncated },
+							},
+							rig.cwd,
+						);
+					}),
+				];
+				for (const [index, rewrite] of cases.entries()) {
+					// A failure the record still holds would join the slot's message.
+					rig.cacheManager.clearCache("turn-end-findings", rig.cwd);
+					rig.runtime.beginTurn();
+					namedBlocker(rig, "a.ts", 60 + index);
+					await turnEnd(rig);
+					rewrite();
+					const told = readers.pi.take(rig);
+					expect(parts(told)).toEqual(["a.ts", "failure"]);
+					expect(told).toContain("Historical finding");
+				}
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("drops the message when the files of both copies are deleted", async () => {
+			const rig = makeRig("pi-lens-5999-both-deleted-");
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await turnEnd(rig);
+				fails(rig);
+				fs.rmSync(path.join(rig.cwd, "a.ts"));
+				fs.rmSync(path.join(rig.cwd, "t.test.ts"));
+				expect(readers.pi.take(rig)).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("gives a failing run to any request, with the repeat it was added to", async () => {
+			// A repeat waits for a request that opens a prompt and goes untold once
+			// no blocker is live; a failure is news and does neither.
+			const rig = makeRig("pi-lens-5999-repeat-news-");
+			rig.lensGuard = true;
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await endTurn(rig);
+				await readOnlyTurn(rig);
+				const midPrompt = (blockersLive: boolean) =>
+					consumeTurnEndFindings(
+						rig.cacheManager,
+						rig.cwd,
+						rig.runtime,
+						SESSION,
+						SESSION,
+						{ atPromptTail: false, blockersLive },
+					)?.messages[0]?.content;
+				expect(midPrompt(true)).toBeUndefined();
+				fails(rig);
+				const told = midPrompt(false);
+				expect(told).toContain(BLOCKER_REPEAT_HEADING);
+				expect(parts(told)).toEqual(["a.ts", "failure"]);
+			} finally {
+				rig.cleanup();
+			}
+		});
 	});
 
 	it("reads a record a release before #5240 wrote as an ordinary message", () => {
