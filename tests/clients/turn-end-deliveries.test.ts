@@ -22,7 +22,16 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import {
+	clearGitGuardTestFailure,
+	retireSettledGitGuardRecord,
+	syncGitGuardRecord,
+	type TurnEndFindingsCache,
+	writeGitGuardRecord,
+} from "../../clients/git-guard.js";
+import {
 	acknowledgeTurnEndFindings,
+	BLOCKER_REPEAT_HEADING,
+	cappedBlockerLine,
 	consumeTurnEndFindings,
 	peekTurnEndFindings,
 } from "../../clients/runtime-context.js";
@@ -31,10 +40,14 @@ import { _resetProcessSingletonsForTests } from "../../clients/process-singleton
 import {
 	MAX_DELIVERY_SLOTS,
 	readDeliverySlot,
+	type StagedTurnEnd,
 	updateDeliverySlot,
 } from "../../clients/turn-end-deliveries.js";
 import { installBusSinkReader } from "../support/bus-sink-reader.js";
 import { setupTestEnvironment } from "./test-utils.js";
+
+/** chmod does nothing on Windows, and root writes through it. */
+const canChmod = process.platform !== "win32" && process.getuid?.() !== 0;
 
 const { latencyRows } = installBusSinkReader();
 
@@ -148,20 +161,6 @@ describe("#5999 S1: the project's one record beside the slots", () => {
 		expect(ask("session-new")).toBeUndefined();
 		expect(ask("session-old")).toContain("OLD-RECORD-BLOCKER");
 		expect(ask("session-old")).toBeUndefined();
-	});
-
-	it("keeps a waiting message when a commit-gate writer deletes the record", () => {
-		// RECURRENCE GUARDED: #5999 N3 by the record's other writers. Another
-		// session's clean write or settled turn end clears the record whole.
-		cache.writeCache(
-			"turn-end-findings",
-			{ content: "P-BLOCKER", deliverTo: "P" },
-			env.tmpDir,
-		);
-		stage("P", "P-BLOCKER");
-		cache.clearCache("turn-end-findings", env.tmpDir);
-		expect(ask("P")).toContain("P-BLOCKER");
-		expect(ask("P")).toBeUndefined();
 	});
 
 	it("takes the record's text over an older slot, and settles both", () => {
@@ -476,6 +475,45 @@ describe("#5999 S1: a store another process holds", () => {
 		expect(next()).toBeUndefined();
 	});
 
+	it("loses with the process a message only it held, once the record is replaced", () => {
+		// RECURRENCE GUARDED: PR #6075 round 4. The doc said a process that dies
+		// first never loses a message. This is the one it can lose (the model's
+		// `Open6075CrashForgets`); the failed write leaves its row.
+		underHeldLock(() => stage("P", "P-BLOCKER"));
+		record("P-BLOCKER", "P");
+		_resetProcessSingletonsForTests();
+		expect(ask("P")).toContain("P-BLOCKER");
+
+		underHeldLock(() => stage("P", "P-BLOCKER"));
+		record("S-BLOCKER", "S");
+		_resetProcessSingletonsForTests();
+		expect(ask("P")).toBeUndefined();
+		expect(lostSlots().map((row) => row.subject)).toEqual(["write:P"]);
+	});
+
+	it.skipIf(!canChmod)(
+		"holds a take through any number of sessions that end while the store is unwritable",
+		() => {
+			// RECURRENCE GUARDED: PR #6075 round 4. Each ended subagent kept an empty
+			// entry in the process, and 16 of them pushed out P's take: the file
+			// still held the message, so P was told it again.
+			stage("P", "P-BLOCKER");
+			// Readable and not writable, at once: a held lock costs each write 500 ms.
+			fs.chmodSync(path.dirname(storeFile()), 0o555);
+			expect(ask("P")).toContain("P-BLOCKER");
+			for (let index = 0; index <= MAX_DELIVERY_SLOTS; index++) {
+				stage(`sub-${index}`, "SUBAGENT");
+				updateDeliverySlot(env.tmpDir, `sub-${index}`, {
+					staged: undefined,
+					last: undefined,
+				});
+			}
+			const again = ask("P");
+			fs.chmodSync(path.dirname(storeFile()), 0o755);
+			expect(again).toBeUndefined();
+		},
+	);
+
 	it("holds at most the store's own number of slots back, with a row for a dropped message", () => {
 		// RECURRENCE GUARDED: shape 46. A store that stays unwritable must not
 		// grow this process by one message per session it ever ran.
@@ -494,6 +532,256 @@ describe("#5999 S1: a store another process holds", () => {
 				.map((row) => row.subject.split(":").slice(0, 2).join(":"))
 				.filter((subject) => subject.startsWith("cap:")),
 		).toEqual(["cap:s1"]);
+	});
+});
+
+describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
+	const HEAD = (file: string): string =>
+		`Unresolved from this turn — ${file}:\n🔴 STOP — 1 issue(s) must be fixed:\n  L1: ${file} is unsafe`;
+	const REPORT = "🛡️ 1 critical CVE in left-pad";
+	const ADVISORY =
+		"ℹ️ Advisory — no action required this turn:\n2 unused exports";
+	const FAILURE = "❌ 1 test failed\n  adds numbers";
+	const join = (...parts: string[]): string => parts.join("\n\n");
+	const coordinator = (sessionId: string): RuntimeCoordinator => {
+		const runtime = new RuntimeCoordinator();
+		runtime.setTelemetryIdentity({ sessionId });
+		return runtime;
+	};
+	const told = (address = "P"): string | undefined =>
+		readDeliverySlot(env.tmpDir, address).staged?.content;
+
+	/** P's turn end: its slot, then the record the commit gate reads. */
+	function turnEnd(
+		content: string,
+		fields: Partial<TurnEndFindingsCache> = {},
+		staged: Partial<StagedTurnEnd> = {},
+	): void {
+		for (const file of ["a.ts", "b.ts"])
+			fs.writeFileSync(path.join(env.tmpDir, file), "debugger;\n");
+		updateDeliverySlot(env.tmpDir, "P", { staged: { content, ...staged } });
+		writeGitGuardRecord(cache, coordinator("P"), env.tmpDir, {
+			content,
+			sessionId: "P",
+			deliverTo: "P",
+			hasBlockers: fields.blockerContent !== undefined,
+			blockingFiles: ["a.ts", "b.ts"],
+			affectedFiles: ["a.ts", "b.ts"],
+			projectSeqStart: 0,
+			projectSeqEnd: 0,
+			fileSeqByPath: {},
+			fileContentHashes: {},
+			...fields,
+		});
+	}
+	const settle = (sessionId: string): boolean =>
+		retireSettledGitGuardRecord(coordinator(sessionId), cache, env.tmpDir);
+	/** `session` writes `file`, and the check of the whole file is clean. */
+	const recheck = (session: string, file: string): void =>
+		syncGitGuardRecord(
+			coordinator(session),
+			cache,
+			env.tmpDir,
+			path.join(env.tmpDir, file),
+			undefined,
+			true,
+		);
+
+	// RECURRENCE GUARDED, every cell below: PR #6075 round 4. The gate's writers
+	// changed the record alone, so a blocker that was fixed, marked or passed
+	// since was still told from the slot.
+
+	it("keeps only what is still true when the session's own turn end settles", () => {
+		turnEnd(join(HEAD("a.ts"), REPORT, ADVISORY), {
+			blockerContent: join(HEAD("a.ts"), REPORT),
+		});
+		expect(settle("P")).toBe(true);
+		expect(told()).toBe(ADVISORY);
+	});
+
+	it("leaves another session's message alone when this one settles", () => {
+		// The record leads with P's blocker and carries S's; P settles.
+		stage("S", HEAD("a.ts"));
+		turnEnd(HEAD("a.ts"), {
+			blockerContent: HEAD("a.ts"),
+			carriedBlockers: [
+				{
+					sessionId: "S",
+					blockerContent: HEAD("a.ts"),
+					blockingFiles: ["a.ts"],
+				},
+			],
+		});
+		expect(settle("P")).toBe(false);
+		expect(told()).toBeUndefined();
+		expect(ask("S")).toContain(HEAD("a.ts"));
+	});
+
+	it("keeps a message with no blocker when a gate writer clears its record", () => {
+		// #5999 N3 by the record's other writers: the message is still true.
+		for (const clear of [
+			() => settle("S"),
+			() => recheck("S", "a.ts"),
+		] as const) {
+			turnEnd(ADVISORY);
+			clear();
+			expect(cache.readCache("turn-end-findings", env.tmpDir)).toBeNull();
+			expect(ask("P")).toContain(ADVISORY);
+		}
+	});
+
+	it("drops a file another session re-checked clean, and the message with its last one", () => {
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		turnEnd(join(both, ADVISORY), { blockerContent: both });
+		recheck("S", "a.ts");
+		// Whoever replaces the record now, P is told what is left.
+		record("S-MESSAGE", "S");
+		expect(told()).toBe(join(HEAD("b.ts"), ADVISORY));
+
+		turnEnd(HEAD("a.ts"), { blockerContent: HEAD("a.ts") });
+		recheck("S", "a.ts");
+		expect(ask("P")).toBeUndefined();
+	});
+
+	it("takes the gate's newer text while the record is there, and keeps the slot's time", () => {
+		// An edit that renewed the slot's time would beat the record the same
+		// writer rewrites next, and hold the message past its window.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		turnEnd(join(both, ADVISORY), { blockerContent: both });
+		vi.setSystemTime(start + 1_000);
+		recheck("S", "a.ts");
+		expect(readDeliverySlot(env.tmpDir, "P").staged?.at).toBe(start);
+		expect(ask("P")).toMatch(/ {2}L1: b\.ts is unsafe$/);
+		expect(ask("P")).toBeUndefined();
+	});
+
+	it("drops a test failure that passed from every waiting message", () => {
+		const failing = {
+			testFailures: true,
+			testFailureContent: FAILURE,
+			testFailureFiles: ["a.test.ts"],
+			hasBlockers: true,
+		};
+		// Beside a live blocker the record is rewritten, alone it is cleared.
+		for (const blockerContent of [HEAD("b.ts"), undefined]) {
+			stage("S", join(ADVISORY, FAILURE));
+			turnEnd(join(HEAD("b.ts"), FAILURE), { ...failing, blockerContent });
+			clearGitGuardTestFailure(cache, env.tmpDir, coordinator("P"), [
+				path.join(env.tmpDir, "a.test.ts"),
+			]);
+			expect(told("P")).toBe(HEAD("b.ts"));
+			expect(told("S")).toBe(ADVISORY);
+		}
+	});
+
+	it("finds an MCP host's slot by the session that last told it", () => {
+		// The host's slot has one address for every server, so the record's
+		// owner, a server's session id, never matches it.
+		updateDeliverySlot(env.tmpDir, "mcp-host", {
+			staged: { content: HEAD("a.ts") },
+			last: { signature: "told", sessionId: "server-1" },
+		});
+		turnEnd(HEAD("a.ts"), {
+			blockerContent: HEAD("a.ts"),
+			sessionId: "server-1",
+			deliverTo: "mcp-host",
+		});
+		recheck("S", "a.ts");
+		expect(told("mcp-host")).toBeUndefined();
+		// P's own slot names the same file, but P does not own the section.
+		expect(told("P")).toBe(HEAD("a.ts"));
+	});
+
+	const delivery = (file: string, shown: "full" | "collapsed") => ({
+		filePath: path.join(env.tmpDir, file),
+		displayPath: file,
+		shown,
+	});
+
+	it("edits a repeat with its bodies and counts, and drops one that repeats nothing", () => {
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		turnEnd(
+			join(BLOCKER_REPEAT_HEADING, both),
+			{ blockerContent: both },
+			{
+				repeat: true,
+				repeatBodies: [HEAD("a.ts"), HEAD("b.ts")],
+				blockerDeliveries: [delivery("a.ts", "full"), delivery("b.ts", "full")],
+			},
+		);
+		recheck("S", "a.ts");
+		expect(readDeliverySlot(env.tmpDir, "P").staged).toMatchObject({
+			content: join(BLOCKER_REPEAT_HEADING, HEAD("b.ts")),
+			repeat: true,
+			repeatBodies: [HEAD("b.ts")],
+			blockerDeliveries: [delivery("b.ts", "full")],
+		});
+		recheck("S", "b.ts");
+		expect(told()).toBeUndefined();
+	});
+
+	it("drops one pointer line of a repeat that is pointer lines alone", () => {
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		turnEnd(
+			`${cappedBlockerLine("a.ts")}\n${cappedBlockerLine("b.ts")}`,
+			{ blockerContent: both },
+			{ repeat: true, repeatBodies: [HEAD("a.ts"), HEAD("b.ts")] },
+		);
+		recheck("S", "a.ts");
+		expect(told()).toBe(cappedBlockerLine("b.ts"));
+	});
+
+	it("never brings back a message its session took, when the lock was held at the retire", () => {
+		// Held like this process's own failed writes, the edit of P's slot would
+		// go over the file at this process's next write, after P took it there.
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		updateDeliverySlot(env.tmpDir, "P", {
+			last: { signature: "told", sessionId: "P" },
+		});
+		turnEnd(both, { blockerContent: both });
+		underHeldLock(() => recheck("S", "a.ts"));
+		expect(lostSlots().map((row) => row.subject)).toEqual(["write:P"]);
+		const file = JSON.parse(fs.readFileSync(storeFile(), "utf8")) as {
+			slots: { P: { staged?: unknown } };
+		};
+		delete file.slots.P.staged;
+		fs.writeFileSync(storeFile(), JSON.stringify(file));
+		stage("S", "S-MESSAGE");
+		expect(told()).toBeUndefined();
+	});
+
+	it("edits a message only this process holds while the store cannot be written", () => {
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+		fs.writeFileSync(storeFile(), "{ broken");
+		turnEnd(both, { blockerContent: both });
+		recheck("S", "a.ts");
+		expect(told()).toBe(HEAD("b.ts"));
+	});
+
+	it("keeps a newer held message when another process edits the older one in the file", () => {
+		// The edit took the file's message out, so the slot's last write there is
+		// older than the one the held message replaces.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		updateDeliverySlot(env.tmpDir, "P", {
+			last: { signature: "told", sessionId: "P" },
+		});
+		vi.setSystemTime(start + 1);
+		stage("P", "OLDER");
+		vi.useRealTimers();
+		underHeldLock(() => stage("P", "HELD"));
+		fs.writeFileSync(
+			storeFile(),
+			JSON.stringify({
+				slots: {
+					P: { last: { signature: "told", sessionId: "P", at: start } },
+				},
+			}),
+		);
+		expect(told()).toBe("HELD");
 	});
 });
 

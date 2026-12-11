@@ -4,8 +4,9 @@
  * The `turn-end-findings` record holds one message for the whole project, so
  * another session's turn end (or its commit-gate write) replaces a message its
  * addressee has not read. Each turn end therefore also keeps its message and
- * its last-delivery signature here, under its own address, and no other actor
- * writes that slot. The address is the one the record's `deliverTo` carries: a
+ * its last-delivery signature here, under its own address. No other actor puts
+ * anything in that slot; the commit gate takes out a blocker it retires
+ * (`retireFromSlots`). The address is the one the record's `deliverTo` carries: a
  * pi session id, or the MCP host's constant, which outlives a server restart.
  *
  * A file of its own, not a field of the record: a 4.6.0 process rewrites the
@@ -15,8 +16,9 @@
  * A message therefore has two copies, and taking it is two writes. A slot write that
  * fails (a held lock, a full disk, an unreadable file) stays in this process
  * (`unwrittenSlots`): its own reads apply the change over the file, and its next
- * write stores it. So this process never takes a message twice and never loses
- * one it staged; if it dies first, the file's copy is delivered once more.
+ * write stores it. If it dies first, a message it took is delivered once more,
+ * and a message it staged has only the record, which another session's turn end
+ * can replace unread.
  *
  * A slot part ends when its message is taken, when a session that is not the
  * project's primary leaves (`session_shutdown`), or `DEFAULT_MAX_AGE_MS` after
@@ -168,9 +170,10 @@ function currentSlots(
 	for (const own of unwrittenSlots().values()) {
 		if (own.target !== target) continue;
 		const stored = slots[own.address];
-		// Another process of the same address (a second MCP server) wrote the
-		// slot since: the file's is the newer one.
-		if (stored === undefined || lastWritten(stored) === own.replaces)
+		// Another process of the same address (a second MCP server) staged since:
+		// the file's is the newer one. A part another process took out (pruned,
+		// retired) only makes the file's older.
+		if (stored === undefined || lastWritten(stored) <= own.replaces)
 			slots[own.address] = own.slot;
 	}
 	return slots;
@@ -235,18 +238,49 @@ export function readDeliverySlot(cwd: string, address: string): DeliverySlot {
 }
 
 /**
+ * Take what is no longer true out of `owner`'s waiting message (every waiting
+ * message when no owner is named). `retire` returns the message it was given
+ * when nothing in it is gone, and `undefined` when nothing is left. `last`
+ * names the owner of an MCP host's slot, whose address no session id is.
+ */
+export function retireFromSlots(
+	cwd: string,
+	owner: string | undefined,
+	retire: (waiting: StagedTurnEnd) => StagedTurnEnd | undefined,
+): void {
+	const target = storePath(cwd);
+	const slots = currentSlots(
+		target,
+		readDurableStore(target, storeShape(target)),
+	);
+	for (const [address, { staged, last }] of Object.entries(slots))
+		if (
+			staged &&
+			(owner === undefined || address === owner || last?.sessionId === owner) &&
+			retire(staged) !== staged
+		)
+			updateDeliverySlot(cwd, address, { staged: retire });
+}
+
+/**
  * Set or remove (`undefined`) the named parts of one addressee's slot; the
  * rest of the store stays as the locked read found it, so two processes that
  * write different slots keep both. Expired parts go with any write.
  *
  * A write that fails still holds for this process (`unwrittenSlots`), and one
- * ledger row says the file was not updated.
+ * ledger row says the file was not updated. A `staged` function edits the
+ * message that waits under the lock and keeps its time. When that write fails,
+ * this process holds the edit only for a message it already holds: the slot may
+ * be another process's, and an edit held here could undo its later take.
  */
 export function updateDeliverySlot(
 	cwd: string,
 	address: string,
 	change: {
-		staged?: StagedTurnEnd | undefined;
+		staged?:
+			| StagedTurnEnd
+			| ((waiting: StagedTurnEnd) => StagedTurnEnd | undefined)
+			| undefined;
 		last?: LastDelivery | undefined;
 	},
 ): void {
@@ -262,6 +296,7 @@ export function updateDeliverySlot(
 		!expired(held.staged, Date.now())
 	)
 		return;
+	const { staged } = change;
 	let lost: LostMessage[] = [];
 	const apply = (
 		slots: Record<string, DeliverySlot>,
@@ -270,8 +305,10 @@ export function updateDeliverySlot(
 		// Before the change too: a message it replaces may have expired unread.
 		const live = prune(slots, at);
 		const next = { ...live.kept[address] };
-		if ("staged" in change)
-			next.staged = change.staged && { ...change.staged, at };
+		if (typeof staged === "function") {
+			const kept = next.staged && staged(next.staged);
+			next.staged = kept && { ...kept, at: next.staged?.at ?? at };
+		} else if ("staged" in change) next.staged = staged && { ...staged, at };
 		if ("last" in change) next.last = change.last && { ...change.last, at };
 		const { kept, lost: capped } = prune({ ...live.kept, [address]: next }, at);
 		lost = [...live.lost, ...capped];
@@ -291,18 +328,24 @@ export function updateDeliverySlot(
 		for (const [key, own] of unwrittenSlots())
 			if (own.target === target) unwrittenSlots().delete(key);
 	} catch (failure) {
+		const key = `${target}\0${address}`;
+		const holds = typeof staged !== "function" || unwrittenSlots().has(key);
 		recordDegradationOnce({
 			kind: "turn-end-delivery-slot-lost",
 			subject: `write:${address}`,
-			reason: `this session's turn-end delivery slot was not written, so only this process holds the change: ${failure instanceof Error ? failure.message : String(failure)}`,
+			reason: `this session's turn-end delivery slot was not written, so ${holds ? "only this process holds the change" : "its next request may be told a resolved blocker"}: ${failure instanceof Error ? failure.message : String(failure)}`,
 		});
+		if (!holds) return;
 		const slot = apply({ [address]: held })[address] ?? {};
-		const key = `${target}\0${address}`;
 		unwrittenSlots().delete(key);
+		const replaces = lastWritten(store.slots?.[address] ?? {});
+		// An ended subagent whose slot never reached the file leaves nothing to
+		// hold or to hide: kept, 16 of them would push out a live session's take.
+		if (replaces === 0 && lastWritten(slot) === 0) return;
 		const evicted = unwrittenSlots().set(key, {
 			target,
 			address,
-			replaces: lastWritten(store.slots?.[address] ?? {}),
+			replaces,
 			slot,
 		});
 		for (const [, gone] of evicted)

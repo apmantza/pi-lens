@@ -21,7 +21,11 @@ import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
 	GUARDED_FLAGS,
+	MARKED_FILE,
+	activateMarkTool,
 	endTurn,
+	markFalsePositive,
+	readTarget,
 	step,
 	textBlocks,
 	warmGuardedSession,
@@ -158,6 +162,81 @@ describe("#5999 S1: a replaced turn-end message still reaches its own session", 
 			expect(readDeliverySlot(proj, pId).staged?.content).toContain(P_FILE);
 			expect(reloaded.errors).toEqual([]);
 			await reloaded.dispose();
+		},
+	);
+});
+
+describe("#5999 S1: a blocker that is gone leaves its session's waiting message", () => {
+	it(
+		"P's next prompt names only its live blocker after S fixed the other and took the record",
+		{ timeout: TWO_SESSION_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: PR #6075 round 4. S's clean write took the fixed
+			// file's section out of the record and left P's slot, so P's next
+			// prompt reported a blocker that no longer existed.
+			const proj = project("fixed-by-s");
+			const fixed = path.join("src", "fixed.ts");
+			const p = await open(proj, GUARDED_FLAGS, [
+				step(writeTarget(path.join(proj, fixed), BLOCKING_FILE), "one"),
+				step(writeTarget(path.join(proj, P_FILE), BLOCKING_FILE), "two"),
+				endTurn("wrote"),
+				endTurn("looks"),
+			]);
+			const s = await open(proj, GUARDED_FLAGS, [
+				step(readTarget(path.join(proj, fixed)), "reading"),
+				step(writeTarget(path.join(proj, fixed), CLEAN_FILE), "fixing"),
+				step(writeTarget(path.join(proj, S_FILE), BLOCKING_FILE), "own"),
+				endTurn("s wrote"),
+			]);
+			const raised = await ask(p, "raise two");
+			expect(raised).toContain(HEADER(fixed));
+			expect(raised).toContain(HEADER(P_FILE));
+			await ask(s, "fix one, raise another");
+
+			const next = await ask(p, "anything new?");
+			expect({
+				live: next.includes(HEADER(P_FILE)),
+				fixed: next.includes(HEADER(fixed)),
+				theirs: next.includes("theirs.ts"),
+			}).toEqual({ live: true, fixed: false, theirs: false });
+			expect(p.errors).toEqual([]);
+			expect(s.errors).toEqual([]);
+			await s.dispose();
+			await p.dispose();
+		},
+	);
+
+	it(
+		"a blocker marked false-positive before any request took its message is not told after",
+		{ timeout: TWO_SESSION_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: PR #6075 round 4. The read-only turn end after the
+			// mark retired the record and left the slot, so the first request with
+			// injection back on told the agent about the marked blocker.
+			const proj = project("marked");
+			const target = path.join(proj, P_FILE);
+			const p = await open(proj, GUARDED_FLAGS, [
+				step(writeTarget(target, MARKED_FILE), "writing"),
+				endTurn("wrote"),
+				step(activateMarkTool(), "activating"),
+				step(markFalsePositive(target), "marking"),
+				endTurn("marked"),
+				endTurn("looks"),
+			]);
+			// With injection off a staged message waits, as it does for a session
+			// that is idle: no request takes it before the mark.
+			await p.prompt("/lens-context-toggle");
+			await p.prompt("raise");
+			const pId = p.session.sessionManager.getSessionId();
+			expect(readDeliverySlot(proj, pId).staged?.content).toContain(
+				HEADER(P_FILE),
+			);
+			await p.prompt("mark it");
+			await p.prompt("/lens-context-toggle");
+
+			expect(await ask(p, "anything new?")).not.toContain("mine.ts");
+			expect(p.errors).toEqual([]);
+			await p.dispose();
 		},
 	);
 });
