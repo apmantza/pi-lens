@@ -966,6 +966,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/trivy-client.ts": 1,
 		// 0 -> 1 (#3901): `stillReportedParked`, the one re-check of a parked item
 		// against a fresh run, shared by the knip and dead-code lanes.
+		// #5999 S1: one `Array.prototype.filter` over the stored slots.
+		"clients/turn-end-deliveries.ts": 1,
 		"clients/turn-end/delivery-holds.ts": 1,
 		"clients/turn-end/lanes/secrets.ts": 3,
 		"clients/turn-summary-render.ts": 3,
@@ -1816,6 +1818,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `target` resolved against the scan root, one more `path` operation, same
 		// sense as the four above (a filesystem path operation).
 		"clients/trivy-client.ts": 4,
+		// #5999 S1: the store's own file, four `node:path` uses.
+		"clients/turn-end-deliveries.ts": 4,
 		"clients/warm-attach.ts": 3,
 		// 7 -> 8 (#5258): the footer names the unchecked file by its basename, a
 		// filesystem path operation. 8 -> 9 (#5301): the restored state is

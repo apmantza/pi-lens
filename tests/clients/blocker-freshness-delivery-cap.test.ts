@@ -84,7 +84,7 @@ function readTurnEndContent(cacheManager: CacheManager, cwd: string): string {
  * uses for its multi-turn case).
  *
  * Also touches a per-turn NOISE file (`noise-<turn>.ts`) alongside `consumer`.
- * Fix-round F1: `handleTurnEnd`'s `turn-end-findings-last` signature dedupe
+ * Fix-round F1: `handleTurnEnd`'s last-delivery signature dedupe
  * suppresses a turn whose rendered content is byte-identical to the last one
  * DELIVERED — and the demoted blocker's own body renders identically turn to
  * turn until the cap note appears, so without something else varying in the
@@ -292,7 +292,7 @@ describe("dependency-drift delivery cap (#1950)", () => {
 			// Turn 2: re-touch the SAME consumer with no other change — the
 			// rendered advisory is byte-identical to turn 1's (the count driving
 			// it hasn't moved and stays below the cap note threshold), so
-			// `turn-end-findings-last`'s signature dedupe suppresses it. The
+			// the last-delivery signature dedupe suppresses it. The
 			// cached content therefore stays turn 1's, unchanged.
 			runtime.beginTurn();
 			runtime.bumpFileSeq(consumer);

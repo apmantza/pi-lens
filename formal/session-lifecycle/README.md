@@ -459,12 +459,10 @@ session's request taking it. `Pre4943SlotUnaddressed` is master before #4943:
 the slot names no reader, so the subagent's request takes the message the
 primary's `turn_end` staged. `Fix4943SlotAddressed` adds `slotAddressed` and
 passes. The slot lives in one coordinator generation here, since neither
-config takes a replacement transition. An overwrite drops the earlier
-message. The blocker's section survives as a carried partition, so its
-commit gate still blocks, but its message comes back only with a `turn_end`
-of its session that edits a file: a read-only turn returns early, because
-the one `turn-end-findings-last` record names the other session. A one-shot
-advisory does not come back. `Current` does not take
+config takes a replacement transition. An overwrite drops the earlier message
+from the record, and the model says nothing about that loss: since #5999 S1
+each addressee also keeps its own copy (`clients/turn-end-deliveries.ts`),
+which no other session's `Stage` writes and which is not modelled. `Current` does not take
 `Stage` or `TakeSlot`, so its verdict says nothing about the slot; the
 #4943 configs are the slot's only evidence.
 

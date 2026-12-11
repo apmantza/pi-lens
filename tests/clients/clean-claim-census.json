@@ -1236,7 +1236,6 @@
 			"\"PI_LENS_LSP_IDLE_RESET_REPORTER_FAILED\"": 1,
 			"\"inline_blocker_policy\"": 2,
 			"` (suppressed by disposition: ${suppressed} finding(s))`": 1,
-			"\"turn-end-findings-last\"": 3,
 			"\"turn_end: evicting stale turn-state owner\"": 1,
 			"\"demoted-finding-retired\"": 3,
 			"`widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`": 1,

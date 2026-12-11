@@ -1559,7 +1559,7 @@ describe("#4161: a turn whose session was replaced drains nothing of its success
 describe("F6: a resolved retirement the signature dedupe would suppress (#3813)", () => {
 	// Recurrence (#3776 verify r3 F6): an identical second retirement on
 	// consecutive turns (same file, count and ordinal) was consumed by the
-	// coordinator and then silenced by `turn-end-findings-last`.
+	// coordinator and then silenced by the last-delivery signature.
 	it("delivers the second identical retirement; it is a new event", async () => {
 		const rig = makeRig("pi-lens-3813-f6-");
 		try {
@@ -2438,6 +2438,15 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			...(deliveryAddress === undefined ? {} : { deliveryAddress }),
 		});
 	}
+	/** The next request of one named session (and address), as production reads. */
+	const takeAs = (rig: Rig, session: string, address?: string) =>
+		consumeTurnEndFindings(
+			rig.cacheManager,
+			rig.cwd,
+			rig.runtime,
+			session,
+			address,
+		)?.messages[0]?.content;
 	const take = (rig: Rig, atPromptTail: boolean, blockersLive = true) =>
 		consumeTurnEndFindings(
 			rig.cacheManager,
@@ -2750,6 +2759,68 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			}
 		});
 	}
+
+	for (const lensGuard of [false, true]) {
+		it(`keeps a first delivery no request took across a duplicate turn (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
+			// RECURRENCE GUARDED: #5999 S1. Under `--lens-guard` the duplicate turn
+			// end marks the project's record consumed, so a first delivery no
+			// request had taken reached nobody; a repeat staged over it would drop
+			// its one-shot parts.
+			const rig = makeRig("pi-lens-5999-untaken-");
+			rig.lensGuard = lensGuard;
+			try {
+				fillerBlocker(rig, 300);
+				await readOnlyTurn(rig);
+				touch(rig, "filler.ts");
+				await readOnlyTurn(rig);
+				const taken = takeAs(rig, SESSION);
+				expect(taken).toContain("Unresolved from this turn — filler.ts");
+				expect(taken).not.toContain(BLOCKER_REPEAT_HEADING);
+			} finally {
+				rig.cleanup();
+			}
+		});
+	}
+
+	it("stages its repeat while another session's first delivery waits in the record", async () => {
+		// RECURRENCE GUARDED: #5999 N3. The duplicate turn end asked whether ANY
+		// message waited, so another session's unread one held back this
+		// session's repeat and its blocker was not composed for the next prompt.
+		const rig = makeRig("pi-lens-5999-other-waits-");
+		try {
+			fillerBlocker(rig, 300);
+			await endTurn(rig);
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{ content: "OTHER-SESSION-BLOCKER", deliverTo: "other-session" },
+				rig.cwd,
+			);
+			await readOnlyTurn(rig);
+			expect(takeAs(rig, SESSION)).toContain(BLOCKER_REPEAT_HEADING);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells a new MCP session its blockers though the address is the same", async () => {
+		// RECURRENCE GUARDED: #5999 S1 keys the slot by address, and the MCP host
+		// has one address for every session. Judged by address alone, the last
+		// delivery of an ended session would silence the next one's first.
+		const rig = makeRig("pi-lens-5999-mcp-session-");
+		try {
+			const tell = async (session: string): Promise<string | undefined> => {
+				rig.runtime.setTelemetryIdentity({ sessionId: session });
+				fillerBlocker(rig, 300);
+				await readOnlyTurn(rig, "host-address");
+				return takeAs(rig, session, "host-address");
+			};
+			expect(await tell("mcp-session-1")).toContain("filler.ts");
+			expect(await tell("mcp-session-1")).toBeUndefined();
+			expect(await tell("mcp-session-2")).toContain("filler.ts");
+		} finally {
+			rig.cleanup();
+		}
+	});
 
 	it("reads a record a release before #5240 wrote as an ordinary message", () => {
 		// RECURRENCE GUARDED: #5240 adds `repeat` to the durable record. A record

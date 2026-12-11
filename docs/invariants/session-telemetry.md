@@ -86,7 +86,7 @@
   owner. A record with no stamp (written before #5792) is the coordinator's.
   The cache's 30-minute age bound refuses an untaken record, and one record
   per project is overwritten by the next full start.
-- The project's one turn-end delivery slot (`turn-end-findings`'s
+- The project's one turn-end record (`turn-end-findings`'s
   `content`) is addressed (#4943): the composer stamps `deliverTo` with its
   turn's session, a commit-gate rewrite of the content leaves it out so the
   record's owner (`sessionId`) is the addressee, and the `context` hook
@@ -105,13 +105,24 @@
   only the owner id, so a server whose id was reassigned since (a restart, or
   a later `pilens_session_start`) skips it and leaves it in place (accepted
   residual, #4973).
-  A staged message another writer replaces before its owner asks is not
-  kept. The owner's blocker section survives as a carried partition, so its
-  commit gate still blocks. Its message is composed again only by a turn end
-  of its own that edits a file: a read-only turn returns early, because the
-  one `turn-end-findings-last` record names the other session (the remedy,
-  keying the slot by addressee, is recorded on #5999). A one-shot advisory
-  is not composed again.
+- Each addressee also has its own turn-end delivery slot (#5999 S1,
+  `clients/turn-end-deliveries.ts`, `cache/turn-end-deliveries.json`): its
+  last staged message, whole (one-shot advisories included), and its
+  last-delivery signature, which the duplicate check and the read-only early
+  return read. Only the addressee's own turn end and request write it, under
+  the `durable-store` lock, so a message another session's turn end or
+  commit-gate write replaced in the record still reaches its session's next
+  request. A reader takes the record while it is addressed to it (the record
+  is written with or after the slot) and its slot otherwise, and settles both.
+  A message leaves when it is taken, when a session that does not hold the
+  primary registration shuts down, 30 minutes after it was staged
+  (`DEFAULT_MAX_AGE_MS`), or past the 16 most recently written slots. An
+  unread message the cap drops, and a store that cannot be written, leave one
+  `turn-end-delivery-slot-lost` ledger record per addressee; with no store the
+  record is the only copy. pi-lens 4.6.0 and older read and write the record
+  alone, whose shape is unchanged, so an older process in the same project
+  cannot take a newer session's message but still loses its own when the
+  record is replaced.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):
   `session_handoff_slot`, `session_handoff_adopt`, `session_store_action`
