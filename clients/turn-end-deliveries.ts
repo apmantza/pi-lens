@@ -242,6 +242,10 @@ export function readDeliverySlot(cwd: string, address: string): DeliverySlot {
  * message when no owner is named). `retire` returns the message it was given
  * when nothing in it is gone, and `undefined` when nothing is left. `last`
  * names the owner of an MCP host's slot, whose address no session id is.
+ *
+ * The slot is chosen from an unlocked read, so the edit under the lock acts
+ * only on the message that was chosen: one its owner staged since (its time
+ * differs) was not judged, and stays.
  */
 export function retireFromSlots(
 	cwd: string,
@@ -259,7 +263,10 @@ export function retireFromSlots(
 			(owner === undefined || address === owner || last?.sessionId === owner) &&
 			retire(staged) !== staged
 		)
-			updateDeliverySlot(cwd, address, { staged: retire });
+			updateDeliverySlot(cwd, address, {
+				staged: (waiting) =>
+					waiting.at === staged.at ? retire(waiting) : waiting,
+			});
 }
 
 /**
@@ -279,7 +286,7 @@ export function updateDeliverySlot(
 	change: {
 		staged?:
 			| StagedTurnEnd
-			| ((waiting: StagedTurnEnd) => StagedTurnEnd | undefined)
+			| ((waiting: StagedTurnEnd & { at: number }) => StagedTurnEnd | undefined)
 			| undefined;
 		last?: LastDelivery | undefined;
 	},

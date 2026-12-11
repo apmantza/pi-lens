@@ -41,6 +41,7 @@ import { _resetProcessSingletonsForTests } from "../../clients/process-singleton
 import {
 	MAX_DELIVERY_SLOTS,
 	readDeliverySlot,
+	retireFromSlots,
 	type StagedTurnEnd,
 	updateDeliverySlot,
 } from "../../clients/turn-end-deliveries.js";
@@ -757,6 +758,34 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		expect(told("S")).toBe(ADVISORY);
 		expect(ask("S")).toContain(ADVISORY);
 		expect(told("Q")).toBe(REPORT);
+	});
+
+	it("retires only the message it selected, not one its owner staged since", () => {
+		// RECURRENCE GUARDED: PR #6075 round 5 G. The slot was chosen from an
+		// unlocked read and edited by whatever waited under the lock, so a new
+		// blocker for the same file, staged in between, went out with the old
+		// verdict. Telling a resolved blocker once more is the safe direction.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		stage("P", HEAD("a.ts"));
+		let judged = 0;
+		retireFromSlots(env.tmpDir, "P", () => {
+			judged += 1;
+			if (judged === 1) {
+				// The owner's turn end lands between the selection and the edit.
+				vi.setSystemTime(start + 1_000);
+				stage("P", join(HEAD("a.ts"), ADVISORY));
+			}
+			return undefined;
+		});
+		expect(told()).toBe(join(HEAD("a.ts"), ADVISORY));
+		expect(readDeliverySlot(env.tmpDir, "P").staged).toMatchObject({
+			at: start + 1_000,
+		});
+		// The message that was selected is still retired.
+		stage("S", HEAD("b.ts"));
+		retireFromSlots(env.tmpDir, "S", () => undefined);
+		expect(told("S")).toBeUndefined();
 	});
 
 	it("finds an MCP host's slot by the session that last told it", () => {
