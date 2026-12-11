@@ -1111,6 +1111,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	"real-process-spawn:clients/lsp/get-all-diagnostics-prune.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6104: the store keys a real client writes for a real server's publish are the subject; a fake client lists its own keys, which hid that each read emptied the store on Windows.",
+	},
 	"real-process-spawn:clients/lsp/headless-tool-call-keepalive.test.ts": {
 		detector: "real-process-spawn",
 		reason:

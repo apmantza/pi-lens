@@ -99,7 +99,7 @@ function createLineParser(config: LineParserConfig) {
 			diagnostics.push({
 				// #5412: a finding with no rule keys its id on its message too. The
 				// line alone gave two go vet findings at one position one id, and the
-				// dispatcher's `findingKey` (rule || id) kept only one of them.
+				// dispatcher's `crossLaneKey` (rule || id) kept only one of them.
 				id: rule
 					? config.generateId(match)
 					: `${config.generateId(match)}-${hashText(message)}`,

@@ -23,6 +23,10 @@ import {
 	resetObservedRunnerLatency,
 } from "../../../clients/dispatch/collect-later-tier.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
+import { parseRenderedTrivyOutput } from "../../../clients/dispatch/runners/helm-render.js";
+import { parseMypyOutput } from "../../../clients/dispatch/runners/mypy.js";
+import { parsePhpstanJson } from "../../../clients/dispatch/runners/phpstan.js";
+import { parseClippyOutput } from "../../../clients/dispatch/runners/rust-clippy.js";
 import { resetPendingRunnerFindings } from "../../../clients/dispatch/pending-runner-findings.js";
 import {
 	type Diagnostic,
@@ -943,7 +947,8 @@ describe("Dispatch Flow", () => {
 		});
 		const writes = () => {
 			const facts = new FactStore();
-			return async (...diagnostics: Diagnostic[]) => {
+			let last: Awaited<ReturnType<typeof dispatchForFile>> | undefined;
+			const write = async (...diagnostics: Diagnostic[]) => {
 				registry = new RunnerRegistry();
 				const tools = [...new Set(diagnostics.map((d) => d.tool))];
 				for (const tool of tools)
@@ -967,8 +972,17 @@ describe("Dispatch Flow", () => {
 					),
 					[{ mode: "all", runnerIds: tools }],
 				);
+				last = result;
 				return result.blockers.map((d) => `${d.tool}: ${d.message}`);
 			};
+			// Every row the last write listed, blockers or not, and what it resolved.
+			return Object.assign(write, {
+				listed: () =>
+					(last?.diagnostics ?? []).map(
+						(d) => `${d.tool}: ${d.message} (${d.semantic})`,
+					),
+				resolved: () => last?.resolvedCount ?? 0,
+			});
 		};
 
 		// #5816: within one tool the id names a finding. A compiler message that
@@ -1028,6 +1042,348 @@ describe("Dispatch Flow", () => {
 					lineKeyed("a is undefined", "reporter"),
 				),
 			).toHaveLength(1);
+		});
+
+		// #6085 r3: the lanes that stand are the standing lane and each lane that
+		// reports more messages; over them each message is listed once, its
+		// best-ranked copy standing (the standing lane's on a tie, else the first).
+		// Recurrence: a larger lane kept every row of its own, its copy of the
+		// standing lane's row included: `alpha` listed twice for 72 of 160 orders
+		// of the report's rows (master listed it once there).
+		const byMessage = (
+			message: string,
+			tool: string,
+			semantic: "blocking" | "warning" = "blocking",
+		): Diagnostic => ({
+			...lineKeyed(message, tool),
+			id: `${tool}:${message}`,
+			semantic,
+			severity: semantic === "blocking" ? "error" : "warning",
+		});
+		it.each<[string, Diagnostic[], string[]]>([
+			[
+				"a larger lane that holds the standing message lists it once",
+				[
+					byMessage("alpha", "eslint"),
+					byMessage("alpha", "reporter"),
+					byMessage("bravo", "reporter"),
+				],
+				["eslint: alpha (blocking)", "reporter: bravo (blocking)"],
+			],
+			[
+				"a larger lane that holds none of it keeps its rows",
+				[
+					byMessage("alpha", "eslint"),
+					byMessage("bravo", "reporter"),
+					byMessage("charlie", "reporter"),
+				],
+				[
+					"eslint: alpha (blocking)",
+					"reporter: bravo (blocking)",
+					"reporter: charlie (blocking)",
+				],
+			],
+			[
+				"two larger lanes that share a message list it once, the first lane's",
+				[
+					byMessage("alpha", "eslint"),
+					byMessage("bravo", "reporter"),
+					byMessage("charlie", "reporter"),
+					byMessage("charlie", "checker"),
+					byMessage("delta", "checker"),
+				],
+				[
+					"eslint: alpha (blocking)",
+					"reporter: bravo (blocking)",
+					"reporter: charlie (blocking)",
+					"checker: delta (blocking)",
+				],
+			],
+			[
+				"an error of the larger lane stands over the standing lane's warning of it",
+				[
+					byMessage("alpha", "eslint", "warning"),
+					byMessage("zulu", "eslint"),
+					byMessage("alpha", "reporter"),
+					byMessage("bravo", "reporter", "warning"),
+					byMessage("charlie", "reporter", "warning"),
+				],
+				[
+					"eslint: zulu (blocking)",
+					"reporter: alpha (blocking)",
+					"reporter: bravo (warning)",
+					"reporter: charlie (warning)",
+				],
+			],
+		])(
+			"lists each message once over the lanes that stand: %s (#6085)",
+			async (_name, rows, expected) => {
+				const write = writes();
+				await write(...rows);
+
+				expect(write.listed().sort()).toEqual([...expected].sort());
+			},
+		);
+
+		// #6085 r3: the baseline is stored after the dedupe, which now lists a
+		// message once. A tool that lists it where the baseline named another
+		// tool for it reports the same finding, not a new one.
+		// Recurrence: eslint says `alpha`, reporter says `alpha, bravo`: the
+		// baseline holds eslint's `alpha` and reporter's `bravo`, and a write where
+		// eslint is silent read reporter's unchanged `alpha` as new and blocked.
+		it("holds back a seen message that another tool named in the baseline (#6085)", async () => {
+			const write = writes();
+			const all = [
+				byMessage("alpha", "eslint"),
+				byMessage("alpha", "reporter"),
+				byMessage("bravo", "reporter"),
+			];
+			expect(await write(...all)).toHaveLength(2);
+
+			expect(await write(...all.slice(1))).toEqual([]);
+		});
+
+		// The other direction: a finding the second write replaces is new, and one
+		// that has gone from the tool that named it is fixed, so a message match
+		// reads only the same message at the same place and rule.
+		it("still calls a replaced message new and a gone one fixed (#6085)", async () => {
+			const write = writes();
+			expect(
+				await write(
+					byMessage("alpha", "eslint"),
+					byMessage("alpha", "reporter"),
+					byMessage("bravo", "reporter"),
+				),
+			).toHaveLength(2);
+
+			expect(
+				await write(
+					byMessage("alpha", "reporter"),
+					byMessage("charlie", "reporter"),
+				),
+			).toEqual(["reporter: charlie"]);
+			expect(write.resolved()).toBe(1);
+		});
+
+		// Recurrence: a message match that read the message alone held back a
+		// finding on another line as seen, and one that read it exactly missed the
+		// dedupe's own space fold, so a respaced row blocked.
+		it("reads the seen message at its own place, through the dedupe's fold (#6085)", async () => {
+			const write = writes();
+			const at = (line: number, message: string, tool: string): Diagnostic => ({
+				...byMessage(message, tool),
+				line,
+				id: [tool, message, line].join(":"),
+			});
+			expect(
+				await write(
+					at(3, "alpha", "eslint"),
+					at(3, "alpha", "reporter"),
+					at(3, "bravo", "reporter"),
+				),
+			).toHaveLength(2);
+
+			expect(
+				await write(at(3, " alpha", "reporter"), at(3, "bravo", "reporter")),
+			).toEqual([]);
+			expect(
+				await write(at(4, "alpha", "reporter"), at(3, "bravo", "reporter")),
+			).toEqual(["reporter: alpha"]);
+		});
+
+		// #6085 r4: an earlier row holds back one later row. Ids repeat or shift
+		// within a lane, so a set of seen ids, or a message match beside it, held
+		// back two rows for one and the added blocker never showed. Each pair of
+		// writes runs both ways: the added row is new, then it is fixed.
+		const mypy = (...names: Array<[column: number, name: string]>) =>
+			parseMypyOutput(
+				names
+					.map(
+						([column, name]) =>
+							`test.ts:3:${column}: error: Name "${name}" is not defined  [name-defined]`,
+					)
+					.join("\n"),
+				"test.ts",
+				"/project",
+			);
+		const clippy = (...found: Array<[line: number, expected: string]>) =>
+			parseClippyOutput(
+				found
+					.map(([line, expected]) =>
+						JSON.stringify({
+							reason: "compiler-message",
+							message: {
+								message: `mismatched types: expected ${expected}`,
+								level: "error",
+								code: { code: "E0308" },
+								spans: [
+									{ file_name: "test.ts", line_start: line, column_start: 5 },
+								],
+							},
+						}),
+					)
+					.join("\n"),
+				"test.ts",
+			);
+		const trivy = (...lines: number[]) =>
+			parseRenderedTrivyOutput(
+				JSON.stringify({
+					Results: [
+						{
+							Target: "d.yaml",
+							Misconfigurations: lines.map((StartLine) => ({
+								ID: "KSV017",
+								Title: "Privileged",
+								Severity: "CRITICAL",
+								CauseMetadata: { StartLine },
+							})),
+						},
+					],
+				}),
+				() => ({ filePath: "test.ts", detail: "d.yaml" }),
+			).diagnostics;
+		const phpstan = (...names: string[]) =>
+			parsePhpstanJson(
+				JSON.stringify({
+					files: {
+						"test.ts": {
+							messages: names.map((name) => ({
+								message: `Undefined variable: ${name}`,
+								line: 3,
+								identifier: "variable.undefined",
+							})),
+						},
+					},
+				}),
+				"test.ts",
+				"/project",
+			);
+		const elsewhere = (tool: string): Diagnostic => ({
+			...byMessage("zulu", tool),
+			line: 9,
+		});
+		it.each<[string, Diagnostic[], Diagnostic[], string[]]>([
+			[
+				"mypy's id holds no column: a name before the seen one on its line",
+				mypy([9, "x"]),
+				mypy([1, "y"], [9, "x"]),
+				['mypy: [name-defined] Name "y" is not defined'],
+			],
+			[
+				"clippy's id holds no line: a second finding of one code",
+				clippy([10, "i32"]),
+				clippy([10, "i32"], [50, "String"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
+				"clippy's one id for two findings: the added one first, the seen one moved",
+				clippy([10, "i32"]),
+				clippy([5, "String"], [20, "i32"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
+				"the same two, the seen one first",
+				clippy([10, "i32"]),
+				clippy([20, "i32"], [5, "String"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
+				"the same, where the tool spaced the seen one's words differently",
+				clippy([10, "i32,  found bool"]),
+				clippy([5, "String"], [20, "i32, found bool"]),
+				["rust-clippy: mismatched types: expected String"],
+			],
+			[
+				"trivy's copies are numbered from the top: one above the others",
+				trivy(11, 21),
+				trivy(5, 11, 21),
+				["helm-render: [KSV017] Privileged (CRITICAL) in d.yaml:5."],
+			],
+			[
+				"trivy's copies that all move keep their numbers",
+				trivy(10, 20),
+				trivy(11, 21),
+				[],
+			],
+			[
+				"phpstan's two variables that differ in case (H2)",
+				phpstan("$foo"),
+				phpstan("$foo", "$Foo"),
+				["phpstan: Undefined variable: $Foo"],
+			],
+			[
+				"another tool's two rows where the first tool named one",
+				[byMessage("alpha", "eslint")],
+				[byMessage("bravo", "reporter"), byMessage("charlie", "reporter")],
+				["reporter: charlie"],
+			],
+			[
+				"another tool's wording of one row, that tool seen elsewhere",
+				[byMessage("alpha", "eslint"), elsewhere("reporter")],
+				[byMessage("bravo", "reporter"), elsewhere("reporter")],
+				[],
+			],
+		])(
+			"shows each added blocker once, and calls it fixed when it goes: %s (#6085)",
+			async (_name, fewer, more, added) => {
+				const here = (rows: Diagnostic[]) =>
+					rows.map((d) => ({ ...d, filePath: "test.ts" }));
+				const write = writes();
+				await write(...here(fewer));
+
+				expect(await write(...here(more))).toEqual(added);
+				expect(write.resolved()).toBe(0);
+				expect(await write(...here(fewer))).toEqual([]);
+				expect(write.resolved()).toBe(added.length);
+			},
+		);
+
+		// #6085 r5: clippy's id names no place. Paired before the lane rule, a
+		// reworded row took the baseline row of another line, and the language
+		// server's wording of that line blocked as new.
+		it("pairs another lane's wording of a place before a bare id (#6085)", async () => {
+			const write = writes();
+			const here = (rows: Diagnostic[]) =>
+				rows.map((d) => ({ ...d, filePath: "test.ts" }));
+			const [bool, string] = here(clippy([10, "bool"], [20, "String"]));
+			await write(bool!, string!);
+
+			expect(
+				await write(...here(clippy([20, "Vec"])), {
+					...bool!,
+					tool: "lsp",
+					id: "rust-analyzer:E0308:10",
+					message: "expected bool, found integer",
+				}),
+			).toEqual([]);
+			expect(write.resolved()).toBe(0);
+
+			// The clippy row moved with its words, so the other lane's row at the
+			// place it left is new.
+			expect(
+				await write(...here(clippy([30, "Vec"])), {
+					...bool!,
+					tool: "lsp",
+					id: "rust-analyzer:E0308:20",
+					line: 20,
+					message: "expected char, found integer",
+				}),
+			).toEqual(["lsp: expected char, found integer"]);
+		});
+
+		// #6085 r4 (H3): the baseline's one row of the place is the other tool's,
+		// and it is still there, so it cannot hold back the finding that returned.
+		it("calls a finding that went and came back through another tool new (#6085)", async () => {
+			const write = writes();
+			const all = [
+				byMessage("alpha", "eslint"),
+				byMessage("alpha", "reporter"),
+				byMessage("bravo", "reporter"),
+			];
+			await write(...all);
+			expect(await write(...all.slice(2))).toEqual([]);
+
+			expect(await write(...all)).toEqual(["eslint: alpha"]);
 		});
 
 		it("reports baseline issues when delta mode is disabled", async () => {

@@ -652,7 +652,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 5 -> 7 (#5287): `auxiliaryNotRunSentences` splits the not-run servers
 		// into switched-off and opt-in ones, two `Array.prototype.filter` calls,
 		// not a delivery filter.
-		"clients/dispatch/auxiliary-lsp.ts": 7,
+		// 7 -> 8 (#6105): `dropExcludedServers` filters the answered server ids
+		// beside the coverage-gap names, one more `Array.prototype.filter` call.
+		"clients/dispatch/auxiliary-lsp.ts": 8,
 		// 16 -> 17 (#4484): `heldBackBlockers` keeps the blocking findings the
 		// delta calls not new, an `Array.prototype.filter` call, not a delivery
 		// filter.
@@ -669,7 +671,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 23 -> 25 (#5258 r2): the stated-cause rows and the unexplained subset
 		// the mixed notice names, `Array.prototype.filter` calls, not a
 		// delivery filter.
-		"clients/dispatch/dispatcher.ts": 25,
+		"clients/dispatch/dispatcher.ts": 24,
 		"clients/dispatch/fact-runner.ts": 1,
 		"clients/dispatch/fact-scheduler.ts": 2,
 		"clients/dispatch/facts/function-facts.ts": 2,
@@ -1942,7 +1944,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// tell the two senses apart.
 		"clients/io-bridge-contract.ts": 2,
 		"clients/io-bridge.ts": 2,
-		"clients/lsp/document-drift.ts": 19,
+		// #6104: two compares of a `SyncedDocumentRecord` by identity.
+		"clients/lsp/document-drift.ts": 21,
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 36,
 		// #2416: migration records are the public config diagnostic rows; the

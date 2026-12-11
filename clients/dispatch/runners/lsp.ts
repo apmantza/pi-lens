@@ -43,6 +43,7 @@ import type {
 import {
 	faultResult,
 	findingsResult,
+	skipped,
 	spanOverlapsModifiedRanges,
 } from "../types.js";
 import { convertLspDiagnostics } from "../utils/lsp-diagnostics.js";
@@ -225,8 +226,7 @@ const lspRunner: RunnerDefinition = {
 		// an auxiliary went missing) — the one owner of that question. Only that
 		// verdict retires a recorded blocker of the primary's; an unconfirmed
 		// auxiliary withdraws the claim of full coverage, not the primary's answer.
-		// A touch that says neither (`inconclusive` names the negative evidence,
-		// handled below) keeps the pre-#5008 reading.
+		// #6105: a touch that says neither reads no verdict either.
 		let primaryAnswered = false;
 		// #5008 review r2 (F4): `confirmation` says the primary ANSWERED;
 		// `binding` says whether that answer was computed for THESE bytes. They
@@ -236,8 +236,8 @@ const lspRunner: RunnerDefinition = {
 		// beside `boundToCurrentDisk: false`. An answer for other bytes is not an
 		// observation of these — the contributor filter below withholds its rows
 		// (#4231, #5017) — so it withholds the verdict: `keepUnobserved`
-		// otherwise retires a live recorded blocker on it. Absent or "unknown"
-		// keeps the pre-r2 reading; only an explicit `false` withholds it.
+		// otherwise retires a live recorded blocker on it. Only an explicit
+		// `false` withholds it; absent or "unknown" does not.
 		let primaryAnswerStale = false;
 		let usedWarmAttach = false;
 		// #4645: the warm incumbent's answer to the membership probe this runner
@@ -310,6 +310,12 @@ const lspRunner: RunnerDefinition = {
 						...(answer.unconfirmedServerIds !== undefined && {
 							unconfirmedServerIds: answer.unconfirmedServerIds,
 						}),
+						...(answer.answeredServerIds !== undefined && {
+							answeredServerIds: answer.answeredServerIds,
+						}),
+						...(answer.skipReason === "outside-project-root" && {
+							skipReason: "outside-project-root" as const,
+						}),
 						// #5030: the incumbent's content binding, so a stale-bound answer
 						// takes the same withholding below as a local one. An incumbent
 						// that sends none reads as not current (`warmAnswerBinding`).
@@ -326,6 +332,10 @@ const lspRunner: RunnerDefinition = {
 						source: "dispatch-lsp-runner",
 						readStamp,
 					});
+			// #6105: the touch declined the file and asked no server, so its empty
+			// list is no answer. The skip states its own cause: no server failed.
+			if (touched?.skipReason === "outside-project-root")
+				return skipped("outside-project-root");
 			if (touched === undefined) {
 				lspClientReady = false;
 			} else {
@@ -544,17 +554,20 @@ const lspRunner: RunnerDefinition = {
 					...answered,
 				};
 			}
-			if (primaryAnswerStale) {
-				// #5008 review r2 (F4): nothing is unconfirmed and no scanner is
-				// deferred, so no id names the gap — only the binding says the answer
-				// describes other bytes. `skipped` is this runner's no-verdict status
-				// (`reachedNoVerdict`), which is what keeps the primary's recorded
-				// blockers pending instead of retiring them on a clean claim. A
-				// stale-bound findings run lands here too, its rows withheld (#5017).
+			if (!primaryAnswered) {
+				// #6105: an empty list is clean only with the proof that the primary
+				// answered these bytes. Nothing here names the gap: the answer
+				// describes other bytes (#5008 review r2, F4; a stale-bound findings
+				// run lands here too, its rows withheld, #5017), or it carries no
+				// confirmation (a server that publishes no diagnostics, an incumbent
+				// built before the field, a touch result added later). `skipped` is
+				// this runner's no-verdict status (`reachedNoVerdict`), so the
+				// primary's recorded blockers stay pending.
 				return {
 					status: "skipped",
 					diagnostics: [],
 					semantic: "none",
+					...answered,
 				};
 			}
 			return {
@@ -735,12 +748,11 @@ const lspRunner: RunnerDefinition = {
 			// primary's own recorded blockers when the primary did not answer. A
 			// `failed` run with its own findings is `hasUsableResult`, so without
 			// this flag it would retire them (the inverse cell of the state table),
-			// and a settled collect-later run would too. `inconclusive` is the
-			// touch's own positive evidence that a primary deadline lapsed or no
-			// primary was acquired — a touch that says neither keeps the pre-#5008
-			// reading (a diagnostics-unsupported primary, an incumbent built before the
-			// confirmation field), which is today's behaviour.
-			...(diagnosticsInconclusive && { inconclusive: true as const }),
+			// and a settled collect-later run would too. #6105: the proof is the
+			// primary's own answer, as on the empty returns above: a lapsed deadline,
+			// a primary never acquired and one that gives no diagnostics all lack it.
+			// The servers in `answeredServerIds` still judge their own blockers.
+			...(!primaryAnswered && { inconclusive: true as const }),
 			...(inconclusiveReason !== undefined && { inconclusiveReason }),
 			...(unconfirmedServerIds.length > 0 && {
 				unconfirmedServerIds: [...unconfirmedServerIds],

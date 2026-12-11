@@ -62,7 +62,11 @@ import {
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { normalizeRuleId } from "../clients/dispatch/rule-id-normalize.js";
+import {
+	crossLaneKey,
+	foldSpace,
+	standingFindings,
+} from "../clients/finding-identity.js";
 import {
 	applyRulePolicy,
 	type RulePolicy,
@@ -1986,24 +1990,14 @@ function projectDiagnosticToWidget(
 // lsp-diagnostics.ts), while the napi runner — per-edit AND the project scan
 // (#308) — emits the bare `<id>`. Both run the same shipped ruleset, so the same
 // violation must collapse to one finding in mode=full's merge regardless of which
-// engine produced it. Strip the `ast-grep:` source prefix and the `-js` language
-// suffix (the napi runner already treats `<id>` / `<id>-js` as one rule) so the
-// LSP sweep and the napi scan don't double-report the same line. The
-// normalization itself now lives in `clients/dispatch/rule-id-normalize.ts` so the
-// inline suppression parser, the project rule-policy matcher, and dedup all apply
-// the same canonical form.
-//
-// `fileKey` is the file's path identity (`normalizeMapKey`), never a spelling,
-// so one file reached through a link dedups against its real path (#4689).
-function diagnosticDedupKey(
-	fileKey: string,
-	diagnostic: WidgetDiagnostic,
-): string {
-	const ruleId = normalizeRuleId(diagnostic.rule ?? diagnostic.tool ?? "");
-	return [fileKey, diagnostic.line ?? "?", diagnostic.col ?? "?", ruleId].join(
-		":",
-	);
-}
+// engine produced it. `standingFindings` (clients/finding-identity.ts, #6085) is
+// the one rule for that, the dispatcher's overlap dedupe reads it too: it keys
+// the place and the rule through `crossLaneKey` (which strips the source prefix
+// and the language suffix through `normalizeRuleId`), keeps one tool's second
+// message there, and decides over the whole collected set, so the report does
+// not depend on the order the sweep returned its rows. The path in the key is
+// the file's identity (`normalizeMapKey`), never a spelling, so one file reached
+// through a link dedups against its real path (#4689).
 
 /**
  * Which project runner produced a retained row (#2154). ONE derivation, used by
@@ -2329,18 +2323,34 @@ function mergeDiagnosticsWithWidgetSummaries(
 	authoritativeRunnerCoverage?: readonly ProjectRunnerCoverage[],
 ): FileDiagnosticSummary[] {
 	const byFile = new Map<string, FileDiagnosticSummary>();
-	const seen = new Set<string>();
+	// Every row the merge may list, in the order the sources come, collected
+	// first: which of them stand is decided once over the whole set
+	// (`standingFindings`, #6085), never as a row arrives. On a tie the
+	// first lane stands, so an earlier source's does; the first stored summary's
+	// rows are the report's base, listed as stored, and outrank every other row.
+	interface Candidate {
+		readonly filePath: string;
+		readonly fileKey: string;
+		readonly diagnostic: WidgetDiagnostic;
+		readonly stored: boolean;
+	}
+	const candidates: Candidate[] = [];
 
 	const addDiagnostic = (
 		filePath: string,
 		widgetDiagnostic: WidgetDiagnostic,
 	) => {
-		const fileKey = normalizeMapKey(filePath);
+		candidates.push({
+			filePath,
+			fileKey: normalizeMapKey(filePath),
+			diagnostic: widgetDiagnostic,
+			stored: false,
+		});
+	};
+	const listDiagnostic = (candidate: Candidate) => {
+		const { filePath, fileKey, diagnostic: widgetDiagnostic } = candidate;
 		const existing = byFile.get(fileKey);
 		const diagnostics = existing ? [...existing.diagnostics] : [];
-		const key = diagnosticDedupKey(fileKey, widgetDiagnostic);
-		if (seen.has(key)) return;
-		seen.add(key);
 		diagnostics.push(widgetDiagnostic);
 		byFile.set(
 			fileKey,
@@ -2405,9 +2415,13 @@ function mergeDiagnosticsWithWidgetSummaries(
 						summary,
 					),
 		);
-		for (const diagnostic of diagnostics) {
-			seen.add(diagnosticDedupKey(fileKey, diagnostic));
-		}
+		for (const diagnostic of diagnostics)
+			candidates.push({
+				filePath,
+				fileKey,
+				diagnostic,
+				stored: true,
+			});
 	}
 
 	for (const result of lspResults) {
@@ -2453,6 +2467,26 @@ function mergeDiagnosticsWithWidgetSummaries(
 			...(observedAt !== undefined && { observedAt }),
 		});
 	}
+
+	const read = (c: Candidate) => ({
+		filePath: c.fileKey,
+		line: c.diagnostic.line,
+		column: c.diagnostic.col,
+		rule: c.diagnostic.rule,
+		tool: c.diagnostic.tool,
+		message: c.diagnostic.message,
+	});
+	const nameOf = (c: Candidate) =>
+		JSON.stringify([crossLaneKey(read(c)), foldSpace(c.diagnostic.message)]);
+	// Every stored row is in the report, also one of a lane that does not stand,
+	// so a later copy of its message is never a second row.
+	const listed = new Set<string>();
+	for (const c of candidates) if (c.stored) listed.add(nameOf(c));
+	for (const candidate of standingFindings(candidates, read, (c) =>
+		c.stored ? 1 : 0,
+	))
+		if (!candidate.stored && !listed.has(nameOf(candidate)))
+			listDiagnostic(candidate);
 
 	return [...byFile.values()];
 }

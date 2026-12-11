@@ -554,6 +554,35 @@ describe("DocumentDriftTracker (#1783)", () => {
 		expect(tracker.peek(k("/repo/gone.ts"))).toBeUndefined();
 	});
 
+	// #6104: the pass listed the records, awaited a stat or a read, then dropped
+	// the record of a file it found gone, although a sync of the recreated file
+	// had replaced that record meanwhile. The drift check then never looked again.
+	it.each(["stat", "read"] as const)(
+		"keeps the record of a file synced again while its %s failed",
+		async (step) => {
+			const tracker = new DocumentDriftTracker();
+			const file = k("/repo/back.ts");
+			tracker.recordSynced(file, "v0\n", SYNCED_AT);
+			clock = SYNCED_AT + 1_000;
+			const { deps } = makeDeps(
+				new Map([[file, { content: "v1 longer\n", mtimeMs: clock }]]),
+				now,
+			);
+			const gone = async (): Promise<never> => {
+				tracker.recordSynced(file, "v2\n", clock);
+				throw new Error("ENOENT");
+			};
+
+			const result = await tracker.sweep(
+				{ ...deps, [step]: gone },
+				{ force: true },
+			);
+
+			expect(tracker.peek(file)?.size).toBe(3);
+			expect(result.vanished).toBe(0);
+		},
+	);
+
 	it("keeps the old record when the resync fails, so the next pass retries", async () => {
 		const files = new Map<string, FakeFile>([
 			[k("/repo/h.ts"), { content: "v1\n", mtimeMs: SYNCED_AT + 5 }],

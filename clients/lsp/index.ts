@@ -6154,6 +6154,14 @@ export class LSPService {
 										"server-load-failed"
 									)
 										return "unmeasured" as const;
+									// #6073: a server that registered its pull during the probe has
+									// a pull provider. Its lapse is a slow pull, not a server
+									// without diagnostics.
+									if (
+										entry.client.getWorkspaceDiagnosticsSupport().mode ===
+										"pull"
+									)
+										return "unmeasured" as const;
 									// #5940 (F10): a replacement process re-armed first contact
 									// while this probe ran. Its silence measured the process it
 									// replaced, so it latches nothing for the new one.
@@ -10430,6 +10438,11 @@ export class LSPService {
 							...(answer.unconfirmedServerIds !== undefined && {
 								unconfirmedServerIds: answer.unconfirmedServerIds,
 							}),
+							// #6105: the incumbent declined the file, so this sweep reads
+							// the decline as it reads its own.
+							...(answer.skipReason !== undefined && {
+								skipReason: answer.skipReason,
+							}),
 							// #5030: the incumbent's content binding, read below as a local
 							// touch's is. An incumbent that sends none reads as not current.
 							binding: warmAnswerBinding(answer),
@@ -11116,23 +11129,24 @@ export class LSPService {
 		for (const [_key, client] of this.state.clients) {
 			// Resolve existence asynchronously (was a blocking existsSync per tracked
 			// file inside the prune predicate) so this cascade-checking path doesn't
-			// hold the event loop; then prune with a synchronous, in-memory predicate.
+			// hold the event loop. #6104: an answer can land during that await, so only
+			// a listed file found missing is a candidate, and it goes only if it is
+			// still missing at the delete: one blocking check per file that goes.
 			const trackedPaths = client.getTrackedDiagnosticPaths();
-			const existingPaths = new Set<string>();
+			const missingPaths = new Set<string>();
 			await Promise.all(
 				trackedPaths.map(async (filePath) => {
 					try {
 						await nodeFs.promises.access(filePath);
-						existingPaths.add(filePath);
 					} catch {
-						/* missing → will be pruned */
+						missingPaths.add(filePath);
 					}
-					return true;
 				}),
 			);
 			client.pruneDiagnostics(
 				(filePath, ts) =>
-					!existingPaths.has(filePath) || now - ts > CASCADE_DIAGNOSTICS_TTL_MS,
+					(missingPaths.has(filePath) && !nodeFs.existsSync(filePath)) ||
+					now - ts > CASCADE_DIAGNOSTICS_TTL_MS,
 			);
 			if (excludeServerIds?.has(client.serverId)) continue;
 			const clientDiags = client.getAllDiagnostics();

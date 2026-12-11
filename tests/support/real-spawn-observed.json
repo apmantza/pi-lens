@@ -1632,6 +1632,22 @@
       "spawn:bash via tests/support/pi-session.ts:1244"
     ]
   },
+  "index-6105-outside-root-trusted.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real shell write into a real linked worktree (`git worktree add`, tests/support/outside-root-session-kit.ts): the subject is how that write is recovered and judged, which a mocked shell or git could not produce.",
+    "routes": [
+      "execFileSync:git via tests/support/git-fixture-env.ts:118",
+      "spawn:git via tests/support/pi-session.ts:1266",
+      "exec:getconf via tests/support/pi-session.ts:1266"
+    ]
+  },
+  "index-6105-outside-root-untrusted.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real shell write into a real linked worktree (`git worktree add`, tests/support/outside-root-session-kit.ts): the subject is how that write is recovered and judged, which a mocked shell or git could not produce.",
+    "routes": [
+      "execFileSync:git via tests/support/git-fixture-env.ts:118",
+      "spawn:git via tests/support/pi-session.ts:1266",
+      "exec:getconf via tests/support/pi-session.ts:1266"
+    ]
+  },
   "index-vanished-instance-wiring.test.ts": {
     "reason": "starts real `ps` child process(es) (spawn), called from the file itself (tests/index-vanished-instance-wiring.test.ts:121), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
