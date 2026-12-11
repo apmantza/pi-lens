@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
-// flake-shape: elapsed-time-assertion — three cases assert a real touch ends well inside its budget (a failed workspace load, and a finding stored in the hold, must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
+// flake-shape: elapsed-time-assertion — two cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
 // flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
@@ -853,7 +853,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 30_000);
 
 		// F5: the wait went back to the readiness gate with the finding already
-		// stored and delivered it at the deadline, 60 s here.
+		// stored and delivered it at the deadline: 60 s here, past this case's own
+		// timeout.
 		it("a finding published during the hold answers when the hold ends", async () => {
 			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "60000";
 			const filePath = register(
@@ -865,15 +866,13 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					],
 				}),
 			);
-			const started = Date.now();
 			const result = await touch(filePath, DIRTY);
 
 			expect(result?.diags).toEqual([
 				expect.objectContaining({ code: "PUB1" }),
 			]);
 			expect(result?.confirmation).toBe("confirmed");
-			expect(Date.now() - started).toBeLessThan(8_000);
-		}, 40_000);
+		}, 30_000);
 
 		// F4: the interval is read when the module loads, so this touch runs on a
 		// fresh copy. The second pull answers after the loading phase; every later

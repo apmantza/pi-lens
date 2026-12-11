@@ -13,6 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	applyDynamicCapabilities,
+	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -358,6 +359,21 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 
 		expect(seen.outcome).toBeDefined();
 		expect(state.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([FINDING]);
+	});
+
+	// Recurrence: a per-path record kept for every file a session ever opened.
+	it("a cleared path keeps no readiness record of its old answer", async () => {
+		const { state } = pullingState(clean);
+		register(state);
+		loadingPassed(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(300);
+		expect(seen.outcome).toBe("answered");
+		expect(state.answeredUnder?.get(normalizeMapKey(FILE))).toBe(2);
+
+		clearDiagnosticsForPath(state, normalizeMapKey(FILE));
+
+		expect(state.answeredUnder?.size).toBe(0);
 	});
 
 	it("the pull after a dropped answer keeps the ambient abort captured at the start", async () => {
