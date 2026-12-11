@@ -44,6 +44,21 @@ export const MEASURED_CLEAN_BEHAVIORS = new Set([
 export const MEASURED_FIRST_PUBLISHES = new Set(["direct", "empty-first"]);
 
 /**
+ * #5960: the matrix `withdrawal` values that are a measurement: did fixing a
+ * file the server had published a finding for make it publish the empty set
+ * (`yes`), or nothing for the whole window (`no`)? `unknown` and `—` (never
+ * measured) are not, so a cold client, a crash, a timeout or a fixture with no
+ * fixed text never reads as either.
+ */
+export const MEASURED_WITHDRAWALS = new Set(["yes", "no"]);
+
+/**
+ * #5960: the matrix `open-clean` values that are a measurement: did a
+ * never-opened clean document publish (`publishes`) or not (`silent`)?
+ */
+export const MEASURED_OPEN_CLEANS = new Set(["publishes", "silent"]);
+
+/**
  * Parse a GitHub-flavoured Markdown table into { header, aligns, rows } where
  * rows is an array of cell-string arrays. Only the FIRST table after `afterLine`
  * (a line whose text includes the marker) is parsed. Returns null if not found.
@@ -571,16 +586,25 @@ export const MISSED_PROBE_RAISE_RUNS = 2;
 /**
  * #4512: the probe-owned columns a row may be stale in, plus the per-row
  * provenance the matrix gained: `version` (what the server reported) and
- * `install` (how pi-lens got it). Appended to an older doc by
- * `ensureMatrixColumns`; an unmeasured cell is `—`.
+ * `install` (how pi-lens got it), then #5960's `withdrawal` and `open-clean`
+ * measurements. Appended to an older doc by `ensureMatrixColumns`; an
+ * unmeasured cell is `—`.
  */
-export const MATRIX_ADDED_COLUMNS = ["version", "install", "stale"];
+export const MATRIX_ADDED_COLUMNS = [
+	"version",
+	"install",
+	"stale",
+	// #5960: the silence columns. An older doc gains them with `—` (never
+	// measured) and the nightly fills them over two agreeing nights.
+	"withdrawal",
+	"open-clean",
+];
 
 const MATRIX_EMPTY_CELL = "—";
 
 /**
- * #4512: give a matrix doc that predates the `version`/`install`/`stale`
- * columns those columns, every existing row carrying `—`. Idempotent: a doc
+ * #4512, #5960: give a matrix doc that predates the `version`/`install`/`stale`
+ * (or `withdrawal`/`open-clean`) columns those columns, every existing row carrying `—`. Idempotent: a doc
  * that has them is returned unchanged. Returns `text` untouched when the table
  * is not found (the caller reports that on its own).
  *
@@ -700,7 +724,7 @@ const REFRESH_STATE_FENCE_END = "```";
  * to "no memory this run", never a crash.
  *
  * @param {string} text
- * @returns {{ "first-publish"?: Record<string, { firstMissed?: string, pendingFirstPublish?: string, runs?: number }>, "clean-behavior"?: Record<string, { pendingBehavior: string, pendingTier: string, runs: number }> }}
+ * @returns {{ "first-publish"?: Record<string, { firstMissed?: string, pendingFirstPublish?: string, runs?: number }>, "clean-behavior"?: Record<string, { pendingBehavior: string, pendingTier: string, runs: number }>, withdrawal?: Record<string, { pendingValue: string, runs: number }>, "open-clean"?: Record<string, { pendingValue: string, runs: number }> }}
  */
 export function parseRefreshState(text) {
 	const lines = String(text ?? "").split("\n");
@@ -728,7 +752,23 @@ export const MISSED_PROBE_KEY = "missed-probe";
  * axis, so a clean-behavior miss on one night and a first-publish miss on the
  * next are two first misses, never one consecutive pair.
  */
-const MISSED_PROBE_AXES = ["clean-behavior", "first-publish"];
+const MISSED_PROBE_AXES = [
+	"clean-behavior",
+	"first-publish",
+	"withdrawal",
+	"open-clean",
+];
+
+/**
+ * #5960: the two silence columns, each held the way `first-publish` is: a new
+ * value is written only after `TIER_CHANGE_AGREE_RUNS` consecutive nights agree
+ * on it, the first measurement included. `column` doubles as the refresh-state
+ * key; `field` is the observation `buildMatrixObservations` hands over.
+ */
+const SILENCE_AXES = [
+	{ column: "withdrawal", field: "withdrawal", measured: MEASURED_WITHDRAWALS },
+	{ column: "open-clean", field: "openClean", measured: MEASURED_OPEN_CLEANS },
+];
 
 /**
  * #4512: keep only well-formed missed-probe streaks, `{ [lang]: { [axis]:
@@ -892,6 +932,10 @@ function renderRefreshStateSection(state) {
 	if (Object.keys(cleanBehavior).length)
 		payload["clean-behavior"] = cleanBehavior;
 	if (Object.keys(firstPublish).length) payload["first-publish"] = firstPublish;
+	for (const axis of SILENCE_AXES) {
+		const pending = sanitizePendingFlips(state?.[axis.column], "pendingValue");
+		if (Object.keys(pending).length) payload[axis.column] = pending;
+	}
 	if (Object.keys(idleEviction).length)
 		payload[IDLE_EVICTION_KEY] = idleEviction;
 	if (Object.keys(missedProbe).length) payload[MISSED_PROBE_KEY] = missedProbe;
@@ -902,7 +946,8 @@ function renderRefreshStateSection(state) {
 	return [
 		REFRESH_STATE_HEADING,
 		"",
-		"Bookkeeping for the two-run `first-publish`/`clean-behavior` hysteresis, the",
+		"Bookkeeping for the two-run `first-publish`/`clean-behavior`/`withdrawal`/",
+		"`open-clean` hysteresis, the",
 		"first-miss stamps (#3401, #4615), the consecutive-night `missed-probe`",
 		"streaks behind the `stale` column (#4512), consecutive-night",
 		"`idle-eviction` counts (#3989), the pending `save-verdict` flips (#3405) and",
@@ -1002,9 +1047,16 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 	const priorFp = prior["first-publish"] ?? {};
 	const priorCb = prior["clean-behavior"] ?? {};
 	const priorMissed = sanitizeMissedProbeState(prior[MISSED_PROBE_KEY]);
+	const priorSilence = Object.fromEntries(
+		SILENCE_AXES.map((axis) => [
+			axis.column,
+			sanitizePendingFlips(prior[axis.column], "pendingValue"),
+		]),
+	);
 	const nextState = {
 		"first-publish": {},
 		"clean-behavior": {},
+		...Object.fromEntries(SILENCE_AXES.map((axis) => [axis.column, {}])),
 		[MISSED_PROBE_KEY]: {},
 		// The idle-eviction bookkeeping belongs to its own nightly step; this
 		// refresh must carry it through, not drop it (#3989).
@@ -1137,6 +1189,9 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 			if (priorCb[lang]) nextState["clean-behavior"][lang] = priorCb[lang];
 			if (priorMissed[lang])
 				nextState[MISSED_PROBE_KEY][lang] = priorMissed[lang];
+			for (const axis of SILENCE_AXES)
+				if (priorSilence[axis.column][lang])
+					nextState[axis.column][lang] = priorSilence[axis.column][lang];
 			measured.push(cell);
 			continue;
 		}
@@ -1212,6 +1267,37 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 				}
 			}
 		}
+		// #5960: withdrawal and open-clean, held like first-publish: the first
+		// measurement and every change wait for `agreeRuns` agreeing nights, so one
+		// odd night (a slow runner reading `no`) never reaches a census. An
+		// `unknown` night observes nothing: the cell keeps its last known value
+		// and the missed-probe streak below counts the night.
+		const silenceObserved = {};
+		for (const axis of SILENCE_AXES) {
+			const at = idx(axis.column);
+			const observedValue = observed?.[axis.field] ?? null;
+			silenceObserved[axis.column] = axis.measured.has(observedValue);
+			if (at < 0 || !silenceObserved[axis.column]) continue;
+			const held = priorSilence[axis.column][lang];
+			const advanced = advancePendingClass(
+				cells[at],
+				held
+					? { value: held.pendingValue, runs: Number(held.runs) }
+					: undefined,
+				observedValue,
+				agreeRuns,
+			);
+			if (advanced.committed) {
+				cell[axis.column] = advanced.confirmed;
+				committedLangs.push(lang);
+			} else if (advanced.pending) {
+				nextState[axis.column][lang] = {
+					pendingValue: advanced.pending.value,
+					runs: advanced.pending.runs,
+				};
+				pendingLangs.push(lang);
+			}
+		}
 		// #4512: a measured cell the probe did not re-observe tonight is STALE.
 		// The streak counts distinct nightly misses (a same-day rerun does not
 		// advance it) and ends the night an axis is observed again.
@@ -1220,6 +1306,14 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 				MEASURED_CLEAN_BEHAVIORS.has(cbIdx >= 0 ? cells[cbIdx] : "") &&
 				!observed?.cleanBehavior,
 			"first-publish": MEASURED_FIRST_PUBLISHES.has(currentFp) && !fpObserved,
+			...Object.fromEntries(
+				SILENCE_AXES.map((axis) => [
+					axis.column,
+					idx(axis.column) >= 0 &&
+						axis.measured.has(cells[idx(axis.column)]) &&
+						!silenceObserved[axis.column],
+				]),
+			),
 		};
 		const streaks = {};
 		for (const axis of MISSED_PROBE_AXES) {
@@ -1250,6 +1344,7 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
 		"tier",
 		"src",
 		"stale",
+		...SILENCE_AXES.map((axis) => axis.column),
 	]);
 	// `replaceTable` only returns null for a table `parseTable` cannot find, and
 	// this same text and marker were parsed above.
@@ -1279,7 +1374,7 @@ export function refreshCapabilityMatrix(text, observations, opts = {}) {
  * @param {string} text  the refreshed doc
  * @param {Iterable<string>} raisedLangs
  * @param {string} [marker]
- * @returns {Array<{ lang: string, server: string, cleanBehavior: string, firstPublish: string, since: string, misses: number }>}
+ * @returns {Array<{ lang: string, server: string, cleanBehavior: string, firstPublish: string, withdrawal: string, openClean: string, since: string, misses: number }>}
  */
 export function describeRaisedCells(
 	text,
@@ -1305,6 +1400,8 @@ export function describeRaisedCells(
 			server: cells[col("server")] ?? "",
 			cleanBehavior: cells[col("clean-behavior")] ?? "",
 			firstPublish: cells[col("first-publish")] ?? "",
+			withdrawal: cells[col("withdrawal")] ?? "",
+			openClean: cells[col("open-clean")] ?? "",
 			since: streak.since,
 			misses: streak.misses,
 		});
@@ -1479,6 +1576,8 @@ export function mergeCharacterization(
 				cell.tier = "1";
 				cell["clean-behavior"] = MATRIX_EMPTY_CELL;
 				cell["first-publish"] = "n/a (pull)";
+				// #5960: the silence columns are push measurements too.
+				for (const axis of SILENCE_AXES) cell[axis.column] = MATRIX_EMPTY_CELL;
 			}
 			cell.src = mergeSrc(prior[srcIdx], src);
 			cells.set(r.lang, cell);
@@ -1506,6 +1605,9 @@ export function mergeCharacterization(
 			mode: r.mode,
 			"clean-behavior": MATRIX_EMPTY_CELL,
 			"first-publish": "n/a (pull)",
+			...Object.fromEntries(
+				SILENCE_AXES.map((axis) => [axis.column, MATRIX_EMPTY_CELL]),
+			),
 			tier: "1",
 			src: rowSrc,
 			version: heldRow?.version ?? MATRIX_EMPTY_CELL,
@@ -1541,6 +1643,7 @@ export function mergeCharacterization(
 			// neither key, so probe-clean-signal keeps owning them there.
 			"clean-behavior",
 			"first-publish",
+			...SILENCE_AXES.map((axis) => axis.column),
 			"src",
 			"version",
 			"install",

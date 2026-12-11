@@ -35,7 +35,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isAuxiliary } from "../../dist/clients/lsp/server-traits.js";
-import { MEASURED_CLEAN_BEHAVIORS } from "./md-matrix.mjs";
+import {
+	MEASURED_CLEAN_BEHAVIORS,
+	MEASURED_OPEN_CLEANS,
+	MEASURED_WITHDRAWALS,
+} from "./md-matrix.mjs";
 
 // #594: the fixed path probe-clean-signal.mjs (writer) and
 // notify-clean-signal-drift.mjs (reader) agree on for the machine-readable
@@ -68,6 +72,14 @@ export const STALE_CELLS_STATE_PATH = path.join(
  * @property {number} [cleanTransitionPublishes] publishes during the clean
  *   transitions (dirty→clean and/or clean→clean touches) — the discriminator
  * @property {number} [cleanTransitionVersioned] of those, how many carried a version
+ * @property {number} [dirtyNonEmpty]            of the dirty publishes, how many
+ *   carried at least one diagnostic (the server diagnoses this fixture)
+ * @property {number} [withdrawPublishes]        publishes for the fixed file, after
+ *   the dirty one; `undefined` when that phase was not reached or not trustworthy
+ *   (no fixed text, a thrown touch, the server gone, a cold client)
+ * @property {number} [withdrawEmpty]            of those, how many were the empty set
+ * @property {number} [openCleanPublishes]       publishes for a never-opened clean
+ *   sibling document; `undefined` as for `withdrawPublishes`
  */
 
 /**
@@ -78,13 +90,36 @@ export const STALE_CELLS_STATE_PATH = path.join(
  * at all is `unknown`, NOT silently downgraded to Tier 3 — a slow/absent server
  * must not be mislabeled as a measured-silent one.
  *
+ * The same observations carry the two silence columns (#5960), because `silent`
+ * alone cannot tell "silent because nothing changed" from "silent because the
+ * file is clean": a server silent on a same-dirty edit may still withdraw its
+ * finding when the file is fixed (marksman, lua), or may not (docker-official,
+ * #5961). Each column is `unknown` unless its phase ran and the dirty phase
+ * proved the server live: a cold client, a crash, a timeout or a fixture with no
+ * fixed text never reads as `yes`, `no`, `publishes` or `silent`.
+ *   - `withdrawal`: after the dirty phase published a finding, did fixing the file
+ *     publish the empty set? `no` is silence for the whole window; a non-empty
+ *     republish says nothing about withdrawal and reads `unknown`.
+ *   - `openClean`: did a never-opened clean document publish at all?
+ *
  * @param {CleanSignalObservations} obs
- * @returns {{ behavior: "publishes-versioned" | "publishes-unversioned" | "silent" | "unknown", tier: 2 | 3 | 0, tierLabel: "2" | "2*" | "3" | "", reason: string }}
+ * @returns {{ behavior: "publishes-versioned" | "publishes-unversioned" | "silent" | "unknown", tier: 2 | 3 | 0, tierLabel: "2" | "2*" | "3" | "", reason: string, withdrawal: "yes" | "no" | "unknown", openClean: "publishes" | "silent" | "unknown" }}
  */
 export function classifyCleanBehavior(obs) {
 	const dirtyPublishes = Number(obs?.dirtyPublishes ?? 0);
 	const cleanPublishes = Number(obs?.cleanTransitionPublishes ?? 0);
 	const cleanVersioned = Number(obs?.cleanTransitionVersioned ?? 0);
+	let withdrawal = "unknown";
+	if (
+		Number(obs?.dirtyNonEmpty ?? 0) > 0 &&
+		typeof obs?.withdrawPublishes === "number"
+	) {
+		if (Number(obs?.withdrawEmpty ?? 0) > 0) withdrawal = "yes";
+		else if (obs.withdrawPublishes === 0) withdrawal = "no";
+	}
+	let openClean = "unknown";
+	if (dirtyPublishes > 0 && typeof obs?.openCleanPublishes === "number")
+		openClean = obs.openCleanPublishes > 0 ? "publishes" : "silent";
 
 	// Published on a clean transition WITH a version → affirmative clean signal,
 	// currency-proven (correlatable to the live document version).
@@ -94,6 +129,8 @@ export function classifyCleanBehavior(obs) {
 			tier: 2,
 			tierLabel: "2",
 			reason: `published ${cleanVersioned}/${cleanPublishes} versioned set(s) on clean transitions — affirmative + currency-proven`,
+			withdrawal,
+			openClean,
 		};
 	}
 
@@ -107,6 +144,8 @@ export function classifyCleanBehavior(obs) {
 			tier: 2,
 			tierLabel: "2*",
 			reason: `published ${cleanPublishes} version-less set(s) on clean transitions — early-returns the wait; currency only temporally correlated`,
+			withdrawal,
+			openClean,
 		};
 	}
 
@@ -118,6 +157,8 @@ export function classifyCleanBehavior(obs) {
 			tier: 3,
 			tierLabel: "3",
 			reason: `alive (${dirtyPublishes} dirty publish(es)) but silent on clean transitions — budget-wait bound`,
+			withdrawal,
+			openClean,
 		};
 	}
 
@@ -127,6 +168,8 @@ export function classifyCleanBehavior(obs) {
 		tier: 0,
 		tierLabel: "",
 		reason: "no publish observed (server slow/absent — not classifiable)",
+		withdrawal,
+		openClean,
 	};
 }
 
@@ -521,8 +564,8 @@ export function targetLangForFixture(lang, clean) {
  * never blank a prior good cell (the #3310/#390 merge-guard rule, which now
  * lives at this seam instead of inline in the probe script).
  *
- * @param {Array<{ targetLang: string, firstPublish?: string, behavior?: string, tierLabel?: string, tier?: number }>} targetLangRows
- * @returns {Array<{ lang: string, firstPublish: string | null, cleanBehavior: string | null, tier: string }>}
+ * @param {Array<{ targetLang: string, firstPublish?: string, behavior?: string, tierLabel?: string, tier?: number, withdrawal?: string, openClean?: string }>} targetLangRows
+ * @returns {Array<{ lang: string, firstPublish: string | null, cleanBehavior: string | null, tier: string, withdrawal?: string, openClean?: string }>}
  */
 export function buildMatrixObservations(targetLangRows) {
 	return targetLangRows.map((r) => ({
@@ -532,6 +575,15 @@ export function buildMatrixObservations(targetLangRows) {
 			: null,
 		cleanBehavior: MEASURED_CLEAN_BEHAVIORS.has(r.behavior) ? r.behavior : null,
 		tier: r.tierLabel || String(r.tier),
+		// #5960: the silence columns are present only when measured, so a row the
+		// probe could not reach never hands the matrix a value (`unknown` is not
+		// one) and an old observation shape stays valid.
+		...(MEASURED_WITHDRAWALS.has(r.withdrawal)
+			? { withdrawal: r.withdrawal }
+			: {}),
+		...(MEASURED_OPEN_CLEANS.has(r.openClean)
+			? { openClean: r.openClean }
+			: {}),
 	}));
 }
 
@@ -617,6 +669,11 @@ export function resolveTargetLangRows(measuredRows) {
 			firstPublish:
 				firstPublishArm?.firstPublish ?? cleanBehaviorRow.firstPublish,
 			firstPublishFrom: firstPublishArm?.firstPublishFrom,
+			// #5960: the silence columns are defined on a DIRTY file (a finding to
+			// withdraw, fixed text to write), so the dirty fixture authors them as it
+			// does first-publish; the clean fixture's own spread must not blank them.
+			withdrawal: firstPublishRow.withdrawal,
+			openClean: firstPublishRow.openClean,
 		});
 	}
 	return [...byTargetLang.values()];
@@ -681,7 +738,7 @@ export const STALE_CELLS_ISSUE_TITLE =
  * keeps each cell's last known value and marks it stale; this body names them
  * so a dead probe is read by a person instead of standing in the doc.
  *
- * @param {Array<{ lang: string, server: string, cleanBehavior: string, firstPublish: string, since: string, misses: number }>} cells
+ * @param {Array<{ lang: string, server: string, cleanBehavior: string, firstPublish: string, withdrawal?: string, openClean?: string, since: string, misses: number }>} cells
  * @param {{ runUrl?: string | null }} [opts]
  * @returns {string}
  */
@@ -691,11 +748,11 @@ export function buildStaleCellsBody(cells, opts = {}) {
 		"",
 		"Each row below is a matrix cell the nightly probe did not re-observe on two or more consecutive nights. `docs/lsp-capability-matrix.md` keeps the last known value and marks the row `stale` with the date of the first miss; it is never rewritten to `unknown`. A cell stays stale until a night observes the server again.",
 		"",
-		"| lang | server | clean-behavior (last known) | first-publish (last known) | stale since | consecutive misses |",
-		"|---|---|---|---|---|---|",
+		"| lang | server | clean-behavior (last known) | first-publish (last known) | withdrawal (last known) | open-clean (last known) | stale since | consecutive misses |",
+		"|---|---|---|---|---|---|---|---|",
 		...cells.map(
 			(c) =>
-				`| ${c.lang} | ${c.server} | ${c.cleanBehavior} | ${c.firstPublish} | ${c.since} | ${c.misses} |`,
+				`| ${c.lang} | ${c.server} | ${c.cleanBehavior} | ${c.firstPublish} | ${c.withdrawal ?? "—"} | ${c.openClean ?? "—"} | ${c.since} | ${c.misses} |`,
 		),
 	];
 	if (opts.runUrl) lines.push("", `Workflow run: ${opts.runUrl}`);

@@ -1268,3 +1268,439 @@ describe("targetLangForFixture (#3401)", () => {
 		expect(targetLangForFixture("x-clean", false)).toBe("x-clean");
 	});
 });
+
+describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
+	// Recurrence it prevents: the probe classified a push server `silent` from
+	// the dirty>dirty-same step alone, and `silent` cannot tell "silent because
+	// the set did not change" from "silent because the file is clean". marksman
+	// publishes the finding, stays silent on the same set, and publishes the
+	// empty set when the file is fixed; a server that never withdraws looks
+	// identical until the fix is measured. The design's wire probe
+	// (design-clean-silence.md 1.1) measured both; the nightly could not.
+	type Policy = {
+		publishes: "on-change" | "every-scan" | "never";
+		// false: a fix that empties the set publishes nothing (a missed withdrawal).
+		withdraws: boolean;
+		// false: a touch of the fixed file leaves a non-empty set standing.
+		clears?: boolean;
+	};
+
+	/** A push server that publishes by `policy`, driven only through `touchFile`. */
+	function simulateServer(serverId: string, policy: Policy) {
+		const lastSet = new Map<string, number>();
+		let log = Buffer.alloc(0);
+		const touches: string[] = [];
+		const touchFile = async (file: string, content: string) => {
+			touches.push(file);
+			const set = (content.match(/ERROR/g) ?? []).length;
+			const previous = lastSet.get(file) ?? 0;
+			lastSet.set(file, set);
+			const publishes =
+				policy.publishes === "every-scan" ||
+				(policy.publishes === "on-change" &&
+					set !== previous &&
+					(set > 0 || policy.withdraws));
+			if (publishes) {
+				const published = policy.clears === false && set === 0 ? 1 : set;
+				log = Buffer.concat([
+					log,
+					Buffer.from(pubLine(serverId, published, file)),
+				]);
+			}
+			return { diags: [], inconclusive: false };
+		};
+		const drain = createPublishTraceDrainer({
+			readLog: () => ({
+				size: log.length,
+				read: (start) => ({
+					chunk: log.subarray(start).toString("utf8"),
+					bytesRead: log.length - start,
+				}),
+			}),
+		});
+		const late = (file: string) => {
+			log = Buffer.concat([log, Buffer.from(pubLine(serverId, 0, file))]);
+		};
+		return { touchFile, drain, touches, late, size: () => log.length };
+	}
+
+	const fixture = {
+		lang: "markdown",
+		file: "note.md",
+		serverHint: "marksman",
+		kit: { cleanText: "# fine\n" },
+	};
+
+	async function measure(
+		policy: Policy,
+		over: {
+			fx?: Record<string, unknown>;
+			alive?: () => string[];
+			touchFile?: (
+				sim: ReturnType<typeof simulateServer>,
+				file: string,
+				content: string,
+			) => Promise<unknown>;
+			dirty?: string;
+			serving?: (file: string) => Array<{ id: string }>;
+			// Runs when the probe reads the diagnostic mode, between the dirty
+			// phases' drains and the silence phases (a publish landing there
+			// belongs to neither).
+			onModeRead?: (
+				sim: ReturnType<typeof simulateServer>,
+				file: string,
+			) => void;
+		} = {},
+	) {
+		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-"));
+		try {
+			const absFile = path.join(dst, "note.md");
+			fs.writeFileSync(absFile, over.dirty ?? "# t\n[[nope]] ERROR\n");
+			const sim = simulateServer("marksman", policy);
+			const probeFixture = createProbeFixture({
+				lsp: makeLspServiceDouble({
+					supportsLSP: () => true,
+					touchFile: (file: string, content: string) =>
+						over.touchFile
+							? over.touchFile(sim, file, content)
+							: sim.touchFile(file, content),
+					getWorkspaceDiagnosticsSupport: async () => {
+						over.onModeRead?.(sim, absFile);
+						return { mode: "push-only" };
+					},
+					getAliveServerIds: () => over.alive?.() ?? ["marksman"],
+				}) as never,
+				repoRoot: process.cwd(),
+				install: false,
+				initLSPConfig: undefined,
+				getServersForFileWithConfig: (file: string) =>
+					over.serving?.(file) ?? [{ id: "marksman" }],
+				bootstrapFixtureWorkspace: async () => ({ absFile }),
+				drainPublishTrace: sim.drain,
+				pubLogSize: sim.size,
+				sleep: async () => undefined,
+			});
+			const row: ProbeRow & Record<string, unknown> = {
+				lang: "markdown",
+				behavior: "unknown",
+				tier: 0,
+				tierLabel: "",
+				mode: "?",
+				detail: "",
+				firstPublish: "unknown",
+				cleanFixture: false,
+			};
+			await probeFixture({ ...fixture, ...over.fx } as never, dst, row);
+			return { row, sim };
+		} finally {
+			fs.rmSync(dst, { recursive: true, force: true });
+		}
+	}
+
+	it("reads marksman's trace as silent on the same set, withdrawing, silent on a clean open", async () => {
+		const { row, sim } = await measure({
+			publishes: "on-change",
+			withdraws: true,
+		});
+		// The classification this probe already made, unchanged.
+		expect(row.behavior).toBe("silent");
+		// The two columns it could not tell apart.
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("silent");
+		expect(row.detail).toContain("withdrawal=yes open-clean=silent");
+		// The open-clean phase touched a document the client had never seen.
+		expect(sim.touches.some((f) => f.includes("clean-probe-open"))).toBe(true);
+	});
+
+	it("reads a server that publishes every scan as withdrawing and publishing on a clean open", async () => {
+		const { row } = await measure({ publishes: "every-scan", withdraws: true });
+		expect(row.behavior).toBe("publishes-unversioned");
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("publishes");
+	});
+
+	it("reads a fix that publishes nothing as no withdrawal, never as clean", async () => {
+		const { row } = await measure({ publishes: "on-change", withdraws: false });
+		expect(row.behavior).toBe("silent");
+		expect(row.withdrawal).toBe("no");
+	});
+
+	// Unknown is its own value: each arm below is a way the probe could not
+	// reach the answer, and none may read as yes/no or publishes/silent.
+	it("reads both columns unknown when the dirty phase never published (a cold or absent server)", async () => {
+		const { row, sim } = await measure({
+			publishes: "never",
+			withdraws: true,
+		});
+		expect(row.behavior).toBe("unknown");
+		expect(row.withdrawal).toBe("unknown");
+		expect(row.openClean).toBe("unknown");
+		// The silence windows were not spent on a server that never proved live.
+		expect(sim.touches).toHaveLength(2);
+	});
+
+	it("reads withdrawal unknown when the dirty fixture was never diagnosed (empty-only)", async () => {
+		// An undiagnosed dirty file publishes only empty sets, so a silent fix
+		// withdraws nothing it ever published: `no` would be a guess.
+		const { row } = await measure(
+			{ publishes: "every-scan", withdraws: true },
+			{ dirty: "# t\nno finding here\n" },
+		);
+		expect(row.withdrawal).toBe("unknown");
+		expect(row.openClean).toBe("publishes");
+	});
+
+	it("reads withdrawal unknown when the fix leaves a non-empty set standing", async () => {
+		const { row } = await measure({
+			publishes: "on-change",
+			withdraws: true,
+			clears: false,
+		});
+		expect(row.withdrawal).toBe("unknown");
+	});
+
+	it("reads both columns unknown when the client is gone after the windows (a crash reads as silence)", async () => {
+		let polls = 0;
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				// Alive before the fix, gone once its window closed.
+				alive: () => (polls++ === 0 ? ["marksman"] : []),
+			},
+		);
+		expect(row.behavior).toBe("silent");
+		expect(row.withdrawal).toBe("unknown");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain("client gone after the fix window");
+	});
+
+	it("reads open-clean unknown when the client dies during the clean-open window, keeping the withdrawal it measured", async () => {
+		let polls = 0;
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{ alive: () => (polls++ < 2 ? ["marksman"] : []) },
+		);
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain("client gone after the clean-open window");
+	});
+
+	it("reads both columns unknown when the client is not alive before the fix", async () => {
+		const { row, sim } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{ alive: () => [] },
+		);
+		expect(row.withdrawal).toBe("unknown");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain("client not alive before the fix");
+		expect(sim.touches).toHaveLength(2);
+	});
+
+	it("reads both columns unknown when the fix touch throws (a timeout or a crash)", async () => {
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				touchFile: async (sim, file, content) => {
+					if (content === fixture.kit.cleanText)
+						throw new Error("touch timed out");
+					return sim.touchFile(file, content);
+				},
+			},
+		);
+		// The classification the earlier phases made stands.
+		expect(row.behavior).toBe("silent");
+		expect(row.withdrawal).toBe("unknown");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain("phase threw: touch timed out");
+	});
+
+	it("reads both columns unknown for a fixture with no fixed text", async () => {
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{ fx: { kit: undefined } },
+		);
+		expect(row.behavior).toBe("silent");
+		expect(row.withdrawal).toBe("unknown");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain("no fixed text");
+	});
+
+	it("reads open-clean unknown when the registry does not map the clean sibling to this server", async () => {
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				serving: (file) =>
+					file.includes("clean-probe-open")
+						? [{ id: "other" }]
+						: [{ id: "marksman" }],
+			},
+		);
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain(
+			"the registry does not serve the clean sibling",
+		);
+	});
+
+	it("discards a publish that landed before the phase opened (a late dirty-phase row is not a withdrawal)", async () => {
+		// The mode read between the phases can wait seconds, so a late dirty-same
+		// publish for the fixture's own document would read as the fix's.
+		let lateRowAdded = false;
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: false },
+			{
+				onModeRead: (sim, file) => {
+					lateRowAdded = true;
+					// A late empty publish for the fixture, after both drains.
+					sim.late(file);
+				},
+			},
+		);
+		expect(lateRowAdded).toBe(true);
+		expect(row.withdrawal).toBe("no");
+	});
+
+	it.each([
+		// [name, obs, withdrawal, openClean]
+		[
+			"withdraws, silent on a clean open",
+			{ withdrawPublishes: 1, withdrawEmpty: 1, openCleanPublishes: 0 },
+			"yes",
+			"silent",
+		],
+		[
+			"a fix that publishes nothing",
+			{ withdrawPublishes: 0, withdrawEmpty: 0, openCleanPublishes: 3 },
+			"no",
+			"publishes",
+		],
+		[
+			"a fix that republishes a non-empty set",
+			{ withdrawPublishes: 2, withdrawEmpty: 0, openCleanPublishes: 0 },
+			"unknown",
+			"silent",
+		],
+		[
+			"phases not reached or not trustworthy",
+			{ withdrawPublishes: undefined, openCleanPublishes: undefined },
+			"unknown",
+			"unknown",
+		],
+	])(
+		"classifies the silence columns from the phase observations: %s",
+		(_name, phases, withdrawal, openClean) => {
+			const verdict = classifyCleanBehavior({
+				dirtyPublishes: 1,
+				dirtyNonEmpty: 1,
+				...phases,
+			});
+			expect(verdict.withdrawal).toBe(withdrawal);
+			expect(verdict.openClean).toBe(openClean);
+			// The silence columns never move the clean-transition class.
+			expect(verdict.behavior).toBe("silent");
+		},
+	);
+
+	it("needs a finding published in the dirty phase for withdrawal and any dirty publish for open-clean", () => {
+		const phases = {
+			withdrawPublishes: 0,
+			withdrawEmpty: 0,
+			openCleanPublishes: 0,
+		};
+		expect(
+			classifyCleanBehavior({ dirtyPublishes: 2, dirtyNonEmpty: 0, ...phases }),
+		).toMatchObject({ withdrawal: "unknown", openClean: "silent" });
+		expect(
+			classifyCleanBehavior({ dirtyPublishes: 0, dirtyNonEmpty: 0, ...phases }),
+		).toMatchObject({ withdrawal: "unknown", openClean: "unknown" });
+	});
+
+	it("hands the matrix a silence value only when it is measured", () => {
+		const base = {
+			targetLang: "x",
+			firstPublish: "direct",
+			behavior: "silent",
+			tierLabel: "3",
+			tier: 3,
+		};
+		const [measuredRow, unknownRow, absentRow] = buildMatrixObservations([
+			{ ...base, withdrawal: "no", openClean: "publishes" },
+			{ ...base, withdrawal: "unknown", openClean: "unknown" },
+			base,
+		]);
+		expect(measuredRow).toMatchObject({
+			withdrawal: "no",
+			openClean: "publishes",
+		});
+		for (const observation of [unknownRow, absentRow]) {
+			expect(observation).not.toHaveProperty("withdrawal");
+			expect(observation).not.toHaveProperty("openClean");
+		}
+	});
+
+	it("reads the real marksman trace (recorded 2026-12-11, marksman 2026-02-08) as withdrawing and silent on a clean open", () => {
+		// The two rows marksman wrote through the real probe: the finding on the
+		// dirty touch, nothing for the same-dirty edit, the empty set when the
+		// file was fixed, and nothing for the never-opened clean sibling. Replayed
+		// through the real drainer, scoped per document as the probe scopes it.
+		const recorded = fs.readFileSync(
+			path.join(
+				process.cwd(),
+				"tests/fixtures/extension-logs/probe-clean-signal-marksman-fix.log",
+			),
+			"utf8",
+		);
+		const [finding, fix] = recorded
+			.trimEnd()
+			.split("\n")
+			.map((line) => line + "\n");
+		const own = "/proj/marksman-fix/bad.md";
+		const sibling = "/proj/marksman-fix/clean-probe-open/bad.md";
+		const dirty = drainRows(finding, "marksman", own);
+		const withdrawn = drainRows(fix, "marksman", own);
+		const openClean = drainRows(finding + fix, "marksman", sibling);
+		expect(dirty.map((p) => p.diags)).toEqual([1]);
+		expect(withdrawn.map((p) => p.diags)).toEqual([0]);
+		expect(openClean).toEqual([]);
+		const verdict = classifyCleanBehavior({
+			dirtyPublishes: dirty.length,
+			dirtyNonEmpty: dirty.filter((p) => p.diags > 0).length,
+			cleanTransitionPublishes: 0,
+			withdrawPublishes: withdrawn.length,
+			withdrawEmpty: withdrawn.filter((p) => p.diags === 0).length,
+			openCleanPublishes: openClean.length,
+		});
+		expect(verdict).toMatchObject({
+			behavior: "silent",
+			withdrawal: "yes",
+			openClean: "silent",
+		});
+	});
+
+	it("takes the silence columns from the dirty fixture, never from a clean sibling that could not measure them", () => {
+		const dirty = {
+			lang: "typescript",
+			cleanFixture: false,
+			behavior: "silent",
+			firstPublish: "direct",
+			withdrawal: "yes",
+			openClean: "silent",
+		};
+		const clean = {
+			lang: "typescript-clean",
+			cleanFixture: true,
+			behavior: "silent",
+			firstPublish: "unknown",
+			withdrawal: "unknown",
+			openClean: "unknown",
+		};
+		for (const rows of [
+			[dirty, clean],
+			[clean, dirty],
+		]) {
+			const [resolved] = resolveTargetLangRows(rows);
+			expect(resolved.withdrawal).toBe("yes");
+			expect(resolved.openClean).toBe("silent");
+		}
+	});
+});

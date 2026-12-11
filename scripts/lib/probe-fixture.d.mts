@@ -13,6 +13,10 @@ export interface ProbeRow {
 	cleanFixture: boolean;
 	/** #5348: the measured server is an auxiliary, set by the probe. */
 	auxiliary?: boolean;
+	/** #5960: did fixing the file publish the empty set (`yes`), nothing (`no`), or could the probe not tell (`unknown`)? */
+	withdrawal?: string;
+	/** #5960: did a never-opened clean document publish (`publishes`), stay silent (`silent`), or could the probe not tell (`unknown`)? */
+	openClean?: string;
 }
 
 export function createProbeFixture(deps: {
@@ -20,6 +24,8 @@ export function createProbeFixture(deps: {
 		supportsLSP(file: string): boolean;
 		touchFile(file: string, content: string, options: object): Promise<unknown>;
 		getWorkspaceDiagnosticsSupport(file: string): Promise<{ mode?: string }>;
+		/** #5960: read after each silence phase; a client that is gone reads the phase `unknown`. */
+		getAliveServerIds?(): string[];
 		/** Read only for a fixture that sets `expectLaunchVariant` (#5348). */
 		getCapabilitySnapshots?(
 			file: string,
@@ -58,10 +64,15 @@ export function createProbeFixture(deps: {
 		auxiliaryServerIds?: readonly string[];
 		/** #5348: the launch the fixture's `setup` produces; a row from another launch reads `unknown`. */
 		expectLaunchVariant?: string;
+		/** #5960: `cleanText` is the fixed text the withdrawal and open-clean phases write. */
+		kit?: { cleanText?: string };
 	},
 	dst: string,
 	row: ProbeRow,
 ) => Promise<void>;
+
+/** #5960: the time the two silence phases add to a server's cap, in ms. */
+export const SILENCE_PHASES_MS: number;
 
 /**
  * The trailing-comment prefix for a file's syntax (`#`, `//`, `--`, `;;`), used

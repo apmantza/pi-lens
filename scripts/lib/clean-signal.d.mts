@@ -14,6 +14,9 @@ export interface StaleCell {
 	server: string;
 	cleanBehavior: string;
 	firstPublish: string;
+	/** #5960: optional so an older raised cell (no silence columns) still renders. */
+	withdrawal?: string;
+	openClean?: string;
 	since: string;
 	misses: number;
 }
@@ -43,6 +46,14 @@ export interface CleanSignalObservations {
 	dirtyVersioned?: number;
 	cleanTransitionPublishes?: number;
 	cleanTransitionVersioned?: number;
+	/** #5960: dirty publishes carrying at least one diagnostic. */
+	dirtyNonEmpty?: number;
+	/** #5960: publishes for the fixed file; `undefined` when the phase was not reached or not trustworthy. */
+	withdrawPublishes?: number;
+	/** #5960: of `withdrawPublishes`, the empty sets. */
+	withdrawEmpty?: number;
+	/** #5960: publishes for a never-opened clean sibling; `undefined` as for `withdrawPublishes`. */
+	openCleanPublishes?: number;
 }
 
 export function classifyCleanBehavior(obs: CleanSignalObservations): {
@@ -54,6 +65,9 @@ export function classifyCleanBehavior(obs: CleanSignalObservations): {
 	tier: 2 | 3 | 0;
 	tierLabel: "2" | "2*" | "3" | "";
 	reason: string;
+	/** #5960: `unknown` unless the phase ran on a client the dirty phase proved live. */
+	withdrawal: "yes" | "no" | "unknown";
+	openClean: "publishes" | "silent" | "unknown";
 };
 
 export function resolveProbeServerId(
@@ -147,6 +161,8 @@ export function resolveTargetLangRows<
 		behavior: string;
 		firstPublish?: string;
 		targetLang?: string;
+		withdrawal?: string;
+		openClean?: string;
 	},
 >(
 	measuredRows: readonly T[],
@@ -174,12 +190,18 @@ export function buildMatrixObservations(
 		behavior?: string;
 		tierLabel?: string;
 		tier?: number;
+		withdrawal?: string;
+		openClean?: string;
 	}>,
 ): Array<{
 	lang: string;
 	firstPublish: string | null;
 	cleanBehavior: string | null;
 	tier: string;
+	/** #5960: present only when measured (`yes`/`no`); `unknown` is never handed over. */
+	withdrawal?: string;
+	/** #5960: present only when measured (`publishes`/`silent`). */
+	openClean?: string;
 }>;
 
 export const LANG_TO_STRATEGY_KEY: Record<string, string>;

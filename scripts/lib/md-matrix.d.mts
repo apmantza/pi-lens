@@ -94,6 +94,10 @@ export const MISSED_PROBE_RAISE_RUNS: number;
 /** #4512: the `first-publish` values that are a measurement. */
 export const MEASURED_FIRST_PUBLISHES: Set<string>;
 
+/** #5960: the `withdrawal` / `open-clean` values that are a measurement. */
+export const MEASURED_WITHDRAWALS: Set<string>;
+export const MEASURED_OPEN_CLEANS: Set<string>;
+
 /** #4512: the columns an older matrix doc gains (`version`, `install`, `stale`). */
 export const MATRIX_ADDED_COLUMNS: string[];
 
@@ -114,6 +118,9 @@ export interface RaisedCell {
 	server: string;
 	cleanBehavior: string;
 	firstPublish: string;
+	/** #5960: the last known silence cells (`—` when never measured). */
+	withdrawal: string;
+	openClean: string;
 	since: string;
 	misses: number;
 }
@@ -162,6 +169,10 @@ export interface MatrixObservation {
 	firstPublish?: string | null;
 	cleanBehavior?: string | null;
 	tier?: string | null;
+	/** #5960: `yes` | `no`; absent or `null` when the night could not tell. */
+	withdrawal?: string | null;
+	/** #5960: `publishes` | `silent`; absent or `null` when the night could not tell. */
+	openClean?: string | null;
 }
 
 export interface RefreshState {
@@ -177,6 +188,9 @@ export interface RefreshState {
 		string,
 		{ pendingBehavior: string; pendingTier: string; runs: number }
 	>;
+	/** #5960: the pending silence cells, by lang. */
+	withdrawal?: Record<string, { pendingValue: string; runs: number }>;
+	"open-clean"?: Record<string, { pendingValue: string; runs: number }>;
 	"idle-eviction"?: Record<string, { nights: IdleEvictionNight[] }>;
 	/** #3405: the settled save verdict a night measured against the published one. */
 	"save-verdict"?: Record<string, { pendingSaveVerdict: string; runs: number }>;

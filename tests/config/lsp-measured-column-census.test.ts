@@ -97,6 +97,8 @@ const TABLES: Array<{
 			"version",
 			"install",
 			"stale",
+			"withdrawal",
+			"open-clean",
 		],
 		columns: {
 			lang: key,
@@ -114,6 +116,10 @@ const TABLES: Array<{
 				kind: "derived",
 				why: "the consecutive-night miss streak itself (`missed-probe`), a counter not a cell",
 			},
+			// #5960: held like first-publish, two agreeing nights for the first
+			// measurement and for every change.
+			withdrawal: heldByMatrix("withdrawal"),
+			"open-clean": heldByMatrix("open-clean"),
 		},
 	},
 	{
@@ -318,7 +324,8 @@ describe("every generated measured column is held or says why not (#5667)", () =
 			),
 		);
 		// result, reason, respawn, coverage; the save column, verdict and
-		// evidence; clean-behavior, first-publish and tier.
+		// evidence; clean-behavior, first-publish and tier; withdrawal and
+		// open-clean (#5960).
 		expect(held.map((h) => `${h.doc}:${h.name}`).sort()).toEqual(
 			[
 				`${IDLE}:result`,
@@ -331,6 +338,8 @@ describe("every generated measured column is held or says why not (#5667)", () =
 				`${MATRIX}:clean-behavior`,
 				`${MATRIX}:first-publish`,
 				`${MATRIX}:tier`,
+				`${MATRIX}:withdrawal`,
+				`${MATRIX}:open-clean`,
 			].sort(),
 		);
 		for (const h of held) {

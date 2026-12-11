@@ -24,6 +24,12 @@ const PROVE_LIVE_WAIT_MS = 8000; // first touch: cold analysis may be slow (matc
 const STEP_WAIT_MS = 2500; // per-touch publish budget (matches the old probe)
 const SETTLE_MS = 400; // let a late publish land + past the touch debounce
 
+// #5960: the two silence phases (the fix, then a never-opened clean document)
+// each pay one touch budget and two settles. The script adds this to its
+// per-server cap, so a slow-spawning server keeps the headroom it had before the
+// phases existed instead of losing its whole row to the timeout.
+export const SILENCE_PHASES_MS = 2 * (STEP_WAIT_MS + 2 * SETTLE_MS);
+
 // A byte-changing, diagnostic-neutral edit: append a trailing comment line in the
 // file's comment syntax (falls back to a blank line). Keeps the diagnostic SET
 // unchanged so a re-publish is purely the server's clean-scan behavior. Shared
@@ -50,6 +56,83 @@ export function commentFor(file) {
 	if ([".lua", ".sql", ".hs"].includes(ext)) return "--";
 	if ([".clj", ".ml", ".mli"].includes(ext)) return ";;"; // best-effort; ocaml uses (* *) but a trailing line is harmless bytes
 	return "//"; // js/ts/go/rust/c/cpp/java/kotlin/php/dart/zig/vue/svelte/prisma…
+}
+
+/**
+ * #5960: the two silence phases. Both run on the client the dirty phase already
+ * proved live, over the production `touchFile`, and drain the same publish trace:
+ *   - withdrawal: the fixture's fixed text (`kit.cleanText`) replaces the dirty
+ *     file. A server that published the finding and then publishes the empty set
+ *     withdraws it; one that stays silent for the window does not.
+ *   - open-clean: the same fixed text in a document the client has never opened
+ *     (a sibling directory, so its basename and extension still select the same
+ *     server). A server that publishes nothing for it is silent on a clean open.
+ * A phase is skipped, never guessed, when it cannot be trusted: no fixed text, a
+ * touch that threw, a sibling the registry does not map to this server, or a
+ * client no longer alive when the window closed (a crash reads as silence, so it
+ * must not be read). A skipped phase leaves its publishes `undefined`, which the
+ * classifier reads as `unknown`; `notes` names each skip for the row's detail.
+ *
+ * @returns {Promise<{ withdrawPubs?: Array<{ diags: number }>, openCleanPubs?: Array<{ diags: number }>, notes: string[] }>}
+ */
+async function measureSilencePhases({
+	fx,
+	absFile,
+	serverId,
+	touch,
+	drainPublishTrace,
+	lsp,
+	servesFile,
+	sleep,
+}) {
+	const notes = [];
+	const fixed = fx.kit?.cleanText;
+	if (typeof fixed !== "string" || fixed === "")
+		return { notes: ["no fixed text"] };
+	const alive = () => lsp.getAliveServerIds?.().includes(serverId) === true;
+	if (!alive()) return { notes: ["client not alive before the fix"] };
+	const phaseWindow = async (file, content) => {
+		const pubs = [];
+		// A publish that landed after the previous phase was drained (the mode
+		// read can wait seconds) is not this phase's: discard it first.
+		drainPublishTrace([], serverId, file);
+		try {
+			await touch(content, STEP_WAIT_MS, file);
+			await sleep(2 * SETTLE_MS);
+		} finally {
+			drainPublishTrace(pubs, serverId, file);
+		}
+		return pubs;
+	};
+	const result = { notes };
+	try {
+		fs.writeFileSync(absFile, fixed);
+		const withdrawPubs = await phaseWindow(absFile, fixed);
+		if (!alive()) {
+			notes.push("client gone after the fix window");
+			return result;
+		}
+		result.withdrawPubs = withdrawPubs;
+		const sibling = path.join(
+			path.dirname(absFile),
+			"clean-probe-open",
+			path.basename(absFile),
+		);
+		fs.mkdirSync(path.dirname(sibling), { recursive: true });
+		fs.writeFileSync(sibling, fixed);
+		if (!servesFile(sibling)) {
+			notes.push("the registry does not serve the clean sibling");
+			return result;
+		}
+		const openCleanPubs = await phaseWindow(sibling, fixed);
+		if (alive()) result.openCleanPubs = openCleanPubs;
+		else notes.push("client gone after the clean-open window");
+	} catch (e) {
+		// A touch that threw proves nothing about the phase it was in; a phase
+		// that already closed alive keeps its reading.
+		notes.push(`phase threw: ${e?.message ?? e}`);
+	}
+	return result;
 }
 
 /**
@@ -108,8 +191,8 @@ export function createProbeFixture(deps) {
 			maxClientWaitMs: CLIENT_WAIT_MS,
 			source: "clean-probe",
 		};
-		const touch = (content, diagWaitMs) =>
-			lsp.touchFile(absFile, content, {
+		const touch = (content, diagWaitMs, file = absFile) =>
+			lsp.touchFile(file, content, {
 				...touchOptions,
 				maxDiagnosticsWaitMs: diagWaitMs,
 			});
@@ -185,11 +268,35 @@ export function createProbeFixture(deps) {
 			return;
 		}
 
+		// #5960: only a push server whose dirty phase published is worth two more
+		// windows; one that never published reads `unknown` on both columns
+		// whatever follows, so its silence is not spent on.
+		const silence =
+			dirtyPubs.length > 0 && row.mode !== "unknown"
+				? await measureSilencePhases({
+						fx,
+						absFile,
+						serverId: row.serverId,
+						touch,
+						drainPublishTrace,
+						lsp,
+						servesFile: (file) =>
+							lsp.supportsLSP(file) &&
+							getServersForFileWithConfig(file).some(
+								(server) => server.id === row.serverId,
+							),
+						sleep,
+					})
+				: { notes: ["no dirty publish"] };
 		const obs = {
 			dirtyPublishes: dirtyPubs.length,
 			dirtyVersioned: dirtyPubs.filter((p) => p.versioned).length,
+			dirtyNonEmpty: dirtyPubs.filter((p) => p.diags > 0).length,
 			cleanTransitionPublishes: cleanPubs.length,
 			cleanTransitionVersioned: cleanPubs.filter((p) => p.versioned).length,
+			withdrawPublishes: silence.withdrawPubs?.length,
+			withdrawEmpty: silence.withdrawPubs?.filter((p) => p.diags === 0).length,
+			openCleanPublishes: silence.openCleanPubs?.length,
 		};
 		const dirtyDiagCount =
 			touchAnsweredDiagnostics(dirtyResult, touchOptions, lsp)?.length ?? 0;
@@ -240,6 +347,11 @@ export function createProbeFixture(deps) {
 		row.behavior = verdict.behavior;
 		row.tier = verdict.tier;
 		row.tierLabel = verdict.tierLabel;
-		row.detail = `dirtyPubs=${obs.dirtyPublishes}(v:${obs.dirtyVersioned}) cleanPubs=${obs.cleanTransitionPublishes}(v:${obs.cleanTransitionVersioned}) dirtyDiags=${dirtyDiagCount} first-publish=${row.firstPublish} — ${verdict.reason}; ${firstPublishReason}${failedPull}`;
+		row.withdrawal = verdict.withdrawal;
+		row.openClean = verdict.openClean;
+		const silenceNotes = silence.notes.length
+			? ` (${silence.notes.join("; ")})`
+			: "";
+		row.detail = `dirtyPubs=${obs.dirtyPublishes}(v:${obs.dirtyVersioned}) cleanPubs=${obs.cleanTransitionPublishes}(v:${obs.cleanTransitionVersioned}) dirtyDiags=${dirtyDiagCount} first-publish=${row.firstPublish} — ${verdict.reason}; ${firstPublishReason}${failedPull}; withdrawal=${verdict.withdrawal} open-clean=${verdict.openClean}${silenceNotes}`;
 	};
 }
