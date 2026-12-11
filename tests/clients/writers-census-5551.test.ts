@@ -517,11 +517,6 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the knip cache directory and its pruning",
 	},
-	"clients/lens-map.ts": {
-		sites: 2,
-		cls: "state",
-		why: "the lens-map HTML report under the project data directory",
-	},
 	"clients/log-cleanup.ts": {
 		// 6 -> 5 (#5707 r2): the dead cleanupOldLogs left with its unlink.
 		sites: 5,

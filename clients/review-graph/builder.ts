@@ -3941,8 +3941,8 @@ function addJsTsFile(
 	// The function-facts provider uses the shared tree-sitter integration for
 	// both TypeScript and JavaScript-family grammars. Do not suppress JS call
 	// evidence merely because import resolution may canonicalize a compiled twin
-	// onto its source; the graph must describe every supported source file, and
-	// lens-map performs the separate presentation-level twin merge.
+	// onto its source; the graph must describe every supported source file. A
+	// view that shows one node per source file merges the compiled twin itself.
 	const warmCallCoverage =
 		facts.getFileFact<string>(normalized, "file.functionFactsCoverage") ??
 		"unavailable";
@@ -5039,7 +5039,7 @@ export interface GraphImportDelta {
 	/** buildGeneration of the predecessor graph this delta was computed
 	 * against. A consumer holding an index cached at any OTHER generation must
 	 * NOT reuse/patch with this delta — generations minted by other call sites
-	 * (mcp analyze, lens-map, session warm builds) carry import changes this
+	 * (mcp analyze, session warm builds) carry import changes this
 	 * one-step delta does not cover (#939 review). */
 	fromGeneration: number | undefined;
 	changes: GraphFileImportChange[];
@@ -5828,7 +5828,7 @@ async function _doBuildGraph(
 		recordReviewGraphSizeSkip(cwd, sourceFileCount, maxGraphFiles);
 		// #775 R3: `_lastGraphBuildInfo`/the size-skip verdict above are only
 		// SURFACED by callers that happen to read them (dispatch/integration.ts's
-		// cascade path logs a `graph_build` phase; lens-map.ts, project-report.ts,
+		// cascade path logs a `graph_build` phase; project-report.ts,
 		// mcp/analyze.ts, runtime-session.ts, and tree-sitter.ts's runner do not).
 		// Log unconditionally here, at the one place every caller funnels through,
 		// so a monorepo crossing the cap is never a SILENT truncation — no caller
@@ -6262,7 +6262,7 @@ async function _doBuildGraph(
  * workspace half is normalized (#1962 review F2).
  *
  * The key used to interpolate the caller's RAW `cwd`. Callers hand in whatever
- * path they hold: `runtime-session.ts:1562`, `lens-map.ts:1243`, and
+ * path they hold: `runtime-session.ts:1562` and
  * `mcp/cli.ts:59` pass an unnormalized root, while project_report's trigger
  * passes `normalizeMapKey(path.resolve(cwd))`. On Windows those differ by
  * separator and casing alone, so ONE workspace produced two live `_buildCache`

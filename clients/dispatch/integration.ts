@@ -248,7 +248,7 @@ export function applyProjectLensConfig(cwd: string): PiLensProjectConfig {
 
 // "dispatch" labels this store's eviction telemetry (#2243 review round 3,
 // F1) — other production FactStore instances exist (mcp/analyze.ts,
-// lens-map.ts, project-diagnostics/scanner.ts, runtime-session.ts's
+// project-diagnostics/scanner.ts, runtime-session.ts's
 // session-start call-graph task, mcp/cli.ts, and the pre-edit capture's store
 // below); a shared constant subject let
 // runtime-session's session-start review-graph walk consume the once-per-
@@ -1442,7 +1442,7 @@ export async function computeCascadeForFile(
 			const importDelta = getGraphImportChanges(graph);
 			// A one-step delta is only usable against an index cached at exactly the
 			// delta's predecessor generation. Builds minted elsewhere (mcp analyze,
-			// lens-map, session warm) advance generations whose import changes this
+			// session warm) advance generations whose import changes this
 			// delta does not cover — reusing/patching across that gap stamps a stale
 			// index as current, and generation equality then hides the loss forever
 			// (#939 review finding 1).

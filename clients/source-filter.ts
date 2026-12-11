@@ -119,7 +119,7 @@ export const SOURCE_PRECEDENCE: Record<string, string[]> = {
 /**
  * Return source-twin candidates in the policy order for a compiled path.
  * This is the pure counterpart to {@link findSourceSibling}: callers that
- * already have a complete file identity set (the review graph and lens map)
+ * already have a complete file identity set (the review graph)
  * must not probe the filesystem or reimplement the extension matrix.
  */
 export function sourceTwinCandidates(filePath: string): string[] {
@@ -138,25 +138,6 @@ export function sourceTwinCandidates(filePath: string): string[] {
 						? [".ts", ".tsx", ".mts", ".cts"]
 						: [];
 	return sourceExts.map((sourceExt) => `${stem}${sourceExt}`);
-}
-
-/**
- * Resolve a compiled file to its canonical source identity within a known
- * file set. The caller supplies normalized identities; this helper deliberately
- * does not touch the filesystem, so complete source-set walks remain bounded
- * and point-in-time consistent.
- */
-export function canonicalSourceTwin(
-	filePath: string,
-	availableFiles: ReadonlySet<string>,
-	excludedFiles?: ReadonlySet<string>,
-): string {
-	for (const candidate of sourceTwinCandidates(filePath)) {
-		if (availableFiles.has(candidate) && !excludedFiles?.has(candidate)) {
-			return candidate;
-		}
-	}
-	return filePath;
 }
 
 /**
