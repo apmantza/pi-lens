@@ -90,6 +90,7 @@ describe.skipIf(process.platform === "win32")(
 			);
 			return {
 				status: result.status,
+				stdout: result.stdout,
 				stderr: result.stderr,
 				doc: fs.readFileSync(path.join(scratch, DOC), "utf8"),
 			};
@@ -103,6 +104,17 @@ describe.skipIf(process.platform === "win32")(
 			);
 			expect(run.stderr).not.toContain("Updated docs/lsp-capability-matrix.md");
 			expect(run.doc).toBe(seed);
+			// #5960: the same real run prints the silence columns, and `unknown` is
+			// its own count. Recurrence it prevents: an unreached row folded into a
+			// yes/no tally would read as a measurement.
+			expect(run.stdout).toContain("WITHDRAWAL");
+			expect(run.stdout).toContain("OPEN-CLEAN");
+			expect(run.stdout).toContain(
+				"withdrawal (fix publishes the empty set):  yes=0 no=0 unknown=0",
+			);
+			expect(run.stdout).toContain(
+				"open-clean (clean open publishes):         publishes=0 silent=0 unknown=0",
+			);
 		}, 130_000);
 
 		it("rewrites the doc when --write-matrix is passed", () => {
