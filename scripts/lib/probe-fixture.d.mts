@@ -24,8 +24,20 @@ export function createProbeFixture(deps: {
 		supportsLSP(file: string): boolean;
 		touchFile(file: string, content: string, options: object): Promise<unknown>;
 		getWorkspaceDiagnosticsSupport(file: string): Promise<{ mode?: string }>;
-		/** #5960: read after each silence phase; a client that is gone reads the phase `unknown`. */
-		getAliveServerIds?(): string[];
+		/**
+		 * #5960 r4: the client that serves a file, held by object identity from before
+		 * the silence windows to after the control; another or none reads the empty
+		 * windows `unknown`. An auxiliary row reads it off `getAuxiliaryClientsForFile`.
+		 */
+		getWarmClientForFile?(
+			file: string,
+		): Promise<{ client: object; info: { id: string } } | undefined>;
+		getAuxiliaryClientsForFile?(
+			file: string,
+			enabledIds: ReadonlySet<string>,
+			onOutcome?: undefined,
+			maxWaitMs?: number,
+		): Promise<Array<{ client: object; info: { id: string } }>>;
 		/** Read only for a fixture that sets `expectLaunchVariant` (#5348). */
 		getCapabilitySnapshots?(
 			file: string,

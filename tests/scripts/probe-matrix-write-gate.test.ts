@@ -180,7 +180,7 @@ describe.skipIf(process.platform === "win32")(
 			fs.rmSync(scratch, { recursive: true, force: true });
 		});
 
-		type Touch = { inconclusive?: boolean; reason?: string };
+		type Touch = { file?: string; inconclusive?: boolean; reason?: string };
 		const measure = async (name: string, serverEnv: Record<string, string>) => {
 			const root = path.join(scratch, name);
 			fs.mkdirSync(path.join(root, "home"), { recursive: true });
@@ -229,6 +229,11 @@ describe.skipIf(process.platform === "win32")(
 			expect(reasons).not.toContain("server-loading");
 			expect(row.withdrawal).toBe("yes");
 			expect(row.openClean).toBe("silent");
+			// #5960 r4: the clean open's silence was proven by the control, the dirty
+			// text in a fresh sibling, answered by the same real client.
+			expect(row.touches.map((t) => t.file)).toContain(
+				"clean-probe-control/note.md",
+			);
 		}, 120_000);
 	},
 );

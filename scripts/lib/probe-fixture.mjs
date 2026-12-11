@@ -25,11 +25,12 @@ const PROVE_LIVE_WAIT_MS = 8000; // first touch: cold analysis may be slow (matc
 const STEP_WAIT_MS = 2500; // per-touch publish budget (matches the old probe)
 const SETTLE_MS = 400; // let a late publish land + past the touch debounce
 
-// #5960: the two silence phases (the fix, then a never-opened clean document)
-// each pay one touch budget and two settles. The script adds this to its
-// per-server cap, so a slow-spawning server keeps the headroom it had before the
-// phases existed instead of losing its whole row to the timeout.
-export const SILENCE_PHASES_MS = 2 * (STEP_WAIT_MS + 2 * SETTLE_MS);
+// #5960: the two silence windows (the fix, then a never-opened clean document)
+// and the control that proves their silence (#5960 r4) each pay one touch budget
+// and two settles. The script adds this to its per-server cap, so a slow-spawning
+// server keeps the headroom it had before the phases existed instead of losing
+// its whole row to the timeout.
+export const SILENCE_PHASES_MS = 3 * (STEP_WAIT_MS + 2 * SETTLE_MS);
 
 // A byte-changing, diagnostic-neutral edit: append a trailing comment line in the
 // file's comment syntax (falls back to a blank line). Keeps the diagnostic SET
@@ -84,22 +85,23 @@ const SILENCE_WINDOW_TOUCH_KEYS = new Set([
 /**
  * #5960 r2: why a silence window's touch result cannot count as silence, or
  * `undefined` when it can. A live server that says it is still loading, a write
- * that failed, a superseded or skipped send and a touch that found no client all
- * leave the trace empty, which reads exactly like a quiet server. Only two
- * results admit the trace: a conclusive answer, and the one inconclusive reason
- * that IS the quiet deadline of a ready server (`diagnostics-wait`, naming only
- * this server). Every other shape, `undefined` included, is unmeasured.
+ * that failed, a superseded or skipped send leave the trace empty, which reads
+ * exactly like a quiet server. Only two results admit the trace: a conclusive
+ * answer, and the one inconclusive reason that IS the quiet deadline of a ready
+ * server (`diagnostics-wait`, naming only this server). What the control (#5960
+ * r4) replaces: a touch that resolved nothing, or no diagnostics list, is a
+ * client that is gone, hung or another root's, and the control that follows is
+ * equally empty. What it cannot replace is every verdict about THIS send: the
+ * control shows the client can publish at the end, not that the window's text
+ * reached it, so a server that was loading or whose write failed and is ready
+ * again for the control still reads unmeasured here.
  *
  * @param {unknown} touched what `lsp.touchFile` resolved
  * @param {string} serverId the server the row measures
  * @returns {string | undefined}
  */
 function unmeasuredTouch(touched, serverId) {
-	if (touched === null || typeof touched !== "object")
-		return "the touch returned no result";
-	const result = /** @type {Record<string, unknown>} */ (touched);
-	if (!Array.isArray(result.diags))
-		return "the touch carried no diagnostics list";
+	const result = /** @type {Record<string, unknown>} */ (touched ?? {});
 	const stray = Object.keys(result).find(
 		(key) => !SILENCE_WINDOW_TOUCH_KEYS.has(key),
 	);
@@ -142,26 +144,38 @@ function needsSiblingProjectRoot(fx) {
 }
 
 /**
- * #5960: the two silence phases. Both run on the client the dirty phase already
- * proved live, over the production `touchFile`, and drain the same publish trace:
+ * #5960: the two silence windows and the control that proves them. Both windows
+ * run on the client the dirty phase already proved live, over the production
+ * `touchFile`, and drain the same publish trace:
  *   - withdrawal: the fixture's fixed text (`kit.cleanText`) replaces the dirty
  *     file. A server that published the finding and then publishes the empty set
  *     withdraws it; one that stays silent for the window does not.
  *   - open-clean: the same fixed text in a document the client has never opened
  *     (a sibling directory, so its basename and extension still select the same
  *     server). A server that publishes nothing for it is silent on a clean open.
- * A phase is skipped, never guessed, when it cannot be trusted: no fixed text, a
+ * A window is skipped, never guessed, when it cannot be trusted: no fixed text, a
  * touch that threw, a touch whose own result is not an answer or the expected
  * quiet deadline (`unmeasuredTouch`: still loading, load failed, write failed,
- * superseded, skipped, no client, an auxiliary that did not answer), a row whose
- * nested copy needs a sibling project root (`needsSiblingProjectRoot`), a sibling
- * the registry does not map to this server, or a client no longer alive when the
- * window closed (a crash reads as
- * silence, so it must not be read). A skipped phase leaves its publishes
- * `undefined`, which the classifier reads as `unknown`; `notes` names each skip
- * for the row's detail. A refused withdrawal ends the silence phases (the same
- * unready server would refuse the clean open); a phase that already closed
- * measured keeps its reading.
+ * superseded, skipped, an auxiliary that did not answer), a row whose nested copy
+ * needs a sibling project root (`needsSiblingProjectRoot`), a sibling the
+ * registry does not map to this server, or a client that is not the one the
+ * phases started on when the window closed (a crash, or a crash and a respawn,
+ * reads as silence). A refused fix window ends the windows (the same unready
+ * server would refuse the clean open); a window that already closed measured
+ * keeps its reading.
+ *
+ * #5960 r4: a window that publishes is its own proof. An EMPTY window is silence
+ * only if the same client, after the last window, publishes the dirty phase's
+ * finding for a document it has never opened (`controlGap`): a hung or dead
+ * server, a client of another root and a broken trace all fail it, and the
+ * empty windows then read `unknown`. One control serves both windows because
+ * the client is held by identity from before the fix window to after the
+ * control. A row with no known finding or whose copy needs a sibling project
+ * root has no control, so an empty window there stays `unknown`. What the
+ * control does not prove: a server that is still loading but says nothing about
+ * it, and then answers the control (a late-ready server), reads silent.
+ * Skipped windows leave their publishes `undefined`, which the classifier reads
+ * as `unknown`; `notes` names each skip for the row's detail.
  *
  * @returns {Promise<{ withdrawPubs?: Array<{ diags: number }>, openCleanPubs?: Array<{ diags: number }>, notes: string[] }>}
  */
@@ -169,6 +183,8 @@ async function measureSilencePhases({
 	fx,
 	absFile,
 	serverId,
+	auxiliary,
+	knownFinding,
 	touch,
 	drainPublishTrace,
 	lsp,
@@ -180,8 +196,26 @@ async function measureSilencePhases({
 	const fixed = fx.kit?.cleanText;
 	if (typeof fixed !== "string" || fixed === "")
 		return { notes: ["no fixed text"] };
-	const alive = () => lsp.getAliveServerIds?.().includes(serverId) === true;
-	if (!alive()) return { notes: ["client not alive before the fix"] };
+	// The client that serves this row's server for `file`, held by object
+	// identity: an id in `getAliveServerIds()` cannot tell a client from the one
+	// that replaced it after a crash, or from another root's. The service looks it
+	// up without spawning (`getWarmClientForFile`); an auxiliary is not the file's
+	// warm client, so it is read off the auxiliary door, bounded.
+	const servingClient = async (file) => {
+		const found = auxiliary
+			? await lsp.getAuxiliaryClientsForFile?.(
+					file,
+					new Set([serverId]),
+					undefined,
+					STEP_WAIT_MS,
+				)
+			: [await lsp.getWarmClientForFile?.(file)];
+		return found?.find((entry) => entry?.info.id === serverId)?.client;
+	};
+	const baseline = await servingClient(absFile);
+	if (baseline === undefined)
+		return { notes: ["client not alive before the fix"] };
+	const held = async (file) => (await servingClient(file)) === baseline;
 	const phaseWindow = async (file, content) => {
 		const pubs = [];
 		let touched;
@@ -207,27 +241,28 @@ async function measureSilencePhases({
 		return { pubs, unmeasured: unmeasuredTouch(touched, serverId) };
 	};
 	const result = { notes };
-	try {
+	const windows = async () => {
 		fs.writeFileSync(absFile, fixed);
 		const withdrawWindow = await phaseWindow(absFile, fixed);
-		if (!alive()) {
+		if (!(await held(absFile))) {
 			notes.push("client gone after the fix window");
-			return result;
+			return;
 		}
 		if (withdrawWindow.unmeasured) {
 			notes.push(`fix window not measured: ${withdrawWindow.unmeasured}`);
-			return result;
+			return;
 		}
 		result.withdrawPubs = withdrawWindow.pubs;
 		// #5960 r3 F7: a row whose smoke record says its nested copy needs a sibling
 		// project root gets no clean sibling. The copy would join the row's own
 		// project (Prisma reads every `.prisma` file as one schema), so the publish
-		// reads an invalid document. Refused before the copy is written.
+		// reads an invalid document, and a control cannot refuse a NON-empty
+		// window. Refused before the copy is written.
 		if (needsSiblingProjectRoot(fx)) {
 			notes.push(
 				"clean-open window not measured: the nested copy needs a sibling project root",
 			);
-			return result;
+			return;
 		}
 		const sibling = path.join(
 			path.dirname(absFile),
@@ -238,19 +273,58 @@ async function measureSilencePhases({
 		fs.writeFileSync(sibling, fixed);
 		if (!servesFile(sibling)) {
 			notes.push("the registry does not serve the clean sibling");
-			return result;
+			return;
 		}
 		const openCleanWindow = await phaseWindow(sibling, fixed);
-		if (!alive()) notes.push("client gone after the clean-open window");
+		if (!(await held(absFile)))
+			notes.push("client gone after the clean-open window");
 		else if (openCleanWindow.unmeasured)
 			notes.push(
 				`clean-open window not measured: ${openCleanWindow.unmeasured}`,
 			);
 		else result.openCleanPubs = openCleanWindow.pubs;
+	};
+	try {
+		await windows();
 	} catch (e) {
-		// A touch that threw proves nothing about the phase it was in; a phase
+		// A touch that threw proves nothing about the window it was in; a window
 		// that already closed alive keeps its reading.
 		notes.push(`phase threw: ${e?.message ?? e}`);
+	}
+	// The control: the dirty text in a fresh sibling the client never opened, so a
+	// server that says nothing when a set does not change still has a finding to
+	// publish. The result stands only if that publish comes from the same client.
+	const controlGap = async () => {
+		if (needsSiblingProjectRoot(fx))
+			return "the nested copy needs a sibling project root";
+		if (knownFinding === undefined)
+			return "the dirty phase published no finding to put to it";
+		const control = path.join(
+			path.dirname(absFile),
+			"clean-probe-control",
+			path.basename(absFile),
+		);
+		try {
+			fs.mkdirSync(path.dirname(control), { recursive: true });
+			fs.writeFileSync(control, knownFinding);
+			const window = await phaseWindow(control, knownFinding);
+			if (!(await held(control))) return "the serving client changed";
+			return window.pubs.some((p) => p.diags > 0)
+				? undefined
+				: "the client published nothing for it";
+		} catch (e) {
+			return `the control threw: ${e?.message ?? e}`;
+		}
+	};
+	const empty = ["withdrawPubs", "openCleanPubs"].filter(
+		(key) => result[key]?.length === 0,
+	);
+	if (empty.length > 0) {
+		const gap = await controlGap();
+		if (gap !== undefined) {
+			for (const key of empty) delete result[key];
+			notes.push(`silence not proven, the control failed: ${gap}`);
+		}
 	}
 	return result;
 }
@@ -399,6 +473,11 @@ export function createProbeFixture(deps) {
 						fx,
 						absFile,
 						serverId: row.serverId,
+						auxiliary: row.auxiliary,
+						// The finding the dirty phase published, to put to the control.
+						knownFinding: dirtyPubs.some((p) => p.diags > 0)
+							? dirtyContent
+							: undefined,
 						touch,
 						drainPublishTrace,
 						lsp,

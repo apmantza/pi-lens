@@ -37,6 +37,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
 	createProbeFixture,
+	SILENCE_PHASES_MS,
 	type ProbeRow,
 } from "../../scripts/lib/probe-fixture.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
@@ -1360,6 +1361,13 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		over: {
 			fx?: Record<string, unknown>;
 			alive?: () => string[];
+			// The client object the service names for a file (#5960 r4): the probe
+			// holds the serving client by identity, so a test replaces it by
+			// returning another object.
+			client?: (file: string) => object;
+			// The server the row measures (default the markdown primary); `typos`
+			// reads the auxiliary door for its client.
+			serverId?: string;
 			touchFile?: (
 				sim: ReturnType<typeof simulateServer>,
 				file: string,
@@ -1383,8 +1391,11 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		try {
 			const absFile = path.join(dst, "note.md");
 			fs.writeFileSync(absFile, over.dirty ?? "# t\n[[nope]] ERROR\n");
-			const sim = simulateServer("marksman", policy);
+			const serverId = over.serverId ?? "marksman";
+			const sim = simulateServer(serverId, policy);
 			const timeline = makeTimeline();
+			const client = {};
+			let silenceStartedAt = 0;
 			const probeFixture = createProbeFixture({
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
@@ -1394,9 +1405,26 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 							: sim.touchFile(file, content),
 					getWorkspaceDiagnosticsSupport: async () => {
 						over.onModeRead?.(sim, absFile);
+						silenceStartedAt = timeline.now();
 						return over.support ?? { mode: "push-only" };
 					},
-					getAliveServerIds: () => over.alive?.() ?? ["marksman"],
+					getWarmClientForFile: async (file: string) =>
+						(over.alive?.() ?? [serverId]).includes("marksman")
+							? {
+									client: over.client?.(file) ?? client,
+									info: { id: "marksman" },
+								}
+							: undefined,
+					getAuxiliaryClientsForFile: async (
+						file: string,
+						ids: ReadonlySet<string>,
+					) =>
+						(over.alive?.() ?? [serverId])
+							.filter((id) => ids.has(id))
+							.map((id) => ({
+								client: over.client?.(file) ?? client,
+								info: { id },
+							})),
 				}) as never,
 				repoRoot: process.cwd(),
 				install: false,
@@ -1420,7 +1448,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				cleanFixture: false,
 			};
 			await probeFixture({ ...fixture, ...over.fx } as never, dst, row);
-			return { row, sim };
+			return { row, sim, silenceMs: timeline.now() - silenceStartedAt };
 		} finally {
 			fs.rmSync(dst, { recursive: true, force: true });
 		}
@@ -1622,8 +1650,6 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			"the send was superseded",
 			{ diags: [], supersededServerIds: ["marksman"] },
 		],
-		["no client was acquired", undefined],
-		["a result with no diagnostics list", { inconclusive: false }],
 		[
 			"a wait that lapsed on another server",
 			{ ...QUIET_DEADLINE, inconclusiveServerIds: ["typos"] },
@@ -1911,6 +1937,325 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		);
 		expect(row.withdrawal).toBe("yes");
 		expect(row.openClean).toBe("silent");
+	});
+
+	// #5960 r4 A (PRRT_kwDORt8rec7Cuu1I, PRRT_kwDORt8rec7Cuu1N): an empty publish
+	// trace read as `silent` for a hung server, a dead one, a client of another
+	// root and a broken trace alike. An empty window now counts as silence only
+	// if the SAME client, after the last window, publishes the dirty text's
+	// finding for a document it has never opened (a fresh sibling, never the
+	// original: a server that says nothing on an unchanged set would fail a
+	// re-dirty of it). A non-empty window needs no control: the publish is the
+	// proof.
+	describe("an empty window needs a control the same client answers (#5960 r4)", () => {
+		const DIRTY = "# t\n[[nope]] ERROR\n";
+		const isControl = (file: string) => file.includes("clean-probe-control");
+		const isSibling = (file: string) => file.includes("clean-probe-");
+		/** A touch that reaches the server for `kept` files and says nothing for the rest. */
+		const quietFor =
+			(kept: (file: string, content: string) => boolean) =>
+			async (
+				sim: ReturnType<typeof simulateServer>,
+				file: string,
+				content: string,
+			) =>
+				kept(file, content) ? sim.touchFile(file, content) : QUIET_DEADLINE;
+		// A hung server: it published its finding in the dirty phase, then answers
+		// nothing for the fix, the clean sibling or the control.
+		const hung = quietFor(
+			(file, content) => !isSibling(file) && content !== fixture.kit.cleanText,
+		);
+
+		it("reads both columns unknown for a server that went quiet after its dirty publish (hung)", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{ touchFile: hung },
+			);
+			expect(row.behavior).toBe("silent");
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("control");
+		});
+
+		it("reads a quiet ready server as silence once a fresh sibling of the dirty text publishes", async () => {
+			const seen: Array<[string, string]> = [];
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{
+					touchFile: async (sim, file, content) => {
+						seen.push([file, content]);
+						return sim.touchFile(file, content);
+					},
+				},
+			);
+			expect(row.withdrawal).toBe("no");
+			expect(row.openClean).toBe("silent");
+			// The control is the dirty text in a document no earlier phase opened,
+			// never the original file re-dirtied.
+			const control = seen.filter(([file]) => isControl(file));
+			expect(control).toHaveLength(1);
+			expect(control[0][1]).toBe(DIRTY);
+			const earlier = seen
+				.slice(0, seen.indexOf(control[0]))
+				.map(([file]) => file);
+			expect(earlier).not.toContain(control[0][0]);
+		});
+
+		it("runs one control for both windows, after the last of them", async () => {
+			const { seen } = await (async () => {
+				const touched: string[] = [];
+				await measure(
+					{ publishes: "on-change", withdraws: false },
+					{
+						touchFile: async (sim, file, content) => {
+							touched.push(path.basename(path.dirname(file)));
+							return sim.touchFile(file, content);
+						},
+					},
+				);
+				return { seen: touched };
+			})();
+			expect(seen.slice(-2)).toEqual([
+				"clean-probe-open",
+				"clean-probe-control",
+			]);
+			expect(seen.filter((dir) => dir === "clean-probe-control")).toHaveLength(
+				1,
+			);
+		});
+
+		it("takes no control when every window published (the publish is the proof)", async () => {
+			const { row, sim } = await measure({
+				publishes: "every-scan",
+				withdraws: true,
+			});
+			expect(row.withdrawal).toBe("yes");
+			expect(row.openClean).toBe("publishes");
+			expect(sim.touches.some(isControl)).toBe(false);
+		});
+
+		it("keeps a withdrawal that published and reads the empty clean open unknown when the control stays quiet", async () => {
+			// The fix window published, so the withdrawal stands; the clean open was
+			// empty and nothing proves that silence, so it is not claimed.
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{ touchFile: quietFor((file) => !isSibling(file)) },
+			);
+			expect(row.withdrawal).toBe("yes");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("control");
+		});
+
+		it("reads both columns unknown when the client was replaced during the phases", async () => {
+			// A crash during the fix window and a respawn before the check: the
+			// service is alive and the control publishes, from another client.
+			let lookups = 0;
+			const first = {};
+			const second = {};
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{ client: () => (lookups++ < 1 ? first : second) },
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("client gone after the fix window");
+		});
+
+		it("reads an empty window unknown when the client was replaced between the last window and the control", async () => {
+			let lookups = 0;
+			const first = {};
+			const second = {};
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{ client: () => (lookups++ < 3 ? first : second) },
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("control");
+		});
+
+		it("reads an empty window unknown when another root's client serves the control sibling", async () => {
+			// The service is alive for the original file's root; the sibling resolves
+			// to a client of another root. Its publish is not this client's answer.
+			const own = {};
+			const other = {};
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{ client: (file) => (isControl(file) ? other : own) },
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("control");
+		});
+
+		it("takes no control from a dirty phase that published no finding (nothing known to re-publish)", async () => {
+			// Every scan publishes the empty set, so the dirty phase published but
+			// never a finding; later windows are quiet. Without a known finding there
+			// is nothing to put to the control, so an empty window stays unknown.
+			const { row, sim } = await measure(
+				{ publishes: "every-scan", withdraws: true },
+				{
+					dirty: "# t\nno finding here\n",
+					touchFile: quietFor(
+						(file, content) =>
+							!isSibling(file) && content !== fixture.kit.cleanText,
+					),
+				},
+			);
+			expect(row.openClean).toBe("unknown");
+			expect(sim.touches.some(isControl)).toBe(false);
+		});
+
+		it("reads an empty window unknown when the control publishes only an empty set (the finding is what it must re-publish)", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{
+					touchFile: async (sim, file, content) => {
+						if (isControl(file)) {
+							sim.late(file);
+							return { diags: [], inconclusive: false };
+						}
+						return sim.touchFile(file, content);
+					},
+				},
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+		});
+
+		// An auxiliary's client is not the file's warm client (that is the
+		// primary), so the row reads it off the auxiliary door: a primary that is
+		// alive says nothing about it.
+		const auxRow = {
+			serverId: "typos",
+			serving: () => [{ id: "marksman" }, { id: "typos", role: "auxiliary" }],
+			fx: { auxiliaryServerIds: ["typos"], serverHint: "typos" },
+		};
+
+		it("holds an auxiliary row's own client and measures it through the same control", async () => {
+			const { row, sim } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{ ...auxRow, alive: () => ["marksman", "typos"] },
+			);
+			expect(row.withdrawal).toBe("no");
+			expect(row.openClean).toBe("silent");
+			expect(sim.touches.some(isControl)).toBe(true);
+		});
+
+		it("reads an auxiliary row unknown when only the primary is alive", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{ ...auxRow, alive: () => ["marksman"] },
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("client not alive before the fix");
+		});
+
+		it("reads an empty window unknown when the control touch throws", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{
+					touchFile: async (sim, file, content) => {
+						if (isControl(file)) throw new Error("touch timed out");
+						return sim.touchFile(file, content);
+					},
+				},
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("control");
+		});
+
+		// Ready late: the touch said the server was still loading, and by the time
+		// the control ran it had finished. The control passes and the window must
+		// still read unknown, so the touch's own verdict is a check the control does
+		// not replace. (The same holds for a failed write, a superseded send and a
+		// deferred auxiliary: the control proves the client can publish at the end,
+		// not that THIS send reached it. The rows of `unmeasuredTouches` above run
+		// with a control that would pass.)
+		it("reads a window unknown when the server was loading during it and ready for the control", async () => {
+			const { row, sim } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{
+					touchFile: async (sim, file, content) =>
+						content === fixture.kit.cleanText
+							? {
+									diags: [],
+									inconclusive: true,
+									inconclusiveServerIds: ["marksman"],
+									inconclusiveReason: "server-loading",
+								}
+							: sim.touchFile(file, content),
+				},
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(sim.touches.some(isControl)).toBe(false);
+		});
+
+		// What the control replaces: a touch that found no client or no result
+		// reads as an empty window, and the control that follows is equally empty.
+		it("reads both columns unknown when no touch after the dirty phase resolves anything", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					touchFile: async (sim, file, content) =>
+						!isSibling(file) && content !== fixture.kit.cleanText
+							? sim.touchFile(file, content)
+							: undefined,
+				},
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+		});
+
+		// F10 (verify of round 3): fsharp's nested copy skips the row's dotnet
+		// restore, so fsautocomplete loads no project for it and a touch of any
+		// sibling is a conclusive empty answer. The real row, through the real
+		// probe: its clean open can no longer read `silent`, and no exception names
+		// the language.
+		it("reads open-clean unknown for the real fsharp row whose nested copies publish nothing", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					fx: { ...lspRow("fsharp") },
+					touchFile: async (sim, file, content) =>
+						isSibling(file)
+							? { diags: [], inconclusive: false }
+							: sim.touchFile(file, content),
+				},
+			);
+			expect(row.withdrawal).toBe("yes");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("control");
+		});
+
+		// PRISMA_NESTED: the control copy would join the row's own project, so the
+		// row has no control and an empty window there stays unknown. The skip of
+		// its clean open stays: its harm is a false `publishes` from an invalid
+		// schema, a NON-empty window, which no control rejects.
+		it("reads an empty fix window unknown for the real prisma row (no control exists for it)", async () => {
+			const { row, sim } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{ fx: { ...lspRow("prisma") } },
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(sim.touches.some(isSibling)).toBe(false);
+		});
+
+		it("spends no more than SILENCE_PHASES_MS on the windows and the control", async () => {
+			// The per-server cap adds SILENCE_PHASES_MS to its base; a control that
+			// ran past it would eat the cold-spawn margin and lose the row.
+			const { silenceMs } = await measure({
+				publishes: "on-change",
+				withdraws: false,
+			});
+			expect(silenceMs).toBeGreaterThan(0);
+			expect(silenceMs).toBeLessThanOrEqual(SILENCE_PHASES_MS);
+			expect(SILENCE_PHASES_MS).toBe(3 * (2500 + 2 * 400));
+		});
 	});
 
 	it("spends no silence window on a server whose diagnostic mode could not be read", async () => {
