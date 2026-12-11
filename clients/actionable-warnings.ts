@@ -2278,7 +2278,7 @@ export async function applyConservativeActionableWarningFixes(args: {
 					summary.skipped.push({ id: warning.id, reason: "multi_file_edit" });
 					continue;
 				}
-				const settleOwnWrite = args.ownWrite?.(warning.filePath);
+				const settleOwnWrite = args.ownWrite?.(target);
 				const applied = await applyWorkspaceEdit(edit, args.cwd, {
 					// #3541: the code action's positions are the server's view of
 					// `content`; inside pi's queue the edit applies only to it. A

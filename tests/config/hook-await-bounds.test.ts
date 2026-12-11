@@ -2590,7 +2590,9 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// signal cannot reach until #2523 AC4. 10 -> 11 (round 2): native call
 	// expectations are carried through the restore decision and add one await.
 	"clients/fix-run-restore.ts": 11,
-	"clients/format-service.ts": 4,
+	// 4 -> 5 (#5998): the queue entry `formatFile` awaited through its `enter`
+	// is now awaited in the callback itself, so the own-write hold follows it.
+	"clients/format-service.ts": 5,
 	// #2767: managed formatter resolution uses the installer's bounded probes;
 	// keep the measured count pinned until the formatter seam carries signals.
 	// 114 → 113 (#3038), recorded rather than absorbed: `hasEditorConfig` folded
@@ -2986,7 +2988,9 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// client of the current service already holds, one bounded notify write
 	// (a save, #3828 r3), never a spawn; its answer is the late row's outcome.
 	// #5851: +2 for trustGatedHold's inner?.acquire() (queue hold cannot abort mid-acquire) and resolveBoundPathToolCommand (no hook signal on runAutofix per #2523 AC4).
-	"clients/pipeline.ts": 66,
+	// 66 -> 67 (#5998): the own-write hold wraps trustGatedHold's acquire, the
+	// same queue entry, so one wait is now awaited through one more layer.
+	"clients/pipeline.ts": 67,
 	"clients/project-changes.ts": 2,
 	// 2 → 3 (#4937 review F1): `settleProjectSnapshotPersistsForTests` awaits the
 	// bounded persist wait, then rejects if work remains. Only the test helper

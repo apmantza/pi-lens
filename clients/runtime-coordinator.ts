@@ -3033,7 +3033,7 @@ export class RuntimeCoordinator {
 		filePath: string,
 		beforeSha256: string,
 		after: { size: number; sha256: string },
-		rewrite: (record: {
+		rewrite: (blocker: {
 			diagnostics: readonly Diagnostic[];
 			policySuppressed: boolean;
 		}) => { diagnostics: Diagnostic[]; policySuppressed: boolean },

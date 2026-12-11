@@ -8,7 +8,7 @@ import { hashContentBytes } from "./content-stamp.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
-import { anchorToPriorAnalysis } from "./pipeline.js";
+import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 /**
@@ -92,13 +92,13 @@ function followOwnWrite(
 		filePath,
 		beforeSha256,
 		{ size: bytes.byteLength, sha256: hashContentBytes(bytes) },
-		(record) => {
-			const diagnostics = record.diagnostics.map(place);
+		(blocker) => {
+			const diagnostics = blocker.diagnostics.map(place);
 			return {
 				diagnostics,
 				// The policy judged the old bytes, and its anchors read the file.
 				policySuppressed:
-					record.policySuppressed &&
+					blocker.policySuppressed &&
 					applyInlineBlockerPolicy({ filePath, summary: "", diagnostics }, root)
 						.body === undefined,
 			};
