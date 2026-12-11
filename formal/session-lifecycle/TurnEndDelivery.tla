@@ -25,6 +25,10 @@ MaxMsg == 2
 
 \* A copy is message m, rewritten (v = 1) by the commit gate or not. The pair
 \* orders as the write times do: the gate rewrites a record after its turn end.
+\* Write times are taken as distinct: the code stamps both copies to the
+\* millisecond, and two turn ends of one address in the same millisecond with a
+\* failed record write are outside the model (the reader then prefers the
+\* record, as its comparison is strict).
 None == [m |-> 0, v |-> 0]
 Copies == [m : 0..MaxMsg, v : 0..1]
 Newer(a, b) == a.m > b.m \/ (a.m = b.m /\ a.v > b.v)
