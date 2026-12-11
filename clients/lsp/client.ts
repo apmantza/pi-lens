@@ -3460,6 +3460,32 @@ function auxiliaryEmptyIsNotEvidence(
 	return true;
 }
 
+/** A path's stored publication: its cache entry, stamps, version and binding.
+ *  A receipt still in its quiet window is not stored and stays pending. */
+function dropStoredPublication(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	state.pushDiagnostics.delete(normalizedPath);
+	state.pushDiagnosticTimestamps.delete(normalizedPath);
+	state.diagnosticDocVersions.delete(normalizedPath);
+	state.diagnosticBindings.delete(normalizedPath);
+	state.diagnosticsVersionsByPath.delete(normalizedPath);
+}
+
+/**
+ * #6073 (F1): forget an empty answer the server gave before its readiness
+ * changed. The touch reads the stored entry and its stamp as proof that the
+ * server answered, whatever the wait returned, so both go, and an empty publish
+ * from the same time with them. A path with a finding keeps everything: a
+ * finding is evidence at any readiness.
+ */
+function dropEmptyAnswer(state: LSPClientState, normalizedPath: string): void {
+	if (getMergedDiagnosticsForPath(state, normalizedPath).length > 0) return;
+	invalidatePullStateForPath(state, normalizedPath);
+	dropStoredPublication(state, normalizedPath);
+}
+
 /**
  * #4764: the empty answers this client stored BEFORE it reported its config
  * failure came from the same rule-less server, so they are retracted rather
@@ -3480,11 +3506,7 @@ function retractUnscannedEmptyPublications(state: LSPClientState): number {
 		if (diags.length === 0) emptyStoredPaths.push(normalizedPath);
 	}
 	for (const normalizedPath of emptyStoredPaths) {
-		state.pushDiagnostics.delete(normalizedPath);
-		state.pushDiagnosticTimestamps.delete(normalizedPath);
-		state.diagnosticDocVersions.delete(normalizedPath);
-		state.diagnosticBindings.delete(normalizedPath);
-		state.diagnosticsVersionsByPath.delete(normalizedPath);
+		dropStoredPublication(state, normalizedPath);
 		retracted += 1;
 		emitBounded(
 			"lsp_publish_dropped_server_config_failed",
@@ -3588,6 +3610,7 @@ export function setupIncomingHandlers(
 			// to when that timer actually fires, i.e. the real debounce wait, not
 			// time-since-didOpen.
 			const publishReceivedAt = Date.now();
+			const statusAtReceipt = state.serverStatus;
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
 			const docVersion = params.version;
@@ -3976,6 +3999,18 @@ export function setupIncomingHandlers(
 					newDiags.length === 0 &&
 					auxiliaryEmptyIsNotEvidence(state, normalizedPath, docVersion)
 				) {
+					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
+					return;
+				}
+				// #6073 (F1): nor may an empty set the server sent before its readiness
+				// changed. The gate at receipt saw a ready server; loading was
+				// announced inside this window.
+				if (
+					newDiags.length === 0 &&
+					!pullAnswerIsSettled(state, statusAtReceipt)
+				) {
+					countPublication(state, normalizedPath);
+					noteReadinessGate(state);
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
 				}
@@ -5466,8 +5501,9 @@ const PULL_UNSETTLED = Symbol("pull-unsettled");
 const REFRESH_REPULL_SIGNAL = new AbortController().signal;
 
 /**
- * #5487: was the server ready for the whole of a request that left when it had
- * announced `sentAt`? A server that announced nothing is, as today. One that
+ * #5487: has the server been ready, with no change, since it had announced
+ * `sentAt`: when a pull left, when its empty answer was taken, or when an empty
+ * publish arrived (#6073)? A server that announced nothing is, as today. One that
  * announced loading, or whose readiness changed in flight (its first notice
  * included), is not.
  */
@@ -5669,8 +5705,8 @@ export async function clientWaitForDiagnostics(
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
 		abortSignal?: AbortSignal | undefined;
-		/** #6073: the deadline of the push wait this call continues. Set only by
-		 *  the re-entry at the end of this function, never by a caller. */
+		/** #6073: the deadline of the wait this call continues. Set only by the
+		 *  two re-entries in this function, never by a caller. */
 		pushDeadlineAt?: number;
 	} = {},
 ): Promise<PushWaitOutcome> {
@@ -5762,6 +5798,8 @@ export async function clientWaitForDiagnostics(
 			return "answered";
 		}
 		let sawClean = outcome.status === "clean";
+		// #6073: the readiness the gate took that answer under.
+		const answeredUnder = state.serverStatus;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
 		const retryBudgetMs =
@@ -5770,13 +5808,15 @@ export async function clientWaitForDiagnostics(
 				: 0;
 		const startedAt = Date.now();
 
-		// Retry within budget to catch incremental servers whose first pull is
-		// empty while analysis is still running (rust-analyzer). A `clean` seen at
-		// any point is a valid affirmative answer for this touch. #5911 r2: a
-		// caller that left stops the retries (a sleep already running ends on
+		// Hold an answer that is not `found` for the retry budget, so a publish
+		// or a readiness notice that follows it still counts for this touch. The
+		// hold asks the server again only when PI_LENS_LSP_PULL_RETRY_INTERVAL_MS
+		// is set below the budget: at their defaults both are 250 ms, so the
+		// budget is spent when the sleep ends and no second pull is sent. #5911
+		// r2: a caller that left ends the hold (a sleep already running ends on
 		// its own, within one retry interval). A death or a race cancel runs to
-		// the retry budget, which sends nothing to a dead client and is settled
-		// by the push wait's arm.
+		// the budget, which sends nothing to a dead client and is settled by the
+		// push wait's arm.
 		while (
 			outcome.status !== "found" &&
 			// #6014: a refused pull made the server push-only
@@ -5800,6 +5840,30 @@ export async function clientWaitForDiagnostics(
 				callerSignal,
 			);
 			if (outcome.status === "clean") sawClean = true;
+		}
+		// #6073 (F1): an empty answer counts only while the server's readiness is
+		// the one it was given under. A server that announced loading during the
+		// hold, or went through a whole loading phase in it, had not read the
+		// workspace when it answered. The answer is dropped and this call enters
+		// again with the deadline it already has, so the readiness gate above
+		// takes the next one.
+		if (
+			outcome.status !== "found" &&
+			sawClean &&
+			!pullAnswerIsSettled(state, answeredUnder)
+		) {
+			noteReadinessGate(state);
+			dropEmptyAnswer(state, normalizedPath);
+			return clientWaitForDiagnostics(
+				state,
+				filePath,
+				Math.max(0, pullDeadlineAt - Date.now()),
+				{
+					...options,
+					abortSignal: callerSignal,
+					pushDeadlineAt: pullDeadlineAt,
+				},
+			);
 		}
 		// #5097: an abort that cut the pull leaves nothing to wait for: the push
 		// wait below would run out the whole budget. #5911 r2: the outcome names

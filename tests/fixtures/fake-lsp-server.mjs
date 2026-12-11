@@ -1012,6 +1012,20 @@ function send(msg) {
 // it with `quiescent` still true, with no loading phase between.
 // `FAKE_LSP_LOADING_REFRESH=1` also sends `workspace/diagnostic/refresh` when
 // loading starts, as rust-analyzer does. Off by default.
+// `FAKE_LSP_LOADING_AFTER_PULL_MS=N` (#6073): the server is silent until it has
+// answered a pull. It answers that one EMPTY, then starts the loading phase
+// above N ms later, so the client already holds the empty answer when
+// `quiescent:false` arrives. `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
+// every pull and never finds anything: a server that never settles.
+// `FAKE_LSP_LOADING_PUBLISH_BEFORE_START=1` publishes an empty set right before
+// the notice: still in the client's quiet window when loading is announced.
+const LOADING_AFTER_PULL_MS = Number.parseInt(
+	process.env.FAKE_LSP_LOADING_AFTER_PULL_MS ?? "-1",
+	10,
+);
+const LOADING_AFTER_EVERY_PULL =
+	process.env.FAKE_LSP_LOADING_AFTER_EVERY_PULL === "1";
+let loadingAfterPullSpent = false;
 const LOADING_MS = Number.parseInt(process.env.FAKE_LSP_LOADING_MS ?? "0", 10);
 const LOADING_REFRESH_ID = "fake-loading-refresh";
 const OPEN_REFRESH_ID = "fake-open-refresh";
@@ -1041,6 +1055,21 @@ function announceStatus(quiescent) {
 			message: workspaceFailed() ? "Failed to load workspaces." : null,
 		},
 	});
+}
+function loadAfterPull(uri) {
+	if (LOADING_AFTER_PULL_MS < 0) return;
+	if (loadingAfterPullSpent && !LOADING_AFTER_EVERY_PULL) return;
+	loadingAfterPullSpent = true;
+	setTimeout(() => {
+		if (process.env.FAKE_LSP_LOADING_PUBLISH_BEFORE_START === "1") {
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri, diagnostics: [] },
+			});
+		}
+		startLoading();
+	}, LOADING_AFTER_PULL_MS).unref?.();
 }
 function startLoading() {
 	if (!(LOADING_MS > 0)) return;
@@ -1127,6 +1156,8 @@ let clientRegistersPullDynamically = false;
 // #6073: csharp-ls registers its pull about 50 ms after `initialize`, while the
 // first wait is armed. A `$/test/registerPull` notification sends the same
 // registration on demand, so a test places it after the wait without a timer.
+// `FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS=N` sends it N ms after each didOpen, for
+// a test that drives the whole touch and has no handle on the connection.
 function registerPull() {
 	send({
 		jsonrpc: "2.0",
@@ -1526,7 +1557,8 @@ function handle(raw) {
 
 	// Ignore notifications without id
 	if (data.method === "initialized") {
-		startLoading();
+		if (LOADING_AFTER_PULL_MS >= 0) loadingUntil = Number.POSITIVE_INFINITY;
+		else startLoading();
 		if (
 			process.env.FAKE_LSP_REGISTER_PULL_DYNAMICALLY === "1" &&
 			clientRegistersPullDynamically
@@ -1647,6 +1679,15 @@ function handle(raw) {
 			data.params?.textDocument?.text ?? "",
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
+		if (
+			clientRegistersPullDynamically &&
+			process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS !== undefined
+		) {
+			setTimeout(
+				registerPull,
+				Number.parseInt(process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS, 10),
+			).unref?.();
+		}
 		if (JDTLS_LIKE) jdtlsOnOpen(data.params?.textDocument?.uri);
 		// #5097: "FAKE_LSP_REFRESH_ON_OPEN=1" sends a server-initiated
 		// `workspace/diagnostic/refresh` shortly after each didOpen, so a client
@@ -2110,6 +2151,7 @@ function handle(raw) {
 			const items = CLOSED_FILE_CACHE
 				? checkerDiagnostics(uri)
 				: isLoading() ||
+				LOADING_AFTER_EVERY_PULL ||
 				workspaceFailed() ||
 				PULL_RESPONSE === "empty" ||
 				(text.includes("fake-lsp-clean") && PULL_RESPONSE !== "items")
@@ -2150,6 +2192,7 @@ function handle(raw) {
 				},
 			});
 			if (flipped) loadingUntil = 0;
+			loadAfterPull(uri);
 		};
 		pullCount += 1;
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {

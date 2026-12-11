@@ -506,6 +506,145 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		expect(elapsedMs).toBeLessThan(1_900);
 	}, 30_000);
 
+	// Recurrence: #6073 review r1 F1. The server answers the first pull empty and
+	// announces `quiescent:false` 20 ms later. The wait kept that answer across
+	// the change, so a file with an error read `confirmed` clean after 250 ms.
+	// Both ways a client reaches the pull share the wait, so each order runs on a
+	// static provider and on a pull registered under the armed wait.
+	describe.each([
+		["a static pull provider", {}],
+		[
+			"a pull registered under the wait",
+			{
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS: "50",
+			},
+		],
+	] as const)("an empty answer given before loading starts: %s", (_, env) => {
+		it("is inconclusive while the server is still loading", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "20000",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusive).toBe(true);
+			expect(result?.inconclusiveReason).toBe("server-loading");
+			expect(gatedLedgerCount()).toBeGreaterThan(0);
+		}, 30_000);
+
+		// Loading starts and ends inside the 250 ms window, so no status reads
+		// loading when the window ends: only the revision tells.
+		it("is asked again when loading starts and ends within the retry window", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.diags).toEqual([
+				expect.objectContaining({ code: "FAKE1001" }),
+			]);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// The same order on a clean file still ends in a clean answer: the one the
+		// loaded server gives.
+		it("confirms a clean file on the answer given after loading", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+			});
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.diags).toEqual([]);
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// Every answer is followed by another loading phase, so no answer is ever
+		// current. The wait ends at its own deadline, inconclusive, once.
+		it("ends at the deadline when every answer is followed by loading", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_AFTER_EVERY_PULL: "1",
+			});
+			const started = Date.now();
+			const result = await touch(filePath, DIRTY);
+			const elapsedMs = Date.now() - started;
+
+			expect(result?.diags).toEqual([]);
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusive).toBe(true);
+			// 1500 ms budget plus process start; a second budget would end past 3 s.
+			expect(elapsedMs).toBeLessThan(2_900);
+		}, 30_000);
+
+		it("names the failed load when that is what followed the answer", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_HEALTH: "error",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusiveReason).toBe("server-load-failed");
+		}, 30_000);
+
+		// The empty publish that came with the open is as old as the pull's answer
+		// and leaves its debounce window after loading started. Stored then, it was
+		// the touch's evidence that the server had answered.
+		it("takes no empty publish received before loading as the answer", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "20000",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_PUSH_EMPTY: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusiveReason).toBe("server-loading");
+		}, 30_000);
+
+		// Received before the notice, stored after the wait dropped the pull's
+		// answer: 150 ms after a publish that came 180 ms into the 250 ms window.
+		it("refuses an empty publish whose quiet window ends after loading starts", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "20000",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "180",
+				FAKE_LSP_LOADING_PUBLISH_BEFORE_START: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusiveReason).toBe("server-loading");
+		}, 30_000);
+
+		it("takes no earlier empty publish as the answer when the pull after loading fails", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_PUSH_EMPTY: "1",
+				FAKE_LSP_LOADING_IGNORE_PULL_AFTER: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusive).toBe(true);
+		}, 30_000);
+	});
+
 	// Recurrence (review of #5495, F3): `clientShutdownOnce` removed the emitter's
 	// listeners before the dispose event, so a graceful shutdown never woke a wait
 	// held on a loading server and the touch outlived it by its whole budget.
