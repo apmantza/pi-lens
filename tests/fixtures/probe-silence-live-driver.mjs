@@ -118,7 +118,9 @@ const row = {
 	firstPublish: "unknown",
 	cleanFixture: false,
 };
-const dst = fs.mkdtempSync(path.join(scratch, "ws-"));
+// The scratch root is the test's own contained directory; one workspace in it.
+const dst = path.join(scratch, "workspace");
+fs.mkdirSync(dst, { recursive: true });
 try {
 	await probeFixture(
 		{
