@@ -4095,6 +4095,25 @@ describe("the full scan's correlated write is not a check (#5258)", () => {
 		expect(finalOf("lane.ts")).toBe(true);
 	});
 
+	// Recurrence prevented: the guard the disposition seam used to carry inline
+	// restored the flag after the commit, so the store-change listener (the
+	// footer projection) was notified of a final snapshot first.
+	it("never tells a listener the record is final", () => {
+		recordFormatter("/repo/seen.ts", "biome", true, true);
+		const seen: boolean[] = [];
+		const listener = () => {
+			seen.push(exportWidgetState().files[0].hasFinalDiagnosticsSnapshot);
+		};
+		setWidgetChangeCallback(listener);
+		try {
+			reconcileCorrelatedScanDiagnostics("/repo/seen.ts", []);
+		} finally {
+			clearWidgetChangeCallback(listener);
+		}
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen).not.toContain(true);
+	});
+
 	it("never moves the clock of an unfinished record", () => {
 		recordFormatter("/repo/fmt.ts", "biome", true, true);
 		const before = exportWidgetState().files[0];
