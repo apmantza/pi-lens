@@ -174,6 +174,7 @@ async function measureSilencePhases({
 	lsp,
 	servesFile,
 	sleep,
+	clock,
 }) {
 	const notes = [];
 	const fixed = fx.kit?.cleanText;
@@ -184,12 +185,22 @@ async function measureSilencePhases({
 	const phaseWindow = async (file, content) => {
 		const pubs = [];
 		let touched;
+		// #5960 r3 F9: a window lasts STEP_WAIT_MS + 2 * SETTLE_MS from its start,
+		// whatever the touch returned. `touch` treats STEP_WAIT_MS as a ceiling and
+		// may answer earlier (marksman's strategy budget is 1.5 s), so the rest of
+		// the span is slept here, not skipped. SILENCE_PHASES_MS budgets this length.
+		const started = clock();
 		// A publish that landed after the previous phase was drained (the mode
 		// read can wait seconds) is not this phase's: discard it first.
 		drainPublishTrace([], serverId, file);
 		try {
 			touched = await touch(content, STEP_WAIT_MS, file);
-			await sleep(2 * SETTLE_MS);
+			await sleep(
+				Math.max(
+					2 * SETTLE_MS,
+					started + STEP_WAIT_MS + 2 * SETTLE_MS - clock(),
+				),
+			);
 		} finally {
 			drainPublishTrace(pubs, serverId, file);
 		}
@@ -248,7 +259,8 @@ async function measureSilencePhases({
  * @param {object} deps the script's live collaborators: `lsp`, `repoRoot`,
  *   `install`, `ensureTool`, `initLSPConfig`, `getServersForFileWithConfig`,
  *   `bootstrapFixtureWorkspace`, `trustRefusal`, `drainPublishTrace`,
- *   `pubLogSize`, `sleep`.
+ *   `pubLogSize`, `sleep`, and `clock` (ms, defaults to the wall clock; a test
+ *   passes its own so a window runs without a real wait).
  */
 export function createProbeFixture(deps) {
 	const {
@@ -263,6 +275,7 @@ export function createProbeFixture(deps) {
 		drainPublishTrace,
 		pubLogSize,
 		sleep,
+		clock = () => Date.now(),
 	} = deps;
 	return async function probeFixture(fx, dst, row) {
 		// `dst` is pre-created by the caller (mkdtemp'd BEFORE `withTimeout` starts
@@ -395,6 +408,7 @@ export function createProbeFixture(deps) {
 								(server) => server.id === row.serverId,
 							),
 						sleep,
+						clock,
 					})
 				: { notes: ["no dirty publish"] };
 		const obs = {

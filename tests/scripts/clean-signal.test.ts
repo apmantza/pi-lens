@@ -1334,6 +1334,27 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		kit: { cleanText: "# fine\n" },
 	};
 
+	// #5960 r3 F9: the test's own clock. The probe's `sleep` and `clock` both read
+	// this timeline, so a window runs without a real wait, and a publish scheduled
+	// with `at` lands when a sleep crosses its time.
+	function makeTimeline() {
+		let now = 0;
+		let due: Array<{ at: number; run: () => void }> = [];
+		return {
+			now: () => now,
+			at(time: number, run: () => void) {
+				due.push({ at: time, run });
+			},
+			async advance(ms: number) {
+				now += Math.max(0, ms);
+				const ready = due.filter((job) => job.at <= now);
+				due = due.filter((job) => job.at > now);
+				for (const job of ready) job.run();
+			},
+		};
+	}
+	type Timeline = ReturnType<typeof makeTimeline>;
+
 	async function measure(
 		policy: Policy,
 		over: {
@@ -1343,6 +1364,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				sim: ReturnType<typeof simulateServer>,
 				file: string,
 				content: string,
+				timeline: Timeline,
 			) => Promise<unknown>;
 			dirty?: string;
 			serving?: (file: string) => Array<{ id: string }>;
@@ -1362,12 +1384,13 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			const absFile = path.join(dst, "note.md");
 			fs.writeFileSync(absFile, over.dirty ?? "# t\n[[nope]] ERROR\n");
 			const sim = simulateServer("marksman", policy);
+			const timeline = makeTimeline();
 			const probeFixture = createProbeFixture({
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
 					touchFile: (file: string, content: string) =>
 						over.touchFile
-							? over.touchFile(sim, file, content)
+							? over.touchFile(sim, file, content, timeline)
 							: sim.touchFile(file, content),
 					getWorkspaceDiagnosticsSupport: async () => {
 						over.onModeRead?.(sim, absFile);
@@ -1383,7 +1406,8 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				bootstrapFixtureWorkspace: async () => ({ absFile }),
 				drainPublishTrace: sim.drain,
 				pubLogSize: sim.size,
-				sleep: async () => undefined,
+				clock: () => timeline.now(),
+				sleep: (ms: number) => timeline.advance(ms),
 			});
 			const row: ProbeRow & Record<string, unknown> = {
 				lang: "markdown",
@@ -1783,6 +1807,66 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		);
 		expect(row.openClean).toBe("silent");
 		expect(sim.touches.some((f) => f.includes("clean-probe-open"))).toBe(true);
+	});
+
+	// #5960 r3 F9 (Greptile PRRT_kwDORt8rec7CthFB): touchFile treats the wait as a
+	// ceiling and may return before it (marksman's strategy budget is 1.5 s). A
+	// window must still last STEP_WAIT_MS + 2 * SETTLE_MS from its start, so a
+	// publish that lands inside that span counts. The fix window's touch returns
+	// early here, with nothing published; the server's empty publish lands later.
+	describe("a window lasts its full length whatever the touch returned (#5960 r3 F9)", () => {
+		const earlyTouch =
+			(publishAfter: number) =>
+			async (
+				sim: ReturnType<typeof simulateServer>,
+				file: string,
+				content: string,
+				timeline: Timeline,
+			) => {
+				if (
+					file.includes("clean-probe-open") ||
+					content !== fixture.kit.cleanText
+				)
+					return sim.touchFile(file, content);
+				timeline.at(timeline.now() + publishAfter, () => sim.late(file));
+				await timeline.advance(1500);
+				return { diags: [], inconclusive: false };
+			};
+
+		it("counts a publish that lands inside the full window after a touch that returned early", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{ touchFile: earlyTouch(2400) },
+			);
+			expect(row.withdrawal).toBe("yes");
+		});
+
+		it("does not count a publish that lands after the full window closed", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{ touchFile: earlyTouch(3400) },
+			);
+			expect(row.withdrawal).toBe("no");
+		});
+
+		it("settles two windows of SETTLE after a touch that outlasted the window", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					touchFile: async (sim, file, content, timeline) => {
+						if (
+							file.includes("clean-probe-open") ||
+							content !== fixture.kit.cleanText
+						)
+							return sim.touchFile(file, content);
+						timeline.at(timeline.now() + 3500, () => sim.late(file));
+						await timeline.advance(3400);
+						return { diags: [], inconclusive: false };
+					},
+				},
+			);
+			expect(row.withdrawal).toBe("yes");
+		});
 	});
 
 	it("reads both columns unknown for a fixture with no fixed text", async () => {

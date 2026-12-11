@@ -54,6 +54,8 @@ export function createProbeFixture(deps: {
 	};
 	pubLogSize(): number;
 	sleep(ms: number): Promise<void>;
+	/** #5960 r3 F9: wall time in ms; a window lasts its full length from its start. */
+	clock?(): number;
 }): (
 	fx: {
 		lang: string;
