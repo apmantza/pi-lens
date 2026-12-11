@@ -729,6 +729,32 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		expect(listedBy(report, SYNTAX_SECOND.message), report).toBe(1);
 	});
 
+	// Recurrence: without the tool as the rule-less fallback, two tools' rule-less
+	// findings at one place share one key and the later one reads as a copy.
+	it("#5412 lists two tools' rule-less findings at one place as two", async () => {
+		const report = await lensReport(
+			[{ ...SYNTAX_FIRST, tool: "pyright" }],
+			[server(SYNTAX_SECOND)],
+			tmp,
+		);
+		expect(listedBy(report, SYNTAX_FIRST.message), report).toBe(1);
+		expect(listedBy(report, SYNTAX_SECOND.message), report).toBe(1);
+	});
+
+	// Recurrence (#5816): the dispatcher keeps a lane that reports more messages
+	// at a place than the standing one; the merge reads the same rule, so the
+	// server's copy of the CLI's finding folds and its second message stays.
+	it("#5816 lists a server's second message beside the CLI's one at the place", async () => {
+		const second = { ...PYRIGHT_SERVER, message: "a second, distinct message" };
+		const report = await lensReport(
+			[PYRIGHT_CLI],
+			[server(PYRIGHT_SERVER), server(second)],
+			tmp,
+		);
+		expect(listedBy(report, PYRIGHT_MESSAGE), report).toBe(1);
+		expect(listedBy(report, second.message), report).toBe(1);
+	});
+
 	// The spelling case: the sweep names the file through a link, the stored row
 	// through the real directory (#4689). The merge keys the path identity.
 	it.skipIf(process.platform === "win32")(
