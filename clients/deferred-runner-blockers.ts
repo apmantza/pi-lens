@@ -184,8 +184,9 @@ export function recordDeferredRunnerBlockers(
 /**
  * #4484 round 2: retire the blockers a settled run of their own runner no
  * longer observes. `kept` is the run's policy survivors from
- * {@link judgeDeferredRunnerFindings}. A run that reached no verdict retires
- * nothing. The coordinator requires the run to be about the recorded bytes
+ * {@link judgeDeferredRunnerFindings}. A run that reached no verdict, or whose
+ * answer the freshness gate dropped a finding from as stale, retires nothing.
+ * The coordinator requires the run to be about the recorded bytes
  * (read time and content hash), which also refuses an answer about older
  * bytes.
  *
@@ -194,7 +195,7 @@ export function recordDeferredRunnerBlockers(
 export function retireSettledRunnerBlockers(
 	runtime: RuntimeCoordinator,
 	pending: PendingRunnerFindings,
-	verdict: Pick<DeferredRunnerVerdict, "kept">,
+	verdict: Pick<DeferredRunnerVerdict, "kept" | "stale">,
 ): number {
 	const result = pending.result;
 	// #4484 round 7: a settled skip that defers to a covering lane retires
@@ -208,6 +209,10 @@ export function retireSettledRunnerBlockers(
 			result.skipReason === "covered-by-primary")
 	)
 		return 0;
+	// #5998: a finding the freshness gate called stale is about older bytes, so
+	// an answer that dropped one is no observation: "no finding kept" would read
+	// as "no longer reported". The blocker waits for a current answer.
+	if (verdict.stale > 0) return 0;
 	const bytes = readBytes(pending.filePath);
 	// #4484 round 3: what the run's edit-range gate withheld is still
 	// observed, at its own line.

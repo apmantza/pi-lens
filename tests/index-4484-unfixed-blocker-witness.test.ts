@@ -1474,6 +1474,82 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		pendingCleanup = undefined;
 	}, 120_000);
 
+	// Recurrence (#5998 remainder, since #4484 r2 in v4.4.4): an edit kept the
+	// blocker while the server was slow, its late answer reported the error,
+	// and the same bytes were written again (`sed -i` with no match, an editor
+	// save). The mtime moved past the answer's mark, so the freshness gate
+	// called the answer stale, and the settle read "no finding kept" as "no
+	// longer reported": it retired the blocker and the commit went through.
+	// A late answer in hand: `lateAnswerKeptUnderRewrite` settles it and then
+	// writes the same bytes again, the mtime a second after the answer's mark.
+	async function lateAnswerKeptUnderRewrite(
+		s: Awaited<ReturnType<typeof openSession>>,
+	): Promise<void> {
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		boundary.lsp.mode = "hold";
+		expect(await s.edit(V2_OTHER_LINE, [3])).toMatch(STILL_UNFIXED);
+		// The answer arrives after the edit and still reports the error.
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+		const settled = peekSettledRunnerFindings();
+		expect(settled.length).toBeGreaterThanOrEqual(1);
+		expect(settled[0]?.result?.diagnostics.length).toBeGreaterThanOrEqual(1);
+		// The same bytes again, from outside the session.
+		fs.writeFileSync(s.target, V2_OTHER_LINE);
+		const later = new Date(settled[0]!.markedAtMs + 1_000);
+		fs.utimesSync(s.target, later, later);
+	}
+
+	/** The agent fixes the file while the server is slow; its answer settles clean. */
+	async function fixedAnswerSettles(
+		s: Awaited<ReturnType<typeof openSession>>,
+	): Promise<void> {
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		await s.write(V_FIXED);
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+	}
+
+	it("keeps a blocker at the commit gate when the same bytes are written again after its late answer settled (#5998)", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("sb", "src/late-same-bytes.ts", V_FIXED);
+		await lateAnswerKeptUnderRewrite(s);
+		expect(await s.commitBlocked()).toBe(true);
+		// The stale answer ends nothing, and asking again changes nothing.
+		expect(await s.commitBlocked()).toBe(true);
+		// Control: a later fresh answer without the finding ends it.
+		await fixedAnswerSettles(s);
+		expect(await s.commitBlocked()).toBe(false);
+		pendingCleanup = undefined;
+	}, 120_000);
+
+	it("keeps a blocker through the turn end when the same bytes are written again after its late answer settled (#5998)", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("sbt", "src/late-same-bytes-turn.ts", V_FIXED);
+		await lateAnswerKeptUnderRewrite(s);
+		// No commit asks first: only the turn end's late lane judges the answer.
+		const turnEnd = await s.endTurn();
+		expect(turnEnd).toMatch(/STOP[^]*L2/);
+		expect(turnEnd).not.toContain("Resolved this turn");
+		expect(await s.commitBlocked()).toBe(true);
+		// Control: a later fresh answer without the finding ends it at turn end.
+		await fixedAnswerSettles(s);
+		expect(await s.endTurn()).toMatch(
+			/Resolved this turn: src\/late-same-bytes-turn\.ts/,
+		);
+		expect(await s.commitBlocked()).toBe(false);
+		pendingCleanup = undefined;
+	}, 120_000);
+
 	// Recurrence: an unused value blocks only while the delta calls it new, so
 	// the next unrelated write dropped it from the record as if fixed (TLC
 	// MutPromotedClear).
