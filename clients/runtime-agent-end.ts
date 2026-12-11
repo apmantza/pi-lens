@@ -36,12 +36,12 @@ import { captureLspServiceGeneration } from "./lsp/server-launch.js";
 import {
 	type LspResyncOutcome,
 	chainLateFormatResync,
-	holdBlockersOverOwnWrite,
 	resyncHeldLspDocument,
 	resyncLspFile,
 	runAutofix,
 	runFormatPhase,
 } from "./pipeline.js";
+import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import { queueAgentAdvisory } from "./agent-nudge.js";
 import { holdFileMutationQueue } from "./file-mutation-queue.js";
 import { renderFixRunLoss } from "./fix-run-restore.js";

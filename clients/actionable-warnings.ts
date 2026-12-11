@@ -2293,6 +2293,8 @@ export async function applyConservativeActionableWarningFixes(args: {
 							}
 						: {}),
 				});
+				// A refused edit throws: it wrote nothing, and the bytes that made it
+				// stale are somebody else's.
 				settleOwnWrite?.();
 				appliedResults.push(applied);
 				for (const changedFile of applied.files) changedFiles.add(changedFile);

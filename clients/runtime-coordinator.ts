@@ -2961,6 +2961,9 @@ export class RuntimeCoordinator {
 	 * blocker with one record per file per session. A deleted file is the
 	 * snapshot's own reconcile (#1245).
 	 *
+	 * pi-lens's own write is no outside change (#5998): it proves nothing was
+	 * fixed, so each writer moves the baselines over it (`followOwnWrite`).
+	 *
 	 * The session read and the commit gate call this before they read the
 	 * store, each for its own session, as `retireForeignRowsOfMissingFiles`.
 	 *
@@ -3035,15 +3038,17 @@ export class RuntimeCoordinator {
 			policySuppressed: boolean;
 		}) => { diagnostics: Diagnostic[]; policySuppressed: boolean },
 	): boolean {
-		const existing = this._pendingInlineBlockers.get(filePath);
+		let existing = this._pendingInlineBlockers.get(filePath);
 		// A writer that changed nothing is no write: moving `rewrittenAtMs` for it
 		// would refuse the answer of a run that did read these bytes.
 		if (!existing || after.sha256 === beforeSha256) return false;
-		if (existing.reobserved?.sha256 === beforeSha256)
-			this._pendingInlineBlockers.set(filePath, {
+		if (existing.reobserved?.sha256 === beforeSha256) {
+			existing = {
 				...existing,
 				reobserved: { ...existing.reobserved, ...after },
-			});
+			};
+			this._pendingInlineBlockers.set(filePath, existing);
+		}
 		if (existing.recordedHash !== beforeSha256) return false;
 		const { diagnostics, policySuppressed } = rewrite({
 			diagnostics: existing.diagnostics ?? [],

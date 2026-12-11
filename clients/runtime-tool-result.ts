@@ -128,11 +128,11 @@ import {
 	peekLSPService,
 } from "./lsp/capabilities.js";
 import {
-	holdBlockersOverOwnWrite,
 	type PipelineResult,
 	runPipeline,
 	type WithheldEvidence,
 } from "./pipeline.js";
+import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import {
 	type AuthoritativeAttachmentDecision,
 	renderPostAutofixNotice,
