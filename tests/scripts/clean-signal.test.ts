@@ -1629,6 +1629,14 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			{ ...PARTIAL_ANSWER, deferredServerIds: ["marksman"] },
 		],
 		[
+			"a quiet deadline that also names this server as pending",
+			{
+				...QUIET_DEADLINE,
+				unconfirmedServerIds: ["marksman"],
+				deferredServerIds: ["marksman"],
+			},
+		],
+		[
 			"a partial answer whose unconfirmed list is not a list",
 			{ ...PARTIAL_ANSWER, unconfirmedServerIds: "typos" },
 		],
