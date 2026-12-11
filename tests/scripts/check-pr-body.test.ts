@@ -1064,9 +1064,7 @@ describe("test-reference positive recognition (#3013)", () => {
 		(deleted: readonly string[]) =>
 		(args: string[], options: Record<string, unknown> = {}) => {
 			if (args[0] === "rev-parse" && args[1] === "HEAD") return "";
-			const output = String(
-				gitExecFileSync(args, { encoding: "utf8", ...options }),
-			);
+			const output = fixtureGit(args, { encoding: "utf8", ...options });
 			return args[0] === "ls-files"
 				? `${output}${deleted.map((path) => `${path}\n`).join("")}`
 				: output;
