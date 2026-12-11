@@ -9094,6 +9094,10 @@ export async function createLSPClient(options: {
 				...state.documentPullDiagnostics.keys(),
 			]);
 			for (const key of keys) {
+				// #6104: the clear below would cancel a newer publish that is still in
+				// its quiet window. That publish replaces this answer; a later prune
+				// decides about it.
+				if (state.pendingDiagnostics.has(key)) continue;
 				const diags = getMergedDiagnosticsForPath(state, key);
 				const ts = diagnosticsPublishedAtForPath(state, key) ?? 0;
 				if (!predicate(key, ts, diags)) continue;
