@@ -34,6 +34,7 @@
  * matcher's admitted forms and named misses are in its own module header.
  */
 
+import { scanFindingKeySites } from "./finding-key-scan.js";
 import { scanPathIdentitySites } from "./path-identity-scan.js";
 import { isUnadmittedShape, scanFileSource } from "./project-json-read-scan.js";
 import { auditSymbolCounts, stableOccurrenceKey } from "./sweep-kit.js";
@@ -711,7 +712,163 @@ const PROJECT_JSON_READ: Kernel = {
 	},
 };
 
-export const KERNELS: readonly Kernel[] = [PATH_IDENTITY, PROJECT_JSON_READ];
+// ── finding key (#6085) ─────────────────────────────────────────────────────
+
+/*
+ * "Is this the same finding" has three answers in `clients/finding-identity.ts`
+ * (`crossLaneKey`, `findingIdentity`, the mark anchor), and its module header
+ * says which asks which. Before #6085 five more keys answered it privately
+ * (`findingKey`, `diagnosticDedupKey`, `laneKey`, `cascadeErrorKey`, and the
+ * replay and cited-row keys that wrap the kernel), and 15 fix PRs since
+ * 2026-09-01 came from two of them disagreeing.
+ *
+ * The matcher is `tests/support/finding-key-scan.ts`: a function that takes a
+ * finding and returns a string. It cannot tell a key from a line of text, so
+ * a renderer is a row too, and the reason says so. A NEW key is a row only
+ * with a reason that names the question it answers that the three kernel keys
+ * do not; the PR body names why the kernel cannot take it.
+ */
+
+const FINDING_TEXT =
+	'renders findings as text for the agent or a tool result: it keys nothing, so it gives no second answer to "is this the same finding" for the kernel to take';
+
+const FINDING_ID_PREFIX =
+	"builds a stored warning id through stableFindingId with its own namespace prefix (or the pre-#1816 formula kept to look up persisted ids): the kernel owns the hash and the path, this owns the prefix";
+
+const FINDING_FIELD_READ =
+	"reads one field of a finding (its rule, its tool, a code): the input of a key, not a key";
+
+const FINDING_KEY: Kernel = {
+	id: "finding-key",
+	owner: "clients/finding-identity.ts",
+	// 33 sites in 18 files on the authoring head (2026-12-11).
+	primitives: ["finding-key-function"],
+	match: (source) =>
+		scanFindingKeySites(source).map((site) => ({
+			primitive: "finding-key-function",
+			line: site.line,
+			form: site.form,
+		})),
+	remedy:
+		"Ask the question through clients/finding-identity.ts: crossLaneKey for the same finding from another lane, findingIdentity (or foldedFindingIdentity) for the same finding at a later look, stableFindingId for a mark anchor. A function that takes a finding and returns a string is a key until its row says it renders text or answers a question those three do not. Refs #6085.",
+	exceptions: {
+		"clients/actionable-warnings.ts#finding-key-function": {
+			sites: [
+				"_setBeforeWarningStateLockForTests:87931450",
+				"createActionableWarningId:aa73ca65",
+			],
+			reason: FINDING_ID_PREFIX,
+		}, // :259 createActionableWarningId, :298 legacyActionableWarningId
+		"clients/ast-grep-client.ts#finding-key-function": {
+			sites: ["AstGrepClient:4ae608ba"],
+			reason: FINDING_TEXT + " (formatDiagnostics)",
+		},
+		"clients/cascade-format.ts#finding-key-function": {
+			sites: ["6b721178", "pendingNeighbors:e921f5b5"],
+			reason:
+				"formatCascadeNeighborDiagnostics renders the lines the agent reads; cascadeErrorKey names one lane's output across turns by its id, position and EXACT message, the line the agent read, so a reworded line is another line and a normalizeMessage fold would call it `still present since turn N` (#6085: stays, not folded)",
+		},
+		"clients/code-quality-warnings.ts#finding-key-function": {
+			sites: ["TIER_BUDGET_ORDER:372be640"],
+			reason: FINDING_ID_PREFIX,
+		}, // :109 createCodeQualityWarningId
+		"clients/diagnostic-dispositions.ts#finding-key-function": {
+			sites: ["messageAliases:9790bc1b"],
+			reason:
+				"messageAliases' keyOf is the mark seam's own owner key for a spelled alias (tool, rule and the kernel's normalizeMessage, #5367): a question about which finding a mark's spelling belongs to, asked only where marks are applied",
+		}, // :818
+		"clients/dispatch/integration.ts#finding-key-function": {
+			sites: ["resetSessionSlopScore:3e14aaad"],
+			reason:
+				"detectFactRuleId looks a finding's rule or tool up in a closed table of fact rules and returns the rule's name; it is a table lookup, not an identity",
+		}, // :422
+		"clients/dispatch/lane-copies.ts#finding-key-function": {
+			sites: ["semanticRank:dfc33b42"],
+			reason:
+				"laneKey (#4509) asks whether the answering lane already delivers this rule on this line, over one file's lane list and ranked by severity, with the column outside it by that decision: a different question from `same finding`, which crossLaneKey would answer with the column and no rank (#6085: stays, not folded)",
+		}, // :27
+		"clients/dispatch/rule-id-normalize.ts#finding-key-function": {
+			sites: ["findingClassOf:bc0d5dc5"],
+			reason:
+				"findingClassKey (#5416) is the one place two tools' DIFFERENT rules are one finding, keyed by a closed class table beside normalizeRuleId; the table's cell `classKey` pins it, and crossLaneKey keeps those rules apart on purpose",
+		}, // :184
+		"clients/dispatch/utils/format-utils.ts#finding-key-function": {
+			sites: [
+				"EMOJI:9d736adf",
+				"crossFileRowLabel:c349fff0",
+				"PROMOTION_NOTES:3adfd516",
+				"formatPromotionNotes:8e76c248",
+			],
+			reason: FINDING_TEXT,
+		}, // :26, :46, :96, :108
+		"clients/finding-delivery-gate.ts#finding-key-function": {
+			sites: ["deliveredUnconfirmedReplay:902a3944"],
+			reason:
+				"replayIdentity is the replay latch's key: the kernel's findingIdentity plus the exact coordinates, file and confirmation state, because a replay is held back only when nothing the agent would read changed (#5784); it wraps the kernel and adds the delivery state",
+		}, // :475
+		"clients/inline-blocker-fields.ts#finding-key-function": {
+			sites: ["e7c694b4"],
+			reason:
+				FINDING_FIELD_READ +
+				" (the source label inlineBlockerSourceOf reads from the tool)",
+		}, // :24
+		"clients/install-diagnostics.ts#finding-key-function": {
+			sites: ["collectInstallDiagnostics:6299363f"],
+			reason:
+				"formatInstallDiagnostics renders install problems as text; an install diagnostic shares the type name with a finding and is none of the user's code",
+		}, // :230
+		"clients/pipeline.ts#finding-key-function": {
+			sites: [
+				"buildAllClearOutput:cbfce938",
+				"shortBlockerRule:5856555f",
+				"noteSuffix:b388c813",
+				"formatWithheldBlockerLine:bf859720",
+				"runFormatPhase:3fa7e936",
+			],
+			reason: FINDING_TEXT,
+		}, // :1912, :1957, :1989, :2018, :2189
+		"clients/runtime-coordinator.ts#finding-key-function": {
+			sites: ["RuntimeCoordinator:a67d8c2a"],
+			reason:
+				"the record merge's `identity` (#4484 round 5) keys a settled blocker against the recorded ones: findingClassKey, else the kernel's foldedFindingIdentity with the exact line and column, so a carried blocker and its settled copy are one entry; it is built on the kernel's own keys and answers a record question (stays; named in #6085)",
+		}, // :2126
+		"clients/widget-state.ts#finding-key-function": {
+			sites: ["getFileDiagnostics:b6052ee9"],
+			reason:
+				"citedRowKey names one cited row for retirement: the cited file, the line and the kernel's findingIdentity, so the gate's retire reaches the widget's twin row and no other (#5020); it wraps the kernel and adds the cite",
+		}, // :2375
+		"tools/lens-diagnostics.ts#finding-key-function": {
+			sites: [
+				"createLensDiagnosticsTool:8c01f484",
+				"lspSeverityName:7143167f",
+				"listedFindings:5bd1e35a",
+			],
+			reason:
+				FINDING_TEXT +
+				" (formatProjectDeltaDiagnostic); " +
+				FINDING_FIELD_READ +
+				" (lspRuleId, runnerIdOf)",
+		}, // :994, :1935, :2048
+		"tools/lsp-diagnostics.ts#finding-key-function": {
+			sites: [
+				"collectFileDiagnosticResult:b50dcdda",
+				"describeDirectoriesWithoutFiles:09e8f3eb",
+				"formatDisplayDiag:17dbcaf1",
+			],
+			reason: FINDING_TEXT + " (the file and directory reports, formatDiag)",
+		}, // :2086, :3340, :3571
+		"tools/lsp-navigation-text.ts#finding-key-function": {
+			sites: ["diagnosticCode:23260956"],
+			reason: FINDING_TEXT + " (renderWorkspaceDiagnostics)",
+		}, // :491
+	},
+};
+
+export const KERNELS: readonly Kernel[] = [
+	PATH_IDENTITY,
+	PROJECT_JSON_READ,
+	FINDING_KEY,
+];
 
 /** One runtime file the sweep read. */
 export interface ScannedFile {
