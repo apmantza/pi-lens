@@ -4864,6 +4864,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			primaryDiagnostics = () => [],
 			primaryUnversioned = false,
 			beforeTouch = () => {},
+			inGate,
+			primaryId = "dexter",
+			primaryCapabilities,
 		}: {
 			primaryDiagnostics?: (touch: number) => unknown[] | undefined;
 			primaryUnversioned?: boolean;
@@ -4871,6 +4874,20 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				touch: number,
 				wire: { report: () => void; owedSends: () => number | undefined },
 			) => void | Promise<void>;
+			/** The primary's server id; a silent-on-clean one reads silence as clean. */
+			primaryId?: string;
+			primaryCapabilities?: Record<string, unknown>;
+			/** Runs once per touch, during the silence gate's await and after
+			 * that touch's auxiliary outcome row: the window between that row
+			 * and the merge. */
+			inGate?: (
+				touch: number,
+				wire: {
+					send: (content: string) => Promise<unknown>;
+					publish: (diagnostics: unknown[]) => void;
+					unattributed: () => boolean | undefined;
+				},
+			) => Promise<void>;
 		} = {},
 	) {
 		const auxRows: {
@@ -4903,7 +4920,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
 		const file = path.join(root, "main.ts");
-		const primaryWire = await inProcessClient("dexter", root);
+		const primaryWire = await inProcessClient(
+			primaryId,
+			root,
+			primaryCapabilities,
+		);
 		const auxWire = await inProcessClient("opengrep-aux", root);
 		const report = (): void => auxWire.notify("telemetry/event", SCAN_FAILED);
 		const owedSends = () =>
@@ -4940,11 +4961,31 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			options.serverId === "opengrep-aux" ? auxWire.client : primary,
 		);
 		getServersForFileWithConfig.mockReturnValue([
-			makeServer("dexter"),
+			makeServer(primaryId),
 			makeServer("opengrep-aux", [".ts"], "auxiliary"),
 		]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
+		if (inGate) {
+			const realSnapshots = service.getCapabilitySnapshots.bind(service);
+			let ranFor = 0;
+			vi.spyOn(service, "getCapabilitySnapshots").mockImplementation(
+				async (...args) => {
+					if (ranFor < touch && auxRows.length >= touch) {
+						ranFor = touch;
+						await inGate(touch, {
+							send: (content) =>
+								auxWire.client.notify.open(file, content, "typescript"),
+							publish: (diagnostics) =>
+								auxWire.publish(file, diagnostics, { unversioned: true }),
+							unattributed: () =>
+								auxWire.client.getAnswerBacklogForPath?.(file).unattributed,
+						});
+					}
+					return realSnapshots(...args);
+				},
+			);
+		}
 		const results = [];
 		for (const content of contents) {
 			touch += 1;
@@ -5384,5 +5425,68 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			(n) => n === 1,
 		);
 		expect(unattributed()).toBe(1);
+	}, 15_000);
+
+	// #6060 verify r3 F13: a path whose document closed with a send in flight
+	// (the resync window, an evicted document) owes through the client's
+	// expected-publication map alone. Drop that arm of the owing set and the
+	// one open path takes the report meant for the closed one, loses its owed
+	// send while its scan still runs, and a later send of other bytes can take
+	// that scan's answer (the #6041 defect).
+	it("a path closed with a send in flight still owes at a failure report", async () => {
+		const { resetDegradationLedger, getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		resetDegradationLedger();
+		const path = await import("node:path");
+		const root = path.resolve(ROOT);
+		const [a, b] = ["a.ts", "b.ts"].map((name) => path.join(root, name));
+		const wire = await inProcessClient("opengrep-aux", root);
+		const owed = (file: string) =>
+			wire.client.getAnswerBacklogForPath?.(file).owedSends;
+		await wire.client.notify.open(a, DIRTY, "typescript");
+		await wire.client.notify.open(b, DIRTY, "typescript");
+		await wire.client.closeDocument(b);
+		expect([owed(a), owed(b)]).toEqual([1, 1]);
+		wire.notify("telemetry/event", SCAN_FAILED);
+		await waitFor(
+			() =>
+				getDegradationSummary().find(
+					(group) => group.kind === "lsp-scan-failure-unattributed",
+				)?.count,
+			(count) => count === 1,
+		);
+		// Two paths owe, so the report counts for neither.
+		expect([owed(a), owed(b)]).toEqual([1, 1]);
+	}, 15_000);
+
+	// #6060 review F16 (CodeRabbit): a stored publication can turn unattributed
+	// after the auxiliary's outcome row read `answered` and before the merge,
+	// when later touches of the path send other bytes during the silence gate's
+	// await. The merge then drops the auxiliary's findings; the result must name
+	// it unconfirmed, not claim it confirmed with the findings missing.
+	it("a publication that turns unattributed before the merge leaves the auxiliary unconfirmed", async () => {
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
+		const { last, auxMessages, lastAuxOutcome } = await touches(
+			"with-auxiliary",
+			[DIRTY, CLEAN],
+			(touch, publish) => publish(touch === 2 ? [AUX_FINDING] : []),
+			() => false,
+			{
+				primaryId: "marksman",
+				primaryCapabilities: { textDocumentSync: 1, hoverProvider: true },
+				primaryDiagnostics: (touch) => (touch === 2 ? undefined : []),
+				inGate: async (touch, { send, publish, unattributed }) => {
+					if (touch !== 2) return;
+					// Two later touches send other bytes, then one scan answers.
+					await send(DIRTY);
+					await send("const z = 1;\n");
+					publish([]);
+					await waitFor(unattributed, (mark) => mark === true);
+				},
+			},
+		);
+		expect(lastAuxOutcome).toBe("answered");
+		expect(auxMessages).toEqual([]);
+		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 	}, 15_000);
 });

@@ -7518,6 +7518,9 @@ export class LSPService {
 					...(auxUnconfirmedServerIds ?? []),
 					...auxNoAnswerServerIds,
 					...uncoveredDeferredServerIds,
+					// #6041: the merge dropped these findings after the wait's row read
+					// them answered, so the touch cannot speak for the scanner.
+					...unboundAuxiliaryServerIds,
 					...brokenSkippedServerIds,
 					...policySkippedServerIds,
 				]),
