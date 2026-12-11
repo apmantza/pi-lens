@@ -237,8 +237,9 @@ export function standingFindings<T>(
 		// best-ranked copy stands, the standing lane's on a tie (it comes first
 		// and only a strictly better copy replaces it), else the first in input.
 		const larger = lanes
-			.filter((lane) => lane !== standing && lane.size > standing.size)
-			.flatMap((lane) => [...lane])
+			.flatMap((lane) =>
+				lane !== standing && lane.size > standing.size ? [...lane] : [],
+			)
 			.sort(([, a], [, b]) => a - b);
 		const chosen = new Map<string, number>();
 		for (const [message, index] of [...standing, ...larger]) {
