@@ -231,9 +231,9 @@ describe("#3402 — uncapped lsp_diagnostics wait on a no-publication server", (
 	// call the measured 3000 ms, not the 1500 default and not the gate's ceiling.
 	it("pays fsharp's measured budget on the no-publication path", async () => {
 		const { budgets, blockedMs } = await measure("fsharp", ".fs");
-		expect(budgets).toEqual([3000]);
-		expect(blockedMs).toBeGreaterThanOrEqual(3000);
-		expect(blockedMs).toBeLessThan(4000);
+		expect(budgets).toEqual([8000]);
+		expect(blockedMs).toBeGreaterThanOrEqual(8000);
+		expect(blockedMs).toBeLessThan(9000);
 	});
 
 	// #6050 recurrence: the first F# check of a session read `inconclusive`
@@ -252,7 +252,7 @@ describe("#3402 — uncapped lsp_diagnostics wait on a no-publication server", (
 		);
 		expect(result?.inconclusive).not.toBe(true);
 		expect(result?.diags).toHaveLength(1);
-		expect(budgets).toEqual([3000]);
+		expect(budgets).toEqual([8000]);
 		expect(blockedMs).toBeGreaterThanOrEqual(2200);
 		expect(blockedMs).toBeLessThan(2500);
 	});
