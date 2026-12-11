@@ -62,7 +62,7 @@ import {
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { normalizeRuleId } from "../clients/dispatch/rule-id-normalize.js";
+import { crossLaneKey } from "../clients/finding-identity.js";
 import {
 	applyRulePolicy,
 	type RulePolicy,
@@ -1986,23 +1986,23 @@ function projectDiagnosticToWidget(
 // lsp-diagnostics.ts), while the napi runner — per-edit AND the project scan
 // (#308) — emits the bare `<id>`. Both run the same shipped ruleset, so the same
 // violation must collapse to one finding in mode=full's merge regardless of which
-// engine produced it. Strip the `ast-grep:` source prefix and the `-js` language
-// suffix (the napi runner already treats `<id>` / `<id>-js` as one rule) so the
-// LSP sweep and the napi scan don't double-report the same line. The
-// normalization itself now lives in `clients/dispatch/rule-id-normalize.ts` so the
-// inline suppression parser, the project rule-policy matcher, and dedup all apply
-// the same canonical form.
-//
-// `fileKey` is the file's path identity (`normalizeMapKey`), never a spelling,
-// so one file reached through a link dedups against its real path (#4689).
+// engine produced it. `crossLaneKey` (clients/finding-identity.ts, #6085) is the
+// one answer to "the same finding from another lane" the dispatcher's dedupe
+// reads too; it strips the source prefix and the language suffix through
+// `normalizeRuleId`. `fileKey` is the file's path identity (`normalizeMapKey`),
+// never a spelling, so one file reached through a link dedups against its real
+// path (#4689).
 function diagnosticDedupKey(
 	fileKey: string,
 	diagnostic: WidgetDiagnostic,
 ): string {
-	const ruleId = normalizeRuleId(diagnostic.rule ?? diagnostic.tool ?? "");
-	return [fileKey, diagnostic.line ?? "?", diagnostic.col ?? "?", ruleId].join(
-		":",
-	);
+	return crossLaneKey({
+		filePath: fileKey,
+		line: diagnostic.line,
+		column: diagnostic.col,
+		rule: diagnostic.rule,
+		tool: diagnostic.tool,
+	});
 }
 
 /**

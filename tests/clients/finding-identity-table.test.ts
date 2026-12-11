@@ -418,11 +418,6 @@ const observeClassKey = (a: Finding, b: Finding): Verdict => {
 interface Cell {
 	verdict: Verdict;
 	why: string;
-	/**
-	 * The surface disagrees with `verdict` on the base (#6085). The first commit
-	 * pins that as a known red; the fold removes the marker.
-	 */
-	red?: string;
 }
 
 interface Row {
@@ -483,12 +478,10 @@ const ROWS: Row[] = [
 			dedupe: {
 				verdict: "same",
 				why: "the two lanes word one finding differently by design; the defect class is read from the wording (and the tool), so it cannot tell a copy from another finding",
-				red: "findingKey carries the class: the copies key apart and are listed twice",
 			},
 			delta: {
 				verdict: "same",
 				why: "the delta reads the dedupe's key",
-				red: "findingKey carries the class: the silent lane's copy is a new blocker",
 			},
 			laneCopy: {
 				verdict: "same",
@@ -504,7 +497,6 @@ const ROWS: Row[] = [
 			dedupe: {
 				verdict: "apart",
 				why: "a lane that states no column says nothing about where: a pair that may be two findings stays apart, a duplicate being the cheaper error",
-				red: "findingKey reads a missing column as column 1, where the lens merge reads it as unknown: the pair is one finding on one surface and two on the other",
 			},
 		},
 	},
@@ -651,16 +643,11 @@ describe("finding identity table (#6085)", () => {
 			for (const [surface, cell] of Object.entries(row.cells) as Array<
 				[keyof Row["cells"], Cell]
 			>) {
-				const run = async () => {
+				it(`${surface}: ${cell.verdict}`, async () => {
 					expect(await observers[surface](row.a, row.b), cell.why).toBe(
 						cell.verdict,
 					);
-				};
-				// A cell known red on the base asserts the red, so the commit that
-				// pins it is green and the fold flips it.
-				if (cell.red !== undefined)
-					it.fails(`${surface}: ${cell.verdict} (red: ${cell.red})`, run);
-				else it(`${surface}: ${cell.verdict}`, run);
+				});
 			}
 		});
 	}

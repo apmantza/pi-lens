@@ -23,9 +23,32 @@
  * back-compat lookups against ids computed under their PRE-#1816 formula —
  * this module does not attempt migration itself, since it has no way to know
  * which callers persist and which are ephemeral-per-turn.
+ *
+ * Which key answers which question (#6085). "Is this the same finding" has
+ * three answers, because three things ask it; a fourth key outside this module
+ * answers a question none of them does and says so where it lives.
+ *
+ * 1. The same finding from ANOTHER LANE, at one look: {@link crossLaneKey}
+ *    (place and normalized rule). The dispatcher's overlap dedupe and delta
+ *    and the `lens_diagnostics` merge read it.
+ * 2. The same finding at a LATER LOOK, wherever it moved: {@link findingIdentity}
+ *    (tool, rule, normalized message), {@link foldedFindingIdentity} where the
+ *    message cites its own line. The widget's retention match, the recorded
+ *    blocker carry, the replay latch and the cited-row retire read it.
+ * 3. The MARK ANCHOR, what a disposition binds: {@link stableFindingId} and
+ *    the anchors `clients/diagnostic-dispositions.ts` builds on it.
+ *
+ * Kept outside it, by decision (#6085): `laneCopyStandsFor`'s key (a rule on a
+ * line, ranked by severity, scoped to one file's lane list: "does the
+ * answering lane already deliver this", not "is this the same finding") and
+ * `cascadeErrorKey` (the id, position and EXACT message of one lane's output
+ * across turns: the line the agent read, so a reworded line is another line).
+ * `tests/support/kernel-registry.ts` refuses a new key of this shape anywhere
+ * else.
  */
 
 import { createHash } from "node:crypto";
+import { normalizeRuleId } from "./dispatch/rule-id-normalize.js";
 import { normalizeMapKey, relativeInside } from "./path-utils.js";
 
 /** Every finding id in this codebase truncates its sha256 hex digest to this
@@ -103,6 +126,51 @@ export function messageWithoutRulePrefix(
 	if (!message.startsWith(prefix)) return undefined;
 	const rest = message.slice(prefix.length).trim();
 	return rest.length > 0 ? rest : undefined;
+}
+
+/**
+ * #6085: the same finding as another lane reports it. A language server and
+ * its CLI (#4640), or two tools that word one finding differently (#5816),
+ * report it at one place under one rule, so the key is the place and the
+ * normalized rule: the server's `Pyright:<code>` and the CLI's `<code>` are
+ * one rule (`normalizeRuleId`, #4629).
+ *
+ * Not in it, each for a reason the table in
+ * `tests/clients/finding-identity-table.test.ts` pins:
+ *
+ * - the tool and the message: they are what differs between lanes. A caller
+ *   that must keep ONE lane's messages at one place apart (#5816) adds them
+ *   on top of this key, as the dispatcher's dedupe and the `lens_diagnostics`
+ *   merge do; it never reads the key as "one finding" alone.
+ * - the defect class: `classifyDiagnostic` reads the rule, the tool NAME and
+ *   the message TEXT, so it is the one field of the old dispatcher key that
+ *   a second lane's wording can change while the finding stays the same: a
+ *   copy whose wording tripped a hint split from its twin and was listed
+ *   twice. No case separates two findings the rule and the place keep
+ *   together.
+ * - a missing line or column reads as unknown (`?`), never as 1: a lane that
+ *   states no column says nothing about where, and a pair that may be two
+ *   findings stays apart (a duplicate costs a line, a merge can hide a
+ *   blocker).
+ *
+ * `filePath` is the file's path identity (`normalizeMapKey`), which the
+ * caller holds already: the dispatcher's runner executor resolves every
+ * diagnostic's path (`resolveRunnerPath`) before any key reads it, and
+ * `lens_diagnostics` keys by its own `fileKey`. The key does not realpath it
+ * again, since the dispatcher reads it per finding on the per-edit path. A
+ * rule-less finding falls back to its `id`, then its `tool`, so two tools'
+ * rule-less findings at one place are two findings.
+ */
+export function crossLaneKey(d: {
+	filePath: string;
+	line?: number | undefined;
+	column?: number | undefined;
+	rule?: string | undefined;
+	id?: string | undefined;
+	tool?: string | undefined;
+}): string {
+	const rule = normalizeRuleId(d.rule || d.id || d.tool || "unknown");
+	return `${d.filePath}:${d.line ?? "?"}:${d.column ?? "?"}:${rule}`;
 }
 
 /**
