@@ -3536,6 +3536,7 @@ describe("a file no check completed on is not clean in the footer (#5258)", () =
 		delete older.files[0].uncheckedReason;
 		expect(importWidgetState(older)).toBe(true);
 		expect(renderWidget(120, theme).join("\n")).toContain("✓ clean");
+		expect(visibleFrame(renderWidget(60, theme))).toContain("✓ open.ts");
 	});
 });
 
@@ -3584,6 +3585,51 @@ describe("a file no check can ever cover (#5287)", () => {
 
 		recordDiagnostics("/repo/checked.ts", []);
 		expect(renderWidget(120, theme).join("\n")).toContain("✓ clean");
+	});
+
+	// Recurrence prevented: #5258 r7. The header withheld `✓ clean`, and the
+	// narrow frame's row for the same file read `✓ gen.ts  fmt:biome clean`:
+	// the row's dot and word were the fall-through after the coverable
+	// unchecked case, so a formatted file nothing analysed read clean.
+	it.each([
+		["a generated file", { changed: true, success: true }, "· gen.ts"],
+		["a failed format", { changed: false, success: false }, "x gen.ts"],
+	])(
+		"the vertical row names the reason, never clean (%s)",
+		(_name, run, lead) => {
+			recordFormatter("/repo/gen.ts", "biome", run.changed, run.success);
+			recordDiagnostics("/repo/gen.ts", [], undefined, undefined, flagged);
+			const row = visibleFrame(renderWidget(69, theme))
+				.split("\n")
+				.find((line) => line.includes("gen.ts"));
+			expect(row?.trimStart().startsWith(lead), row).toBe(true);
+			expect(row).toContain(inapplicable.reason);
+			expect(row).not.toContain("✓");
+			expect(row).not.toContain("clean");
+		},
+	);
+
+	// The same fall-through drew a formatted file's next edit as clean while its
+	// checks were still running: a runner completion drops the final snapshot.
+	it("a formatted file's vertical row reads pending until its check completes", () => {
+		const rowOf = () =>
+			visibleFrame(renderWidget(69, theme))
+				.split("\n")
+				.find((line) => line.includes("a.ts")) ?? "";
+		recordFormatter("/repo/a.ts", "biome", true, true);
+		recordDiagnostics("/repo/a.ts", [], undefined, undefined, {
+			reason: "no primary checker is enabled for this kind",
+		});
+		recordRunner("/repo/a.ts", "tree-sitter", "succeeded", 0);
+		expect(rowOf().trimStart().startsWith("· a.ts"), rowOf()).toBe(true);
+		expect(rowOf()).toContain("pending");
+		expect(rowOf()).not.toContain("clean");
+		// The last run's reason is not this run's answer.
+		expect(rowOf()).not.toContain("no primary checker");
+
+		recordDiagnostics("/repo/a.ts", []);
+		expect(rowOf().trimStart().startsWith("✓ a.ts"), rowOf()).toBe(true);
+		expect(rowOf()).toContain("clean");
 	});
 
 	it("still draws a finding the file holds", () => {
@@ -3907,5 +3953,178 @@ describe("every store writer notifies the activation listener (#5588)", () => {
 		} finally {
 			clearWidgetChangeCallback(listener);
 		}
+	});
+});
+
+// Recurrence prevented: #5258, PR #6078 verify F1 and F2. A formatter-only record whose
+// snapshot was final and carried no reason read `✓ clean` once restored, though
+// no check completed on the file. Two writers made that shape: every release
+// before 4.4.9 (no verdict, so no reason), and 4.6.0's mode=full correlated
+// write, which finished a record no lane confirmed. The fixtures are the
+// `exportWidgetState()` output of the tagged builds, produced by running the
+// same sequence of store calls on `git archive v4.4.8` and `v4.6.0` (bundled
+// with esbuild): recordFormatter then recordDiagnostics for `gen.ts` (with the
+// unchecked reason in 4.6.0), recordFormatter then
+// reconcileCorrelatedScanDiagnostics for `minted.ts` (4.6.0 only),
+// recordFormatter, recordRunner(succeeded) and recordDiagnostics for
+// `checked.ts`, and recordDiagnostics alone for `scanned.ts`.
+describe("a record saved with a final snapshot and no proof of a check (#5258)", () => {
+	const savedBy = (version: string) =>
+		JSON.parse(
+			nodeFs.readFileSync(
+				path.resolve(
+					__dirname,
+					`../fixtures/widget-state/saved-v${version}.json`,
+				),
+				"utf8",
+			),
+		) as ReturnType<typeof exportWidgetState>;
+	const finalOf = (name: string) =>
+		getFileDiagnosticSummaries().find((f) => f.filePath.endsWith(name))
+			?.hasFinalSnapshot;
+	const rowOf = (name: string) =>
+		visibleFrame(renderWidget(69, theme))
+			.split("\n")
+			.find((line) => line.includes(name)) ?? "";
+
+	it("restores a v4.4.8 formatter-only record as pending, not clean", () => {
+		expect(importWidgetState(savedBy("4.4.8"))).toBe(true);
+		expect(finalOf("gen.ts")).toBe(false);
+		expect(
+			rowOf("gen.ts").trimStart().startsWith("· gen.ts"),
+			rowOf("gen.ts"),
+		).toBe(true);
+		expect(rowOf("gen.ts")).toContain("pending");
+		expect(rowOf("gen.ts")).not.toContain("clean");
+		// A check's own final write clears it.
+		recordDiagnostics("/repo/gen.ts", []);
+		expect(finalOf("gen.ts")).toBe(true);
+		expect(rowOf("gen.ts")).toContain("clean");
+	});
+
+	it("restores a v4.6.0 record that a full scan finished without a lane as pending", () => {
+		expect(importWidgetState(savedBy("4.6.0"))).toBe(true);
+		expect(finalOf("minted.ts")).toBe(false);
+		expect(rowOf("minted.ts")).toContain("pending");
+		expect(rowOf("minted.ts")).not.toContain("clean");
+	});
+
+	// The controls: three shapes the same builds wrote that are proven or are not
+	// a formatter's record, which must come back as they were saved.
+	it.each(["4.4.8", "4.6.0"])(
+		"keeps a v%s record a runner or a confirmed scan finished final and clean",
+		(version) => {
+			expect(importWidgetState(savedBy(version))).toBe(true);
+			expect(finalOf("checked.ts")).toBe(true);
+			expect(rowOf("checked.ts")).toContain("✓ checked.ts");
+			expect(rowOf("checked.ts")).toContain("clean");
+			// A confirmed scan writes neither a formatter row nor a runner row.
+			expect(finalOf("scanned.ts")).toBe(true);
+		},
+	);
+
+	it("keeps the reason of a v4.6.0 record that has one", () => {
+		expect(importWidgetState(savedBy("4.6.0"))).toBe(true);
+		expect(finalOf("gen.ts")).toBe(true);
+		expect(rowOf("gen.ts")).toContain("unchecked");
+		expect(rowOf("gen.ts")).not.toContain("clean");
+	});
+
+	it("keeps a record that holds findings: only a check writes those", () => {
+		const saved = savedBy("4.6.0");
+		const finding = {
+			tool: "biome",
+			rule: "lint/x",
+			message: "bad",
+			line: 1,
+			column: 1,
+			severity: "error",
+			semantic: "blocking",
+			observedAt: 1,
+		};
+		const gen = saved.files.find((f) => f.filePath.endsWith("minted.ts"))!;
+		gen.runners = [["biome", { status: "failed", count: 1 }]];
+		gen.diagnostics = [finding];
+		gen.allDiagnostics = [finding];
+		expect(importWidgetState({ ...saved, files: [gen] })).toBe(true);
+		expect(finalOf("minted.ts")).toBe(true);
+		expect(rowOf("minted.ts")).toContain("1E");
+	});
+
+	// A failed format entry does not survive a restore, so the restored record
+	// has no formatter row; the saved one still proves a formatter touched it.
+	it("restores a record whose only formatter row failed as pending", () => {
+		const saved = savedBy("4.4.8");
+		const gen = saved.files.find((f) => f.filePath.endsWith("gen.ts"))!;
+		gen.formatters = [["biome", { changed: false, success: false }]];
+		expect(importWidgetState({ ...saved, files: [gen] })).toBe(true);
+		expect(finalOf("gen.ts")).toBe(false);
+	});
+});
+
+describe("the full scan's correlated write is not a check (#5258)", () => {
+	const finalOf = (name: string) =>
+		getFileDiagnosticSummaries().find((f) => f.filePath.endsWith(name))
+			?.hasFinalSnapshot;
+	const finding = {
+		tool: "ast-grep-napi",
+		rule: "no-x",
+		message: "x is banned",
+		line: 3,
+		column: 1,
+		severity: "error",
+		semantic: "blocking",
+	};
+
+	// A record this write creates starts unfinished; its findings are still
+	// stored and drawn, and the header counts them.
+	it("stores a new file's findings without finishing it", () => {
+		reconcileCorrelatedScanDiagnostics("/repo/new.ts", [finding]);
+		expect(finalOf("new.ts")).toBe(false);
+		expect(getFileDiagnostics("/repo/new.ts")).toHaveLength(1);
+		const frame = visibleFrame(renderWidget(120, theme));
+		expect(frame).toContain("1E");
+		expect(frame).not.toContain("✓ clean");
+	});
+
+	// Recurrence prevented: the same commit finished a record a lane had already
+	// confirmed through `reconcileScanDiagnostics`; that one must stay final.
+	it("leaves a file a lane confirmed first final", () => {
+		reconcileScanDiagnostics("/repo/lane.ts", [], true);
+		reconcileCorrelatedScanDiagnostics("/repo/lane.ts", []);
+		expect(finalOf("lane.ts")).toBe(true);
+	});
+
+	// Recurrence prevented: the guard the disposition seam used to carry inline
+	// restored the flag after the commit, so the store-change listener (the
+	// footer projection) was notified of a final snapshot first.
+	it("never tells a listener the record is final", () => {
+		recordFormatter("/repo/seen.ts", "biome", true, true);
+		const seen: boolean[] = [];
+		const listener = () => {
+			seen.push(exportWidgetState().files[0].hasFinalDiagnosticsSnapshot);
+		};
+		setWidgetChangeCallback(listener);
+		try {
+			reconcileCorrelatedScanDiagnostics("/repo/seen.ts", []);
+		} finally {
+			clearWidgetChangeCallback(listener);
+		}
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen).not.toContain(true);
+	});
+
+	it("never moves the clock of an unfinished record", () => {
+		recordFormatter("/repo/fmt.ts", "biome", true, true);
+		const before = exportWidgetState().files[0];
+		reconcileCorrelatedScanDiagnostics(
+			"/repo/fmt.ts",
+			[],
+			undefined,
+			before.touchedAt + 5000,
+		);
+		const after = exportWidgetState().files[0];
+		expect(after.hasFinalDiagnosticsSnapshot).toBe(false);
+		expect(after.touchedAt).toBe(before.touchedAt);
 	});
 });
