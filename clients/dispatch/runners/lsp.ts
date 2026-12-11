@@ -310,8 +310,8 @@ const lspRunner: RunnerDefinition = {
 						...(answer.unconfirmedServerIds !== undefined && {
 							unconfirmedServerIds: answer.unconfirmedServerIds,
 						}),
-						...(answer.skipReason !== undefined && {
-							skipReason: answer.skipReason,
+						...(answer.skipReason === "outside-project-root" && {
+							skipReason: "outside-project-root" as const,
 						}),
 						// #5030: the incumbent's content binding, so a stale-bound answer
 						// takes the same withholding below as a local one. An incumbent
@@ -331,7 +331,8 @@ const lspRunner: RunnerDefinition = {
 					});
 			// #6105: the touch declined the file and asked no server, so its empty
 			// list is no answer. The skip states its own cause: no server failed.
-			if (touched?.skipReason !== undefined) return skipped(touched.skipReason);
+			if (touched?.skipReason === "outside-project-root")
+				return skipped("outside-project-root");
 			if (touched === undefined) {
 				lspClientReady = false;
 			} else {

@@ -320,6 +320,7 @@
 			"`${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(\", \")}); install it or put it on PATH`": 1,
 			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`": 1,
 			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: unconfirmed — ${serverNotReadyText(serverNotReady)}. NOT the same as 0 diagnostics.`": 1,
+			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`": 1,
 			"\"Primary LSP: check timed out — NOT the same as 0 diagnostics; the \"": 1,
 			"\"file may still have errors that just hadn't been reported yet. \"": 1,
 			"`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: unconfirmed — `": 3,

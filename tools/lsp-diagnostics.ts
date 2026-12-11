@@ -1101,7 +1101,9 @@ async function collectDiagnosticsForFile(
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
 					diagnosticsUnsupportedServerIds: [],
-					skipReason: answer.skipReason,
+					...(answer.skipReason !== undefined && {
+						skipReason: answer.skipReason,
+					}),
 					content,
 					...(attached.response.projectIdentity !== undefined && {
 						projectIdentity: attached.response.projectIdentity,
