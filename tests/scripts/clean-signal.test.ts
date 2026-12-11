@@ -1344,6 +1344,8 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			) => Promise<unknown>;
 			dirty?: string;
 			serving?: (file: string) => Array<{ id: string }>;
+			// What the client reports for the diagnostic mode (default push-only).
+			support?: { mode: string; pullOutcome?: string };
 			// Runs when the probe reads the diagnostic mode, between the dirty
 			// phases' drains and the silence phases (a publish landing there
 			// belongs to neither).
@@ -1367,7 +1369,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 							: sim.touchFile(file, content),
 					getWorkspaceDiagnosticsSupport: async () => {
 						over.onModeRead?.(sim, absFile);
-						return { mode: "push-only" };
+						return over.support ?? { mode: "push-only" };
 					},
 					getAliveServerIds: () => over.alive?.() ?? ["marksman"],
 				}) as never,
@@ -1438,6 +1440,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		expect(row.openClean).toBe("unknown");
 		// The silence windows were not spent on a server that never proved live.
 		expect(sim.touches).toHaveLength(2);
+		expect(row.detail).toContain("no dirty publish");
 	});
 
 	it("reads withdrawal unknown when the dirty fixture was never diagnosed (empty-only)", async () => {
@@ -1682,6 +1685,33 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		expect(row.detail).toContain(
 			"the registry does not serve the clean sibling",
 		);
+	});
+
+	it("measures a clean sibling the registry serves with this server among others", async () => {
+		// Guards the `some` of the sibling check: a file served by this server
+		// beside an auxiliary is this server's document.
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				serving: (file) =>
+					file.includes("clean-probe-open")
+						? [{ id: "typos" }, { id: "marksman" }]
+						: [{ id: "marksman" }],
+			},
+		);
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("silent");
+	});
+
+	it("spends no silence window on a server whose diagnostic mode could not be read", async () => {
+		// A pull that neither answered nor failed claims no push behaviour, so
+		// its windows would measure nothing and cost the nightly their time.
+		const { row, sim } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{ support: { mode: "pull" } },
+		);
+		expect(row.mode).toBe("unknown");
+		expect(sim.touches).toHaveLength(2);
 	});
 
 	it("discards a publish that landed before the phase opened (a late dirty-phase row is not a withdrawal)", async () => {
