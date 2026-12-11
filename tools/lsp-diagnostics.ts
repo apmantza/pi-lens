@@ -296,6 +296,11 @@ type FileDiagnosticResult = {
 	confirmation?: "clean" | "unconfirmed";
 	/** #5258: no recognized confirmation arrived for this content. */
 	unanswered?: true;
+	/**
+	 * #6034: the unproven read's rows are auxiliaries' alone
+	 * (`resolvePrimaryVerdict`), so the tally counts the file beside its rows.
+	 */
+	auxiliariesOnly?: true;
 	/** #5943: auxiliaries that did not confirm when the primary confirmed clean. */
 	unconfirmedAuxiliaryServerIds?: readonly string[];
 	/** #4638 review (F6): what the declaration withheld from this file's delivery. */
@@ -1370,8 +1375,10 @@ async function resolvePrimaryVerdict(
 	confirmation: "clean" | "unconfirmed" | undefined;
 	diagnostics: LSPDiagnostic[];
 	unanswered: boolean;
+	auxiliariesOnly: boolean;
 }> {
 	const raw = collected.diagnostics;
+	const primaryId = primaryServerId(file);
 	const proven = (rows: LSPDiagnostic[]) => ({
 		confirmation:
 			applySeverityFilter(rows, severity).length === 0
@@ -1379,11 +1386,26 @@ async function resolvePrimaryVerdict(
 				: undefined,
 		diagnostics: rows,
 		unanswered: false,
+		auxiliariesOnly: false,
 	});
 	const unproven = (unanswered: boolean) => ({
 		confirmation: "unconfirmed" as const,
 		diagnostics: raw,
 		unanswered,
+		// #6034: the one place an unproven read says whether its rows speak
+		// for the file. Only a row the primary itself published does (the
+		// #570 rule, "non-empty counts as confirmed"); every other row of
+		// an unproven read is an auxiliary's, shown but never written to
+		// the footer nor allowed to retire a blocker. An untagged row cannot
+		// pass as the primary's. A read nothing answered, or whose primary
+		// is unavailable, speaks for nothing, whoever tagged the rows. A
+		// file kind with no primary has no primary row to wait for: its
+		// auxiliaries are its only check.
+		auxiliariesOnly:
+			unanswered ||
+			collected.primaryUnavailable !== undefined ||
+			(primaryId !== undefined &&
+				!raw.some((row) => row.serverId === primaryId)),
 	});
 	if (
 		collected.diagnosticsUnsupportedServerIds.length > 0 ||
@@ -1401,7 +1423,6 @@ async function resolvePrimaryVerdict(
 		case "trusted":
 			return proven(raw);
 		case "aggregate": {
-			const primaryId = primaryServerId(file);
 			if (raw.some((row) => row.serverId === primaryId)) return proven(raw);
 			const tier = await readPrimaryTier(file, lspService);
 			if (tier !== undefined && tier !== "tier3-silent") return proven(raw);
@@ -1458,8 +1479,12 @@ async function primaryRootFallback(
  *
  * `rawDiags` (pre-severity-filter) is what gets written — the footer records
  * the true known state, independent of this call's display-only severity
- * filter. A non-empty result is definitionally confirmed (the server DID
- * answer with real diagnostics); an empty result is only confirmed when
+ * filter. A non-empty result is definitionally confirmed (#570: the server DID
+ * answer with real diagnostics) EXCEPT an auxiliary-only one (#6034,
+ * `resolvePrimaryVerdict`'s `auxiliariesOnly`): rows no primary published,
+ * beside a primary that timed out, has not published, is still loading, never
+ * synced or is unavailable, say nothing about the language. They are shown by
+ * the caller and written nowhere. An empty result is only confirmed when
  * `resolvePrimaryVerdict` (#533, #5258) proves it "clean", not "unconfirmed" (silent
  * push-only server — indistinguishable from still-analyzing/never-asked, so
  * must not overwrite a real prior footer entry).
@@ -1719,12 +1744,15 @@ function reconcileWidgetFromLspResult(
 	// footer's `touchedAt` isn't re-armed to now() and the mtime-staleness gate
 	// stays live (the #1092 re-arming defect).
 	observedAt?: number,
-	// #4322: true when no language server answered (`primaryUnavailable`).
-	// Auxiliaries' findings are not the file's current view: reconciling them
-	// would replace the footer's language rows with the scanners' rows alone, and
-	// a non-blocking scanner finding would retire a language-server blocker
+	// #4322, #6034: true when only auxiliaries' rows came back
+	// (`resolvePrimaryVerdict`'s `auxiliariesOnly`: no language server answered,
+	// or the primary timed out, has not published, or failed its sync). Their
+	// findings are not the file's current view: reconciling them would replace
+	// the footer's language rows with the scanners' rows alone, and a
+	// non-blocking scanner finding would retire a language-server blocker
 	// (`coveredSourcesForCheck` would claim `lsp`). Same verdict as #1095's
-	// stale view: not confirmed, still blocking.
+	// stale view: not confirmed, still blocking. This is not `unconfirmed`
+	// alone: a primary's own row on an unconfirmed read still counts (#570).
 	auxiliariesOnly = false,
 ): LspReconcileVerdict {
 	if (auxiliariesOnly) return { confirmed: false, blocking: true };
@@ -1983,8 +2011,8 @@ async function collectFileDiagnosticResult(
 		// #3505 r1 F1: the widget row is observed at the read, as the cache
 		// entry recorded below is.
 		scannedAt,
-		// #5258: an unanswered read is not the file's current view either.
-		primaryUnavailable !== undefined || primaryVerdict.unanswered,
+		// #5258, #6034: an auxiliary-only view is not the file's current view.
+		primaryVerdict.auxiliariesOnly,
 	);
 	if (verdict.confirmed && !verdict.blocking) {
 		onConfirmedNoBlockers?.({
@@ -2059,6 +2087,7 @@ async function collectFileDiagnosticResult(
 				inconclusiveReason: serverNotReadyText(serverNotReady),
 			}),
 		// #5258: the per-file reason and the tally name the missing answer.
+		...(primaryVerdict.auxiliariesOnly && { auxiliariesOnly: true as const }),
 		...(primaryVerdict.unanswered && {
 			unanswered: true as const,
 			inconclusiveReason: NO_ANSWER_REASON,
@@ -2232,8 +2261,8 @@ async function runFileDiagnostics(
 		collectedContent,
 		boundMismatch,
 		observedAt,
-		// #5258: an unanswered read is not the file's current view either.
-		primaryUnavailable !== undefined || primaryVerdict.unanswered,
+		// #5258, #6034: an auxiliary-only view is not the file's current view.
+		primaryVerdict.auxiliariesOnly,
 	);
 	// #1561: a confirmed current view with nothing at the blocking tier retires
 	// this file's stale inline blocker — the store #571 corrected the footer for
@@ -2475,7 +2504,15 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 		}
 		// #5258: an unanswered read is counted even when auxiliaries gave it
 		// findings, so the directory scan says the primary did not answer.
-		if (result.diagnostics.length > 0 && !result.unanswered) continue;
+		// #6034: so is an unproven read whose rows are auxiliaries' alone (a
+		// timed-out or unpublished primary). One whose primary is unavailable
+		// keeps its own line (`auxiliaryOnlyFindingsLine`).
+		if (
+			result.diagnostics.length > 0 &&
+			!result.unanswered &&
+			(!result.auxiliariesOnly || result.primaryUnavailable !== undefined)
+		)
+			continue;
 		// #5258: an unanswered file with a more specific outcome (no language
 		// server handles it, or its server is unavailable) is not counted as an
 		// unconfirmed check; `classifyBatchFileOutcome` owns that split.
