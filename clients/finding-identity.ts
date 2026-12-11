@@ -188,7 +188,11 @@ export function crossLaneKey(d: {
  * best-ranked copy stands (the first lane on a tie), and another lane is
  * dropped unless it reports MORE messages there than the standing one, because
  * wordings differ between tools and which of its findings is uncopied is then
- * unknown (#5816). The kept rows come back in input order.
+ * unknown (#5816). Over the lanes that stand, a message is listed once, whatever
+ * tool reports it: its best-ranked copy stands, the standing lane's on a tie,
+ * else the first in input order, so a larger lane adds the messages the
+ * standing lane lacks and never a second row of one it holds. The kept rows
+ * come back in input order.
  */
 export function standingFindings<T>(
 	rows: readonly T[],
@@ -227,9 +231,22 @@ export function standingFindings<T>(
 			(a, b) => (best(b) > best(a) ? b : a),
 			lanes[0] as (typeof lanes)[number],
 		);
-		for (const lane of lanes)
-			if (lane === standing || lane.size > standing.size)
-				for (const index of lane.values()) kept.add(index);
+		// The lanes that stand: the standing lane, then each lane of more
+		// messages in input order. Over them each message is listed once, so the
+		// larger lane's copy of the standing lane's row is not a second row: the
+		// best-ranked copy stands, the standing lane's on a tie (it comes first
+		// and only a strictly better copy replaces it), else the first in input.
+		const larger = lanes
+			.filter((lane) => lane !== standing && lane.size > standing.size)
+			.flatMap((lane) => [...lane])
+			.sort(([, a], [, b]) => a - b);
+		const chosen = new Map<string, number>();
+		for (const [message, index] of [...standing, ...larger]) {
+			const held = chosen.get(message);
+			if (held === undefined || score(index) > score(held))
+				chosen.set(message, index);
+		}
+		for (const index of chosen.values()) kept.add(index);
 	}
 	return rows.flatMap((row, index) => (kept.has(index) ? [row] : []));
 }

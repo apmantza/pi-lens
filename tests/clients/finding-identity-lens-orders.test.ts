@@ -154,6 +154,13 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 					problems.push(
 						`stored=[${stored}] sweep=[${sweep}] lists ${shown} where another order of the same rows lists ${first}`,
 					);
+				// One message is one row, whatever tool reports it (#6085 r3): the
+				// stored `alpha` beside a sweep of `alpha, bravo` listed it twice.
+				for (const name of new Set(shown))
+					if (shown.filter((n) => n === name).length > 1)
+						problems.push(
+							`stored=[${stored}] sweep=[${sweep}] lists ${name} twice`,
+						);
 				// A stored row is never dropped, and with nothing stored every
 				// message the sweep names is listed (master listed only the first).
 				for (const name of stored.length > 0 ? stored : sweep)
@@ -168,21 +175,29 @@ describe("lens_diagnostics mode=full against the order of the sweep (#6085)", ()
 
 	// The rule's own cells (#5816, the dispatcher's): one tool's messages at a
 	// place are one row each; another tool's are copies of the standing lane's
-	// unless it reports MORE messages, and then it keeps all of its rows, the
-	// copy of the stored one included.
+	// unless it reports MORE messages, and then its rows stand beside the
+	// standing lane's, each message once (#6085 r3: the copy of the stored row
+	// is not listed again).
 	it.each<[string, Name[], Name[], Name[]]>([
 		["a sweep that repeats the stored row", ["alpha"], ["alpha"], ["alpha"]],
 		[
-			"a sweep of more rows keeps them all",
+			"a sweep of more rows adds the ones the stored lane lacks",
 			["alpha"],
 			["alpha", "bravo"],
-			["alpha", "alpha", "bravo"],
+			["alpha", "bravo"],
+		],
+		["in the other order", ["alpha"], ["bravo", "alpha"], ["alpha", "bravo"]],
+		[
+			"a larger sweep's reworded row is another message",
+			["alpha"],
+			["alpha", "delta"],
+			["alpha", "delta"],
 		],
 		[
-			"in the other order",
-			["alpha"],
-			["bravo", "alpha"],
-			["alpha", "alpha", "bravo"],
+			"a sweep of more rows than two stored ones lists each once",
+			["alpha", "bravo"],
+			["alpha", "bravo", "charlie"],
+			["alpha", "bravo", "charlie"],
 		],
 		[
 			"a reworded row of another tool is a copy",

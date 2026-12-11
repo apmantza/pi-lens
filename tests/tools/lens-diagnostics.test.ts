@@ -3944,10 +3944,11 @@ describe("lens_diagnostics mode=full", () => {
 	});
 
 	// #6085 review F1: the project scan is the third lane of the merge. The scan
-	// returns more messages at the place than the stored lane holds, so it keeps
-	// them all, in whatever order the scan lists them. Recurrence: a merge that
-	// decided as rows arrived listed one message twice and dropped the other for
-	// one of the two orders.
+	// returns more messages at the place than the stored lane holds, so it adds
+	// the one the stored lane lacks, in whatever order the scan lists them.
+	// Recurrence: a merge that decided as rows arrived listed one message twice
+	// and dropped the other for one of the two orders (F1); a larger lane that
+	// kept its copy of the stored row listed `Avoid alert()` twice (r3).
 	it.each([
 		["first message first", ["Avoid alert()", "Avoid alert() twice"]],
 		["second message first", ["Avoid alert() twice", "Avoid alert()"]],
@@ -3998,9 +3999,9 @@ describe("lens_diagnostics mode=full", () => {
 				),
 				{ mode: "full", refreshRunners: "cached" },
 			);
-			// The stored row, and the scan's two messages (the larger lane keeps its
-			// copy of the stored one, #5816).
-			expect(result.details).toMatchObject({ totalWarnings: 3 });
+			// The stored row, and the scan's message the stored lane lacks: its copy
+			// of the stored one is not a second row (#6085).
+			expect(result.details).toMatchObject({ totalWarnings: 2 });
 		},
 	);
 

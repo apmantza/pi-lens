@@ -32,7 +32,10 @@ import {
 	dispatchForFile,
 } from "../../clients/dispatch/dispatcher.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
-import { crossLaneKey } from "../../clients/finding-identity.js";
+import {
+	crossLaneKey,
+	standingFindings,
+} from "../../clients/finding-identity.js";
 import {
 	clearWidgetState,
 	recordDiagnostics,
@@ -52,6 +55,8 @@ interface Finding {
 	line?: number;
 	column?: number;
 	id?: string;
+	/** A stored row that is a warning, not a blocker (lens cells only). */
+	warning?: true;
 }
 
 function diag(f: Finding, filePath = "test.ts"): Diagnostic {
@@ -198,6 +203,7 @@ async function lensReport(
 	dir: string,
 	sweepFile?: string,
 	storedFile?: string,
+	sweepWriteIndex = 3,
 ): Promise<string> {
 	const file = path.join(dir, "app.py");
 	// Long enough for every fixture's line (a row past the end reads stale).
@@ -214,8 +220,8 @@ async function lensReport(
 					message: f.message,
 					line: f.line,
 					...(f.column !== undefined && { column: f.column }),
-					severity: "error",
-					semantic: "blocking",
+					severity: f.warning ? "warning" : "error",
+					semantic: f.warning ? "warning" : "blocking",
 				})),
 				9,
 			),
@@ -226,7 +232,7 @@ async function lensReport(
 				filePath: sweepFile ?? file,
 				// Older than the stored rows' write, so the store rejects it and the
 				// stored rows stay to meet the sweep copy in the merge (#1993).
-				writeIndex: 3,
+				writeIndex: sweepWriteIndex,
 				count: sweep.length,
 				diagnostics: sweep.map((row) => ({
 					severity: 1,
@@ -455,6 +461,43 @@ describe("lens_diagnostics mode=full merge (#6085)", () => {
 		expect(listedBy(report, "second"), report).toBe(1);
 	});
 
+	// A stored row meets the sweep's copy of it only where the stored rows
+	// survive the merge. A sweep the store accepted retires them (#1993), so its
+	// blocker stands. A sweep it rejected leaves them beside it, and every row of
+	// that look is demoted (`markUnreconciledFindings`): no row is a blocker, so
+	// the stored warning hides none. Master listed the stored row there and
+	// dropped the sweep's copy and its second message (it kept one per place).
+	// Recurrence: the stored copy outranking the sweep's blocker where the reader
+	// would see a blocker.
+	it("lists a sweep's blocker where the store accepted the sweep, beside a stored warning's message", async () => {
+		const stored = {
+			...PYRIGHT_CLI,
+			line: 3,
+			column: 5,
+			warning: true as const,
+		};
+		const sweep = [
+			{ ...server(PYRIGHT_SERVER), line: 3, column: 5 },
+			{ ...server(PYRIGHT_SERVER), line: 3, column: 5, message: "other" },
+		];
+		const accepted = await lensReport(
+			[stored],
+			sweep,
+			tmp,
+			undefined,
+			undefined,
+			10,
+		);
+		expect(accepted, accepted).toContain("2 blocking");
+		expect(listedBy(accepted, PYRIGHT_MESSAGE), accepted).toBe(1);
+
+		clearWidgetState();
+		const rejected = await lensReport([stored], sweep, tmp);
+		expect(rejected, rejected).not.toContain("🔴");
+		expect(listedBy(rejected, PYRIGHT_MESSAGE), rejected).toBe(1);
+		expect(listedBy(rejected, "other"), rejected).toBe(1);
+	});
+
 	it("#5412 keeps a server's two rule-less findings at one place apart", async () => {
 		const report = await lensReport(
 			[],
@@ -597,5 +640,81 @@ describe("crossLaneKey (#6085)", () => {
 			{ ...at, rule: "s" },
 		])
 			expect(crossLaneKey(other)).not.toBe(base);
+	});
+});
+
+describe("standingFindings (#6085)", () => {
+	interface Row {
+		tool: string;
+		message: string;
+		/** The caller's rank of this copy: a higher one stands. */
+		rank: number;
+	}
+	const row = (tool: string, message: string, rank = 1): Row => ({
+		tool,
+		message,
+		rank,
+	});
+	const stand = (...rows: Row[]): string[] =>
+		standingFindings(
+			rows,
+			(r) => ({ filePath: "/p/a.ts", line: 3, column: 1, rule: "r", ...r }),
+			(r) => r.rank,
+		).map((r) => [r.tool, r.message].join(":"));
+
+	// Recurrence: a larger lane kept every row of its own, its copy of the
+	// standing lane's row included (72 of 160 report orders listed one twice).
+	it("lists a larger lane's copy of the standing lane's message once", () => {
+		expect(stand(row("a", "x", 2), row("b", "x"), row("b", "y"))).toEqual([
+			"a:x",
+			"b:y",
+		]);
+	});
+
+	// Recurrence: lanes that stand keep their own message once, so two larger
+	// lanes that share one are not two rows.
+	it("lists a message that two larger lanes share once, the first lane's", () => {
+		expect(
+			stand(
+				row("a", "x", 2),
+				row("b", "y"),
+				row("b", "z"),
+				row("c", "z"),
+				row("c", "w"),
+			),
+		).toEqual(["a:x", "b:y", "b:z", "c:w"]);
+	});
+
+	// Recurrence: the larger lane's copy lost to the standing lane's regardless
+	// of rank, so a blocker stood behind a warning of the same message.
+	it("lets the best-ranked copy stand, the standing lane's on a tie", () => {
+		expect(
+			stand(
+				row("a", "x", 1),
+				row("a", "q", 5),
+				row("b", "x", 3),
+				row("b", "y"),
+				row("b", "w"),
+			),
+		).toEqual(["a:q", "b:x", "b:y", "b:w"]);
+		expect(stand(row("a", "x", 2), row("b", "x", 2), row("b", "y"))).toEqual([
+			"a:x",
+			"b:y",
+		]);
+	});
+
+	// Recurrence (#5816): a wording that differs is another message, so a larger
+	// lane's second wording stays beside the standing lane's.
+	it("keeps another wording of a message when the second lane is larger", () => {
+		expect(
+			stand(row("a", "x", 2), row("b", "x reworded"), row("b", "y")),
+		).toEqual(["a:x", "b:x reworded", "b:y"]);
+	});
+
+	it("reads messages through the case and space fold", () => {
+		expect(stand(row("a", "X  y", 2), row("b", "x Y"), row("b", "z"))).toEqual([
+			"a:X  y",
+			"b:z",
+		]);
 	});
 });

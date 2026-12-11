@@ -943,7 +943,8 @@ describe("Dispatch Flow", () => {
 		});
 		const writes = () => {
 			const facts = new FactStore();
-			return async (...diagnostics: Diagnostic[]) => {
+			let last: Awaited<ReturnType<typeof dispatchForFile>> | undefined;
+			const write = async (...diagnostics: Diagnostic[]) => {
 				registry = new RunnerRegistry();
 				const tools = [...new Set(diagnostics.map((d) => d.tool))];
 				for (const tool of tools)
@@ -967,8 +968,17 @@ describe("Dispatch Flow", () => {
 					),
 					[{ mode: "all", runnerIds: tools }],
 				);
+				last = result;
 				return result.blockers.map((d) => `${d.tool}: ${d.message}`);
 			};
+			// Every row the last write listed, blockers or not, and what it resolved.
+			return Object.assign(write, {
+				listed: () =>
+					(last?.diagnostics ?? []).map(
+						(d) => `${d.tool}: ${d.message} (${d.semantic})`,
+					),
+				resolved: () => last?.resolvedCount ?? 0,
+			});
 		};
 
 		// #5816: within one tool the id names a finding. A compiler message that
@@ -1028,6 +1038,132 @@ describe("Dispatch Flow", () => {
 					lineKeyed("a is undefined", "reporter"),
 				),
 			).toHaveLength(1);
+		});
+
+		// #6085 r3: the lanes that stand are the standing lane and each lane that
+		// reports more messages; over them each message is listed once, its
+		// best-ranked copy standing (the standing lane's on a tie, else the first).
+		// Recurrence: a larger lane kept every row of its own, its copy of the
+		// standing lane's row included: `alpha` listed twice for 72 of 160 orders
+		// of the report's rows (master listed it once there).
+		const byMessage = (
+			message: string,
+			tool: string,
+			semantic: "blocking" | "warning" = "blocking",
+		): Diagnostic => ({
+			...lineKeyed(message, tool),
+			id: `${tool}:${message}`,
+			semantic,
+			severity: semantic === "blocking" ? "error" : "warning",
+		});
+		it.each<[string, Diagnostic[], string[]]>([
+			[
+				"equal sets are one",
+				[byMessage("alpha", "eslint"), byMessage("alpha", "reporter")],
+				["eslint: alpha (blocking)"],
+			],
+			[
+				"a larger lane that holds the standing message lists it once",
+				[
+					byMessage("alpha", "eslint"),
+					byMessage("alpha", "reporter"),
+					byMessage("bravo", "reporter"),
+				],
+				["eslint: alpha (blocking)", "reporter: bravo (blocking)"],
+			],
+			[
+				"a larger lane that holds none of it keeps its rows",
+				[
+					byMessage("alpha", "eslint"),
+					byMessage("bravo", "reporter"),
+					byMessage("charlie", "reporter"),
+				],
+				[
+					"eslint: alpha (blocking)",
+					"reporter: bravo (blocking)",
+					"reporter: charlie (blocking)",
+				],
+			],
+			[
+				"two larger lanes that share a message list it once, the first lane's",
+				[
+					byMessage("alpha", "eslint"),
+					byMessage("bravo", "reporter"),
+					byMessage("charlie", "reporter"),
+					byMessage("charlie", "checker"),
+					byMessage("delta", "checker"),
+				],
+				[
+					"eslint: alpha (blocking)",
+					"reporter: bravo (blocking)",
+					"reporter: charlie (blocking)",
+					"checker: delta (blocking)",
+				],
+			],
+			[
+				"an error of the larger lane stands over the standing lane's warning of it",
+				[
+					byMessage("alpha", "eslint", "warning"),
+					byMessage("zulu", "eslint"),
+					byMessage("alpha", "reporter"),
+					byMessage("bravo", "reporter", "warning"),
+					byMessage("charlie", "reporter", "warning"),
+				],
+				[
+					"eslint: zulu (blocking)",
+					"reporter: alpha (blocking)",
+					"reporter: bravo (warning)",
+					"reporter: charlie (warning)",
+				],
+			],
+		])(
+			"lists each message once over the lanes that stand: %s (#6085)",
+			async (_name, rows, expected) => {
+				const write = writes();
+				await write(...rows);
+
+				expect(write.listed().sort()).toEqual([...expected].sort());
+			},
+		);
+
+		// #6085 r3: the baseline is stored after the dedupe, which now lists a
+		// message once. A tool that lists it where the baseline named another
+		// tool for it reports the same finding, not a new one.
+		// Recurrence: eslint says `alpha`, reporter says `alpha, bravo`: the
+		// baseline holds eslint's `alpha` and reporter's `bravo`, and a write where
+		// eslint is silent read reporter's unchanged `alpha` as new and blocked.
+		it("holds back a seen message that another tool named in the baseline (#6085)", async () => {
+			const write = writes();
+			const all = [
+				byMessage("alpha", "eslint"),
+				byMessage("alpha", "reporter"),
+				byMessage("bravo", "reporter"),
+			];
+			expect(await write(...all)).toHaveLength(2);
+
+			expect(await write(...all.slice(1))).toEqual([]);
+		});
+
+		// The other direction: a finding the second write replaces is new, and one
+		// that has gone from the tool that named it is fixed, so a message match
+		// reads only the same message at the same place and rule.
+		it("still calls a replaced message new and a gone one fixed (#6085)", async () => {
+			const write = writes();
+			expect(
+				await write(
+					byMessage("alpha", "eslint"),
+					byMessage("alpha", "reporter"),
+					byMessage("bravo", "reporter"),
+				),
+			).toHaveLength(2);
+
+			expect(
+				await write(
+					byMessage("alpha", "reporter"),
+					byMessage("charlie", "reporter"),
+				),
+			).toEqual(["reporter: charlie"]);
+			expect(write.resolved()).toBe(1);
 		});
 
 		it("reports baseline issues when delta mode is disabled", async () => {
