@@ -42,7 +42,12 @@ const stubClients = vi.hoisted(() => {
 });
 
 vi.mock("../../../clients/runtime-session.js", () => ({ handleSessionStart }));
-vi.mock("../../../clients/runtime-turn.js", () => ({ handleTurnEnd }));
+vi.mock("../../../clients/runtime-turn.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../clients/runtime-turn.js")
+	>()),
+	handleTurnEnd,
+}));
 vi.mock("../../../clients/bootstrap.js", async () => {
 	const { bootstrapSeamMock } = await import("../../support/bootstrap-mock.js");
 	return bootstrapSeamMock(async () => stubClients);

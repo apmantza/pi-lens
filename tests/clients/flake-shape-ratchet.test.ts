@@ -785,6 +785,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the read-only host bound is a live wall deadline racing a held handler; the inner pipeline-bound unit witness uses fake timers, so it adds no real wait",
 	},
+	// #5700 r2 (review r1 F1, F6): one case starts a call 9 s before the MCP
+	// child's idle window ends, the other reads the trace 5 s past a window's end.
+	"raw-timer-wait:mcp/lsp-resident-budget-5700.smoke.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#5700: the call must start inside the last seconds of an idle window that runs on a timer inside the MCP child; a fake clock in this process cannot advance that child's timers, so one case waits about 52 s and the other about 66 s of the window on the real clock",
+	},
 	// #5150 R2: the parity smoke waits for the real MCP child's background
 	// review-graph build before it can compare the two surfaces' text; the wait
 	// is a poll of that live child's own build, not a fixed sleep.
@@ -2401,7 +2408,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:mcp/lsp-resident-budget-5700.smoke.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5700: the idle release lands on the language server's own registry timer inside the MCP child, which exposes no awaitable; the poll reads the server's trace for its shutdown and is bounded by its own timeout",
+			"#5700: the idle release lands on a timer inside the MCP child (the registry's per-client timer or the session idle reset), which exposes no awaitable; the poll reads the server's trace for its shutdown and is bounded by its own timeout",
 	},
 	"ungoverned-wait-for:real-harness/lsp-host-exit-5699.test.ts": {
 		detector: "ungoverned-wait-for",

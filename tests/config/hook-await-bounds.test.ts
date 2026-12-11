@@ -359,6 +359,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"queue, not the work it admits — #2523 says so explicitly.",
 		owner: "#2523 slice 2",
 	},
+	"clients/mcp/session.ts#withMcpLspIdleWindow:ba6c63b2~539bb4dc": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"MCP LSP idle-window wrapper (#5700): awaits the unit its caller " +
+			"passes, a `tools/call` request (off-hook) or the warm `analyze` route " +
+			"(a hook client waits on it). Labelled with the stricter of the two, " +
+			"`turn_end`, as the warm analyze await was before the wrapper.",
+		owner: "#5700",
+	},
 	"clients/runtime-agent-end.ts#handleAgentEnd:0e5eaed5~b2556cb0": {
 		family: "hook-await",
 		site: "agent_settled",
@@ -2242,13 +2252,23 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"hash moved when the stale-warning block was hoisted above it.)",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#startIpcServer:3c5e37d1~30036a6f": {
+	"mcp/server.ts#handleRequest:6b60b979~a6d91027": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"MCP tools/call request: the standalone MCP server is serving an " +
+			"agent request, not a pi hook handler; its idle-window wrapper keeps " +
+			"the service lifecycle around the call (#5700).",
+		owner: "#5700",
+	},
+	"mcp/server.ts#startIpcServer:3c5e37d1~eba62a48": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"MCP IPC socket handler: `ensureReady` plus `runTurnEndForIpc` " +
-			"per inbound turn-end request. This is the MCP mirror of pi's " +
-			"turn_end hook (AC8) and carries the same 3000ms contract.",
+			"MCP warm `analyze` route: the analyzer await a hook client's request " +
+			"waits on, inside the #5700 idle-window wrapper. Same site label as " +
+			"before the wrapper (`3c5e37d1~71118152`); the key moved with its " +
+			"neighbourhood.",
 		owner: "#2523 slice 2",
 	},
 	"mcp/server.ts#startIpcServer:5ab112f3~9d48088e": {
@@ -2269,6 +2289,14 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"per inbound turn-end request. This is the MCP mirror of pi's " +
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
+	},
+	"mcp/server.ts#startIpcServer:6b60b979~0705393e": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"MCP warm `analyze` route: the `withMcpLspIdleWindow` await that now " +
+			"holds the analyzer await above (#5700). Same route, same label.",
+		owner: "#5700",
 	},
 	"mcp/server.ts#startIpcServer:8fc63658~fa9af389": {
 		family: "hook-await",

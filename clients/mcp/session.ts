@@ -57,7 +57,12 @@ import {
 } from "../runtime-context.js";
 import { RuntimeCoordinator } from "../runtime-coordinator.js";
 import { handleSessionStart } from "../runtime-session.js";
-import { handleTurnEnd } from "../runtime-turn.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
+import {
+	getEffectiveLspIdleResetMs,
+	handleTurnEnd,
+	scheduleLSPIdleReset,
+} from "../runtime-turn.js";
 import { createMcpHost } from "./host-shim.js";
 import { startSituationalToolTelemetrySession } from "../situational-tool-telemetry.js";
 import { createGenerationSource } from "../generation-guard.js";
@@ -230,6 +235,43 @@ export function _resetMcpSessionContext(): void {
 }
 
 const noop = (): void => {};
+
+/**
+ * #5700: run a unit of MCP LSP work inside the session idle window, so a
+ * client that never sends `pilens_turn_end` still releases the language-server
+ * fleet, including the five `resident` indexers (the per-client timer skips
+ * them). The wrapper arms when the work starts (a call that begins in the
+ * last seconds of the window is not reset under itself) and again when it
+ * settles, from a `finally`, so a call that threw arms it too. Its entries are
+ * `tools/call` and the warm `analyze` route in `mcp/server.ts`; the turn-end
+ * route arms inside `handleTurnEnd`. It reuses the pi host's one idle-reset
+ * timer: an arm replaces the pending one, so calls re-arm rather than stack.
+ * The reset is not guarded by a session generation or a primary-session
+ * check: the MCP host has one session and one service, and a service reset
+ * while idle only costs a cold respawn. A reset that throws leaves one
+ * `lsp-idle-reset-failed` row; the next call arms the timer again.
+ */
+function armMcpLspIdleReset(): void {
+	scheduleLSPIdleReset(resetLSPService, getEffectiveLspIdleResetMs(), {
+		onError: (err) =>
+			recordDegradationOnce({
+				kind: "lsp-idle-reset-failed",
+				subject: "mcp-host",
+				reason: `the idle reset threw; the servers stay up until the next call re-arms it: ${err instanceof Error ? err.message : String(err)}`,
+			}),
+	});
+}
+
+export async function withMcpLspIdleWindow<T>(
+	work: () => Promise<T>,
+): Promise<T> {
+	armMcpLspIdleReset();
+	try {
+		return await work();
+	} finally {
+		armMcpLspIdleReset();
+	}
+}
 
 /**
  * #4943: the address an MCP turn end stages its message to (`deliverTo`), the
