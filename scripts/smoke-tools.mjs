@@ -104,6 +104,7 @@ import {
 	gridPopulation,
 	gridProblems,
 	LSP_PHASES,
+	PRISMA_NESTED,
 	readIssueSnapshot,
 	RUN,
 	rowRuns,
@@ -113,6 +114,22 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const LOMBOK_DOWNLOAD_URL = "https://projectlombok.org/downloads/lombok.jar";
+
+/**
+ * The identity of a path: the spelling the OS names it by, with an 8.3 short
+ * name or a link expanded (#5954, #5971). Production keys records and live
+ * client roots by this identity (`normalizeMapKey`, which calls
+ * `realpathSync.native`). The JS `realpathSync` keeps a Windows short name, so
+ * a harness comparison or lookup made with it never finds production's key. A
+ * path that does not exist answers its resolved spelling.
+ */
+function pathIdentity(p) {
+	try {
+		return fs.realpathSync.native(p);
+	} catch {
+		return path.resolve(p);
+	}
+}
 
 /**
  * Diagnostics whose `message` matches `pattern` (case-insensitive).
@@ -625,17 +642,6 @@ const FIXTURES = [
  */
 const NOT_BUILT = {
 	exempt: "the phase runner is not built for this row yet #5956",
-};
-
-/**
- * Prisma reads every `.prisma` file under the project as one multi-file
- * schema, so a nested copy of the fixture redeclares its datasource and model
- * (2 primary findings on every call, measured 2026-12-09). The nested phases
- * need a sibling project root.
- */
-const PRISMA_NESTED = {
-	exempt:
-		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5956",
 };
 
 /**
@@ -2605,15 +2611,7 @@ async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
 	// #5954: production logs the cwd's path identity, while `workspace` keeps
 	// the spelling the scratch root was claimed under (an 8.3 TEMP on a Windows
 	// runner, a link on POSIX), so both sides are compared as identities.
-	// `realpathSync.native`: only the native call expands an 8.3 short name.
-	const identity = (p) => {
-		try {
-			return fs.realpathSync.native(p);
-		} catch {
-			return path.resolve(p);
-		}
-	};
-	const want = identity(path.resolve(workspace, fixture.expectedCwd));
+	const want = pathIdentity(path.resolve(workspace, fixture.expectedCwd));
 	const prefix = `cwd ${kind} ${tool} cwd=`;
 	const suffix = ` reason=${fixture.expectedReason}`;
 	const logged = (line) => {
@@ -2631,7 +2629,7 @@ async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
 	if (
 		!lines.some((line) => {
 			const cwd = logged(line);
-			return cwd !== undefined && identity(cwd) === want;
+			return cwd !== undefined && pathIdentity(cwd) === want;
 		})
 	) {
 		throw new Error(`missing cwd resolution log: ${prefix}${want}${suffix}`);
@@ -3275,7 +3273,7 @@ function diagnoseFile(execute, workspace, lang, file, before, cwd = workspace) {
  * (`..\..\..\runneradmin\...`, #5974).
  */
 export function clientRootsDetail(workspace, entries) {
-	const real = fs.realpathSync.native(workspace);
+	const real = pathIdentity(workspace);
 	return entries.map((entry) => path.relative(real, entry.root) || ".");
 }
 
@@ -3753,7 +3751,7 @@ const GRID_PHASE_RUNNERS = {
 		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
-		const hooked = ctx.retired.has(ctx.key(ctx.absFile));
+		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
@@ -3812,13 +3810,15 @@ const GRID_PHASE_RUNNERS = {
 				ok: false,
 				detail: `the second project's finding never appeared (${found?.summary}, ${appeared.polls} calls over ${appeared.elapsedMs} ms)`,
 			};
-		const projectKey = ctx.key(project);
+		const projectKey = pathIdentity(project);
 		const roots = ctx.clientRoots();
 		const own = roots.filter(
 			(root) => root === projectKey || root.startsWith(projectKey + path.sep),
 		);
 		const named = (list) =>
-			list.map((root) => path.relative(ctx.key(ctx.workspace), root) || ".");
+			list.map(
+				(root) => path.relative(pathIdentity(ctx.workspace), root) || ".",
+			);
 		if (own.length === 0)
 			return {
 				ok: false,
@@ -4226,16 +4226,9 @@ async function gridPhaseContext(
 			["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
 	);
 	if (!runs) return undefined;
-	const key = (file) => {
-		try {
-			return fs.realpathSync(file);
-		} catch {
-			return path.resolve(file);
-		}
-	};
 	const retired = new Set();
 	const tool = createLspDiagnosticsTool(undefined, (info) =>
-		retired.add(key(info.filePath)),
+		retired.add(pathIdentity(info.filePath)),
 	);
 	const execute = (...args) => tool.execute(...args);
 	const check = (file) =>
@@ -4270,7 +4263,6 @@ async function gridPhaseContext(
 		absFile,
 		execute,
 		check,
-		key,
 		retired,
 		poll,
 		getLSPService: service,
@@ -4278,13 +4270,14 @@ async function gridPhaseContext(
 		initRepo:
 			deps?.initRepo ??
 			((dir) => gitExecFileSync(["init", "-q"], { cwd: dir, stdio: "ignore" })),
-		/** The live primary client roots, as `key` spells them. */
+		/** The live primary client roots, by their identity (#5971). */
 		clientRoots: () =>
 			(service()?.livePrimaryClientRoots?.() ?? []).map((entry) =>
-				key(entry.root),
+				pathIdentity(entry.root),
 			),
+		/** The record the file's findings left, keyed by its identity (#5971). */
 		recorded: (file) =>
-			(widgetState.getFileDiagnostics(file) ?? []).filter(
+			(widgetState.getFileDiagnostics(pathIdentity(file)) ?? []).filter(
 				(d) => d.disposition === undefined,
 			),
 		async untilClean(file) {
@@ -5486,7 +5479,7 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 			// The service classifies the file's identity against the session root
 			// (#4689), so the scratch workspace is the session here.
 			const summary = await formatService.formatFile(absFile, {
-				sessionRoot: fs.realpathSync(workspace),
+				sessionRoot: pathIdentity(workspace),
 			});
 			const names = summary.formatters.map((f) => f.name);
 			if (verbose) {
@@ -5632,13 +5625,10 @@ async function withResolutionDeadline(promise, label) {
 	}
 }
 
-const sameFile = (a, b) => {
-	try {
-		return fs.realpathSync(a) === fs.realpathSync(b);
-	} catch {
-		return false;
-	}
-};
+// `pathIdentity` answers a missing path with its spelling, so existence is
+// checked first: two missing paths are never the same file.
+const sameFile = (a, b) =>
+	fs.existsSync(a) && fs.existsSync(b) && pathIdentity(a) === pathIdentity(b);
 
 /**
  * One case → one smoke row. `deps` = `{ formatters: {<tool>: FormatterInfo},
@@ -5735,7 +5725,7 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 			createVenvFinder: helpers.createVenvFinder,
 		};
 	}
-	const root = fs.realpathSync(
+	const root = pathIdentity(
 		fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}resolution-`)),
 	);
 	try {
@@ -5772,7 +5762,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 	const { TestRunnerClient } = await import(pathToFileURL(entry).href);
 	const results = [];
 	for (const rowDef of rows) {
-		const root = fs.realpathSync(
+		const root = pathIdentity(
 			fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
 		);
 		try {

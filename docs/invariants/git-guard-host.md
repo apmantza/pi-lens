@@ -51,6 +51,14 @@
   that session's own gate or turn end. Only a write by the coordinator's
   session latches `session_mismatch`; a concurrent session's write leaves
   another session's record and the latch alone.
+- A write by pi-lens itself ends no blocker (#5998): no check ran, so nothing
+  was proven fixed. The gate and the session read retire a record whose file
+  changed on disk (#5932), so a pi-lens writer whose file no dispatch checks
+  afterwards takes `holdBlockersOverOwnWrite` (`clients/own-write-blockers.ts`)
+  right before its first byte and settles it once the writer has ended, late
+  children included. While a writer runs, its file's record stays. At the
+  settle the record moves to the new bytes only when the bytes before the write
+  were the recorded ones; an outside edit keeps its own rule.
 - The commit gate is keyed by the repository being committed (#4941), not by
   session. A commit/push is judged by the unresolved blockers whose files lie
   in the git checkout it targets (`resolveGitCheckout`, the seam the review

@@ -295,6 +295,7 @@ entry's screen, or its first sentence when it has none.
 79. **Prefix churn from a non-append write:** Screen: drive two real-session requests that differ only in the writer, and compare the head and pi-ai's collapsed head.
 84. **Tool-state prose blind to a posture:** Screen: render the prose under each posture combination and each host, and assert every clause is true (#4293, #4294 enabled axis; #4682 lazy axis and the hand list that dropped two tools).
 90. **Generated proof line for a step that did not run:** Screen: for each proof sentence a composer emits, which input proves the step ran, and does the failed branch render something else?
+95. **Default checked against one peer:** Screen: which provider or edit tool was this checked against, and which peers were not?
 
 </important>
 

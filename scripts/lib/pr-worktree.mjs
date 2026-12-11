@@ -22,7 +22,7 @@
  * out as-is and left alone.
  */
 
-import path, { basename, join, relative as pathRelative, sep } from "node:path";
+import path, { basename, join } from "node:path";
 
 /** Namespace of the local branches this tool creates and may delete. */
 export const WORKTREE_BRANCH_PREFIX = "pr-worktree/";
@@ -133,6 +133,25 @@ export function deriveOpenPlan({
 }
 
 /**
+ * Whether a `relative(root, path)` result names a path OUTSIDE the root: `..`
+ * itself, a `..` segment (`..` plus a separator, so a directory named `..foo`
+ * is inside), or an absolute result, which is what `relative` returns across
+ * Windows drives. Both rails below judge that one answer; `""` (the root
+ * itself) is each rail's own decision.
+ *
+ * @param {string} relative
+ * @param {typeof path} pathApi
+ * @returns {boolean}
+ */
+function isOutsideRelative(relative, pathApi) {
+	return (
+		relative === ".." ||
+		relative.startsWith(`..${pathApi.sep}`) ||
+		pathApi.isAbsolute(relative)
+	);
+}
+
+/**
  * Refuse a destination that IS the main checkout or sits inside a registered
  * checkout (#3981). Equality is judged against `mainCheckout` only: an exact
  * hit on another registered row (a name already open, or registered with its
@@ -158,11 +177,7 @@ export function nestedDestinationError({
 	for (const checkout of checkouts) {
 		const relative = pathApi.relative(checkout, destination);
 		if (relative === "" && checkout !== mainCheckout) continue;
-		const outside =
-			relative === ".." ||
-			relative.startsWith(`..${pathApi.sep}`) ||
-			pathApi.isAbsolute(relative);
-		if (!outside) {
+		if (!isOutsideRelative(relative, pathApi)) {
 			return (
 				`refusing ${destination}: it is at or inside the registered checkout ${checkout}, ` +
 				"where test and governance discovery would walk it as part of that checkout; " +
@@ -221,7 +236,8 @@ export function worktreeBranchName(worktreePath) {
  *   registered: boolean, dirty: boolean, detachedCommits: string[],
  *   detachedCheckFailed: boolean,
  *   nodeModulesKind: "missing"|"symlink"|"directory"|"other",
- *   branchExists: boolean, branchUnpushed: boolean }} input
+ *   branchExists: boolean, branchUnpushed: boolean,
+ *   pathApi?: typeof path }} input
  * @returns {{ ok: true, unlinkNodeModules: boolean, branchToDelete: string|null,
  *   branchKept: string|null }|{ ok: false, code: number, error: string }}
  */
@@ -236,6 +252,7 @@ export function deriveClosePlan({
 	nodeModulesKind,
 	branchExists,
 	branchUnpushed,
+	pathApi = path,
 }) {
 	if (!registered) {
 		return {
@@ -251,8 +268,8 @@ export function deriveClosePlan({
 			error: `refusing to close the main checkout: ${worktreePath}`,
 		};
 	}
-	const relative = pathRelative(worktreesRoot, worktreePath);
-	if (relative === "" || relative === ".." || relative.startsWith(`..${sep}`)) {
+	const relative = pathApi.relative(worktreesRoot, worktreePath);
+	if (relative === "" || isOutsideRelative(relative, pathApi)) {
 		return {
 			ok: false,
 			code: 2,

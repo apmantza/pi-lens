@@ -37,6 +37,7 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { absorbSettledRunnerBlockers } from "./deferred-runner-blockers.js";
+import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import {
@@ -98,7 +99,7 @@ export interface TurnEndFindingsCache {
 	testFailureContent?: string;
 	testFailureFiles?: string[];
 	blockerContent?: string | undefined;
-	provenance?: AdvisoryProvenance;
+	provenance?: AdvisoryProvenance | undefined;
 	/**
 	 * Other sessions' blocker sections this record carries (#4738), one entry
 	 * per owner, none of them `sessionId`. The top-level `blockerContent` and
@@ -2112,6 +2113,129 @@ function makesNoClaim(fields: StoredRecord | undefined): boolean {
 	);
 }
 
+/**
+ * The lines of a rendered blocker paragraph, each with the key of the file it
+ * reports on, or `undefined` when the paragraph opens with no file: an
+ * advisory, a heading, or a lane's report (trivy, knip, secrets, cascade).
+ */
+function attributedLines(
+	paragraph: string,
+	cwd: string,
+): Array<{ line: string; key: string }> | undefined {
+	let key: string | undefined;
+	const lines: Array<{ line: string; key: string }> = [];
+	for (const line of paragraph.split("\n")) {
+		const file = blockerSectionFile(line);
+		if (file !== undefined) key = guardPathKey(file, cwd);
+		if (key === undefined) return undefined;
+		lines.push({ line, key });
+	}
+	return lines;
+}
+
+/** Blockers by the file they report on, and the text no file owns. */
+interface ReportedBlockers {
+	files: Set<string>;
+	text: Set<string>;
+}
+
+/** `content` is a stored field, so anything but text reports nothing. */
+function reportedBlockers(content: unknown, cwd: string): ReportedBlockers {
+	const found: ReportedBlockers = { files: new Set(), text: new Set() };
+	if (typeof content !== "string" || !content) return found;
+	for (const paragraph of content.split("\n\n")) {
+		const lines = attributedLines(paragraph, cwd);
+		if (lines) for (const { key } of lines) found.files.add(key);
+		else found.text.add(paragraph);
+	}
+	return found;
+}
+
+/**
+ * `message` without what is `gone`: the message itself when it reports none of
+ * it, `undefined` when nothing else is left to tell.
+ */
+function withoutGone(
+	message: StagedTurnEnd,
+	gone: ReportedBlockers,
+	cwd: string,
+): StagedTurnEnd | undefined {
+	const live = (content: string): string =>
+		content
+			.split("\n\n")
+			.flatMap((paragraph) => {
+				if (gone.text.has(paragraph)) return [];
+				const kept = attributedLines(paragraph, cwd)?.filter(
+					({ key }) => !gone.files.has(key),
+				);
+				if (!kept) return [paragraph];
+				return kept.length > 0 ? [kept.map(({ line }) => line).join("\n")] : [];
+			})
+			.join("\n\n");
+	const content = live(message.content);
+	if (content === message.content) return message;
+	const repeatBodies = message.repeatBodies?.map(live).filter(Boolean);
+	// A repeat holds blockers only, under a heading of its own.
+	if (!content || (message.repeat === true && !repeatBodies?.length))
+		return undefined;
+	return {
+		...message,
+		content,
+		repeatBodies,
+		blockerDeliveries: message.blockerDeliveries?.filter(
+			({ filePath }) => !gone.files.has(guardPathKey(filePath, cwd)),
+		),
+	};
+}
+
+/**
+ * The one way a gate writer changes a record whose blockers it judged (#5999
+ * S1): `after` replaces `before`, or nothing does. A blocker that leaves its
+ * owner's part of the record also leaves the message its owner has not read
+ * (`clients/turn-end-deliveries.ts`), and so does a test failure, which no
+ * session owns. What `after` still carries stays in the slots, and a turn end
+ * that replaces the record with its own message does not come through here: the
+ * replaced message is still true. The slot goes first, so a process that dies
+ * between the two leaves a record that still holds the blocker.
+ */
+function settleGuardRecord(
+	runtime: RuntimeCoordinator,
+	cacheManager: CacheManager,
+	cwd: string,
+	before: StoredRecord | undefined,
+	after?: TurnEndFindingsCache,
+): void {
+	const retire = (
+		owner: string | undefined,
+		text: unknown,
+		still: unknown,
+	): void => {
+		const gone = reportedBlockers(text, cwd);
+		const left = reportedBlockers(still, cwd);
+		for (const key of left.files) gone.files.delete(key);
+		for (const paragraph of left.text) gone.text.delete(paragraph);
+		if (gone.files.size > 0 || gone.text.size > 0)
+			retireFromSlots(cwd, owner, (waiting) => withoutGone(waiting, gone, cwd));
+	};
+	if (isTurnEndFindingsCache(before)) {
+		const left = after ? recordPartitions(after) : [];
+		for (const { sessionId, blockerContent } of recordPartitions(before))
+			retire(
+				sessionId,
+				blockerContent,
+				left.find((partition) => partition.sessionId === sessionId)
+					?.blockerContent,
+			);
+		retire(undefined, before.testFailureContent, after?.testFailureContent);
+	}
+	if (after) {
+		writeGitGuardRecord(cacheManager, runtime, cwd, after);
+		return;
+	}
+	cacheManager.clearCache("turn-end-findings", cwd);
+	runtime.clearGitGuardCacheUnknown(cwd);
+}
+
 /** One row per retired record: a retire removes the record it describes. */
 function logRecordRetired(
 	cwd: string,
@@ -2175,8 +2299,7 @@ export function retireSettledGitGuardRecord(
 				? "no_claim"
 				: undefined;
 	if (basis) {
-		cacheManager.clearCache("turn-end-findings", cwd);
-		runtime.clearGitGuardCacheUnknown(cwd);
+		settleGuardRecord(runtime, cacheManager, cwd, stored);
 		logRecordRetired(cwd, "turn_end", basis);
 		return true;
 	}
@@ -2231,8 +2354,7 @@ function retireOwnPartition(
 	// file or expired: a record shared with another session holds at least one
 	// of theirs.
 	if (kept.length === 0 && !testFailures) {
-		cacheManager.clearCache("turn-end-findings", cwd);
-		runtime.clearGitGuardCacheUnknown(cwd);
+		settleGuardRecord(runtime, cacheManager, cwd, stored);
 		logRecordRetired(cwd, "turn_end", dropped.noFile ? "no_file" : "file_gone");
 		return true;
 	}
@@ -2240,7 +2362,7 @@ function retireOwnPartition(
 	logCarriedDrops(cwd, dropped);
 	const fields = blockerPartitionFields(kept);
 	const owner = fields.owner ?? stored.sessionId;
-	writeGitGuardRecord(cacheManager, runtime, cwd, {
+	settleGuardRecord(runtime, cacheManager, cwd, stored, {
 		...stored,
 		content: [
 			fields.blockerContent,
@@ -2765,8 +2887,7 @@ export function syncGitGuardRecord(
 	// wrote it, so a write with no blocker of its own replaces it exactly as it
 	// replaces a missing record (the clear branch below).
 	if (entries.length === 0 && claimsNoBlocker(stored)) {
-		cacheManager.clearCache("turn-end-findings", cwd);
-		runtime.clearGitGuardCacheUnknown(cwd);
+		settleGuardRecord(runtime, cacheManager, cwd, stored);
 		logRecordRetired(cwd, "write", "no_blocker");
 		return;
 	}
@@ -2847,8 +2968,7 @@ export function syncGitGuardRecord(
 			// nothing can read, once. Any other write observes nothing about it,
 			// and a record that may hold a blocker keeps refusing.
 			if (editedCleanVerdict && holdsNoReadableRecord(detail)) {
-				cacheManager.clearCache("turn-end-findings", cwd);
-				runtime.clearGitGuardCacheUnknown(cwd);
+				settleGuardRecord(runtime, cacheManager, cwd, stored);
 				logRecordRetired(cwd, "write", "damaged");
 				return;
 			}
@@ -2919,14 +3039,13 @@ export function syncGitGuardRecord(
 		.filter((value): value is string => !!value)
 		.join("\n\n");
 	if (!hasBlockers && !content) {
-		cacheManager.clearCache("turn-end-findings", cwd);
 		// #3282 acceptance 5: this branch is a COMPLETE recomputation of the
 		// gate's state that happens to find nothing left to record, so it owns the
 		// unknown reason exactly as `writeGitGuardRecord` does (`:800`). Without
 		// this, a reason latched earlier in the session outlived the record it
 		// described and refused every commit after it, with no re-run able to
 		// clear it.
-		runtime.clearGitGuardCacheUnknown(cwd);
+		settleGuardRecord(runtime, cacheManager, cwd, existing);
 		if (droppedForeign > goneForeign)
 			logRecordRetired(cwd, "write", "rechecked");
 		else if (goneForeign > 0) logRecordRetired(cwd, "write", "file_gone");
@@ -2940,7 +3059,7 @@ export function syncGitGuardRecord(
 	// leads holds only sections already in it, so it keeps the stored delivery
 	// state too, as the settled turn end's partition retire does.
 	const owner = fields.owner ?? existing?.sessionId ?? me;
-	writeGitGuardRecord(cacheManager, runtime, cwd, {
+	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		content: content || existing?.content || "",
 		blockerContent,
 		blockingFiles: fields.blockingFiles ?? [],
@@ -2986,7 +3105,7 @@ export function mergeGitGuardTestFailure(
 				(candidate) => guardPathKey(candidate, cwd) === guardPathKey(file, cwd),
 			) === index,
 	);
-	writeGitGuardRecord(cacheManager, runtime, cwd, {
+	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		content: [blockerContent, content].filter(Boolean).join("\n\n"),
 		blockerContent,
 		blockingFiles: existing?.blockingFiles ?? [],
@@ -3027,8 +3146,7 @@ export function clearGitGuardTestFailure(
 	);
 	const blockerContent = existing.blockerContent ?? "";
 	if (!blockerContent && remainingFiles.length === 0) {
-		cacheManager.clearCache("turn-end-findings", cwd);
-		runtime.clearGitGuardCacheUnknown(cwd);
+		settleGuardRecord(runtime, cacheManager, cwd, existing);
 		return;
 	}
 	// #4738: every owner's blocking files stay affected, not only the top
@@ -3049,7 +3167,7 @@ export function clearGitGuardTestFailure(
 				(testFile) => guardPathKey(testFile, cwd) === guardPathKey(file, cwd),
 			),
 	);
-	writeGitGuardRecord(cacheManager, runtime, cwd, {
+	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		...existing,
 		content: blockerContent,
 		blockerContent,

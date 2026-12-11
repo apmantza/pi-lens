@@ -1991,6 +1991,16 @@ export type DegradationKind =
 	 */
 	| "read-guard-binding-capture-failed"
 	/**
+	 * `read-guard-edit-range-malformed`: #5920: a pi-better-edit `edits[].range` was present, not
+	 * null, and not exactly `{ from, to }` over 1 <= from <= to within the span cap, so the
+	 * resolved-range adapter refused it and the call was judged as if it named no range, except
+	 * that a value which also carries native range keys still reaches the native reader. Subject
+	 * is the refusal reason (`not-an-object`, `unexpected-keys`, `bad-bounds`, `span-too-wide`);
+	 * once per reason per session. The native reader writes it too, with subject
+	 * `native:oldRange` or `native:edits[].range`, and blocks the edit.
+	 */
+	| "read-guard-edit-range-malformed"
+	/**
 	 * `read-guard-edits-cap-trim`: `read-guard.ts`'s per-file edits-cap splice (`READ_GUARD_MAX_EDITS_PER_FILE`)
 	 * trimmed a file's edit history (#1918). The in-repo doc comment on that
 	 * cap argues the trim is inert in practice, but this kind gives it a
@@ -2530,6 +2540,16 @@ export type DegradationKind =
 	 * the addressee's session id.
 	 */
 	| "turn-end-delivery-addressed-elsewhere"
+	/**
+	 * `turn-end-delivery-slot-lost`: #5999 S1: a session's own turn-end delivery
+	 * slot lost an unread message or was not written. Subject is
+	 * `expired:<address>:<staged ms>` (no request took the message inside the
+	 * delivery window), `cap:<address>:<staged ms>` (the slot cap dropped it),
+	 * both from the process that dropped it, or `write:<address>` (a held lock,
+	 * a full disk, an unreadable file: the change lives in this process until
+	 * its next write). Once per subject; a taken message leaves no row.
+	 */
+	| "turn-end-delivery-slot-lost"
 	/**
 	 * `turn-end-knip-nested-worktrees`: A turn_end knip scan did not fit the budget in a root that has linked
 	 * worktrees nested under it (#3872): knip walks them as project files

@@ -127,6 +127,21 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 		);
 	});
 
+	// #6105: the decline stayed on the incumbent, so the follower read its empty
+	// list as a fresh, conclusive answer.
+	it("carries the touch's decline across the wire, and no key without one (#6105)", async () => {
+		touchFile.mockResolvedValueOnce({
+			diags: [],
+			skipReason: "outside-project-root",
+		});
+		const declined = JSON.parse(JSON.stringify(await serve()));
+		expect(declined.skipReason).toBe("outside-project-root");
+		expect(declined).not.toHaveProperty("confirmation");
+
+		touchFile.mockResolvedValueOnce({ diags: [], confirmation: "confirmed" });
+		expect("skipReason" in (await serve())).toBe(false);
+	});
+
 	it("never fabricates a confirmation for an inconclusive touch", async () => {
 		// An inconclusive touch is the case the field must not launder: the
 		// server's silence is unexplained, so the far side has to stay unconfirmed.
@@ -179,11 +194,10 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 
 	it("reads the coverage gap through touchCoverageGap, not off the confirmation string (#1470)", async () => {
 		// `touchCoverageGap`'s own doc comment forbids re-deriving the rule from a
-		// `confirmation` string literal. The producer sets both fields together
-		// today, so a re-derivation passes every other test in this file — this one
-		// hands the serve path a touch that names a coverage gap WITHOUT the
-		// narrowed string, which is exactly what a second producer (or a widened
-		// confirmation vocabulary) would look like. One reader, one rule.
+		// `confirmation` string literal. This touch names a coverage gap WITHOUT
+		// the narrowed string: the shape of a primary that gives no diagnostics
+		// beside a silent auxiliary (#6105). The gap crosses, and no confirmation
+		// is made up for it: the reader took one for the primary's clean.
 		touchFile.mockResolvedValue({
 			diags: [],
 			unconfirmedServerIds: ["opengrep"],
@@ -191,7 +205,7 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 
 		const result = await serve();
 
-		expect(result.confirmation).toBe("partial");
+		expect(result).not.toHaveProperty("confirmation");
 		expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
 	});
 

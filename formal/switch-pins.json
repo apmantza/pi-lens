@@ -2142,6 +2142,38 @@
 					"value": "FALSE",
 					"test": "tests/index-4751-newsession-turn-end-scope.test.ts",
 					"title": "keeps the primary's worklist when a subagent runs a turn inside the primary's writing turn"
+				},
+				"KeepFailed": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-deliveries.test.ts",
+					"title": "takes the record's text while the lock is held, never the older slot after, and counts it once",
+					"also": [
+						{
+							"test": "tests/clients/turn-end-deliveries.test.ts",
+							"title": "keeps a message staged while the lock is held, whoever replaces the record"
+						}
+					]
+				},
+				"SlotFirst": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-cap-consumed-state.test.ts",
+					"title": "stages the session's own copy before the record (--lens-guard ${lensGuard ? \"on\" : \"off\"})"
+				},
+				"ReadRule": {
+					"value": "\"both\"",
+					"test": "tests/clients/turn-end-deliveries.test.ts",
+					"title": "adds what a later record says to the slot's message, and settles both",
+					"also": [
+						{
+							"test": "tests/clients/turn-end-cap-consumed-state.test.ts",
+							"title": "tells a newer message the record alone holds, beside the slot's older one"
+						}
+					]
+				},
+				"GateEditsSlot": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-deliveries.test.ts",
+					"title": "edits the waiting slot before a gate record write that never completes"
 				}
 			},
 			"notCodeChoice": [

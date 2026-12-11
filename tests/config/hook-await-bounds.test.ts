@@ -1880,16 +1880,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"parent's sidecar; the same file I/O as the `adoptHandoff` entry.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:65b51dab~a327124f": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"Slash-command body (`/lens-*`): the user typed the command and " +
-			"is waiting for its answer, so no hook budget applies. Flagged " +
-			"only because the await scan covers whole files rather than " +
-			"walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"index.ts#activateExtension:69dd02da~0e26f7e0": {
 		family: "hook-await",
 		site: "agent_end",
@@ -1932,16 +1922,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"Installer `ensureTool` for a managed tool during " +
 			"session_start. The spawn has a leaf timeout; the dynamic " +
 			"module load and resolution above it have none.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:a5c3de37~231f1f06": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"Slash-command body (`/lens-*`): the user typed the command and " +
-			"is waiting for its answer, so no hook budget applies. Flagged " +
-			"only because the await scan covers whole files rather than " +
-			"walking reachability.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:c70fadbc~d53e4145": {
@@ -2590,7 +2570,9 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// signal cannot reach until #2523 AC4. 10 -> 11 (round 2): native call
 	// expectations are carried through the restore decision and add one await.
 	"clients/fix-run-restore.ts": 11,
-	"clients/format-service.ts": 4,
+	// 4 -> 5 (#5998): the queue entry `formatFile` awaited through its `enter`
+	// is now awaited in the callback itself, so the own-write hold follows it.
+	"clients/format-service.ts": 5,
 	// #2767: managed formatter resolution uses the installer's bounded probes;
 	// keep the measured count pinned until the formatter seam carries signals.
 	// 114 → 113 (#3038), recorded rather than absorbed: `hasEditorConfig` folded
@@ -2804,7 +2786,6 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// `pilens_project_scan` renders them. The same scan, the same unbounded
 	// wait its MCP caller already had; no hook awaits projectScan.
 	"clients/lens-engine.ts": 2,
-	"clients/lens-map.ts": 2,
 	// #5702: the retention sweep is the deferred session-start cleanup
 	// (#1019): runLogCleanup awaits each row and each row's liveness gate
 	// (a dial probe with its own 250ms socket timeout). session_start fires
@@ -2986,7 +2967,9 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// client of the current service already holds, one bounded notify write
 	// (a save, #3828 r3), never a spawn; its answer is the late row's outcome.
 	// #5851: +2 for trustGatedHold's inner?.acquire() (queue hold cannot abort mid-acquire) and resolveBoundPathToolCommand (no hook signal on runAutofix per #2523 AC4).
-	"clients/pipeline.ts": 66,
+	// 66 -> 67 (#5998): the own-write hold wraps trustGatedHold's acquire, the
+	// same queue entry, so one wait is now awaited through one more layer.
+	"clients/pipeline.ts": 67,
 	"clients/project-changes.ts": 2,
 	// 2 → 3 (#4937 review F1): `settleProjectSnapshotPersistsForTests` awaits the
 	// bounded persist wait, then rejects if work remains. Only the test helper
@@ -3780,7 +3763,11 @@ function measureSyncHookReads(): Record<string, number> {
  * (`storedRecord`), so one site is left to move to `readCacheAsync`. #4738
  * folded two more the same way, 9 to 7: the turn-end composer's dedupe and
  * main writes read the record through `readTurnEndGuardRecord`, which is
- * that same `storedRecord` read.
+ * that same `storedRecord` read. #5999 S1: `clients/runtime-context.ts` 8 to
+ * 6, its three turn-end reads fold onto `waitingTurnEnd`, and
+ * `clients/runtime-turn.ts` 7 to 6, the last-delivery record moved to the
+ * addressee's slot. That slot read is synchronous too (`readDurableStore`),
+ * so the 1 is a move out of this scan, not a migration.
  *
  * One of `runtime-agent-end.ts`'s two is `typeof cacheManager.readCache ===
  * "function"` — a capability probe, not a read. It is counted on purpose:
@@ -3791,9 +3778,9 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
 	"clients/actionable-warnings.ts": 1,
 	"clients/git-guard.ts": 1,
 	"clients/runtime-agent-end.ts": 2,
-	"clients/runtime-context.ts": 8,
+	"clients/runtime-context.ts": 6,
 	"clients/runtime-session.ts": 8,
-	"clients/runtime-turn.ts": 7,
+	"clients/runtime-turn.ts": 6,
 	"clients/test-runner-delivery.ts": 4,
 	"tools/lens-diagnostics.ts": 2,
 };
@@ -3803,7 +3790,7 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
  * `origin/master` before this slice. #3300 lowers it per migrated population;
  * nothing raises it.
  */
-const SYNC_HOOK_READ_CEILING = 33;
+const SYNC_HOOK_READ_CEILING = 30;
 
 /** `auditRegistry` takes flat strings; the structure is folded in here. */
 function exemptionReasons(): Record<string, string> {

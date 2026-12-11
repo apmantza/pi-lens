@@ -169,7 +169,7 @@ describe("dedupe key folds every caller's cwd spelling (#1962 review F2)", () =>
 	 * Probed, never derived from `process.platform` (catalog shape 2). On
 	 * Windows the separator is interchangeable, so the backslash spelling is a
 	 * real second spelling of one directory — the one `runtime-session.ts:1562`,
-	 * `lens-map.ts:1243`, and `mcp/cli.ts:59` actually hand in. On POSIX a
+	 * `mcp/cli.ts:59` actually hand in. On POSIX a
 	 * backslash is an ordinary filename character, so that spelling names a
 	 * DIFFERENT path and asserting on it would be wrong, not merely useless.
 	 */
@@ -326,7 +326,7 @@ describe("project_report retry claim (#1962)", () => {
 		_resetReviewGraphSizeSkipVerdictsForTests();
 		expect(getLastReviewGraphBuildAttempt(cwd)?.outcome).toBe("skipped");
 
-		// A build started OUTSIDE project_report — the edit pipeline, lens-map, or
+		// A build started OUTSIDE project_report — the edit pipeline or
 		// the MCP CLI — and is still pending. project_report's own
 		// `inFlightGraphBuilds` guard knows nothing about it, so only the
 		// builder's in-flight probe can tell the truth here.

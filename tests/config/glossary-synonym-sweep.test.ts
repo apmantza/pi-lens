@@ -652,7 +652,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 5 -> 7 (#5287): `auxiliaryNotRunSentences` splits the not-run servers
 		// into switched-off and opt-in ones, two `Array.prototype.filter` calls,
 		// not a delivery filter.
-		"clients/dispatch/auxiliary-lsp.ts": 7,
+		// 7 -> 8 (#6105): `dropExcludedServers` filters the answered server ids
+		// beside the coverage-gap names, one more `Array.prototype.filter` call.
+		"clients/dispatch/auxiliary-lsp.ts": 8,
 		// 16 -> 17 (#4484): `heldBackBlockers` keeps the blocking findings the
 		// delta calls not new, an `Array.prototype.filter` call, not a delivery
 		// filter.
@@ -669,7 +671,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 23 -> 25 (#5258 r2): the stated-cause rows and the unexplained subset
 		// the mixed notice names, `Array.prototype.filter` calls, not a
 		// delivery filter.
-		"clients/dispatch/dispatcher.ts": 25,
+		"clients/dispatch/dispatcher.ts": 24,
 		"clients/dispatch/fact-runner.ts": 1,
 		"clients/dispatch/fact-scheduler.ts": 2,
 		"clients/dispatch/facts/function-facts.ts": 2,
@@ -746,7 +748,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// end's rewrite keep the sections and files nothing re-checked.
 		// 14 -> 15 (#5553): the staged-delta planner keeps the commands that
 		// may commit, one `Array.prototype.filter`.
-		"clients/git-guard.ts": 15,
+		// 15 -> 18 (#5999 S1): three `Array.prototype.filter` calls that take a
+		// resolved blocker out of a waiting message.
+		"clients/git-guard.ts": 18,
 		"clients/gitleaks-client.ts": 1,
 		"clients/govulncheck-client.ts": 1,
 		"clients/gradle-ktfmt-style.ts": 1,
@@ -780,7 +784,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// shared reader in tools/shared.ts owns the rule.
 		"clients/lens-engine.ts": 2,
 		"clients/lens-flag-registry.ts": 2,
-		"clients/lens-map.ts": 2,
 		"clients/lsp-budget.ts": 1,
 		"clients/lsp/aggregation.ts": 6,
 		// 2 -> 3 (#5957 r2): `mergeClassicInitialization` drops the user's plugin
@@ -891,6 +894,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/review-graph/workspace-modules.ts": 6,
 		"clients/ruff-client.ts": 1,
 		"clients/runtime-agent-end.ts": 7,
+		// 0 -> 1 (#5999 S1): one `Array.prototype.filter`, the record's paragraphs
+		// the slot lacks.
+		"clients/runtime-context.ts": 1,
 		// 3 -> 4 (#4921): `getInlineBlockersSnapshot` keeps one turn session's
 		// records, an `Array.prototype.filter` call, not a delivery gate.
 		// 4 -> 5 (#4990): the per-source row retirement keeps the rows the clean
@@ -966,6 +972,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/trivy-client.ts": 1,
 		// 0 -> 1 (#3901): `stillReportedParked`, the one re-check of a parked item
 		// against a fresh run, shared by the knip and dead-code lanes.
+		// #5999 S1: one `Array.prototype.filter` over the stored slots.
+		"clients/turn-end-deliveries.ts": 1,
 		"clients/turn-end/delivery-holds.ts": 1,
 		"clients/turn-end/lanes/secrets.ts": 3,
 		"clients/turn-summary-render.ts": 3,
@@ -1391,7 +1399,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// of handing the entries to the glob matcher.
 		"clients/lens-engine.ts": 7,
 		"clients/lens-flag-registry.ts": 13,
-		"clients/lens-map.ts": 14,
 		// 9 -> 10 (#5702): the retention sweep's runRetentionRow joins the
 		// directory to each enumerated name (`path.join(directory, name)`);
 		// the session-state row routes through sessionsDir, its owner.
@@ -1816,6 +1823,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `target` resolved against the scan root, one more `path` operation, same
 		// sense as the four above (a filesystem path operation).
 		"clients/trivy-client.ts": 4,
+		// #5999 S1: the store's own file, four `node:path` uses.
+		"clients/turn-end-deliveries.ts": 4,
 		"clients/warm-attach.ts": 3,
 		// 7 -> 8 (#5258): the footer names the unchecked file by its basename, a
 		// filesystem path operation. 8 -> 9 (#5301): the restored state is
@@ -1935,7 +1944,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// tell the two senses apart.
 		"clients/io-bridge-contract.ts": 2,
 		"clients/io-bridge.ts": 2,
-		"clients/lsp/document-drift.ts": 19,
+		// #6104: two compares of a `SyncedDocumentRecord` by identity.
+		"clients/lsp/document-drift.ts": 21,
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 36,
 		// #2416: migration records are the public config diagnostic rows; the

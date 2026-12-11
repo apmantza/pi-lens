@@ -680,6 +680,8 @@ export const wallClockBudgetInclude = [
 	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
 	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
 	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
+	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
+	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
 	// #2507: a real headless child whose own exit decision is the subject — it
 	// must not drain mid `lsp_diagnostics`, and must still exit by itself
 	// afterwards. Real child spawn (flake-shape admission), and it also spawns a
@@ -745,6 +747,10 @@ export const wallClockBudgetInclude = [
 	// #5775: client doubles sleep their own 50 ms diagnostics budget (flake-shape
 	// admission, raw-timer-wait).
 	"tests/clients/lsp/silent-clean-auxiliary.test.ts",
+	// #2556: spawns the fake server with a `--config` argument and reads the
+	// client's registry row for that child (flake-shape admission,
+	// real-process-spawn; the row is in flake-shape-baseline.json).
+	"tests/clients/lsp/spawn-marker-containment-2556.test.ts",
 	"tests/clients/lsp/teardown-logging.test.ts",
 	// #4742: a real git checkout and a real pyright-langserver child (skipped,
 	// with a named reason, when none is installed): the stale bytes live only in

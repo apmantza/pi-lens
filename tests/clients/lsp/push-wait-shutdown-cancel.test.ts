@@ -86,7 +86,7 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 				outcome = o;
 				return o;
 			});
-			// The wait armed its deadline at the clamp ceiling, with both of its
+			// The wait armed its deadline at the clamp ceiling, with all of its
 			// listeners live.
 			const ceilingTimers = [...armed.entries()].filter(
 				([, ms]) => ms === CEILING,
@@ -95,6 +95,7 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			expect(state.diagnosticEmitter.eventNames()).toEqual([
 				"diagnostics",
 				"pending-receipt-dropped",
+				"pull-registered",
 			]);
 			// The kill lands mid-wait; the fast teardown runs to completion.
 			await clientShutdown(state, { fast: true });
@@ -264,6 +265,7 @@ describe("#5895 r10: a caller abort settles the push wait", () => {
 			expect(state.diagnosticEmitter.eventNames()).toEqual([
 				"diagnostics",
 				"pending-receipt-dropped",
+				"pull-registered",
 			]);
 			controller.abort();
 			await expect(wait).resolves.toBe("aborted");

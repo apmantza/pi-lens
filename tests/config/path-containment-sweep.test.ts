@@ -227,14 +227,16 @@ const SEAM_ADMISSIONS: Readonly<Record<string, string>> = {
  * (`clients/finding-identity.ts`, the relative component of every finding id)
  * then went through `relativeInside` too, because a `..foo` directory's file
  * hashed the checkout's absolute path, so its id differed per clone: 19 rows
- * plus the admission make the 20 sites printed now.
+ * plus the admission made the 20 sites printed then. The two `pr-worktree.mjs`
+ * rows then folded onto one predicate that takes the relative text as a
+ * parameter, which this detector does not read as a `path.relative` result
+ * (`isOutsideRelative`, #2556): 17 rows plus the admission make the 18 sites
+ * printed now.
  */
 const BASELINE: Readonly<Record<string, string>> = {
 	"clients/actionable-warnings.ts#legacyActionableWarningId": `${DURABLE_ID} This one rebuilds the id older releases wrote so a stored record can be migrated, so its spelling is the old release's by definition.`,
 	"scripts/hooks/guard-bash.mjs#hasNodeModulesSymlinkOutside": `${SEAM_COPY} It cannot fold because the hook is a bare-Node \`.mjs\` that Claude Code runs before any build, so it may not import a TypeScript seam. Baselined as the record that the copy was read.`,
 	"scripts/hooks/guard-bash.mjs#isUnderTmpRoot": `${SEAM_COPY} The same bare-Node boundary (no build step, so no TypeScript seam import) is why it stays a copy.`,
-	"scripts/lib/pr-worktree.mjs#nestedDestinationError": `${SEAM_COPY} It runs on the same bare-Node boundary as the git guard: a \`.mjs\` script that cannot import the TypeScript seam.`,
-	"scripts/lib/pr-worktree.mjs#deriveClosePlan": `${CROSS_DRIVE} It pairs no \`isAbsolute\` arm: on Windows a worktree path on another drive makes \`pathApi.relative\` return an absolute path, which is neither \`""\` nor \`".."\` nor a \`..\`-plus-separator prefix, so the close plan treats a path outside the worktrees root as inside. Unreproduced on a production call path this round, so it stays baselined; folding it is #2556's remainder.`,
 	"tests/support/v8-coverage.ts#fileFromScriptUrl": `${CROSS_DRIVE} A cross-drive relative reads as inside the coverage root, so a script outside \`include\` is reported as a covered file. The only member in \`tests/support/\`, the tree the #4878 F1 site shipped in.`,
 	"tests/clients/actionable-warnings-lsp-cache.test.ts#legacyActionableWarningIdForTest": `${CROSS_DRIVE} A test-local copy of \`clients/actionable-warnings.ts\`'s legacy-id helper, used as the INDEPENDENT expectation the production helper is compared against. Folding it onto the seam would make the cell restate the code it checks (principles §2, tautological test), so the copy is the point.`,
 	"tests/clients/actionable-warnings.test.ts#legacyActionableWarningIdForTest": `${CROSS_DRIVE} The same test-local copy in the sibling cell: an independent expectation, so importing the production helper would make the comparison vacuous.`,

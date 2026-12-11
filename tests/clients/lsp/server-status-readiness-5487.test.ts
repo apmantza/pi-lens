@@ -27,10 +27,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
+import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { computeCascadeForFile } from "../../../clients/dispatch/integration.js";
 import {
 	clearLatencyLog,
 	flushLatencyLog,
@@ -39,8 +41,15 @@ import {
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
+import {
+	markPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../../clients/lsp/pending-aux-coverage.js";
+import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { installLspService } from "../../support/lsp-service-seam.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { waitFor } from "../interleaving-kit.js";
@@ -98,13 +107,18 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	});
 
 	/** One pull-mode "rust" server on `.fkr` files whose fixture env is `fixtureEnv`. */
-	function register(fixtureEnv: Record<string, string>): string {
-		const filePath = path.join(tmp, "main.fkr");
+	function register(
+		fixtureEnv: Record<string, string>,
+		extension = ".fkr",
+	): string {
+		const filePath = path.join(tmp, `main${extension}`);
 		const server = {
 			id: "fake-rust",
 			name: "fake-rust",
-			extensions: [".fkr"],
+			extensions: [extension],
 			idleEviction: "resident",
+			// The cascade reads a TypeScript neighbour from the client's store.
+			autoPropagateDiagnostics: extension === ".ts",
 			root: async () => tmp,
 			spawn: async () => {
 				const proc = await spawnFakeLspServer({
@@ -116,7 +130,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			},
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
-			fp.endsWith(".fkr") ? [server] : [],
+			fp.endsWith(extension) ? [server] : [],
 		);
 		return filePath;
 	}
@@ -506,6 +520,829 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		expect(elapsedMs).toBeLessThan(1_900);
 	}, 30_000);
 
+	// Recurrence: #6073 review r1 F1. The server answers the first pull empty and
+	// announces `quiescent:false` 20 ms later. The wait kept that answer across
+	// the change, so a file with an error read `confirmed` clean after 250 ms.
+	// Both ways a client reaches the pull share the wait, so each order runs on a
+	// static provider and on a pull registered under the armed wait.
+	describe.each([
+		["a static pull provider", {}],
+		[
+			"a pull registered under the wait",
+			{
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS: "50",
+			},
+		],
+	] as const)("an empty answer given before loading starts: %s", (_, env) => {
+		it("is inconclusive while the server is still loading", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "20000",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusive).toBe(true);
+			expect(result?.inconclusiveReason).toBe("server-loading");
+			expect(gatedLedgerCount()).toBeGreaterThan(0);
+		}, 30_000);
+
+		// Loading starts and ends inside the 250 ms window, so no status reads
+		// loading when the window ends: only the revision tells.
+		it("is asked again when loading starts and ends within the retry window", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.diags).toEqual([
+				expect.objectContaining({ code: "FAKE1001" }),
+			]);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// The same order on a clean file still ends in a clean answer: the one the
+		// loaded server gives.
+		it("confirms a clean file on the answer given after loading", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+			});
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.diags).toEqual([]);
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// Every answer is followed by another loading phase, so no answer is ever
+		// current. The wait ends inconclusive; `pull-registered-wait-6073.test.ts`
+		// pins the deadline on a fake clock.
+		it("ends at the deadline when every answer is followed by loading", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_AFTER_EVERY_PULL: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.diags).toEqual([]);
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusive).toBe(true);
+		}, 30_000);
+
+		it("names the failed load when that is what followed the answer", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_HEALTH: "error",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusiveReason).toBe("server-load-failed");
+		}, 30_000);
+
+		// The empty publish that came with the open is as old as the pull's answer
+		// and leaves its debounce window after loading started. Stored then, it was
+		// the touch's evidence that the server had answered.
+		it("takes no empty publish received before loading as the answer", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "20000",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_PUSH_EMPTY: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusiveReason).toBe("server-loading");
+		}, 30_000);
+
+		// Received before the notice, stored after the wait dropped the pull's
+		// answer: 150 ms after a publish that came 180 ms into the 250 ms window.
+		it("refuses an empty publish whose quiet window ends after loading starts", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "20000",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "180",
+				FAKE_LSP_LOADING_PUBLISH_BEFORE_START: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusiveReason).toBe("server-loading");
+		}, 30_000);
+
+		it("takes no earlier empty publish as the answer when the pull after loading fails", async () => {
+			const filePath = register({
+				...env,
+				FAKE_LSP_LOADING_MS: "40",
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				FAKE_LSP_LOADING_PUSH_EMPTY: "1",
+				FAKE_LSP_LOADING_IGNORE_PULL_AFTER: "1",
+			});
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.confirmation).not.toBe("confirmed");
+			expect(result?.inconclusive).toBe(true);
+		}, 30_000);
+	});
+
+	// Recurrence: #6073 review r2. An empty answer was judged where an event
+	// happened to look at it, so an order no branch had listed still read clean
+	// while the server loaded (F3), and a server whose first notice was "ready"
+	// lost its answer (F2). Each case is one order of the server's notices around
+	// its answer; `empty` leaves the client's quiet window 150 ms after it is
+	// sent, and the wait settles up to 150 ms after that.
+	describe("an empty answer stands until the server says it was not ready", () => {
+		type Steps = Array<[number, string]>;
+		const script = (wire: {
+			edits?: Steps[];
+			firstPull?: Steps;
+			pulls?: string[];
+		}): Record<string, string> => ({
+			FAKE_LSP_WIRE_SCRIPT: JSON.stringify(wire),
+			...(wire.pulls === undefined && { FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1" }),
+		});
+		const heldPaths = async () => [
+			...(await service.getAllDiagnostics()).keys(),
+		];
+		const heldNames = async () =>
+			(await heldPaths()).map((held) => path.basename(held)).sort();
+		const heldFindings = async () =>
+			[...(await service.getAllDiagnostics())]
+				.map(
+					([held, { diags }]) =>
+						`${path.basename(held)}:${diags.map((d) => d.code).join()}`,
+				)
+				.sort();
+		/** The document pulls the server has received. */
+		const pullsSeen = (trace: string) =>
+			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
+				?.length ?? 0;
+
+		it.each<[string, Steps]>([
+			[
+				"its first notice is ready, inside the quiet window",
+				[
+					[10, "empty"],
+					[60, "ready"],
+				],
+			],
+			[
+				"its first notice is ready, after the answer is stored",
+				[
+					[10, "empty"],
+					[220, "ready"],
+				],
+			],
+			[
+				"its first notice is ready, with a second empty in its quiet window",
+				[
+					[10, "empty"],
+					[250, "empty"],
+					[270, "ready"],
+				],
+			],
+			[
+				"its health turns to warning and it stays ready",
+				[
+					[0, "ready"],
+					[20, "empty"],
+					[220, "warning"],
+				],
+			],
+			[
+				"it answers again after the loading phase",
+				[
+					[10, "empty"],
+					[200, "loading"],
+					[230, "ready"],
+					[250, "empty"],
+				],
+			],
+		])(
+			"a push server is clean when %s",
+			async (_, steps) => {
+				const filePath = register(script({ edits: [steps] }));
+				const result = await touch(filePath, CLEAN);
+
+				expect(result?.diags).toEqual([]);
+				expect(result?.inconclusive).not.toBe(true);
+				expect(result?.confirmation).toBe("confirmed");
+				expect(await heldPaths()).toHaveLength(1);
+			},
+			30_000,
+		);
+
+		it("a warm push check is clean when the first notice of the session is ready", async () => {
+			const filePath = register(
+				script({
+					edits: [
+						[[10, "empty"]],
+						[
+							[10, "empty"],
+							[40, "ready"],
+						],
+					],
+				}),
+			);
+			expect((await touch(filePath, CLEAN))?.confirmation).toBe("confirmed");
+
+			const warm = await touch(filePath, `${CLEAN}// edit\n`);
+
+			expect(warm?.inconclusive).not.toBe(true);
+			expect(warm?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		it.each<[string, Steps, string]>([
+			[
+				"loading starts after the answer is stored",
+				[
+					[10, "empty"],
+					[220, "loading"],
+				],
+				"server-loading",
+			],
+			[
+				"loading starts with a second empty in its quiet window",
+				[
+					[10, "empty"],
+					[250, "empty"],
+					[270, "loading"],
+				],
+				"server-loading",
+			],
+			[
+				"loading starts with a superseded empty in its quiet window",
+				[
+					[10, "empty"],
+					[250, "superseded"],
+					[270, "loading"],
+				],
+				"server-loading",
+			],
+			[
+				"a whole loading phase follows and no answer does",
+				[
+					[0, "ready"],
+					[20, "empty"],
+					[200, "loading"],
+					[230, "ready"],
+				],
+				"diagnostics-wait",
+			],
+			[
+				"the workspace fails to load after the answer is stored",
+				[
+					[10, "empty"],
+					[220, "failed"],
+				],
+				"server-load-failed",
+			],
+		])(
+			"a push server is not clean when %s",
+			async (_, steps, reason) => {
+				const filePath = register(script({ edits: [steps] }));
+				const result = await touch(filePath, DIRTY, {
+					maxDiagnosticsWaitMs: 700,
+				});
+
+				expect(result?.confirmation).not.toBe("confirmed");
+				expect(result?.inconclusive).toBe(true);
+				expect(result?.inconclusiveReason).toBe(reason);
+				// No reader of the client's store takes it for a clean file either.
+				expect(await heldPaths()).toEqual([]);
+			},
+			30_000,
+		);
+
+		it.each(["empty", "superseded"])(
+			"a stored finding answers when the second receipt (%s) is dropped while loading",
+			async (second) => {
+				const filePath = register(
+					script({
+						edits: [
+							[
+								[10, "finding"],
+								[250, second],
+								[270, "loading"],
+							],
+						],
+					}),
+				);
+				const result = await touch(filePath, DIRTY);
+
+				expect(result?.diags).toEqual([
+					expect.objectContaining({ code: "PUB1" }),
+				]);
+				expect(result?.confirmation).toBe("confirmed");
+			},
+			30_000,
+		);
+
+		// The count shows that the first ready notice takes nothing back: a needless
+		// second pull fails here and would leave the first answer clean all the same.
+		it("a pull server is clean, with no second pull, when its first notice is ready", async () => {
+			const trace = path.join(tmp, "trace.log");
+			const filePath = register({
+				...script({ pulls: ["empty", "fail"], firstPull: [[30, "ready"]] }),
+				FAKE_LSP_TRACE_FILE: trace,
+			});
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.confirmation).toBe("confirmed");
+			expect(pullsSeen(trace)).toBe(1);
+		}, 30_000);
+
+		// The server vouches for its earlier empty report after it loaded, without
+		// sending it again.
+		it("an unchanged report given after loading makes the stored answer stand", async () => {
+			const filePath = register(
+				script({
+					pulls: ["empty", "unchanged"],
+					firstPull: [
+						[10, "loading"],
+						[40, "ready"],
+					],
+				}),
+			);
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.confirmation).toBe("confirmed");
+			expect(await heldPaths()).toHaveLength(1);
+		}, 30_000);
+
+		// F6: the related branch dated the confirmation and not the readiness it
+		// was given under, so the confirmed file left `getAllDiagnostics`.
+		it("an unchanged report about a related file, given after loading, makes its stored answer stand", async () => {
+			const first = register(
+				script({
+					pulls: ["empty", "empty+related"],
+					edits: [
+						[],
+						[
+							[0, "loading"],
+							[20, "ready"],
+						],
+					],
+				}),
+			);
+			const second = path.join(tmp, "second.fkr");
+			expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+
+			const result = await touch(second, CLEAN);
+
+			expect(result?.confirmation).toBe("confirmed");
+			expect(
+				(await heldPaths()).map((held) => path.basename(held)).sort(),
+			).toEqual(["main.fkr", "second.fkr"]);
+		}, 30_000);
+
+		it("an unchanged report about a related file, given while loading, does not", async () => {
+			const first = register(
+				script({
+					pulls: ["empty", "loading+finding+related", "finding"],
+					edits: [[], [], [[0, "ready"]]],
+				}),
+			);
+			const second = path.join(tmp, "second.fkr");
+			expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+			expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+			// The server is ready again and said nothing more about the first file.
+			expect((await touch(second, `${DIRTY}// edit\n`))?.diags).toHaveLength(1);
+
+			expect((await heldPaths()).map((held) => path.basename(held))).toEqual([
+				"second.fkr",
+			]);
+		}, 30_000);
+
+		// F5: the wait went back to the readiness gate with the finding already
+		// stored and delivered it at the deadline: 60 s here, past this case's own
+		// timeout.
+		it("a finding published during the hold answers when the hold ends", async () => {
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "60000";
+			const filePath = register(
+				script({
+					pulls: ["empty"],
+					firstPull: [
+						[10, "loading"],
+						[30, "finding"],
+					],
+				}),
+			);
+			const result = await touch(filePath, DIRTY);
+
+			expect(result?.diags).toEqual([
+				expect.objectContaining({ code: "PUB1" }),
+			]);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// F4: the interval is read when the module loads, so this touch runs on a
+		// fresh copy. The second pull answers after the loading phase; every later
+		// one fails, so only that answer can make the file clean.
+		it("a later pull's empty answer is judged by its own readiness", async () => {
+			vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "50");
+			vi.resetModules();
+			const config =
+				(await import("../../../clients/lsp/config.js")) as typeof import("../../../clients/lsp/config.js");
+			const lsp =
+				(await import("../../../clients/lsp/index.js")) as typeof import("../../../clients/lsp/index.js");
+			config._setServersForFileForTests(getServersForFileWithConfig);
+			service = new lsp.LSPService();
+			const filePath = register(
+				script({
+					pulls: ["empty", "empty", "fail"],
+					firstPull: [
+						[10, "loading"],
+						[20, "ready"],
+					],
+				}),
+			);
+			const result = await touch(filePath, CLEAN);
+
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.confirmation).toBe("confirmed");
+		}, 30_000);
+
+		// F8 and CodeRabbit C2WUz (review r4): one date per path, taken when the
+		// answer was stored, let an answer borrow the readiness of a later one.
+		describe("a date belongs to one answer", () => {
+			/** How often the real turn-end drain confirms `filePath` clean. */
+			async function cleanConfirmed(filePath: string, markedAt: number) {
+				writeDurableLatencyRows();
+				installLspService(service);
+				const runtime = new RuntimeCoordinator();
+				runtime.setTelemetryIdentity({ sessionId: "dated-6073" });
+				runtime.beginTurn();
+				const cacheManager = new CacheManager(false);
+				cacheManager.addModifiedRange(
+					filePath,
+					{ start: 1, end: 1 },
+					false,
+					tmp,
+					"dated-6073",
+				);
+				markPendingAuxiliaryCoverage(filePath, ["fake-rust"], markedAt);
+				await handleTurnEnd({
+					ctxCwd: tmp,
+					getFlag: () => false,
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					knipClient: {
+						ensureAvailable: async () => false,
+						analyze: async () => ({
+							success: true,
+							issues: [],
+							unusedExports: [],
+							unusedFiles: [],
+							unusedDeps: [],
+							unlistedDeps: [],
+							summary: "skipped",
+						}),
+					},
+					deadCodeClients: [],
+					depChecker: { ensureAvailable: async () => false },
+					testRunnerClient: { getTestRunTarget: () => null },
+					resetLSPService: () => {},
+					resetFormatService: () => {},
+				} as never);
+				await flushLatencyLog();
+				return readNdjsonRows<{
+					phase?: string;
+					metadata?: Record<string, unknown>;
+				}>(getLatencyLogPath()).rows.find(
+					(row) => row.phase === "late_auxiliary_findings",
+				)?.metadata?.cleanConfirmed;
+			}
+
+			afterEach(() => resetPendingAuxiliaryCoverage());
+
+			it.each(["related", "related-empty"])(
+				"a %s report asked for before a loading cycle is no answer after it",
+				async (related) => {
+					const first = register(
+						script({
+							pulls: ["empty", `loading+ready+finding+${related}`, "fail"],
+							firstPull: [[10, "ready"]],
+						}),
+					);
+					expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+					const markedAt = Date.now();
+
+					const second = path.join(tmp, "second.fkr");
+					expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(first, markedAt),
+					}).toEqual({ held: ["second.fkr"], clean: 0 });
+				},
+				30_000,
+			);
+
+			it.each(["related", "related-empty"])(
+				"a %s report asked for after the loading cycle is a clean answer",
+				async (related) => {
+					// The second file's first pull crosses the cycle and is asked again.
+					const first = register(
+						script({
+							pulls: ["empty", "after100+empty", `finding+${related}`, "fail"],
+							edits: [
+								[],
+								[
+									[0, "loading"],
+									[20, "ready"],
+								],
+							],
+						}),
+					);
+					expect((await touch(first, CLEAN))?.confirmation).toBe("confirmed");
+					const markedAt = Date.now();
+
+					const second = path.join(tmp, "second.fkr");
+					expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(first, markedAt),
+					}).toEqual({ held: ["main.fkr", "second.fkr"], clean: 1 });
+				},
+				30_000,
+			);
+
+			it.each(["related", "related-empty"])(
+				"a late %s report takes nothing from a newer answer",
+				async (related) => {
+					const trace = path.join(tmp, "trace.log");
+					const first = register({
+						...script({
+							pulls: [
+								"empty",
+								`after800+finding+${related}`,
+								"after100+empty",
+								"empty",
+								"fail",
+							],
+							edits: [
+								[],
+								[],
+								[
+									[0, "loading"],
+									[20, "ready"],
+								],
+							],
+						}),
+						FAKE_LSP_TRACE_FILE: trace,
+					});
+					await touch(first, CLEAN);
+					const second = path.join(tmp, "second.fkr");
+					const late = touch(second, DIRTY);
+					await waitFor(
+						() => pullsSeen(trace),
+						(n) => n === 2,
+					);
+					const markedAt = Date.now();
+					expect((await touch(first, `${CLEAN}// edit\n`))?.confirmation).toBe(
+						"confirmed",
+					);
+					expect((await late)?.diags).toHaveLength(1);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(first, markedAt),
+					}).toEqual({ held: ["main.fkr", "second.fkr"], clean: 1 });
+				},
+				30_000,
+			);
+
+			// #6104: an empty report the server no longer stood behind took a stored
+			// finding away, and the file left `getAllDiagnostics` with its error.
+			it.each<[string, string, string, string[]]>([
+				[
+					"that a loading cycle overtook takes no finding away",
+					"ready+finding",
+					"loading+ready+finding+related-empty",
+					["main.fkr:PUB1", "second.fkr:PUB1"],
+				],
+				[
+					"that the first notice overtook takes no finding away",
+					"finding",
+					"ready+finding+related-empty",
+					["main.fkr:PUB1", "second.fkr:PUB1"],
+				],
+				[
+					"of a server that stayed ready clears a finding",
+					"ready+finding",
+					"finding+related-empty",
+					["main.fkr:", "second.fkr:PUB1"],
+				],
+			])(
+				"a related empty report %s",
+				async (_, firstAnswer, answer, held) => {
+					const first = register(
+						script({ pulls: [firstAnswer, answer, "fail"] }),
+					);
+					expect((await touch(first, DIRTY))?.diags).toHaveLength(1);
+
+					const second = path.join(tmp, "second.fkr");
+					expect((await touch(second, DIRTY))?.diags).toHaveLength(1);
+
+					expect(await heldFindings()).toEqual(held);
+				},
+				30_000,
+			);
+
+			it.each<[string, string[], Steps, string[]]>([
+				[
+					"an empty publish older than the loading cycle is no answer",
+					// The first pull crosses the cycle and is asked again after it.
+					["after400+empty", "finding", "fail"],
+					[
+						[10, "empty"],
+						[250, "loading"],
+						[280, "ready"],
+					],
+					[],
+				],
+				[
+					"an empty publish newer than the loading cycle still is one",
+					["after600+empty", "finding", "fail"],
+					[
+						[0, "loading"],
+						[20, "ready"],
+						[60, "empty"],
+					],
+					["main.fkr"],
+				],
+			])(
+				"when a refresh drops a pulled finding, %s",
+				async (_, pulls, edit, held) => {
+					const trace = path.join(tmp, "trace.log");
+					const filePath = register({
+						...script({ pulls, edits: [edit], firstPull: [[100, "refresh"]] }),
+						FAKE_LSP_TRACE_FILE: trace,
+					});
+					const markedAt = Date.now();
+					expect((await touch(filePath, DIRTY))?.diags).toHaveLength(1);
+					// The pull that follows the refresh is sent after the drop.
+					await waitFor(
+						() => pullsSeen(trace),
+						(n) => n === 3,
+					);
+
+					expect({
+						held: await heldNames(),
+						clean: await cleanConfirmed(filePath, markedAt),
+					}).toEqual({ held: held, clean: held.length });
+				},
+				30_000,
+			);
+
+			it.each([
+				["asked for before a loading cycle", "loading+ready+", false],
+				["of a server that stayed ready", "", true],
+			])(
+				"the cascade reads a related empty report %s as it stands",
+				async (_, cycle, clean) => {
+					const importer = register(
+						script({
+							pulls: [
+								"empty",
+								`after100+${cycle}finding+related-empty`,
+								"fail",
+							],
+							firstPull: [[10, "ready"]],
+						}),
+						".ts",
+					);
+					const edited = path.join(tmp, "edited.ts");
+					fs.writeFileSync(path.join(tmp, "package.json"), "{}\n");
+					fs.writeFileSync(edited, "export const n = 1;\n");
+					await touch(
+						importer,
+						'import { n } from "./edited";\nexport const m = n;\n',
+					);
+					installLspService(service);
+					// The answer lands after the cascade starts and before it reads the
+					// store: the order is fixed here, the store and the read are real.
+					const read = service.getAllDiagnostics.bind(service);
+					vi.spyOn(service, "getAllDiagnostics").mockImplementationOnce(
+						async () => {
+							await touch(path.join(tmp, "other.ts"), DIRTY);
+							return read();
+						},
+					);
+
+					const run = await computeCascadeForFile(edited, tmp);
+
+					if (clean) {
+						expect(run).toMatchObject({ skipReason: "clean" });
+						return;
+					}
+					expect(run?.skipReason).toBeUndefined();
+					expect(run?.result?.formatted).toContain("inconclusive");
+				},
+				60_000,
+			);
+		});
+	});
+
+	// #6104: `getAllDiagnostics` listed the stored files, awaited `access()` on
+	// each, then dropped every file not found by that check, a first answer that
+	// landed during the await included. The order is fixed by answering inside the
+	// first `access()`; the store, the server and the prune are real.
+	describe("an answer that lands while getAllDiagnostics checks the disk", () => {
+		const access = fs.promises.access;
+		const duringCheck = (during: () => Promise<unknown>) =>
+			vi
+				.spyOn(fs.promises, "access")
+				.mockImplementationOnce(async (checked) => {
+					const found = await access(checked).then(
+						() => true,
+						() => false,
+					);
+					await during();
+					if (!found) throw new Error("ENOENT");
+				});
+		const held = async () =>
+			[...(await service.getAllDiagnostics())]
+				.map(([key, { diags }]) => `${path.basename(key)}:${diags.length}`)
+				.sort();
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("keeps the first answer about a new file", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			const second = path.join(tmp, "second.fkr");
+			duringCheck(() => touch(second, DIRTY));
+
+			expect(await held()).toEqual(["main.fkr:1", "second.fkr:1"]);
+			expect(await held()).toEqual(["main.fkr:1", "second.fkr:1"]);
+		}, 30_000);
+
+		it("drops only files it had listed", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			const second = path.join(tmp, "second.fkr");
+			duringCheck(async () => {
+				await touch(second, DIRTY);
+				fs.rmSync(second);
+			});
+
+			expect(await held()).toEqual(["main.fkr:1", "second.fkr:1"]);
+			// The next read lists it, and finds it gone.
+			expect(await held()).toEqual(["main.fkr:1"]);
+		}, 30_000);
+
+		it("keeps the answer about a file that was gone and came back", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			fs.rmSync(first);
+			duringCheck(() => touch(first, `${DIRTY}// again\n`));
+
+			expect(await held()).toEqual(["main.fkr:1"]);
+
+			// Still gone at the delete: its answer goes.
+			fs.rmSync(first);
+			expect(await held()).toEqual([]);
+		}, 30_000);
+
+		// The list spelled its paths with `\\` on Windows and the store's keys use
+		// `/`, so no stored file was ever "found" and each read emptied the store.
+		it("keeps a stored answer on Windows until its file is gone", async () => {
+			const first = register({});
+			await touch(first, DIRTY);
+			vi.spyOn(fs.promises, "access").mockImplementation((checked) =>
+				access(String(checked).replaceAll("\\", "/")),
+			);
+			const platform = vi
+				.spyOn(process, "platform", "get")
+				.mockReturnValue("win32");
+			try {
+				expect(await held()).toEqual(["main.fkr:1"]);
+				fs.rmSync(first);
+				expect(await held()).toEqual([]);
+			} finally {
+				platform.mockRestore();
+			}
+		}, 30_000);
+	});
+
 	// Recurrence (review of #5495, F3): `clientShutdownOnce` removed the emitter's
 	// listeners before the dispose event, so a graceful shutdown never woke a wait
 	// held on a loading server and the touch outlived it by its whole budget.
@@ -564,6 +1401,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				},
 				{ reset: () => undefined },
 			),
+			flushPublishTrace: async () => undefined,
 			pubLogSize: () => 0,
 			sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
 		});

@@ -59,7 +59,11 @@ import {
 	loadProjectRulePolicy,
 } from "../clients/dispatch/finding-policy.js";
 import { readFileContent } from "../clients/dispatch/runners/utils.js";
-import { cleanVerdict, NO_SERVER_REASON } from "../clients/dispatch/types.js";
+import {
+	cleanVerdict,
+	NO_SERVER_REASON,
+	SKIP_REASON_PHRASE,
+} from "../clients/dispatch/types.js";
 import { lookForOutOfBandChanges } from "../clients/out-of-band-changes.js";
 import { hasStrictDispositionMarks } from "../clients/diagnostic-dispositions.js";
 import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
@@ -281,6 +285,8 @@ type FileDiagnosticResult = {
 	primaryUnavailable?: string;
 	/** #4403: see `DiagnosticsCollectionResult.primaryUnavailableCause`. */
 	primaryUnavailableCause?: PrimaryUnavailableCause;
+	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
+	skipReason?: "outside-project-root";
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
 	noClientAnswered?: true;
 	/**
@@ -1095,6 +1101,9 @@ async function collectDiagnosticsForFile(
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
 					diagnosticsUnsupportedServerIds: [],
+					...(answer.skipReason !== undefined && {
+						skipReason: answer.skipReason,
+					}),
 					content,
 					...(attached.response.projectIdentity !== undefined && {
 						projectIdentity: attached.response.projectIdentity,
@@ -1458,11 +1467,22 @@ async function primaryRootFallback(
  *
  * `rawDiags` (pre-severity-filter) is what gets written — the footer records
  * the true known state, independent of this call's display-only severity
- * filter. A non-empty result is definitionally confirmed (the server DID
- * answer with real diagnostics); an empty result is only confirmed when
- * `resolvePrimaryVerdict` (#533, #5258) proves it "clean", not "unconfirmed" (silent
- * push-only server — indistinguishable from still-analyzing/never-asked, so
- * must not overwrite a real prior footer entry).
+ * filter. A check that proved the file (`resolvePrimaryVerdict`, #533, #5258)
+ * replaces the footer's rows with them. A read nothing answered, or whose
+ * primary is unavailable (`auxiliariesOnly`, #4322, #5258), writes nothing. One
+ * that did not prove the file but heard some server (the primary timed out, has
+ * not published or is still loading) only ADDS its rows (#6034, which revises
+ * #570's "a non-empty answer is confirmed"): the server that did not answer
+ * still holds its earlier rows, a second server on the file may have answered
+ * while the first did not, and neither a stored row nor a blocker says whose it
+ * is. So it removes no row, retires no blocker (`confirmed: false`, `blocking:
+ * true`) and leaves the record unfinished; a real finding it carries still
+ * reaches the footer (#570's purpose). The fixed error of a server that did
+ * answer stays until the next proven read; per-server removal waits on the
+ * blocker ledger (#5999). An empty unproven result writes nothing: it is
+ * "unconfirmed" (silent push-only server, indistinguishable from
+ * still-analyzing/never-asked), and must not overwrite a real prior footer
+ * entry.
  *
  * #692: `retagAuxiliaryDiagnostics` re-tags aux-sourced entries (ast-grep,
  * opengrep, zizmor, typos) with their real tool id + semantic policy before
@@ -1476,8 +1496,9 @@ async function primaryRootFallback(
 /**
  * #1561: what the reconcile actually established about this file.
  *
- * `confirmed: false` means the result was not trustworthy enough to write
- * anywhere (unconfirmed, content-binding mismatch, or the reconcile threw), and
+ * `confirmed: false` means the result was not trustworthy enough to replace
+ * the footer's rows or retire a blocker (unconfirmed, whose findings are only
+ * added, #6034; content-binding mismatch; or the reconcile threw), and
  * `blocking` is then pinned `true` — an unknown verdict must never read as
  * evidence of clean.
  */
@@ -1727,10 +1748,13 @@ function reconcileWidgetFromLspResult(
 	// stale view: not confirmed, still blocking.
 	auxiliariesOnly = false,
 ): LspReconcileVerdict {
-	if (auxiliariesOnly) return { confirmed: false, blocking: true };
-	const confirmed =
-		(rawDiags.length > 0 || confirmation !== "unconfirmed") && !boundMismatch;
-	if (!confirmed) return { confirmed: false, blocking: true };
+	// A stale view adds nothing either: its rows are not the content's.
+	if (auxiliariesOnly || boundMismatch) {
+		return { confirmed: false, blocking: true };
+	}
+	const incomplete = confirmation === "unconfirmed";
+	if (incomplete && rawDiags.length === 0)
+		return { confirmed: false, blocking: true };
 	try {
 		// #692: provenance label ONLY — must never affect `rule`/identity (see
 		// `ConvertLspDiagnosticsOptions.scanOrigin`'s doc comment).
@@ -1749,7 +1773,9 @@ function reconcileWidgetFromLspResult(
 			true,
 			writeIndex,
 			observedAt,
+			incomplete,
 		);
+		// An incomplete check adds rows and is never the answer (`false`).
 		if (!reconciled) return { confirmed: false, blocking: true };
 		// #1561: the blocking tally comes from the SAME `isBlocking` predicate the
 		// footer counts with — no second severity rule for the blocker-retire
@@ -2271,6 +2297,10 @@ async function runFileDiagnostics(
 			const why = describeUnavailableReason(primaryId, rootFallback);
 			return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
 		}
+		// #6105: nothing was asked, so no server-shaped cause fits.
+		if (skipReason !== undefined) {
+			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
+		}
 		if (diagnosticsUnsupportedServerIds.length > 0) {
 			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
 		}
@@ -2475,7 +2505,16 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 		}
 		// #5258: an unanswered read is counted even when auxiliaries gave it
 		// findings, so the directory scan says the primary did not answer.
-		if (result.diagnostics.length > 0 && !result.unanswered) continue;
+		// #6034: so is any unproven read with rows (a timed-out or unpublished
+		// primary): its rows are not the file's view. One whose primary is
+		// unavailable keeps its own line (`auxiliaryOnlyFindingsLine`).
+		if (
+			result.diagnostics.length > 0 &&
+			!result.unanswered &&
+			(result.confirmation !== "unconfirmed" ||
+				result.primaryUnavailable !== undefined)
+		)
+			continue;
 		// #5258: an unanswered file with a more specific outcome (no language
 		// server handles it, or its server is unavailable) is not counted as an
 		// unconfirmed check; `classifyBatchFileOutcome` owns that split.
@@ -2494,6 +2533,8 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 			if (result.serverNotReady)
 				notChecked.push(serverNotReadyText(result.serverNotReady));
 			else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
+			else if (result.skipReason)
+				notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
 			else if (result.timedOut) timedOut += 1;
 			// #4322: so is a file whose language server never answered.
 			if (result.primaryUnavailable !== undefined) {
@@ -2596,6 +2637,9 @@ function inconclusiveBatchResult(
 function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 	return (
 		result.tooLargeReason ??
+		(result.skipReason !== undefined
+			? SKIP_REASON_PHRASE[result.skipReason]
+			: undefined) ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
 		// #5258: only an inconclusive file carries the no-answer wording; an

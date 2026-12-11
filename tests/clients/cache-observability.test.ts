@@ -2784,6 +2784,82 @@ describe("rollingMessageDigests bounds (#4743)", () => {
 		});
 	});
 
+	// An image part is digested by a hash of its data, not its base64 text, so screenshots do not count
+	// against the character bound: ten 2 MiB screenshots are ~20 Mi characters but almost no tokens.
+	const image = (data: string) => ({
+		role: "user",
+		content: [
+			{ type: "text", text: "look" },
+			{ type: "image", data, mimeType: "image/png" },
+		],
+	});
+	it("hashes a transcript whose image data alone exceeds MAX_ROLLING_DIGEST_CHARS", () => {
+		const screenshots = Array.from({ length: 10 }, (_, index) =>
+			image(String(index).repeat(MAX_ROLLING_DIGEST_CHARS / 8)),
+		);
+		const total = screenshots.reduce(
+			(sum, message) => sum + JSON.stringify(message).length,
+			0,
+		);
+		expect(total).toBeGreaterThan(MAX_ROLLING_DIGEST_CHARS);
+		expect(rollingMessageDigests(screenshots).complete).toBe(true);
+	});
+
+	it("still tells apart two images of the same length, including data replaced in place", () => {
+		const a = image("A".repeat(4096));
+		const b = image(`${"A".repeat(4095)}B`);
+		const digestA = rollingDigestAt(rollingMessageDigests([a]), 0);
+		expect(digestA).toBeDefined();
+		expect(rollingDigestAt(rollingMessageDigests([b]), 0)).not.toBe(digestA);
+		expect(rollingDigestAt(rollingMessageDigests([a]), 0)).toBe(digestA);
+		// The same part object with new data gets the digest of its new data.
+		(a.content[1] as { data: string }).data = `${"A".repeat(4095)}C`;
+		expect(rollingDigestAt(rollingMessageDigests([a]), 0)).not.toBe(digestA);
+	});
+
+	// #6095 review F2: a serializer that drops the spread of an image part, or the
+	// string check on its data, read two different images as one digest, and no
+	// case saw it. Each field and the data type must move the digest.
+	it("digests the whole image part: a changed mimeType, an added field and non-string data each change the digest", () => {
+		const base = { type: "image", data: "QUJD", mimeType: "image/png" };
+		const digestOf = (part: unknown) =>
+			rollingDigestAt(
+				rollingMessageDigests([{ role: "user", content: [part] }]),
+				0,
+			);
+		const digest = digestOf(base);
+		expect(digestOf({ ...base, mimeType: "image/jpeg" })).not.toBe(digest);
+		expect(digestOf({ ...base, note: "a" })).not.toBe(digest);
+		expect(digestOf({ ...base, note: "a" })).not.toBe(
+			digestOf({ ...base, note: "b" }),
+		);
+		// Data that is not a string is not an image part: it is serialized in full.
+		const objectData = (data: unknown) =>
+			digestOf({ type: "image", data, mimeType: "image/png" });
+		expect(objectData({ x: 1 })).toBeDefined();
+		expect(objectData({ x: 1 })).not.toBe(objectData({ x: 2 }));
+	});
+
+	it("hashes only image data: text digests are stable and other parts' data still counts", () => {
+		const text = [{ role: "user", content: [{ type: "text", text: "data" }] }];
+		const again = structuredClone(text);
+		expect(rollingDigestAt(rollingMessageDigests(text), 0)).toBe(
+			rollingDigestAt(rollingMessageDigests(again), 0),
+		);
+		// Only an image's data is hashed: any other part's `data` still counts
+		// against the character bound in full.
+		const lookalike = [
+			{
+				role: "user",
+				content: [{ type: "text", data: "x".repeat(MAX_ROLLING_DIGEST_CHARS) }],
+			},
+		];
+		expect(rollingMessageDigests(lookalike)).toEqual({
+			complete: false,
+			gap: "too-many-chars",
+		});
+	});
+
 	it("gives two lists the same digest at i exactly when their first i + 1 messages match", () => {
 		const a = rollingMessageDigests([
 			{ role: "user", content: "same" },

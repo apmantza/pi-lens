@@ -1111,6 +1111,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	"real-process-spawn:clients/lsp/get-all-diagnostics-prune.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6104: the store keys a real client writes for a real server's publish are the subject; a fake client lists its own keys, which hid that each read emptied the store on Windows.",
+	},
 	"real-process-spawn:clients/lsp/headless-tool-call-keepalive.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1224,6 +1229,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"#6055: the defect is the client's push-finding record after a real publish stream from a server that publishes only when its diagnostic set changes, read by the clean-confirm gates through touchFile and the lsp_diagnostics tool; the record lives in the client's publish handler, so a stub of the child cannot hold it",
+	},
+	// 2026-12-11 (#2556): createLSPClient records the live child's pid and start
+	// in the instance registry, and the spawn marker is read from that child's
+	// launch arguments; a stub process has no start to record.
+	"real-process-spawn:clients/lsp/spawn-marker-containment-2556.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#2556: the registry row is keyed by the live child's pid and start, which a stub process cannot supply, and the marker is read from that child's real launch arguments",
 	},
 	"real-process-spawn:clients/lsp/teardown-logging.test.ts": {
 		detector: "real-process-spawn",
@@ -1755,7 +1768,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:scripts/check-pr-body.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the exact local CLI, shallow checkout, `git check-ignore` (#2904) and the gh label read behind `--lint-local` (#4288, PATH stub) are the subjects; an in-process double cannot prove any of those command boundaries",
+			"the exact local CLI, shallow checkout, `git check-ignore` (#2904) and the gh label read behind `--lint-local` (#4288, PATH stub) are the subjects; an in-process double cannot prove any of those command boundaries. #6090 adds the real `git ls-files` listing its deleted-path case extends: the saved body must resolve against the tree CI lints, and a fixture listing would prove only the fixture",
 	},
 	// 2026-11-13 (#5558): the `--comment` layout gate is the committed CLI; the
 	// exit status and stderr a posting role reads are the contract.

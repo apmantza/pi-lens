@@ -1,3 +1,5 @@
+// flake-shape: real-process-spawn — the keys under test are the ones a real client stores for a real server's publish; the fake client above spells them itself, which hid the Windows loss (#6104)
+// lane: windows-vitest — admitted in WINDOWS_LANE_ADMISSIONS: only a Windows host spells a path with a backslash while the store's keys use a slash (#6104).
 /**
  * Guards LSPService.getAllDiagnostics' prune step (#197): it must drop
  * diagnostics for files that no longer exist on disk (and TTL-stale ones),
@@ -11,10 +13,16 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	createLSPClient,
+	type LSPDiagnostic,
+} from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { waitFor } from "../interleaving-kit.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 
 type Entry = { diags: LSPDiagnostic[]; ts: number };
 
@@ -95,4 +103,87 @@ describe("LSPService.getAllDiagnostics prune (#197 async existence)", () => {
 
 		expect(fake.store.has(existingPath)).toBe(false);
 	});
+});
+
+describe("LSPService.getAllDiagnostics over a real client (#6104)", () => {
+	/** A service with one real client, whose server publishes `sequence`. */
+	async function startClient(sequence: string) {
+		const client = await createLSPClient({
+			serverId: "fake",
+			process: await spawnFakeLspServer({
+				cwd: dir,
+				env: {
+					...process.env,
+					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+					FAKE_LSP_PUBLISH_SEQUENCE: sequence,
+					FAKE_LSP_PUBLISH_SEQUENCE_GAP_MS: "600",
+					FAKE_LSP_RECOMPILE_MARK_PUBLISHES: "1",
+				},
+			}),
+			root: dir,
+		});
+		const service = new LSPService();
+		(
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients.set("fake:root", client);
+		const held = async () =>
+			[...(await service.getAllDiagnostics())].map(([key, { diags }]) => [
+				key,
+				diags.length,
+			]);
+		return { client, held };
+	}
+
+	// Recurrence: the client listed its files with `\\` on Windows and stored
+	// them with `/`, so each read found no file and emptied the store. The fake
+	// client above lists its own keys, so the cases over it stayed green.
+	it("keeps a stored finding over two reads", async () => {
+		const { client, held } = await startClient("dirty");
+		try {
+			await client.notify.open(existingPath, "x", "typescript");
+			await client.waitForDiagnostics(existingPath, 5_000);
+
+			expect(await held()).toEqual([[existingPath, 1]]);
+			expect(await held()).toEqual([[existingPath, 1]]);
+		} finally {
+			await client.shutdown();
+		}
+	}, 30_000);
+
+	// Recurrence (review of #6107, F1): the prune of an answer past the TTL
+	// cancelled the publish that was about to replace it, so a new error never
+	// showed.
+	it("keeps a new finding that is in its quiet window while the old answer expires", async () => {
+		const { client, held } = await startClient("empty,dirty");
+		const uri = pathToFileURL(existingPath).href;
+		const now = Date.now;
+		try {
+			let publishes = 0;
+			const readInWindow = new Promise<void>((resolve, reject) => {
+				client.connection.onNotification(
+					"$/test/publishSent",
+					(sent: { uri: string }) => {
+						if (sent.uri !== uri || ++publishes !== 2) return;
+						// The stored empty answer is five minutes old for this read.
+						const clock = vi
+							.spyOn(Date, "now")
+							.mockImplementation(() => now() + 300_000);
+						held()
+							.finally(() => clock.mockRestore())
+							.then(() => resolve(), reject);
+					},
+				);
+			});
+			await client.notify.open(existingPath, "x", "typescript");
+			await readInWindow;
+
+			await waitFor(
+				() => client.getDiagnostics(existingPath).length,
+				(count) => count === 1,
+			);
+			expect(await held()).toEqual([[existingPath, 1]]);
+		} finally {
+			await client.shutdown();
+		}
+	}, 30_000);
 });

@@ -64,6 +64,7 @@ export interface ClosePlanInput {
 	nodeModulesKind: NodeModulesKind;
 	branchExists: boolean;
 	branchUnpushed: boolean;
+	pathApi?: typeof import("node:path");
 }
 
 export type ClosePlan =

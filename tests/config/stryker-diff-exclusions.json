@@ -52,5 +52,8 @@
   },
   "tests/scripts/lint-js.test.ts": {
     "reason": "oxlint lints Stryker's in-place instrumented .mjs and fires no-func-assign on the stryMutAct_* helpers whenever an .mjs file is a mutate target (#4108 verify N1)"
+  },
+  "tests/config/lsp-measured-column-census.test.ts": {
+    "reason": "reads scripts/lib/md-matrix.mjs as text for string-keyed needles (nextState[\"clean-behavior\"], column: \"withdrawal\"); Stryker's instrumenter wraps every string literal in a mutant switch, so the needles vanish and the dry run fails (#5960 r5)"
   }
 }

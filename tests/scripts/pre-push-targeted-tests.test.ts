@@ -1242,6 +1242,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 		const productionScanners = [
 			// #4535: walks the production trees for every disk-change subscriber.
 			"tests/clients/disk-change-census-4535.test.ts",
+			// #5551: walks the production trees for every in-place writer.
+			"tests/clients/writers-census-5551.test.ts",
 			"tests/clients/mutation-bridge-lineage-epoch-sweep.test.ts",
 			"tests/clients/session-state-conformance.test.ts",
 			"tests/config/glossary-synonym-sweep.test.ts",

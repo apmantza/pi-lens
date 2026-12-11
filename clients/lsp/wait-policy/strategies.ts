@@ -84,8 +84,10 @@ export interface DiagnosticStrategy {
 	/** Seed the push cache on the very first publishDiagnostics notification.
 	 *  True for servers whose first push is known to be complete. */
 	seedFirstPush: boolean;
-	/** Maximum ms to spend retrying pull diagnostics when the first pull returns
-	 *  empty. 0 = skip pull retry entirely, rely on push. */
+	/** How long a wait holds a first pull that found nothing before it takes the
+	 *  answer (ms), so a publish or a readiness notice can still follow. The hold
+	 *  sends another pull only when PI_LENS_LSP_PULL_RETRY_INTERVAL_MS (250 by
+	 *  default) is below this budget. 0 = no hold. */
 	pullRetryBudgetMs: number;
 	/** Debounce window for push diagnostics (ms). Applied in both the notification
 	 *  handler and the waitForDiagnostics listener. */
@@ -802,7 +804,7 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	},
 	pullRetryBudgetMs: {
 		keep: "longer",
-		why: "A retry budget; zero skips the pull retry, so never shorter than the default.",
+		why: "How long an empty first pull is held before it reads clean; zero skips the hold, so never shorter than the default.",
 	},
 	debounceMs: {
 		keep: "longer",

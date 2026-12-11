@@ -86,7 +86,7 @@
   owner. A record with no stamp (written before #5792) is the coordinator's.
   The cache's 30-minute age bound refuses an untaken record, and one record
   per project is overwritten by the next full start.
-- The project's one turn-end delivery slot (`turn-end-findings`'s
+- The project's one turn-end record (`turn-end-findings`'s
   `content`) is addressed (#4943): the composer stamps `deliverTo` with its
   turn's session, a commit-gate rewrite of the content leaves it out so the
   record's owner (`sessionId`) is the addressee, and the `context` hook
@@ -105,13 +105,46 @@
   only the owner id, so a server whose id was reassigned since (a restart, or
   a later `pilens_session_start`) skips it and leaves it in place (accepted
   residual, #4973).
-  A staged message another writer replaces before its owner asks is not
-  kept. The owner's blocker section survives as a carried partition, so its
-  commit gate still blocks. Its message is composed again only by a turn end
-  of its own that edits a file: a read-only turn returns early, because the
-  one `turn-end-findings-last` record names the other session (the remedy,
-  keying the slot by addressee, is recorded on #5999). A one-shot advisory
-  is not composed again.
+- Each addressee also has its own turn-end delivery slot (#5999 S1,
+  `clients/turn-end-deliveries.ts`, `cache/turn-end-deliveries.json`): its
+  last staged message, whole (one-shot advisories included), and its
+  last-delivery signature, which the duplicate check and the read-only early
+  return read. Only the addressee's own turn end and request put a message
+  there or take it, under the `durable-store` lock, so a message another
+  session's turn end replaced in the record still reaches its session's next
+  request. The one other writer is the commit gate: a blocker that leaves its
+  owner's part of the record (fixed, marked, its file gone) also leaves the
+  owner's waiting message, a test failure that passed leaves every waiting
+  message, and the rest of the message stays (`settleGuardRecord`, the one way
+  a gate writer changes a record whose blockers it judged). A turn end writes its slot, then the record.
+  The slot owns the message: a reader is told its slot's text whole, then each
+  paragraph a record addressed to it has and the slot lacks, and settles both.
+  No write time and no `deliverTo` decides between them, so a gate rewrite,
+  which holds blockers alone, never takes the message's place. Text the slot
+  already dropped and the record still holds is told once more. A slot
+  write that fails (a lock held past 500 ms, a full disk, an unreadable file)
+  holds in that process until its next write, so it never takes a message
+  twice, while at most 16 slots wait for a failed write. A gate retirement
+  whose write fails is held only for a message this process already holds;
+  for any other, the next request can tell the resolved blocker once, with
+  its `turn-end-delivery-slot-lost` record. If the process dies first, a
+  message it took is delivered once more,
+  and a message it staged has only the record: it is lost if another session's
+  turn end replaces that one unread, as before #5999 (accepted gap,
+  `Open6075CrashForgets`).
+  A message leaves when it is taken, when a session that does not hold the
+  primary registration shuts down, 30 minutes after it was staged
+  (`DEFAULT_MAX_AGE_MS`), or past the 16 most recently written slots. An
+  unread message the window or the cap drops leaves one
+  `turn-end-delivery-slot-lost` ledger record, and so does, once per
+  addressee, a store that cannot be written. A damaged part of one slot is
+  dropped alone with an `own-store-unreadable` record; a file that is no
+  store at all is left as it is, and each process then keeps its own
+  messages in memory. Modelled by
+  `formal/session-lifecycle/TurnEndDelivery.tla`. pi-lens 4.6.0 and older
+  read and write the record alone, whose shape is unchanged, so an older
+  process in the same project cannot take a newer session's message but
+  still loses its own when the record is replaced.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):
   `session_handoff_slot`, `session_handoff_adopt`, `session_store_action`

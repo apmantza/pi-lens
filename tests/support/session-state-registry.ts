@@ -2388,6 +2388,13 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: static node-kind vocabularies of the extractor class",
 		reason: "frozen sets shared by every extractor instance",
 	},
+	"turn-end-deliveries.ts": {
+		ownerKey: "session",
+		sessionSeamException:
+			"a scope that ends with its session would drop a refused write, and the old slot text would then replay a message this process already took; an MCP host has an address and no session scope",
+		reason:
+			"unwrittenSlots holds the delivery-slot writes a held store lock refused, keyed by the project's store file and the addressee. It is bounded at MAX_DELIVERY_SLOTS, and the next successful write of that project empties it",
+	},
 	"turn-summary.ts": {
 		ownerKey:
 			"process-wide: a collector instantiated by RuntimeCoordinator (_turnSummary); the owner is stated on its runtime-coordinator.ts row",
@@ -2810,7 +2817,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// input object, so no session reads another's entry and none needs a reset.
 	// #5551: 32 -> 33 for _callWrites, a per-call written set the session
 	// reset clears (session-scope-sweep pins it "reset").
-	"runtime-coordinator.ts": 33,
+	// #5998: 33 -> 34 for _ownWritesRunning, a count each running own writer
+	// releases when it ends, so a session reset has nothing to clear.
+	"runtime-coordinator.ts": 34,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,
@@ -2894,6 +2903,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"tree-sitter-shared.ts": 0,
 	"tree-sitter-symbol-extractor.ts": 2,
 	"turn-context.ts": 0,
+	// #5999: unwrittenSlots is a process singleton, which the symbol scan does
+	// not count.
+	"turn-end-deliveries.ts": 0,
 	"turn-summary.ts": 1,
 	// #5036 N1: `state.servedDiagnosticHashes` (a member of the module-level
 	// `state` literal).

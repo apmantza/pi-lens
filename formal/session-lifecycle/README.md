@@ -459,12 +459,10 @@ session's request taking it. `Pre4943SlotUnaddressed` is master before #4943:
 the slot names no reader, so the subagent's request takes the message the
 primary's `turn_end` staged. `Fix4943SlotAddressed` adds `slotAddressed` and
 passes. The slot lives in one coordinator generation here, since neither
-config takes a replacement transition. An overwrite drops the earlier
-message. The blocker's section survives as a carried partition, so its
-commit gate still blocks, but its message comes back only with a `turn_end`
-of its session that edits a file: a read-only turn returns early, because
-the one `turn-end-findings-last` record names the other session. A one-shot
-advisory does not come back. `Current` does not take
+config takes a replacement transition. An overwrite drops the earlier message
+from the record. Since #5999 S1 each addressee also keeps its own copy, which
+no other session's `Stage` writes; that copy, and the two writes a message now
+takes, are `TurnEndDelivery`'s (below). `Current` does not take
 `Stage` or `TakeSlot`, so its verdict says nothing about the slot; the
 #4943 configs are the slot's only evidence.
 
@@ -1260,6 +1258,81 @@ goes at the next process read. Three constants, each as-built `TRUE`, and
 - `SweepAtStart`: every start reads the process. `= FALSE` read it only at a
   full start and a leave; alone it is violated on the same schedule: a run
   of subagent starts never finds the disposed ones.
+
+### TurnEndDelivery (#5999 S1)
+
+`TurnEndDelivery` models the two copies of one turn-end message: the project's
+record and its addressee's slot (`clients/turn-end-deliveries.ts`). A turn end
+writes both and a request or an MCP acknowledge empties both, so each is two
+steps. Another process can hold the slot store's lock across the second one, and
+P's process can die between them. `NoReplay`: one life of P's process delivers no
+message twice. `NoLoss`: a staged message no request took is what the next
+request finds, except one that only the memory of a dead process held.
+
+- `KeepFailed` (as-built `TRUE`): a slot write that fails holds in the process,
+  over the file. `Pre6075HeldLockReplay` is the first round of PR #6075: the
+  take settles the record, the held lock refuses the slot write, and the next
+  request takes the slot's copy again.
+- `SlotFirst` (as-built `TRUE`): a turn end writes the slot before the record.
+  `Mut6075RecordFirst` dies between the writes and another session's turn end
+  replaces the only copy.
+- `ReadRule` (as-built `"both"`): a request is told the slot's copy whole, and
+  what the record has beside it; neither copy's age decides. `"newest"` is round
+  5, which took the copy written last. `Pre6075NewestWins` (review F8): the
+  record write of P's second message is refused, the gate rewrites the first,
+  and that rewrite, now the newest, settles the second unread.
+  `Pre6075RewriteWins` (F9): the gate rewrites the message P still owes, and
+  its blockers are told without the one-shot parts (`NoPartLoss`).
+  `"record"` always takes the record: `Mut6075RecordWins` empties a newer slot
+  with the older record.
+
+`Open6075CrashForgets` is the exception, an accepted gap at the as-built
+switches. `NoLossEver` is `NoLoss` without it, and is violated: P stages under a
+held lock, and its process dies before its next slot write. The record alone
+then has the message, as in every release before #5999 S1, until another
+session's turn end replaces it. `forgot` names that one message; every other
+message still falls under `NoLoss`.
+
+`GateEditsSlot` (as-built `TRUE`) models `settleGuardRecord`: `GateRewrite`
+edits the slot, then `GateEnd` clears or rewrites the record. A held lock refuses the
+file edit; an edit to a message already held in the process stays there.
+A crash between the writes, or a refused record write, leaves the old record,
+whose retirement has not completed. Version 0 is the whole message, version 1
+the slot's without its blocker, version 2 the record's blockers alone.
+`NoRetiredDelivery` forbids delivering version 0 after a completed retirement,
+except when the slot edit did not reach the file: a held lock refused it, or
+a newer message P held over the file hid it (both writes of that message were
+refused, and P then died). `Pre6075GateRecordOnly` switches the
+edit off (round 3) and violates that property. `Open6075GateLockRefused` uses
+the as-built switches and violates `NoRetiredDeliveryEver`, which has no
+refusal exception: another session replaces the rewritten record, exposing
+the unedited slot. Neither property bounds how many writes can be refused.
+
+Round-6 TLC 1.7.4 measurements (`java -cp <tla2tools.jar> tlc2.TLC -workers 1
+-config <config>.cfg TurnEndDelivery`, isolated JVM temp and metadir):
+
+| Config | Round 5 distinct states | Round 6 distinct states | Expected result |
+|---|---:|---:|---|
+| TurnEndDelivery | 4972 | 10268 | pass |
+| Pre6075HeldLockReplay | 219 | 234 | violated NoReplay |
+| Pre6075NewestWins | absent | 259 | violated NoLoss |
+| Pre6075RewriteWins | absent | 52 | violated NoPartLoss |
+| Mut6075RecordFirst | 20 | 20 | violated NoLoss |
+| Mut6075RecordWins | 31 | 42 | violated NoLoss |
+| Open6075CrashForgets | 25 | 30 | violated NoLossEver |
+| Pre6075GateRecordOnly | 94 | 119 | violated NoRetiredDelivery |
+| Open6075GateLockRefused | 263 | 347 | violated NoRetiredDeliveryEver |
+
+Every run finishes in less than one second locally. The state space grows
+because a record write can be refused while its process lives;
+`scripts/tla-model-costs.json` retains the 1.7-second CI estimate.
+
+Not modelled: the 30-minute window, the slot cap, a damaged slot part, a
+subagent's shutdown, a second MCP server on the host's one address, slot edits
+that retire only some of several blocker sections, and a message staged between
+the gate's unlocked selection and its locked edit (the edit compares the
+message's `at` under the lock, so the model keeps selection and edit one step;
+two stamps are taken as distinct).
 
 ### TurnStateOwner (#4751)
 

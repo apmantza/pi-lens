@@ -25,6 +25,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logLatency } from "../../../clients/latency-logger.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
@@ -306,7 +307,9 @@ if (${JSON.stringify(mode)} === "ignorable") {
 		await client.waitForDiagnostics(filePath, 1_000, { pullOnly: true });
 		expect(client.isDocumentOpen(filePath)).toBe(true);
 		expect(client.getDiagnostics(filePath)).toHaveLength(1);
-		expect(client.getTrackedDiagnosticPaths()).toContain(filePath);
+		expect(client.getTrackedDiagnosticPaths()).toContain(
+			normalizeMapKey(filePath),
+		);
 
 		await client.closeDocument(filePath);
 
@@ -315,7 +318,9 @@ if (${JSON.stringify(mode)} === "ignorable") {
 		});
 		expect(client.isDocumentOpen(filePath)).toBe(false);
 		expect(client.getDiagnostics(filePath)).toEqual([]);
-		expect(client.getTrackedDiagnosticPaths()).not.toContain(filePath);
+		expect(client.getTrackedDiagnosticPaths()).not.toContain(
+			normalizeMapKey(filePath),
+		);
 
 		await client.notify.open(
 			filePath,

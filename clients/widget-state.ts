@@ -1725,6 +1725,14 @@ export function reconcileCascadeNeighborLspErrors(
  * `touchedAt` records when the truth was seen, not when it was written. Omit
  * it for genuinely fresh observations (a just-completed touch/scan), which are
  * observed now.
+ *
+ * #6034: `incomplete` is true for a check that reached some of the servers
+ * that speak for the file and not the others (one timed out, has not
+ * published, is still loading). The servers that did not answer still hold
+ * their earlier rows, and the store cannot say which row is whose, so such a
+ * check removes nothing: its findings are added (see
+ * {@link addIncompleteScanRows}) and the record is not finished. Returns
+ * `false`: it is not authoritative.
  */
 export function reconcileScanDiagnostics(
 	filePath: string,
@@ -1742,9 +1750,68 @@ export function reconcileScanDiagnostics(
 	confirmed: boolean,
 	writeIndex?: number,
 	observedAt?: number,
+	incomplete = false,
 ): boolean {
 	if (!confirmed) return false;
+	if (incomplete) {
+		addIncompleteScanRows(filePath, diagnostics, writeIndex, observedAt);
+		return false;
+	}
 	return recordDiagnostics(filePath, diagnostics, writeIndex, observedAt);
+}
+
+/**
+ * #6034: the place an incomplete check's finding sits at, which is how it is
+ * told from a row it already reported. The same tool, rule, severity, line and
+ * message is one row whatever its column says. Another severity, or a message
+ * that moved, is another row: two servers on one file can report one place.
+ */
+function placeOf(d: WidgetDiagnostic): string {
+	return JSON.stringify([
+		d.tool,
+		d.rule,
+		d.severity,
+		d.line ?? null,
+		d.message,
+	]);
+}
+
+/**
+ * #6034: add an incomplete check's findings to the record without removing a
+ * row the check did not re-report. Each incoming finding replaces one stored
+ * row at its `placeOf` (the same message at the same place), and a stored row
+ * is claimed once, so repeats leave one row and a server that did not answer
+ * keeps its row. A finding whose message moved shows beside its old row until a
+ * complete check or the stale sweep after an edit. A row a mark tagged keeps its
+ * tag and is never replaced. The record is stored unfinished (`keepUnfinished`,
+ * #5258): the rows are not a final snapshot, and a check that adds nothing
+ * writes nothing, so it creates no record either.
+ */
+function addIncompleteScanRows(
+	filePath: string,
+	diagnostics: readonly RawWidgetDiagnostic[],
+	writeIndex?: number,
+	observedAt?: number,
+): void {
+	if (diagnostics.length === 0) return;
+	const key = fileMapKey(filePath);
+	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return;
+	runnerWriteGuard.shouldWrite(key, writeIndex);
+	const observedTs = observedAt ?? Date.now();
+	const rec = getOrCreate(filePath, key);
+	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
+	const kept = [...rec.allDiagnostics];
+	for (const row of incoming) {
+		const i = kept.findIndex(
+			(d) => d.disposition === undefined && placeOf(d) === placeOf(row),
+		);
+		if (i >= 0) kept.splice(i, 1);
+	}
+	commitDiagnostics(rec, filePath, [...incoming, ...kept], observedTs, key, {
+		// The record's own rows are in the set already, marks and all.
+		retainSuppressed: false,
+		keepUnfinished: true,
+	});
 }
 
 /**

@@ -316,6 +316,46 @@ describe("pr-worktree planner (pure)", () => {
 		}
 	});
 
+	// Recurrence: #2556, the path-containment shape (AGENTS.md shape 32). A
+	// worktree on another Windows drive makes `win32.relative` return the
+	// target's own absolute path, which is neither `..` nor a `..` segment, so
+	// the close plan read a tree outside the worktrees root as inside it. The
+	// dialect is injected, as `nestedDestinationError` does it: a POSIX host
+	// reads both operands as relative text and refuses them for an unrelated
+	// reason, so only the injected `win32` reaches the absolute arm.
+	const win32Close = (
+		override: Partial<Parameters<typeof deriveClosePlan>[0]>,
+	) =>
+		closeInput({
+			worktreesRoot: "C:\\trees",
+			worktreePath: "C:\\trees\\review-1",
+			mainRoot: "C:\\main",
+			nodeModulesKind: "symlink",
+			pathApi: path.win32,
+			...override,
+		});
+
+	it("refuses a worktree on another win32 drive or share as outside the worktrees root", () => {
+		for (const [label, worktreePath] of [
+			["another drive", "D:\\trees\\review-1"],
+			["another share", "\\\\srv\\share\\trees\\review-1"],
+		] as const) {
+			const plan = deriveClosePlan(win32Close({ worktreePath }));
+			expect(plan.ok, label).toBe(false);
+			expect((plan as { error: string }).error, label).toMatch(/outside/);
+		}
+	});
+
+	it("keeps a win32 worktree under the root, whatever its drive and name case, and refuses the root itself", () => {
+		expect(deriveClosePlan(win32Close({}))).toMatchObject({ ok: true });
+		expect(
+			deriveClosePlan(win32Close({ worktreePath: "c:\\TREES\\review-1" })),
+		).toMatchObject({ ok: true });
+		expect(
+			deriveClosePlan(win32Close({ worktreePath: "C:\\trees" })),
+		).toMatchObject({ ok: false });
+	});
+
 	it("keeps a branch with unpushed commits and says so", () => {
 		const plan = deriveClosePlan(closeInput({ branchUnpushed: true }));
 		expect(plan).toMatchObject({ ok: true, branchToDelete: null });
