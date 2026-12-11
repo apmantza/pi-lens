@@ -2875,6 +2875,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			it.each([
 				["the document's own version", { pub: "3", doc: "3" }],
 				["a server that sends no version", { pub: "undefined", doc: "3" }],
+				["a newer version", { pub: "4", doc: "3" }],
 			])("stays a withdrawal when it carries %s", async (_name, versions) => {
 				const { row } = await measure(never, { touchFile: late(versions) });
 				expect(row.withdrawal).toBe("yes");
@@ -2889,6 +2890,87 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				});
 				expect(row.openClean).toBe("silent");
 			});
+		});
+
+		// #5960 r8 (F21, verify round 7 of #6079): a publish whose version cannot be
+		// read was dropped, so its window read `silent`. Recurrence it prevents: a
+		// server that stamps `version: null` (or any text the trace writes that is
+		// not a whole number) reads as silence on the clean-open window, and the
+		// nightly commits `silent` on a row nobody can date. The fix window's
+		// document is at version 3; a first clean open is at version 0.
+		describe("a publish whose version cannot be read (#5960 r8)", () => {
+			const publishing =
+				(window: "fix" | "clean-open", pubs: string[]) =>
+				async (
+					sim: ReturnType<typeof simulateServer>,
+					file: string,
+					content: string,
+				) => {
+					const onWindow =
+						window === "fix"
+							? isFixFile(file, content)
+							: file.includes("clean-probe-open/");
+					if (onWindow)
+						for (const pub of pubs)
+							sim.append(
+								pubLine("marksman", 0, file, {
+									pub,
+									doc: window === "fix" ? "3" : "0",
+								}),
+							);
+					return sim.touchFile(file, content);
+				};
+			const forms: Array<[string, string[]]> = [
+				["null", ["null"]],
+				["3.5", ["3.5"]],
+				["text", ["abc"]],
+				// Number() reads `0x1` as 1, below the fix window's version 3: only the
+				// whole-number test keeps this row from being dropped as stale.
+				["hex text", ["0x1"]],
+				["a readable publish after an unreadable one", ["null", "3"]],
+			];
+			it.each(forms)(
+				"reads the fix window unknown when a publish carries %s",
+				async (_name, pubs) => {
+					const { row } = await measure(never, {
+						touchFile: publishing("fix", pubs),
+					});
+					expect(row.withdrawal).toBe("unknown");
+					expect(row.openClean).toBe("unknown");
+					expect(row.detail).toContain(
+						"fix window not measured: a publish whose version cannot be read",
+					);
+				},
+			);
+			it.each(forms)(
+				"reads the clean-open window unknown when a publish carries %s",
+				async (_name, pubs) => {
+					const { row } = await measure(never, {
+						touchFile: publishing("clean-open", pubs),
+					});
+					expect(row.openClean).toBe("unknown");
+					expect(row.detail).toContain(
+						"clean-open window not measured: a publish whose version cannot be read",
+					);
+				},
+			);
+			it.each([
+				["undefined", { pub: "undefined", doc: "0" }],
+				["the document's own version", { pub: "0", doc: "0" }],
+				["a newer version", { pub: "1", doc: "0" }],
+			])(
+				"counts a clean-open publish that carries %s",
+				async (_name, versions) => {
+					const { row } = await measure(never, {
+						touchFile: async (sim, file, content) => {
+							if (file.includes("clean-probe-open/"))
+								sim.append(pubLine("marksman", 0, file, versions));
+							return sim.touchFile(file, content);
+						},
+					});
+					expect(row.openClean).toBe("publishes");
+				},
+			);
 		});
 
 		// PRRT_kwDORt8rec7Cybo1: the client that published the dirty finding is gone

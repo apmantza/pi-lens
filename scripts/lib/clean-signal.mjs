@@ -220,21 +220,35 @@ function filterPublishTrace(publishes, serverId, fixturePath, documentPathKey) {
 	});
 }
 
+// A version the trace wrote as whole-number text. Number() would also read `0x1`
+// and `1e3`, so the test is the text itself (fail closed, #5960 r8).
+const WHOLE_VERSION_RE = /^\d+$/;
+
 /**
- * #5960 r7: whether a publish can speak for the document's current text. A
- * server that sends no version is eligible (nothing says it is stale); one that
- * does is eligible only when its version is not below the version the client
- * had sent when the row was written. A publish for version 2 that lands after
- * version 3 went out is the client's own "reject for storage" case, no
- * withdrawal. Anything else, an unreadable version included, is not evidence.
+ * #5960 r7, r8: how a drained publish bears on its document's current text. The
+ * trace writes each version as the text the server sent (PUB_MESSAGE_RE reads it
+ * as `\S+`), so the answer reads that text.
+ *   - `counts`: the literal `undefined` (nothing says the publish is stale), or
+ *     two whole numbers with the publish's version not below the document's.
+ *   - `stale`: two whole numbers with the publish's version below the document's.
+ *     A publish for version 2 that lands after version 3 went out is the client's
+ *     own "reject for storage" case: no withdrawal.
+ *   - `unreadable`: anything else (`null`, `3.5`, text, or a missing or unreadable
+ *     document version beside a version). The caller marks its window unmeasured.
  *
  * @param {{ pubVersion?: string, docVersion?: string }} publish a drained row
+ * @returns {"counts" | "stale" | "unreadable"}
  */
-export function isCurrentPublish(publish) {
-	if (publish.pubVersion === "undefined") return true;
-	const pub = Number(publish.pubVersion);
-	const doc = Number(publish.docVersion);
-	return Number.isInteger(pub) && Number.isInteger(doc) && pub >= doc;
+export function classifyPublish(publish) {
+	if (publish.pubVersion === "undefined") return "counts";
+	if (
+		!WHOLE_VERSION_RE.test(publish.pubVersion) ||
+		!WHOLE_VERSION_RE.test(publish.docVersion)
+	)
+		return "unreadable";
+	return Number(publish.pubVersion) < Number(publish.docVersion)
+		? "stale"
+		: "counts";
 }
 
 const PUB_MESSAGE_RE =

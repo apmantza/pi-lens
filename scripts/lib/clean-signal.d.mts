@@ -94,11 +94,11 @@ export function createPublishTraceDrainer(options: {
 	reset(offset: number): void;
 };
 
-/** #5960 r7: whether a drained publish can speak for the document's current text. */
-export function isCurrentPublish(publish: {
+/** #5960 r7, r8: how a drained publish bears on the document's current text. */
+export function classifyPublish(publish: {
 	pubVersion?: string;
 	docVersion?: string;
-}): boolean;
+}): "counts" | "stale" | "unreadable";
 
 export interface DriftInput {
 	lang: string;

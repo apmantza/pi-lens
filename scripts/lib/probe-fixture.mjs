@@ -8,8 +8,8 @@ import * as path from "node:path";
 import {
 	classifyCleanBehavior,
 	classifyFirstPublish,
+	classifyPublish,
 	COMPARABLE_FIRST_PUBLISH,
-	isCurrentPublish,
 	resolveProbeServerId,
 } from "./clean-signal.mjs";
 import { isAuxiliary } from "../../dist/clients/lsp/server-traits.js";
@@ -181,7 +181,8 @@ function needsSiblingProjectRoot(fx) {
  * everything else is `unknown`. Every read first awaits the logger's flush, then
  * drains, and a drain that did not read the log to its end taints every window
  * open at that moment for good (a later good read does not clear it). A publish
- * the document has moved past (`isCurrentPublish`) is no evidence.
+ * the document has moved past (`classifyPublish`: `stale`) is no evidence, and one
+ * whose version cannot be read (`unreadable`) marks its window unmeasured.
  *
  * @returns {Promise<{ withdrawPubs?: Array<{ diags: number }>, openCleanPubs?: Array<{ diags: number }>, notes: string[] }>}
  */
@@ -221,8 +222,16 @@ async function measureSilencePhases({
 		if (read !== true)
 			for (const win of windows.values())
 				win.unmeasured ??= "the publish trace could not be read";
-		for (const row of rows)
-			if (isCurrentPublish(row)) windows.get(row.document)?.pubs.push(row);
+		// A row for a document no window holds changes nothing. A publish whose
+		// version cannot be read may be current, so its window cannot be measured.
+		for (const row of rows) {
+			const win = windows.get(row.document);
+			if (!win) continue;
+			const verdict = classifyPublish(row);
+			if (verdict === "counts") win.pubs.push(row);
+			else if (verdict === "unreadable")
+				win.unmeasured ??= "a publish whose version cannot be read";
+		}
 	};
 	const phaseWindow = async (file, content) => {
 		const win = { pubs: [], closed: 0, unmeasured: undefined };
@@ -587,7 +596,7 @@ export function createProbeFixture(deps) {
 			// flush position, not the arrival position, so a foreign client's late
 			// line can land inside this phase (#4615).
 			drain(dirtyPubs, row.serverId, absFile);
-			if (dirtyPubs.length > 0) dirtyClient = await servingClient(absFile);
+			dirtyClient = await servingClient(absFile);
 
 			fs.writeFileSync(
 				absFile,
