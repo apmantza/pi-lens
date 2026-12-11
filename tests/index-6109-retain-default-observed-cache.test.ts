@@ -75,13 +75,38 @@ const count = (
 ): number =>
 	request === undefined ? 0 : JSON.stringify(request).split(marker).length - 1;
 
+/**
+ * An extension loaded before pi-lens that rewrites every assistant usage to
+ * report a cache read of zero, leaving the write the scripted provider
+ * reports: the shape of a provider that never serves a prompt from its cache.
+ */
+function zeroCacheReadExtension(): string {
+	const file = path.join(fixture.root, "zero-cache-read.mjs");
+	fs.writeFileSync(
+		file,
+		[
+			"export default function (pi) {",
+			'	pi.on("message_end", (event) => {',
+			"		const usage = event?.message?.usage;",
+			'		if (event?.message?.role === "assistant" && usage) usage.cacheRead = 0;',
+			"	});",
+			"}",
+			"",
+		].join("\n"),
+	);
+	return file;
+}
+
 async function start(
 	name: string,
-	options: { prompts: number; provider?: string },
+	options: { prompts: number; provider?: string; zeroCacheReads?: boolean },
 ): Promise<PiSession> {
 	const cwd = path.join(fixture.root, name, "proj");
 	fs.mkdirSync(cwd, { recursive: true });
 	return startPiSession({
+		...(options.zeroCacheReads
+			? { extraExtensions: { before: [zeroCacheReadExtension()] } }
+			: {}),
 		root: fixture.root,
 		cwd,
 		startupMode: "quick",
@@ -167,6 +192,59 @@ describe("#6109 contextInjection.retain defaults on once the provider served a c
 			await handle.switchModel({}, OPENAI, SELF_HOSTED);
 			await handle.prompt("sixth question");
 			expect(count(handle.requests[5], LATE)).toBe(0);
+		} finally {
+			await handle.dispose();
+		}
+	}, 60_000);
+
+	it("keeps a model's evidence when the session switches away and back", async () => {
+		// PR #6111 review: one remembered endpoint meant model B's hit replaced
+		// model A's, so switching back to A dropped the blocks A had retained
+		// until A reported another hit.
+		const handle = await start("switch-back", { prompts: 7 });
+		try {
+			await handle.prompt("first question");
+			await handle.prompt("second question");
+			await handle.prompt("third question");
+			seedFinding(handle.cwd, LATE);
+			await handle.prompt("fourth question");
+			await handle.prompt("fifth question");
+			// Control: model A retains the finding.
+			expect(count(handle.requests[4], LATE)).toBe(1);
+
+			// Model B has no evidence of its own yet, so its first request carries
+			// nothing retained; its answer reports B's own cache read.
+			await handle.switchModel({}, OPENAI, SELF_HOSTED);
+			await handle.prompt("sixth question");
+			expect(count(handle.requests[5], LATE)).toBe(0);
+
+			// Back on model A: its evidence still stands, so the block it retained
+			// is re-sent.
+			await handle.switchModel({}, OPENAI, SELF_HOSTED);
+			await handle.prompt("seventh question");
+			expect(count(handle.requests[6], LATE)).toBe(1);
+		} finally {
+			await handle.dispose();
+		}
+	}, 60_000);
+
+	it("does not retain for a provider that reports a cache read of zero on every turn", async () => {
+		// The provider still reports cache writes; beside a reported read of
+		// zero a write is not evidence, so the default stays off throughout.
+		const handle = await start("never-cached", {
+			prompts: 5,
+			zeroCacheReads: true,
+		});
+		try {
+			await handle.prompt("first question");
+			await handle.prompt("second question");
+			await handle.prompt("third question");
+			seedFinding(handle.cwd, LATE);
+			await handle.prompt("fourth question");
+			expect(count(handle.requests[3], LATE)).toBe(1);
+			await handle.prompt("fifth question");
+			expect(count(handle.requests[4], LATE)).toBe(0);
+			expect(await defaultRows(handle)).toHaveLength(0);
 		} finally {
 			await handle.dispose();
 		}

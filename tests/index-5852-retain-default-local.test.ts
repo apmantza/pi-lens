@@ -259,6 +259,8 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 		fs.mkdirSync(cwd, { recursive: true });
 		const handle = await startPiSession({
 			root: fixture.root,
+			// About the default: leave retention to the compiled one (#6109).
+			retainInjectionsDefault: true,
 			cwd,
 			startupMode: "quick",
 			modelApi: OPENAI,
@@ -336,6 +338,8 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 		fs.mkdirSync(cwd, { recursive: true });
 		const handle = await startPiSession({
 			root: fixture.root,
+			// About the default: leave retention to the compiled one (#6109).
+			retainInjectionsDefault: true,
 			cwd,
 			startupMode: "quick",
 			modelApi: "anthropic-messages",

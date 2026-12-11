@@ -883,6 +883,15 @@ const savedEnv: Record<string, string | undefined> = {};
 /** The one fixture root this file pinned; a second root is refused (see below). */
 let pinnedRoot: string | undefined;
 
+/**
+ * #6109: the retention pin `startPiSession` wrote last, and how many it has
+ * written. The pin stays in `PI_LENS_CONFIG_PATH` until `afterAll`, so a later
+ * start must tell its own earlier pin from a path a case set: read as a case's
+ * config, it would hand every later session the FIRST session's retention.
+ */
+let harnessConfigPath: string | undefined;
+let harnessConfigCount = 0;
+
 /** Fixtures this file still owns; removed with the environment in `afterAll`. */
 const liveFixtures: Array<() => void> = [];
 
@@ -1369,16 +1378,26 @@ export async function startPiSession(
 	process.env.PI_LENS_TEST_MODE = "0";
 	// #6109: the retention default, pinned off unless the case is about it. An
 	// explicit configuration path set before this call (`vi.stubEnv`) wins: a
-	// case stating its own config states its own retention too. The setup's
-	// hermetic "no config at all" placeholder does not count as one — it would
-	// leave the retention switch to its compiled default, which is the one thing
-	// this pin exists to keep out of a cell that is not about it.
+	// case stating its own config states its own retention too. Two paths do
+	// not count as one: the setup's hermetic "no config at all" placeholder,
+	// which would leave the retention switch to its compiled default (the one
+	// thing this pin exists to keep out of a cell that is not about it), and
+	// this harness's own earlier pin, which would make each session inherit the
+	// retention of whichever session started first in the file. Each start
+	// writes a fresh file, so no config read cached for an earlier session's
+	// path can answer for this one.
 	const NO_CONFIG_PLACEHOLDER = "/nonexistent-pi-lens-tests/config.json";
 	const configuredByCase =
 		process.env.PI_LENS_CONFIG_PATH !== undefined &&
-		process.env.PI_LENS_CONFIG_PATH !== NO_CONFIG_PLACEHOLDER;
+		process.env.PI_LENS_CONFIG_PATH !== NO_CONFIG_PLACEHOLDER &&
+		process.env.PI_LENS_CONFIG_PATH !== harnessConfigPath;
 	if (!configuredByCase) {
-		const pinnedConfig = path.join(options.root, "home", "pinned-config.json");
+		harnessConfigCount += 1;
+		const pinnedConfig = path.join(
+			options.root,
+			"home",
+			`pinned-config-${harnessConfigCount}.json`,
+		);
 		fs.mkdirSync(path.dirname(pinnedConfig), { recursive: true });
 		fs.writeFileSync(
 			pinnedConfig,
@@ -1389,6 +1408,7 @@ export async function startPiSession(
 			),
 		);
 		process.env.PI_LENS_CONFIG_PATH = pinnedConfig;
+		harnessConfigPath = pinnedConfig;
 	}
 	// The slow-filesystem probe posts a user notice and reduces its scans when
 	// the runner's stat latency clears its threshold, so a case's notification
@@ -1577,6 +1597,7 @@ afterAll(async () => {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
+	harnessConfigPath = undefined;
 	for (const cleanup of liveFixtures.splice(0)) cleanup();
 	await cleanupTestEnvironmentsDrained(TMP_PREFIX);
 });
