@@ -608,10 +608,9 @@ export interface LSPClientInfo {
 		) => boolean,
 	): number;
 	/**
-	 * Paths of every file with tracked diagnostics. Lets callers resolve
-	 * file existence asynchronously (off the event loop) and then prune with a
-	 * synchronous, in-memory predicate — instead of a blocking `existsSync` per
-	 * file inside `pruneDiagnostics`.
+	 * The key of every file with tracked diagnostics, spelled as
+	 * `pruneDiagnostics` hands it to its predicate. Lets callers find the missing
+	 * files asynchronously (off the event loop) before they prune.
 	 */
 	getTrackedDiagnosticPaths(): string[];
 	/** Capability snapshot for workspace diagnostics support */
@@ -4865,13 +4864,12 @@ async function pullDiagnosticSource(
 			)) {
 				const relatedPath = uriToPath(relatedUri);
 				const relatedNormalized = normalizeMapKey(relatedPath);
-				// #6073: this request left before the one that brought the answer held
-				// now, and has no finding: it says nothing newer about the file.
-				const held = pulledAnswer(state, relatedNormalized, identifier);
-				const heldUnder = held && state.answeredUnder?.get(held);
+				// #6104: the primary report's own rule. An empty report whose request
+				// did not stay settled is no answer, so it replaces nothing: neither a
+				// finding nor an answer given since (#6073).
 				if (
 					reportCarriesNothing(related ?? {}) &&
-					(heldUnder ?? 0) > (statusAtSend?.revision ?? 0)
+					!pullAnswerIsSettled(state, statusAtSend)
 				) {
 					continue;
 				}
@@ -9086,9 +9084,7 @@ export async function createLSPClient(options: {
 					...state.pushDiagnostics.keys(),
 					...state.documentPullDiagnostics.keys(),
 				]),
-			].map((filePath) =>
-				process.platform === "win32" ? filePath.replace(/\//g, "\\") : filePath,
-			);
+			];
 		},
 
 		pruneDiagnostics(predicate) {

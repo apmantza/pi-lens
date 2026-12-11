@@ -786,9 +786,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "543891de73d83525",
 		reason: PRE_RULE,
 	}, // :620, :634
+	// #6104 re-pins the identity, count unchanged: the stat and the read catch
+	// each drop only the record they looked at.
 	"clients/lsp/document-drift.ts": {
 		silent: 5,
-		identities: "c63189f325c29fda",
+		identities: "e8340da254cc3529",
 		reason: PRE_RULE,
 	}, // :537, :619, :634, :684, :712
 	"clients/lsp/edits.ts": {
@@ -811,9 +813,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 35 (#6055): the #799 and #814 clean-confirm gates' liveness `.catch(() =>
 	// false)` handlers are gone; both now ping through `judgeSilence`, whose
 	// probe records a throw as `lsp-liveness-probe-failed`.
+	// #6104 re-pins the identity, count unchanged: the `getAllDiagnostics` catch
+	// lists a missing file instead of leaving it off the list of found ones.
 	"clients/lsp/index.ts": {
 		silent: 35,
-		identities: "53f672ac95321223",
+		identities: "59bd8836201cb145",
 		reason: SHARP_DID_SAVE,
 	}, // :292, :415, :444, :1314, :1981, :2239, :2537, :2571, :2807, :2983, :3102, :3893, :4104, :4161, :4610, :5201, :5648, :5711, :5722, :5812, :6016, :6925, :7219, :7309, :8959, :9546, :9782, :9852, :9973, :10067, :10127, :10358, :10487, :10872, :10927
 	"clients/lsp/jvm-runtime.ts": {
