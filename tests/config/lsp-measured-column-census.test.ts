@@ -449,3 +449,31 @@ describe("every generated measured column is held or says why not (#5667)", () =
 		}
 	});
 });
+
+// #5960 r5 F18 (verify of round 5): holdsAsCode is the census's only reader of
+// the source for a hold's own path, and nothing committed pinned it. Reverting it
+// to read the strings-kept text (the r4 defect), or neutering its first-character
+// test, left the census green on the real source; only hand plants proved the
+// fix. Recurrence: a refactor that counts a needle inside a string, a template or
+// a comment passes the census, so a comment that quotes a hold's commit satisfies
+// it. The needles are the two hold paths the census names today.
+describe("holdsAsCode counts a needle only where it is code (F18)", () => {
+	const needles = ['nextState["clean-behavior"]', "nextState[axis.column]"];
+	it.each(needles)(
+		"refuses %s planted in a string, a template literal or a comment",
+		(needle) => {
+			const planted = {
+				string: "const note = '" + needle + "';",
+				template: "const note = `" + needle + "`;",
+				comment: "// " + needle,
+			};
+			for (const [where, source] of Object.entries(planted))
+				expect(holdsAsCode(textsOf(source), needle), where).toBe(false);
+		},
+	);
+	it.each(needles)("counts %s written as code", (needle) => {
+		expect(holdsAsCode(textsOf("const value = " + needle + ";"), needle)).toBe(
+			true,
+		);
+	});
+});

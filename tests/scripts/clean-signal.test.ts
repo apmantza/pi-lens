@@ -2389,6 +2389,59 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				sim.touches.some((f) => f.includes("clean-probe-open-again")),
 			).toBe(true);
 		});
+
+		// #5960 r5 F17 (verify of round 5): a repeat checks the client it started on,
+		// and reads its own touch's verdict. Neutering either check left every case
+		// above green, so each case below reds on its own check. Recurrence: a later
+		// edit drops either line, the nightly reads a respawned or still-loading
+		// server's empty repeat as silence, and two agreeing nights commit `no`.
+		describe("a repeat keeps its client and its verdict (F17)", () => {
+			// The fixed text in the control's document (the fix repeat) and in a fresh
+			// clean sibling (the clean-open repeat).
+			const isRepeat = (file: string, content: string) =>
+				isFixText(content) &&
+				(file.includes("clean-probe-control") || file.includes("-again"));
+
+			it("reads both columns unknown when the client was replaced before the repeats", async () => {
+				// Only the repeat's client check sees this: the windows and the control ran
+				// on the first client, and the replacement starts with the first repeat
+				// touch and stays.
+				const first = {};
+				const second = {};
+				let replaced = false;
+				const { row } = await measure(never, {
+					client: () => (replaced ? second : first),
+					touchFile: async (sim, file, content) => {
+						if (isRepeat(file, content)) replaced = true;
+						return sim.touchFile(file, content);
+					},
+				});
+				expect(row.withdrawal).toBe("unknown");
+				expect(row.openClean).toBe("unknown");
+				expect(row.detail).toContain("the serving client changed");
+			});
+
+			it("reads both columns unknown when a repeat touch says the server was still loading", async () => {
+				// The control passed and nothing published, so the repeat's own verdict is
+				// the only check that refuses an empty repeat the server did not answer.
+				const { row } = await measure(never, {
+					touchFile: async (sim, file, content) =>
+						isRepeat(file, content)
+							? {
+									diags: [],
+									inconclusive: true,
+									inconclusiveServerIds: ["marksman"],
+									inconclusiveReason: "server-loading",
+								}
+							: sim.touchFile(file, content),
+				});
+				expect(row.withdrawal).toBe("unknown");
+				expect(row.openClean).toBe("unknown");
+				expect(row.detail).toContain(
+					"the touch was inconclusive: server-loading",
+				);
+			});
+		});
 	});
 
 	// #5960 r5 (PRRT_kwDORt8rec7CwCnF, CwCnJ, CwCnQ and F15): the deadline stops a
