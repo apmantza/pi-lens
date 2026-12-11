@@ -8,6 +8,10 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
+import {
+	layerRows,
+	windowsRows,
+} from "../../scripts/tool-smoke-windows-rows.mjs";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -45,8 +49,16 @@ function read(rel: string): string {
 function loadWorkflow(rel: string = WORKFLOW, source?: string): Workflow {
 	return yaml.load(source ?? read(rel)) as Workflow;
 }
+type RowList = {
+	included: { lsp: Record<string, string> };
+	excluded: Record<string, Record<string, string>>;
+};
+function rowList(): RowList {
+	return JSON.parse(read(ROWS_FILE)) as RowList;
+}
+// The LSP layers' opt-in list.
 function rows(): Record<string, string> {
-	return JSON.parse(read(ROWS_FILE)) as Record<string, string>;
+	return rowList().included.lsp;
 }
 function step(job: Job, id: string): Step {
 	const found = job.steps?.find((s) => s.id === id);
@@ -80,11 +92,115 @@ describe("the Windows row subset is one list whose keys name real rows (#5944)",
 	// Recurrence: a row with no stated reason is a row nobody can judge for
 	// removal; the acceptance asks for the reason beside each row.
 	it("states one non-empty single-line reason per row", () => {
-		for (const [lang, reason] of Object.entries(rows())) {
-			expect(typeof reason, lang).toBe("string");
-			expect(reason.trim().length, lang).toBeGreaterThan(20);
-			expect(reason, lang).not.toMatch(/[\r\n]/);
+		const list = rowList();
+		const all = [
+			...Object.entries(list.included.lsp),
+			...Object.values(list.excluded).flatMap((layer) => Object.entries(layer)),
+		];
+		assertNonEmptyScan("rows with a reason", all.length, 20);
+		for (const [name, reason] of all) {
+			expect(typeof reason, name).toBe("string");
+			expect(reason.trim().length, name).toBeGreaterThan(20);
+			expect(reason, name).not.toMatch(/[\r\n]/);
 		}
+	});
+
+	// Recurrence: the tool, format and lens-full layers run every row EXCEPT the
+	// excluded ones, so a row added to the harness reaches Windows the day it
+	// lands. Under an include list it would sit out in silence, which is how the
+	// 13 spawn bugs of those layers (5 user-found) went unseen on Windows.
+	it("the real list is clean against the harness tables, and runs every row it does not exclude", () => {
+		const { selected, problems } = windowsRows(rowList(), layerRows());
+		expect(problems).toEqual([]);
+		const all = layerRows();
+		for (const layer of ["tool", "format", "lens-full"] as const) {
+			const excluded = Object.keys(rowList().excluded[layer] ?? {});
+			expect(selected[layer].length + excluded.length, layer).toBe(
+				all[layer].length,
+			);
+		}
+	});
+});
+
+describe("windowsRows fails closed and runs a new row by default (#5944)", () => {
+	const table = {
+		lsp: ["ts", "py"],
+		tool: ["a", "b"],
+		format: ["f"],
+		"lens-full": ["l"],
+	};
+	const reason = "a stated reason of more than twenty characters";
+
+	// Recurrence: smoke-tools.mjs selects with `langs.includes(f.lang)` and
+	// only exits 2 when NO row matches, so an exclusion naming a renamed row
+	// would be a silent no-op while the renamed row ran or dropped unseen.
+	it("reds an exclusion that names no row of its layer", () => {
+		const { problems } = windowsRows(
+			{
+				included: { lsp: { ts: reason } },
+				excluded: { tool: { gone: reason } },
+			},
+			table,
+		);
+		expect(problems).toEqual(['excluded.tool: "gone" names no tool row']);
+	});
+
+	it("reds an inclusion that names no LSP row", () => {
+		const { problems } = windowsRows(
+			{ included: { lsp: { gone: reason } }, excluded: {} },
+			table,
+		);
+		expect(problems).toContain('included.lsp: "gone" names no lsp row');
+	});
+
+	// Recurrence: an entry without a reason is a row nobody can judge for removal.
+	it("reds a row with no reason or a one-word reason", () => {
+		const { problems } = windowsRows(
+			{
+				included: { lsp: { ts: "" } },
+				excluded: { tool: { a: "no" }, format: {}, "lens-full": {} },
+			},
+			table,
+		);
+		expect(problems).toEqual([
+			'included.lsp: "ts" needs a one-line reason of at least 20 characters',
+			'excluded.tool: "a" needs a one-line reason of at least 20 characters',
+		]);
+	});
+
+	it("selects every row of an opt-out layer but the excluded one, and a row added later by default", () => {
+		const list = {
+			included: { lsp: { ts: reason } },
+			excluded: { tool: { a: reason } },
+		};
+		expect(windowsRows(list, table).selected.tool).toEqual(["b"]);
+		const grown = { ...table, tool: [...table.tool, "newly-added"] };
+		expect(windowsRows(list, grown).selected.tool).toEqual([
+			"b",
+			"newly-added",
+		]);
+		// The LSP layers stay opt-in: a new LSP row does not run until listed.
+		const grownLsp = { ...table, lsp: [...table.lsp, "newly-added"] };
+		expect(windowsRows(list, grownLsp).selected.lsp).toEqual(["ts"]);
+	});
+
+	it("reds a section or layer it does not know and a layer left with no row", () => {
+		const { problems } = windowsRows(
+			{
+				included: { lsp: { ts: reason }, tool: {} },
+				excluded: { tool: { a: reason, b: reason }, lsp: {} },
+				extra: {},
+			} as never,
+			table,
+		);
+		expect(problems).toEqual(
+			expect.arrayContaining([
+				'unknown section "extra"',
+				"included.tool: only lsp is opt-in",
+				"excluded.lsp: not an opt-out layer",
+				"tool: no row would run",
+			]),
+		);
 	});
 });
 
@@ -149,12 +265,10 @@ describe("tool-smoke-windows.yml runs the subset weekly on Windows and never sil
 			expect(String(s.run), id).toContain("set -o pipefail");
 			expect(String(s.run), id).toContain("scripts/smoke-tools.mjs");
 			expect(String(s.run), id).toContain("$ROWS");
-			expect(s.env?.ROWS, id).toBe("${{ steps.rows.outputs.list }}");
+			expect(s.env?.ROWS, id).toBe("${{ steps.rows.outputs.lsp }}");
 		}
 		const reader = step(smoke, "rows");
-		expect(String(reader.run)).toContain(
-			"scripts/lib/tool-smoke-windows-rows.json",
-		);
+		expect(String(reader.run)).toContain("scripts/tool-smoke-windows-rows.mjs");
 		const pin = smoke.steps?.find((s) =>
 			String(s.run ?? "").includes("PI_LENS_HOME="),
 		);

@@ -126,9 +126,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rows="$(node -p "Object.keys(JSON.parse(require('fs').readFileSync('scripts/lib/tool-smoke-windows-rows.json', 'utf8'))).join(' ')")"
-          echo "Windows rows: $rows"
-          echo "list=$rows" >> "$GITHUB_OUTPUT"
+          node scripts/tool-smoke-windows-rows.mjs | tee -a "$GITHUB_OUTPUT"
 
       # `set -o pipefail` is load-bearing here as in tool-smoke.yml: without it
       # the step's status is `tee`'s, and a red layer would read as success.
@@ -142,7 +140,7 @@ jobs:
         id: lsp_handshake
         shell: bash
         env:
-          ROWS: ${{ steps.rows.outputs.list }}
+          ROWS: ${{ steps.rows.outputs.lsp }}
         run: |
           set -o pipefail
           # shellcheck disable=SC2086  # ROWS is a space-separated row list
@@ -154,7 +152,7 @@ jobs:
         if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
         shell: bash
         env:
-          ROWS: ${{ steps.rows.outputs.list }}
+          ROWS: ${{ steps.rows.outputs.lsp }}
         run: |
           set -o pipefail
           # shellcheck disable=SC2086  # ROWS is a space-separated row list
@@ -169,9 +167,12 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 45
         shell: bash
+        env:
+          ROWS: ${{ steps.rows.outputs.tool }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-tool.log"
+          # shellcheck disable=SC2086  # ROWS is a space-separated row list
+          node scripts/smoke-tools.mjs --install --verbose --min-pass=20 $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-tool.log"
 
       - name: Test-runner layer (planted failing test reported failing)
         id: test_runners
@@ -187,18 +188,24 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         shell: bash
+        env:
+          ROWS: ${{ steps.rows.outputs.format }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-format.log"
+          # shellcheck disable=SC2086  # ROWS is a space-separated row list
+          node scripts/smoke-tools.mjs --format --install --verbose $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-format.log"
 
       - name: lens_diagnostics mode=full row (LSP primary finding)
         id: lens_full
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         shell: bash
+        env:
+          ROWS: ${{ steps.rows.outputs.lens_full }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lens-full --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-lens-full.log"
+          # shellcheck disable=SC2086  # ROWS is a space-separated row list
+          node scripts/smoke-tools.mjs --lens-full --install --verbose $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-lens-full.log"
 
       - name: Resolution layer (project-local venv / vendor/bin / node_modules/.bin)
         id: resolution_layer
@@ -230,7 +237,6 @@ jobs:
       # "unavailable (transient)" and oxlint times out on a cold first start.
       - name: TEMP probes
         if: ${{ !cancelled() }}
-        continue-on-error: true
         shell: bash
         run: |
           which -a helm || true
