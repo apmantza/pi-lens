@@ -717,6 +717,33 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		expect(ask("P")).toContain(HEAD("b.ts"));
 	});
 
+	it("tells a resolved blocker once more when the gate's edit of a file-backed slot is refused", () => {
+		// RECURRENCE GUARDED: PR #6075 round 5 I (`docs/invariants/session-telemetry.md`).
+		// An edit held for a slot another process may have taken could undo that
+		// take, so the refused retirement is not held and leaves its row.
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		turnEnd(both, { blockerContent: both });
+		underHeldLock(() => recheck("S", "a.ts"));
+		expect(lostSlots().map((row) => row.subject)).toEqual(["write:P"]);
+		record("OTHER-SESSION", "S");
+		expect(ask("P")).toContain(HEAD("a.ts"));
+		expect(ask("P")).toBeUndefined();
+	});
+
+	it("applies a refused gate edit to a message this process already holds", () => {
+		// RECURRENCE GUARDED: PR #6075 round 5 I. A message staged under a held
+		// lock exists only here, so the edit is held with it.
+		const both = join(HEAD("a.ts"), HEAD("b.ts"));
+		underHeldLock(() => {
+			turnEnd(both, { blockerContent: both });
+			recheck("S", "a.ts");
+		});
+		record("OTHER-SESSION", "S");
+		const message = ask("P");
+		expect(message).toContain(HEAD("b.ts"));
+		expect(message).not.toContain(HEAD("a.ts"));
+	});
+
 	it("takes the gate's newer text while the record is there, and keeps the slot's time", () => {
 		// An edit that renewed the slot's time would beat the record the same
 		// writer rewrites next, and hold the message past its window.

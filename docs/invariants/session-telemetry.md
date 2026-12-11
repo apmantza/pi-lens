@@ -120,7 +120,11 @@
   newer of its slot and a record addressed to it, and settles both. A slot
   write that fails (a lock held past 500 ms, a full disk, an unreadable file)
   holds in that process until its next write, so it never takes a message
-  twice. If the process dies first, a message it took is delivered once more,
+  twice, while at most 16 slots wait for a failed write. A gate retirement
+  whose write fails is held only for a message this process already holds;
+  for any other, the next request can tell the resolved blocker once, with
+  its `turn-end-delivery-slot-lost` record. If the process dies first, a
+  message it took is delivered once more,
   and a message it staged has only the record: it is lost if another session's
   turn end replaces that one unread, as before #5999 (accepted gap,
   `Open6075CrashForgets`).
