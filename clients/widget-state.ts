@@ -35,6 +35,7 @@ import {
 	type DispositionMarkTarget,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { hasUsableResult } from "./dispatch/types.js";
 import { defineSessionStore } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
@@ -653,22 +654,15 @@ export function reconcileWidgetDisposition(
 	)
 		return;
 	// A mark re-tags the rows the record already holds; it says nothing about
-	// whether the file was analysed again. An unfinished record (one the stale
-	// sweep kept, #4625, or one a runner has begun on) therefore stays unfinished
-	// and keeps its clock, or the mark would turn it into a final clean snapshot.
-	const { hasFinalDiagnosticsSnapshot, touchedAt } = rec;
+	// whether the file was analysed again, so it never finishes the record.
 	commitDiagnostics(
 		rec,
 		target.filePath,
 		normalized,
 		Date.now(),
 		fileMapKey(target.filePath),
-		false,
+		{ retainSuppressed: false, keepUnfinished: true },
 	);
-	if (!hasFinalDiagnosticsSnapshot) {
-		rec.hasFinalDiagnosticsSnapshot = false;
-		rec.touchedAt = touchedAt;
-	}
 }
 
 /** Reserve a widget write for a producer that has no runtime write index. */
@@ -875,6 +869,28 @@ function migrateEntryStamps(
 	});
 }
 
+/**
+ * #5258: a saved record that claims a final snapshot without proof that a check
+ * completed. A record with a formatter row and no `uncheckedReason`, whose
+ * runner rows hold no usable result ({@link hasUsableResult}), is the shape of
+ * a file only a formatter touched: every release before 4.4.9 saved one (no
+ * verdict, so no reason), and so did 4.6.0's full-scan write for a file no lane
+ * confirmed. A confirmed scan writes neither row kind and stays proven; a
+ * record that holds findings came from a check's write, whatever its runner
+ * rows say (a saved row has no `failureKind`, so a blocking failure reads as
+ * unusable here).
+ */
+function savedWithoutProofOfCheck(
+	f: PersistedWidgetState["files"][number],
+): boolean {
+	return (
+		(f.formatters ?? []).length > 0 &&
+		typeof f.uncheckedReason !== "string" &&
+		!(f.runners ?? []).some(([, run]) => hasUsableResult(run)) &&
+		(f.allDiagnostics ?? []).length === 0
+	);
+}
+
 export function importWidgetState(
 	state: PersistedWidgetState | undefined,
 ): boolean {
@@ -944,7 +960,9 @@ export function importWidgetState(
 			diagnostics: migrateEntryStamps(f.diagnostics, recordTouchedAt),
 			allDiagnostics: migratedAllDiagnostics,
 			diagnosticCounts: countDiagnostics(migratedAllDiagnostics),
-			hasFinalDiagnosticsSnapshot: f.hasFinalDiagnosticsSnapshot ?? false,
+			hasFinalDiagnosticsSnapshot:
+				(f.hasFinalDiagnosticsSnapshot ?? false) &&
+				!savedWithoutProofOfCheck(f),
 			...(typeof f.uncheckedReason === "string" && {
 				uncheckedReason: f.uncheckedReason,
 				...(f.uncheckedInapplicable === true && {
@@ -1406,29 +1424,50 @@ function commitDiagnostics(
 	incoming: WidgetDiagnostic[],
 	observedAt: number | undefined,
 	key = fileMapKey(filePath),
-	/**
-	 * #3158: apply the suppressed-row retention rule to this write. True for
-	 * every seam that hands in a fresh SCAN of the file (`recordDiagnostics` and
-	 * both reconciles), false for `reconcileWidgetDisposition`, which re-maps the
-	 * record's own current rows and is the seam that RETIRES a retained row —
-	 * re-adding what it just dropped would make retirement rule 3 inert.
-	 */
-	retainSuppressed = true,
+	{
+		retainSuppressed = true,
+		keepUnfinished = false,
+	}: {
+		/**
+		 * #3158: apply the suppressed-row retention rule to this write. True for
+		 * every seam that hands in a fresh SCAN of the file (`recordDiagnostics`
+		 * and both reconciles), false for `reconcileWidgetDisposition`, which
+		 * re-maps the record's own current rows and is the seam that RETIRES a
+		 * retained row — re-adding what it just dropped would make retirement
+		 * rule 3 inert.
+		 */
+		retainSuppressed?: boolean;
+		/**
+		 * #5258: store the rows without finishing the record. For a write that
+		 * says nothing about whether a check completed on the file (a mark, or the
+		 * correlated scan write that is handed files no lane confirmed): an
+		 * unfinished record (one the stale sweep kept, #4625, a runner has begun
+		 * on, or a formatter created) stays unfinished and keeps its clock, and a
+		 * record the write creates starts unfinished. Decided before the store
+		 * notifies, so no listener reads an intermediate final snapshot.
+		 */
+		keepUnfinished?: boolean;
+	} = {},
 ): void {
+	const wasFinal = rec.hasFinalDiagnosticsSnapshot;
+	const priorTouchedAt = rec.touchedAt;
 	const normalized = retainSuppressed
 		? retainSuppressedRows(rec.allDiagnostics, incoming, filePath)
 		: incoming;
 	rec.diagnosticCounts = countDiagnostics(normalized);
 	rec.diagnostics = capStoredDiagnostics(normalized);
 	rec.allDiagnostics = normalized;
-	rec.hasFinalDiagnosticsSnapshot = true;
+	const unfinished = keepUnfinished && !wasFinal;
+	rec.hasFinalDiagnosticsSnapshot = !unfinished;
 	// Record-level `touchedAt` is the FRESHEST per-entry observation in the merged
 	// set (#1186) — drives render recency and the empty-record stale gate. On a
 	// merge (`reconcileCascadeNeighborLspErrors`) this is the newest of the
 	// preserved + incoming entries, not the (possibly aging) incoming stamp, so a
 	// record holding a fresh preserved entry doesn't sort/gate as stale. Empty set
 	// falls back to the passed `observedAt` (or now).
-	rec.touchedAt = freshestObservation(normalized, observedAt ?? Date.now());
+	rec.touchedAt = unfinished
+		? priorTouchedAt
+		: freshestObservation(normalized, observedAt ?? Date.now());
 	files.set(key, rec);
 	requestRender();
 }
@@ -1736,8 +1775,12 @@ export function reconcileCorrelatedScanDiagnostics(
 	const rec = getOrCreate(filePath, key);
 	// #5285 r3: the unchecked reason stays. This commit is handed every file
 	// whether or not a server confirmed it; a confirmed file already lost its
-	// reason through `reconcileScanDiagnostics`, earlier in the same scan.
-	commitDiagnostics(rec, filePath, correlated, observedTs, key);
+	// reason, and finished, through `reconcileScanDiagnostics`, earlier in the
+	// same scan. #5258: an unconfirmed one is stored but not finished, or the
+	// scan would turn a file no check covered into a final clean snapshot.
+	commitDiagnostics(rec, filePath, correlated, observedTs, key, {
+		keepUnfinished: true,
+	});
 }
 
 /**
