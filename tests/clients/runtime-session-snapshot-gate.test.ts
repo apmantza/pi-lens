@@ -216,6 +216,7 @@ describe("session_start snapshot meta-gate (#947)", () => {
 	let prevWarmup: boolean | undefined;
 	let prevStartupMode: string | undefined;
 	let previousDataDir: string | undefined;
+	let previousReadBudget: string | undefined;
 
 	beforeEach(async () => {
 		// The real config loader walks up from the session cwd to HOME (#4709);
@@ -230,6 +231,11 @@ describe("session_start snapshot meta-gate (#947)", () => {
 		globals.__piLensFirstSessionDone = true;
 		globals.__piLensWarmupScheduled = true;
 		process.env.PI_LENS_STARTUP_MODE = "quick";
+		// The real 250 ms read budget ran out on a slow CI runner (run
+		// 48774061018): the sequence read as unknown and no case met its gate.
+		// The budget has its own file, runtime-session-sequence-read-budget.
+		previousReadBudget = process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS;
+		process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS = "20000";
 		// #958: force the synchronous body writer so `seedSnapshot` lands the gz
 		// body on disk before session start reads it (the worker offload is
 		// covered by project-snapshot.test.ts).
@@ -250,6 +256,9 @@ describe("session_start snapshot meta-gate (#947)", () => {
 		if (prevStartupMode === undefined) delete process.env.PI_LENS_STARTUP_MODE;
 		else process.env.PI_LENS_STARTUP_MODE = prevStartupMode;
 		delete process.env.PI_LENS_SNAPSHOT_PERSIST_SYNC;
+		if (previousReadBudget === undefined)
+			delete process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS;
+		else process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS = previousReadBudget;
 		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 		else process.env.PILENS_DATA_DIR = previousDataDir;
 	});
