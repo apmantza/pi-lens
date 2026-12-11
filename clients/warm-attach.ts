@@ -217,9 +217,8 @@ async function serveRequest(
 	);
 	const servedAt = Date.now();
 	// #1470: the coverage gap is read through the shared helper, never re-derived
-	// from `confirmation === "partial"`. The two fields are set together today, so
-	// either test passes — which is exactly the coincidence `touchCoverageGap`'s
-	// own doc comment warns against. One reader, one rule.
+	// from `confirmation === "partial"`: a primary that gives no diagnostics
+	// leaves a gap and no confirmation (#6105). One reader, one rule.
 	const coverageGap = touchCoverageGap(touched);
 	if (
 		servedAt <= req.deadlineAt &&
