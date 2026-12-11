@@ -54,7 +54,7 @@ import {
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { isAuxiliary } from "../../clients/lsp/server-traits.js";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../clients/lsp/wait-policy/strategies.js";
-import { assertNonEmptyScan } from "../support/sweep-kit.js";
+import { assertNonEmptyScan, auditRegistry } from "../support/sweep-kit.js";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -607,6 +607,49 @@ const UNREFLECTED_SILENCE_ROWS = new Map<string, string>([
 	["typst", "#5960 S2 marks it"],
 ]);
 
+/**
+ * The identities the two silence admission maps may hold: name → why it is
+ * named. The maps above expire a name on measurement, but nothing stopped a new
+ * name being added to them: an unmeasured row keeps its name by design, so any
+ * unmeasured row (groovy, planted in the #6079 review) could be admitted with
+ * the suite green. These records are the ceiling, checked through the sweep
+ * kit's registered-or-fail audit (`auditRegistry`): a name in a map but not
+ * here is unaccounted, a name here but not in the map is a stale exemption, and
+ * a reason under 15 characters is refused. Growing an admission therefore
+ * needs a second, visible edit here, and S2 deleting one must delete it here
+ * too.
+ */
+const UNMEASURED_SILENCE_MARKER_CEILING: Readonly<Record<string, string>> = {
+	typescript: "wire probe 2026-12-10: publishes the empty set on a fix",
+	marksman: "wire probe 2026-12-10: publishes the empty set on a fix",
+	lua: "wire probe 2026-12-10: publishes the empty set on a fix",
+};
+const UNREFLECTED_SILENCE_ROW_CEILING: Readonly<Record<string, string>> = {
+	cue: "#5960 S2 marks it",
+	dart: "#5960 S2 marks it",
+	expert: "#5960 S2 marks it",
+	typst: "#5960 S2 marks it",
+};
+
+/** The audit's problems for one admission map against its ceiling; empty means the map did not grow. */
+function admissionGrowth(
+	sweepName: string,
+	admissions: ReadonlyMap<string, string>,
+	ceiling: Readonly<Record<string, string>>,
+): string[] {
+	return auditRegistry({
+		sweepName,
+		flagged: admissions.keys(),
+		registered: [],
+		exemptions: ceiling,
+		// A map S2 has emptied is shrunk, not dead.
+		minFlagged: 0,
+		minReasonLength: 15,
+		remediation:
+			"A named admission is shrink-only: measure the row, or add its identity to the ceiling record in this file with its reason, where a reviewer reads it.",
+	}).problems;
+}
+
 const withdrawalOf = (row: MatrixRow) => row.withdrawal ?? "—";
 const openCleanOf = (row: MatrixRow) => row.openClean ?? "—";
 const pushRowsOf = (rows: MatrixRow[], key: string) =>
@@ -771,6 +814,22 @@ describe("#5960 silence census (withdrawal and open-clean)", () => {
 		expect(
 			staleSilenceRowAdmissions(rows, marked, UNREFLECTED_SILENCE_ROWS),
 		).toEqual([]);
+		// The admissions are shrink-only: neither map holds a name its ceiling
+		// does not, and neither ceiling holds a name its map has dropped.
+		expect(
+			admissionGrowth(
+				"unmeasured-marker admissions",
+				UNMEASURED_SILENCE_MARKERS,
+				UNMEASURED_SILENCE_MARKER_CEILING,
+			),
+		).toEqual([]);
+		expect(
+			admissionGrowth(
+				"unreflected-row admissions",
+				UNREFLECTED_SILENCE_ROWS,
+				UNREFLECTED_SILENCE_ROW_CEILING,
+			),
+		).toEqual([]);
 		// A floor, not a ratchet: the census must never pass by judging nothing.
 		assertNonEmptyScan("silentOnClean markers", marked.length, 3);
 		assertNonEmptyScan("auxiliary registry servers", AUXILIARY_SERVER_IDS.size);
@@ -901,6 +960,52 @@ describe("#5960 silence census (withdrawal and open-clean)", () => {
 		expect(
 			unbackedSilenceMarkers([row({ lang: "markdown" })], ["marksman"], none),
 		).toHaveLength(1);
+	});
+
+	// Recurrence it prevents (#6079 review F3): a fifth name (groovy, an
+	// unmeasured row that keeps its name by design) joined the shrink-only map
+	// and the census stayed green.
+	it("reds a fifth admission identity, a dropped name's leftover ceiling entry and a reasonless one", () => {
+		const grown = new Map(UNREFLECTED_SILENCE_ROWS).set(
+			"groovy",
+			"review plant: expands shrink-only list",
+		);
+		const problems = admissionGrowth(
+			"unreflected-row admissions",
+			grown,
+			UNREFLECTED_SILENCE_ROW_CEILING,
+		);
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("groovy");
+		expect(problems[0]).toContain("neither registered nor exempted");
+		// S2 deletes `cue` from the map but not from the ceiling: the ceiling shrinks too.
+		const shrunk = new Map(UNREFLECTED_SILENCE_ROWS);
+		shrunk.delete("cue");
+		expect(
+			admissionGrowth(
+				"unreflected-row admissions",
+				shrunk,
+				UNREFLECTED_SILENCE_ROW_CEILING,
+			).join("\n"),
+		).toContain("cue");
+		// A ceiling entry with no real reason is refused.
+		expect(
+			admissionGrowth("unreflected-row admissions", new Map([["cue", "x"]]), {
+				cue: "x",
+			}).join("\n"),
+		).toContain("no real reason");
+		// The marker map is held the same way.
+		expect(
+			admissionGrowth(
+				"unmeasured-marker admissions",
+				new Map(UNMEASURED_SILENCE_MARKERS).set("groovy", "a plant, no more"),
+				UNMEASURED_SILENCE_MARKER_CEILING,
+			),
+		).toHaveLength(1);
+		// An emptied map is a shrunk one, not a dead sweep.
+		expect(
+			admissionGrowth("unreflected-row admissions", new Map(), {}),
+		).toEqual([]);
 	});
 
 	it("reports a spelling nobody planned instead of passing it", () => {
