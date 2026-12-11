@@ -2870,6 +2870,7 @@ export function clearDiagnosticsForPath(
 	// later publication for the path, so dropping the entry cannot manufacture a
 	// missed answer.
 	state.diagnosticsVersionsByPath?.delete(normalizedPath);
+	state.analyzedVersions?.delete(normalizedPath);
 	invalidatePullStateForPath(state, normalizedPath);
 	legacy.diagnostics?.delete(normalizedPath);
 	legacy.diagnosticTimestamps?.delete(normalizedPath);
@@ -4046,6 +4047,11 @@ export function setupIncomingHandlers(
 				const analyzed = params?.textDocument?.version;
 				if (typeof uri !== "string" || typeof analyzed !== "number") return;
 				const normalizedPath = normalizeMapKey(uriToPath(uri));
+				if (
+					!state.openDocuments.has(normalizedPath) ||
+					state.documentVersions.get(normalizedPath) !== analyzed
+				)
+					return;
 				state.analyzedVersions ??= new Map();
 				state.analyzedVersions.set(normalizedPath, analyzed);
 				// An empty set stored before this notice answers a wait only now.

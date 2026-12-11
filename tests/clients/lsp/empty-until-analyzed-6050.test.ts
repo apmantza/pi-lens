@@ -23,6 +23,7 @@ import {
 import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
+	closeDocument,
 	diagnosticsVersionForPath,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -384,6 +385,30 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		publish(0);
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		expect(answer(state)).toBeUndefined();
+	});
+
+	it("closing a document drops its analyzed marker and rejects a late notice", async () => {
+		const harness = arm();
+		harness.publish(0);
+		harness.analyzed();
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(harness.state.analyzedVersions?.get(KEY)).toBe(0);
+
+		await closeDocument(harness.state, FILE);
+		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
+		harness.analyzed();
+		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
+	});
+
+	it("an analyzed notice for the open stored version answers the wait", async () => {
+		const harness = arm("fsharp", 3);
+		const result = wait(harness.state);
+		harness.publish(0);
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(result.outcome).toBeUndefined();
+		harness.analyzed(3);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(result).toMatchObject({ outcome: "answered", count: 0 });
 	});
 
 	it.each(["php", "opengrep", "typescript", "gopls"])(
