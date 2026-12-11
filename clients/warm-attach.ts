@@ -258,20 +258,20 @@ async function serveRequest(
 			// as an explicit enumerable field (same doctrine as `inconclusive`) —
 			// without it, an incumbent-served empty result from a silent-on-clean
 			// server is indistinguishable from "never answered" on the far side.
-			...(touched?.confirmation === "confirmed"
-				? { confirmation: "confirmed" as const }
-				: {}),
-			// #1470: a PARTIAL touch crosses the socket as itself rather than as a
-			// missing key. Omitting it would still fail closed on the far side, but it
-			// would be indistinguishable from an old incumbent that never sent the
-			// field — and the whole point of narrowing is that the reader can tell
-			// which coverage is real.
-			...(coverageGap.length > 0
-				? {
-						confirmation: "partial" as const,
-						unconfirmedServerIds: [...coverageGap],
-					}
-				: {}),
+			// #1470: a PARTIAL touch crosses as itself, so the reader can tell which
+			// coverage is real. #6105: only the touch's own word says so. A primary
+			// that gives no diagnostics leaves a coverage gap and no confirmation.
+			...(touched?.confirmation !== undefined && {
+				confirmation: touched.confirmation,
+			}),
+			...(coverageGap.length > 0 && {
+				unconfirmedServerIds: [...coverageGap],
+			}),
+			// #6105: the auxiliaries that answered these bytes judge their own
+			// recorded blockers on the reader's side too.
+			...(touched?.answeredServerIds !== undefined && {
+				answeredServerIds: touched.answeredServerIds,
+			}),
 			...(touched?.skipReason !== undefined && {
 				skipReason: touched.skipReason,
 			}),

@@ -2637,6 +2637,9 @@ function inconclusiveBatchResult(
 function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 	return (
 		result.tooLargeReason ??
+		(result.skipReason !== undefined
+			? SKIP_REASON_PHRASE[result.skipReason]
+			: undefined) ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
 		// #5258: only an inconclusive file carries the no-answer wording; an

@@ -1075,10 +1075,12 @@ export function verdictRunnerIds(
 /**
  * #5812 r5: the sources this run's verdict speaks for, in the vocabulary a
  * stored row's `tool` uses (`inlineBlockerSourceOf`): each verdict runner's
- * id, and the auxiliary servers that runner's touch says answered these
- * bytes (`answeredServerIds`). An auxiliary's rows carry its server id as
- * their tool (`retagAuxiliaryDiagnostics`), and it answers inside the `lsp`
- * runner, so no runner id ever names it. #5812 r6: a source with a blocker
+ * id, and the auxiliary servers any runner's touch says answered these bytes
+ * (`answeredServerIds`), also when that runner reached no verdict (#6105): a
+ * primary that did not answer takes nothing from an auxiliary that did. An
+ * auxiliary's rows carry its server id as their tool
+ * (`retagAuxiliaryDiagnostics`), and it answers inside the `lsp` runner, so
+ * no runner id ever names it. #5812 r6: a source with a blocker
  * withheld outside the edited lines (`stillObserved`, #4481) is left out:
  * its answer did not deliver what it still reports, so a pending row of that
  * source must stay. #5812 r7: `heldBackPromoted` does not count. A cascade
@@ -1095,13 +1097,15 @@ export function verdictSourceIds(
 	>,
 ): string[] {
 	const verdict = new Set(verdictRunnerIds(result));
+	const editScoped = new Set(result.editScopedRunnerIds);
 	return [
 		...new Set(
-			(result.latencyReport?.runners ?? []).flatMap((runner) =>
-				verdict.has(runner.runnerId)
-					? [runner.runnerId, ...(runner.answeredServerIds ?? [])]
-					: [],
-			),
+			(result.latencyReport?.runners ?? []).flatMap((runner) => [
+				...(verdict.has(runner.runnerId) ? [runner.runnerId] : []),
+				...(editScoped.has(runner.runnerId)
+					? []
+					: (runner.answeredServerIds ?? [])),
+			]),
 		),
 	].filter(
 		(source) => !(result.stillObserved ?? []).some((d) => d.tool === source),

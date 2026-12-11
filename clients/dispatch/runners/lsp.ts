@@ -310,6 +310,9 @@ const lspRunner: RunnerDefinition = {
 						...(answer.unconfirmedServerIds !== undefined && {
 							unconfirmedServerIds: answer.unconfirmedServerIds,
 						}),
+						...(answer.answeredServerIds !== undefined && {
+							answeredServerIds: answer.answeredServerIds,
+						}),
 						...(answer.skipReason === "outside-project-root" && {
 							skipReason: "outside-project-root" as const,
 						}),
@@ -738,12 +741,11 @@ const lspRunner: RunnerDefinition = {
 			// primary's own recorded blockers when the primary did not answer. A
 			// `failed` run with its own findings is `hasUsableResult`, so without
 			// this flag it would retire them (the inverse cell of the state table),
-			// and a settled collect-later run would too. `inconclusive` is the
-			// touch's own positive evidence that a primary deadline lapsed or no
-			// primary was acquired — a touch that says neither keeps the pre-#5008
-			// reading (a diagnostics-unsupported primary, an incumbent built before the
-			// confirmation field), which is today's behaviour.
-			...(diagnosticsInconclusive && { inconclusive: true as const }),
+			// and a settled collect-later run would too. #6105: the proof is the
+			// primary's own answer, as on the empty returns above: a lapsed deadline,
+			// a primary never acquired and one that gives no diagnostics all lack it.
+			// The servers in `answeredServerIds` still judge their own blockers.
+			...(!primaryAnswered && { inconclusive: true as const }),
 			...(inconclusiveReason !== undefined && { inconclusiveReason }),
 			...(unconfirmedServerIds.length > 0 && {
 				unconfirmedServerIds: [...unconfirmedServerIds],

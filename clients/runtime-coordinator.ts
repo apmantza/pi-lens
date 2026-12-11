@@ -2270,6 +2270,8 @@ export class RuntimeCoordinator {
 			markedAtMs: number;
 			sha256: string | undefined;
 			unconfirmedServerIds?: readonly string[];
+			/** A run with no primary verdict speaks only for these servers. */
+			answeredServerIds?: readonly string[];
 		},
 	): number {
 		const key = filePath;
@@ -2283,6 +2285,7 @@ export class RuntimeCoordinator {
 		)
 			return 0;
 		const unconfirmed = new Set(run.unconfirmedServerIds);
+		const answered = new Set(run.answeredServerIds);
 		// #4484 round 3: the run is about the recorded bytes, so a recorded
 		// blocker's position is its own line. #4509 (N3): except a stale one,
 		// whose line is from older bytes; it matches its identity anywhere.
@@ -2293,7 +2296,9 @@ export class RuntimeCoordinator {
 				positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
 				keepUnobserved: (d) =>
 					d.runnerId !== run.runnerId ||
-					(d.serverId !== undefined && unconfirmed.has(d.serverId)),
+					(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
+					(run.answeredServerIds !== undefined &&
+						(d.serverId === undefined || !answered.has(d.serverId))),
 			},
 		);
 		if (retired.length === 0) return 0;

@@ -204,6 +204,7 @@ const boundary = vi.hoisted(() => {
 			| "partial"
 			| "declined"
 			| "stale"
+			| "unsupported"
 			| "throw"
 			| "hold",
 		/**
@@ -366,6 +367,17 @@ const boundary = vi.hoisted(() => {
 					],
 					inconclusive: true,
 					inconclusiveServerIds: ["typescript"],
+				};
+			// #6105 r2: the Python primary gives no diagnostics: the service sends
+			// no confirmation, and names the auxiliary that answered these bytes.
+			if (lsp.mode === "unsupported")
+				return {
+					diags: (lsp.diagnose(content) as Array<{ serverId?: string }>).filter(
+						(d) => d.serverId === "ast-grep",
+					),
+					diagnosticsUnsupportedServerIds: ["python"],
+					answeredServerIds: ["ast-grep"],
+					binding: { boundToCurrentDisk: true },
 				};
 			// #6105: the service's answer for a file outside every registered
 			// session root (tests/clients/lsp/deno-root-decline-5720.test.ts reads
@@ -3136,6 +3148,34 @@ describe("#5727 witness: an auxiliary's answer judges its own recorded blocker",
 		await fixAndDrain(s);
 	}, 120_000);
 
+	// Recurrence (#6105 r2): a primary that gives no diagnostics read as a
+	// verdict, so the auxiliary's findings retired the primary's blocker.
+	it.each([false, true])(
+		"unsupported primary lets the auxiliary judge only its own inline blocker (still reported %s)",
+		async (stillReported) => {
+			boundary.lsp.enabled = true;
+			boundary.ag.diag = true;
+			const s = await openSession(
+				"py-unsupported" + stillReported,
+				"src/py-unsupported" + stillReported + ".py",
+				PY_CLEAN,
+			);
+			expect(await s.write(PY_BOTH)).toContain("🔴 STOP — 2 issue(s)");
+			boundary.lsp.mode = "unsupported";
+			const rewrite = await s.write(
+				stillReported ? PY_BOTH + "# again\n" : PY_BOTH_AUX_FIXED,
+			);
+			expect(rewrite).toContain("python:undefined-name");
+			expect(await s.commitBlocked()).toBe(true);
+			if (stillReported)
+				expect(await s.commitReason()).toContain("Call without try/except");
+			else expect(rewrite).not.toContain("ast-grep:unchecked");
+			boundary.lsp.mode = "answer";
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
+
 	// One server, two findings, one fixed: its answer still holds the other,
 	// so only the fixed one retires.
 	it("retires the fixed one of two ast-grep blockers while the primary does not answer (#5727)", async () => {
@@ -4199,34 +4239,40 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 	// finding, and the ast-grep server answered that rewrite. The row stayed
 	// through every later write and held the commit: the write note named
 	// only dispatch runners, and no runner is called `ast-grep`.
-	it("retires a neighbour's pending auxiliary row once that auxiliary answers its rewrite", async () => {
-		boundary.lsp.enabled = true;
-		boundary.ag.diag = true;
-		const s = await openSession("cz", TARGET, TARGET_FIXED);
-		removeNeighbourOnCleanup();
-		const neighbour = path.join(tmpDir, NEIGHBOUR);
-		fs.writeFileSync(
-			neighbour,
-			NEIGHBOUR_FIXED + "export function f(): unknown {\n\treturn c;\n}\n",
-		);
-		const pendingTools = () =>
-			listCascadePendingNeighbors()
-				.filter((e) => e.filePath === neighbour)
-				.flatMap((e) => e.errors.map((error) => error.tool));
-		try {
-			await s.write(TARGET_FIXED + "export const d = 4;\n");
-			expect(await s.endTurn()).toContain(CASCADE_ERRORS);
-			expect(pendingTools()).toEqual(["ast-grep"]);
-			expect(await s.commitReason()).toContain(HOLD_REMEDY);
-			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
-			await s.endTurn();
-			expect(pendingTools()).toEqual([]);
-			expect(await s.commitReason()).toBe("");
-		} finally {
-			forgetCascadePendingNeighbor(neighbour);
-		}
-		await fixAndDrain(s);
-	}, 120_000);
+	it.each(["answer", "unsupported"] as const)(
+		"retires a neighbour's pending auxiliary row once that auxiliary answers its rewrite (primary %s)",
+		async (mode) => {
+			boundary.lsp.enabled = true;
+			boundary.ag.diag = true;
+			const s = await openSession("cz" + mode, TARGET, TARGET_FIXED);
+			removeNeighbourOnCleanup();
+			const neighbour = path.join(tmpDir, NEIGHBOUR);
+			fs.writeFileSync(
+				neighbour,
+				NEIGHBOUR_FIXED + "export function f(): unknown {\n\treturn c;\n}\n",
+			);
+			const pendingTools = () =>
+				listCascadePendingNeighbors()
+					.filter((e) => e.filePath === neighbour)
+					.flatMap((e) => e.errors.map((error) => error.tool));
+			try {
+				await s.write(TARGET_FIXED + "export const d = 4;\n");
+				expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+				expect(pendingTools()).toEqual(["ast-grep"]);
+				expect(await s.commitReason()).toContain(HOLD_REMEDY);
+				boundary.lsp.mode = mode;
+				await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+				await s.endTurn();
+				expect(pendingTools()).toEqual([]);
+				expect(await s.commitReason()).toBe("");
+			} finally {
+				boundary.lsp.mode = "answer";
+				forgetCascadePendingNeighbor(neighbour);
+			}
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
 
 	// Recurrence (#5812 round 6, verify R5-1): ast-grep answered an edit on
 	// another line of the neighbour, and the lsp runner withheld its blocker

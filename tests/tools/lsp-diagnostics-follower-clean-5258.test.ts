@@ -116,6 +116,65 @@ describe("a follower's clean needs the incumbent's confirmation (#5258)", () => 
 		expect(result.details.unconfirmed).toBe(true);
 	}, 30_000);
 
+	it.each(["batch", "directory"])(
+		"a %s decline carries the cause per file (#6105 r2)",
+		async (mode) => {
+			answerWith({ skipReason: "outside-project-root" });
+			const dir = path.join(workspace, "declined-" + mode);
+			fs.mkdirSync(dir, { recursive: true });
+			const file = path.join(dir, "declined.ts");
+			fs.writeFileSync(file, "export const a = 1;\n");
+			const { createLspDiagnosticsTool } =
+				await import("../../tools/lsp-diagnostics.js");
+			const result = await createLspDiagnosticsTool().execute(
+				"batch-decline",
+				{
+					...(mode === "batch" ? { paths: [file] } : { path: dir }),
+					severity: "all",
+					serverScope: "all",
+				},
+				undefined,
+				null,
+				{ cwd: workspace },
+			);
+			const outcomes = (
+				result.details as {
+					outcomes: Array<{ reason?: string; outcome: string }>;
+				}
+			).outcomes;
+			expect(outcomes).toHaveLength(1);
+			expect(outcomes[0]).toMatchObject({
+				outcome: "inconclusive",
+				reason:
+					"the file is outside this session's project and no language server was asked",
+			});
+		},
+		30_000,
+	);
+
+	it("a confirmed batch file carries no decline reason (#6105 r2)", async () => {
+		answerWith({ confirmation: "confirmed" });
+		const file = path.join(workspace, "batch-confirmed.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const { createLspDiagnosticsTool } =
+			await import("../../tools/lsp-diagnostics.js");
+		const result = await createLspDiagnosticsTool().execute(
+			"batch-confirmed",
+			{ paths: [file], severity: "all", serverScope: "all" },
+			undefined,
+			null,
+			{ cwd: workspace },
+		);
+		const outcomes = (
+			result.details as {
+				outcomes: Array<{ reason?: string; outcome: string }>;
+			}
+		).outcomes;
+		expect(outcomes).toHaveLength(1);
+		expect(outcomes[0].outcome).toBe("clean");
+		expect(outcomes[0].reason).toBeUndefined();
+	}, 30_000);
+
 	// The control: the incumbent confirmed these bytes, so the follower reads
 	// the same clean a local session does.
 	it("an empty answer the incumbent confirmed reads confirmed clean", async () => {
