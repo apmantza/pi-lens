@@ -1091,11 +1091,14 @@ function healthConfigLine(provenance: HealthConfigProvenance | null): string {
 /** One `pilens_effective_config` server row, with the tier that decided it. */
 function effectiveServerLine(server: EffectiveServerDecision): string {
 	const mark = server.selected ? "✓" : "✗";
+	// #6051: the paths a missing server's launch tried, as the pi tool's JSON has them.
+	const tried =
+		server.tried === undefined ? "" : ` (tried: ${server.tried.join(", ")})`;
 	const decided = server.decidedBy;
-	if (!decided) return `  ${mark} ${server.id} — ${server.reason}`;
+	if (!decided) return `  ${mark} ${server.id} — ${server.reason}${tried}`;
 	const file = decided.file === undefined ? "" : ` ${decided.file}`;
 	const source = `${decided.tier}${file} → ${decided.key}`;
-	return `  ${mark} ${server.id} — ${server.reason} (${source})`;
+	return `  ${mark} ${server.id} — ${server.reason}${tried} (${source})`;
 }
 
 /** The `File:` heading of `pilens_effective_config`. */

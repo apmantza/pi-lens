@@ -22,9 +22,12 @@
  *   The same holds for a language server started through `launchLSP` and
  *   `createLSPClient`, whose row left on the leader's exit.
  *
- * Linux only: /proc is the liveness evidence and the kill guard's oracle.
- * Windows has no process groups (its runner tree is #5729's), and macOS has no
- * lane here. lane: Unit tests (ubuntu).
+ * L2-L4 run on Linux and macOS (#5699: the macOS leg of `Install test` runs
+ * this file on a push to master or a dispatch, its "POSIX case-insensitive
+ * anchors" step); liveness is `/proc` on Linux and `ps` elsewhere. The cases
+ * after them read `/proc` for the tag or the walk, or pin the Linux held-store
+ * contract, and stay Linux only (lane: Unit tests (ubuntu)). Windows has no
+ * process groups (its runner tree is #5729's).
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -44,6 +47,7 @@ import {
 	deregisterInstance,
 	registerInstance,
 } from "../../clients/instance-registry.js";
+import { realIsPidAlive } from "../../clients/pid-liveness.js";
 import { holdOwnChildPid, safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -119,8 +123,11 @@ type Workspace = ReturnType<typeof workspace>;
 
 function startHost(ws: Workspace, mode: string): ChildProcess {
 	fs.rmSync(path.join(ws.run, "ready"), { force: true });
+	// A host that dies before it writes a pid says why in its stderr, which a
+	// failed `readPid` quotes; macOS has no other way to see it on CI.
+	const stderr = fs.openSync(path.join(ws.home, "host.stderr"), "a");
 	const host = spawn(process.execPath, [HOST, mode, ws.run, ws.project], {
-		stdio: "ignore",
+		stdio: ["ignore", "ignore", stderr],
 		env: {
 			...process.env,
 			HOME: ws.home,
@@ -129,6 +136,7 @@ function startHost(ws: Workspace, mode: string): ChildProcess {
 			PI_LENS_TEST_MODE: "0",
 		},
 	});
+	fs.closeSync(stderr);
 	hosts.push(host);
 	return host;
 }
@@ -141,14 +149,21 @@ function exited(child: ChildProcess): Promise<void> {
 }
 
 async function readPid(ws: Workspace, name: string): Promise<number> {
-	return vi.waitFor(
-		() => {
-			const pid = Number(fs.readFileSync(path.join(ws.run, name), "utf8"));
-			if (!(pid > 0)) throw new Error(`${name} not written`);
-			return pid;
-		},
-		{ timeout: 15_000, interval: 20 },
-	);
+	try {
+		return await vi.waitFor(
+			() => {
+				const pid = Number(fs.readFileSync(path.join(ws.run, name), "utf8"));
+				if (!(pid > 0)) throw new Error(`${name} not written`);
+				return pid;
+			},
+			{ timeout: 15_000, interval: 20 },
+		);
+	} catch (error) {
+		const stderr = fs.readFileSync(path.join(ws.home, "host.stderr"), "utf8");
+		throw new Error(["host stderr:", stderr || "(empty)"].join(" "), {
+			cause: error,
+		});
+	}
 }
 
 async function ready(ws: Workspace): Promise<Record<string, unknown>> {
@@ -158,8 +173,11 @@ async function ready(ws: Workspace): Promise<Record<string, unknown>> {
 	);
 }
 
-/** Gone, or a zombie nobody will run again. */
+/** Gone, or a zombie nobody will run again. Linux reads `/proc`; macOS has
+ *  none, and every pid asked here is an orphan launchd reaps or a child of a
+ *  host that has exited, so a pid `kill(pid, 0)` cannot reach is gone. */
 function isGone(pid: number): boolean {
+	if (process.platform !== "linux") return !realIsPidAlive(pid);
 	try {
 		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
 		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
@@ -193,10 +211,23 @@ function entryPids(ws: Workspace): number[] {
 	).instances.map((entry) => entry.pid);
 }
 
-describe.skipIf(process.platform !== "linux")(
+/**
+ * Whether the host's exit ends a group whose leader has already exited.
+ * Linux reads `/proc`, so the exit kill proves the group is the host's and
+ * signals it. macOS has no `/proc`: a leader that has exited may have had its
+ * pid recycled, so the exit kill refuses the group signal (`isOwnLiveChild`),
+ * keeps the host's row, and leaves the group to the next start, which L4
+ * covers. Pinned so a change to either side shows up as a red here (#5699,
+ * observed on the macOS leg of `Install test`).
+ */
+const EXIT_ENDS_LEADERLESS_GROUP = process.platform === "linux";
+
+// lane: Unit tests (ubuntu), `Install test` (macOS). The group and the exit
+// ledger are POSIX; Windows has no groups.
+describe.skipIf(process.platform === "win32")(
 	"a runner's process group stays owned after its leader exits (#5985)",
 	() => {
-		it("[L2] a runner that exits 0 leaves no group member when its host exits", async () => {
+		it("[L2] a runner that exits 0: Linux ends its member and drops the host's row when the host exits; macOS leaves both to the next start", async () => {
 			const ws = workspace();
 			const host = startHost(ws, "success-exit");
 			const member = await readPid(ws, "member.pid");
@@ -206,13 +237,15 @@ describe.skipIf(process.platform !== "linux")(
 			expect({
 				result: await ready(ws),
 				memberSurvives: await survives(member, DEATH_WAIT_MS),
+				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({
 				result: { host: host.pid, status: 0, failure: null },
-				memberSurvives: false,
+				memberSurvives: !EXIT_ENDS_LEADERLESS_GROUP,
+				entryKept: !EXIT_ENDS_LEADERLESS_GROUP,
 			});
 		}, 60_000);
 
-		it("[L3] a timed-out runner's SIGTERM-hardy member ends with a host that exits inside the escalation window", async () => {
+		it("[L3] a timed-out runner's SIGTERM-hardy member: Linux ends it and drops the host's row inside the escalation window; macOS leaves both to the next start", async () => {
 			const ws = workspace();
 			const host = startHost(ws, "timeout-exit");
 			const member = await readPid(ws, "member.pid");
@@ -222,9 +255,11 @@ describe.skipIf(process.platform !== "linux")(
 			expect({
 				result: await ready(ws),
 				memberSurvives: await survives(member, DEATH_WAIT_MS),
+				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({
 				result: { host: host.pid, status: null, failure: "timeout" },
-				memberSurvives: false,
+				memberSurvives: !EXIT_ENDS_LEADERLESS_GROUP,
+				entryKept: !EXIT_ENDS_LEADERLESS_GROUP,
 			});
 		}, 60_000);
 
@@ -266,7 +301,12 @@ describe.skipIf(process.platform !== "linux")(
 				});
 			}, 90_000);
 		}
+	},
+);
 
+describe.skipIf(process.platform !== "linux")(
+	"a runner's process group ledger on Linux (#5985)",
+	() => {
 		// Recurrence: a runner whose group ended with its leader was held and
 		// counted as outliving it, so every command run filled the held store
 		// and the health record with groups that were already gone.
