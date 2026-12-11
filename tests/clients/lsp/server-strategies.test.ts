@@ -116,35 +116,59 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 	) as {
 		defaultBudget: { coldTouchMs: number[]; inconclusive: number };
 		completed: Record<string, { spawnMs: number[]; coldTouchMs: number[] }>;
+		ci: {
+			minSpawnOverheadSeconds: number;
+			budgetRuns: Array<{
+				budget: number;
+				handshakeSeconds: number;
+				handshakeTouched: number;
+				gateSeconds: number;
+			}>;
+		};
 	};
 
 	// Recurrence (#6050): fsharp sat on the 1500 ms default, the cold touch of a
-	// project file published its FS0001 about 2 s after the spawn ended, and the
-	// first F# check of a session read `inconclusive` 5 of 5 times (the nightly
-	// handshake row reads `touched=0` on every night). The budget is a CEILING
-	// over a publish fsautocomplete always makes once the project is loaded, so
-	// it must clear the slowest COMPLETED cold touch the artifact records with
-	// the margin the deno row carries (1.25).
-	it("clears the slowest completed cold publish the artifact records", () => {
+	// project file published its FS0001 past it, and the first F# check of a
+	// session read `inconclusive` 5 of 5 times locally and on every nightly (the
+	// handshake row reads `touched=0`). The first fix took the budget from a
+	// local host (3000, 1.25 x 2.2 s) and the runner still read `touched=0`
+	// (run 48730841117): the runner is slower than any local shape. The budget is
+	// a CEILING over a publish fsautocomplete always makes once the project is
+	// loaded, so it must clear the slowest COMPLETED cold touch of each shape.
+	it("clears the slowest completed cold publish the artifact records, local and CI", () => {
 		const waits = Object.values(measured.completed).flatMap((group) =>
 			group.coldTouchMs.map((ms, i) => ms - group.spawnMs[i]),
 		);
 		expect(waits.length).toBeGreaterThanOrEqual(10);
-		const slowest = Math.max(...waits);
-		expect(getStrategy("fsharp").aggregateWaitMs).toBeGreaterThanOrEqual(
-			Math.ceil(slowest * 1.25),
-		);
-		// The same artifact's default-budget runs are the red this row fixes: every
-		// one of them is shorter than spawn + 1500 + a little, so the default
-		// cannot have been enough.
+		const budget = getStrategy("fsharp").aggregateWaitMs;
+		expect(budget).toBeGreaterThanOrEqual(Math.ceil(Math.max(...waits) * 1.25));
+		// The runner: the publish is past the 3000 ms that read `touched=0`, and at
+		// most the slowest spawn-plus-publish less the smallest spawn overhead. The
+		// bound is from above on purpose (the spawn is not logged on the runner), so
+		// the margin over it is small and stated: 5 percent.
+		const finished = measured.ci.budgetRuns.filter((r) => r.handshakeTouched);
+		expect(finished.length).toBeGreaterThanOrEqual(3);
+		const ciBoundMs =
+			(Math.max(
+				...finished.flatMap((r) => [r.handshakeSeconds, r.gateSeconds]),
+			) -
+				measured.ci.minSpawnOverheadSeconds) *
+			1000;
+		expect(
+			measured.ci.budgetRuns.some(
+				(r) => r.budget === 3000 && !r.handshakeTouched,
+			),
+		).toBe(true);
+		expect(budget).toBeGreaterThan(3000);
+		expect(budget).toBeGreaterThanOrEqual(Math.ceil(ciBoundMs * 1.05));
+		// The default-budget runs are the red this row fixes.
 		expect(measured.defaultBudget.inconclusive).toBe(
 			measured.defaultBudget.coldTouchMs.length,
 		);
-		expect(defaults.aggregateWaitMs).toBeLessThan(slowest);
 		// Recurrence (#3402 r3 shape): an uncapped call pays this number in full
 		// whenever the server never publishes, so it is pinned exactly. Moving it
 		// needs a new measurement, not a silent edit.
-		expect(getStrategy("fsharp").aggregateWaitMs).toBe(3000);
+		expect(budget).toBe(5000);
 	});
 
 	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
@@ -152,7 +176,7 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 	it("moves the measured aggregate budget and no other field", () => {
 		expect(getStrategy("fsharp")).toEqual({
 			...defaults,
-			aggregateWaitMs: 3000,
+			aggregateWaitMs: 5000,
 		});
 	});
 });

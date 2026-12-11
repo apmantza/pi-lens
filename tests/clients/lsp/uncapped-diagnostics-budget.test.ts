@@ -228,34 +228,37 @@ describe("#3402 — uncapped lsp_diagnostics wait on a no-publication server", (
 	});
 
 	// #6050: the price of fsharp's row. A silent fsautocomplete costs an uncapped
-	// call the measured 3000 ms, not the 1500 default and not the gate's ceiling.
+	// call the measured 5000 ms, not the 1500 default and not the gate's ceiling.
 	it("pays fsharp's measured budget on the no-publication path", async () => {
 		const { budgets, blockedMs } = await measure("fsharp", ".fs");
-		expect(budgets).toEqual([3000]);
-		expect(blockedMs).toBeGreaterThanOrEqual(3000);
-		expect(blockedMs).toBeLessThan(4000);
+		expect(budgets).toEqual([5000]);
+		expect(blockedMs).toBeGreaterThanOrEqual(5000);
+		expect(blockedMs).toBeLessThan(6000);
 	});
 
 	// #6050 recurrence: the first F# check of a session read `inconclusive`
 	// because fsautocomplete's project load and type check published its FS0001
-	// about 2.0 to 2.2 s after the spawn (fsharp-6050.json), past the 1500 ms
-	// default. A server that publishes at 2200 ms must end the cold touch
-	// confirmed, with the finding, and well before the budget lapses. The
-	// control is the same server under the old default: it must read inconclusive,
-	// or the double proves nothing about the row.
-	it("confirms a cold fsharp touch whose publish lands at 2200 ms", async () => {
-		const { budgets, blockedMs, result } = await measure(
-			"fsharp",
-			".fs",
-			{},
-			2200,
-		);
-		expect(result?.inconclusive).not.toBe(true);
-		expect(result?.diags).toHaveLength(1);
-		expect(budgets).toEqual([3000]);
-		expect(blockedMs).toBeGreaterThanOrEqual(2200);
-		expect(blockedMs).toBeLessThan(2500);
-	});
+	// past the 1500 ms default: about 2.2 s after the spawn on a local host and
+	// up to about 3.9 s on the CI runner (fsharp-6050.json). A server that
+	// publishes then must end the cold touch confirmed, with the finding, as soon
+	// as it publishes. The control below is the same publish under the default:
+	// it must read inconclusive, or the double proves nothing about the row.
+	it.each([2200, 3900])(
+		"confirms a cold fsharp touch whose publish lands at %i ms",
+		async (publishAtMs) => {
+			const { budgets, blockedMs, result } = await measure(
+				"fsharp",
+				".fs",
+				{},
+				publishAtMs,
+			);
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.diags).toHaveLength(1);
+			expect(budgets).toEqual([5000]);
+			expect(blockedMs).toBeGreaterThanOrEqual(publishAtMs);
+			expect(blockedMs).toBeLessThan(publishAtMs + 300);
+		},
+	);
 
 	it("still reads a 2200 ms publish as inconclusive for a server on the default budget", async () => {
 		const { budgets, result } = await measure("expert", ".ex", {}, 2200);
