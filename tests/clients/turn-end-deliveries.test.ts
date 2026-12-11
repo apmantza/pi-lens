@@ -311,6 +311,30 @@ describe("#5999 S1: an unread message that is dropped leaves one row", () => {
 		]);
 	});
 
+	it("records an expired message only this process held, when the clear that ends its session cannot be written", () => {
+		// RECURRENCE GUARDED: PR #6075 round 5 H. The failure branch returned for
+		// an entry with nothing left to hold, before the loop that records what
+		// the clear's own prune dropped, so the unread message left no row. A
+		// session that ends with a message still inside the window loses none.
+		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+		fs.writeFileSync(storeFile(), "{ broken");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		stage("ended-expired", "UNREAD");
+		vi.setSystemTime(start + WINDOW_OVER);
+		stage("ended-fresh", "UNREAD");
+		for (const address of ["ended-expired", "ended-fresh"])
+			updateDeliverySlot(env.tmpDir, address, {
+				staged: undefined,
+				last: undefined,
+			});
+		expect(
+			lostSlots()
+				.map((row) => row.subject)
+				.filter((subject) => subject.startsWith("expired:")),
+		).toEqual(["expired:ended-expired:" + start]);
+	});
+
 	it("does not call a message lost that this process took while the store was held", async () => {
 		// RECURRENCE GUARDED: the file still holds the taken message after a
 		// failed write; pruned by this process later, it is no loss.

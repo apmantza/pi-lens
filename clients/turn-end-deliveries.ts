@@ -348,16 +348,18 @@ export function updateDeliverySlot(
 		const replaces = lastWritten(store.slots?.[address] ?? {});
 		// An ended subagent whose slot never reached the file leaves nothing to
 		// hold or to hide: kept, 16 of them would push out a live session's take.
-		if (replaces === 0 && lastWritten(slot) === 0) return;
-		const evicted = unwrittenSlots().set(key, {
-			target,
-			address,
-			replaces,
-			slot,
-		});
-		for (const [, gone] of evicted)
-			if (gone.slot.staged)
-				lost.push(cappedMessage(gone.address, gone.slot.staged));
+		// What its clear's own prune dropped is still recorded below.
+		if (replaces !== 0 || lastWritten(slot) !== 0) {
+			const evicted = unwrittenSlots().set(key, {
+				target,
+				address,
+				replaces,
+				slot,
+			});
+			for (const [, gone] of evicted)
+				if (gone.slot.staged)
+					lost.push(cappedMessage(gone.address, gone.slot.staged));
+		}
 	}
 	for (const { subject, reason } of lost)
 		recordDegradationOnce({
