@@ -1,8 +1,6 @@
 /**
  * #4828: every census that walks the repo tree carries a timeout
- * budget. #4967: the census covers all of `tests/`; a member outside
- * `tests/config` that predates the widening is admitted by identity in
- * `tests/config/tree-census-timeout.baseline.json`, and no other member is.
+ * budget. #4967: the census covers all of `tests/`.
  * A census declared with vitest's 5 s default reds on the Windows unit
  * leg (`Unit tests Windows`): the walk costs several times its Linux time
  * there (the 2026-10-24 #4823 run timed out `pi-mock-importer-sweep` at
@@ -60,8 +58,8 @@
  *   hand, so a helper that stops walking reds there instead of quietly leaving
  *   the census. A call the detector cannot resolve — a relative module it
  *   cannot read, or a name that module does not make available — is a walk
- *   (fail closed), so it needs a budget or a baseline row rather than passing
- *   silently. A name from a package (`vitest`, `node:child_process`) or from
+ *   (fail closed), so it needs a budget rather than passing silently. A name
+ *   from a package (`vitest`, `node:child_process`) or from
  *   runtime source (`clients/`, `tools/`, `mcp/`, `scripts/`) is a boundary,
  *   not a failure: the census follows helpers under `tests/` only.
  *
@@ -102,23 +100,14 @@ import { jsTsCandidatePaths } from "../../clients/review-graph/import-resolvers.
 import { parseRoot } from "../support/ast-census.js";
 import {
 	assertNonEmptyScan,
-	assertSortedRegistry,
 	listSourceFiles,
 	readWalkedFiles,
 	relativePosix,
 } from "../support/sweep-kit.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
-import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const TESTS_DIR = path.join(ROOT, "tests");
-/** #4967: the admitted members outside `tests/config`, one row per identity. */
-const BASELINE_PATH = path.join(
-	ROOT,
-	"tests",
-	"config",
-	"tree-census-timeout.baseline.json",
-);
 
 const WALKERS = new Set([
 	"listSourceFiles",
@@ -1269,39 +1258,6 @@ function censuses(source: string, helpers?: HelperScope): Census[] {
 	return found;
 }
 
-/** One admitted census member (#4967): its test file and case title as written. */
-interface BaselineRow {
-	file: string;
-	title: string;
-	reason: string;
-}
-
-/**
- * #4967: the census verdict for one scan. A refused member is admitted only
- * when a baseline row names its identity, `file: title`. `unadmitted`: a refused
- * member no row names. `stale`: a row no refused member matches, so a fixed or
- * deleted member drops its row. `duplicated`: an identity two refused members
- * share, which one row would admit twice (AGENTS.md shape 36: match identity,
- * never a count). `unreasoned`: a row with a blank reason (shape 38).
- */
-function admissionVerdict(
-	refused: readonly string[],
-	rows: readonly BaselineRow[],
-) {
-	const keys = rows.map((row) => `${row.file}: ${row.title}`);
-	assertSortedRegistry("tree census baseline", keys);
-	const admitted = new Set(keys);
-	const found = new Set(refused);
-	return {
-		unadmitted: refused.filter((key) => !admitted.has(key)),
-		stale: keys.filter((key) => !found.has(key)),
-		duplicated: refused.filter((key, index) => refused.indexOf(key) !== index),
-		unreasoned: rows
-			.filter((row) => row.reason.trim() === "")
-			.map((row) => `${row.file}: ${row.title}`),
-	};
-}
-
 /** One file's census count and the censuses whose budget the gate refuses. */
 function flagCensuses(
 	rel: string,
@@ -2033,16 +1989,6 @@ describe("tree census timeout (#4828)", () => {
 		},
 	);
 
-	// Recurrence (#4967): the baseline admits pre-existing members by identity, so
-	// each verdict it can reach is planted: a refused member no row names (what the
-	// widened census reports for a new walk), a row whose member is gone, two
-	// members that share one identity, and a blank reason or an unsorted baseline.
-	const KEY = 'tests/clients/a.test.ts: "c"';
-	const ROW: BaselineRow = {
-		file: "tests/clients/a.test.ts",
-		title: '"c"',
-		reason: "pre-existing, census widened in #4967",
-	};
 	it("keeps a win32-spelled helper module inside the tests/ tree (#4967)", () => {
 		// `path.resolve` spells a win32 helper with backslashes and
 		// `isWithinForm` compares forward slashes, so the raw host form read as
@@ -2053,45 +1999,15 @@ describe("tree census timeout (#4828)", () => {
 		expect(underTestsForm("C:\\checkout\\clients\\lsp.ts", dir)).toBe(false);
 	});
 
-	it("plants: flags a refused member no baseline row names, admits one a row names", () => {
-		expect(admissionVerdict([KEY], []).unadmitted).toEqual([KEY]);
-		expect(admissionVerdict([KEY], [ROW]).unadmitted).toEqual([]);
-	});
-	it("plants: flags a baseline row whose member is gone", () => {
-		const gone = admissionVerdict([], [ROW]).stale;
-		expect(gone).toEqual([KEY]);
-		expect(admissionVerdict([KEY], [ROW]).stale).toEqual([]);
-		// The registration for this ratchet's ledger (#5072): the row above is in
-		// no committed ledger, and the verdict names it.
-		expectPlantedStaleRow({
-			baseline: "tests/config/tree-census-timeout.baseline.json",
-			rowKey: ROW.file,
-			verdict: gone,
-		});
-	});
-	it("plants: flags two refused members that share one identity", () => {
-		expect(admissionVerdict([KEY, KEY], [ROW]).duplicated).toEqual([KEY]);
-		expect(admissionVerdict([KEY], [ROW]).duplicated).toEqual([]);
-	});
-	it("plants: flags a blank reason and an unsorted baseline", () => {
-		expect(
-			admissionVerdict([KEY], [{ ...ROW, reason: "  " }]).unreasoned,
-		).toEqual([KEY]);
-		expect(() => admissionVerdict([], [{ ...ROW, title: '"z"' }, ROW])).toThrow(
-			/sorted/,
-		);
-	});
-
 	// Recurrence (#4967, detection audit 2026-10-29): the census read tests/config
-	// only, so refused tree-walk cases elsewhere (#4931, #4832, #4800, #4852, and
-	// possibly #4797) shipped at vitest's 5 s default and timed out on loaded
-	// runners. The root is every test file under tests/. Pre-existing refused
-	// members outside tests/config are admitted by identity in the baseline; a new
-	// one without a budget reds here. Budget: the walk over 1,711 files took 23.3 s
-	// on Linux (2026-10-30), so this census takes 120 s (about 5x), not the shared
-	// 30 s ceiling; the lane's scale still applies.
+	// only, so refused tree-walk cases elsewhere (#4931, #4832, #4800, #4852)
+	// shipped at vitest's 5 s default and timed out on loaded runners. #6072: a
+	// baseline then excused 87 of them, and one timed out in CI, so nothing is
+	// excused now. Budget: the walk over 1,711 files took 23.3 s on Linux
+	// (2026-10-30), so this census takes 120 s (about 5x), not the shared 30 s
+	// ceiling; the lane's scale still applies.
 	it(
-		"every census under tests/ with a tree walk carries a timeout budget or a baseline row",
+		"every census under tests/ with a tree walk carries a timeout budget",
 		async () => {
 			const files = listSourceFiles(TESTS_DIR, {
 				extensions: [".ts"],
@@ -2115,21 +2031,13 @@ describe("tree census timeout (#4828)", () => {
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 			// Calibration 2026-11-08: 399 census tests under tests/ (158 in
-			// tests/config, 241 outside it; 87 refused and admitted by the
-			// baseline, every other one budgeted). Master's detector counts 259
+			// tests/config, 241 outside it). Master's detector counts 259
 			// on the same tree. The floor is the measured count, shrink-only: a
 			// regression in binding propagation (measured 52 in tests/config)
 			// drops the count and reds here, where a floor of 30 stayed green. A
 			// root narrowed back to tests/config counts 158 and reds here.
 			assertNonEmptyScan("tree census tests", census, 399);
-			const rows = JSON.parse(
-				fs.readFileSync(BASELINE_PATH, "utf8"),
-			) as BaselineRow[];
-			const verdict = admissionVerdict(flagged, rows);
-			expect(verdict.unadmitted).toEqual([]);
-			expect(verdict.stale).toEqual([]);
-			expect(verdict.duplicated).toEqual([]);
-			expect(verdict.unreasoned).toEqual([]);
+			expect(flagged).toEqual([]);
 		},
 		scaledTestTimeout(120_000),
 	);

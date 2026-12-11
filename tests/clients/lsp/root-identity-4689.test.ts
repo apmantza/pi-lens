@@ -35,6 +35,7 @@ import {
 	plantPackageLink,
 	setupTestEnvironment,
 } from "../test-utils.js";
+import { TREE_WALK_TIMEOUT_MS } from "../../support/test-timeout-scale.js";
 
 const cleanups: Array<() => void> = [];
 
@@ -108,79 +109,99 @@ describe("#4689 item 6: the LSP root walk starts at the file's identity", () => 
 	// RECURRENCE GUARDED: the #4689 probe on master: a write through
 	// `pkg-a/src/blink.ts` hosted the file in `pkg-a`'s TypeScript server, the
 	// real spelling in `pkg-b`'s; one file, two projects.
-	it("a file link and its target get one TypeScript root and one LSP cwd", async (ctx) => {
-		const fx = layout("pi-lens-4689-lsp-file-link-");
-		if (fx.skipReason) return ctx.skip(fx.skipReason);
-		vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
+	it(
+		"a file link and its target get one TypeScript root and one LSP cwd",
+		async (ctx) => {
+			const fx = layout("pi-lens-4689-lsp-file-link-");
+			if (fx.skipReason) return ctx.skip(fx.skipReason);
+			vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
 
-		expect({
-			fileIdentity: await TypeScriptServer.root(fx.realFile),
-			fileLink: await TypeScriptServer.root(fx.fileLink),
-			lspCwd: await resolveLspServerCwd(TypeScriptServer, fx.fileLink, fx.repo),
-		}).toEqual({ fileIdentity: fx.pkgB, fileLink: fx.pkgB, lspCwd: fx.pkgB });
-	});
+			expect({
+				fileIdentity: await TypeScriptServer.root(fx.realFile),
+				fileLink: await TypeScriptServer.root(fx.fileLink),
+				lspCwd: await resolveLspServerCwd(
+					TypeScriptServer,
+					fx.fileLink,
+					fx.repo,
+				),
+			}).toEqual({ fileIdentity: fx.pkgB, fileLink: fx.pkgB, lspCwd: fx.pkgB });
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// RECURRENCE GUARDED: the memo half of the probe
 	// (`identityGotLinkRoot: true`): the directory-link spelling's walk wrote
 	// `pkg-a` under `pkg-b/lib`'s identity key, and the real spelling read it.
-	it("a directory link does not hand its spelling's root to the target's memo entry", async (ctx) => {
-		const fx = layout("pi-lens-4689-lsp-dir-link-");
-		if (fx.skipReason) return ctx.skip(fx.skipReason);
-		vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
+	it(
+		"a directory link does not hand its spelling's root to the target's memo entry",
+		async (ctx) => {
+			const fx = layout("pi-lens-4689-lsp-dir-link-");
+			if (fx.skipReason) return ctx.skip(fx.skipReason);
+			vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
 
-		// The link spelling walks first, so its answer is what the memo holds
-		// when the real spelling asks.
-		const dirLink = await TypeScriptServer.root(fx.dirLinkFile);
-		const dirIdentity = await TypeScriptServer.root(fx.libFile);
-		expect({
-			dirLink,
-			dirIdentity,
-			lspCwd: await resolveLspServerCwd(
-				TypeScriptServer,
-				fx.dirLinkFile,
-				fx.repo,
-			),
-		}).toEqual({ dirLink: fx.pkgB, dirIdentity: fx.pkgB, lspCwd: fx.pkgB });
-	});
+			// The link spelling walks first, so its answer is what the memo holds
+			// when the real spelling asks.
+			const dirLink = await TypeScriptServer.root(fx.dirLinkFile);
+			const dirIdentity = await TypeScriptServer.root(fx.libFile);
+			expect({
+				dirLink,
+				dirIdentity,
+				lspCwd: await resolveLspServerCwd(
+					TypeScriptServer,
+					fx.dirLinkFile,
+					fx.repo,
+				),
+			}).toEqual({ dirLink: fx.pkgB, dirIdentity: fx.pkgB, lspCwd: fx.pkgB });
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// RECURRENCE GUARDED: a file not written yet resolves its nearest existing
 	// ancestor (`realpathOrResolve`), so a new file under a directory link
 	// joins the target's project, as it will once it exists.
-	it("a new file under a directory link roots at the target's project", async (ctx) => {
-		const fx = layout("pi-lens-4689-lsp-new-file-");
-		if (fx.skipReason) return ctx.skip(fx.skipReason);
-		vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
-		const newFile = path.join(path.dirname(fx.dirLinkFile), "new.ts");
+	it(
+		"a new file under a directory link roots at the target's project",
+		async (ctx) => {
+			const fx = layout("pi-lens-4689-lsp-new-file-");
+			if (fx.skipReason) return ctx.skip(fx.skipReason);
+			vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
+			const newFile = path.join(path.dirname(fx.dirLinkFile), "new.ts");
 
-		expect(await TypeScriptServer.root(newFile)).toBe(fx.pkgB);
-	});
+			expect(await TypeScriptServer.root(newFile)).toBe(fx.pkgB);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// RECURRENCE GUARDED: a walk on the identity axis returns `repo/pkg-b`
 	// for a file spelled `repo-alias/pkg-b/b.ts`; the session ceiling compared
 	// it on the spelling axis and clamped it to the alias session root, so
 	// every package of a link-spelled session shared one root. On master the
 	// memo produced the same clamp once the real spelling had warmed it.
-	it("a link-spelled session root keeps the file's package as its LSP cwd", async (ctx) => {
-		const fx = layout("pi-lens-4689-lsp-alias-root-");
-		if (fx.skipReason) return ctx.skip(fx.skipReason);
-		vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
-		const aliasFile = path.join(fx.aliasRoot, "pkg-b", "b.ts");
+	it(
+		"a link-spelled session root keeps the file's package as its LSP cwd",
+		async (ctx) => {
+			const fx = layout("pi-lens-4689-lsp-alias-root-");
+			if (fx.skipReason) return ctx.skip(fx.skipReason);
+			vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
+			const aliasFile = path.join(fx.aliasRoot, "pkg-b", "b.ts");
 
-		const viaReal = await resolveLspServerCwd(
-			TypeScriptServer,
-			fx.realFile,
-			fx.repo,
-		);
-		const viaAlias = await resolveLspServerCwd(
-			TypeScriptServer,
-			aliasFile,
-			fx.aliasRoot,
-		);
-		expect({
-			viaReal,
-			viaAlias: viaAlias && realpathOrResolve(viaAlias),
-		}).toEqual({ viaReal: fx.pkgB, viaAlias: fx.pkgB });
-	});
+			const viaReal = await resolveLspServerCwd(
+				TypeScriptServer,
+				fx.realFile,
+				fx.repo,
+			);
+			const viaAlias = await resolveLspServerCwd(
+				TypeScriptServer,
+				aliasFile,
+				fx.aliasRoot,
+			);
+			expect({
+				viaReal,
+				viaAlias: viaAlias && realpathOrResolve(viaAlias),
+			}).toEqual({ viaReal: fx.pkgB, viaAlias: fx.pkgB });
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// RECURRENCE GUARDED: the memo key is the identity's directory, so the
 	// value stored under it must not depend on the spelling. The walk's own
@@ -188,39 +209,47 @@ describe("#4689 item 6: the LSP root walk starts at the file's identity", () => 
 	// project outside it clamped the outside project's root to the session,
 	// stored that clamp under the outside directory's key, and the outside
 	// file's own spelling then read the session root back.
-	it("a link out of the session does not write the session clamp under the target's key", async (ctx) => {
-		const fx = layout("pi-lens-4689-lsp-out-link-");
-		if (fx.skipReason) return ctx.skip(fx.skipReason);
-		vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
-		const outside = path.join(fx.base, "outside");
-		write(path.join(outside, "package.json"));
-		ageDirs(fx.base);
-		const outLink = path.join(fx.repo, "src", "out-link.ts");
+	it(
+		"a link out of the session does not write the session clamp under the target's key",
+		async (ctx) => {
+			const fx = layout("pi-lens-4689-lsp-out-link-");
+			if (fx.skipReason) return ctx.skip(fx.skipReason);
+			vi.spyOn(process, "cwd").mockReturnValue(fx.repo);
+			const outside = path.join(fx.base, "outside");
+			write(path.join(outside, "package.json"));
+			ageDirs(fx.base);
+			const outLink = path.join(fx.repo, "src", "out-link.ts");
 
-		await TypeScriptServer.root(outLink);
-		expect(await TypeScriptServer.root(path.join(outside, "ext.ts"))).toBe(
-			outside,
-		);
-	});
+			await TypeScriptServer.root(outLink);
+			expect(await TypeScriptServer.root(path.join(outside, "ext.ts"))).toBe(
+				outside,
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// RECURRENCE GUARDED: the stop directory is the walk's other end. A stop
 	// spelled through a link (a win32 junction or subst cwd; the alias here)
 	// never contains a walk that climbs the identity, so the walk broke on
 	// its first step and returned no root at all.
-	it("a link-spelled stop directory still bounds a walk that climbs the identity", async (ctx) => {
-		const fx = layout("pi-lens-4689-lsp-stop-");
-		if (fx.skipReason) return ctx.skip(fx.skipReason);
-		vi.spyOn(process, "cwd").mockReturnValue(fx.aliasRoot);
-		const root = WorkspacePriorityRoot([["package.json"]]);
+	it(
+		"a link-spelled stop directory still bounds a walk that climbs the identity",
+		async (ctx) => {
+			const fx = layout("pi-lens-4689-lsp-stop-");
+			if (fx.skipReason) return ctx.skip(fx.skipReason);
+			vi.spyOn(process, "cwd").mockReturnValue(fx.aliasRoot);
+			const root = WorkspacePriorityRoot([["package.json"]]);
 
-		for (const file of [
-			fx.realFile,
-			path.join(fx.aliasRoot, "pkg-b", "b.ts"),
-		]) {
-			const found = await root(file);
-			expect(found && realpathOrResolve(found), file).toBe(fx.pkgB);
-		}
-	});
+			for (const file of [
+				fx.realFile,
+				path.join(fx.aliasRoot, "pkg-b", "b.ts"),
+			]) {
+				const found = await root(file);
+				expect(found && realpathOrResolve(found), file).toBe(fx.pkgB);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("#4689 item 6: the refused directories are compared on the identity axis", () => {

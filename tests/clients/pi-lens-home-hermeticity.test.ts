@@ -49,6 +49,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 import extension from "../../index.js";
 import { _resetSessionLifecycleForTests } from "../../clients/session-lifecycle.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 // #3721: inside a worker PI_LENS_HOME is the worker's own home; the run-shared
 // directory the #3083 backstop redirect and the cases below are about is the
@@ -192,72 +193,83 @@ const producerModules = clientsFiles
 	.sort();
 
 describe("clients/ best-effort getGlobalPiLensDir() writers stay a named, registered set (#3042 recurrence)", () => {
-	it("registry-or-fail: every module that locks a getGlobalPiLensDir() path with a best-effort primitive is named here", () => {
-		assertNonEmptyScan(
-			"clients/ best-effort global-dir writer scan",
-			clientsFiles.length,
-			300,
-		);
-		const audit = auditRegistry({
-			sweepName: "clients/ best-effort global-dir writer registry",
-			flagged: producerModules,
-			registered: ["instance-registry.ts", "instance-reaper.ts"],
-			scannedCount: clientsFiles.length,
-			minScanned: 300,
-			remediation:
-				"A clients/ module now resolves a getGlobalPiLensDir() path and " +
-				"locks it with a best-effort primitive that silently drops the " +
-				"write under contention — #3042's exact writer shape. Name it in " +
-				"the `registered` list above, then the test-file sweep below " +
-				"(which derives its population FROM this list) starts covering " +
-				"tests/ files that reach it.",
-		});
-		expect(audit.problems).toEqual([]);
-	});
+	it(
+		"registry-or-fail: every module that locks a getGlobalPiLensDir() path with a best-effort primitive is named here",
+		() => {
+			assertNonEmptyScan(
+				"clients/ best-effort global-dir writer scan",
+				clientsFiles.length,
+				300,
+			);
+			const audit = auditRegistry({
+				sweepName: "clients/ best-effort global-dir writer registry",
+				flagged: producerModules,
+				registered: ["instance-registry.ts", "instance-reaper.ts"],
+				scannedCount: clientsFiles.length,
+				minScanned: 300,
+				remediation:
+					"A clients/ module now resolves a getGlobalPiLensDir() path and " +
+					"locks it with a best-effort primitive that silently drops the " +
+					"write under contention — #3042's exact writer shape. Name it in " +
+					"the `registered` list above, then the test-file sweep below " +
+					"(which derives its population FROM this list) starts covering " +
+					"tests/ files that reach it.",
+			});
+			expect(audit.problems).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("mutation-proof: dropping the best-effort-lock half of the predicate lets read-only getGlobalPiLensDir() consumers into the registry, failing the audit above", () => {
-		// #3042's shape is "resolves the path AND locks it best-effort" — NOT
-		// merely "calls getGlobalPiLensDir somewhere".
-		// clients/dispatch/runners/utils/runner-helpers.ts (its managed-tools
-		// join; BiomeClient's own join moved there in #5410 r2),
-		// clients/effective-config.ts and clients/runtime-session.ts all call
-		// getGlobalPiLensDir() (a tools-dir join, a config resolution, an
-		// atomic-write-stage sweep) with no lock at all — read-only or
-		// single-writer paths, never the racy shape. A predicate that dropped
-		// the lock half would sweep them in as unregistered producers.
-		const naiveProducerModules = clientsFiles
-			.filter((file) =>
-				/\bgetGlobalPiLensDir\s*\(/.test(
-					stripSource(fs.readFileSync(file, "utf8"), { strings: "blank" }),
-				),
-			)
-			.map((file) => relativePosix(CLIENTS_ROOT, file))
-			.sort();
+	it(
+		"mutation-proof: dropping the best-effort-lock half of the predicate lets read-only getGlobalPiLensDir() consumers into the registry, failing the audit above",
+		() => {
+			// #3042's shape is "resolves the path AND locks it best-effort" — NOT
+			// merely "calls getGlobalPiLensDir somewhere".
+			// clients/dispatch/runners/utils/runner-helpers.ts (its managed-tools
+			// join; BiomeClient's own join moved there in #5410 r2),
+			// clients/effective-config.ts and clients/runtime-session.ts all call
+			// getGlobalPiLensDir() (a tools-dir join, a config resolution, an
+			// atomic-write-stage sweep) with no lock at all — read-only or
+			// single-writer paths, never the racy shape. A predicate that dropped
+			// the lock half would sweep them in as unregistered producers.
+			const naiveProducerModules = clientsFiles
+				.filter((file) =>
+					/\bgetGlobalPiLensDir\s*\(/.test(
+						stripSource(fs.readFileSync(file, "utf8"), { strings: "blank" }),
+					),
+				)
+				.map((file) => relativePosix(CLIENTS_ROOT, file))
+				.sort();
 
-		// The mutation really does find more than the real predicate — proof
-		// the AND-condition is load-bearing, not decoration.
-		expect(naiveProducerModules.length).toBeGreaterThan(producerModules.length);
-		expect(naiveProducerModules).toEqual(
-			expect.arrayContaining([
-				"dispatch/runners/utils/runner-helpers.ts",
-				"effective-config.ts",
-			]),
-		);
+			// The mutation really does find more than the real predicate — proof
+			// the AND-condition is load-bearing, not decoration.
+			expect(naiveProducerModules.length).toBeGreaterThan(
+				producerModules.length,
+			);
+			expect(naiveProducerModules).toEqual(
+				expect.arrayContaining([
+					"dispatch/runners/utils/runner-helpers.ts",
+					"effective-config.ts",
+				]),
+			);
 
-		const mutatedAudit = auditRegistry({
-			sweepName: "MUTATED (lock condition dropped) global-dir writer registry",
-			flagged: naiveProducerModules,
-			registered: ["instance-registry.ts", "instance-reaper.ts"],
-			minFlagged: 1,
-		});
-		expect(mutatedAudit.problems.length).toBeGreaterThan(0);
-		expect(mutatedAudit.unaccounted).toEqual(
-			expect.arrayContaining([
-				"dispatch/runners/utils/runner-helpers.ts",
-				"effective-config.ts",
-			]),
-		);
-	});
+			const mutatedAudit = auditRegistry({
+				sweepName:
+					"MUTATED (lock condition dropped) global-dir writer registry",
+				flagged: naiveProducerModules,
+				registered: ["instance-registry.ts", "instance-reaper.ts"],
+				minFlagged: 1,
+			});
+			expect(mutatedAudit.problems.length).toBeGreaterThan(0);
+			expect(mutatedAudit.unaccounted).toEqual(
+				expect.arrayContaining([
+					"dispatch/runners/utils/runner-helpers.ts",
+					"effective-config.ts",
+				]),
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 // ── Hazardous EXPORTED symbols per producer module ──────────────────────────
@@ -903,50 +915,54 @@ describe("no tests/**/*.test.ts file drives a producer's registry against the ru
 		scaledTestTimeout(60_000),
 	);
 
-	it("red-first proof: the same walk catches the pre-#3048 shape (scratch copy in a private root, never under tests/)", () => {
-		// #3042's own recurrence is fixed on master now, so this proves the
-		// detector against its real, historical, pre-fix content instead of a
-		// hand-shaped stand-in.
-		//
-		// The copy lives in a PRIVATE root, not under tests/ (#3082). Writing it
-		// into the repo's own test tree — which the first version of this proof
-		// did, to be walked "exactly like any other file" — made every sibling
-		// governance sweep that lists tests/** and then reads each path die with
-		// ENOENT whenever it was mid-enumeration during the ~1 ms the scratch
-		// file existed: four different suites took the hit on rotating runs
-		// (#3082/#3092). The walk is what is under proof, and the walk does not
-		// care which root it is given: `walkTestFiles` is the SAME function with
-		// the SAME options the production population above is built from, so the
-		// claim ("the full `listSourceFiles` walk reaches this file and
-		// `scanFlagged` flags it") survives intact, without driving shared state
-		// this test does not own.
-		const scratchRoot = fs.mkdtempSync(
-			path.join(os.tmpdir(), "pi-lens-3082-registry-scratch-"),
-		);
-		const scratchName = "scratch-3050-pre-3048-vanished-wiring.test.ts";
-		// A nested directory, so the walk has to recurse to reach it exactly as
-		// it recurses into tests/clients/ for the real population.
-		const scratchDir = path.join(scratchRoot, "clients");
-		fs.mkdirSync(scratchDir, { recursive: true });
-		const scratchPath = path.join(scratchDir, scratchName);
-		fs.writeFileSync(scratchPath, PRE_3048_VANISHED_WIRING_CONTENT);
-		try {
-			const freshTestFiles = walkTestFiles(scratchRoot);
-			expect(freshTestFiles).toContain(scratchPath);
+	it(
+		"red-first proof: the same walk catches the pre-#3048 shape (scratch copy in a private root, never under tests/)",
+		() => {
+			// #3042's own recurrence is fixed on master now, so this proves the
+			// detector against its real, historical, pre-fix content instead of a
+			// hand-shaped stand-in.
+			//
+			// The copy lives in a PRIVATE root, not under tests/ (#3082). Writing it
+			// into the repo's own test tree — which the first version of this proof
+			// did, to be walked "exactly like any other file" — made every sibling
+			// governance sweep that lists tests/** and then reads each path die with
+			// ENOENT whenever it was mid-enumeration during the ~1 ms the scratch
+			// file existed: four different suites took the hit on rotating runs
+			// (#3082/#3092). The walk is what is under proof, and the walk does not
+			// care which root it is given: `walkTestFiles` is the SAME function with
+			// the SAME options the production population above is built from, so the
+			// claim ("the full `listSourceFiles` walk reaches this file and
+			// `scanFlagged` flags it") survives intact, without driving shared state
+			// this test does not own.
+			const scratchRoot = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-3082-registry-scratch-"),
+			);
+			const scratchName = "scratch-3050-pre-3048-vanished-wiring.test.ts";
+			// A nested directory, so the walk has to recurse to reach it exactly as
+			// it recurses into tests/clients/ for the real population.
+			const scratchDir = path.join(scratchRoot, "clients");
+			fs.mkdirSync(scratchDir, { recursive: true });
+			const scratchPath = path.join(scratchDir, scratchName);
+			fs.writeFileSync(scratchPath, PRE_3048_VANISHED_WIRING_CONTENT);
+			try {
+				const freshTestFiles = walkTestFiles(scratchRoot);
+				expect(freshTestFiles).toContain(scratchPath);
 
-			const audit = auditRegistry({
-				sweepName: "tests/ registry isolation (pre-#3048 scratch copy)",
-				flagged: scanFlagged(freshTestFiles, scratchRoot),
-				registered: [],
-				exemptions: REGISTRY_ISOLATION_EXEMPTIONS,
-				minFlagged: 1,
-			});
-			expect(audit.problems.length).toBeGreaterThan(0);
-			expect(audit.unaccounted).toContain(`clients/${scratchName}`);
-		} finally {
-			removeTempDirSync(scratchRoot);
-		}
-	});
+				const audit = auditRegistry({
+					sweepName: "tests/ registry isolation (pre-#3048 scratch copy)",
+					flagged: scanFlagged(freshTestFiles, scratchRoot),
+					registered: [],
+					exemptions: REGISTRY_ISOLATION_EXEMPTIONS,
+					minFlagged: 1,
+				});
+				expect(audit.problems.length).toBeGreaterThan(0);
+				expect(audit.unaccounted).toContain(`clients/${scratchName}`);
+			} finally {
+				removeTempDirSync(scratchRoot);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("mutation-proof: loosening the PI_LENS_HOME check to a bare reference falsely clears the pre-#3048 shape", () => {
 		// The pre-#3048 file's own
@@ -1015,45 +1031,51 @@ describe("no tests/**/*.test.ts file drives a producer's registry against the ru
 		);
 	});
 
-	it("the post-#3048 file is caught by neither the reaper mock (still falls through) nor the read-mock fallback, only by its own PI_LENS_HOME pin", () => {
-		// Confirms the LIVE file, today, is isolated for the reason the module
-		// docstring above claims — not by accident of some OTHER idiom.
-		// The basename, not a "/"-joined suffix: the walk's paths are raw, so a
-		// suffix never matches on Windows (#5994 r2 V1 sweep).
-		const file = testFiles.find(
-			(candidate) =>
-				path.basename(candidate) === "index-vanished-instance-wiring.test.ts",
-		);
-		expect(file, "fixture moved or renamed").toBeDefined();
-		// A REQUIRED, committed fixture, not a population member: read it raw so
-		// its absence is a clean ENOENT naming the path (#3104 review note (a) —
-		// routing it through readWalkedFile turned a missing fixture into a
-		// TypeError inside stripSource, which names nothing).
-		const source = fs.readFileSync(file as string, "utf8");
-		const commentsBlankedStringsKept = stripSource(source, { strings: "keep" });
-		const stringsBlankedCode = stripSource(source, { strings: "blank" });
+	it(
+		"the post-#3048 file is caught by neither the reaper mock (still falls through) nor the read-mock fallback, only by its own PI_LENS_HOME pin",
+		() => {
+			// Confirms the LIVE file, today, is isolated for the reason the module
+			// docstring above claims — not by accident of some OTHER idiom.
+			// The basename, not a "/"-joined suffix: the walk's paths are raw, so a
+			// suffix never matches on Windows (#5994 r2 V1 sweep).
+			const file = testFiles.find(
+				(candidate) =>
+					path.basename(candidate) === "index-vanished-instance-wiring.test.ts",
+			);
+			expect(file, "fixture moved or renamed").toBeDefined();
+			// A REQUIRED, committed fixture, not a population member: read it raw so
+			// its absence is a clean ENOENT naming the path (#3104 review note (a) —
+			// routing it through readWalkedFile turned a missing fixture into a
+			// TypeError inside stripSource, which names nothing).
+			const source = fs.readFileSync(file as string, "utf8");
+			const commentsBlankedStringsKept = stripSource(source, {
+				strings: "keep",
+			});
+			const stringsBlankedCode = stripSource(source, { strings: "blank" });
 
-		const touch = touchesGlobalDirRegistry(
-			commentsBlankedStringsKept,
-			stringsBlankedCode,
-		);
-		expect(touch?.matchedSymbols).toEqual(["sweepOrphans"]);
-		expect(
-			mockOverridesSymbol(
-				commentsBlankedStringsKept,
-				"instance-reaper.js",
-				"sweepOrphans",
-			),
-		).toBe(false);
-		expect(PI_LENS_HOME_ASSIGNMENT.test(stringsBlankedCode)).toBe(true);
-		expect(
-			isIsolated(
+			const touch = touchesGlobalDirRegistry(
 				commentsBlankedStringsKept,
 				stringsBlankedCode,
-				touch?.matchedSymbols ?? [],
-			),
-		).toBe(true);
-	});
+			);
+			expect(touch?.matchedSymbols).toEqual(["sweepOrphans"]);
+			expect(
+				mockOverridesSymbol(
+					commentsBlankedStringsKept,
+					"instance-reaper.js",
+					"sweepOrphans",
+				),
+			).toBe(false);
+			expect(PI_LENS_HOME_ASSIGNMENT.test(stringsBlankedCode)).toBe(true);
+			expect(
+				isIsolated(
+					commentsBlankedStringsKept,
+					stringsBlankedCode,
+					touch?.matchedSymbols ?? [],
+				),
+			).toBe(true);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("mutation-proof: a comment merely naming the isolation idioms and target files does not satisfy the walk (detectors match code, not prose)", () => {
 		// This test file's OWN docblocks above name process.env.PI_LENS_HOME,

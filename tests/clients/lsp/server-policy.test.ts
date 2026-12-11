@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MTIME_DRIFT_TOLERANCE_MS } from "../../../clients/freshness.js";
 import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
+import { TREE_WALK_TIMEOUT_MS } from "../../support/test-timeout-scale.js";
 
 const toolNotFound = (message = "ENOENT: command not found") =>
 	Object.assign(new Error(message), { kind: "tool-not-found" as const });
@@ -712,59 +713,69 @@ describe("lsp server policy", () => {
 	// nearer marker must win on the next call, for the file that triggered the
 	// first resolution AND for every other file in the same directory (the memo
 	// is keyed by directory, so a stale entry poisoned all of them).
-	it("moves the root when a nearer marker is scaffolded below a memoized root", async () => {
-		const { SwiftServer } = await import("../../../clients/lsp/server.js");
-		const ws = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-root-nearer-"));
-		dirs.push(ws);
+	it(
+		"moves the root when a nearer marker is scaffolded below a memoized root",
+		async () => {
+			const { SwiftServer } = await import("../../../clients/lsp/server.js");
+			const ws = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-root-nearer-"));
+			dirs.push(ws);
 
-		const feature = path.join(ws, "Sources", "Feature");
-		const main = path.join(feature, "main.swift");
-		const other = path.join(feature, "other.swift");
-		fs.mkdirSync(feature, { recursive: true });
-		fs.writeFileSync(path.join(ws, "Package.swift"), "// tools\n");
-		fs.writeFileSync(main, "print(1)\n");
-		fs.writeFileSync(other, "print(2)\n");
-		pinTreeOld(ws);
+			const feature = path.join(ws, "Sources", "Feature");
+			const main = path.join(feature, "main.swift");
+			const other = path.join(feature, "other.swift");
+			fs.mkdirSync(feature, { recursive: true });
+			fs.writeFileSync(path.join(ws, "Package.swift"), "// tools\n");
+			fs.writeFileSync(main, "print(1)\n");
+			fs.writeFileSync(other, "print(2)\n");
+			pinTreeOld(ws);
 
-		const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
-		try {
-			await expect(SwiftServer.root(main)).resolves.toBe(ws);
+			const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
+			try {
+				await expect(SwiftServer.root(main)).resolves.toBe(ws);
 
-			fs.writeFileSync(path.join(feature, "Package.swift"), "// nested\n");
-			await expect(SwiftServer.root(main)).resolves.toBe(feature);
-			await expect(SwiftServer.root(other)).resolves.toBe(feature);
-		} finally {
-			cwdSpy.mockRestore();
-		}
-	});
+				fs.writeFileSync(path.join(feature, "Package.swift"), "// nested\n");
+				await expect(SwiftServer.root(main)).resolves.toBe(feature);
+				await expect(SwiftServer.root(other)).resolves.toBe(feature);
+			} finally {
+				cwdSpy.mockRestore();
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// #3412, the other direction of the same axis: the marker that made a
 	// directory the root is removed (deleted, renamed, moved) and the next
 	// resolution must fall back to the outer root instead of keeping a root with
 	// no marker in it.
-	it("re-resolves when the marker at a memoized root is removed", async () => {
-		const { SwiftServer } = await import("../../../clients/lsp/server.js");
-		const ws = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-root-removed-"));
-		dirs.push(ws);
+	it(
+		"re-resolves when the marker at a memoized root is removed",
+		async () => {
+			const { SwiftServer } = await import("../../../clients/lsp/server.js");
+			const ws = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-root-removed-"),
+			);
+			dirs.push(ws);
 
-		const feature = path.join(ws, "Sources", "Feature");
-		const main = path.join(feature, "main.swift");
-		fs.mkdirSync(feature, { recursive: true });
-		fs.writeFileSync(path.join(ws, "Package.swift"), "// tools\n");
-		fs.writeFileSync(path.join(feature, "Package.swift"), "// nested\n");
-		fs.writeFileSync(main, "print(1)\n");
+			const feature = path.join(ws, "Sources", "Feature");
+			const main = path.join(feature, "main.swift");
+			fs.mkdirSync(feature, { recursive: true });
+			fs.writeFileSync(path.join(ws, "Package.swift"), "// tools\n");
+			fs.writeFileSync(path.join(feature, "Package.swift"), "// nested\n");
+			fs.writeFileSync(main, "print(1)\n");
 
-		pinTreeOld(ws);
+			pinTreeOld(ws);
 
-		const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
-		try {
-			await expect(SwiftServer.root(main)).resolves.toBe(feature);
-			fs.rmSync(path.join(feature, "Package.swift"));
-			await expect(SwiftServer.root(main)).resolves.toBe(ws);
-		} finally {
-			cwdSpy.mockRestore();
-		}
-	});
+			const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
+			try {
+				await expect(SwiftServer.root(main)).resolves.toBe(feature);
+				fs.rmSync(path.join(feature, "Package.swift"));
+				await expect(SwiftServer.root(main)).resolves.toBe(ws);
+			} finally {
+				cwdSpy.mockRestore();
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// #4756: the memo compares a directory's mtime for EQUALITY, and a directory
 	// whose last change was stamped moments before the walk can take a second
@@ -889,59 +900,68 @@ describe("lsp server policy", () => {
 	// registered server that advertises root markers must move to a nearer
 	// marker, so a detector added later cannot quietly reintroduce the memo that
 	// never revalidates.
-	it("moves to a nearer marker for every registered rootMarkers detector", async () => {
-		const { LSP_SERVERS } = await import("../../../clients/lsp/server.js");
-		const materialize = (dir: string, pattern: string) => {
-			const target = path.join(
-				dir,
-				...pattern.replace(/\*/g, "probe").replace(/\\/g, "/").split("/"),
+	it(
+		"moves to a nearer marker for every registered rootMarkers detector",
+		async () => {
+			const { LSP_SERVERS } = await import("../../../clients/lsp/server.js");
+			const materialize = (dir: string, pattern: string) => {
+				const target = path.join(
+					dir,
+					...pattern.replace(/\*/g, "probe").replace(/\\/g, "/").split("/"),
+				);
+				fs.mkdirSync(path.dirname(target), { recursive: true });
+				fs.writeFileSync(target, "");
+			};
+
+			const population = LSP_SERVERS.filter(
+				(server) =>
+					(server.rootMarkers ?? server.root.rootMarkers ?? []).length,
 			);
-			fs.mkdirSync(path.dirname(target), { recursive: true });
-			fs.writeFileSync(target, "");
-		};
+			expect(population.length).toBeGreaterThan(40);
 
-		const population = LSP_SERVERS.filter(
-			(server) => (server.rootMarkers ?? server.root.rootMarkers ?? []).length,
-		);
-		expect(population.length).toBeGreaterThan(40);
+			const stale: string[] = [];
+			for (const server of population) {
+				const pattern = (
+					server.rootMarkers ??
+					server.root.rootMarkers ??
+					[]
+				)[0];
+				const ws = fs.mkdtempSync(
+					path.join(os.tmpdir(), `pi-lens-root-pop-${server.id}-`),
+				);
+				dirs.push(ws);
+				const nested = path.join(ws, "packages", "app");
+				const file = path.join(nested, "src", `probe${server.extensions[0]}`);
+				fs.mkdirSync(path.dirname(file), { recursive: true });
+				fs.writeFileSync(file, "");
+				materialize(ws, pattern);
+				pinTreeOld(ws);
 
-		const stale: string[] = [];
-		for (const server of population) {
-			const pattern = (server.rootMarkers ?? server.root.rootMarkers ?? [])[0];
-			const ws = fs.mkdtempSync(
-				path.join(os.tmpdir(), `pi-lens-root-pop-${server.id}-`),
-			);
-			dirs.push(ws);
-			const nested = path.join(ws, "packages", "app");
-			const file = path.join(nested, "src", `probe${server.extensions[0]}`);
-			fs.mkdirSync(path.dirname(file), { recursive: true });
-			fs.writeFileSync(file, "");
-			materialize(ws, pattern);
-			pinTreeOld(ws);
-
-			const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
-			try {
-				const first = await server.root(file);
-				// The directory mtimes ride the failure text: an equal pair across the
-				// plant names the memo's mtime key (#4756) as the cause without a rerun.
-				const before = fs.statSync(nested).mtimeMs;
-				materialize(nested, pattern);
-				const second = await server.root(file);
-				if (first !== ws || second !== nested) {
-					stale.push(
-						`${server.id} [${pattern}] first=${String(first)} second=${String(second)} dirMtime=${before}->${fs.statSync(nested).mtimeMs}`,
-					);
+				const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
+				try {
+					const first = await server.root(file);
+					// The directory mtimes ride the failure text: an equal pair across the
+					// plant names the memo's mtime key (#4756) as the cause without a rerun.
+					const before = fs.statSync(nested).mtimeMs;
+					materialize(nested, pattern);
+					const second = await server.root(file);
+					if (first !== ws || second !== nested) {
+						stale.push(
+							`${server.id} [${pattern}] first=${String(first)} second=${String(second)} dirMtime=${before}->${fs.statSync(nested).mtimeMs}`,
+						);
+					}
+				} finally {
+					cwdSpy.mockRestore();
 				}
-			} finally {
-				cwdSpy.mockRestore();
 			}
-		}
-		expect(stale).toEqual([]);
-		// Budget (#4638 r4 F1): this cell makes 40+ temp trees, so on the Windows
-		// runner its cost is filesystem-bound. CI "Unit tests Windows"
-		// measured 396-794 ms on five earlier heads of this PR and 5333 ms on the
-		// next (job 119786141033), against the lane's 5000 ms default. Locally it is ~60 ms.
-	}, 30_000);
+			expect(stale).toEqual([]);
+			// Budget (#4638 r4 F1): this cell makes 40+ temp trees, so on the Windows
+			// runner its cost is filesystem-bound. CI "Unit tests Windows"
+			// measured 396-794 ms on five earlier heads of this PR and 5333 ms on the
+			// next (job 119786141033), against the lane's 5000 ms default. Locally it is ~60 ms.
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// #3412: a marker that carries a path segment (`prisma/schema.prisma`) is
 	// probed inside a SUBDIRECTORY of the walked directory, so creating it bumps
@@ -949,46 +969,50 @@ describe("lsp server policy", () => {
 	// subdirectory had to be created too. The freshness records must cover the
 	// probe subdirectories, or these detectors keep the stale root. Derived from
 	// the registry so a future nested-path marker is covered on arrival.
-	it("re-resolves when a nested-path marker appears in an existing probe subdirectory", async () => {
-		const { LSP_SERVERS } = await import("../../../clients/lsp/server.js");
-		const population = LSP_SERVERS.flatMap((server) => {
-			const nested = (server.rootMarkers ?? server.root.rootMarkers ?? [])
-				.filter((pattern) => /[\\/]/.test(pattern))
-				.map((pattern) => ({ server, pattern }));
-			return nested.length ? [nested[0]] : [];
-		});
-		expect(population.length).toBeGreaterThan(0);
-
-		for (const { server, pattern } of population) {
-			const ws = fs.mkdtempSync(
-				path.join(os.tmpdir(), `pi-lens-root-sub-${server.id}-`),
-			);
-			dirs.push(ws);
-			const nested = path.join(ws, "packages", "app");
-			const file = path.join(nested, "src", `probe${server.extensions[0]}`);
-			fs.mkdirSync(path.dirname(file), { recursive: true });
-			fs.writeFileSync(file, "");
-			const relative = pattern.replace(/\\/g, "/").split("/");
-			fs.mkdirSync(path.join(ws, ...relative.slice(0, -1)), {
-				recursive: true,
+	it(
+		"re-resolves when a nested-path marker appears in an existing probe subdirectory",
+		async () => {
+			const { LSP_SERVERS } = await import("../../../clients/lsp/server.js");
+			const population = LSP_SERVERS.flatMap((server) => {
+				const nested = (server.rootMarkers ?? server.root.rootMarkers ?? [])
+					.filter((pattern) => /[\\/]/.test(pattern))
+					.map((pattern) => ({ server, pattern }));
+				return nested.length ? [nested[0]] : [];
 			});
-			fs.writeFileSync(path.join(ws, ...relative), "");
-			// The probe subdirectory exists BEFORE the first resolution, so writing
-			// the marker into it later leaves the walked directory's own mtime alone.
-			const subdir = path.join(nested, ...relative.slice(0, -1));
-			fs.mkdirSync(subdir, { recursive: true });
-			pinTreeOld(ws);
+			expect(population.length).toBeGreaterThan(0);
 
-			const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
-			try {
-				await expect(server.root(file), server.id).resolves.toBe(ws);
-				fs.writeFileSync(path.join(nested, ...relative), "");
-				await expect(server.root(file), server.id).resolves.toBe(nested);
-			} finally {
-				cwdSpy.mockRestore();
+			for (const { server, pattern } of population) {
+				const ws = fs.mkdtempSync(
+					path.join(os.tmpdir(), `pi-lens-root-sub-${server.id}-`),
+				);
+				dirs.push(ws);
+				const nested = path.join(ws, "packages", "app");
+				const file = path.join(nested, "src", `probe${server.extensions[0]}`);
+				fs.mkdirSync(path.dirname(file), { recursive: true });
+				fs.writeFileSync(file, "");
+				const relative = pattern.replace(/\\/g, "/").split("/");
+				fs.mkdirSync(path.join(ws, ...relative.slice(0, -1)), {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(ws, ...relative), "");
+				// The probe subdirectory exists BEFORE the first resolution, so writing
+				// the marker into it later leaves the walked directory's own mtime alone.
+				const subdir = path.join(nested, ...relative.slice(0, -1));
+				fs.mkdirSync(subdir, { recursive: true });
+				pinTreeOld(ws);
+
+				const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
+				try {
+					await expect(server.root(file), server.id).resolves.toBe(ws);
+					fs.writeFileSync(path.join(nested, ...relative), "");
+					await expect(server.root(file), server.id).resolves.toBe(nested);
+				} finally {
+					cwdSpy.mockRestore();
+				}
 			}
-		}
-	});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("attaches fixture files to the outer project instead of fixture manifests (#1325)", async () => {
 		const { NearestRoot } = await import("../../../clients/lsp/server.js");
