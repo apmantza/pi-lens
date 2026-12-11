@@ -17,6 +17,7 @@ import {
 	readMeasuredDiagnosticMode,
 } from "./lsp-fixture-workspace.mjs";
 import { touchAnsweredDiagnostics } from "./touch-result.mjs";
+import { PRISMA_NESTED } from "./lsp-phase-grid.mjs";
 
 // Budgets (reuse the original probe's generosity — this is off the hot path).
 const CLIENT_WAIT_MS = 30000; // cold spawn + initialize
@@ -60,10 +61,11 @@ export function commentFor(file) {
 
 // #5960 r2: the keys of a `touchFile` result a silence window may be read
 // from. Admitted, not enumerated-bad (principles 1, "Gates fail closed"):
-// `diags` and `binding` are the answer; `confirmation`, `answeredServerIds`,
-// `unconfirmedServerIds` and `deferredServerIds` describe auxiliaries' coverage
-// (an auxiliary row's own silence is what a window measures); `inconclusive*`
-// is read below. Any other key (`skipReason`, `supersededServerIds`,
+// `diags` and `binding` are the answer; `confirmation` and `answeredServerIds`
+// describe auxiliaries' coverage (an auxiliary row's own silence is what a window
+// measures); `unconfirmedServerIds` and `deferredServerIds` are admitted here but
+// refused by `unmeasuredTouch` when they name the measured server (#5960 r3);
+// `inconclusive*` is read below. Any other key (`skipReason`, `supersededServerIds`,
 // `diagnosticsUnsupportedServerIds`, `reusedAnswer`, `primaryUnavailableCause`,
 // `inconclusiveDetail`, and every key not yet written) means the touch did not
 // put this content in front of this server and read the answer: unmeasured.
@@ -102,6 +104,17 @@ function unmeasuredTouch(touched, serverId) {
 		(key) => !SILENCE_WINDOW_TOUCH_KEYS.has(key),
 	);
 	if (stray !== undefined) return `the touch reported ${stray}`;
+	// #5960 r3 F6: a touch that names this server among the ones it did not hear
+	// from (`unconfirmedServerIds`, or `deferredServerIds`, the subset whose answer
+	// is still pending) is an auxiliary whose own wait ended before its answer: cut
+	// off, silent, died or aborted. Its silence is not this window's, whatever the
+	// rest of the result says. A list this gate cannot read counts as naming it.
+	for (const key of ["unconfirmedServerIds", "deferredServerIds"]) {
+		const named = result[key];
+		if (named === undefined) continue;
+		if (!Array.isArray(named) || named.includes(serverId))
+			return `the touch did not get this server's answer inside its budget (${key})`;
+	}
 	if (result.inconclusive === undefined || result.inconclusive === false)
 		return undefined;
 	if (result.inconclusive !== true) return "an unreadable inconclusive flag";
@@ -111,6 +124,21 @@ function unmeasuredTouch(touched, serverId) {
 	return Array.isArray(named) && named.every((id) => id === serverId)
 		? undefined
 		: "the wait lapsed on a server this row does not measure";
+}
+
+/**
+ * #5960 r3 F7: whether the row's smoke record marks its nested copy as needing a
+ * sibling project root, which is the shared `PRISMA_NESTED` cell on the nested
+ * phase or the clean phase. Identity against that record: a copied or inline
+ * marker does not match, and the language name never decides.
+ *
+ * @param {{ phases?: Record<string, unknown> }} fx the fixture row
+ * @returns {boolean}
+ */
+function needsSiblingProjectRoot(fx) {
+	return [fx.phases?.secondProject, fx.phases?.confirmedClean].includes(
+		PRISMA_NESTED,
+	);
 }
 
 /**
@@ -125,8 +153,10 @@ function unmeasuredTouch(touched, serverId) {
  * A phase is skipped, never guessed, when it cannot be trusted: no fixed text, a
  * touch that threw, a touch whose own result is not an answer or the expected
  * quiet deadline (`unmeasuredTouch`: still loading, load failed, write failed,
- * superseded, skipped, no client), a sibling the registry does not map to this
- * server, or a client no longer alive when the window closed (a crash reads as
+ * superseded, skipped, no client, an auxiliary that did not answer), a row whose
+ * nested copy needs a sibling project root (`needsSiblingProjectRoot`), a sibling
+ * the registry does not map to this server, or a client no longer alive when the
+ * window closed (a crash reads as
  * silence, so it must not be read). A skipped phase leaves its publishes
  * `undefined`, which the classifier reads as `unknown`; `notes` names each skip
  * for the row's detail. A refused withdrawal ends the silence phases (the same
@@ -178,6 +208,16 @@ async function measureSilencePhases({
 			return result;
 		}
 		result.withdrawPubs = withdrawWindow.pubs;
+		// #5960 r3 F7: a row whose smoke record says its nested copy needs a sibling
+		// project root gets no clean sibling. The copy would join the row's own
+		// project (Prisma reads every `.prisma` file as one schema), so the publish
+		// reads an invalid document. Refused before the copy is written.
+		if (needsSiblingProjectRoot(fx)) {
+			notes.push(
+				"clean-open window not measured: the nested copy needs a sibling project root",
+			);
+			return result;
+		}
 		const sibling = path.join(
 			path.dirname(absFile),
 			"clean-probe-open",

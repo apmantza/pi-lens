@@ -40,6 +40,8 @@ import {
 	type ProbeRow,
 } from "../../scripts/lib/probe-fixture.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
+import { RUN } from "../../scripts/lib/lsp-phase-grid.mjs";
 import {
 	mergeRows,
 	mergeSrc,
@@ -1532,6 +1534,15 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		inconclusiveReason: "diagnostics-wait",
 		binding: { boundToCurrentDisk: "unknown" },
 	};
+	// #5960 r3 F6: the production partial shape (clients/lsp/index.ts, the
+	// `coverageGap` branch): `confirmation: "partial"` names the servers the touch
+	// did not hear from; `deferredServerIds` is the subset whose answer is still
+	// pending (`lateDeliveryPending`). Built from the same keys, never invented.
+	const PARTIAL_ANSWER = {
+		diags: [],
+		binding: { boundToCurrentDisk: "unknown" },
+		confirmation: "partial",
+	};
 	const unmeasuredTouches: Array<[string, unknown]> = [
 		[
 			"still loading",
@@ -1598,6 +1609,29 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			"an inconclusive flag that is not a boolean",
 			{ ...QUIET_DEADLINE, inconclusive: "yes" },
 		],
+		// #5960 r3 F6: an auxiliary's own wait ended before its answer, and the
+		// touch says so by naming THIS server. The answer may still come, so its
+		// silence is not this window's.
+		[
+			"a partial answer that names this server as unconfirmed",
+			{ ...PARTIAL_ANSWER, unconfirmedServerIds: ["marksman"] },
+		],
+		[
+			"a partial answer that names this server as deferred",
+			{
+				...PARTIAL_ANSWER,
+				unconfirmedServerIds: ["marksman"],
+				deferredServerIds: ["marksman"],
+			},
+		],
+		[
+			"a partial answer that names this server as deferred alone",
+			{ ...PARTIAL_ANSWER, deferredServerIds: ["marksman"] },
+		],
+		[
+			"a partial answer whose unconfirmed list is not a list",
+			{ ...PARTIAL_ANSWER, unconfirmedServerIds: "typos" },
+		],
 	];
 
 	it.each(unmeasuredTouches)(
@@ -1657,6 +1691,90 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 		expect(row.withdrawal).toBe("yes");
 		expect(row.openClean).toBe("silent");
 		expect(row.detail).not.toContain("not measured");
+	});
+
+	it("measures silence from a partial answer that names another server and answers for this one", async () => {
+		// #5960 r3 F6 control: an auxiliary row whose own server answered is still
+		// measured. The unanswered server is `typos`, not this row's `marksman`.
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				touchFile: async (sim, file, content) => {
+					const real = await sim.touchFile(file, content);
+					return content === fixture.kit.cleanText
+						? {
+								...PARTIAL_ANSWER,
+								answeredServerIds: ["marksman"],
+								unconfirmedServerIds: ["typos"],
+								deferredServerIds: ["typos"],
+							}
+						: real;
+				},
+			},
+		);
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("silent");
+		expect(row.detail).not.toContain("not measured");
+	});
+
+	/** The real LSP fixture row for a language, as the smoke record defines it. */
+	function lspRow(lang: string) {
+		const row = LSP_FIXTURES.find((f) => f.lang === lang);
+		if (row === undefined) throw new Error(`no LSP fixture for ${lang}`);
+		return row;
+	}
+
+	// #5960 r3 F7 (Greptile PRRT_kwDORt8rec7CsUuQ): Prisma reads every `.prisma`
+	// file under the project as one schema, so the clean-open sibling beside the
+	// original redeclares the datasource and the model and its publish reads an
+	// invalid document. The smoke record marks that row's nested phases with
+	// PRISMA_NESTED; the probe keys on that record, never on the language.
+	it("skips the clean-open window for the real prisma row and never writes its nested copy", async () => {
+		const { row, sim } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{ fx: { ...lspRow("prisma") } },
+		);
+		// The fix window touches the original file only, so it is still measured.
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("unknown");
+		expect(row.detail).toContain("clean-open window not measured");
+		expect(sim.touches.some((f) => f.includes("clean-probe-open"))).toBe(false);
+	});
+
+	it.each([
+		["secondProject", "confirmedClean"],
+		["confirmedClean", "secondProject"],
+	])(
+		"skips clean-open when the %s cell alone carries the record",
+		async (_marked, other) => {
+			// The real row with one marker cell turned to RUN: the other cell still
+			// carries the record, so the skip must hold on either cell alone.
+			const prisma = lspRow("prisma");
+			const { row, sim } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					fx: {
+						...prisma,
+						phases: { ...prisma.phases, [other]: RUN },
+					},
+				},
+			);
+			expect(row.openClean).toBe("unknown");
+			expect(sim.touches.some((f) => f.includes("clean-probe-open"))).toBe(
+				false,
+			);
+		},
+	);
+
+	it("still measures clean-open for an ordinary LSP row with the same double", async () => {
+		// Control: the typescript row carries no nested marker (every phase runs).
+		const ordinary = lspRow("typescript");
+		const { row, sim } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{ fx: { ...ordinary } },
+		);
+		expect(row.openClean).toBe("silent");
+		expect(sim.touches.some((f) => f.includes("clean-probe-open"))).toBe(true);
 	});
 
 	it("reads both columns unknown for a fixture with no fixed text", async () => {

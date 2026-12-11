@@ -33,6 +33,19 @@ export const LSP_PHASES = Object.freeze([
 export const RUN = "run";
 
 /**
+ * Prisma reads every `.prisma` file under the project as one multi-file
+ * schema, so a nested copy of the fixture redeclares its datasource and model
+ * (2 primary findings on every call, measured 2026-12-09). The nested phases
+ * need a sibling project root. One shared record: the smoke record names it on
+ * the nested and the clean phase, and the nightly probe's clean-open skip keys
+ * on its identity (`scripts/lib/probe-fixture.mjs`, #5960 r3).
+ */
+export const PRISMA_NESTED = {
+	exempt:
+		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5956",
+};
+
+/**
  * The cell forms the grid admits; every other value is refused:
  *  - `"run"`: the phase runs, a fail reds the gate;
  *  - `{ knownRed: "<reason> #N" }`: the phase runs, a fail prints as a known
