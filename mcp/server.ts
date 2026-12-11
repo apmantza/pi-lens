@@ -109,11 +109,11 @@ import {
 } from "../tools/module-report.js";
 import { createSymbolSearchTool } from "../tools/symbol-search.js";
 import {
-	armMcpLspIdleReset,
 	captureMcpSessionGeneration,
 	invalidateMcpSessionIfConfigChanged,
 	peekMcpSessionRuntime,
 	turnEndReply,
+	withMcpLspIdleWindow,
 } from "../clients/mcp/session.js";
 import { isUnderDir, walkUpDirs } from "../clients/path-utils.js";
 import { loadPiLensGlobalConfig } from "../clients/lens-config.js";
@@ -499,16 +499,13 @@ function startIpcServer(): void {
 							console.error(`[pi-lens-mcp] warm analyze: ${req.file}`);
 							// #5700: the hook route spawns the same resident server, so it
 							// restarts the same idle window as a tool call, at start and end.
-							armMcpLspIdleReset();
-							try {
+							await withMcpLspIdleWindow(async () => {
 								const result = await analyzeFile(req.file, req.cwd, {
 									registerTurnState: true,
 									updateGraph: true,
 								});
 								socket.end(`${JSON.stringify({ result })}\n`);
-							} finally {
-								armMcpLspIdleReset();
-							}
+							});
 						} catch (err) {
 							socket.end(`${JSON.stringify({ error: String(err) })}\n`);
 						}
@@ -2003,52 +2000,48 @@ async function handleRequest(request: JsonRpcRequest): Promise<void> {
 			maybeAutoSessionStart();
 			// #5700: restart the idle window as the call starts too, so a call that
 			// begins inside its last seconds is not reset under itself.
-			armMcpLspIdleReset();
-			try {
-				let result = await callTool(name, args);
-				// #535: pilens_analyze already self-routes (fresh-fork) when stale —
-				// see the forcedFresh branch inside callTool. Every other tool that
-				// depends on warm-only process state gets an honest-degrade warning
-				// instead, so the warm boundary never silently serves old code.
-				// The warning precedes the #2800 item 7 gate, so it is part of the
-				// payload the byte bound protects (kept in the retained tail) and
-				// its bytes land in the footer's delivered figure.
-				if (
-					WARN_ONLY_STALE_TOOLS.has(name) &&
-					!result.isError &&
-					isWarmBuildStale()
-				) {
-					result = withStaleWarning(result);
+			await withMcpLspIdleWindow(async () => {
+				try {
+					let result = await callTool(name, args);
+					// #535: pilens_analyze already self-routes (fresh-fork) when stale —
+					// see the forcedFresh branch inside callTool. Every other tool that
+					// depends on warm-only process state gets an honest-degrade warning
+					// instead, so the warm boundary never silently serves old code.
+					// The warning precedes the #2800 item 7 gate, so it is part of the
+					// payload the byte bound protects (kept in the retained tail) and
+					// its bytes land in the footer's delivered figure.
+					if (
+						WARN_ONLY_STALE_TOOLS.has(name) &&
+						!result.isError &&
+						isWarmBuildStale()
+					) {
+						result = withStaleWarning(result);
+					}
+					// #2800 item 7: the payload bound runs first with the footer's own
+					// size reserved, then the footer is stamped with the delivered
+					// payload's byte count and the bound's truncated flag.
+					if (argumentReport)
+						result = withIgnoredArguments(result, name, argumentReport);
+					const delivery = finalizeToolResultWithDelivery(result);
+					// The gate consumed `details` for the footer's diag lines above;
+					// strip it so the wire carries only the bounded text (#2852 N1).
+					sendResult(id ?? null, stripResultDetails(delivery.result));
+				} catch (err) {
+					// Surface as a tool error (isError), not a transport error, so the
+					// agent sees the message instead of a dead request.
+					sendResult(
+						id ?? null,
+						stripResultDetails(
+							finalizeToolResult({
+								...toolText(
+									`pi-lens tool '${name}' failed: ${(err as Error).message}`,
+								),
+								isError: true,
+							}),
+						),
+					);
 				}
-				// #2800 item 7: the payload bound runs first with the footer's own
-				// size reserved, then the footer is stamped with the delivered
-				// payload's byte count and the bound's truncated flag.
-				if (argumentReport)
-					result = withIgnoredArguments(result, name, argumentReport);
-				const delivery = finalizeToolResultWithDelivery(result);
-				// The gate consumed `details` for the footer's diag lines above;
-				// strip it so the wire carries only the bounded text (#2852 N1).
-				sendResult(id ?? null, stripResultDetails(delivery.result));
-			} catch (err) {
-				// Surface as a tool error (isError), not a transport error, so the
-				// agent sees the message instead of a dead request.
-				sendResult(
-					id ?? null,
-					stripResultDetails(
-						finalizeToolResult({
-							...toolText(
-								`pi-lens tool '${name}' failed: ${(err as Error).message}`,
-							),
-							isError: true,
-						}),
-					),
-				);
-			} finally {
-				// #5700: a call that threw, and one that never meets a turn end, still
-				// restart the session idle window when it settles (the sole release of
-				// a resident server).
-				armMcpLspIdleReset();
-			}
+			});
 			return;
 		}
 		default:

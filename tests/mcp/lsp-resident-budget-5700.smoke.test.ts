@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the claim is what the real MCP host's language server receives (didOpen/didClose, shutdown); only the real child and its trace can show it
-// flake-shape: raw-timer-wait — the second call must start inside the last seconds of a real idle window that runs on a timer inside the MCP child; only a real wait of that length reaches the boundary, and no fake clock reaches a child process's timers
+// flake-shape: raw-timer-wait — the second call must start inside the last seconds of a real idle window, and the analyze case must read the trace past the end of a window; both windows run on a timer inside the MCP child, so only a real wait of that length reaches the boundary, and no fake clock reaches a child process's timers
 // flake-shape: ungoverned-wait-for — the idle release lands on the server's own timer in the MCP child, so the read waits on the shutdown line with a real-clock deadline (shape 86), never a turn count
 /**
  * #5700 through the real MCP host.
@@ -301,36 +301,45 @@ describe.skipIf(process.platform === "win32")(
 		}, 150_000);
 
 		// Recurrence (review r1 F1): the PostToolUse hook's warm `analyze` route
-		// spawns the same resident server but never armed the window. A tool call
-		// opened it, the hook's analyze requests kept using the server, and the server
-		// was shut down and respawned under an analyze in flight, 61 s after the last
-		// tool call. The server starts 12 s late, so the request holds ~13 s and
-		// straddles the end of the window.
+		// spawns the same resident server but never armed the idle window, so a
+		// session that only sent analyze requests after its last tool call had the
+		// server shut down about 61 s after that call. The turn end is that last tool
+		// call (it arms the window once). The server starts 12 s late, so the one
+		// analyze request that follows spawns it and holds ~13 s, and the server is
+		// live when the turn end's window ends at 61 s. The check reads the trace 5 s
+		// past that end, and the request's own arms must have moved the window by
+		// then. Run time: about 70 s.
 		it.skipIf(ambientSocketNameIsShared())(
-			"does not reset the service under a hook analyze that spans the idle window",
+			"keeps the server while only the hook's analyze route uses it",
 			async () => {
 				const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-", [
 					"await new Promise((resolve) => setTimeout(resolve, 12000));",
 				]);
 				const { env, file, wire } = workspace;
-				const notes = path.join(env.tmpDir, "notes.txt");
-				fs.writeFileSync(notes, "no language server reads this\n");
 				const child = residentChild(workspace);
 				try {
 					await child.waitForStderr("warm side-channel listening at", 20_000);
 					await turnEnd(child, 5720, env.tmpDir);
-					await child.request(5721, "tools/call", diagnoseParams(notes, 3000));
-					await new Promise((resolve) =>
-						setTimeout(resolve, IDLE_WINDOW_MS - 11_000),
-					);
+					const windowArmedAt = Date.now();
 					const reply = await askWarmAnalyze(
 						ipcPathForCwd(env.tmpDir),
 						file,
 						env.tmpDir,
 					);
-					// Pre-fix: the reset landed 11 s into the request, the server received
-					// `shutdown` and the request found no diagnostic.
+					// The quiet wait proves the absence of a shutdown; there is no event to
+					// await when the idle reset must not happen.
+					await new Promise((resolve) =>
+						setTimeout(
+							resolve,
+							windowArmedAt + IDLE_WINDOW_MS + 5_000 - Date.now(),
+						),
+					);
+					// Pre-fix: the window the turn end armed ended at 61 s and the live
+					// server got `shutdown`.
 					expect(wire()).not.toContain("shutdown");
+					expect(
+						wire().filter((method) => method === "initialize"),
+					).toHaveLength(1);
 					expect(reply).toContain('"hasBlockers":true');
 				} finally {
 					child.dispose();
