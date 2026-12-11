@@ -1433,6 +1433,15 @@ export type DegradationKind =
 	| "lsp-registry-decision"
 	/** `lsp-root-declined`: A host-created pi-agent staging root was declined as an LSP root. */
 	| "lsp-root-declined"
+	/**
+	 * `lsp-scan-failure-unattributed`: #6041: opengrep reported a scan that will
+	 * never publish (`telemetry/event` "Error resolving reply" from
+	 * `Scan_helpers.scan_file`) while no path, or more than one, owed an answer,
+	 * so the client counted it for none. The path that lost the scan keeps one
+	 * owed send until a quiet gap longer than the late-auxiliary re-arm TTL.
+	 * Subject: the server id; counted per report.
+	 */
+	| "lsp-scan-failure-unattributed"
 	| "lsp-scanner-coverage-gap"
 	/**
 	 * `lsp-server-config-load-failed`: #4764: a server reported over `window/showMessage` that its own config or

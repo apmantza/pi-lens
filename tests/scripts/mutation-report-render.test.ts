@@ -53,6 +53,31 @@ describe("renderMutationMarkdown", () => {
 		expect(markdown).toContain("real stdio scheduling");
 	});
 
+	// Recurrence (#6062 review F2): a failure drop shares no list with the
+	// registry's exclusions, so the report cannot read it as a choice.
+	it("renders a test dropped after failing the dry run under its own heading", () => {
+		const markdown = renderMutationMarkdown({
+			files: {},
+			piLensMutationDiff: {
+				base: "origin/master",
+				headSha: "abc1234567890",
+				zeroMutants: null,
+				counts: { Killed: 1 },
+				score: "100.00",
+				testsExcluded: [{ file: "tests/a.test.ts", reason: "scheduling" }],
+				testsDroppedAfterFailure: [
+					{ file: "tests/b.test.ts", reason: "passes when run alone" },
+				],
+			},
+		});
+		expect(markdown).toContain(
+			"- **Tests dropped after failing the dry run:**\n  - `tests/b.test.ts` — passes when run alone",
+		);
+		expect(markdown.split("Tests dropped after")[0]).not.toContain(
+			"tests/b.test.ts",
+		);
+	});
+
 	it("round 4 R3-1: renders 0/no-zeroMutants/no-partial as not a clean pass, backstopping a driver branch that failed to set either", () => {
 		// Recurrence: the round-4 review mutated the driver's OWN success/zero
 		// branch (`if (mutants.length > 0)` -> `>= 0`) and its partial branch
