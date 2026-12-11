@@ -36,6 +36,7 @@ interface RegistryChild {
  */
 async function recordedChildFor(
 	configPath: string,
+	hostCwd?: string,
 ): Promise<RegistryChild | undefined> {
 	const fixture = setupTestEnvironment("pi-lens-spawn-marker-2556-");
 	const home = fs.mkdtempSync(
@@ -47,11 +48,20 @@ async function recordedChildFor(
 		cwd: fixture.tmpDir,
 		args: ["--config", configPath],
 	});
-	const client = await createLSPClient({
-		serverId: "fake-spawn-marker-2556",
-		process: proc,
-		root: fixture.tmpDir,
-	});
+	// The host's cwd is where `path.resolve` anchors a relative value, so a
+	// case that needs it under the temp directory moves it for the call only.
+	const startCwd = process.cwd();
+	if (hostCwd !== undefined) process.chdir(hostCwd);
+	let client: Awaited<ReturnType<typeof createLSPClient>>;
+	try {
+		client = await createLSPClient({
+			serverId: "fake-spawn-marker-2556",
+			process: proc,
+			root: fixture.tmpDir,
+		});
+	} finally {
+		process.chdir(startCwd);
+	}
 	try {
 		await settleRegistryWritesBeforeExit();
 		const file = JSON.parse(
@@ -90,3 +100,26 @@ it("keeps the marker for a config inside the temp directory (#2556)", async () =
 	expect(row, "the client wrote no registry row for its child").toBeDefined();
 	expect(row?.marker).toBe(inside);
 }, 60_000);
+
+// #2556 r2: the marker feeds the Windows reaper, which kills a process whose
+// command line contains it (clients/instance-reaper.ts), so a generic text
+// must never become one. `relativeInside` anchors a relative value at the
+// host's cwd, so with the cwd under the temp directory `config.yml` and `""`
+// read as inside it and the row carried them as a marker. Recurrence this
+// prevents: the guard `relativeInside` replaced `startsWith` with, which
+// admitted every value that resolves under the temp directory.
+it.each([
+	["a relative value", "config.yml"],
+	["an empty value", ""],
+	["a value in another path dialect", "C:\\Users\\jane\\x\\config.yml"],
+	["the temp directory itself", os.tmpdir()],
+	["the temp directory with a trailing separator", os.tmpdir() + path.sep],
+])(
+	"gives no marker to %s, with the host cwd under the temp dir (#2556)",
+	async (_name, value) => {
+		const row = await recordedChildFor(value, os.tmpdir());
+		expect(row, "the client wrote no registry row for its child").toBeDefined();
+		expect(row?.marker).toBeUndefined();
+	},
+	60_000,
+);
