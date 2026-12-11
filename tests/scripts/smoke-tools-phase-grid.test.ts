@@ -80,7 +80,7 @@ function scriptedTool(
 			const content = fs.readFileSync(file, "utf8");
 			const second = normalizeMapKey(path.join(workspace, "second-project"));
 			roots.add(
-				file.startsWith(second + path.sep) &&
+				file.startsWith(`${second}/`) &&
 					fs.existsSync(path.join(second, ".git")) &&
 					!faults.has("secondShared")
 					? second
@@ -97,8 +97,11 @@ function scriptedTool(
 				imported !== undefined &&
 				(faults.has("createdStale") ||
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
-			const nested = (name: string) =>
-				file.includes(`${path.sep}${name}${path.sep}`);
+			// `normalizeMapKey` answers forward slashes on every platform
+			// (clients/path-utils.ts win32 arm: `replace(/\\/g, "/")`), so the
+			// predicates on `file` and `second` use `/`, not `path.sep`, which
+			// is `\` on Windows and never matches (#5971).
+			const nested = (name: string) => file.includes(`/${name}/`);
 			const isMain = file === normalizeMapKey(absFile());
 			let message: string | undefined;
 			// #5784's shape: a carried finding re-announced in the answer while the
