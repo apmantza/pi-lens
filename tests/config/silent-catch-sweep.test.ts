@@ -1096,10 +1096,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :1085
 	"clients/read-guard.ts": {
-		silent: 11,
-		identities: "8047974a7b2f7154",
+		silent: 10,
+		identities: "bc53f7d8fe30f3a8",
 		reason: PRE_RULE,
-	}, // :298, :370, :382, :552, :569, :847, :910, :1926, :2578, :2607, :2832
+	}, // :296, :383, :395, :565, :582, :870, :1894, :2606, :2641, :2900 (#5920:
+	// 11 -> 10, the snapshot compare's handler left with its function)
 	"clients/recent-touches.ts": {
 		silent: 5,
 		identities: "eab5c2f88f4f29ce",

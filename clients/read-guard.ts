@@ -623,6 +623,7 @@ function readLinesOrNone(filePath: string): string[] {
 	try {
 		return splitLines(fs.readFileSync(filePath, "utf-8"));
 	} catch {
+		// none: no line matches its hash, so the guard blocks and logs the verdict.
 		return [];
 	}
 }
@@ -2730,8 +2731,11 @@ export class ReadGuard {
 			}
 			lastView = undefined;
 			hashedLines ??= hashedLinesOf(reads);
-			while (hashedLines[nextHashed] <= lineNo) nextHashed += 1;
-			const next = hashedLines[nextHashed] ?? Number.POSITIVE_INFINITY;
+			let next = hashedLines[nextHashed] ?? Number.POSITIVE_INFINITY;
+			while (next <= lineNo) {
+				nextHashed += 1;
+				next = hashedLines[nextHashed] ?? Number.POSITIVE_INFINITY;
+			}
 			const gapEnd = Math.min(next - 1, endLine);
 			missingLineCount += gapEnd - lineNo + 1;
 			for (
