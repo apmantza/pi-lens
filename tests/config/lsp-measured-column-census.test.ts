@@ -1,3 +1,4 @@
+// mutation-lane: exclude
 /**
  * #5667: the census of every generated measured column in the LSP docs.
  *
