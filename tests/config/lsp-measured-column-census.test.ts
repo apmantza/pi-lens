@@ -32,6 +32,7 @@ import {
 	SAVE_VERDICT_KEY,
 } from "../../scripts/lib/md-matrix.mjs";
 import { stripCommentsAndStrings } from "../support/session-state-scan.js";
+import { matchingCloseIndex, stripSource } from "../support/sweep-kit.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const read = (rel: string) => fs.readFileSync(resolve(ROOT, rel), "utf8");
@@ -42,6 +43,15 @@ type Held = {
 	/** The module that holds the column, and the seam call it must make. */
 	via: string;
 	seam: "holdSettledCell" | "advancePendingClass";
+	/**
+	 * The column's own path through that seam (#5960 r4 C): text that must sit in
+	 * the same block as a call to the seam. A hold proved by "the module calls the
+	 * seam somewhere" stayed green when only one column's loop stopped using it,
+	 * because another column's call still satisfied the match.
+	 */
+	commits?: string;
+	/** Text the module must also carry, outside that block (the column's declaration). */
+	declared?: string;
 };
 type Unheld = {
 	kind: "handshake" | "registry" | "provenance" | "key" | "derived";
@@ -53,11 +63,22 @@ const MATRIX = "docs/lsp-capability-matrix.md";
 const CAPS = "docs/servercapabilities.md";
 const IDLE = "docs/lsp-idle-eviction.md";
 
-const heldByMatrix = (state: string): Held => ({
+const heldByMatrix = (
+	state: string,
+	commits: string,
+	declared?: string,
+): Held => ({
 	state,
 	via: "scripts/lib/md-matrix.mjs",
 	seam: "advancePendingClass",
+	commits,
+	declared,
 });
+// The two silence columns share one loop over SILENCE_AXES, so the loop's
+// persisted pending (`nextState[axis.column]`) is the path and the axis table
+// names which columns it serves.
+const heldBySilenceAxis = (column: string): Held =>
+	heldByMatrix(column, "nextState[axis.column]", 'column: "' + column + '"');
 const saveHeld: Held = {
 	state: SAVE_VERDICT_KEY,
 	via: "scripts/lib/save-verdict.mjs",
@@ -106,9 +127,16 @@ const TABLES: Array<{
 			mode: handshake(
 				"the advertised diagnostic mode (pull or push) read from the initialize reply, and `pull` only after a document pull answered (#6014): a server whose pulls only time out reads push-only and its row moves to the held table",
 			),
-			"clean-behavior": heldByMatrix("clean-behavior"),
-			"first-publish": heldByMatrix("first-publish"),
-			tier: heldByMatrix("clean-behavior"),
+			"clean-behavior": heldByMatrix(
+				"clean-behavior",
+				'nextState["clean-behavior"]',
+			),
+			"first-publish": heldByMatrix(
+				"first-publish",
+				'nextState["first-publish"]',
+			),
+			// Tier rides the clean-behavior pending record (`pendingTier`).
+			tier: heldByMatrix("clean-behavior", "pendingTier"),
 			src: provenance,
 			version: provenance,
 			install: provenance,
@@ -118,8 +146,8 @@ const TABLES: Array<{
 			},
 			// #5960: held like first-publish, two agreeing nights for the first
 			// measurement and for every change.
-			withdrawal: heldByMatrix("withdrawal"),
-			"open-clean": heldByMatrix("open-clean"),
+			withdrawal: heldBySilenceAxis("withdrawal"),
+			"open-clean": heldBySilenceAxis("open-clean"),
 		},
 	},
 	{
@@ -266,6 +294,33 @@ function tableHeaders(text: string): string[][] {
 	return out;
 }
 
+/** A call, not the definition (`function advancePendingClass(`) md-matrix owns. */
+const seamCall = (seam: string) =>
+	new RegExp("(?<!function\\s)\\b" + seam + "\\(");
+
+/**
+ * The text of the innermost `{ }` block around each call to `seam`, comments
+ * blanked and strings kept (a state key is a string). The brace walk runs over
+ * the strings-blanked text, so a brace in a literal cannot move it; both texts
+ * keep every offset.
+ */
+function seamBlocks(source: string, seam: string): string[] {
+	const code = stripCommentsAndStrings(source);
+	const kept = stripSource(source, { strings: "keep" });
+	const blocks: string[] = [];
+	for (const call of code.matchAll(new RegExp(seamCall(seam), "g"))) {
+		let depth = 0;
+		let open = -1;
+		for (let i = call.index - 1; i >= 0 && open < 0; i--) {
+			if (code[i] === "}") depth++;
+			else if (code[i] === "{" && depth-- === 0) open = i;
+		}
+		const close = open < 0 ? -1 : matchingCloseIndex(code, open, "{", "}");
+		if (close >= 0) blocks.push(kept.slice(open, close + 1));
+	}
+	return blocks;
+}
+
 const same = (a: string[], b: string[]) =>
 	a.length === b.length && a.every((c, i) => c === b[i]);
 
@@ -346,8 +401,21 @@ describe("every generated measured column is held or says why not (#5667)", () =
 			const source = stripCommentsAndStrings(read(h.via));
 			expect(source, `${h.name} is held through ${h.seam} in ${h.via}`).toMatch(
 				// A call, not the definition (`function advancePendingClass(`) md-matrix owns.
-				new RegExp(`(?<!function\\s)\\b${h.seam}\\(`),
+				seamCall(h.seam),
 			);
+			if (h.commits === undefined) continue;
+			// #5960 r4 C: the column's own path, not any call in the module.
+			expect(
+				seamBlocks(read(h.via), h.seam).some((block) =>
+					block.includes(h.commits as string),
+				),
+				`${h.name} persists its pending (${h.commits}) in a block that calls ${h.seam} in ${h.via}`,
+			).toBe(true);
+			if (h.declared !== undefined)
+				expect(
+					stripSource(read(h.via), { strings: "keep" }),
+					`${h.name} is declared (${h.declared}) in ${h.via}`,
+				).toContain(h.declared);
 		}
 	});
 });
