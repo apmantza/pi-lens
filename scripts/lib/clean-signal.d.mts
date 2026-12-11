@@ -85,9 +85,10 @@ export function createPublishTraceDrainer(options: {
 	documentPathKey?: (documentPath: string) => string;
 }): {
 	(
-		sink: Array<{ server?: string; path?: string }>,
+		sink: Array<{ server?: string; path?: string; document?: string }>,
 		serverId: string,
-		fixturePath: string,
+		/** One document, or a list: each kept row then names the listed path it matched (`document`). */
+		fixturePath: string | string[],
 	): void;
 	reset(offset: number): void;
 };

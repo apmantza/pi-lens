@@ -1385,6 +1385,12 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				sim: ReturnType<typeof simulateServer>,
 				file: string,
 			) => void;
+			// One server and one clock shared by several probes (#5960 r5): the
+			// publish log and its cursor are process-wide in the script.
+			sim?: ReturnType<typeof simulateServer>;
+			timeline?: Timeline;
+			// Run the probe under the script's per-server deadline, in fake time.
+			deadlineMs?: number;
 		} = {},
 	) {
 		const dst = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-"));
@@ -1392,8 +1398,8 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			const absFile = path.join(dst, "note.md");
 			fs.writeFileSync(absFile, over.dirty ?? "# t\n[[nope]] ERROR\n");
 			const serverId = over.serverId ?? "marksman";
-			const sim = simulateServer(serverId, policy);
-			const timeline = makeTimeline();
+			const sim = over.sim ?? simulateServer(serverId, policy);
+			const timeline = over.timeline ?? makeTimeline();
 			const client = {};
 			let silenceStartedAt = 0;
 			const probeFixture = createProbeFixture({
@@ -1437,8 +1443,11 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				firstPublish: "unknown",
 				cleanFixture: false,
 			};
-			await probeFixture({ ...fixture, ...over.fx } as never, dst, row);
-			return { row, sim, silenceMs: timeline.now() - silenceStartedAt };
+			const fx = { ...fixture, ...over.fx } as never;
+			if (over.deadlineMs === undefined) await probeFixture(fx, dst, row);
+			else
+				await probeWithinDeadline(probeFixture, fx, dst, row, over.deadlineMs);
+			return { row, sim, dst, silenceMs: timeline.now() - silenceStartedAt };
 		} finally {
 			fs.rmSync(dst, { recursive: true, force: true });
 		}
@@ -1857,12 +1866,14 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(row.withdrawal).toBe("yes");
 		});
 
-		it("does not count a publish that lands after the full window closed", async () => {
+		it("does not count a publish that lands after the full window closed as the window's, and does not read `no` either", async () => {
+			// #5960 r5: the publish still belongs to the fix's document, so the
+			// window's silence is cancelled instead of read as `no`.
 			const { row } = await measure(
 				{ publishes: "on-change", withdraws: true },
 				{ touchFile: earlyTouch(3400) },
 			);
-			expect(row.withdrawal).toBe("no");
+			expect(row.withdrawal).toBe("unknown");
 		});
 
 		it("settles two windows of SETTLE after a touch that outlasted the window", async () => {
@@ -1982,16 +1993,17 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(row.openClean).toBe("silent");
 			// The control is the dirty text in a document no earlier phase opened,
 			// never the original file re-dirtied.
-			const control = seen.filter(([file]) => isControl(file));
+			const control = seen.filter(
+				([file, content]) => isControl(file) && content === DIRTY,
+			);
 			expect(control).toHaveLength(1);
-			expect(control[0][1]).toBe(DIRTY);
 			const earlier = seen
 				.slice(0, seen.indexOf(control[0]))
 				.map(([file]) => file);
 			expect(earlier).not.toContain(control[0][0]);
 		});
 
-		it("runs one control for both windows, after the last of them", async () => {
+		it("runs one control for both windows, after the last of them and before the repeats", async () => {
 			const { seen } = await (async () => {
 				const touched: string[] = [];
 				await measure(
@@ -2005,12 +2017,16 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				);
 				return { seen: touched };
 			})();
-			expect(seen.slice(-2)).toEqual([
+			// The control, then the control's document again with the fixed text, then
+			// one more fresh sibling (#5960 r5).
+			expect(seen.slice(-4)).toEqual([
 				"clean-probe-open",
 				"clean-probe-control",
+				"clean-probe-control",
+				"clean-probe-open-again",
 			]);
 			expect(seen.filter((dir) => dir === "clean-probe-control")).toHaveLength(
-				1,
+				2,
 			);
 		});
 
@@ -2230,16 +2246,246 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			expect(sim.touches.some(isSibling)).toBe(false);
 		});
 
-		it("spends no more than SILENCE_PHASES_MS on the windows and the control", async () => {
-			// The per-server cap adds SILENCE_PHASES_MS to its base; a control that
-			// ran past it would eat the cold-spawn margin and lose the row.
-			const { silenceMs } = await measure({
+		it("spends no more than SILENCE_PHASES_MS on the windows, the control and the repeats", async () => {
+			// The per-server cap adds SILENCE_PHASES_MS to its base; a control or a
+			// repeat that ran past it would eat the cold-spawn margin and lose the
+			// row. Every touch here waits its full 2500 ms ceiling (#5960 r5
+			// PRRT_kwDORt8rec7CwCnT: a touch that returns at once never reached it),
+			// the longest honest touch, so all five windows run their full length.
+			const { silenceMs } = await measure(
+				{ publishes: "on-change", withdraws: false },
+				{
+					touchFile: async (sim, file, content, timeline) => {
+						await timeline.advance(2500);
+						return sim.touchFile(file, content);
+					},
+				},
+			);
+			expect(silenceMs).toBe(SILENCE_PHASES_MS);
+			expect(SILENCE_PHASES_MS).toBe(5 * (2500 + 2 * 400));
+		});
+	});
+
+	// #5960 r5 F14 (the maintainer's call: S2 reads a `silent` here as clean, so a
+	// false one is not accepted). The control proves the client CAN publish at the
+	// end, not that a window's silence was a measurement. Three servers passed it
+	// and read a false `no` / `silent`: B loads without saying so and is ready at
+	// the control; C answers after the 3300 ms window; D answers during the
+	// control or the repeats. An empty window now counts as silence only if the
+	// same client, after the control, is also empty when the measurement is
+	// repeated (the fixed text written into the control's document; one more fresh
+	// clean sibling), and no publish for the window's document landed at any time
+	// before the probe ended.
+	describe("an empty window is measured again after the control (#5960 r5)", () => {
+		const CLEAN = fixture.kit.cleanText;
+		const isFixText = (content: string) => content === CLEAN;
+		/**
+		 * B: the server says nothing to the fix and the clean-open windows (it is
+		 * still loading, and does not announce it) and is ready for everything after.
+		 */
+		const loadingThroughTheWindows = (also: (file: string) => boolean) => {
+			let first: number | undefined;
+			return async (
+				sim: ReturnType<typeof simulateServer>,
+				file: string,
+				content: string,
+				timeline: Timeline,
+			) => {
+				if (isFixText(content) && first === undefined) first = timeline.now();
+				const windows = first !== undefined && timeline.now() < first + 6600;
+				if (windows && isFixText(content) && also(file)) {
+					await timeline.advance(2500);
+					return QUIET_DEADLINE;
+				}
+				return sim.touchFile(file, content);
+			};
+		};
+		/** C and D: the server answers the window's document, but after `after` ms. */
+		const answeringLate = (after: number) => {
+			let started = 0;
+			return async (
+				sim: ReturnType<typeof simulateServer>,
+				file: string,
+				content: string,
+				timeline: Timeline,
+			) => {
+				const isWindow =
+					isFixText(content) && started < 2 && !file.includes("-again");
+				if (!isWindow) return sim.touchFile(file, content);
+				started += 1;
+				timeline.at(timeline.now() + after, () => sim.late(file));
+				await timeline.advance(2500);
+				return QUIET_DEADLINE;
+			};
+		};
+		const never = { publishes: "on-change", withdraws: false } as const;
+
+		it("reads a really silent server `no` and `silent`, after the control and both repeats", async () => {
+			const { row, sim } = await measure(never);
+			expect(row.withdrawal).toBe("no");
+			expect(row.openClean).toBe("silent");
+			// The control's document, written with the fixed text again, and one more
+			// fresh clean sibling.
+			expect(
+				sim.touches.filter((f) => f.includes("clean-probe-control")),
+			).toHaveLength(2);
+			expect(
+				sim.touches.some((f) => f.includes("clean-probe-open-again")),
+			).toBe(true);
+		});
+
+		it("reads both columns unknown for a server that loads without saying so and is ready for the control (B)", async () => {
+			const { row } = await measure(
+				{ publishes: "every-scan", withdraws: true },
+				{ touchFile: loadingThroughTheWindows(() => true) },
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("repeat");
+		});
+
+		it("takes only the column whose repeat published to unknown (B on the fix window alone)", async () => {
+			const { row } = await measure(
+				{ publishes: "on-change", withdraws: true },
+				{
+					touchFile: loadingThroughTheWindows(
+						(file) => !file.includes("clean-probe-"),
+					),
+				},
+			);
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("silent");
+		});
+
+		it("reads both columns unknown when the answers come after the 3300 ms window (C)", async () => {
+			const { row } = await measure(never, { touchFile: answeringLate(3600) });
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("late");
+		});
+
+		it("reads both columns unknown when the answers land during the control and the repeats (D)", async () => {
+			const { row } = await measure(never, { touchFile: answeringLate(8000) });
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+		});
+
+		it("keeps the reading of a window that published: no repeat is needed", async () => {
+			const { row, sim } = await measure({
 				publishes: "on-change",
-				withdraws: false,
+				withdraws: true,
 			});
-			expect(silenceMs).toBeGreaterThan(0);
-			expect(silenceMs).toBeLessThanOrEqual(SILENCE_PHASES_MS);
-			expect(SILENCE_PHASES_MS).toBe(3 * (2500 + 2 * 400));
+			expect(row.withdrawal).toBe("yes");
+			expect(row.openClean).toBe("silent");
+			// The clean-open window was empty, so only its repeat ran.
+			expect(
+				sim.touches.filter((f) => f.includes("clean-probe-control")),
+			).toHaveLength(1);
+			expect(
+				sim.touches.some((f) => f.includes("clean-probe-open-again")),
+			).toBe(true);
+		});
+	});
+
+	// #5960 r5 (PRRT_kwDORt8rec7CwCnF, CwCnJ, CwCnQ and F15): the deadline stops a
+	// probe at the next effect, and a deadline in the silence phases keeps the base
+	// readings. Recurrence it prevents: an expired probe kept touching, recreated
+	// its removed workspace and drained the publish trace the next fixture needed;
+	// and a slow silence window cost a row the readings it had on master.
+	describe("the per-server deadline (#5960 r5)", () => {
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+		const policy = { publishes: "on-change", withdraws: true } as const;
+		const isFix = (content: string) => content === fixture.kit.cleanText;
+		// setImmediate stays real: it lets a probe parked on a gate run its tail.
+		const flush = async () => {
+			for (let i = 0; i < 6; i++)
+				await new Promise<void>((resolve) => setImmediate(resolve));
+		};
+
+		it("keeps the base readings when the deadline fires in the silence phases", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const { row } = await measure(policy, {
+				deadlineMs: 5000,
+				touchFile: async (sim, file, content) => {
+					// The fix window's touch outlasts the deadline.
+					if (isFix(content)) await vi.advanceTimersByTimeAsync(5000);
+					return sim.touchFile(file, content);
+				},
+			});
+			expect(row.mode).toBe("push-only");
+			expect(row.behavior).toBe("silent");
+			expect(row.tierLabel).toBe("3");
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("per-server timeout after 5000ms");
+		});
+
+		it("still reads a deadline in the base phases as an unknown row", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const { row } = await measure(policy, {
+				deadlineMs: 5000,
+				touchFile: async (sim, file, content) => {
+					await vi.advanceTimersByTimeAsync(5000);
+					return sim.touchFile(file, content);
+				},
+			});
+			expect(row.mode).toBe("?");
+			expect(row.behavior).toBe("unknown");
+			expect(row.detail).toBe("error: per-server timeout after 5000ms");
+		});
+
+		it("does nothing after the deadline: the next fixture keeps its own rows and the workspace stays gone", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const sim = simulateServer("marksman", policy);
+			const timeline = makeTimeline();
+			let releaseA: () => void = () => undefined;
+			const gateA = new Promise<void>((resolve) => {
+				releaseA = resolve;
+			});
+			let releaseB: () => void = () => undefined;
+			const gateB = new Promise<void>((resolve) => {
+				releaseB = resolve;
+			});
+			// Fixture A: parked in its fix window's touch when the deadline fires.
+			const a = measure(policy, {
+				sim,
+				timeline,
+				deadlineMs: 5000,
+				touchFile: async (s, file, content) => {
+					if (isFix(content)) await gateA;
+					return s.touchFile(file, content);
+				},
+			});
+			await flush();
+			await vi.advanceTimersByTimeAsync(5000);
+			const expired = await a;
+			expect(expired.row.detail).toContain("per-server timeout");
+			expect(fs.existsSync(expired.dst)).toBe(false);
+			// Fixture B: published its dirty finding and is parked before it drains.
+			let firstTouch = true;
+			const b = measure(policy, {
+				sim,
+				timeline,
+				touchFile: async (s, file, content) => {
+					const answer = await s.touchFile(file, content);
+					if (firstTouch) {
+						firstTouch = false;
+						await gateB;
+					}
+					return answer;
+				},
+			});
+			await flush();
+			// A's touch returns now, after its deadline.
+			releaseA();
+			await flush();
+			releaseB();
+			const measured = await b;
+			expect(measured.row.detail).toContain("dirtyPubs=1");
+			expect(measured.row.behavior).toBe("silent");
+			expect(fs.existsSync(expired.dst)).toBe(false);
 		});
 	});
 

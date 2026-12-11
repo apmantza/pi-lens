@@ -19,6 +19,15 @@ export interface ProbeRow {
 	openClean?: string;
 }
 
+/**
+ * #5960 r5: what `probeWithinDeadline` hands a probe. `signal` aborts at the
+ * deadline; `commit()` says the row's base readings are complete.
+ */
+export interface ProbeRun {
+	signal: AbortSignal;
+	commit(): void;
+}
+
 export function createProbeFixture(deps: {
 	lsp: {
 		supportsLSP(file: string): boolean;
@@ -52,9 +61,9 @@ export function createProbeFixture(deps: {
 	trustRefusal?: () => Promise<string | undefined>;
 	drainPublishTrace: {
 		(
-			sink: Array<{ server?: string; path?: string }>,
+			sink: Array<{ server?: string; path?: string; document?: string }>,
 			serverId: string,
-			fixturePath: string,
+			fixturePath: string | string[],
 		): void;
 		reset(offset: number): void;
 	};
@@ -77,6 +86,7 @@ export function createProbeFixture(deps: {
 	},
 	dst: string,
 	row: ProbeRow,
+	run?: ProbeRun,
 ) => Promise<void>;
 
 /** #5960: the time the two silence phases add to a server's cap, in ms. */
@@ -91,14 +101,17 @@ export const SILENCE_PHASES_MS: number;
 export function commentFor(file: string): string;
 
 /**
- * The per-server deadline over one fixture's probe (#5960 r4): the probe works
- * on a private copy of `row`, which takes it only when the probe finished inside
- * `ms`. A throw or the deadline writes `unknown` and the reason.
+ * The per-server deadline over one fixture's probe (#5960 r4, r5): the probe
+ * works on a private copy of `row`, which takes it only when the probe finished
+ * inside `ms`. At the deadline the probe's signal aborts and it starts no more
+ * touches, drains or writes. After `run.commit()` a deadline keeps the base
+ * readings and writes `unknown` on the two silence columns; before it, on the
+ * whole row.
  */
-export function probeWithinDeadline(
-	probeFixture: (fx: never, dst: string, row: never) => Promise<void>,
-	fx: object,
+export function probeWithinDeadline<Fx, Row extends object>(
+	probeFixture: (fx: Fx, dst: string, row: Row, run: ProbeRun) => Promise<void>,
+	fx: Fx,
 	dst: string,
-	row: Record<string, unknown>,
+	row: Row,
 	ms: number,
 ): Promise<void>;

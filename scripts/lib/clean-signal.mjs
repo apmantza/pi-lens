@@ -197,18 +197,27 @@ export function resolveProbeServerId(fx, servers) {
  *
  * @param {Array<{ server?: string, path?: string }>} publishes
  * @param {string} serverId
- * @param {string} fixturePath  the fixture's OWN document, compared as a key
+ * @param {string | string[]} fixturePath  the fixture's OWN document, compared as
+ *   a key. A list keeps the rows of each listed document, and tags every kept row
+ *   with the listed path it matched (`document`), so one pass over the log serves
+ *   several documents without a second cursor (#5960 r5).
  * @param {(path: string) => string} documentPathKey  client and probe normalize
  *   the same document through the same function (the client stamps its map key)
  */
 function filterPublishTrace(publishes, serverId, fixturePath, documentPathKey) {
-	const fixtureKey = documentPathKey(fixturePath);
-	return (publishes ?? []).filter(
-		(publish) =>
-			publish?.server === serverId &&
-			typeof publish.path === "string" &&
-			documentPathKey(publish.path) === fixtureKey,
+	const wanted = (Array.isArray(fixturePath) ? fixturePath : [fixturePath]).map(
+		(documentPath) => [documentPathKey(documentPath), documentPath],
 	);
+	return (publishes ?? []).flatMap((publish) => {
+		if (publish?.server !== serverId || typeof publish.path !== "string")
+			return [];
+		const key = documentPathKey(publish.path);
+		const hit = wanted.find(([wantedKey]) => wantedKey === key);
+		if (!hit) return [];
+		return [
+			Array.isArray(fixturePath) ? { ...publish, document: hit[1] } : publish,
+		];
+	});
 }
 
 const PUB_MESSAGE_RE =
