@@ -128,6 +128,28 @@ describe("an incomplete scan only adds findings to the footer (#6034)", () => {
 		expect(messages()).toHaveLength(2);
 	});
 
+	it("lets two re-reports of one place each replace a row of its own", () => {
+		recordDiagnostics(file, [
+			finding("first server's warning", "warning"),
+			finding("second server's warning", "warning"),
+		]);
+
+		// Both reworded: each claims one row, none is claimed twice.
+		reconcileScanDiagnostics(
+			file,
+			[
+				finding("first server's reworded warning", "warning"),
+				finding("second server's reworded warning", "warning"),
+			],
+			"incomplete",
+		);
+
+		expect(messages()).toEqual([
+			"first server's reworded warning",
+			"second server's reworded warning",
+		]);
+	});
+
 	it("adds a finding at a new place beside the old rows", () => {
 		recordDiagnostics(file, [
 			finding("old error", "error", 2),
