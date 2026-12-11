@@ -102,16 +102,16 @@ describe("#6098 an untrusted project says why its checks are off", () => {
 				try {
 					await resumed.prompt("continue");
 					expect(notices(resumed)).toHaveLength(2);
-					// The first request of the resumed session carries its own start's
-					// copy once; the transcript it replays may hold the first
-					// session's, which the model already had.
+					// #6102: earlier messages can replay the previous session's
+					// notice. New guidance is appended to this prompt's user message;
+					// count that message alone so two new copies cannot pass.
+					const prompt = resumed.requests[0]
+						?.filter((message) => message.role === "user")
+						.at(-1);
+					expect(JSON.stringify(prompt)).toContain("continue");
 					expect(
-						JSON.stringify(resumed.requests[0]).split(UNTRUSTED_PROJECT_NOTICE)
-							.length - 1,
-					).toBeGreaterThanOrEqual(1);
-					expect(
-						sentToModel(resumed, UNTRUSTED_PROJECT_NOTICE),
-					).toBeLessThanOrEqual(2);
+						JSON.stringify(prompt).split(UNTRUSTED_PROJECT_NOTICE).length - 1,
+					).toBe(1);
 				} finally {
 					await resumed.dispose();
 				}

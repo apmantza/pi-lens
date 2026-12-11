@@ -2,6 +2,8 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { normalizeLoggedPath } from "../../../clients/path-utils.js";
 import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 
 const FIXTURE_ROOT = path.join(process.cwd(), "project-trust-fixture");
@@ -39,6 +41,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	async function setup(
@@ -487,6 +490,21 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 
 		async function mixedWarmup(root: string, file: string) {
 			const { trust, service, spawn } = await setup();
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			const { flushLatencyLog, getLatencyLogPath } =
+				await import("../../../clients/latency-logger.js");
+			const attempts = async () => {
+				await flushLatencyLog();
+				const { rows, skipped } = readNdjsonRows(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				return rows
+					.filter(
+						(row) =>
+							row.phase === "lsp_sweep_warmup_failed" &&
+							row.filePath === normalizeLoggedPath(file),
+					)
+					.map((row) => (row.metadata as { attempt: number }).attempt);
+			};
 			const admittedSpawn = vi.fn(async () => undefined);
 			getServersForFileWithConfig.mockReturnValue([
 				{
@@ -513,18 +531,16 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			expect(first.length).toBeGreaterThan(0);
 			for (const result of first)
 				expect(result.unconfirmedReason).toBe("primary_trust_mixed");
-			// One warm-up touch per sweep: the admitted-but-failing server was
-			// asked once, where a retried cause would ask twice.
-			expect(admittedSpawn).toHaveBeenCalledTimes(1);
+			// #6102: spawn counts miss retries hidden by the registry cooldown.
+			// Count the real warm-up attempt rows for this unique file instead.
+			expect(await attempts()).toEqual([1]);
 
 			const second = await service.runWorkspaceDiagnostics(root, {
 				files: [file],
 			});
-			// A refusal is not cached cold, so the next sweep re-derives the
-			// cause and names the mix again (a cached skip would fall back to
-			// "unstarted"). The spawn count is not asserted here: a first-sweep
-			// failure's breaker may suppress the second attempt's spawn without
-			// changing the touch or its cause.
+			// A refusal is not cached cold: the next sweep makes one fresh
+			// warm-up attempt and retains the cause rather than a cached skip.
+			expect(await attempts()).toEqual([1, 1]);
 			for (const result of second)
 				expect(result.unconfirmedReason).toBe("primary_trust_mixed");
 			trust.resetProjectTrust();
