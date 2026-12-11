@@ -782,7 +782,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// shared reader in tools/shared.ts owns the rule.
 		"clients/lens-engine.ts": 2,
 		"clients/lens-flag-registry.ts": 2,
-		"clients/lens-map.ts": 2,
 		"clients/lsp-budget.ts": 1,
 		"clients/lsp/aggregation.ts": 6,
 		// 2 -> 3 (#5957 r2): `mergeClassicInitialization` drops the user's plugin
@@ -1398,7 +1397,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// of handing the entries to the glob matcher.
 		"clients/lens-engine.ts": 7,
 		"clients/lens-flag-registry.ts": 13,
-		"clients/lens-map.ts": 14,
 		// 9 -> 10 (#5702): the retention sweep's runRetentionRow joins the
 		// directory to each enumerated name (`path.join(directory, name)`);
 		// the session-state row routes through sessionsDir, its owner.

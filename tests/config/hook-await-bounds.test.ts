@@ -1880,16 +1880,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"parent's sidecar; the same file I/O as the `adoptHandoff` entry.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:65b51dab~a327124f": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"Slash-command body (`/lens-*`): the user typed the command and " +
-			"is waiting for its answer, so no hook budget applies. Flagged " +
-			"only because the await scan covers whole files rather than " +
-			"walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"index.ts#activateExtension:69dd02da~0e26f7e0": {
 		family: "hook-await",
 		site: "agent_end",
@@ -1932,16 +1922,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"Installer `ensureTool` for a managed tool during " +
 			"session_start. The spawn has a leaf timeout; the dynamic " +
 			"module load and resolution above it have none.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:a5c3de37~231f1f06": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"Slash-command body (`/lens-*`): the user typed the command and " +
-			"is waiting for its answer, so no hook budget applies. Flagged " +
-			"only because the await scan covers whole files rather than " +
-			"walking reachability.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:c70fadbc~d53e4145": {
@@ -2806,7 +2786,6 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// `pilens_project_scan` renders them. The same scan, the same unbounded
 	// wait its MCP caller already had; no hook awaits projectScan.
 	"clients/lens-engine.ts": 2,
-	"clients/lens-map.ts": 2,
 	// #5702: the retention sweep is the deferred session-start cleanup
 	// (#1019): runLogCleanup awaits each row and each row's liveness gate
 	// (a dial probe with its own 250ms socket timeout). session_start fires

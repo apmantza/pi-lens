@@ -337,14 +337,6 @@
       "execFile:getconf via tests/clients/lens-engine-project-scan-policy.test.ts:50"
     ]
   },
-  "clients/lens-map.test.ts": {
-    "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lens-map.test.ts:839), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/clients/lens-map.test.ts:839",
-      "exec:getconf via tests/clients/lens-map.test.ts:839",
-      "execFile:getconf via tests/clients/lens-map.test.ts:839"
-    ]
-  },
   "clients/lsp/cascade-rust-references-position-5559.integration.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts:161), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

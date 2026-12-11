@@ -79,7 +79,6 @@ Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, 
 | `/lens-health` | Show runtime health, latency, and degradation counts |
 | `/lens-widget-toggle` | Show or hide the diagnostics widget |
 | `/lens-toggle` | Turn pi-lens on or off for the session |
-| `/lens-map` | Build an interactive HTML dependency map of the project |
 | `/lens-allow-edit <path>` | Override the read-before-edit guard for one edit |
 | `/lens-tools` | Show which tools are installed, auto-installed, or fall back to `npx` |
 

@@ -574,7 +574,6 @@
 		"tests/clients/lens-config.test.ts": 0.15,
 		"tests/clients/lens-engine-project-scan-policy.test.ts": 1.29,
 		"tests/clients/lens-events.test.ts": 0.01,
-		"tests/clients/lens-map.test.ts": 0.39,
 		"tests/clients/line-alignment.test.ts": 0.09,
 		"tests/clients/log-cleanup.test.ts": 0.02,
 		"tests/clients/loop-block-stall-discrimination.test.ts": 6.89,

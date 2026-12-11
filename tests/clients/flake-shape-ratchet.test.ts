@@ -1763,7 +1763,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:scripts/check-pr-body.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the exact local CLI, shallow checkout, `git check-ignore` (#2904) and the gh label read behind `--lint-local` (#4288, PATH stub) are the subjects; an in-process double cannot prove any of those command boundaries",
+			"the exact local CLI, shallow checkout, `git check-ignore` (#2904) and the gh label read behind `--lint-local` (#4288, PATH stub) are the subjects; an in-process double cannot prove any of those command boundaries. #6090 adds the real `git ls-files` listing its deleted-path case extends: the saved body must resolve against the tree CI lints, and a fixture listing would prove only the fixture",
 	},
 	// 2026-11-13 (#5558): the `--comment` layout gate is the committed CLI; the
 	// exit status and stderr a posting role reads are the contract.
