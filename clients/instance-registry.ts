@@ -549,6 +549,7 @@ function settleRootHolders(
  * heartbeat/rss fields still refresh).
  */
 export function registerInstance(projectRoot: string): Promise<void> {
+	exitRemovalState().quitDeadline = undefined;
 	const generation = registrationGeneration().capture();
 	return queueRegistryMutation(() =>
 		registerInstanceNow(projectRoot, generation),
@@ -1144,15 +1145,17 @@ async function removeLspChildNow(
 export function deregisterInstance(): void;
 export function deregisterInstance(options: {
 	processExiting: boolean;
+	quitDeadline?: number;
 }): void | Promise<void>;
 export function deregisterInstance(
-	options: { processExiting?: boolean } = {},
+	options: { processExiting?: boolean; quitDeadline?: number } = {},
 ): void | Promise<void> {
 	rememberRegistrationRoot(undefined);
 	registrationGeneration().bump();
 	if (!isInstanceRegistryEnabled()) return;
 	if (options.processExiting) {
-		// The pi quit hook caps this join at its existing 500 ms wall.
+		exitRemovalState().quitDeadline = options.quitDeadline;
+		// The pi quit hook and exit listener spend the same deadline.
 		return settleRegistryWritesBeforeExit().then(() =>
 			queueRegistryMutation(async () => {
 				if (!holdsChildren()) return deregisterInstanceAfterHolder();
@@ -1182,7 +1185,15 @@ export function deregisterInstance(
 
 const EXIT_REMOVAL_FAMILY = "instance-registry.exit-removal";
 /** Bump when the cell's shape changes. */
-const EXIT_REMOVAL_VERSION = 1;
+const EXIT_REMOVAL_VERSION = 2;
+
+function exitRemovalState() {
+	return getProcessSingleton(EXIT_REMOVAL_FAMILY, EXIT_REMOVAL_VERSION, () => ({
+		target: undefined as string | undefined,
+		armed: false,
+		quitDeadline: undefined as number | undefined,
+	}));
+}
 
 /**
  * Remove this process's entry when the process exits (#5699), after its held
@@ -1204,11 +1215,7 @@ const EXIT_REMOVAL_VERSION = 1;
  * process ended without shutdown. The children still end first.
  */
 function armExitRemoval(): void {
-	const state = getProcessSingleton(
-		EXIT_REMOVAL_FAMILY,
-		EXIT_REMOVAL_VERSION,
-		() => ({ target: undefined as string | undefined, armed: false }),
-	);
+	const state = exitRemovalState();
 	state.target = registryPath();
 	if (state.armed) return;
 	state.armed = true;
@@ -1221,11 +1228,26 @@ function armExitRemoval(): void {
 function removeOwnEntryAtExit(target: string, code: number): void {
 	if (!endHeldChildren() || code !== 0 || !fs.existsSync(target)) return;
 	const selfStart = ownProcessStartIfKnown();
-	withInstanceRegistryLockSync(target, () => {
-		const next = withoutOwnEntry(readRegistrySync(target), selfStart);
-		if (next) writeRegistrySync(next, target);
-		return true;
-	});
+	const deadline = exitRemovalState().quitDeadline;
+	if (deadline === undefined || Date.now() < deadline) {
+		withInstanceRegistryLockSync(
+			target,
+			() => {
+				const next = withoutOwnEntry(readRegistrySync(target), selfStart);
+				if (next) writeRegistrySync(next, target);
+				return true;
+			},
+			deadline === undefined ? undefined : Math.max(0, deadline - Date.now()),
+		);
+	}
+	if (deadline !== undefined && Date.now() >= deadline) {
+		recordDegradationOnce({
+			kind: "instance-registry-quit-budget-exhausted",
+			subject: String(process.pid),
+			reason:
+				"quit budget exhausted; any retained registry entry is left for the next session to prune",
+		});
+	}
 }
 
 /** Four lock waits (`LOCK_WAIT_MS`, 500 ms) of queued registry writes. */

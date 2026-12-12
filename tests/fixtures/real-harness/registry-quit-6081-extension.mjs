@@ -2,10 +2,12 @@
 // registry lock. The read and rename remain real I/O; no timer releases them.
 import fs from "node:fs";
 import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import {
 	settleRegistryWritesBeforeExit,
 	updateHeartbeat,
 } from "../../../clients/instance-registry.js";
+
 
 export default function registryQuit6081(pi) {
 	pi.registerCommand("registry-peer-quit-6081", {
@@ -22,7 +24,28 @@ export default function registryQuit6081(pi) {
 	pi.registerCommand("registry-quit-6081", {
 		description: "Quit while a registry heartbeat holds its lock",
 		handler: async (args, ctx) => {
-			const stall = Number(args) || 0;
+			const [delay, peer] = args.split(" ");
+			const stall = Number(delay) || 0;
+			if (peer === "exit") {
+				process.prependOnceListener("exit", () => {
+					fs.writeFileSync(path.join(process.env.PI_LENS_HOME, "instances.json.lock"), `${process.ppid} ${Date.now()}\n`);
+				});
+			} else if (peer === "early" || peer === "late" || peer === "release") {
+				const unlink = fs.unlinkSync;
+				const lock = path.join(process.env.PI_LENS_HOME, "instances.json.lock");
+				if (peer === "release") process.prependOnceListener("exit", () => fs.rmSync(lock, { force: true }));
+				fs.unlinkSync = function (file) {
+					const result = unlink.call(this, file);
+					if (file === lock) {
+						fs.unlinkSync = unlink;
+						syncBuiltinESMExports();
+						fs.writeFileSync(lock, `${process.ppid} ${Date.now()}\n`);
+						if (peer === "early") setTimeout(() => unlink(lock), 100);
+					}
+					return result;
+				};
+				syncBuiltinESMExports();
+			}
 			let quitAt;
 			const target = path.join(process.env.PI_LENS_HOME, "instances.json");
 			const trace = (event) =>
@@ -30,6 +53,7 @@ export default function registryQuit6081(pi) {
 					path.join(process.env.PI_LENS_HOME, "registry-order.log"),
 					`${event}\n`,
 				);
+
 			const read = fs.promises.readFile;
 			const rename = fs.promises.rename;
 			let entered;
@@ -41,11 +65,16 @@ export default function registryQuit6081(pi) {
 					fs.promises.readFile = read;
 					trace("heartbeat lock held; read start");
 					entered();
+					if (peer === "never") return new Promise(() => {});
 					if (stall) await new Promise((resolve) => setTimeout(resolve, stall));
 				}
 				return read.call(this, file, ...args);
 			};
 			fs.promises.rename = async function (from, to) {
+				if (peer === "throw" && to === target) {
+					fs.promises.rename = rename;
+					throw Object.assign(new Error("injected EACCES"), { code: "EACCES" });
+				}
 				const result = await rename.call(this, from, to);
 				if (to === target) trace("rename committed");
 				return result;

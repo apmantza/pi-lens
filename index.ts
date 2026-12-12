@@ -4638,6 +4638,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 			| { reason?: string; targetSessionFile?: string }
 			| undefined;
 		const shutdownReason = shutdownEvent?.reason;
+		const quitDeadline =
+			shutdownReason === "quit"
+				? Date.now() + HOOK_WALL_BUDGET_MS.session_shutdown_quit
+				: undefined;
 		// #3611/#4554 r5: handoff and member cleanup share the teardown's
 		// existing retirement boundary, including a throwing store snapshot.
 		try {
@@ -4839,6 +4843,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// are held; the exit hook removes it once their kills are confirmed.
 			const registryDrain = deregisterInstance({
 				processExiting: shutdownReason === "quit",
+				quitDeadline,
 			});
 			// #2467: no analyzer bootstrap may START loading from here on. A demand
 			// already in flight keeps its promise and still settles — the gate is
@@ -4881,7 +4886,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// No-op unless PI_LENS_DEBUG_HANDLES=1.
 			dumpActiveHandles("session_shutdown");
 			return bounded(Promise.all([registryDrain, ndjsonDrain]), {
-				ms: HOOK_WALL_BUDGET_MS[shutdownBudgetKey],
+				ms:
+					quitDeadline === undefined
+						? HOOK_WALL_BUDGET_MS[shutdownBudgetKey]
+						: Math.max(0, quitDeadline - Date.now()),
 				signal: undefined,
 				hook: "session_shutdown",
 				label: "shutdown-writers",

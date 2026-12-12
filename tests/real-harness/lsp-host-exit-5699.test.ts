@@ -410,6 +410,49 @@ describe.runIf(process.platform !== "win32")(
 			).toEqual({ serverSurvives: false, hostRowLeft: true });
 		}, 180_000);
 
+		it("shares the quit deadline with the exit lock after a heartbeat (#6099 F1)", async () => {
+			for (const peer of [
+				"late",
+				"early",
+				"exit",
+				"release",
+				"never",
+				"throw",
+			]) {
+				expect(
+					await quitOutcome({
+						ordinary: peer !== "exit",
+						command: `/registry-quit-6081 ${peer === "exit" ? 350 : 150} ${peer}`,
+						prune: peer === "late",
+						observe: (home) => {
+							const order = fs.readFileSync(
+								path.join(home, "registry-order.log"),
+								"utf8",
+							);
+							const elapsed = Number(/quit-ms=(\d+)/.exec(order)?.[1]);
+							expect(elapsed).toBeLessThan(750);
+							const sink = readNdjsonRows<{ metadata?: { kind?: string } }>(
+								path.join(home, "latency.log"),
+							);
+							expect(sink.skipped).toBe(0);
+							expect(
+								sink.rows.filter(
+									(row) =>
+										row.metadata?.kind ===
+										"instance-registry-quit-budget-exhausted",
+								),
+							).toHaveLength(["early", "throw"].includes(peer) ? 0 : 1);
+							if (peer === "late")
+								fs.rmSync(path.join(home, "instances.json.lock"));
+						},
+					}),
+				).toEqual({
+					serverSurvives: false,
+					hostRowLeft: !["early", "throw"].includes(peer),
+				});
+			}
+		}, 240_000);
+
 		it("ends the server and drops pi's row when pi quits", async () => {
 			expect(await quitOutcome()).toEqual({
 				serverSurvives: false,

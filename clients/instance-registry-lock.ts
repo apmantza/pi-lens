@@ -156,8 +156,13 @@ function backoffMs(): number {
 	return randomInt(LOCK_MIN_BACKOFF_MS, LOCK_MAX_BACKOFF_MS + 1);
 }
 
-function backoff(): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, backoffMs());
+function backoff(remainingMs: number): void {
+	Atomics.wait(
+		new Int32Array(new SharedArrayBuffer(4)),
+		0,
+		0,
+		Math.min(backoffMs(), remainingMs),
+	);
 }
 
 /**
@@ -202,17 +207,18 @@ export async function withInstanceRegistryLock<T>(
 export function withInstanceRegistryLockSync<T>(
 	target: string,
 	op: () => T,
+	waitMs = LOCK_WAIT_MS,
 ): T | undefined {
 	if (ownAsyncHolds().count > 0) {
 		recordOwnHold(target);
 		return undefined;
 	}
-	const deadline = Date.now() + LOCK_WAIT_MS;
+	const deadline = Date.now() + waitMs;
 	while (Date.now() <= deadline) {
 		const hold = tryAcquire(target);
 		if (hold === "failed") return undefined;
 		if (hold === "busy") {
-			if (Date.now() <= deadline) backoff();
+			if (Date.now() <= deadline) backoff(deadline - Date.now());
 			continue;
 		}
 		try {

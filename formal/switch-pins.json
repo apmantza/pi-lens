@@ -2252,6 +2252,11 @@
 					"value": "TRUE",
 					"test": "tests/clients/instance-registry-session-replacement.test.ts",
 					"title": "joins its own held write before a quitting caller exits (#6081)"
+				},
+				"SharedDeadline": {
+					"value": "TRUE",
+					"test": "tests/real-harness/lsp-host-exit-5699.test.ts",
+					"title": "shares the quit deadline with the exit lock after a heartbeat (#6099 F1)"
 				}
 			}
 		},
