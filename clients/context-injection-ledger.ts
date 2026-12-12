@@ -173,7 +173,7 @@ export function resolveRetainInjections(
 	setting: Pick<ResolvedPiLensFlag, "value" | "source">,
 	model: RetainModelFacts | undefined,
 	sessionId: string | undefined,
-	observedCacheHit = false,
+	observedCacheHit: boolean,
 ): boolean {
 	if (setting.source !== "default") return Boolean(setting.value);
 	const rule = retainDefaultRule(model, observedCacheHit);
