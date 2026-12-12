@@ -1,5 +1,5 @@
 Measured locally for #6115 with JRE 21 and TLC2 Version 2.19.
-Command: python3 -I <lane TMPDIR>/tlc-probe.py final; one TLC worker per config.
+Command per config (cwd formal/lsp-diagnostics-freshness): java -Djava.io.tmpdir=<private tmp> -cp /home/akis/.cache/pi-free-tlc/tla2tools.jar tlc2.TLC -workers 1 -metadir <private tmp> -config <name>.cfg PullAnswer
 
 ok   formal/lsp-diagnostics-freshness/PullAnswer.cfg: expected pass, got pass (1.1s, 2094 distinct states)
 ok   formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg: expected violated FreshDecision, got violated FreshDecision (1.1s, 1925 distinct states)
