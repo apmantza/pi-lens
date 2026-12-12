@@ -935,7 +935,8 @@ export type DegradationKind =
 	 */
 	| "instance-registry-lock-timeout"
 	/**
-	 * #6099: the shared quit deadline expired before exit cleanup completed.
+	 * `instance-registry-quit-budget-exhausted`: #6099: the shared quit
+	 * deadline expired before exit cleanup completed.
 	 * Any remaining own row stays for the next session's prune. Subject is
 	 * this process's pid; emitted once before the synchronous sink flush.
 	 */
