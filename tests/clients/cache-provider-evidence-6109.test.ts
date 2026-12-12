@@ -100,12 +100,15 @@ describe("#6109 provider cache evidence", () => {
 		report("model-0", { cacheRead: 300 });
 		for (let index = 1; index < 8; index++)
 			report(`model-${index}`, { cacheRead: 300 });
-		// Renew model-3, so model-0 remains the oldest.
+		// Renew model-3, then add four more: without the renewal, model-3 would
+		// be the fourth oldest and go with model-0..2; with it, model-4 goes.
 		report("model-3", { cacheRead: 300 });
-		report("model-8", { cacheRead: 300 });
-		expect(hit("model-0")).toBe(false);
-		expect(hit("model-3")).toBe(true);
-		for (let index = 1; index <= 8; index++)
-			expect(hit(`model-${index}`)).toBe(true);
+		// A renewal moves the key, never duplicates it: all eight still fit.
+		expect(hit("model-0")).toBe(true);
+		for (let index = 8; index < 12; index++)
+			report(`model-${index}`, { cacheRead: 300 });
+		for (const gone of [0, 1, 2, 4]) expect(hit(`model-${gone}`)).toBe(false);
+		for (const kept of [3, 5, 6, 7, 8, 9, 10, 11])
+			expect(hit(`model-${kept}`)).toBe(true);
 	});
 });
