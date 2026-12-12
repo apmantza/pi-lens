@@ -152,6 +152,28 @@ describe("the decoy is first on the child's PATH and launches observably (#5944)
 		const root = path.join(scratch(), "repo");
 		const fallback = probeChildEnvironment({ PATH: "/bin" }, root);
 		expect(fallback.PI_LENS_HOME).toBe(path.join(root, ".pi-lens-probe-home"));
+		// Recurrence: PR #6103 review (CodeRabbit): only PI_LENS_HOME was pinned, so
+		// a standalone run's child kept the real HOME and npm cache.
+		const probeHome = path.join(root, ".pi-lens-probe-home");
+		const pinned = probeChildEnvironment(
+			{
+				HOME: "/real/home",
+				USERPROFILE: "/real/home",
+				XDG_CONFIG_HOME: "/real/home/.config",
+				XDG_CACHE_HOME: "/real/home/.cache",
+				XDG_DATA_HOME: "/real/home/.local/share",
+				PILENS_DATA_DIR: "/caller/data",
+			},
+			root,
+		);
+		expect(pinned).toMatchObject({
+			HOME: probeHome,
+			USERPROFILE: probeHome,
+			XDG_CONFIG_HOME: path.join(probeHome, ".config"),
+			XDG_CACHE_HOME: path.join(probeHome, ".cache"),
+			XDG_DATA_HOME: path.join(probeHome, ".local", "share"),
+			PILENS_DATA_DIR: "/caller/data",
+		});
 		expect(
 			probeChildEnvironment({ PI_LENS_HOME: "/caller/home" }, root)
 				.PI_LENS_HOME,

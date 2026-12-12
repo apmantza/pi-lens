@@ -36,6 +36,7 @@ import { pathToFileURL } from "node:url";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { adoptFixtureProjectTrust } from "./lib/lsp-fixture-workspace.mjs";
 import { safeRm } from "./lib/safe-rm.mjs";
+import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const SELF = path.join(import.meta.dirname, "smoke-sg-no-bash.mjs");
@@ -93,11 +94,16 @@ export function plantDecoyBash(dir, basePath) {
 	};
 }
 
-/** Keep probe state out of the user's home while preserving an explicit pin. */
+/**
+ * Keep probe state out of the user's home: HOME, USERPROFILE and the XDG set
+ * sit under the probe home (npm's cache follows HOME), and an explicit
+ * PI_LENS_HOME / PILENS_DATA_DIR pin from the caller is kept.
+ */
 export function probeChildEnvironment(env = process.env, root = repoRoot) {
+	const home = path.join(root, ".pi-lens-probe-home");
 	return {
 		...env,
-		PI_LENS_HOME: env.PI_LENS_HOME ?? path.join(root, ".pi-lens-probe-home"),
+		...scratchHomeEnv(home, env.PI_LENS_HOME ?? home),
 	};
 }
 

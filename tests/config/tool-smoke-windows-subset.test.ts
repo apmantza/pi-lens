@@ -398,7 +398,9 @@ describe("the Windows layers each report on their own and none ends the next (#5
 	// green; the floor makes a lost toolchain read red (#4514).
 	it("floors the tool layer and runs it on the opt-out row list", () => {
 		const s = step(smoke, "tool_layer");
-		expect(String(s.run)).toMatch(/--min-pass=\d+/);
+		// PR #6103 review (CodeRabbit): smoke-tools.mjs treats 0 as no floor.
+		const floor = Number(/--min-pass=(\d+)/.exec(String(s.run))?.[1]);
+		expect(floor).toBeGreaterThan(0);
 		expect(s.env?.ROWS).toBe("${{ steps.rows.outputs.tool }}");
 	});
 
