@@ -30,10 +30,9 @@ other test job always run, because a docs edit can red tests outside tests/confi
 is the three `Install test` legs: outside `INSTALL_PATHS` in that script
 they report success without installing, and the macOS APFS step runs on
 non-pull_request events only. `Strict install (cold npm cache) (fast-fail)` is
-its own workflow, `strict-install.yml` (#5002), triggered by a push to `master`
-and `workflow_dispatch` and by nothing else: no `pull_request`, so a pull
-request shows no skipped row for it, and no `merge_group`, so the merge queue and
-the bot-PR dispatch of `ci.yml` (docs/ci-bot-pr-checks.md) do not run it. A
+a job in `strict-install.yml` (#5002). It runs on a push to `master` and on
+manual dispatch, not on the nightly schedule. The workflow has no pull request
+trigger, so it posts no skipped row on a pull request. A
 pull request that changes the manifests still gets a strict install through
 `install-smoke.yml`'s `npm-strict`. ci-verdict reads the row as a non-required,
 non-advisory row: absent on a pull request, and a manual dispatch on a branch
@@ -105,7 +104,7 @@ The same script's `smoke` output (`PR_SMOKE_PATHS`: RPC, install, LSP launch,
 trust) makes `install-smoke.yml` run all four pi-load cells and an advisory LSP
 handshake job on a pull request; any other PR that reaches that workflow keeps
 the one pnpm-global cell (`tests/config/pr-smoke-paths.test.ts`).
-`host-latest.yml` runs the separate install drift check nightly and on dispatch.
+`strict-install.yml` runs the install drift check nightly and on dispatch.
 Only a scheduled run or a dispatch on `master` updates the tracking issue.
 The Unit shards are packed by the per-file seconds in
 `scripts/test-shard-weights.json`; regenerate it when

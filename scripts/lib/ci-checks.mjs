@@ -199,8 +199,9 @@ export const TLA_SHARD_PATTERN =
  * @returns {string | null}
  */
 export function shardAggregateName(name) {
-	if (TLA_SHARD_PATTERN.test(String(name ?? ""))) return "TLA+ models";
-	const match = /^(.+?) \(shard [0-9]+\/[0-9]+\)$/.exec(String(name ?? ""));
+	const text = String(name);
+	if (TLA_SHARD_PATTERN.test(text)) return "TLA+ models";
+	const match = /^(.+?) \(shard [0-9]+\/[0-9]+\)$/.exec(text);
 	return match ? match[1] : null;
 }
 

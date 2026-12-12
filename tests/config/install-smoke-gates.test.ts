@@ -36,7 +36,7 @@ import { classifyChangedFiles } from "../../scripts/ci-changed-files.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW_PATH = ".github/workflows/install-smoke.yml";
-const NIGHTLY_PATH = ".github/workflows/host-latest.yml";
+const NIGHTLY_PATH = ".github/workflows/strict-install.yml";
 
 type Step = { name?: unknown; run?: unknown };
 type Job = { if?: unknown; steps?: unknown };
@@ -128,8 +128,9 @@ describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 		expect(workflow.jobs).not.toHaveProperty("host-latest-smoke");
 		expect(workflow.jobs).not.toHaveProperty("host-latest-notify");
 		expect(nightly.on).toEqual({
+			push: { branches: ["master"] },
 			schedule: [{ cron: "0 6 * * *" }],
-			workflow_dispatch: {},
+			workflow_dispatch: null,
 		});
 	});
 
@@ -142,12 +143,10 @@ describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 
 	for (const [jobName, eligibleEvents] of GATES) {
 		describe(`jobs.${jobName}.if`, () => {
-			const ifExpr = readJobIf(nightly, jobName);
-
 			for (const event of EVENTS) {
 				const expected = eligibleEvents.includes(event);
 				it(`${expected ? "runs" : "skips"} on ${event}`, () => {
-					expect(evaluateIf(ifExpr, event)).toBe(expected);
+					expect(evaluateIf(readJobIf(nightly, jobName), event)).toBe(expected);
 				});
 			}
 		});
@@ -598,7 +597,7 @@ describe("install-smoke.yml smoke job install gate (#5112)", () => {
 // gate table above); its tracking issue is written by `host-latest-notify`,
 // scoped to the schedule or master. GitHub permissions are job-scoped, so the
 // old single job held `issues: write` while it ran unreviewed branch code.
-describe("host-latest.yml writer split (#4077)", () => {
+describe("strict-install.yml writer split (#4077)", () => {
 	type SplitJob = {
 		if?: unknown;
 		needs?: unknown;
@@ -611,7 +610,7 @@ describe("host-latest.yml writer split (#4077)", () => {
 	};
 	const smoke = jobs["host-latest-smoke"];
 	const notify = jobs["host-latest-notify"];
-	const notifyStep = notify.steps?.find((s) =>
+	const notifyStep = notify?.steps?.find((s) =>
 		s.name?.startsWith("Notify install drift"),
 	);
 

@@ -81,7 +81,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		const workflow = load("strict-install.yml");
 		const job = workflow.jobs?.["strict-install-cold-cache"];
 		expect(job, "strict-install-cold-cache").toBeDefined();
-		expect(job?.if).toBeUndefined();
+		expect(job?.if).toBe("github.event_name != 'schedule'");
 		expect(job?.["continue-on-error"]).toBeUndefined();
 		// Recurrence (2026-10-07, #4067 r2): `${{ runner.temp }}` in job-level
 		// `env:` made GitHub reject the whole ci.yml, so no pull_request run

@@ -126,7 +126,7 @@ on:
   # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
   # mise-repro -- because the lane a change edits must be a lane some
   # pre-merge run can execute. The nightly drift tracker runs separately
-  # in host-latest.yml (#5505).
+  # in strict-install.yml (#5505).
   pull_request:
     branches: [master]
     paths: *install-smoke-paths
