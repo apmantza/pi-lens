@@ -2246,7 +2246,19 @@
 						"ClearIntent"
 					]
 				}
-			]
+			],
+			"pins": {
+				"QueuedRemoval": {
+					"value": "TRUE",
+					"test": "tests/clients/instance-registry-session-replacement.test.ts",
+					"title": "joins its own held write before a quitting caller exits (#6081)"
+				},
+				"SharedDeadline": {
+					"value": "TRUE",
+					"test": "tests/clients/instance-registry-session-replacement.test.ts",
+					"title": "retains the row and records expiry once when the quit budget is spent (#6099)"
+				}
+			}
 		},
 		"session-straddle": {
 			"notCodeChoice": [

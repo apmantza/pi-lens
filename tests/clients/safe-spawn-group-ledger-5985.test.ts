@@ -666,7 +666,7 @@ describe.skipIf(process.platform !== "linux")(
 				expect(entryPids(ws)).toContain(process.pid);
 				// The evicted group still runs, so the host still holds it.
 				expect(holdsChildren()).toBe(true);
-				deregisterInstance({ processExiting: true });
+				await deregisterInstance({ processExiting: true });
 				expect(entryPids(ws)).toContain(process.pid);
 				// The exit kill runs after the deregister. It cannot confirm the
 				// evicted group's end, so its verdict is unclean.

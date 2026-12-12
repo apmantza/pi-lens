@@ -4648,6 +4648,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 			| { reason?: string; targetSessionFile?: string }
 			| undefined;
 		const shutdownReason = shutdownEvent?.reason;
+		const quitDeadline =
+			shutdownReason === "quit"
+				? Date.now() + HOOK_WALL_BUDGET_MS.session_shutdown_quit
+				: undefined;
 		// #3611/#4554 r5: handoff and member cleanup share the teardown's
 		// existing retirement boundary, including a throwing store snapshot.
 		try {
@@ -4829,12 +4833,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// itself join the same serialized writer drain. Returning the promise keeps
 			// pi's awaited shutdown boundary without delaying synchronous lifecycle work
 			// for existing embedders that call handlers directly.
-			const ndjsonDrain = bounded(flushAllNdjsonWriters(), {
-				ms: HOOK_WALL_BUDGET_MS[shutdownBudgetKey],
-				signal: undefined,
-				hook: "session_shutdown",
-				label: "ndjson-writers",
-			});
+			const ndjsonDrain = flushAllNdjsonWriters();
 
 			const switchesSessionFile =
 				typeof shutdownEvent?.targetSessionFile === "string" &&
@@ -4848,11 +4847,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 			}
 
 			cancelLSPIdleReset();
-			// #449 slice 1: SYNC-only deregistration (no child spawns — see the
-			// processExiting note below); safe to call unconditionally here.
+			// #6081: quit returns the registry owner's tail join to pi; a
+			// replacement still deregisters synchronously. Neither spawns children.
 			// #5699: on a quit the entry outlives this call while LSP children
 			// are held; the exit hook removes it once their kills are confirmed.
-			deregisterInstance({ processExiting: shutdownReason === "quit" });
+			const registryDrain = deregisterInstance({
+				processExiting: shutdownReason === "quit",
+				quitDeadline,
+			});
 			// #2467: no analyzer bootstrap may START loading from here on. A demand
 			// already in flight keeps its promise and still settles — the gate is
 			// checked only when no flight exists. Nothing is spawned, which is what
@@ -4893,7 +4895,15 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// process from exiting (the #1097 lesson: what survives IS the leak).
 			// No-op unless PI_LENS_DEBUG_HANDLES=1.
 			dumpActiveHandles("session_shutdown");
-			return ndjsonDrain;
+			return bounded(Promise.all([registryDrain, ndjsonDrain]), {
+				ms:
+					quitDeadline === undefined
+						? HOOK_WALL_BUDGET_MS[shutdownBudgetKey]
+						: Math.max(0, quitDeadline - Date.now()),
+				signal: undefined,
+				hook: "session_shutdown",
+				label: "shutdown-writers",
+			});
 		} finally {
 			// A non-last leave keeps the activation current for its siblings,
 			// and gives its session id back to the lookup (#4965).

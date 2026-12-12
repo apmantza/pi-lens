@@ -28,6 +28,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeFilePath } from "../../clients/path-utils.js";
 import { waitFor } from "./interleaving-kit.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 let dir: string;
@@ -170,6 +171,94 @@ describe("instance registry across a session replacement (#3498)", () => {
 		await registry._settleRegistryMutationsForTests();
 		expect(removalStarted).toBe(true);
 	}
+
+	it("retains the row and records expiry once when the quit budget is spent (#6099)", async () => {
+		await registry.registerInstance(ROOT_A);
+		// registerInstance prepends the production exit removal before the sink
+		// flusher. Call that listener without terminating the test worker.
+		const exitRemoval = process
+			.listeners("exit")
+			.find((listener) => String(listener).includes("removeOwnEntryAtExit"));
+		if (!exitRemoval)
+			throw new Error("registry exit removal was not registered");
+		const read = fs.promises.readFile.bind(fs.promises);
+		let release!: () => void;
+		let entered!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const admission = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		let once = false;
+		vi.spyOn(fs.promises, "readFile").mockImplementation((async (
+			...args: Parameters<typeof fs.promises.readFile>
+		) => {
+			if (!once && args[0] === registryFilePath()) {
+				once = true;
+				entered();
+				await held;
+			}
+			return read(...args);
+		}) as typeof fs.promises.readFile);
+		const heartbeat = registry.updateHeartbeat();
+		await admission;
+		const drain = registry.deregisterInstance({
+			processExiting: true,
+			quitDeadline: 0,
+		});
+		try {
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			exitRemoval(0);
+			exitRemoval(0);
+			expect(ownEntry()).toBeDefined();
+			const { flushLatencyLog } =
+				await import("../../clients/latency-logger.js");
+			await flushLatencyLog();
+			const sink = readNdjsonRows<{ metadata?: { kind?: string } }>(
+				path.join(dir, "latency.log"),
+			);
+			expect(sink.skipped).toBe(0);
+			expect(
+				sink.rows.filter(
+					(row) =>
+						row.metadata?.kind === "instance-registry-quit-budget-exhausted",
+				),
+			).toHaveLength(1);
+		} finally {
+			release();
+			await heartbeat;
+			await drain;
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("joins its own held write before a quitting caller exits (#6081)", async () => {
+		await registry.registerInstance(ROOT_A);
+		const readFile = fs.promises.readFile.bind(fs.promises);
+		let quitStarted!: (ends: void | Promise<void>) => void;
+		const quit = new Promise<void>((resolve) => {
+			quitStarted = resolve;
+		});
+		let once = false;
+		vi.spyOn(fs.promises, "readFile").mockImplementation((async (
+			...args: Parameters<typeof fs.promises.readFile>
+		) => {
+			if (!once && args[0] === registryFilePath()) {
+				once = true;
+				quitStarted(registry.deregisterInstance({ processExiting: true }));
+			}
+			return readFile(...args);
+		}) as typeof fs.promises.readFile);
+		const heartbeat = registry.updateHeartbeat();
+		try {
+			await quit;
+			expect(ownEntry()).toBeUndefined();
+		} finally {
+			await heartbeat;
+			await registry._settleRegistryMutationsForTests();
+		}
+	});
 
 	it("removes the entry when shutdown lands while this process's heartbeat holds the lock", async () => {
 		await registry.registerInstance(ROOT_A);

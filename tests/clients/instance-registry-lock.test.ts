@@ -196,6 +196,30 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 	// The same race on the bare generation lock, without the registry's
 	// pre-generation lock file (which would block p3 on its own): both takers
 	// judged lock.1's owner dead, and only one create of lock.2 may succeed.
+	it("spends only the supplied quit remainder on sync lock backoff (#6099)", () => {
+		const { target } = tempTarget();
+		fs.writeFileSync(`${target}.lock`, `${process.ppid} ${Date.now()}\n`);
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		// Advance virtual time by the requested sleep, with one tick of syscall
+		// overhead so a zero sleep at the inclusive deadline still progresses.
+		const sleep = vi
+			.spyOn(Atomics, "wait")
+			.mockImplementation((_array, _index, _value, timeout) => {
+				vi.advanceTimersByTime(Math.max(1, timeout ?? 0));
+				return "timed-out";
+			});
+		try {
+			expect(
+				withInstanceRegistryLockSync(target, () => "entered", 1),
+			).toBeUndefined();
+			expect(vi.getMockedSystemTime()?.getTime()).toBeLessThanOrEqual(2);
+		} finally {
+			sleep.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
 	it("lets one exclusive create win a dead owner's generation", async () => {
 		const { dir, gens } = tempTarget();
 		const dead = await deadPid();

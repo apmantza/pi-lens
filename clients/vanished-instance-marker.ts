@@ -1,14 +1,9 @@
 /**
  * Vanished-instance markers (#1123 item 2, first slice — instance health).
  *
- * `deregisterInstance()` (clients/instance-registry.ts) SYNCHRONOUSLY removes
- * a process's own entry from `instances.json` on a clean `session_shutdown`.
- * That means the entry's mere PRESENCE in the registry, combined with a
- * pid-confirmed-dead owner, is already proof the process never reached that
- * shutdown path — no separate "clean shutdown" flag is needed on
- * `InstanceEntry` (the registry already carries `heartbeatAt`/`rssBytes`,
- * which is exactly the "lastSeen"/"rss" pair this marker needs; both are
- * used AS-IS, per the instruction to add fields only if missing).
+ * A dead pid's registry entry means cleanup was not confirmed. A graceful
+ * quit can also leave it behind when the registry lock is unavailable, so
+ * presence alone does not establish a crash or a missing shutdown event.
  *
  * `sweepOrphans()` (clients/instance-reaper.ts) already prunes these exact
  * dead-pid entries out of the registry as part of #472's orphan-LSP reap —
@@ -35,8 +30,7 @@ export interface VanishedInstance {
 
 /**
  * PURE: registry entries whose owning pid is confirmed dead. Every such entry
- * is, by construction (see module docstring), one that exited without
- * reaching `deregisterInstance()`. Uses the SAME conservative liveness
+ * lacks confirmed registry cleanup (see module docstring). Uses the SAME conservative liveness
  * contract as the reaper (`isPidAlive`, defaulting to `realIsPidAlive`):
  * ESRCH-only-means-dead, any ambiguous signal (EPERM, unknown) stays "alive"
  * — never flag a live-but-unverifiable instance as vanished.
@@ -68,7 +62,7 @@ export function logVanishedInstances(
 		for (const instance of vanished) {
 			const rssMb = Math.round(instance.rssBytes / (1024 * 1024));
 			logSessionStart(
-				`previous instance pid ${instance.pid} last seen ${instance.lastSeenAt} (RSS ${rssMb}MB) exited without shutdown`,
+				`previous instance pid ${instance.pid} last seen ${instance.lastSeenAt} (RSS ${rssMb}MB) registry entry remained after exit; shutdown unconfirmed`,
 			);
 		}
 	} catch {

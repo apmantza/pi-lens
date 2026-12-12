@@ -508,7 +508,7 @@ TdJoined ==
     /\ UNCHANGED <<sess, live, entry, intent, tail, tpc, lock, hbPc, hbMissing,
                    spawned, secDone, gen, secReg, rmLanded, stuck, rpPc, hs, rec>>
 
-\* The real-time bound on the join ran out (the `[registry-settle]` line).
+\* The real-time bound on the join ran out.
 TdGiveUp ==
     /\ Teardown = "bounded" /\ td = "join" /\ ~Drained
     /\ lock \notin {"tail", "hb", "reaper"}

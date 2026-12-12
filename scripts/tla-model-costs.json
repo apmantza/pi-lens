@@ -29,7 +29,8 @@
 		"local-5957 (formal/lsp-diagnostics-freshness: DeclinedPrimary and its three Mut configs, TLC 1.7.4 one worker, 0.6 s each locally; seconds set to the family's 1.2 s CI figure; states 15, 5, 12, 5)",
 		"local-5999 (formal/session-lifecycle: TurnEndDelivery and its four failing configs, TLC 1.7.4 one worker, under 1 s each locally; seconds set to a 1.7 s CI figure small configs of the family have; states 504, 132, 19, 30, 24)",
 		"local-5999-r5 (formal/session-lifecycle: all seven TurnEndDelivery configs, TLC 1.7.4 one worker; command and counts in the family README; each under 1 s locally, seconds retain the 1.7 s small-config CI estimate; as-built 504 -> 4972 states)",
-		"local-5999-r6 (formal/session-lifecycle: all nine TurnEndDelivery configs, same command; each under 1 s locally, the two new ones get the 1.7 s estimate; as-built 4972 -> 10268 states)"
+		"local-5999-r6 (formal/session-lifecycle: all nine TurnEndDelivery configs, same command; each under 1 s locally, the two new ones get the 1.7 s estimate; as-built 4972 -> 10268 states)",
+		"local-6081 (session-registry quit order; Java 21, TLC 1.7.4, one worker; raw output in tests/fixtures/tla-model-costs/6081-registry-quit.txt)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -829,6 +830,8 @@
 		"formal/session-registry/FixNoRetry.cfg": 1.9,
 		"formal/session-registry/FixNoRootIntentGate.cfg": 9.4,
 		"formal/session-registry/FixNoRootLease.cfg": 7.5,
+		"formal/session-registry/Quit6081BudgetResidue.cfg": 0.6,
+		"formal/session-registry/Quit6081Joined.cfg": 0.6,
 		"formal/session-registry/ReaperPruneResidue.cfg": 3.1,
 		"formal/session-registry/Replacement.cfg": 7.8,
 		"formal/session-registry/ReplacementContention.cfg": 14.9,
@@ -1011,7 +1014,9 @@
 		"formal/turn-state-worklist/NoPartition.cfg": 0.58,
 		"formal/turn-state-worklist/PreFix.cfg": 0.597,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
-		"formal/turn-state-worklist/Shipped.cfg": 0.633
+		"formal/turn-state-worklist/Shipped.cfg": 0.633,
+		"formal/session-registry/Quit6099SharedBudget.cfg": 0.6,
+		"formal/session-registry/Quit6099TwoDeadlines.cfg": 0.6
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1800,6 +1805,8 @@
 		"formal/session-registry/FixNoRetry.cfg": 308,
 		"formal/session-registry/FixNoRootIntentGate.cfg": 129353,
 		"formal/session-registry/FixNoRootLease.cfg": 46269,
+		"formal/session-registry/Quit6081BudgetResidue.cfg": 4,
+		"formal/session-registry/Quit6081Joined.cfg": 29,
 		"formal/session-registry/ReaperPruneResidue.cfg": 11278,
 		"formal/session-registry/Replacement.cfg": 93032,
 		"formal/session-registry/ReplacementContention.cfg": 171493,
@@ -1977,6 +1984,8 @@
 		"formal/turn-state-worklist/NoPartition.cfg": 13,
 		"formal/turn-state-worklist/PreFix.cfg": 13,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 55,
-		"formal/turn-state-worklist/Shipped.cfg": 1400
+		"formal/turn-state-worklist/Shipped.cfg": 1400,
+		"formal/session-registry/Quit6099SharedBudget.cfg": 47,
+		"formal/session-registry/Quit6099TwoDeadlines.cfg": 46
 	}
 }

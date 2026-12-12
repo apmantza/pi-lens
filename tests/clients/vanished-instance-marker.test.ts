@@ -111,7 +111,9 @@ describe("logVanishedInstances (fail-then-pass wiring)", () => {
 		expect(line).toContain("previous instance pid 4242");
 		expect(line).toContain("2026-08-06T23:00:00.000Z");
 		expect(line).toContain("700MB"); // 734003200 bytes ≈ 700MB
-		expect(line).toContain("exited without shutdown");
+		expect(line).toContain(
+			"registry entry remained after exit; shutdown unconfirmed",
+		);
 	});
 
 	it("logs nothing for a clean-shutdown entry (pid alive, or entry already removed)", () => {

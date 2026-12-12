@@ -1,0 +1,166 @@
+Measuring command: Java 21 -Xmx768m, check-tla-models.mjs buildJavaArgs, one TLC worker; wall seconds include JVM startup.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 112 and seed -8452011650001653209 with 1 worker on 32 cores with 736MB heap and 64MB offheap memory [pid: 4103973] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxjmjcxo-15/formal/session-registry/QuitRegistry.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxjmjcxo-15-tmp/tlc-Quit6081BudgetResidue/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxjmjcxo-15-tmp/tlc-Quit6081BudgetResidue/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module QuitRegistry
+Starting... (2026-12-12 01:47:26)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-12 01:47:26.
+Error: Invariant NoResidue is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ expired = FALSE
+/\ lock = "none"
+/\ child = "waiting"
+/\ recorded = FALSE
+/\ tail = <<"heartbeat", "barrier">>
+/\ pc = "join"
+/\ entry = TRUE
+
+State 2: <Next line 40, col 9 to line 41, col 72 of module QuitRegistry>
+/\ expired = TRUE
+/\ lock = "none"
+/\ child = "waiting"
+/\ recorded = TRUE
+/\ tail = <<"heartbeat", "barrier">>
+/\ pc = "done"
+/\ entry = TRUE
+
+4 states generated, 4 distinct states found, 2 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-12 01:47:26)
+ok   formal/session-registry/Quit6081BudgetResidue.cfg: expected violated NoResidue, got violated NoResidue (0.6s, 4 distinct states)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 54 and seed 1558827488605382707 with 1 worker on 32 cores with 736MB heap and 64MB offheap memory [pid: 4104088] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxjmjcxo-15/formal/session-registry/QuitRegistry.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxjmjcxo-15-tmp/tlc-Quit6081Joined/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxjmjcxo-15-tmp/tlc-Quit6081Joined/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module QuitRegistry
+Starting... (2026-12-12 01:47:27)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-12 01:47:27.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.9E-18
+34 states generated, 29 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-12 01:47:27)
+ok   formal/session-registry/Quit6081Joined.cfg: expected pass, got pass (0.6s, 29 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 108 and seed 3123153739118484982 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 3584931] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxk34v1f-29/formal/session-registry/QuitExitBudget.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxk34v1f-29-tmp/Quit6099SharedBudget/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module QuitExitBudget
+Starting... (2026-12-12 09:29:30)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-12 09:29:30.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.9E-17
+78 states generated, 47 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 2).
+Finished in 00s at (2026-12-12 09:29:30)
+
+ok   formal/session-registry/Quit6099SharedBudget.cfg: expected pass, got pass (0.6s, 47 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 3 and seed -2281495585041840857 with 1 worker on 32 cores with 491MB heap and 64MB offheap memory [pid: 3584965] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxk34v1f-29/formal/session-registry/QuitExitBudget.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxk34v1f-29-tmp/Quit6099TwoDeadlines/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module QuitExitBudget
+Starting... (2026-12-12 09:29:31)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-12 09:29:31.
+Error: Invariant QuitBound is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 2: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 3: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 4: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 5: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 6: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 2
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 7: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 3
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 8: <Next line 38, col 9 to line 39, col 92 of module QuitExitBudget>
+/\ elapsed = 3
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ phase = "done"
+/\ exitAt = 1
+/\ entry = FALSE
+
+70 states generated, 46 distinct states found, 8 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-12-12 09:29:31)
+
+ok   formal/session-registry/Quit6099TwoDeadlines.cfg: expected violated QuitBound, got violated QuitBound (0.6s, 46 distinct states)

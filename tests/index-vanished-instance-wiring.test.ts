@@ -274,7 +274,9 @@ describe("index session_start vanished-instance wiring (#1123 item 2)", () => {
 		expect(line).toContain(`previous instance pid ${deadPid}`);
 		expect(line).toContain("2026-08-06T22:30:00.000Z");
 		expect(line).toContain("512MB");
-		expect(line).toContain("exited without shutdown");
+		expect(line).toContain(
+			"registry entry remained after exit; shutdown unconfirmed",
+		);
 
 		// The reaper's own dead-pid prune still ran afterward — the marker read
 		// must not have swallowed or blocked it.

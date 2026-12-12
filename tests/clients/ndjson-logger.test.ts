@@ -275,7 +275,7 @@ describe("createNdjsonLogger", () => {
 			);
 			expect(rows).toHaveLength(1);
 			expect(rows[0]?.latestReasons[0]?.subject).toBe(
-				"session_shutdown:ndjson-writers",
+				"session_shutdown:shutdown-writers",
 			);
 		} finally {
 			// Leave no live writer state behind: open the gate, then wait until this
