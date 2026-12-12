@@ -1304,6 +1304,9 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		["TLA+ checks (shard 4/4)", "success"],
 		["TLA+ checks", "cancelled"],
 		["Other checks (shard 4/4)", "cancelled"],
+		["Unit tests (shard 10/12)", "success"],
+		["Unit tests (shard 4/4) retry", "cancelled"],
+		["Other\nUnit tests (shard 4/4)", "cancelled"],
 	])("judges a cancellation of %s as %s", (name, expected) => {
 		const runs = shardShape().map((run) =>
 			run.id === 8 ? { ...run, name } : run,
