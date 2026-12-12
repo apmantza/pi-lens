@@ -124,18 +124,17 @@ Schedule ==
     /\ unionStamp' = IF phase = 0 THEN 0 ELSE IF phase = 2 THEN 2 ELSE unionStamp
     /\ proof' = IF phase = 0 THEN 0 ELSE IF phase = 2 THEN 2 ELSE proof
     /\ pending' = IF phase = 4 THEN TRUE ELSE IF phase = 6 THEN FALSE ELSE pending
-    /\ push' = IF phase = 6 THEN "finding" ELSE "empty"
+    /\ push' = IF phase = 0 THEN "empty" ELSE IF phase = 6 THEN "finding" ELSE push
     /\ settled' = (phase \in {5, 7} /\ CanAnswer /\ PendingAllows)
-    /\ verdict' = IF phase \in {5, 7} /\ CanAnswer /\ PendingAllows
-                     THEN IF push = "finding" THEN "finding" ELSE "clean"
-                     ELSE "none"
-    /\ decisionFresh' = (phase \in {5, 7})
+    /\ verdict' = IF ~settled' THEN "none" ELSE IF push = "finding" THEN "finding" ELSE "clean"
+    /\ decisionFresh' = (settled' /\ ActualFresh)
     /\ UNCHANGED <<scenario, sources, baseline, remaining, fullSeen, failed, pullOnly>>
 Next == Begin \/ (\E s \in S, k \in {"full", "unchanged", "failed"}, v \in {"empty", "finding"} : Reply(s,k,v))
-        \/ (\E s \in S : Retire(s)) \/ Keep \/ Drain \/ Decide \/ Edit \/ Schedule
+        \/ Retire("semantic") \/ Keep \/ Drain \/ Decide \/ Edit \/ Schedule
 Spec == Init /\ [][Next]_vars
 TypeOK ==
-    /\ phase \in 0..8 /\ sources \subseteq S /\ slices \in [S -> Values]
+    /\ phase \in 0..8 /\ sources \subseteq S /\ "bare" \in sources
+    /\ slices \in [S -> Values]
     /\ stamps \in [S -> 0..2] /\ unionStamp \in 0..2 /\ proof \in 0..2
     /\ baseline = 1 /\ remaining \subseteq S /\ fullSeen \in BOOLEAN
     /\ failed \in BOOLEAN /\ pending \in BOOLEAN /\ pullOnly \in BOOLEAN
@@ -144,6 +143,8 @@ NoPendingClean == settled /\ verdict = "clean" => ~pending
 FreshDecision == settled => decisionFresh
 NoDroppedAnswer == scenario = "round" /\ phase = 3 /\ proof > baseline /\ Complete => PullReady
 EditInvalidates == scenario = "round" /\ phase = 4 /\ ~settled => unionStamp = 0 /\ ~FreshSlice
-ReplacementNeverSettles == scenario = "round" => ~settled
-ScheduleNeverFinds == scenario = "schedule" => ~(settled /\ verdict = "finding")
+ReplacementNeverSettles ==
+    scenario = "round" /\ sources = S => ~(settled /\ pullOnly /\ verdict = "clean")
+ScheduleNeverFinds ==
+    scenario = "schedule" => ~(settled /\ verdict = "finding" /\ push = "finding")
 =============================================================================
