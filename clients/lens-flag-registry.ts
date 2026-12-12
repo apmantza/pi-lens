@@ -252,7 +252,7 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 	{
 		name: "lens-retain-injections",
 		description:
-			"Re-send each request's injected findings unchanged, at the same place, in every later request of the session, so an exact-prefix prompt cache (a local llama.cpp or Qwen server) keeps the whole conversation. Each retained block is labelled a snapshot; findings are still delivered once (#4743). Default off, except on when unset for anthropic-messages and claude-bridge models (#5770, #5931) for locally served models: pi's llama.cpp provider, or a base URL on this machine or its own network (#5852), and once the session's provider has served a cached prompt, read from its own usage records (#6109). contextInjection.retain=false in ~/.pi-lens/config.json opts out there, and true turns it on for every model.",
+			"Re-send each request's injected findings unchanged, at the same place, in every later request of the session, so an exact-prefix prompt cache (a local llama.cpp or Qwen server) keeps the whole conversation. Each retained block is labelled a snapshot; findings are still delivered once (#4743). Default off, except on when unset for anthropic-messages and claude-bridge models (#5770, #5931), for locally served models: pi's llama.cpp provider, or a base URL on this machine or its own network (#5852), and once the session's provider has served a cached prompt, read from its own usage records (#6109). contextInjection.retain=false in ~/.pi-lens/config.json opts out there, and true turns it on for every model.",
 		configKey: "contextInjection.retain",
 		negated: false,
 		default: false,
