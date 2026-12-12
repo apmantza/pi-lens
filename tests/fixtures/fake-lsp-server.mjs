@@ -1259,7 +1259,7 @@ function replyToScriptedPull(id, uri, answer, first) {
 		const result = {
 			...(words.includes("unchanged")
 				? unchanged
-				: full(words.includes("finding") ? [WIRE_FINDING] : [])),
+				: full(words.includes("finding") ? [{ ...WIRE_FINDING, ...(words.includes("new") && { code: "PUB2", message: "replacement finding" }) }] : [])),
 			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
 		};
 		send({ jsonrpc: "2.0", id, result });
@@ -1303,6 +1303,7 @@ function registerPull() {
 					registerOptions: {
 						interFileDependencies: false,
 						workspaceDiagnostics: false,
+						...(process.env.FAKE_LSP_PULL_IDENTIFIER && { identifier: process.env.FAKE_LSP_PULL_IDENTIFIER }),
 					},
 				},
 			],

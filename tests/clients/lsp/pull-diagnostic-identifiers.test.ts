@@ -671,6 +671,37 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 		state.serverStatus = { quiescent: true, failed: false, revision: 3 };
 	};
 
+	it("a failed source cannot lend its old answer to a new fan-out (#6114)", async () => {
+		const failing = new Set<string>();
+		const { state, pull } = await emptySources(failing);
+		await pull();
+		const baseline = state.diagnosticsVersion;
+		failing.add("semantic");
+		expect(await pull()).toBe("deadline-expired");
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeLessThanOrEqual(
+			baseline,
+		);
+	});
+
+	it("a last unchanged source completes a new full answer but does not renew it alone (#6114)", async () => {
+		const { state, pull } = await emptySources(new Set());
+		await pull();
+		const baseline = state.diagnosticsVersion;
+		loadingPassed(state);
+		const unchanged = { kind: "unchanged", resultId: "syntax" };
+		installSendRequest(state, async (_, params) =>
+			identifierOf(params) === "syntax"
+				? unchanged
+				: { kind: "full", items: [] },
+		);
+		await pull();
+		const version = diagnosticsVersionForPath(state, TEST_KEY);
+		expect(version).toBeGreaterThan(baseline);
+		installSendRequest(state, async () => unchanged);
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(version);
+	});
+
 	it("the oldest source decides until it answers again", async () => {
 		const failing = new Set<string>();
 		const { state, pull } = await emptySources(failing);
@@ -766,6 +797,14 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 	it("a retired source leaves no date behind", async () => {
 		const { state, pull } = await emptySources(new Set(["bare", "syntax"]));
 		loadingPassed(state);
+		await pull();
+		// #6114: a lone empty slice cannot speak for the failed sources.
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+		// A finding from that same source does speak until it retires.
+		installSendRequest(state, async (_, params) => {
+			if (identifierOf(params) !== "semantic") throw new Error("no answer");
+			return { kind: "full", items: [diagnostic(1, "semantic")] };
+		});
 		await pull();
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
 

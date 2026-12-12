@@ -38,6 +38,12 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import {
+	checkCrossProcessLspBudget,
+	_resetLspBudgetDecisionForTests,
+} from "../../../clients/lsp-budget.js";
+import { _resetInstanceRegistryEnabledForTests } from "../../../clients/instance-registry.js";
+import { createLSPClient } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
@@ -45,6 +51,10 @@ import {
 	markPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	normalizeLoggedPath,
+	normalizeMapKey,
+} from "../../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
@@ -99,12 +109,23 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		service = new LSPService();
 	});
 	afterEach(async () => {
+		_resetLspBudgetDecisionForTests();
+		_resetInstanceRegistryEnabledForTests();
 		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
 		vi.unstubAllEnvs();
 		await service.shutdown();
 		procs.length = 0;
 		removeTempDirSync(tmp);
 	});
+
+	async function spawnFixture(fixtureEnv: Record<string, string>) {
+		const proc = await spawnFakeLspServer({
+			cwd: tmp,
+			env: { ...process.env, ...fixtureEnv },
+		});
+		procs.push(proc);
+		return proc;
+	}
 
 	/** One pull-mode "rust" server on `.fkr` files whose fixture env is `fixtureEnv`. */
 	function register(
@@ -120,14 +141,10 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			// The cascade reads a TypeScript neighbour from the client's store.
 			autoPropagateDiagnostics: extension === ".ts",
 			root: async () => tmp,
-			spawn: async () => {
-				const proc = await spawnFakeLspServer({
-					cwd: tmp,
-					env: { ...process.env, ...fixtureEnv },
-				});
-				procs.push(proc);
-				return { process: proc, source: "test" };
-			},
+			spawn: async () => ({
+				process: await spawnFixture(fixtureEnv),
+				source: "test",
+			}),
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(extension) ? [server] : [],
@@ -688,6 +705,181 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const pullsSeen = (trace: string) =>
 			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
 				?.length ?? 0;
+
+		// #6115 F1: an inherited slice predates the second touch; only a new
+		// finding accepted while its failed pull is held can answer that wait.
+		it.each([false, true])(
+			"dates a finding slice against the real touch wait (replacement %s, #6114)",
+			async (replacement) => {
+				const trace = path.join(tmp, "finding-stamp.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_REGISTER_PULL_DYNAMICALLY: "1",
+					FAKE_LSP_PULL_IDENTIFIER: "semantic",
+					...script({
+						firstPull: replacement ? [[200, "refresh"]] : [],
+						pulls: [
+							"empty",
+							"finding",
+							"empty",
+							"fail+after700",
+							"fail",
+							"finding+new+after100",
+						],
+					}),
+				});
+				fs.writeFileSync(file, DIRTY);
+				const acquired = await service.getClientForFile(file);
+				if (!acquired) throw new Error("client missing");
+				await waitFor(
+					() =>
+						acquired.client.getWorkspaceDiagnosticsSupport()
+							.diagnosticProviderKind,
+					(kind) => kind === "dynamic",
+				);
+				const seed = await touch(file, DIRTY);
+				expect(seed?.diags.map((d) => d.code)).toEqual(["PUB1"]);
+				vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
+				vi.stubEnv("PI_LENS_CROSS_PROCESS_BUDGET", "1");
+				vi.stubEnv("PI_LENS_LSP_BUDGET_CEILING", "1");
+				_resetInstanceRegistryEnabledForTests();
+				const now = new Date().toISOString();
+				const childPid = procs[0].process.pid;
+				if (!childPid) throw new Error("fixture pid missing");
+				await checkCrossProcessLspBudget({
+					registry: [
+						{
+							pid: process.pid,
+							startedAt: now,
+							heartbeatAt: now,
+							projectRoot: tmp,
+							rssBytes: 0,
+							lspChildCount: 1,
+							lspChildren: [
+								{
+									pid: childPid,
+									serverId: "fake-rust",
+									command: process.execPath,
+									spawnedAt: now,
+								},
+							],
+						},
+					],
+				});
+				writeDurableLatencyRows();
+				await flushLatencyLog();
+				const start = readNdjsonRows(getLatencyLogPath()).rows.length;
+				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
+				const result = await touch(file, DIRTY);
+				expect(wait).toHaveBeenCalledWith(
+					file,
+					expect.any(Number),
+					expect.objectContaining({ pullOnly: true }),
+				);
+				expect(await wait.mock.results[0].value).toBe(
+					replacement ? "answered" : "deadline-expired",
+				);
+				expect(result?.diags.map((d) => d.code)).toEqual([
+					replacement ? "PUB2" : "PUB1",
+				]);
+				expect(pullsSeen(trace)).toBe(replacement ? 6 : 4);
+				await flushLatencyLog();
+				const rows = readNdjsonRows<{ phase?: string; filePath?: string }>(
+					getLatencyLogPath(),
+				);
+				expect(rows.skipped).toBe(0);
+				const ownRows = rows.rows
+					.slice(start)
+					.filter(
+						(row) =>
+							row.filePath === normalizeLoggedPath(normalizeMapKey(file)) ||
+							row.filePath === normalizeLoggedPath(tmp),
+					);
+				expect(ownRows.some((row) => row.phase === "lsp_pull_failed")).toBe(
+					true,
+				);
+				expect(
+					ownRows.filter(
+						(row) => row.phase === "lsp_pull_skipped_budget_exhausted",
+					),
+				).toHaveLength(0);
+			},
+			15_000,
+		);
+
+		// #6114: a refresh supersedes the first pull. The replacement can arrive
+		// during the command override's retry window, before the push wait arms.
+		describe.each(["override", undefined] as const)(
+			"Python refresh with launch variant %s (#6114)",
+			(launchVariant) => {
+				async function check(first: string, replacement: string) {
+					const file = path.join(tmp, "main.py");
+					const trace = path.join(tmp, "trace.log");
+					const proc = await spawnFixture({
+						FAKE_LSP_TRACE_FILE: trace,
+						...script({
+							edits: [[[30, "refresh"]]],
+							pulls: [first, replacement],
+						}),
+					});
+					const client = await createLSPClient({
+						serverId: "python",
+						launchVariant,
+						process: proc,
+						root: tmp,
+					});
+					try {
+						const minVersion = client.diagnosticsVersion;
+						await client.notify.open(file, "x = 1\n", "python");
+						const outcome = await client.waitForDiagnostics(file, 10_000, {
+							minVersion,
+							pullSettleSource: "pull-warmup",
+							abortSignal: AbortSignal.timeout(2_000),
+						});
+						expect(pullsSeen(trace)).toBe(2);
+						return {
+							outcome,
+							fresh: client.getDiagnosticsVersionForPath(file) > minVersion,
+							codes: client.getDiagnostics(file).map((d) => d.code),
+						};
+					} finally {
+						await client.shutdown();
+					}
+				}
+
+				it("takes the empty refresh answer without waiting for the deadline", async () => {
+					expect(await check("empty+after100", "empty+after140")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: [],
+					});
+				});
+
+				it("ignores the obsolete finding even if it arrives last", async () => {
+					expect(await check("finding+after180", "empty")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: [],
+					});
+				});
+
+				it("keeps an error that arrives after the stale empty reply", async () => {
+					expect(await check("empty+after100", "finding+after420")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: ["PUB1"],
+					});
+				});
+
+				it("does not count the stale reply when the refresh fails", async () => {
+					expect(await check("empty+after100", "fail")).toEqual({
+						outcome: "aborted",
+						fresh: false,
+						codes: [],
+					});
+				});
+			},
+		);
 
 		it.each<[string, Steps]>([
 			[

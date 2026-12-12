@@ -1,0 +1,923 @@
+Measured locally for #6115 with JRE 21 and TLC 1.7.4 (TLC2 Version 2.19).
+Command per config: java -Djava.io.tmpdir=<private tmp> -XX:+UseParallelGC -cp .cache/tla2tools.jar tlc2.TLC -workers 1 -metadir <private tmp> -config <name>.cfg PullAnswer
+
+ok   formal/lsp-diagnostics-freshness/PullAnswer.cfg: expected pass, got pass (0.7s, 2094 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg: expected violated FreshDecision, got violated FreshDecision (0.8s, 1925 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutPending.cfg: expected violated NoPendingClean, got violated NoPendingClean (0.8s, 1663 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg: expected violated FreshDecision, got violated FreshDecision (0.7s, 1557 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutRetire.cfg: expected violated NoDroppedAnswer, got violated NoDroppedAnswer (0.7s, 666 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg: expected violated ReplacementNeverSettles, got violated ReplacementNeverSettles (0.7s, 1563 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg: expected violated ScheduleNeverFinds, got violated ScheduleNeverFinds (0.7s, 2094 distinct states)
+
+PullAnswer.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 51 and seed -591128968292680135 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2712399] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-wGS33O/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-wGS33O/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-wGS33O/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:21)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:21.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.3E-13
+5881 states generated, 2094 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 00s at (2026-12-12 19:40:21)
+
+
+PullMutOldSlice.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 95 and seed -4337887142990779352 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2712872] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-3d2TPT/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-3d2TPT/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-3d2TPT/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:22)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:22.
+Error: Invariant FreshDecision is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 5: <Retire line 84, col 5 to line 90, col 95 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "finding"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = TRUE
+/\ failed = TRUE
+/\ push = "empty"
+
+5116 states generated, 1925 distinct states found, 704 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 00s at (2026-12-12 19:40:22)
+
+
+PullMutPending.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 119 and seed -6087255250709715169 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2713341] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-A6Jwfc/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-A6Jwfc/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-A6Jwfc/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:23)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:23.
+Error: Invariant NoPendingClean is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = TRUE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Retire line 84, col 5 to line 90, col 95 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = TRUE
+/\ verdict = "clean"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = FALSE
+/\ push = "empty"
+
+3511 states generated, 1663 distinct states found, 859 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 00s at (2026-12-12 19:40:23)
+
+
+PullMutRenewRetire.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 103 and seed 5199164217592454830 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2713730] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-Nd9I8M/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-Nd9I8M/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-Nd9I8M/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:23)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:23.
+Error: Invariant FreshDecision is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 5: <Retire line 84, col 5 to line 90, col 95 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "clean"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = TRUE
+/\ push = "empty"
+
+3044 states generated, 1557 distinct states found, 912 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 4).
+Finished in 00s at (2026-12-12 19:40:24)
+
+
+PullMutRetire.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 64 and seed -1477142626176490765 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2713932] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-RNi0n3/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-RNi0n3/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-RNi0n3/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:24)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:24.
+Error: Invariant NoDroppedAnswer is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Retire line 84, col 5 to line 90, col 95 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+2153 states generated, 666 distinct states found, 319 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 6).
+Finished in 00s at (2026-12-12 19:40:24)
+
+
+PullReplacementWitness.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 2 and seed 7127779746507502115 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2714091] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-zvDE5s/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-zvDE5s/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-zvDE5s/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:25)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:25.
+Error: Invariant ReplacementNeverSettles is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 82, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 5: <Retire line 84, col 5 to line 90, col 95 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = TRUE
+/\ verdict = "finding"
+/\ remaining = {}
+/\ sources = {"semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = TRUE
+/\ failed = TRUE
+/\ push = "empty"
+
+3050 states generated, 1563 distinct states found, 912 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 4).
+Finished in 00s at (2026-12-12 19:40:25)
+
+
+PullScheduleWitness.cfg.tlc.log
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 130 and seed 4368599894318110977 with 1 worker on 32 cores with 10923MB heap and 64MB offheap memory [pid: 2714265] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxkp5k3w-45/formal/lsp-diagnostics-freshness/PullAnswer.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-KsLJ3t/Naturals.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-KsLJ3t/FiniteSets.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/sub-mxkp5k3w-45-tmp/tlc-KsLJ3t/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module PullAnswer
+Starting... (2026-12-12 19:40:25)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 40 distinct states generated at 2026-12-12 19:40:25.
+Error: Invariant ScheduleNeverFinds is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "schedule"
+/\ phase = 0
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 1
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "missing", semantic |-> "missing"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 2
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "missing", semantic |-> "missing"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 3
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 4
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 6: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 5
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 7: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = TRUE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 6
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 8: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 7
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "finding"
+
+State 9: <Schedule line 119, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = TRUE
+/\ verdict = "finding"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 8
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = FALSE
+/\ push = "empty"
+
+5881 states generated, 2094 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 00s at (2026-12-12 19:40:26)
+

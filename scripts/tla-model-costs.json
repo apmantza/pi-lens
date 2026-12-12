@@ -1011,7 +1011,14 @@
 		"formal/turn-state-worklist/NoPartition.cfg": 0.58,
 		"formal/turn-state-worklist/PreFix.cfg": 0.597,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
-		"formal/turn-state-worklist/Shipped.cfg": 0.633
+		"formal/turn-state-worklist/Shipped.cfg": 0.633,
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 0.7,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 0.7,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 0.7,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 0.7,
+		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 0.7
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1977,6 +1984,13 @@
 		"formal/turn-state-worklist/NoPartition.cfg": 13,
 		"formal/turn-state-worklist/PreFix.cfg": 13,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 55,
-		"formal/turn-state-worklist/Shipped.cfg": 1400
+		"formal/turn-state-worklist/Shipped.cfg": 1400,
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 2094,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 1925,
+		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 1663,
+		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 1557,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 666,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 1563,
+		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 2094
 	}
 }
