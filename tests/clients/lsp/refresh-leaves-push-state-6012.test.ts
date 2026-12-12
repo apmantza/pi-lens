@@ -225,6 +225,69 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(await wait).toBe("answered");
 	});
 
+	// #6115 F3: unchanged findings have only the complete union's new stamp.
+	it.each([
+		["empty", true],
+		["finding", true],
+		["finding", false],
+	] as const)(
+		"retiring a %s source preserves the answer date (replacement %s, #6114)",
+		async (retired, renewed) => {
+			vi.useFakeTimers();
+			const { state } = wire("pull");
+			state.dynamicRegistrations.set("semantic", {
+				method: "textDocument/diagnostic",
+				identifier: "semantic",
+			});
+			const unregister = (
+				vi.mocked(state.connection.onRequest).mock.calls as unknown as Array<
+					[
+						string,
+						(params: {
+							unregisterations: { id: string }[];
+						}) => Promise<unknown>,
+					]
+				>
+			).find(([method]) => method === "client/unregisterCapability")?.[1];
+			if (!unregister) throw new Error("unregister handler missing");
+			const send = vi.mocked(state.connection.sendRequest);
+			const full = (items: unknown[]) => ({
+				kind: "full",
+				resultId: "seed",
+				items,
+			});
+			send
+				.mockResolvedValueOnce(full([finding("survives")]))
+				.mockResolvedValueOnce(
+					full(retired === "finding" ? [finding("retires")] : []),
+				);
+			const check = () =>
+				clientWaitForDiagnostics(state, TEST_FILE, 5_000, { pullOnly: true });
+			const seed = check();
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await seed).toBe("answered");
+			send.mockRejectedValue(new Error("foreground failed"));
+			const first = check();
+			await vi.advanceTimersByTimeAsync(50);
+			// A full reply from the retiring source renews the complete union, while
+			// the survivor's unchanged slice still has its pre-wait finding stamp.
+			send
+				.mockResolvedValueOnce({ kind: "unchanged", resultId: "seed" })
+				.mockResolvedValueOnce(
+					full(retired === "finding" ? [finding("retires")] : []),
+				);
+			const replacement = renewed ? check() : undefined;
+			await vi.advanceTimersByTimeAsync(50);
+			await unregister({ unregisterations: [{ id: "semantic" }] });
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual([
+				finding("survives"),
+			]);
+			if (replacement) expect(await replacement).toBe("answered");
+			expect(await first).toBe(renewed ? "answered" : "deadline-expired");
+		},
+	);
+
 	it("a refreshed finding answers a pull-only wait even if a sibling fails (#6114)", async () => {
 		vi.useFakeTimers();
 		const { state, refresh, publish } = wire("pull");

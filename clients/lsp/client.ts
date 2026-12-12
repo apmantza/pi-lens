@@ -2384,10 +2384,13 @@ function retirePullSource(state: LSPClientState, identifier: string): void {
 		sources.delete(identifier);
 		// Removing an empty slice changes no findings and preserves the union's stamp.
 		if (retired.length > 0) {
-			state.documentPullDiagnostics.set(
-				normalizedPath,
-				mergeDiagnosticLists(...sources.values()),
-			);
+			const previous = state.documentPullDiagnostics.get(normalizedPath);
+			const stamp = previous && state.pullAnswerVersions?.get(previous);
+			const merged = mergeDiagnosticLists(...sources.values());
+			state.documentPullDiagnostics.set(normalizedPath, merged);
+			// Every survivor belonged to this complete answer. Removing a source
+			// preserves its acceptance date; retirement never earns a new one.
+			if (stamp !== undefined) state.pullAnswerVersions?.set(merged, stamp);
 		}
 		bumpDiagnosticsVersion(state, normalizedPath);
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
@@ -6025,6 +6028,7 @@ export async function clientWaitForDiagnostics(
 					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
 				),
 			);
+			if (Date.now() - startedAt >= retryBudgetMs) break;
 			outcome = await clientRequestPullDiagnostics(
 				state,
 				filePath,

@@ -38,6 +38,11 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import {
+	checkCrossProcessLspBudget,
+	_resetLspBudgetDecisionForTests,
+} from "../../../clients/lsp-budget.js";
+import { _resetInstanceRegistryEnabledForTests } from "../../../clients/instance-registry.js";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
@@ -100,6 +105,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		service = new LSPService();
 	});
 	afterEach(async () => {
+		_resetLspBudgetDecisionForTests();
+		_resetInstanceRegistryEnabledForTests();
 		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
 		vi.unstubAllEnvs();
 		await service.shutdown();
@@ -694,6 +701,84 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const pullsSeen = (trace: string) =>
 			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
 				?.length ?? 0;
+
+		// #6115 F1: an inherited slice predates the second touch; only a new
+		// finding accepted while its failed pull is held can answer that wait.
+		it.each([false, true])(
+			"dates a finding slice against the real touch wait (replacement %s, #6114)",
+			async (replacement) => {
+				const trace = path.join(tmp, "finding-stamp.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_REGISTER_PULL_DYNAMICALLY: "1",
+					FAKE_LSP_PULL_IDENTIFIER: "semantic",
+					...script({
+						firstPull: replacement ? [[200, "refresh"]] : [],
+						pulls: [
+							"empty",
+							"finding",
+							"empty",
+							"fail+after700",
+							"fail",
+							"finding+new+after100",
+						],
+					}),
+				});
+				fs.writeFileSync(file, DIRTY);
+				const acquired = await service.getClientForFile(file);
+				if (!acquired) throw new Error("client missing");
+				await waitFor(
+					() =>
+						acquired.client.getWorkspaceDiagnosticsSupport()
+							.diagnosticProviderKind,
+					(kind) => kind === "dynamic",
+				);
+				const seed = await touch(file, DIRTY);
+				expect(seed?.diags.map((d) => d.code)).toEqual(["PUB1"]);
+				vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
+				vi.stubEnv("PI_LENS_CROSS_PROCESS_BUDGET", "1");
+				vi.stubEnv("PI_LENS_LSP_BUDGET_CEILING", "1");
+				_resetInstanceRegistryEnabledForTests();
+				const now = new Date().toISOString();
+				const childPid = procs[0].process.pid;
+				if (!childPid) throw new Error("fixture pid missing");
+				await checkCrossProcessLspBudget({
+					registry: [
+						{
+							pid: process.pid,
+							startedAt: now,
+							heartbeatAt: now,
+							projectRoot: tmp,
+							rssBytes: 0,
+							lspChildCount: 1,
+							lspChildren: [
+								{
+									pid: childPid,
+									serverId: "fake-rust",
+									command: process.execPath,
+									spawnedAt: now,
+								},
+							],
+						},
+					],
+				});
+				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
+				const result = await touch(file, DIRTY);
+				expect(wait).toHaveBeenCalledWith(
+					file,
+					expect.any(Number),
+					expect.objectContaining({ pullOnly: true }),
+				);
+				expect(await wait.mock.results[0].value).toBe(
+					replacement ? "answered" : "deadline-expired",
+				);
+				expect(result?.diags.map((d) => d.code)).toEqual([
+					replacement ? "PUB2" : "PUB1",
+				]);
+				expect(pullsSeen(trace)).toBe(replacement ? 6 : 4);
+			},
+			15_000,
+		);
 
 		// #6114: a refresh supersedes the first pull. The replacement can arrive
 		// during the command override's retry window, before the push wait arms.

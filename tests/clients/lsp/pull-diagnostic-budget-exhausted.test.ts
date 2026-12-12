@@ -110,6 +110,34 @@ afterEach(() => {
 });
 
 describe("#1773 a budget-exhausted pull skips instead of dispatching an unwinnable request", () => {
+	// #6114: the override hold equals the default retry interval. Its final
+	// wake has no retry budget; keeping the hold must not manufacture a skip.
+	it.each(["clean", "failed"])(
+		"ends an override %s hold without an exhausted retry (#6114)",
+		async (answer) => {
+			vi.useFakeTimers();
+			const state = pullState({ launchVariant: "override" });
+			const send = installSendRequest(state, async (method) => {
+				if (method !== "textDocument/diagnostic") return undefined;
+				if (answer === "failed") throw new Error("fixture pull failed");
+				return { kind: "full", items: [] };
+			});
+			const result = clientWaitForDiagnostics(state, TEST_FILE, 1_500, {
+				pullOnly: true,
+			});
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(await result).toBe(
+				answer === "clean" ? "answered" : "deadline-expired",
+			);
+			expect(
+				send.mock.calls.filter(
+					([method]) => method === "textDocument/diagnostic",
+				),
+			).toHaveLength(1);
+			expect(skipEvents()).toHaveLength(0);
+		},
+	);
+
 	it("budgetMs <= 0: no request send, one skip record, no timeout record", async () => {
 		const state = pullState();
 		const sendRequest = installSendRequest(state, (method) =>
