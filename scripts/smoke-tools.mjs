@@ -1396,15 +1396,45 @@ const LSP_FIXTURES = [
 		},
 		setup: "dotnet restore",
 		// #5904 (fixed by #5916): fsautocomplete loads its project only with
-		// AutomaticWorkspaceInit, and the load lands about 5 s after spawn
-		// (measured 2026-12-03, fsautocomplete 0.87.0), so a cold call can
-		// answer before the project is loaded. Poll the real handler to a
-		// deadline, as expert does (#3405).
-		lspGateReadiness: { deadlineMs: 60_000, intervalMs: 1000 },
+		// AutomaticWorkspaceInit. The cold gate call answered on its first call
+		// in every run read for #6050 (nine nightly and branch runs, 4.1 to 6.1 s
+		// after the restore, inside the gate's own 8000 ms), so the readiness
+		// poll that expert needs (#3405) is not set here.
 		lspGateMarker: 'let gateSeed : int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/fsharp",
 		file: "Program.fs",
 		serverHint: "fsautocomplete",
+		tools: ["fsautocomplete"],
+	},
+	// #6050: a script gets an empty publish before its type check, a project
+	// file does not, so the fsharp row above cannot see that false clean. The
+	// script sits beside a project: with no project root an empty answer reads
+	// unconfirmed for another reason and hides it.
+	{
+		lang: "fsharp-script",
+		phases: {
+			appears: RUN,
+			fixToClean: {
+				exempt:
+					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
+			},
+			repeatWriteSilent: {
+				exempt:
+					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
+			},
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"let rows: int[] = [| 1; 2 |]\nlet total = rows |> Array.sum\n",
+		},
+		setup: "dotnet restore",
+		lspGateMarker: "let total = rows |> Array.sum",
+		dir: "tests/fixtures/tool-smoke/fsharp-script",
+		file: "tool.fsx",
+		serverHint: "fsautocomplete (script)",
 		tools: ["fsautocomplete"],
 	},
 	{

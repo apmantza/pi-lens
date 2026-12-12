@@ -893,6 +893,48 @@ function publishSequenceFor(uri) {
 	return true;
 }
 
+// #6050: replay a recorded publish trace. `FAKE_LSP_REPLAY_TRACE` names a JSON
+// file holding a list of steps; each didOpen or didChange plays the next one for
+// its document and version. A step is a list of `{ atMs, publish: <count> }` and
+// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
+// `version` overrides the event's version and `uri` its document.
+const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
+	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
+	: [];
+let replayStep = 0;
+function replayTraceFor(uri, version) {
+	for (const event of REPLAY_STEPS[replayStep++] ?? []) {
+		const target = { uri: event.uri ?? uri, version: event.version ?? version };
+		setTimeout(() => {
+			if (event.analyzed) {
+				send({
+					jsonrpc: "2.0",
+					method: "fsharp/documentAnalyzed",
+					params: { textDocument: target },
+				});
+				return;
+			}
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					...target,
+					diagnostics: Array.from({ length: event.publish }, (_, line) => ({
+						severity: 1,
+						source: "F# Compiler",
+						code: "1",
+						message: "replayed type error",
+						range: {
+							start: { line, character: 0 },
+							end: { line, character: 1 },
+						},
+					})),
+				},
+			});
+		}, event.atMs).unref?.();
+	}
+}
+
 function sendPullCompletion() {
 	if (!PULL_COMPLETION_SIGNAL) return;
 	send({
@@ -1827,6 +1869,10 @@ function handle(raw) {
 			data.params?.textDocument?.version,
 		);
 		publishSequenceFor(data.params?.textDocument?.uri);
+		replayTraceFor(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishOnChange(
 			data.params?.textDocument?.uri,
 			data.params?.textDocument?.text,
@@ -1917,6 +1963,10 @@ function handle(raw) {
 			data.params?.textDocument?.version,
 		);
 		publishSequenceFor(data.params?.textDocument?.uri);
+		replayTraceFor(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishOnChange(
 			data.params?.textDocument?.uri,
 			text,

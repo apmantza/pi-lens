@@ -1555,6 +1555,8 @@ export interface LSPClientState {
 	 *  `pushDiagnostics` value or one source's slice), so an answer that goes away
 	 *  takes its date with it and no answer dates another one. */
 	answeredUnder?: WeakMap<LSPDiagnostic[], number | undefined>;
+	/** #6050: last analyzed document version, invalidated by its next publish. */
+	analyzedVersions?: Map<string, number>;
 	/**
 	 * #3310: whether this client's ONE-SHOT empty-first-publish hold has been
 	 * spent. Only ever set for a server the matrix measures as
@@ -2868,6 +2870,7 @@ export function clearDiagnosticsForPath(
 	// later publication for the path, so dropping the entry cannot manufacture a
 	// missed answer.
 	state.diagnosticsVersionsByPath?.delete(normalizedPath);
+	state.analyzedVersions?.delete(normalizedPath);
 	invalidatePullStateForPath(state, normalizedPath);
 	legacy.diagnostics?.delete(normalizedPath);
 	legacy.diagnosticTimestamps?.delete(normalizedPath);
@@ -3983,6 +3986,8 @@ export function setupIncomingHandlers(
 				// be stored; count it so the backlog is not left one short.
 				countPublication(state, normalizedPath);
 			}
+			// #6050: a new publish is a new check: the last notice is not about it.
+			state.analyzedVersions?.delete(normalizedPath);
 
 			const timer = setTimeout(() => {
 				state.pendingDiagnostics.delete(normalizedPath);
@@ -4026,6 +4031,31 @@ export function setupIncomingHandlers(
 			state.pendingDiagnostics.set(normalizedPath, timer);
 		},
 	);
+	const analyzedNotification = getStrategy(
+		state.serverId,
+		state.launchVariant,
+	).emptyUntilAnalyzed;
+	if (analyzedNotification) {
+		state.connection.onNotification(
+			analyzedNotification,
+			(
+				params:
+					| { textDocument?: { uri?: string; version?: number } }
+					| undefined,
+			) => {
+				const uri = params?.textDocument?.uri;
+				const analyzed = params?.textDocument?.version;
+				if (typeof uri !== "string" || typeof analyzed !== "number") return;
+				const normalizedPath = normalizeMapKey(uriToPath(uri));
+				// A closed document has no version, so its late notice drops here too.
+				if (state.documentVersions.get(normalizedPath) !== analyzed) return;
+				state.analyzedVersions ??= new Map();
+				state.analyzedVersions.set(normalizedPath, analyzed);
+				// An empty set stored before this notice answers a wait only now.
+				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
+			},
+		);
+	}
 
 	state.connection.onRequest("workspace/workspaceFolders", () => [
 		{ name: "workspace", uri: pathToUri(state.root) },
@@ -5551,6 +5581,24 @@ function emptyAnswerStands(
 	);
 }
 
+/** #6050: has the server yet to say it analyzed the version the path's stored
+ * publish names (`emptyUntilAnalyzed`)? An empty set may then be the one it
+ * publishes before the check. A later receipt still in its quiet window is the
+ * answer the notice is about, so the stored one does not speak for it. */
+function storedVersionAwaitsAnalysis(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	if (!getStrategy(state.serverId, state.launchVariant).emptyUntilAnalyzed)
+		return false;
+	const stored = state.diagnosticDocVersions?.get(normalizedPath);
+	return (
+		stored === undefined ||
+		state.analyzedVersions?.get(normalizedPath) !== stored ||
+		state.pendingDiagnostics.has(normalizedPath)
+	);
+}
+
 /** #6073: {@link emptyAnswerStands} for what is stored for a path, asked when it
  *  is read. A finding is evidence at any readiness. The publish speaks for the
  *  whole file, and so do the pulls; each pull source is one part of the pulls'
@@ -5563,7 +5611,8 @@ function storedAnswerStands(
 		emptyAnswerStands(state, answer && state.answeredUnder?.get(answer));
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
-		stands(state.pushDiagnostics?.get(normalizedPath)) ||
+		(stands(state.pushDiagnostics?.get(normalizedPath)) &&
+			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
 		(!!sources?.size && [...sources.values()].every(stands)) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
 	);
@@ -6080,10 +6129,23 @@ export async function clientWaitForDiagnostics(
 		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
-		const timeout = setTimeout(
-			() => finish(answerStored() ? "answered" : "deadline-expired"),
-			pushBudgetMs,
-		);
+		const timeout = setTimeout(() => {
+			const answered = answerStored();
+			if (
+				!answered &&
+				state.pushDiagnostics.has(normalizedPath) &&
+				!laterReceiptPending() &&
+				storedVersionAwaitsAnalysis(state, normalizedPath)
+			)
+				recordDegradationOnce({
+					kind: "lsp-empty-publish-not-analyzed",
+					subject: state.serverId,
+					reason:
+						"the server published an empty set and never said it analyzed the file, so the check reads unconfirmed",
+					metadata: { filePath: normalizedPath },
+				});
+			finish(answered ? "answered" : "deadline-expired");
+		}, pushBudgetMs);
 
 		if (cancelSignal) {
 			if (cancelSignal.aborted) onAborted();

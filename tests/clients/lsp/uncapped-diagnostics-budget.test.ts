@@ -64,12 +64,32 @@ function makeServer(id: string, ext: string) {
 }
 
 /**
- * A server that never publishes for the touched file. Every budget it is handed
- * is recorded, and the promise resolves only once that budget has elapsed on the
- * clock — which is what makes the elapsed-time assertion evidence rather than a
- * restatement of the argument.
+ * A server that never publishes for the touched file, or (`publishAtMs`) one
+ * that publishes one finding that long after the wait for it starts. Every
+ * budget it is handed is recorded, and the promise resolves only once the
+ * budget has elapsed on the clock or the publish landed, whichever is first —
+ * which is what makes the elapsed-time and verdict assertions evidence rather
+ * than a restatement of the argument. A publish after the budget still lands
+ * (late, as fsautocomplete's does), only no wait is there to see it.
  */
-function makeSilentClient(serverId: string, budgets: number[]) {
+function makeSilentClient(
+	serverId: string,
+	budgets: number[],
+	publishAtMs?: number,
+) {
+	const published = new Map<string, unknown[]>();
+	let version = 0;
+	const finding = [
+		{
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+			severity: 1,
+			code: 1,
+			message: "FS0001: the type 'string' does not match the type 'int'",
+		},
+	];
 	return {
 		serverId,
 		root: ROOT,
@@ -86,9 +106,9 @@ function makeSilentClient(serverId: string, budgets: number[]) {
 		getRawCapabilityKeys: () => [],
 		getLaunchVariant: () => undefined,
 		diagnosticsVersion: 0,
-		getDiagnosticsVersionForPath: vi.fn(() => 0),
-		getDiagnostics: vi.fn(() => []),
-		getAllDiagnostics: vi.fn(() => new Map()),
+		getDiagnosticsVersionForPath: vi.fn(() => version),
+		getDiagnostics: vi.fn((filePath: string) => published.get(filePath) ?? []),
+		getAllDiagnostics: vi.fn(() => new Map(published)),
 		getDiagnosticBinding: vi.fn(() => undefined),
 		notify: {
 			announceCreated: () => undefined,
@@ -97,9 +117,17 @@ function makeSilentClient(serverId: string, budgets: number[]) {
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),
-		waitForDiagnostics: vi.fn((_filePath: string, budgetMs: number) => {
+		waitForDiagnostics: vi.fn((filePath: string, budgetMs: number) => {
 			budgets.push(budgetMs);
-			return new Promise<void>((resolve) => setTimeout(resolve, budgetMs));
+			if (publishAtMs !== undefined) {
+				setTimeout(() => {
+					published.set(filePath, finding);
+					version += 1;
+				}, publishAtMs);
+			}
+			return new Promise<void>((resolve) =>
+				setTimeout(resolve, Math.min(budgetMs, publishAtMs ?? budgetMs)),
+			);
 		}),
 	};
 }
@@ -118,11 +146,22 @@ async function measure(
 	serverId: string,
 	ext: string,
 	overrides: Record<string, unknown> = {},
-): Promise<{ budgets: number[]; blockedMs: number }> {
+	publishAtMs?: number,
+): Promise<{
+	budgets: number[];
+	blockedMs: number;
+	result: Awaited<
+		ReturnType<
+			InstanceType<
+				typeof import("../../../clients/lsp/index.js").LSPService
+			>["touchFile"]
+		>
+	>;
+}> {
 	const { LSPService } = await import("../../../clients/lsp/index.js");
 	const service = new LSPService();
 	const budgets: number[] = [];
-	const client = makeSilentClient(serverId, budgets);
+	const client = makeSilentClient(serverId, budgets, publishAtMs);
 	getServersForFileWithConfig.mockReturnValue([makeServer(serverId, ext)]);
 	createLSPClient.mockResolvedValue(client);
 	const file = `${ROOT}/Gate${ext}`;
@@ -142,8 +181,8 @@ async function measure(
 	// Well past any budget under test, so the measurement is the wait's own
 	// deadline rather than the end of the window this test advanced.
 	await vi.advanceTimersByTimeAsync(30000);
-	await touch;
-	return { budgets, blockedMs: settledAt - startedAt };
+	const result = await touch;
+	return { budgets, blockedMs: settledAt - startedAt, result };
 }
 
 describe("#3402 — uncapped lsp_diagnostics wait on a no-publication server", () => {
@@ -173,12 +212,11 @@ describe("#3402 — uncapped lsp_diagnostics wait on a no-publication server", (
 		expect(blockedMs).toBeLessThan(7000);
 	});
 
-	// fsharp/expert/vue published nothing at 1500 AND nothing at 8000 on the same
+	// expert/vue published nothing at 1500 AND nothing at 8000 on the same
 	// nightly fixtures, so an entry for them could only ever add latency. With no
 	// entry they cost the default.
 	it("pays only the default budget for the servers with no measured publish", async () => {
 		for (const [serverId, ext] of [
-			["fsharp", ".fs"],
 			["expert", ".ex"],
 			["vue", ".vue"],
 		] as const) {
@@ -187,6 +225,46 @@ describe("#3402 — uncapped lsp_diagnostics wait on a no-publication server", (
 			expect(blockedMs, serverId).toBeGreaterThanOrEqual(1500);
 			expect(blockedMs, serverId).toBeLessThan(2500);
 		}
+	});
+
+	// #6050: the price of fsharp's row. A silent fsautocomplete costs an uncapped
+	// call the measured 5000 ms, not the 1500 default and not the gate's ceiling.
+	it("pays fsharp's measured budget on the no-publication path", async () => {
+		const { budgets, blockedMs } = await measure("fsharp", ".fs");
+		expect(budgets).toEqual([5000]);
+		expect(blockedMs).toBeGreaterThanOrEqual(5000);
+		expect(blockedMs).toBeLessThan(6000);
+	});
+
+	// #6050 recurrence: the first F# check of a session read `inconclusive`
+	// because fsautocomplete's project load and type check published its FS0001
+	// past the 1500 ms default: about 2.2 s after the spawn on a local host and
+	// up to about 3.9 s on the CI runner (fsharp-6050.json). A server that
+	// publishes then must end the cold touch confirmed, with the finding, as soon
+	// as it publishes. The control below is the same publish under the default:
+	// it must read inconclusive, or the double proves nothing about the row.
+	it.each([2200, 3900])(
+		"confirms a cold fsharp touch whose publish lands at %i ms",
+		async (publishAtMs) => {
+			const { budgets, blockedMs, result } = await measure(
+				"fsharp",
+				".fs",
+				{},
+				publishAtMs,
+			);
+			expect(result?.inconclusive).not.toBe(true);
+			expect(result?.diags).toHaveLength(1);
+			expect(budgets).toEqual([5000]);
+			expect(blockedMs).toBeGreaterThanOrEqual(publishAtMs);
+			expect(blockedMs).toBeLessThan(publishAtMs + 300);
+		},
+	);
+
+	it("still reads a 2200 ms publish as inconclusive for a server on the default budget", async () => {
+		const { budgets, result } = await measure("expert", ".ex", {}, 2200);
+		expect(budgets).toEqual([1500]);
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.diags ?? []).toHaveLength(0);
 	});
 
 	// The other direction of the same seam: a caller that DOES pass a cap still
