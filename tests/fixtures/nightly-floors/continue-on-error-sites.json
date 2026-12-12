@@ -109,6 +109,30 @@
 			"status": "no-floor",
 			"reason": "A check, not a producer: the step exits 1 when a retained family is past its 60-day sunset and 0 when none is. The report job's issue step reads its outcome as SUNSET_RESULT and files the tracking issue for any result but success, so a failed, cancelled or skipped check never reads clean. continue-on-error keeps the job green so the drift window advances (tests/config/tla-nightly-workflow.test.ts pins both)."
 		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#actions/setup-java": {
+			"status": "no-floor",
+			"reason": "Java toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#dart-lang/setup-dart": {
+			"status": "no-floor",
+			"reason": "Dart toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+	".github/workflows/tool-smoke-windows.yml#windows-smoke#erlef/setup-beam": {
+		"status": "no-floor",
+		"reason": "Elixir/Gleam toolchain install, not a producer: OTP supplies Erlang's escript, and without it gleam-check fails loudly rather than reading as a skipped row. A whole missing toolchain reports unavailable rows; the Windows tool layer's `--min-pass` floor (#4514) covers that case."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#mlugg/setup-zig": {
+			"status": "no-floor",
+			"reason": "Zig toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#ruby/setup-ruby": {
+			"status": "no-floor",
+			"reason": "Ruby toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#shivammathur/setup-php": {
+			"status": "no-floor",
+			"reason": "PHP toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: the windows-smoke job's own result is the verdict, and this job only files, refreshes or closes the Windows drift tracking issue by fixed title (#5944). A cancelled or skipped smoke job leaves the issue untouched rather than reading clean."
