@@ -4754,7 +4754,7 @@ function lintAlignmentLine(sweepLines, options = {}) {
 		.map((line) => /^Alignment:(.*)$/.exec(line.trim())?.[1])
 		.filter((value) => value !== undefined);
 	const rules = parseAlignmentRules(
-		readFileSync(resolve(REPO_ROOT, ALIGNMENT_FAMILIES_PATH), "utf8"),
+		readFileSync(resolve(REPO_ROOT, ALIGNMENT_FAMILIES_PATH)).toString(),
 	);
 	const names = rules.map((rule) => rule.name);
 	const message = `PR body "Class sweep" needs exactly one line "Alignment: <family names, comma-separated>" or "Alignment: none: <reason of ${ALIGNMENT_NONE_MIN_REASON}+ characters>". Families: ${names.join("; ")}. See ${ALIGNMENT_FAMILIES_PATH}.`;
