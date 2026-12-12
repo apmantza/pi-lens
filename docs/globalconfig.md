@@ -30,7 +30,7 @@ Each runtime toggle is settable from the CLI *and* from `config.json`. The two a
 | `--lens-guard` | `guard.enabled` | `false` |
 | `--lens-checkout-guard` | `guard.sharedCheckout` | `false` |
 | `--immediate-format` | `format.mode` (`"immediate"`) | `"deferred"` |
-| `--lens-retain-injections` | `contextInjection.retain` | `false` (on for `anthropic-messages` and `claude-bridge` models, locally served models, and a session whose provider has served a cached prompt, when unset) |
+| `--lens-retain-injections` | `contextInjection.retain` | `false` (on for `anthropic-messages` and `claude-bridge` models, locally served models, and a session whose provider has served a cached prompt for the current model, when unset) |
 | `--lens-turn-summary` | `turnSummary.enabled` | `false` |
 | `--lens-actionable-warnings` | `actionableWarnings.enabled` | `false` |
 | `--lens-actionable-warning-actions` | `actionableWarnings.includeLspCodeActions` | `false` |
