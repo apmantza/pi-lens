@@ -75,6 +75,13 @@ function wire(mode: "pull" | "push-only"): {
 	return { state, publish, refresh };
 }
 
+async function seedPreviousVersion(state: LSPClientState, publish: Publish) {
+	state.documentVersions.set(TEST_KEY, 2);
+	publish({ uri: URI, version: 2, diagnostics: [] });
+	await vi.advanceTimersByTimeAsync(500);
+	state.documentVersions.set(TEST_KEY, 3);
+}
+
 describe("workspace/diagnostic/refresh leaves push state to the publish path (#6012)", () => {
 	beforeEach(() => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -87,7 +94,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		"accepts a refresh queued before the wait but sent after it: %j (#6114)",
 		async (options) => {
 			vi.useFakeTimers();
-			const { state, refresh } = wire("pull");
+			const { state, refresh, publish } = wire("pull");
+			if (options.pullOnly) await seedPreviousVersion(state, publish);
 			const first = gatedPromise<unknown>();
 			const clean = { kind: "full", items: [] };
 			const send = vi.mocked(state.connection.sendRequest);
@@ -186,9 +194,40 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(await wait).toBe(answered ? "answered" : "deadline-expired");
 	});
 
-	it("a refreshed finding answers a pull-only wait even if a sibling fails (#6114)", async () => {
+	it("retiring an empty source keeps a complete replacement answer (#6114)", async () => {
 		vi.useFakeTimers();
 		const { state, refresh } = wire("pull");
+		state.dynamicRegistrations.set("semantic", {
+			method: "textDocument/diagnostic",
+			identifier: "semantic",
+		});
+		const unregister = (
+			vi.mocked(state.connection.onRequest).mock.calls as unknown as Array<
+				[
+					string,
+					(params: { unregisterations: { id: string }[] }) => Promise<unknown>,
+				]
+			>
+		).find(([method]) => method === "client/unregisterCapability")?.[1];
+		if (!unregister)
+			throw new Error("unregisterCapability handler not installed");
+		const send = vi.mocked(state.connection.sendRequest);
+		send.mockResolvedValue({ kind: "full", items: [] });
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			pullOnly: true,
+		});
+		await vi.advanceTimersByTimeAsync(50);
+		await refresh();
+		await vi.advanceTimersByTimeAsync(50);
+		expect(send).toHaveBeenCalledTimes(4);
+		await unregister({ unregisterations: [{ id: "semantic" }] });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(await wait).toBe("answered");
+	});
+
+	it("a refreshed finding answers a pull-only wait even if a sibling fails (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state, refresh, publish } = wire("pull");
 		for (const identifier of ["semantic", "syntax"]) {
 			state.dynamicRegistrations.set(identifier, {
 				method: "textDocument/diagnostic",
@@ -204,13 +243,65 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		send
 			.mockResolvedValueOnce({ kind: "full", items: [finding("error")] })
 			.mockRejectedValueOnce(new Error("no semantic answer"));
+		const settled = vi.fn();
+		void wait.then(settled);
 		await refresh();
-		await vi.advanceTimersByTimeAsync(500);
+		await vi.advanceTimersByTimeAsync(249);
+		publish({ uri: URI, version: 3, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(2);
+		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual([
 			finding("error"),
 		]);
-		expect(await wait).toBe("answered");
+		expect(settled).toHaveBeenCalledWith("answered");
 	});
+
+	it.each(["unchanged", "full"])(
+		"a complete round renews an inherited finding when %s arrives last (#6114)",
+		async (last) => {
+			vi.useFakeTimers();
+			const { state } = wire("pull");
+			state.dynamicRegistrations.set("semantic", {
+				method: "textDocument/diagnostic",
+				identifier: "semantic",
+			});
+			const send = vi.mocked(state.connection.sendRequest);
+			const clean = { kind: "full", items: [] };
+			const findings = [finding("inherited")];
+			const unchanged = { kind: "unchanged", resultId: "found" };
+			const check = () =>
+				clientWaitForDiagnostics(state, TEST_FILE, 5_000, { pullOnly: true });
+			send.mockResolvedValueOnce(clean).mockResolvedValueOnce({
+				kind: "full",
+				resultId: "found",
+				items: findings,
+			});
+			const seed = check();
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await seed).toBe("answered");
+			const baseline = diagnosticsVersionForPath(state, TEST_KEY);
+
+			send.mockRejectedValue(new Error("no reply for the first wait"));
+			const first = check();
+			await vi.advanceTimersByTimeAsync(50);
+			const reply = gatedPromise<unknown>();
+			if (last === "full")
+				send
+					.mockReturnValueOnce(reply.promise)
+					.mockResolvedValueOnce(unchanged);
+			else send.mockResolvedValueOnce(clean).mockReturnValueOnce(reply.promise);
+			const second = check();
+			await vi.advanceTimersByTimeAsync(50);
+			reply.resolve(last === "full" ? clean : unchanged);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await second).toBe("answered");
+			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(findings);
+			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(
+				baseline,
+			);
+			expect(await first).toBe("answered");
+		},
+	);
 
 	it("unchanged without any previous answer is not clean (#6114)", async () => {
 		vi.useFakeTimers();
@@ -251,27 +342,55 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(await wait).toBe("deadline-expired");
 	});
 
-	it("a replacement clean answer waits for a pending finding (#6114)", async () => {
-		vi.useFakeTimers();
-		const { state, refresh, publish } = wire("pull");
-		vi.mocked(state.connection.sendRequest).mockResolvedValue({
-			kind: "full",
-			items: [],
-		});
-		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
-			minVersion: 0,
-		});
-		await vi.advanceTimersByTimeAsync(50);
-		await refresh();
-		await vi.advanceTimersByTimeAsync(199);
-		publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
-		await vi.advanceTimersByTimeAsync(2);
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
-		expect(state.pendingPushWaits.size).toBe(1);
-		await vi.advanceTimersByTimeAsync(500);
-		expect(await wait).toBe("answered");
-		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
-	});
+	it.each([
+		["stored", {}, 5_000, "answered", [finding("late")]],
+		["stored", { pullOnly: true }, 5_000, "answered", [finding("late")]],
+		["superseded", { pullOnly: true }, 5_000, "answered", []],
+		["deadline", { pullOnly: true }, 300, "deadline-expired", undefined],
+		[
+			"withdrawn pull",
+			{ pullOnly: true },
+			5_000,
+			"deadline-expired",
+			[finding("late")],
+		],
+	] as const)(
+		"a replacement clean answer waits for a pending finding: %s, %j (#6114)",
+		async (receipt, options, budget, outcome, pushedAtSettle) => {
+			vi.useFakeTimers();
+			const { state, refresh, publish } = wire("pull");
+			if (receipt === "superseded") await seedPreviousVersion(state, publish);
+			const send = vi.mocked(state.connection.sendRequest);
+			send.mockResolvedValue({ kind: "full", items: [] });
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, budget, {
+				minVersion: 0,
+				...options,
+			});
+			const settled = vi.fn();
+			void wait.then((result) =>
+				settled(result, state.pushDiagnostics.get(TEST_KEY)),
+			);
+			await vi.advanceTimersByTimeAsync(50);
+			await refresh();
+			await vi.advanceTimersByTimeAsync(199);
+			publish({
+				uri: URI,
+				version: receipt === "superseded" ? 2 : 3,
+				diagnostics: [finding("late")],
+			});
+			await vi.advanceTimersByTimeAsync(2);
+			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+			expect(settled).not.toHaveBeenCalled();
+			if (receipt === "withdrawn pull") {
+				send.mockRejectedValueOnce(new Error("refresh failed"));
+				await refresh();
+			}
+			await vi.advanceTimersByTimeAsync(
+				outcome === "answered" ? 500 : budget - 251,
+			);
+			expect(settled).toHaveBeenCalledWith(outcome, pushedAtSettle);
+		},
+	);
 
 	it.each(["failed refresh", "new source"])(
 		"a %s during the hold withdraws the first clean answer (#6114)",
