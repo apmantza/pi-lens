@@ -392,3 +392,66 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 		expect(state.pushDiagnostics.get(KEY)).toEqual([FOUND]);
 	});
 });
+
+// #6110: exercise every stored-push fallback after an unanswered pull.
+describe("unanswered pulls require a finding unless pushes are complete (#6110)", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+	it.each(["timeout", "error", "skip"] as const)(
+		"%s cannot borrow an empty push (#6110)",
+		async (failure) => {
+			vi.useFakeTimers();
+			const { state, publish } = harness({
+				workspaceDiagnosticsSupport: {
+					advertised: true,
+					mode: "pull",
+					workspaceDiagnostics: false,
+					diagnosticProviderKind: "documentDiagnosticProvider",
+				},
+			});
+			state.connection.sendRequest = vi.fn(() =>
+				failure === "timeout"
+					? new Promise(() => {})
+					: Promise.reject(
+							Object.assign(new Error("internal"), { code: -32603 }),
+						),
+			) as never;
+			publish({ uri: URI, version: 1, diagnostics: [] });
+			await vi.advanceTimersByTimeAsync(QUIET_MS);
+			const wait = clientWaitForDiagnostics(
+				state,
+				FILE,
+				failure === "skip" ? 0 : WAIT_MS,
+				{ minVersion: 0 },
+			);
+			await vi.advanceTimersByTimeAsync(WAIT_MS * 3);
+			expect(await wait).toBe("deadline-expired");
+		},
+	);
+	it.each(["python", "test-server"])(
+		"keeps positive pushes for %s and complete empty pushes (#6110)",
+		async (serverId) => {
+			const { state, publish } = harness({
+				serverId,
+				workspaceDiagnosticsSupport: {
+					advertised: true,
+					mode: "pull",
+					workspaceDiagnostics: false,
+					diagnosticProviderKind: "documentDiagnosticProvider",
+				},
+			});
+			publish({
+				uri: URI,
+				version: 1,
+				diagnostics: serverId === "python" ? [] : [FOUND],
+			});
+			await vi.advanceTimersByTimeAsync(500);
+			const wait = clientWaitForDiagnostics(state, FILE, 0, { minVersion: 0 });
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await wait).toBe("answered");
+		},
+	);
+});

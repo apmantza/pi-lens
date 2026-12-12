@@ -5611,7 +5611,10 @@ function storedAnswerStands(
 		emptyAnswerStands(state, answer && state.answeredUnder?.get(answer));
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
-		(stands(state.pushDiagnostics?.get(normalizedPath)) &&
+		// #6110: a partial empty push cannot answer for a pull server.
+		((state.workspaceDiagnosticsSupport.mode !== "pull" ||
+			getStrategy(state.serverId, state.launchVariant).seedFirstPush) &&
+			stands(state.pushDiagnostics?.get(normalizedPath)) &&
 			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
 		(!!sources?.size && [...sources.values()].every(stands)) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
