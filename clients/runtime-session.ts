@@ -169,6 +169,7 @@ interface SessionStartDeps {
 	globalConfig?: PiLensGlobalConfig;
 	projectConfig?: PiLensProjectConfig;
 	notify: (msg: string, level: "info" | "warning" | "error") => void;
+	projectTrustNotice?: string;
 	dbg: (msg: string) => void;
 	log: (msg: string) => void;
 	/**
@@ -2405,6 +2406,8 @@ export interface SessionStartGuidanceOptions {
 	 * introduced by the agent's own edits (`contextInjection.requirePreExistingFixes`).
 	 */
 	requirePreExistingFixes?: boolean | undefined;
+	/** One-session notice for a host trust denial; delivered outside the prompt prefix. */
+	projectTrustNotice?: string | undefined;
 }
 
 /** Compose the read-substitute funnel from whichever of its tools are enabled. */
@@ -2498,6 +2501,7 @@ export function renderSessionStartGuidance(
 		lines.push("Key tools (see each tool's own description for args):");
 		lines.push(...bullets);
 	}
+	if (options.projectTrustNotice) lines.push(options.projectTrustNotice);
 	return [lines.join("\n")];
 }
 
@@ -3150,6 +3154,19 @@ export async function handleSessionStart(
 		});
 		logHostReadyDelay(deps, cwd);
 		emitSmellsSessionStartLine(dbg, sessionStartMs);
+		if (
+			deps.projectTrustNotice &&
+			runtime.isCurrentSession(sessionGenerationAtStart)
+		) {
+			cacheManager.writeCache<SessionStartGuidanceRecord>(
+				"session-start-guidance",
+				{
+					content: deps.projectTrustNotice,
+					sessionId: runtime.telemetrySessionId,
+				},
+				cwd,
+			);
+		}
 		return;
 	}
 
@@ -3367,6 +3384,7 @@ export async function handleSessionStart(
 		disabledToolNames: deps.disabledToolNames,
 		requirePreExistingFixes:
 			deps.globalConfig?.contextInjection?.requirePreExistingFixes,
+		projectTrustNotice: deps.projectTrustNotice,
 	});
 
 	runtime.projectRulesScan = scanProjectRules(analysisRoot);

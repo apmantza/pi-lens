@@ -35,6 +35,7 @@ import {
 import { isWithinForm, normalizeMapKey, rootsOverlap } from "../path-utils.js";
 import {
 	assertInstallAllowed,
+	getProjectTrustState,
 	readAdoptedProjectTrust,
 	type ProjectTrustState,
 	isLspSpawnAllowedByTrust,
@@ -317,6 +318,7 @@ export type LSPClientAcquisitionOutcome =
 	| "cold-spawn-joined"
 	| "spawn-failure"
 	| "spawn-failure-joined"
+	| "trust-refused"
 	| "declined";
 
 /**
@@ -381,7 +383,10 @@ export class ClientRegistry {
 	 * its own attempt's write. Cardinality matches `state.clients` — one entry
 	 * per (server, root) — and a successful spawn deletes its entry.
 	 */
-	private readonly lastSpawnVerdict = new Map<string, "failed" | "declined">();
+	private readonly lastSpawnVerdict = new Map<
+		string,
+		"failed" | "declined" | "trust-refused"
+	>();
 	/** Consecutive failure counts for exponential backoff circuit breaker */
 	private readonly failureCounts = new Map<string, number>();
 	/**
@@ -939,7 +944,10 @@ export class ClientRegistry {
 	 * a failure, which is exactly why the outcome cannot be inferred from
 	 * breaker state.
 	 */
-	private noteSpawnVerdict(key: string, verdict: "failed" | "declined"): void {
+	private noteSpawnVerdict(
+		key: string,
+		verdict: "failed" | "declined" | "trust-refused",
+	): void {
 		this.lastSpawnVerdict.set(key, verdict);
 	}
 
@@ -1427,11 +1435,13 @@ export class ClientRegistry {
 					? startedSpawn
 						? "cold-spawn"
 						: "cold-spawn-joined"
-					: this.lastSpawnVerdict.get(key) === "failed"
-						? startedSpawn
-							? "spawn-failure"
-							: "spawn-failure-joined"
-						: "declined",
+					: this.lastSpawnVerdict.get(key) === "trust-refused"
+						? "trust-refused"
+						: this.lastSpawnVerdict.get(key) === "failed"
+							? startedSpawn
+								? "spawn-failure"
+								: "spawn-failure-joined"
+							: "declined",
 			);
 			return spawned;
 		} catch (err) {
@@ -1494,22 +1504,32 @@ export class ClientRegistry {
 		allowInstall: boolean,
 	): Promise<SpawnedServer | undefined> {
 		const adopted = this.analysisRootModeForFile(filePath) === "adopted";
+		// #6098: the trust answer the refusal below is decided on. The verdict
+		// reads the same value, so an `unknown` answer (a host that gave none) is
+		// recorded as a failed start and only an `untrusted` one as a refusal.
+		let refusalTrust: ProjectTrustState | undefined;
 		try {
 			if (server.executesProjectCode === true) {
+				refusalTrust = adopted
+					? await this.trustForAdoptedRoot(root)
+					: getProjectTrustState();
 				refuseUntrustedLspExecution(
 					{
 						kind: "project-code-server",
 						serverId: server.id,
 						root,
 					},
-					adopted ? await this.trustForAdoptedRoot(root) : undefined,
+					refusalTrust,
 				);
 			}
 		} catch (error) {
 			logSessionStart(
 				`lsp spawn ${server.id}: refused — ${error instanceof Error ? error.message : String(error)}`,
 			);
-			this.noteSpawnVerdict(key, "failed");
+			this.noteSpawnVerdict(
+				key,
+				refusalTrust === "untrusted" ? "trust-refused" : "failed",
+			);
 			return undefined;
 		}
 		// Admission is normally performed by compileLspRegistry. Keep this
@@ -1519,7 +1539,7 @@ export class ClientRegistry {
 			logSessionStart(
 				`lsp spawn ${server.id}: refused — ${projectTrustDenialReason()}`,
 			);
-			this.noteSpawnVerdict(key, "declined");
+			this.noteSpawnVerdict(key, "trust-refused");
 			return undefined;
 		}
 		// #4806: a server whose process aborts without a project file below its

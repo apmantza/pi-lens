@@ -2131,6 +2131,8 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 		"the file is outside every initialized session project root, so no language server was asked",
 	// #4403: the per-file note's wording, one sentence per cause.
 	primary_unavailable: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.unstarted})`,
+	primary_trust_refused: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.trustRefused})`,
+	primary_trust_mixed: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.eitherTrust})`,
 	primary_disabled: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabled})`,
 	primary_disabled_fallback: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabledFallback})`,
 };
@@ -2150,6 +2152,8 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 	binding_mismatch: "stale binding",
 	outside_project_root: "outside project root",
 	primary_unavailable: "no primary started",
+	primary_trust_refused: "primary refused, project not trusted",
+	primary_trust_mixed: "primary refused (project not trusted) or not started",
 	primary_disabled: "primary disabled in config",
 	primary_disabled_fallback: "primary disabled, fallback did not answer",
 };
@@ -3325,8 +3329,10 @@ async function formatFullMode(
 			: "";
 	// #4403 round 4 (N3): a retry cannot change a denial, so a sweep whose
 	// every unconfirmed file is a disabled primary does not suggest one.
+	// #6098: nor can it change a project-trust refusal.
 	const retryClause = [...unconfirmedByReason.keys()].every(
-		(reason) => reason === "primary_disabled",
+		(reason) =>
+			reason === "primary_disabled" || reason === "primary_trust_refused",
 	)
 		? ""
 		: "; re-run mode=full to retry them";

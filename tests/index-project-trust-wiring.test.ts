@@ -6,6 +6,7 @@ import extension from "../index.js";
 import { resolveToolCommand } from "../clients/dispatch/runners/utils/runner-helpers.js";
 import {
 	getProjectTrustState,
+	UNTRUSTED_PROJECT_NOTICE,
 	readAdoptedProjectTrust,
 	setHostProjectTrustLoader,
 	resetProjectTrust,
@@ -182,5 +183,61 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			makeCtx({ cwd: tmpProject(), isProjectTrusted: true }),
 		);
 		expect(getProjectTrustState()).toBe("trusted");
+	});
+
+	// #6098: the user hears about a refusal once per session start, and only
+	// when pi said no. Recurrence: nothing told the user why their language
+	// servers were off; the model-side copy and the real session are proved in
+	// tests/index-6098-untrusted-session.test.ts.
+	describe("the untrusted-project notice (#6098)", () => {
+		const noticesOf = (ctx: ReturnType<typeof makeCtx>) =>
+			ctx.notifications.filter((n) => n.message === UNTRUSTED_PROJECT_NOTICE);
+
+		it("warns once when the host denies trust", async () => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: false });
+
+			await pi.emit("session_start", {}, ctx);
+
+			expect(noticesOf(ctx)).toEqual([
+				{ message: UNTRUSTED_PROJECT_NOTICE, type: "warning" },
+			]);
+		});
+
+		it("silent when the host grants trust", async () => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+
+			await pi.emit("session_start", {}, ctx);
+
+			expect(noticesOf(ctx)).toEqual([]);
+		});
+
+		it("silent with no trust accessor", async () => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const ctx = makeCtx({ cwd: tmpProject() });
+
+			await pi.emit("session_start", {}, ctx);
+
+			expect(getProjectTrustState()).toBe("unknown");
+			expect(noticesOf(ctx)).toEqual([]);
+		});
+
+		it("silent in print mode", async () => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const ctx = makeCtx({
+				cwd: tmpProject(),
+				isProjectTrusted: false,
+				mode: "print",
+			});
+
+			await pi.emit("session_start", {}, ctx);
+
+			expect(noticesOf(ctx)).toEqual([]);
+		});
 	});
 });

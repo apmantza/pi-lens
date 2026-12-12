@@ -2079,18 +2079,19 @@ describe("ClientRegistry.spawnClient breaker ladder (#4449)", () => {
 		expect(cooldown).toBe(T0 + 300_000);
 	});
 
-	// Recurrence (#1934 review F1): trust refusals are declines. An untrusted host
-	// reaches a raw server (no compiler admission) and the backstop refuses it
-	// without cooling the key; a server that executes project code is refused with a
-	// FAILED verdict and is never spawned.
-	it("declines a raw server under an untrusted host and fails a project-code server", async () => {
+	// Recurrence (#1934 review F1): trust refusals do not cool the key. An
+	// untrusted host reaches a raw server (no compiler admission) and the backstop
+	// refuses it; a server that executes project code is refused the same way and
+	// is never spawned. #6098: both report `trust-refused`, not a decline or a
+	// spawn failure, so the touch verdict can say why the primary did not answer.
+	it("reports a trust refusal for a raw server and a project-code server under an untrusted host", async () => {
 		setProjectTrustState("untrusted");
 		const raw = ensureFixture();
 		const rawOutcomes: string[] = [];
 		await expect(
 			raw.ensure((o) => rawOutcomes.push(o)),
 		).resolves.toBeUndefined();
-		expect(rawOutcomes).toEqual(["declined"]);
+		expect(rawOutcomes).toEqual(["trust-refused"]);
 		expect(raw.spawn).not.toHaveBeenCalled();
 		expect(raw.registry.broken.has(raw.key)).toBe(false);
 
@@ -2101,8 +2102,9 @@ describe("ClientRegistry.spawnClient breaker ladder (#4449)", () => {
 		await expect(
 			code.ensure((o) => codeOutcomes.push(o)),
 		).resolves.toBeUndefined();
-		expect(codeOutcomes).toEqual(["spawn-failure"]);
+		expect(codeOutcomes).toEqual(["trust-refused"]);
 		expect(code.spawn).not.toHaveBeenCalled();
+		expect(code.registry.broken.has(code.key)).toBe(false);
 	});
 });
 

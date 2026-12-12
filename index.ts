@@ -27,6 +27,7 @@ import {
 import {
 	adoptProjectTrustFromPorts,
 	assertInstallAllowed,
+	UNTRUSTED_PROJECT_NOTICE,
 	readProjectTrustFromContext,
 	setHostProjectTrustLoader,
 } from "./clients/project-trust.js";
@@ -2742,6 +2743,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
 						);
 					}
+					// #6098: told once per session start, to the user here and to the
+					// model through the session-start guidance. `unknown` (an MCP host, a
+					// pi without the accessor) stays silent: nothing says the project is
+					// untrusted.
+					const projectTrustNotice =
+						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
+					if (projectTrustNotice !== undefined)
+						notifyUi(ctx, projectTrustNotice, "warning");
 
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager
@@ -3075,6 +3084,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 						handlerEnteredAt,
 						globalConfig,
 						projectConfig: loadPiLensProjectConfig(runtime.projectRoot),
+						projectTrustNotice,
 						// #2967: the session-start orientation renders from the set the
 						// registration predicate actually loaded, never a constant.
 						disabledToolNames: disabledTools,
