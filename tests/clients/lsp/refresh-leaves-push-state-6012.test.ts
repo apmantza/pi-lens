@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
+	handleNotifyOpen,
 	setupIncomingHandlers,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -493,6 +494,20 @@ describe("replacement pull evidence (#6114)", () => {
 			expect(await wait).toBe(expected);
 		},
 	);
+
+	it("a push kept across a resync cannot answer a failed pull for the new version (#6114)", async () => {
+		const { state, publish, send } = wire("pull");
+		publish({ uri: URI, version: 3, diagnostics: [finding("retained")] });
+		await vi.advanceTimersByTimeAsync(500);
+		await handleNotifyOpen(state, TEST_FILE, "x = 1;", "typescript", true);
+		expect(state.documentVersions.get(TEST_KEY)).toBe(4);
+		expect(state.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
+		send.mockRejectedValueOnce(new Error("no answer"));
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 500);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("retained")]);
+		expect(await wait).toBe("deadline-expired");
+	});
 
 	it.each([0, 500])(
 		"a skipped or failed pull cannot reuse an old clean answer (budget %i, #6114)",

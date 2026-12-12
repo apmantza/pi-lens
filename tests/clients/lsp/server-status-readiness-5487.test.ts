@@ -884,6 +884,31 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			15_000,
 		);
 
+		// #6110 and #6114: the same empty push follows the foreground failure.
+		// Only the replacement pull can confirm the touch.
+		it.each(["fail", "empty"])(
+			"touchFile with an empty push and refresh reply %s (#6114)",
+			async (reply) => {
+				const trace = path.join(tmp, "empty-push.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					...script({
+						pulls: ["refresh+fail", reply],
+						firstPull: [[0, "empty"]],
+					}),
+				});
+				const result = await touch(file, CLEAN);
+				expect(pullsSeen(trace)).toBe(2);
+				expect(result?.diags).toEqual([]);
+				if (reply === "empty") expect(result?.confirmation).toBe("confirmed");
+				else {
+					expect(result?.inconclusive).toBe(true);
+					expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+				}
+			},
+			15_000,
+		);
+
 		// #6114: a refresh supersedes the first pull. The replacement can arrive
 		// during the command override's retry window, before the push wait arms.
 		describe.each(["override", undefined] as const)(
