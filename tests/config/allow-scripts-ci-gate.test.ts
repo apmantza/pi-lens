@@ -72,7 +72,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	// catches in 30 days, #3995 slice A). #5002: it moved to its own workflow
 	// file, strict-install.yml, with no pull_request trigger, so a pull request
 	// shows no skipped row for it. It runs on a master push and a manual
-	// dispatch (not merge_group), so the cold cache install still runs on every
+	// dispatch, so the cold cache install still runs on every
 	// commit that reaches master (after the merge; no nightly schedule exists
 	// for it). A PR that changes the manifests keeps a strict install through
 	// `npm-strict`, pinned by the next test; this one reds if that substitute
@@ -133,6 +133,14 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		);
 		expect(load("install-smoke.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
 	});
+
+	it.each(["actionlint-markdownlint", "oxfmt", "knip"])(
+		"installs %s in CI without running dependency scripts",
+		(job) => {
+			const install = step(load("ci.yml"), job, "Install ");
+			expect(code(install.run)).toMatch(/^npm install .*--ignore-scripts\b/m);
+		},
+	);
 
 	// Recurrence: #1176. The tree installed with the runner's bundled npm, which
 	// does not enforce allowScripts, so an undecided script was never refused.

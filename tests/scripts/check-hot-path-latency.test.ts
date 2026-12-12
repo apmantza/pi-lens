@@ -15,7 +15,7 @@
  *    drift or a cold file cache land on one tree.
  *
  * It never times anything. Every sample here is synthetic and seeded: the real
- * measurement is the CI lane (`.github/workflows/hot-path-latency.yml`), whose
+ * measurement runs in the `latency` job of `.github/workflows/ci.yml`, whose
  * red-first transcript is in the PR that added it. The sampler itself
  * (`scripts/hot-path-sample.mjs`) is not run here, so a wall-clock assertion
  * on a shared runner cannot flake this suite.
@@ -24,6 +24,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import yaml from "../../clients/deps/js-yaml.js";
 import {
 	collectSamples,
 	evaluate,
@@ -38,6 +39,7 @@ import {
 	judge,
 	mulberry32,
 } from "../../scripts/lib/latency-stats.mjs";
+import type { ProducerDocument } from "../support/continue-on-error-census.js";
 
 /** Seeded log-normal samples around `centre`, `n` of them. */
 function noisy(centre: number, spread: number, n: number, seed: number) {
@@ -246,6 +248,16 @@ describe("main: exit codes and report", () => {
 		});
 		expect(code).toBe(0);
 		expect(lines.join("\n")).toContain("hot-path latency: no regression");
+	});
+
+	it("passes the checkout as head and its parent as base without tolerating failure", () => {
+		const file = join(import.meta.dirname, "../../.github/workflows/ci.yml");
+		const ci = yaml.load(readFileSync(file, "utf8")) as ProducerDocument;
+		const step = ci.jobs?.latency?.steps?.find((s) =>
+			s.run?.includes("node scripts/check-hot-path-latency.mjs"),
+		);
+		expect(step?.run).toContain('--base "$RUNNER_TEMP/base" --head "$PWD"');
+		expect(step?.["continue-on-error"]).toBeUndefined();
 	});
 
 	it("exits 1 and names the slowed metric for a planted slowdown", () => {

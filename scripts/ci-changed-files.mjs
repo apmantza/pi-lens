@@ -6,8 +6,8 @@
  *     [--repo <owner/repo> --pr <number>] [--labels <csv>] \
  *     [--before <sha> --after <sha>]
  *
- * The `changes` job of ci.yml, the `scope` job of install-smoke.yml, the
- * first step of hot-path-latency.yml and the classify step of ci.yml's
+ * The `changes` job of ci.yml, the `scope` job of install-smoke.yml, and the
+ * classify step of ci.yml's
  * `install-test` legs. Writes six step outputs:
  *
  *   code=true|false    false ONLY for a pull_request whose every changed path
@@ -23,13 +23,7 @@
  *                      the pull request, false keeps the one pnpm-global cell.
  *                      ci.yml ignores it.
  *   hotpath=true|false true when the diff touches HOT_PATH_PATHS (#4363).
- *                      hot-path-latency.yml reads it: false makes the run pass
- *                      without timing, so the lane can be a required check
- *                      (a path-filtered required workflow leaves a docs-only
- *                      PR at "Expected" forever). Only the pull_request
- *                      trigger is classified here; the workflow's own
- *                      `on.push.paths` is the push-side filter, pinned equal
- *                      to HOT_PATH_PATHS by tests/config/hot-path-latency-workflow.test.ts.
+ *                      ci.yml reports without timing on a proven cold diff.
  *   install=true|false true when the diff touches INSTALL_PATHS (#5112).
  *                      ci.yml's `Install test (<os>)` legs and install-smoke's
  *                      `smoke` job read it: false makes an Install test leg
@@ -43,12 +37,11 @@
  *                      without `area:security` is false.
  *
  * One exception to "every non-PR event runs everything" (#3878): a `push`
- * given `--before` and `--after` classifies that range and sets only `formal`
- * from it, so master model-checks on a model or tooling change and otherwise
- * leaves full TLC to the nightly. Every other output stays true.
+ * given `--before` and `--after` sets `formal` and `hotpath` from the range.
+ * Every other output stays true.
  *
  * Direction of every doubt is FULL SUITE (AGENTS.md shape 48): a non-PR event
- * (push to master, merge_group), an unreadable file list,
+ * without a range, an unreadable file list,
  * an empty list, a list at GitHub's 3000-file cap, or any path this file does
  * not recognise as docs all give code=true, and the same doubts give
  * smoke=true, hotpath=true, install=true and trust=true. The script exits 0 in
@@ -128,13 +121,11 @@ export const PR_SMOKE_PATHS = [
 ];
 
 /**
- * The paths hot-path-latency.yml times (#4363): what session_start, dispatch
+ * The paths ci.yml times (#4363): what session_start, dispatch
  * and the diagnostics-cache replay read, the sampler and gate script, and the
  * workflow itself. An entry is a file, a `dir/**` prefix, or a file name with
  * `*` standing for any run of characters inside one path segment
- * (`tsconfig*.json`). GitHub's `on.push.paths` cannot read this list, so the
- * workflow repeats it for the push trigger and
- * tests/config/hot-path-latency-workflow.test.ts pins the two equal.
+ * (`tsconfig*.json`). Pushes and pull requests use this same list.
  */
 export const HOT_PATH_PATHS = [
 	"clients/**",
@@ -146,7 +137,7 @@ export const HOT_PATH_PATHS = [
 	"scripts/hot-path-sample.mjs",
 	"scripts/check-hot-path-latency.mjs",
 	"scripts/lib/latency-stats.mjs",
-	".github/workflows/hot-path-latency.yml",
+	".github/workflows/ci.yml",
 ];
 
 /**
@@ -612,17 +603,17 @@ export function run(argv, io = {}) {
 			trust: true,
 			reason: `${options.event} runs the full suite`,
 		};
-		// #3878: only `formal` narrows, and only on a range this run could read.
-		// An unreadable, empty or capped list leaves formal=true (full TLC).
+		// An unreadable, empty, or capped range runs both checks.
 		if (options.event === "push" && options.before && options.after) {
 			try {
-				const { formal, reason } = classifyChangedFiles(
+				const { formal, hotpath, reason } = classifyChangedFiles(
 					fetchPushFiles(options.before, options.after),
 				);
 				result = {
 					...result,
 					formal,
-					reason: `push runs the full suite; TLA+ ${formal ? "runs" : "waits for the nightly"} (${reason})`,
+					hotpath,
+					reason: `push: TLA+ ${formal ? "runs" : "waits for the nightly"} (${reason})`,
 				};
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

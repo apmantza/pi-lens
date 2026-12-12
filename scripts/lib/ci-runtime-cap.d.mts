@@ -7,6 +7,7 @@ export type JobCapEntry = {
 	name: string;
 	capMinutes: number;
 	pattern: RegExp;
+	gate?: string;
 };
 export declare function checkNamePattern(
 	jobName: string,

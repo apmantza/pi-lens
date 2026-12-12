@@ -148,7 +148,7 @@ describe("#3920 item 3: a required job's runtime against its cap", () => {
 			{
 				check_runs: [
 					{
-						name: "Unit tests",
+						name: "CI gate",
 						status: "completed",
 						conclusion: "success",
 						started_at: "2026-10-20T07:00:00Z",

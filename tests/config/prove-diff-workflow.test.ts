@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
+import { escapeRegExp } from "../../clients/string-utils.js";
+import { jobCapEntries } from "../../scripts/lib/ci-runtime-cap.mjs";
 import { MUTATION_BUDGET_MINUTES } from "../../scripts/lib/stryker-diff.mjs";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -28,24 +30,30 @@ type Job = {
 	steps?: Step[];
 };
 
-function proveDiffJob(): Job | undefined {
-	const workflow = yaml.load(
-		readFileSync(resolve(ROOT, ".github/workflows/ci.yml"), "utf8"),
-	) as { jobs: Record<string, Job> };
-	return workflow.jobs["prove-diff"];
-}
+const file = ".github/workflows/ci.yml";
+const workflow = yaml.load(readFileSync(resolve(ROOT, file), "utf8")) as {
+	jobs: Record<string, Job>;
+};
+const job = workflow.jobs["prove-diff"];
 
 describe("ci.yml prove-diff job (#5854)", () => {
 	// Recurrence: a new PR-proof lane becoming a merge gate before it has live
-	// history, or running on push/merge_group where there is no PR diff. It is
+	// history, or running on push or dispatch where there is no PR diff. It is
 	// advisory by its `(advisory)` suffix (ci-verdict reads that), by
 	// continue-on-error, read-only permissions, and pull_request-only trigger.
 	it("is advisory: suffixed name, continue-on-error, read-only, pull_request only", () => {
-		const job = proveDiffJob();
 		expect(job?.name).toBe("Prove diff (advisory)");
 		expect(job?.["continue-on-error"]).toBe(true);
 		expect(job?.if).toBe("github.event_name == 'pull_request'");
 		expect(job?.permissions).toEqual({ contents: "read" });
+	});
+
+	it("keeps proof outside the gate even through indirect dependencies", () => {
+		const caps = jobCapEntries(workflow, file, escapeRegExp);
+		expect(caps.find((entry) => entry.jobId === "test")?.gate).toBe("CI gate");
+		expect(caps.find((entry) => entry.jobId === "prove-diff")).toMatchObject({
+			gate: undefined,
+		});
 	});
 
 	// Recurrence (#5863 / run 36098718085): the runner cancelling the job at
@@ -54,7 +62,6 @@ describe("ci.yml prove-diff job (#5854)", () => {
 	// script step cap must sit strictly below the job cap and above the driver's
 	// budget plus prove-diff's 15-minute backstop slack.
 	it("pins timeout-minutes at least 20 minutes above MUTATION_BUDGET_MINUTES", () => {
-		const job = proveDiffJob();
 		const jobCap = Number(job?.["timeout-minutes"]);
 		expect(jobCap).toBeGreaterThan(0);
 		expect(MUTATION_BUDGET_MINUTES).toBeLessThan(jobCap);
@@ -74,7 +81,7 @@ describe("ci.yml prove-diff job (#5854)", () => {
 	// CLI lookups inside mutated test runs (#4171); and splicing `${{` into run:
 	// opens expression injection.
 	it("checks out full history, installs, builds, puts node_modules/.bin on PATH, and diffs HEAD^1", () => {
-		const steps = proveDiffJob()?.steps ?? [];
+		const steps = job?.steps ?? [];
 		const checkout = steps.find((entry) =>
 			entry.uses?.startsWith("actions/checkout@"),
 		);

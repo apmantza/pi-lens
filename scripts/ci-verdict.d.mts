@@ -1,4 +1,4 @@
-export declare const REQUIRED_CHECKS: string[];
+export declare const REQUIRED_CHECKS: readonly string[];
 export declare const EXIT_SUCCESS: number;
 export declare const EXIT_FAILURE: number;
 export declare const EXIT_DIRTY: number;
@@ -92,17 +92,6 @@ export interface AbsentContext {
 	} | null;
 }
 
-export interface MergeQueueEntry {
-	state: string | null;
-	position: number | null;
-}
-
-export interface QueueContext {
-	entry?: MergeQueueEntry;
-	failedRuns?: { id: number; url: string }[];
-	failedRows?: VerdictRow[];
-}
-
 export interface Verdict {
 	exitCode: number;
 	rows: VerdictRow[];
@@ -133,7 +122,6 @@ export declare function computeVerdict(
 	} | null,
 	absentContext?: AbsentContext | (() => AbsentContext | null) | null,
 	noiseRowIds?: Set<number | null> | null,
-	queueContext?: QueueContext | (() => QueueContext | null) | null,
 	gateViewContext?: GateView | (() => GateView | null) | null,
 ): Verdict;
 
@@ -186,7 +174,6 @@ export declare function pollVerdict(args: {
 		  })
 		| null;
 	absentContext?: AbsentContext | (() => AbsentContext | null) | null;
-	queueContext?: QueueContext | (() => QueueContext | null) | null;
 	gateViewContext?: GateView | (() => GateView | null) | null;
 	sleepImpl?: (ms: number) => Promise<void>;
 	now?: () => number;
@@ -265,21 +252,6 @@ export declare function readGateView(
 	ghExec?: GhExec,
 	timeoutMs?: number,
 ): GateView | null;
-
-export declare function readMergeQueueState(
-	target: string | number,
-	repository: string,
-	ghExec?: GhExec,
-	timeoutMs?: number,
-): { enabled: boolean; entry: MergeQueueEntry | null } | null;
-
-export declare function fetchFailedQueueRuns(
-	target: string | number,
-	repository: string,
-	pushedMs: number | null,
-	ghExec?: GhExec,
-	timeoutMs?: number,
-): { failedRuns: { id: number; url: string }[]; failedRows: VerdictRow[] };
 
 export declare function fetchRerunState(
 	repository: string,

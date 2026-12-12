@@ -1,5 +1,5 @@
 {
-  "source": "Synthetic recording shaped like gh api repos/{o}/{r}/actions/runs/{id}/jobs for ci.yml (runs) and lint.yml (lintRuns), plus the branch-protection contexts (required); durations are chosen so each job sits at a stated fraction of its timeout-minutes cap. No Install test (macos-latest) row is recorded on purpose: a required context with no samples must be reported, not skipped silently (#4691).",
+  "source": "Synthetic recording shaped like gh api repos/{o}/{r}/actions/runs/{id}/jobs for ci.yml (runs) and lint.yml (lintRuns), plus the historical branch-protection contexts (required). Run 1004 moves the linters into CI and adds a slow latency job and CI gate (#5505). No Install test (macos-latest) row is recorded on purpose: a required context with no samples must be reported, not skipped silently (#4691).",
   "runs": [
     {
       "id": 1000,
@@ -368,6 +368,36 @@
           "started_at": "2026-10-22T10:00:00Z",
           "completed_at": "2026-10-22T10:02:56Z",
           "conclusion": "success"
+        },
+        {
+          "name": "knip",
+          "started_at": "2026-10-22T10:00:00Z",
+          "completed_at": "2026-10-22T10:01:00Z",
+          "conclusion": "success"
+        },
+        {
+          "name": "oxfmt format check",
+          "started_at": "2026-10-22T10:00:00Z",
+          "completed_at": "2026-10-22T10:00:30Z",
+          "conclusion": "success"
+        },
+        {
+          "name": "actionlint & markdownlint",
+          "started_at": "2026-10-22T10:00:00Z",
+          "completed_at": "2026-10-22T10:00:20Z",
+          "conclusion": "success"
+        },
+        {
+          "name": "Hot-path latency",
+          "started_at": "2026-10-22T10:00:15Z",
+          "completed_at": "2026-10-22T10:15:15Z",
+          "conclusion": "success"
+        },
+        {
+          "name": "CI gate",
+          "started_at": "2026-10-22T10:25:01Z",
+          "completed_at": "2026-10-22T10:25:04Z",
+          "conclusion": "success"
         }
       ]
     }
@@ -473,32 +503,6 @@
           "name": "actionlint",
           "started_at": "2026-10-21T10:00:00Z",
           "completed_at": "2026-10-21T10:00:20Z",
-          "conclusion": "success"
-        }
-      ]
-    },
-    {
-      "id": 2004,
-      "created_at": "2026-10-22T10:00:00Z",
-      "head_branch": "master",
-      "event": "push",
-      "jobs": [
-        {
-          "name": "knip",
-          "started_at": "2026-10-22T10:00:00Z",
-          "completed_at": "2026-10-22T10:01:00Z",
-          "conclusion": "success"
-        },
-        {
-          "name": "oxfmt format check",
-          "started_at": "2026-10-22T10:00:00Z",
-          "completed_at": "2026-10-22T10:00:30Z",
-          "conclusion": "success"
-        },
-        {
-          "name": "actionlint",
-          "started_at": "2026-10-22T10:00:00Z",
-          "completed_at": "2026-10-22T10:00:20Z",
           "conclusion": "success"
         }
       ]

@@ -20,6 +20,7 @@ import { isAdvisoryCheck } from "../../scripts/lib/ci-checks.mjs";
 
 // The literal old name: the job no longer exists to derive it from.
 const OLD_GATE = "Heavy advisory gate (advisory)";
+const OLD_REQUIRED = ["Unit tests", "Lint & type-check"];
 
 function checkRun(
 	name: string,
@@ -49,6 +50,15 @@ describe("ci-verdict on a head that still carries the retired gate row (#3801)",
 		expect(isAdvisoryCheck(OLD_GATE)).toBe(true);
 	});
 
+	it("does not credit the retired gate for a missing CI gate after cutover", () => {
+		const verdict = computeVerdict({
+			check_runs: [...green, checkRun(OLD_GATE, "completed", "success", 4)],
+		});
+		expect(verdict.exitCode).toBe(EXIT_PENDING);
+		expect(verdict.reason).toContain("required checks are absent");
+		expect(formatVerdictTable(verdict.rows)).toMatch(/^CI gate +absent /m);
+	});
+
 	// Every state the old gate's row could be in on a head built before the
 	// retirement. None of them may fail, hold or annotate a green head.
 	it.each([
@@ -60,9 +70,12 @@ describe("ci-verdict on a head that still carries the retired gate row (#3801)",
 	] as const)(
 		"keeps a green head green when the old gate row is %s",
 		(_label, status, conclusion) => {
-			const verdict = computeVerdict({
-				check_runs: [...green, checkRun(OLD_GATE, status, conclusion, 4)],
-			});
+			const verdict = computeVerdict(
+				{
+					check_runs: [...green, checkRun(OLD_GATE, status, conclusion, 4)],
+				},
+				OLD_REQUIRED,
+			);
 			expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 			expect(verdict.kind).toBe("success");
 			expect(verdict.failingRows).toEqual([]);
@@ -80,13 +93,16 @@ describe("ci-verdict on a head that still carries the retired gate row (#3801)",
 	// A red old gate beside a red required check fails the head for the required
 	// check alone: the gate row is not among the failing rows.
 	it("names only the required check when both it and the old gate row are red", () => {
-		const verdict = computeVerdict({
-			check_runs: [
-				checkRun("Unit tests", "completed", "failure", 1),
-				checkRun("Lint & type-check", "completed", "success", 2),
-				checkRun(OLD_GATE, "completed", "failure", 4),
-			],
-		});
+		const verdict = computeVerdict(
+			{
+				check_runs: [
+					checkRun("Unit tests", "completed", "failure", 1),
+					checkRun("Lint & type-check", "completed", "success", 2),
+					checkRun(OLD_GATE, "completed", "failure", 4),
+				],
+			},
+			OLD_REQUIRED,
+		);
 		expect(verdict.exitCode).toBe(EXIT_FAILURE);
 		expect(
 			verdict.failingRows.map((row: { name: string }) => row.name),
@@ -94,13 +110,16 @@ describe("ci-verdict on a head that still carries the retired gate row (#3801)",
 	});
 
 	it("still reports PENDING for a running required check beside the old gate row", () => {
-		const verdict = computeVerdict({
-			check_runs: [
-				checkRun("Unit tests", "completed", "success", 1),
-				checkRun("Lint & type-check", "in_progress", null, 2),
-				checkRun(OLD_GATE, "in_progress", null, 4),
-			],
-		});
+		const verdict = computeVerdict(
+			{
+				check_runs: [
+					checkRun("Unit tests", "completed", "success", 1),
+					checkRun("Lint & type-check", "in_progress", null, 2),
+					checkRun(OLD_GATE, "in_progress", null, 4),
+				],
+			},
+			OLD_REQUIRED,
+		);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 	});
 });

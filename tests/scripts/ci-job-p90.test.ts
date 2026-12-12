@@ -161,6 +161,32 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		expect(narrow.measuredContexts).not.toContain("Unit tests Windows");
 	});
 
+	it("keeps the gate's producers and shards visible after cutover (#5505)", () => {
+		const runs = withDuration(fixture.runs, "Unit tests (shard 1/2)", 1350);
+		const timed = [
+			"Hot-path latency",
+			"Install test (macos-latest)",
+			"Diff coverage (advisory)",
+		].map((name) => ({
+			name,
+			started_at: "2026-10-18T10:00:00Z",
+			completed_at: "2026-10-18T10:20:00Z",
+		}));
+		const result = report(
+			[...runs, { id: 6, created_at: timed[0].started_at, jobs: timed }],
+			["CI gate"],
+		);
+		expect(result.warnings.map((w) => w.name).sort()).toEqual([
+			"Hot-path latency",
+			"Install test (macos-latest)",
+			"Lint & type-check",
+			"TLA+ models (shard 2/4)",
+			"Unit tests (shard 1/2)",
+			"Unit tests Windows",
+		]);
+		expect(result.measuredContexts).toEqual(["CI gate"]);
+	});
+
 	it("does not measure a required context whose only rows did not run, or whose job has no cap", () => {
 		const skipped = [
 			{

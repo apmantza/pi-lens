@@ -80,8 +80,6 @@ function checkNamesOf(job: Job): string[] {
 }
 
 const CI = load(".github/workflows/ci.yml");
-const LINT = load(".github/workflows/lint.yml");
-const HOT_PATH = load(".github/workflows/hot-path-latency.yml");
 
 // #3941: ONE checkout census over every workflow file, parsed from the real
 // YAML (never a text scan -- a comment or a string that happens to spell a
@@ -313,9 +311,9 @@ function censusPins(
 
 const PINNED_PRINT = [
 	"expect(CENSUS_SITES.length).toBe(73);",
-	"expect(CENSUS_ROWS.length).toBe(77);",
-	'expect(stageJobs("A")).toBe(21);',
-	'expect(stageJobs("C")).toBe(15);',
+	"expect(CENSUS_ROWS.length).toBe(78);",
+	'expect(stageJobs("A")).toBe(24);',
+	'expect(stageJobs("C")).toBe(13);',
 	'expect(stageJobs("D")).toBe(41);',
 	"expect(CENSUS_SITES.filter((site) => site.ref !== undefined).length).toBe(19);",
 	"expect(CENSUS_SITES.filter((site) => site.ref === EPHEMERAL_PULL_REF).length).toBe(15);",
@@ -326,10 +324,11 @@ const PINNED_PRINT = [
 // Snapshot identities make a pin failure actionable. Counts alone say that a
 // row moved; these keys say which job added or removed it.
 const PINNED_ROW_KEYS =
-	"action-pins.yml::check::A|cache-prune.yml::plan::A|cache-prune.yml::prune::A|ci-infra-kill-rerun.yml::classify::D|ci-infra-kill-rerun.yml::finalize-rerun::D|ci-verdict-labels.yml::clear-stale-verdict-labels::A|ci.yml::changes::C|ci.yml::changelog-fragment-fastfail::A|ci.yml::tla-shards::A|ci.yml::tla-models::A|ci.yml::lint-and-typecheck::A|ci.yml::changed-tests-shuffled::C|ci.yml::diff-coverage::C|ci.yml::prove-diff::C|ci.yml::test::A|ci.yml::unit-tests::A|ci.yml::unit-tests-windows::A|ci.yml::prod-install-build::A|ci.yml::install-test::A|close-keyword-verification.yml::verify::D|codeql.yml::analyze::D|codeql.yml::upload::D|compat-smoke.yml::compat-smoke::D|compat-smoke.yml::compat-smoke-alert::D|grammar-health.yml::guard::D|grammar-health.yml::swift-crash-watch::D|greetings.yml::greeting::D|hot-path-latency.yml::latency::C|install-smoke.yml::scope::C|install-smoke.yml::smoke::A|install-smoke.yml::npm-strict::A|install-smoke.yml::pi-load::A|install-smoke.yml::lsp-handshake::C|install-smoke.yml::mise-repro::C|install-smoke.yml::host-range-smoke::A|install-smoke.yml::host-latest-smoke::D|install-smoke.yml::host-latest-notify::C|labels.yml::sync::D|lifecycle-smoke.yml::psscriptanalyzer-classification::D|lifecycle-smoke.yml::availability-lifecycle::D|lifecycle-smoke.yml::gitleaks-scratch-exclusion::D|lint.yml::actionlint-markdownlint::A|lint.yml::oxfmt::A|lint.yml::knip::A|lint.yml::oxlint-advisory::C|lint.yml::lint-advisory::C|osv-scan.yml::osv-scan::C|parser-smoke.yml::parser-smoke::D|pr-metadata.yml::pr-metadata::A|pr-metadata.yml::pr-body-lint::C|release.yml::prepare::D|release.yml::release::D|release.yml::publish-npm::D|shuffle-census-nightly.yml::census::D|shuffle-census-nightly.yml::confirm-report::D|shuffle-census-nightly.yml::publish-issue::D|stale-open-issues.yml::detect::D|stale.yml::stale::D|strict-install.yml::strict-install-cold-cache::D|tool-smoke-windows.yml::windows-smoke::D|tool-smoke-windows.yml::windows-smoke-notify::D|tool-smoke.yml::test-history-rollup::D|tool-smoke.yml::test-history-publish::D|tool-smoke.yml::test-history-notify::D|tool-smoke.yml::tool-smoke::D|tool-smoke.yml::sonar-master-gate::D|tool-smoke.yml::tool-smoke-prs::D|tool-smoke.yml::tool-smoke-notify::D|tool-smoke.yml::snapshot-persist-bench::D|tool-smoke.yml::snapshot-persist-notify::D|tla-nightly.yml::tla-shards::C|tla-nightly.yml::report::C|unit-windows-nightly.yml::windows-suite::D|unit-windows-nightly.yml::windows-compare::D|unit-windows-nightly.yml::windows-nightly-notify::D|untriaged-issues.yml::detect::D|windows-repeat-probe.yml::repeat::D".split(
+	"action-pins.yml::check::A|cache-prune.yml::plan::A|cache-prune.yml::prune::A|ci-infra-kill-rerun.yml::classify::D|ci-infra-kill-rerun.yml::finalize-rerun::D|ci-verdict-labels.yml::clear-stale-verdict-labels::A|ci.yml::changes::A|ci.yml::ci-gate::A|ci.yml::latency::A|ci.yml::actionlint-markdownlint::A|ci.yml::oxfmt::A|ci.yml::knip::A|ci.yml::changelog-fragment-fastfail::A|ci.yml::tla-shards::A|ci.yml::tla-models::A|ci.yml::lint-and-typecheck::A|ci.yml::changed-tests-shuffled::C|ci.yml::diff-coverage::C|ci.yml::prove-diff::C|ci.yml::test::A|ci.yml::unit-tests::A|ci.yml::unit-tests-windows::A|ci.yml::prod-install-build::A|ci.yml::install-test::A|close-keyword-verification.yml::verify::D|codeql.yml::analyze::D|codeql.yml::upload::D|compat-smoke.yml::compat-smoke::D|compat-smoke.yml::compat-smoke-alert::D|grammar-health.yml::guard::D|grammar-health.yml::swift-crash-watch::D|greetings.yml::greeting::D|install-smoke.yml::scope::C|install-smoke.yml::smoke::A|install-smoke.yml::npm-strict::A|install-smoke.yml::pi-load::A|install-smoke.yml::lsp-handshake::C|install-smoke.yml::mise-repro::C|install-smoke.yml::host-range-smoke::A|install-smoke.yml::host-latest-smoke::D|install-smoke.yml::host-latest-notify::C|labels.yml::sync::D|lifecycle-smoke.yml::psscriptanalyzer-classification::D|lifecycle-smoke.yml::availability-lifecycle::D|lifecycle-smoke.yml::gitleaks-scratch-exclusion::D|lint.yml::oxlint-advisory::C|lint.yml::lint-advisory::C|osv-scan.yml::osv-scan::C|parser-smoke.yml::parser-smoke::D|pr-metadata.yml::pr-metadata::A|pr-metadata.yml::pr-body-lint::C|release.yml::prepare::D|release.yml::release::D|release.yml::publish-npm::D|shuffle-census-nightly.yml::census::D|shuffle-census-nightly.yml::confirm-report::D|shuffle-census-nightly.yml::publish-issue::D|stale-open-issues.yml::detect::D|stale.yml::stale::D|strict-install.yml::strict-install-cold-cache::D|tool-smoke-windows.yml::windows-smoke::D|tool-smoke-windows.yml::windows-smoke-notify::D|tool-smoke.yml::test-history-rollup::D|tool-smoke.yml::test-history-publish::D|tool-smoke.yml::test-history-notify::D|tool-smoke.yml::tool-smoke::D|tool-smoke.yml::sonar-master-gate::D|tool-smoke.yml::tool-smoke-prs::D|tool-smoke.yml::tool-smoke-notify::D|tool-smoke.yml::snapshot-persist-bench::D|tool-smoke.yml::snapshot-persist-notify::D|tla-nightly.yml::tla-shards::C|tla-nightly.yml::report::C|unit-windows-nightly.yml::windows-suite::D|unit-windows-nightly.yml::windows-compare::D|unit-windows-nightly.yml::windows-nightly-notify::D|untriaged-issues.yml::detect::D|windows-repeat-probe.yml::repeat::D".split(
 		"|",
 	);
 const PINNED_NO_CHECKOUT_KEYS = new Set([
+	"ci.yml::ci-gate::A",
 	"ci-verdict-labels.yml::clear-stale-verdict-labels::A",
 	"ci-infra-kill-rerun.yml::finalize-rerun::D",
 	"ci.yml::tla-models::A",
@@ -435,22 +434,13 @@ describe("required-context and CI-shape census", () => {
 	// Recurrence: a required check renamed or dropped from the workflows makes
 	// its branch-protection context absent, which GitHub reads as never
 	// reported.
-	it("keeps every required context produced by exactly one workflow job", () => {
-		const hosted = new Map<string, string>();
-		for (const [file, workflow] of [
-			["ci.yml", CI],
-			["lint.yml", LINT],
-			["hot-path-latency.yml", HOT_PATH],
-		] as const) {
-			for (const [id, job] of Object.entries(workflow.jobs)) {
-				for (const name of checkNamesOf(job)) hosted.set(name, `${file}:${id}`);
-			}
-		}
-		for (const context of REQUIRED_CONTEXTS) {
-			expect(hosted.has(context), `${context} must exist as a job name`).toBe(
-				true,
-			);
-		}
+	it("requires only CI gate and produces it exactly once in ci.yml", () => {
+		expect(REQUIRED_CONTEXTS).toEqual(["CI gate"]);
+		const producers = CENSUS_ROWS.filter((row) => row.jobName === "CI gate");
+		expect(producers.map((row) => `${row.file}:${row.jobId}`)).toEqual([
+			"ci.yml:ci-gate",
+		]);
+		expect(checkNamesOf(CI.jobs["ci-gate"])).toEqual(["CI gate"]);
 	});
 
 	// Recurrence (#3807 head 46f5f5ebf, knip RED): knip reads every workflow
@@ -673,9 +663,10 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 			71,
 		);
 		pinnedNumber("checkout sites", CENSUS_SITES.length, 73);
-		pinnedNumber("job rows", CENSUS_ROWS.length, 77);
-		pinnedNumber("stage A rows", stageJobs("A"), 21);
-		pinnedNumber("stage C rows", stageJobs("C"), 15);
+		// #5505: the gate adds one job. Classification and latency now gate.
+		pinnedNumber("job rows", CENSUS_ROWS.length, 78);
+		pinnedNumber("stage A rows", stageJobs("A"), 24);
+		pinnedNumber("stage C rows", stageJobs("C"), 13);
 		pinnedNumber("stage D rows", stageJobs("D"), 41);
 		// #3941 F1: the schedule/dispatch-only advisory job is NOT early-start,
 		// even though its workflow also triggers on pull_request.
@@ -707,7 +698,7 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 		expect(addedDelta).toContain("row ci.yml::census-review-fake::A +1");
 		expect(addedDelta).toContain("site ci.yml::census-review-fake::A +1");
 
-		const removedKey = "ci.yml::changes::C";
+		const removedKey = "ci.yml::changes::A";
 		const removedRows = CENSUS_ROWS.filter(
 			(row) => `${row.file}::${row.jobId}::${row.stage}` !== removedKey,
 		);
