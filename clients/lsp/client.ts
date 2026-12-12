@@ -5608,12 +5608,18 @@ function storedAnswerStands(
 	normalizedPath: string,
 ): boolean {
 	const stands = (answer: LSPDiagnostic[] | undefined): boolean =>
-		emptyAnswerStands(state, answer && state.answeredUnder?.get(answer));
+		answer !== undefined &&
+		emptyAnswerStands(state, state.answeredUnder?.get(answer));
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
 		(stands(state.pushDiagnostics?.get(normalizedPath)) &&
 			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
-		(!!sources?.size && [...sources.values()].every(stands)) ||
+		// #6114: a missing publish or a single empty slice cannot speak for
+		// a source that never answered. The service reads this even on timeout.
+		(!!sources?.size &&
+			pullDiagnosticSources(state).every((id) =>
+				stands(sources.get(id ?? BARE_PULL_SOURCE)),
+			)) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
 	);
 }
@@ -5853,6 +5859,7 @@ export async function clientWaitForDiagnostics(
 		return currentVersion !== undefined && cachedVersion < currentVersion;
 	};
 
+	const initialGeneration = pullGenerationFor(state, normalizedPath);
 	if (state.workspaceDiagnosticsSupport.mode === "pull") {
 		// Pull is authoritative. An AFFIRMATIVE outcome — diagnostics `found`, or
 		// an authoritative empty `clean` report — ends the wait. An `unavailable`
@@ -5903,7 +5910,10 @@ export async function clientWaitForDiagnostics(
 			);
 			return "answered";
 		}
-		let sawClean = outcome.status === "clean";
+		let cleanGeneration =
+			outcome.status === "clean"
+				? pullGenerationFor(state, normalizedPath)
+				: undefined;
 		const heldUnder = state.serverStatus?.revision;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
@@ -5941,8 +5951,12 @@ export async function clientWaitForDiagnostics(
 				Math.max(0, retryBudgetMs - (Date.now() - startedAt)),
 				callerSignal,
 			);
-			if (outcome.status === "clean") sawClean = true;
+			if (outcome.status === "clean")
+				cleanGeneration = pullGenerationFor(state, normalizedPath);
 		}
+		// A refresh during the hold withdrew the clean answer it replaced.
+		const sawClean =
+			cleanGeneration === pullGenerationFor(state, normalizedPath);
 		// #6073: loading or a failed load was announced during the hold and nothing
 		// stored stands: the readiness gate above takes the next answer.
 		if (
@@ -5991,6 +6005,13 @@ export async function clientWaitForDiagnostics(
 	// one quiet window.
 	const laterReceiptPending = (): boolean =>
 		state.pendingDiagnostics.has(normalizedPath);
+	// #6114: a refresh can supersede our pull and answer before we subscribe.
+	// It drops the old answers and stamp. Only a new, complete answer counts,
+	// never the empty cache entry a failed or skipped pull left untouched.
+	const newPullAnswered = (): boolean =>
+		pullGenerationFor(state, normalizedPath) !== initialGeneration &&
+		state.documentPullDiagnostics.has(normalizedPath) &&
+		diagnosticsVersionForPath(state, normalizedPath) > 0;
 	// #6013: a publish that named the document version is the server's answer
 	// for the bytes it was sent, an empty one included. typos stores its
 	// versioned empty answer 1 ms after the send, before this wait arms, so
@@ -6004,7 +6025,8 @@ export async function clientWaitForDiagnostics(
 		!isVersionStale() &&
 		(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
 			(minVersion !== undefined &&
-				state.diagnosticDocVersions?.has(normalizedPath) === true));
+				state.diagnosticDocVersions?.has(normalizedPath) === true) ||
+			newPullAnswered());
 
 	if (storedAnswerSettles() && !laterReceiptPending()) {
 		return "answered";
@@ -6018,7 +6040,8 @@ export async function clientWaitForDiagnostics(
 		!isVersionStale() &&
 		storedAnswerStands(state, normalizedPath) &&
 		(state.pushDiagnostics.has(normalizedPath) ||
-			state.documentPullDiagnostics.has(normalizedPath));
+			!!state.documentPullDiagnostics.get(normalizedPath)?.length ||
+			newPullAnswered());
 
 	const pushBudgetMs =
 		options.pushDeadlineAt === undefined

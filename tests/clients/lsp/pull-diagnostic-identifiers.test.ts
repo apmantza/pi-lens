@@ -767,6 +767,14 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 		const { state, pull } = await emptySources(new Set(["bare", "syntax"]));
 		loadingPassed(state);
 		await pull();
+		// #6114: a lone empty slice cannot speak for the failed sources.
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+		// A finding from that same source does speak until it retires.
+		installSendRequest(state, async (_, params) => {
+			if (identifierOf(params) !== "semantic") throw new Error("no answer");
+			return { kind: "full", items: [diagnostic(1, "semantic")] };
+		});
+		await pull();
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
 
 		await unregister(state, ["semantic-1"]);

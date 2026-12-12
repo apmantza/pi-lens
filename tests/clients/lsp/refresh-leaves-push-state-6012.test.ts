@@ -13,6 +13,8 @@
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	clientWaitForDiagnostics,
+	diagnosticsVersionForPath,
 	setupIncomingHandlers,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -79,6 +81,76 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	afterEach(() => {
 		vi.useRealTimers();
 	});
+
+	// #6114: the foreground pull is held while a refresh answers the open file.
+	// The named source is the difference between a whole answer and a slice.
+	it.each(["clean", "failed"])(
+		"a refresh with a %s second source",
+		async (second) => {
+			vi.useFakeTimers();
+			const { state, refresh } = wire("pull");
+			state.dynamicRegistrations.set("semantic", {
+				method: "textDocument/diagnostic",
+				identifier: "semantic",
+			});
+			const clean = { kind: "full", items: [] };
+			const send = vi.mocked(state.connection.sendRequest);
+			send.mockResolvedValueOnce(clean).mockResolvedValueOnce(clean);
+			send.mockResolvedValueOnce(clean);
+			if (second === "clean") send.mockResolvedValueOnce(clean);
+			else send.mockRejectedValueOnce(new Error("no semantic answer"));
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+				minVersion: 0,
+			});
+			await refresh();
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(send).toHaveBeenCalledTimes(4);
+			// The service also reads this stamp after an unanswered wait.
+			expect(diagnosticsVersionForPath(state, TEST_KEY) > 0).toBe(
+				second === "clean",
+			);
+			expect(state.pendingPushWaits.size).toBe(second === "clean" ? 0 : 1);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(await wait).toBe(
+				second === "clean" ? "answered" : "deadline-expired",
+			);
+		},
+	);
+
+	it("a failed refresh during the hold withdraws the first clean answer (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state, refresh } = wire("pull");
+		const send = vi.mocked(state.connection.sendRequest);
+		send.mockResolvedValueOnce({ kind: "full", items: [] });
+		send.mockRejectedValueOnce(new Error("refresh failed"));
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			minVersion: 0,
+		});
+		await vi.advanceTimersByTimeAsync(50);
+		await refresh();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(state.pendingPushWaits.size).toBe(1);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(await wait).toBe("deadline-expired");
+	});
+
+	it.each([0, 500])(
+		"a skipped or failed pull cannot reuse an old clean answer (budget %i, #6114)",
+		async (budget) => {
+			vi.useFakeTimers();
+			const { state } = wire("pull");
+			const send = vi.mocked(state.connection.sendRequest);
+			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			const first = clientWaitForDiagnostics(state, TEST_FILE, 500);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(await first).toBe("answered");
+			send.mockRejectedValueOnce(new Error("no answer"));
+			const next = clientWaitForDiagnostics(state, TEST_FILE, budget);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(send).toHaveBeenCalledTimes(budget === 0 ? 1 : 2);
+			expect(await next).toBe("deadline-expired");
+		},
+	);
 
 	// Recurrence: #6012. Mixed server: the pull holds nothing, the push holds
 	// the cargo-check error, and the refresh behind it left a merge of 0.

@@ -38,6 +38,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import { createLSPClient } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
@@ -688,6 +689,84 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const pullsSeen = (trace: string) =>
 			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
 				?.length ?? 0;
+
+		// #6114: a refresh supersedes the first pull. The replacement can arrive
+		// during the command override's retry window, before the push wait arms.
+		describe.each(["override", undefined] as const)(
+			"Python refresh with launch variant %s (#6114)",
+			(launchVariant) => {
+				async function check(first: string, replacement: string) {
+					const file = path.join(tmp, "main.py");
+					const trace = path.join(tmp, "trace.log");
+					const proc = await spawnFakeLspServer({
+						cwd: tmp,
+						env: {
+							...process.env,
+							FAKE_LSP_TRACE_FILE: trace,
+							...script({
+								edits: [[[30, "refresh"]]],
+								pulls: [first, replacement],
+							}),
+						},
+					});
+					const client = await createLSPClient({
+						serverId: "python",
+						launchVariant,
+						process: proc,
+						root: tmp,
+					});
+					try {
+						const minVersion = client.diagnosticsVersion;
+						await client.notify.open(file, "x = 1\n", "python");
+						const outcome = await client.waitForDiagnostics(file, 10_000, {
+							minVersion,
+							pullSettleSource: "pull-warmup",
+							abortSignal: AbortSignal.timeout(2_000),
+						});
+						expect(pullsSeen(trace)).toBe(2);
+						return {
+							outcome,
+							fresh: client.getDiagnosticsVersionForPath(file) > minVersion,
+							codes: client.getDiagnostics(file).map((d) => d.code),
+						};
+					} finally {
+						await client.shutdown();
+					}
+				}
+
+				it("takes the empty refresh answer without waiting for the deadline", async () => {
+					expect(await check("empty+after100", "empty+after140")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: [],
+					});
+				});
+
+				it("ignores the obsolete finding even if it arrives last", async () => {
+					expect(await check("finding+after180", "empty")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: [],
+					});
+				});
+
+				it("keeps an error that arrives after the stale empty reply", async () => {
+					expect(await check("empty+after100", "finding+after420")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: ["PUB1"],
+					});
+				});
+
+				it("does not count the stale reply when the refresh fails", async () => {
+					expect(await check("empty+after100", "fail")).toEqual({
+						outcome: "aborted",
+						fresh: false,
+						codes: [],
+					});
+				});
+			},
+		);
 
 		it.each<[string, Steps]>([
 			[
