@@ -1483,6 +1483,8 @@ export interface LSPClientState {
 	 *  Each request stamps its own number here; a write whose stamp is no longer
 	 *  the newest is dropped. */
 	pullRequestSequences?: Map<string, number>;
+	/** #6114: issue tickets per client so retiring a source cannot recycle one. */
+	lastPullRequestSequence?: number;
 	/** #1889: requests whose caller timed out and sent `$/cancelRequest`, but
 	 *  whose server-side request has not settled yet. Cancellation is advisory:
 	 *  a server may accept it and keep computing. A later pull for the same
@@ -2344,7 +2346,8 @@ function claimPullRequestSequence(
 	sourceKey: string,
 ): number {
 	if (!state.pullRequestSequences) state.pullRequestSequences = new Map();
-	const next = (state.pullRequestSequences.get(sourceKey) ?? 0) + 1;
+	const next = (state.lastPullRequestSequence ?? 0) + 1;
+	state.lastPullRequestSequence = next;
 	state.pullRequestSequences.set(sourceKey, next);
 	return next;
 }
@@ -2830,13 +2833,8 @@ function invalidatePullStateForPath(
 	for (const key of pullSourceKeysForPath(state, normalizedPath)) {
 		state.pullResultIds?.delete(key);
 	}
-	// `pullRequestSequences` is deliberately NOT cleared here. It is a
-	// monotonic per-source counter, and resetting it would let a request issued
-	// BEFORE this resync claim the same number as one issued after, so the stale
-	// answer would pass the newest-request check. The two guards cover different
-	// cases and neither subsumes the other: the generation bump below invalidates
-	// in-flight work when nothing newer was requested, and the sequence stamp
-	// invalidates it when something newer was.
+	// The generation bump invalidates in-flight work even without a newer
+	// request. The sequence check separately rejects overlapping pulls.
 	state.documentPullDiagnosticsBySource?.delete(normalizedPath);
 	// #1667: invalidate any pull still in flight for this path. The fan-out lets
 	// losing pulls run to completion so their findings still reach the cache;
@@ -7589,9 +7587,7 @@ async function closeDocumentOnce(
 	}
 	// #2065 fix round 2 (reverts fix round 1 F4): `pullGenerations` is the
 	// eighth per-path map in this family, but it is deliberately NOT cleared
-	// here — the same reasoning `clearDiagnosticsForPath` already documents
-	// above for `pullRequestSequences` applies to this counter too, and fix
-	// round 1's F4 missed it. `pullGenerationFor` defaults a missing entry to
+	// here. `pullGenerationFor` defaults a missing entry to
 	// `0`, so deleting the entry on close resets the counter. A pull already
 	// in flight before the close captured its generation BEFORE this close's
 	// `clearDiagnosticsForPath` bump above ran. If the document is closed and

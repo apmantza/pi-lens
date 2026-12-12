@@ -47,6 +47,7 @@ import {
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
 
 const TEST_FILE = "/project/app.cs";
@@ -556,6 +557,50 @@ describe("#1667 stale-write guards", () => {
 });
 
 describe("#1667 unregisterCapability retires a source", () => {
+	it("a retired reply cannot date a clean answer under a new registration (#6114)", async ({
+		onTestFinished,
+	}) => {
+		vi.useFakeTimers();
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const state = pullState();
+		const semantic = TWO_SOURCES[1];
+		await register(state, [semantic]);
+		const old = gatedPromise<unknown>();
+		const clean = { kind: "full", items: [] };
+		const current = [diagnostic(1, "new registration")];
+		const send = vi.mocked(state.connection.sendRequest);
+		send
+			.mockResolvedValueOnce(clean)
+			.mockReturnValueOnce(old.promise)
+			.mockResolvedValueOnce(clean)
+			.mockResolvedValueOnce({ kind: "full", resultId: "new", items: current });
+		const wait = (ms = 2_000) =>
+			clientWaitForDiagnostics(state, TEST_FILE, ms, { pullOnly: true });
+		const first = wait();
+		await vi.advanceTimersByTimeAsync(0);
+		await unregister(state, [semantic.id]);
+		await handlerFor(
+			state,
+			"client/registerCapability",
+		)({ registrations: [{ ...semantic, id: "semantic-2" }] });
+		expect(await wait()).toBe("answered");
+		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(current);
+		const baseline = diagnosticsVersionForPath(state, TEST_KEY);
+
+		// A skipped wait sends nothing. Only the old clean can renew the union here.
+		const skipped = wait(4);
+		old.resolve({ ...clean, resultId: "old" });
+		await vi.advanceTimersByTimeAsync(300);
+		expect(send).toHaveBeenCalledTimes(4);
+		expect(await first).toBe("answered");
+		expect(await skipped).toBe("deadline-expired");
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(baseline);
+		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(current);
+		expect(state.pullResultIds.get(sourceKey("semantic"))).toBe("new");
+	});
+
 	it("drops the retired source's cached findings and resultId", async () => {
 		const state = pullState();
 		await register(state, TWO_SOURCES);
