@@ -51,6 +51,10 @@ import {
 	markPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	normalizeLoggedPath,
+	normalizeMapKey,
+} from "../../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
@@ -763,6 +767,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					],
 				});
 				writeDurableLatencyRows();
+				await flushLatencyLog();
+				const start = readNdjsonRows(getLatencyLogPath()).rows.length;
 				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
 				const result = await touch(file, DIRTY);
 				expect(wait).toHaveBeenCalledWith(
@@ -778,13 +784,22 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				]);
 				expect(pullsSeen(trace)).toBe(replacement ? 6 : 4);
 				await flushLatencyLog();
-				const rows = readNdjsonRows<{ phase?: string }>(getLatencyLogPath());
+				const rows = readNdjsonRows<{ phase?: string; filePath?: string }>(
+					getLatencyLogPath(),
+				);
 				expect(rows.skipped).toBe(0);
-				expect(rows.rows.some((row) => row.phase === "lsp_pull_failed")).toBe(
+				const ownRows = rows.rows
+					.slice(start)
+					.filter(
+						(row) =>
+							row.filePath === normalizeLoggedPath(normalizeMapKey(file)) ||
+							row.filePath === normalizeLoggedPath(tmp),
+					);
+				expect(ownRows.some((row) => row.phase === "lsp_pull_failed")).toBe(
 					true,
 				);
 				expect(
-					rows.rows.filter(
+					ownRows.filter(
 						(row) => row.phase === "lsp_pull_skipped_budget_exhausted",
 					),
 				).toHaveLength(0);
