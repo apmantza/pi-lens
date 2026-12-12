@@ -376,7 +376,12 @@ describe("replacement pull evidence (#6114)", () => {
 		["stored", {}, 5_000, "answered", [finding("late")]],
 		["stored", { pullOnly: true }, 5_000, "answered", [finding("late")]],
 		["superseded", { pullOnly: true }, 5_000, "answered", []],
+		// A receipt at 249 ms is pending at 300 and stored at 399. An ordinary
+		// wait can take that push, even if the replacement has since gone away.
+		["deadline", {}, 300, "deadline-expired", undefined],
 		["deadline", { pullOnly: true }, 300, "deadline-expired", undefined],
+		["stored at deadline", {}, 450, "answered", [finding("late")]],
+		["withdrawn pull", {}, 5_000, "answered", [finding("late")]],
 		[
 			"loading",
 			{ pullOnly: true },
@@ -421,9 +426,13 @@ describe("replacement pull evidence (#6114)", () => {
 				send.mockRejectedValueOnce(new Error("refresh failed"));
 				await refresh();
 			}
-			await vi.advanceTimersByTimeAsync(
-				outcome === "answered" ? 500 : budget - 251,
-			);
+			if (outcome === "deadline-expired") {
+				await vi.advanceTimersByTimeAsync(budget - 252);
+				expect(settled).not.toHaveBeenCalled();
+				await vi.advanceTimersByTimeAsync(1);
+			} else {
+				await vi.advanceTimersByTimeAsync(Math.min(500, budget - 251));
+			}
 			expect(settled).toHaveBeenCalledWith(outcome, pushedAtSettle);
 		},
 	);

@@ -6033,16 +6033,20 @@ export async function clientWaitForDiagnostics(
 			return settlePull(pullSettleStartedAt);
 		// #5097: an abort that cut the pull leaves nothing to wait for.
 		if (callerSignal?.aborted) return unansweredPullOutcome();
-		if (options.pullOnly) {
+		const pending = laterReceiptPending();
+		if (options.pullOnly || pending) {
 			const replacement = freshPullAnswer();
-			if (!replacement) return unansweredPullOutcome();
-			if (replacement.length > 0 || !laterReceiptPending())
-				return settlePull(pullSettleStartedAt);
-			// The quiet window delays a clean verdict but cannot supply the pull.
-			deferredPull = {
-				startedAt: pullSettleStartedAt,
-				deadlineAt: pullDeadlineAt,
-			};
+			if (pending && replacement?.length === 0) {
+				// Neither wait gets a second budget to drain a later publish.
+				deferredPull = {
+					startedAt: pullSettleStartedAt,
+					deadlineAt: pullDeadlineAt,
+				};
+			} else if (options.pullOnly) {
+				return replacement
+					? settlePull(pullSettleStartedAt)
+					: unansweredPullOutcome();
+			}
 		}
 	}
 
@@ -6055,25 +6059,32 @@ export async function clientWaitForDiagnostics(
 	// version does not move when its dependency changes, so a wait with no
 	// baseline would read an empty answer the dependency change made stale.
 	const readyAtArm =
-		versionsMatch() &&
-		(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
-			(minVersion !== undefined &&
-				state.diagnosticDocVersions?.has(normalizedPath) === true) ||
-			freshPullAnswer() !== undefined);
+		deferredPull !== undefined ||
+		(versionsMatch() &&
+			(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
+				(minVersion !== undefined &&
+					state.diagnosticDocVersions?.has(normalizedPath) === true) ||
+				freshPullAnswer() !== undefined));
 
 	if (readyAtArm && !laterReceiptPending()) return "answered";
 	// #4785 F4: a wait resolves before its deadline only while an answer for
 	// the path is stored. The touch reads "no answer" only from a wait that ran
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
 	// clear removed read as a confirmed clean.
-	const answerStored = (): boolean =>
-		deferredPull
-			? !laterReceiptPending() && freshPullAnswer() !== undefined
-			: versionsMatch() &&
-				storedAnswerStands(state, normalizedPath) &&
-				(state.pushDiagnostics.has(normalizedPath) ||
-					!!state.documentPullDiagnostics.get(normalizedPath)?.length ||
-					freshPullAnswer() !== undefined);
+	const answerStored = (): boolean => {
+		if (deferredPull) {
+			if (laterReceiptPending()) return false;
+			// A stored push can answer an ordinary wait, never a pull-only one.
+			if (options.pullOnly) return freshPullAnswer() !== undefined;
+		}
+		return (
+			versionsMatch() &&
+			storedAnswerStands(state, normalizedPath) &&
+			(state.pushDiagnostics.has(normalizedPath) ||
+				!!state.documentPullDiagnostics.get(normalizedPath)?.length ||
+				freshPullAnswer() !== undefined)
+		);
+	};
 
 	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
 	const pushBudgetMs =
@@ -6092,7 +6103,7 @@ export async function clientWaitForDiagnostics(
 		let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 		/** A settle came due while a later receipt was pending: the early
 		 * return above, or the quiet window below. */
-		let settleDeferred = deferredPull !== undefined || readyAtArm;
+		let settleDeferred = readyAtArm;
 		// #5895 r10 (CodeRabbit AKf0J): the caller's own abort (the turn's
 		// Escape, a tool call's cancel), the signal the pull phase above already
 		// honours, ends the wait beside the race's cancel. Without it an Escape
@@ -6206,7 +6217,7 @@ export async function clientWaitForDiagnostics(
 			else cancelSignal.addEventListener("abort", onAborted, { once: true });
 		}
 	});
-	if (deferredPull && settled === "answered")
+	if (deferredPull && options.pullOnly && settled === "answered")
 		return settlePull(deferredPull.startedAt);
 	// #6073: armed for a publish, and the server now answers pulls: the pull
 	// branch decides by its own rules, and a failed pull comes back here.
