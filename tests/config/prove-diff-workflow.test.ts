@@ -37,7 +37,7 @@ function proveDiffJob(): Job | undefined {
 
 describe("ci.yml prove-diff job (#5854)", () => {
 	// Recurrence: a new PR-proof lane becoming a merge gate before it has live
-	// history, or running on push/merge_group where there is no PR diff. It is
+	// history, or running on push or dispatch where there is no PR diff. It is
 	// advisory by its `(advisory)` suffix (ci-verdict reads that), by
 	// continue-on-error, read-only permissions, and pull_request-only trigger.
 	it("is advisory: suffixed name, continue-on-error, read-only, pull_request only", () => {

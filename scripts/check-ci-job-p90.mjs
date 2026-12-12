@@ -38,7 +38,7 @@ import { isMainModule } from "./lib/is-main-module.mjs";
 const DEFAULT_RUNS = 20;
 const MAX_RUNS = 100;
 /** The workflows that hold a required job and run on a push to master. */
-const WORKFLOWS = ["ci.yml", "lint.yml"];
+const WORKFLOWS = ["ci.yml"];
 const ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
 
 function gh(args) {

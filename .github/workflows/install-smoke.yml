@@ -671,7 +671,7 @@ jobs:
           otp-version: "27"
           elixir-version: "1.18"
 
-      # The sibling shape (hot-path-latency.yml, ci.yml): a locked install with no
+      # Like ci.yml's latency job, use a locked install with no
       # lifecycle scripts (Sonar S6505), then the one script this job needs.
       - name: Install dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts

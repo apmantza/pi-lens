@@ -15,7 +15,7 @@
  *    drift or a cold file cache land on one tree.
  *
  * It never times anything. Every sample here is synthetic and seeded: the real
- * measurement is the CI lane (`.github/workflows/hot-path-latency.yml`), whose
+ * measurement runs in the `latency` job of `.github/workflows/ci.yml`, whose
  * red-first transcript is in the PR that added it. The sampler itself
  * (`scripts/hot-path-sample.mjs`) is not run here, so a wall-clock assertion
  * on a shared runner cannot flake this suite.

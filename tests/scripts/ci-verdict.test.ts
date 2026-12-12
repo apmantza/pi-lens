@@ -27,7 +27,6 @@ import {
 	EXIT_USAGE,
 	fetchActionRequiredRuns,
 	fetchCheckRunsPayload,
-	fetchFailedQueueRuns,
 	fetchHeadRuns,
 	fetchRerunState,
 	formatAbsentRequiredReason,
@@ -41,7 +40,6 @@ import {
 	POLL_INTERVAL_SECONDS,
 	parseArgs,
 	pollVerdict,
-	readMergeQueueState,
 	readOpenPrs,
 	resolveClassification,
 	resolveGhTimeoutMs,
@@ -205,6 +203,8 @@ function checkRun({
 	};
 }
 
+// Historical payloads still use the two names live protection returned for them.
+const LEGACY_REQUIRED = ["Unit tests", "Lint & type-check"];
 const BOTH_SUCCESS = {
 	check_runs: [
 		checkRun({ name: "Unit tests", id: 1 }),
@@ -212,6 +212,7 @@ const BOTH_SUCCESS = {
 	],
 };
 
+const GATE_SUCCESS = { check_runs: [checkRun({ name: "CI gate" })] };
 const REAL_CHECK_RUNS = JSON.parse(
 	readFileSync(
 		join(process.cwd(), "tests/fixtures/ci-verdict/real-check-runs.json"),
@@ -326,7 +327,7 @@ describe("computeVerdict — the four exit codes (#2539 acceptance criterion)", 
 				checkRun({ name: "Lint & type-check", id: 5 }),
 			],
 		};
-		expect(computeVerdict(green).exitCode).toBe(EXIT_SUCCESS);
+		expect(computeVerdict(green, LEGACY_REQUIRED).exitCode).toBe(EXIT_SUCCESS);
 		const running = {
 			check_runs: green.check_runs.map((entry) =>
 				entry.name === "Unit tests (shard 3/3)"
@@ -334,7 +335,9 @@ describe("computeVerdict — the four exit codes (#2539 acceptance criterion)", 
 					: entry,
 			),
 		};
-		expect(computeVerdict(running).exitCode).toBe(EXIT_PENDING);
+		expect(computeVerdict(running, LEGACY_REQUIRED).exitCode).toBe(
+			EXIT_PENDING,
+		);
 	});
 	it("reports a concluded rerun failure even when ci:infra remains", () => {
 		const verdict = computeVerdict(
@@ -354,7 +357,7 @@ describe("computeVerdict — the four exit codes (#2539 acceptance criterion)", 
 		expect(verdict.exitCode).toBe(EXIT_FAILURE);
 	});
 	it("exits 0 when both required checks concluded success", () => {
-		const verdict = computeVerdict(BOTH_SUCCESS);
+		const verdict = computeVerdict(BOTH_SUCCESS, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 		expect(verdict.rows.every((row) => row.present)).toBe(true);
 	});
@@ -366,7 +369,7 @@ describe("computeVerdict — the four exit codes (#2539 acceptance criterion)", 
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			],
 		};
-		const verdict = computeVerdict(payload);
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_FAILURE);
 	});
 
@@ -382,7 +385,7 @@ describe("computeVerdict — the four exit codes (#2539 acceptance criterion)", 
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			],
 		};
-		const verdict = computeVerdict(payload);
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 	});
 });
@@ -399,7 +402,7 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 		const payload = {
 			check_runs: [checkRun({ name: "Unit tests", id: 1 })],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		const lint = verdict.rows.find((row) => row.name === "Lint & type-check");
 		expect(lint?.present).toBe(false);
@@ -409,12 +412,12 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 		const payload = {
 			check_runs: [checkRun({ name: "Unit tests", id: 1 })],
 		};
-		const verdict = computeVerdict(payload, undefined, "CONFLICTING");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "CONFLICTING");
 		expect(verdict.exitCode).toBe(EXIT_DIRTY);
 	});
 
 	it("A3: exits 3 (pending) when the target is a bare SHA (mergeable=null, no PR context)", () => {
-		const verdict = computeVerdict({ check_runs: [] }, undefined, null);
+		const verdict = computeVerdict({ check_runs: [] }, LEGACY_REQUIRED, null);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		expect(verdict.reason).toMatch(/no PR context/);
 	});
@@ -422,7 +425,7 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 	it("also reads UNKNOWN mergeable as pending, not DIRTY", () => {
 		const verdict = computeVerdict(
 			{ check_runs: [checkRun({ name: "Unit tests", id: 1 })] },
-			undefined,
+			LEGACY_REQUIRED,
 			"UNKNOWN",
 		);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
@@ -438,7 +441,7 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 	it("A5 (#2664): both required rows absent + MERGEABLE exits 3 with the retarget hint", () => {
 		const verdict = computeVerdict(
 			{ check_runs: [] },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 			null,
 			null,
@@ -467,9 +470,9 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 				checkRun({ name: "Lint & type-check", conclusion: "failure", id: 2 }),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "CONFLICTING").exitCode).toBe(
-			EXIT_DIRTY,
-		);
+		expect(
+			computeVerdict(payload, LEGACY_REQUIRED, "CONFLICTING").exitCode,
+		).toBe(EXIT_DIRTY);
 	});
 
 	it("a non-conflicting absence yields FAILURE, not PENDING, when the sibling concretely failed", () => {
@@ -481,7 +484,7 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 				checkRun({ name: "Lint & type-check", conclusion: "failure", id: 2 }),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "MERGEABLE").exitCode).toBe(
+		expect(computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE").exitCode).toBe(
 			EXIT_FAILURE,
 		);
 	});
@@ -496,7 +499,11 @@ describe("computeVerdict — absent-check verdict is mergeable-aware (#2539 roun
 // alone, independent of whether the required checks are present.
 describe("computeVerdict — DIRTY fires on CONFLICTING regardless of check presence (#2539 round 3, F1)", () => {
 	it("exits 2 (DIRTY) when both required checks are present and green but the PR is CONFLICTING", () => {
-		const verdict = computeVerdict(BOTH_SUCCESS, undefined, "CONFLICTING");
+		const verdict = computeVerdict(
+			BOTH_SUCCESS,
+			LEGACY_REQUIRED,
+			"CONFLICTING",
+		);
 		expect(verdict.exitCode).toBe(EXIT_DIRTY);
 		expect(verdict.rows.every((row) => row.present)).toBe(true);
 		expect(verdict.rows.every((row) => row.conclusion === "success")).toBe(
@@ -506,18 +513,18 @@ describe("computeVerdict — DIRTY fires on CONFLICTING regardless of check pres
 
 	it("the verdict record always carries mergeState, even off the DIRTY path", () => {
 		expect(
-			computeVerdict(BOTH_SUCCESS, undefined, "CONFLICTING").mergeState,
+			computeVerdict(BOTH_SUCCESS, LEGACY_REQUIRED, "CONFLICTING").mergeState,
 		).toBe("CONFLICTING");
 		expect(
-			computeVerdict(BOTH_SUCCESS, undefined, "MERGEABLE").mergeState,
+			computeVerdict(BOTH_SUCCESS, LEGACY_REQUIRED, "MERGEABLE").mergeState,
 		).toBe("MERGEABLE");
 		// Bare-SHA target: no PR context, mergeable is null -- reported as
 		// "n/a", and DIRTY documented as PR-only: null can never equal the
 		// literal string "CONFLICTING".
-		expect(computeVerdict(BOTH_SUCCESS, undefined, null).mergeState).toBe(
+		expect(computeVerdict(BOTH_SUCCESS, LEGACY_REQUIRED, null).mergeState).toBe(
 			"n/a",
 		);
-		expect(computeVerdict(BOTH_SUCCESS, undefined, null).exitCode).toBe(
+		expect(computeVerdict(BOTH_SUCCESS, LEGACY_REQUIRED, null).exitCode).toBe(
 			EXIT_SUCCESS,
 		);
 	});
@@ -530,9 +537,8 @@ describe("computeVerdict — DIRTY fires on CONFLICTING regardless of check pres
 					headRefOid: "c0ffee",
 					mergeable: "MERGEABLE",
 					...greenGateView(),
-					...greenGateView(),
 				});
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		const stdoutLines: string[] = [];
 		const { code: exitCode, kind } = await run({
@@ -554,7 +560,7 @@ describe("computeVerdict — DIRTY fires on CONFLICTING regardless of check pres
 					headRefOid: "c0ffee",
 					mergeable: "CONFLICTING",
 				});
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		const stdoutLines: string[] = [];
 		const { code: exitCode, kind } = await run({
@@ -613,7 +619,7 @@ describe("computeVerdict — rerun de-duplication (latest-started wins)", () => 
 				checkRun({ name: "Lint & type-check", id: 3 }),
 			],
 		};
-		const verdict = computeVerdict(payload);
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 		const unitTests = verdict.rows.find((row) => row.name === "Unit tests");
 		expect(unitTests?.conclusion).toBe("success");
@@ -643,7 +649,7 @@ describe("computeVerdict — rerun de-duplication (latest-started wins)", () => 
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload);
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 		const unitTests = verdict.rows.find((row) => row.name === "Unit tests");
 		expect(unitTests?.conclusion).toBe("success");
@@ -674,7 +680,7 @@ describe("computeVerdict — rerun de-duplication (latest-started wins)", () => 
 				checkRun({ name: "Lint & type-check", id: 3 }),
 			],
 		};
-		const verdict = computeVerdict(payload);
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		const unitTests = verdict.rows.find((row) => row.name === "Unit tests");
 		expect(unitTests?.status).toBe("in_progress");
@@ -708,7 +714,7 @@ describe("computeVerdict — rerun de-duplication (latest-started wins)", () => 
 				checkRun({ name: "Lint & type-check", id: 3 }),
 			],
 		};
-		const verdict = computeVerdict(payload);
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		const unitTests = verdict.rows.find((row) => row.name === "Unit tests");
 		expect(unitTests?.status).toBe("in_progress");
@@ -741,7 +747,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_FAILURE);
 		expect(verdict.reason).toContain(REAL_PROD_INSTALL_BUILD_NAME);
 		const row = verdict.rows.find(
@@ -762,7 +768,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 		const row = verdict.rows.find((r) => r.name === "OSV scan (advisory)");
 		expect(row?.gating).toBe(false);
@@ -780,7 +786,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				}),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "MERGEABLE").exitCode).toBe(
+		expect(computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE").exitCode).toBe(
 			EXIT_SUCCESS,
 		);
 	});
@@ -804,7 +810,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 		expect(
 			verdict.rows
@@ -826,7 +832,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		expect(verdict.reason).toContain(REAL_PROD_INSTALL_BUILD_NAME);
 	});
@@ -848,7 +854,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				}),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "MERGEABLE").exitCode).toBe(
+		expect(computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE").exitCode).toBe(
 			EXIT_SUCCESS,
 		);
 	});
@@ -861,7 +867,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				checkRun({ name: "Some neutral tool", conclusion: "neutral", id: 3 }),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "MERGEABLE").exitCode).toBe(
+		expect(computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE").exitCode).toBe(
 			EXIT_SUCCESS,
 		);
 	});
@@ -900,7 +906,7 @@ describe("computeVerdict — every check-run gates unless advisory (#2609)", () 
 				checkRun({ name: "Install test (macos-latest)", id: 4 }),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.rows.map((r) => r.name)).toEqual([
 			"Unit tests",
 			"Lint & type-check",
@@ -951,7 +957,7 @@ describe("computeVerdict — required rows reject skip/neutral/failure while lat
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_FAILURE);
 		expect(verdict.reason).toContain("Unit tests (skipped)");
 	});
@@ -972,9 +978,9 @@ describe("computeVerdict — required rows reject skip/neutral/failure while lat
 					checkRun({ name: "Lint & type-check", id: 2 }),
 				],
 			};
-			expect(computeVerdict(payload, undefined, "MERGEABLE").exitCode).toBe(
-				expectedExit,
-			);
+			expect(
+				computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE").exitCode,
+			).toBe(expectedExit);
 		},
 	);
 
@@ -985,9 +991,9 @@ describe("computeVerdict — required rows reject skip/neutral/failure while lat
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "CONFLICTING").exitCode).toBe(
-			EXIT_DIRTY,
-		);
+		expect(
+			computeVerdict(payload, LEGACY_REQUIRED, "CONFLICTING").exitCode,
+		).toBe(EXIT_DIRTY);
 	});
 });
 
@@ -1012,7 +1018,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		// #2618 fix round 3: the reason must NOT say "still queued or in
 		// progress" for a row the table itself reports as `completed
@@ -1035,7 +1041,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
 		expect(verdict.reason).toContain(
 			"superseded run cancelled and not replaced: rerun 3 (gh run rerun 3)",
@@ -1074,7 +1080,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 				}),
 			],
 		};
-		const verdict = computeVerdict(payload, undefined, "MERGEABLE");
+		const verdict = computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE");
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
 		const row = verdict.rows.find(
 			(r) => r.name === "Production install build (--omit=dev, from source)",
@@ -1094,9 +1100,9 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 				}),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "CONFLICTING").exitCode).toBe(
-			EXIT_DIRTY,
-		);
+		expect(
+			computeVerdict(payload, LEGACY_REQUIRED, "CONFLICTING").exitCode,
+		).toBe(EXIT_DIRTY);
 	});
 
 	it("uses the newer success when an older cancelled lint run is present (#3373)", () => {
@@ -1109,7 +1115,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 					...REAL_CHECK_RUNS.cancelledReplacement.check_runs,
 				],
 			},
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
@@ -1126,7 +1132,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 					...REAL_CHECK_RUNS.cancelledLatest.check_runs,
 				],
 			},
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
@@ -1145,7 +1151,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 					...PR_3382_CANCELLED.check_runs,
 				],
 			},
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
@@ -1169,7 +1175,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 					}),
 				],
 			},
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
@@ -1215,7 +1221,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 					}),
 				],
 			},
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
@@ -1236,7 +1242,7 @@ describe("computeVerdict — a discovered row's cancelled conclusion is uncertai
 				}),
 			],
 		};
-		expect(computeVerdict(payload, undefined, "MERGEABLE").exitCode).toBe(
+		expect(computeVerdict(payload, LEGACY_REQUIRED, "MERGEABLE").exitCode).toBe(
 			EXIT_FAILURE,
 		);
 	});
@@ -1287,7 +1293,7 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 	it("returns green when the cancelled shard's own aggregate concluded success", () => {
 		const verdict = computeVerdict(
 			{ check_runs: shardShape() },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(0);
@@ -1320,7 +1326,7 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		);
 		const verdict = computeVerdict(
 			{ check_runs: runs },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(3);
@@ -1352,7 +1358,7 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 			);
 			const verdict = computeVerdict(
 				{ check_runs: runs },
-				undefined,
+				LEGACY_REQUIRED,
 				"MERGEABLE",
 			);
 			expect(verdict.exitCode).toBe(3);
@@ -1371,7 +1377,7 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		);
 		const verdict = computeVerdict(
 			{ check_runs: runs },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(3);
@@ -1390,7 +1396,7 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		);
 		const verdict = computeVerdict(
 			{ check_runs: runs },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(0);
@@ -1408,7 +1414,7 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		];
 		const verdict = computeVerdict(
 			{ check_runs: runs },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 		);
 		expect(verdict.exitCode).toBe(3);
@@ -1605,9 +1611,6 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 	const EXTERNAL_ADVISORY_NAMES = ["CodeQL", "SonarCloud Code Analysis"];
 
 	const EXPECTED_ADVISORY = new Set([
-		// #3801: classifies the diff for the docs-only skip; it falls back to the
-		// full suite on any doubt and must never gate a merge.
-		"Changed files (advisory)",
 		"PR body (advisory)",
 		"OSV scan (advisory)",
 		// #5002: Vale, jscpd, yamllint, typos, taplo, complexity and strictness
@@ -1620,9 +1623,6 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 		// #5854: runs red-first and diff-scoped mutation per PR; continue-on-error,
 		// so only the suffix marks it advisory.
 		"Prove diff (advisory)",
-		// #4363: the head-against-base latency lane. It is not a required check
-		// and keeps a truthful run conclusion, so only the suffix marks it advisory.
-		"Hot-path latency (advisory)",
 		// #3878: the nightly runner validates its own workflow edit on PRs;
 		// the issue writer remains restricted to scheduled/manual master runs.
 		...[1, 2, 3, 4].map(
@@ -1690,6 +1690,9 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 	it("the reviewer's named gating list is NOT advisory", () => {
 		for (const name of [
 			...EXTERNAL_GATING_NAMES,
+			"CI gate",
+			"Changed files",
+			"Hot-path latency",
 			"PR metadata",
 			"actionlint & markdownlint",
 			"Changelog fragment (fast-fail)",
@@ -1804,12 +1807,12 @@ describe("run — prints the gating source and uses a live branch-protection rea
 				return JSON.stringify({
 					headRefOid: "c0ffee",
 					mergeable: "MERGEABLE",
-					...greenGateView(),
+					...greenGateView(LEGACY_REQUIRED),
 				});
 			if (args[1] === "repos/acme/repo/branches/master/protection") {
 				return JSON.stringify({
 					required_status_checks: {
-						contexts: ["Unit tests", "Lint & type-check"],
+						contexts: LEGACY_REQUIRED,
 					},
 				});
 			}
@@ -1828,39 +1831,57 @@ describe("run — prints the gating source and uses a live branch-protection rea
 		).toBe(true);
 	});
 
-	it("falls back to the advisory-allowlist wording when branch protection is unreadable", async () => {
-		const ghExec = (args: string[]) => {
-			if (args[0] === "repo") return "acme/repo";
-			if (args[0] === "pr")
+	it.each([
+		["success", EXIT_SUCCESS, "green"],
+		["skipped", EXIT_FAILURE, "red"],
+		["cancelled", EXIT_PENDING, "pending"],
+		["failure", EXIT_FAILURE, "red"],
+		[null, EXIT_PENDING, "pending"],
+	] as const)(
+		"uses CI gate (%s) without a queue read when protection is unreadable",
+		async (conclusion, code, kind) => {
+			const calls: string[] = [];
+			const ghExec = (args: string[]) => {
+				calls.push(args.join(" "));
+				if (args[0] === "repo") return "acme/repo";
+				if (args[0] === "pr")
+					return JSON.stringify({
+						headRefOid: "c0ffee",
+						mergeable: "MERGEABLE",
+						...greenGateView(["CI gate"]),
+					});
+				if (args[1] === "repos/acme/repo/branches/master/protection") {
+					throw new Error("HTTP 403");
+				}
 				return JSON.stringify({
-					headRefOid: "c0ffee",
-					mergeable: "MERGEABLE",
-					...greenGateView(),
+					check_runs: [
+						checkRun({
+							name: "CI gate",
+							status: conclusion ? "completed" : "in_progress",
+							conclusion,
+						}),
+					],
 				});
-			if (args[1] === "repos/acme/repo/branches/master/protection") {
-				throw new Error("HTTP 403");
-			}
-			return JSON.stringify(BOTH_SUCCESS);
-		};
-		const stdoutLines: string[] = [];
-		const { code: exitCode } = await run({
-			argv: ["2539"],
-			ghExec,
-			stdout: (line: string) => stdoutLines.push(line),
-			stderr: () => {},
-		});
-		expect(exitCode).toBe(EXIT_SUCCESS);
-		expect(
-			stdoutLines.some((l) =>
-				l.startsWith("Gating source: advisory allowlist only"),
-			),
-		).toBe(true);
-	});
+			};
+			const stdoutLines: string[] = [];
+			const result = await run({
+				argv: ["2539"],
+				ghExec,
+				stdout: (line: string) => stdoutLines.push(line),
+				stderr: () => {},
+			});
+			expect(result).toMatchObject({ code, kind });
+			expect(calls.join("\n")).not.toContain("api graphql");
+			expect(stdoutLines.join("\n")).toContain(
+				"falling back to the constant required-check list (CI gate)",
+			);
+		},
+	);
 });
 
 describe("formatVerdictTable", () => {
 	it("renders a fixed CHECK/STATUS/CONCLUSION/URL table", () => {
-		const verdict = computeVerdict(BOTH_SUCCESS);
+		const verdict = computeVerdict(BOTH_SUCCESS, LEGACY_REQUIRED);
 		const table = formatVerdictTable(verdict.rows);
 		const lines = table.split("\n");
 		expect(lines[0]).toMatch(/^CHECK\s+STATUS\s+CONCLUSION\s+URL\s*$/);
@@ -1870,7 +1891,7 @@ describe("formatVerdictTable", () => {
 	});
 
 	it("shows an absent required check as 'absent' with no conclusion or URL", () => {
-		const verdict = computeVerdict({ check_runs: [] });
+		const verdict = computeVerdict({ check_runs: [] }, LEGACY_REQUIRED);
 		const table = formatVerdictTable(verdict.rows);
 		const lines = table.split("\n").slice(1);
 		// The two required rows are the whole table: no deferred advisory row
@@ -1949,6 +1970,7 @@ describe("pollVerdict", () => {
 		};
 		const { polls } = await pollVerdict({
 			fetchPayload,
+			requiredChecks: LEGACY_REQUIRED,
 			waitSeconds: 300,
 			now: () => clock,
 			sleepImpl: async (ms: number) => {
@@ -2058,6 +2080,7 @@ describe("pollVerdict", () => {
 					: BOTH_SUCCESS;
 			},
 			waitSeconds: 60,
+			requiredChecks: LEGACY_REQUIRED,
 			now: () => clock,
 			sleepImpl: async (ms: number) => {
 				clock += ms;
@@ -2308,7 +2331,7 @@ describe("run — resolveRepository/resolveHeadSha get a --wait-derived timeout 
 					mergeable: "MERGEABLE",
 					...greenGateView(),
 				});
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		await run({
 			argv: ["2539", "--wait", "1"],
@@ -2334,7 +2357,7 @@ describe("run — resolveRepository/resolveHeadSha get a --wait-derived timeout 
 					mergeable: "MERGEABLE",
 					...greenGateView(),
 				});
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		await run({
 			argv: ["2539"],
@@ -2391,7 +2414,7 @@ describe("run — exit codes distinct from verdict codes (#2539 round 2, F3)", (
 					mergeable: "MERGEABLE",
 					...greenGateView(),
 				});
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		const stdoutLines: string[] = [];
 		const { code: exitCode, kind } = await run({
@@ -2455,20 +2478,10 @@ describe("run --wait — transient gh errors back off instead of exiting 70 (#29
 					comments: [],
 				});
 			if (String(args[1]).endsWith("/protection")) throw ghError("HTTP 404");
-			// #3754: the green head's one merge-queue read (a repository with no queue).
-			if (args[1] === "graphql")
-				return JSON.stringify({
-					data: {
-						repository: {
-							mergeQueue: null,
-							pullRequest: { isInMergeQueue: false, mergeQueueEntry: null },
-						},
-					},
-				});
 			checkRunsCalls += 1;
 			const failure = failures[checkRunsCalls - 1];
 			if (failure) throw failure;
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		return { ghExec, checkRunsCalls: () => checkRunsCalls };
 	}
@@ -2517,7 +2530,7 @@ describe("run --wait — transient gh errors back off instead of exiting 70 (#29
 		const PENDING = JSON.stringify({
 			check_runs: [
 				checkRun({
-					name: "Unit tests",
+					name: "CI gate",
 					status: "in_progress",
 					conclusion: null,
 					id: 1,
@@ -2530,7 +2543,7 @@ describe("run --wait — transient gh errors back off instead of exiting 70 (#29
 			ghError(CONNECT),
 			PENDING,
 			ghError(CONNECT),
-			JSON.stringify(BOTH_SUCCESS),
+			JSON.stringify(GATE_SUCCESS),
 		];
 		const ghExec = (args: string[]) => {
 			if (args[0] === "repo") return "acme/repo";
@@ -2670,7 +2683,7 @@ describe("run --wait — transient gh errors back off instead of exiting 70 (#29
 					...greenGateView(),
 				});
 			if (String(args[1]).endsWith("/protection")) throw ghError("HTTP 404");
-			return JSON.stringify(BOTH_SUCCESS);
+			return JSON.stringify(GATE_SUCCESS);
 		};
 		return { ghExec, calls };
 	}
@@ -2989,7 +3002,7 @@ describe("run — fork approval from the real workflow-run shape (#3694)", () =>
 
 	it("keeps a head green when a success run coexists with stale action_required runs", async () => {
 		const { exitCode, out } = await runVerdict(["3443"], {
-			checkRuns: BOTH_SUCCESS,
+			checkRuns: GATE_SUCCESS,
 		});
 		expect(exitCode).toBe(EXIT_SUCCESS);
 		expect(out).not.toContain("awaiting fork approval");
@@ -3164,7 +3177,7 @@ describe("run — absent-required re-arm message (#3694)", () => {
 
 	it("reads neither the approval runs, the auto-merge state nor the check suites for a healthy head", async () => {
 		const { exitCode, calls } = await runVerdict(["3679"], {
-			checkRuns: BOTH_SUCCESS,
+			checkRuns: GATE_SUCCESS,
 		});
 		expect(exitCode).toBe(EXIT_SUCCESS);
 		expect(calls.some((call) => call.includes("/actions/runs"))).toBe(false);
@@ -3331,7 +3344,7 @@ describe("run — a registered ci.yml run suppresses the re-arm advice (#3861)",
 		(_label, value) => {
 			const verdict = computeVerdict(
 				{ check_runs: [] },
-				undefined,
+				LEGACY_REQUIRED,
 				"MERGEABLE",
 				null,
 				null,
@@ -3380,15 +3393,6 @@ describe("run — a registered ci.yml run suppresses the re-arm advice (#3861)",
 		expect(reason).toBe(REARM_LINE);
 	});
 
-	it("a merge_group run never counts as the head's ci.yml run", async () => {
-		const { exitCode, reason } = await runVerdict(["3679"], {
-			...armedAbsent,
-			workflowRuns: [headRun({ event: "merge_group", id: 7 })],
-		});
-		expect(exitCode).toBe(EXIT_PENDING);
-		expect(reason).toBe(REARM_LINE);
-	});
-
 	it("another workflow's run does not count as the head's ci.yml run", async () => {
 		const { exitCode, reason } = await runVerdict(["3679"], {
 			...armedAbsent,
@@ -3415,666 +3419,17 @@ describe("readOpenPrs guards its JSON parse (#3861 N2)", () => {
 	});
 });
 
-// ---------------------------------------------------------------------------
-// #3754: the GitHub merge queue. The fixture is REAL: the `merge_group` runs
-// and jobs of github/docs (a public repo with a queue on `main`), fetched
-// 2026-09-30, so `head_branch` is the real `gh-readonly-queue/<base>/pr-<N>-<sha>`
-// shape and `mergeQueue{id}` is the real GraphQL answer. The queue was empty
-// when fetched, so the entry's `state`/`position` come from schema
-// introspection of MergeQueueEntry (see the fixture's own `graphqlNote`).
-// ---------------------------------------------------------------------------
-const MERGE_GROUP = JSON.parse(
-	readFileSync(
-		join(process.cwd(), "tests/fixtures/ci-verdict/merge-group-runs.real.json"),
-		"utf8",
-	),
-);
-const QUEUE_PR = "43130";
-const QUEUE_SHA = "c0ffee".padEnd(40, "0");
-const FAILED_JOB = MERGE_GROUP.failedRunJobs.find(
-	(job: { conclusion: string }) => job.conclusion === "failure",
-);
-// github/docs queues onto `main`; this repository's queue is on `master`, so
-// only the base segment of the real branch name is rewritten.
-const QUEUE_RUNS = MERGE_GROUP.workflow_runs.map(
-	(candidate: { head_branch: string }) => ({
-		...candidate,
-		head_branch: candidate.head_branch.replace(
-			"gh-readonly-queue/main/",
-			"gh-readonly-queue/master/",
-		),
-	}),
-);
-
-interface QueueFake {
-	enabled?: boolean;
-	/** The authoritative `isInMergeQueue` flag; defaults to `entry !== null`. */
-	inQueue?: boolean;
-	entry?: unknown;
-	runs?: unknown[];
-	pushedAt?: string;
-	checkRuns?: unknown;
-}
-function ghQueue({
-	enabled = true,
-	inQueue,
-	entry = null,
-	runs = [],
-	pushedAt = "2026-02-26T20:00:00Z",
-	checkRuns = BOTH_SUCCESS,
-}: QueueFake = {}) {
-	const isInMergeQueue = inQueue ?? entry !== null;
-	const calls: string[] = [];
-	const ghExec = (args: string[]) => {
-		calls.push(args.join(" "));
-		if (args[0] === "repo") return "acme/repo";
-		if (args[0] === "pr" && args.includes("autoMergeRequest"))
-			return JSON.stringify({ autoMergeRequest: {} });
-		if (args[0] === "pr" && args.includes("headRefOid,labels,comments"))
-			return JSON.stringify({
-				headRefOid: QUEUE_SHA,
-				labels: [],
-				comments: [],
-			});
-		if (args[0] === "pr")
-			return JSON.stringify({
-				headRefOid: QUEUE_SHA,
-				mergeable: "MERGEABLE",
-				...greenGateView(),
-			});
-		if (args[1] === "graphql")
-			return JSON.stringify({
-				data: {
-					repository: {
-						mergeQueue: enabled ? { id: "MQ_kwDOC01lZ80xjw" } : null,
-						pullRequest: {
-							isInMergeQueue,
-							mergeQueueEntry: entry,
-						},
-					},
-				},
-			});
-		const endpoint = String(args.at(-1));
-		if (endpoint.endsWith("/protection")) throw new Error("HTTP 404");
-		if (endpoint.includes("/check-runs")) return JSON.stringify(checkRuns);
-		if (endpoint.includes("/check-suites"))
-			return JSON.stringify({ check_suites: [{ created_at: pushedAt }] });
-		if (endpoint.includes("/actions/runs?event=merge_group"))
-			return JSON.stringify({ workflow_runs: runs });
-		if (
-			endpoint.endsWith(`/actions/runs/${QUEUE_RUNS[0].id}/jobs?per_page=100`)
-		)
-			return JSON.stringify({ jobs: MERGE_GROUP.failedRunJobs });
-		if (/\/actions\/runs\/\d+\/jobs/.test(endpoint))
-			return JSON.stringify({ jobs: [] });
-		if (endpoint.endsWith(`/actions/jobs/${FAILED_JOB.id}`))
-			return JSON.stringify({
-				steps: [{ name: "Run content linter", conclusion: "failure" }],
-			});
-		if (endpoint.endsWith(`/actions/jobs/${FAILED_JOB.id}/logs`))
-			return " FAIL  default  tests/content/linter.test.ts > flags a broken link\n";
-		throw new Error(`unmocked gh call: ${args.join(" ")}`);
-	};
-	return { ghExec, calls };
-}
-async function runQueue(options: QueueFake = {}) {
-	const { ghExec, calls } = ghQueue(options);
-	const lines: string[] = [];
-	const { code: exitCode, kind } = await run({
-		argv: [QUEUE_PR],
-		ghExec,
-		stdout: (line: string) => lines.push(line),
-		stderr: () => {},
-	});
-	return {
-		exitCode,
-		kind,
-		out: lines.join("\n"),
-		reason: lines.at(-1) ?? "",
-		calls,
-	};
-}
-const graphqlCalls = (calls: string[]) =>
-	calls.filter((call) => call.startsWith("api graphql")).length;
-
-describe("run — merge queue states (#3754)", () => {
-	// Recurrence it prevents: with the queue on, a PR that was enqueued still
-	// shows a green head, so a reader concluded "done" (exit 0) while the
-	// merge_group run, the thing that actually merges it, was still running.
-	it("reports a PR in the queue as pending with its queue state, not as success", async () => {
-		const { exitCode, kind, reason } = await runQueue({
-			entry: { state: "AWAITING_CHECKS", position: 2 },
-		});
-		expect(exitCode).toBe(EXIT_PENDING);
-		// F2: the plain `ci-verdict <pr>` line must carry this kind, not `pending`.
-		expect(kind).toBe("in-queue");
-		expect(reason).toContain(
-			"in the merge queue (awaiting_checks, position 2)",
-		);
-		expect(reason).toContain("neither absent nor done");
-	});
-
-	// #3765 F1: `isInMergeQueue` is the authoritative state; a null
-	// `mergeQueueEntry` (or absent/garbage metadata) must not read green again.
-	it("reports a queued PR as in-queue when the entry object is absent", async () => {
-		const { exitCode, kind, reason } = await runQueue({
-			inQueue: true,
-			entry: null,
-		});
-		expect(exitCode).toBe(EXIT_PENDING);
-		expect(kind).toBe("in-queue");
-		expect(reason).toContain("in the merge queue (queued)");
-	});
-
-	it("reads broken entry metadata defensively without leaving the queue", async () => {
-		const { exitCode, kind, reason } = await runQueue({
-			inQueue: true,
-			entry: { state: 42, position: "behind" },
-		});
-		expect(exitCode).toBe(EXIT_PENDING);
-		expect(kind).toBe("in-queue");
-		expect(reason).toContain("in the merge queue (queued)");
-		expect(reason).not.toContain("position");
-	});
-
-	it("ignores a stray entry object when the flag is false", async () => {
-		const { exitCode, kind } = await runQueue({
-			inQueue: false,
-			entry: { state: "AWAITING_CHECKS", position: 2 },
-		});
-		expect(exitCode).toBe(EXIT_SUCCESS);
-		expect(kind).toBe("green");
-	});
-
-	// #3765 F2: the named `in-queue` kind is the one exception to the coarse
-	// exit-code table; `cancelled` and `infra-rerun` still read `pending`.
-	it("keeps the coarse exit-line kind for non-queue verdicts", async () => {
-		const pending = await runQueue({
-			checkRuns: {
-				check_runs: [
-					checkRun({
-						name: "Unit tests",
-						status: "in_progress",
-						conclusion: null,
-					}),
-					checkRun({ name: "Lint & type-check", id: 2 }),
-				],
-			},
-		});
-		expect(pending.kind).toBe("pending");
-		const red = await runQueue({
-			checkRuns: {
-				check_runs: [
-					checkRun({ name: "Unit tests", conclusion: "failure", id: 1 }),
-					checkRun({ name: "Lint & type-check", id: 2 }),
-				],
-			},
-		});
-		expect(red.kind).toBe("red");
-	});
-
-	// Recurrence: a failed queue run ejects the PR, leaving a green head and no
-	// queue entry -- indistinguishable from "eligible" without reading the
-	// merge_group run. It must be a FAIL event that names the failing job and
-	// test, like any red PR run.
-	it("reports a failed queue run of this head as FAIL, naming the failing job and test", async () => {
-		const { exitCode, out, reason } = await runQueue({
-			runs: QUEUE_RUNS.filter(
-				(candidate: { conclusion: string }) =>
-					candidate.conclusion === "failure",
-			),
-		});
-		expect(exitCode).toBe(EXIT_FAILURE);
-		expect(reason).toContain("merge queue run failed and ejected the PR");
-		expect(reason).toContain(QUEUE_RUNS[0].html_url);
-		expect(out).toContain(
-			`${FAILED_JOB.name} (job ${FAILED_JOB.id}): failed step: Run content linter`,
-		);
-		expect(out).toContain("  FAIL  default  tests/content/linter.test.ts");
-	});
-
-	// Recurrence: a queue failure from BEFORE the head's last push belongs to an
-	// earlier head; counting it would fail every PR that was ever ejected.
-	it("ignores a failed queue run that began before this head was pushed", async () => {
-		const { exitCode } = await runQueue({
-			runs: QUEUE_RUNS,
-			pushedAt: "2026-09-30T00:00:00Z",
-		});
-		expect(exitCode).toBe(EXIT_SUCCESS);
-	});
-
-	// Recurrence: a PR queued twice (ejected, fixed, re-queued) has failed runs
-	// on TWO queue branches; naming the older attempt's run as current sends the
-	// reader to a log the latest head never produced.
-	it("names only the latest queue attempt's failed runs", async () => {
-		const older = {
-			...QUEUE_RUNS[1],
-			id: 1,
-			html_url: "https://github.com/acme/repo/actions/runs/1",
-			head_branch: "gh-readonly-queue/master/pr-43130-aaaaaaaa",
-			created_at: "2026-02-26T20:10:00Z",
-		};
-		const { exitCode, reason } = await runQueue({
-			runs: [older, QUEUE_RUNS[0]],
-		});
-		expect(exitCode).toBe(EXIT_FAILURE);
-		expect(reason).toContain(QUEUE_RUNS[0].html_url);
-		expect(reason).not.toContain(older.html_url);
-	});
-
-	// Recurrence: branch-prefix matching by bare `pr-<N>`: `pr-4313` must not
-	// claim PR 43130's queue run.
-	it("does not claim another PR's queue run (pr-4313 vs pr-43130)", async () => {
-		const { ghExec } = ghQueue({ runs: QUEUE_RUNS });
-		const lines: string[] = [];
-		const { code: exitCode } = await run({
-			argv: ["4313"],
-			ghExec: (args: string[]) =>
-				args[0] === "pr" && args.includes("headRefOid,labels,comments")
-					? JSON.stringify({ headRefOid: QUEUE_SHA, labels: [], comments: [] })
-					: ghExec(args),
-			stdout: (line: string) => lines.push(line),
-			stderr: () => {},
-		});
-		expect(exitCode).toBe(EXIT_SUCCESS);
-	});
-
-	// #3694's cost guard, kept: a repository with no queue pays exactly the one
-	// GraphQL read on a green head, and nothing on a red or pending one.
-	it("costs one GraphQL read on a green head without a queue, and none on a red or pending head", async () => {
-		const green = await runQueue({ enabled: false });
-		expect(green.exitCode).toBe(EXIT_SUCCESS);
-		expect(graphqlCalls(green.calls)).toBe(1);
-		expect(green.calls.some((call) => call.includes("/actions/runs"))).toBe(
-			false,
-		);
-		expect(green.calls.some((call) => call.includes("/check-suites"))).toBe(
-			false,
-		);
-		const red = await runQueue({
-			checkRuns: {
-				check_runs: [
-					checkRun({ name: "Unit tests", conclusion: "failure", id: 1 }),
-					checkRun({ name: "Lint & type-check", id: 2 }),
-				],
-			},
-		});
-		expect(red.exitCode).toBe(EXIT_FAILURE);
-		expect(graphqlCalls(red.calls)).toBe(0);
-		const pending = await runQueue({
-			checkRuns: {
-				check_runs: [
-					checkRun({
-						name: "Unit tests",
-						status: "in_progress",
-						conclusion: null,
-					}),
-					checkRun({ name: "Lint & type-check", id: 2 }),
-				],
-			},
-		});
-		expect(pending.exitCode).toBe(EXIT_PENDING);
-		expect(graphqlCalls(pending.calls)).toBe(0);
-	});
-
-	// Recurrence: an unreadable queue answer must not turn a green head red or
-	// pending: every queue read fails open to the pre-queue verdict.
-	it("fails open to success when the queue read is unreadable", async () => {
-		const { ghExec } = ghQueue();
-		const { code: exitCode } = await run({
-			argv: [QUEUE_PR],
-			ghExec: (args: string[]) => {
-				if (args[1] === "graphql") throw new Error("HTTP 502");
-				return ghExec(args);
-			},
-			stdout: () => {},
-			stderr: () => {},
-		});
-		expect(exitCode).toBe(EXIT_SUCCESS);
-	});
-
-	// Same guard for the second queue read: a failed `merge_group` runs lookup
-	// must not turn a green head into a transport error (exit 70).
-	it("fails open to success when the merge_group runs read fails", async () => {
-		const { ghExec } = ghQueue({ runs: QUEUE_RUNS });
-		const { code: exitCode } = await run({
-			argv: [QUEUE_PR],
-			ghExec: (args: string[]) => {
-				if (String(args.at(-1)).includes("event=merge_group"))
-					throw new Error("HTTP 502");
-				return ghExec(args);
-			},
-			stdout: () => {},
-			stderr: () => {},
-		});
-		expect(exitCode).toBe(EXIT_SUCCESS);
-	});
-
-	// The real GraphQL answer of a repository whose queue is empty must parse to
-	// "enabled, not in the queue".
-	it("parses the real GraphQL mergeQueue answer", () => {
-		const state = readMergeQueueState(QUEUE_PR, "acme/repo", () =>
-			JSON.stringify(MERGE_GROUP.graphqlMergeQueue),
-		);
-		expect(state).toEqual({ enabled: true, entry: null });
-		expect(readMergeQueueState("abc1234", "acme/repo", () => "{}")).toBeNull();
-	});
-});
-
-// ---------------------------------------------------------------------------
-// #3754: the two queue reads and the queue branch as units. The `run`-level
-// cases above prove the verdict; these pin the internal contract of each read
-// (its exact argv and record shape) and the queue branch's `kind`, so a mutant
-// that only changes a field, a flag, or a boundary has a witness.
-// ---------------------------------------------------------------------------
-const NONE_QUEUE = { failedRuns: [], failedRows: [] };
-const QUEUE_RUN_URL = "https://github.com/acme/repo/actions/runs/555";
-const queueRun = (overrides: Record<string, unknown> = {}) => ({
-	id: 555,
-	html_url: QUEUE_RUN_URL,
-	head_branch: `gh-readonly-queue/master/pr-${QUEUE_PR}-abc`,
-	conclusion: "failure",
-	created_at: "2026-02-26T20:30:00Z",
-	...overrides,
-});
-const QUEUE_JOBS = [
-	{
-		id: 9,
-		name: "Unit tests",
-		conclusion: "failure",
-		html_url: "https://github.com/acme/repo/actions/runs/555/job/9",
-	},
-	{
-		id: 10,
-		name: "Lint",
-		conclusion: "success",
-		html_url: "https://github.com/acme/repo/actions/runs/555/job/10",
-	},
-];
-
-interface ArgCall {
-	args: string[];
-	options?: { timeoutMs?: number; maxBuffer?: number };
-}
-
-function argCaptured(answer: (args: string[]) => string): {
-	calls: ArgCall[];
-	ghExec: (args: string[], options?: { timeoutMs?: number }) => string;
-} {
-	const calls: ArgCall[] = [];
-	return {
-		calls,
-		ghExec: (args, options) => {
-			calls.push({ args, options });
-			return answer(args);
-		},
-	};
-}
-
-describe("readMergeQueueState — the queue read's exact shape (#3754)", () => {
-	it("asks one GraphQL read with typed -F numbers and -f strings", () => {
-		const { calls, ghExec } = argCaptured(() =>
-			JSON.stringify({
-				data: {
-					repository: {
-						mergeQueue: { id: "MQ_x" },
-						pullRequest: { isInMergeQueue: false, mergeQueueEntry: null },
-					},
-				},
-			}),
-		);
-		readMergeQueueState(QUEUE_PR, "acme/repo", ghExec, 1234);
-		expect(calls).toHaveLength(1);
-		const { args, options } = calls[0];
-		expect(args.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
-		expect(args[3].startsWith("query=")).toBe(true);
-		expect(args[3]).toContain("mergeQueue(branch:");
-		expect(args.slice(4)).toEqual([
-			"-f",
-			"owner=acme",
-			"-f",
-			"name=repo",
-			"-f",
-			"branch=master",
-			"-F",
-			"number=43130",
-		]);
-		expect(options).toEqual({ timeoutMs: 1234 });
-	});
-
-	it("returns null without a read for a non-PR target", () => {
-		const { calls, ghExec } = argCaptured(() => "{}");
-		expect(readMergeQueueState("abc1234", "acme/repo", ghExec)).toBeNull();
-		expect(calls).toEqual([]);
-	});
-
-	it("returns null for unreadable, shapeless, and null-repository answers", () => {
-		expect(
-			readMergeQueueState(QUEUE_PR, "acme/repo", () => "not json"),
-		).toBeNull();
-		expect(
-			readMergeQueueState(QUEUE_PR, "acme/repo", () =>
-				JSON.stringify({ data: {} }),
-			),
-		).toBeNull();
-		expect(
-			readMergeQueueState(QUEUE_PR, "acme/repo", () =>
-				JSON.stringify({ data: { repository: null } }),
-			),
-		).toBeNull();
-	});
-
-	it("reads an enabled queue and a PR's entry", () => {
-		const state = readMergeQueueState(QUEUE_PR, "acme/repo", () =>
-			JSON.stringify({
-				data: {
-					repository: {
-						mergeQueue: { id: "MQ_x" },
-						pullRequest: {
-							isInMergeQueue: true,
-							mergeQueueEntry: { state: "AWAITING_CHECKS", position: 2 },
-						},
-					},
-				},
-			}),
-		);
-		expect(state).toEqual({
-			enabled: true,
-			entry: { state: "AWAITING_CHECKS", position: 2 },
-		});
-	});
-
-	// #3765 F1: the entry is derived from the authoritative `isInMergeQueue`
-	// flag, never gated on the nullable `mergeQueueEntry` object.
-	it("derives the entry from isInMergeQueue, not from mergeQueueEntry", () => {
-		const answer = (pullRequest: unknown) =>
-			JSON.stringify({
-				data: { repository: { mergeQueue: { id: "MQ_x" }, pullRequest } },
-			});
-		expect(
-			readMergeQueueState(QUEUE_PR, "acme/repo", () =>
-				answer({ isInMergeQueue: true, mergeQueueEntry: null }),
-			),
-		).toEqual({ enabled: true, entry: { state: null, position: null } });
-		expect(
-			readMergeQueueState(QUEUE_PR, "acme/repo", () =>
-				answer({
-					isInMergeQueue: false,
-					mergeQueueEntry: { state: "AWAITING_CHECKS", position: 1 },
-				}),
-			),
-		).toEqual({ enabled: true, entry: null });
-	});
-});
-
-describe("fetchFailedQueueRuns — the failed-queue-run read (#3754)", () => {
-	const pushMs = Date.parse("2026-02-26T20:00:00Z");
-	const runsAnswer = (runs: unknown[]) => (args: string[]) =>
-		String(args.at(-1)).includes("event=merge_group")
-			? JSON.stringify({ workflow_runs: runs })
-			: JSON.stringify({ jobs: QUEUE_JOBS });
-
-	it("returns the exact empty record and makes no call for a non-PR or unreadable age", () => {
-		const { calls, ghExec } = argCaptured(() => "{}");
-		expect(
-			fetchFailedQueueRuns("abc1234", "acme/repo", pushMs, ghExec),
-		).toEqual(NONE_QUEUE);
-		expect(
-			fetchFailedQueueRuns(QUEUE_PR, "acme/repo", Number.NaN, ghExec),
-		).toEqual(NONE_QUEUE);
-		expect(calls).toEqual([]);
-	});
-
-	it("reads the merge_group runs and the failed job names, with exact argv", () => {
-		const { calls, ghExec } = argCaptured(runsAnswer([queueRun()]));
-		const result = fetchFailedQueueRuns(
-			QUEUE_PR,
-			"acme/repo",
-			pushMs,
-			ghExec,
-			4321,
-		);
-		expect(result.failedRuns).toEqual([{ id: 555, url: QUEUE_RUN_URL }]);
-		expect(result.failedRows).toHaveLength(1);
-		expect(result.failedRows[0]).toEqual({
-			name: "Unit tests",
-			present: true,
-			id: 9,
-			status: "completed",
-			conclusion: "failure",
-			url: "https://github.com/acme/repo/actions/runs/555/job/9",
-			detailsUrl: "https://github.com/acme/repo/actions/runs/555/job/9",
-			gating: true,
-		});
-		expect(calls[0].args).toEqual([
-			"api",
-			"repos/acme/repo/actions/runs?event=merge_group&status=completed&per_page=50",
-		]);
-		expect(calls[0].options).toEqual({ timeoutMs: 4321 });
-		expect(calls[1].args).toEqual([
-			"api",
-			"repos/acme/repo/actions/runs/555/jobs?per_page=100",
-		]);
-		expect(calls[1].options).toEqual({ timeoutMs: 4321 });
-	});
-
-	it("excludes a run that succeeded and returns no rows when every job succeeded", () => {
-		const successRun = argCaptured(
-			runsAnswer([queueRun({ conclusion: "success" })]),
-		);
-		expect(
-			fetchFailedQueueRuns(QUEUE_PR, "acme/repo", pushMs, successRun.ghExec),
-		).toEqual(NONE_QUEUE);
-		// A failing run whose every job succeeded yields no failing rows, so the
-		// function returns the exact empty record, not a run with empty rows.
-		const noFailedJobs = argCaptured((args) =>
-			String(args.at(-1)).includes("event=merge_group")
-				? JSON.stringify({ workflow_runs: [queueRun()] })
-				: JSON.stringify({
-						jobs: [{ ...QUEUE_JOBS[1], conclusion: "success" }],
-					}),
-		);
-		expect(
-			fetchFailedQueueRuns(QUEUE_PR, "acme/repo", pushMs, noFailedJobs.ghExec),
-		).toEqual(NONE_QUEUE);
-	});
-
-	it("includes a failure created at exactly the push time and excludes an earlier one", () => {
-		const atPush = queueRun({ created_at: new Date(pushMs).toISOString() });
-		const before = queueRun({
-			id: 556,
-			created_at: new Date(pushMs - 1).toISOString(),
-		});
-		const { ghExec } = argCaptured(runsAnswer([atPush, before]));
-		const result = fetchFailedQueueRuns(QUEUE_PR, "acme/repo", pushMs, ghExec);
-		expect(result.failedRuns.map((run) => run.id)).toEqual([555]);
-	});
-
-	it("returns the exact empty record when the read throws", () => {
-		expect(
-			fetchFailedQueueRuns(QUEUE_PR, "acme/repo", pushMs, () => {
-				throw new Error("HTTP 502");
-			}),
-		).toEqual(NONE_QUEUE);
-	});
-});
-
-describe("computeVerdict — queue context shapes (#3754)", () => {
-	const verdictWith = (
-		queueContext:
-			| { entry?: { state: string | null; position: number | null } }
-			| { failedRows?: unknown[] }
-			| (() => unknown)
-			| null,
-	) =>
-		computeVerdict(
-			BOTH_SUCCESS,
-			["Unit tests", "Lint & type-check"],
-			"MERGEABLE",
-			null,
-			null,
-			null,
-			null,
-			queueContext as never,
-		);
-
-	it("names the in-queue kind", () => {
-		const verdict = verdictWith(() => ({
-			entry: { state: "AWAITING_CHECKS", position: 2 },
-		}));
+describe("CI gate fallback (#5505)", () => {
+	it("rejects an absent gate even if both former fallback checks passed", () => {
+		const verdict = computeVerdict(BOTH_SUCCESS);
 		expect(verdict.exitCode).toBe(EXIT_PENDING);
-		expect(verdict.kind).toBe("in-queue");
-		expect(verdict.reason).toContain("position 2");
+		expect(
+			verdict.rows.filter((row) => !row.present).map((row) => row.name),
+		).toEqual(["CI gate"]);
 	});
+});
 
-	it("names the failed kind, carries the queue rows, and joins runs and names", () => {
-		const failedRows = [
-			{
-				name: "Unit tests",
-				present: true,
-				id: 9,
-				status: "completed",
-				conclusion: "failure",
-				url: "u",
-				gating: true,
-			},
-			{
-				name: "Lint & type-check",
-				present: true,
-				id: 10,
-				status: "completed",
-				conclusion: "failure",
-				url: "v",
-				gating: true,
-			},
-		];
-		const verdict = verdictWith(() => ({
-			failedRuns: [
-				{ id: 1, url: "r1" },
-				{ id: 2, url: "r2" },
-			],
-			failedRows,
-		}));
-		expect(verdict.exitCode).toBe(EXIT_FAILURE);
-		expect(verdict.kind).toBe("failed");
-		expect(verdict.failingRows).toBe(failedRows);
-		expect(verdict.reason).toContain("r1, r2");
-		expect(verdict.reason).toContain("Unit tests, Lint & type-check");
-	});
-
-	it("treats a queue context with no entry and no failed rows as success", () => {
-		const verdict = verdictWith(() => ({}));
-		expect(verdict.exitCode).toBe(EXIT_SUCCESS);
-		expect(verdict.kind).toBe("success");
-	});
-
-	it("formats a null queue state without a position", () => {
-		const verdict = verdictWith(() => ({
-			entry: { state: null, position: null },
-		}));
-		expect(verdict.reason).toContain("in the merge queue (queued)");
-	});
-
+describe("computeVerdict after merge", () => {
 	it("joins multiple post-merge noise rows", () => {
 		const verdict = computeVerdict(
 			{
@@ -4158,7 +3513,7 @@ describe("computeVerdict — the absent-required re-arm threshold is inclusive (
 	it("at exactly the threshold a registered unknown run names the unreadable lookup", () => {
 		const verdict = computeVerdict(
 			{ check_runs: [] },
-			undefined,
+			LEGACY_REQUIRED,
 			"MERGEABLE",
 			null,
 			null,

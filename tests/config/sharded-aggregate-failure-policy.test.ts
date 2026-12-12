@@ -13,7 +13,7 @@ type Job = {
 	"continue-on-error"?: boolean | string;
 	steps?: Step[];
 };
-type StepWorkflow = "ci.yml" | "lint.yml";
+type StepWorkflow = "ci.yml";
 
 const jobs = (
 	yaml.load(
@@ -24,23 +24,11 @@ const jobs = (
 	) as { jobs: Record<string, Job> }
 ).jobs;
 
-const lintJobs = (
-	yaml.load(
-		readFileSync(
-			resolve(import.meta.dirname, "../../.github/workflows/lint.yml"),
-			"utf8",
-		),
-	) as { jobs: Record<string, Job> }
-).jobs;
-
-const workflowJobs: Record<StepWorkflow, Record<string, Job>> = {
-	"ci.yml": jobs,
-	"lint.yml": lintJobs,
-};
+const workflowJobs = { "ci.yml": jobs };
 
 // The check-running step of each required shard job, plus the verdict steps of
 // the required `install-test` job and of the non-matrix required producers
-// `lint-and-typecheck` (ci.yml), `knip`, and `oxfmt` (lint.yml). The shard jobs
+// `lint-and-typecheck`, `knip`, and `oxfmt` in ci.yml. The shard jobs
 // feed a required aggregate; `install-test` has no aggregate, so each matrix
 // leg is its own required context (`Install test (ubuntu-latest)`, ...) and a
 // tolerated step greens that leg. Named rather than looped so the
@@ -48,8 +36,6 @@ const workflowJobs: Record<StepWorkflow, Record<string, Job>> = {
 // `POSIX case-insensitive anchors (APFS)` and `Rule catalog report
 // (non-blocking)`, both declared advisory in ci.yml. The aggregate jobs'
 // enforcement steps stay covered by the blanket loop below (#3923 F1, #3925).
-// #3957 adds the three non-matrix required producers the guard never read:
-// the `lint.yml` load above, plus ci.yml's `lint-and-typecheck`.
 const CRITICAL_STEPS: [
 	workflow: StepWorkflow,
 	jobId: string,
@@ -113,9 +99,8 @@ const CRITICAL_STEPS: [
 	["ci.yml", "lint-and-typecheck", "ast-grep rule pair audit"],
 	// #5002: the former `Dependency boundaries` job.
 	["ci.yml", "lint-and-typecheck", "Check client dependency boundaries"],
-	// #3957: lint.yml's non-matrix required `knip` and `oxfmt` jobs.
-	["lint.yml", "knip", "Run knip"],
-	["lint.yml", "oxfmt", "Check formatting"],
+	["ci.yml", "knip", "Run knip"],
+	["ci.yml", "oxfmt", "Check formatting"],
 ];
 
 // #3957: every step of those three non-matrix required producers, classified
@@ -161,7 +146,7 @@ const PRODUCERS: Producer[] = [
 		],
 	},
 	{
-		workflow: "lint.yml",
+		workflow: "ci.yml",
 		job: "knip",
 		steps: [
 			{ id: "actions/checkout", stepClass: "setup" },
@@ -174,7 +159,7 @@ const PRODUCERS: Producer[] = [
 		],
 	},
 	{
-		workflow: "lint.yml",
+		workflow: "ci.yml",
 		job: "oxfmt",
 		steps: [
 			{ id: "actions/checkout", stepClass: "setup" },
@@ -193,8 +178,8 @@ const PRODUCER_STEP_COUNTS: Record<
 	Record<StepClass, number>
 > = {
 	"ci.yml:lint-and-typecheck": { verdict: 8, setup: 4, "best-effort": 0 },
-	"lint.yml:knip": { verdict: 1, setup: 3, "best-effort": 0 },
-	"lint.yml:oxfmt": { verdict: 1, setup: 3, "best-effort": 0 },
+	"ci.yml:knip": { verdict: 1, setup: 3, "best-effort": 0 },
+	"ci.yml:oxfmt": { verdict: 1, setup: 3, "best-effort": 0 },
 };
 
 describe("#3920 sharded required-check failure policy", () => {

@@ -2,8 +2,6 @@ name: Strict install
 
 # Own file so the pull-request check list carries no skipped row (#5002); the
 # trigger set is pinned by tests/config/ci-minutes-5112-workflows.test.ts.
-# No `merge_group` (that would add this workflow to the bot-PR dispatch set,
-# docs/ci-bot-pr-checks.md).
 on:
   push:
     branches: [master]
@@ -38,9 +36,7 @@ jobs:
   #
   # #5002: its own workflow file, with no pull_request trigger. In ci.yml a job
   # `if:` that skips a pull request still posts a SKIPPED check row on every
-  # one; a workflow that never starts on a pull request posts none. It no
-  # longer runs on merge_group or on ci.yml's bot-PR dispatch (a master push and
-  # a manual dispatch keep it).
+  # one; a workflow that never starts on a pull request posts none.
   strict-install-cold-cache:
     name: Strict install (cold npm cache) (fast-fail)
     runs-on: ubuntu-latest

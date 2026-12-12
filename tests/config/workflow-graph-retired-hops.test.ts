@@ -129,10 +129,12 @@ describe("retired merge-train lane and its dispatch hop (#3837)", () => {
 		expect(findings).toEqual([]);
 	});
 
-	it("keeps the lint.yml gating jobs at the root of the graph", () => {
-		const jobs = all.find(({ file }) => file === "lint.yml")?.workflow.jobs;
+	it("keeps gating linters at the root of CI and feeds their results to the gate", () => {
+		const jobs = all.find(({ file }) => file === "ci.yml")?.workflow.jobs;
 		expect(jobs).toBeDefined();
-		for (const key of ["knip", "oxfmt"]) {
+		for (const key of ["knip", "oxfmt", "actionlint-markdownlint"]) {
+			expect(jobs?.[key], key).toBeDefined();
+			expect(needsOf(jobs?.["ci-gate"] ?? {})).toContain(key);
 			expect(needsOf(jobs?.[key] ?? {}), `${key} needs`).toEqual([]);
 		}
 	});

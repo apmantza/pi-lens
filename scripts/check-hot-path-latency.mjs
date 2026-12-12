@@ -15,7 +15,7 @@
  * Exit 0: no metric regressed. 1: at least one metric regressed. 2: the
  * harness could not take a sample (a broken checkout is not a latency verdict).
  *
- * The CI lane is `.github/workflows/hot-path-latency.yml`. A markdown table of
+ * The `latency` job in `.github/workflows/ci.yml` runs this. A markdown table of
  * the result is also appended to `$GITHUB_STEP_SUMMARY` when it is set.
  */
 import { spawnSync } from "node:child_process";

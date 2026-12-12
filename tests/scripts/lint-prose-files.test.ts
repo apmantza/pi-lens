@@ -222,9 +222,8 @@ describe("the prose selection on a pull request (#5249)", () => {
 		expect(result.stderr).toContain("cannot diff origin/master...HEAD");
 	});
 
-	// Recurrence: push and merge-queue runs (and dispatches, which the bot-PR
-	// path uses) keep the whole tree. The diff is not read for them at all.
-	it.each(["push", "merge_group", "workflow_dispatch"])(
+	// Only PRs can narrow the file list. Bot dispatches keep the whole tree.
+	it.each(["push", "workflow_dispatch", "unknown"])(
 		"lints the whole list on a %s run",
 		(event) => {
 			const result = selection(changedRepo(), event);

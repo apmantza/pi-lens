@@ -391,11 +391,11 @@ describe("restFetchCheckRunsPayload (#3497)", () => {
 			);
 	}
 
-	it("green head: both required checks succeed -> EXIT_SUCCESS", async () => {
+	it("green head: CI gate succeeds -> EXIT_SUCCESS", async () => {
 		const payload = await restFetchCheckRunsPayload("acme/repo", "sha1", {
 			token: "tok",
 			fetchImpl: fetchImplFor([
-				checkRun({ name: "Unit tests", id: 1 }),
+				checkRun({ name: "CI gate", id: 1 }),
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			]),
 		});
@@ -408,7 +408,7 @@ describe("restFetchCheckRunsPayload (#3497)", () => {
 		const payload = await restFetchCheckRunsPayload("acme/repo", "sha2", {
 			token: "tok",
 			fetchImpl: fetchImplFor([
-				checkRun({ name: "Unit tests", conclusion: "failure", id: 1 }),
+				checkRun({ name: "CI gate", conclusion: "failure", id: 1 }),
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			]),
 		});
@@ -431,7 +431,7 @@ describe("restFetchCheckRunsPayload (#3497)", () => {
 		const payload = await restFetchCheckRunsPayload("acme/repo", "sha4", {
 			token: "tok",
 			fetchImpl: fetchImplFor([
-				checkRun({ name: "Unit tests", conclusion: "cancelled", id: 1 }),
+				checkRun({ name: "CI gate", conclusion: "cancelled", id: 1 }),
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			]),
 		});
@@ -444,7 +444,7 @@ describe("restFetchCheckRunsPayload (#3497)", () => {
 		const payload = await restFetchCheckRunsPayload("acme/repo", "sha5", {
 			token: "tok",
 			fetchImpl: fetchImplFor([
-				checkRun({ name: "Unit tests", id: 1 }),
+				checkRun({ name: "CI gate", id: 1 }),
 				checkRun({ name: "Lint & type-check", id: 2 }),
 			]),
 		});
@@ -786,7 +786,7 @@ describe("run() — REST transport end to end (#3497)", () => {
 				JSON.stringify({
 					total_count: 2,
 					check_runs: [
-						checkRun({ name: "Unit tests", id: 1 }),
+						checkRun({ name: "CI gate", id: 1 }),
 						checkRun({ name: "Lint & type-check", id: 2 }),
 					],
 				}),

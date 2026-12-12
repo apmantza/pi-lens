@@ -11,7 +11,7 @@ a test, that test is its enforcer. Bot-opened pull requests are in
 The seven advisory lint tools are steps of one `Lint (advisory)` job, and the PR
 title and close-keyword checks are steps of one gating `PR metadata` job.
 `actionlint` and `markdownlint` share one gating `actionlint & markdownlint` job,
-and the required `Lint & type-check` also runs `depcruise:check`.
+and `Lint & type-check` also runs `depcruise:check`. Both feed `CI gate`.
 `ci-infra-kill-rerun.yml` has no `pull_request` trigger, so its jobs post no
 skipped rows on a PR; the label cleanup lives in `ci-verdict-labels.yml`.
 
@@ -31,8 +31,7 @@ they report success without installing, and the macOS APFS step runs on
 non-pull_request events only. `Strict install (cold npm cache) (fast-fail)` is
 its own workflow, `strict-install.yml` (#5002), triggered by a push to `master`
 and `workflow_dispatch` and by nothing else: no `pull_request`, so a pull
-request shows no skipped row for it, and no `merge_group`, so the merge queue and
-the bot-PR dispatch of `ci.yml` (docs/ci-bot-pr-checks.md) do not run it. A
+request shows no skipped row for it. The bot dispatch of `ci.yml` does not run it. A
 pull request that changes the manifests still gets a strict install through
 `install-smoke.yml`'s `npm-strict`. ci-verdict reads the row as a non-required,
 non-advisory row: absent on a pull request, and a manual dispatch on a branch
@@ -49,9 +48,26 @@ job level: ci-verdict and the merge train demand a literal `success`. Implicit
 `success()` reads every ancestor, so a job behind a skippable ancestor skips even
 when its direct needs are green.
 
-Master requires the ten contexts in `BRANCH_PROTECTION_CONTEXTS`
-(`scripts/lib/ci-checks.mjs`). ci-verdict reads the live list, and it also gates
-every other non-advisory row a run posts.
+## One required check (#5505)
+
+`CI gate` in `ci.yml` always runs, even after a failed or skipped dependency.
+It checks the classifier, changelog, linters, format, knip, latency, production
+build, install matrix, Windows tests, and Unit and TLA+ aggregates. The only
+skip it accepts is `TLA+ models` when classification succeeds with `formal=false`.
+The aggregates judge their own shards. The nightly p90 report follows the same
+`needs` graph to measure each job against its own timeout.
+
+`Hot-path latency` replaces `Hot-path latency (advisory)`. It reports success
+without timing only when `changes` reports `hotpath=false` for a PR or push.
+A dispatch or an unreadable range runs the comparison against `HEAD^1`.
+
+The maintainer first verifies a green `CI gate` on a real PR. Require that
+context on `master` before removing any of the old ten. The old latency name
+will stay absent on the rollout PR until protection drops it. Refresh older
+PRs against the new workflow before merging. `BRANCH_PROTECTION_CONTEXTS`
+(`scripts/lib/ci-checks.mjs`) names the target and fallback, not a settings
+change. `ci-verdict` checks live protection and the PR rollup. It also checks
+non-advisory rows outside CI, including PR metadata and install smoke.
 
 ## The Windows unit leg
 
@@ -59,9 +75,7 @@ The Windows unit leg (`Unit tests Windows`, job key `unit-tests-windows`) GATES
 by maintainer decision on 2026-10-17: it runs the real `win32` gates, and
 advisory reds were waved through (the incidents are in `HISTORY.md`). It
 therefore starts on every event like the Unit shards and never skips at job
-level. Its name
-carries no `(advisory)` suffix, and it is a required context on master. Its
-population is every
+level. `CI gate` requires it. Its population is every
 `tests/config/*` file, every `process.platform` Windows gate, and the
 shrink-only `WINDOWS_LANE_ADMISSIONS` rows
 (`scripts/lib/win32-gate-population.mjs`); a failed or under-executed subset

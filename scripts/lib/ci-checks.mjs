@@ -1,8 +1,7 @@
 /**
  * scripts/lib/ci-checks.mjs (#2539 round 2, F2): the ONE required-checks name
  * list and the ONE fail-closed "latest check-run per name" resolver, shared
- * by every consumer that reads GitHub check-runs for this repo's two gating
- * checks -- ci-verdict.mjs (REST `commits/<sha>/check-runs`: `started_at`,
+ * by consumers of GitHub check-runs, including ci-verdict.mjs (REST `commits/<sha>/check-runs`: `started_at`,
  * lowercase `status`/`conclusion`). The retired merge lane and the retired
  * merge-train warden (#4105) no longer consume this module.
  *
@@ -14,24 +13,9 @@
  * auto-rerun, #2103) is the single-source-of-truth defect this module fixes.
  */
 
-export const REQUIRED_CHECKS = ["Unit tests", "Lint & type-check"];
-
-// The required contexts on master, read 2026-11-01 with `gh api
-// repos/apmantza/pi-lens/branches/master --jq
-// .protection.required_status_checks.contexts`. GitHub is the source of truth
-// and ci-verdict reads it live; workflow tests read this one mirror.
-export const BRANCH_PROTECTION_CONTEXTS = Object.freeze([
-	"Lint & type-check",
-	"Unit tests",
-	"Install test (ubuntu-latest)",
-	"Install test (windows-latest)",
-	"Install test (macos-latest)",
-	"knip",
-	"oxfmt format check",
-	"TLA+ models",
-	"Unit tests Windows",
-	"Hot-path latency (advisory)",
-]);
+// The live protection read wins during the maintainer's cutover.
+export const BRANCH_PROTECTION_CONTEXTS = Object.freeze(["CI gate"]);
+export const REQUIRED_CHECKS = BRANCH_PROTECTION_CONTEXTS;
 
 export const CI_JOB_NAMES = Object.freeze({
 	CHANGELOG_FRAGMENT: "Changelog fragment (fast-fail)",
@@ -42,7 +26,7 @@ export const CI_JOB_NAMES = Object.freeze({
 
 // #3753: the suite runs as `Unit tests (shard k/N)` matrix jobs (ci.yml job
 // `test`) behind ONE aggregate check-run named exactly `Unit tests`. The
-// aggregate is what the ruleset requires; a consumer that keys on "the Unit
+// aggregate feeds CI gate; a consumer that keys on "the Unit
 // tests job" (ci-verdict's infra-rerun hold, the failure classifier's log
 // read) must also recognize the shard rows, because the failing test output
 // and any kill signature live in the shard's log, not the aggregate's.
@@ -186,8 +170,8 @@ function isConcludedSuccess(run) {
 
 /**
  * The aggregate check a SHARDED job row belongs to, or `null` for any other
- * name: `"Unit tests (shard 3/5)"` -> `"Unit tests"`. The aggregate is the ONE
- * required context (#3753, #4672), and it is the job that reads every shard's
+ * name: `"Unit tests (shard 3/5)"` -> `"Unit tests"`. The aggregate feeds
+ * CI gate (#3753, #4672). It reads every shard's
  * row and decides whether a cancellation was a teardown race.
  *
  * @param {unknown} name

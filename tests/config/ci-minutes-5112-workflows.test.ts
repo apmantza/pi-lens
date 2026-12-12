@@ -11,9 +11,9 @@
 //    job reports `skipped`, and ci-verdict demands a literal `success` on a
 //    required row, #2618), or whose heavy steps lose their guard and install on
 //    every docs pull request again;
-//  - the three required context names changing with the job's name template;
+//  - the three install check names changing with the job's name template;
 //  - the cut reaching master: Install test and strictness are pull_request
-//    cuts only, so a master push, the merge queue and a dispatch must still run
+//    cuts only, so a master push and a dispatch must still run
 //    them in full (an over-wide `if:` leaves them with no run at all; the
 //    nightly schedule was dropped for cost, #5112). Strict install is its own
 //    workflow file (strict-install.yml, #5002): no pull_request trigger, so it
@@ -44,9 +44,7 @@ type Job = {
 	steps?: Step[];
 };
 type Workflow = {
-	on: Record<string, unknown> & {
-		merge_group?: { types: string[] };
-	};
+	on: Record<string, unknown>;
 	jobs: Record<string, Job>;
 };
 const load = (file: string) =>
@@ -64,7 +62,7 @@ describe("Install test always reports and installs only on install paths (#5112)
 	const steps = job.steps ?? [];
 	const classifyAt = steps.findIndex((s) => s.id === "scope");
 
-	it("keeps the three required contexts and is never skipped at job level", () => {
+	it("keeps the three install checks and is never skipped at job level", () => {
 		expect(job.name).toBe("Install test (${{ matrix.os }})");
 		expect(job.strategy?.matrix?.os).toEqual([
 			"ubuntu-latest",
@@ -124,9 +122,9 @@ describe("Install test always reports and installs only on install paths (#5112)
 	});
 });
 
-describe("the cuts leave master, the merge queue and dispatches intact (#5112)", () => {
+describe("the cuts leave master and dispatches intact (#5112)", () => {
 	// Recurrence: the pull_request cut applied as `if: github.event_name ==
-	// 'push'`, which would drop merge_group and workflow_dispatch.
+	// 'push'`, which would drop workflow_dispatch.
 	const evaluate = (expr: string, event: string) =>
 		Boolean(
 			new Function(
@@ -136,14 +134,11 @@ describe("the cuts leave master, the merge queue and dispatches intact (#5112)",
 
 	// #5002: a job `if:` that skips a pull request still posts a SKIPPED row on
 	// it, so the job lives in a workflow with no pull_request trigger at all.
-	// It no longer runs on merge_group or ci.yml's bot-PR dispatch (a deliberate
-	// consequence; adding merge_group would join the bot dispatch set, which
-	// tool-smoke.yml's steps enumerate).
 	it("strict-install.yml never starts on a pull request and keeps a master push and a dispatch", () => {
 		const triggers = Object.keys(strictInstall.on).sort();
 		expect(triggers).toEqual(["push", "workflow_dispatch"]);
 		expect(strictInstall.on.push).toEqual({ branches: ["master"] });
-		for (const event of ["pull_request", "pull_request_target", "merge_group"])
+		for (const event of ["pull_request", "pull_request_target"])
 			expect(strictInstall.on[event], event).toBeUndefined();
 		const job = strictInstall.jobs["strict-install-cold-cache"];
 		expect(job.name).toBe("Strict install (cold npm cache) (fast-fail)");
@@ -168,7 +163,7 @@ describe("the cuts leave master, the merge queue and dispatches intact (#5112)",
 				.replace(/!cancelled\(\)/g, "true")
 				.replace(/always\(\)/g, "true");
 			expect(evaluate(live, "pull_request")).toBe(false);
-			for (const event of ["push", "merge_group", "workflow_dispatch"])
+			for (const event of ["push", "workflow_dispatch"])
 				expect(evaluate(live, event), event).toBe(true);
 		},
 	);
@@ -177,9 +172,13 @@ describe("the cuts leave master, the merge queue and dispatches intact (#5112)",
 		["ci.yml", ci],
 		["lint.yml", lint],
 	] as const)(
-		"%s still reports on the merge queue's commit",
+		"%s runs only on push, pull request, and dispatch",
 		(_f, workflow) => {
-			expect(workflow.on.merge_group).toEqual({ types: ["checks_requested"] });
+			expect(Object.keys(workflow.on).sort()).toEqual([
+				"pull_request",
+				"push",
+				"workflow_dispatch",
+			]);
 		},
 	);
 });
