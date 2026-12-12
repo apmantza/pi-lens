@@ -1145,10 +1145,10 @@ async function removeLspChildNow(
 export function deregisterInstance(): void;
 export function deregisterInstance(options: {
 	processExiting: boolean;
-	quitDeadline?: number;
+	quitDeadline?: number | undefined;
 }): void | Promise<void>;
 export function deregisterInstance(
-	options: { processExiting?: boolean; quitDeadline?: number } = {},
+	options: { processExiting?: boolean; quitDeadline?: number | undefined } = {},
 ): void | Promise<void> {
 	rememberRegistrationRoot(undefined);
 	registrationGeneration().bump();

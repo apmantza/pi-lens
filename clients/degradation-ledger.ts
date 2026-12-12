@@ -935,6 +935,12 @@ export type DegradationKind =
 	 */
 	| "instance-registry-lock-timeout"
 	/**
+	 * #6099: the shared quit deadline expired before exit cleanup completed.
+	 * Any remaining own row stays for the next session's prune. Subject is
+	 * this process's pid; emitted once before the synchronous sink flush.
+	 */
+	| "instance-registry-quit-budget-exhausted"
+	/**
 	 * `instance-registry-registration-missing`: #3071: an LSP child was recorded before `registerInstance` had run for
 	 * this process (or its entry was reaped) — `instance-registry.ts`
 	 * synthesizes a minimal host entry so the child stays tracked. A
