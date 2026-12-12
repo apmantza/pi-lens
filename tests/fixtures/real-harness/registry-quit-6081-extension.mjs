@@ -26,7 +26,7 @@ export default function registryQuit6081(pi) {
 		handler: async (args, ctx) => {
 			const [delay, peer] = args.split(" ");
 			const stall = Number(delay) || 0;
-			if (peer === "exit") {
+			if (peer === "exit" || peer === "exit-ts") {
 				process.prependOnceListener("exit", () => {
 					fs.writeFileSync(path.join(process.env.PI_LENS_HOME, "instances.json.lock"), `${process.ppid} ${Date.now()}\n`);
 				});

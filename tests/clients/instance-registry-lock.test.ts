@@ -200,7 +200,7 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 		const { target } = tempTarget();
 		fs.writeFileSync(`${target}.lock`, `${process.ppid} ${Date.now()}\n`);
 		vi.useFakeTimers();
-		const started = Date.now();
+		vi.setSystemTime(0);
 		// Advance virtual time by the requested sleep, with one tick of syscall
 		// overhead so a zero sleep at the inclusive deadline still progresses.
 		const sleep = vi
@@ -213,7 +213,7 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 			expect(
 				withInstanceRegistryLockSync(target, () => "entered", 1),
 			).toBeUndefined();
-			expect(Date.now() - started).toBeLessThanOrEqual(2);
+			expect(vi.getMockedSystemTime()?.getTime()).toBeLessThanOrEqual(2);
 		} finally {
 			sleep.mockRestore();
 			vi.useRealTimers();

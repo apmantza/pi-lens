@@ -2255,8 +2255,8 @@
 				},
 				"SharedDeadline": {
 					"value": "TRUE",
-					"test": "tests/real-harness/lsp-host-exit-5699.test.ts",
-					"title": "shares the quit deadline with the exit lock after a heartbeat (#6099 F1)"
+					"test": "tests/clients/instance-registry-session-replacement.test.ts",
+					"title": "retains the row and records expiry once when the quit budget is spent (#6099)"
 				}
 			}
 		},

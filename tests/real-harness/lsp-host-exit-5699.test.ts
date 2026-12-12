@@ -418,11 +418,12 @@ describe.runIf(process.platform !== "win32")(
 				"release",
 				"never",
 				"throw",
+				"exit-ts",
 			]) {
 				expect(
 					await quitOutcome({
 						ordinary: peer !== "exit",
-						command: `/registry-quit-6081 ${peer === "exit" ? 350 : 150} ${peer}`,
+						command: `/registry-quit-6081 ${peer.startsWith("exit") ? 350 : 150} ${peer}`,
 						prune: peer === "late",
 						observe: (home) => {
 							const order = fs.readFileSync(
@@ -448,7 +449,7 @@ describe.runIf(process.platform !== "win32")(
 					}),
 				).toEqual({
 					serverSurvives: false,
-					hostRowLeft: !["early", "throw"].includes(peer),
+					hostRowLeft: !["early", "throw", "exit-ts"].includes(peer),
 				});
 			}
 		}, 240_000);
