@@ -717,18 +717,16 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					FAKE_LSP_REGISTER_PULL_DYNAMICALLY: "1",
 					FAKE_LSP_PULL_IDENTIFIER: "semantic",
 					...script({
-						firstPull: replacement ? [[200, "refresh"]] : [],
 						pulls: [
 							"empty",
 							"finding",
 							"empty",
-							"fail+after700",
+							replacement ? "refresh+fail" : "fail",
 							"fail",
-							"finding+new+after100",
+							"finding+new",
 						],
 					}),
 				});
-				fs.writeFileSync(file, DIRTY);
 				const acquired = await service.getClientForFile(file);
 				if (!acquired) throw new Error("client missing");
 				await waitFor(
@@ -737,7 +735,16 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 							.diagnosticProviderKind,
 					(kind) => kind === "dynamic",
 				);
-				const seed = await touch(file, DIRTY);
+				// A disk Created in the seed's clock tick forces a resync and clears PUB1.
+				const readBuffer = () =>
+					service.touchFile(file, DIRTY, {
+						silent: true,
+						diagnostics: "document",
+						collectDiagnostics: true,
+						clientScope: "primary",
+						source: "dispatch",
+					});
+				const seed = await readBuffer();
 				expect(seed?.diags.map((d) => d.code)).toEqual(["PUB1"]);
 				vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
 				vi.stubEnv("PI_LENS_CROSS_PROCESS_BUDGET", "1");
@@ -769,8 +776,12 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				writeDurableLatencyRows();
 				await flushLatencyLog();
 				const start = readNdjsonRows(getLatencyLogPath()).rows.length;
+				expect(pullsSeen(trace)).toBe(2);
 				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
-				const result = await touch(file, DIRTY);
+				const result = await readBuffer();
+				expect(fs.readFileSync(trace, "utf8")).not.toContain(
+					"recv textDocument/didChange",
+				);
 				expect(wait).toHaveBeenCalledWith(
 					file,
 					expect.any(Number),
