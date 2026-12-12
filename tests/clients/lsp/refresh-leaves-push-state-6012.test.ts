@@ -131,29 +131,40 @@ describe("replacement pull evidence (#6114)", () => {
 		},
 	);
 
-	it("a second wait can answer the first after the listener arms (#6114)", async () => {
-		const { state, send } = wire("pull");
-		const later = gatedPromise<unknown>();
-		send
-			.mockResolvedValueOnce(clean)
-			.mockResolvedValueOnce(clean)
-			.mockReturnValueOnce(later.promise);
-		const check = () => clientWaitForDiagnostics(state, TEST_FILE, 5_000);
-		const seed = check();
-		await vi.advanceTimersByTimeAsync(500);
-		expect(await seed).toBe("answered");
-		const first = check();
-		const second = check();
-		await vi.advanceTimersByTimeAsync(500);
-		expect(state.pendingPushWaits.size).toBe(1);
-		later.resolve(clean);
-		await vi.advanceTimersByTimeAsync(500);
-		expect(state.pendingPushWaits.size).toBe(0);
-		expect(await Promise.all([first, second])).toEqual([
-			"answered",
-			"answered",
-		]);
-	});
+	it.each([false, true])(
+		"a second wait answers after the listener arms only without a pending publish (pending %s, #6114)",
+		async (pending) => {
+			const { state, send, publish } = wire("pull");
+			const later = gatedPromise<unknown>();
+			send
+				.mockResolvedValueOnce(clean)
+				.mockResolvedValueOnce(clean)
+				.mockReturnValueOnce(later.promise);
+			const check = (ms = 5_000) =>
+				clientWaitForDiagnostics(state, TEST_FILE, ms);
+			const seed = check();
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await seed).toBe("answered");
+			const first = check(300);
+			const second = check();
+			await vi.advanceTimersByTimeAsync(500);
+			expect(state.pendingPushWaits.size).toBe(1);
+			if (pending)
+				publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
+			later.resolve(clean);
+			// The 250 ms hold plus the 300 ms push wait ends before the publish stores.
+			await vi.advanceTimersByTimeAsync(49);
+			expect(state.pendingPushWaits.size).toBe(pending ? 1 : 0);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(state.pendingPushWaits.size).toBe(0);
+			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(pending);
+			expect(await first).toBe(pending ? "deadline-expired" : "answered");
+			await vi.advanceTimersByTimeAsync(450);
+			expect(await second).toBe("answered");
+			if (pending)
+				expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+		},
+	);
 
 	// #6114: the foreground pull is held while a refresh answers the open file.
 	// The named source is the difference between a whole answer and a slice.

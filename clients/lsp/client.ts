@@ -6080,11 +6080,15 @@ export async function clientWaitForDiagnostics(
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
 	// clear removed read as a confirmed clean.
 	const answerStored = (): boolean => {
-		if (deferredPull) {
-			if (laterReceiptPending()) return false;
-			// A stored push can answer an ordinary wait, never a pull-only one.
-			if (options.pullOnly) return freshPullAnswer() !== undefined;
-		}
+		// A replacement can arrive after arm, even in the last quiet window.
+		if (
+			laterReceiptPending() &&
+			(deferredPull || freshPullAnswer()?.length === 0)
+		)
+			return false;
+		// A stored push can answer an ordinary wait, never a pull-only one.
+		if (deferredPull && options.pullOnly)
+			return freshPullAnswer() !== undefined;
 		return (
 			versionsMatch() &&
 			storedAnswerStands(state, normalizedPath) &&
