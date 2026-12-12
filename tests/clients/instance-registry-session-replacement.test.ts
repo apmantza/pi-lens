@@ -233,6 +233,50 @@ describe("instance registry across a session replacement (#3498)", () => {
 		}
 	});
 
+	it("retires the captured exit target when a v1 cell is replaced (#6099 F7)", async () => {
+		await registry.registerInstance(ROOT_A);
+		const singletons = await import("../../clients/process-singletons.js");
+		const previous = singletons.getProcessSingleton<{
+			target: string | undefined;
+			armed: boolean;
+		}>("instance-registry.exit-removal", 2, () => {
+			throw new Error("registration did not create its exit cell");
+		});
+		const oldListener = process.listeners("exit")[0];
+		// Keep the real registry object and its real captured callback; only the
+		// cell version changes to replay the v1 -> v2 replacement boundary.
+		// The external pi-loader probe also runs the actual v1 implementation.
+		singletons._seedProcessSingletonCellForTests(
+			"instance-registry.exit-removal",
+			{
+				schema: "pi-lens.process-singletons",
+				version: 1,
+				value: previous,
+			},
+		);
+		await registry.registerInstance(ROOT_B);
+		const currentListener = process.listeners("exit")[0];
+		try {
+			expect(currentListener).not.toBe(oldListener);
+			oldListener(0);
+			// The retired callback must not remove the replacement's real row.
+			expect(ownEntry()).toBeDefined();
+			currentListener(0);
+			// The replacement remains responsible for exit-time cleanup.
+			expect(ownEntry()).toBeUndefined();
+		} finally {
+			process.removeListener("exit", currentListener);
+			singletons._seedProcessSingletonCellForTests(
+				"instance-registry.exit-removal",
+				{
+					schema: "pi-lens.process-singletons",
+					version: 2,
+					value: previous,
+				},
+			);
+		}
+	});
+
 	it("joins its own held write before a quitting caller exits (#6081)", async () => {
 		await registry.registerInstance(ROOT_A);
 		const readFile = fs.promises.readFile.bind(fs.promises);

@@ -1188,11 +1188,22 @@ const EXIT_REMOVAL_FAMILY = "instance-registry.exit-removal";
 const EXIT_REMOVAL_VERSION = 2;
 
 function exitRemovalState() {
-	return getProcessSingleton(EXIT_REMOVAL_FAMILY, EXIT_REMOVAL_VERSION, () => ({
-		target: undefined as string | undefined,
-		armed: false,
-		quitDeadline: undefined as number | undefined,
-	}));
+	return getProcessSingleton(
+		EXIT_REMOVAL_FAMILY,
+		EXIT_REMOVAL_VERSION,
+		() => ({
+			target: undefined as string | undefined,
+			armed: false,
+			quitDeadline: undefined as number | undefined,
+		}),
+		(old) => {
+			// v1's anonymous listener captures this cell. Clearing its target
+			// retires that callback before the replacement arms its own (#6099).
+			if (old && typeof old === "object" && "target" in old) {
+				old.target = undefined;
+			}
+		},
+	);
 }
 
 /**
@@ -1203,7 +1214,7 @@ function exitRemovalState() {
  *
  * Armed by the first write of the entry. The path is the one written then,
  * not `registryPath()` at exit: the environment may have moved since. One
- * listener per process (a process singleton), whichever evaluation arms it.
+ * active removal target per process, whichever evaluation arms it.
  * Spawn-free and synchronous: an `exit` listener gets no later turn.
  *
  * An unconfirmed kill keeps the entry, with its children, for the next
