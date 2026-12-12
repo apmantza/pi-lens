@@ -1315,6 +1315,9 @@ export interface LSPClientState {
 	readonly pullFailureHistory: LSPPullFailure[];
 	/** #6014: see {@link LSPWorkspaceDiagnosticsSupport.pullOutcome}. */
 	documentPullOutcome?: "answered" | "failed";
+	/** #6110: paths asked for a pull in this content lifetime, including a
+	 * budget skip. Cleared with the path's pull state; the client owns the set. */
+	documentPullRequestedPaths?: Set<string>;
 	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
@@ -2804,6 +2807,7 @@ function invalidatePullStateForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
+	state.documentPullRequestedPaths?.delete(normalizedPath);
 	state.documentPullDiagnostics?.delete(normalizedPath);
 	state.documentPullDiagnosticTimestamps?.delete(normalizedPath);
 	// #1104: a resync invalidates any `unchanged`-report basis too — the next
@@ -4682,6 +4686,7 @@ async function pullDiagnosticSource(
 	// before the send claims and sends nothing.
 	if (abortSignal?.aborted) return { status: "unavailable" };
 	const normalizedPath = normalizeMapKey(filePath);
+	(state.documentPullRequestedPaths ??= new Set()).add(normalizedPath);
 	// #1773: a budget at or below the usable floor cannot complete a real
 	// round trip. Skip the dispatch entirely — no `safeSendRequest` call, no
 	// generation/sequence claim — and say so with a distinct record, so
@@ -5612,8 +5617,9 @@ function storedAnswerStands(
 	const push = state.pushDiagnostics?.get(normalizedPath);
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
-		// #6110: a partial empty push cannot answer for a pull server.
-		((push?.length !== 0 ||
+		// #6110: a partial empty push cannot replace a requested pull.
+		((!state.documentPullRequestedPaths?.has(normalizedPath) ||
+			push?.length !== 0 ||
 			state.workspaceDiagnosticsSupport.mode !== "pull" ||
 			getStrategy(state.serverId, state.launchVariant).seedFirstPush) &&
 			stands(push) &&

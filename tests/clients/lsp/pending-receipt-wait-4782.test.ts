@@ -401,6 +401,33 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 	});
+	// #5775: capability alone cannot erase a withdrawal when no pull was asked.
+	it.each(["no pull", "sibling pull", "cleared pull"] as const)(
+		"keeps an empty push after %s (#5775)",
+		async (prior) => {
+			const { state, publish } = harness({
+				workspaceDiagnosticsSupport: {
+					advertised: true,
+					mode: "pull",
+					workspaceDiagnostics: false,
+					diagnosticProviderKind: "documentDiagnosticProvider",
+				},
+			});
+			if (prior !== "no pull") {
+				const wait = clientWaitForDiagnostics(
+					state,
+					prior === "sibling pull" ? "/project/src/b.ts" : FILE,
+					0,
+				);
+				await vi.advanceTimersByTimeAsync(WAIT_MS);
+				await wait;
+				if (prior === "cleared pull") clearDiagnosticsForPath(state, KEY);
+			}
+			publish({ uri: URI, version: 1, diagnostics: [] });
+			await vi.advanceTimersByTimeAsync(QUIET_MS);
+			expect(diagnosticsVersionForPath(state, KEY)).toBeGreaterThan(0);
+		},
+	);
 	it.each(["timeout", "error", "skip"] as const)(
 		"%s cannot borrow an empty push (#6110)",
 		async (failure) => {
