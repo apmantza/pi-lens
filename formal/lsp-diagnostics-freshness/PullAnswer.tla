@@ -144,6 +144,6 @@ NoPendingClean == settled /\ verdict = "clean" => ~pending
 FreshDecision == settled => decisionFresh
 NoDroppedAnswer == scenario = "round" /\ phase = 3 /\ proof > baseline /\ Complete => PullReady
 EditInvalidates == scenario = "round" /\ phase = 4 /\ ~settled => unionStamp = 0 /\ ~FreshSlice
-ReplacementNeverSettles == scenario = "round" => ~settled
+ReplacementNeverSettles == scenario = "round" => ~(settled /\ verdict = "clean" /\ pullOnly)
 ScheduleNeverFinds == scenario = "schedule" => ~(settled /\ verdict = "finding")
 =============================================================================

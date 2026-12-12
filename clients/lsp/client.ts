@@ -1315,6 +1315,9 @@ export interface LSPClientState {
 	readonly pullFailureHistory: LSPPullFailure[];
 	/** #6014: see {@link LSPWorkspaceDiagnosticsSupport.pullOutcome}. */
 	documentPullOutcome?: "answered" | "failed";
+	/** #6110: paths asked for a pull in this content lifetime, including a
+	 * budget skip. Cleared with the path's pull state; the client owns the set. */
+	documentPullRequestedPaths?: Set<string>;
 	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
@@ -2815,6 +2818,7 @@ function invalidatePullStateForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
+	state.documentPullRequestedPaths?.delete(normalizedPath);
 	state.documentPullDiagnostics?.delete(normalizedPath);
 	state.documentPullDiagnosticTimestamps?.delete(normalizedPath);
 	// #1104: a resync invalidates any `unchanged`-report basis too — the next
@@ -4704,6 +4708,7 @@ async function pullDiagnosticSource(
 	// before the send claims and sends nothing.
 	if (abortSignal?.aborted) return { status: "unavailable" };
 	const normalizedPath = normalizeMapKey(filePath);
+	(state.documentPullRequestedPaths ??= new Set()).add(normalizedPath);
 	// #1773: a budget at or below the usable floor cannot complete a real
 	// round trip. Skip the dispatch entirely — no `safeSendRequest` call, no
 	// generation/sequence claim — and say so with a distinct record, so
@@ -5659,6 +5664,10 @@ function storedAnswerStands(
 	const push = state.pushDiagnostics?.get(normalizedPath);
 	return (
 		(push !== undefined &&
+			(!state.documentPullRequestedPaths?.has(normalizedPath) ||
+				push.length !== 0 ||
+				state.workspaceDiagnosticsSupport.mode !== "pull" ||
+				getStrategy(state.serverId, state.launchVariant).seedFirstPush) &&
 			emptyAnswerStands(state, state.answeredUnder?.get(push)) &&
 			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
 		storedPullStands(state, normalizedPath) ||
@@ -5922,13 +5931,17 @@ export async function clientWaitForDiagnostics(
 	// #6114: a refresh can clear before the wait, send after it starts and
 	// answer before we subscribe. A push may advance the path's version too,
 	// so compare only the stamp earned by the pull we still hold.
-	const pullBaseline = state.diagnosticsVersion;
+	const pullBaseline = minVersion ?? state.diagnosticsVersion;
 	const newPullAnswered = (): boolean => {
 		const union = state.documentPullDiagnostics.get(normalizedPath);
 		if (!union) return false;
 		const fresh = (answer: LSPDiagnostic[]) =>
 			(state.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
-		if (fresh(union) && storedPullStands(state, normalizedPath)) return true;
+		if (
+			fresh(union) &&
+			(union.length > 0 || storedPullStands(state, normalizedPath))
+		)
+			return true;
 		if (union.length === 0) return false;
 		// A later empty slice rebuilds the union but leaves a sibling's finding intact.
 		for (const slice of state.documentPullDiagnosticsBySource

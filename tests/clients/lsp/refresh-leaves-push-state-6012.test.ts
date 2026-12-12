@@ -115,6 +115,29 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		},
 	);
 
+	// DUO8_: the caller captured its baseline before a pull completed.
+	it.each([0, undefined, 1])(
+		"keeps only pull evidence newer than the caller baseline %s (#6114)",
+		async (minVersion) => {
+			vi.useFakeTimers();
+			const { state } = wire("pull");
+			const send = vi.mocked(state.connection.sendRequest);
+			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			const seed = clientWaitForDiagnostics(state, TEST_FILE, 1_000);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await seed).toBe("answered");
+			send.mockRejectedValue(new Error("foreground failed"));
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 1_000, {
+				minVersion,
+				pullOnly: true,
+			});
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(await wait).toBe(
+				minVersion === 0 ? "answered" : "deadline-expired",
+			);
+		},
+	);
+
 	it("a second wait can answer the first after the listener arms (#6114)", async () => {
 		vi.useFakeTimers();
 		const { state } = wire("pull");
@@ -149,7 +172,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		["one source fails", false],
 		["one fails after a versioned publish", false],
 		["one fails after an unversioned publish", false],
-		["one fails before a new publish", true],
+		["one fails before a new publish", false],
 	] as const)("a refresh when %s (#6114)", async (order, answered) => {
 		vi.useFakeTimers();
 		const { state, refresh, publish } = wire("pull");
@@ -319,7 +342,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(settled).toHaveBeenCalledWith("answered");
 	});
 
-	it.each(["unchanged", "full"])(
+	it.each(["unchanged", "full", "unchanged then loading"])(
 		"a complete round renews an inherited finding when %s arrives last (#6114)",
 		async (last) => {
 			vi.useFakeTimers();
@@ -356,7 +379,10 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			const second = check();
 			await vi.advanceTimersByTimeAsync(50);
 			reply.resolve(last === "full" ? clean : unchanged);
-			await vi.advanceTimersByTimeAsync(500);
+			await vi.advanceTimersByTimeAsync(1);
+			if (last === "unchanged then loading")
+				state.serverStatus = { quiescent: false, failed: false, revision: 1 };
+			await vi.advanceTimersByTimeAsync(5_000);
 			expect(await second).toBe("answered");
 			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(findings);
 			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(
@@ -365,6 +391,31 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			expect(await first).toBe("answered");
 		},
 	);
+
+	// DUO87: allowing nonempty unions across loading must still reject empty
+	// ones, even when an older push finding keeps the general readiness gate open.
+	it("a replacement empty pull cannot borrow a push finding's readiness (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state, publish } = wire("pull");
+		publish({ uri: URI, version: 3, diagnostics: [finding("push only")] });
+		await vi.advanceTimersByTimeAsync(500);
+		const send = vi.mocked(state.connection.sendRequest);
+		send.mockRejectedValue(new Error("foreground failed"));
+		const check = () =>
+			clientWaitForDiagnostics(state, TEST_FILE, 1_000, {
+				minVersion: 1,
+				pullOnly: true,
+			});
+		const first = check();
+		await vi.advanceTimersByTimeAsync(50);
+		send.mockResolvedValueOnce({ kind: "full", items: [] });
+		const second = check();
+		await vi.advanceTimersByTimeAsync(50);
+		state.serverStatus = { quiescent: false, failed: false, revision: 1 };
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(await first).toBe("deadline-expired");
+		expect(await second).toBe("deadline-expired");
+	});
 
 	it("unchanged without any previous answer is not clean (#6114)", async () => {
 		vi.useFakeTimers();

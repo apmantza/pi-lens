@@ -1012,13 +1012,13 @@
 		"formal/turn-state-worklist/PreFix.cfg": 0.597,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
 		"formal/turn-state-worklist/Shipped.cfg": 0.633,
-		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 0.7,
-		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 0.8,
-		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 0.8,
-		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 0.7,
-		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 0.7,
-		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 0.7,
-		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 0.7
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 1.1,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 1.1,
+		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 1.0,
+		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 1.1,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 1.0,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 0.9,
+		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 1.1
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1990,7 +1990,7 @@
 		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 1663,
 		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 1557,
 		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 666,
-		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 1563,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 1615,
 		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 2094
 	}
 }
