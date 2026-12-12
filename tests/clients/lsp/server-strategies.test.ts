@@ -88,15 +88,118 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 		});
 	});
 
-	// The same two runs measured `touched=0` for these three at BOTH 1500 and
+	// The same two runs measured `touched=0` for these two at BOTH 1500 and
 	// 8000, so their budget is not what stops them publishing. An entry here
 	// would cost every uncapped production call the difference for nothing —
 	// which is exactly what r2 shipped. They stay on the default until a run
-	// records a publish.
-	it("gives fsharp/expert/vue no strategy entry at all", () => {
-		for (const serverId of ["fsharp", "expert", "vue"]) {
+	// records a publish. (fsharp left this list in #6050: its reason was a
+	// missing initialization option, #5916, and with it the publish lands at
+	// about 2 s, see below.)
+	it("gives expert/vue no strategy entry at all", () => {
+		for (const serverId of ["expert", "vue"]) {
 			expect(getStrategy(serverId), serverId).toEqual(defaults);
 		}
+	});
+});
+
+describe("fsharp diagnostic strategy (#6050) — measured against the real fsautocomplete 0.87.0 binary", () => {
+	/** DEFAULT_STRATEGY is not exported; this is it, through the real seam. */
+	const defaults = getStrategy("__no_such_server_id__");
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/fsharp-6050.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		defaultBudget: { coldTouchMs: number[]; inconclusive: number };
+		completed: Record<string, { spawnMs: number[]; coldTouchMs: number[] }>;
+		ci: {
+			minSpawnOverheadSeconds: number;
+			budgetRuns: Array<{
+				budget: number;
+				handshakeSeconds: number;
+				handshakeTouched: number;
+				gateSeconds: number;
+			}>;
+		};
+	};
+
+	// Recurrence (#6050): fsharp sat on the 1500 ms default, the cold touch of a
+	// project file published its FS0001 past it, and the first F# check of a
+	// session read `inconclusive` 5 of 5 times locally and on every nightly (the
+	// handshake row reads `touched=0`). The first fix took the budget from a
+	// local host (3000, 1.25 x 2.2 s) and the runner still read `touched=0`
+	// (run 48730841117): the runner is slower than any local shape. The budget is
+	// a CEILING over a publish fsautocomplete always makes once the project is
+	// loaded, so it must clear the slowest COMPLETED cold touch of each shape.
+	it("clears the slowest completed cold publish the artifact records, local and CI", () => {
+		const waits = Object.values(measured.completed).flatMap((group) =>
+			group.coldTouchMs.map((ms, i) => ms - group.spawnMs[i]),
+		);
+		expect(waits.length).toBeGreaterThanOrEqual(10);
+		const budget = getStrategy("fsharp").aggregateWaitMs;
+		expect(budget).toBeGreaterThanOrEqual(Math.ceil(Math.max(...waits) * 1.25));
+		// The runner: the publish is past the 3000 ms that read `touched=0`, and at
+		// most the slowest spawn-plus-publish less the smallest spawn overhead. The
+		// bound is from above on purpose (the spawn is not logged on the runner), so
+		// the margin over it is small and stated: 5 percent.
+		const finished = measured.ci.budgetRuns.filter((r) => r.handshakeTouched);
+		expect(finished.length).toBeGreaterThanOrEqual(3);
+		const ciBoundMs =
+			(Math.max(
+				...finished.flatMap((r) => [r.handshakeSeconds, r.gateSeconds]),
+			) -
+				measured.ci.minSpawnOverheadSeconds) *
+			1000;
+		expect(
+			measured.ci.budgetRuns.some(
+				(r) => r.budget === 3000 && !r.handshakeTouched,
+			),
+		).toBe(true);
+		expect(budget).toBeGreaterThan(3000);
+		expect(budget).toBeGreaterThanOrEqual(Math.ceil(ciBoundMs * 1.05));
+		// The default-budget runs are the red this row fixes.
+		expect(measured.defaultBudget.inconclusive).toBe(
+			measured.defaultBudget.coldTouchMs.length,
+		);
+		// Recurrence (#3402 r3 shape): an uncapped call pays this number in full
+		// whenever the server never publishes, so it is pinned exactly. Moving it
+		// needs a new measurement, not a silent edit.
+		expect(budget).toBe(5000);
+	});
+
+	// Recurrence (#6050): the budget was sized from a project file alone, while
+	// the report was a script. fsautocomplete's real set for a script comes after
+	// an early `[]`, so the number to clear is the last publish, not the first.
+	it("clears the slowest script answer the artifact records", () => {
+		const { cells } = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../../fixtures/lsp-wait-measurements/fsharp-script-6050.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as { cells: Record<string, { atMs: number }[][]> };
+		const runs = Object.values(cells).flat();
+		expect(runs.length).toBeGreaterThanOrEqual(34 * 5);
+		const slowest = Math.max(...runs.flat().map((event) => event.atMs));
+		expect(getStrategy("fsharp").aggregateWaitMs).toBeGreaterThanOrEqual(
+			slowest * 1.25,
+		);
+	});
+
+	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
+	// that was measured. The trace also measures the analysis notification.
+	it("moves the two measured fields and no other", () => {
+		expect(getStrategy("fsharp")).toEqual({
+			...defaults,
+			aggregateWaitMs: 5000,
+			emptyUntilAnalyzed: "fsharp/documentAnalyzed",
+		});
 	});
 });
 

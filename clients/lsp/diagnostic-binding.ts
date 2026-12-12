@@ -404,14 +404,20 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
  * status line. `disabledFallback` is a disabled primary whose `fallbackFor`
  * alternate did not answer either (round 4, N1). `either` is a mix: some
  * primaries could not start, and the operator disabled the others.
+ * #6098: `trustRefused` is a start the registry refused because pi has not
+ * trusted the project; `eitherTrust` is a mix in which at least one primary was
+ * refused for that reason and another did not answer for another one.
  */
 export const PRIMARY_UNAVAILABLE_CAUSE = {
 	unstarted: "it could not be started, or was still starting",
+	trustRefused: "it was refused because the project is not trusted",
 	disabled: "it is disabled in config by lsp.disabledServers",
 	disabledFallback:
 		"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting",
 	either:
 		"it could not be started, was still starting, or is disabled in config by lsp.disabledServers",
+	eitherTrust:
+		"it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers",
 } as const;
 
 export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
@@ -422,12 +428,22 @@ export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
  * in for a disabled owner (`disabledPrimaries` in clients/lsp/session-roots.ts).
  * An empty id list (a touch that found no client and could not say which) is
  * `unstarted`.
+ *
+ * #6098: `trustRefusedServerIds` are the ids whose start the registry itself
+ * reported as refused by project trust (the `trust-refused` acquisition
+ * outcome), never an id inferred from the trust state: a primary that failed
+ * for another reason in an untrusted project is not named here. Every id
+ * refused is `trustRefused`; a refusal beside any other id is `eitherTrust`.
  */
 export function primaryUnavailableCause(
 	serverIds: readonly string[],
 	disabledServerIds: readonly string[],
 	fallbackServerIds: readonly string[] = [],
+	trustRefusedServerIds: ReadonlySet<string> = new Set(),
 ): PrimaryUnavailableCause {
+	const wasRefused = (id: string) => trustRefusedServerIds.has(id);
+	if (serverIds.some(wasRefused))
+		return serverIds.every(wasRefused) ? "trustRefused" : "eitherTrust";
 	const disabled = new Set(disabledServerIds);
 	if (disabled.size === 0) return "unstarted";
 	if (serverIds.every((id) => disabled.has(id))) return "disabled";
@@ -437,13 +453,19 @@ export function primaryUnavailableCause(
 		: "either";
 }
 
-/** #4403: the combined cause of several files' or runners' causes. */
+/**
+ * #4403: the combined cause of several files' or runners' causes. #6098: a mix
+ * that holds a trust refusal keeps naming it.
+ */
 export function combinePrimaryUnavailableCauses(
 	causes: Iterable<PrimaryUnavailableCause>,
 ): PrimaryUnavailableCause | undefined {
 	const distinct = new Set(causes);
 	if (distinct.size === 0) return undefined;
-	return distinct.size === 1 ? [...distinct][0] : "either";
+	if (distinct.size === 1) return [...distinct][0];
+	return distinct.has("trustRefused") || distinct.has("eitherTrust")
+		? "eitherTrust"
+		: "either";
 }
 
 /**

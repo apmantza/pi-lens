@@ -428,6 +428,21 @@ first night characterize-lsp did not measure the server, kept until it does.
   findings at +30..35 ms), zizmor audits inline and publishes once (3/3, +3 ms;
   its source runs every audit, online ones included, before the one publish),
   typos has the dictionary compiled in (3/3, +0..1 ms).
+- **fsautocomplete publishes before it checks a script, on every touch (#6050).**
+  The `fsharp` row's `direct` is the project file's class, and it stands: an `.fs`
+  in a project gets its first publish after the check. An `.fsx` does not:
+  fsautocomplete resolves the script's project options first and publishes the set
+  it already holds at that point under the new version, `[]` for a script it has
+  not checked yet. The real set follows, then `fsharp/documentAnalyzed` with the
+  URI and the version (0.87.0, five runs a cell, raw rows in
+  `tests/fixtures/lsp-wait-measurements/fsharp-script-6050.json`). It happens on
+  every open and every edit, so the one-shot `emptyFirstPublish` hold does not fit.
+  With the strategy field `emptyUntilAnalyzed`, a stored empty answer counts only
+  once that notification names its version. This table has one row per server, so
+  the script's class is recorded here and the `fsharp-script` row of
+  `scripts/smoke-tools.mjs` witnesses it each night: its `appears` cell reds if
+  the early `[]` reads clean again, and its `confirmedClean` cell reds if the
+  notification stops coming.
 - **typescript's clean behavior is diagnostic-set-dependent (major probe finding).**
   On a DIRTY file it re-publishes (version-lessly) after every change — the dirty
   fixture measures 2\*. On a genuinely CLEAN file (the `typescript-clean` fixture)

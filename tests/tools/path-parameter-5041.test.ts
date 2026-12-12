@@ -31,6 +31,7 @@ import { createLspNavigationTool } from "../../tools/lsp-navigation.js";
 import { createSymbolSearchTool } from "../../tools/symbol-search.js";
 import { pinFixtureHome, setupTestEnvironment } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 type ToolResult = {
 	isError?: boolean;
@@ -704,6 +705,10 @@ describe("#5047 a workspace name is data on every tool that takes a path", () =>
 
 			it("resolves an `lsp_navigation` path once", async () => {
 				const { env, workspace, file } = makeWorkspace();
+				// A real typescript server per name took 5 s on a slow CI runner and
+				// redded master (run 48776397869). The path is the subject here.
+				const hover = vi.fn(async (_file: string) => null);
+				await installLspServiceDouble({ supportsLSP: () => true, hover });
 				try {
 					const tool = createLspNavigationTool(() => false);
 					const result = await run(
@@ -714,6 +719,8 @@ describe("#5047 a workspace name is data on every tool that takes a path", () =>
 					const resolved = (JSON.parse(text(result)) as { filePath?: string })
 						.filePath;
 					expect(resolved).toBe(file);
+					expect(hover).toHaveBeenCalled();
+					for (const [asked] of hover.mock.calls) expect(asked).toBe(file);
 				} finally {
 					env.cleanup();
 				}

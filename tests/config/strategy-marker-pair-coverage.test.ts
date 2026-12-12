@@ -51,6 +51,8 @@ export const BEHAVIOUR_MARKERS = [
 	"emptyFirstPublish",
 	// #4763: opengrep's empty publish before `semgrep/rulesRefreshed`.
 	"emptyUntilRulesRefreshed",
+	// #6050: fsautocomplete's empty publish before it checks a script.
+	"emptyUntilAnalyzed",
 	// #3548: typos' close-publish marker.
 	"publishesOnClose",
 	"reopenOnResync",

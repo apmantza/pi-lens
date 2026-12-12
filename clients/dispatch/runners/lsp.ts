@@ -503,6 +503,13 @@ const lspRunner: RunnerDefinition = {
 					answeredServerIds: [...answeredServerIds],
 				}),
 				...primaryUnavailable,
+				// #6098: every primary was refused by project trust. The skip states
+				// its reason, so the coverage notice names it instead of the generic
+				// "missing, timed out, or failed" sentence. A mix keeps the generic
+				// notice: the cause on the row still names the refusal.
+				...(primaryUnavailable?.primaryUnavailableCause === "trustRefused" && {
+					skipReason: "trust-refused" as const,
+				}),
 			};
 		}
 
