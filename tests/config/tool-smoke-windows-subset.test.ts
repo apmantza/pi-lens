@@ -274,10 +274,16 @@ describe("tool-smoke-windows.yml runs the subset weekly on Windows and never sil
 			String(s.run ?? "").includes("PI_LENS_HOME="),
 		);
 		expect(pin?.shell).toBe("bash");
-		expect(String(pin?.run)).toContain("$RUNNER_TEMP");
-		expect(String(pin?.run)).toContain("HOME=$probe_home");
-		expect(String(pin?.run)).toContain("USERPROFILE=$probe_home");
-		expect(String(pin?.run)).toContain("XDG_CACHE_HOME=$probe_home/.cache");
+		const pinRun = String(pin?.run);
+		expect(pinRun).toContain("$RUNNER_TEMP");
+		expect(pinRun).toContain(
+			'mkdir -p "$probe_home/.config" "$probe_home/.cache" "$probe_home/.local/share" "$managed_home"',
+		);
+		expect(pinRun).toContain('"HOME=$probe_home"');
+		expect(pinRun).toContain('"USERPROFILE=$probe_home"');
+		expect(pinRun).toContain('"XDG_CONFIG_HOME=$probe_home/.config"');
+		expect(pinRun).toContain('"XDG_CACHE_HOME=$probe_home/.cache"');
+		expect(pinRun).toContain('"XDG_DATA_HOME=$probe_home/.local/share"');
 	});
 
 	// Recurrence: #4514, a handshake whose every install failed reports only

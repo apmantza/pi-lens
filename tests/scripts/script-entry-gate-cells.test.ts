@@ -127,7 +127,7 @@ const CELLS: Record<string, Cell> = {
 	"resolve-newest-in-range-host.mjs": {},
 	"rollup-changelog.mjs": {},
 	"runner-capture-drift.mjs": {},
-	"smoke-sg-no-bash.mjs": {},
+	"smoke-sg-no-bash.mjs": { env: { MSYSTEM: "MINGW64" } },
 	"smoke-tools.mjs": {},
 	"tool-smoke-windows-rows.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},

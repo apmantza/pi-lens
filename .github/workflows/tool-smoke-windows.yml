@@ -80,6 +80,8 @@ jobs:
         shell: bash
         run: |
           probe_home="$RUNNER_TEMP/pi-lens-probe-home"
+          managed_home="$RUNNER_TEMP/pi-lens-home"
+          mkdir -p "$probe_home/.config" "$probe_home/.cache" "$probe_home/.local/share" "$managed_home"
           {
             echo "HOME=$probe_home"
             echo "USERPROFILE=$probe_home"
