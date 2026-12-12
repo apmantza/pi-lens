@@ -5609,12 +5609,14 @@ function storedAnswerStands(
 ): boolean {
 	const stands = (answer: LSPDiagnostic[] | undefined): boolean =>
 		emptyAnswerStands(state, answer && state.answeredUnder?.get(answer));
+	const push = state.pushDiagnostics?.get(normalizedPath);
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
 		// #6110: a partial empty push cannot answer for a pull server.
-		((state.workspaceDiagnosticsSupport.mode !== "pull" ||
+		((push?.length !== 0 ||
+			state.workspaceDiagnosticsSupport.mode !== "pull" ||
 			getStrategy(state.serverId, state.launchVariant).seedFirstPush) &&
-			stands(state.pushDiagnostics?.get(normalizedPath)) &&
+			stands(push) &&
 			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
 		(!!sources?.size && [...sources.values()].every(stands)) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0

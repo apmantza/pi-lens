@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
+	diagnosticsVersionForPath,
 	type LSPClientState,
 	type LSPDiagnostic,
 	noteServerShowMessage,
@@ -454,4 +455,25 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 			expect(await wait).toBe("answered");
 		},
 	);
+	// #6110: the evidence rule must not merge a server's entire positive
+	// publish just to read its counter (measured with 1000 findings).
+	it("reads a positive push's version without enumerating its findings (#6110)", async () => {
+		vi.useFakeTimers();
+		const { state, publish } = harness({
+			workspaceDiagnosticsSupport: {
+				advertised: true,
+				mode: "pull",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "documentDiagnosticProvider",
+			},
+		});
+		publish({ uri: URI, version: 1, diagnostics: [FOUND] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		const stored = state.pushDiagnostics.get(KEY)!;
+		const finding = stored[0];
+		const readFinding = vi.fn(() => finding);
+		Object.defineProperty(stored, "0", { get: readFinding });
+		expect(diagnosticsVersionForPath(state, KEY)).toBeGreaterThan(0);
+		expect(readFinding).not.toHaveBeenCalled();
+	});
 });
