@@ -56,6 +56,7 @@ import {
 	clearWidgetState,
 	getFailedLspServerIds,
 } from "../../../clients/widget-state.js";
+import { suspendAt } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 process.env.PI_LENS_TEST_MODE = "1";
@@ -1697,6 +1698,49 @@ describe("ClientRegistry acquisition outcomes (#4449)", () => {
 		expect(starter).toEqual(["cold-spawn"]);
 		expect(joiner).toEqual(["cold-spawn-joined"]);
 		expect(f.registry.inFlight.has(f.key)).toBe(false);
+	});
+
+	// #6120: B awaits an idle eviction inside the gate. By the time the
+	// second A enters, the first A has published and cleared its promise.
+	it("reuses a client published while queued behind an eviction", async () => {
+		process.env.PI_LENS_LSP_CLIENT_CEILING = "3";
+		const f = ensureFixture();
+		const releaseA = gatedSpawn(f);
+		const oldest = fakeClient("old", f.root);
+		const spare = fakeClient("spare", f.root);
+		f.registry.clients.set(keyFor("old", f.root), oldest);
+		f.registry.clients.set(keyFor("spare", f.root), spare);
+		const eviction = suspendAt(oldest.shutdown);
+		const b = { ...f.info, id: "other", spawn: vi.fn(f.info.spawn) };
+		const outcomes: string[] = [];
+		const roots = new Map([
+			[f.info.id, Promise.resolve(f.root)],
+			[b.id, Promise.resolve(f.root)],
+		]);
+		const acquire = (info: LSPServerInfo, record?: (outcome: string) => void) =>
+			f.registry.ensureClientForServer(
+				f.file,
+				info,
+				undefined,
+				undefined,
+				record,
+				roots,
+			);
+		const first = acquire(f.info);
+		const other = acquire(b);
+		const queued = acquire(f.info, (o) => outcomes.push(o));
+		await eviction.admitted;
+		releaseA();
+		const started = await first;
+		expect(started).toBeDefined();
+		expect(f.registry.inFlight.has(f.key)).toBe(false);
+		eviction.release();
+		const [second, joined] = await Promise.all([other, queued]);
+		expect(second).toBeDefined();
+		expect(joined?.client).toBe(started?.client);
+		expect(f.registry.clients.get(f.key)).toBe(started?.client);
+		expect(spare.shutdown).not.toHaveBeenCalled();
+		expect(outcomes).toEqual(["warm-reuse"]);
 	});
 
 	// Recurrence (#1325): when the ceiling declines the spawn the caller gets
