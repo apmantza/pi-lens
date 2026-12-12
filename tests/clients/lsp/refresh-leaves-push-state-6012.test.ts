@@ -46,6 +46,7 @@ function wire(mode: "pull" | "push-only"): {
 	state: LSPClientState;
 	publish: Publish;
 	refresh: () => Promise<unknown>;
+	loading: () => void;
 } {
 	const state = createMockState({
 		workspaceDiagnosticsSupport: {
@@ -72,7 +73,18 @@ function wire(mode: "pull" | "push-only"): {
 	).find(
 		(c) => c[0] === "workspace/diagnostic/refresh",
 	)?.[1] as () => Promise<unknown>;
-	return { state, publish, refresh };
+	const announce = (
+		vi.mocked(state.connection.onNotification).mock.calls as unknown as Array<
+			[string, (params: { quiescent: boolean }) => void]
+		>
+	).find(([method]) => method === "experimental/serverStatus")?.[1];
+	if (!announce) throw new Error("serverStatus handler missing");
+	return {
+		state,
+		publish,
+		refresh,
+		loading: () => announce({ quiescent: false }),
+	};
 }
 
 async function seedPreviousVersion(state: LSPClientState, publish: Publish) {
@@ -319,11 +331,18 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(settled).toHaveBeenCalledWith("answered");
 	});
 
-	it.each(["unchanged", "full"])(
-		"a complete round renews an inherited finding when %s arrives last (#6114)",
-		async (last) => {
+	// #6114: a loading notice can invalidate an empty union, never a finding
+	// confirmed by this round but held in a slice older than the wait.
+	it.each([
+		["unchanged", false],
+		["full", false],
+		["unchanged", true],
+		["full", true],
+	] as const)(
+		"a complete round renews an inherited finding when %s arrives last (loading %s, #6114)",
+		async (last, thenLoading) => {
 			vi.useFakeTimers();
-			const { state } = wire("pull");
+			const { state, loading } = wire("pull");
 			state.dynamicRegistrations.set("semantic", {
 				method: "textDocument/diagnostic",
 				identifier: "semantic",
@@ -356,8 +375,10 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			const second = check();
 			await vi.advanceTimersByTimeAsync(50);
 			reply.resolve(last === "full" ? clean : unchanged);
-			await vi.advanceTimersByTimeAsync(500);
+			await vi.advanceTimersByTimeAsync(0);
 			expect(await second).toBe("answered");
+			if (thenLoading) loading();
+			await vi.advanceTimersByTimeAsync(500);
 			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(findings);
 			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(
 				baseline,
@@ -411,6 +432,13 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		["superseded", { pullOnly: true }, 5_000, "answered", []],
 		["deadline", { pullOnly: true }, 300, "deadline-expired", undefined],
 		[
+			"loading",
+			{ pullOnly: true },
+			5_000,
+			"deadline-expired",
+			[finding("late")],
+		],
+		[
 			"withdrawn pull",
 			{ pullOnly: true },
 			5_000,
@@ -421,7 +449,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		"a replacement clean answer waits for a pending finding: %s, %j (#6114)",
 		async (receipt, options, budget, outcome, pushedAtSettle) => {
 			vi.useFakeTimers();
-			const { state, refresh, publish } = wire("pull");
+			const { state, refresh, publish, loading } = wire("pull");
 			if (receipt === "superseded") await seedPreviousVersion(state, publish);
 			const send = vi.mocked(state.connection.sendRequest);
 			send.mockResolvedValue({ kind: "full", items: [] });
@@ -444,6 +472,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			await vi.advanceTimersByTimeAsync(2);
 			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 			expect(settled).not.toHaveBeenCalled();
+			if (receipt === "loading") loading();
 			if (receipt === "withdrawn pull") {
 				send.mockRejectedValueOnce(new Error("refresh failed"));
 				await refresh();
@@ -477,6 +506,33 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			expect(state.pendingPushWaits.size).toBe(1);
 			await vi.advanceTimersByTimeAsync(5_000);
 			expect(await wait).toBe("deadline-expired");
+		},
+	);
+
+	// #6114: a pull can answer between the caller's send and the wait arming.
+	// Without that baseline, the same answer predates this request.
+	it.each([
+		[{ minVersion: 0 }, "answered"],
+		[{ minVersion: 0, pullOnly: true }, "answered"],
+		[{ minVersion: 1, pullOnly: true }, "deadline-expired"],
+		[{ pullOnly: true }, "deadline-expired"],
+	] as const)(
+		"dates a retained clean pull against the caller's baseline: %j (#6114)",
+		async (options, expected) => {
+			vi.useFakeTimers();
+			const { state } = wire("pull");
+			const send = vi.mocked(state.connection.sendRequest);
+			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			const seed = clientWaitForDiagnostics(state, TEST_FILE, 5_000);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(await seed).toBe("answered");
+			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(1);
+
+			send.mockRejectedValueOnce(new Error("foreground failed"));
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, options);
+			await vi.advanceTimersByTimeAsync(250);
+			expect(state.pendingPushWaits.size).toBe(0);
+			expect(await wait).toBe(expected);
 		},
 	);
 

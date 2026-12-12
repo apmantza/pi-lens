@@ -5919,16 +5919,17 @@ export async function clientWaitForDiagnostics(
 		return currentVersion !== undefined && cachedVersion < currentVersion;
 	};
 
-	// #6114: a refresh can clear before the wait, send after it starts and
-	// answer before we subscribe. A push may advance the path's version too,
-	// so compare only the stamp earned by the pull we still hold.
-	const pullBaseline = state.diagnosticsVersion;
+	// #6114: a pull can land between the caller's send and this wait. Without
+	// a caller baseline only a pull accepted during the wait is new.
+	const pullBaseline = minVersion ?? state.diagnosticsVersion;
 	const newPullAnswered = (): boolean => {
 		const union = state.documentPullDiagnostics.get(normalizedPath);
 		if (!union) return false;
 		const fresh = (answer: LSPDiagnostic[]) =>
 			(state.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
-		if (fresh(union) && storedPullStands(state, normalizedPath)) return true;
+		// A complete round can confirm an older finding. Only clean needs readiness.
+		if (fresh(union))
+			return union.length > 0 || storedPullStands(state, normalizedPath);
 		if (union.length === 0) return false;
 		// A later empty slice rebuilds the union but leaves a sibling's finding intact.
 		for (const slice of state.documentPullDiagnosticsBySource
