@@ -110,10 +110,11 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	function register(
 		fixtureEnv: Record<string, string>,
 		extension = ".fkr",
+		serverId = "fake-rust",
 	): string {
 		const filePath = path.join(tmp, `main${extension}`);
 		const server = {
-			id: "fake-rust",
+			id: serverId,
 			name: "fake-rust",
 			extensions: [extension],
 			idleEviction: "resident",
@@ -149,6 +150,67 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			...extra,
 		});
 	};
+
+	// #6110: an empty publish is narrower evidence than the pull still due.
+	it.each([1200, 1500, 3000])(
+		"an empty push cannot replace the pull due at %i ms (#6110)",
+		async (delay) => {
+			writeDurableLatencyRows();
+			const filePath = register({
+				FAKE_LSP_PUBLISH_SEQUENCE: "empty",
+				FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS: "60",
+				FAKE_LSP_DELAY_FIRST_PULL: "1",
+				FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: String(delay),
+			});
+			const result = await touch(filePath, DIRTY);
+			if (delay === 1200) {
+				expect(result?.diags).toEqual([
+					expect.objectContaining({ code: "FAKE1001" }),
+				]);
+				expect(result?.confirmation).toBe("confirmed");
+			} else {
+				expect(result?.inconclusive).toBe(true);
+				expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+				await flushLatencyLog();
+				const { rows, skipped } = readNdjsonRows<{
+					phase?: string;
+					metadata?: Record<string, unknown>;
+				}>(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				expect(rows).toContainEqual(
+					expect.objectContaining({
+						phase: "lsp_diagnostics_timeout",
+						metadata: expect.objectContaining({
+							unansweredServerIds: ["fake-rust"],
+							attributedToPrimary: true,
+						}),
+					}),
+				);
+			}
+		},
+		30_000,
+	);
+
+	it.each(["", "dirty"])(
+		"an unanswered pull keeps the %s push control (#6110)",
+		async (push) => {
+			const filePath = register({
+				FAKE_LSP_PUBLISH_SEQUENCE: push,
+				FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS: "60",
+				FAKE_LSP_DELAY_FIRST_PULL: "1",
+				FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "3000",
+			});
+			const result = await touch(filePath, DIRTY);
+			if (push) expect(result?.confirmation).toBe("confirmed");
+			else expect(result?.inconclusive).toBe(true);
+			if (push)
+				expect(result?.diags).toEqual([
+					expect.objectContaining({ code: "P3310" }),
+				]);
+			else expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+		},
+		30_000,
+	);
 
 	// Before the fix the first pull's empty report was the verdict: `diags` [],
 	// `confirmation: "confirmed"`, while the server was still loading.
@@ -980,7 +1042,11 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// answer was stored, let an answer borrow the readiness of a later one.
 		describe("a date belongs to one answer", () => {
 			/** How often the real turn-end drain confirms `filePath` clean. */
-			async function cleanConfirmed(filePath: string, markedAt: number) {
+			async function cleanConfirmed(
+				filePath: string,
+				markedAt: number,
+				serverId = "fake-rust",
+			) {
 				writeDurableLatencyRows();
 				installLspService(service);
 				const runtime = new RuntimeCoordinator();
@@ -994,7 +1060,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					tmp,
 					"dated-6073",
 				);
-				markPendingAuxiliaryCoverage(filePath, ["fake-rust"], markedAt);
+				markPendingAuxiliaryCoverage(filePath, [serverId], markedAt);
 				await handleTurnEnd({
 					ctxCwd: tmp,
 					getFlag: () => false,
@@ -1191,10 +1257,20 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				"when a refresh drops a pulled finding, %s",
 				async (_, pulls, edit, held) => {
 					const trace = path.join(tmp, "trace.log");
-					const filePath = register({
-						...script({ pulls, edits: [edit], firstPull: [[100, "refresh"]] }),
-						FAKE_LSP_TRACE_FILE: trace,
-					});
+					// These readiness witnesses need a complete push: #6110
+					// otherwise an empty partial push is never clean in pull mode.
+					const filePath = register(
+						{
+							...script({
+								pulls,
+								edits: [edit],
+								firstPull: [[100, "refresh"]],
+							}),
+							FAKE_LSP_TRACE_FILE: trace,
+						},
+						".fkr",
+						"python",
+					);
 					const markedAt = Date.now();
 					expect((await touch(filePath, DIRTY))?.diags).toHaveLength(1);
 					// The pull that follows the refresh is sent after the drop.
@@ -1205,7 +1281,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 
 					expect({
 						held: await heldNames(),
-						clean: await cleanConfirmed(filePath, markedAt),
+						clean: await cleanConfirmed(filePath, markedAt, "python"),
 					}).toEqual({ held: held, clean: held.length });
 				},
 				30_000,
