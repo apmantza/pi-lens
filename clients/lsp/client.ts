@@ -1555,6 +1555,9 @@ export interface LSPClientState {
 	 *  `pushDiagnostics` value or one source's slice), so an answer that goes away
 	 *  takes its date with it and no answer dates another one. */
 	answeredUnder?: WeakMap<LSPDiagnostic[], number | undefined>;
+	/** #6114: the publication stamp of a complete pull belongs to its union,
+	 * not the path. A push or a partial replacement cannot renew it. */
+	pullAnswerVersions?: WeakMap<LSPDiagnostic[], number>;
 	/** #6050: last analyzed document version, invalidated by its next publish. */
 	analyzedVersions?: Map<string, number>;
 	/**
@@ -4607,8 +4610,18 @@ async function clientRequestPullDiagnostics(
 		]);
 	}
 
+	// #6114: cached slices can outlive a failed request. Count only replies
+	// accepted in this fan-out before stamping an empty answer.
+	const round = { remaining: sources.length, full: false };
 	const attempts = sources.map((identifier) =>
-		pullDiagnosticSource(state, filePath, budgetMs, identifier, abortSignal),
+		pullDiagnosticSource(
+			state,
+			filePath,
+			budgetMs,
+			identifier,
+			abortSignal,
+			round,
+		),
 	);
 	const settled = await raceToCompletion(
 		attempts,
@@ -4675,6 +4688,7 @@ async function pullDiagnosticSource(
 	budgetMs: number,
 	identifier: string | undefined,
 	abortSignal: AbortSignal | undefined,
+	round?: { remaining: number; full: boolean },
 ): Promise<PullSourceOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
 	// #5911: the request owner supplies its captured signal. Background refresh
@@ -4868,11 +4882,33 @@ async function pullDiagnosticSource(
 				identifier,
 				primaryItems,
 			);
-			bumpDiagnosticsVersion(state, normalizedPath);
-			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
 			primaryCount = primaryItems.length;
 		}
 		dateAnswer(normalizedPath);
+		// #6114: a partial empty pull must not give an older publish a fresh
+		// stamp. A finding still speaks for itself before the other sources reply.
+		const full = report.kind !== "unchanged";
+		let stamp = full;
+		if (round) {
+			round.remaining--;
+			round.full ||= full;
+			if (primaryCount === 0) {
+				stamp =
+					round.remaining === 0 &&
+					round.full &&
+					storedPullStands(state, normalizedPath);
+			}
+		}
+		if (stamp) {
+			bumpDiagnosticsVersion(state, normalizedPath);
+			const union = state.documentPullDiagnostics.get(normalizedPath);
+			if (union)
+				(state.pullAnswerVersions ??= new WeakMap()).set(
+					union,
+					state.diagnosticsVersion,
+				);
+			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
+		}
 		let totalCount = primaryCount;
 		if (report.resultId !== undefined) {
 			state.pullResultIds.set(sourceKey, report.resultId);
@@ -5607,20 +5643,31 @@ function storedAnswerStands(
 	state: LSPClientState,
 	normalizedPath: string,
 ): boolean {
-	const stands = (answer: LSPDiagnostic[] | undefined): boolean =>
-		answer !== undefined &&
-		emptyAnswerStands(state, state.answeredUnder?.get(answer));
+	const push = state.pushDiagnostics?.get(normalizedPath);
+	return (
+		(push !== undefined &&
+			emptyAnswerStands(state, state.answeredUnder?.get(push)) &&
+			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
+		storedPullStands(state, normalizedPath) ||
+		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
+	);
+}
+
+/** #6114: an empty pull needs a current answer from every live source (#240). */
+function storedPullStands(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
 	return (
-		(stands(state.pushDiagnostics?.get(normalizedPath)) &&
-			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
-		// #6114: a missing publish or a single empty slice cannot speak for
-		// a source that never answered. The service reads this even on timeout.
-		(!!sources?.size &&
-			pullDiagnosticSources(state).every((id) =>
-				stands(sources.get(id ?? BARE_PULL_SOURCE)),
-			)) ||
-		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
+		!!sources?.size &&
+		pullDiagnosticSources(state).every((id) => {
+			const answer = sources.get(id ?? BARE_PULL_SOURCE);
+			return (
+				answer !== undefined &&
+				emptyAnswerStands(state, state.answeredUnder?.get(answer))
+			);
+		})
 	);
 }
 
@@ -5859,7 +5906,18 @@ export async function clientWaitForDiagnostics(
 		return currentVersion !== undefined && cachedVersion < currentVersion;
 	};
 
-	const initialGeneration = pullGenerationFor(state, normalizedPath);
+	// #6114: a refresh can clear before the wait, send after it starts and
+	// answer before we subscribe. A push may advance the path's version too,
+	// so compare only the stamp earned by the pull we still hold.
+	const pullBaseline = state.diagnosticsVersion;
+	const newPullAnswered = (): boolean => {
+		const union = state.documentPullDiagnostics.get(normalizedPath);
+		return (
+			union !== undefined &&
+			(state.pullAnswerVersions?.get(union) ?? 0) > pullBaseline &&
+			storedPullStands(state, normalizedPath)
+		);
+	};
 	if (state.workspaceDiagnosticsSupport.mode === "pull") {
 		// Pull is authoritative. An AFFIRMATIVE outcome — diagnostics `found`, or
 		// an authoritative empty `clean` report — ends the wait. An `unavailable`
@@ -5954,9 +6012,12 @@ export async function clientWaitForDiagnostics(
 			if (outcome.status === "clean")
 				cleanGeneration = pullGenerationFor(state, normalizedPath);
 		}
-		// A refresh during the hold withdrew the clean answer it replaced.
+		// A refresh can withdraw the answer during the hold, and a newly
+		// registered source can make a previously complete answer partial.
 		const sawClean =
-			cleanGeneration === pullGenerationFor(state, normalizedPath);
+			cleanGeneration === pullGenerationFor(state, normalizedPath) &&
+			(!state.documentPullDiagnosticsBySource?.has(normalizedPath) ||
+				storedPullStands(state, normalizedPath));
 		// #6073: loading or a failed load was announced during the hold and nothing
 		// stored stands: the readiness gate above takes the next answer.
 		if (
@@ -5973,7 +6034,8 @@ export async function clientWaitForDiagnostics(
 			return unansweredPullOutcome();
 		}
 		if (options.pullOnly) {
-			const answered = outcome.status === "found" || sawClean;
+			const answered =
+				outcome.status === "found" || sawClean || newPullAnswered();
 			if (answered) {
 				logTypeScriptPullSettle(
 					state,
@@ -6005,13 +6067,6 @@ export async function clientWaitForDiagnostics(
 	// one quiet window.
 	const laterReceiptPending = (): boolean =>
 		state.pendingDiagnostics.has(normalizedPath);
-	// #6114: a refresh can supersede our pull and answer before we subscribe.
-	// It drops the old answers and stamp. Only a new, complete answer counts,
-	// never the empty cache entry a failed or skipped pull left untouched.
-	const newPullAnswered = (): boolean =>
-		pullGenerationFor(state, normalizedPath) !== initialGeneration &&
-		state.documentPullDiagnostics.has(normalizedPath) &&
-		diagnosticsVersionForPath(state, normalizedPath) > 0;
 	// #6013: a publish that named the document version is the server's answer
 	// for the bytes it was sent, an empty one included. typos stores its
 	// versioned empty answer 1 ms after the send, before this wait arms, so

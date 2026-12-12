@@ -19,6 +19,7 @@ import {
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
 
 const TEST_FILE = "/project/app.ts";
@@ -82,57 +83,158 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		vi.useRealTimers();
 	});
 
-	// #6114: the foreground pull is held while a refresh answers the open file.
-	// The named source is the difference between a whole answer and a slice.
-	it.each(["clean", "failed"])(
-		"a refresh with a %s second source",
-		async (second) => {
+	it.each([{}, { pullOnly: true }])(
+		"accepts a refresh queued before the wait but sent after it: %j (#6114)",
+		async (options) => {
 			vi.useFakeTimers();
 			const { state, refresh } = wire("pull");
-			state.dynamicRegistrations.set("semantic", {
-				method: "textDocument/diagnostic",
-				identifier: "semantic",
-			});
+			const first = gatedPromise<unknown>();
 			const clean = { kind: "full", items: [] };
 			const send = vi.mocked(state.connection.sendRequest);
-			send.mockResolvedValueOnce(clean).mockResolvedValueOnce(clean);
-			send.mockResolvedValueOnce(clean);
-			if (second === "clean") send.mockResolvedValueOnce(clean);
-			else send.mockRejectedValueOnce(new Error("no semantic answer"));
+			send.mockReturnValueOnce(first.promise).mockResolvedValueOnce(clean);
+			await refresh();
 			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
 				minVersion: 0,
+				...options,
 			});
-			await refresh();
+			expect(send).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(send).toHaveBeenCalledTimes(2);
+			first.resolve(clean);
 			await vi.advanceTimersByTimeAsync(1_000);
-			expect(send).toHaveBeenCalledTimes(4);
-			// The service also reads this stamp after an unanswered wait.
-			expect(diagnosticsVersionForPath(state, TEST_KEY) > 0).toBe(
-				second === "clean",
-			);
-			expect(state.pendingPushWaits.size).toBe(second === "clean" ? 0 : 1);
-			await vi.advanceTimersByTimeAsync(5_000);
-			expect(await wait).toBe(
-				second === "clean" ? "answered" : "deadline-expired",
-			);
+			expect(state.pendingPushWaits.size).toBe(0);
+			expect(await wait).toBe("answered");
 		},
 	);
 
-	it("a failed refresh during the hold withdraws the first clean answer (#6114)", async () => {
+	it("a second wait can answer the first after the listener arms (#6114)", async () => {
 		vi.useFakeTimers();
-		const { state, refresh } = wire("pull");
+		const { state } = wire("pull");
+		const clean = { kind: "full", items: [] };
+		const later = gatedPromise<unknown>();
 		const send = vi.mocked(state.connection.sendRequest);
-		send.mockResolvedValueOnce({ kind: "full", items: [] });
-		send.mockRejectedValueOnce(new Error("refresh failed"));
-		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
-			minVersion: 0,
-		});
-		await vi.advanceTimersByTimeAsync(50);
-		await refresh();
+		send
+			.mockResolvedValueOnce(clean)
+			.mockResolvedValueOnce(clean)
+			.mockReturnValueOnce(later.promise);
+		const check = () => clientWaitForDiagnostics(state, TEST_FILE, 5_000);
+		const seed = check();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(await seed).toBe("answered");
+		const first = check();
+		const second = check();
 		await vi.advanceTimersByTimeAsync(500);
 		expect(state.pendingPushWaits.size).toBe(1);
+		later.resolve(clean);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(state.pendingPushWaits.size).toBe(0);
+		expect(await Promise.all([first, second])).toEqual([
+			"answered",
+			"answered",
+		]);
+	});
+
+	// #6114: the foreground pull is held while a refresh answers the open file.
+	// The named source is the difference between a whole answer and a slice.
+	it.each([
+		["both sources answer", true],
+		["one source fails", false],
+		["one fails after a versioned publish", false],
+		["one fails after an unversioned publish", false],
+		["one fails before a new publish", true],
+	] as const)("a refresh when %s (#6114)", async (order, answered) => {
+		vi.useFakeTimers();
+		const { state, refresh, publish } = wire("pull");
+		if (
+			order === "one fails after a versioned publish" ||
+			order === "one fails after an unversioned publish"
+		) {
+			publish({
+				uri: URI,
+				...(order === "one fails after a versioned publish" && { version: 3 }),
+				diagnostics: [],
+			});
+			await vi.advanceTimersByTimeAsync(500);
+			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+		}
+		state.dynamicRegistrations.set("semantic", {
+			method: "textDocument/diagnostic",
+			identifier: "semantic",
+		});
+		const clean = { kind: "full", items: [] };
+		const send = vi.mocked(state.connection.sendRequest);
+		send.mockResolvedValueOnce(clean).mockResolvedValueOnce(clean);
+		send.mockResolvedValueOnce(clean);
+		if (order === "both sources answer") send.mockResolvedValueOnce(clean);
+		else send.mockRejectedValueOnce(new Error("no semantic answer"));
+		const minVersion = state.diagnosticsVersion;
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			minVersion,
+		});
+		await refresh();
+		await vi.advanceTimersByTimeAsync(500);
+		if (order === "one fails before a new publish")
+			publish({ uri: URI, version: 3, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(send).toHaveBeenCalledTimes(4);
+		// The service also reads this stamp after an unanswered wait.
+		expect(diagnosticsVersionForPath(state, TEST_KEY) > minVersion).toBe(
+			answered,
+		);
+		expect(state.pendingPushWaits.size).toBe(answered ? 0 : 1);
 		await vi.advanceTimersByTimeAsync(5_000);
+		expect(await wait).toBe(answered ? "answered" : "deadline-expired");
+	});
+
+	it("a push cannot finish a partial pull-only wait (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state, publish } = wire("pull");
+		state.dynamicRegistrations.set("semantic", {
+			method: "textDocument/diagnostic",
+			identifier: "semantic",
+		});
+		const clean = { kind: "full", items: [] };
+		const send = vi.mocked(state.connection.sendRequest);
+		send.mockResolvedValueOnce(clean).mockResolvedValueOnce(clean);
+		const check = () =>
+			clientWaitForDiagnostics(state, TEST_FILE, 5_000, { pullOnly: true });
+		const seed = check();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(await seed).toBe("answered");
+		send
+			.mockResolvedValueOnce(clean)
+			.mockRejectedValueOnce(new Error("no semantic answer"));
+		const wait = check();
+		publish({ uri: URI, version: 3, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([]);
 		expect(await wait).toBe("deadline-expired");
 	});
+
+	it.each(["failed refresh", "new source"])(
+		"a %s during the hold withdraws the first clean answer (#6114)",
+		async (event) => {
+			vi.useFakeTimers();
+			const { state, refresh } = wire("pull");
+			const send = vi.mocked(state.connection.sendRequest);
+			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			send.mockRejectedValueOnce(new Error("refresh failed"));
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+				minVersion: 0,
+			});
+			await vi.advanceTimersByTimeAsync(50);
+			if (event === "failed refresh") await refresh();
+			else
+				state.dynamicRegistrations.set("semantic", {
+					method: "textDocument/diagnostic",
+					identifier: "semantic",
+				});
+			await vi.advanceTimersByTimeAsync(500);
+			expect(state.pendingPushWaits.size).toBe(1);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(await wait).toBe("deadline-expired");
+		},
+	);
 
 	it.each([0, 500])(
 		"a skipped or failed pull cannot reuse an old clean answer (budget %i, #6114)",
