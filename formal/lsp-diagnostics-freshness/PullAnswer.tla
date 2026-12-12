@@ -7,11 +7,11 @@
    The round covers both receipt orders, full/unchanged/failed replies, edit
    and refresh invalidation, old versus during-wait slices, both wait modes,
    push empty/finding/pending, and empty/non-empty source retirement.
-   The second scenario is the real wire schedule: refresh 30, stale empty 100,
-   replacement empty 30+140=170, hold ends 250, finding receipt 300, old quiet
-   timer 400, store 450, new quiet timer 600. Time values name events, not sleeps.
+   The pull-only schedule uses nominal offsets in ms: refresh 30, stale reply
+   100 (start of hold), replacement 170, finding receipt 300, arm 100+250=350,
+   store 450, quiet window ends 600. The store starts the only quiet timer.
    Readiness is fixed ready, and no second concurrent document is represented. *)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, Sequences
 CONSTANT Mutant
 ASSUME Mutant \in {"none", "noPending", "dropRetireStamp", "oldSlice", "renewRetire"}
 S == {"bare", "semantic"}
@@ -34,7 +34,7 @@ Init ==
     /\ remaining = {}
     /\ fullSeen = FALSE
     /\ failed = FALSE
-    /\ push \in {"empty", "finding"}
+    /\ push \in (IF scenario = "schedule" THEN {"empty"} ELSE {"empty", "finding"})
     /\ pending \in (IF scenario = "schedule" THEN {FALSE} ELSE BOOLEAN)
     /\ pullOnly \in (IF scenario = "schedule" THEN {TRUE} ELSE BOOLEAN)
     /\ settled = FALSE
@@ -115,17 +115,19 @@ Edit ==
     /\ UNCHANGED <<scenario, sources, baseline, remaining, fullSeen, failed,
                    push, pending, pullOnly, settled, verdict, decisionFresh>>
 
+Wire == <<"refresh", "stale", "replacement", "receipt", "arm", "store", "quiet">>
 Schedule ==
-    /\ scenario = "schedule" /\ phase < 8 /\ ~settled
+    /\ scenario = "schedule" /\ phase < Len(Wire) /\ ~settled
     /\ phase' = phase + 1
-    /\ slices' = IF phase = 0 THEN [s \in S |-> "missing"] ELSE
-                    IF phase = 2 THEN [s \in S |-> "empty"] ELSE slices
-    /\ stamps' = IF phase = 0 THEN [s \in S |-> 0] ELSE stamps
-    /\ unionStamp' = IF phase = 0 THEN 0 ELSE IF phase = 2 THEN 2 ELSE unionStamp
-    /\ proof' = IF phase = 0 THEN 0 ELSE IF phase = 2 THEN 2 ELSE proof
-    /\ pending' = IF phase = 4 THEN TRUE ELSE IF phase = 6 THEN FALSE ELSE pending
-    /\ push' = IF phase = 0 THEN "empty" ELSE IF phase = 6 THEN "finding" ELSE push
-    /\ settled' = (phase \in {5, 7} /\ CanAnswer /\ PendingAllows)
+    /\ LET event == Wire[phase']
+       IN /\ slices' = IF event = "refresh" THEN [s \in S |-> "missing"] ELSE
+                           IF event = "replacement" THEN [s \in S |-> "empty"] ELSE slices
+          /\ stamps' = IF event = "refresh" THEN [s \in S |-> 0] ELSE stamps
+          /\ unionStamp' = IF event = "refresh" THEN 0 ELSE IF event = "replacement" THEN 2 ELSE unionStamp
+          /\ proof' = IF event = "refresh" THEN 0 ELSE IF event = "replacement" THEN 2 ELSE proof
+          /\ pending' = IF event = "receipt" THEN TRUE ELSE IF event = "store" THEN FALSE ELSE pending
+          /\ push' = IF event = "store" THEN "finding" ELSE push
+          /\ settled' = (event \in {"arm", "quiet"} /\ CanAnswer /\ PendingAllows)
     /\ verdict' = IF ~settled' THEN "none" ELSE IF push = "finding" THEN "finding" ELSE "clean"
     /\ decisionFresh' = (settled' /\ ActualFresh)
     /\ UNCHANGED <<scenario, sources, baseline, remaining, fullSeen, failed, pullOnly>>
@@ -133,7 +135,7 @@ Next == Begin \/ (\E s \in S, k \in {"full", "unchanged", "failed"}, v \in {"emp
         \/ Retire("semantic") \/ Keep \/ Drain \/ Decide \/ Edit \/ Schedule
 Spec == Init /\ [][Next]_vars
 TypeOK ==
-    /\ phase \in 0..8 /\ sources \subseteq S /\ "bare" \in sources
+    /\ phase \in 0..Len(Wire) /\ sources \subseteq S /\ "bare" \in sources
     /\ slices \in [S -> Values]
     /\ stamps \in [S -> 0..2] /\ unionStamp \in 0..2 /\ proof \in 0..2
     /\ baseline = 1 /\ remaining \subseteq S /\ fullSeen \in BOOLEAN

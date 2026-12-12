@@ -132,6 +132,41 @@ describe("replacement pull evidence (#6114)", () => {
 		},
 	);
 
+	it("arms after the stale reply's hold and drains the finding (PullScheduleWitness, #6114)", async () => {
+		const { state, send, refresh, publish } = wire("pull");
+		const stale = gatedPromise<unknown>();
+		const replacement = gatedPromise<unknown>();
+		send
+			.mockReturnValueOnce(stale.promise)
+			.mockReturnValueOnce(replacement.promise);
+		const start = Date.now();
+		const at = (ms: number) =>
+			vi.advanceTimersByTimeAsync(start + ms - Date.now());
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			pullOnly: true,
+		});
+		await at(30);
+		await refresh();
+		await at(100);
+		stale.resolve(clean);
+		await at(170);
+		replacement.resolve(clean);
+		await at(300);
+		publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
+		await at(349);
+		expect(state.pendingPushWaits.size).toBe(0);
+		await at(350);
+		expect(state.pendingPushWaits.size).toBe(1);
+		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		await at(450);
+		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+		await at(599);
+		expect(state.pendingPushWaits.size).toBe(1);
+		await at(600);
+		expect(state.pendingPushWaits.size).toBe(0);
+		expect(await wait).toBe("answered");
+	});
+
 	it.each([false, true])(
 		"a second wait answers after the listener arms only without a pending publish (pending %s, #6114)",
 		async (pending) => {

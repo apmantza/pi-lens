@@ -2,18 +2,18 @@ Measured locally for #6115 with JRE 21 and TLC 1.7.4 (TLC2 Version 2.19).
 Command per config: java -Duser.home=<private home> -Djava.io.tmpdir=<private tmp> -XX:+UseParallelGC -cp <tla2tools.jar> tlc2.TLC -workers 1 -metadir <private tmp> -config <name>.cfg PullAnswer
 TLC verdicts, state traces and counts follow the measurements; host details omitted.
 
-ok   formal/lsp-diagnostics-freshness/PullAnswer.cfg: expected pass, got pass (0.9s, 1626 distinct states)
-ok   formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg: expected violated FreshDecision, got violated FreshDecision (0.9s, 1508 distinct states)
-ok   formal/lsp-diagnostics-freshness/PullMutPending.cfg: expected violated NoPendingClean, got violated NoPendingClean (0.9s, 1326 distinct states)
-ok   formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg: expected violated FreshDecision, got violated FreshDecision (0.9s, 1253 distinct states)
-ok   formal/lsp-diagnostics-freshness/PullMutRetire.cfg: expected violated NoDroppedAnswer, got violated NoDroppedAnswer (0.9s, 658 distinct states)
-ok   formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg: expected violated ReplacementNeverSettles, got violated ReplacementNeverSettles (0.9s, 1295 distinct states)
-ok   formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg: expected violated ScheduleNeverFinds, got violated ScheduleNeverFinds (0.9s, 1626 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullAnswer.cfg: expected pass, got pass (1.0s, 1621 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg: expected violated FreshDecision, got violated FreshDecision (0.8s, 1504 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutPending.cfg: expected violated NoPendingClean, got violated NoPendingClean (0.8s, 1322 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg: expected violated FreshDecision, got violated FreshDecision (0.8s, 1249 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutRetire.cfg: expected violated NoDroppedAnswer, got violated NoDroppedAnswer (0.9s, 654 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg: expected violated ReplacementNeverSettles, got violated ReplacementNeverSettles (0.8s, 1291 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg: expected violated ScheduleNeverFinds, got violated ScheduleNeverFinds (0.9s, 1621 distinct states)
 
 PullAnswer.cfg.tlc.log
 Model checking completed. No error has been found.
-4707 states generated, 1626 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 9.
+4698 states generated, 1621 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 2).
 
 PullMutOldSlice.cfg.tlc.log
@@ -133,7 +133,7 @@ State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
 /\ settled = TRUE
 /\ failed = TRUE
 /\ push = "empty"
-4193 states generated, 1508 distinct states found, 478 states left on queue.
+4185 states generated, 1504 distinct states found, 478 states left on queue.
 The depth of the complete state graph search is 6.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
 
@@ -254,7 +254,7 @@ State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
 /\ settled = TRUE
 /\ failed = FALSE
 /\ push = "empty"
-3068 states generated, 1326 distinct states found, 575 states left on queue.
+3060 states generated, 1322 distinct states found, 575 states left on queue.
 The depth of the complete state graph search is 6.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 4).
 
@@ -375,9 +375,9 @@ State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
 /\ settled = TRUE
 /\ failed = TRUE
 /\ push = "empty"
-2740 states generated, 1253 distinct states found, 608 states left on queue.
+2732 states generated, 1249 distinct states found, 608 states left on queue.
 The depth of the complete state graph search is 6.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 4).
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 6).
 
 PullMutRetire.cfg.tlc.log
 Error: Invariant NoDroppedAnswer is violated.
@@ -477,7 +477,7 @@ State 5: <Retire line 84, col 5 to line 90, col 95 of module PullAnswer>
 /\ settled = FALSE
 /\ failed = FALSE
 /\ push = "empty"
-2145 states generated, 658 distinct states found, 311 states left on queue.
+2137 states generated, 654 distinct states found, 311 states left on queue.
 The depth of the complete state graph search is 5.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 6).
 
@@ -598,7 +598,7 @@ State 6: <Decide line 102, col 5 to line 109, col 83 of module PullAnswer>
 /\ settled = TRUE
 /\ failed = FALSE
 /\ push = "empty"
-2869 states generated, 1295 distinct states found, 591 states left on queue.
+2861 states generated, 1291 distinct states found, 591 states left on queue.
 The depth of the complete state graph search is 6.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 4).
 
@@ -625,7 +625,7 @@ State 1: <Initial predicate>
 /\ failed = FALSE
 /\ push = "empty"
 
-State 2: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
+State 2: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
 /\ pending = FALSE
 /\ proof = 0
 /\ unionStamp = 0
@@ -644,7 +644,7 @@ State 2: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ failed = FALSE
 /\ push = "empty"
 
-State 3: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
+State 3: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
 /\ pending = FALSE
 /\ proof = 0
 /\ unionStamp = 0
@@ -663,7 +663,7 @@ State 3: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ failed = FALSE
 /\ push = "empty"
 
-State 4: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
+State 4: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
 /\ pending = FALSE
 /\ proof = 2
 /\ unionStamp = 2
@@ -682,8 +682,8 @@ State 4: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ failed = FALSE
 /\ push = "empty"
 
-State 5: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
-/\ pending = FALSE
+State 5: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = TRUE
 /\ proof = 2
 /\ unionStamp = 2
 /\ decisionFresh = FALSE
@@ -701,7 +701,7 @@ State 5: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ failed = FALSE
 /\ push = "empty"
 
-State 6: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
+State 6: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
 /\ pending = TRUE
 /\ proof = 2
 /\ unionStamp = 2
@@ -720,8 +720,8 @@ State 6: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ failed = FALSE
 /\ push = "empty"
 
-State 7: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
-/\ pending = TRUE
+State 7: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
+/\ pending = FALSE
 /\ proof = 2
 /\ unionStamp = 2
 /\ decisionFresh = FALSE
@@ -737,28 +737,9 @@ State 7: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ slices = [bare |-> "empty", semantic |-> "empty"]
 /\ settled = FALSE
 /\ failed = FALSE
-/\ push = "empty"
-
-State 8: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
-/\ pending = FALSE
-/\ proof = 2
-/\ unionStamp = 2
-/\ decisionFresh = FALSE
-/\ verdict = "none"
-/\ remaining = {}
-/\ sources = {"bare", "semantic"}
-/\ baseline = 1
-/\ stamps = [bare |-> 0, semantic |-> 0]
-/\ scenario = "schedule"
-/\ phase = 7
-/\ pullOnly = TRUE
-/\ fullSeen = FALSE
-/\ slices = [bare |-> "empty", semantic |-> "empty"]
-/\ settled = FALSE
-/\ failed = FALSE
 /\ push = "finding"
 
-State 9: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
+State 8: <Schedule line 120, col 5 to line 133, col 87 of module PullAnswer>
 /\ pending = FALSE
 /\ proof = 2
 /\ unionStamp = 2
@@ -769,13 +750,13 @@ State 9: <Schedule line 119, col 5 to line 131, col 87 of module PullAnswer>
 /\ baseline = 1
 /\ stamps = [bare |-> 0, semantic |-> 0]
 /\ scenario = "schedule"
-/\ phase = 8
+/\ phase = 7
 /\ pullOnly = TRUE
 /\ fullSeen = FALSE
 /\ slices = [bare |-> "empty", semantic |-> "empty"]
 /\ settled = TRUE
 /\ failed = FALSE
 /\ push = "finding"
-4707 states generated, 1626 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 9.
+4698 states generated, 1621 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 2).
