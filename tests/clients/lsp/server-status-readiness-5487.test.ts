@@ -107,6 +107,15 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		removeTempDirSync(tmp);
 	});
 
+	async function spawnFixture(fixtureEnv: Record<string, string>) {
+		const proc = await spawnFakeLspServer({
+			cwd: tmp,
+			env: { ...process.env, ...fixtureEnv },
+		});
+		procs.push(proc);
+		return proc;
+	}
+
 	/** One pull-mode "rust" server on `.fkr` files whose fixture env is `fixtureEnv`. */
 	function register(
 		fixtureEnv: Record<string, string>,
@@ -121,14 +130,10 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			// The cascade reads a TypeScript neighbour from the client's store.
 			autoPropagateDiagnostics: extension === ".ts",
 			root: async () => tmp,
-			spawn: async () => {
-				const proc = await spawnFakeLspServer({
-					cwd: tmp,
-					env: { ...process.env, ...fixtureEnv },
-				});
-				procs.push(proc);
-				return { process: proc, source: "test" };
-			},
+			spawn: async () => ({
+				process: await spawnFixture(fixtureEnv),
+				source: "test",
+			}),
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(extension) ? [server] : [],
@@ -698,16 +703,12 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				async function check(first: string, replacement: string) {
 					const file = path.join(tmp, "main.py");
 					const trace = path.join(tmp, "trace.log");
-					const proc = await spawnFakeLspServer({
-						cwd: tmp,
-						env: {
-							...process.env,
-							FAKE_LSP_TRACE_FILE: trace,
-							...script({
-								edits: [[[30, "refresh"]]],
-								pulls: [first, replacement],
-							}),
-						},
+					const proc = await spawnFixture({
+						FAKE_LSP_TRACE_FILE: trace,
+						...script({
+							edits: [[[30, "refresh"]]],
+							pulls: [first, replacement],
+						}),
 					});
 					const client = await createLSPClient({
 						serverId: "python",
