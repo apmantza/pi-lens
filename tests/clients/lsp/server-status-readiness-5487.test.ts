@@ -762,6 +762,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 						},
 					],
 				});
+				writeDurableLatencyRows();
 				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
 				const result = await touch(file, DIRTY);
 				expect(wait).toHaveBeenCalledWith(
@@ -776,6 +777,17 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					replacement ? "PUB2" : "PUB1",
 				]);
 				expect(pullsSeen(trace)).toBe(replacement ? 6 : 4);
+				await flushLatencyLog();
+				const rows = readNdjsonRows<{ phase?: string }>(getLatencyLogPath());
+				expect(rows.skipped).toBe(0);
+				expect(rows.rows.some((row) => row.phase === "lsp_pull_failed")).toBe(
+					true,
+				);
+				expect(
+					rows.rows.filter(
+						(row) => row.phase === "lsp_pull_skipped_budget_exhausted",
+					),
+				).toHaveLength(0);
 			},
 			15_000,
 		);

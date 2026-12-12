@@ -115,7 +115,6 @@ describe("#1773 a budget-exhausted pull skips instead of dispatching an unwinnab
 	it.each(["clean", "failed"])(
 		"ends an override %s hold without an exhausted retry (#6114)",
 		async (answer) => {
-			vi.useFakeTimers();
 			const state = pullState({ launchVariant: "override" });
 			const send = installSendRequest(state, async (method) => {
 				if (method !== "textDocument/diagnostic") return undefined;
@@ -125,7 +124,6 @@ describe("#1773 a budget-exhausted pull skips instead of dispatching an unwinnab
 			const result = clientWaitForDiagnostics(state, TEST_FILE, 1_500, {
 				pullOnly: true,
 			});
-			await vi.advanceTimersByTimeAsync(2_000);
 			expect(await result).toBe(
 				answer === "clean" ? "answered" : "deadline-expired",
 			);
