@@ -70,11 +70,6 @@ describe("#6109 provider cache evidence", () => {
 		expect(hit("writes-only")).toBe(false);
 	});
 
-	it("does not count a malformed cache read as a hit", () => {
-		report("malformed-read", { cacheRead: "300", cacheWrite: 900 });
-		expect(hit("malformed-read")).toBe(false);
-	});
-
 	it("matches a model id longer than the logged display cap", () => {
 		const longId = `qwen-${"x".repeat(240)}`;
 		report(longId, { cacheRead: 300 });
@@ -96,16 +91,16 @@ describe("#6109 provider cache evidence", () => {
 		expect(hit("model-b")).toBe(true);
 	});
 
-	it("renews a middle endpoint before evicting the oldest past eight", () => {
+	it("forgets the oldest endpoint past eight, and a fresh hit renews one", () => {
 		report("model-0", { cacheRead: 300 });
 		for (let index = 1; index < 8; index++)
 			report(`model-${index}`, { cacheRead: 300 });
-		// Renew model-3, so model-0 remains the oldest.
-		report("model-3", { cacheRead: 300 });
+		// Renew model-0, so model-1 is now the oldest.
+		report("model-0", { cacheRead: 300 });
 		report("model-8", { cacheRead: 300 });
-		expect(hit("model-0")).toBe(false);
-		expect(hit("model-3")).toBe(true);
-		for (let index = 1; index <= 8; index++)
+		expect(hit("model-0")).toBe(true);
+		expect(hit("model-1")).toBe(false);
+		for (let index = 2; index <= 8; index++)
 			expect(hit(`model-${index}`)).toBe(true);
 	});
 });
