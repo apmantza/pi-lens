@@ -24,10 +24,10 @@ import { fileURLToPath } from "node:url";
 import {
 	extractRequiredCheckNames,
 	readJobTimeCaps,
+	REQUIRED_CHECKS,
 	resolveRepository,
 	resolveRequiredCheckNames,
 } from "./ci-verdict.mjs";
-import { REQUIRED_CHECKS } from "./lib/ci-checks.mjs";
 import {
 	formatP90Warning,
 	p90CapReport,

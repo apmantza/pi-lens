@@ -15,7 +15,6 @@
 
 // The live protection read wins during the maintainer's cutover.
 export const BRANCH_PROTECTION_CONTEXTS = Object.freeze(["CI gate"]);
-export const REQUIRED_CHECKS = BRANCH_PROTECTION_CONTEXTS;
 
 export const CI_JOB_NAMES = Object.freeze({
 	CHANGELOG_FRAGMENT: "Changelog fragment (fast-fail)",
@@ -223,7 +222,10 @@ export function resolveTriggerAdvisoryNames(checkRuns) {
  */
 export function isGatingCheckName(
 	name,
-	{ required = REQUIRED_CHECKS, triggerAdvisoryNames = new Set() } = {},
+	{
+		required = BRANCH_PROTECTION_CONTEXTS,
+		triggerAdvisoryNames = new Set(),
+	} = {},
 ) {
 	const requiredSet = required instanceof Set ? required : new Set(required);
 	return (

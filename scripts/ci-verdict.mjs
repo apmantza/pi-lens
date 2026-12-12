@@ -217,12 +217,12 @@ import {
 import { jobCapEntries, runtimeCapLines } from "./lib/ci-runtime-cap.mjs";
 import { parseVitestSummary } from "./lib/vitest-summary.mjs";
 import {
+	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
 	isAdvisoryCheck,
 	isBlockingConclusion,
 	isGatingCheckName,
 	isUncertainConclusion,
 	isUnitTestsJobName,
-	REQUIRED_CHECKS,
 	resolveLatestByName,
 	resolveTriggerAdvisoryNames,
 	shardAggregateName,

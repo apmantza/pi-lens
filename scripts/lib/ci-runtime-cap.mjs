@@ -12,8 +12,8 @@
  * never ran `npm run build` (#4680 r4 F1).
  */
 import {
+	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
 	isGatingCheckName,
-	REQUIRED_CHECKS,
 	resolveLatestByName,
 	resolveTriggerAdvisoryNames,
 	shardAggregateName,

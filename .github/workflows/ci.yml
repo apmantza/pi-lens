@@ -1161,7 +1161,7 @@ jobs:
   # runs the real `win32` gates, and advisory reds were waved through (#4566
   # r14's `.cmd` branch, #4551). It therefore starts on every event like the
   # Unit shards, and it is not named `(advisory)` any more, so
-  # ci-verdict gates it, and branch protection requires it.
+  # both CI gate and ci-verdict check its result.
   unit-tests-windows:
     name: Unit tests Windows
     runs-on: windows-latest

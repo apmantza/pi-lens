@@ -95,7 +95,7 @@ describe.skipIf(process.platform === "win32")(
 			);
 		});
 
-		it("falls back to the constant required list and says so when branch protection is unreadable", () => {
+		it("reports the gate and its slow producers when branch protection is unreadable", () => {
 			// Recurrence: a silent fallback reads as a clean population (AGENTS shape 10).
 			const unreadable = join(dir, "unprotected.json");
 			writeFileSync(
@@ -108,7 +108,11 @@ describe.skipIf(process.platform === "win32")(
 			const result = run(["--runs", "20"], unreadable);
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain(
-				"ci-job-p90: branch protection unreadable; measuring the fallback required list",
+				"ci-job-p90: branch protection unreadable; measuring the fallback required list (CI gate)",
+			);
+			expect(result.stdout).toContain('job `latency` "Hot-path latency"');
+			expect(result.stdout).toContain(
+				"ci-job-p90: 1 of 1 required contexts measured over the last 20 master runs of ci.yml at ratio",
 			);
 		});
 
