@@ -6028,11 +6028,13 @@ export async function clientWaitForDiagnostics(
 					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
 				),
 			);
-			if (Date.now() - startedAt >= retryBudgetMs) break;
+			const retryRemainingMs = retryBudgetMs - (Date.now() - startedAt);
+			// Keep the full hold even when no usable retry fits before its end.
+			if (retryRemainingMs < PULL_MIN_USABLE_BUDGET_MS) continue;
 			outcome = await clientRequestPullDiagnostics(
 				state,
 				filePath,
-				Math.max(0, retryBudgetMs - (Date.now() - startedAt)),
+				retryRemainingMs,
 				callerSignal,
 			);
 			if (outcome.status === "clean")
