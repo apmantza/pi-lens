@@ -400,6 +400,16 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
 	});
 
+	// Recurrence: PR #6087 review (Greptile, CodeRabbit): a notice for a version
+	// the client no longer holds stored a marker nothing would remove.
+	it("a notice for an older version of an open document stores no marker", () => {
+		const harness = arm("fsharp", 3);
+		harness.analyzed(2);
+		expect(harness.state.analyzedVersions?.has(KEY) ?? false).toBe(false);
+		harness.analyzed(3);
+		expect(harness.state.analyzedVersions?.get(KEY)).toBe(3);
+	});
+
 	it("an analyzed notice for the open stored version answers the wait", async () => {
 		const harness = arm("fsharp", 3);
 		const result = wait(harness.state);
