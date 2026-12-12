@@ -50,6 +50,15 @@ describe("ci-verdict on a head that still carries the retired gate row (#3801)",
 		expect(isAdvisoryCheck(OLD_GATE)).toBe(true);
 	});
 
+	it("does not credit the retired gate for a missing CI gate after cutover", () => {
+		const verdict = computeVerdict({
+			check_runs: [...green, checkRun(OLD_GATE, "completed", "success", 4)],
+		});
+		expect(verdict.exitCode).toBe(EXIT_PENDING);
+		expect(verdict.reason).toContain("required checks are absent");
+		expect(formatVerdictTable(verdict.rows)).toMatch(/^CI gate +absent /m);
+	});
+
 	// Every state the old gate's row could be in on a head built before the
 	// retirement. None of them may fail, hold or annotate a green head.
 	it.each([

@@ -134,6 +134,14 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		expect(load("install-smoke.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
 	});
 
+	it.each(["actionlint-markdownlint", "oxfmt", "knip"])(
+		"installs %s in CI without running dependency scripts",
+		(job) => {
+			const install = step(load("ci.yml"), job, "Install ");
+			expect(code(install.run)).toMatch(/^npm install .*--ignore-scripts\b/m);
+		},
+	);
+
 	// Recurrence: #1176. The tree installed with the runner's bundled npm, which
 	// does not enforce allowScripts, so an undecided script was never refused.
 	it("ci.yml installs the lint job's dependency tree through the pinned npm, strictly", () => {

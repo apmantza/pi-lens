@@ -60,6 +60,7 @@ const withRows = (...rows: ReturnType<typeof gateRow>[]) => [
 interface Probe {
 	rollup: unknown[] | "throws";
 	checkRuns?: unknown;
+	protectionForbidden?: boolean;
 }
 
 async function verdictFor(target: string, probe: Probe) {
@@ -82,8 +83,10 @@ async function verdictFor(target: string, probe: Probe) {
 			});
 		}
 		const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
-		if (endpoint.endsWith("/branches/master/protection"))
+		if (endpoint.endsWith("/branches/master/protection")) {
+			if (probe.protectionForbidden) throw new Error("HTTP 403");
 			return JSON.stringify(PROTECTION);
+		}
 		if (/\/check-runs/.test(endpoint))
 			return JSON.stringify(probe.checkRuns ?? CHECK_RUNS);
 		if (/\/actions\/runs/.test(endpoint))
@@ -131,6 +134,21 @@ describe("ci-verdict gate view (#5629)", () => {
 		for (const name of REQUIRED) expect(result.out).toContain(name);
 		expect(result.out).toContain("required checks are absent");
 		expect(result.out).toContain("close/reopen to re-arm ci.yml");
+	});
+
+	it("requires the fallback CI gate in the PR rollup, not just on the commit", async () => {
+		const rows = CHECK_RUNS.check_runs.map((row: { name: string }) =>
+			row.name === "knip" ? { ...row, name: "CI gate" } : row,
+		);
+		const result = await verdictFor("5623", {
+			protectionForbidden: true,
+			checkRuns: { ...CHECK_RUNS, check_runs: rows },
+			rollup: allRequiredGreen(),
+		});
+		expect(result.code).toBe(EXIT_PENDING);
+		expect(result.out).toContain(
+			"absent from the PR's statusCheckRollup: CI gate",
+		);
 	});
 
 	it("stays green when the PR rollup carries a concluded success for every required name", async () => {

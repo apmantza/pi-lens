@@ -1065,11 +1065,13 @@ describe("run on a push (#3878)", () => {
 		["the cost table", ["scripts/tla-model-costs.json"]],
 		["ci.yml", [".github/workflows/ci.yml"]],
 	])("model-checks a push that moves %s", (_label, files) => {
-		expect(push(pushArgs, () => files).out).toEqual({
+		const { out, line } = push(pushArgs, () => files);
+		expect(out).toEqual({
 			...FULL,
 			formal: "true",
 			hotpath: ["a model", "ci.yml"].includes(_label) ? "true" : "false",
 		});
+		expect(line).toContain("push: TLA+ runs");
 	});
 
 	// Recurrence: the failure direction of every classifier is the full suite

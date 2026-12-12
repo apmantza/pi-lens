@@ -25,11 +25,13 @@ const WHOLE_LIST = [
 const WHOLE_OUTPUT = `${WHOLE_LIST.join("\n")}\n`;
 
 type LintAdvisoryStep = { name?: string; run?: string };
-const lintAdvisory = (
-	yaml.load(
-		fs.readFileSync(path.join(ROOT, ".github/workflows/lint.yml"), "utf8"),
-	) as { jobs: Record<string, { steps?: LintAdvisoryStep[] }> }
-).jobs["lint-advisory"];
+const lint = yaml.load(
+	fs.readFileSync(path.join(ROOT, ".github/workflows/lint.yml"), "utf8"),
+) as {
+	on: Record<string, unknown>;
+	jobs: Record<string, { steps?: LintAdvisoryStep[] }>;
+};
+const lintAdvisory = lint.jobs["lint-advisory"];
 const proseRun =
 	lintAdvisory?.steps?.find((step) => step.name === "Lint prose")?.run ?? "";
 
@@ -369,13 +371,19 @@ describe("the Lint prose step on a pull request (#5249)", () => {
 		expect(step.vale).toBeNull();
 	});
 
-	// Recurrence: a step that hard-codes the event (`--event pull_request`) diffs
-	// on a push to master too, where the range is empty, so Vale skipped the whole
-	// tree. The step reads the event from $GITHUB_EVENT_NAME: a push lints the list.
-	it("hands Vale the whole list on a push run", () => {
+	const fullRuns = ["push", "workflow_dispatch"];
+	it("covers every non-PR trigger that can run the prose step", () => {
+		const events = Object.keys(lint.on).filter(
+			(event) => event !== "pull_request",
+		);
+		expect(events.sort()).toEqual(fullRuns);
+	});
+
+	// A hard-coded pull_request event narrows the list even on a bot dispatch.
+	it.each(fullRuns)("hands Vale the whole list on a %s run", (event) => {
 		const dir = changedRepo();
 		linkScripts(dir);
-		const step = runProseStep(dir, "push");
+		const step = runProseStep(dir, event);
 		expect(step.status).toBe(0);
 		expect(step.vale).toEqual(WHOLE_LIST);
 	});
