@@ -238,7 +238,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"elapsed-time-assertion:clients/lsp/server-status-readiness-5487.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
-			"#5487 (review of #5495): a failed workspace load and a server silent after loading must end a real touch inside its budget; the bound is the behavior and a fake clock cannot time a child process's replies",
+			"#5487 (review of #5495): a failed workspace load and a server silent after loading must end a real touch inside its budget; #6114 adds a refreshed empty pull that must settle below 1000 ms rather than the 1500 ms deadline; the bound is the behavior and a fake clock cannot time a child process's replies",
 	},
 	// 2026-09-11 (#2886 round 2): the /lens-perf occupancy row keeps one
 	// real-clock sampler assertion alongside its deterministic yield count —

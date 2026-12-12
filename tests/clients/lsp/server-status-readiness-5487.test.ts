@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
-// flake-shape: elapsed-time-assertion — two cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
+// flake-shape: elapsed-time-assertion — three cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test; the #6114 replacement must finish below 1000 ms against its 1500 ms deadline, and the loading cases have several seconds of margin against a 900 ms fixture window
 // flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
@@ -797,6 +797,49 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				],
 			});
 		}
+
+		// #6119 + #6114: a refresh withdraws the first pull; an empty publish
+		// cannot answer for its replacement, but an empty replacement can.
+		it.each([false, true])(
+			"judges the refreshed pull after an empty push (answered %s, #6114)",
+			async (answered) => {
+				const trace = path.join(tmp, "refresh-empty.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					...script({
+						edits: [
+							[
+								[10, "empty"],
+								[30, "refresh"],
+							],
+						],
+						pulls: [
+							"empty+after100",
+							answered ? "empty+after140" : "empty+after3000",
+						],
+					}),
+				});
+				fs.writeFileSync(file, CLEAN);
+				const acquired = await service.getClientForFile(file);
+				if (!acquired) throw new Error("client missing");
+				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
+				const started = Date.now();
+				const result = await touch(file, CLEAN);
+				expect(await wait.mock.results[0].value).toBe(
+					answered ? "answered" : "deadline-expired",
+				);
+				expect(pullsSeen(trace)).toBe(2);
+				expect(result?.diags).toEqual([]);
+				if (answered) {
+					expect(result?.confirmation).toBe("confirmed");
+					expect(Date.now() - started).toBeLessThan(1_000);
+				} else {
+					expect(result?.inconclusive).toBe(true);
+					expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+				}
+			},
+			15_000,
+		);
 
 		// #6115 F1: an inherited slice predates the second touch; only a new
 		// finding accepted while its failed pull is held can answer that wait.

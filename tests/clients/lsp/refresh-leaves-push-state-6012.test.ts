@@ -389,6 +389,28 @@ describe("replacement pull evidence (#6114)", () => {
 		},
 	);
 
+	// A pushed finding keeps the general readiness gate open, not the empty pull.
+	it("a replacement empty pull cannot borrow a push finding's readiness (#6114)", async () => {
+		const { state, publish, send, loading } = wire("pull");
+		publish({ uri: URI, version: 3, diagnostics: [finding("push only")] });
+		await vi.advanceTimersByTimeAsync(500);
+		send.mockRejectedValue(new Error("foreground failed"));
+		const check = () =>
+			clientWaitForDiagnostics(state, TEST_FILE, 1_000, {
+				minVersion: 1,
+				pullOnly: true,
+			});
+		const first = check();
+		await vi.advanceTimersByTimeAsync(50);
+		send.mockResolvedValueOnce(clean);
+		const second = check();
+		await vi.advanceTimersByTimeAsync(50);
+		loading();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(await first).toBe("deadline-expired");
+		expect(await second).toBe("deadline-expired");
+	});
+
 	it("unchanged without any previous answer is not clean (#6114)", async () => {
 		const { state, send } = wire("pull");
 		send.mockResolvedValue({
