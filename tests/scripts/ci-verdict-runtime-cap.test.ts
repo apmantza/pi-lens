@@ -457,11 +457,15 @@ describe("#4680 r4 F1: ci-verdict runs in a checkout that was never built", () =
 describe("#3920 item 3: the caps come from the workflow YAML itself", () => {
 	it("resolves a matrix job's cap from its expanded check-run name", async () => {
 		const caps = await readJobTimeCaps(ROOT);
-		const shard = caps.filter((entry) =>
-			entry.pattern.test("TLA+ models (shard 4/4)"),
-		);
-		expect(shard.map((entry) => entry.jobId)).toEqual(["tla-shards"]);
-		expect(shard[0].capMinutes).toBe(20);
+		// #5505: the p90 window can straddle the shard rename.
+		for (const name of ["TLA+ models (shard 4/4)", "TLA+ checks (shard 4/4)"]) {
+			const shard = caps.filter((entry) => entry.pattern.test(name));
+			expect(
+				shard.map((entry) => entry.jobId),
+				name,
+			).toEqual(["tla-shards"]);
+			expect(shard[0].capMinutes).toBe(20);
+		}
 		// The aggregate keeps its own cap; the two rows must not swallow each
 		// other's names.
 		expect(

@@ -57,6 +57,11 @@ const EXPECTED_PERMISSIONS: Record<
 			"lsp-handshake": { contents: "read" },
 			"mise-repro": { contents: "read" },
 			"host-range-smoke": { contents: "read", actions: "read" },
+		},
+	},
+	".github/workflows/host-latest.yml": {
+		workflow: {},
+		jobs: {
 			"host-latest-smoke": { contents: "read" },
 			// #4077: the tracking issue is written by its own guarded job.
 			"host-latest-notify": { contents: "read", issues: "write" },

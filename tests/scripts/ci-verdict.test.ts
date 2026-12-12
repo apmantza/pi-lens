@@ -1299,6 +1299,18 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		expect(rows.get("Unit tests (shard 3/5)")?.conclusion).toBe("cancelled");
 	});
 
+	// #5505: a renamed shard still belongs to the required models aggregate.
+	it.each([
+		["TLA+ checks (shard 4/4)", "success"],
+		["TLA+ checks", "cancelled"],
+		["Other checks (shard 4/4)", "cancelled"],
+	])("judges a cancellation of %s as %s", (name, expected) => {
+		const runs = shardShape().map((run) =>
+			run.id === 8 ? { ...run, name } : run,
+		);
+		expect(computeVerdict({ check_runs: runs }).kind).toBe(expected);
+	});
+
 	it("returns green for a REQUIRED name that has shard rows beside it", () => {
 		// `Unit tests` is a required name, so its own row is the only input that
 		// decides the required half; the shard rows must not resurrect a pending.

@@ -147,6 +147,8 @@ describe("buildInstallSmokeDriftBody (#2613)", () => {
 		const body = buildInstallSmokeDriftBody(failingReport);
 		expect(body).toContain("@earendil-works/pi-coding-agent@0.86.0");
 		expect(body).toContain("Installed version: **0.86.0**");
+		expect(body).toContain("`host-latest`");
+		expect(body).not.toContain("`install-smoke`");
 		expect(body).toContain("Failing step: **build:dist**");
 		expect(body).toContain("| build:dist | failure |");
 		expect(body).toContain("closed automatically once a nightly run");

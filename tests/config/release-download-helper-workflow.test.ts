@@ -1091,11 +1091,14 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		// and unretried. `npm install --global bun@latest` keeps `latest` and
 		// takes the platform binary from the registry, where the workflow's
 		// npm_config_fetch_retries applies and a 404 is not retried.
-		const doc = workflowDocument(
-			readFileSync(join(WORKFLOWS, "install-smoke.yml"), "utf8"),
-		) as Document;
+		const jobs = ["install-smoke.yml", "host-latest.yml"].flatMap((file) => {
+			const doc = workflowDocument(
+				readFileSync(join(WORKFLOWS, file), "utf8"),
+			) as Document;
+			return Object.entries(doc.jobs ?? {});
+		});
 		const installs: string[] = [];
-		for (const [job, body] of Object.entries(doc.jobs ?? {})) {
+		for (const [job, body] of jobs) {
 			const steps = body.steps ?? [];
 			for (const [index, step] of steps.entries()) {
 				if (typeof step.run !== "string" || !/\bbun@/.test(step.run)) continue;
@@ -1113,7 +1116,7 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 			}
 		}
 		assertNonEmptyScan(
-			"bun install steps in install-smoke.yml",
+			"bun install steps in install-smoke.yml and host-latest.yml",
 			installs.length,
 			4,
 		);

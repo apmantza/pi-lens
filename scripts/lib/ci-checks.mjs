@@ -38,6 +38,7 @@ export const CI_JOB_NAMES = Object.freeze({
 	LINT_AND_TYPECHECK: "Lint & type-check",
 	KNIP: "knip",
 	UNIT_TESTS: "Unit tests",
+	TLA_CHECKS: "TLA+ checks",
 });
 
 // #3753: the suite runs as `Unit tests (shard k/N)` matrix jobs (ci.yml job
@@ -184,6 +185,10 @@ function isConcludedSuccess(run) {
 	return status === "COMPLETED" && conclusion === "SUCCESS";
 }
 
+// The runtime window can include jobs from before the matrix rename (#5505).
+export const TLA_SHARD_PATTERN =
+	/^TLA\+ (?:checks|models) \(shard [0-9]+\/[0-9]+\)$/;
+
 /**
  * The aggregate check a SHARDED job row belongs to, or `null` for any other
  * name: `"Unit tests (shard 3/5)"` -> `"Unit tests"`. The aggregate is the ONE
@@ -194,6 +199,7 @@ function isConcludedSuccess(run) {
  * @returns {string | null}
  */
 export function shardAggregateName(name) {
+	if (TLA_SHARD_PATTERN.test(String(name ?? ""))) return "TLA+ models";
 	const match = /^(.+?) \(shard [0-9]+\/[0-9]+\)$/.exec(String(name ?? ""));
 	return match ? match[1] : null;
 }

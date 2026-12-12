@@ -1,8 +1,6 @@
 // Pins install-smoke.yml's job-level `if:` event gates (#2613 review T1).
-// Exactly ONE job still carries one: `host-latest-smoke`'s
-// `schedule`/`workflow_dispatch` gate, the nightly advisory drift lane.
-// `host-range-smoke` deliberately carries NO gate (it is the PR-gating lane)
-// and is intentionally absent from this table.
+// #5505: the latest-host drift lane has its own workflow. The range check
+// stays on pull requests.
 //
 // #3043: `pi-load` LEFT this table. It used to carry a
 // `!= 'pull_request'` gate, which is why #3033 could edit its pnpm-global
@@ -38,10 +36,12 @@ import { classifyChangedFiles } from "../../scripts/ci-changed-files.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW_PATH = ".github/workflows/install-smoke.yml";
+const NIGHTLY_PATH = ".github/workflows/host-latest.yml";
 
 type Step = { name?: unknown; run?: unknown };
 type Job = { if?: unknown; steps?: unknown };
-type Workflow = { env?: unknown; jobs?: Record<string, Job> };
+type Workflow = { on?: unknown; env?: unknown; jobs?: Record<string, Job> };
+const nightlySource = readFileSync(resolve(REPO_ROOT, NIGHTLY_PATH), "utf8");
 
 function loadWorkflow(source?: string): Workflow {
 	const text =
@@ -119,11 +119,18 @@ const GATES: Array<[string, readonly string[]]> = [
 
 describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 	const workflow = loadWorkflow();
+	const nightly = loadWorkflow(nightlySource);
 
-	it("names exactly the one gated job this table still covers", () => {
-		// Guards the table itself: a job renamed out from under GATES would
-		// otherwise throw inside readJobIf below with a less legible message.
+	// #5505: a skipped job in the PR workflow still adds a check row.
+	it("keeps both latest-host jobs off PRs without dropping the range check", () => {
 		expect(GATES.map(([name]) => name)).toEqual(["host-latest-smoke"]);
+		expect(workflow.jobs).toHaveProperty("host-range-smoke");
+		expect(workflow.jobs).not.toHaveProperty("host-latest-smoke");
+		expect(workflow.jobs).not.toHaveProperty("host-latest-notify");
+		expect(nightly.on).toEqual({
+			schedule: [{ cron: "0 6 * * *" }],
+			workflow_dispatch: {},
+		});
 	});
 
 	it.each(["host-range-smoke", "mise-repro"])(
@@ -135,7 +142,7 @@ describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 
 	for (const [jobName, eligibleEvents] of GATES) {
 		describe(`jobs.${jobName}.if`, () => {
-			const ifExpr = readJobIf(workflow, jobName);
+			const ifExpr = readJobIf(nightly, jobName);
 
 			for (const event of EVENTS) {
 				const expected = eligibleEvents.includes(event);
@@ -151,8 +158,7 @@ describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 	// Demonstrate the table catches it for each of the four gates.
 	for (const [jobName] of GATES) {
 		it(`mutation-proof: deleting jobs.${jobName}.if reds this table (job becomes unconditionally eligible)`, () => {
-			const source = readFileSync(resolve(REPO_ROOT, WORKFLOW_PATH), "utf8");
-			const lines = source.split("\n");
+			const lines = nightlySource.split("\n");
 			// Locate THIS job's own top-level key line ("  <jobName>:", exactly
 			// two leading spaces so a same-named step/matrix key nested deeper
 			// never matches), then remove the first "if:" line found before the
@@ -184,7 +190,7 @@ describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 			const mutatedLines = [...lines];
 			mutatedLines.splice(ifLineIdx, 1);
 			const mutatedSource = mutatedLines.join("\n");
-			expect(mutatedSource).not.toBe(source);
+			expect(mutatedSource).not.toBe(nightlySource);
 
 			const mutatedWorkflow = loadWorkflow(mutatedSource);
 			// With the gate gone, the job has no `if:` at all -- readJobIf would
@@ -592,7 +598,7 @@ describe("install-smoke.yml smoke job install gate (#5112)", () => {
 // gate table above); its tracking issue is written by `host-latest-notify`,
 // scoped to the schedule or master. GitHub permissions are job-scoped, so the
 // old single job held `issues: write` while it ran unreviewed branch code.
-describe("install-smoke.yml host-latest split (#4077)", () => {
+describe("host-latest.yml writer split (#4077)", () => {
 	type SplitJob = {
 		if?: unknown;
 		needs?: unknown;
@@ -600,8 +606,9 @@ describe("install-smoke.yml host-latest split (#4077)", () => {
 		outputs?: Record<string, string>;
 		steps?: Array<{ id?: string; name?: string; env?: Record<string, string> }>;
 	};
-	const jobs = (loadWorkflow() as unknown as { jobs: Record<string, SplitJob> })
-		.jobs;
+	const { jobs } = yaml.load(nightlySource) as {
+		jobs: Record<string, SplitJob>;
+	};
 	const smoke = jobs["host-latest-smoke"];
 	const notify = jobs["host-latest-notify"];
 	const notifyStep = notify.steps?.find((s) =>
@@ -614,8 +621,7 @@ describe("install-smoke.yml host-latest split (#4077)", () => {
 		expect(smoke.permissions).toEqual({ contents: "read" });
 		expect(notify.permissions).toEqual({ contents: "read", issues: "write" });
 		expect(notify.needs).toBe("host-latest-smoke");
-		// `always()` so a red smoke still files, `!= 'skipped'` so the push and
-		// pull_request events that skip the smoke do not reach the writer.
+		// A failed smoke still reports drift. A skipped one supplies no evidence.
 		expect(notify.if).toBe(
 			"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && needs.host-latest-smoke.result != 'skipped'",
 		);

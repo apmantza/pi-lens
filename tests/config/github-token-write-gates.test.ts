@@ -147,11 +147,17 @@ describe("fork-capped workflow token writes (#2993)", () => {
 		expect(isAdvisoryCheck("greeting")).toBe(true);
 	});
 
-	it("skips cleanup when the synchronize PR head is a fork", () => {
+	it("keeps the cleanup writer off fork PR heads", () => {
 		const { workflow } = load(resolve(WORKFLOWS, "ci-verdict-labels.yml"));
-		expect(workflow.jobs?.["clear-stale-verdict-labels"]?.if).toContain(
-			"github.event.pull_request.head.repo.full_name == github.repository",
+		expect(workflow.on?.pull_request).toBeUndefined();
+		const cleanup = workflow.jobs?.["clear-stale-verdict-labels"];
+		expect(cleanup?.if).toContain(
+			"github.event.workflow_run.head_repository.full_name == github.repository",
 		);
+		// #5505: the default-branch writer never checks out or runs PR code.
+		expect(cleanup?.steps).toEqual([
+			expect.not.objectContaining({ uses: expect.anything() }),
+		]);
 	});
 
 	it("runs merged-PR comment verification on the uncapped target trigger", () => {
