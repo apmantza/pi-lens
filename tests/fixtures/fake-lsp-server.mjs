@@ -1256,10 +1256,11 @@ function replyToScriptedPull(id, uri, answer, first) {
 		const related = words.includes("related")
 			? unchanged
 			: words.includes("related-empty") && full([]);
+		const finding = words.includes("new")
+			? { ...WIRE_FINDING, code: "PUB2", message: "replacement finding" }
+			: WIRE_FINDING;
 		const result = {
-			...(words.includes("unchanged")
-				? unchanged
-				: full(words.includes("finding") ? [{ ...WIRE_FINDING, ...(words.includes("new") && { code: "PUB2", message: "replacement finding" }) }] : [])),
+			...(words.includes("unchanged") ? unchanged : full(words.includes("finding") ? [finding] : [])),
 			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
 		};
 		send({ jsonrpc: "2.0", id, result });

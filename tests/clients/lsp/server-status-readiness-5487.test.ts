@@ -706,6 +706,36 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
 				?.length ?? 0;
 
+		async function applyPullOnlyPressure() {
+			vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
+			vi.stubEnv("PI_LENS_CROSS_PROCESS_BUDGET", "1");
+			vi.stubEnv("PI_LENS_LSP_BUDGET_CEILING", "1");
+			_resetInstanceRegistryEnabledForTests();
+			const now = new Date().toISOString();
+			const childPid = procs[0].process.pid;
+			if (!childPid) throw new Error("fixture pid missing");
+			await checkCrossProcessLspBudget({
+				registry: [
+					{
+						pid: process.pid,
+						startedAt: now,
+						heartbeatAt: now,
+						projectRoot: tmp,
+						rssBytes: 0,
+						lspChildCount: 1,
+						lspChildren: [
+							{
+								pid: childPid,
+								serverId: "fake-rust",
+								command: process.execPath,
+								spawnedAt: now,
+							},
+						],
+					},
+				],
+			});
+		}
+
 		// #6115 F1: an inherited slice predates the second touch; only a new
 		// finding accepted while its failed pull is held can answer that wait.
 		it.each([false, true])(
@@ -746,33 +776,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					});
 				const seed = await readBuffer();
 				expect(seed?.diags.map((d) => d.code)).toEqual(["PUB1"]);
-				vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
-				vi.stubEnv("PI_LENS_CROSS_PROCESS_BUDGET", "1");
-				vi.stubEnv("PI_LENS_LSP_BUDGET_CEILING", "1");
-				_resetInstanceRegistryEnabledForTests();
-				const now = new Date().toISOString();
-				const childPid = procs[0].process.pid;
-				if (!childPid) throw new Error("fixture pid missing");
-				await checkCrossProcessLspBudget({
-					registry: [
-						{
-							pid: process.pid,
-							startedAt: now,
-							heartbeatAt: now,
-							projectRoot: tmp,
-							rssBytes: 0,
-							lspChildCount: 1,
-							lspChildren: [
-								{
-									pid: childPid,
-									serverId: "fake-rust",
-									command: process.execPath,
-									spawnedAt: now,
-								},
-							],
-						},
-					],
-				});
+				await applyPullOnlyPressure();
 				writeDurableLatencyRows();
 				await flushLatencyLog();
 				const start = readNdjsonRows(getLatencyLogPath()).rows.length;

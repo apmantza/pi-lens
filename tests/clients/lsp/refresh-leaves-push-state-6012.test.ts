@@ -42,12 +42,15 @@ type Publish = (params: {
 	version?: number;
 }) => void;
 
-function wire(mode: "pull" | "push-only"): {
-	state: LSPClientState;
-	publish: Publish;
-	refresh: () => Promise<unknown>;
-	loading: () => void;
-} {
+// JSON-RPC's last overload omits the method; the registered calls have both arguments.
+function handler<T>(calls: unknown[][], method: string): T {
+	const callback = calls.find(([name]) => name === method)?.[1];
+	if (typeof callback !== "function")
+		throw new Error(`${method} handler missing`);
+	return callback as T;
+}
+
+function wire(mode: "pull" | "push-only") {
 	const state = createMockState({
 		workspaceDiagnosticsSupport: {
 			advertised: mode === "pull",
@@ -61,29 +64,31 @@ function wire(mode: "pull" | "push-only"): {
 	state.openDocumentUris?.set(TEST_KEY, URI);
 	state.documentVersions.set(TEST_KEY, 3);
 	setupIncomingHandlers(state, {});
-	const publish = (
-		vi.mocked(state.connection.onNotification).mock.calls as unknown as Array<
-			[string, Publish]
-		>
-	).find((c) => c[0] === "textDocument/publishDiagnostics")?.[1] as Publish;
-	const refresh = (
-		vi.mocked(state.connection.onRequest).mock.calls as unknown as Array<
-			[string, () => Promise<unknown>]
-		>
-	).find(
-		(c) => c[0] === "workspace/diagnostic/refresh",
-	)?.[1] as () => Promise<unknown>;
-	const announce = (
-		vi.mocked(state.connection.onNotification).mock.calls as unknown as Array<
-			[string, (params: { quiescent: boolean }) => void]
-		>
-	).find(([method]) => method === "experimental/serverStatus")?.[1];
-	if (!announce) throw new Error("serverStatus handler missing");
+	const notices = vi.mocked(state.connection.onNotification).mock.calls;
+	const requests = vi.mocked(state.connection.onRequest).mock.calls;
+	const announce = handler<(params: { quiescent: boolean }) => void>(
+		notices,
+		"experimental/serverStatus",
+	);
+	const unregister = handler<
+		(params: { unregisterations: { id: string }[] }) => Promise<unknown>
+	>(requests, "client/unregisterCapability");
 	return {
 		state,
-		publish,
-		refresh,
+		send: vi.mocked(state.connection.sendRequest),
+		publish: handler<Publish>(notices, "textDocument/publishDiagnostics"),
+		refresh: handler<() => Promise<unknown>>(
+			requests,
+			"workspace/diagnostic/refresh",
+		),
 		loading: () => announce({ quiescent: false }),
+		addSource(identifier: string) {
+			state.dynamicRegistrations.set(identifier, {
+				method: "textDocument/diagnostic",
+				identifier,
+			});
+		},
+		retire: (id: string) => unregister({ unregisterations: [{ id }] }),
 	};
 }
 
@@ -94,23 +99,22 @@ async function seedPreviousVersion(state: LSPClientState, publish: Publish) {
 	state.documentVersions.set(TEST_KEY, 3);
 }
 
-describe("workspace/diagnostic/refresh leaves push state to the publish path (#6012)", () => {
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+describe("replacement pull evidence (#6114)", () => {
+	const clean = { kind: "full", items: [] };
 	beforeEach(() => {
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-	});
-	afterEach(() => {
-		vi.useRealTimers();
+		vi.useFakeTimers();
 	});
 
 	it.each([{}, { pullOnly: true }])(
 		"accepts a refresh queued before the wait but sent after it: %j (#6114)",
 		async (options) => {
-			vi.useFakeTimers();
-			const { state, refresh, publish } = wire("pull");
+			const { state, send, refresh, publish } = wire("pull");
 			if (options.pullOnly) await seedPreviousVersion(state, publish);
 			const first = gatedPromise<unknown>();
-			const clean = { kind: "full", items: [] };
-			const send = vi.mocked(state.connection.sendRequest);
 			send.mockReturnValueOnce(first.promise).mockResolvedValueOnce(clean);
 			await refresh();
 			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
@@ -128,11 +132,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	);
 
 	it("a second wait can answer the first after the listener arms (#6114)", async () => {
-		vi.useFakeTimers();
-		const { state } = wire("pull");
-		const clean = { kind: "full", items: [] };
+		const { state, send } = wire("pull");
 		const later = gatedPromise<unknown>();
-		const send = vi.mocked(state.connection.sendRequest);
 		send
 			.mockResolvedValueOnce(clean)
 			.mockResolvedValueOnce(clean)
@@ -163,8 +164,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		["one fails after an unversioned publish", false],
 		["one fails before a new publish", true],
 	] as const)("a refresh when %s (#6114)", async (order, answered) => {
-		vi.useFakeTimers();
-		const { state, refresh, publish } = wire("pull");
+		const { state, send, refresh, publish, addSource } = wire("pull");
 		if (
 			order === "one fails after a versioned publish" ||
 			order === "one fails after an unversioned publish"
@@ -177,14 +177,11 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			await vi.advanceTimersByTimeAsync(500);
 			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
 		}
-		state.dynamicRegistrations.set("semantic", {
-			method: "textDocument/diagnostic",
-			identifier: "semantic",
-		});
-		const clean = { kind: "full", items: [] };
-		const send = vi.mocked(state.connection.sendRequest);
-		send.mockResolvedValueOnce(clean).mockResolvedValueOnce(clean);
-		send.mockResolvedValueOnce(clean);
+		addSource("semantic");
+		send
+			.mockResolvedValueOnce(clean)
+			.mockResolvedValueOnce(clean)
+			.mockResolvedValueOnce(clean);
 		if (order === "both sources answer") send.mockResolvedValueOnce(clean);
 		else send.mockRejectedValueOnce(new Error("no semantic answer"));
 		const minVersion = state.diagnosticsVersion;
@@ -207,24 +204,9 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	});
 
 	it("retiring an empty source keeps a complete replacement answer (#6114)", async () => {
-		vi.useFakeTimers();
-		const { state, refresh } = wire("pull");
-		state.dynamicRegistrations.set("semantic", {
-			method: "textDocument/diagnostic",
-			identifier: "semantic",
-		});
-		const unregister = (
-			vi.mocked(state.connection.onRequest).mock.calls as unknown as Array<
-				[
-					string,
-					(params: { unregisterations: { id: string }[] }) => Promise<unknown>,
-				]
-			>
-		).find(([method]) => method === "client/unregisterCapability")?.[1];
-		if (!unregister)
-			throw new Error("unregisterCapability handler not installed");
-		const send = vi.mocked(state.connection.sendRequest);
-		send.mockResolvedValue({ kind: "full", items: [] });
+		const { state, send, refresh, addSource, retire } = wire("pull");
+		addSource("semantic");
+		send.mockResolvedValue(clean);
 		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
 			pullOnly: true,
 		});
@@ -232,7 +214,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		await refresh();
 		await vi.advanceTimersByTimeAsync(50);
 		expect(send).toHaveBeenCalledTimes(4);
-		await unregister({ unregisterations: [{ id: "semantic" }] });
+		await retire("semantic");
 		await vi.advanceTimersByTimeAsync(500);
 		expect(await wait).toBe("answered");
 	});
@@ -245,24 +227,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	] as const)(
 		"retiring a %s source preserves the answer date (replacement %s, #6114)",
 		async (retired, renewed) => {
-			vi.useFakeTimers();
-			const { state } = wire("pull");
-			state.dynamicRegistrations.set("semantic", {
-				method: "textDocument/diagnostic",
-				identifier: "semantic",
-			});
-			const unregister = (
-				vi.mocked(state.connection.onRequest).mock.calls as unknown as Array<
-					[
-						string,
-						(params: {
-							unregisterations: { id: string }[];
-						}) => Promise<unknown>,
-					]
-				>
-			).find(([method]) => method === "client/unregisterCapability")?.[1];
-			if (!unregister) throw new Error("unregister handler missing");
-			const send = vi.mocked(state.connection.sendRequest);
+			const { state, send, addSource, retire } = wire("pull");
+			addSource("semantic");
 			const full = (items: unknown[]) => ({
 				kind: "full",
 				resultId: "seed",
@@ -290,7 +256,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 				);
 			const replacement = renewed ? check() : undefined;
 			await vi.advanceTimersByTimeAsync(50);
-			await unregister({ unregisterations: [{ id: "semantic" }] });
+			await retire("semantic");
 			await vi.advanceTimersByTimeAsync(5_000);
 			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual([
 				finding("survives"),
@@ -301,16 +267,9 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	);
 
 	it("a refreshed finding answers a pull-only wait even if a sibling fails (#6114)", async () => {
-		vi.useFakeTimers();
-		const { state, refresh, publish } = wire("pull");
-		for (const identifier of ["semantic", "syntax"]) {
-			state.dynamicRegistrations.set(identifier, {
-				method: "textDocument/diagnostic",
-				identifier,
-			});
-		}
-		const clean = { kind: "full", items: [] };
-		const send = vi.mocked(state.connection.sendRequest);
+		const { state, send, refresh, publish, addSource } = wire("pull");
+		addSource("semantic");
+		addSource("syntax");
 		send.mockResolvedValue(clean);
 		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
 			pullOnly: true,
@@ -341,14 +300,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	] as const)(
 		"a complete round renews an inherited finding when %s arrives last (loading %s, #6114)",
 		async (last, thenLoading) => {
-			vi.useFakeTimers();
-			const { state, loading } = wire("pull");
-			state.dynamicRegistrations.set("semantic", {
-				method: "textDocument/diagnostic",
-				identifier: "semantic",
-			});
-			const send = vi.mocked(state.connection.sendRequest);
-			const clean = { kind: "full", items: [] };
+			const { state, send, loading, addSource } = wire("pull");
+			addSource("semantic");
 			const findings = [finding("inherited")];
 			const unchanged = { kind: "unchanged", resultId: "found" };
 			const check = () =>
@@ -388,9 +341,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	);
 
 	it("unchanged without any previous answer is not clean (#6114)", async () => {
-		vi.useFakeTimers();
-		const { state } = wire("pull");
-		vi.mocked(state.connection.sendRequest).mockResolvedValue({
+		const { state, send } = wire("pull");
+		send.mockResolvedValue({
 			kind: "unchanged",
 			resultId: "missing",
 		});
@@ -402,14 +354,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	});
 
 	it("a push cannot finish a partial pull-only wait (#6114)", async () => {
-		vi.useFakeTimers();
-		const { state, publish } = wire("pull");
-		state.dynamicRegistrations.set("semantic", {
-			method: "textDocument/diagnostic",
-			identifier: "semantic",
-		});
-		const clean = { kind: "full", items: [] };
-		const send = vi.mocked(state.connection.sendRequest);
+		const { state, send, publish, addSource } = wire("pull");
+		addSource("semantic");
 		send.mockResolvedValueOnce(clean).mockResolvedValueOnce(clean);
 		const check = () =>
 			clientWaitForDiagnostics(state, TEST_FILE, 5_000, { pullOnly: true });
@@ -448,11 +394,9 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	] as const)(
 		"a replacement clean answer waits for a pending finding: %s, %j (#6114)",
 		async (receipt, options, budget, outcome, pushedAtSettle) => {
-			vi.useFakeTimers();
-			const { state, refresh, publish, loading } = wire("pull");
+			const { state, send, refresh, publish, loading } = wire("pull");
 			if (receipt === "superseded") await seedPreviousVersion(state, publish);
-			const send = vi.mocked(state.connection.sendRequest);
-			send.mockResolvedValue({ kind: "full", items: [] });
+			send.mockResolvedValue(clean);
 			const wait = clientWaitForDiagnostics(state, TEST_FILE, budget, {
 				minVersion: 0,
 				...options,
@@ -487,21 +431,15 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	it.each(["failed refresh", "new source"])(
 		"a %s during the hold withdraws the first clean answer (#6114)",
 		async (event) => {
-			vi.useFakeTimers();
-			const { state, refresh } = wire("pull");
-			const send = vi.mocked(state.connection.sendRequest);
-			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			const { state, send, refresh, addSource } = wire("pull");
+			send.mockResolvedValueOnce(clean);
 			send.mockRejectedValueOnce(new Error("refresh failed"));
 			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
 				minVersion: 0,
 			});
 			await vi.advanceTimersByTimeAsync(50);
 			if (event === "failed refresh") await refresh();
-			else
-				state.dynamicRegistrations.set("semantic", {
-					method: "textDocument/diagnostic",
-					identifier: "semantic",
-				});
+			else addSource("semantic");
 			await vi.advanceTimersByTimeAsync(500);
 			expect(state.pendingPushWaits.size).toBe(1);
 			await vi.advanceTimersByTimeAsync(5_000);
@@ -519,10 +457,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	] as const)(
 		"dates a retained clean pull against the caller's baseline: %j (#6114)",
 		async (options, expected) => {
-			vi.useFakeTimers();
-			const { state } = wire("pull");
-			const send = vi.mocked(state.connection.sendRequest);
-			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			const { state, send } = wire("pull");
+			send.mockResolvedValueOnce(clean);
 			const seed = clientWaitForDiagnostics(state, TEST_FILE, 5_000);
 			await vi.advanceTimersByTimeAsync(500);
 			expect(await seed).toBe("answered");
@@ -539,10 +475,8 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	it.each([0, 500])(
 		"a skipped or failed pull cannot reuse an old clean answer (budget %i, #6114)",
 		async (budget) => {
-			vi.useFakeTimers();
-			const { state } = wire("pull");
-			const send = vi.mocked(state.connection.sendRequest);
-			send.mockResolvedValueOnce({ kind: "full", items: [] });
+			const { state, send } = wire("pull");
+			send.mockResolvedValueOnce(clean);
 			const first = clientWaitForDiagnostics(state, TEST_FILE, 500);
 			await vi.advanceTimersByTimeAsync(1_000);
 			expect(await first).toBe("answered");
@@ -553,6 +487,12 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			expect(await next).toBe("deadline-expired");
 		},
 	);
+});
+
+describe("workspace/diagnostic/refresh leaves push state to the publish path (#6012)", () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	});
 
 	// Recurrence: #6012. Mixed server: the pull holds nothing, the push holds
 	// the cargo-check error, and the refresh behind it left a merge of 0.
