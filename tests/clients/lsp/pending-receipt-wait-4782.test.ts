@@ -459,8 +459,8 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 			expect(await wait).toBe("deadline-expired");
 		},
 	);
-	it.each(["python", "test-server"])(
-		"keeps positive pushes for %s and complete empty pushes (#6110)",
+	it.each(["python", "test-server", "refused"])(
+		"keeps finding, complete-push and refused-pull answers for %s (#6110)",
 		async (serverId) => {
 			const { state, publish } = harness({
 				serverId,
@@ -471,10 +471,16 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 					diagnosticProviderKind: "documentDiagnosticProvider",
 				},
 			});
+			if (serverId === "refused")
+				state.connection.sendRequest = vi.fn(() =>
+					Promise.reject(
+						Object.assign(new Error("unsupported"), { code: -32601 }),
+					),
+				) as never;
 			publish({
 				uri: URI,
 				version: 1,
-				diagnostics: serverId === "python" ? [] : [FOUND],
+				diagnostics: serverId === "test-server" ? [FOUND] : [],
 			});
 			await vi.advanceTimersByTimeAsync(500);
 			const wait = clientWaitForDiagnostics(state, FILE, 0, { minVersion: 0 });
@@ -494,6 +500,9 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 				diagnosticProviderKind: "documentDiagnosticProvider",
 			},
 		});
+		const unanswered = clientWaitForDiagnostics(state, FILE, 0);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await unanswered;
 		publish({ uri: URI, version: 1, diagnostics: [FOUND] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		const stored = state.pushDiagnostics.get(KEY) as LSPDiagnostic[];
