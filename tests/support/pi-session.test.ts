@@ -1030,6 +1030,49 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		}
 	});
 
+	it("pins each session's retention default on its own, whatever an earlier session pinned", async () => {
+		// #6109 (PR #6111 review): the pin stays in `PI_LENS_CONFIG_PATH` until
+		// `afterAll`, and a later start read it as a case's own config, so every
+		// session inherited the retention of the first one in the file. A path a
+		// case sets itself still wins.
+		const pinned = (): unknown =>
+			JSON.parse(
+				fs.readFileSync(process.env.PI_LENS_CONFIG_PATH as string, "utf8"),
+			);
+		const startIn = (name: string, retainInjectionsDefault?: boolean) =>
+			startPiSession({
+				root: fixture.root,
+				cwd: path.join(fixture.root, name, "proj"),
+				...(retainInjectionsDefault === undefined
+					? {}
+					: { retainInjectionsDefault }),
+				responses: [],
+			});
+		const first = await startIn("retain-pin-default", true);
+		expect(pinned()).toEqual({});
+		await first.dispose();
+		const second = await startIn("retain-pin-off");
+		expect(pinned()).toEqual({ contextInjection: { retain: false } });
+		await second.dispose();
+		const third = await startIn("retain-pin-default-again", true);
+		expect(pinned()).toEqual({});
+		await third.dispose();
+
+		const own = path.join(fixture.root, "retain-pin-own-config.json");
+		fs.writeFileSync(
+			own,
+			JSON.stringify({ contextInjection: { retain: true } }),
+		);
+		vi.stubEnv("PI_LENS_CONFIG_PATH", own);
+		try {
+			const fourth = await startIn("retain-pin-own");
+			expect(process.env.PI_LENS_CONFIG_PATH).toBe(own);
+			await fourth.dispose();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	describe("inline-factory mode (#4937 L6)", () => {
 		/**
 		 * A prototype spy is the discriminator: the path load builds its OWN copy of
