@@ -2311,10 +2311,19 @@ function storePullSourceDiagnostics(
 ): void {
 	const sources = pullSourcesFor(state, normalizedPath);
 	sources.set(identifier ?? BARE_PULL_SOURCE, diagnostics);
-	state.documentPullDiagnostics.set(
-		normalizedPath,
-		mergeDiagnosticLists(...sources.values()),
-	);
+	storePullUnion(state, normalizedPath, sources);
+}
+
+/** A new reply starts undated. Only retirement can carry the previous union's stamp. */
+function storePullUnion(
+	state: LSPClientState,
+	normalizedPath: string,
+	sources: ReadonlyMap<string, LSPDiagnostic[]>,
+	stamp?: number,
+): void {
+	const merged = mergeDiagnosticLists(...sources.values());
+	state.documentPullDiagnostics.set(normalizedPath, merged);
+	if (stamp !== undefined) state.pullAnswerVersions?.set(merged, stamp);
 }
 
 /** #1667: the pull generation for a path. The fan-out deliberately lets losing
@@ -2392,11 +2401,7 @@ function retirePullSource(state: LSPClientState, identifier: string): void {
 		if (retired.length > 0) {
 			const previous = state.documentPullDiagnostics.get(normalizedPath);
 			const stamp = previous && state.pullAnswerVersions?.get(previous);
-			const merged = mergeDiagnosticLists(...sources.values());
-			state.documentPullDiagnostics.set(normalizedPath, merged);
-			// Every survivor belonged to this complete answer. Removing a source
-			// preserves its acceptance date; retirement never earns a new one.
-			if (stamp !== undefined) state.pullAnswerVersions?.set(merged, stamp);
+			storePullUnion(state, normalizedPath, sources, stamp);
 		}
 		bumpDiagnosticsVersion(state, normalizedPath);
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
