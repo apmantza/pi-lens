@@ -251,6 +251,28 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(await wait).toBe("deadline-expired");
 	});
 
+	it("a replacement clean answer waits for a pending finding (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state, refresh, publish } = wire("pull");
+		vi.mocked(state.connection.sendRequest).mockResolvedValue({
+			kind: "full",
+			items: [],
+		});
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			minVersion: 0,
+		});
+		await vi.advanceTimersByTimeAsync(50);
+		await refresh();
+		await vi.advanceTimersByTimeAsync(199);
+		publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
+		await vi.advanceTimersByTimeAsync(2);
+		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.pendingPushWaits.size).toBe(1);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(await wait).toBe("answered");
+		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+	});
+
 	it.each(["failed refresh", "new source"])(
 		"a %s during the hold withdraws the first clean answer (#6114)",
 		async (event) => {
