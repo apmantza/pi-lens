@@ -158,12 +158,14 @@ describe("replacement pull evidence (#6114)", () => {
 	// #6114: the foreground pull is held while a refresh answers the open file.
 	// The named source is the difference between a whole answer and a slice.
 	it.each([
-		["both sources answer", true],
-		["one source fails", false],
-		["one fails after a versioned publish", false],
-		["one fails after an unversioned publish", false],
-		["one fails before a new publish", true],
-	] as const)("a refresh when %s (#6114)", async (order, answered) => {
+		["both sources answer", true, undefined],
+		["one source fails", false, undefined],
+		["one fails after a versioned publish", false, undefined],
+		["one fails after an unversioned publish", false, undefined],
+		// #6110: a partial empty publish cannot supply the missing pull.
+		["one fails before a new empty publish", false, []],
+		["one fails before a new finding", true, [finding("late")]],
+	] as const)("a refresh when %s (#6114)", async (order, answered, later) => {
 		const { state, send, refresh, publish, addSource } = wire("pull");
 		if (
 			order === "one fails after a versioned publish" ||
@@ -190,9 +192,9 @@ describe("replacement pull evidence (#6114)", () => {
 		});
 		await refresh();
 		await vi.advanceTimersByTimeAsync(500);
-		if (order === "one fails before a new publish")
-			publish({ uri: URI, version: 3, diagnostics: [] });
+		if (later) publish({ uri: URI, version: 3, diagnostics: [...later] });
 		await vi.advanceTimersByTimeAsync(500);
+		if (later) expect(state.pushDiagnostics.get(TEST_KEY)).toEqual(later);
 		expect(send).toHaveBeenCalledTimes(4);
 		// The service also reads this stamp after an unanswered wait.
 		expect(diagnosticsVersionForPath(state, TEST_KEY) > minVersion).toBe(
