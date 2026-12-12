@@ -1555,8 +1555,8 @@ export interface LSPClientState {
 	 *  `pushDiagnostics` value or one source's slice), so an answer that goes away
 	 *  takes its date with it and no answer dates another one. */
 	answeredUnder?: WeakMap<LSPDiagnostic[], number | undefined>;
-	/** #6114: the publication stamp of a complete pull belongs to its union,
-	 * not the path. A push or a partial replacement cannot renew it. */
+	/** #6114: a clean answer belongs to the whole union, a finding to the
+	 * source that reported it. A push cannot renew either one's stamp. */
 	pullAnswerVersions?: WeakMap<LSPDiagnostic[], number>;
 	/** #6050: last analyzed document version, invalidated by its next publish. */
 	analyzedVersions?: Map<string, number>;
@@ -4901,10 +4901,13 @@ async function pullDiagnosticSource(
 		}
 		if (stamp) {
 			bumpDiagnosticsVersion(state, normalizedPath);
-			const union = state.documentPullDiagnostics.get(normalizedPath);
-			if (union)
+			const answer =
+				primaryCount > 0
+					? pulledAnswer(state, normalizedPath, identifier)
+					: state.documentPullDiagnostics.get(normalizedPath);
+			if (answer)
 				(state.pullAnswerVersions ??= new WeakMap()).set(
-					union,
+					answer,
 					state.diagnosticsVersion,
 				);
 			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
@@ -5912,11 +5915,18 @@ export async function clientWaitForDiagnostics(
 	const pullBaseline = state.diagnosticsVersion;
 	const newPullAnswered = (): boolean => {
 		const union = state.documentPullDiagnostics.get(normalizedPath);
-		return (
-			union !== undefined &&
-			(state.pullAnswerVersions?.get(union) ?? 0) > pullBaseline &&
-			storedPullStands(state, normalizedPath)
-		);
+		if (!union) return false;
+		const fresh = (answer: LSPDiagnostic[]) =>
+			(state.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
+		if (union.length === 0)
+			return fresh(union) && storedPullStands(state, normalizedPath);
+		// A later empty slice rebuilds the union but leaves a sibling's finding intact.
+		for (const slice of state.documentPullDiagnosticsBySource
+			?.get(normalizedPath)
+			?.values() ?? []) {
+			if (slice.length > 0 && fresh(slice)) return true;
+		}
+		return false;
 	};
 	if (state.workspaceDiagnosticsSupport.mode === "pull") {
 		// Pull is authoritative. An AFFIRMATIVE outcome — diagnostics `found`, or
@@ -6016,8 +6026,10 @@ export async function clientWaitForDiagnostics(
 		// registered source can make a previously complete answer partial.
 		const sawClean =
 			cleanGeneration === pullGenerationFor(state, normalizedPath) &&
-			(!state.documentPullDiagnosticsBySource?.has(normalizedPath) ||
-				storedPullStands(state, normalizedPath));
+			(state.documentPullDiagnosticsBySource?.has(normalizedPath)
+				? storedPullStands(state, normalizedPath)
+				: state.documentPullDiagnostics.has(normalizedPath) &&
+					pullDiagnosticSources(state).length === 1);
 		// #6073: loading or a failed load was announced during the hold and nothing
 		// stored stands: the readiness gate above takes the next answer.
 		if (

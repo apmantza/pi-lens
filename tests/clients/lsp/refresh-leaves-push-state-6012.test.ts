@@ -186,6 +186,46 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(await wait).toBe(answered ? "answered" : "deadline-expired");
 	});
 
+	it("a refreshed finding answers a pull-only wait even if a sibling fails (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state, refresh } = wire("pull");
+		for (const identifier of ["semantic", "syntax"]) {
+			state.dynamicRegistrations.set(identifier, {
+				method: "textDocument/diagnostic",
+				identifier,
+			});
+		}
+		const clean = { kind: "full", items: [] };
+		const send = vi.mocked(state.connection.sendRequest);
+		send.mockResolvedValue(clean);
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			pullOnly: true,
+		});
+		send
+			.mockResolvedValueOnce({ kind: "full", items: [finding("error")] })
+			.mockRejectedValueOnce(new Error("no semantic answer"));
+		await refresh();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual([
+			finding("error"),
+		]);
+		expect(await wait).toBe("answered");
+	});
+
+	it("unchanged without any previous answer is not clean (#6114)", async () => {
+		vi.useFakeTimers();
+		const { state } = wire("pull");
+		vi.mocked(state.connection.sendRequest).mockResolvedValue({
+			kind: "unchanged",
+			resultId: "missing",
+		});
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+			pullOnly: true,
+		});
+		await vi.advanceTimersByTimeAsync(500);
+		expect(await wait).toBe("deadline-expired");
+	});
+
 	it("a push cannot finish a partial pull-only wait (#6114)", async () => {
 		vi.useFakeTimers();
 		const { state, publish } = wire("pull");
