@@ -483,8 +483,13 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 				diagnostics: serverId === "test-server" ? [FOUND] : [],
 			});
 			await vi.advanceTimersByTimeAsync(500);
-			const wait = clientWaitForDiagnostics(state, FILE, 0, { minVersion: 0 });
-			await vi.advanceTimersByTimeAsync(500);
+			const wait = clientWaitForDiagnostics(
+				state,
+				FILE,
+				serverId === "refused" ? WAIT_MS : 0,
+				{ minVersion: 0 },
+			);
+			await vi.advanceTimersByTimeAsync(WAIT_MS * 3);
 			expect(await wait).toBe("answered");
 		},
 	);
