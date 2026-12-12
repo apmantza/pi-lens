@@ -4866,55 +4866,36 @@ async function pullDiagnosticSource(
 			noteReadinessGate(state);
 			return { status: "unavailable" };
 		}
-		let primaryCount: number;
-		if (report.kind === "unchanged") {
-			// #1104: same resultId basis as last time — an omitted `items` here
-			// means "no change", NOT "clean". Overwriting with `[]` would be the
-			// exact false-clean shape #570/#571 already fixed for the touch path;
-			// keep the previously stored diagnostics and binding as-is.
-			// #1667: "the previously stored diagnostics" means THIS SOURCE's, so
-			// one source reporting unchanged neither inherits nor disturbs another
-			// source's findings for the same file.
-			primaryCount = pullSourceDiagnostics(
-				state,
-				normalizedPath,
-				identifier,
-			).length;
-		} else {
-			const primaryItems = normalizeLspDiagnostics(report.items ?? []);
-			// #1667: replace only this source's slice; `documentPullDiagnostics`
-			// becomes the deduped union of every source that has reported.
-			storePullSourceDiagnostics(
-				state,
-				normalizedPath,
-				identifier,
-				primaryItems,
-			);
-			primaryCount = primaryItems.length;
-		}
+		// #1104/#1667: unchanged inherits this source's slice, never an empty
+		// replacement. Only a full report supplies a new array to date.
+		const full =
+			report.kind === "unchanged"
+				? undefined
+				: normalizeLspDiagnostics(report.items ?? []);
+		if (full)
+			storePullSourceDiagnostics(state, normalizedPath, identifier, full);
+		const primaryCount =
+			full?.length ??
+			pullSourceDiagnostics(state, normalizedPath, identifier).length;
 		dateAnswer(normalizedPath);
-		// #6114: a full finding stands on its own. The union needs a whole
-		// round with at least one full report, irrespective of which source
-		// replies last or whether it carries an inherited finding.
-		const full = report.kind !== "unchanged";
-		const freshFinding = full && primaryCount > 0;
-		let complete = full && !freshFinding;
+
+		// #6114: a full finding stands alone. The union needs all replies and
+		// at least one full report, regardless of which source answers last.
 		if (round) {
 			round.remaining--;
-			round.full ||= full;
-			complete =
-				round.remaining === 0 &&
-				round.full &&
-				storedPullStands(state, normalizedPath);
+			round.full ||= full !== undefined;
 		}
-		if (freshFinding || complete) {
+		const complete = round
+			? round.remaining === 0 &&
+				round.full &&
+				allPullSourcesCurrent(state, normalizedPath)
+			: full?.length === 0;
+		const finding = full?.length ? full : undefined;
+		if (finding || complete) {
 			bumpDiagnosticsVersion(state, normalizedPath);
 			state.pullAnswerVersions ??= new WeakMap();
-			if (freshFinding) {
-				const answer = pulledAnswer(state, normalizedPath, identifier);
-				if (answer)
-					state.pullAnswerVersions.set(answer, state.diagnosticsVersion);
-			}
+			if (finding)
+				state.pullAnswerVersions.set(finding, state.diagnosticsVersion);
 			if (complete) {
 				const union = state.documentPullDiagnostics.get(normalizedPath);
 				if (union)
@@ -5661,27 +5642,25 @@ function storedAnswerStands(
 		(push !== undefined &&
 			emptyAnswerStands(state, state.answeredUnder?.get(push)) &&
 			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
-		storedPullStands(state, normalizedPath) ||
+		allPullSourcesCurrent(state, normalizedPath) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
 	);
 }
 
 /** #6114: an empty pull needs a current answer from every live source (#240). */
-function storedPullStands(
+function allPullSourcesCurrent(
 	state: LSPClientState,
 	normalizedPath: string,
 ): boolean {
 	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
-	return (
-		!!sources?.size &&
-		pullDiagnosticSources(state).every((id) => {
-			const answer = sources.get(id ?? BARE_PULL_SOURCE);
-			return (
-				answer !== undefined &&
-				emptyAnswerStands(state, state.answeredUnder?.get(answer))
-			);
-		})
-	);
+	if (!sources?.size) return false;
+	return pullDiagnosticSources(state).every((id) => {
+		const answer = sources.get(id ?? BARE_PULL_SOURCE);
+		return (
+			answer !== undefined &&
+			emptyAnswerStands(state, state.answeredUnder?.get(answer))
+		);
+	});
 }
 
 /** #6073: the only writer of {@link LSPClientState.answeredUnder}. */
@@ -5893,18 +5872,6 @@ export async function clientWaitForDiagnostics(
 		);
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
-	// #1531: the freshness gate is PER PATH. `minVersion` is a reading of the
-	// client-global counter, and `diagnosticsVersionsByPath` stores that same
-	// counter's value at each store — the two are on one axis, so comparing them
-	// asks "has a publication landed for THIS file since the baseline?" instead of
-	// "has anything at all landed on this client?". Reading the global counter here
-	// let a sibling file's publication end this file's wait before its own budget
-	// lapsed, which then labelled the outcome row `silent` (reserved for "own
-	// budget lapsed with nothing published") instead of `cut_off`.
-	const hasFreshDiagnostics = (): boolean =>
-		minVersion === undefined ||
-		diagnosticsVersionForPath(state, normalizedPath) > minVersion;
-
 	// Version coherence: a cached push is "stale" only when the server reported
 	// the document version it computed against AND that version lags the latest
 	// didChange we sent. This prevents serving diagnostics from a superseded
@@ -5919,40 +5886,52 @@ export async function clientWaitForDiagnostics(
 		return currentVersion !== undefined && cachedVersion < currentVersion;
 	};
 
+	// #1531: a publication for another path can advance the global counter,
+	// but cannot satisfy this wait's baseline.
+	const versionsMatch = (): boolean =>
+		(minVersion === undefined ||
+			diagnosticsVersionForPath(state, normalizedPath) > minVersion) &&
+		!isVersionStale();
+
 	// #6114: a pull can land between the caller's send and this wait. Without
 	// a caller baseline only a pull accepted during the wait is new.
 	const pullBaseline = minVersion ?? state.diagnosticsVersion;
-	const newPullAnswered = (): boolean => {
+	const fresh = (answer: LSPDiagnostic[]) =>
+		(state.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
+	const freshPullAnswer = (): LSPDiagnostic[] | undefined => {
 		const union = state.documentPullDiagnostics.get(normalizedPath);
-		if (!union) return false;
-		const fresh = (answer: LSPDiagnostic[]) =>
-			(state.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
+		if (!union) return undefined;
 		// A complete round can confirm an older finding. Only clean needs readiness.
-		if (fresh(union))
-			return union.length > 0 || storedPullStands(state, normalizedPath);
-		if (union.length === 0) return false;
+		if (
+			fresh(union) &&
+			(union.length > 0 || allPullSourcesCurrent(state, normalizedPath))
+		)
+			return union;
+		if (union.length === 0) return undefined;
 		// A later empty slice rebuilds the union but leaves a sibling's finding intact.
 		for (const slice of state.documentPullDiagnosticsBySource
 			?.get(normalizedPath)
 			?.values() ?? []) {
-			if (slice.length > 0 && fresh(slice)) return true;
+			if (slice.length > 0 && fresh(slice)) return slice;
 		}
-		return false;
+		return undefined;
 	};
 	// #4782: a later receipt in the quiet window must be read before the
 	// stored answer can settle a wait.
 	const laterReceiptPending = (): boolean =>
 		state.pendingDiagnostics.has(normalizedPath);
+	const settlePull = (startedAt: number): PushWaitOutcome => {
+		logTypeScriptPullSettle(
+			state,
+			normalizedPath,
+			Date.now() - startedAt,
+			pullSettleSource,
+		);
+		return "answered";
+	};
 	let deferredPull: { startedAt: number; deadlineAt: number } | undefined;
 	if (state.workspaceDiagnosticsSupport.mode === "pull") {
-		// Pull is authoritative. An AFFIRMATIVE outcome — diagnostics `found`, or
-		// an authoritative empty `clean` report — ends the wait. An `unavailable`
-		// pull (dead client / no reply / thrown) is NOT clean and must not
-		// short-circuit: fall through to the push-wait/timeout backstop. This is
-		// the #240 fix — previously the early-return also fired on
-		// `hasFreshDiagnostics()`, which is unconditionally true when there is no
-		// version baseline (`minVersion === undefined`), so a failed pull returned
-		// 0 and was read as a fresh clean.
+		// #240: an unavailable pull is not clean, even without a version baseline.
 		// #1639: the settle operation's OWN clock — durationMs on the eventual
 		// log record measures from here, never from didOpen (that stays in
 		// metadata.elapsedSinceDidOpenMs, computed separately below).
@@ -5985,15 +5964,7 @@ export async function clientWaitForDiagnostics(
 		// touch reads inconclusive, never clean.
 		if (firstPull === PULL_UNSETTLED) return unansweredPullOutcome();
 		let outcome = firstPull;
-		if (outcome.status === "found") {
-			logTypeScriptPullSettle(
-				state,
-				normalizedPath,
-				Date.now() - pullSettleStartedAt,
-				pullSettleSource,
-			);
-			return "answered";
-		}
+		if (outcome.status === "found") return settlePull(pullSettleStartedAt);
 		let cleanGeneration =
 			outcome.status === "clean"
 				? pullGenerationFor(state, normalizedPath)
@@ -6046,7 +6017,7 @@ export async function clientWaitForDiagnostics(
 		const sawClean =
 			cleanGeneration === pullGenerationFor(state, normalizedPath) &&
 			(state.documentPullDiagnosticsBySource?.has(normalizedPath)
-				? storedPullStands(state, normalizedPath)
+				? allPullSourcesCurrent(state, normalizedPath)
 				: state.documentPullDiagnostics.has(normalizedPath) &&
 					pullDiagnosticSources(state).length === 1);
 		// #6073: loading or a failed load was announced during the hold and nothing
@@ -6058,35 +6029,20 @@ export async function clientWaitForDiagnostics(
 			noteReadinessGate(state);
 			return enterAgain(pullDeadlineAt);
 		}
-		// #5097: an abort that cut the pull leaves nothing to wait for: the push
-		// wait below would run out the whole budget. #5911 r2: the outcome names
-		// the abort (or a death that came with it).
-		if (!sawClean && outcome.status !== "found" && callerSignal?.aborted) {
-			return unansweredPullOutcome();
-		}
-		const replied = outcome.status === "found" || sawClean;
-		const useReplacement = options.pullOnly && !replied;
-		if (useReplacement && !newPullAnswered()) return unansweredPullOutcome();
-		if (replied || useReplacement) {
-			if (
-				useReplacement &&
-				laterReceiptPending() &&
-				state.documentPullDiagnostics.get(normalizedPath)?.length === 0
-			) {
-				// Use the quiet window, but still require a pull to settle this wait.
-				deferredPull = {
-					startedAt: pullSettleStartedAt,
-					deadlineAt: pullDeadlineAt,
-				};
-			} else {
-				logTypeScriptPullSettle(
-					state,
-					normalizedPath,
-					Date.now() - pullSettleStartedAt,
-					pullSettleSource,
-				);
-				return "answered";
-			}
+		if (outcome.status === "found" || sawClean)
+			return settlePull(pullSettleStartedAt);
+		// #5097: an abort that cut the pull leaves nothing to wait for.
+		if (callerSignal?.aborted) return unansweredPullOutcome();
+		if (options.pullOnly) {
+			const replacement = freshPullAnswer();
+			if (!replacement) return unansweredPullOutcome();
+			if (replacement.length > 0 || !laterReceiptPending())
+				return settlePull(pullSettleStartedAt);
+			// The quiet window delays a clean verdict but cannot supply the pull.
+			deferredPull = {
+				startedAt: pullSettleStartedAt,
+				deadlineAt: pullDeadlineAt,
+			};
 		}
 	}
 
@@ -6098,30 +6054,26 @@ export async function clientWaitForDiagnostics(
 	// wait that sent a version (`minVersion`) can settle on it: a dependent's
 	// version does not move when its dependency changes, so a wait with no
 	// baseline would read an empty answer the dependency change made stale.
-	const storedAnswerSettles = (): boolean =>
-		hasFreshDiagnostics() &&
-		!isVersionStale() &&
+	const readyAtArm =
+		versionsMatch() &&
 		(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
 			(minVersion !== undefined &&
 				state.diagnosticDocVersions?.has(normalizedPath) === true) ||
-			newPullAnswered());
+			freshPullAnswer() !== undefined);
 
-	if (storedAnswerSettles() && !laterReceiptPending()) {
-		return "answered";
-	}
+	if (readyAtArm && !laterReceiptPending()) return "answered";
 	// #4785 F4: a wait resolves before its deadline only while an answer for
 	// the path is stored. The touch reads "no answer" only from a wait that ran
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
 	// clear removed read as a confirmed clean.
 	const answerStored = (): boolean =>
 		deferredPull
-			? !laterReceiptPending() && newPullAnswered()
-			: hasFreshDiagnostics() &&
-				!isVersionStale() &&
+			? !laterReceiptPending() && freshPullAnswer() !== undefined
+			: versionsMatch() &&
 				storedAnswerStands(state, normalizedPath) &&
 				(state.pushDiagnostics.has(normalizedPath) ||
 					!!state.documentPullDiagnostics.get(normalizedPath)?.length ||
-					newPullAnswered());
+					freshPullAnswer() !== undefined);
 
 	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
 	const pushBudgetMs =
@@ -6140,7 +6092,7 @@ export async function clientWaitForDiagnostics(
 		let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 		/** A settle came due while a later receipt was pending: the early
 		 * return above, or the quiet window below. */
-		let settleDeferred = deferredPull !== undefined || storedAnswerSettles();
+		let settleDeferred = deferredPull !== undefined || readyAtArm;
 		// #5895 r10 (CodeRabbit AKf0J): the caller's own abort (the turn's
 		// Escape, a tool call's cancel), the signal the pull phase above already
 		// honours, ends the wait beside the race's cancel. Without it an Escape
@@ -6191,7 +6143,7 @@ export async function clientWaitForDiagnostics(
 
 		const onDiagnostics = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (!hasFreshDiagnostics() || isVersionStale()) return;
+			if (!versionsMatch()) return;
 			if (debounceTimer) clearTimeout(debounceTimer);
 
 			// Adaptive debounce: use time since last push to compute remaining
@@ -6254,14 +6206,8 @@ export async function clientWaitForDiagnostics(
 			else cancelSignal.addEventListener("abort", onAborted, { once: true });
 		}
 	});
-	if (deferredPull && settled === "answered") {
-		logTypeScriptPullSettle(
-			state,
-			normalizedPath,
-			Date.now() - deferredPull.startedAt,
-			pullSettleSource,
-		);
-	}
+	if (deferredPull && settled === "answered")
+		return settlePull(deferredPull.startedAt);
 	// #6073: armed for a publish, and the server now answers pulls: the pull
 	// branch decides by its own rules, and a failed pull comes back here.
 	return settled === PULL_REGISTERED ? enterAgain(pushDeadlineAt) : settled;
