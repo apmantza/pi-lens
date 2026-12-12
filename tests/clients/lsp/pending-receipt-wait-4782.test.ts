@@ -469,7 +469,7 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 		});
 		publish({ uri: URI, version: 1, diagnostics: [FOUND] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
-		const stored = state.pushDiagnostics.get(KEY)!;
+		const stored = state.pushDiagnostics.get(KEY) as LSPDiagnostic[];
 		const finding = stored[0];
 		const readFinding = vi.fn(() => finding);
 		Object.defineProperty(stored, "0", { get: readFinding });

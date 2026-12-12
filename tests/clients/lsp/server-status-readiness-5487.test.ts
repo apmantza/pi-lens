@@ -155,6 +155,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	it.each([1200, 1500, 3000])(
 		"an empty push cannot replace the pull due at %i ms (#6110)",
 		async (delay) => {
+			writeDurableLatencyRows();
 			const filePath = register({
 				FAKE_LSP_PUBLISH_SEQUENCE: "empty",
 				FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS: "60",
@@ -170,6 +171,21 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			} else {
 				expect(result?.inconclusive).toBe(true);
 				expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+				await flushLatencyLog();
+				const { rows, skipped } = readNdjsonRows<{
+					phase?: string;
+					metadata?: Record<string, unknown>;
+				}>(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				expect(rows).toContainEqual(
+					expect.objectContaining({
+						phase: "lsp_diagnostics_timeout",
+						metadata: expect.objectContaining({
+							unansweredServerIds: ["fake-rust"],
+							attributedToPrimary: true,
+						}),
+					}),
+				);
 			}
 		},
 		30_000,
