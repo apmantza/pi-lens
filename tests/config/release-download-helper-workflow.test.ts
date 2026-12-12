@@ -1085,24 +1085,39 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 			expect(why.length).toBeGreaterThanOrEqual(24);
 	});
 
-	it("the four bun installs come from the npm registry, after setup-node, at latest", () => {
+	it("installs bun after setup-node from npm, pinned and script-free for the latest-host check", () => {
 		// Recurrence #5420: `oven-sh/setup-bun` with `bun-version: latest` listed
 		// tags through the GitHub API and downloaded from a release, uncached
 		// and unretried. `npm install --global bun@latest` keeps `latest` and
 		// takes the platform binary from the registry, where the workflow's
 		// npm_config_fetch_retries applies and a 404 is not retried.
-		const doc = workflowDocument(
-			readFileSync(join(WORKFLOWS, "install-smoke.yml"), "utf8"),
-		) as Document;
+		const jobs = ["install-smoke.yml", "strict-install.yml"].flatMap((file) => {
+			const doc = workflowDocument(
+				readFileSync(join(WORKFLOWS, file), "utf8"),
+			) as Document;
+			return Object.entries(doc.jobs ?? {});
+		});
 		const installs: string[] = [];
-		for (const [job, body] of Object.entries(doc.jobs ?? {})) {
+		for (const [job, body] of jobs) {
 			const steps = body.steps ?? [];
 			for (const [index, step] of steps.entries()) {
-				if (typeof step.run !== "string" || !/\bbun@/.test(step.run)) continue;
-				installs.push(`${job}.steps[${index}]`);
-				expect(codeLines(step.run).trim()).toBe(
-					"npm install --global bun@latest",
-				);
+				if (
+					typeof step.run !== "string" ||
+					!/\bbun(?:-linux-x64)?@/.test(step.run)
+				)
+					continue;
+				installs.push(job);
+				if (job === "host-latest-smoke") {
+					expect(codeLines(step.run).trim()).toMatch(
+						/^npm install --global --ignore-scripts @oven\/bun-linux-x64@\d+\.\d+\.\d+\n/,
+					);
+					expect(step.run).toContain(
+						'echo "$(npm root -g)/@oven/bun-linux-x64/bin" >> "$GITHUB_PATH"',
+					);
+				} else
+					expect(codeLines(step.run).trim()).toBe(
+						"npm install --global bun@latest",
+					);
 				const node = steps.findIndex(
 					(other) =>
 						typeof other.uses === "string" &&
@@ -1112,8 +1127,9 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 				expect(node).toBeLessThan(index);
 			}
 		}
+		expect(installs).toContain("host-latest-smoke");
 		assertNonEmptyScan(
-			"bun install steps in install-smoke.yml",
+			"bun install steps in install-smoke.yml and strict-install.yml",
 			installs.length,
 			4,
 		);

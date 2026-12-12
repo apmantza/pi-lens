@@ -141,15 +141,17 @@ describe("the cuts leave master, the merge queue and dispatches intact (#5112)",
 	// tool-smoke.yml's steps enumerate).
 	it("strict-install.yml never starts on a pull request and keeps a master push and a dispatch", () => {
 		const triggers = Object.keys(strictInstall.on).sort();
-		expect(triggers).toEqual(["push", "workflow_dispatch"]);
+		expect(triggers).toEqual(["push", "schedule", "workflow_dispatch"]);
 		expect(strictInstall.on.push).toEqual({ branches: ["master"] });
 		for (const event of ["pull_request", "pull_request_target", "merge_group"])
 			expect(strictInstall.on[event], event).toBeUndefined();
 		const job = strictInstall.jobs["strict-install-cold-cache"];
 		expect(job.name).toBe("Strict install (cold npm cache) (fast-fail)");
-		// Without a pull_request trigger the job needs no gate, and ci.yml has
-		// none left to skip.
-		expect(job.if).toBeUndefined();
+		// Only the latest-host check runs nightly.
+		for (const event of ["push", "workflow_dispatch", "schedule"])
+			expect(evaluate(job.if ?? "true", event), event).toBe(
+				event !== "schedule",
+			);
 		expect(ci.jobs["strict-install-cold-cache"]).toBeUndefined();
 	});
 

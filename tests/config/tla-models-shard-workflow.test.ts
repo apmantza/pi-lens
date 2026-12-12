@@ -3,6 +3,10 @@ import { join, resolve, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import {
+	evaluateShardVerdict,
+	readJobs,
+} from "../../scripts/check-shard-verdict.mjs";
+import {
 	MODEL_COSTS_FILE,
 	MODEL_COST_RANK_TOLERANCE,
 	formatShardBalance,
@@ -32,7 +36,7 @@ type Job = {
 	if?: string;
 	env?: Record<string, string>;
 	permissions?: Record<string, string>;
-	strategy?: { "fail-fast"?: boolean; matrix?: { shard?: number[] } };
+	strategy?: { "fail-fast"?: boolean; matrix?: { shard?: string[] } };
 	steps?: Step[];
 };
 
@@ -84,7 +88,13 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		);
 		// The shard population this aggregate classifies is the `tla-shards`
 		// matrix's own rows, matched by name, never a list of job ids.
-		expect(step?.env?.SHARD_JOB_PATTERN).toMatch(/\^TLA\\\+ models \\\(shard/);
+		const pattern = new RegExp(String(step?.env?.SHARD_JOB_PATTERN));
+		for (const leg of JOBS["tla-shards"].strategy?.matrix?.shard ?? []) {
+			expect(pattern.test(`TLA+ checks (${leg})`), leg).toBe(true);
+		}
+		expect(pattern.test("TLA+ checks")).toBe(false);
+		expect(pattern.test("TLA+ models")).toBe(false);
+		expect(pattern.test("Unit tests (shard 1/5)")).toBe(false);
 		// And the verdict runs on the row's real work step: a cancelled shard is
 		// a pass only when THIS step concluded success (#4672).
 		expect(step?.env?.SHARD_CHECK_STEP).toBe(
@@ -101,25 +111,56 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		});
 	});
 
+	// #5505: replay #4672 with just the matrix prefix changed.
+	it.each([
+		["tla-cancelled-complete.real.json", "warn"],
+		["tla-cancelled-in-flight.synthetic.json", "fail"],
+	])("judges renamed shards in %s as %s", async (file, outcome) => {
+		const jobs = await readJobs({
+			jobsFile: join(ROOT, "tests/fixtures/ci-shard-verdict", file),
+		});
+		const env = JOBS["tla-models"].steps?.find(
+			(step) => step.env?.SHARD_JOB_PATTERN,
+		)?.env;
+		const verdict = evaluateShardVerdict({
+			label: "TLA+ models",
+			result: "cancelled",
+			shardPattern: new RegExp(String(env?.SHARD_JOB_PATTERN)),
+			checkStep: env?.SHARD_CHECK_STEP,
+			jobs: jobs.map((job) => ({
+				...job,
+				name: job.name?.replace("TLA+ models (", "TLA+ checks ("),
+			})),
+		});
+		expect(verdict.outcome).toBe(outcome);
+		expect(verdict.line).toContain("TLA+ checks (shard 4/4)");
+	});
+
 	// Recurrence: a literal shard count beside a matrix edit (`--shard k/3`
 	// with four matrix entries) silently runs a fraction of the models nowhere.
-	// The count has ONE source, `strategy.job-total`, in the job name and the
-	// `--shard` denominator, and the matrix is exactly 1..N.
-	it("derives the shard denominator from the matrix, never a literal", () => {
+	// #5505: GitHub shows the unexpanded name on skip and appends the axis
+	// value on a run. Neither spelling may shadow the required aggregate.
+	it("keeps the skipped name literal and checks each shard against the matrix size", () => {
 		const shard = JOBS["tla-shards"];
 		const shards = shard.strategy?.matrix?.shard ?? [];
 		expect(shards).toEqual(
-			Array.from({ length: shards.length }, (_, index) => index + 1),
+			Array.from(
+				{ length: shards.length },
+				(_, i) => `shard ${i + 1}/${shards.length}`,
+			),
 		);
 		expect(shards.length).toBeGreaterThan(1);
 		expect(shard.strategy?.["fail-fast"]).toBe(false);
-		expect(shard.name).toBe(
-			"TLA+ models (shard ${{ matrix.shard }}/${{ strategy.job-total }})",
+		expect(shard.name).toBe("TLA+ checks");
+		const step = shard.steps?.find((entry) =>
+			entry.run?.includes("check-tla-models.mjs"),
 		);
-		const run = shard.steps?.map((entry) => entry.run ?? "").join("\n") ?? "";
-		expect(run).toMatch(
-			/^\s*node scripts\/check-tla-models\.mjs --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}\s*$/m,
-		);
+		expect(step?.env?.SHARD).toBe("${{ matrix.shard }}");
+		expect(step?.run?.trim().split("\n")).toEqual([
+			"java -version",
+			'test "${SHARD##*/}" = "${{ strategy.job-total }}"',
+			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }"',
+		]);
 	});
 
 	// Recurrence: the pre-#3918 single job ran every config in one runner and

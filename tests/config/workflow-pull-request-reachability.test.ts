@@ -227,14 +227,8 @@ function repoWorkflowFiles(): WorkflowFile[] {
  * preferred answer when the lane's steps can run pre-merge at all.
  */
 const EXEMPTIONS: Readonly<Record<string, string>> = {
-	".github/workflows/cache-prune.yml::prune":
-		"the deleting job of the cache cleanup (#4358): it removes shared repository state, so it runs on the nightly schedule or a push to master only. The pull_request run executes the same script and the same listing in the `plan` job, as a dry run with a read-only token, so the edited lines still run pre-merge",
 	".github/workflows/close-keyword-verification.yml::verify":
 		"pull_request_target gated on github.event.pull_request.merged == true: it verifies what the close keywords DID once the PR is merged, which cannot be observed before the merge",
-	".github/workflows/install-smoke.yml::host-latest-notify":
-		"the tracking-issue writer for the advisory nightly drift lane above (#4077): it files, refreshes or closes one issue from that lane's outcomes, scoped to the schedule or master, so a pull request has no drift to report and must not write the issue",
-	".github/workflows/install-smoke.yml::host-latest-smoke":
-		"advisory nightly drift lane: it installs the newest published host to detect upstream drift on a schedule, a signal about the ecosystem's state at a point in time rather than about the PR's diff (#2613)",
 	".github/workflows/tla-nightly.yml::report":
 		"the #3878 nightly tracking-issue writer reads merged history and files, updates or closes one issue; only scheduled or manual master runs may write that record. PRs exercise the TLC shard runner and the drift reporter tests without an issue-write token",
 };
@@ -245,6 +239,11 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 		() => {
 			const files = repoWorkflowFiles();
 			const { flagged, jobsExamined } = findPullRequestUnreachableJobs(files);
+			// #5505: neither a new exemption nor a missed job can replace these two.
+			expect(flagged).toEqual([
+				".github/workflows/close-keyword-verification.yml::verify",
+				".github/workflows/tla-nightly.yml::report",
+			]);
 			assertSortedRegistry(
 				"workflow-pull-request-reachability exemptions",
 				Object.keys(EXEMPTIONS),
@@ -269,7 +268,8 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 				// 19 jobs examined (an `if:` or a matrix), 7 flagged.
 				scannedCount: jobsExamined,
 				minScanned: 9,
-				minFlagged: 3,
+				// #5505: only merged-PR verification and the nightly TLA+ report remain.
+				minFlagged: 2,
 				minReasonLength: 40,
 				remediation:
 					"Give the job a pull_request-eligible cell the way install-smoke's pi-load/smoke/mise-repro do " +

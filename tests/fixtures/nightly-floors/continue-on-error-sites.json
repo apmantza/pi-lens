@@ -39,39 +39,39 @@
 			"status": "no-floor",
 			"reason": "Tracker maintenance. Gating the notifier would let an issue-upsert failure mask the smoke's own verdict, which the job outputs already carry; a failed upsert shows as this step's outcome in the run log."
 		},
-		".github/workflows/install-smoke.yml#host-latest-notify#Notify install drift (file/refresh on failure, close on green)": {
+		".github/workflows/strict-install.yml#host-latest-notify#Notify install drift (file/refresh on failure, close on green)": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance. The notifier reads all eight host-latest-smoke step outcomes, files or refreshes the tracker on any failure and closes it on green; gating the gh upsert itself would mask the lane's verdict."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Build dist": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Build dist": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed dist build files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Download grammars (files[] contract, not build:dist's concern)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Download grammars (files[] contract, not build:dist's concern)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed grammar download files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Install deps (ci, scripts off)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Install deps (ci, scripts off)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed install files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Install tarball into a clean project": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Install tarball into a clean project": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed tarball install files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Pack the current repo": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Pack the current repo": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed npm pack files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Pin devDependency to @latest (no-save, scripts off)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Pin devDependency to @latest (no-save, scripts off)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed pin files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Resolve @latest": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Resolve @latest": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A resolve failure files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Selftest under bun (strictest resolver)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Selftest under bun (strictest resolver)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed bun selftest files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},

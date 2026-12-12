@@ -1,0 +1,38 @@
+name: Cache prune plan
+
+# Only the read-only plan belongs on pull requests (#5505).
+on:
+  pull_request:
+    paths:
+      - .github/workflows/cache-prune-plan.yml
+      - .github/workflows/cache-prune.yml
+      - scripts/prune-actions-cache.mjs
+
+permissions: {}
+
+concurrency:
+  group: cache-prune-dry-run
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Cache prune plan (dry run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: List the caches a real run would delete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/prune-actions-cache.mjs

@@ -7,10 +7,12 @@ name: Strict install
 on:
   push:
     branches: [master]
+  schedule:
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: strict-install-${{ github.ref }}
+  group: strict-install-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions: {}
@@ -43,6 +45,7 @@ jobs:
   # a manual dispatch keep it).
   strict-install-cold-cache:
     name: Strict install (cold npm cache) (fast-fail)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     # refs #3123: this is a single dependency install plus prepare; keep a
     # bounded runner even if the registry or a lifecycle child hangs.
@@ -76,3 +79,164 @@ jobs:
           set -euxo pipefail
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
           npx -y "npm@${npm_pin}" install --strict-allow-scripts --no-audit --no-fund
+
+  # The latest-host drift check shares this non-PR workflow, not the PR range check (#5505).
+  host-latest-smoke:
+    name: host latest nightly (advisory)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default.
+    # Only 1 successful master run in the window; measured 40s; timeout = floor
+    # of 10 min.
+    timeout-minutes: 10
+    # #4077: read-only, so a dispatch on any ref runs the smoke. The tracking
+    # issue is written by `host-latest-notify` below, from these outcomes.
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      resolve: ${{ steps.resolve.outcome }}
+      install_ci: ${{ steps.install_ci.outcome }}
+      install_deps: ${{ steps.install_deps.outcome }}
+      grammars: ${{ steps.grammars.outcome }}
+      build_dist: ${{ steps.build_dist.outcome }}
+      pack: ${{ steps.pack.outcome }}
+      install_tarball: ${{ steps.install_tarball.outcome }}
+      selftest: ${{ steps.selftest.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: true
+          node-version: "22"
+
+      # The platform package ships the executable without a postinstall shim.
+      - name: Setup bun
+        shell: bash
+        run: |
+          npm install --global --ignore-scripts @oven/bun-linux-x64@1.3.11
+          echo "$(npm root -g)/@oven/bun-linux-x64/bin" >> "$GITHUB_PATH"
+
+      # Retried (review S3a): a registry 429/5xx here must not silently mark
+      # the nightly lane "clean" or blow up before it can even alert.
+      - name: Resolve @latest
+        id: resolve
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node scripts/npm-retry.mjs view @earendil-works/pi-coding-agent@latest version)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "::notice::nightly host lane resolved @earendil-works/pi-coding-agent@latest to $VERSION"
+
+      # Install the lock before pinning the target host. Scripts are off, so
+      # download the grammars explicitly before packing (#2613).
+      - name: Install deps (ci, scripts off)
+        id: install_ci
+        continue-on-error: true
+        if: steps.resolve.outcome == 'success'
+        run: node scripts/npm-retry.mjs ci --ignore-scripts --no-audit --no-fund
+
+      - name: Pin devDependency to @latest (no-save, scripts off)
+        id: install_deps
+        continue-on-error: true
+        if: steps.install_ci.outcome == 'success'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          node scripts/npm-retry.mjs install --no-save --ignore-scripts --no-audit --no-fund \
+            "@earendil-works/pi-coding-agent@${{ steps.resolve.outputs.version }}"
+
+      - name: Download grammars (files[] contract, not build:dist's concern)
+        id: grammars
+        continue-on-error: true
+        if: steps.install_deps.outcome == 'success'
+        run: node scripts/download-grammars.js --core --dest grammars
+
+      - name: Build dist
+        id: build_dist
+        continue-on-error: true
+        if: steps.grammars.outcome == 'success'
+        run: npm run build:dist
+
+      - name: Pack the current repo
+        id: pack
+        continue-on-error: true
+        if: steps.build_dist.outcome == 'success'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          TARBALL="$(npm pack --silent | tail -1)"
+          echo "TARBALL=$PWD/$TARBALL" >> "$GITHUB_ENV"
+
+      - name: Install tarball into a clean project
+        id: install_tarball
+        continue-on-error: true
+        if: steps.pack.outcome == 'success'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
+          npm init -y >/dev/null
+          # pi-lens-ignore: zizmor:adhoc-packages
+          node "$GITHUB_WORKSPACE/scripts/npm-retry.mjs" install "$TARBALL"
+
+      - name: Selftest under bun (strictest resolver)
+        id: selftest
+        continue-on-error: true
+        if: steps.install_tarball.outcome == 'success'
+        shell: bash
+        run: |
+          set -uxo pipefail
+          cd "$RUNNER_TEMP/proj"
+          SELFTEST="$(node -e 'console.log(require.resolve("pi-lens/scripts/install-selftest.mjs"))')"
+          bun "$SELFTEST" --allow-soft
+
+  # A branch dispatch tests the install without touching the tracker (#4077).
+  host-latest-notify:
+    name: host latest notify (advisory)
+    needs: host-latest-smoke
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && needs.host-latest-smoke.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # file/refresh/close the drift tracking issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      # Runs every time (always()), success or failure: on drift it files or
+      # refreshes the tracker; on a clean run it CLOSES an existing tracker
+      # (#2613 acceptance: "closed when green again"). See
+      # scripts/notify-install-smoke-drift.mjs for the outcome-table ->
+      # report mapping and scripts/lib/install-smoke-drift.mjs for the pure
+      # body-building logic (tested in tests/scripts/).
+      - name: Notify install drift (file/refresh on failure, close on green)
+        # Tracker maintenance must not mask the advisory smoke lane's own
+        # verdict; the notifier's gh failure is non-gating at this step.
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESOLVED_VERSION: ${{ needs.host-latest-smoke.outputs.version }}
+          RESOLVE_OUTCOME: ${{ needs.host-latest-smoke.outputs.resolve }}
+          INSTALL_CI_OUTCOME: ${{ needs.host-latest-smoke.outputs.install_ci }}
+          INSTALL_DEPS_OUTCOME: ${{ needs.host-latest-smoke.outputs.install_deps }}
+          GRAMMARS_OUTCOME: ${{ needs.host-latest-smoke.outputs.grammars }}
+          BUILD_DIST_OUTCOME: ${{ needs.host-latest-smoke.outputs.build_dist }}
+          PACK_OUTCOME: ${{ needs.host-latest-smoke.outputs.pack }}
+          INSTALL_TARBALL_OUTCOME: ${{ needs.host-latest-smoke.outputs.install_tarball }}
+          SELFTEST_OUTCOME: ${{ needs.host-latest-smoke.outputs.selftest }}
+        run: node scripts/notify-install-smoke-drift.mjs
