@@ -77,6 +77,38 @@ function systemMessages(
 }
 
 describe("pi-session: the built extension in a real AgentSession (#4632)", () => {
+	// Recurrence (#6106 review F5): with the option dropped, every tier test
+	// stayed green, and an untrusted session test ran trusted.
+	it.each([undefined, false, true])(
+		"keeps projectTrusted=%s through start, resume and restart",
+		async (projectTrusted) => {
+			const seen: boolean[] = [];
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: path.join(fixture.root, "trust-" + String(projectTrusted), "proj"),
+				...(projectTrusted !== undefined ? { projectTrusted } : {}),
+				inlineFactory: async () => (pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						seen.push(ctx.isProjectTrusted());
+					});
+				},
+				responses: [fauxAssistantMessage(fauxText("one"))],
+			});
+			await handle.prompt("one");
+			const resumed = await handle.resume([
+				fauxAssistantMessage(fauxText("two")),
+			]);
+			await resumed.prompt("two");
+			const restarted = await resumed.restart({ reason: "new" }, [
+				fauxAssistantMessage(fauxText("three")),
+			]);
+			await restarted.prompt("three");
+			expect(seen).toEqual(Array(3).fill(projectTrusted ?? true));
+			expect(restarted.errors).toEqual([]);
+		},
+		30_000,
+	);
+
 	it("runs session_start and a turn through the loaded copy", async () => {
 		const handle = await startPiSession({
 			root: fixture.root,

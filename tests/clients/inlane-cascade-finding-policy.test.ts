@@ -317,9 +317,10 @@ describe("in-lane cascade neighbour diagnostics take the finding policy (#3157)"
 			() => ({
 				...makeLspServiceDouble(),
 				getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
-				touchFile: vi
-					.fn()
-					.mockResolvedValue({ diags: [errorDiag(0, NODE_GAP, 2307)] }),
+				touchFile: vi.fn().mockResolvedValue({
+					diags: [errorDiag(0, NODE_GAP, 2307)],
+					confirmation: "confirmed",
+				}),
 			}),
 		],
 	];

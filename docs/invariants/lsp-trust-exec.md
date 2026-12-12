@@ -271,7 +271,9 @@
   sources the oldest decides. The question is asked when the
   answer is used: by the wait, by the client's readers (the path version and
   `getAllDiagnostics`), and by an empty publish that leaves its quiet window to
-  replace an older answer. Findings stand at any readiness. A first notice of
+  replace an older answer. An empty report about a related file whose request did
+  not stay settled stores nothing, as the requested file's own (#6104). Findings
+  stand at any readiness. A first notice of
   "ready" changes nothing for an answer already given; a pull in flight across
   it is asked again. A touch whose budget lapses on a loading server is
   inconclusive with reason `server-loading`
