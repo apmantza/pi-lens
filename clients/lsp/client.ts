@@ -4905,11 +4905,10 @@ async function pullDiagnosticSource(
 				primaryCount > 0
 					? pulledAnswer(state, normalizedPath, identifier)
 					: state.documentPullDiagnostics.get(normalizedPath);
-			if (answer)
-				(state.pullAnswerVersions ??= new WeakMap()).set(
-					answer,
-					state.diagnosticsVersion,
-				);
+			if (answer) {
+				state.pullAnswerVersions ??= new WeakMap();
+				state.pullAnswerVersions.set(answer, state.diagnosticsVersion);
+			}
 			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
 		}
 		let totalCount = primaryCount;
