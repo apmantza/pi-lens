@@ -633,6 +633,11 @@ const MAX_LOGGED_IDENTITY_CHARS = 200;
 
 interface IdentityEvidence {
 	display?: string;
+	/**
+	 * The full normalized value, never logged: the key #6109's cache evidence
+	 * is compared by, which must match the uncapped id the request path reads.
+	 */
+	full?: string;
 	hash?: string;
 	status: "complete" | "truncated" | "unavailable";
 }
@@ -649,6 +654,7 @@ function identityEvidence(value: unknown): IdentityEvidence {
 	const truncated = normalized.length > MAX_LOGGED_IDENTITY_CHARS;
 	return {
 		display: normalized.slice(0, MAX_LOGGED_IDENTITY_CHARS),
+		full: normalized,
 		hash: createHash("sha256").update(normalized).digest("hex"),
 		status: truncated ? "truncated" : "complete",
 	};
@@ -1818,13 +1824,6 @@ export function logCacheUsage(
 				return { status: "unavailable" };
 			}
 		};
-		const safeMessageString = (key: string): string | undefined => {
-			try {
-				return fullIdentity(messageRecord[key]);
-			} catch {
-				return undefined;
-			}
-		};
 		const currentProvider = safeMessageField("provider");
 		const responseModel = safeMessageField("responseModel");
 		const currentModel =
@@ -1849,12 +1848,17 @@ export function logCacheUsage(
 		// the display values capped for the log): a mid-session switch to another
 		// model or provider is a different cache.
 		const cacheEvidenceKey = providerCacheEvidenceKey(
-			safeMessageString("provider"),
-			safeMessageString("model"),
+			currentProvider.full,
+			safeMessageField("model").full,
 		);
 		if (
 			cacheEvidenceKey &&
-			providerServedFromCache(cacheReadEvidence, cacheWriteEvidence)
+			providerServedFromCache(
+				cacheRead,
+				cacheRead === undefined &&
+					!malformedProviderUsageFields.includes("cacheRead"),
+				cacheWriteEvidence.value,
+			)
 		)
 			recordProviderCacheHit(state, cacheEvidenceKey);
 		const estimatedNewTokens = estimateTokens(
@@ -2404,11 +2408,12 @@ export function providerCacheEvidenceKey(
  * reports `cacheRead: 0` on every turn keeps today's default, off.
  */
 function providerServedFromCache(
-	cacheRead: NumericEvidence,
-	cacheWrite: NumericEvidence,
+	cacheRead: number | undefined,
+	cacheReadAbsent: boolean,
+	cacheWrite: number | undefined,
 ): boolean {
-	if ((cacheRead.value ?? 0) > 0) return true;
-	return cacheRead.status === "absent" && (cacheWrite.value ?? 0) > 0;
+	if ((cacheRead ?? 0) > 0) return true;
+	return cacheReadAbsent && (cacheWrite ?? 0) > 0;
 }
 
 /** Remember one endpoint's hit, newest last, within the session's cap. */
@@ -2416,9 +2421,9 @@ function recordProviderCacheHit(
 	state: SessionAttributionState,
 	evidenceKey: string,
 ): void {
-	const hits = (state.providerCacheHits ?? []).filter(
-		(key) => key !== evidenceKey,
-	);
+	const hits = [...(state.providerCacheHits ?? [])];
+	const known = hits.indexOf(evidenceKey);
+	if (known >= 0) hits.splice(known, 1);
 	hits.push(evidenceKey);
 	if (hits.length > MAX_PROVIDER_CACHE_EVIDENCE)
 		hits.splice(0, hits.length - MAX_PROVIDER_CACHE_EVIDENCE);
