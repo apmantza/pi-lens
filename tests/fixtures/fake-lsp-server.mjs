@@ -232,6 +232,10 @@ const DELAY_AFTER_FIRST_PULL_MS = Number.parseInt(
 	process.env.FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS ?? "0",
 	10,
 );
+// #6014 r2: `FAKE_LSP_ERROR_FIRST_PULL=1` answers the first document pull with
+// a -32603 error (not a refusal) and every later one normally: a server that
+// fails one pull and then answers.
+let errorFirstPullSpent = false;
 // `FAKE_LSP_DELAY_FIRST_PULL=1` counts the first pull as already served, so
 // `FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS` delays it too (#4322: a server that is
 // slow from its very first answer, with no earlier case priming it).
@@ -259,6 +263,49 @@ function sendPullPush(uri) {
 			],
 		},
 	});
+}
+
+// #6012: rust-analyzer's cargo-check shape. `FAKE_LSP_PUSH_THEN_REFRESH=1` makes
+// every didOpen/didChange answer the pull at once (pair it with
+// `FAKE_LSP_RESPOND_PULL_WITH=empty`: native analysis finds nothing), then 40 ms
+// later publish ONE finding stamped with the document's version (what cargo
+// check found), then, 5 ms after that, send a server-initiated
+// `workspace/diagnostic/refresh` request. Measured on rust-analyzer: pull answer
+// +78 ms, publish +115 ms, refresh +120 ms, and no second publish after it.
+const PUSH_THEN_REFRESH = process.env.FAKE_LSP_PUSH_THEN_REFRESH === "1";
+function pushThenRefresh(uri, version) {
+	if (!PUSH_THEN_REFRESH) return;
+	setTimeout(() => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				...(Number.isInteger(version) ? { version } : {}),
+				diagnostics: [
+					{
+						severity: 1,
+						source: "rustc",
+						code: "E0382",
+						message: "borrow of moved value: `s`",
+						range: {
+							start: { line: 3, character: 0 },
+							end: { line: 3, character: 5 },
+						},
+					},
+				],
+			},
+		});
+		setTimeout(
+			() =>
+				send({
+					jsonrpc: "2.0",
+					id: OPEN_REFRESH_ID,
+					method: "workspace/diagnostic/refresh",
+				}),
+			5,
+		).unref?.();
+	}, 40).unref?.();
 }
 
 // #3310: an ASYNCHRONOUSLY INDEXING push server's publish sequence, measured
@@ -749,6 +796,41 @@ function recompileCompile(uri, text, compileMs) {
 	);
 }
 
+// #6055: the measured publish policy of marksman and lua-language-server.
+// `changes`: publish only when the document's diagnostic set changes, so a
+// clean open and an edit that keeps the same error are both silent, and a fix
+// publishes the empty set. `every`: publish the set on every open and change.
+// The set is one finding while the text holds `ERROR`, else empty.
+const PUBLISH_ON_CHANGE = process.env.FAKE_LSP_PUBLISH_ON_CHANGE ?? "";
+const publishedDirty = new Map();
+function publishOnChange(uri, text, version) {
+	if (PUBLISH_ON_CHANGE !== "changes" && PUBLISH_ON_CHANGE !== "every") return;
+	if (typeof text !== "string") return;
+	const dirty = text.includes("ERROR");
+	if (PUBLISH_ON_CHANGE === "changes" && (publishedDirty.get(uri) ?? false) === dirty)
+		return;
+	publishedDirty.set(uri, dirty);
+	send({
+		jsonrpc: "2.0",
+		method: "textDocument/publishDiagnostics",
+		params: {
+			uri,
+			version,
+			diagnostics: dirty
+				? [
+						{
+							severity: 1,
+							source: "fake-change",
+							code: "E6055",
+							message: "ERROR marker in the text",
+							range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+						},
+					]
+				: [],
+		},
+	});
+}
+
 function publishSequenceFor(uri) {
 	if (PUBLISH_SEQUENCE.length === 0) return false;
 	const sequence = sequenceRefreshed
@@ -809,6 +891,48 @@ function publishSequenceFor(uri) {
 		timer.unref?.();
 	});
 	return true;
+}
+
+// #6050: replay a recorded publish trace. `FAKE_LSP_REPLAY_TRACE` names a JSON
+// file holding a list of steps; each didOpen or didChange plays the next one for
+// its document and version. A step is a list of `{ atMs, publish: <count> }` and
+// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
+// `version` overrides the event's version and `uri` its document.
+const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
+	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
+	: [];
+let replayStep = 0;
+function replayTraceFor(uri, version) {
+	for (const event of REPLAY_STEPS[replayStep++] ?? []) {
+		const target = { uri: event.uri ?? uri, version: event.version ?? version };
+		setTimeout(() => {
+			if (event.analyzed) {
+				send({
+					jsonrpc: "2.0",
+					method: "fsharp/documentAnalyzed",
+					params: { textDocument: target },
+				});
+				return;
+			}
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					...target,
+					diagnostics: Array.from({ length: event.publish }, (_, line) => ({
+						severity: 1,
+						source: "F# Compiler",
+						code: "1",
+						message: "replayed type error",
+						range: {
+							start: { line, character: 0 },
+							end: { line, character: 1 },
+						},
+					})),
+				},
+			});
+		}, event.atMs).unref?.();
+	}
 }
 
 function sendPullCompletion() {
@@ -930,6 +1054,20 @@ function send(msg) {
 // it with `quiescent` still true, with no loading phase between.
 // `FAKE_LSP_LOADING_REFRESH=1` also sends `workspace/diagnostic/refresh` when
 // loading starts, as rust-analyzer does. Off by default.
+// `FAKE_LSP_LOADING_AFTER_PULL_MS=N` (#6073): the server is silent until it has
+// answered a pull. It answers that one EMPTY, then starts the loading phase
+// above N ms later, so the client already holds the empty answer when
+// `quiescent:false` arrives. `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
+// every pull and never finds anything: a server that never settles.
+// `FAKE_LSP_LOADING_PUBLISH_BEFORE_START=1` publishes an empty set right before
+// the notice: still in the client's quiet window when loading is announced.
+const LOADING_AFTER_PULL_MS = Number.parseInt(
+	process.env.FAKE_LSP_LOADING_AFTER_PULL_MS ?? "-1",
+	10,
+);
+const LOADING_AFTER_EVERY_PULL =
+	process.env.FAKE_LSP_LOADING_AFTER_EVERY_PULL === "1";
+let loadingAfterPullSpent = false;
 const LOADING_MS = Number.parseInt(process.env.FAKE_LSP_LOADING_MS ?? "0", 10);
 const LOADING_REFRESH_ID = "fake-loading-refresh";
 const OPEN_REFRESH_ID = "fake-open-refresh";
@@ -960,6 +1098,21 @@ function announceStatus(quiescent) {
 		},
 	});
 }
+function loadAfterPull(uri) {
+	if (LOADING_AFTER_PULL_MS < 0) return;
+	if (loadingAfterPullSpent && !LOADING_AFTER_EVERY_PULL) return;
+	loadingAfterPullSpent = true;
+	setTimeout(() => {
+		if (process.env.FAKE_LSP_LOADING_PUBLISH_BEFORE_START === "1") {
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri, diagnostics: [] },
+			});
+		}
+		startLoading();
+	}, LOADING_AFTER_PULL_MS).unref?.();
+}
 function startLoading() {
 	if (!(LOADING_MS > 0)) return;
 	loadingUntil = Date.now() + LOADING_MS;
@@ -976,7 +1129,16 @@ function startLoading() {
 	if (process.env.FAKE_LSP_LOADING_REFRESH === "1") {
 		send({ jsonrpc: "2.0", id: LOADING_REFRESH_ID, method: "workspace/diagnostic/refresh" });
 	}
-	setTimeout(() => announceStatus(true), LOADING_MS).unref?.();
+	setTimeout(() => {
+		announceStatus(true);
+		// #6014 r2: `FAKE_LSP_LOADING_REFRESH_AT_END=1` sends the refresh when
+		// loading ends, as rust-analyzer does when its analysis settles: the
+		// client re-pulls every open document and the answer lands after the
+		// touch that was waiting for it has returned.
+		if (process.env.FAKE_LSP_LOADING_REFRESH_AT_END === "1") {
+			send({ jsonrpc: "2.0", id: LOADING_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+		}
+	}, LOADING_MS).unref?.();
 }
 /** `FAKE_LSP_LOADING_ANNOUNCE_AT_FIRST_PULL`: the held notice, once, before a reply. */
 function announceHeldLoading() {
@@ -1015,6 +1177,96 @@ function cancelPullAfterLoading() {
 	return true;
 }
 
+// #6073 r3: an exact wire order for the diagnostics wait. `FAKE_LSP_WIRE_SCRIPT`
+// is JSON `{ edits?: Step[][], firstPull?: Step[], pulls?: string[] }`, a Step
+// being `[ms, event]`. `edits[n]` plays after the n-th didOpen or didChange,
+// `firstPull` after the first pull's reply. Events: `empty`, `finding` (PUB1)
+// and `superseded` (empty, one version old) publish; `ready`, `warning`,
+// `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
+// pulls in order, the last entry repeating: `empty`, `finding`, `unchanged`,
+// `fail`. Words joined with `+` add to one reply: a status event goes out just
+// before it, `related` reports the first pulled document as `unchanged` and
+// `related-empty` as a full report with no finding, and `after<ms>` holds the
+// reply, so a request the server got before a notice is answered after it. The
+// step `refresh` sends `workspace/diagnostic/refresh`.
+const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
+let wireEdits = 0;
+let wirePulls = 0;
+let firstPulledUri;
+const WIRE_FINDING = {
+	severity: 1,
+	code: "PUB1",
+	message: "scripted finding",
+	range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+};
+/** True when `event` is a status notice, which this sends. */
+function sendWireStatus(event) {
+	if (!["ready", "warning", "loading", "failed"].includes(event)) return false;
+	send({
+		jsonrpc: "2.0",
+		method: "experimental/serverStatus",
+		params: {
+			quiescent: event !== "loading",
+			health: { failed: "error", warning: "warning" }[event] ?? "ok",
+		},
+	});
+	return true;
+}
+function playWireSteps(steps, uri, version) {
+	for (const [ms, event] of steps ?? []) {
+		setTimeout(() => {
+			if (sendWireStatus(event)) return;
+			if (event === "refresh") {
+				send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+				return;
+			}
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					...(version !== undefined && {
+						version: event === "superseded" ? version - 1 : version,
+					}),
+					diagnostics: event === "finding" ? [WIRE_FINDING] : [],
+				},
+			});
+		}, ms).unref?.();
+	}
+}
+/** True when the script answered this pull. */
+function answerScriptedPull(id, uri) {
+	if (!WIRE_SCRIPT.pulls) return false;
+	const answer = WIRE_SCRIPT.pulls[Math.min(wirePulls, WIRE_SCRIPT.pulls.length - 1)];
+	const first = wirePulls === 0;
+	wirePulls += 1;
+	firstPulledUri ??= uri;
+	const holdMs = /(?:^|\+)after(\d+)/.exec(answer)?.[1];
+	if (holdMs === undefined) replyToScriptedPull(id, uri, answer, first);
+	else setTimeout(() => replyToScriptedPull(id, uri, answer, first), Number(holdMs)).unref?.();
+	return true;
+}
+function replyToScriptedPull(id, uri, answer, first) {
+	const words = answer.split("+").filter((word) => !sendWireStatus(word));
+	if (words.includes("fail")) {
+		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
+	} else {
+		const unchanged = { kind: "unchanged", resultId: "wire" };
+		const full = (items) => ({ kind: "full", resultId: "wire", items });
+		const related = words.includes("related")
+			? unchanged
+			: words.includes("related-empty") && full([]);
+		const result = {
+			...(words.includes("unchanged")
+				? unchanged
+				: full(words.includes("finding") ? [WIRE_FINDING] : [])),
+			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
+		};
+		send({ jsonrpc: "2.0", id, result });
+	}
+	if (first) playWireSteps(WIRE_SCRIPT.firstPull, uri);
+}
+
 // #4758: the settings a client delivers, read off the wire. With
 // FAKE_LSP_TRACE_CONFIG=1 the trace file gets one line each for the
 // initializationOptions, a didChangeConfiguration payload, and (when
@@ -1023,6 +1275,40 @@ function cancelPullAfterLoading() {
 const CONFIG_PULL_ID = "fake-config-pull";
 // #5970: the id of the workspace/workspaceFolders request FAKE_LSP_ASK_WORKSPACE_FOLDERS=1 sends.
 const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
+// #6014: the measured pull shapes that depend on the client's
+// `textDocument.diagnostic` capability. `FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY=1`
+// answers every pull with -32601 unless the client declared the capability
+// (vscode-json-languageservice 1.x, css, html and svelte-language-server:
+// "Unhandled method textDocument/diagnostic"). `FAKE_LSP_REGISTER_PULL_DYNAMICALLY=1`
+// registers `textDocument/diagnostic` after `initialized` only when the client
+// declared `dynamicRegistration` (pyright 1.1.414). Off by default.
+const REGISTER_PULL_ID = "fake-register-pull";
+let clientDeclaresPull = false;
+let clientRegistersPullDynamically = false;
+// #6073: csharp-ls registers its pull about 50 ms after `initialize`, while the
+// first wait is armed. A `$/test/registerPull` notification sends the same
+// registration on demand, so a test places it after the wait without a timer.
+// `FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS=N` sends it N ms after each didOpen, for
+// a test that drives the whole touch and has no handle on the connection.
+function registerPull() {
+	send({
+		jsonrpc: "2.0",
+		id: REGISTER_PULL_ID,
+		method: "client/registerCapability",
+		params: {
+			registrations: [
+				{
+					id: "fake-pull-registration",
+					method: "textDocument/diagnostic",
+					registerOptions: {
+						interFileDependencies: false,
+						workspaceDiagnostics: false,
+					},
+				},
+			],
+		},
+	});
+}
 
 /**
  * #5970: every URI-valued field a message carries (a key named `uri` or ending
@@ -1186,6 +1472,12 @@ function handle(raw) {
 		const clientCapabilities = data.params?.capabilities;
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
+		clientDeclaresPull =
+			typeof clientCapabilities?.textDocument?.diagnostic === "object" &&
+			clientCapabilities.textDocument.diagnostic !== null;
+		clientRegistersPullDynamically =
+			clientCapabilities?.textDocument?.diagnostic?.dynamicRegistration ===
+			true;
 		const clientCodeAction = clientCapabilities?.textDocument?.codeAction;
 		const clientSupportsCodeActionResolve =
 			clientCodeAction?.dataSupport === true &&
@@ -1390,9 +1682,21 @@ function handle(raw) {
 		});
 	}
 
+	if (data.method === "$/test/registerPull") {
+		if (clientRegistersPullDynamically) registerPull();
+		return;
+	}
+
 	// Ignore notifications without id
 	if (data.method === "initialized") {
-		startLoading();
+		if (LOADING_AFTER_PULL_MS >= 0) loadingUntil = Number.POSITIVE_INFINITY;
+		else startLoading();
+		if (
+			process.env.FAKE_LSP_REGISTER_PULL_DYNAMICALLY === "1" &&
+			clientRegistersPullDynamically
+		) {
+			registerPull();
+		}
 		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
 			send({
 				jsonrpc: "2.0",
@@ -1507,6 +1811,20 @@ function handle(raw) {
 			data.params?.textDocument?.text ?? "",
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
+		playWireSteps(
+			WIRE_SCRIPT.edits?.[wireEdits++],
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
+		if (
+			clientRegistersPullDynamically &&
+			process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS !== undefined
+		) {
+			setTimeout(
+				registerPull,
+				Number.parseInt(process.env.FAKE_LSP_REGISTER_PULL_AFTER_OPEN_MS, 10),
+			).unref?.();
+		}
 		if (JDTLS_LIKE) jdtlsOnOpen(data.params?.textDocument?.uri);
 		// #5097: "FAKE_LSP_REFRESH_ON_OPEN=1" sends a server-initiated
 		// `workspace/diagnostic/refresh` shortly after each didOpen, so a client
@@ -1546,7 +1864,20 @@ function handle(raw) {
 				},
 			});
 		}
+		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
+		replayTraceFor(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
+		publishOnChange(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.text,
+			data.params?.textDocument?.version,
+		);
 		if (RECOMPILE_CLEARS_MS >= 0) {
 			recompileVersions.set(
 				data.params?.textDocument?.uri,
@@ -1613,6 +1944,11 @@ function handle(raw) {
 			openDocuments.set(data.params?.textDocument?.uri, text);
 		}
 		recoverHealthOn(text);
+		playWireSteps(
+			WIRE_SCRIPT.edits?.[wireEdits++],
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		if (JDTLS_LIKE) jdtlsOnChange(data.params?.textDocument?.uri);
 		// #4782: a dependency whose change takes the checker long to analyze.
 		// The work runs BEFORE the republish below, so the dependents' previous
@@ -1622,7 +1958,20 @@ function handle(raw) {
 		const slowMarker = process.env.FAKE_LSP_SLOW_CHANGE_TEXT;
 		if (slowMarker && typeof text === "string" && text.includes(slowMarker))
 			burnCpu(Number(process.env.FAKE_LSP_SLOW_CHANGE_MS ?? "400"));
+		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
+		replayTraceFor(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
+		publishOnChange(
+			data.params?.textDocument?.uri,
+			text,
+			data.params?.textDocument?.version,
+		);
 		if (RECOMPILE_CLEARS_MS >= 0 && typeof text === "string") {
 			recompileVersions.set(
 				data.params?.textDocument?.uri,
@@ -1897,8 +2246,32 @@ function handle(raw) {
 	// Pull diagnostics
 	if (data.method === "textDocument/diagnostic") {
 		if (process.env.FAKE_LSP_IGNORE_PULL === "1") return;
+		if (
+			process.env.FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY === "1" &&
+			!clientDeclaresPull
+		) {
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: {
+					code: -32601,
+					message: "Unhandled method textDocument/diagnostic",
+				},
+			});
+			return;
+		}
+		if (process.env.FAKE_LSP_ERROR_FIRST_PULL === "1" && !errorFirstPullSpent) {
+			errorFirstPullSpent = true;
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: { code: -32603, message: "fake first pull failed" },
+			});
+			return;
+		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
+		if (answerScriptedPull(data.id, uri)) return;
 		if (process.env.FAKE_LSP_LOADING_IGNORE_PULL_AFTER === "1" && LOADING_MS > 0 && !isLoading()) return;
 		if (cancelPullAfterLoading()) {
 			send({
@@ -1929,6 +2302,7 @@ function handle(raw) {
 			const items = CLOSED_FILE_CACHE
 				? checkerDiagnostics(uri)
 				: isLoading() ||
+				LOADING_AFTER_EVERY_PULL ||
 				workspaceFailed() ||
 				PULL_RESPONSE === "empty" ||
 				(text.includes("fake-lsp-clean") && PULL_RESPONSE !== "items")
@@ -1936,7 +2310,7 @@ function handle(raw) {
 					: [
 							{
 								severity: PULL_DIAGNOSTIC_SEVERITY,
-								code: "FAKE1001",
+								code: process.env.FAKE_LSP_DIAGNOSTIC_CODE ?? "FAKE1001",
 								source: PULL_DIAGNOSTIC_SOURCE,
 								message: PULL_DIAGNOSTIC_MESSAGE,
 								range: {
@@ -1969,6 +2343,7 @@ function handle(raw) {
 				},
 			});
 			if (flipped) loadingUntil = 0;
+			loadAfterPull(uri);
 		};
 		pullCount += 1;
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {
@@ -2118,58 +2493,67 @@ function handle(raw) {
 		return;
 	}
 
-	// Workspace symbol
+	// Workspace symbol. #6055 r2: FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS answers it
+	// late, the way an idle lua-language-server answers the liveness probe
+	// (up to about 1.1 s while its loop is parked).
 	if (data.method === "workspace/symbol") {
-		send({
-			jsonrpc: "2.0",
-			id: data.id,
-			result: [
-				{
-					name: "greet",
-					kind: 12,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+		const symbolDelay = Number.parseInt(
+			process.env.FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS ?? "0",
+			10,
+		);
+		const answer = () =>
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				result: [
+					{
+						name: "greet",
+						kind: 12,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "Person",
-					kind: 5,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "Person",
+						kind: 5,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "config",
-					kind: 13,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "config",
+						kind: 13,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-				{
-					name: "stringLiteral",
-					kind: 15,
-					location: {
-						uri: "file:///test.ts",
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 0 },
+					{
+						name: "stringLiteral",
+						kind: 15,
+						location: {
+							uri: "file:///test.ts",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 0 },
+							},
 						},
 					},
-				},
-			],
-		});
+				],
+			});
+		if (symbolDelay > 0) setTimeout(answer, symbolDelay);
+		else answer();
 		return;
 	}
 
@@ -2247,7 +2631,8 @@ function handle(raw) {
 				}
 				if (
 					sub === "semanticDiagnosticsSync" ||
-					sub === "syntacticDiagnosticsSync"
+					sub === "syntacticDiagnosticsSync" ||
+					sub === "suggestionDiagnosticsSync"
 				) {
 					send({
 						jsonrpc: "2.0",

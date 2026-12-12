@@ -132,6 +132,7 @@ import {
 	runPipeline,
 	type WithheldEvidence,
 } from "./pipeline.js";
+import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import {
 	type AuthoritativeAttachmentDecision,
 	renderPostAutofixNotice,
@@ -1914,6 +1915,7 @@ async function dispatchPipelineAnalysis(args: {
 			priorInlineBlockers: () => runtime.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
 			priorAnalysisAnchor: () => runtime.getAnalysisAnchor(filePath),
+			ownWrite: holdBlockersOverOwnWrite(runtime),
 			telemetry: {
 				model: runtime.telemetryModel,
 				// #4943: the writing session, which the log rows and a collect-later
@@ -2199,21 +2201,31 @@ async function dispatchPipelineAnalysis(args: {
 	// reflected on disk. Refresh read-guard staleness stamps so a follow-up edit
 	// is judged by read-range coverage, not by our own previous write.
 	if (!getFlag("no-read-guard") && bytesAuthored) {
-		const ownPath = path.resolve(filePath);
-		const changedForReadGuard = new Set([
-			ownPath,
-			...(result.changedFiles ?? []).map((changedFile) =>
-				path.resolve(changedFile),
-			),
-		]);
-		for (const changedFile of changedForReadGuard) {
+		// An absolute spelling reaches the identity key as written: a lexical fold
+		// first would resolve a `..` after a link the way no kernel does.
+		const absolute = (spelled: string): string =>
+			path.isAbsolute(spelled) ? spelled : path.resolve(spelled);
+		const ownPath = absolute(filePath);
+		// The pipeline names a changed file in the spelling its tool printed (a
+		// link, or on win32 another drive-letter case), so the edited file and its
+		// side effects are told apart by path identity, derived once per entry,
+		// never by `===` on spellings (#2556).
+		const ownKey = normalizeMapKey(ownPath);
+		const changedForReadGuard = new Map<string, string>();
+		changedForReadGuard.set(ownKey, ownPath);
+		for (const changedFile of result.changedFiles ?? []) {
+			const spelled = absolute(changedFile);
+			changedForReadGuard.set(normalizeMapKey(spelled), spelled);
+		}
+		for (const [changedKey, changedFile] of changedForReadGuard) {
+			const isOwn = changedKey === ownKey;
 			// A native edit already credited its own bytes above (a positional
 			// edit with its produced lines, any other with UNKNOWN ones). The
 			// pipeline may re-credit ownPath only when it actually rewrote those
 			// bytes; otherwise a whole-file stamp would erase the native scope or
 			// make a first authorship the edit's credit refused (#4387).
 			if (
-				changedFile === ownPath &&
+				isOwn &&
 				pipelineOwnedWriteHash === undefined &&
 				preserveNativeAuthorship
 			)
@@ -2221,10 +2233,10 @@ async function dispatchPipelineAnalysis(args: {
 			if (nodeFs.existsSync(changedFile)) {
 				deps.readGuard?.recordWritten(changedFile, {
 					authorship: "whole-file",
-					stampFileTime: ownFileTimeStamp || changedFile !== ownPath,
+					stampFileTime: ownFileTimeStamp || !isOwn,
 					// The identity of the bytes this pipeline analysed or wrote
 					// (#2499), when it knows them: no re-read.
-					...(changedFile === ownPath &&
+					...(isOwn &&
 						(!result.fileModified || pipelineOwnedWriteHash !== undefined) && {
 							contentHash: finalStateHash,
 						}),

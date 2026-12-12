@@ -555,8 +555,11 @@ export interface RunnerDefinition {
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
  * `trust-refused` (the project's own binary was refused by pi project trust)
- * and `runtime-missing` (a runtime it needs, such as Java, is absent). None of
- * them is a verdict on the file ({@link VERDICT_SKIP_REASONS}). */
+ * and `runtime-missing` (a runtime it needs, such as Java, is absent).
+ * `outside-project-root` (#6105) is the language server's: the touch declined a
+ * file outside every registered session root and asked no server
+ * (`TouchFileResult.skipReason`). None of them is a verdict on the file
+ * ({@link VERDICT_SKIP_REASONS}). */
 export const RUNNER_SKIP_REASONS = [
 	"no-files-matched",
 	"configured-non-biome-linter",
@@ -573,6 +576,7 @@ export const RUNNER_SKIP_REASONS = [
 	"probe-rejected",
 	"trust-refused",
 	"runtime-missing",
+	"outside-project-root",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -647,6 +651,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"trust-refused":
 		"the project's own binary was refused (pi project trust is not granted)",
 	"runtime-missing": "a runtime it needs is not installed",
+	"outside-project-root":
+		"the file is outside this session's project and no language server was asked",
 };
 
 /**
@@ -1069,10 +1075,12 @@ export function verdictRunnerIds(
 /**
  * #5812 r5: the sources this run's verdict speaks for, in the vocabulary a
  * stored row's `tool` uses (`inlineBlockerSourceOf`): each verdict runner's
- * id, and the auxiliary servers that runner's touch says answered these
- * bytes (`answeredServerIds`). An auxiliary's rows carry its server id as
- * their tool (`retagAuxiliaryDiagnostics`), and it answers inside the `lsp`
- * runner, so no runner id ever names it. #5812 r6: a source with a blocker
+ * id, and the auxiliary servers any runner's touch says answered these bytes
+ * (`answeredServerIds`), also when that runner reached no verdict (#6105): a
+ * primary that did not answer takes nothing from an auxiliary that did. An
+ * auxiliary's rows carry its server id as their tool
+ * (`retagAuxiliaryDiagnostics`), and it answers inside the `lsp` runner, so
+ * no runner id ever names it. #5812 r6: a source with a blocker
  * withheld outside the edited lines (`stillObserved`, #4481) is left out:
  * its answer did not deliver what it still reports, so a pending row of that
  * source must stay. #5812 r7: `heldBackPromoted` does not count. A cascade
@@ -1089,13 +1097,15 @@ export function verdictSourceIds(
 	>,
 ): string[] {
 	const verdict = new Set(verdictRunnerIds(result));
+	const editScoped = new Set(result.editScopedRunnerIds);
 	return [
 		...new Set(
-			(result.latencyReport?.runners ?? []).flatMap((runner) =>
-				verdict.has(runner.runnerId)
-					? [runner.runnerId, ...(runner.answeredServerIds ?? [])]
-					: [],
-			),
+			(result.latencyReport?.runners ?? []).flatMap((runner) => [
+				...(verdict.has(runner.runnerId) ? [runner.runnerId] : []),
+				...(editScoped.has(runner.runnerId)
+					? []
+					: (runner.answeredServerIds ?? [])),
+			]),
 		),
 	].filter(
 		(source) => !(result.stillObserved ?? []).some((d) => d.tool === source),

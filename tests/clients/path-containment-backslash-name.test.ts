@@ -20,11 +20,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { classifyAnalysisRoot } from "../../clients/analysis-root.js";
-import { isWithinPathForm } from "../../clients/file-utils.js";
 import { isSameOrWithin } from "../../clients/lsp/server.js";
 import {
 	isUnderDir,
 	isWithinIdentity,
+	isWithinPathForm,
 	relativeInside,
 } from "../../clients/path-utils.js";
 import { setupTestEnvironment } from "./test-utils.js";

@@ -802,14 +802,15 @@ declare const fileUriBrand: unique symbol;
  * refuses a raw `string` at compile time on every lane. The brand is a
  * module-private `unique symbol`, so no other module can spell it.
  *
- * The path-identity sweep (`tests/config/path-identity-sweep.test.ts`) is a
- * syntactic screen, not a type check. It refuses any mention of `FileUri` or
- * its brand inside an assertion (`as`, `<T>`, also nested, as in
+ * The path-identity sweep (the kernel registry's `path-identity` row,
+ * `tests/support/kernel-registry.ts`) is a syntactic screen, not a type
+ * check. It refuses any mention of `FileUri` or its brand inside an assertion (`as`, `<T>`, also nested, as in
  * `as { file: FileUri }`, `as pu.FileUri` or `as import(...).FileUri`), in a
  * call's or constructor's type argument (`forge<FileUri>(raw)`), and in a type
  * alias or interface, since a cast to that carrier would forge the brand. Each
  * carrier sits on a pinned row. Forges that use other names are known misses,
- * listed in the sweep's KNOWN MISSED SHAPES: an imported alias of the brand
+ * listed in the detector's KNOWN MISSED SHAPES
+ * (`tests/support/path-identity-scan.ts`): an imported alias of the brand
  * (`import type { FileUri as F }`, then `raw as F`), `raw as never`, an
  * inferred generic whose return type becomes `FileUri` (`const u: FileUri =
  * forge(raw)`), `raw as ReturnType<typeof pathToUri>`, and `raw as
@@ -1433,6 +1434,32 @@ export function isWithinForm(child: string, parent: string): boolean {
 	// Ensure parent ends with / for prefix matching
 	const parentPrefix = parent.endsWith("/") ? parent : `${parent}/`;
 	return child === parent || child.startsWith(parentPrefix);
+}
+
+/**
+ * Fold one value onto the form {@link isWithinForm} compares on. A
+ * Windows-shaped value folds its separators AND its case, because win32
+ * compares both that way; a POSIX value is already the form the caller holds.
+ *
+ * `isWindowsPath` owns "is this value Windows-shaped", and the SHAPE selects
+ * the fold, not the host (AGENTS shapes 2 and 35): a POSIX filename may
+ * legally contain a backslash, so folding separators unconditionally turned a
+ * sibling directory literally named `<root>\outside` into the child
+ * `<root>/outside` of the root (#4876 review r2 F1). `path.win32.relative` —
+ * the predicate this batch replaced — folded exactly these two axes on win32
+ * and neither on POSIX.
+ */
+function containmentForm(value: string): string {
+	return isWindowsPath(value) ? toPosix(value).toLowerCase() : value;
+}
+
+/**
+ * `child` at or under `parent`, after folding both sides onto ONE containment
+ * form. The one form is the point: `isWithinForm` asks callers to fold both
+ * sides "the same way", and this is that way (#4876 review r2 F1/F4).
+ */
+export function isWithinPathForm(child: string, parent: string): boolean {
+	return isWithinForm(containmentForm(child), containmentForm(parent));
 }
 
 /**

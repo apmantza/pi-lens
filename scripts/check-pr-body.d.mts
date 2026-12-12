@@ -188,6 +188,8 @@ export declare function lintLocalPrBody(
 		bugReferenced?: boolean | null;
 		resolveBugReferenced?: (body: string, title?: string) => boolean | null;
 		refsRemainderTrackers?: number[];
+		/** Precomputed test corpus to reuse across repeated calls (#6044). */
+		testCorpus?: { paths: Set<string>; titles: Set<string> };
 		/** #5953: the Gap issues' open states, resolved through gh before the lint. */
 		smokeGapIssueStates?: Map<number, string | null>;
 	},
@@ -206,9 +208,6 @@ export declare function lintTlaCoverage(
 	options?: {
 		diff?: string;
 		cwd?: string;
-		sourceCwd?: string;
-		headFiles?: Map<string, string>;
-		git?: (args: string[], options?: Record<string, unknown>) => string;
 	},
 ): { errors: string[]; advisories: string[] };
 export declare function lintWorkflowRunEvidence(

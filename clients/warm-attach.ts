@@ -196,6 +196,9 @@ async function serveRequest(
 		clientScope: "with-auxiliary",
 		maxClientWaitMs: Math.max(1, req.deadlineAt - Date.now()),
 		maxDiagnosticsWaitMs: Math.max(1, req.deadlineAt - Date.now()),
+		// #6015 r3: the tsserver sync requests end when the reply must go out,
+		// as the membership ask below does.
+		replyDeadlineAt: req.deadlineAt - WARM_REPLY_SEND_RESERVE_MS,
 		source: "warm-attach-incumbent",
 	});
 	// #4645: the membership verdict needs this process's live tsserver, so it
@@ -214,9 +217,8 @@ async function serveRequest(
 	);
 	const servedAt = Date.now();
 	// #1470: the coverage gap is read through the shared helper, never re-derived
-	// from `confirmation === "partial"`. The two fields are set together today, so
-	// either test passes — which is exactly the coincidence `touchCoverageGap`'s
-	// own doc comment warns against. One reader, one rule.
+	// from `confirmation === "partial"`: a primary that gives no diagnostics
+	// leaves a gap and no confirmation (#6105). One reader, one rule.
 	const coverageGap = touchCoverageGap(touched);
 	if (
 		servedAt <= req.deadlineAt &&
@@ -255,20 +257,23 @@ async function serveRequest(
 			// as an explicit enumerable field (same doctrine as `inconclusive`) —
 			// without it, an incumbent-served empty result from a silent-on-clean
 			// server is indistinguishable from "never answered" on the far side.
-			...(touched?.confirmation === "confirmed"
-				? { confirmation: "confirmed" as const }
-				: {}),
-			// #1470: a PARTIAL touch crosses the socket as itself rather than as a
-			// missing key. Omitting it would still fail closed on the far side, but it
-			// would be indistinguishable from an old incumbent that never sent the
-			// field — and the whole point of narrowing is that the reader can tell
-			// which coverage is real.
-			...(coverageGap.length > 0
-				? {
-						confirmation: "partial" as const,
-						unconfirmedServerIds: [...coverageGap],
-					}
-				: {}),
+			// #1470: a PARTIAL touch crosses as itself, so the reader can tell which
+			// coverage is real. #6105: only the touch's own word says so. A primary
+			// that gives no diagnostics leaves a coverage gap and no confirmation.
+			...(touched?.confirmation !== undefined && {
+				confirmation: touched.confirmation,
+			}),
+			...(coverageGap.length > 0 && {
+				unconfirmedServerIds: [...coverageGap],
+			}),
+			// #6105: the auxiliaries that answered these bytes judge their own
+			// recorded blockers on the reader's side too.
+			...(touched?.answeredServerIds !== undefined && {
+				answeredServerIds: touched.answeredServerIds,
+			}),
+			...(touched?.skipReason !== undefined && {
+				skipReason: touched.skipReason,
+			}),
 		},
 	};
 }

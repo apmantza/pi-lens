@@ -1,0 +1,24 @@
+{
+  "files": {
+    "held.ts": {
+      "modifiedRanges": [{ "start": 1, "end": 1 }],
+      "importsChanged": true,
+      "lastEdit": "2099-10-09T10:00:00.000Z"
+    }
+  },
+  "turnCycles": 0,
+  "maxCycles": 3,
+  "lastUpdated": "2099-10-09T10:00:00.000Z",
+  "sessionId": "mcp-1",
+  "owner": { "kind": "mcp", "id": "mcp-1", "pid": 1, "lastSeen": "2099-10-09T10:00:00.000Z" },
+  "sessions": {
+    "pi-beside": {
+      "files": { "mine.ts": { "modifiedRanges": [{ "start": 1, "end": 1 }], "importsChanged": false, "lastEdit": "2099-10-09T10:00:00.000Z" } },
+      "turnCycles": 0,
+      "maxCycles": 3,
+      "lastUpdated": "2099-10-09T10:00:00.000Z",
+      "sessionId": "pi-beside",
+      "owner": { "kind": "pi", "id": "pi-beside", "pid": 1, "lastSeen": "2099-10-09T10:00:00.000Z" }
+    }
+  }
+}

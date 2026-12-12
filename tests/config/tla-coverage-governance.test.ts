@@ -3,10 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	changedHookAnchors,
 	evaluateTlaCoverage,
-	findHookRanges,
-	hookAnchorsFromRanges,
 	loadCoverageMap,
 	matchGlob,
 	parseChangedFiles,
@@ -17,7 +14,6 @@ import {
 import {
 	lintLocalPrBody,
 	lintTlaCoverage,
-	parseRuntimeHunks,
 } from "../../scripts/check-pr-body.mjs";
 import {
 	loadAstGrepNapi,
@@ -787,11 +783,7 @@ describe("TLA+ coverage map (#3802)", () => {
 		// validateCoverageMap case below, run against the real tree.
 		const named = new Set(
 			Object.values(map.map ?? {}).flatMap((value) =>
-				Array.isArray(value)
-					? value
-					: typeof value === "object"
-						? value.families
-						: [],
+				Array.isArray(value) ? value : [],
 			),
 		);
 		// A TLA lane that adds a family adds its map row in the same PR.
@@ -925,6 +917,83 @@ describe("TLA+ coverage map (#3802)", () => {
 	});
 });
 
+describe("six-family policy (#3878)", () => {
+	it.each([
+		"session-lifecycle",
+		"read-guard",
+		"blocker-pending",
+		"cascade-delivery",
+		"lsp-diagnostics-freshness",
+		"lsp-server-content",
+	])("keeps %s gated", (family) => {
+		const result = evaluateTlaCoverage({
+			map: { families: [family], map: { "clients/example.ts": [family] } },
+			changedFiles: ["clients/example.ts"],
+		});
+		expect(result.errors).toHaveLength(1);
+	});
+	it("notes a known family and its model instead of demanding a declaration", () => {
+		const result = lintTlaCoverage("", {
+			diff: "diff --git a/clients/installer/index.ts b/clients/installer/index.ts\n@@ -1 +1 @@\n-old\n+new",
+		});
+		expect(result.errors).toEqual([]);
+		expect(result.advisories.join("\n")).toContain("file-locks");
+		expect(result.advisories.join("\n")).toContain("formal/file-locks/");
+	});
+	it("does not satisfy a retained family with a note-only sibling", () => {
+		const result = evaluateTlaCoverage({
+			map: {
+				families: ["read-guard", "file-locks"],
+				map: { "clients/example.ts": ["read-guard", "file-locks"] },
+			},
+			changedFiles: ["clients/example.ts", "formal/file-locks/Lock.cfg"],
+			body: "TLA+ unaffected: file-locks — unrelated",
+		});
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain("formal/read-guard/");
+	});
+	it.each(["alias", "indirect()", "bound.family"])(
+		"refuses unresolved family %s even with a declaration",
+		(family) => {
+			const result = evaluateTlaCoverage({
+				map: {
+					families: ["file-locks"],
+					map: { "clients/example.ts": ["file-locks", family] },
+				},
+				changedFiles: ["clients/example.ts"],
+				body: `TLA+ unaffected: ${family} — unknown`,
+			});
+			expect(result.errors.join("\n")).toContain(`unknown family ${family}`);
+			expect(result.advisories).toEqual([]);
+		},
+	);
+});
+
+describe("retained families keep their own code on their rows (#3878)", () => {
+	// Recurrence: review F3 of PR #6036. Two rows left a retained family off
+	// to stay under the hub threshold this PR deletes: clients/dispatch/
+	// integration.ts (cascade-delivery's Compute; 7 of the last 200 merged PRs
+	// touched it) gated nothing, and clients/runtime-turn.ts lacked
+	// session-lifecycle and cascade-delivery. Each note says the family models
+	// the file's own code.
+	it.each([
+		["clients/dispatch/integration.ts", ["cascade-delivery"]],
+		["clients/runtime-turn.ts", ["session-lifecycle", "cascade-delivery"]],
+	])("gates a change to %s on %j", (file, families) => {
+		const result = evaluateTlaCoverage({ map, changedFiles: [file], body: "" });
+		for (const family of families)
+			expect(result.errors.join("\n"), family).toContain(family);
+	});
+
+	// Recurrence: the same review found the hub rationale still written into a
+	// note after the rule it explained was deleted.
+	it("keeps no note about a hub, a threshold or an advisory gate", () => {
+		expect(JSON.stringify(map.notes)).not.toMatch(
+			/\b(hub|threshold|turn advisory|silence its gate)\b/i,
+		);
+	});
+});
+
 describe("TLA+ coverage rule", () => {
 	it("errors on a mapped change with no model change and no body line", () => {
 		const result = evaluateTlaCoverage({
@@ -1002,42 +1071,28 @@ describe("TLA+ coverage rule", () => {
 		expect(result.errors).toHaveLength(1);
 	});
 
-	it("turns an unmet hub row (4+ families) into a note, not an error", () => {
+	it("gates a retained family even on a hub row", () => {
 		const result = evaluateTlaCoverage({
-			map: hubMap(4),
+			map: {
+				families: [
+					"read-guard",
+					"session-lifecycle",
+					"cascade-delivery",
+					"blocker-pending",
+				],
+				map: {
+					"clients/hub.ts": [
+						"read-guard",
+						"session-lifecycle",
+						"cascade-delivery",
+						"blocker-pending",
+					],
+				},
+			},
 			changedFiles: ["clients/hub.ts"],
-			body: "",
-		});
-		expect(result.errors).toEqual([]);
-		expect(result.advisories).toHaveLength(1);
-		expect(result.advisories[0]).toContain("TLA+ note: clients/hub.ts");
-	});
-
-	it("keeps an unmet 3-family row an error (hub threshold boundary)", () => {
-		const result = evaluateTlaCoverage({
-			map: hubMap(3),
-			changedFiles: ["clients/hub.ts"],
-			body: "",
 		});
 		expect(result.errors).toHaveLength(1);
-		expect(result.advisories).toEqual([]);
 	});
-
-	it("prints no note for a hub row whose model moved or is declared", () => {
-		const moved = evaluateTlaCoverage({
-			map: hubMap(5),
-			changedFiles: ["clients/hub.ts", "formal/gamma/Model.tla"],
-			body: "",
-		});
-		const declared = evaluateTlaCoverage({
-			map: hubMap(5),
-			changedFiles: ["clients/hub.ts"],
-			body: "TLA+ unaffected: delta — a comment moved.",
-		});
-		expect(moved).toEqual({ errors: [], advisories: [] });
-		expect(declared).toEqual({ errors: [], advisories: [] });
-	});
-
 	it("reports only the unknown family, not an unmet-row error, for a corrupt row", () => {
 		const hub = evaluateTlaCoverage({
 			map: {
@@ -1327,393 +1382,6 @@ describe("dispatcher seam row (#3906 AC2, #4484)", () => {
 			body: "",
 		});
 		expect(withModel.errors).toEqual([]);
-	});
-});
-
-// #3803 F4 / #3878: index.ts holds every lifecycle hook handler, so its map row
-// is judged per hook, from the handler a changed hunk lands in. `git diff
-// --unified=0` (the lint's diff) carries no hook name for a hunk inside a
-// handler, so the first version of this row matched the hook word in the
-// changed line itself and fired for 0 of the last 25 index.ts commits while 19
-// of them edited a handler; the hub note it replaced was silent for all 19.
-const INDEX_SOURCE = fs.readFileSync(path.join(REPO_ROOT, "index.ts"), "utf8");
-const INDEX_ROW = map.map?.["index.ts"] as {
-	families: string[];
-	anchors: Record<string, string[]>;
-};
-const HOOKS = Object.keys(INDEX_ROW.anchors);
-
-// A U0 diff that rewrites post-image line `line` of index.ts, as git prints it.
-function indexLineDiff(source: string, line: number) {
-	const text = source.split("\n")[line - 1];
-	return [
-		"diff --git a/index.ts b/index.ts",
-		`@@ -${line} +${line} @@`,
-		"-// old",
-		`+${text}`,
-	].join("\n");
-}
-
-function indexErrors(diff: string, source: string, body = "") {
-	return lintTlaCoverage(body, {
-		diff,
-		headFiles: new Map([["index.ts", source]]),
-	});
-}
-
-describe("index.ts hook anchors (#3878)", () => {
-	// Recurrence: a hook list kept both in the map keys and in a regex drifted
-	// (agent_end was in neither), and an anchor key the file never registers
-	// would never fire. The registered hooks are read from the file.
-	it("finds a handler range for every anchored hook and no other lifecycle hook", () => {
-		const ranges = findHookRanges(INDEX_SOURCE);
-		const lines = INDEX_SOURCE.split("\n");
-		for (const hook of HOOKS) expect(ranges.has(hook), hook).toBe(true);
-		expect([...ranges.keys()].sort()).toEqual(
-			[...HOOKS, "resources_discover"].sort(),
-		);
-		// A range starts at the registration or at a named handler the
-		// registration passes by identifier (`wrapSessionEventHandler("turn_end",
-		// onTurnEnd, ...)`), never at anything else: an inline handler's body
-		// arguments are not handlers.
-		const starts = (hook: string) =>
-			(ranges.get(hook) ?? []).map(([start]) =>
-				lines[start - 1]
-					.trim()
-					.replace(/^(\(pi as any\)|pi)\.on\(.*/, "on")
-					.replace(/^const (\w+) =.*/, "$1"),
-			);
-		expect(
-			Object.fromEntries(HOOKS.map((hook) => [hook, starts(hook)])),
-		).toEqual({
-			session_start: ["on"],
-			session_shutdown: ["on"],
-			session_tree: ["on"],
-			turn_start: ["on", "onTurnStart"],
-			turn_end: ["on", "onTurnEnd"],
-			agent_end: ["on", "onAgentEnd"],
-			agent_settled: ["on", "onAgentSettled"],
-			tool_call: ["on"],
-			tool_result: ["on", "onToolResult"],
-			tool_execution_end: ["on"],
-			context: ["on"],
-			// #4631: the pi 0.87+ request hook, an inline registration like `context`.
-			context_with_system: ["on"],
-			// #4687: the model-switch re-plan of the lazy-tools posture.
-			model_select: ["on"],
-		});
-	});
-
-	it.each(HOOKS)(
-		"fires %s for an edit to the first body line of its handler",
-		(hook) => {
-			const ranges = findHookRanges(INDEX_SOURCE).get(hook) ?? [];
-			// The widest range is the handler body (or the inline handler).
-			const [start, end] = [...ranges].sort(
-				(a, b) => b[1] - b[0] - (a[1] - a[0]),
-			)[0];
-			const result = indexErrors(
-				indexLineDiff(INDEX_SOURCE, Math.min(start + 2, end)),
-				INDEX_SOURCE,
-			);
-			expect(result.errors).toHaveLength(1);
-			for (const family of INDEX_ROW.anchors[hook])
-				expect(result.errors[0], family).toContain(`formal/${family}/`);
-			expect(result.advisories).toEqual([]);
-		},
-	);
-
-	it("restores format-drain on index.ts through the agent_end anchor", () => {
-		// Recurrence: the first anchor table dropped format-drain's index.ts link
-		// (the old 7-family row named it) and had no agent_end anchor.
-		expect(INDEX_ROW.anchors.agent_end).toContain("format-drain");
-		const ranges = findHookRanges(INDEX_SOURCE).get("agent_end") ?? [];
-		const body = ranges.find(([start, end]) => end - start > 5);
-		expect(body).toBeDefined();
-		const result = indexErrors(
-			indexLineDiff(INDEX_SOURCE, (body as [number, number])[0] + 1),
-			INDEX_SOURCE,
-			"TLA+ unaffected: format-drain — the drain order is unchanged.",
-		);
-		expect(result).toEqual({ errors: [], advisories: [] });
-	});
-
-	it("prints a note, not an error, for an edit outside every handler", () => {
-		const lines = INDEX_SOURCE.split("\n");
-		const importLine =
-			lines.findIndex((line) => line.startsWith("import ")) + 1;
-		const result = indexErrors(
-			indexLineDiff(INDEX_SOURCE, importLine),
-			INDEX_SOURCE,
-		);
-		expect(result.errors).toEqual([]);
-		expect(result.advisories).toEqual([
-			expect.stringContaining("index.ts changed outside its lifecycle hook"),
-		]);
-	});
-
-	it("counts every hook as changed when the post-image cannot place the hunk", () => {
-		// Direction chosen from the user-facing harm: a lint that cannot read the
-		// image asks for one any-of declaration; silence would pass a handler edit.
-		const drifted = INDEX_SOURCE.replace("import ", "import  ");
-		const diff = indexLineDiff(INDEX_SOURCE, 1);
-		const result = lintTlaCoverage("", {
-			diff,
-			headFiles: new Map([["index.ts", drifted]]),
-		});
-		expect(result.errors).toHaveLength(1);
-		expect(result.advisories).toEqual([
-			expect.stringContaining("could not be read against the diff"),
-		]);
-		const unreadable = lintTlaCoverage("", { diff, sourceCwd: "/nonexistent" });
-		expect(unreadable.errors).toHaveLength(1);
-		expect(
-			changedHookAnchors(INDEX_SOURCE, parseRuntimeHunks(diff)[0], HOOKS),
-		).not.toBeNull();
-	});
-
-	it("places a pure deletion by the post-image line it follows", () => {
-		// Recurrence: under --unified=0 a deletion has no added line, so a matcher
-		// that reads only added lines never sees a block removed from a handler.
-		const turnEndRange = findHookRanges(INDEX_SOURCE)
-			.get("turn_end")
-			?.find(([from, to]) => to - from > 5);
-		expect(turnEndRange).toBeDefined();
-		const [start, end] = turnEndRange ?? [0, 0];
-		const deletion = (after: number) =>
-			[
-				"diff --git a/index.ts b/index.ts",
-				`@@ -${after + 1} +${after},0 @@`,
-				"-// removed",
-			].join("\n");
-		const inside = indexErrors(deletion(start + 3), INDEX_SOURCE);
-		expect(inside.errors).toEqual([
-			expect.stringContaining("formal/late-aux-drain/"),
-		]);
-		const importLine = INDEX_SOURCE.split("\n").findIndex((line) =>
-			line.startsWith("import "),
-		);
-		expect(indexErrors(deletion(importLine + 1), INDEX_SOURCE).errors).toEqual(
-			[],
-		);
-		expect(end).toBeGreaterThan(start);
-	});
-
-	it("gates a diff that fires two hooks on the union of their families", () => {
-		// Recurrence: a fired anchored row must never fall into the 4+ family hub
-		// note; session_start + turn_end reach 5 families and still gate.
-		const ranges = findHookRanges(INDEX_SOURCE);
-		const bodyLine = (hook: string) => {
-			const [start] = (ranges.get(hook) ?? []).find(
-				([from, to]) => to - from > 5,
-			) as [number, number];
-			return start + 2;
-		};
-		const diff = [
-			indexLineDiff(INDEX_SOURCE, bodyLine("session_start")),
-			...indexLineDiff(INDEX_SOURCE, bodyLine("turn_end")).split("\n").slice(1),
-		].join("\n");
-		const result = indexErrors(diff, INDEX_SOURCE);
-		expect(result.advisories).toEqual([]);
-		expect(result.errors).toHaveLength(1);
-		for (const family of [
-			"session-registry",
-			"late-aux-drain",
-			"dispatch-pipeline",
-		])
-			expect(result.errors[0]).toContain(`formal/${family}/`);
-	});
-
-	describe("hunk placement", () => {
-		const ranges = new Map([["turn_end", [[10, 20]]]]) as never;
-		const hunk = (
-			added: number[],
-			deletedAfter: number[],
-			removed: string[] = [],
-		) => ({
-			added: new Map(added.map((line) => [line, "x"])),
-			deletedAfter: new Set(deletedAfter),
-			removed,
-		});
-		const fires = (...args: Parameters<typeof hunk>) =>
-			hookAnchorsFromRanges(ranges, hunk(...args), ["turn_end"]).length === 1;
-
-		it("fires on an added line at either end and not one past it", () => {
-			expect([9, 10, 20, 21].map((line) => fires([line], []))).toEqual([
-				false,
-				true,
-				true,
-				false,
-			]);
-		});
-
-		it("fires on a deletion strictly inside the range only", () => {
-			// A deletion after post line N sits between N and N+1.
-			expect([9, 10, 19, 20].map((line) => fires([], [line]))).toEqual([
-				false,
-				true,
-				true,
-				false,
-			]);
-		});
-
-		it("fires on a removed or added registration line", () => {
-			expect(fires([], [3], ['\tpi.on("turn_end", wrap(onTurnEnd));'])).toBe(
-				true,
-			);
-			expect(fires([], [3], ['\t\t"turn_end",'])).toBe(true);
-			expect(
-				fires([], [3], ['\tpi.on("turn_start", wrap(onTurnStart));']),
-			).toBe(false);
-		});
-	});
-
-	describe("replay of the last 25 index.ts commits", () => {
-		const replay = JSON.parse(
-			fs.readFileSync(
-				path.join(
-					REPO_ROOT,
-					"tests/fixtures/tla-hook-anchors/index-ts-replay.json",
-				),
-				"utf8",
-			),
-		) as {
-			commits: {
-				sha: string;
-				diff: string;
-				ranges: Record<string, [number, number][]>;
-				expected: string[];
-			}[];
-		};
-
-		it("fires on the lifecycle-handler commits and notes the rest", () => {
-			const hits = replay.commits.map((commit) =>
-				hookAnchorsFromRanges(
-					new Map(Object.entries(commit.ranges)),
-					parseRuntimeHunks(commit.diff)[0],
-					HOOKS,
-				).sort(),
-			);
-			expect(replay.commits).toHaveLength(25);
-			expect(hits).toEqual(replay.commits.map((commit) => commit.expected));
-			// 0 of 25 on ff1b0ce1f (the word match), 19 here.
-			expect(hits.filter((hook) => hook.length).length).toBe(19);
-		});
-
-		it("gates a real turn_end handler diff end to end, and a declaration clears it", () => {
-			const commit = replay.commits.find((entry) =>
-				entry.sha.startsWith("2e4848dd5"),
-			);
-			const source = fs.readFileSync(
-				path.join(
-					REPO_ROOT,
-					"tests/fixtures/tla-hook-anchors/index-ts-2e4848dd5.txt",
-				),
-				"utf8",
-			);
-			const result = indexErrors(commit?.diff ?? "", source);
-			expect(result.errors).toHaveLength(1);
-			expect(result.errors[0]).toContain("formal/late-aux-drain/");
-			expect(result.errors[0]).not.toContain("formal/session-registry/");
-			expect(
-				indexErrors(
-					commit?.diff ?? "",
-					source,
-					"TLA+ unaffected: late-aux-drain — the cadence is paced per session turn.",
-				).errors,
-			).toEqual([]);
-			const git = (args: string[]) =>
-				args.includes("--name-only") ? "index.ts\n" : (commit?.diff ?? "");
-			const local = lintLocalPrBody(BASE_BODY, REPO_ROOT, git as never, {
-				headFiles: new Map([["index.ts", source]]),
-			});
-			expect(local.errors.join(" ")).toContain("formal/late-aux-drain/");
-		});
-	});
-});
-
-describe("hub rows without anchors stay advisory (#3802 hub threshold)", () => {
-	// Recurrence: dropping the 4-family threshold turned the hub rows of
-	// runtime-tool-result (6 families), runtime-coordinator (4), lsp/index (6) and
-	// lsp/client (5) from a note into a gate for every PR that touches them.
-	const hubs = Object.entries(map.map ?? {}).filter(
-		([, value]) => Array.isArray(value) && value.length >= 4,
-	);
-
-	it.each(hubs.map(([glob]) => [glob]))(
-		"%s prints the hub note and never fails an empty body",
-		(glob) => {
-			const result = evaluateTlaCoverage({
-				map,
-				changedFiles: [glob],
-				body: "",
-			});
-			expect(result.errors).toEqual([]);
-			expect(result.advisories).toEqual([
-				expect.stringContaining(`TLA+ note: ${glob} maps to`),
-			]);
-		},
-	);
-});
-
-describe("validateCoverageMap anchors (#3878 F11)", () => {
-	let root: string | undefined;
-	afterEach(() => {
-		if (root) fs.rmSync(root, { recursive: true, force: true });
-		root = undefined;
-	});
-
-	function anchoredTree() {
-		root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-tla-anchors-"));
-		fs.writeFileSync(
-			path.join(root, "host.ts"),
-			'pi.on("turn_end", wrap(handler));\n',
-		);
-		for (const dir of ["fam-a", "fam-b"]) {
-			fs.mkdirSync(path.join(root, "formal", dir), { recursive: true });
-			fs.writeFileSync(path.join(root, "formal", dir, "M.cfg"), "");
-		}
-		return root;
-	}
-
-	const row = (anchors: Record<string, string[]>) => ({
-		families: ["fam-a", "fam-b"],
-		map: { "host.ts": { families: ["fam-a"], anchors } },
-	});
-
-	it("accepts anchors that name a registered hook and a subset of the row's families", () => {
-		expect(
-			validateCoverageMap(row({ turn_end: ["fam-a"] }), anchoredTree()),
-		).toEqual([]);
-	});
-
-	it.each([
-		[
-			"a hook the file never registers",
-			{ session_start: ["fam-a"] },
-			"is not registered",
-		],
-		[
-			"a family outside the row",
-			{ turn_end: ["fam-b"] },
-			"not in the row's families",
-		],
-		[
-			"an empty family list",
-			{ turn_end: [] },
-			"needs a non-empty family array",
-		],
-		[
-			"a key that is not a hook name",
-			{ "turn-end": ["fam-a"] },
-			"is not a hook name",
-		],
-	])("rejects %s", (_label, anchors, message) => {
-		const errors = validateCoverageMap(
-			{ ...row(anchors), families: ["fam-a", "fam-b"] },
-			anchoredTree(),
-		);
-		expect(errors).toEqual([expect.stringContaining(message)]);
 	});
 });
 

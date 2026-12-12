@@ -266,11 +266,15 @@ describe("generation-guard declaration registry (#1741 charter direction)", () =
 		);
 	});
 
-	it("a migrated file drops out of the hand-rolled list", () => {
-		// The reverse lock in action: workspace-diagnostics-cache.ts was flagged
-		// before #1754 and must not be flagged after.
-		expect(scanHandRolledGuards()).not.toContain(
-			"lsp/workspace-diagnostics-cache.ts",
-		);
-	});
+	it(
+		"a migrated file drops out of the hand-rolled list",
+		() => {
+			// The reverse lock in action: workspace-diagnostics-cache.ts was flagged
+			// before #1754 and must not be flagged after.
+			expect(scanHandRolledGuards()).not.toContain(
+				"lsp/workspace-diagnostics-cache.ts",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

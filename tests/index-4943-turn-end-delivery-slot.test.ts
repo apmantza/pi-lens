@@ -268,11 +268,10 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 		{ timeout: TWO_SESSION_TIMEOUT_MS },
 		async () => {
 			// In flight: the subagent's blocker is staged, then the primary's next
-			// turn end composes its own message over the one slot before the
+			// turn end writes its own message over the project's record before the
 			// subagent asks. The subagent's next request finds the primary's
-			// message and leaves it; its turn end composes its blocker again
-			// (the last turn end was the primary's, so it is no repeat), and its
-			// request after that receives it. The primary never does.
+			// message there and leaves it, and takes its own from its slot (#5999
+			// S1), as does the prompt after that. The primary never does.
 			const proj = project("overwrite");
 			const { primary, secondary } = await stageSubagentBlocker(
 				proj,
@@ -293,12 +292,13 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 			);
 			expect(userTextsFrom(primary, 0)).not.toContain("theirs.ts");
 
-			const secondaryBefore = secondary.requests.length;
-			await secondary.prompt("anything new?");
-			await secondary.prompt("and again?");
-			const secondaryNext = userTextsFrom(secondary, secondaryBefore);
-			expect(secondaryNext).toContain(`${UNRESOLVED} — ${THEIRS}`);
-			expect(secondaryNext).not.toContain("mine");
+			for (const prompt of ["anything new?", "and again?"]) {
+				const secondaryBefore = secondary.requests.length;
+				await secondary.prompt(prompt);
+				const secondaryNext = userTextsFrom(secondary, secondaryBefore);
+				expect(secondaryNext, prompt).toContain(`${UNRESOLVED} — ${THEIRS}`);
+				expect(secondaryNext, prompt).not.toContain("mine");
+			}
 
 			expect(primary.errors).toEqual([]);
 			expect(secondary.errors).toEqual([]);

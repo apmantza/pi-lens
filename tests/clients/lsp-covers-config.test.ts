@@ -17,6 +17,7 @@
  * — named and re-armed inside that test.
  */
 
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -371,8 +372,10 @@ describe("lsp.servers.<id>.covers — the config-declared claim (#3968)", () => 
 				(g) => g.kind === "lsp-covers-unvalidated",
 			);
 			expect(group?.latestReasons).toHaveLength(1);
-			expect(group?.latestReasons[0]?.subject).toContain(
-				"/lsp/servers/mysh/covers",
+			expect(group?.latestReasons[0]?.subject).toBe(
+				truncateForLedger(
+					`${path.join(projectDir, ".pi-lens.json")}\0/lsp/servers/mysh/covers`,
+				),
 			);
 		} finally {
 			homeEnv.restore();

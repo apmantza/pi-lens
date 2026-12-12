@@ -75,6 +75,10 @@
 		// member (real spawned MCP children), so the lane coverage gate
 		// (#2837) requires it as a knip entry.
 		"tests/mcp/lsp-host-exit-5699.test.ts",
+		// #5986: the held-socket read-back is a Windows Vitest lane member
+		// (WINDOWS_LANE_ADMISSIONS), so the lane coverage gate (#2837)
+		// requires it as a knip entry.
+		"tests/mcp/harness-socket-teardown.test.ts",
 		"tests/clients/*.test.ts",
 		"tests/clients/**/*.test.ts",
 		// #2050: the top-level real-host witnesses (a real linked worktree, a

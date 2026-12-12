@@ -36,11 +36,14 @@ import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 
+/** Named as the pre-push scanner census (#3426) reads a root list. */
+const SCAN_ROOTS = ["clients", "tools", "mcp"] as const;
+
 /** The census population: the audit's roots (writer-route audit, section 4). */
 function productionSources(): string[] {
 	const sources = [
 		path.join(repoRoot, "index.ts"),
-		...["clients", "tools", "mcp"].flatMap((root) =>
+		...SCAN_ROOTS.flatMap((root) =>
 			listSourceFiles(path.join(repoRoot, root), { skipTests: true }),
 		),
 	];
@@ -514,11 +517,6 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the knip cache directory and its pruning",
 	},
-	"clients/lens-map.ts": {
-		sites: 2,
-		cls: "state",
-		why: "the lens-map HTML report under the project data directory",
-	},
 	"clients/log-cleanup.ts": {
 		// 6 -> 5 (#5707 r2): the dead cleanupOldLogs left with its unlink.
 		sites: 5,
@@ -547,10 +545,15 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the session-start log",
 	},
-	"clients/lsp/server.ts": {
-		sites: 3,
+	"clients/lsp/server-launch.ts": {
+		sites: 2,
 		cls: "install",
-		why: "the pi-lens bin directory, a server binary directory and a PowerShell session log directory",
+		why: "the pi-lens bin directory and a server binary directory",
+	},
+	"clients/lsp/servers/simple.ts": {
+		sites: 1,
+		cls: "install",
+		why: "a PowerShell session log directory",
 	},
 	"clients/lsp/workspace-diagnostics-cache.ts": {
 		sites: 2,
@@ -652,6 +655,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "no-write",
 		why: 'the string "fs" is trivy\'s filesystem scan mode, not a module',
 	},
+	"clients/turn-end-deliveries.ts": {
+		sites: 2,
+		cls: "state",
+		why: "the turn-end delivery slot file under the project data directory's cache: one slot per addressee (its staged message and last-delivery signature); the addressee's own turn end and shutdown write its slot, and the reader that takes its message clears it; at most MAX_DELIVERY_SLOTS (16) slots, and a part ends when taken or DEFAULT_MAX_AGE_MS after it was written",
+	},
 	"clients/write-source-file.ts": {
 		sites: 0,
 		cls: "primitive",
@@ -663,6 +671,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "user-source",
 		why: "deletes a stale .tsbuildinfo from the project root at session start, and passes two fs reads on as an object",
 		routes: ["tsbuildinfo-cleanup"],
+	},
+	"mcp/server.ts": {
+		sites: 1,
+		cls: "state",
+		why: "the exit removes the server's own workspace socket file, only while the name is still the dev and inode it bound (#5986)",
 	},
 	"tools/lens-diagnostic-mark.ts": {
 		sites: 2,

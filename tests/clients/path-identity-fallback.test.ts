@@ -24,6 +24,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import {
 	getPathIdentityFallbacks,
 	normalizeMapKey,
@@ -67,7 +68,11 @@ describe("path identity fallback record (#4689)", () => {
 		// Two refusals (the file under the loop, then the loop itself), one row.
 		expect(group?.count).toBe(2);
 		expect(group?.latestReasons.map((row) => row.subject)).toEqual(["ELOOP"]);
-		expect(group?.latestReasons[0]?.reason).toContain(spelled);
+		expect(group?.latestReasons[0]?.reason).toContain(
+			truncateForLedger(
+				`2 fallback(s) to an ancestor identity; first: ${spelled}`,
+			),
+		);
 	});
 
 	it("a file not yet written records nothing", (ctx) => {

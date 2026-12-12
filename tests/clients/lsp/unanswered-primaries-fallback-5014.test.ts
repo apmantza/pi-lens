@@ -35,12 +35,14 @@ const roots = (...ids: string[]) =>
 
 afterEach(() => resetSessionRootsForTests());
 
-// The registered alternates: typescript/deno, python/python-jedi, csharp,
-// elixir and docker. An empty population must fail, not pass on nothing.
+// The registered alternates: typescript/deno, typescript/vue (#5957),
+// python/python-jedi, csharp, elixir and docker. An empty population must
+// fail, not pass on nothing, and the floor includes vue so dropping its
+// `fallbackFor` reds here instead of reading a declined TypeScript as clean.
 const ALTERNATES = LSP_SERVERS.filter(
 	(server) => server.fallbackFor !== undefined,
 ).map((server) => [server.id, server.fallbackFor as string] as const);
-assertNonEmptyScan("registered fallbackFor alternates", ALTERNATES.length, 5);
+assertNonEmptyScan("registered fallbackFor alternates", ALTERNATES.length, 6);
 
 describe("unansweredPrimaries names the owner a fallback stood in for (#5014)", () => {
 	it.each([

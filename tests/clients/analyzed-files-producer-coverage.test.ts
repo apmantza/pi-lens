@@ -40,6 +40,7 @@ import {
 	listSourceFiles,
 	readWalkedFiles,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 /**
  * The recorded producer population from #3416's survey. Repo-relative posix
@@ -85,23 +86,27 @@ function shippedSourceFiles(): string[] {
 }
 
 describe("analyzedFiles producer coverage (#3416)", () => {
-	it("pins the recorded set of analyzedFiles producers", () => {
-		const files = shippedSourceFiles();
-		// A walk that loses its population must fail, not read as clean
-		// (AGENTS.md shape 10). Measured population on this head: 483 files, so a
-		// floor of 300 leaves room for ordinary deletion without ever passing on a
-		// walk that broke.
-		assertNonEmptyScan("analyzedFiles producer sweep", files.length, 300);
+	it(
+		"pins the recorded set of analyzedFiles producers",
+		() => {
+			const files = shippedSourceFiles();
+			// A walk that loses its population must fail, not read as clean
+			// (AGENTS.md shape 10). Measured population on this head: 483 files, so a
+			// floor of 300 leaves room for ordinary deletion without ever passing on a
+			// walk that broke.
+			assertNonEmptyScan("analyzedFiles producer sweep", files.length, 300);
 
-		const producers = readWalkedFiles(files)
-			// `codeMatches` filters to spans that are real code, so a COMMENT or a
-			// string literal naming `analyzedFiles:` can neither add a producer nor
-			// excuse one — the self-excuse direction AGENTS.md's "detectors match
-			// code, not prose" screen names.
-			.filter(({ source }) => codeMatches(source, ASSIGNMENT).length > 0)
-			.map(({ file }) => repoRelative(file))
-			.sort();
+			const producers = readWalkedFiles(files)
+				// `codeMatches` filters to spans that are real code, so a COMMENT or a
+				// string literal naming `analyzedFiles:` can neither add a producer nor
+				// excuse one — the self-excuse direction AGENTS.md's "detectors match
+				// code, not prose" screen names.
+				.filter(({ source }) => codeMatches(source, ASSIGNMENT).length > 0)
+				.map(({ file }) => repoRelative(file))
+				.sort();
 
-		expect(producers).toEqual([...RECORDED_PRODUCERS]);
-	});
+			expect(producers).toEqual([...RECORDED_PRODUCERS]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

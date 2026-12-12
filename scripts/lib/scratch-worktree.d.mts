@@ -1,4 +1,13 @@
 export class Interrupted extends Error {}
+export function buildTree(
+	run: ReturnType<typeof createGroupRunner>["run"],
+	options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+): Promise<{
+	status: number | null;
+	signal: NodeJS.Signals | null;
+	output: string;
+	timedOut: boolean;
+}>;
 export function removeWorktree(
 	cwd: string,
 	worktree: string,

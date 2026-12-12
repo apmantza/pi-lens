@@ -105,6 +105,34 @@
 			"status": "no-floor",
 			"reason": "A cache-write step (mode: save). The graded step above it carries --min-pass=11, and losing the cache costs a cold install on the next run, not a verdict."
 		},
+		".github/workflows/tla-nightly.yml#report#Check the retained families' sunset": {
+			"status": "no-floor",
+			"reason": "A check, not a producer: the step exits 1 when a retained family is past its 60-day sunset and 0 when none is. The report job's issue step reads its outcome as SUNSET_RESULT and files the tracking issue for any result but success, so a failed, cancelled or skipped check never reads clean. continue-on-error keeps the job green so the drift window advances (tests/config/tla-nightly-workflow.test.ts pins both)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#actions/setup-java": {
+			"status": "no-floor",
+			"reason": "Java toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#dart-lang/setup-dart": {
+			"status": "no-floor",
+			"reason": "Dart toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+	".github/workflows/tool-smoke-windows.yml#windows-smoke#erlef/setup-beam": {
+		"status": "no-floor",
+		"reason": "Elixir/Gleam toolchain install, not a producer: OTP supplies Erlang's escript, and without it gleam-check fails loudly rather than reading as a skipped row. A whole missing toolchain reports unavailable rows; the Windows tool layer's `--min-pass` floor (#4514) covers that case."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#mlugg/setup-zig": {
+			"status": "no-floor",
+			"reason": "Zig toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#ruby/setup-ruby": {
+			"status": "no-floor",
+			"reason": "Ruby toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#shivammathur/setup-php": {
+			"status": "no-floor",
+			"reason": "PHP toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: the windows-smoke job's own result is the verdict, and this job only files, refreshes or closes the Windows drift tracking issue by fixed title (#5944). A cancelled or skipped smoke job leaves the issue untouched rather than reading clean."
@@ -116,6 +144,18 @@
 		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify#actions/download-artifact": {
 			"status": "no-floor",
 			"reason": "A job that died before staging leaves no artifact; the notifier still files the issue, without the row list, so a missing artifact never hides a red night."
+		},
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance, not a producer: the windows-compare job's own result is the verdict, and this job only files, refreshes or closes the Windows nightly tracking issue by fixed title (#5981). A cancelled or skipped comparison leaves the issue untouched rather than reading clean."
+		},
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#Notify on Windows weekly drift (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance over the comparison's result: a failure files the report, a success closes the issue, and any other result leaves it as it is."
+		},
+		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify#actions/download-artifact": {
+			"status": "no-floor",
+			"reason": "A comparison that died before staging leaves no artifact; the notifier still files the issue, without the failure list, so a missing artifact never hides a red night."
 		},
 		".github/workflows/tool-smoke.yml#snapshot-persist-notify": {
 			"status": "no-floor",
@@ -268,19 +308,6 @@
 		".github/workflows/tool-smoke.yml#tool-smoke#Install jdtls 1.63.0 for the cascade layer": {
 			"status": "no-floor",
 			"reason": "jdtls install for the cascade row, not a producer: a failed download or digest check leaves the step output path empty, the \"LSP cascade layer\" step in the same job reads java as not provisioned (a warning row), and its --min-pass floor of 3 of 4 still reds the night when the other servers do not prove the lane, so an install that silently did nothing cannot read green."
-		},
-		".github/workflows/tool-smoke.yml#tool-smoke#Live LSP suites (PI_LENS_INTEGRATION, managed classic tsc)": {
-			"status": "governed-by",
-			"governedBy": "#5965",
-			"tests": [
-				"tests/config/tool-smoke-notify-gate.test.ts",
-				"tests/config/lsp-capability-refresh-workflow.test.ts"
-			],
-			"reason": "Advisory until #5965 (maintainer decision, 2026-12-09): four of its six live suites fail today. Its red is not silent: 'Notify on live LSP suites red' files the failing suites on their own tracking issue and closes it on a green night. tool-smoke-notify-gate pins the advisory form and that notifier's wiring; lsp-capability-refresh-workflow drives the notifier's shell. Making the step gating reverses those edits."
-		},
-		".github/workflows/tool-smoke.yml#tool-smoke-notify#Notify on live LSP suites red (file/update/close tracking issue)": {
-			"status": "no-floor",
-			"reason": "Tracker maintenance over the advisory live-suites outcome (#5949, #5965): the step's own outcome carries the verdict, and gating the issue upsert would only hide the red it exists to report."
 		}
 	}
 }

@@ -32,13 +32,17 @@ function metaTable(meta) {
 	const incrementalRow = incrementalRowOf(meta);
 	if (incrementalRow) rows.push(incrementalRow);
 	const rendered = rows.map(([k, v]) => `- **${k}:** ${v}`);
-	if ((meta.testsExcluded?.length ?? 0) > 0) {
-		rendered.push(
-			"- **Excluded tests:**",
-			...meta.testsExcluded.map(
-				({ file, reason }) => `  - \`${file}\` — ${reason}`,
-			),
-		);
+	// A registry exclusion is a choice; a failure drop (#6062) is a finding.
+	for (const [title, tests] of [
+		["Excluded tests", meta.testsExcluded],
+		["Tests dropped after failing the dry run", meta.testsDroppedAfterFailure],
+	]) {
+		if ((tests?.length ?? 0) > 0) {
+			rendered.push(
+				`- **${title}:**`,
+				...tests.map(({ file, reason }) => `  - \`${file}\` — ${reason}`),
+			);
+		}
 	}
 	return rendered.join("\n");
 }

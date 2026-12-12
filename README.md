@@ -79,7 +79,6 @@ Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, 
 | `/lens-health` | Show runtime health, latency, and degradation counts |
 | `/lens-widget-toggle` | Show or hide the diagnostics widget |
 | `/lens-toggle` | Turn pi-lens on or off for the session |
-| `/lens-map` | Build an interactive HTML dependency map of the project |
 | `/lens-allow-edit <path>` | Override the read-before-edit guard for one edit |
 | `/lens-tools` | Show which tools are installed, auto-installed, or fall back to `npx` |
 
@@ -457,11 +456,18 @@ Thanks goes to these wonderful people:
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/r-irbe"><img src="https://avatars.githubusercontent.com/u/94749576?v=4" width="100px;" alt=""/><br /><sub><b>r-irbe</b></sub></a><br /><a href="#code-r-irbe" title="Code">💻</a></td>
     </tr>
     <tr>
-      <td align="center" valign="top" width="14.28%"><a href="https://github.com/rtmigo"><img src="https://avatars.githubusercontent.com/u/79549610?v=4" width="100px;" alt=""/><br /><sub><b>Artёm IG</b></sub></a><br /><a href="#bug-rtmigo" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/rtmigo"><img src="https://avatars.githubusercontent.com/u/79549610?v=4" width="100px;" alt=""/><br /><sub><b>Artёm IG</b></sub></a><br /><a href="#bug-rtmigo" title="Bug reports">🐛</a> <a href="#ideas-rtmigo" title="Ideas & Planning">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://abbashayder.com/"><img src="https://avatars.githubusercontent.com/u/36671554?v=4" width="100px;" alt=""/><br /><sub><b>Abbas Hayder</b></sub></a><br /><a href="#bug-Aquabbas" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/rifle-donkey"><img src="https://avatars.githubusercontent.com/u/276995866?v=4" width="100px;" alt=""/><br /><sub><b>rifle-donkey</b></sub></a><br /><a href="#bug-rifle-donkey" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/gaodes"><img src="https://avatars.githubusercontent.com/u/80869138?v=4" width="100px;" alt=""/><br /><sub><b>El Che</b></sub></a><br /><a href="#bug-gaodes" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://acefei.github.io/"><img src="https://avatars.githubusercontent.com/u/1448772?v=4" width="100px;" alt=""/><br /><sub><b>acefei</b></sub></a><br /><a href="#bug-acefei" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/bromoket"><img src="https://avatars.githubusercontent.com/u/159978013?v=4" width="100px;" alt=""/><br /><sub><b>bromoket</b></sub></a><br /><a href="#code-bromoket" title="Code">💻</a> <a href="#bug-bromoket" title="Bug reports">🐛</a> <a href="#ideas-bromoket" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Z-an-K"><img src="https://avatars.githubusercontent.com/u/56447034?v=4" width="100px;" alt=""/><br /><sub><b>Z-an-K</b></sub></a><br /><a href="#code-Z-an-K" title="Code">💻</a> <a href="#ideas-Z-an-K" title="Ideas & Planning">🤔</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Slach"><img src="https://avatars.githubusercontent.com/u/105560?v=4" width="100px;" alt=""/><br /><sub><b>Eugene Klimov</b></sub></a><br /><a href="#bug-Slach" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/micahlt"><img src="https://avatars.githubusercontent.com/u/28816297?v=4" width="100px;" alt=""/><br /><sub><b>Micah Lindley</b></sub></a><br /><a href="#bug-micahlt" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/mystery4f"><img src="https://avatars.githubusercontent.com/u/40482524?v=4" width="100px;" alt=""/><br /><sub><b>mystery4f</b></sub></a><br /><a href="#bug-mystery4f" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>

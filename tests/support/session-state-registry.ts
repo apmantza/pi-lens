@@ -1021,7 +1021,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:classicTsRepairGuard",
-		module: "lsp/server.ts",
+		module: "lsp/servers/typescript.ts",
 		state: "the classic-tsserver repair guard",
 		policy: "session_start",
 		ownerKey:
@@ -1032,8 +1032,9 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:directCommandUnavailable",
-		module: "lsp/server.ts",
-		state: "directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil",
+		module: "lsp/server-launch.ts",
+		state:
+			"directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil, lspLaunchNotFoundByServer",
 		policy: "session_start",
 		ownerKey:
 			"process-wide: shared LSP pool: a negative launch cooldown keyed by server command",
@@ -1043,7 +1044,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:launchAvailabilityGeneration",
-		module: "lsp/server.ts",
+		module: "lsp/server-launch.ts",
 		state: "lspLaunchAvailabilityGeneration",
 		policy: "session_start",
 		ownerKey:
@@ -1054,7 +1055,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	},
 	{
 		id: "lsp-server:posixCaseSensitivityProbe",
-		module: "lsp/server.ts",
+		module: "lsp/server-roots.ts",
 		state: "posixCaseInsensitiveByPath",
 		policy: "session_start",
 		ownerKey:
@@ -1847,7 +1848,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"dependency-checker.ts": {
 		ownerKey: "project",
 		reason:
-			"in-flight checks, import caches and the circular-dependency result are keyed by project root",
+			"in-flight checks, import caches and the circular-dependency result are keyed by project root; the cycle member-key memo is a WeakMap on the parsed cycles, dropped with them",
 	},
 	"diagnostic-line-freshness.ts": {
 		ownerKey: "project",
@@ -2370,6 +2371,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"grammar paths, retry clocks and query caches keyed by language and grammar",
 	},
+	"tree-sitter-post-filters.ts": {
+		ownerKey:
+			"process-wide: a WeakMap of parsed-root import sets, keyed by the root node and collected with the tree",
+		reason:
+			"a memo of one parsed file's TypeScript import specifiers, keyed by its root node; the entry dies with the tree and no value outlives it",
+	},
 	"tree-sitter-query-loader.ts": {
 		ownerKey:
 			"process-wide: the bundled query root health and parsed queries are the same for every session",
@@ -2380,6 +2387,13 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey:
 			"process-wide: static node-kind vocabularies of the extractor class",
 		reason: "frozen sets shared by every extractor instance",
+	},
+	"turn-end-deliveries.ts": {
+		ownerKey: "session",
+		sessionSeamException:
+			"a scope that ends with its session would drop a refused write, and the old slot text would then replay a message this process already took; an MCP host has an address and no session scope",
+		reason:
+			"unwrittenSlots holds the delivery-slot writes a held store lock refused, keyed by the project's store file and the addressee. It is bounded at MAX_DELIVERY_SLOTS, and the next successful write of that project empties it",
 	},
 	"turn-summary.ts": {
 		ownerKey:
@@ -2494,7 +2508,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// resetting it would be meaningless; this file's real session state is
 	// still the ledger map, its once-keys, and the generation counter.
 	"degradation-ledger.ts": 3,
-	"dependency-checker.ts": 8,
+	"dependency-checker.ts": 9,
 	"diagnostic-dispositions.ts": 1,
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
@@ -2686,10 +2700,11 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `resetPendingAuxiliaryCoverage`.
 	"lsp/pending-aux-coverage.ts": 2,
 	"lsp/ruby-drive-dirs.ts": 1,
-	// #4547: 6 -> 8. `PYTHON_BOUNDARY_MARKERS` and `PYTHON_EXTENSIONS` are
-	// import-time constant sets that nothing writes after load
-	// (SWEEP_HEURISTIC_LIMITS item 5); a session boundary cannot change them.
-	"lsp/server.ts": 4,
+	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
+	// 2 to server-launch.ts and 2 to server-roots.ts.
+	"lsp/server-launch.ts": 3,
+	"lsp/server-roots.ts": 2,
+	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
 	"lsp/session-roots.ts": 1,
 	"lsp/spawn-history.ts": 1,
@@ -2802,7 +2817,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// input object, so no session reads another's entry and none needs a reset.
 	// #5551: 32 -> 33 for _callWrites, a per-call written set the session
 	// reset clears (session-scope-sweep pins it "reset").
-	"runtime-coordinator.ts": 33,
+	// #5998: 33 -> 34 for _ownWritesRunning, a count each running own writer
+	// releases when it ends, so a session reset has nothing to clear.
+	"runtime-coordinator.ts": 34,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,
@@ -2875,7 +2892,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"tool-agreement.ts": 1,
 	"tool-policy.ts": 2,
 	"tree-sitter-cache.ts": 2,
-	"tree-sitter-client.ts": 28,
+	"tree-sitter-client.ts": 26,
+	// #277: the WeakMap of parsed-root import sets moved here with the post-filters.
+	"tree-sitter-post-filters.ts": 1,
 	// #2636 review F6: getBundledQueriesRootHealth's memo (a bare module-scope
 	// `let`) plus its `_resetBundledQueriesRootHealthForTests` export (the
 	// scan's reset-signal detector) — see this file's EXEMPT_SESSION_STATE_FILES
@@ -2884,6 +2903,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"tree-sitter-shared.ts": 0,
 	"tree-sitter-symbol-extractor.ts": 2,
 	"turn-context.ts": 0,
+	// #5999: unwrittenSlots is a process singleton, which the symbol scan does
+	// not count.
+	"turn-end-deliveries.ts": 0,
 	"turn-summary.ts": 1,
 	// #5036 N1: `state.servedDiagnosticHashes` (a member of the module-level
 	// `state` literal).

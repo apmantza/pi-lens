@@ -1,8 +1,9 @@
 // flake-shape: real-process-spawn — scripts/probe-clean-signal.mjs executes on import (it spawns language servers and ends in process.exit), so the write gate is observable only by running the real script and reading the doc it leaves; a source scan restated the gate's text and stayed green with the call removed (#5348).
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { requireBuiltDist } from "../support/require-built-dist.js";
@@ -90,6 +91,7 @@ describe.skipIf(process.platform === "win32")(
 			);
 			return {
 				status: result.status,
+				stdout: result.stdout,
 				stderr: result.stderr,
 				doc: fs.readFileSync(path.join(scratch, DOC), "utf8"),
 			};
@@ -103,6 +105,17 @@ describe.skipIf(process.platform === "win32")(
 			);
 			expect(run.stderr).not.toContain("Updated docs/lsp-capability-matrix.md");
 			expect(run.doc).toBe(seed);
+			// #5960: the same real run prints the silence columns, and `unknown` is
+			// its own count. Recurrence it prevents: an unreached row folded into a
+			// yes/no tally would read as a measurement.
+			expect(run.stdout).toContain("WITHDRAWAL");
+			expect(run.stdout).toContain("OPEN-CLEAN");
+			expect(run.stdout).toContain(
+				"withdrawal (fix publishes the empty set):  yes=0 no=0 unknown=0",
+			);
+			expect(run.stdout).toContain(
+				"open-clean (clean open publishes):         publishes=0 silent=0 unknown=0",
+			);
 		}, 130_000);
 
 		it("rewrites the doc when --write-matrix is passed", () => {
@@ -132,3 +145,95 @@ describe("the nightly passes the write flag (#5348)", () => {
 		expect(probeRuns[0]).toContain("--write-matrix");
 	});
 });
+
+// #5960 r2 F1. Recurrence it prevents: a live server that said it was still
+// loading was measured `open-clean=silent`, because the silence phases threw the
+// touch's result away and an empty publish trace read as a quiet server; the
+// withdrawal read `no` for the same reason. The driver runs the production
+// `createProbeFixture` over the production `LSPService` and a real stdio child
+// (the shared fake server, publishing on a change of its set, the way marksman
+// does), with the extension log live so the trace is the production sink. The
+// ready server is the control: its own quiet deadline is silence and must still
+// be measured, or every row would blank.
+describe.skipIf(process.platform === "win32")(
+	"the silence columns over a real server's own touch result (#5960 r2)",
+	() => {
+		let scratch = "";
+		const driver = path.join(
+			repoRoot,
+			"tests",
+			"fixtures",
+			"probe-silence-live-driver.mjs",
+		);
+
+		beforeAll(() => {
+			requireBuiltDist(
+				repoRoot,
+				"clients/lsp/index.js",
+				"clients/lsp/config.js",
+				"clients/path-utils.js",
+			);
+			scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-silence-live-"));
+		});
+
+		afterAll(() => {
+			fs.rmSync(scratch, { recursive: true, force: true });
+		});
+
+		type Touch = { file?: string; inconclusive?: boolean; reason?: string };
+		const measure = async (name: string, serverEnv: Record<string, string>) => {
+			const root = path.join(scratch, name);
+			fs.mkdirSync(path.join(root, "home"), { recursive: true });
+			const env: NodeJS.ProcessEnv = {
+				...process.env,
+				PI_LENS_HOME: path.join(root, "home"),
+				PILENS_DATA_DIR: path.join(root, "home"),
+				PI_LENS_DISABLE_LSP_INSTALL: "1",
+				PI_LENS_TEST_MODE: "0",
+				PILENS_PUB_DEBUG: "1",
+				TMPDIR: path.join(scratch, "tmp"),
+			};
+			delete env.VITEST;
+			fs.mkdirSync(path.join(scratch, "tmp"), { recursive: true });
+			const { stdout } = await promisify(execFile)(
+				process.execPath,
+				[driver, repoRoot, root, JSON.stringify(serverEnv)],
+				{ env, timeout: 100_000, encoding: "utf8" },
+			);
+			const line = stdout.split("\n").find((l) => l.startsWith("ROW "));
+			expect(line, stdout).toBeDefined();
+			return JSON.parse(String(line).slice(4)) as {
+				behavior: string;
+				withdrawal: string;
+				openClean: string;
+				detail: string;
+				touches: Touch[];
+			};
+		};
+
+		it("reads both columns unknown for a server whose touch says it is still loading", async () => {
+			const row = await measure("loading", { FAKE_LSP_LOADING_MS: "60000" });
+			// The premise, off the real client: the child was alive, had published
+			// its finding, and the touch itself named loading.
+			expect(row.behavior).toBe("silent");
+			expect(row.touches.map((t) => t.reason)).toContain("server-loading");
+			expect(row.withdrawal).toBe("unknown");
+			expect(row.openClean).toBe("unknown");
+			expect(row.detail).toContain("fix window not measured");
+		}, 120_000);
+
+		it("still measures a ready server's quiet deadline as silence", async () => {
+			const row = await measure("ready", {});
+			const reasons = row.touches.map((t) => t.reason);
+			expect(reasons).toContain("diagnostics-wait");
+			expect(reasons).not.toContain("server-loading");
+			expect(row.withdrawal).toBe("yes");
+			expect(row.openClean).toBe("silent");
+			// #5960 r4: the clean open's silence was proven by the control, the dirty
+			// text in a fresh sibling, answered by the same real client.
+			expect(row.touches.map((t) => t.file)).toContain(
+				"clean-probe-control/note.md",
+			);
+		}, 120_000);
+	},
+);

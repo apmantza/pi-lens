@@ -82,6 +82,7 @@
    "tests/clients/lsp/launch.test.ts"
   ],
   "testsExcluded": [],
+  "testsDroppedAfterFailure": [],
   "counts": {
    "Survived": 1
   },

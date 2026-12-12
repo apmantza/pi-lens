@@ -12,6 +12,7 @@ import {
 	parseTable,
 	replaceTable,
 } from "./md-matrix.mjs";
+import { renderBotPrBody } from "./bot-pr-body.mjs";
 
 const MATRIX_DOC = "docs/lsp-capability-matrix.md";
 const MATRIX_MARKER = "| lang | server |";
@@ -165,38 +166,22 @@ export function buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }) {
 	const flipCheck = checkFailed
 		? "The flip check could not run, so the flips were not classified against `master`."
 		: "`scripts/lsp-refresh-landing.mjs` classified the flips above against `master`.";
-	const lines = [
-		"## Summary",
-		"",
-		"Automated nightly refresh of the LSP capability docs from the tool-smoke run (docs only, no runtime code); the flip verdict and the landing path are under the reviewer notes.",
-		"",
-		"Refs #460, #390, #529, #4512.",
-		"",
-		// #4512 stays open, and the land gate wants a remainder line for every open
-		// Refs issue; the Summary's three-sentence cap counts it, so the prose
-		// above is one sentence (#5304).
-		"Remaining #4512: this refresh only regenerates the docs; the monitoring work stays on #4512.",
-		"",
-		"## Notes for the reviewer",
-		"",
+	const notes = [
 		`- ${verdict}`,
 		`- ${landed}`,
 		"- The two matrix docs are **merged**, never blind-overwritten: a server this ubuntu host couldn't spawn keeps its prior (dev-box) classification, so the nightly can't regress a richer run (#390). `docs/lsp-idle-eviction.md` holds the same way (#5667): a row changes after two agreeing nights, and a server this host cannot spawn keeps its prior row.",
 	];
 	if (!checkFailed && flips.length > 0 && issuesUrl)
-		lines.push(`- Open nightly drift issues: ${issuesUrl}`);
-	lines.push(
-		"",
-		"## Change outline",
-		"",
+		notes.push(`- Open nightly drift issues: ${issuesUrl}`);
+	const outline = [
 		"- `docs/lsp-capability-matrix.md` — `mode` (characterize-lsp) + `clean-behavior` (probe-clean-signal, Tier 2 vs 3) columns (#460) + a `## silentOnClean drift` footnote (#529, telemetry only — never a gate); `version`/`install` (what the nightly ran) and `stale` (a cell the probe did not re-observe, with the date of its first miss) per row (#4512)",
 		"- `docs/servercapabilities.md` — advertised capability inventory incl. ws-pull (#389)",
 		"- `docs/lsp-idle-eviction.md` — per-server idle-eviction safety (#3645): stable columns only (result, reason, respawn, coverage; timings live in the run log). A declared-versus-measured finding there is for a maintainer to act on in a follow-up; this refresh changes no policy",
-	);
+	];
 	if (!checkFailed && flips.length > 0) {
 		const fits = flips.length <= MAX_FENCE_LINES;
 		const shown = fits ? flips : flips.slice(0, MAX_FENCE_LINES - 1);
-		lines.push(
+		outline.push(
 			"",
 			"```diff",
 			...shown,
@@ -208,28 +193,34 @@ export function buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }) {
 			"```",
 		);
 	}
-	lines.push(
-		"",
-		"## Proof and checks",
-		"",
-		"### Tests",
-		"",
-		"Docs-only regeneration: this diff changes no test file. The PR step runs only after the nightly LSP capability census (`tests/config/lsp-first-publish-census.test.ts`, `tests/config/lsp-clean-behavior-census.test.ts`) succeeded on the regenerated docs. " +
-			flipCheck,
-		"",
-		"### Class sweep",
-		"",
-		"none: docs-only regeneration of generated LSP docs, no runtime code.",
-		"",
-		"Alignment: none: generated docs touch no alignment-family member",
-		"",
-		"### Observability",
-		"",
-		"none: docs-only diff with no runtime code and no new failure path.",
-		"",
-		"### Fold check",
-		"",
-		"none: bot-generated docs regeneration with no code mechanism to fold into.",
-	);
-	return `${lines.join("\n")}\n`;
+	return renderBotPrBody({
+		summary: [
+			"Automated nightly refresh of the LSP capability docs from the tool-smoke run (docs only, no runtime code); the flip verdict and the landing path are under the reviewer notes.",
+		],
+		refs: [460, 390, 529, 4512],
+		// #4512 stays open, and the land gate wants a remainder line for every open
+		// Refs issue; the Summary's three-sentence cap counts it, so the prose
+		// above is one sentence (#5304).
+		remaining: {
+			issue: 4512,
+			text: "this refresh only regenerates the docs; the monitoring work stays on #4512.",
+		},
+		notes,
+		outline,
+		tests: [
+			"Docs-only regeneration: this diff changes no test file. The PR step runs only after the nightly LSP capability census (`tests/config/lsp-first-publish-census.test.ts`, `tests/config/lsp-clean-behavior-census.test.ts`) succeeded on the regenerated docs. " +
+				flipCheck,
+		],
+		classSweep: [
+			"none: docs-only regeneration of generated LSP docs, no runtime code.",
+			"",
+			"Alignment: none: generated docs touch no alignment-family member",
+		],
+		observability: [
+			"none: docs-only diff with no runtime code and no new failure path.",
+		],
+		foldCheck: [
+			"none: bot-generated docs regeneration with no code mechanism to fold into.",
+		],
+	});
 }

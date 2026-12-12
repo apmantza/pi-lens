@@ -46,7 +46,7 @@ import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
 import {
 	commitDurableStore,
 	DurableStoreUnreadableError,
-	parseJsonObjectStore,
+	jsonObjectStore,
 	readDurableStore,
 } from "./durable-store.js";
 import { hashContentBytes } from "./content-stamp.js";
@@ -346,18 +346,14 @@ function serializeAction(action: LSPCodeAction): ActionableWarningAction {
 	};
 }
 
-function deserializeSuppressionState(
-	contents: string | undefined,
-): WarningStateFile {
-	return parseJsonObjectStore<WarningStateFile>(contents, ["warnings"]);
-}
+const SUPPRESSION_STATE_SHAPE = jsonObjectStore<WarningStateFile>(["warnings"]);
 
 /** A file this process cannot read as itself reads as no suppression and is
  * recorded once (#5983): the warnings it would have hidden are shown. */
 function readSuppressionState(cwd: string): WarningStateFile {
 	return readDurableStore(
 		path.join(getProjectDataDir(cwd), "cache", "actionable-warning-state.json"),
-		deserializeSuppressionState,
+		SUPPRESSION_STATE_SHAPE,
 	);
 }
 
@@ -376,7 +372,7 @@ function updateWarningState(
 	hook?.();
 	commitDurableStore({
 		path: statePath,
-		deserialize: deserializeSuppressionState,
+		shape: SUPPRESSION_STATE_SHAPE,
 		merge: (state) => {
 			const now = new Date().toISOString();
 			state.warnings ??= {};
@@ -2156,6 +2152,8 @@ export async function applyConservativeActionableWarningFixes(args: {
 	maxFixes?: number;
 	dbg?: (msg: string) => void;
 	mutationContext?: LspMutationContext;
+	/** #5998: keeps the fixed file's blocker record across each fix. */
+	ownWrite?: (filePath: string) => (wrote?: boolean) => void;
 }): Promise<ActionableWarningsAutofixSummary> {
 	const summary: ActionableWarningsAutofixSummary = {
 		considered: 0,
@@ -2280,6 +2278,7 @@ export async function applyConservativeActionableWarningFixes(args: {
 					summary.skipped.push({ id: warning.id, reason: "multi_file_edit" });
 					continue;
 				}
+				const settleOwnWrite = args.ownWrite?.(target);
 				const applied = await applyWorkspaceEdit(edit, args.cwd, {
 					// #3541: the code action's positions are the server's view of
 					// `content`; inside pi's queue the edit applies only to it. A
@@ -2293,7 +2292,13 @@ export async function applyConservativeActionableWarningFixes(args: {
 								},
 							}
 						: {}),
+				}).catch((err: unknown) => {
+					// A refused edit wrote nothing: the bytes that made it stale are
+					// somebody else's.
+					settleOwnWrite?.(false);
+					throw err;
 				});
+				settleOwnWrite?.();
 				appliedResults.push(applied);
 				for (const changedFile of applied.files) changedFiles.add(changedFile);
 				summary.applied++;

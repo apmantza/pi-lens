@@ -57,6 +57,17 @@ export declare function mutationRangePatterns(
 	files: string[],
 	rangesByFile: Map<string, Array<[number, number]>>,
 ): string[];
+export declare function failureExcerpt(
+	output?: string,
+	limits?: { maxLines?: number; maxChars?: number },
+): string;
+export declare function droppableFailedTests(args: {
+	output: string;
+	tests: string[];
+	ownTests: string[];
+	lines: Map<string, number | null>;
+	passesAlone?: (test: string) => boolean;
+}): string[];
 export declare function describeStrykerFailure(
 	result: {
 		status: number | null;

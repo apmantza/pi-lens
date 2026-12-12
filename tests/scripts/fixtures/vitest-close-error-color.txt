@@ -1,0 +1,32 @@
+<ESC>[33mThe `runner` config loader is deprecated and will be removed in Vite 9. Use `bundle` or `native` instead.<ESC>[39m
+
+<ESC>[1m<ESC>[30m<ESC>[46m RUN <ESC>[49m<ESC>[39m<ESC>[22m <ESC>[36mv5.1.2 <ESC>[39m<ESC>[90m/work/vt-fixture-run<ESC>[39m
+
+ <ESC>[32m✓<ESC>[39m tests/ok.test.ts <ESC>[2m(<ESC>[22m<ESC>[2m1 test<ESC>[22m<ESC>[2m)<ESC>[22m<ESC>[32m 2<ESC>[2mms<ESC>[22m<ESC>[39m
+ <ESC>[31m❯<ESC>[39m tests/hang.test.ts <ESC>[2m(<ESC>[22m<ESC>[2m1 test<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[31m1 failed<ESC>[39m<ESC>[2m)<ESC>[22m<ESC>[32m 55<ESC>[2mms<ESC>[22m<ESC>[39m
+<ESC>[31m   <ESC>[31m×<ESC>[31m hang<ESC>[39m<ESC>[32m 54<ESC>[2mms<ESC>[22m<ESC>[39m
+
+<ESC>[31m⎯⎯⎯⎯⎯⎯⎯<ESC>[39m<ESC>[1m<ESC>[41m Failed Tests 1 <ESC>[49m<ESC>[22m<ESC>[31m⎯⎯⎯⎯⎯⎯⎯<ESC>[39m
+
+<ESC>[41m<ESC>[1m FAIL <ESC>[22m<ESC>[49m tests/hang.test.ts<ESC>[2m > <ESC>[22mhang
+<ESC>[31m<ESC>[1mTestTimeoutError<ESC>[22m: Test timed out in 50ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/hang.test.ts:<ESC>[2m2:1<ESC>[22m<ESC>[39m
+    <ESC>[90m  1|<ESC>[39m <ESC>[35mimport<ESC>[39m { it } <ESC>[35mfrom<ESC>[39m <ESC>[32m"vitest"<ESC>[39m<ESC>[33m;<ESC>[39m
+    <ESC>[90m  2|<ESC>[39m it("hang", async () => { await new Promise((r) => setTimeout(r, 600));…
+    <ESC>[90m   |<ESC>[39m <ESC>[31m^<ESC>[39m
+    <ESC>[90m  3|<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯<ESC>[22m<ESC>[39m
+
+
+<ESC>[2m Test Files <ESC>[22m <ESC>[1m<ESC>[31m1 failed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[1m<ESC>[32m1 passed<ESC>[39m<ESC>[22m<ESC>[90m (2)<ESC>[39m
+<ESC>[2m      Tests <ESC>[22m <ESC>[1m<ESC>[31m1 failed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[1m<ESC>[32m1 passed<ESC>[39m<ESC>[22m<ESC>[90m (2)<ESC>[39m
+<ESC>[2m   Start at <ESC>[22m 04:02:46
+<ESC>[2m   Duration <ESC>[22m 209ms<ESC>[2m (tests 70%, import 18%, worker 7%, transform 6%)<ESC>[22m
+
+JSON report written to /work/vt-fixture-run/shard-1/vitest-results.json
+error during close Error: globalSetup teardown REAL failure
+    at Object.teardown <ESC>[90m(/work/vt-fixture-run/<ESC>[39mgs.mjs:2:41<ESC>[90m)<ESC>[39m
+    at TestProject._teardownGlobalSetup (/work/node_modules/<ESC>[4mvitest<ESC>[24m/dist/chunks/index.6pLw0FLK.js:6723:100)
+    at /work/node_modules/<ESC>[4mvitest<ESC>[24m/dist/chunks/cli-api.9v9AxcPO.js:14061:73

@@ -110,6 +110,7 @@ const CELLS: Record<string, Cell> = {
 	// Default argv is an unknown flag: the usage line and exit 2, no write.
 	"lint-prose-files.mjs": {},
 	"lsp-refresh-landing.mjs": {},
+	"nightly-known-red.mjs": {},
 	"npm-retry.mjs": { args: [] },
 	"playground-verify-rule.mjs": { args: ["--help"] },
 	"pr-body-sections.mjs": {},
@@ -122,16 +123,21 @@ const CELLS: Record<string, Cell> = {
 	"red-on-base.mjs": {},
 	"rekey-hook-await-exemptions.mjs": {},
 	"release-qa.mjs": {},
+	"repeat-command.mjs": {},
 	"resolve-newest-in-range-host.mjs": {},
 	"rollup-changelog.mjs": {},
 	"runner-capture-drift.mjs": {},
+	"smoke-sg-no-bash.mjs": { env: { MSYSTEM: "MINGW64" } },
 	"smoke-tools.mjs": {},
+	"tool-smoke-windows-rows.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
 	"test-history-rollup.mjs": {},
 	"test-smells/check-test-smells.mjs": {},
 	"update-contributors.mjs": {},
 	"upsert-tracking-issue.mjs": {},
+	// No --skip-file: the usage line and exit 2, no write.
+	"windows-weekly-population.mjs": {},
 };
 
 /**
@@ -158,6 +164,8 @@ const NO_CELL: Record<string, string> = {
 	"seed-matrix-from-bot-branch.mjs": "runs `git` over the checkout on any argv",
 	"stamp-package-lock.mjs": "writes the install stamp and prints nothing",
 	"strictness-report.mjs": "runs a tree-wide type analysis on any argv",
+	"tla-nightly-drift.mjs":
+		"reads workflow runs and PRs through `gh` on any argv",
 };
 
 /**

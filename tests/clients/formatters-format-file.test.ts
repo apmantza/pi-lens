@@ -424,6 +424,42 @@ describe("formatFile", () => {
 			env.cleanup();
 		}
 	});
+
+	// #5410 D10, #6065 review F1: pi started in a subpackage of a git monorepo
+	// must still run the prettier hoisted to the repo root. A walk bounded at
+	// the session root reported the formatter unavailable.
+	it("runs the repo root's hoisted prettier from a subpackage session", async () => {
+		const env = setupTestEnvironment("pi-lens-format-hoisted-");
+		const originalCwd = process.cwd();
+		try {
+			const mono = env.tmpDir;
+			fs.mkdirSync(path.join(mono, ".git"), { recursive: true });
+			fs.writeFileSync(
+				path.join(mono, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			writeNodeAgreementEvidence(env, "prettier");
+			fs.writeFileSync(path.join(mono, ".prettierrc"), "{}\n");
+			const hoisted = path.join(mono, "node_modules", ".bin", "prettier");
+			fs.mkdirSync(path.dirname(hoisted), { recursive: true });
+			fs.writeFileSync(hoisted, "");
+			const pkg = path.join(mono, "packages", "a");
+			fs.mkdirSync(path.join(pkg, "src"), { recursive: true });
+			const file = path.join(pkg, "src", "x.ts");
+			fs.writeFileSync(file, "const a=1\n");
+			safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
+			process.chdir(pkg);
+
+			const mod = await loadFormatFile();
+			const result = await mod.formatFile(file, mod.prettier);
+
+			expect(result.outcome).not.toBe("unavailable");
+			expect(safeSpawnAsync.mock.calls[0]?.[0]).toBe(hoisted);
+		} finally {
+			process.chdir(originalCwd);
+			env.cleanup();
+		}
+	});
 });
 
 // #1144 review follow-up: SKIP_FORMATTING must be honored at the formatFile

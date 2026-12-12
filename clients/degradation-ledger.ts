@@ -528,17 +528,6 @@ export type DegradationKind =
 	 */
 	| "dispatch-non-absolute-baseline-path"
 	/**
-	 * `durable-store-unreadable`: #5983: a behavior-gating JSON store (the diagnostic-disposition store,
-	 * the actionable-warning suppression store) could not be read as itself: a
-	 * read error other than ENOENT (EACCES, a directory in its place), or
-	 * content its deserializer refused (a trailing comma, a truncated write, the
-	 * wrong shape). Readers see no marks, so the findings it would have hidden
-	 * are shown, and the commit REFUSES to overwrite it. Subject is the store's
-	 * path; once per store per session, whichever read or commit met the fault
-	 * first (`clients/durable-store.ts`, the only writer).
-	 */
-	| "durable-store-unreadable"
-	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
 	 * skipped (#1925). Subject is the EVENT NAME, so the ledger still answers
@@ -1228,6 +1217,14 @@ export type DegradationKind =
 	 */
 	| "lsp-empty-classification-failed"
 	/**
+	 * `lsp-empty-publish-not-analyzed`: #6050: a check ended at its budget with an empty publish the
+	 * server never confirmed (no `emptyUntilAnalyzed` notification for that
+	 * version), so the file reads unconfirmed, not clean. Subject is the server
+	 * id, the first such file rides `metadata`; `recordDegradationOnce` keeps one
+	 * row per server per session.
+	 */
+	| "lsp-empty-publish-not-analyzed"
+	/**
 	 * `lsp-environment-gap-demoted`: #4532: a TypeScript diagnostic was demoted from blocking to warning
 	 * because the file's root resolves no `node_modules`, so its ambient
 	 * declarations (`node:*` module types, the `NodeJS` namespace, `node`'s
@@ -1262,6 +1259,12 @@ export type DegradationKind =
 	 * time, so one row answers for every touch of that server.
 	 */
 	| "lsp-idle-eviction-declined"
+	/**
+	 * `lsp-idle-reset-failed`: #5700: the MCP host's session idle reset threw
+	 * while releasing the language-server fleet, so the servers stay up until the
+	 * next tool call re-arms it. Subject is `mcp-host`, ONCE per session.
+	 */
+	| "lsp-idle-reset-failed"
 	/**
 	 * `lsp-implicit-scope-unknown`: #4596: an implicit-scope question could not be answered — a JS/TS file
 	 * that cannot be read or parsed, a Go package directory that cannot be
@@ -1378,6 +1381,14 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-diagnostic-timeout"
 	/**
+	 * `lsp-pull-failed`: A `textDocument/diagnostic` or `workspace/diagnostic` pull failed: a
+	 * timeout, an error reply, an empty reply, or a refusal (-32601, method not
+	 * found) (#6014). A refused document pull also makes the server push-only
+	 * for the session. One `lsp_pull_failed` record per server and method per
+	 * session; the count is every failure.
+	 */
+	| "lsp-pull-failed"
+	/**
 	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
@@ -1430,6 +1441,15 @@ export type DegradationKind =
 	| "lsp-registry-decision"
 	/** `lsp-root-declined`: A host-created pi-agent staging root was declined as an LSP root. */
 	| "lsp-root-declined"
+	/**
+	 * `lsp-scan-failure-unattributed`: #6041: opengrep reported a scan that will
+	 * never publish (`telemetry/event` "Error resolving reply" from
+	 * `Scan_helpers.scan_file`) while no path, or more than one, owed an answer,
+	 * so the client counted it for none. The path that lost the scan keeps one
+	 * owed send until a quiet gap longer than the late-auxiliary re-arm TTL.
+	 * Subject: the server id; counted per report.
+	 */
+	| "lsp-scan-failure-unattributed"
 	| "lsp-scanner-coverage-gap"
 	/**
 	 * `lsp-server-config-load-failed`: #4764: a server reported over `window/showMessage` that its own config or
@@ -1507,6 +1527,22 @@ export type DegradationKind =
 	 */
 	| "lsp-sibling-announcement"
 	/**
+	 * `lsp-silence-refused`: #6055 r2: a still-outstanding primary's silence did
+	 * not read clean, and `judgeSilence` (`clients/lsp/wait-policy/classification.ts`)
+	 * names the check that refused it: `tier`, `held`, `unwithdrawn`, `liveness`
+	 * or `probeable`. The touch reads unconfirmed either way; this says why.
+	 * Subject is `<serverId>:<check>`, so the population is bounded by servers
+	 * times five checks. Counted: each refusal is a touch that paid for it.
+	 */
+	| "lsp-silence-refused"
+	/**
+	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
+	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
+	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own
+	 * handle and its group is left to the host-exit kill. Once per server id.
+	 */
+	| "lsp-stale-launch-kill-failed"
+	/**
 	 * `lsp-unheld-dependency-unreadable`: #4532 gap 13: a module a diagnostics call's target imports, open in no
 	 * server, could not be read to compare its bytes with the ones last seen
 	 * (clients/lsp/index.ts `unheldBytesMoved`). Its stat alone is compared, so
@@ -1583,6 +1619,21 @@ export type DegradationKind =
 	 * group count is the exact number of such calls, the reason the latest keys.
 	 */
 	| "mcp-ignored-arguments"
+	/**
+	 * `mcp-warm-socket-held`: #5986: the project's workspace socket was taken
+	 * when this MCP server started, and a connect did not prove it stale (a live
+	 * listener answered, or the dial could not tell), so this server left it to
+	 * its owner and runs without the warm side-channel: hooks for the project
+	 * reach the owner. Subject is the bound socket path, the reason the probe
+	 * verdict, or `claim lock busy` / `claim lock failed: <code>` when the
+	 * claim lock (#5995) was not taken. `claim lock failed: <code>` (EACCES,
+	 * EROFS) alone names a server that bound a free socket without the lock;
+	 * with `; the socket is taken and is not reclaimed without the lock` it
+	 * names one that left a taken socket alone, since without the lock it
+	 * never dials or removes one. Process state: re-recorded after every
+	 * session start's reset, so once per session for the server's life.
+	 */
+	| "mcp-warm-socket-held"
 	/**
 	 * `mode-suppression`: #5400 narrows this to its one remaining meaning: a
 	 * user-facing notice the host mode cannot render, so it is logged instead of
@@ -1733,6 +1784,19 @@ export type DegradationKind =
 	 */
 	| "orphan-reap-kill-unverified"
 	/**
+	 * `own-store-unreadable`: #1741 (first #5983): a file pi-lens writes itself
+	 * could not be read as itself through `readOwnJson`
+	 * (`clients/json-cache-read.ts`): `unreadable` (a read error other than a
+	 * missing file, such as EACCES or a directory in its place, or UTF-16
+	 * text), `unparseable` (a truncated write, a trailing comma) or
+	 * `wrong-shape` (JSON the store's validator refused), in
+	 * `metadata.fault`. The reason's tail is what the store does about it: the
+	 * disposition and warning stores read as no marks and a commit refuses to
+	 * overwrite the file (`clients/durable-store.ts`). Subject is the file
+	 * path; once per file per session.
+	 */
+	| "own-store-unreadable"
+	/**
 	 * `path-attribution-orphan-unresolved`: A deferred-format record's origin (the cwd/worktree it was queued
 	 * under) does not match the flush attempting to claim it as an orphan,
 	 * so it stays queued and re-surfaces on every subsequent `agent_end`
@@ -1826,6 +1890,15 @@ export type DegradationKind =
 	| "pre-edit-capture-incomplete"
 	/** `process-bridge-unavailable`: A mounted process bridge refused calls during a primary-session gap. */
 	| "process-bridge-unavailable"
+	/**
+	 * `process-group-walk-failed`: #5985 r3: the Linux /proc walk that lists a
+	 * process group's running members could not read every entry (the
+	 * listing failed, EMFILE under descriptor exhaustion, or a stat read
+	 * failed other than with ENOENT/ESRCH). `judgeLinuxGroup` answers
+	 * "unconfirmed": the group stays held and is not signalled. Once per
+	 * session (subject `linux-proc`); the errno is in the reason.
+	 */
+	| "process-group-walk-failed"
 	/**
 	 * `process-singleton-reset`: #2146, #3140: an incompatible process-singleton cell was discarded and
 	 * replaced with a fresh value (`clients/process-singletons.ts`,
@@ -1925,6 +1998,16 @@ export type DegradationKind =
 	 * Once per file per session.
 	 */
 	| "read-guard-binding-capture-failed"
+	/**
+	 * `read-guard-edit-range-malformed`: #5920: a pi-better-edit `edits[].range` was present, not
+	 * null, and not exactly `{ from, to }` over 1 <= from <= to within the span cap, so the
+	 * resolved-range adapter refused it and the call was judged as if it named no range, except
+	 * that a value which also carries native range keys still reaches the native reader. Subject
+	 * is the refusal reason (`not-an-object`, `unexpected-keys`, `bad-bounds`, `span-too-wide`);
+	 * once per reason per session. The native reader writes it too, with subject
+	 * `native:oldRange` or `native:edits[].range`, and blocks the edit.
+	 */
+	| "read-guard-edit-range-malformed"
 	/**
 	 * `read-guard-edits-cap-trim`: `read-guard.ts`'s per-file edits-cap splice (`READ_GUARD_MAX_EDITS_PER_FILE`)
 	 * trimmed a file's edit history (#1918). The in-repo doc comment on that
@@ -2465,6 +2548,16 @@ export type DegradationKind =
 	 * the addressee's session id.
 	 */
 	| "turn-end-delivery-addressed-elsewhere"
+	/**
+	 * `turn-end-delivery-slot-lost`: #5999 S1: a session's own turn-end delivery
+	 * slot lost an unread message or was not written. Subject is
+	 * `expired:<address>:<staged ms>` (no request took the message inside the
+	 * delivery window), `cap:<address>:<staged ms>` (the slot cap dropped it),
+	 * both from the process that dropped it, or `write:<address>` (a held lock,
+	 * a full disk, an unreadable file: the change lives in this process until
+	 * its next write). Once per subject; a taken message leaves no row.
+	 */
+	| "turn-end-delivery-slot-lost"
 	/**
 	 * `turn-end-knip-nested-worktrees`: A turn_end knip scan did not fit the budget in a root that has linked
 	 * worktrees nested under it (#3872): knip walks them as project files

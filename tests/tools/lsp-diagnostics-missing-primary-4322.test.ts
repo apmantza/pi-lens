@@ -27,6 +27,7 @@ import {
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 import {
+	getFileDiagnosticSummaries,
 	getFileDiagnostics,
 	reconcileScanDiagnostics,
 } from "../../clients/widget-state.js";
@@ -39,6 +40,9 @@ import { makeRunnerCtx } from "../support/runner-ctx.js";
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
 );
+const scriptedServer = fileURLToPath(
+	new URL("../fixtures/scripted-lsp-server.mjs", import.meta.url),
+);
 const env = setupTestEnvironment("pi-lens-4322-svc-");
 // The real path: on macOS the tmpdir is a `/var` -> `/private/var` alias, and
 // an adopted root is compared against the classifier's realpath.
@@ -46,6 +50,9 @@ const workspace = fs.realpathSync(env.tmpDir);
 const probe = path.join(workspace, "probe.json");
 const secondProbe = path.join(workspace, "second.json");
 const TYPOS_FINDING = "typos stand-in finding";
+const TWIN_IDS = ["twin-a", "twin-b"] as const;
+type TwinId = (typeof TWIN_IDS)[number];
+const twinControl = (id: TwinId) => path.join(workspace, id + ".control.json");
 
 type LatencyRow = {
 	phase?: string;
@@ -171,6 +178,21 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 		fs.writeFileSync(
 			path.join(workspace, ".pi-lens", "lsp.json"),
 			JSON.stringify({
+				// #6034: two language servers on one file kind, each answering from
+				// a control file the case rewrites (`scripted-lsp-server.mjs`).
+				servers: Object.fromEntries(
+					TWIN_IDS.map((id) => [
+						id,
+						{
+							name: id,
+							extensions: [".prisma"],
+							command: process.execPath,
+							args: [scriptedServer],
+							rootMarkers: ["package.json"],
+							env: { SCRIPTED_LSP_CONTROL: twinControl(id) },
+						},
+					]),
+				),
 				serverOverrides: {
 					json: {
 						command: [
@@ -181,7 +203,7 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 					css: { command: [process.execPath, slowCssShim] },
 					typos: { command: [process.execPath, typosShim] },
 				},
-				disabledServers: ["ast-grep", "opengrep", "zizmor"],
+				disabledServers: ["ast-grep", "opengrep", "zizmor", "prisma"],
 			}),
 		);
 		const config = await import("../../clients/lsp/config.js");
@@ -324,6 +346,40 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 		);
 	}, 60_000);
 
+	// Recurrence (#6034): a primary that held its answer past the wait budget
+	// left typos' row as the whole result, and the non-empty rule (#570) wrote
+	// it as the file's current view: the footer lost the primary's last row
+	// and the blocker it spoke for was retired. The row is now added.
+	it("does not retire a language-server blocker or remove a footer row when the primary timed out beside typos' finding", async () => {
+		const slow = path.join(workspace, "timed-out-6034.css");
+		fs.writeFileSync(slow, "a { colour: red; }\n");
+		const retired: string[][] = [];
+		const lastAnswer = [
+			{ severity: "error", message: "CSS server's last answer", tool: "lsp" },
+		];
+		expect(reconcileScanDiagnostics(slow, lastAnswer, true)).toBe(true);
+
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
+		let result: Awaited<ReturnType<typeof diagnose>>;
+		try {
+			result = await diagnose("all", { path: slow }, (info) =>
+				retired.push(info.coveredSources),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+
+		expect(result.text).toContain("Primary LSP: check timed out");
+		expect(result.details.auxiliaryDiagnosticsCount).toBe(1);
+		expect(result.text).toContain(TYPOS_FINDING);
+		expect(retired).toEqual([]);
+		expect(
+			getFileDiagnostics(slow)
+				?.map((d) => d.message)
+				.sort(),
+		).toEqual(["CSS server's last answer", TYPOS_FINDING]);
+	}, 60_000);
+
 	it("still shows typos' findings while the JSON check is unavailable", async () => {
 		fs.writeFileSync(probe, '{"probe": }\n');
 
@@ -446,4 +502,169 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 		]);
 		expect(withFinding.unconfirmedServerIds).toContain("json");
 	}, 30_000);
+
+	// Recurrence (#6034, PR #6082 round 2): the footer and the blocker store
+	// are written per FILE, but a touch is one answer per server. Two language
+	// servers on one file kind: one answers, the other is still computing, the
+	// touch times out. A check that did not hear every server may add what it
+	// found and removes nothing; only a complete one replaces (F1: the unheard
+	// server's still-valid error was dropped and its blocker retired. F2: the
+	// fixed error of the server that DID answer stays until the next complete
+	// check, the limit of a store that cannot say whose a row is, #5999).
+	describe("two language servers on one file, one of them unheard (#6034)", () => {
+		const ERROR = 1;
+		const WARNING = 2;
+		type Finding = { severity: number; message: string };
+		let twinCount = 0;
+
+		/** What `id` answers to its next pull, and how long it holds it. */
+		function script(id: TwinId, items: Finding[], delayMs = 0): void {
+			fs.writeFileSync(twinControl(id), JSON.stringify({ items, delayMs }));
+		}
+
+		/** A fresh `.prisma` file (its own document on both servers), alone in a directory. */
+		function twinFile(): { file: string; dir: string; edit: () => void } {
+			twinCount += 1;
+			const dir = path.join(workspace, "twin-" + twinCount);
+			fs.mkdirSync(dir, { recursive: true });
+			const file = path.join(dir, "probe.prisma");
+			let revision = 0;
+			const edit = () => {
+				revision += 1;
+				fs.writeFileSync(file, "revision " + revision + "\n");
+			};
+			edit();
+			return { file, dir, edit };
+		}
+
+		const targetOf = (
+			mode: "path" | "paths" | "directory",
+			t: { file: string; dir: string },
+		) =>
+			mode === "path"
+				? { path: t.file }
+				: mode === "paths"
+					? { paths: [t.file] }
+					: { path: t.dir };
+
+		/** A check whose wait budget runs out on a server that holds its answer. */
+		async function checkWithBudget(
+			target: { path: string } | { paths: string[] },
+			retired: string[][],
+		) {
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
+			try {
+				return await diagnose("all", target, (info) =>
+					retired.push(info.coveredSources),
+				);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		}
+
+		// typos answers for every file the same way each time: not the case's subject.
+		const footerOf = (file: string) =>
+			getFileDiagnostics(file)
+				?.map((d) => d.message)
+				.filter((message) => !message.includes(TYPOS_FINDING))
+				.sort();
+		const finalOf = (file: string) =>
+			getFileDiagnosticSummaries().find((f) => f.filePath === file)
+				?.hasFinalSnapshot;
+
+		// F1, and its reverse: either server may be the unheard one.
+		for (const unheard of TWIN_IDS) {
+			const heard = TWIN_IDS.find((id) => id !== unheard) as TwinId;
+			for (const mode of ["path", "paths", "directory"] as const) {
+				it(
+					"keeps the error " +
+						unheard +
+						" still computes and its blocker when " +
+						heard +
+						" answers with a warning (" +
+						mode +
+						")",
+					async () => {
+						const t = twinFile();
+						script(heard, [{ severity: WARNING, message: "heard warning" }]);
+						script(unheard, [{ severity: ERROR, message: "unheard error" }]);
+						const retired: string[][] = [];
+						// Both servers answer: the footer holds both rows.
+						await diagnose("all", targetOf(mode, t), (info) =>
+							retired.push(info.coveredSources),
+						);
+						expect(footerOf(t.file)).toEqual([
+							"heard warning",
+							"unheard error",
+						]);
+
+						// The file changes; `unheard` is still computing when the wait runs out.
+						t.edit();
+						script(
+							unheard,
+							[{ severity: ERROR, message: "unheard error" }],
+							2500,
+						);
+						const result = await checkWithBudget(targetOf(mode, t), retired);
+
+						expect(result.text).toContain("heard warning");
+						// Neither row left the footer, the heard one is not doubled, and no
+						// blocker was retired by a check that did not hear `unheard`.
+						expect(footerOf(t.file)).toEqual([
+							"heard warning",
+							"unheard error",
+						]);
+						expect(retired).toEqual([]);
+					},
+					60_000,
+				);
+			}
+		}
+
+		it("shows no clean, and no final snapshot, for a file only an incomplete check has seen", async () => {
+			const t = twinFile();
+			script("twin-a", [{ severity: WARNING, message: "heard warning" }]);
+			script("twin-b", [], 2500);
+			const retired: string[][] = [];
+
+			// Two timed-out checks in a row on a file with no earlier record.
+			await checkWithBudget({ path: t.file }, retired);
+			await checkWithBudget({ path: t.file }, retired);
+
+			// One row, not two, and the record is not a final (clean-able) snapshot.
+			expect(footerOf(t.file)).toEqual(["heard warning"]);
+			expect(finalOf(t.file)).toBe(false);
+			expect(retired).toEqual([]);
+		}, 60_000);
+
+		// F2, the stated limit: the error the heard server fixed stays beside its
+		// new finding until a complete check, which then clears it and retires.
+		it("keeps the fixed error of the server that answered until a complete check", async () => {
+			const t = twinFile();
+			script("twin-a", [{ severity: ERROR, message: "fixed error" }]);
+			script("twin-b", []);
+			const retired: string[][] = [];
+			await diagnose("all", { path: t.file }, (info) =>
+				retired.push(info.coveredSources),
+			);
+			expect(footerOf(t.file)).toEqual(["fixed error"]);
+
+			// `twin-a` fixes its error (a warning is left); `twin-b` is still computing.
+			t.edit();
+			script("twin-a", [{ severity: WARNING, message: "new warning" }]);
+			script("twin-b", [], 2500);
+			await checkWithBudget({ path: t.file }, retired);
+			expect(footerOf(t.file)).toEqual(["fixed error", "new warning"]);
+			expect(retired).toEqual([]);
+
+			// Every server answers: the check is complete and replaces the footer.
+			t.edit();
+			script("twin-b", []);
+			await diagnose("all", { path: t.file }, (info) =>
+				retired.push(info.coveredSources),
+			);
+			expect(footerOf(t.file)).toEqual(["new warning"]);
+			expect(retired).toHaveLength(1);
+		}, 60_000);
+	});
 });

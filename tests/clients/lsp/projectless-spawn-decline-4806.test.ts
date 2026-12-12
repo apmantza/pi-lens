@@ -17,6 +17,7 @@
  * directory named `App.csproj` and an upper-case extension on Linux, which the
  * module's own marker rule refuses (F3).
  */
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -162,7 +163,7 @@ describe("csharp-ls spawn needs a project file below its root (#4806)", () => {
 		);
 		expect(declined?.count).toBe(1);
 		expect(declined?.latestReasons[0]?.subject).toBe(
-			`csharp:${normalizeMapKey(dir)}`,
+			truncateForLedger(`csharp:${normalizeMapKey(dir)}`),
 		);
 	});
 

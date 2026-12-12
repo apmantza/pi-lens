@@ -665,6 +665,38 @@ describe("#1549 — per-server touch verdict", () => {
 		expect(second?.confirmation).toBeUndefined();
 	});
 
+	// Recurrence: #6073's class. The probe read the mode before its wait, so a
+	// custom server that registered its pull during the wait was latched as
+	// having no pull provider, and no later touch of the session waited for it.
+	it("does not latch a custom primary that registered a pull during first contact", async () => {
+		const primary = makeClient(100, [], {
+			serverId: "dexter",
+			customServer: true,
+		});
+		const service = await mountService({
+			primary,
+			aux: makeClient(100, [], { serverId: "opengrep" }),
+		});
+		const support = primary.getWorkspaceDiagnosticsSupport;
+		const wait = primary.waitForDiagnostics.getMockImplementation()!;
+		primary.waitForDiagnostics.mockImplementation(async (filePath) => {
+			primary.getWorkspaceDiagnosticsSupport = () => ({
+				...support(),
+				mode: "pull" as never,
+				diagnosticProviderKind: "dynamic",
+			});
+			await wait(filePath);
+			return "deadline-expired" as never;
+		});
+
+		const first = await touchOnce(service);
+		expect(first?.diagnosticsUnsupportedServerIds).toBeUndefined();
+		expect(first?.inconclusive).toBe(true);
+
+		await touchOnce(service, "const y = 2;");
+		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(2);
+	});
+
 	it("shares one first-contact wait across concurrent touches", async () => {
 		const primary = makeClient(5000, [], {
 			serverId: "dexter",

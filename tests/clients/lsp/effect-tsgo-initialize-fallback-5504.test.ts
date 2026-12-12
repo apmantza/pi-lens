@@ -276,7 +276,9 @@ it(
 		if (child.exitCode === null && child.signalCode === null) {
 			await once(child, "exit");
 		}
-		expect(child.killed).toBe(true);
+		// #5985 L1: the aborted launch goes down the shutdown ladder, which
+		// signals its process group, not the handle.
+		expect(["SIGTERM", "SIGKILL"]).toContain(child.signalCode);
 		expect(registry.broken.size).toBe(0);
 		expect(registry.getAliveClientCount()).toBe(0);
 	},

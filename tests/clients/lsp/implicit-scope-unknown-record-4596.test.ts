@@ -36,6 +36,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { loadAstGrepNapiSync } from "../../../clients/deps/ast-grep-napi.js";
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -73,6 +74,40 @@ function reasonFor(cause: string): string | undefined {
 	)?.latestReasons[0]?.reason;
 }
 
+/**
+ * The durable rows one call wrote, read from `latency.log` the way a monitor
+ * reads them. Only this row keeps the error text: the in-process reason puts it
+ * after the path, and the ledger's cap cuts it at a long TMPDIR (#6040).
+ * `PI_LENS_TEST_MODE=0` is the sanctioned opt-out that lets the real sink write
+ * into the worker's own hermetic home, scoped to this call.
+ */
+async function durableMetadataOf(
+	run: () => void,
+): Promise<Array<Record<string, unknown>>> {
+	const previousMode = process.env.PI_LENS_TEST_MODE;
+	process.env.PI_LENS_TEST_MODE = "0";
+	clearLatencyLog();
+	await flushLatencyLog();
+	try {
+		run();
+		await flushLatencyLog();
+	} finally {
+		if (previousMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+		else process.env.PI_LENS_TEST_MODE = previousMode;
+	}
+	return fs
+		.readFileSync(getLatencyLogPath(), "utf-8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as Record<string, unknown>)
+		.filter(
+			(row) =>
+				(row.metadata as Record<string, unknown> | undefined)?.kind ===
+				"lsp-implicit-scope-unknown",
+		)
+		.map((row) => row.metadata as Record<string, unknown>);
+}
+
 beforeEach(() => {
 	root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-4596-scope-"));
 	resetDegradationLedger();
@@ -84,40 +119,49 @@ afterEach(() => {
 });
 
 describe("an implicit-scope answer that could not be derived", () => {
-	it("records the unreadable file and keeps the conservative verdict", () => {
+	it("records the unreadable file and keeps the conservative verdict", async () => {
 		// A directory whose name reads as a TypeScript file: the read throws
 		// EISDIR, the same arm as an EACCES on a file pi-lens may not read.
 		const moduleDir = path.join(root, "module.ts");
 		fs.mkdirSync(moduleDir);
 
-		expect(classifyJsTsGlobalScope(moduleDir)).toBe("unknown");
-		expect(feedsJsTsGlobalScope(moduleDir)).toBe(true);
-		const reason = reasonFor("unreadable-file");
-		expect(reason).toContain(moduleDir);
-		expect(reason).toContain("EISDIR");
+		const rows = await durableMetadataOf(() => {
+			expect(classifyJsTsGlobalScope(moduleDir)).toBe("unknown");
+			expect(feedsJsTsGlobalScope(moduleDir)).toBe(true);
+		});
+		expect(reasonFor("unreadable-file")).toContain(
+			truncateForLedger(`unreadable-file: ${moduleDir}`),
+		);
+		expect(String(rows[0]?.err)).toContain("EISDIR");
 	});
 
-	it("records a Go directory that went away before it could be listed", () => {
+	it("records a Go directory that went away before it could be listed", async () => {
 		const pkg = path.join(root, "gone-pkg");
 		fs.mkdirSync(pkg);
 		fs.writeFileSync(path.join(pkg, "a.go"), "package p\n");
 		fs.rmSync(pkg, { recursive: true });
 
-		expect(goPackageFiles(pkg)).toBeUndefined();
-		const reason = reasonFor("unreadable-go-dir");
-		expect(reason).toContain(pkg);
-		expect(reason).toContain("ENOENT");
+		const rows = await durableMetadataOf(() => {
+			expect(goPackageFiles(pkg)).toBeUndefined();
+		});
+		expect(reasonFor("unreadable-go-dir")).toContain(
+			truncateForLedger(`unreadable-go-dir: ${pkg}`),
+		);
+		expect(String(rows[0]?.err)).toContain("ENOENT");
 	});
 
-	it("records a Go package whose mtime cannot be read", () => {
+	it("records a Go package whose mtime cannot be read", async () => {
 		const pkg = path.join(root, "gone-mtime");
 		fs.mkdirSync(pkg);
 		fs.rmSync(pkg, { recursive: true });
 
-		expect(goPackageChangedAt(pkg)).toBeUndefined();
-		const reason = reasonFor("unreadable-mtime");
-		expect(reason).toContain(pkg);
-		expect(reason).toContain("ENOENT");
+		const rows = await durableMetadataOf(() => {
+			expect(goPackageChangedAt(pkg)).toBeUndefined();
+		});
+		expect(reasonFor("unreadable-mtime")).toContain(
+			truncateForLedger(`unreadable-mtime: ${pkg}`),
+		);
+		expect(String(rows[0]?.err)).toContain("ENOENT");
 	});
 
 	it("records a Go peer that went away before its header was read", () => {
@@ -132,10 +176,12 @@ describe("an implicit-scope answer that could not be derived", () => {
 		expect(admits).toBeDefined();
 		fs.rmSync(peer);
 		expect(admits?.(peer)).toBe(false);
-		expect(reasonFor("unreadable-go-peer")).toContain(peer);
+		expect(reasonFor("unreadable-go-peer")).toContain(
+			truncateForLedger(`unreadable-go-peer: ${peer}`),
+		);
 	});
 
-	it("records a parse that throws and keeps the conservative verdict", () => {
+	it("records a parse that throws and keeps the conservative verdict", async () => {
 		const modulePath = path.join(root, "broken.ts");
 		fs.writeFileSync(modulePath, "export const value = 1;\n");
 		const napi = loadAstGrepNapiSync();
@@ -148,11 +194,14 @@ describe("an implicit-scope answer that could not be derived", () => {
 			(napi as { parse: unknown }).parse = parse;
 		});
 
-		expect(classifyJsTsGlobalScope(modulePath)).toBe("unknown");
-		expect(feedsJsTsGlobalScope(modulePath)).toBe(true);
-		const reason = reasonFor("parse-failed");
-		expect(reason).toContain(modulePath);
-		expect(reason).toContain("parser exploded");
+		const rows = await durableMetadataOf(() => {
+			expect(classifyJsTsGlobalScope(modulePath)).toBe("unknown");
+			expect(feedsJsTsGlobalScope(modulePath)).toBe(true);
+		});
+		expect(reasonFor("parse-failed")).toContain(
+			truncateForLedger(`parse-failed: ${modulePath}`),
+		);
+		expect(String(rows[0]?.err)).toContain("parser exploded");
 	});
 
 	it("writes no row for a module it can answer for", () => {
@@ -172,35 +221,14 @@ describe("an implicit-scope answer that could not be derived", () => {
 		const moduleDir = path.join(root, "durable.ts");
 		fs.mkdirSync(moduleDir);
 
-		const previousMode = process.env.PI_LENS_TEST_MODE;
-		process.env.PI_LENS_TEST_MODE = "0";
-		clearLatencyLog();
-		await flushLatencyLog();
-		try {
+		const rows = await durableMetadataOf(() => {
 			expect(classifyJsTsGlobalScope(moduleDir)).toBe("unknown");
-			await flushLatencyLog();
-		} finally {
-			if (previousMode === undefined) delete process.env.PI_LENS_TEST_MODE;
-			else process.env.PI_LENS_TEST_MODE = previousMode;
-		}
-
-		const rows = fs
-			.readFileSync(getLatencyLogPath(), "utf-8")
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line) as Record<string, unknown>)
-			.filter(
-				(row) =>
-					(row.metadata as Record<string, unknown> | undefined)?.kind ===
-					"lsp-implicit-scope-unknown",
-			);
+		});
 		expect(rows).toHaveLength(1);
-		expect(rows[0].metadata).toMatchObject({
-			file: moduleDir,
+		expect(rows[0]).toMatchObject({
+			file: truncateForLedger(moduleDir),
 			cause: "unreadable-file",
 		});
-		expect(String((rows[0].metadata as Record<string, unknown>).err)).toContain(
-			"EISDIR",
-		);
+		expect(String(rows[0]?.err)).toContain("EISDIR");
 	});
 });

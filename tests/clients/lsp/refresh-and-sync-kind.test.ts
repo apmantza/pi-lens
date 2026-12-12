@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
 	killProcessTree,
@@ -26,6 +26,8 @@ import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.j
 import { exceedsLspSyncLimits } from "../../../clients/lsp/content-limits.js";
 import { lineTextAt } from "../../../clients/lsp/content-scan.js";
 
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import {
@@ -41,6 +43,7 @@ import type { PositionEncoding } from "../../../clients/lsp/position-encoding.js
 // both folded into the shared file directly by this round's rebase.
 import { createMockState } from "./mock-client-state.js";
 import { suspendAt } from "../interleaving-kit.js";
+import { removeTempDirSync } from "../test-utils.js";
 
 const TEST_FILE = "/project/app.ts";
 const TEST_KEY = normalizeMapKey(TEST_FILE);
@@ -2013,4 +2016,81 @@ describe("#2065 fix round 1 F1: a crashed client deregisters from activeLspClien
 			await killProcessTree(proc.process, proc.pid).catch(() => {});
 		}
 	}, 15_000);
+});
+
+// #6012: the verdict of a Rust edit whose only error is the cargo-check one.
+// Recurrence this guards: rust-analyzer publishes cargo-check errors by a
+// versioned push and sends `workspace/diagnostic/refresh` 5 ms later; the
+// handler cleared push state for every open document, so a use after move
+// (E0382) read `✓ Rust clean`. The server below is a real child process that
+// answers the pull empty, then publishes the finding and sends the refresh,
+// and the verdict is read from the real `LSPService.touchFile`.
+describe("a workspace/diagnostic/refresh keeps the findings the server pushed (#6012)", () => {
+	afterEach(() => {
+		_setServersForFileForTests(undefined);
+	});
+
+	async function touchTwice(): Promise<
+		Array<{ codes: (string | number | undefined)[]; confirmation?: string }>
+	> {
+		const tmp = fs.realpathSync(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-refresh-6012-")),
+		);
+		const service = new LSPService();
+		try {
+			const filePath = path.join(tmp, "main.fkr");
+			fs.writeFileSync(filePath, "fn main() {}\n");
+			const server = {
+				id: "fake-rust",
+				name: "fake-rust",
+				role: "language" as const,
+				extensions: [".fkr"],
+				idleEviction: "resident" as const,
+				root: async () => tmp,
+				spawn: async () => {
+					const proc = await spawnFakeLspServer({
+						cwd: tmp,
+						env: {
+							...process.env,
+							FAKE_LSP_RESPOND_PULL_WITH: "empty",
+							FAKE_LSP_PUSH_THEN_REFRESH: "1",
+						},
+					});
+					return { process: proc, source: "direct" as const };
+				},
+			};
+			_setServersForFileForTests((fp: string) =>
+				fp.endsWith(".fkr") ? [server] : [],
+			);
+			const verdicts = [];
+			// The cold open, then the warm edit (the resync clear, a versioned
+			// publish for version 2, the refresh behind it).
+			for (const content of ["fn main() {}\n", "fn main() { }\n"]) {
+				const result = await service.touchFile(filePath, content, {
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "primary",
+					source: "dispatch",
+				});
+				verdicts.push({
+					codes: (result?.diags ?? []).map((d) => d.code),
+					confirmation: result?.confirmation,
+				});
+			}
+			return verdicts;
+		} finally {
+			await service.shutdown();
+			removeTempDirSync(tmp);
+		}
+	}
+
+	// Recurrence: #6012, `✓ Rust clean` for a borrow-check error.
+	it("the verdict carries a versioned push that a refresh followed, on the open and on the warm edit", async () => {
+		const verdicts = await touchTwice();
+		expect(verdicts.map((v) => v.codes)).toEqual([["E0382"], ["E0382"]]);
+		expect(verdicts.map((v) => v.confirmation)).toEqual([
+			"confirmed",
+			"confirmed",
+		]);
+	}, 30_000);
 });

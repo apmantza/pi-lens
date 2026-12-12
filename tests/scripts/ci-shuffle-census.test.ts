@@ -48,6 +48,7 @@ import {
 	vitestCollector,
 	vitestCollects,
 } from "../support/vitest-collection.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const cleanups: Array<() => void> = [];
 afterAll(() => {
@@ -465,44 +466,48 @@ describe("census plan against vitest collection", () => {
 	// change that hides a file fails here, not in a nightly run later. The
 	// census starts `node scripts/ci-shuffle-census.mjs` outside npm, so the
 	// config is read with no `npm_lifecycle_event`.
-	it("finds no gap between the census plan and the real vitest projects", async () => {
-		const files = listTestFiles(ROOT);
-		expect(files.length).toBeGreaterThan(1000);
-		const everything = listTrackedFiles(ROOT);
-		const collects = vitestCollector(await realConfig(undefined));
-		expect(collectionGaps(planCensus(files), everything, collects)).toEqual({
-			uncollected: [],
-			unplanned: [],
-		});
-		// Not vacuous: a file the plan leaves out is named, and the same config
-		// under `npm run test:unit` drops exactly the files `test:integration`
-		// names, whichever project lists them (#5227: a move into
-		// wall-clock-budget, which lacked the unit-only exclude, ran the real-LSP
-		// integration suite under `test:unit`).
-		const [first, ...rest] = files;
-		expect(
-			collectionGaps(planCensus(rest), everything, collects).unplanned,
-		).toEqual([first]);
-		const unit = collectionGaps(
-			planCensus(files),
-			everything,
-			vitestCollector(await realConfig("test:unit")),
-		);
-		const integration = (
-			JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
-				.scripts["test:integration"] as string
-		)
-			.split(/\s+/)
-			.filter((word) => word.endsWith(".test.ts"));
-		expect(integration.length).toBeGreaterThan(0);
-		// Code-unit order, the same order `.sort()` gives, stated explicitly.
-		const byCodeUnit = (a: string, b: string): number =>
-			a < b ? -1 : a > b ? 1 : 0;
-		expect([...unit.uncollected].sort(byCodeUnit)).toEqual(
-			[...integration].sort(byCodeUnit),
-		);
-		expect(unit.unplanned).toEqual([]);
-	});
+	it(
+		"finds no gap between the census plan and the real vitest projects",
+		async () => {
+			const files = listTestFiles(ROOT);
+			expect(files.length).toBeGreaterThan(1000);
+			const everything = listTrackedFiles(ROOT);
+			const collects = vitestCollector(await realConfig(undefined));
+			expect(collectionGaps(planCensus(files), everything, collects)).toEqual({
+				uncollected: [],
+				unplanned: [],
+			});
+			// Not vacuous: a file the plan leaves out is named, and the same config
+			// under `npm run test:unit` drops exactly the files `test:integration`
+			// names, whichever project lists them (#5227: a move into
+			// wall-clock-budget, which lacked the unit-only exclude, ran the real-LSP
+			// integration suite under `test:unit`).
+			const [first, ...rest] = files;
+			expect(
+				collectionGaps(planCensus(rest), everything, collects).unplanned,
+			).toEqual([first]);
+			const unit = collectionGaps(
+				planCensus(files),
+				everything,
+				vitestCollector(await realConfig("test:unit")),
+			);
+			const integration = (
+				JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
+					.scripts["test:integration"] as string
+			)
+				.split(/\s+/)
+				.filter((word) => word.endsWith(".test.ts"));
+			expect(integration.length).toBeGreaterThan(0);
+			// Code-unit order, the same order `.sort()` gives, stated explicitly.
+			const byCodeUnit = (a: string, b: string): number =>
+				a < b ? -1 : a > b ? 1 : 0;
+			expect([...unit.uncollected].sort(byCodeUnit)).toEqual(
+				[...integration].sort(byCodeUnit),
+			);
+			expect(unit.unplanned).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("runCensus", () => {

@@ -80,7 +80,9 @@ function loadCapture(caseName: string): MadgeCapture {
 /** The captured argv with the recorded workspace token bound to `root`. */
 function recordedArgv(capture: MadgeCapture, root: string): string[] {
 	return capture.provenance.argv.map((token) =>
-		token.split("__WORKSPACE__").join(root),
+		token.includes("__WORKSPACE__")
+			? path.normalize(token.split("__WORKSPACE__").join(root))
+			: token,
 	);
 }
 
@@ -278,6 +280,146 @@ describe("DependencyChecker.scanProject reads madge's cycle array (#3428)", () =
 		expect(result.count).toBe(0);
 		expect(result.analyzed).toBeUndefined();
 	});
+
+	// RECURRENCE GUARDED: shape 32 / #2556. The whole-project scan keys the
+	// shared circular-file set by madge's members resolved under the SCANNED
+	// root's spelling, while the cache-hit read (`checkFile`, `isInCircular`)
+	// looks a file up by the spelling the caller edited it under. A root reached
+	// through a link (or, on win32, with another drive-letter case) therefore
+	// missed every cycle it had just found.
+	it("finds a scanned cycle for a file spelled outside the scanned root's spelling (#2556)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		replay(loadCapture("circular-two-file"));
+		const alias = tmp + "-alias";
+		fs.symlinkSync(tmp, alias, "dir");
+		try {
+			const checker = new DependencyChecker();
+			await checker.scanProject(alias);
+
+			// The production consumer: an edit whose imports did not change is
+			// answered from the published state, by the file's own spelling.
+			const a = path.join(tmp, "src", "a.ts");
+			checker.importsChanged(a);
+			const hit = await checker.checkFile(a, tmp);
+			expect(hit).toMatchObject({ cacheHit: true, hasCircular: true });
+			expect(hit.circular).toHaveLength(1);
+			expect(checker.isInCircular(a)).toBe(true);
+			expect(checker.getCircularForFile(a)).toEqual([
+				path.relative(process.cwd(), path.join(alias, "src", "b.ts")),
+			]);
+		} finally {
+			fs.rmSync(alias, { force: true });
+		}
+	});
+
+	it("finds a scanned cycle for a file named through a link when the scan used the real root (#2556)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		replay(loadCapture("circular-two-file"));
+		const alias = tmp + "-alias";
+		fs.symlinkSync(tmp, alias, "dir");
+		try {
+			const checker = new DependencyChecker();
+			await checker.scanProject(tmp);
+			const viaLink = path.join(alias, "src", "a.ts");
+			checker.importsChanged(viaLink);
+			const hit = await checker.checkFile(viaLink, alias);
+			expect(hit).toMatchObject({ cacheHit: true, hasCircular: true });
+			expect(hit.circular).toHaveLength(1);
+			expect(checker.isInCircular(viaLink)).toBe(true);
+		} finally {
+			fs.rmSync(alias, { force: true });
+		}
+	});
+
+	// RECURRENCE GUARDED: #2556 r1 F1 and the CodeRabbit thread on
+	// `cyclesInvolving`. The first fold derived every member's identity on each
+	// cache-hit lookup, a realpath per member of every cycle, and it derived
+	// them against the filesystem as it is NOW, so a scan through a link that was removed afterwards dropped the cycle the
+	// set still held. The members' identities belong to the scan.
+	it("keeps the scan's member identities after the link the scan went through is gone (#2556)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		replay(loadCapture("circular-two-file"));
+		const alias = tmp + "-alias";
+		fs.symlinkSync(tmp, alias, "dir");
+		const checker = new DependencyChecker();
+		try {
+			await checker.scanProject(alias);
+		} finally {
+			fs.rmSync(alias, { force: true });
+		}
+
+		const a = path.join(tmp, "src", "a.ts");
+		checker.importsChanged(a);
+		const hit = await checker.checkFile(a, tmp);
+		expect(hit).toMatchObject({ cacheHit: true, hasCircular: true });
+		expect(hit.circular).toHaveLength(1);
+		// The two readers of one published state agree.
+		expect(checker.isInCircular(a)).toBe(true);
+	});
+
+	it("derives each cycle member's identity once, at the scan, not per lookup (#2556)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		fs.writeFileSync(
+			path.join(tmp, "src", "c.ts"),
+			'import { a } from "./a.js";\nexport const c = a;\n',
+		);
+		const capture = loadCapture("circular-two-file");
+		replay({
+			...capture,
+			stdout: JSON.stringify([["src/a.ts", "src/b.ts", "src/c.ts"]]),
+		});
+		// `realpathSync.native` is the cost of one identity (the seam every
+		// `normalizeMapKey` reaches), counted by the path it was asked about.
+		const realpaths = vi.spyOn(fs.realpathSync, "native");
+		try {
+			const checker = new DependencyChecker();
+			await checker.scanProject(tmp);
+			// The LAST member: a lookup that compared members one by one would walk
+			// past a and b before it found c.
+			const c = path.join(tmp, "src", "c.ts");
+			for (let lookup = 0; lookup < 3; lookup++) {
+				checker.importsChanged(c);
+				const hit = await checker.checkFile(c, tmp);
+				expect(hit).toMatchObject({ cacheHit: true, hasCircular: true });
+				expect(hit.circular).toHaveLength(1);
+			}
+			const askedAbout = (name: string): number =>
+				realpaths.mock.calls.filter((call) =>
+					String(call[0])
+						.replace(/\\/g, "/")
+						.endsWith("/src/" + name),
+				).length;
+			// a and b are only ever members: the scan derives them once and the
+			// three lookups of c never touch them.
+			expect(askedAbout("a.ts")).toBe(1);
+			expect(askedAbout("b.ts")).toBe(1);
+		} finally {
+			realpaths.mockRestore();
+		}
+	});
+
+	// lane: windows-vitest — #2556: the scanned root spells its drive letter in lower case; only a real Windows host folds drive-letter case in path identity. Madge and the installer are mocked process boundaries, so no toolchain is required.
+	it.skipIf(process.platform !== "win32")(
+		"finds a scanned cycle when the scanned root spells its drive letter in lower case (#2556)",
+		async () => {
+			const { DependencyChecker } =
+				await import("../../clients/dependency-checker.js");
+			writeCapturedWorkspace();
+			replay(loadCapture("circular-two-file"));
+			const lowerRoot = tmp.slice(0, 1).toLowerCase() + tmp.slice(1);
+			const checker = new DependencyChecker();
+			await checker.scanProject(lowerRoot);
+			expect(checker.isInCircular(path.join(tmp, "src", "a.ts"))).toBe(true);
+		},
+	);
 
 	// #3600: the widget's stale gate judges a folded madge row against the time
 	// the scan READ the import graph. `runScanProject` stamps at its top, before

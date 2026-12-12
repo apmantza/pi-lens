@@ -35,8 +35,13 @@
 // names all five as unused on this file -- a re-export nothing imports is
 // dead weight the same as an unused local, so they're gone rather than kept
 // as a hedge against a future need.
+import { extractVitestFailureBlock } from "../extract-vitest-failures.mjs";
 import { decideAction, firstFailingStep } from "./install-smoke-drift.mjs";
 import { DRIFT_ISSUE_LABEL, findDriftTrackingIssue } from "./drift-issue.mjs";
+import {
+	normalizeVitestOutput,
+	parseVitestSummary,
+} from "./vitest-summary.mjs";
 
 export { decideAction, findDriftTrackingIssue, DRIFT_ISSUE_LABEL };
 
@@ -58,6 +63,7 @@ export const TOOL_SMOKE_DRIFT_TITLE =
  * @property {string} outcome
  * @property {{passed: number, failed: number, setupFailed: number, skipped: number} | null} summary
  * @property {FailingRow[]} failingRows
+ * @property {string} [failureDetails]
  */
 
 /**
@@ -137,6 +143,82 @@ export function parseFailingRows(text) {
 	return rows;
 }
 
+const LOG_TAIL_MAX_LINES = 20;
+const LOG_TAIL_MAX_CHARS = 4_000;
+
+/**
+ * Parse Vitest summary counts for a Vitest-backed gating layer (e.g. Live LSP
+ * suites) into the shared LayerSummary shape so `layersGenuinelyClean` and the
+ * issue summary table work uniformly across smoke and Vitest layers.
+ *
+ * @param {string | null | undefined} text
+ * @returns {{passed: number, failed: number, setupFailed: number, skipped: number} | null}
+ */
+function parseVitestLayerSummary(text) {
+	if (!text) return null;
+	const s = parseVitestSummary(text);
+	const testsFailed = s.testsFailed ?? 0;
+	const filesFailed = s.filesFailed ?? 0;
+	const suitesFailed = s.suitesFailed ?? 0;
+	const unhandledErrors = s.unhandledErrors ?? 0;
+	const setupFailed =
+		(testsFailed === 0 ? filesFailed : 0) + suitesFailed + unhandledErrors;
+	if (
+		s.testsPassed !== null ||
+		s.testsFailed !== null ||
+		s.testsSkipped !== null
+	) {
+		return {
+			passed: s.testsPassed ?? 0,
+			failed: testsFailed,
+			setupFailed,
+			skipped: s.testsSkipped ?? 0,
+		};
+	}
+	if (setupFailed > 0) {
+		return {
+			passed: 0,
+			failed: 0,
+			setupFailed,
+			skipped: 0,
+		};
+	}
+	return null;
+}
+
+/**
+ * Bounded fallback tail when a Vitest-backed layer fails before Vitest prints
+ * any `FAIL` banner (e.g., missing classic tsc or pre-test build failure).
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function extractBoundedLogTail(text) {
+	const normalized = normalizeVitestOutput(String(text)).trimEnd();
+	if (!normalized) return "";
+	const tail = normalized
+		.split("\n")
+		.slice(-LOG_TAIL_MAX_LINES)
+		.join("\n")
+		.trim();
+	if (tail.length <= LOG_TAIL_MAX_CHARS) return tail;
+	return `...(truncated)\n${tail.slice(-LOG_TAIL_MAX_CHARS).trimStart()}`;
+}
+
+/**
+ * Reuse `extractVitestFailureBlock` for bounded Vitest failure extraction,
+ * falling back to a bounded log tail when no `FAIL` banner is present.
+ *
+ * @param {string | null | undefined} text
+ * @returns {string}
+ */
+function extractVitestFailureDetails(text) {
+	if (!text || !String(text).trim()) return "";
+	const extracted = extractVitestFailureBlock(text);
+	if (extracted) return extracted;
+	return extractBoundedLogTail(text);
+}
+
 /**
  * Build one layer's report record from its raw GitHub Actions step outcome
  * plus its captured log text (or null when the step didn't run / no log was
@@ -145,9 +227,24 @@ export function parseFailingRows(text) {
  * @param {string} name
  * @param {string} outcome
  * @param {string | null | undefined} logText
+ * @param {{ format?: "smoke" | "vitest" }} [opts]
  * @returns {ToolSmokeLayer}
  */
-export function buildLayer(name, outcome, logText) {
+export function buildLayer(name, outcome, logText, opts = {}) {
+	if (opts?.format === "vitest") {
+		/** @type {ToolSmokeLayer} */
+		const layer = {
+			name,
+			outcome,
+			summary: parseVitestLayerSummary(logText),
+			failingRows: [],
+		};
+		if (outcome === "failure") {
+			const failureDetails = extractVitestFailureDetails(logText);
+			if (failureDetails) layer.failureDetails = failureDetails;
+		}
+		return layer;
+	}
 	return {
 		name,
 		outcome,
@@ -227,12 +324,12 @@ export function decideToolSmokeAction(report, jobStatus) {
 }
 
 /**
- * True only when every layer's PARSED summary (where one was captured)
- * shows zero failed AND zero setup-failed. A layer with no summary at all
- * (never ran / crashed before `report()`) is not itself evidence of
- * dirtiness here — `decideAction`'s outcome-based check already covers a
- * step that didn't run cleanly; this function exists solely to catch the
- * PIPEFAIL-loss scenario where the outcome lies (see F4 above).
+ * True only when no layer has a `"failure"` outcome and every layer's PARSED
+ * summary (where one was captured) shows zero failed AND zero setup-failed
+ * (and is not an all-skipped run). A `"success"` layer with no summary at all
+ * is not itself evidence of dirtiness here — `decideAction`'s outcome-based
+ * check already covers a step that didn't run cleanly — while a `"failure"`
+ * layer with an unparseable summary fails closed.
  *
  * @param {ToolSmokeLayer[]} layers
  * @returns {boolean}
@@ -240,10 +337,11 @@ export function decideToolSmokeAction(report, jobStatus) {
 export function layersGenuinelyClean(layers) {
 	return layers.every(
 		(l) =>
-			!l.summary ||
-			(l.summary.failed === 0 &&
-				l.summary.setupFailed === 0 &&
-				!(l.summary.passed === 0 && l.summary.skipped > 0)),
+			l.outcome !== "failure" &&
+			(!l.summary ||
+				(l.summary.failed === 0 &&
+					l.summary.setupFailed === 0 &&
+					!(l.summary.passed === 0 && l.summary.skipped > 0))),
 	);
 }
 
@@ -280,7 +378,9 @@ export function buildToolSmokeDriftBody(report, opts = {}) {
 			const s = l.summary;
 			const summaryText = s
 				? `${s.passed === 0 && s.failed === 0 && s.setupFailed === 0 && s.skipped > 0 ? "SKIPPED: " : ""}${s.passed} passed · ${s.failed} failed · ${s.setupFailed} setup-failed · ${s.skipped} skipped`
-				: "(no report — step did not run)";
+				: l.failureDetails
+					? "(failure log captured — see details below)"
+					: "(no report — step did not run)";
 			return `| ${l.name} | ${l.outcome} | ${summaryText} |`;
 		}),
 	);
@@ -294,6 +394,17 @@ export function buildToolSmokeDriftBody(report, opts = {}) {
 				`- **[${r.layer}]** \`${r.lang}\` / \`${r.runner}\` — ${r.detail}`,
 			);
 		}
+	}
+	for (const l of layers) {
+		if (!l.failureDetails) continue;
+		lines.push(
+			"",
+			`Failing details (**${l.name}**):`,
+			"",
+			"```text",
+			l.failureDetails,
+			"```",
+		);
 	}
 	if (opts.runUrl) {
 		lines.push("", `Workflow run: ${opts.runUrl}`);

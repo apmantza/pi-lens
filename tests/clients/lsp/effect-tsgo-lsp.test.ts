@@ -19,6 +19,7 @@
  *  - trust: `effect-tsgo` is project-supplied code, so a launch that skips the
  *    gate runs a cloned repository's bytes under unknown trust (#4296).
  */
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -513,7 +514,11 @@ describe("effect-tsgo launch failure (#4914)", () => {
 			]);
 			const rows = await effectTsgoLaunchRows();
 			expect(rows).toHaveLength(1);
-			expect(rows[0]?.subject).toContain(root);
+			expect(rows[0]?.subject).toBe(
+				truncateForLedger(
+					`effect-tsgo-launch:g${ledger.getDegradationLedgerGeneration()}:${root}`,
+				),
+			);
 			expect(rows[0]?.reason).toMatch(/effect-tsgo launch failed/);
 		},
 	);

@@ -88,7 +88,7 @@ function declareRequiresPython(specifier: string): void {
 async function runResult(diags: Array<Record<string, unknown>>) {
 	mocked.service = makeLspServiceDouble({
 		supportsLSP: vi.fn(() => true),
-		touchFile: vi.fn(async () => ({ diags })),
+		touchFile: vi.fn(async () => ({ diags, confirmation: "confirmed" })),
 	});
 	return lspRunner.run(makeRunnerCtx(filePath, cwd, { kind: "python" }));
 }
@@ -174,7 +174,10 @@ describe("post-write jedi answer under a declared syntax level (#4638)", () => {
 		declareRequiresPython(">=3.14");
 		mocked.service = makeLspServiceDouble({
 			supportsLSP: vi.fn(() => true),
-			touchFile: vi.fn(async () => ({ diags: [jediCompile()] })),
+			touchFile: vi.fn(async () => ({
+				diags: [jediCompile()],
+				confirmation: "confirmed",
+			})),
 		});
 		const registry = new RunnerRegistry();
 		registry.register(lspRunner);

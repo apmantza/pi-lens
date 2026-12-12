@@ -3,27 +3,8 @@ export declare function matchGlob(glob: string, filePath: string): boolean;
 export declare function loadCoverageMap(rootDir?: string): TlaCoverageMap;
 export declare function parseChangedFiles(diff?: string): string[];
 export declare function parsePostImageFiles(diff?: string): string[];
-export declare function findHookRanges(
-	source: string,
-): Map<string, Array<[number, number]>>;
-export declare function hookAnchorsFromRanges(
-	ranges: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>,
-	hunk: {
-		added: ReadonlyMap<number, string>;
-		deletedAfter: ReadonlySet<number>;
-		removed: readonly string[];
-	},
-	anchorNames: readonly string[],
-): string[];
-export declare function changedHookAnchors(
-	source: string,
-	hunk: {
-		added: ReadonlyMap<number, string>;
-		deletedAfter: ReadonlySet<number>;
-		removed: readonly string[];
-	},
-	anchorNames: readonly string[],
-): string[] | null;
+export declare const MODEL_FILE: RegExp;
+export declare const GATED_FAMILIES: ReadonlySet<string>;
 export declare function validateCoverageMap(
 	map: TlaCoverageMap,
 	rootDir?: string,
@@ -40,14 +21,11 @@ export interface TlaCoverageVerdict {
 		| "malformed"
 		| "unknown-family"
 		| "satisfied"
-		| "anchored-unfired"
-		| "hub-unmet"
+		| "note-only"
 		| "gate-unmet";
 	families: string[];
 	/** The advisory strings the lint prints for this row; absent for none. */
 	advisories?: string[];
-	/** The anchor hook names of an anchored row (`anchored-unfired`). */
-	anchors?: string[];
 	/** The family names a row names that the map's `families` list does not. */
 	unknown?: string[];
 }
@@ -55,14 +33,12 @@ export interface TlaCoverageVerdict {
 export declare function classifyTlaCoverage(input: {
 	map: TlaCoverageMap;
 	changedFiles?: readonly string[];
-	changedAnchors?: readonly string[];
 	body?: string;
 }): TlaCoverageVerdict[];
 
 export declare function evaluateTlaCoverage(input: {
 	map: TlaCoverageMap;
 	changedFiles?: readonly string[];
-	changedAnchors?: readonly string[];
 	body?: string;
 }): { errors: string[]; advisories: string[] };
 
@@ -70,11 +46,13 @@ export interface TlaCoverageMap {
 	$comment?: string;
 	version?: number;
 	families?: string[];
-	map?: Record<string, string | string[] | TlaCoverageAnchoredRow>;
+	map?: Record<string, string | string[]>;
 	notes?: Record<string, string>;
-}
-
-export interface TlaCoverageAnchoredRow {
-	families: string[];
-	anchors: Record<string, string[]>;
+	/** #3878: the retained families' 60-day sunset record. */
+	sunset?: {
+		startedOn: string;
+		afterDays: number;
+		owner: string;
+		defectFindingMoves: Array<{ family: string; pr: number; date: string }>;
+	};
 }

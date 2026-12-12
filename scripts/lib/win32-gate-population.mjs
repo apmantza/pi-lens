@@ -35,6 +35,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 			"#3278 (+#3285, gleam-check): the eleven members' case-variant cells assert the host filesystem's own case-folding answer, and for the nine members whose tool echoes our argv that arm is the only lane where the case direction reds; every boundary mocked is a process boundary, so no toolchain is required.",
 	}),
 	Object.freeze({
+		file: "tests/clients/lsp/get-all-diagnostics-prune.test.ts",
+		reason:
+			"#6104: the client listed its stored files with a backslash and keyed them with a slash, so each read emptied the store; only a real Windows host spells the two apart without a stub, and the server is the repo's fake one.",
+	}),
+	Object.freeze({
 		file: "tests/clients/lsp/server-policy.test.ts",
 		reason:
 			"#4638 F5: the jedi spawn fixtures build the venv shape of the host (`.venv/Scripts/python.exe` vs `.venv/bin/python`), and only a real Windows host can exercise the Scripts branch; every boundary is mocked, so no Python toolchain is required.",
@@ -53,6 +58,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 		file: "tests/clients/runtime-tool-result.test.ts",
 		reason:
 			"#3294: workspace-edit changed-file attribution asserts the host filesystem's own case-folding answer through handleToolResult; all pipeline and LSP boundaries are in-process, so no external toolchain is required.",
+	}),
+	Object.freeze({
+		file: "tests/mcp/harness-socket-teardown.test.ts",
+		reason:
+			"#5986 (#5995 review F6): the held-endpoint read-back binds a named pipe on win32 and a Unix socket elsewhere, and only a real Windows host runs the named-pipe branch (EADDRINUSE on a held pipe, then the dial); it spawns only the built MCP server, so no other toolchain is required.",
 	}),
 ]);
 

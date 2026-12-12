@@ -95,6 +95,7 @@
   "./clients/tool-render.js",
   "./clients/tool-set-policy.js",
   "./clients/turn-context.js",
+  "./clients/turn-end-deliveries.js",
   "./clients/turn-summary-render.js",
   "./clients/turn-summary.js",
   "./clients/user-notify.js",

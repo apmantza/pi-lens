@@ -372,16 +372,10 @@ function scanFile(
 	names: ReadonlyMap<string, number>,
 ): FileScan {
 	const nodes = parseNodes(source.replace(/\r\n/g, "\n"));
-	const kidsOf = new Map<string, SgNode[]>();
-	for (const node of nodes) {
-		const parent = node.parent();
-		if (!parent) continue;
-		const id = nodeId(parent);
-		const siblings = kidsOf.get(id) ?? [];
-		siblings.push(node);
-		kidsOf.set(id, siblings);
-	}
-	const kids: Kids = (node) => kidsOf.get(nodeId(node)) ?? [];
+	// A node's children come from the node: the old parent-keyed index cost a
+	// parent(), a range() and a kind() native call for every node of a file's
+	// tree, a third of the sweep (#5981).
+	const kids: Kids = (node) => node.children();
 	const named = (node: SgNode): SgNode[] => nonComment(kids(node));
 	const lineOf = (node: SgNode): number => node.range().start.line + 1;
 	const cooked = (node: SgNode): string => cookedIdentifier(node.text());
@@ -836,7 +830,7 @@ const PM =
 const REVIEW =
 	"the repo's rebuild script through its package manager (not an install verb), and the fresh-analyze worker: the running node on pi-lens's own worker file, which installs nothing";
 const LSP =
-	"language-server launch and install code: its installs follow PI_LENS_DISABLE_LSP_INSTALL (canInstall in clients/lsp/server.ts, a separate switch), and its probes (java finder, --version) install nothing";
+	"language-server launch and install code: its installs follow PI_LENS_DISABLE_LSP_INSTALL (canInstall in clients/lsp/server-launch.ts, a separate switch), and its probes (java finder, --version) install nothing";
 const OPERAND =
 	"a known-good command and literal words plus one computed operand the census cannot fold: mix credo's file argument is path.resolve(cwd, file), an absolute path that cannot read as an option, and its `...config` spread is either nothing or the literal `--config-file <generated overlay path>` of the same runner's two call sites (#5594), git diff's two operands are commit ids readGitHead read from git rev-parse, and the complexity baseline's git for-each-ref lists fixed ref names and its git show names `<ref>:./<path>`, a revision spec that cannot read as an option; no tool here installs anything. Each call's words and options are pinned by text";
 const STAGED_REPLAY =
@@ -856,7 +850,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 	// -- the rest: classified, each count pinned --
 	...because(LSP, {
 		"clients/lsp/launch.ts#safeSpawn": 1,
-		"clients/lsp/server.ts#safeSpawnAsync": {
+		"clients/lsp/server-launch.ts#safeSpawnAsync": {
 			sites: 4,
 			pins: [
 				`"dotnet" ["tool", "install", "--tool-path", PI_LENS_BIN_DIR, tool] {timeout: 180000, ignoreAmbientSignal: true}`,

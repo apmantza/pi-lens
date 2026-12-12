@@ -7,7 +7,7 @@
  * a subagent that wrote only clean files was told "Unresolved from this turn"
  * about the primary's file, swept the primary's records against its own cwd,
  * persisted the PRIMARY's session sidecar into its own project's data dir,
- * and stamped its project's `turn-end-findings-last.json` with the primary's
+ * and stamped its project's last-delivery record with the primary's
  * id (the reporter's two artifacts).
  *
  * Tier 2 (#4632): the BUILT extension in real pi `AgentSession`s, the model
@@ -78,6 +78,23 @@ function cacheRecord(proj: string, name: string): { sessionId?: string } {
 	return body.data ?? body;
 }
 
+/** Every session's delivery slot in the project (#5999 S1). */
+function deliverySlots(
+	proj: string,
+): Record<string, { last?: { sessionId: string } }> {
+	const file = path.join(
+		getProjectDataDir(proj),
+		"cache",
+		"turn-end-deliveries.json",
+	);
+	if (!fs.existsSync(file)) return {};
+	return (
+		JSON.parse(fs.readFileSync(file, "utf8")) as {
+			slots: Record<string, { last?: { sessionId: string } }>;
+		}
+	).slots;
+}
+
 interface GuardRecord {
 	sessionId?: string;
 	blockerContent?: string;
@@ -142,9 +159,8 @@ describe("#4921: a concurrent session's turn end admits only its own inline bloc
 					path.join(getProjectDataDir(projA), "sessions", `${primaryId}.json`),
 				),
 			).toBe(false);
-			expect(cacheRecord(projA, "turn-end-findings-last").sessionId).not.toBe(
-				primaryId,
-			);
+			expect(deliverySlots(projA)).not.toHaveProperty(primaryId);
+			expect(deliverySlots(projB)).toHaveProperty(primaryId);
 			// The primary's own sidecar stays where its session lives.
 			expect(
 				fs.existsSync(
@@ -200,7 +216,7 @@ describe("#4921: a concurrent session's turn end admits only its own inline bloc
 				`Unresolved from this turn — ${path.join("src", "mine.ts")}`,
 			);
 			// The secondary is told about its own blocker once, and only that one:
-			// its dedupe record is its own (`turn-end-findings-last`), so its
+			// its last delivery is its own slot's (#5999 S1), so its
 			// unchanged second turn is not delivered again. #5240: the two later
 			// prompts each open with one repeat of it.
 			const theirsHeader = `Unresolved from this turn — ${path.join("src", "theirs.ts")}`;
@@ -209,9 +225,9 @@ describe("#4921: a concurrent session's turn end admits only its own inline bloc
 				3,
 			);
 			expect(userTexts(secondary)).not.toContain("mine.ts");
-			expect(cacheRecord(proj, "turn-end-findings-last").sessionId).toBe(
-				secondaryId,
-			);
+			const slots = deliverySlots(proj);
+			expect(slots[secondaryId]?.last?.sessionId).toBe(secondaryId);
+			expect(slots[primaryId]?.last?.sessionId).toBe(primaryId);
 
 			// Each session's section sits under its own id in the gate record.
 			const record = cacheRecord(proj, "turn-end-findings") as GuardRecord;

@@ -1,5 +1,6 @@
 /**
- * The scan behind `tests/config/project-json-read-ratchet.test.ts` (#5980).
+ * The matcher of the `project-json-read` row of the kernel registry
+ * (`tests/support/kernel-registry.ts`, #5980, #6001).
  *
  * Question: which production files can hold file text AND parse JSON, so a
  * project file's bytes could reach `JSON.parse` without the reader's BOM and
@@ -18,8 +19,8 @@
  *   `JSON.stringify` (an alias, a bracket, a bare `JSON.parse` reference, a
  *   destructure). Every unrecognised use of `JSON` counts.
  *
- * A CAN-READ file with a sink is a hit unless its row in the ratchet's
- * registry pins the sink count and gives the reason. A file that is not
+ * A CAN-READ file with a sink is a hit unless its kernel registry row pins
+ * the sink count and gives the reason. A file that is not
  * CAN-READ is admitted: it holds no file text of its own, and a parse of text
  * another module read is that module's read, scanned there.
  *

@@ -558,10 +558,11 @@ export class DocumentDriftTracker {
 		// already off the caller's critical path.
 		const stats = await Promise.all(
 			batch.map(async (key) => {
+				const seen = this.synced.get(key);
 				try {
-					return { key, stat: await stat(key) };
+					return { key, seen, stat: await stat(key) };
 				} catch {
-					return { key, stat: undefined };
+					return { key, seen, stat: undefined };
 				}
 			}),
 		);
@@ -574,8 +575,10 @@ export class DocumentDriftTracker {
 			mtimeMs: number;
 		}> = [];
 		for (const entry of stats) {
-			const record = this.synced.get(entry.key);
-			if (!record) continue;
+			const record = entry.seen;
+			// #6104: a sync that landed during the stat replaced the record; this
+			// stat says nothing about the new one, and a later pass checks it.
+			if (!record || this.synced.get(entry.key) !== record) continue;
 			if (!entry.stat) {
 				this.synced.delete(entry.key);
 				vanished += 1;
@@ -708,6 +711,8 @@ export class DocumentDriftTracker {
 			try {
 				content = await read(key);
 			} catch {
+				// #6104: only the record this pass read, never a newer sync's.
+				if (this.synced.get(key) !== record) continue;
 				this.synced.delete(key);
 				vanished += 1;
 				continue;

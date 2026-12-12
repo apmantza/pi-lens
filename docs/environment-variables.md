@@ -322,13 +322,6 @@ a checkout of GroovyLanguageServer/groovy-language-server and point this at
 way the Java language server finds it. A path that is not a file reads as not
 installed, and the session start log says so.
 
-## Project map
-
-### `PI_LENS_MAP_MAX_NODES`
-
-Node cap for `/lens-map` (default 500). Graphs with more files keep only the
-highest-degree ones and render a visible truncation note.
-
 ## Memory / idle eviction
 
 Several in-memory caches release their contents after a period of inactivity so a

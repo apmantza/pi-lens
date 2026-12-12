@@ -25,6 +25,7 @@
  * syncing large files could not pass.
  */
 
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -198,7 +199,9 @@ describe("#3405 M3406-1 — didSave payload from the explicit lsp_diagnostics qu
 			(g) => g.kind === "lsp-diagnostics-file-too-large",
 		);
 		expect(group?.count).toBe(1);
-		expect(group?.latestReasons.at(-1)?.subject).toContain("huge.fs");
+		expect(group?.latestReasons.at(-1)?.subject).toBe(
+			truncateForLedger(path.join(tmpDir, "huge.fs")),
+		);
 		expect(group?.latestReasons.at(-1)?.reason).toContain("bytes >");
 	});
 

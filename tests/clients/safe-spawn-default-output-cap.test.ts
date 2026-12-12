@@ -37,6 +37,7 @@ import {
 	listSourceFiles,
 	relativePosix,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const spawnMock = vi.fn();
 
@@ -363,51 +364,55 @@ describe("safeSpawnAsync output-cap observability and output integrity (#3375)",
  * default cannot pass silently (#3375).
  */
 describe("DEFAULT_MAX_OUTPUT_BYTES versus the caps the tree already justifies", () => {
-	it("is at least as large as every explicit maxOutputBytes in the tree", () => {
-		// Digits, whitespace, `*`, `+` and parentheses only: arithmetic, never
-		// evaluation of arbitrary tree source.
-		const evaluate = (expression: string): number | undefined => {
-			if (!/^[\d\s*+()]+$/.test(expression)) return undefined;
-			const value = Function(
-				`"use strict";return (${expression});`,
-			)() as number;
-			return Number.isFinite(value) ? value : undefined;
-		};
-		const explicit: Array<{ site: string; bytes: number }> = [];
-		for (const directory of ["clients", "tools", "mcp", "scripts"]) {
-			const root = path.join(REPO_ROOT, directory);
-			if (!fs.existsSync(root)) continue;
-			for (const absolute of listSourceFiles(root, { skipTests: true })) {
-				const source = fs.readFileSync(absolute, "utf8");
-				if (!source.includes("maxOutputBytes")) continue;
-				const constants = new Map<string, number>();
-				for (const match of source.matchAll(
-					/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*([\d\s*+()]+);/g,
-				)) {
-					const value = evaluate(match[2]);
-					if (value !== undefined) constants.set(match[1], value);
-				}
-				for (const match of source.matchAll(
-					/\bmaxOutputBytes\s*:\s*([A-Za-z_$][\w$]*|[\d\s*+()]+?)\s*[,}]/g,
-				)) {
-					const token = match[1].trim();
-					const bytes = constants.get(token) ?? evaluate(token);
-					if (bytes === undefined) continue;
-					explicit.push({
-						site: `${relativePosix(REPO_ROOT, absolute)}: ${token}`,
-						bytes,
-					});
+	it(
+		"is at least as large as every explicit maxOutputBytes in the tree",
+		() => {
+			// Digits, whitespace, `*`, `+` and parentheses only: arithmetic, never
+			// evaluation of arbitrary tree source.
+			const evaluate = (expression: string): number | undefined => {
+				if (!/^[\d\s*+()]+$/.test(expression)) return undefined;
+				const value = Function(
+					`"use strict";return (${expression});`,
+				)() as number;
+				return Number.isFinite(value) ? value : undefined;
+			};
+			const explicit: Array<{ site: string; bytes: number }> = [];
+			for (const directory of ["clients", "tools", "mcp", "scripts"]) {
+				const root = path.join(REPO_ROOT, directory);
+				if (!fs.existsSync(root)) continue;
+				for (const absolute of listSourceFiles(root, { skipTests: true })) {
+					const source = fs.readFileSync(absolute, "utf8");
+					if (!source.includes("maxOutputBytes")) continue;
+					const constants = new Map<string, number>();
+					for (const match of source.matchAll(
+						/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*([\d\s*+()]+);/g,
+					)) {
+						const value = evaluate(match[2]);
+						if (value !== undefined) constants.set(match[1], value);
+					}
+					for (const match of source.matchAll(
+						/\bmaxOutputBytes\s*:\s*([A-Za-z_$][\w$]*|[\d\s*+()]+?)\s*[,}]/g,
+					)) {
+						const token = match[1].trim();
+						const bytes = constants.get(token) ?? evaluate(token);
+						if (bytes === undefined) continue;
+						explicit.push({
+							site: `${relativePosix(REPO_ROOT, absolute)}: ${token}`,
+							bytes,
+						});
+					}
 				}
 			}
-		}
-		// A class of size 0 would make this vacuous: the tree's own caps are the
-		// whole evidence base for the number. 12 explicit caps on 2026-09-24;
-		// half, rounded down, is the floor.
-		assertNonEmptyScan("explicit maxOutputBytes caps", explicit.length, 6);
-		expect(
-			explicit
-				.filter((entry) => entry.bytes > DEFAULT_MAX_OUTPUT_BYTES)
-				.map((entry) => entry.site),
-		).toEqual([]);
-	});
+			// A class of size 0 would make this vacuous: the tree's own caps are the
+			// whole evidence base for the number. 12 explicit caps on 2026-09-24;
+			// half, rounded down, is the floor.
+			assertNonEmptyScan("explicit maxOutputBytes caps", explicit.length, 6);
+			expect(
+				explicit
+					.filter((entry) => entry.bytes > DEFAULT_MAX_OUTPUT_BYTES)
+					.map((entry) => entry.site),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

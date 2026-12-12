@@ -13,6 +13,7 @@
  * (#1660).
  */
 
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 // Capture `lsp_typescript_diagnostic_sequence` phase records. That record is
@@ -39,6 +40,7 @@ import {
 	applyDynamicCapabilities,
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
+	diagnosticsVersionForPath,
 	type LSPClientState,
 	type LSPDiagnostic,
 	pullDiagnosticSources,
@@ -643,5 +645,132 @@ describe("#1667 a partially-errored fan-out is not clean", () => {
 		// never obtained, so "clean" would be a false clean.
 		expect(pullSettleEvents).toEqual([]);
 		expect(state.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual([]);
+	});
+});
+
+// Recurrence (#6073 review r4): one readiness date per path, so the answer of
+// one source made an older empty answer of another one current.
+describe("#6073 each source's empty answer keeps its own readiness date", () => {
+	/** Both sources and the bare one, each empty unless `failing` names it. */
+	async function emptySources(failing: Set<string>) {
+		const state = pullState();
+		await register(state, TWO_SOURCES);
+		state.openDocuments.add(TEST_KEY);
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			const id = identifierOf(params) ?? "bare";
+			if (failing.has(id)) throw new Error("no answer");
+			return { kind: "full", resultId: id, items: [] };
+		});
+		const pull = () =>
+			clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
+		return { state, pull };
+	}
+	/** What the server's loading, then ready, notices leave behind. */
+	const loadingPassed = (state: LSPClientState): void => {
+		state.serverStatus = { quiescent: true, failed: false, revision: 3 };
+	};
+
+	it("the oldest source decides until it answers again", async () => {
+		const failing = new Set<string>();
+		const { state, pull } = await emptySources(failing);
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+
+		loadingPassed(state);
+		failing.add("semantic");
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+
+		failing.clear();
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+	});
+
+	it("an unchanged report of a source that holds no answer dates nobody's", async () => {
+		const failing = new Set(["semantic"]);
+		const { state, pull } = await emptySources(failing);
+		await pull();
+		failing.add("bare").add("syntax").delete("semantic");
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			if (identifierOf(params) !== "semantic") throw new Error("no answer");
+			return { kind: "unchanged", resultId: "semantic" };
+		});
+		loadingPassed(state);
+
+		await pull();
+
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+		// The report itself was taken: only the two sources that threw failed.
+		expect(state.pullFailureHistory.map((failure) => failure.message)).toEqual([
+			"no answer",
+			"no answer",
+			"no answer",
+		]);
+	});
+
+	/** Two files: `other`'s pull, sent first, is answered last and reports on both. */
+	async function lateReport(own: LSPDiagnostic[], related: LSPDiagnostic[]) {
+		const state = pullState();
+		await register(state, [{ id: "pull", method: "textDocument/diagnostic" }]);
+		let answerOther: () => void = () => {};
+		installSendRequest(state, (method, params) => {
+			if (method !== "textDocument/diagnostic") return Promise.resolve();
+			const { uri } = (params as { textDocument: { uri: string } })
+				.textDocument;
+			if (!uri.endsWith("other.cs"))
+				return Promise.resolve({ kind: "full", items: own });
+			return new Promise((resolve) => {
+				answerOther = () =>
+					resolve({
+						kind: "full",
+						items: [diagnostic(1, "other")],
+						relatedDocuments: {
+							[pathToFileURL(TEST_FILE).href]: { kind: "full", items: related },
+						},
+					});
+			});
+		});
+		const other = clientWaitForDiagnostics(state, "/project/other.cs", 2000, {
+			pullOnly: true,
+		});
+		return {
+			state,
+			answer: async () => {
+				await clientWaitForDiagnostics(state, TEST_FILE, 2000, {
+					pullOnly: true,
+				});
+				answerOther();
+				await other;
+				return state.documentPullDiagnostics
+					.get(TEST_KEY)
+					?.map((d) => d.message);
+			},
+		};
+	}
+
+	it("a late report about another file adds its finding to a newer empty answer", async () => {
+		const { state, answer } = await lateReport([], [diagnostic(2, "late")]);
+		loadingPassed(state);
+
+		expect(await answer()).toEqual(["late"]);
+	});
+
+	it("an empty report about another file clears its finding when no loading came between", async () => {
+		const { answer } = await lateReport([diagnostic(2, "fixed")], []);
+
+		expect(await answer()).toEqual([]);
+	});
+
+	it("a retired source leaves no date behind", async () => {
+		const { state, pull } = await emptySources(new Set(["bare", "syntax"]));
+		loadingPassed(state);
+		await pull();
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(0);
+
+		await unregister(state, ["semantic-1"]);
+
+		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
 	});
 });

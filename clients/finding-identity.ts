@@ -23,9 +23,33 @@
  * back-compat lookups against ids computed under their PRE-#1816 formula —
  * this module does not attempt migration itself, since it has no way to know
  * which callers persist and which are ephemeral-per-turn.
+ *
+ * Which key answers which question (#6085). "Is this the same finding" has
+ * three answers, because three things ask it; a fourth key outside this module
+ * answers a question none of them does and says so where it lives.
+ *
+ * 1. The same finding from ANOTHER LANE, at one look: {@link crossLaneKey}
+ *    (place and normalized rule), and {@link standingFindings} over a whole
+ *    collected set. The dispatcher's overlap dedupe and delta and the
+ *    `lens_diagnostics` merge read them.
+ * 2. The same finding at a LATER LOOK, wherever it moved: {@link findingIdentity}
+ *    (tool, rule, normalized message), {@link foldedFindingIdentity} where the
+ *    message cites its own line. The widget's retention match, the recorded
+ *    blocker carry, the replay latch and the cited-row retire read it.
+ * 3. The MARK ANCHOR, what a disposition binds: {@link stableFindingId} and
+ *    the anchors `clients/diagnostic-dispositions.ts` builds on it.
+ *
+ * Kept outside it, by decision (#6085): `laneCopyStandsFor`'s key (a rule on a
+ * line, ranked by severity, scoped to one file's lane list: "does the
+ * answering lane already deliver this", not "is this the same finding") and
+ * `cascadeErrorKey` (the id, position and EXACT message of one lane's output
+ * across turns: the line the agent read, so a reworded line is another line).
+ * `tests/clients/finding-identity-table.test.ts` runs the keys over the same
+ * cells; a new key of this shape joins that table.
  */
 
 import { createHash } from "node:crypto";
+import { normalizeRuleId } from "./dispatch/rule-id-normalize.js";
 import { normalizeMapKey, relativeInside } from "./path-utils.js";
 
 /** Every finding id in this codebase truncates its sha256 hex digest to this
@@ -34,12 +58,21 @@ import { normalizeMapKey, relativeInside } from "./path-utils.js";
  * 10-vs-12 split did. */
 export const FINDING_ID_HASH_LENGTH = 12;
 
+/**
+ * A message with its spacing folded and its case KEPT: what tells two findings
+ * at one place apart (#6085). PHPStan names `$foo` and `$Foo` there, two
+ * variables, so {@link normalizeMessage}'s case fold would hide one.
+ */
+export function foldSpace(message: string): string {
+	return message.replace(/\s+/g, " ").trim();
+}
+
 /** Exported so a cross-check against a live diagnostic's message (e.g.
  * lens-diagnostic-mark's widget match) folds whitespace/case the same way id
  * derivation does — a second, slightly different normalizer would make a
  * real match invisible. */
 export function normalizeMessage(message: string): string {
-	return message.replace(/\s+/g, " ").trim().toLowerCase();
+	return foldSpace(message).toLowerCase();
 }
 
 /** How many characters a rendered finding line prints of its message before
@@ -103,6 +136,129 @@ export function messageWithoutRulePrefix(
 	if (!message.startsWith(prefix)) return undefined;
 	const rest = message.slice(prefix.length).trim();
 	return rest.length > 0 ? rest : undefined;
+}
+
+/**
+ * #6085: the same finding as another lane reports it. A language server and
+ * its CLI (#4640), or two tools that word one finding differently (#5816),
+ * report it at one place under one rule, so the key is the place and the
+ * normalized rule: the server's `Pyright:<code>` and the CLI's `<code>` are
+ * one rule (`normalizeRuleId`, #4629).
+ *
+ * Not in it, each for a reason the table in
+ * `tests/clients/finding-identity-table.test.ts` pins:
+ *
+ * - the tool and the message: they are what differs between lanes. A caller
+ *   that must keep ONE lane's messages at one place apart (#5816) adds them
+ *   on top of this key, as the dispatcher's dedupe and the `lens_diagnostics`
+ *   merge do; it never reads the key as "one finding" alone.
+ * - the defect class: `classifyDiagnostic` reads the rule, the tool NAME and
+ *   the message TEXT, so it is the one field of the old dispatcher key that
+ *   a second lane's wording can change while the finding stays the same: a
+ *   copy whose wording tripped a hint split from its twin and was listed
+ *   twice. The price, accepted: two tools whose rule strings are equal at one
+ *   place are one finding even when they mean different things (no shipped
+ *   runner's rule literal collides across tools today).
+ * - a missing line or column reads as unknown (`?`), never as 1: a lane that
+ *   states no column says nothing about where, and a pair that may be two
+ *   findings stays apart (a duplicate costs a line, a merge can hide a
+ *   blocker).
+ *
+ * `filePath` is the file's path identity (`normalizeMapKey`), which the
+ * caller holds already: the dispatcher's runner executor resolves every
+ * diagnostic's path (`resolveRunnerPath`) before any key reads it, and
+ * `lens_diagnostics` keys by its own `fileKey`. The key does not realpath it
+ * again, since the dispatcher reads it per finding on the per-edit path. A
+ * rule-less finding falls back to its `id`, then its `tool`, so two tools'
+ * rule-less findings at one place are two findings.
+ */
+export function crossLaneKey(d: {
+	filePath: string;
+	line?: number | undefined;
+	column?: number | undefined;
+	rule?: string | undefined;
+	id?: string | undefined;
+	tool?: string | undefined;
+}): string {
+	const rule = normalizeRuleId(d.rule || d.id || d.tool || "unknown");
+	return `${d.filePath}:${d.line ?? "?"}:${d.column ?? "?"}:${rule}`;
+}
+
+/**
+ * Which findings of one collected set stand, when lanes report the same place
+ * (#6085). The one rule the dispatcher's overlap dedupe and the
+ * `lens_diagnostics` merge both apply, over the WHOLE set, never row by row:
+ * a decision taken as rows arrive depends on their order (a merge that did so
+ * listed one message twice and dropped another for 42 of 135 orders).
+ *
+ * Per {@link crossLaneKey}, one tool's findings are one per message
+ * (`foldSpace`; the best-ranked copy stands, the first on a tie), and
+ * another tool's are copies of the standing lane's: the lane holding the
+ * best-ranked copy stands (the first lane on a tie), and another lane is
+ * dropped unless it reports MORE messages there than the standing one, because
+ * wordings differ between tools and which of its findings is uncopied is then
+ * unknown (#5816). Over the lanes that stand, a message is listed once, whatever
+ * tool reports it: its best-ranked copy stands, the standing lane's on a tie,
+ * else the first in input order, so a larger lane adds the messages the
+ * standing lane lacks and never a second row of one it holds. The kept rows
+ * come back in input order.
+ */
+export function standingFindings<T>(
+	rows: readonly T[],
+	read: (row: T) => {
+		filePath: string;
+		line?: number | undefined;
+		column?: number | undefined;
+		rule?: string | undefined;
+		id?: string | undefined;
+		tool?: string | undefined;
+		message: string;
+	},
+	rank: (row: T) => number,
+): T[] {
+	// crossLaneKey -> tool -> message -> the standing copy's index
+	const byKey = new Map<string, Map<string, Map<string, number>>>();
+	const kept = new Set<number>();
+	const score = (index: number): number => rank(rows[index] as T);
+	rows.forEach((row, index) => {
+		const d = read(row);
+		const key = crossLaneKey(d);
+		const tools = byKey.get(key) ?? new Map<string, Map<string, number>>();
+		byKey.set(key, tools);
+		const lane = tools.get(d.tool ?? "") ?? new Map<string, number>();
+		tools.set(d.tool ?? "", lane);
+		const message = foldSpace(d.message);
+		const current = lane.get(message);
+		if (current === undefined || score(index) > score(current))
+			lane.set(message, index);
+	});
+	const best = (lane: Map<string, number>) =>
+		[...lane.values()].reduce((top, index) => Math.max(top, score(index)), 0);
+	for (const tools of byKey.values()) {
+		const lanes = [...tools.values()];
+		const standing = lanes.reduce(
+			(a, b) => (best(b) > best(a) ? b : a),
+			lanes[0] as (typeof lanes)[number],
+		);
+		// The lanes that stand: the standing lane, then each lane of more
+		// messages in input order. Over them each message is listed once, so the
+		// larger lane's copy of the standing lane's row is not a second row: the
+		// best-ranked copy stands, the standing lane's on a tie (it comes first
+		// and only a strictly better copy replaces it), else the first in input.
+		const larger = lanes
+			.flatMap((lane) =>
+				lane !== standing && lane.size > standing.size ? [...lane] : [],
+			)
+			.sort(([, a], [, b]) => a - b);
+		const chosen = new Map<string, number>();
+		for (const [message, index] of [...standing, ...larger]) {
+			const held = chosen.get(message);
+			if (held === undefined || score(index) > score(held))
+				chosen.set(message, index);
+		}
+		for (const index of chosen.values()) kept.add(index);
+	}
+	return rows.flatMap((row, index) => (kept.has(index) ? [row] : []));
 }
 
 /**

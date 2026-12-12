@@ -137,7 +137,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 		id: "read-guard",
 		anchor: {
 			file: "clients/read-guard.ts",
-			symbol: "currentLinesMatchReadSnapshot",
+			symbol: "readRangeHashesStillMatch",
 		},
 		kind: "refresher",
 		cells: contentKeyed(

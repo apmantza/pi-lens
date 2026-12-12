@@ -29,6 +29,7 @@ import {
 	listSourceFiles,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 
@@ -156,48 +157,52 @@ describe("the consumer census", () => {
 		}
 	});
 
-	it("backs every subscriber cell with the registry, and every registered subscriber with a row", () => {
-		ensureDiskChangeSubscribers();
-		const registered = diskChangeSubscriberOrigins();
-		for (const consumer of DISK_CHANGE_CONSUMERS) {
-			const claimed = DISK_CHANGE_ORIGINS.filter(
-				(origin) => consumer.cells[origin].wire === "subscriber",
-			);
-			if (consumer.subscriberId === undefined) {
-				expect(claimed, `${consumer.id} claims a subscription`).toEqual([]);
-				continue;
+	it(
+		"backs every subscriber cell with the registry, and every registered subscriber with a row",
+		() => {
+			ensureDiskChangeSubscribers();
+			const registered = diskChangeSubscriberOrigins();
+			for (const consumer of DISK_CHANGE_CONSUMERS) {
+				const claimed = DISK_CHANGE_ORIGINS.filter(
+					(origin) => consumer.cells[origin].wire === "subscriber",
+				);
+				if (consumer.subscriberId === undefined) {
+					expect(claimed, `${consumer.id} claims a subscription`).toEqual([]);
+					continue;
+				}
+				expect(
+					[...(registered.get(consumer.subscriberId) ?? [])].sort(),
+					`${consumer.id} is delivered other origins than its row claims`,
+				).toEqual([...claimed].sort());
 			}
-			expect(
-				[...(registered.get(consumer.subscriberId) ?? [])].sort(),
-				`${consumer.id} is delivered other origins than its row claims`,
-			).toEqual([...claimed].sort());
-		}
-		const rowIds = new Set(
-			DISK_CHANGE_CONSUMERS.flatMap((consumer) =>
-				consumer.subscriberId === undefined ? [] : [consumer.subscriberId],
-			),
-		);
-		// One production registration site per row. The publisher's own file
-		// defines the function; every other file may only import it and call it.
-		let calls = 0;
-		const unreadable: string[] = [];
-		for (const file of productionSources()) {
-			if (file.endsWith(path.join("clients", "disk-changes.ts"))) continue;
-			const uses = registrationUses(fs.readFileSync(file, "utf8"));
-			calls += uses.calls;
-			if (uses.unknown > 0) unreadable.push(path.relative(repoRoot, file));
-		}
-		expect(unreadable, "a use the scan cannot read").toEqual([]);
-		expect(calls).toBe(rowIds.size);
-		// The registry cell itself is a second way in: nothing but the publisher
-		// names its family.
-		const family = productionSources().filter(
-			(file) =>
-				!file.endsWith(path.join("clients", "disk-changes.ts")) &&
-				fs.readFileSync(file, "utf8").includes("disk-changes.subscribers"),
-		);
-		expect(family).toEqual([]);
-	});
+			const rowIds = new Set(
+				DISK_CHANGE_CONSUMERS.flatMap((consumer) =>
+					consumer.subscriberId === undefined ? [] : [consumer.subscriberId],
+				),
+			);
+			// One production registration site per row. The publisher's own file
+			// defines the function; every other file may only import it and call it.
+			let calls = 0;
+			const unreadable: string[] = [];
+			for (const file of productionSources()) {
+				if (file.endsWith(path.join("clients", "disk-changes.ts"))) continue;
+				const uses = registrationUses(fs.readFileSync(file, "utf8"));
+				calls += uses.calls;
+				if (uses.unknown > 0) unreadable.push(path.relative(repoRoot, file));
+			}
+			expect(unreadable, "a use the scan cannot read").toEqual([]);
+			expect(calls).toBe(rowIds.size);
+			// The registry cell itself is a second way in: nothing but the publisher
+			// names its family.
+			const family = productionSources().filter(
+				(file) =>
+					!file.endsWith(path.join("clients", "disk-changes.ts")) &&
+					fs.readFileSync(file, "utf8").includes("disk-changes.subscribers"),
+			);
+			expect(family).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("derives the registration bindings from the import, and refuses every form it cannot follow", () => {
 		// Recurrence: an enumerated gate admits the forms its author thought of

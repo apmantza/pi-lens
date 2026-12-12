@@ -81,6 +81,11 @@ function sweepShapeFiles(): Array<{ file: string; source: string }> {
 }
 
 const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
+	// #5960 r3 (F7): the nested-copy skip reads two named real rows (prisma,
+	// typescript) through LSP_FIXTURES. It walks no population, and its empty
+	// checks assert the probe's own silence, not a directory or fixture sweep.
+	"tests/scripts/clean-signal.test.ts":
+		"single-row lookups of two real LSP fixtures by language (prisma, typescript), no population walk; the empty checks are the probe's own silence assertions",
 	// #5411: an outcome table over four report-scanning clients. Its readdir
 	// census asks whether one run left a report directory behind in its own
 	// scratch parent, so there is no source population to floor.

@@ -296,8 +296,8 @@ describe("a mark made from the STOP block hides the finding it names", () => {
 			const b: Diagnostic = {
 				...first,
 				id: "sibling-bare",
-				// Another column, so the overlap dedupe (`findingKey`: file, line,
-				// column, class, rule) keeps both findings on the one line.
+				// Another column, so the overlap dedupe (`crossLaneKey`: file, line,
+				// column, rule) keeps both findings on the one line.
 				column: (first.column ?? 1) + 4,
 				message: bareMessage,
 			};

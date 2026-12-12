@@ -104,6 +104,7 @@ import {
 	gridPopulation,
 	gridProblems,
 	LSP_PHASES,
+	PRISMA_NESTED,
 	readIssueSnapshot,
 	RUN,
 	rowRuns,
@@ -113,6 +114,22 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const LOMBOK_DOWNLOAD_URL = "https://projectlombok.org/downloads/lombok.jar";
+
+/**
+ * The identity of a path: the spelling the OS names it by, with an 8.3 short
+ * name or a link expanded (#5954, #5971). Production keys records and live
+ * client roots by this identity (`normalizeMapKey`, which calls
+ * `realpathSync.native`). The JS `realpathSync` keeps a Windows short name, so
+ * a harness comparison or lookup made with it never finds production's key. A
+ * path that does not exist answers its resolved spelling.
+ */
+function pathIdentity(p) {
+	try {
+		return fs.realpathSync.native(p);
+	} catch {
+		return path.resolve(p);
+	}
+}
 
 /**
  * Diagnostics whose `message` matches `pattern` (case-insensitive).
@@ -628,17 +645,6 @@ const NOT_BUILT = {
 };
 
 /**
- * Prisma reads every `.prisma` file under the project as one multi-file
- * schema, so a nested copy of the fixture redeclares its datasource and model
- * (2 primary findings on every call, measured 2026-12-09). The nested phases
- * need a sibling project root.
- */
-const PRISMA_NESTED = {
-	exempt:
-		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5956",
-};
-
-/**
  * #5835: the created-module kit of every TypeScript-family row: an importer of
  * a module that does not exist yet, and the TS2307 text that says so.
  */
@@ -703,7 +709,7 @@ const LSP_FIXTURES = [
 		file: "bad.ts",
 		serverHint: "typescript-language-server",
 		tools: ["typescript-language-server"],
-		disableServers: ["deno"],
+		disableServers: ["deno", "vue"],
 		expectServerId: "typescript",
 		lspGateMarker: '"not a number"',
 		expectedMessage: "Type 'string' is not assignable to type 'number'.",
@@ -1232,6 +1238,31 @@ const LSP_FIXTURES = [
 		tools: ["rust-analyzer"],
 	},
 	{
+		// #6012: the error only `cargo check` finds, which rust-analyzer PUSHES and
+		// follows with `workspace/diagnostic/refresh`. The pull answer is empty,
+		// so a client that clears push state on that request reads this row clean:
+		// the `rust` row's own error (a type mismatch) is native analysis and
+		// arrives by pull, which is why it never saw the defect.
+		lang: "rust-borrow",
+		phases: {
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'fn main() {\n    let s = String::from("a");\n    println!("{}", s);\n}\n',
+		},
+		lspGateMarker: 'println!("{}{}", s, t);',
+		dir: "tests/fixtures/tool-smoke/rust-borrow",
+		file: "src/main.rs",
+		serverHint: "rust-analyzer (cargo check)",
+		tools: ["rust-analyzer"],
+	},
+	{
 		// #278: PowerShell Editor Services — a pwsh-bootstrapped module bundle
 		// (archive tree bundle), not a binary. Needs pwsh on the runner (present on
 		// the nightly ubuntu image); installs the bundle via the archive strategy.
@@ -1365,15 +1396,45 @@ const LSP_FIXTURES = [
 		},
 		setup: "dotnet restore",
 		// #5904 (fixed by #5916): fsautocomplete loads its project only with
-		// AutomaticWorkspaceInit, and the load lands about 5 s after spawn
-		// (measured 2026-12-03, fsautocomplete 0.87.0), so a cold call can
-		// answer before the project is loaded. Poll the real handler to a
-		// deadline, as expert does (#3405).
-		lspGateReadiness: { deadlineMs: 60_000, intervalMs: 1000 },
+		// AutomaticWorkspaceInit. The cold gate call answered on its first call
+		// in every run read for #6050 (nine nightly and branch runs, 4.1 to 6.1 s
+		// after the restore, inside the gate's own 8000 ms), so the readiness
+		// poll that expert needs (#3405) is not set here.
 		lspGateMarker: 'let gateSeed : int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/fsharp",
 		file: "Program.fs",
 		serverHint: "fsautocomplete",
+		tools: ["fsautocomplete"],
+	},
+	// #6050: a script gets an empty publish before its type check, a project
+	// file does not, so the fsharp row above cannot see that false clean. The
+	// script sits beside a project: with no project root an empty answer reads
+	// unconfirmed for another reason and hides it.
+	{
+		lang: "fsharp-script",
+		phases: {
+			appears: RUN,
+			fixToClean: {
+				exempt:
+					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
+			},
+			repeatWriteSilent: {
+				exempt:
+					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
+			},
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"let rows: int[] = [| 1; 2 |]\nlet total = rows |> Array.sum\n",
+		},
+		setup: "dotnet restore",
+		lspGateMarker: "let total = rows |> Array.sum",
+		dir: "tests/fixtures/tool-smoke/fsharp-script",
+		file: "tool.fsx",
+		serverHint: "fsautocomplete (script)",
 		tools: ["fsautocomplete"],
 	},
 	{
@@ -1416,23 +1477,19 @@ const LSP_FIXTURES = [
 		lang: "kotlin",
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				knownRed: "the fixed finding stays reported for 20 s #5962",
-			},
-			repeatWriteSilent: {
-				knownRed: "the fixed finding stays reported for 20 s #5962",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				knownRed: "the second project's finding never appears #5962",
-			},
-			confirmedClean: {
-				knownRed:
-					"a never-dirty file answers check timed out at every call #5962",
-			},
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText: 'fun main() {\n    println("hello")\n}\n',
+			// #5962 / #6039: file-private and stdlib-free so (a) a workspace with no
+			// build file / kotlin-stdlib reports 0 diagnostics (naming `Int` triggers
+			// MISSING_BUILT_IN_DECLARATION without stdlib), and (b) `confirmedClean`
+			// sharing the workspace client with `Bad.kt` does not collide with a
+			// root-package REDECLARATION.
+			cleanText: "private fun ok() {}\n",
 		},
 		lspGateMarker: 'val gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/kotlin",
@@ -1845,26 +1902,24 @@ const LSP_FIXTURES = [
 	{
 		lang: "vue",
 		phases: {
-			appears: {
-				exempt:
-					"Volar returned 0 diagnostics at every budget, cause unmeasured #5957",
-			},
-			fixToClean: NOT_BUILT,
-			repeatWriteSilent: NOT_BUILT,
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: NOT_BUILT,
-			confirmedClean: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:
-				'<template><div /></template>\n<script setup lang="ts">\nconst count: number = 1;\n</script>\n',
+				'<template><div>{{ count }}</div></template>\n<script setup lang="ts">\nconst count: number = 1;\n</script>\n',
 		},
-		setup: "npm i vue typescript --no-audit --no-fund",
+		setup: "npm i vue typescript@5.9.3 --no-audit --no-fund",
 		lspGateMarker: 'const count: number = "not a number";',
 		dir: "tests/fixtures/tool-smoke/vue",
 		file: "App.vue",
 		serverHint: "@vue/language-server",
-		tools: ["@vue/language-server"],
+		tools: ["@vue/language-server", "typescript-language-server"],
+		expectLaunchVariant: "classic",
 	},
 	{
 		lang: "svelte",
@@ -2574,8 +2629,19 @@ function parseArgs(argv) {
 
 const TMP_PREFIX = "pi-lens-smoke-";
 
-async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
-	const extensionLog = await import(
+/**
+ * Throws unless the extension log holds the fixture's cwd resolution line for
+ * this tool. `extensionLog` is the module the production code logs through;
+ * the dist build by default, injectable so a test writes the line it judges.
+ */
+export async function assertCwdResolutionLog(
+	fixture,
+	workspace,
+	kind,
+	tool,
+	extensionLog = undefined,
+) {
+	extensionLog ??= await import(
 		pathToFileURL(path.join(repoRoot, "dist", "clients", "extension-log.js"))
 			.href
 	);
@@ -2587,15 +2653,7 @@ async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
 	// #5954: production logs the cwd's path identity, while `workspace` keeps
 	// the spelling the scratch root was claimed under (an 8.3 TEMP on a Windows
 	// runner, a link on POSIX), so both sides are compared as identities.
-	// `realpathSync.native`: only the native call expands an 8.3 short name.
-	const identity = (p) => {
-		try {
-			return fs.realpathSync.native(p);
-		} catch {
-			return path.resolve(p);
-		}
-	};
-	const want = identity(path.resolve(workspace, fixture.expectedCwd));
+	const want = pathIdentity(path.resolve(workspace, fixture.expectedCwd));
 	const prefix = `cwd ${kind} ${tool} cwd=`;
 	const suffix = ` reason=${fixture.expectedReason}`;
 	const logged = (line) => {
@@ -2613,7 +2671,7 @@ async function assertCwdResolutionLog(fixture, workspace, kind, tool) {
 	if (
 		!lines.some((line) => {
 			const cwd = logged(line);
-			return cwd !== undefined && identity(cwd) === want;
+			return cwd !== undefined && pathIdentity(cwd) === want;
 		})
 	) {
 		throw new Error(`missing cwd resolution log: ${prefix}${want}${suffix}`);
@@ -3257,7 +3315,7 @@ function diagnoseFile(execute, workspace, lang, file, before, cwd = workspace) {
  * (`..\..\..\runneradmin\...`, #5974).
  */
 export function clientRootsDetail(workspace, entries) {
-	const real = fs.realpathSync.native(workspace);
+	const real = pathIdentity(workspace);
 	return entries.map((entry) => path.relative(real, entry.root) || ".");
 }
 
@@ -3735,7 +3793,7 @@ const GRID_PHASE_RUNNERS = {
 		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
-		const hooked = ctx.retired.has(ctx.key(ctx.absFile));
+		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
@@ -3794,13 +3852,15 @@ const GRID_PHASE_RUNNERS = {
 				ok: false,
 				detail: `the second project's finding never appeared (${found?.summary}, ${appeared.polls} calls over ${appeared.elapsedMs} ms)`,
 			};
-		const projectKey = ctx.key(project);
+		const projectKey = pathIdentity(project);
 		const roots = ctx.clientRoots();
 		const own = roots.filter(
 			(root) => root === projectKey || root.startsWith(projectKey + path.sep),
 		);
 		const named = (list) =>
-			list.map((root) => path.relative(ctx.key(ctx.workspace), root) || ".");
+			list.map(
+				(root) => path.relative(pathIdentity(ctx.workspace), root) || ".",
+			);
 		if (own.length === 0)
 			return {
 				ok: false,
@@ -3814,7 +3874,9 @@ const GRID_PHASE_RUNNERS = {
 		};
 	},
 	// #5943: a file that was never dirty must read confirmed clean, not only
-	// complete a handshake.
+	// complete a handshake. For kotlin (#6039), the copy shares the workspace
+	// client so the cell covers a file created after startup under a running
+	// kotlin-language-server client.
 	async confirmedClean(fx, ctx) {
 		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
 		fs.writeFileSync(file, fx.kit.cleanText);
@@ -4206,16 +4268,9 @@ async function gridPhaseContext(
 			["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
 	);
 	if (!runs) return undefined;
-	const key = (file) => {
-		try {
-			return fs.realpathSync(file);
-		} catch {
-			return path.resolve(file);
-		}
-	};
 	const retired = new Set();
 	const tool = createLspDiagnosticsTool(undefined, (info) =>
-		retired.add(key(info.filePath)),
+		retired.add(pathIdentity(info.filePath)),
 	);
 	const execute = (...args) => tool.execute(...args);
 	const check = (file) =>
@@ -4250,7 +4305,6 @@ async function gridPhaseContext(
 		absFile,
 		execute,
 		check,
-		key,
 		retired,
 		poll,
 		getLSPService: service,
@@ -4258,13 +4312,14 @@ async function gridPhaseContext(
 		initRepo:
 			deps?.initRepo ??
 			((dir) => gitExecFileSync(["init", "-q"], { cwd: dir, stdio: "ignore" })),
-		/** The live primary client roots, as `key` spells them. */
+		/** The live primary client roots, by their identity (#5971). */
 		clientRoots: () =>
 			(service()?.livePrimaryClientRoots?.() ?? []).map((entry) =>
-				key(entry.root),
+				pathIdentity(entry.root),
 			),
+		/** The record the file's findings left, keyed by its identity (#5971). */
 		recorded: (file) =>
-			(widgetState.getFileDiagnostics(file) ?? []).filter(
+			(widgetState.getFileDiagnostics(pathIdentity(file)) ?? []).filter(
 				(d) => d.disposition === undefined,
 			),
 		async untilClean(file) {
@@ -5466,7 +5521,7 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 			// The service classifies the file's identity against the session root
 			// (#4689), so the scratch workspace is the session here.
 			const summary = await formatService.formatFile(absFile, {
-				sessionRoot: fs.realpathSync(workspace),
+				sessionRoot: pathIdentity(workspace),
 			});
 			const names = summary.formatters.map((f) => f.name);
 			if (verbose) {
@@ -5537,12 +5592,17 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
  * install dir (`ensureTool`'s own tool tree, already exercised by every
  * `--install` layer above).
  *
- * POSIX only: the stubs are `sh` scripts. The nightly runs on ubuntu.
+ * The stubs are spelled the way each package manager writes its launcher on
+ * the host (#5944): `sh` scripts on POSIX; on Windows pip's `Scripts\x.exe`,
+ * npm's `.bin\x.cmd` and Composer's `vendor\bin\x.bat`, because the Windows
+ * candidate order (a mapped extension, then `.cmd`, then the bare name) is
+ * the part of the walk a POSIX run never reaches.
  */
 const RESOLUTION_STUB = "#!/bin/sh\nexit 0\n";
+const RESOLUTION_STUB_WINDOWS = "@exit /b 0\r\n";
 const RESOLUTION_CASE_BUDGET_MS = 30_000;
 
-/** @type {ReadonlyArray<{id: string, source: string, seam: "formatter" | "runner", tool: string, bin: string, file?: string, marker?: string}>} */
+/** @type {ReadonlyArray<{id: string, source: string, seam: "formatter" | "runner", tool: string, bin: string, winBin: string, file?: string, marker?: string}>} */
 export const RESOLUTION_CASES = [
 	{
 		id: "formatter-venv",
@@ -5550,6 +5610,7 @@ export const RESOLUTION_CASES = [
 		seam: "formatter",
 		tool: "sqlfluff",
 		bin: path.join(".venv", "bin", "sqlfluff"),
+		winBin: path.join(".venv", "Scripts", "sqlfluff.exe"),
 		file: path.join("src", "deep", "query.sql"),
 		// A formatter finds a `.venv` only at the project root it spawns in
 		// (#5410), so the root carries sqlfluff's own marker.
@@ -5561,6 +5622,7 @@ export const RESOLUTION_CASES = [
 		seam: "formatter",
 		tool: "php-cs-fixer",
 		bin: path.join("vendor", "bin", "php-cs-fixer"),
+		winBin: path.join("vendor", "bin", "php-cs-fixer.bat"),
 		file: path.join("src", "deep", "index.php"),
 	},
 	{
@@ -5569,6 +5631,7 @@ export const RESOLUTION_CASES = [
 		seam: "formatter",
 		tool: "oxfmt",
 		bin: path.join("node_modules", ".bin", "oxfmt"),
+		winBin: path.join("node_modules", ".bin", "oxfmt.cmd"),
 		file: path.join("src", "deep", "index.js"),
 	},
 	{
@@ -5577,15 +5640,27 @@ export const RESOLUTION_CASES = [
 		seam: "runner",
 		tool: "ruff",
 		bin: path.join(".venv", "bin", "ruff"),
+		winBin: path.join(".venv", "Scripts", "ruff.exe"),
 	},
 ];
+
+/** The planted binary's project-relative spelling on this host. */
+export function resolutionBin(c, platform = process.platform) {
+	return platform === "win32" ? c.winBin : c.bin;
+}
 
 /** Write each case's stub executable (and its nested start dir) under `root`. */
 export function plantResolutionFixture(root, cases = RESOLUTION_CASES) {
 	for (const c of cases) {
-		const bin = path.join(root, c.bin);
+		const bin = path.join(root, resolutionBin(c));
 		fs.mkdirSync(path.dirname(bin), { recursive: true });
-		fs.writeFileSync(bin, RESOLUTION_STUB, { mode: 0o755 });
+		if (process.platform !== "win32")
+			fs.writeFileSync(bin, RESOLUTION_STUB, { mode: 0o755 });
+		// A launcher the resolver may run for a version probe, so `.exe` is a
+		// real executable (node, which answers `--version`) and the rest a
+		// batch file that exits 0.
+		else if (bin.endsWith(".exe")) fs.copyFileSync(process.execPath, bin);
+		else fs.writeFileSync(bin, RESOLUTION_STUB_WINDOWS);
 		if (c.file)
 			fs.mkdirSync(path.dirname(path.join(root, c.file)), { recursive: true });
 		if (c.marker) fs.writeFileSync(path.join(root, c.marker), "");
@@ -5612,13 +5687,10 @@ async function withResolutionDeadline(promise, label) {
 	}
 }
 
-const sameFile = (a, b) => {
-	try {
-		return fs.realpathSync(a) === fs.realpathSync(b);
-	} catch {
-		return false;
-	}
-};
+// `pathIdentity` answers a missing path with its spelling, so existence is
+// checked first: two missing paths are never the same file.
+const sameFile = (a, b) =>
+	fs.existsSync(a) && fs.existsSync(b) && pathIdentity(a) === pathIdentity(b);
 
 /**
  * One case → one smoke row. `deps` = `{ formatters: {<tool>: FormatterInfo},
@@ -5632,20 +5704,31 @@ export async function evaluateResolutionCase(deps, root, c) {
 		diags: 0,
 		detail,
 	});
-	const expected = path.join(root, c.bin);
+	const expected = path.join(root, resolutionBin(c));
+	const bin = resolutionBin(c);
 	try {
 		if (c.seam === "runner") {
+			// The arguments the production checker passes (`toolBinaryChecker` in
+			// runner-helpers.ts): without the per-dir Windows extension map the
+			// finder looks for a bare `ruff` in `.venv\Scripts` and never an `.exe`.
 			const found = await withResolutionDeadline(
-				deps.createVenvFinder(c.tool)(root),
+				deps.createVenvFinder(
+					c.tool,
+					"",
+					["--version"],
+					true,
+					deps.projectBinDirs,
+					deps.projectBinDirWindowsExt,
+				)(root),
 				c.id,
 			);
 			if (found.rung !== "venv" || !sameFile(found.path, expected)) {
 				return row(
 					"fail",
-					`expected ${c.bin} via rung "venv", got ${JSON.stringify(found.path)} via rung "${found.rung}"`,
+					`expected ${bin} via rung "venv", got ${JSON.stringify(found.path)} via rung "${found.rung}"`,
 				);
 			}
-			return row("pass", `${c.bin} via rung "venv"`);
+			return row("pass", `${bin} via rung "venv"`);
 		}
 		const formatter = deps.formatters[c.tool];
 		const file = path.join(root, c.file);
@@ -5657,12 +5740,12 @@ export async function evaluateResolutionCase(deps, root, c) {
 		if (!resolved || !sameFile(resolved, expected)) {
 			return row(
 				"fail",
-				`expected ${c.bin} (walk-up from ${path.dirname(c.file)}), resolver returned ${JSON.stringify(argv)}`,
+				`expected ${bin} (walk-up from ${path.dirname(c.file)}), resolver returned ${JSON.stringify(argv)}`,
 			);
 		}
 		return row(
 			"pass",
-			`${c.bin} resolved by walk-up from ${path.dirname(c.file)}`,
+			`${bin} resolved by walk-up from ${path.dirname(c.file)}`,
 		);
 	} catch (err) {
 		return row("fail", `${err instanceof Error ? err.message : String(err)}`);
@@ -5671,10 +5754,6 @@ export async function evaluateResolutionCase(deps, root, c) {
 
 /** Resolution layer entry. Returns the failure count. */
 export async function runResolutionSmoke({ verbose, deps } = {}) {
-	if (process.platform === "win32") {
-		console.error("resolution layer is POSIX-only (sh stubs); skipped.");
-		return 0;
-	}
 	let resolved = deps;
 	if (!resolved) {
 		// #4300/#4301: like the handshake and diagnostics layers, this harness is a
@@ -5706,7 +5785,17 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 		}
 		const fmt = await import(pathToFileURL(formattersEntry).href);
 		const helpers = await import(pathToFileURL(helpersEntry).href);
+		const repository = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "session-repository.js"),
+			).href
+		);
 		resolved = {
+			projectBinDirs: [
+				...repository.VENV_BIN_DIRS,
+				...repository.NODE_MODULES_BIN_DIRS,
+			],
+			projectBinDirWindowsExt: repository.PROJECT_BIN_DIR_WINDOWS_EXT,
 			formatters: {
 				sqlfluff: fmt.sqlfluffFormatter,
 				"php-cs-fixer": fmt.phpCsFixerFormatter,
@@ -5715,7 +5804,7 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 			createVenvFinder: helpers.createVenvFinder,
 		};
 	}
-	const root = fs.realpathSync(
+	const root = pathIdentity(
 		fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}resolution-`)),
 	);
 	try {
@@ -5752,7 +5841,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 	const { TestRunnerClient } = await import(pathToFileURL(entry).href);
 	const results = [];
 	for (const rowDef of rows) {
-		const root = fs.realpathSync(
+		const root = pathIdentity(
 			fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
 		);
 		try {
@@ -6148,10 +6237,22 @@ async function main() {
 				const desc = runners
 					.map((r) => {
 						const { status, failureKind, failureMessage } = r.result;
+						const skipWhy =
+							status === "skipped"
+								? [
+										r.result.skipReason,
+										r.result.skipFault,
+										r.result.primaryUnavailableCause,
+									]
+										.filter(Boolean)
+										.join("/")
+								: "";
 						const why =
 							status === "failed" && failureKind
 								? `(${failureKind}: ${(failureMessage ?? "").slice(0, 100)})`
-								: "";
+								: skipWhy
+									? `(${skipWhy})`
+									: "";
 						return `${r.runnerId}:${status}${why}`;
 					})
 					.join(", ");

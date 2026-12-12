@@ -295,6 +295,11 @@ const ADMITTED_SITES: Readonly<
 		reason:
 			"the diagnostics emitter's named-constant event (PENDING_RECEIPT_DROPPED), not the abort event; an emitter of ours, not a signal",
 	},
+	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort #2": {
+		release: "none",
+		reason:
+			"#6073: the diagnostics emitter's PULL_REGISTERED event, not an abort signal; the listener is removed in finish() on every settle, which push-wait-shutdown-cancel.test.ts pins by event name",
+	},
 	"clients/lsp/client.ts#waitForQuiescence events-abort": {
 		release: "none",
 		reason:

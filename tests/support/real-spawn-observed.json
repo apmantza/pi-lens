@@ -66,6 +66,14 @@
       "execFile:getconf via tests/clients/cascade-ambiguous-reference-5055.test.ts:158"
     ]
   },
+  "clients/cascade-classic-ts-live.test.ts": {
+    "reason": "#1712/#4485/#5965: whether classic typescript-language-server answers typescript.tsserverRequest in-lane across repeated cascades exists only in a real wrapper over a real classic tsserver; the suite is opt-in (PI_LENS_INTEGRATION=1), serialized in lsp-spawn-heavy, and reaches child spawns through the production LSP service.",
+    "routes": [
+      "spawn:cli.mjs via async tests/clients/cascade-classic-ts-live.test.ts:160",
+      "spawn:git via async tests/clients/cascade-classic-ts-live.test.ts:180",
+      "exec:getconf via async tests/clients/cascade-classic-ts-live.test.ts:180"
+    ]
+  },
   "clients/cascade-graph-occupancy.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/cascade-graph-occupancy.test.ts:171), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -149,6 +157,14 @@
       "spawn:node via tests/clients/dispatch/runners/oxlint-config-cwd.test.ts:82",
       "exec:getconf via tests/clients/dispatch/runners/oxlint-config-cwd.test.ts:82",
       "execFile:getconf via tests/clients/dispatch/runners/oxlint-config-cwd.test.ts:82"
+    ]
+  },
+  "clients/effective-config-launch-not-found-6051.test.ts": {
+    "reason": "#6051: the launch record `effective_config` overlays is made only by the production launcher's typed `tool-not-found` from a real spawn of an absent binary (`fsautocomplete`, and `which` for its PATH probe); the install kill switch is on and PATH is one empty directory, so every spawn fails ENOENT. A mocked spawn would seed the record the case asserts.",
+    "routes": [
+      "spawn:fsautocomplete.exe via tests/clients/effective-config-launch-not-found-6051.test.ts:117",
+      "spawn:fsautocomplete via tests/clients/effective-config-launch-not-found-6051.test.ts:117",
+      "spawn:which via tests/clients/effective-config-launch-not-found-6051.test.ts:117"
     ]
   },
   "clients/export-rules-5599.test.ts": {
@@ -321,14 +337,6 @@
       "execFile:getconf via tests/clients/lens-engine-project-scan-policy.test.ts:50"
     ]
   },
-  "clients/lens-map.test.ts": {
-    "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lens-map.test.ts:839), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/clients/lens-map.test.ts:839",
-      "exec:getconf via tests/clients/lens-map.test.ts:839",
-      "execFile:getconf via tests/clients/lens-map.test.ts:839"
-    ]
-  },
   "clients/lsp/cascade-rust-references-position-5559.integration.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts:161), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -341,6 +349,16 @@
     "reason": "#5835: which creation tsserver swallows, and what forgets the miss, exist only in a real typescript-language-server over a real tsserver; the case is opt-in (PI_LENS_INTEGRATION=1) and the static census names no spawn it reaches through the production LSP service.",
     "routes": [
       "spawn:typescript-language-server via tests/clients/lsp/created-module-classic-ts-live.test.ts:93"
+    ]
+  },
+  "clients/lsp/crossfile-classic-ts-live.test.ts": {
+    "reason": "#1712/#5965: workspace/willRenameFiles edits, didRenameFiles capability gating, and cross-file diagnostics over classic tsserver exist only in a real typescript-language-server over a real classic tsserver; the suite is opt-in (PI_LENS_INTEGRATION=1), serialized in lsp-spawn-heavy, and reaches child spawns through the production LSP service.",
+    "routes": [
+      "spawn:cli.mjs via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:211",
+      "spawn:which via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240",
+      "exec:getconf via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240",
+      "spawn:npm via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240",
+      "spawn:ast-grep via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240"
     ]
   },
   "clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts": {
@@ -1577,6 +1595,59 @@
       "spawn:npm via tests/index-5261-global-bin-prime.test.ts:39"
     ]
   },
+  "index-5950-grid-marks.test.ts": {
+    "reason": "#5950 grid row 6 (marks) (#5999 S0): the claim is what the commit gate, the session read and the footer say after a real blocker is raised and retired through the production path, which only a real pi AgentSession over the built extension answers. The commit attempt is a real `bash` tool call whose gate verdict is read from the tool result, and each fixture runs `git init` (blocker-grid.ts) so an allowed commit lands in a real repository; a mocked child would compare the gate with itself. Tier 2 (#4632), no network, in process; one ubuntu Unit tests file per grid row.",
+    "routes": [
+      "execFileSync:git via tests/support/blocker-grid.ts:86",
+      "spawn:git via tests/support/pi-session.ts:1244",
+      "spawn:bash via tests/support/pi-session.ts:1244"
+    ]
+  },
+  "index-5950-grid-record-sessions.test.ts": {
+    "reason": "#5950 grid row 5 (the persisted record read by another session) (#5999 S0): the claim is what the commit gate, the session read and the footer say after a real blocker is raised and retired through the production path, which only a real pi AgentSession over the built extension answers. The commit attempt is a real `bash` tool call whose gate verdict is read from the tool result, and each fixture runs `git init` (blocker-grid.ts) so an allowed commit lands in a real repository; a mocked child would compare the gate with itself. Tier 2 (#4632), no network, in process; one ubuntu Unit tests file per grid row.",
+    "routes": [
+      "execFileSync:git via tests/support/blocker-grid.ts:86",
+      "spawn:git via tests/support/pi-session.ts:1244"
+    ]
+  },
+  "index-5950-grid-tool-runner.test.ts": {
+    "reason": "#5950 grid row 1 (tool runner) (#5999 S0): the claim is what the commit gate, the session read and the footer say after a real blocker is raised and retired through the production path, which only a real pi AgentSession over the built extension answers. The commit attempt is a real `bash` tool call whose gate verdict is read from the tool result, and each fixture runs `git init` (blocker-grid.ts) so an allowed commit lands in a real repository; a mocked child would compare the gate with itself. Tier 2 (#4632), no network, in process; one ubuntu Unit tests file per grid row.",
+    "routes": [
+      "execFileSync:git via tests/support/blocker-grid.ts:86",
+      "spawn:git via tests/support/pi-session.ts:1244",
+      "spawn:bash via tests/support/pi-session.ts:1244"
+    ]
+  },
+  "index-5997-damaged-gate-record.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1244",
+      "spawn:bash via tests/support/pi-session.ts:1244"
+    ]
+  },
+  "index-5998-own-format-keeps-blocker.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1244",
+      "spawn:bash via tests/support/pi-session.ts:1244"
+    ]
+  },
+  "index-6105-outside-root-trusted.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real shell write into a real linked worktree (`git worktree add`, tests/support/outside-root-session-kit.ts): the subject is how that write is recovered and judged, which a mocked shell or git could not produce.",
+    "routes": [
+      "execFileSync:git via tests/support/git-fixture-env.ts:118",
+      "spawn:git via tests/support/pi-session.ts:1266",
+      "exec:getconf via tests/support/pi-session.ts:1266"
+    ]
+  },
+  "index-6105-outside-root-untrusted.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real shell write into a real linked worktree (`git worktree add`, tests/support/outside-root-session-kit.ts): the subject is how that write is recovered and judged, which a mocked shell or git could not produce.",
+    "routes": [
+      "execFileSync:git via tests/support/git-fixture-env.ts:118",
+      "spawn:git via tests/support/pi-session.ts:1266",
+      "exec:getconf via tests/support/pi-session.ts:1266"
+    ]
+  },
   "index-vanished-instance-wiring.test.ts": {
     "reason": "starts real `ps` child process(es) (spawn), called from the file itself (tests/index-vanished-instance-wiring.test.ts:121), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -1605,6 +1676,13 @@
     "reason": "drives the in-place-compiled MCP stdio server as a real child through McpHarness (tests/mcp/harness.ts): the server process, its stdio framing and its teardown are the subject, so a mocked child_process would test nothing.",
     "routes": [
       "spawn:node via tests/mcp/harness.ts:98"
+    ]
+  },
+  "mcp/effective-config-launch-not-found-6051.smoke.test.ts": {
+    "reason": "#6051: the text a host agent reads is rendered by the MCP server child, in whose process the launch record lives, so the case needs the real stdio server (the harness's `node`) and a real failed spawn of an absent binary in that child (empty PATH, install kill switch on). A mocked server would seed the record the line renders.",
+    "routes": [
+      "spawn:node via tests/mcp/harness.ts:98",
+      "spawnSync:ps via tests/support/process-tree.ts:87"
     ]
   },
   "mcp/harness-socket-teardown.test.ts": {

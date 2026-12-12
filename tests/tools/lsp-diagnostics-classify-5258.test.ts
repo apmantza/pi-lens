@@ -1,7 +1,7 @@
 /**
  * #5258 (shape 10): a classification that threw read as "Primary LSP: confirmed
- * clean." `classifyEmptyResult` and `resolveEmptyResult` in
- * `tools/lsp-diagnostics.ts` both ended in a `catch` that answered clean. The
+ * clean." The empty-result classification in `tools/lsp-diagnostics.ts`
+ * (now `readPrimaryTier`) ended in a `catch` that answered clean. The
  * touch had already settled; the catch decides only whether the file is a
  * silent-on-clean server's empty answer, so a lookup that could not run is
  * unproven, never a pass.
@@ -86,8 +86,7 @@ describe("a thrown empty-result classification is not clean (#5258)", () => {
 	beforeAll(async () => {
 		process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
 		// The fake answers each pull with a WARNING, so a check filtered to
-		// errors sees a non-empty answer it filters away: the branch that asks
-		// `classifyEmptyResult`.
+		// errors sees a non-empty answer it filters away.
 		process.env.FAKE_LSP_DIAGNOSTIC_SEVERITY = "2";
 		setProjectTrustState("trusted");
 		const shim = path.join(workspace, "ts-server.mjs");
@@ -133,31 +132,21 @@ describe("a thrown empty-result classification is not clean (#5258)", () => {
 		else process.env.FAKE_LSP_DIAGNOSTIC_SEVERITY = savedSeverity;
 	});
 
-	// The control: the classification ran and found the server confirms its
-	// own empty answers, so a warning-only file is clean at the error tier.
-	it("a warning-only file is confirmed clean at severity=error when the classification runs", async () => {
+	// #5258: a row the primary published for this touch is its answer, so a
+	// warning-only file is clean at the error tier without asking the
+	// classification; a capability read that would reject is never reached.
+	it("a warning-only file is confirmed clean at severity=error on the primary's own row", async () => {
+		const snapshots = vi
+			.spyOn(service, "getCapabilitySnapshots")
+			.mockRejectedValue(new Error("EACCES: root resolution failed"));
 		const result = await diagnose("error", "control.ts");
 		expect(result.text).toContain("Primary LSP (typescript): confirmed clean.");
 		expect(result.details.unconfirmed).not.toBe(true);
+		expect(snapshots).not.toHaveBeenCalled();
 	}, 30_000);
 
-	it("a capability read that rejects reads unconfirmed, with a record, never confirmed clean", async () => {
-		vi.spyOn(service, "getCapabilitySnapshots").mockRejectedValue(
-			new Error("EACCES: root resolution failed"),
-		);
-		const result = await diagnose("error", "rejected.ts");
-		expect(result.text).not.toContain("confirmed clean");
-		expect(result.details.unconfirmed).toBe(true);
-		expect(result.text).toContain("Primary LSP (typescript): unconfirmed");
-		expect(
-			getDegradationSummary().some(
-				(row) => row.kind === "lsp-empty-classification-failed",
-			),
-		).toBe(true);
-	}, 30_000);
-
-	// The same fail-open catch sat in `resolveEmptyResult`, the read for a file
-	// whose server answered with nothing at all.
+	// The fail-open catch sat in the read for a file whose primary published
+	// nothing at all; that read is now `readPrimaryTier`.
 	it("an empty answer is confirmed clean when the classification runs", async () => {
 		const result = await diagnose(
 			"all",

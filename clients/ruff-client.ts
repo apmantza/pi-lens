@@ -56,7 +56,7 @@ export class RuffClient {
 	 *
 	 * The answer is the shared per-tool resolver's (#5410), the one the
 	 * `ruff-lint` runner asks, so the lint and the fix run the same binary:
-	 * the project's own venv at exactly `cwd`, then managed, then PATH. The
+	 * the project's own venv from `cwd` to the trusted root, then managed, then PATH. The
 	 * default `process.cwd()` is for the session-start warm-up, which has no
 	 * file; a fix names the cwd its file runs in.
 	 */

@@ -382,3 +382,115 @@ describe("#5323 matrix rows for every measured server (run 42149703889)", () => 
 		);
 	});
 });
+
+describe("#6014 a curated push row measured pull", () => {
+	// Recurrence: #6014. Once pi-lens declares the `textDocument.diagnostic`
+	// capability, pyright registers its pull and the nightly measures python
+	// `pull`. The merge rewrote only mode, tier and src of an existing row, so
+	// the row kept its push measurements (`publishes-versioned`, `direct`) and
+	// the clean-behavior census redded the refresh PR.
+	it("reads as a pull row through both nightly writers, so the census holds", () => {
+		const run = recorded();
+		const pulled: Run = {
+			...run,
+			rows: run.rows.map((r: any) =>
+				r.lang === "python" ? { ...r, mode: "pull" } : r,
+			),
+			clean: run.clean.map((r: any) =>
+				r.lang === "python"
+					? { lang: "python", behavior: "n/a (pull)", tierLabel: "1" }
+					: r,
+			),
+		};
+		expect(curated(BASE).get("python")?.mode).toBe("push-only");
+
+		const doc = night(BASE, pulled, "2026-12-10");
+
+		expect(curated(doc).get("python")).toMatchObject({
+			mode: "pull",
+			"clean-behavior": "—",
+			"first-publish": "n/a (pull)",
+			tier: "1",
+		});
+		expect(
+			[...curated(doc).values()].filter(
+				(row) =>
+					row.mode !== "push-only" &&
+					MEASURED_CLEAN_BEHAVIORS.has(row["clean-behavior"]),
+			),
+		).toEqual([]);
+	});
+});
+
+describe("#6014 a curated pull row whose pulls only time out", () => {
+	const timedOut = (run: Run): Run => ({
+		...run,
+		rows: run.rows.map((r: any) =>
+			r.lang === "json" ? { ...r, mode: "push-only" } : r,
+		),
+		clean: run.clean.map((r: any) =>
+			r.lang === "json"
+				? { lang: "json", behavior: "publishes-versioned", tierLabel: "2" }
+				: r,
+		),
+	});
+
+	// Recurrence: #6014 remainder. `mode` came from the advertised capability,
+	// so a server that never answered a pull read `pull`, Tier 1 and `n/a (pull)`.
+	// Reading it push-only in place leaves a curated push row with no measured
+	// clean-behavior, which the clean-behavior census refuses, so the row waits
+	// in the held table.
+	it("leaves the curated table for the held table, keeping its provenance", () => {
+		expect(curated(BASE).get("json")?.mode).toBe("pull");
+
+		const doc = night(BASE, timedOut(recorded()), "2026-12-10");
+
+		expect(curated(doc).has("json")).toBe(false);
+		expect(held(doc).get("json")).toMatchObject({
+			mode: "push-only",
+			server: "vscode-json-language-server",
+			install: "pi-lens-auto",
+		});
+		// No curated push row without a measured clean-behavior beyond the
+		// named admissions the base already carries (vue, groovy).
+		const unmeasuredPush = (text: string) =>
+			[...curated(text).values()]
+				.filter(
+					(row) =>
+						row.mode === "push-only" &&
+						!MEASURED_CLEAN_BEHAVIORS.has(row["clean-behavior"]),
+				)
+				.map((row) => row.lang);
+		expect(unmeasuredPush(doc)).toEqual(unmeasuredPush(BASE));
+	});
+
+	it("returns to the curated pull table the night a pull answers", () => {
+		const demoted = night(BASE, timedOut(recorded()), "2026-12-10");
+
+		const back = night(demoted, recorded(), "2026-12-11");
+
+		expect(held(back).has("json")).toBe(false);
+		expect(curated(back).get("json")).toMatchObject({
+			mode: "pull",
+			"clean-behavior": "—",
+			"first-publish": "n/a (pull)",
+			tier: "1",
+		});
+	});
+
+	// Recurrence: the matrix `mode` was read from `support?.mode` in
+	// characterize-lsp and probe-fixture; a copy that reads it again brings
+	// the capability-only `pull` back for that script, and a read taken at the
+	// touch (no wait for the outcome) brought back `unknown` for rust (#6014
+	// review r1 F1, F2). Both go through the one shared read.
+	it("both mode writers read the mode through readMeasuredDiagnosticMode", () => {
+		for (const rel of [
+			"scripts/characterize-lsp.mjs",
+			"scripts/lib/probe-fixture.mjs",
+		]) {
+			const blanked = stripSource(read(rel));
+			expect(blanked, rel).toMatch(/readMeasuredDiagnosticMode\(/);
+			expect(blanked, rel).not.toMatch(/support\?\.mode/);
+		}
+	});
+});

@@ -303,12 +303,11 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	 * `process.platform` branch that meant the ubuntu lane never saw the
 	 * `Scripts` half at all (defect shape 30).
 	 *
-	 * The search is a fixed lookup at `root` ONLY (`findLocalBinsAt`, no
-	 * ancestor walk) — #2544 review round 3 folded this onto the shared
-	 * ancestor walker, reasoning a monorepo package should find its
-	 * repo-root venv, but that was an unrequested behaviour change with no
-	 * #2514 defect behind it. Reverted in round 4 F2. `findLocalBinsAt`
-	 * returns EVERY match at `root` rather than the first, because
+	 * The search is `findLocalBinsAt`: `root` up to the trusted project root,
+	 * never past it (#5410 D10), so a package finds its hoisted repo-root venv
+	 * and an unrelated sibling's `.venv` stays out (#2544 round 4 F2).
+	 * `findLocalBinsAt` returns EVERY match in the nearest directory with one
+	 * rather than the first, because
 	 * `doEnsureAvailable` probes candidates in order and must keep the
 	 * `venv/` fallback when a `.venv/` vulture exists but cannot run.
 	 */

@@ -371,3 +371,80 @@ describe("yarn v1 first-entry residual (#4361 C5, refs #4766)", () => {
 		});
 	});
 });
+
+// REFUTATION PIN (shape 32 / #2556), not a regression test: `pnpmAgreement`
+// compares `lockDir === path.resolve(root)`, which looks like a spelling
+// compare, but both operands are identities. `nodeAgreement` is handed the root
+// `findNearestMarkerRoot` returned, and `lockDir` is the walk from that root,
+// both climbing `realpathOrResolve`. These cells reach it through
+// `establishToolAgreement` with a link and (on win32) a lower-case drive; they
+// pass on the base because the entry point derives the identity first.
+describe("pnpm importer key reads the root by identity (#2556 refutation pin)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-2556-pnpm-importer-");
+	});
+	afterEach(() => env.cleanup());
+
+	const memberLock = (): string =>
+		[
+			"lockfileVersion: '9.0'",
+			"",
+			"importers:",
+			"  packages/app:",
+			"    devDependencies:",
+			"      prettier:",
+			"        specifier: " + RANGE,
+			"        version: 3.2.5",
+			"",
+		].join("\n");
+
+	function write(root: string, name: string, text: string): void {
+		const file = path.join(root, name);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+
+	it("agrees for a project whose lockfile sits beside package.json when the root is a link", () => {
+		const real = path.join(env.tmpDir, "real");
+		write(real, "package.json", PACKAGE_JSON);
+		write(real, "pnpm-lock.yaml", pnpmLock("3.2.5"));
+		const link = path.join(env.tmpDir, "link");
+		fs.symlinkSync(real, link, "dir");
+		expect(establishToolAgreement("prettier", link)).toEqual({
+			decision: "established",
+			lockfile: "pnpm-lock.yaml",
+		});
+	});
+
+	it("agrees for a workspace member when the member is reached through a link", () => {
+		const real = path.join(env.tmpDir, "real");
+		write(real, "package.json", "{}");
+		write(real, "pnpm-lock.yaml", memberLock());
+		write(real, "packages/app/package.json", PACKAGE_JSON);
+		const link = path.join(env.tmpDir, "member-link");
+		fs.symlinkSync(path.join(real, "packages", "app"), link, "dir");
+		// The lockfile is found above the member (the member has none), which is
+		// the layout `pnpm-workspace.yaml` projects have.
+		expect(establishToolAgreement("prettier", link)).toEqual({
+			decision: "established",
+			lockfile: "pnpm-lock.yaml",
+		});
+	});
+
+	// lane: windows-vitest — #2556: a root that spells its drive letter in lower case; only a real Windows host folds that case. Reads fixtures only, so no toolchain is required.
+	it.skipIf(process.platform !== "win32")(
+		"agrees when the root spells its drive letter in lower case",
+		() => {
+			const real = path.join(env.tmpDir, "real");
+			write(real, "package.json", PACKAGE_JSON);
+			write(real, "pnpm-lock.yaml", pnpmLock("3.2.5"));
+			const lowerDrive = real.slice(0, 1).toLowerCase() + real.slice(1);
+			expect(establishToolAgreement("prettier", lowerDrive)).toEqual({
+				decision: "established",
+				lockfile: "pnpm-lock.yaml",
+			});
+		},
+	);
+});

@@ -18,7 +18,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { findNodeToolBinary } from "./package-manager.js";
-import { isFullyQualified, isUnderDir } from "./path-utils.js";
+import { isFullyQualified, isUnderDir, normalizeMapKey } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { compareOrdinal } from "./string-utils.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
@@ -137,13 +137,15 @@ function parseMadgeCycles(
 
 	for (const cycle of cycles) {
 		const resolvedPaths = cycle.map((f: string) => path.resolve(baseDir, f));
-		for (const f of resolvedPaths) {
-			circularFiles.add(f);
+		const dep: CircularDep = { file: resolvedPaths[0], path: resolvedPaths };
+		// Keyed by path identity, derived here once: a scan resolves madge's
+		// members under the root's spelling, and a later lookup names the file as
+		// its caller does (#2556). The keys are the scan's, so a link retargeted
+		// or removed afterwards cannot move a cycle's membership.
+		for (const key of cycleMemberKeys(dep)) {
+			circularFiles.add(key);
 		}
-		circular.push({
-			file: resolvedPaths[0],
-			path: resolvedPaths,
-		});
+		circular.push(dep);
 	}
 
 	// madge's `--warning` is inert under `--json` (bin/cli.js:195 gates it on
@@ -160,6 +162,40 @@ function parseMadgeCycles(
 	});
 
 	return { circular, circularFiles };
+}
+
+/**
+ * The path identity of each member of a cycle, derived once when the cycle is
+ * parsed and read back by every lookup: an identity is a realpath walk, and a
+ * cache-hit lookup of one file must not pay it for every member of every cycle
+ * (#2556).
+ */
+const memberKeysOf = new WeakMap<CircularDep, readonly string[]>();
+
+function cycleMemberKeys(dep: CircularDep): readonly string[] {
+	let keys = memberKeysOf.get(dep);
+	if (keys === undefined) {
+		keys = dep.path.map((member) => normalizeMapKey(member));
+		memberKeysOf.set(dep, keys);
+	}
+	return keys;
+}
+
+/**
+ * The cycles `filePath` takes part in. `circularFiles` and each cycle's member
+ * keys are path identities taken at parse (`parseMadgeCycles`), so the lookup
+ * depends on neither the spelling the scan resolved madge's members under nor
+ * the spelling the caller names the file by (#2556), and a lookup derives one
+ * identity (the file's own), never one per member.
+ */
+function cyclesInvolving(
+	circular: readonly CircularDep[],
+	circularFiles: ReadonlySet<string>,
+	filePath: string,
+): CircularDep[] {
+	const key = normalizeMapKey(filePath);
+	if (!circularFiles.has(key)) return [];
+	return circular.filter((dep) => cycleMemberKeys(dep).includes(key));
 }
 
 export interface DepCheckResult {
@@ -331,7 +367,8 @@ export class DependencyChecker {
 	// Circular deps: last known circular deps
 	private lastCircular: CircularDep[] = [];
 
-	// Files that are part of a circular dependency
+	// Files that are part of a circular dependency, as path identities
+	// (`normalizeMapKey`), so a lookup matches whatever spelling it is made under.
 	private circularFiles = new Set<string>();
 
 	// Newest-classification-wins guard over the two fields above — see the
@@ -552,8 +589,7 @@ export class DependencyChecker {
 	 * Check if a file is part of a circular dependency (from cache)
 	 */
 	isInCircular(filePath: string): boolean {
-		const normalized = path.resolve(filePath);
-		return this.circularFiles.has(normalized);
+		return this.circularFiles.has(normalizeMapKey(path.resolve(filePath)));
 	}
 
 	/**
@@ -563,15 +599,17 @@ export class DependencyChecker {
 		const normalized = path.resolve(filePath);
 		const deps: string[] = [];
 
-		for (const dep of this.lastCircular) {
-			if (dep.file === normalized || dep.path.includes(normalized)) {
-				// Add the other files in the cycle
-				for (const f of dep.path) {
-					if (f !== normalized) {
-						deps.push(path.relative(process.cwd(), f));
-					}
-				}
-			}
+		const key = normalizeMapKey(normalized);
+		for (const dep of cyclesInvolving(
+			this.lastCircular,
+			this.circularFiles,
+			normalized,
+		)) {
+			// Add the other files in the cycle
+			const memberKeys = cycleMemberKeys(dep);
+			dep.path.forEach((f, i) => {
+				if (memberKeys[i] !== key) deps.push(path.relative(process.cwd(), f));
+			});
 		}
 
 		return Array.from(new Set(deps));
@@ -676,14 +714,11 @@ export class DependencyChecker {
 
 		if (!importsChanged) {
 			// Return cached result
-			return {
-				hasCircular: this.circularFiles.has(normalized),
-				circular: this.lastCircular.filter(
-					(d) => d.file === normalized || d.path.includes(normalized),
-				),
-				checked: true,
-				cacheHit: true,
-			};
+			return this.buildCachedResult(
+				normalized,
+				this.lastCircular,
+				this.circularFiles,
+			);
 		}
 
 		// Taken at classification time, not at publish time (see checkFilesBatch).
@@ -741,8 +776,10 @@ export class DependencyChecker {
 
 		return {
 			hasCircular: spawnResult.circular.length > 0,
-			circular: spawnResult.circular.filter(
-				(d) => d.file === normalized || d.path.includes(normalized),
+			circular: cyclesInvolving(
+				spawnResult.circular,
+				spawnResult.circularFiles,
+				normalized,
 			),
 			checked: true,
 			cacheHit: false,
@@ -823,11 +860,10 @@ export class DependencyChecker {
 		circular: CircularDep[],
 		circularFiles: Set<string>,
 	): DepCheckResult {
+		const involving = cyclesInvolving(circular, circularFiles, normalized);
 		return {
-			hasCircular: circularFiles.has(normalized),
-			circular: circular.filter(
-				(d) => d.file === normalized || d.path.includes(normalized),
-			),
+			hasCircular: involving.length > 0,
+			circular: involving,
 			checked: true,
 			cacheHit: true,
 		};
@@ -1019,9 +1055,10 @@ export class DependencyChecker {
 			folded = true;
 			results.set(entry.file, {
 				hasCircular: spawnResult.circular.length > 0,
-				circular: spawnResult.circular.filter(
-					(d) =>
-						d.file === entry.normalized || d.path.includes(entry.normalized),
+				circular: cyclesInvolving(
+					spawnResult.circular,
+					spawnResult.circularFiles,
+					entry.normalized,
 				),
 				checked: true,
 				cacheHit: false,

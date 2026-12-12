@@ -36,7 +36,16 @@ import {
 	type BlockerPartition,
 	type TurnEndFindingsCache,
 } from "./git-guard.js";
-import { blockerRepeatContent, cappedBlockerLine } from "./runtime-context.js";
+import {
+	blockerRepeatContent,
+	cappedBlockerLine,
+	waitingTurnEnd,
+} from "./runtime-context.js";
+import {
+	readDeliverySlot,
+	updateDeliverySlot,
+	type StagedTurnEnd,
+} from "./turn-end-deliveries.js";
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
 import { logCascade } from "./cascade-logger.js";
 import { isUnderDir, normalizeMapKey } from "./path-utils.js";
@@ -807,7 +816,13 @@ function reportIdleResetError(
 	}
 }
 
-function scheduleLSPIdleReset(
+/**
+ * The ONE session idle-reset timer: it replaces any timer already pending, and
+ * `cancelLSPIdleReset` cancels it. Two hosts arm it: `handleTurnEnd` on a pi
+ * turn end, and since #5700 the MCP host after every tool call (a client that
+ * never sends `pilens_turn_end` still idles).
+ */
+export function scheduleLSPIdleReset(
 	resetFn: () => void,
 	delayMs: number,
 	options: {
@@ -1285,21 +1300,6 @@ function suppressedByDispositionNote(suppressed: number): string {
 		: "";
 }
 
-/**
- * The signature record of the last turn-end delivery (#4921). One reader for
- * the dedupe and for the #5240 read-only fall-through: both ask the same
- * record, so the synchronous-read count of this file does not move.
- */
-function readLastDelivery(
-	cacheManager: CacheManager,
-	cwd: string,
-): { signature: string; sessionId: string } | undefined {
-	return cacheManager.readCache<{ signature: string; sessionId: string }>(
-		"turn-end-findings-last",
-		cwd,
-	)?.data;
-}
-
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const {
 		ctxCwd,
@@ -1325,11 +1325,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			);
 			return;
 		}
-		cacheManager.clearTurnState(
-			cwd,
-			currentOwner,
-			isSecondarySession ? sessionId : undefined,
-		);
+		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
 	};
 
 	// #449 slice 1: piggyback the instance-registry heartbeat on this existing
@@ -1354,12 +1350,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const isSecondarySession = deps.sessionScope?.role === "secondary";
 	const sessionRole = isSecondarySession ? "secondary" : "primary";
 	const allowProjectWideFindings = admitsProjectWideFindings(sessionRole);
-	// Only a positively classified secondary gets an id-scoped durable
-	// partition; ordinary primary callers read the legacy top-level envelope.
-	const turnStateSessionId = isSecondarySession ? sessionId : undefined;
-	let turnState = cacheManager.readTurnState(cwd, turnStateSessionId);
+	// A positively classified secondary reads its id-scoped durable partition;
+	// any other caller reads the envelope, or its own partition when another
+	// live owner holds the envelope (#5987, below).
+	let turnStateSessionId = isSecondarySession ? sessionId : undefined;
 
-	// A live foreign writer owns this worklist. Do not clear or consume another
+	// A live foreign writer owns the envelope. Do not clear or consume another
 	// pi/MCP session's files; a dead/aged owner is safely evicted instead.
 	// #2504: `sessionStartedAt` dates the persisted worklist against THIS
 	// session. Without it an ownerless turn-state.json — the resting shape
@@ -1373,9 +1369,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}),
 		sessionStartedAt: owner?.sessionStartedAt ?? runtime.sessionStartedAt,
 	};
-	const access = isSecondarySession
-		? "owned"
-		: cacheManager.getTurnStateAccess(cwd, currentOwner);
+	// #5987: one read of the file selects this turn end's worklist (#5994 C3).
+	const selection = isSecondarySession
+		? undefined
+		: cacheManager.selectTurnStateWorklist(cwd, currentOwner);
+	let turnState =
+		selection?.envelope ?? cacheManager.readTurnState(cwd, turnStateSessionId);
+	const access = selection?.access ?? "owned";
 	// Captured BEFORE the eviction below rewrites the file: the owner the gate
 	// actually judged. This pair is what would have settled #2504 from the
 	// debug log alone.
@@ -1390,13 +1390,30 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		turnState.owner?.kind === "pi" &&
 		turnState.owner.pid === process.pid &&
 		turnState.owner.id !== currentOwner.id;
-	if (access === "foreign-live" && !sameProcessPiSessionHandoff) {
-		dbg(
-			`turn_end: foreign live owner retained (${turnState.owner?.kind ?? "legacy"}:${turnState.owner?.id ?? turnState.sessionId})`,
-		);
-		return;
-	}
-	if (
+	// #5987: this session's worklist is its own partition once it has one, or
+	// while another live owner holds the envelope. Its turn end runs over that
+	// partition and leaves the envelope to its owner. It used to return here
+	// with no record, and its edits had been refused from the worklist.
+	const ownPartition = sameProcessPiSessionHandoff
+		? undefined
+		: selection?.partition;
+	if (selection !== undefined && ownPartition !== undefined) {
+		turnStateSessionId = ownPartition;
+		turnState = selection.worklist;
+		if (access === "foreign-live")
+			logLatency({
+				type: "phase",
+				toolName: "turn_end",
+				filePath: cwd,
+				phase: "turn_state_own_partition",
+				durationMs: 0,
+				metadata: {
+					owner: `${currentOwner.kind}:${currentOwner.id}`,
+					envelopeOwner: gateOwnerLabel,
+					files: Object.keys(turnState.files).length,
+				},
+			});
+	} else if (
 		access === "available" &&
 		(turnState.files || turnState.owner || turnState.sessionId)
 	) {
@@ -1501,7 +1518,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// instead of dying unrendered. `hasCascadeRuns()` is a cheap peek (no
 	// pending work almost every turn), so the common read-only turn still
 	// takes the early return below.
-	// A foreign live owner must not deliver another session's pending findings.
+	// A session beside a foreign live owner delivers only its own process's
+	// pending findings: each process holds its own coordinator (#5987).
 	// A no-file turn falls through when this process has pending runner work so
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in
@@ -1528,16 +1546,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// `lens_diagnostics` confirmation lands on exactly this turn) falls
 		// through to the composer like a carried runner finding.
 		// #5240: so does a read-only turn while this session holds a blocker the
-		// agent was already told about (this session's `turn-end-findings-last`
-		// record), or the repeat would reach the next prompt only after a turn
-		// that wrote. A held blocker nothing delivered yet keeps the early
-		// return: the cost pin of #4698 (a quiet turn pays no policy pass).
+		// agent was already told about (its delivery slot's `last`, #5999 S1:
+		// another session's delivery never hides it), or the repeat would reach
+		// the next prompt only after a turn that wrote. A held blocker nothing
+		// delivered yet keeps the early return: the cost pin of #4698 (a quiet
+		// turn pays no policy pass).
+		const quietSessionId = sessionId ?? runtime.telemetrySessionId;
 		if (
 			pendingRunnerFindingsSize() === 0 &&
 			!runtime.hasResolvedBlockerFiles() &&
 			(runtime.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
-				readLastDelivery(cacheManager, cwd)?.sessionId !==
-					(sessionId ?? runtime.telemetrySessionId))
+				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
+					?.sessionId !== quietSessionId)
 		)
 			return;
 	}
@@ -1772,6 +1792,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const runnerFindingsStart = Date.now();
 	const runnerDrainSignal = deps.signal;
 	const deliverySessionId = sessionId ?? runtime.telemetrySessionId;
+	const deliveryAddress = deps.deliveryAddress ?? deliverySessionId;
 	// #4617 review V1: the delivering session's own turn clock. A concurrent
 	// secondary's turns do not move `runtime.turnIndex` (the coordinator's), so
 	// a carry measured there never crossed the secondary's own boundary.
@@ -1858,8 +1879,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// the freshness gate first, then the policy against the file's CURRENT
 		// bytes; an unreadable file fails open inside it.
 		const verdict = judgeDeferredRunnerFindings(pending, cwd);
-		runnerFindingsStale += verdict.stale;
-		if (verdict.stale > 0) {
+		runnerFindingsStale += verdict.stale.length;
+		if (verdict.stale.length > 0) {
 			// The runner answered for bytes older than the latest edit. Do not
 			// re-arm this completed answer: only a new runner query can restore
 			// coverage for the refreshed bytes.
@@ -6681,7 +6702,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// #2275: the widget-footer store's own dependency-drift retirements —
 				// a separate surface/counter from `demotedFindingsRetired` above,
 				// since a widget retirement never touches `advisoryParts` or the
-				// `turn-end-findings-last` suppression cache the block below clears.
+				// delivery slot's `last`, which the block below clears.
 				widgetDemotedFindingsRetired,
 				// #4921: a turn whose content the agent already received is not
 				// re-sent; this row, the turn's only one, is where that is visible.
@@ -6779,7 +6800,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						holdPlan.heldCount,
 					)
 		}`;
-		const last = readLastDelivery(cacheManager, cwd);
+		const last = readDeliverySlot(cwd, deliveryAddress).last;
 		const duplicate =
 			last?.signature === signature &&
 			last?.sessionId === deliverySessionId &&
@@ -6798,19 +6819,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// survivors, so a resolved blocker has no part and stops repeating. The
 		// MCP host passes `deliveryAddress` and its Stop hook would loop on an
 		// identical repeat, so it keeps the plain suppression.
-		// A first delivery still waiting in the slot (no request took it yet) is
-		// never overwritten by a repeat of itself: the duplicate takes the plain
-		// suppression below, as before #5240. Without `--lens-guard` the waiting
-		// record then reaches the next request; under it that branch marks the
-		// record consumed, so nothing does (unchanged by #5240). Only two turn
-		// ends with no request between reach this: pi sends one after each.
+		// A first delivery of this session's still waiting (no request took it
+		// yet) is never overwritten by a repeat of itself: the duplicate takes
+		// the plain suppression below, as before #5240, and the waiting message
+		// reaches the next request from this session's slot, whatever that branch
+		// does to the record (#5999 S1). Another session's waiting message is no
+		// reason to hold this one's repeat. Only two turn ends with no request
+		// between reach this: pi sends one after each.
 		// #5790: the commit gate's record holds only the parts that report a
 		// finding; both writes below take their blocker text from this list.
 		const gateBlockerParts = blockerParts.flatMap((part) =>
 			noFindingParts.has(part) ? [] : [part],
 		);
 		const waiting = duplicate
-			? readTurnEndGuardRecord(cacheManager, runtime, cwd, sessionId).stored
+			? waitingTurnEnd(cacheManager, cwd, deliverySessionId, deliveryAddress)
 			: undefined;
 		// #5532: a repeat is capped like any turn-end message, pointer lines
 		// included (review r2 N1). Full sections lead, so the room a collapse
@@ -6833,7 +6855,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			duplicate &&
 			blockerParts.length > 0 &&
 			deps.deliveryAddress === undefined &&
-			!(waiting && waiting.consumed !== true && waiting.repeat !== true)
+			!(waiting && waiting.message.repeat !== true)
 				? blockerRepeatContent(capTurnEndMessage(repeatJoined), pointerOnly)
 				: undefined;
 		// #5532: the blocker sections' own text, for the retained-injection check
@@ -6942,6 +6964,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					})
 				: undefined;
 		const stagedContent = repeatContent ?? content;
+		const repeatFields = {
+			...(repeatContent === undefined ? {} : { repeat: true, repeatBodies }),
+			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
+		};
 		repeatStaged = repeatContent !== undefined;
 		const fileSeqByPath: Record<string, number> = {};
 		for (const [filePath, seq] of runtime.getFileSeqEntries()) {
@@ -7022,6 +7048,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					(affectedFiles.length === 0 && unaccountedPartReached),
 			});
 		};
+		// #5999 S1: this session's own copy, which no other session's turn end or
+		// commit-gate write replaces. Written before the record: a process that
+		// dies between the two leaves the copy no other session can replace.
+		const stageOwnCopy = (staged: StagedTurnEnd): void =>
+			updateDeliverySlot(cwd, deliveryAddress, {
+				staged,
+				// #4921: the dedupe is per turn session (`last.sessionId` above). A
+				// repeat leaves the last full delivery's key.
+				...(repeatContent === undefined
+					? { last: { signature, sessionId: deliverySessionId } }
+					: {}),
+			});
 		if (getFlag("lens-guard") || carried.length > 0) {
 			// With `--lens-guard` off this session claims nothing, so a record that
 			// holds another session's blocker keeps theirs alone.
@@ -7049,10 +7087,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					]
 				: [];
 			const blockers = blockerPartitionFields([...own, ...carried]);
-			writeGitGuardRecord(cacheManager, runtime, cwd, {
+			const staged: StagedTurnEnd = {
 				content: [stagedContent, existingGuard?.testFailureContent]
 					.filter((value): value is string => !!value)
 					.join("\n\n"),
+				provenance: stampProvenance(affectedFiles),
+				...repeatFields,
+			};
+			stageOwnCopy(staged);
+			writeGitGuardRecord(cacheManager, runtime, cwd, {
+				...staged,
 				blockerContent: blockers.blockerContent,
 				blockingFiles: blockers.blockingFiles,
 				carriedBlockers: blockers.carriedBlockers,
@@ -7060,18 +7104,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				hasBlockers:
 					blockers.owner !== undefined || existingGuard?.testFailures === true,
 				affectedFiles,
-				provenance: stampProvenance(affectedFiles),
 				sessionId: blockers.owner ?? deliverySessionId,
 				// #4943: only this turn's session's next request takes the message,
 				// whoever owns the blocker sections the record leads with.
-				deliverTo: deps.deliveryAddress ?? deliverySessionId,
+				deliverTo: deliveryAddress,
 				projectSeqStart: runtime.turnStartProjectSeq,
 				projectSeqEnd: runtime.projectSeq,
 				fileSeqByPath,
 				fileContentHashes: {},
 				consumed: false,
-				...(repeatContent === undefined ? {} : { repeat: true, repeatBodies }),
-				...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
 				testFailures: existingGuard?.testFailures,
 				testFailureContent: existingGuard?.testFailureContent,
 				testFailureFiles: existingGuard?.testFailureFiles,
@@ -7091,19 +7132,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			);
 			const affectedFilesTruncated =
 				new Set(allAffectedFiles).size > affectedFiles.length;
+			const staged: StagedTurnEnd = {
+				content: stagedContent,
+				provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
+				...repeatFields,
+			};
+			stageOwnCopy(staged);
 			cacheManager.writeCache(
 				"turn-end-findings",
 				{
-					content: stagedContent,
-					...(repeatContent === undefined
-						? {}
-						: { repeat: true, repeatBodies }),
-					...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
+					...staged,
 					affectedFiles,
 					affectedFilesTruncated,
-					provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
 					// #4943: only this turn's session's next request takes it.
-					deliverTo: deps.deliveryAddress ?? deliverySessionId,
+					deliverTo: deliveryAddress,
 				},
 				cwd,
 			);
@@ -7112,17 +7154,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// records what it left out of the other sessions' sections.
 		logCarriedDrops(cwd, dropped);
 		if (repeatContent === undefined) {
-			cacheManager.writeCache(
-				"turn-end-findings-last",
-				{
-					signature,
-					// #4921: the dedupe is per turn session (`last.sessionId` above).
-					sessionId: deliverySessionId,
-					projectSeqStart: runtime.turnStartProjectSeq,
-					projectSeqEnd: runtime.projectSeq,
-				},
-				cwd,
-			);
 			emitLensTurnFindings({
 				cwd,
 				filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
@@ -7164,15 +7195,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	runtime.clearCodeQualityWarnings(sessionId);
 	if (demotedFindingsRetired > 0) {
 		// #1944: the retired payload must not survive as a SUPPRESSION key.
-		// `turn-end-findings-last` holds a content signature used to silence a
-		// duplicate re-prompt; live evidence found the demoted payload still on
-		// disk 80+ minutes after the file shrank. It is not a delivery source —
-		// `runtime-context.ts` never reads it, and the read at the top of this
-		// function is gated on the current `sessionId`, so it cannot resurrect
-		// the finding in a later session. It CAN, however, silence a genuinely
-		// new report of content the store no longer holds. Drop it with the
-		// record it describes.
-		cacheManager.clearCache("turn-end-findings-last", cwd);
+		// The slot's `last` holds a content signature used to silence a duplicate
+		// re-prompt, so it can silence a genuinely new report of content the store
+		// no longer holds. Drop it with the record it describes.
+		updateDeliverySlot(cwd, deliveryAddress, { last: undefined });
 	}
 	logTurnEndRow(repeatStaged ? "repeat" : undefined);
 	resetFormatService();

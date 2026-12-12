@@ -85,7 +85,12 @@ function makeSilentClient(serverId: string, root: string) {
 			mode: "push-only" as const,
 			diagnosticProviderKind: "none",
 		}),
-		getOperationSupport: () => ({}),
+		// #6055: a real client answers the clean-confirm probe and its push-finding
+		// record; this one never published, so it has nothing to withdraw.
+		getOperationSupport: () => ({ workspaceSymbol: true }),
+		hasUnwithdrawnPushFindings: () => false,
+		// #6055: a probe-less client is unknown, and unknown is never clean.
+		pingLiveness: vi.fn().mockResolvedValue(true),
 		getAdvertisedCommands: () => [],
 		getRawCapabilityKeys: () => [],
 		getLaunchVariant: () => undefined,
@@ -168,6 +173,22 @@ async function runTool(
 	)) as any;
 }
 
+/**
+ * #6055: a collecting touch never reads the silence of a client it started
+ * itself as clean (its answer may be queued behind `initialize`). These cases
+ * are about a running server, so a first call starts its client.
+ */
+async function startClient(
+	file: string,
+	serverScope: "primary" | "all",
+	cwd: string,
+): Promise<void> {
+	await runTool(
+		{ paths: [file], severity: "all", serverScope, waitMs: 10_000 },
+		cwd,
+	);
+}
+
 async function freshService(): Promise<void> {
 	const { LSPService } = await import("../../clients/lsp/index.js");
 	service = installLspService(new LSPService());
@@ -203,6 +224,7 @@ describe("#1253 lsp_diagnostics end-to-end silent-clean confirmation", () => {
 			createLSPClient.mockImplementation(async (opts: { serverId: string }) =>
 				makeSilentClient(opts.serverId, tmp),
 			);
+			await startClient(file, serverScope, tmp);
 
 			const result = await runTool(
 				{ paths: [file], severity: "all", serverScope, waitMs: 10_000 },
@@ -230,6 +252,7 @@ describe("#1253 lsp_diagnostics end-to-end silent-clean confirmation", () => {
 		createLSPClient.mockImplementation(async (opts: { serverId: string }) =>
 			makeSilentClient(opts.serverId, tmp),
 		);
+		await startClient(files[0]!, "primary", tmp);
 
 		const result = await runTool(
 			{ paths: files, severity: "all", serverScope: "primary", waitMs: 10_000 },
@@ -255,6 +278,7 @@ describe("#1253 lsp_diagnostics end-to-end silent-clean confirmation", () => {
 				? makeAnsweringClient("typos", tmp, file, [])
 				: makeSilentClient(opts.serverId, tmp),
 		);
+		await startClient(file, "all", tmp);
 
 		const result = await runTool(
 			{ paths: [file], severity: "all", serverScope: "all", waitMs: 10_000 },

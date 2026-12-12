@@ -50,10 +50,11 @@ CONSTANTS
     RecCmd,         \* the command token recordLspChild records ("ts" | "node")
     LateRecord,     \* a host may die before its fire-and-forget record lands
     FootprintPrune, \* the MCP health read prunes dead-pid entries
-    ScanFail,       \* the identity query may fail (empty map)
+    ScanFail,       \* the identity query may fail (empty map); with `group`
+                    \* the host's /proc group walk may fail too (#5985 r3)
     StalePrune,     \* heartbeat staleness removes the entry (pid alive)
     Guards,         \* existing guards, subset of {"parentDead","identity","ppid","tracked","lock"}
-    FixParts,       \* candidate fix, subset of {"birth","recheck","tag","retain","ledger","confirm"}
+    FixParts,       \* candidate fix, subset of {"birth","recheck","tag","retain","ledger","confirm","group","exitproof","walkclosed"}
     Stubborn,       \* #5699: LSP children ignore EOF and SIGTERM and name no
                     \* managed binary, so only SIGKILL or a registry kill ends them
     Descendant      \* #5733: an LSP child's leader may exit while a descendant
@@ -71,8 +72,30 @@ Ledger  == "ledger"  \in FixParts
 \* ladder (`releaseOwnChildPid`), and stays held, so the exit kill reaches
 \* it, until then. Without it the hold went with the leader.
 Confirm == "confirm" \in FixParts
+\* #5985: the owner record of a group outlives its leader. A live owner
+\* keeps the child's record until the group is gone (`releaseWhenGroupGone`),
+\* and the sweep judges a dead entry's leaderless group whole: it lists the
+\* group's members, reads their owner tag, and SIGKILLs the group when the
+\* tag names the dead entry's host (`killOwnedGroup`). A failed listing keeps
+\* the entry for the next sweep.
+Group   == "group"   \in FixParts
+\* #5985 F1: the exit kill proves a held group is still this host's at
+\* signal time (a running member carries its owner tag). Without it the
+\* exit kill trusted the held number, which a foreign group may have taken
+\* once the held group went empty unseen (GroupVanish).
+ExitProof == "exitproof" \in FixParts
+\* #5985 r3: the host's /proc walk of a leaderless group (judgeLinuxGroup)
+\* may fail: the listing throws (EMFILE under descriptor exhaustion) or an
+\* entry cannot be read. Only `group` reads the walk, at the leader's exit
+\* (is the group still running?) and in the exit kill (is it still ours?).
+WalkFail == ScanFail /\ Group
+\* #5985 r3 fix: a walk that cannot answer is "unconfirmed": the group stays
+\* held with its record, and the exit kill does not signal it. Without it a
+\* failed walk reads as "no running member", the fail-open catch: the leader's
+\* exit drops the record of a group that still runs.
+WalkClosed == "walkclosed" \in FixParts
 
-Kinds == {"free", "host", "lsp", "other"}
+Kinds =={"free", "host", "lsp", "other"}
 Toks  == {"node", "ts"}
 NoInst == "-"
 Free == [k |-> "free", i |-> NoInst, b |-> 0, pp |-> 0, t |-> {}, old |-> FALSE]
@@ -156,6 +179,12 @@ KidLive(k) == Alive(k.p) /\ procs[k.p].k # "free" /\ Match(k)
 Shrink(e) == [e EXCEPT !.kids = {k \in e.kids : KidLive(k)}]
 RetainPrune(S) ==
     {Shrink(e) : e \in {x \in reg : x \in S /\ Shrink(x).kids # {}}} \cup (reg \ S)
+
+\* #5985: record k names a leaderless group (t = {}) whose members carry
+\* entry e's host incarnation as their owner tag.
+GroupOf(e, k) ==
+    /\ procs[k.p].k = "lsp" /\ procs[k.p].t = {} /\ procs[k.p].b = k.b
+    /\ hp[procs[k.p].i] = e.p /\ hb[procs[k.p].i] = e.hb
 
 -----------------------------------------------------------------------------
 TypeOK ==
@@ -245,25 +274,54 @@ LspExit(p) ==
 \* group lives on. The group is what pid p names now: its leader's identity
 \* is gone (t = {}), so neither a registry record nor the backstop can match
 \* it, and the reaper signals only a live leader pid. The record leaves on
-\* the leader's observed exit, as in the code.
+\* the leader's observed exit, as in the code. With `group` it stays while
+\* the group runs; a walk that fails open (WalkFail without `walkclosed`)
+\* may read the running group as empty and drop it anyway.
 LeaderExit(p) ==
     /\ Descendant
     /\ procs[p].k = "lsp" /\ procs[p].t # {}
     /\ LET i == procs[p].i IN
        /\ st[i] \in {"live", "quitting"}
        /\ procs' = [procs EXCEPT ![p].t = {}]
+       /\ \/ Group /\ UNCHANGED <<reg, pend>>
+          \/ /\ ~Group \/ (WalkFail /\ ~WalkClosed)
+             /\ reg' = {IF Mine(e, i) THEN [e EXCEPT !.kids = {x \in e.kids : x.p # p}] ELSE e : e \in reg}
+             /\ pend' = [pend EXCEPT ![i] = {x \in @ : x.p # p}]
+    /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, rpc, rkill, rprune, bpc, bkill, wrong>>
+
+\* #5733 F1 fix: the ladder's end SIGKILLs a group that outlived its leader,
+\* while host code still runs. The owner drops the record now (a no-op
+\* without `group`, where it left with the leader).
+GroupEnd(p) ==
+    /\ Confirm
+    /\ procs[p].k = "lsp" /\ procs[p].t = {}
+    /\ LET i == procs[p].i IN
+       /\ st[i] \in {"live", "quitting"}
+       /\ procs' = [procs EXCEPT ![p] = Free]
        /\ reg' = {IF Mine(e, i) THEN [e EXCEPT !.kids = {x \in e.kids : x.p # p}] ELSE e : e \in reg}
        /\ pend' = [pend EXCEPT ![i] = {x \in @ : x.p # p}]
     /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, rpc, rkill, rprune, bpc, bkill, wrong>>
 
-\* #5733 F1 fix: the ladder's end SIGKILLs a group that outlived its leader,
-\* while host code still runs.
-GroupEnd(p) ==
-    /\ Confirm
+\* #5985 F1: the last member of a leaderless group ends (by itself, or by
+\* another hand), and the host does not see it: its hold and its record
+\* keep naming the number, which the allocator may now hand out.
+GroupVanish(p) ==
+    /\ Group /\ Descendant
     /\ procs[p].k = "lsp" /\ procs[p].t = {}
     /\ st[procs[p].i] \in {"live", "quitting"}
     /\ procs' = [procs EXCEPT ![p] = Free]
     /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, pend, reg, rpc, rkill, rprune, bpc, bkill, wrong>>
+
+\* The numbers instance i's exit kill reaches: every child it recorded or is
+\* about to record (the held store holds at least these).
+HeldPids(i) ==
+    {k.p : k \in pend[i] \cup UNION {e.kids : e \in {x \in reg : Mine(x, i)}}}
+
+\* A held number of instance i that names a live process not i's child.
+ForeignHeld(i) ==
+    \E p \in HeldPids(i) :
+        /\ p # hp[i] /\ procs[p].k # "free"
+        /\ ~(procs[p].k = "lsp" /\ procs[p].i = i)
 
 \* Crash: the host dies without shutdown, or (#5699) is SIGKILLed during
 \* one; its LSP children live on.
@@ -305,9 +363,16 @@ QuitBegin(i) ==
 \* The host process exits. With the ledger its exit handler SIGKILLs every
 \* held child, then drops the entry; before it the children outlive it.
 \* #5733: a group whose leader exited is still held only with `confirm`.
+\* #5985 F1: with the ledger and without `exitproof` the kill reaches
+\* whatever a held number names now; one that is not this host's child is a
+\* wrong kill. With it, only this host's children are signalled.
+\* #5985 r3: a walk that fails open reads every held group as empty, so the
+\* kill trusts the held number as it did without `exitproof`.
 QuitEnd(i) ==
     /\ st[i] = "quitting"
     /\ st' = [st EXCEPT ![i] = "dead"]
+    /\ wrong' = (wrong \/ (Ledger /\ (~ExitProof \/ (WalkFail /\ ~WalkClosed))
+                               /\ ForeignHeld(i)))
     /\ procs' = [p \in Pids |->
                    IF p = hp[i] \/ (Ledger /\ procs[p].k = "lsp" /\ procs[p].i = i
                                        /\ (Confirm \/ procs[p].t # {}))
@@ -316,7 +381,24 @@ QuitEnd(i) ==
                         THEN [procs[p] EXCEPT !.pp = 0]
                         ELSE procs[p]]
     /\ reg' = IF Ledger THEN {e \in reg : ~Mine(e, i)} ELSE reg
-    /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, rpc, rkill, rprune, bpc, bkill, wrong>>
+    /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, rpc, rkill, rprune, bpc, bkill>>
+
+\* #5985 r3: the host exits while its /proc walk fails, and `walkclosed`
+\* reads that as "unconfirmed". A live leader is still proven by its own
+\* /proc entry and killed with its group; a leaderless group is not
+\* signalled, so the exit verdict is unclean and the entry stays for the
+\* next start's reaper (`endHeldChildren` false, `removeOwnEntryAtExit`).
+QuitEndUnconfirmed(i) ==
+    /\ WalkFail /\ WalkClosed /\ Ledger
+    /\ st[i] = "quitting"
+    /\ st' = [st EXCEPT ![i] = "dead"]
+    /\ procs' = [p \in Pids |->
+                   IF p = hp[i] \/ (procs[p].k = "lsp" /\ procs[p].i = i /\ procs[p].t # {})
+                   THEN Free
+                   ELSE IF procs[p].k = "lsp" /\ procs[p].i = i /\ Posix
+                        THEN [procs[p] EXCEPT !.pp = 0]
+                        ELSE procs[p]]
+    /\ UNCHANGED <<nb, used, hp, hb, kidsN, pend, reg, rpc, rkill, rprune, bpc, bkill, wrong>>
 
 \* ---- the environment ------------------------------------------------------
 OtherStart ==
@@ -361,10 +443,23 @@ RDecide(r) ==
             stale == {e \in reg \ dead : e.stale}
             kills == {k \in UNION {e.kids : e \in dead} :
                         procs[k.p].k # "free" /\ scanOk /\ Match(k)}
+            groups == IF Group /\ scanOk
+                      THEN {[p |-> k.p, b |-> k.b, c |-> "grp"] :
+                              k \in UNION {{x \in e.kids : GroupOf(e, x)} : e \in dead}}
+                      ELSE {}
+            \* A failed scan keeps a dead entry whose children it could not
+            \* judge, for the next sweep. The code has kept one on a failed
+            \* identity query since #3539 (the older configs reach those
+            \* children through the backstop instead); #5985 adds a failed
+            \* group listing, and stubborn children have no backstop.
+            unread == IF Group /\ ~scanOk
+                      THEN {e \in dead : \E k \in e.kids : procs[k.p].k # "free"}
+                      ELSE {}
         IN /\ dead \cup stale # {}
-           /\ rkill' = [rkill EXCEPT ![r] = kills]
+           /\ rkill' = [rkill EXCEPT ![r] = kills \cup groups]
            /\ rprune' = [rprune EXCEPT ![r] =
-                  {[p |-> e.p, hb |-> e.hb] : e \in dead \cup (IF StalePrune THEN stale ELSE {})}]
+                  {[p |-> e.p, hb |-> e.hb] :
+                     e \in (dead \ unread) \cup (IF StalePrune THEN stale ELSE {})}]
     /\ rpc' = [rpc EXCEPT ![r] = "kill"]
     /\ UNCHANGED <<procs, nb, used, st, hp, hb, kidsN, pend, reg, bpc, bkill, wrong>>
 
@@ -372,9 +467,17 @@ RKill(r) ==
     /\ rpc[r] = "kill"
     /\ \E k \in rkill[r] :
         /\ rkill' = [rkill EXCEPT ![r] = @ \ {k}]
-        /\ IF Recheck /\ ~(procs[k.p].k # "free" /\ Match(k))
-           THEN UNCHANGED <<procs, wrong>>
-           ELSE DoKill(k.p)
+        /\ IF k.c = "grp"
+           \* killOwnedGroup re-reads the members' owner tag just before the
+           \* group SIGKILL; a dead incarnation stays dead, so a tag that
+           \* named the dead entry's host still names a dead owner.
+           THEN IF procs[k.p].k = "lsp" /\ procs[k.p].t = {} /\ procs[k.p].b = k.b
+                   /\ st[procs[k.p].i] = "dead"
+                THEN DoKill(k.p)
+                ELSE UNCHANGED <<procs, wrong>>
+           ELSE IF Recheck /\ ~(procs[k.p].k # "free" /\ Match(k))
+                THEN UNCHANGED <<procs, wrong>>
+                ELSE DoKill(k.p)
     /\ UNCHANGED <<nb, used, st, hp, hb, kidsN, pend, reg, rpc, rprune, bpc, bkill>>
 
 \* pruneDeadInstances(prunePids): re-read under the lock, drop by pid.
@@ -412,9 +515,9 @@ BDone(b) ==
 
 Next ==
     \/ \E i \in Insts : Start(i) \/ Register(i) \/ Spawn(i) \/ Record(i) \/ Crash(i) \/ Exit(i)
-                        \/ QuitBegin(i) \/ QuitEnd(i)
+                        \/ QuitBegin(i) \/ QuitEnd(i) \/ QuitEndUnconfirmed(i)
     \/ \E p \in Pids \ {0} : LspExit(p) \/ OtherExit(p) \/ Age(p)
-                             \/ LeaderExit(p) \/ GroupEnd(p)
+                             \/ LeaderExit(p) \/ GroupEnd(p) \/ GroupVanish(p)
     \/ OtherStart \/ GoStale \/ Footprint
     \/ \E r \in Reapers : RDecide(r) \/ RKill(r) \/ RPrune(r)
     \/ \E b \in Backstops : BDecide(b) \/ BKill(b) \/ BDone(b)
@@ -433,7 +536,9 @@ NoWrongKill == ~wrong
 \* once its pid is dead), or the backstop's own test accepts it.
 Listed(p) ==
     \E e \in reg : \E k \in e.kids :
-        k.p = p /\ k.c \in procs[p].t /\ (Birth => k.b = procs[p].b)
+        /\ k.p = p
+        /\ \/ k.c \in procs[p].t /\ (Birth => k.b = procs[p].b)
+           \/ Group /\ GroupOf(e, k)
 \* The backstop accepts only a managed binary (BackstopCandidate); #5699
 \* found 8 managed names for 51 servers.
 BackstopReaches(p) ==

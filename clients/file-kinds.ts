@@ -226,9 +226,13 @@ export const DOTNET_CSHARP_ROOT_MARKERS: readonly string[] = [
 	...DOTNET_CSHARP_PROJECT_MARKERS,
 	...DOTNET_CSHARP_SOLUTION_MARKERS,
 ];
+// A solution names projects of either language, so F# reads the C# solution
+// list instead of its own copy (#6051: the copy held only `*.sln`). With
+// `AutomaticWorkspaceInit` (#5904) fsautocomplete peeks its root through
+// Ionide.ProjInfo's `WorkspacePeek`, which reads `.slnx` as it reads `.sln`.
 export const DOTNET_FSHARP_ROOT_MARKERS: readonly string[] = [
 	"*.fsproj",
-	"*.sln",
+	...DOTNET_CSHARP_SOLUTION_MARKERS,
 ];
 
 // Groovy files that are named, not suffixed (#5235): the Jenkins pipeline

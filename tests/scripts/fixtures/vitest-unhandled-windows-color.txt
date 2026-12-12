@@ -1,0 +1,65 @@
+
+<ESC>[31m⎯⎯⎯⎯⎯⎯<ESC>[39m<ESC>[1m<ESC>[41m Unhandled Errors <ESC>[49m<ESC>[22m<ESC>[31m⎯⎯⎯⎯⎯⎯<ESC>[39m
+<ESC>[31m<ESC>[1m
+Vitest caught 2 unhandled errors during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.<ESC>[22m<ESC>[39m
+
+<ESC>[31m⎯⎯⎯⎯⎯<ESC>[39m<ESC>[1m<ESC>[41m Uncaught Exception <ESC>[49m<ESC>[22m<ESC>[31m⎯⎯⎯⎯⎯<ESC>[39m
+<ESC>[31m<ESC>[1mError<ESC>[22m: write EPIPE<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m afterWriteDispatched node:internal/stream_base_commons:<ESC>[2m159:15<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m writeGeneric node:internal/stream_base_commons:<ESC>[2m150:3<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m Socket._writeGeneric node:net:<ESC>[2m967:11<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m Socket._write node:net:<ESC>[2m979:8<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m writeOrBuffer node:internal/streams/writable:<ESC>[2m572:12<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m _write node:internal/streams/writable:<ESC>[2m501:10<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m Writable.end node:internal/streams/writable:<ESC>[2m823:17<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m Socket.end node:net:<ESC>[2m738:31<ESC>[22m<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m Socket.<anonymous> tests/clients/mcp/ipc.test.ts:<ESC>[2m1264:14<ESC>[22m<ESC>[39m
+    <ESC>[90m1262|<ESC>[39m     socket<ESC>[33m.<ESC>[39m<ESC>[34monce<ESC>[39m(<ESC>[32m"data"<ESC>[39m<ESC>[33m,<ESC>[39m () <ESC>[33m=><ESC>[39m {
+    <ESC>[90m1263|<ESC>[39m      <ESC>[35mif<ESC>[39m (connections <ESC>[33m===<ESC>[39m <ESC>[34m1<ESC>[39m) {
+    <ESC>[90m1264|<ESC>[39m       socket<ESC>[33m.<ESC>[39m<ESC>[34mend<ESC>[39m(
+    <ESC>[90m   |<ESC>[39m              <ESC>[31m^<ESC>[39m
+    <ESC>[90m1265|<ESC>[39m        <ESC>[32m`<ESC>[39m<ESC>[36m${<ESC>[39m<ESC>[33mJSON<ESC>[39m<ESC>[33m.<ESC>[39m<ESC>[34mstringify<ESC>[39m({
+    <ESC>[90m1266|<ESC>[39m         result<ESC>[33m:<ESC>[39m {
+<ESC>[90m <ESC>[2m❯<ESC>[22m Object.onceWrapper node:events:<ESC>[2m634:26<ESC>[22m<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯<ESC>[22m<ESC>[39m
+<ESC>[31m<ESC>[1mSerialized Error:<ESC>[22m<ESC>[39m <ESC>[90m{ errno: -4047, code: 'EPIPE', syscall: 'write' }<ESC>[39m
+<ESC>[31mThis error originated in "<ESC>[1mtests/clients/mcp/ipc.test.ts<ESC>[22m" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.<ESC>[39m
+<ESC>[31mThe last test to run before this error was "<ESC>[1mdegrades to ipc-error against a server that predates the route<ESC>[22m". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.<ESC>[39m
+
+<ESC>[31m⎯⎯⎯⎯⎯<ESC>[39m<ESC>[1m<ESC>[41m Uncaught Exception <ESC>[49m<ESC>[22m<ESC>[31m⎯⎯⎯⎯⎯<ESC>[39m
+<ESC>[31m<ESC>[1mError<ESC>[22m: listen EACCES: permission denied C:\Users\runneradmin\AppData\Local\Temp\pi-lens-mcp-62a340145267ca4f.sock<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m Server.setupListenHandle [as _listen2] node:net:<ESC>[2m1919:21<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m listenInCluster node:net:<ESC>[2m1998:12<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m Server.listen node:net:<ESC>[2m2120:5<ESC>[22m<ESC>[39m
+<ESC>[36m <ESC>[2m❯<ESC>[22m tests/clients/mcp/ipc.test.ts:<ESC>[2m1532:20<ESC>[22m<ESC>[39m
+    <ESC>[90m1530|<ESC>[39m    <ESC>[35mtry<ESC>[39m {
+    <ESC>[90m1531|<ESC>[39m     <ESC>[35mawait<ESC>[39m <ESC>[35mnew<ESC>[39m <ESC>[33mPromise<ESC>[39m<ESC>[33m<<ESC>[39m<ESC>[35mvoid<ESC>[39m<ESC>[33m><ESC>[39m((resolve) <ESC>[33m=><ESC>[39m
+    <ESC>[90m1532|<ESC>[39m      activeServer<ESC>[33m?.<ESC>[39m<ESC>[34mlisten<ESC>[39m(<ESC>[34mboundUnixSocketPath<ESC>[39m(legacySocket)<ESC>[33m,<ESC>[39m resolve)<ESC>[33m,<ESC>[39m
+    <ESC>[90m   |<ESC>[39m                    <ESC>[31m^<ESC>[39m
+    <ESC>[90m1533|<ESC>[39m     )<ESC>[33m;<ESC>[39m
+    <ESC>[90m1534|<ESC>[39m     // The new hook must NOT be served by the old server (its answer i…
+<ESC>[90m <ESC>[2m❯<ESC>[22m tests/clients/mcp/ipc.test.ts:<ESC>[2m1531:11<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:<ESC>[2m1695:35<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:<ESC>[2m2864:26<ESC>[22m<ESC>[39m
+<ESC>[90m <ESC>[2m❯<ESC>[22m node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:<ESC>[2m3402:20<ESC>[22m<ESC>[39m
+
+<ESC>[31m<ESC>[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯<ESC>[22m<ESC>[39m
+<ESC>[31m<ESC>[1mSerialized Error:<ESC>[22m<ESC>[39m <ESC>[90m{ code: 'EACCES', errno: -4092, syscall: 'listen', address: 'C:\Users\runneradmin\AppData\Local\Temp\pi-lens-mcp-62a340145267ca4f.sock', port: -1 }<ESC>[39m
+<ESC>[31mThis error originated in "<ESC>[1mtests/clients/mcp/ipc.test.ts<ESC>[22m" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.<ESC>[39m
+<ESC>[31mThe last test to run before this error was "<ESC>[1mdoes not reach a pre-upgrade server still listening on the legacy endpoint<ESC>[22m". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.<ESC>[39m
+<ESC>[31m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯<ESC>[39m
+
+
+<ESC>[2m Test Files <ESC>[22m <ESC>[1m<ESC>[31m64 failed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[1m<ESC>[32m290 passed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[33m24 skipped<ESC>[39m<ESC>[90m (378)<ESC>[39m
+<ESC>[2m      Tests <ESC>[22m <ESC>[1m<ESC>[31m330 failed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[1m<ESC>[32m6426 passed<ESC>[39m<ESC>[22m<ESC>[2m | <ESC>[22m<ESC>[33m230 skipped<ESC>[39m<ESC>[90m (6986)<ESC>[39m
+<ESC>[2m     Errors <ESC>[22m <ESC>[1m<ESC>[31m2 errors<ESC>[39m<ESC>[22m
+<ESC>[2m   Start at <ESC>[22m 18:32:48
+<ESC>[2m   Duration <ESC>[22m 3173.12s<ESC>[2m (tests 94%, import 4%, transform 1%, setup 1%)<ESC>[22m
+
+JSON report written to D:/a/_temp/windows-nightly-results/vitest-results.json

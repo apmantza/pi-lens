@@ -466,6 +466,7 @@ export function dropExcludedServers<
 	A extends {
 		readonly diagnostics: readonly LSPDiagnostic[];
 		readonly unconfirmedServerIds?: readonly string[];
+		readonly answeredServerIds?: readonly string[];
 	},
 >(answer: A, excludeServerIds: ReadonlySet<string> | undefined): A {
 	const kept = (serverId: string | undefined): boolean =>
@@ -477,6 +478,9 @@ export function dropExcludedServers<
 		),
 		...(answer.unconfirmedServerIds !== undefined && {
 			unconfirmedServerIds: answer.unconfirmedServerIds.filter(kept),
+		}),
+		...(answer.answeredServerIds !== undefined && {
+			answeredServerIds: answer.answeredServerIds.filter(kept),
 		}),
 	};
 }

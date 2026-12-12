@@ -10,13 +10,38 @@
 // argv[2] is a file the server writes "<pid> <ppid>" to once it runs, so a
 // test can find its own grandchild and adopt it for cleanup.
 //
+// With `--orphan-member <file>` after it (#5985), the server answers
+// `initialize`, starts one member in its own process group that is just as
+// deaf, writes the member's pid to <file>, and then exits by itself: the
+// group outlives its leader while the host still runs.
+//
 // A hard cap ends it after HARD_CAP_MS whatever happens, so a failed test can
 // never leave it running for longer than that: the cap is far above every
-// wait a test makes, so it does not decide any verdict.
+// wait a test makes, so it does not decide any verdict. The member has the
+// same cap.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 
 const HARD_CAP_MS = 120_000;
 const pidFile = process.argv[2];
+const memberPidFile =
+	process.argv[3] === "--orphan-member" ? process.argv[4] : undefined;
+
+function leaveAnOrphanMember() {
+	const member = spawn(
+		process.execPath,
+		[
+			"-e",
+			`for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => {});
+setInterval(() => {}, 1000);
+setTimeout(() => process.exit(0), ${HARD_CAP_MS});`,
+		],
+		{ stdio: "ignore" },
+	);
+	fs.writeFileSync(memberPidFile, String(member.pid));
+	member.unref();
+	setTimeout(() => process.exit(0), 200);
+}
 
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
 	process.on(signal, () => {});
@@ -60,6 +85,7 @@ process.stdin.on("data", (chunk) => {
 				id: message.id,
 				result: { capabilities: { textDocumentSync: 1 } },
 			});
+			if (memberPidFile) leaveAnOrphanMember();
 		} else if (message.id !== undefined && message.method !== undefined) {
 			// Answer every other request with null so no caller waits on it.
 			send({ jsonrpc: "2.0", id: message.id, result: null });

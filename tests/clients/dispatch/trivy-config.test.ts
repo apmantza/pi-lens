@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -251,7 +252,7 @@ describe("trivy-config run() — terraform pass-through", () => {
 		);
 		expect(group?.count).toBe(1);
 		const record = group?.latestReasons[0];
-		expect(record?.subject).toBe(tfFile);
+		expect(record?.subject).toBe(truncateForLedger(tfFile));
 		expect(record?.reason).toContain("trivy config");
 		expect(record?.reason).toMatch(/\bexited 1\b/);
 	});

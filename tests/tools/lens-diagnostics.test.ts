@@ -3943,6 +3943,73 @@ describe("lens_diagnostics mode=full", () => {
 		expect(result.details).toMatchObject({ totalWarnings: 1 });
 	});
 
+	// #6085 review F1: the project scan is the third lane of the merge. The scan
+	// returns more messages at the place than the stored lane holds, so it adds
+	// the one the stored lane lacks, in whatever order the scan lists them.
+	// Recurrence: a merge that decided as rows arrived listed one message twice
+	// and dropped the other for one of the two orders (F1); a larger lane that
+	// kept its copy of the stored row listed `Avoid alert()` twice (r3).
+	it.each([
+		["first message first", ["Avoid alert()", "Avoid alert() twice"]],
+		["second message first", ["Avoid alert() twice", "Avoid alert()"]],
+	])(
+		"lists the project scan's messages once whatever the order (%s)",
+		async (_name, messages) => {
+			mockSummaries.length = 0;
+			mockSummaries.push(
+				sum(
+					"/proj/src/ui.ts",
+					{ warnings: 1 },
+					{
+						diagnostics: [
+							{
+								severity: "warning",
+								message: "Avoid alert()",
+								line: 5,
+								rule: "ast-grep:no-alert",
+								tool: "ast-grep",
+							},
+						],
+					},
+				),
+			);
+			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue({
+				version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
+				cwd: "/proj",
+				tier: "cheap",
+				scannedAt: "2026-01-01T00:00:00.000Z",
+				filesScanned: 1,
+				runners: ["ast-grep-napi"],
+				diagnostics: messages.map((message) => ({
+					filePath: "/proj/src/ui.ts",
+					line: 5,
+					severity: "warning",
+					semantic: "warning",
+					tool: "ast-grep-napi",
+					runner: "ast-grep-napi",
+					rule: "no-alert",
+					message,
+					source: "project-scan",
+				})),
+			});
+			const result = await run(
+				makeTool(
+					{},
+					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
+				),
+				{ mode: "full", refreshRunners: "cached" },
+			);
+			// The stored row, and the scan's message the stored lane lacks: its copy
+			// of the stored one is not a second row (#6085).
+			expect(result.details).toMatchObject({ totalWarnings: 2 });
+			const text = String(result.content[0].text);
+			expect(text.match(/Avoid alert\(\)(?: twice)?/g)?.sort()).toEqual([
+				"Avoid alert()",
+				"Avoid alert() twice",
+			]);
+		},
+	);
+
 	it("filters ignored cached/widget/project diagnostics when merging full mode (#279)", async () =>
 		withIgnoredFixture(async (cwd) => {
 			const keep = path.join(cwd, "src", "keep.ts");
@@ -6220,6 +6287,9 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 	// RECURRENCE GUARDED: the dedup key and the per-file grouping took the
 	// session's spelling, so a partially covered sweep of the real path added
 	// the row the widget already held under the link, in a second file group.
+	// #6085: the stored row and the sweep's copy carry ONE message, so they are
+	// one finding of one lane; a lane's second message at a place is another
+	// finding (the finding identity table), so a reworded copy would list twice.
 	it("renders one row in one group for a finding held under the link and swept under the real path", async (ctx) => {
 		if (fx.skipReason) return ctx.skip(fx.skipReason);
 		mockSummaries.push(
@@ -6235,7 +6305,7 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fullTool([
 				{
 					filePath: fx.realFile,
-					diagnostics: [lspRow("swept under the real path")],
+					diagnostics: [lspRow("held under the link")],
 					count: 1,
 					unconfirmedServerIds: ["other-server"],
 				},
@@ -6244,8 +6314,9 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fx.repo,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("held under the link");
-		expect(text).not.toContain("swept under the real path");
+		expect(
+			text.split("\n").filter((line) => line.includes("held under the link")),
+		).toHaveLength(1);
 		expect(result.details).toMatchObject({ totalBlocking: 1 });
 		const headers = text
 			.split("\n")
@@ -6375,6 +6446,7 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 	// RECURRENCE GUARDED: the dedup key took the sweep's spelling while the
 	// stored row's key was recorded under the identity, so the same finding
 	// swept under the link rendered twice beside the widget's row.
+	// #6085: one message on both sides, as above.
 	it("renders one row for a finding held under the real path and swept under the link", async (ctx) => {
 		if (fx.skipReason) return ctx.skip(fx.skipReason);
 		mockSummaries.push(
@@ -6392,7 +6464,7 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fullTool([
 				{
 					filePath: fx.fileLink,
-					diagnostics: [lspRow("swept under the link")],
+					diagnostics: [lspRow("held under the real path")],
 					count: 1,
 					unconfirmedServerIds: ["other-server"],
 				},
@@ -6401,8 +6473,11 @@ describe("lens_diagnostics mode=full keys one file once across link spellings (#
 			fx.repo,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("held under the real path");
-		expect(text).not.toContain("swept under the link");
+		expect(
+			text
+				.split("\n")
+				.filter((line) => line.includes("held under the real path")),
+		).toHaveLength(1);
 		expect(result.details).toMatchObject({ totalBlocking: 1 });
 	});
 
@@ -6463,4 +6538,65 @@ describe("lens_diagnostics severity validation (#5138 D9)", () => {
 			removeTempDirSync(tmpDir);
 		}
 	});
+});
+
+// #6098 round 3 (review F3c): the full-sweep answer's text, as the agent
+// reads it, for a warm-up whose touch stated `eitherTrust` (a refused
+// project-code primary beside an admitted one that failed for another
+// reason). Real service and real renderer; only the servers are test
+// doubles, so the reason is the sweep's own derivation.
+describe("lens_diagnostics mode=full names a mixed trust refusal (#6098)", () => {
+	it(
+		"renders the mixed sentence for a refused-beside-failing sweep",
+		{ timeout: 60_000 },
+		async () => {
+			const base = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-mixed-"));
+			const file = path.join(base, "main.py");
+			fs.writeFileSync(file, "x = 1\n");
+			const trust = await import("../../clients/project-trust.js");
+			const lspConfig = await import("../../clients/lsp/config.js");
+			const { LSPService } = await import("../../clients/lsp/index.js");
+			const refusedSpawn = vi.fn(async () => undefined);
+			const admittedSpawn = vi.fn(async () => undefined);
+			const servers: import("../../clients/lsp/server.js").LSPServerInfo[] = [
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					idleEviction: "resident",
+					role: "language",
+					root: async () => base,
+					spawn: refusedSpawn,
+				},
+				{
+					id: "pyright",
+					name: "Pyright",
+					extensions: [".py"],
+					idleEviction: "resident",
+					role: "language",
+					trustAllowed: true,
+					root: async () => base,
+					spawn: admittedSpawn,
+				},
+			];
+			lspConfig._setServersForFileForTests(() => servers);
+			trust.setProjectTrustState("untrusted");
+			const service = new LSPService();
+			try {
+				const tool = makeTool({}, service);
+				const result = await run(tool, { mode: "full", paths: [file] }, base);
+				const text = String(result.content[0].text);
+				expect(text).toContain(
+					"no primary language server answered (it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers)",
+				);
+				expect(refusedSpawn).not.toHaveBeenCalled();
+				expect(admittedSpawn).toHaveBeenCalledTimes(1);
+			} finally {
+				await service.shutdown();
+				lspConfig._setServersForFileForTests(undefined);
+				trust.resetProjectTrust();
+				removeTempDirSync(base);
+			}
+		},
+	);
 });

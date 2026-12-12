@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { mapGeneratedLineToOriginal } from "./mutation-source-map.mjs";
+import { parseVitestSummary, stripAnsi } from "./vitest-summary.mjs";
 
 const IMPORT_SPECIFIER_RE =
 	/(?:from\s+|import\s*(?:\(\s*)?|require\(\s*)["']([^"']+)["']/g;
@@ -637,6 +638,67 @@ export const isDryRunTimeout = (output = "") =>
 	DRY_RUN_TIMEOUT_RE.test(output) && !DRY_RUN_TESTS_FAILED_RE.test(output);
 
 /**
+ * The first lines of a failed dry run's console that say why it failed: from
+ * the first failure marker or error line, colour codes stripped, bounded. The
+ * job log of a tool failure carries this and nothing of Stryker's own output
+ * (#6062). With no marker the last lines stand in.
+ *
+ * @param {string} [output]
+ * @param {{maxLines?: number, maxChars?: number}} [limits]
+ * @returns {string}
+ */
+export function failureExcerpt(
+	output = "",
+	{ maxLines = 30, maxChars = 2500 } = {},
+) {
+	const lines = stripAnsi(output).split("\n");
+	const first = lines.findIndex((line) =>
+		/^\s*(?:FAIL|×|❯)\s|\b(?:\w*Error|ERROR)\b/.test(line),
+	);
+	return lines
+		.slice(first === -1 ? Math.max(0, lines.length - maxLines) : first)
+		.slice(0, maxLines)
+		.join("\n")
+		.trim()
+		.slice(0, maxChars);
+}
+
+/**
+ * The tests a failed initial run may leave out of the mutation run (#6062): a
+ * test the run's console names as failed, that is not one of the PR's own, that
+ * no coverage probe showed executing a changed line, and that passes when run
+ * alone on the same tree. Only that last answer admits a test: a probe that
+ * went unanswered says nothing, because a test the PR breaks fails its own
+ * probe, and a failing test that executes a changed line may be the diff's
+ * doing. A test nobody could run alone, or that fails alone, stays and the run
+ * keeps the failure. When every test would go, nothing would be measured, and
+ * the answer is empty.
+ *
+ * @param {{output: string, tests: string[], ownTests: string[], lines: Map<string, number | null>, passesAlone?: (test: string) => boolean}} args
+ *   `lines` is the probe's changed-line count per test, null when unanswered;
+ *   `passesAlone` runs one test file alone on the tree (absent: none passes)
+ * @returns {string[]}
+ */
+export function droppableFailedTests({
+	output,
+	tests,
+	ownTests,
+	lines,
+	passesAlone = () => false,
+}) {
+	const failed = new Set(parseVitestSummary(output).failedFiles);
+	const own = new Set(ownTests);
+	const droppable = tests.filter(
+		(test) =>
+			failed.has(test) &&
+			!own.has(test) &&
+			!(lines.get(test) > 0) &&
+			passesAlone(test),
+	);
+	return droppable.length < tests.length ? droppable : [];
+}
+
+/**
  * @param {{status: number|null, signal?: string|null, error?: Error & {code?: string}}} result
  * @param {number} budgetMinutes
  * @param {{tests?: string[], output?: string, dryRunTimeoutMinutes?: number}} [details]
@@ -648,13 +710,7 @@ export function describeStrykerFailure(
 	budgetMinutes,
 	{ tests = [], output = "", dryRunTimeoutMinutes } = {},
 ) {
-	const failed = [
-		...new Set(
-			[...output.matchAll(/(?:FAIL|×|❯)\s+(tests\/[^\s:]+)/g)].map(
-				(match) => match[1],
-			),
-		),
-	];
+	const failed = parseVitestSummary(output).failedFiles;
 	const named = failed.length > 0 ? failed : tests;
 	const suffix =
 		named.length > 0

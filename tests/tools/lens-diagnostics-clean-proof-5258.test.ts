@@ -18,11 +18,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import {
 	clearWidgetState,
+	getFileDiagnosticSummaries,
+	getWidgetSummary,
+	reconcileStaleWidgetFiles,
 	recordDiagnostics,
+	recordFormatter,
 	recordRunner,
+	renderWidget,
 } from "../../clients/widget-state.js";
+import { formatIssuesStatus } from "../../clients/issues-status.js";
 import {
 	removeTempDirSync,
 	setupTestEnvironment,
@@ -254,5 +261,83 @@ describe("lens_diagnostics claims clean only with proof (#5258)", () => {
 		expect(cleanVerdict({ scope: 2, proven: 2, findings: 1 })).toBe(false);
 		expect(cleanVerdict({ scope: 0, proven: 0, findings: 0 })).toBe(false);
 		expect(cleanVerdict({ scope: 2, proven: 1, findings: 0 })).toBe(false);
+	});
+
+	// Recurrence prevented: #5258, PR #6078 verify F2. `reconcileCorrelatedScanDiagnostics`
+	// committed every file a mode=full scan handed it, confirmed or not, and the
+	// commit made the snapshot final: a formatted file no check had covered went
+	// from `· pending` to `✓ clean` after any full scan, on master as well.
+	describe("a file the full scan did not confirm stays unproven", () => {
+		let other: string;
+
+		beforeEach(() => {
+			other = path.join(tmp, "b.ts");
+			fs.writeFileSync(other, "export const other = 2;\n");
+		});
+
+		const rowOf = (name: string) =>
+			stripTerminalSequences(
+				renderWidget(69, { fg: (_c: string, s: string) => s }).join("\n"),
+			)
+				.split("\n")
+				.find((line) => line.includes(name)) ?? "";
+
+		const finalOf = (name: string) =>
+			getFileDiagnosticSummaries().find((s) => s.filePath.endsWith(name))
+				?.hasFinalSnapshot;
+
+		it("a formatted file no lane confirmed reads pending, never clean", async () => {
+			recordFormatter(file, "biome", true, true);
+			recordFormatter(other, "biome", true, true);
+			expect(rowOf("a.ts")).toContain("pending");
+			// The sweep answers for b.ts only; a.ts is handed over unconfirmed.
+			const { text, summary } = await run(
+				{ mode: "full", paths: [file, other] },
+				sweepOf([{ filePath: other }]),
+			);
+			expect(
+				rowOf("a.ts").trimStart().startsWith("· a.ts"),
+				rowOf("a.ts"),
+			).toBe(true);
+			expect(rowOf("a.ts")).toContain("pending");
+			expect(rowOf("a.ts")).not.toContain("clean");
+			expect(finalOf("a.ts")).toBe(false);
+			expect(getWidgetSummary().hasPendingAnalysis).toBe(true);
+			expect(formatIssuesStatus(getWidgetSummary()) ?? "").not.toContain(
+				"clean",
+			);
+			expect(text).not.toContain("No issues across");
+			expect(summary).not.toContain("clean");
+			// The other surfaces say the same.
+			const all = await run({ mode: "all" }, sweepOf([]));
+			expect(all.text).not.toContain("✓");
+			expect(all.summary).not.toContain("clean");
+			const delta = await run({ mode: "delta" }, sweepOf([]));
+			expect(delta.summary).not.toContain("clean");
+		});
+
+		// The control: a file a lane confirmed in the same scan still ends final,
+		// because `reconcileScanDiagnostics` commits it before the correlated write.
+		it("a formatted file a lane confirmed in the same scan ends final and clean", async () => {
+			recordFormatter(file, "biome", true, true);
+			await run({ mode: "full", paths: [file] }, sweepOf([{ filePath: file }]));
+			expect(finalOf("a.ts")).toBe(true);
+			expect(
+				rowOf("a.ts").trimStart().startsWith("✓ a.ts"),
+				rowOf("a.ts"),
+			).toBe(true);
+			expect(rowOf("a.ts")).toContain("clean");
+		});
+
+		it("a stale record the sweep marked unfinished stays unfinished", async () => {
+			recordDiagnostics(file, []);
+			const later = new Date(Date.now() + 60_000);
+			fs.utimesSync(file, later, later);
+			expect(await reconcileStaleWidgetFiles()).toBe(1);
+			expect(finalOf("a.ts")).toBe(false);
+			await run({ mode: "full", paths: [file] }, sweepOf([]));
+			expect(finalOf("a.ts")).toBe(false);
+			expect(getWidgetSummary().hasPendingAnalysis).toBe(true);
+		});
 	});
 });

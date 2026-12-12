@@ -331,7 +331,6 @@ Verified in `index.ts`:
 | `/lens-perf` | Slowest latency-log phases (p50/p99). |
 | `/lens-tools` | Tool installation status (global / auto-installed / npx fallback). |
 | `/lens-tdi` | Technical Debt Index and project health trend. |
-| `/lens-map` | Render an interactive HTML dependency map to disk. |
 | `/lens-allow-edit <path>` | Arm a one-time read-guard exemption. |
 
 ### If you are an MCP client (e.g. Claude Code), not running inside pi

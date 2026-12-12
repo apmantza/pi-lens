@@ -7,6 +7,7 @@
  * `actionable_warnings_report durationMs 187891` for `warnings: 0`, with
  * `~/.claude/plans/*.md` among the files it opened.
  */
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -316,7 +317,10 @@ describe("#2504 r4 F2 — the wall budget bounds one file's round trips", () => 
 		expect(elapsedMs).toBeLessThan(400);
 		const inFileBudget = getDegradationSummary()
 			.flatMap((group) => group.latestReasons)
-			.filter((entry) => entry.subject.includes("in-file-budget"));
+			.filter(
+				(entry) =>
+					entry.subject === truncateForLedger(`${tmpDir}:in-file-budget`),
+			);
 		expect(inFileBudget.length).toBe(1);
 		expect(inFileBudget[0].reason).toContain(
 			"were NOT checked for fix actions",
@@ -362,7 +366,10 @@ describe("#2504 r4 S-1 — the per-file code-action fan-out cap", () => {
 		);
 		const fanout = getDegradationSummary()
 			.flatMap((group) => group.latestReasons)
-			.filter((entry) => entry.subject.includes("code-action-fanout"));
+			.filter(
+				(entry) =>
+					entry.subject === truncateForLedger(`${tmpDir}:code-action-fanout`),
+			);
 		expect(fanout.length).toBe(1);
 		// #2504 r4 (S-2): a capped warning is skipped BEFORE its record exists,
 		// and an action-less record is dropped, so it is not reported at all.

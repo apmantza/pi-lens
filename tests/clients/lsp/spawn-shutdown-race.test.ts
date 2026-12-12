@@ -6,9 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
+// The pid below is fake: the real ladder would signal it. The real ladder
+// against a real group is proved in kill-process-tree-real-child.test.ts.
+const killProcessTree = vi.fn(async () => {});
 
 vi.mock("../../../clients/lsp/client.js", () => ({
 	createLSPClient,
+	killProcessTree,
 }));
 
 describe("LSPService spawn-shutdown race (#706)", () => {
@@ -19,6 +23,7 @@ describe("LSPService spawn-shutdown race (#706)", () => {
 		);
 		getServersForFileWithConfig.mockReset();
 		createLSPClient.mockReset();
+		killProcessTree.mockClear();
 	});
 
 	afterEach(() => {
@@ -88,8 +93,13 @@ describe("LSPService spawn-shutdown race (#706)", () => {
 		await shutdownPromise;
 		await spawnPromise;
 
-		// The raw process should have been killed (Guard 1)
-		expect(mockKill).toHaveBeenCalled();
+		// The raw process goes down the fast shutdown ladder (Guard 1, #5985 L1):
+		// its whole group, not one SIGTERM to the leader.
+		expect(killProcessTree).toHaveBeenCalledWith(
+			expect.objectContaining({ kill: mockKill }),
+			999,
+			{ fast: true },
+		);
 		// createLSPClient should not have been called at all since guard fires first
 		expect(createLSPClient).not.toHaveBeenCalled();
 		// state.clients must remain empty

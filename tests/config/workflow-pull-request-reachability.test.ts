@@ -235,6 +235,8 @@ const EXEMPTIONS: Readonly<Record<string, string>> = {
 		"the tracking-issue writer for the advisory nightly drift lane above (#4077): it files, refreshes or closes one issue from that lane's outcomes, scoped to the schedule or master, so a pull request has no drift to report and must not write the issue",
 	".github/workflows/install-smoke.yml::host-latest-smoke":
 		"advisory nightly drift lane: it installs the newest published host to detect upstream drift on a schedule, a signal about the ecosystem's state at a point in time rather than about the PR's diff (#2613)",
+	".github/workflows/tla-nightly.yml::report":
+		"the #3878 nightly tracking-issue writer reads merged history and files, updates or closes one issue; only scheduled or manual master runs may write that record. PRs exercise the TLC shard runner and the drift reporter tests without an issue-write token",
 };
 
 describe("every PR-triggerable workflow job is reachable on a pull request (#3043)", () => {

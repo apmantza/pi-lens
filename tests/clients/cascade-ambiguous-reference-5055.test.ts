@@ -137,7 +137,7 @@ async function cascadeAfterEdit(
 			shutdown: vi.fn(async () => {}),
 			touchFile: vi.fn(async (file: string) => {
 				touched.push(toPosix(path.relative(env.tmpDir, file)));
-				return { diags: [] };
+				return { diags: [], confirmation: "confirmed" };
 			}),
 		});
 		const { computeCascadeForFile } =

@@ -144,6 +144,8 @@ const ACTIVATION_STATE: Readonly<Record<string, string>> = {
 		"the last text this activation published to the issues status; the dedupe key for a host call that repaints the footer (#5588)",
 	lensEnabled:
 		"the /lens-toggle choice; D6 was not approved, so it resets per activation (N6 accepted)",
+	lensWidgetCollapsed:
+		"the header-click collapse choice; D6 was not approved, so it resets per activation (N6 accepted)",
 	lensWidgetVisible:
 		"the /lens-widget-toggle choice; D6 was not approved, so it resets per activation (N6 accepted)",
 	mountedLensWidgetUi: "the UI this activation mounted its widget on",
@@ -199,6 +201,8 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 		"kept: a monotonic token source; restarting it would let an old settle's token match a new one",
 	_owedAnchors: "reset",
 	_owedRunners: "reset",
+	_ownWritesRunning:
+		"kept: a running writer releases its own count when it ends, and a reset under it would leave the next session's record open to its late bytes (#5998)",
 	_partialApplies:
 		"kept: keyed by one call's own input object, so an entry dies with that call and no session can read another's; a call in flight across a reset still reports what its host edit wrote (#5120)",
 	_pendingCascadeRuns: "reset",

@@ -101,6 +101,7 @@ import {
 	auditRegistry,
 	listSourceFiles,
 } from "../../../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../../../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -378,19 +379,19 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"the analysis root reaches runAnalyze as `key` (path.resolve(targetDir)); the name carries no `cwd`, so the wrapper rule reads it as unsupplied. Same #2894 verdict as dead-code-client: the input is a directory, and `resolveToolCwd` dirnames its `file` argument",
 	],
 	[
-		"clients/lsp/server.ts#tryGoInstallGopls:a28791c7",
+		"clients/lsp/server-launch.ts#tryGoInstallGopls:a28791c7",
 		"`go install golang.org/x/tools/gopls@latest` — installs into the Go tool directory",
 	],
 	[
-		"clients/lsp/server.ts#tryDotnetToolInstall:408e7057",
+		"clients/lsp/server-launch.ts#tryDotnetToolInstall:408e7057",
 		"`dotnet tool install --tool-path <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
-		"clients/lsp/server.ts#tryDotnetToolInstall:f9b474e8",
+		"clients/lsp/server-launch.ts#tryDotnetToolInstall:f9b474e8",
 		"`dotnet tool update --tool-path <pi-lens bin>` — the update half of the same install",
 	],
 	[
-		"clients/lsp/server.ts#tryGemInstall:b2e61c88",
+		"clients/lsp/server-launch.ts#tryGemInstall:b2e61c88",
 		"`gem install <gem> --bindir <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
@@ -719,7 +720,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"runAutofix forwards its own `cwd` parameter into tryEslintFix",
 	],
 	[
-		"clients/pipeline.ts#analysePipeline:128f8f18~dbf27697",
+		"clients/pipeline.ts#analysePipeline:a480b144~dbf27697",
 		"analysePipeline forwards its language `cwd` into runAutofix and separately passes the authoritative session root for adopted-writer admission (#4309)",
 	],
 	[
@@ -860,22 +861,26 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 		detail: `${site.file}:${site.line} (${site.callee})`,
 	});
 
-	it("scans the whole runner directory and finds the pinned population", () => {
-		// The emptiness guard first (defect shape 10, #1718): a sweep that
-		// matched nothing must fail, not read as clean.
-		assertNonEmptyScan(
-			"runner-spawn-cwd-sweep: spawn-bearing source files scanned",
-			files.length,
-		);
-		assertNonEmptyScan(
-			"runner-spawn-cwd-sweep: spawn and wrapper call sites found",
-			sites.length,
-		);
-		expect(files.length, "spawn population files").toBe(EXPECTED_FILES);
-		expect(sites.filter((site) => site.kind === "direct")).toHaveLength(
-			EXPECTED_DIRECT_SITES,
-		);
-	});
+	it(
+		"scans the whole runner directory and finds the pinned population",
+		() => {
+			// The emptiness guard first (defect shape 10, #1718): a sweep that
+			// matched nothing must fail, not read as clean.
+			assertNonEmptyScan(
+				"runner-spawn-cwd-sweep: spawn-bearing source files scanned",
+				files.length,
+			);
+			assertNonEmptyScan(
+				"runner-spawn-cwd-sweep: spawn and wrapper call sites found",
+				sites.length,
+			);
+			expect(files.length, "spawn population files").toBe(EXPECTED_FILES);
+			expect(sites.filter((site) => site.kind === "direct")).toHaveLength(
+				EXPECTED_DIRECT_SITES,
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("the population rule admits exactly what the scan can see", () => {
 		// The population predicate must admit every child-process binding spelling
@@ -961,14 +966,18 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 		).toBe(false);
 	});
 
-	it("finds at least one spawn seam in every population file", () => {
-		const seen = new Set(sites.map((site) => site.file));
-		expect(
-			files
-				.map((file) => path.relative(REPO_ROOT, file))
-				.filter((file) => !seen.has(file)),
-		).toEqual([]);
-	});
+	it(
+		"finds at least one spawn seam in every population file",
+		() => {
+			const seen = new Set(sites.map((site) => site.file));
+			expect(
+				files
+					.map((file) => path.relative(REPO_ROOT, file))
+					.filter((file) => !seen.has(file)),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("discovers exactly the known spawn-routing wrappers", () => {
 		const discovered = sites
@@ -1039,40 +1048,44 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 		).toEqual([]);
 	});
 
-	it("no runner reaches safeSpawn* under an alias or through call/apply", () => {
-		// R3-F2. These spellings are not sites, so they cannot move the pinned
-		// population and nothing else in this file would notice them. Zero
-		// occupancy today; asserted so it stays that way.
-		const patterns: ReadonlyArray<{ what: string; re: RegExp }> = [
-			{
-				what: "aliased import (`safeSpawnAsync as x`)",
-				re: /\bsafeSpawn(?:Async|Sync)\s+as\s+\w+/,
-			},
-			{
-				what: "indirect call (`safeSpawnAsync.call/.apply`)",
-				re: /\bsafeSpawn(?:Async|Sync)\s*\.\s*(?:call|apply|bind)\b/,
-			},
-			{
-				what: "Reflect.apply(safeSpawnAsync, …)",
-				re: /\bReflect\s*\.\s*apply\s*\(\s*safeSpawn(?:Async|Sync)\b/,
-			},
-		];
-		const offenders: string[] = [];
-		for (const file of files) {
-			const source = fs.readFileSync(file, "utf8");
-			for (const { what, re } of patterns) {
-				if (re.test(source)) {
-					offenders.push(`  ${path.relative(REPO_ROOT, file)}: ${what}`);
+	it(
+		"no runner reaches safeSpawn* under an alias or through call/apply",
+		() => {
+			// R3-F2. These spellings are not sites, so they cannot move the pinned
+			// population and nothing else in this file would notice them. Zero
+			// occupancy today; asserted so it stays that way.
+			const patterns: ReadonlyArray<{ what: string; re: RegExp }> = [
+				{
+					what: "aliased import (`safeSpawnAsync as x`)",
+					re: /\bsafeSpawn(?:Async|Sync)\s+as\s+\w+/,
+				},
+				{
+					what: "indirect call (`safeSpawnAsync.call/.apply`)",
+					re: /\bsafeSpawn(?:Async|Sync)\s*\.\s*(?:call|apply|bind)\b/,
+				},
+				{
+					what: "Reflect.apply(safeSpawnAsync, …)",
+					re: /\bReflect\s*\.\s*apply\s*\(\s*safeSpawn(?:Async|Sync)\b/,
+				},
+			];
+			const offenders: string[] = [];
+			for (const file of files) {
+				const source = fs.readFileSync(file, "utf8");
+				for (const { what, re } of patterns) {
+					if (re.test(source)) {
+						offenders.push(`  ${path.relative(REPO_ROOT, file)}: ${what}`);
+					}
 				}
 			}
-		}
-		expect(
-			offenders,
-			"a spawn reached this way is invisible to the scan -- it is not a " +
-				"call site, so it cannot move the pinned population either, and " +
-				"#2691's shape would ride in uncounted. Call safeSpawnAsync / " +
-				"safeSpawnSync by name:\n" +
-				offenders.join("\n"),
-		).toEqual([]);
-	});
+			expect(
+				offenders,
+				"a spawn reached this way is invisible to the scan -- it is not a " +
+					"call site, so it cannot move the pinned population either, and " +
+					"#2691's shape would ride in uncounted. Call safeSpawnAsync / " +
+					"safeSpawnSync by name:\n" +
+					offenders.join("\n"),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

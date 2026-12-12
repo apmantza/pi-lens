@@ -35,6 +35,7 @@ import {
 	type DispositionMarkTarget,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { hasUsableResult } from "./dispatch/types.js";
 import { defineSessionStore } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
@@ -653,22 +654,15 @@ export function reconcileWidgetDisposition(
 	)
 		return;
 	// A mark re-tags the rows the record already holds; it says nothing about
-	// whether the file was analysed again. An unfinished record (one the stale
-	// sweep kept, #4625, or one a runner has begun on) therefore stays unfinished
-	// and keeps its clock, or the mark would turn it into a final clean snapshot.
-	const { hasFinalDiagnosticsSnapshot, touchedAt } = rec;
+	// whether the file was analysed again, so it never finishes the record.
 	commitDiagnostics(
 		rec,
 		target.filePath,
 		normalized,
 		Date.now(),
 		fileMapKey(target.filePath),
-		false,
+		{ retainSuppressed: false, keepUnfinished: true },
 	);
-	if (!hasFinalDiagnosticsSnapshot) {
-		rec.hasFinalDiagnosticsSnapshot = false;
-		rec.touchedAt = touchedAt;
-	}
 }
 
 /** Reserve a widget write for a producer that has no runtime write index. */
@@ -875,6 +869,28 @@ function migrateEntryStamps(
 	});
 }
 
+/**
+ * #5258: a saved record that claims a final snapshot without proof that a check
+ * completed. A record with a formatter row and no `uncheckedReason`, whose
+ * runner rows hold no usable result ({@link hasUsableResult}), is the shape of
+ * a file only a formatter touched: every release before 4.4.9 saved one (no
+ * verdict, so no reason), and so did 4.6.0's full-scan write for a file no lane
+ * confirmed. A confirmed scan writes neither row kind and stays proven; a
+ * record that holds findings came from a check's write, whatever its runner
+ * rows say (a saved row has no `failureKind`, so a blocking failure reads as
+ * unusable here).
+ */
+function savedWithoutProofOfCheck(
+	f: PersistedWidgetState["files"][number],
+): boolean {
+	return (
+		(f.formatters ?? []).length > 0 &&
+		typeof f.uncheckedReason !== "string" &&
+		!(f.runners ?? []).some(([, run]) => hasUsableResult(run)) &&
+		(f.allDiagnostics ?? []).length === 0
+	);
+}
+
 export function importWidgetState(
 	state: PersistedWidgetState | undefined,
 ): boolean {
@@ -944,7 +960,9 @@ export function importWidgetState(
 			diagnostics: migrateEntryStamps(f.diagnostics, recordTouchedAt),
 			allDiagnostics: migratedAllDiagnostics,
 			diagnosticCounts: countDiagnostics(migratedAllDiagnostics),
-			hasFinalDiagnosticsSnapshot: f.hasFinalDiagnosticsSnapshot ?? false,
+			hasFinalDiagnosticsSnapshot:
+				(f.hasFinalDiagnosticsSnapshot ?? false) &&
+				!savedWithoutProofOfCheck(f),
 			...(typeof f.uncheckedReason === "string" && {
 				uncheckedReason: f.uncheckedReason,
 				...(f.uncheckedInapplicable === true && {
@@ -1406,29 +1424,50 @@ function commitDiagnostics(
 	incoming: WidgetDiagnostic[],
 	observedAt: number | undefined,
 	key = fileMapKey(filePath),
-	/**
-	 * #3158: apply the suppressed-row retention rule to this write. True for
-	 * every seam that hands in a fresh SCAN of the file (`recordDiagnostics` and
-	 * both reconciles), false for `reconcileWidgetDisposition`, which re-maps the
-	 * record's own current rows and is the seam that RETIRES a retained row —
-	 * re-adding what it just dropped would make retirement rule 3 inert.
-	 */
-	retainSuppressed = true,
+	{
+		retainSuppressed = true,
+		keepUnfinished = false,
+	}: {
+		/**
+		 * #3158: apply the suppressed-row retention rule to this write. True for
+		 * every seam that hands in a fresh SCAN of the file (`recordDiagnostics`
+		 * and both reconciles), false for `reconcileWidgetDisposition`, which
+		 * re-maps the record's own current rows and is the seam that RETIRES a
+		 * retained row — re-adding what it just dropped would make retirement
+		 * rule 3 inert.
+		 */
+		retainSuppressed?: boolean;
+		/**
+		 * #5258: store the rows without finishing the record. For a write that
+		 * says nothing about whether a check completed on the file (a mark, or the
+		 * correlated scan write that is handed files no lane confirmed): an
+		 * unfinished record (one the stale sweep kept, #4625, a runner has begun
+		 * on, or a formatter created) stays unfinished and keeps its clock, and a
+		 * record the write creates starts unfinished. Decided before the store
+		 * notifies, so no listener reads an intermediate final snapshot.
+		 */
+		keepUnfinished?: boolean;
+	} = {},
 ): void {
+	const wasFinal = rec.hasFinalDiagnosticsSnapshot;
+	const priorTouchedAt = rec.touchedAt;
 	const normalized = retainSuppressed
 		? retainSuppressedRows(rec.allDiagnostics, incoming, filePath)
 		: incoming;
 	rec.diagnosticCounts = countDiagnostics(normalized);
 	rec.diagnostics = capStoredDiagnostics(normalized);
 	rec.allDiagnostics = normalized;
-	rec.hasFinalDiagnosticsSnapshot = true;
+	const unfinished = keepUnfinished && !wasFinal;
+	rec.hasFinalDiagnosticsSnapshot = !unfinished;
 	// Record-level `touchedAt` is the FRESHEST per-entry observation in the merged
 	// set (#1186) — drives render recency and the empty-record stale gate. On a
 	// merge (`reconcileCascadeNeighborLspErrors`) this is the newest of the
 	// preserved + incoming entries, not the (possibly aging) incoming stamp, so a
 	// record holding a fresh preserved entry doesn't sort/gate as stale. Empty set
 	// falls back to the passed `observedAt` (or now).
-	rec.touchedAt = freshestObservation(normalized, observedAt ?? Date.now());
+	rec.touchedAt = unfinished
+		? priorTouchedAt
+		: freshestObservation(normalized, observedAt ?? Date.now());
 	files.set(key, rec);
 	requestRender();
 }
@@ -1686,6 +1725,14 @@ export function reconcileCascadeNeighborLspErrors(
  * `touchedAt` records when the truth was seen, not when it was written. Omit
  * it for genuinely fresh observations (a just-completed touch/scan), which are
  * observed now.
+ *
+ * #6034: `incomplete` is true for a check that reached some of the servers
+ * that speak for the file and not the others (one timed out, has not
+ * published, is still loading). The servers that did not answer still hold
+ * their earlier rows, and the store cannot say which row is whose, so such a
+ * check removes nothing: its findings are added (see
+ * {@link addIncompleteScanRows}) and the record is not finished. Returns
+ * `false`: it is not authoritative.
  */
 export function reconcileScanDiagnostics(
 	filePath: string,
@@ -1703,9 +1750,68 @@ export function reconcileScanDiagnostics(
 	confirmed: boolean,
 	writeIndex?: number,
 	observedAt?: number,
+	incomplete = false,
 ): boolean {
 	if (!confirmed) return false;
+	if (incomplete) {
+		addIncompleteScanRows(filePath, diagnostics, writeIndex, observedAt);
+		return false;
+	}
 	return recordDiagnostics(filePath, diagnostics, writeIndex, observedAt);
+}
+
+/**
+ * #6034: the place an incomplete check's finding sits at, which is how it is
+ * told from a row it already reported. The same tool, rule, severity, line and
+ * message is one row whatever its column says. Another severity, or a message
+ * that moved, is another row: two servers on one file can report one place.
+ */
+function placeOf(d: WidgetDiagnostic): string {
+	return JSON.stringify([
+		d.tool,
+		d.rule,
+		d.severity,
+		d.line ?? null,
+		d.message,
+	]);
+}
+
+/**
+ * #6034: add an incomplete check's findings to the record without removing a
+ * row the check did not re-report. Each incoming finding replaces one stored
+ * row at its `placeOf` (the same message at the same place), and a stored row
+ * is claimed once, so repeats leave one row and a server that did not answer
+ * keeps its row. A finding whose message moved shows beside its old row until a
+ * complete check or the stale sweep after an edit. A row a mark tagged keeps its
+ * tag and is never replaced. The record is stored unfinished (`keepUnfinished`,
+ * #5258): the rows are not a final snapshot, and a check that adds nothing
+ * writes nothing, so it creates no record either.
+ */
+function addIncompleteScanRows(
+	filePath: string,
+	diagnostics: readonly RawWidgetDiagnostic[],
+	writeIndex?: number,
+	observedAt?: number,
+): void {
+	if (diagnostics.length === 0) return;
+	const key = fileMapKey(filePath);
+	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return;
+	runnerWriteGuard.shouldWrite(key, writeIndex);
+	const observedTs = observedAt ?? Date.now();
+	const rec = getOrCreate(filePath, key);
+	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
+	const kept = [...rec.allDiagnostics];
+	for (const row of incoming) {
+		const i = kept.findIndex(
+			(d) => d.disposition === undefined && placeOf(d) === placeOf(row),
+		);
+		if (i >= 0) kept.splice(i, 1);
+	}
+	commitDiagnostics(rec, filePath, [...incoming, ...kept], observedTs, key, {
+		// The record's own rows are in the set already, marks and all.
+		retainSuppressed: false,
+		keepUnfinished: true,
+	});
 }
 
 /**
@@ -1736,8 +1842,12 @@ export function reconcileCorrelatedScanDiagnostics(
 	const rec = getOrCreate(filePath, key);
 	// #5285 r3: the unchecked reason stays. This commit is handed every file
 	// whether or not a server confirmed it; a confirmed file already lost its
-	// reason through `reconcileScanDiagnostics`, earlier in the same scan.
-	commitDiagnostics(rec, filePath, correlated, observedTs, key);
+	// reason, and finished, through `reconcileScanDiagnostics`, earlier in the
+	// same scan. #5258: an unconfirmed one is stored but not finished, or the
+	// scan would turn a file no check covered into a final clean snapshot.
+	commitDiagnostics(rec, filePath, correlated, observedTs, key, {
+		keepUnfinished: true,
+	});
 }
 
 /**
@@ -2600,7 +2710,9 @@ export function renderWidget(
 	// An options object instead of a boolean flag parameter, per no-flag-argument.
 	// `hideWhenClean` (widget.hideWhenClean): draw nothing while no error,
 	// warning or unchecked file is outstanding.
-	opts?: { compact?: boolean; hideWhenClean?: boolean },
+	// `collapsed`: the header row was clicked, so every row below it is hidden
+	// behind one hint line. Ignored by `compact`, which is already header-only.
+	opts?: { compact?: boolean; hideWhenClean?: boolean; collapsed?: boolean },
 ): string[] {
 	const dim = (s: string) => theme.fg("dim", s);
 	const red = (s: string) => theme.fg("error", s);
@@ -2778,7 +2890,9 @@ export function renderWidget(
 		// than five demoted rows delivers the visible ones and counts the batch,
 		// which is the conservative direction — it retires no LATER than the rows
 		// the agent actually read.
-		if (blockers.some(isDependencyDriftDemoted)) {
+		// #6049 review: a collapsed frame draws none of these rows, so marking them
+		// delivered would spend the #2275 per-turn cap on a row nobody saw.
+		if (!opts?.collapsed && blockers.some(isDependencyDriftDemoted)) {
 			renderedDependencyDriftFiles.add(rec.filePath);
 		}
 		for (const d of blockers) {
@@ -2808,6 +2922,15 @@ export function renderWidget(
 	if (!useHorizontal && spawning.length > 0) {
 		const ids = spawning.map((s) => s.serverId).join(" ");
 		lines.push(fitLine(` ${dim(`LSP spawning: ${ids}`)}`, w));
+	}
+
+	// Mouse collapse: the header row is the click target, so it stays byte-identical
+	// in both states and one dim hint line answers for the rows it hides. A frame
+	// that IS the header has nothing to collapse, and must not grow by a hint line.
+	if (opts?.collapsed && lines.length > 1) {
+		const hidden = lines.length - 1;
+		const hint = `└─ ${hidden} more line${hidden === 1 ? "" : "s"} (click to expand)`;
+		return [lines[0] ?? "", fitLine(` ${dim(hint)}`, w)];
 	}
 
 	return lines;
@@ -2853,6 +2976,9 @@ function formatFileRowVertical(
 	const errors = rec.diagnosticCounts.errors;
 	const warnings = rec.diagnosticCounts.warnings;
 	const formatterFailed = hasFailedFormatter(rec);
+	// #5258: a formatter row is drawn for a file no check completed on (still
+	// running, or one no check can cover), so the row says which, not `clean`.
+	const unproven = isPendingAnalysis(rec) ? "pending" : rec.uncheckedReason;
 	// Diagnostic severity outranks formatter failure (#1348 review): a file
 	// with blocking diagnostics shows the blocking dot even if a format also
 	// failed -- same precedence as the horizontal renderer.
@@ -2865,7 +2991,9 @@ function formatFileRowVertical(
 					? yellow("!")
 					: isUncheckedClean(rec)
 						? yellow("⚠")
-						: green("✓");
+						: unproven !== undefined
+							? dim("·")
+							: green("✓");
 	const runnerNames = [...rec.runners.entries()]
 		.filter(([, r]) => r.status !== "skipped")
 		.map(([id]) => id)
@@ -2879,7 +3007,7 @@ function formatFileRowVertical(
 				? " " + yellow(`${warnings}W`)
 				: isUncheckedClean(rec)
 					? " " + yellow("unchecked")
-					: " " + dim("clean");
+					: " " + dim(unproven ?? "clean");
 	const changedFormatters = [...rec.formatters.entries()]
 		.filter(([, f]) => f.changed && f.success)
 		.map(([name]) => name);

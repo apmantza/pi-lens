@@ -47,6 +47,7 @@ export interface ToolSmokeLayer {
 	outcome: string;
 	summary: LayerSummary | null;
 	failingRows: FailingRow[];
+	failureDetails?: string;
 }
 
 export interface ToolSmokeReport {
@@ -65,6 +66,7 @@ export function buildLayer(
 	name: string,
 	outcome: string,
 	logText: string | null | undefined,
+	opts?: { format?: "smoke" | "vitest" },
 ): ToolSmokeLayer;
 
 export function parseConsecutiveRedCount(

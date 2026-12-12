@@ -3310,6 +3310,129 @@ describe("renderWidget compact summary (#3959)", () => {
 	});
 });
 
+// A left click on the widget's header row collapses the body. The header is the
+// click target, so it stays byte-identical in both states and one dim hint line
+// stands in for every row below it.
+describe("renderWidget collapsed body", () => {
+	const bodyFixture = () => {
+		const filePath = `${process.cwd()}/collapsed-widget.ts`;
+		setSessionLanguages(["jsts"]);
+		recordRunner(filePath, "type-safety", "failed", 1);
+		recordDiagnostics(filePath, [
+			{
+				severity: "error",
+				semantic: "blocking",
+				message: "blocking detail that collapsing hides",
+				line: 2278,
+				rule: "typescript:2451",
+			},
+		]);
+	};
+
+	// Both layouts: wide packs the file rows into one line, narrow stacks them
+	// under the header, and the collapse has to answer for either body.
+	for (const width of [120, 50] as const) {
+		it(`keeps the header plus one hint line at width ${width}`, () => {
+			bodyFixture();
+			const expanded = renderWidget(width, theme);
+			expect(expanded.length).toBeGreaterThan(1);
+
+			const collapsed = renderWidget(width, theme, { collapsed: true });
+
+			expect(collapsed).toHaveLength(2);
+			expect(collapsed[0]).toBe(expanded[0]);
+			const hint = visibleLine(collapsed[1] ?? "");
+			expect(hint).toContain(`${expanded.length - 1} more line`);
+			expect(hint).toContain("click to expand");
+			expect(visibleWidth(collapsed[1] ?? "")).toBeLessThanOrEqual(width);
+			// Nothing the expanded body showed survives the collapse.
+			expect(visibleFrame(collapsed)).not.toContain("collapsed-widget.ts");
+			expect(visibleFrame(collapsed)).not.toContain(
+				"blocking detail that collapsing hides",
+			);
+		});
+	}
+
+	// Recurrence prevented: a plural-only hint, `1 more lines`. The width cases
+	// above check `more line`, a prefix of `more lines`, so they pass on both
+	// spellings. Only a body with exactly one hidden row pins the singular.
+	it("reads the singular hint when one row is hidden", () => {
+		const filePath = `${process.cwd()}/collapsed-warning.ts`;
+		recordDiagnostics(filePath, [
+			{ severity: "warning", line: 4, rule: "no-console", message: "w" },
+		]);
+		expect(renderWidget(120, theme)).toHaveLength(2);
+
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+
+		expect(collapsed).toHaveLength(2);
+		const hint = visibleLine(collapsed[1] ?? "");
+		expect(hint).toContain("1 more line (click to expand)");
+		expect(hint).not.toContain("1 more lines");
+	});
+
+	// #3959's one-line summary already answers "show me only the header"; a
+	// collapse state on top of it must not add a second line back.
+	it("leaves the compact summary as one line when compact is on", () => {
+		bodyFixture();
+
+		const lines = renderWidget(120, theme, {
+			compact: true,
+			collapsed: true,
+		});
+
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("1E");
+		expect(visibleFrame(lines)).not.toContain("click to expand");
+	});
+
+	// An LSP-only session at wide width renders the header alone. A hint line
+	// there would make a collapse GROW the widget.
+	it("adds no hint line when the header is the whole body", () => {
+		recordLsp("typescript", "/repo", "spawn_start");
+
+		const lines = renderWidget(120, theme, { collapsed: true });
+
+		expect(lines).toHaveLength(1);
+		expect(visibleFrame(lines)).toContain("LSP↑");
+		expect(visibleFrame(lines)).not.toContain("click to expand");
+	});
+
+	it("draws nothing for an empty store", () => {
+		expect(renderWidget(120, theme, { collapsed: true })).toEqual([]);
+	});
+
+	// #6049 review 1: the #2275 delivery cap charges rows the human actually saw,
+	// so a collapsed frame must not mark a drift row as delivered.
+	it("does not charge a hidden dependency-drift row to the delivery cap", () => {
+		const filePath = `${process.cwd()}/collapsed-drift.ts`;
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "drift-demoted row",
+					line: 12,
+					tool: "lsp",
+				},
+			],
+			1,
+		);
+		markWidgetFileBlockersStale(filePath, "dependency-drift");
+		drainRenderedDependencyDriftFilePaths();
+
+		expect(visibleFrame(renderWidget(120, theme))).toContain(
+			"drift-demoted row",
+		);
+		expect(drainRenderedDependencyDriftFilePaths()).toHaveLength(1);
+
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+		expect(visibleFrame(collapsed)).not.toContain("drift-demoted row");
+		expect(drainRenderedDependencyDriftFilePaths()).toEqual([]);
+	});
+});
+
 // Recurrence prevented: #5258. The footer's `✓ clean` gated only on a stored
 // final snapshot, and a final snapshot of "no findings" is also what a file no
 // check completed on leaves behind (`--no-lsp` TypeScript, a generated file),
@@ -3413,6 +3536,7 @@ describe("a file no check completed on is not clean in the footer (#5258)", () =
 		delete older.files[0].uncheckedReason;
 		expect(importWidgetState(older)).toBe(true);
 		expect(renderWidget(120, theme).join("\n")).toContain("✓ clean");
+		expect(visibleFrame(renderWidget(60, theme))).toContain("✓ open.ts");
 	});
 });
 
@@ -3461,6 +3585,51 @@ describe("a file no check can ever cover (#5287)", () => {
 
 		recordDiagnostics("/repo/checked.ts", []);
 		expect(renderWidget(120, theme).join("\n")).toContain("✓ clean");
+	});
+
+	// Recurrence prevented: #5258 r7. The header withheld `✓ clean`, and the
+	// narrow frame's row for the same file read `✓ gen.ts  fmt:biome clean`:
+	// the row's dot and word were the fall-through after the coverable
+	// unchecked case, so a formatted file nothing analysed read clean.
+	it.each([
+		["a generated file", { changed: true, success: true }, "· gen.ts"],
+		["a failed format", { changed: false, success: false }, "x gen.ts"],
+	])(
+		"the vertical row names the reason, never clean (%s)",
+		(_name, run, lead) => {
+			recordFormatter("/repo/gen.ts", "biome", run.changed, run.success);
+			recordDiagnostics("/repo/gen.ts", [], undefined, undefined, flagged);
+			const row = visibleFrame(renderWidget(69, theme))
+				.split("\n")
+				.find((line) => line.includes("gen.ts"));
+			expect(row?.trimStart().startsWith(lead), row).toBe(true);
+			expect(row).toContain(inapplicable.reason);
+			expect(row).not.toContain("✓");
+			expect(row).not.toContain("clean");
+		},
+	);
+
+	// The same fall-through drew a formatted file's next edit as clean while its
+	// checks were still running: a runner completion drops the final snapshot.
+	it("a formatted file's vertical row reads pending until its check completes", () => {
+		const rowOf = () =>
+			visibleFrame(renderWidget(69, theme))
+				.split("\n")
+				.find((line) => line.includes("a.ts")) ?? "";
+		recordFormatter("/repo/a.ts", "biome", true, true);
+		recordDiagnostics("/repo/a.ts", [], undefined, undefined, {
+			reason: "no primary checker is enabled for this kind",
+		});
+		recordRunner("/repo/a.ts", "tree-sitter", "succeeded", 0);
+		expect(rowOf().trimStart().startsWith("· a.ts"), rowOf()).toBe(true);
+		expect(rowOf()).toContain("pending");
+		expect(rowOf()).not.toContain("clean");
+		// The last run's reason is not this run's answer.
+		expect(rowOf()).not.toContain("no primary checker");
+
+		recordDiagnostics("/repo/a.ts", []);
+		expect(rowOf().trimStart().startsWith("✓ a.ts"), rowOf()).toBe(true);
+		expect(rowOf()).toContain("clean");
 	});
 
 	it("still draws a finding the file holds", () => {
@@ -3784,5 +3953,178 @@ describe("every store writer notifies the activation listener (#5588)", () => {
 		} finally {
 			clearWidgetChangeCallback(listener);
 		}
+	});
+});
+
+// Recurrence prevented: #5258, PR #6078 verify F1 and F2. A formatter-only record whose
+// snapshot was final and carried no reason read `✓ clean` once restored, though
+// no check completed on the file. Two writers made that shape: every release
+// before 4.4.9 (no verdict, so no reason), and 4.6.0's mode=full correlated
+// write, which finished a record no lane confirmed. The fixtures are the
+// `exportWidgetState()` output of the tagged builds, produced by running the
+// same sequence of store calls on `git archive v4.4.8` and `v4.6.0` (bundled
+// with esbuild): recordFormatter then recordDiagnostics for `gen.ts` (with the
+// unchecked reason in 4.6.0), recordFormatter then
+// reconcileCorrelatedScanDiagnostics for `minted.ts` (4.6.0 only),
+// recordFormatter, recordRunner(succeeded) and recordDiagnostics for
+// `checked.ts`, and recordDiagnostics alone for `scanned.ts`.
+describe("a record saved with a final snapshot and no proof of a check (#5258)", () => {
+	const savedBy = (version: string) =>
+		JSON.parse(
+			nodeFs.readFileSync(
+				path.resolve(
+					__dirname,
+					`../fixtures/widget-state/saved-v${version}.json`,
+				),
+				"utf8",
+			),
+		) as ReturnType<typeof exportWidgetState>;
+	const finalOf = (name: string) =>
+		getFileDiagnosticSummaries().find((f) => f.filePath.endsWith(name))
+			?.hasFinalSnapshot;
+	const rowOf = (name: string) =>
+		visibleFrame(renderWidget(69, theme))
+			.split("\n")
+			.find((line) => line.includes(name)) ?? "";
+
+	it("restores a v4.4.8 formatter-only record as pending, not clean", () => {
+		expect(importWidgetState(savedBy("4.4.8"))).toBe(true);
+		expect(finalOf("gen.ts")).toBe(false);
+		expect(
+			rowOf("gen.ts").trimStart().startsWith("· gen.ts"),
+			rowOf("gen.ts"),
+		).toBe(true);
+		expect(rowOf("gen.ts")).toContain("pending");
+		expect(rowOf("gen.ts")).not.toContain("clean");
+		// A check's own final write clears it.
+		recordDiagnostics("/repo/gen.ts", []);
+		expect(finalOf("gen.ts")).toBe(true);
+		expect(rowOf("gen.ts")).toContain("clean");
+	});
+
+	it("restores a v4.6.0 record that a full scan finished without a lane as pending", () => {
+		expect(importWidgetState(savedBy("4.6.0"))).toBe(true);
+		expect(finalOf("minted.ts")).toBe(false);
+		expect(rowOf("minted.ts")).toContain("pending");
+		expect(rowOf("minted.ts")).not.toContain("clean");
+	});
+
+	// The controls: three shapes the same builds wrote that are proven or are not
+	// a formatter's record, which must come back as they were saved.
+	it.each(["4.4.8", "4.6.0"])(
+		"keeps a v%s record a runner or a confirmed scan finished final and clean",
+		(version) => {
+			expect(importWidgetState(savedBy(version))).toBe(true);
+			expect(finalOf("checked.ts")).toBe(true);
+			expect(rowOf("checked.ts")).toContain("✓ checked.ts");
+			expect(rowOf("checked.ts")).toContain("clean");
+			// A confirmed scan writes neither a formatter row nor a runner row.
+			expect(finalOf("scanned.ts")).toBe(true);
+		},
+	);
+
+	it("keeps the reason of a v4.6.0 record that has one", () => {
+		expect(importWidgetState(savedBy("4.6.0"))).toBe(true);
+		expect(finalOf("gen.ts")).toBe(true);
+		expect(rowOf("gen.ts")).toContain("unchecked");
+		expect(rowOf("gen.ts")).not.toContain("clean");
+	});
+
+	it("keeps a record that holds findings: only a check writes those", () => {
+		const saved = savedBy("4.6.0");
+		const finding = {
+			tool: "biome",
+			rule: "lint/x",
+			message: "bad",
+			line: 1,
+			column: 1,
+			severity: "error",
+			semantic: "blocking",
+			observedAt: 1,
+		};
+		const gen = saved.files.find((f) => f.filePath.endsWith("minted.ts"))!;
+		gen.runners = [["biome", { status: "failed", count: 1 }]];
+		gen.diagnostics = [finding];
+		gen.allDiagnostics = [finding];
+		expect(importWidgetState({ ...saved, files: [gen] })).toBe(true);
+		expect(finalOf("minted.ts")).toBe(true);
+		expect(rowOf("minted.ts")).toContain("1E");
+	});
+
+	// A failed format entry does not survive a restore, so the restored record
+	// has no formatter row; the saved one still proves a formatter touched it.
+	it("restores a record whose only formatter row failed as pending", () => {
+		const saved = savedBy("4.4.8");
+		const gen = saved.files.find((f) => f.filePath.endsWith("gen.ts"))!;
+		gen.formatters = [["biome", { changed: false, success: false }]];
+		expect(importWidgetState({ ...saved, files: [gen] })).toBe(true);
+		expect(finalOf("gen.ts")).toBe(false);
+	});
+});
+
+describe("the full scan's correlated write is not a check (#5258)", () => {
+	const finalOf = (name: string) =>
+		getFileDiagnosticSummaries().find((f) => f.filePath.endsWith(name))
+			?.hasFinalSnapshot;
+	const finding = {
+		tool: "ast-grep-napi",
+		rule: "no-x",
+		message: "x is banned",
+		line: 3,
+		column: 1,
+		severity: "error",
+		semantic: "blocking",
+	};
+
+	// A record this write creates starts unfinished; its findings are still
+	// stored and drawn, and the header counts them.
+	it("stores a new file's findings without finishing it", () => {
+		reconcileCorrelatedScanDiagnostics("/repo/new.ts", [finding]);
+		expect(finalOf("new.ts")).toBe(false);
+		expect(getFileDiagnostics("/repo/new.ts")).toHaveLength(1);
+		const frame = visibleFrame(renderWidget(120, theme));
+		expect(frame).toContain("1E");
+		expect(frame).not.toContain("✓ clean");
+	});
+
+	// Recurrence prevented: the same commit finished a record a lane had already
+	// confirmed through `reconcileScanDiagnostics`; that one must stay final.
+	it("leaves a file a lane confirmed first final", () => {
+		reconcileScanDiagnostics("/repo/lane.ts", [], true);
+		reconcileCorrelatedScanDiagnostics("/repo/lane.ts", []);
+		expect(finalOf("lane.ts")).toBe(true);
+	});
+
+	// Recurrence prevented: the guard the disposition seam used to carry inline
+	// restored the flag after the commit, so the store-change listener (the
+	// footer projection) was notified of a final snapshot first.
+	it("never tells a listener the record is final", () => {
+		recordFormatter("/repo/seen.ts", "biome", true, true);
+		const seen: boolean[] = [];
+		const listener = () => {
+			seen.push(exportWidgetState().files[0].hasFinalDiagnosticsSnapshot);
+		};
+		setWidgetChangeCallback(listener);
+		try {
+			reconcileCorrelatedScanDiagnostics("/repo/seen.ts", []);
+		} finally {
+			clearWidgetChangeCallback(listener);
+		}
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen).not.toContain(true);
+	});
+
+	it("never moves the clock of an unfinished record", () => {
+		recordFormatter("/repo/fmt.ts", "biome", true, true);
+		const before = exportWidgetState().files[0];
+		reconcileCorrelatedScanDiagnostics(
+			"/repo/fmt.ts",
+			[],
+			undefined,
+			before.touchedAt + 5000,
+		);
+		const after = exportWidgetState().files[0];
+		expect(after.hasFinalDiagnosticsSnapshot).toBe(false);
+		expect(after.touchedAt).toBe(before.touchedAt);
 	});
 });

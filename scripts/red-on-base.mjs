@@ -11,6 +11,7 @@ import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./lib/scratch-dir.mjs";
 import {
+	buildTree,
 	createGroupRunner,
 	Interrupted,
 	materializeTree,
@@ -231,6 +232,10 @@ export async function main(argv = process.argv.slice(2)) {
 	const runner = createGroupRunner();
 	const run = runner.run;
 
+	// HEAD is the caller's own checkout: its `dist/` is the caller's to build
+	// (lane-check does when it is stale). The base tree is this tool's, and cut
+	// with no `dist/`, so a test that imports it failed to load there with an
+	// error unlike HEAD's real one (#6062).
 	const build = (cwdOfTree, side) =>
 		run("npm", ["run", "build"], { cwd: cwdOfTree, env: envFor(side) });
 
@@ -296,7 +301,10 @@ export async function main(argv = process.argv.slice(2)) {
 			join(worktree, "node_modules"),
 			"dir",
 		);
-		const baseBuild = await build(worktree, "base");
+		const baseBuild = await buildTree(run, {
+			cwd: worktree,
+			env: envFor("base"),
+		});
 		if (baseBuild.status !== 0) {
 			console.error(
 				`red-on-base: base build failed (status ${baseBuild.status}) at ${baseSha}.\n${tail(baseBuild.output)}`,

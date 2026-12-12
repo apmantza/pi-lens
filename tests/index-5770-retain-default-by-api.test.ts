@@ -90,6 +90,7 @@ async function start(
 	fs.mkdirSync(cwd, { recursive: true });
 	return startPiSession({
 		root: fixture.root,
+		retainInjectionsDefault: true,
 		cwd,
 		startupMode: "quick",
 		...(options.api ? { modelApi: options.api } : {}),
@@ -125,6 +126,16 @@ async function defaultRows(handle: PiSession) {
 			row.phase === DEFAULT_ROW &&
 			(row.metadata as { sessionId?: string } | undefined)?.sessionId ===
 				sessionId,
+	);
+}
+
+/** The rules the default decided with, in order (#6109). */
+async function ruleNames(
+	handle: PiSession,
+): Promise<Array<string | undefined>> {
+	const rows = await defaultRows(handle);
+	return rows.map(
+		(row) => (row.metadata as { rule?: string } | undefined)?.rule,
 	);
 }
 
@@ -174,7 +185,10 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 			const { injecting, quiet } = await injectThenQuiet(handle);
 			expect(count(injecting)).toBe(1);
 			expect(count(quiet)).toBe(0);
-			expect(await defaultRows(handle)).toHaveLength(0);
+			// #6109: no API rule applies. The evidence rule fires one request after
+			// the scripted provider answered from its cache — too late to re-send a
+			// finding — so nothing is retained and the row names that rule alone.
+			expect(await ruleNames(handle)).toEqual(["observed-cache"]);
 		} finally {
 			await handle.dispose();
 		}
@@ -198,7 +212,8 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 				const { injecting, quiet } = await injectThenQuiet(handle);
 				expect(count(injecting)).toBe(1);
 				expect(count(quiet)).toBe(0);
-				expect(await defaultRows(handle)).toHaveLength(0);
+				// #6109: no API rule applies; see the case above.
+				expect(await ruleNames(handle)).toEqual(["observed-cache"]);
 			}
 		} finally {
 			await bridgeNearMiss.dispose();

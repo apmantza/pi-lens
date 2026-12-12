@@ -23,6 +23,21 @@
  *   - clean-transition phase: a byte-changing, diagnostic-neutral edit (the
  *     clean→clean analog on a dirty fixture — nothing about the diagnostics
  *     changes). Publish here (and its versioned-ness) is the discriminator.
+ *   - fix phase (#5960): the fixture's fixed text replaces the dirty file. A
+ *     server that published its finding and then publishes the empty set
+ *     `withdrawal=yes`; one silent for the whole window `withdrawal=no`.
+ *   - clean-open phase (#5960): the same text in a document the client has never
+ *     opened. A server that publishes nothing for it is `open-clean=silent`.
+ *     These two columns separate "silent because nothing changed" from "silent
+ *     because the file is clean", which `clean-behavior=silent` alone cannot.
+ *     A window that published is its own proof; one that published nothing
+ *     counts as silence only if the same client then publishes the dirty text's
+ *     finding for a fresh sibling (the control, #5960 r4), and its measurement
+ *     is repeated on that client (the fixed text into the control's document,
+ *     and into one more fresh sibling), and no publish for the window's document
+ *     lands before the last window ends (#5960 r5). A row the probe could not
+ *     reach, a cold client, a crash, a hung server or a timeout reads `unknown`
+ *     on both, never yes/no or publishes/silent.
  * Classification lives in scripts/lib/clean-signal.mjs (pure, unit-tested).
  *
  * Enumerates the same LSP_FIXTURES as characterize-lsp.mjs, one isolated temp
@@ -62,6 +77,7 @@ import {
 	findCleanSignalDrift,
 	resolveTargetLangRows,
 	strategyKeyForLang,
+	tallySilenceColumns,
 	targetLangForFixture,
 } from "./lib/clean-signal.mjs";
 import {
@@ -70,7 +86,11 @@ import {
 	fixtureTrustRefusal,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
-import { createProbeFixture } from "./lib/probe-fixture.mjs";
+import {
+	createProbeFixture,
+	probeWithinDeadline,
+	SILENCE_PHASES_MS,
+} from "./lib/probe-fixture.mjs";
 import {
 	describeRaisedCells,
 	refreshCapabilityMatrix,
@@ -110,6 +130,9 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 // row; the drainer must key the probe's fixture file the same way, or one
 // live fixture's row would attribute to another fixture of the same server.
 const { normalizeMapKey } = await imp("dist/clients/path-utils.js");
+// #5960 r7: the same logger that writes `[lsp-pub]` rows queues them; a silence
+// window flushes it before it reads the sink.
+const { flushAllNdjsonWriters } = await imp("dist/clients/ndjson-logger.js");
 const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
 	"dist/clients/lsp/wait-policy/strategies.js",
 );
@@ -158,8 +181,9 @@ function lookupSilentOnClean(lang) {
 }
 
 // Hard per-server cap so one wedged server can't eat the nightly. Sized to cover
-// a cold spawn (CLIENT_WAIT_MS) + the two probe steps + settle, with margin.
-const PER_SERVER_TIMEOUT_MS = 45000;
+// a cold spawn (CLIENT_WAIT_MS) + the two probe steps + settle, with margin, plus
+// the two silence windows and their control (#5960) so they do not eat that margin.
+const PER_SERVER_TIMEOUT_MS = 45000 + SILENCE_PHASES_MS;
 
 const src = process.env.CI ? "ci" : "dev";
 
@@ -224,6 +248,7 @@ const probeFixture = createProbeFixture({
 	bootstrapFixtureWorkspace,
 	trustRefusal: () => fixtureTrustRefusal(repoRoot),
 	drainPublishTrace,
+	flushPublishTrace: flushAllNdjsonWriters,
 	pubLogSize,
 	sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });
@@ -251,15 +276,22 @@ for (const fx of fixtures) {
 		detail: "",
 		// #3310: the second axis measured from the SAME dirty-phase trace.
 		firstPublish: "unknown",
+		// #5960: `unknown` is its own value. A row the probe could not reach, a
+		// cold client, a crash or a timeout never reads as yes/no or
+		// publishes/silent.
+		withdrawal: "unknown",
+		openClean: "unknown",
 		cleanFixture: Boolean(fx.clean),
 	};
 	const dst = fs.mkdtempSync(path.join(os.tmpdir(), "clean-probe-"));
 	try {
-		await withTimeout(probeFixture(fx, dst, row), PER_SERVER_TIMEOUT_MS, row);
-	} catch (e) {
-		row.behavior = "unknown";
-		row.tierLabel = "";
-		row.detail = `error: ${e?.message ?? e}`;
+		await probeWithinDeadline(
+			probeFixture,
+			fx,
+			dst,
+			row,
+			PER_SERVER_TIMEOUT_MS,
+		);
 	} finally {
 		try {
 			fs.rmSync(dst, { recursive: true, force: true });
@@ -267,19 +299,8 @@ for (const fx of fixtures) {
 	}
 	rows.push(row);
 	console.error(
-		`[${fx.lang}] mode=${row.mode} clean-behavior=${row.behavior}${row.tierLabel ? ` (tier ${row.tierLabel})` : ""} — ${row.detail}`,
+		`[${fx.lang}] mode=${row.mode} clean-behavior=${row.behavior}${row.tierLabel ? ` (tier ${row.tierLabel})` : ""} withdrawal=${row.withdrawal} open-clean=${row.openClean} — ${row.detail}`,
 	);
-}
-
-function withTimeout(promise, ms, row) {
-	let timer;
-	const guard = new Promise((_, reject) => {
-		timer = setTimeout(() => {
-			row.detail = `per-server timeout after ${ms}ms`;
-			reject(new Error(`per-server timeout after ${ms}ms`));
-		}, ms);
-	});
-	return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
 }
 
 // ---- report ---------------------------------------------------------------
@@ -287,7 +308,7 @@ console.log(
 	"\nClean-signal matrix (4-way: 2 versioned / 2* unversioned / 3 silent / unknown, among push servers)\n",
 );
 console.log(
-	`  ${"LANG".padEnd(18)} ${"MODE".padEnd(11)} ${"CLEAN-BEHAVIOR".padEnd(22)} ${"FIRST-PUBLISH".padEnd(13)} ${"TIER".padEnd(5)} ${"SRC".padEnd(4)} SERVER`,
+	`  ${"LANG".padEnd(18)} ${"MODE".padEnd(11)} ${"CLEAN-BEHAVIOR".padEnd(22)} ${"FIRST-PUBLISH".padEnd(13)} ${"WITHDRAWAL".padEnd(10)} ${"OPEN-CLEAN".padEnd(10)} ${"TIER".padEnd(5)} ${"SRC".padEnd(4)} SERVER`,
 );
 for (const r of rows.sort(
 	(a, b) =>
@@ -295,7 +316,7 @@ for (const r of rows.sort(
 		a.lang.localeCompare(b.lang),
 )) {
 	console.log(
-		`  ${r.lang.padEnd(18)} ${String(r.mode).padEnd(11)} ${String(r.behavior).padEnd(22)} ${String(r.firstPublish).padEnd(13)} ${String(r.tierLabel || "").padEnd(5)} ${src.padEnd(4)} ${r.server}`,
+		`  ${r.lang.padEnd(18)} ${String(r.mode).padEnd(11)} ${String(r.behavior).padEnd(22)} ${String(r.firstPublish).padEnd(13)} ${String(r.withdrawal).padEnd(10)} ${String(r.openClean).padEnd(10)} ${String(r.tierLabel || "").padEnd(5)} ${src.padEnd(4)} ${r.server}`,
 	);
 }
 const t2v = rows.filter((r) => r.behavior === "publishes-versioned").length;
@@ -382,6 +403,11 @@ console.log(
 	`  unknown (slow/absent/ambiguous — conservative, not guessed):          ${unk}`,
 );
 console.log("  n/a (pull) rows are Tier 1 by protocol (#240), not probed.\n");
+// #5960: the silence columns, per push row. Unknown is counted on its own line,
+// never folded into a yes/no or publishes/silent count.
+const silenceTally = tallySilenceColumns(rows);
+console.log(`  ${silenceTally.withdrawal}`);
+console.log(`  ${silenceTally.openClean}\n`);
 // #4514: the step exits 0 by design, so the nightly's floor step reads this.
 // A pull row is answered by protocol; a push row is answered when classified.
 writeEvaluatedRecord({ producer: "probe-clean-signal", input: rows });

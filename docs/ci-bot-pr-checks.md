@@ -86,7 +86,7 @@ registered in that test as a non-opener with its reason.
   commits (the three LSP docs; for the promotion PR the idle-eviction table,
   its tests and one changelog fragment). `.github/` is never in `add-paths`, so
   the dispatched workflow files equal master's. The promotion PR changes
-  `clients/lsp/server.ts` and tests, which CI then runs: the same code a
+  a definition module under `clients/lsp/servers/` and tests, which CI then runs: the same code a
   same-repository `pull_request` run of that PR would run, with the permissions
   `ci.yml` and `lint.yml` declare per job (read scopes; `ci.yml` uses no
   secret beyond `GITHUB_TOKEN`).

@@ -1,0 +1,257 @@
+{
+	"issue": 6050,
+	"server": "fsharp",
+	"what": "Every textDocument/publishDiagnostics (its count) and fsharp/documentAnalyzed fsautocomplete sent for one document, ms after the didOpen or didChange that caused it, raw stdio, no pi-lens. Keyed `<session>: <step>`; each session is one client and its steps run in order; one list per run. Every event carried the version of the send that caused it. An `.fsx` gets a first publish that repeats the set the server already holds, before the type check; an `.fs` in a project gets none.",
+	"host": "Linux x86_64, .NET SDK 10.0.405, fsautocomplete 0.87.0, AutomaticWorkspaceInit true, no didSave. A shared host at load 9 to 10. `slow` is a 1500-function script.",
+	"saveRace": {
+		"what": "The same sessions with a didSave sent right after each didOpen and didChange, as pi-lens sends them: edits whose publishes and notification carried the version before the edit. Likely cause, read from the source and not proven: SaveDocument reads the open file while ChangeDocument may not have applied the change yet (AdaptiveServerState.fs, v0.87.0), so it stores the new text under the old version. pi-lens drops such a publish as superseded.",
+		"withSave": {
+			"edits": 35,
+			"oldVersion": 15
+		},
+		"withoutSave": {
+			"edits": 70,
+			"oldVersion": 0
+		}
+	},
+	"cells": {
+		"loose-err: open a err": [
+			[{"atMs":331,"publish":0},{"atMs":1100,"publish":1},{"atMs":1137,"publish":1},{"atMs":1140,"analyzed":true}],
+			[{"atMs":375,"publish":0},{"atMs":1269,"publish":1},{"atMs":1305,"publish":1},{"atMs":1309,"analyzed":true}],
+			[{"atMs":399,"publish":0},{"atMs":1311,"publish":1},{"atMs":1354,"publish":1},{"atMs":1357,"analyzed":true}],
+			[{"atMs":385,"publish":0},{"atMs":1283,"publish":1},{"atMs":1324,"publish":1},{"atMs":1327,"analyzed":true}],
+			[{"atMs":453,"publish":0},{"atMs":1537,"publish":1},{"atMs":1582,"publish":1},{"atMs":1586,"analyzed":true}]
+		],
+		"loose-err: 2nd file b err": [
+			[{"atMs":12,"publish":0},{"atMs":24,"publish":1},{"atMs":24,"publish":1},{"atMs":24,"analyzed":true}],
+			[{"atMs":12,"publish":0},{"atMs":24,"publish":1},{"atMs":25,"publish":1},{"atMs":25,"analyzed":true}],
+			[{"atMs":13,"publish":0},{"atMs":30,"publish":1},{"atMs":30,"publish":1},{"atMs":31,"analyzed":true}],
+			[{"atMs":11,"publish":0},{"atMs":24,"publish":1},{"atMs":24,"publish":1},{"atMs":24,"analyzed":true}],
+			[{"atMs":13,"publish":0},{"atMs":28,"publish":1},{"atMs":28,"publish":1},{"atMs":28,"analyzed":true}]
+		],
+		"loose-err: 3rd file c clean": [
+			[{"atMs":11,"publish":0},{"atMs":50,"publish":0},{"atMs":50,"publish":0},{"atMs":50,"analyzed":true}],
+			[{"atMs":15,"publish":0},{"atMs":56,"publish":0},{"atMs":56,"publish":0},{"atMs":57,"analyzed":true}],
+			[{"atMs":13,"publish":0},{"atMs":60,"publish":0},{"atMs":60,"publish":0},{"atMs":60,"analyzed":true}],
+			[{"atMs":12,"publish":0},{"atMs":52,"publish":0},{"atMs":52,"publish":0},{"atMs":52,"analyzed":true}],
+			[{"atMs":14,"publish":0},{"atMs":57,"publish":0},{"atMs":57,"publish":0},{"atMs":57,"analyzed":true}]
+		],
+		"loose-err: edit a still err": [
+			[{"atMs":35,"publish":1},{"atMs":39,"publish":1},{"atMs":39,"publish":1},{"atMs":39,"analyzed":true}],
+			[{"atMs":37,"publish":1},{"atMs":43,"publish":1},{"atMs":43,"publish":1},{"atMs":43,"analyzed":true}],
+			[{"atMs":41,"publish":1},{"atMs":46,"publish":1},{"atMs":47,"publish":1},{"atMs":47,"analyzed":true}],
+			[{"atMs":41,"publish":1},{"atMs":45,"publish":1},{"atMs":46,"publish":1},{"atMs":46,"analyzed":true}],
+			[{"atMs":46,"publish":1},{"atMs":51,"publish":1},{"atMs":51,"publish":1},{"atMs":51,"analyzed":true}]
+		],
+		"loose-err: fix a": [
+			[{"atMs":12,"publish":1},{"atMs":15,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"analyzed":true}],
+			[{"atMs":12,"publish":1},{"atMs":15,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"analyzed":true}],
+			[{"atMs":10,"publish":1},{"atMs":14,"publish":0},{"atMs":14,"publish":0},{"atMs":14,"analyzed":true}],
+			[{"atMs":14,"publish":1},{"atMs":17,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"analyzed":true}],
+			[{"atMs":12,"publish":1},{"atMs":15,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"analyzed":true}]
+		],
+		"loose-err: edit a clean": [
+			[{"atMs":7,"publish":0},{"atMs":9,"publish":0},{"atMs":9,"publish":0},{"atMs":9,"analyzed":true}],
+			[{"atMs":6,"publish":0},{"atMs":8,"publish":0},{"atMs":9,"publish":0},{"atMs":9,"analyzed":true}],
+			[{"atMs":5,"publish":0},{"atMs":8,"publish":0},{"atMs":9,"publish":0},{"atMs":9,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":10,"publish":0},{"atMs":10,"publish":0},{"atMs":11,"analyzed":true}],
+			[{"atMs":6,"publish":0},{"atMs":8,"publish":0},{"atMs":8,"publish":0},{"atMs":9,"analyzed":true}]
+		],
+		"loose-err: break a": [
+			[{"atMs":8,"publish":0},{"atMs":12,"publish":1},{"atMs":12,"publish":1},{"atMs":13,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":10,"publish":1},{"atMs":10,"publish":1},{"atMs":10,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":11,"publish":1},{"atMs":11,"publish":1},{"atMs":11,"analyzed":true}],
+			[{"atMs":8,"publish":0},{"atMs":12,"publish":1},{"atMs":13,"publish":1},{"atMs":13,"analyzed":true}],
+			[{"atMs":6,"publish":0},{"atMs":9,"publish":1},{"atMs":9,"publish":1},{"atMs":9,"analyzed":true}]
+		],
+		"loose-err: reopen a err": [
+			[],
+			[],
+			[],
+			[],
+			[]
+		],
+		"loose-err: open d syntax err": [
+			[{"atMs":18,"publish":0},{"atMs":38,"publish":5},{"atMs":38,"publish":5},{"atMs":39,"analyzed":true}],
+			[{"atMs":21,"publish":0},{"atMs":40,"publish":5},{"atMs":40,"publish":5},{"atMs":40,"analyzed":true}],
+			[{"atMs":20,"publish":0},{"atMs":37,"publish":5},{"atMs":38,"publish":5},{"atMs":38,"analyzed":true}],
+			[{"atMs":21,"publish":0},{"atMs":76,"publish":5},{"atMs":76,"publish":5},{"atMs":76,"analyzed":true}],
+			[{"atMs":19,"publish":0},{"atMs":39,"publish":5},{"atMs":39,"publish":5},{"atMs":39,"analyzed":true}]
+		],
+		"loose-clean: open c clean": [
+			[{"atMs":408,"publish":0},{"atMs":1250,"publish":0},{"atMs":1291,"publish":0},{"atMs":1295,"analyzed":true}],
+			[{"atMs":348,"publish":0},{"atMs":1074,"publish":0},{"atMs":1110,"publish":0},{"atMs":1114,"analyzed":true}],
+			[{"atMs":362,"publish":0},{"atMs":1213,"publish":0},{"atMs":1253,"publish":0},{"atMs":1256,"analyzed":true}],
+			[{"atMs":392,"publish":0},{"atMs":1299,"publish":0},{"atMs":1341,"publish":0},{"atMs":1346,"analyzed":true}],
+			[{"atMs":541,"publish":0},{"atMs":1696,"publish":0},{"atMs":1751,"publish":0},{"atMs":1754,"analyzed":true}]
+		],
+		"loose-clean: edit c clean": [
+			[{"atMs":44,"publish":0},{"atMs":51,"publish":0},{"atMs":52,"publish":0},{"atMs":52,"analyzed":true}],
+			[{"atMs":77,"publish":0},{"atMs":84,"publish":0},{"atMs":85,"publish":0},{"atMs":85,"analyzed":true}],
+			[{"atMs":49,"publish":0},{"atMs":57,"publish":0},{"atMs":57,"publish":0},{"atMs":57,"analyzed":true}],
+			[{"atMs":70,"publish":0},{"atMs":80,"publish":0},{"atMs":81,"publish":0},{"atMs":81,"analyzed":true}],
+			[{"atMs":70,"publish":0},{"atMs":84,"publish":0},{"atMs":86,"publish":0},{"atMs":86,"analyzed":true}]
+		],
+		"loose-clean: break c": [
+			[{"atMs":26,"publish":0},{"atMs":115,"publish":1},{"atMs":116,"publish":1},{"atMs":116,"analyzed":true}],
+			[{"atMs":26,"publish":0},{"atMs":107,"publish":1},{"atMs":108,"publish":1},{"atMs":108,"analyzed":true}],
+			[{"atMs":25,"publish":0},{"atMs":118,"publish":1},{"atMs":119,"publish":1},{"atMs":119,"analyzed":true}],
+			[{"atMs":27,"publish":0},{"atMs":120,"publish":1},{"atMs":120,"publish":1},{"atMs":120,"analyzed":true}],
+			[{"atMs":38,"publish":0},{"atMs":162,"publish":1},{"atMs":164,"publish":1},{"atMs":164,"analyzed":true}]
+		],
+		"loose-clean: 2nd file a err": [
+			[{"atMs":9,"publish":0},{"atMs":34,"publish":1},{"atMs":34,"publish":1},{"atMs":34,"analyzed":true}],
+			[{"atMs":9,"publish":0},{"atMs":20,"publish":1},{"atMs":21,"publish":1},{"atMs":21,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":21,"publish":1},{"atMs":21,"publish":1},{"atMs":22,"analyzed":true}],
+			[{"atMs":9,"publish":0},{"atMs":20,"publish":1},{"atMs":20,"publish":1},{"atMs":20,"analyzed":true}],
+			[{"atMs":9,"publish":0},{"atMs":23,"publish":1},{"atMs":23,"publish":1},{"atMs":23,"analyzed":true}]
+		],
+		"loose-clean: 2nd clean": [
+			[{"atMs":6,"publish":0},{"atMs":16,"publish":0},{"atMs":16,"publish":0},{"atMs":16,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"analyzed":true}],
+			[{"atMs":6,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":17,"publish":0},{"atMs":18,"publish":0},{"atMs":18,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"analyzed":true}]
+		],
+		"proj-err: open Bad.fs err": [
+			[{"atMs":1973,"publish":1},{"atMs":2017,"publish":1},{"atMs":2022,"analyzed":true}],
+			[{"atMs":1874,"publish":1},{"atMs":1922,"publish":1},{"atMs":1925,"analyzed":true}],
+			[{"atMs":1911,"publish":1},{"atMs":1951,"publish":1},{"atMs":1956,"analyzed":true}],
+			[{"atMs":2284,"publish":1},{"atMs":2328,"publish":1},{"atMs":2332,"analyzed":true}],
+			[{"atMs":2160,"publish":1},{"atMs":2214,"publish":1},{"atMs":2219,"analyzed":true}]
+		],
+		"proj-err: 2nd Lib.fs clean": [
+			[{"atMs":13,"publish":0},{"atMs":14,"publish":0},{"atMs":14,"analyzed":true}],
+			[{"atMs":12,"publish":0},{"atMs":13,"publish":0},{"atMs":13,"analyzed":true}],
+			[{"atMs":11,"publish":0},{"atMs":11,"publish":0},{"atMs":11,"analyzed":true}],
+			[{"atMs":12,"publish":0},{"atMs":12,"publish":0},{"atMs":12,"analyzed":true}],
+			[{"atMs":11,"publish":0},{"atMs":12,"publish":0},{"atMs":12,"analyzed":true}]
+		],
+		"proj-err: edit Bad still err": [
+			[{"atMs":45,"publish":1},{"atMs":46,"publish":1},{"atMs":46,"analyzed":true}],
+			[{"atMs":42,"publish":1},{"atMs":43,"publish":1},{"atMs":43,"analyzed":true}],
+			[{"atMs":38,"publish":1},{"atMs":39,"publish":1},{"atMs":39,"analyzed":true}],
+			[{"atMs":40,"publish":1},{"atMs":41,"publish":1},{"atMs":41,"analyzed":true}],
+			[{"atMs":45,"publish":1},{"atMs":46,"publish":1},{"atMs":46,"analyzed":true}]
+		],
+		"proj-err: fix Bad": [
+			[{"atMs":13,"publish":0},{"atMs":14,"publish":0},{"atMs":14,"analyzed":true}],
+			[{"atMs":10,"publish":0},{"atMs":11,"publish":0},{"atMs":11,"analyzed":true}],
+			[{"atMs":11,"publish":0},{"atMs":11,"publish":0},{"atMs":11,"analyzed":true}],
+			[{"atMs":10,"publish":0},{"atMs":10,"publish":0},{"atMs":10,"analyzed":true}],
+			[{"atMs":11,"publish":0},{"atMs":11,"publish":0},{"atMs":11,"analyzed":true}]
+		],
+		"proj-err: break Bad": [
+			[{"atMs":8,"publish":1},{"atMs":9,"publish":1},{"atMs":9,"analyzed":true}],
+			[{"atMs":7,"publish":1},{"atMs":7,"publish":1},{"atMs":7,"analyzed":true}],
+			[{"atMs":6,"publish":1},{"atMs":6,"publish":1},{"atMs":6,"analyzed":true}],
+			[{"atMs":6,"publish":1},{"atMs":6,"publish":1},{"atMs":6,"analyzed":true}],
+			[{"atMs":9,"publish":1},{"atMs":9,"publish":1},{"atMs":9,"analyzed":true}]
+		],
+		"proj-err: script beside err": [
+			[{"atMs":142,"publish":0},{"atMs":311,"publish":1},{"atMs":311,"publish":1},{"atMs":312,"analyzed":true}],
+			[{"atMs":109,"publish":0},{"atMs":258,"publish":1},{"atMs":259,"publish":1},{"atMs":259,"analyzed":true}],
+			[{"atMs":113,"publish":0},{"atMs":262,"publish":1},{"atMs":262,"publish":1},{"atMs":262,"analyzed":true}],
+			[{"atMs":107,"publish":0},{"atMs":268,"publish":1},{"atMs":269,"publish":1},{"atMs":269,"analyzed":true}],
+			[{"atMs":137,"publish":0},{"atMs":368,"publish":1},{"atMs":369,"publish":1},{"atMs":369,"analyzed":true}]
+		],
+		"proj-err: script beside clean": [
+			[{"atMs":8,"publish":0},{"atMs":18,"publish":0},{"atMs":18,"publish":0},{"atMs":18,"analyzed":true}],
+			[{"atMs":8,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"publish":0},{"atMs":17,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"publish":0},{"atMs":15,"analyzed":true}],
+			[{"atMs":11,"publish":0},{"atMs":23,"publish":0},{"atMs":24,"publish":0},{"atMs":24,"analyzed":true}],
+			[{"atMs":7,"publish":0},{"atMs":16,"publish":0},{"atMs":16,"publish":0},{"atMs":16,"analyzed":true}]
+		],
+		"proj-clean: open Lib.fs clean": [
+			[{"atMs":1971,"publish":0},{"atMs":2016,"publish":0},{"atMs":2019,"analyzed":true}],
+			[{"atMs":2093,"publish":0},{"atMs":2137,"publish":0},{"atMs":2141,"analyzed":true}],
+			[{"atMs":1583,"publish":0},{"atMs":1624,"publish":0},{"atMs":1627,"analyzed":true}],
+			[{"atMs":1947,"publish":0},{"atMs":1996,"publish":0},{"atMs":2000,"analyzed":true}],
+			[{"atMs":2008,"publish":0},{"atMs":2051,"publish":0},{"atMs":2054,"analyzed":true}]
+		],
+		"proj-clean: edit Lib clean": [
+			[{"atMs":41,"publish":0},{"atMs":41,"publish":0},{"atMs":41,"analyzed":true}],
+			[{"atMs":40,"publish":0},{"atMs":40,"publish":0},{"atMs":40,"analyzed":true}],
+			[{"atMs":46,"publish":0},{"atMs":46,"publish":0},{"atMs":47,"analyzed":true}],
+			[{"atMs":36,"publish":0},{"atMs":36,"publish":0},{"atMs":36,"analyzed":true}],
+			[{"atMs":40,"publish":0},{"atMs":41,"publish":0},{"atMs":41,"analyzed":true}]
+		],
+		"proj-clean: break Lib": [
+			[{"atMs":89,"publish":1},{"atMs":90,"publish":1},{"atMs":90,"analyzed":true}],
+			[{"atMs":79,"publish":1},{"atMs":80,"publish":1},{"atMs":80,"analyzed":true}],
+			[{"atMs":79,"publish":1},{"atMs":79,"publish":1},{"atMs":80,"analyzed":true}],
+			[{"atMs":88,"publish":1},{"atMs":89,"publish":1},{"atMs":90,"analyzed":true}],
+			[{"atMs":81,"publish":1},{"atMs":81,"publish":1},{"atMs":81,"analyzed":true}]
+		],
+		"proj-clean: 2nd Bad.fs err": [
+			[{"atMs":11,"publish":1},{"atMs":11,"publish":1},{"atMs":12,"analyzed":true}],
+			[{"atMs":10,"publish":1},{"atMs":10,"publish":1},{"atMs":10,"analyzed":true}],
+			[{"atMs":11,"publish":1},{"atMs":11,"publish":1},{"atMs":11,"analyzed":true}],
+			[{"atMs":10,"publish":1},{"atMs":11,"publish":1},{"atMs":11,"analyzed":true}],
+			[{"atMs":10,"publish":1},{"atMs":11,"publish":1},{"atMs":11,"analyzed":true}]
+		],
+		"proj-script: open script err": [
+			[{"atMs":516,"publish":0},{"atMs":1727,"publish":1},{"atMs":1776,"publish":1},{"atMs":1781,"analyzed":true}],
+			[{"atMs":453,"publish":0},{"atMs":1555,"publish":1},{"atMs":1607,"publish":1},{"atMs":1611,"analyzed":true}],
+			[{"atMs":394,"publish":0},{"atMs":1242,"publish":1},{"atMs":1277,"publish":1},{"atMs":1280,"analyzed":true}],
+			[{"atMs":534,"publish":0},{"atMs":1579,"publish":1},{"atMs":1635,"publish":1},{"atMs":1639,"analyzed":true}],
+			[{"atMs":464,"publish":0},{"atMs":1394,"publish":1},{"atMs":1436,"publish":1},{"atMs":1441,"analyzed":true}]
+		],
+		"proj-script: script clean": [
+			[{"atMs":69,"publish":0},{"atMs":166,"publish":0},{"atMs":166,"publish":0},{"atMs":166,"analyzed":true}],
+			[{"atMs":84,"publish":0},{"atMs":236,"publish":0},{"atMs":237,"publish":0},{"atMs":237,"analyzed":true}],
+			[{"atMs":65,"publish":0},{"atMs":250,"publish":0},{"atMs":250,"publish":0},{"atMs":251,"analyzed":true}],
+			[{"atMs":89,"publish":0},{"atMs":263,"publish":0},{"atMs":264,"publish":0},{"atMs":264,"analyzed":true}],
+			[{"atMs":77,"publish":0},{"atMs":185,"publish":0},{"atMs":185,"publish":0},{"atMs":186,"analyzed":true}]
+		],
+		"proj-script: Bad.fs err": [
+			[{"atMs":426,"publish":1},{"atMs":427,"publish":1},{"atMs":427,"analyzed":true}],
+			[{"atMs":392,"publish":1},{"atMs":392,"publish":1},{"atMs":392,"analyzed":true}],
+			[{"atMs":388,"publish":1},{"atMs":388,"publish":1},{"atMs":389,"analyzed":true}],
+			[{"atMs":553,"publish":1},{"atMs":554,"publish":1},{"atMs":554,"analyzed":true}],
+			[{"atMs":485,"publish":1},{"atMs":485,"publish":1},{"atMs":485,"analyzed":true}]
+		],
+		"proj-script-clean: open script clean": [
+			[{"atMs":403,"publish":0},{"atMs":1244,"publish":0},{"atMs":1280,"publish":0},{"atMs":1284,"analyzed":true}],
+			[{"atMs":418,"publish":0},{"atMs":1296,"publish":0},{"atMs":1342,"publish":0},{"atMs":1345,"analyzed":true}],
+			[{"atMs":357,"publish":0},{"atMs":1145,"publish":0},{"atMs":1185,"publish":0},{"atMs":1188,"analyzed":true}],
+			[{"atMs":489,"publish":0},{"atMs":1413,"publish":0},{"atMs":1467,"publish":0},{"atMs":1471,"analyzed":true}],
+			[{"atMs":420,"publish":0},{"atMs":1325,"publish":0},{"atMs":1365,"publish":0},{"atMs":1368,"analyzed":true}]
+		],
+		"proj-script-clean: edit script clean": [
+			[{"atMs":92,"publish":0},{"atMs":193,"publish":0},{"atMs":193,"publish":0},{"atMs":193,"analyzed":true}],
+			[{"atMs":101,"publish":0},{"atMs":208,"publish":0},{"atMs":209,"publish":0},{"atMs":209,"analyzed":true}],
+			[{"atMs":108,"publish":0},{"atMs":225,"publish":0},{"atMs":226,"publish":0},{"atMs":226,"analyzed":true}],
+			[{"atMs":114,"publish":0},{"atMs":244,"publish":0},{"atMs":244,"publish":0},{"atMs":244,"analyzed":true}],
+			[{"atMs":99,"publish":0},{"atMs":178,"publish":0},{"atMs":179,"publish":0},{"atMs":179,"analyzed":true}]
+		],
+		"slow: open small clean": [
+			[{"atMs":469,"publish":0},{"atMs":1350,"publish":0},{"atMs":1394,"publish":0},{"atMs":1397,"analyzed":true}],
+			[{"atMs":372,"publish":0},{"atMs":1217,"publish":0},{"atMs":1257,"publish":0},{"atMs":1260,"analyzed":true}],
+			[{"atMs":486,"publish":0},{"atMs":1358,"publish":0},{"atMs":1399,"publish":0},{"atMs":1402,"analyzed":true}],
+			[{"atMs":352,"publish":0},{"atMs":1154,"publish":0},{"atMs":1194,"publish":0},{"atMs":1198,"analyzed":true}],
+			[{"atMs":522,"publish":0},{"atMs":1569,"publish":0},{"atMs":1618,"publish":0},{"atMs":1623,"analyzed":true}]
+		],
+		"slow: open big err": [
+			[{"atMs":213,"publish":0},{"atMs":2331,"publish":1},{"atMs":2404,"publish":1},{"atMs":2404,"analyzed":true}],
+			[{"atMs":202,"publish":0},{"atMs":2043,"publish":1},{"atMs":2110,"publish":1},{"atMs":2110,"analyzed":true}],
+			[{"atMs":200,"publish":0},{"atMs":1975,"publish":1},{"atMs":2041,"publish":1},{"atMs":2042,"analyzed":true}],
+			[{"atMs":155,"publish":0},{"atMs":1956,"publish":1},{"atMs":2033,"publish":1},{"atMs":2033,"analyzed":true}],
+			[{"atMs":191,"publish":0},{"atMs":2217,"publish":1},{"atMs":2304,"publish":1},{"atMs":2305,"analyzed":true}]
+		],
+		"slow: fix big": [
+			[{"atMs":161,"publish":1},{"atMs":967,"publish":0},{"atMs":1011,"publish":0},{"atMs":1011,"analyzed":true}],
+			[{"atMs":150,"publish":1},{"atMs":971,"publish":0},{"atMs":1022,"publish":0},{"atMs":1022,"analyzed":true}],
+			[{"atMs":165,"publish":1},{"atMs":1034,"publish":0},{"atMs":1084,"publish":0},{"atMs":1084,"analyzed":true}],
+			[{"atMs":168,"publish":1},{"atMs":950,"publish":0},{"atMs":992,"publish":0},{"atMs":992,"analyzed":true}],
+			[{"atMs":198,"publish":1},{"atMs":1258,"publish":0},{"atMs":1313,"publish":0},{"atMs":1313,"analyzed":true}]
+		],
+		"slow: break big": [
+			[{"atMs":98,"publish":0},{"atMs":702,"publish":1},{"atMs":735,"publish":1},{"atMs":735,"analyzed":true}],
+			[{"atMs":95,"publish":0},{"atMs":716,"publish":1},{"atMs":743,"publish":1},{"atMs":743,"analyzed":true}],
+			[{"atMs":78,"publish":0},{"atMs":661,"publish":1},{"atMs":692,"publish":1},{"atMs":692,"analyzed":true}],
+			[{"atMs":75,"publish":0},{"atMs":683,"publish":1},{"atMs":774,"publish":1},{"atMs":774,"analyzed":true}],
+			[{"atMs":91,"publish":0},{"atMs":862,"publish":1},{"atMs":931,"publish":1},{"atMs":931,"analyzed":true}]
+		]
+	}
+}

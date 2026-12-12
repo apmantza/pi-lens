@@ -1002,17 +1002,20 @@ describe("#4512 a missed probe keeps the last known value and marks it stale", (
 		expect(cellOf(r.text, "vue", "clean-behavior")).toBe("silent");
 	});
 
-	it("gives an older doc the version/install/stale columns once, with — in every row", () => {
+	it("gives an older doc the version/install/stale/withdrawal/open-clean columns once, with — in every row", () => {
 		const migrated = ensureMatrixColumns(FIXTURE);
 		const table = parseTable(migrated, MARKER)!;
-		expect(table.header.slice(-3)).toEqual(["version", "install", "stale"]);
-		expect(table.rows.every((c) => c.slice(-3).join() === "—,—,—")).toBe(true);
+		const added = ["version", "install", "stale", "withdrawal", "open-clean"];
+		expect(table.header.slice(-5)).toEqual(added);
+		expect(table.rows.every((c) => c.slice(-5).join() === "—,—,—,—,—")).toBe(
+			true,
+		);
 		expect(ensureMatrixColumns(migrated)).toBe(migrated);
 		// The refresh itself migrates, so the first nightly after the change
 		// writes the columns without a hand edit.
 		expect(
-			parseTable(nightly(FIXTURE, 0).text, MARKER)!.header.slice(-3),
-		).toEqual(["version", "install", "stale"]);
+			parseTable(nightly(FIXTURE, 0).text, MARKER)!.header.slice(-5),
+		).toEqual(added);
 	});
 
 	it("drops a malformed or pre-per-axis missed-probe streak from the state block", () => {
@@ -1208,6 +1211,259 @@ describe("#4512 each row records the server version and install source", () => {
 		)!;
 		expect(cellOf(bumped.text, "ast-grep", "clean-behavior")).toBe(
 			"publishes-versioned",
+		);
+	});
+});
+
+describe("#5960 S1 the silence columns are held like first-publish and stay unknown when unobserved", () => {
+	// Recurrence it prevents: the census reads `withdrawal` and `open-clean` to
+	// judge a marker that lets a lapsed wait read clean. One odd night (a slow
+	// runner reading `no`, a server mid-index reading `silent`) must never reach
+	// it, and a night that could not tell must never overwrite or blank a cell.
+	// php's other axes are observed unchanged every night, so only the silence
+	// axes decide the stale mark under test.
+	const quiet = () =>
+		observation("php", {
+			cleanBehavior: "publishes-unversioned",
+			tier: "2*",
+			firstPublish: "empty-first",
+		});
+	const silent = (over: Partial<MatrixObservation>) => ({
+		...quiet(),
+		withdrawal: "yes",
+		openClean: "silent",
+		...over,
+	});
+	const state = (text: string) => parseRefreshState(text);
+
+	it("writes a first measurement only after two agreeing nights", () => {
+		const doc = ensureMatrixColumns(FIXTURE);
+		let r = nightly(doc, 0, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("—");
+		expect(state(r.text).withdrawal).toEqual({
+			php: { pendingValue: "yes", runs: 1, day: day(0) },
+		});
+		r = nightly(r.text, 1, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("silent");
+		expect(state(r.text).withdrawal).toBeUndefined();
+		expect(state(r.text)["open-clean"]).toBeUndefined();
+	});
+
+	it("restarts the hold when the nights disagree, and holds a change of a measured cell", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 1, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal).toEqual({
+			php: { pendingValue: "no", runs: 1, day: day(1) },
+		});
+		// Two agreeing `yes` nights commit; a single `no` night then holds.
+		r = nightly(r.text, 2, [silent({})]);
+		r = nightly(r.text, 3, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		r = nightly(r.text, 4, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		expect(state(r.text).withdrawal?.php?.pendingValue).toBe("no");
+		r = nightly(r.text, 5, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("no");
+	});
+
+	it("keeps a measured cell on a night that could not tell, marks it stale, and raises it after two", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 1, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		// The probe reached the row but could not tell: no silence fields at all.
+		r = nightly(r.text, 2, [quiet()]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("silent");
+		expect(cellOf(r.text, "php", "stale")).toBe("since " + day(2));
+		expect(r.raisedLangs).not.toContain("php");
+		r = nightly(r.text, 3, [quiet()]);
+		expect(r.raisedLangs).toContain("php");
+		expect(describeRaisedCells(r.text, ["php"])[0]).toMatchObject({
+			withdrawal: "yes",
+			openClean: "silent",
+		});
+		// A night that observes it again clears the mark.
+		r = nightly(r.text, 4, [silent({})]);
+		expect(cellOf(r.text, "php", "stale")).toBe("—");
+	});
+
+	it("fails closed on a value outside the measured sets: never held, never written", () => {
+		// Recurrence it prevents: a probe that grows a third spelling (or a typo)
+		// must not reach the doc as a committed cell after two nights, the way an
+		// enumerated gate admits the spelling nobody planned for.
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [
+			silent({ withdrawal: "maybe", openClean: "unknown" }),
+		]);
+		r = nightly(r.text, 1, [
+			silent({ withdrawal: "maybe", openClean: "unknown" }),
+		]);
+		r = nightly(r.text, 2, [
+			silent({ withdrawal: "maybe", openClean: "unknown" }),
+		]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("\u2014");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("\u2014");
+		expect(state(r.text).withdrawal).toBeUndefined();
+		expect(state(r.text)["open-clean"]).toBeUndefined();
+	});
+
+	it("never writes a cell for a lang that was never measured and an unknown night", () => {
+		const r = nightly(ensureMatrixColumns(FIXTURE), 0, [quiet()]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("—");
+		expect(cellOf(r.text, "php", "stale")).toBe("—");
+		expect(state(r.text).withdrawal).toBeUndefined();
+	});
+
+	it("leaves the pending hold of a lang a subset probe did not probe", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 1, [silent({})], { probedLangs: ["vue"] });
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php?.runs).toBe(1);
+		// Night 1 never probed php: night 2 is not the night after night 0, so
+		// it restarts the hold; night 3 is the second consecutive night.
+		r = nightly(r.text, 2, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+			day: day(2),
+		});
+		r = nightly(r.text, 3, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+	});
+
+	// Recurrence it prevents (#6079 review F2): the hold counted runs, so two
+	// runs on one day (a manual dispatch beside the nightly) committed a value
+	// no second night had agreed on.
+	it("never advances the hold on a rerun of the same night", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 0, [silent({})]);
+		r = nightly(r.text, 0, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("—");
+		expect(state(r.text).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+			day: day(0),
+		});
+		// The next real night is the second agreeing night.
+		r = nightly(r.text, 1, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		expect(cellOf(r.text, "php", "open-clean")).toBe("silent");
+	});
+
+	it("restarts the hold across a skipped night, however long the gap", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 2, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php?.runs).toBe(1);
+		r = nightly(r.text, 9, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		r = nightly(r.text, 10, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+	});
+
+	it("holds a change of a committed cell the same way: a rerun or a gap does not flip it", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 1, [silent({})]);
+		r = nightly(r.text, 2, [silent({ withdrawal: "no" })]);
+		r = nightly(r.text, 2, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		r = nightly(r.text, 4, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+		r = nightly(r.text, 5, [silent({ withdrawal: "no" })]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("no");
+	});
+
+	// Fixture-corpus rule: a pending record written before it carried a day (the
+	// r1 head of #6079, `tests/fixtures/lsp-nightly/`) still parses. It has no
+	// night to prove consecutiveness from, so it counts as no prior agreement:
+	// tonight restarts it at one with today's day, and the next night commits.
+	it("parses a pending record written without a day and restarts it, never commits it", () => {
+		const legacy = fs.readFileSync(
+			path.join(
+				repoRoot,
+				"tests/fixtures/lsp-nightly/matrix-pending-silence-without-day.md",
+			),
+			"utf8",
+		);
+		expect(state(legacy).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+		});
+		let r = nightly(legacy, 5, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("—");
+		expect(state(r.text).withdrawal?.php).toEqual({
+			pendingValue: "yes",
+			runs: 1,
+			day: day(5),
+		});
+		r = nightly(r.text, 6, [silent({})]);
+		expect(cellOf(r.text, "php", "withdrawal")).toBe("yes");
+	});
+
+	it("drops the silence cells of a row that turns pull, and gives a new pull row none", () => {
+		let r = nightly(ensureMatrixColumns(FIXTURE), 0, [silent({})]);
+		r = nightly(r.text, 1, [silent({})]);
+		const merged = mergeCharacterization(
+			r.text,
+			[
+				{ lang: "php", server: "intelephense", mode: "pull" },
+				{ lang: "newpull", server: "new-ls", mode: "pull" },
+			],
+			new Map(),
+			"ci",
+			undefined,
+			{ serverLangs: ["php", "newpull"], now: day(2) },
+		)!;
+		expect(cellOf(merged.text, "php", "withdrawal")).toBe("—");
+		expect(cellOf(merged.text, "php", "open-clean")).toBe("—");
+		expect(cellOf(merged.text, "newpull", "withdrawal")).toBe("—");
+		expect(cellOf(merged.text, "newpull", "open-clean")).toBe("—");
+	});
+
+	// Fixture-corpus rule: the record the nightly wrote before S1 (the committed
+	// matrix before S1, with its refresh-state block) still parses, keeps
+	// every cell byte for byte, and gains only the two `—` columns.
+	it("parses the pre-S1 record, keeps every cell, and adds only the two new columns", () => {
+		const oldRecord = fs.readFileSync(
+			path.join(
+				repoRoot,
+				"tests/fixtures/lsp-nightly/matrix-2026-12-11-before-5960-s1.md",
+			),
+			"utf8",
+		);
+		const before = parseTable(oldRecord, MARKER)!;
+		expect(before.header).not.toContain("withdrawal");
+		expect(before.rows.length).toBeGreaterThan(30);
+		const migrated = ensureMatrixColumns(oldRecord);
+		const after = parseTable(migrated, MARKER)!;
+		expect(after.header).toEqual([
+			...before.header,
+			"withdrawal",
+			"open-clean",
+		]);
+		expect(
+			after.rows.map((cells) => cells.slice(0, before.header.length)),
+		).toEqual(before.rows);
+		expect(after.rows.every((cells) => cells.slice(-2).join() === "—,—")).toBe(
+			true,
+		);
+		// The state block the old record carries survives a refresh that observed
+		// no silence at all.
+		const refreshed = nightly(oldRecord, 0, []);
+		expect(state(refreshed.text)["idle-eviction"]).toEqual(
+			state(oldRecord)["idle-eviction"],
+		);
+		expect(
+			parseTable(refreshed.text, MARKER)!.rows.map((cells) =>
+				cells.slice(0, before.header.length - 1),
+			),
+		).toEqual(
+			before.rows.map((cells) => cells.slice(0, before.header.length - 1)),
 		);
 	});
 });
