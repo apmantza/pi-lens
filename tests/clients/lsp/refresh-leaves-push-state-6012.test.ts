@@ -604,37 +604,71 @@ describe("replacement pull evidence (#6114)", () => {
 		);
 	});
 
-	// Failed loading invalidates a deferred clean answer, not a stored finding.
+	// Failed loading invalidates a deferred clean answer, not a current finding.
 	it.each([
-		["ordinary", false, []],
-		["pull-only", true, []],
-		["stored finding", false, [finding("late")]],
+		["ordinary empty", false, "empty", 2_000, false, "deadline-expired"],
+		["pull-only empty", true, "empty", 2_000, false, "deadline-expired"],
+		["stored finding", false, "stored", 2_000, true, "answered"],
+		["queued finding", false, "queued", 2_000, true, "answered"],
+		[
+			"queued finding at deadline",
+			false,
+			"queued",
+			300,
+			true,
+			"deadline-expired",
+		],
+		["pull-only finding", true, "queued", 2_000, false, "deadline-expired"],
+		["stale finding", false, "stale", 2_000, false, "deadline-expired"],
+		[
+			"finding replaced by empty",
+			false,
+			"replaced",
+			2_000,
+			false,
+			"deadline-expired",
+		],
 	] as const)(
 		"a failed load ends only an unanswered deferral: %s (#6114)",
-		async (_, pullOnly, items) => {
+		async (_, pullOnly, receipt, budget, staysOpen, outcome) => {
 			const { state, send, refresh, publish, announce } = wire("pull");
 			send.mockResolvedValue(clean);
-			const wait = clientWaitForDiagnostics(state, TEST_FILE, 2_000, {
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, budget, {
 				minVersion: 0,
 				pullOnly,
 			});
+			const settled = vi.fn();
+			void wait.then(settled);
 			await vi.advanceTimersByTimeAsync(50);
 			await refresh();
 			await vi.advanceTimersByTimeAsync(199);
-			publish({ uri: URI, version: 3, diagnostics: [...items] });
+			publish({
+				uri: URI,
+				version: receipt === "stale" ? 2 : 3,
+				diagnostics: receipt === "empty" ? [] : [finding("late")],
+			});
+			if (receipt === "replaced")
+				publish({ uri: URI, version: 3, diagnostics: [] });
 			await vi.advanceTimersByTimeAsync(2);
 			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
-			if (items.length) await vi.advanceTimersByTimeAsync(150);
+			if (receipt === "stored") await vi.advanceTimersByTimeAsync(150);
 			announce({ quiescent: true, health: "warning" });
 			expect(state.pendingPushWaits.size).toBe(1);
 			announce({ quiescent: false, health: "error" });
 			expect(state.pendingPushWaits.size).toBe(1);
 			announce({ quiescent: true, health: "error" });
-			if (items.length) await vi.advanceTimersByTimeAsync(150);
-			expect(state.pendingPushWaits.size).toBe(0);
-			expect(await wait).toBe(items.length ? "answered" : "deadline-expired");
-			expect(diagnosticsVersionForPath(state, TEST_KEY) > 0).toBe(
-				items.length > 0,
+			await vi.advanceTimersByTimeAsync(0);
+			expect(settled).toHaveBeenCalledTimes(staysOpen ? 0 : 1);
+			if (budget === 300) {
+				await vi.advanceTimersByTimeAsync(budget - 252);
+				expect(settled).not.toHaveBeenCalled();
+				await vi.advanceTimersByTimeAsync(1);
+			} else if (staysOpen) {
+				await vi.advanceTimersByTimeAsync(300);
+			}
+			expect(settled).toHaveBeenCalledWith(outcome);
+			expect(state.pushDiagnostics.get(TEST_KEY)).toEqual(
+				outcome === "answered" ? [finding("late")] : undefined,
 			);
 			expect(
 				state.diagnosticEmitter.listenerCount("server-status-changed"),

@@ -1318,7 +1318,10 @@ export interface LSPClientState {
 	/** #6110: paths asked for a pull in this content lifetime, including a
 	 * budget skip. Cleared with the path's pull state; the client owns the set. */
 	documentPullRequestedPaths?: Set<string>;
-	readonly pendingDiagnostics: Map<string, ReturnType<typeof setTimeout>>;
+	readonly pendingDiagnostics: Map<
+		string,
+		{ timer: ReturnType<typeof setTimeout>; hasEligibleFinding: () => boolean }
+	>;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
 	 *  when it arms and removes it in its own `finish` on every settle path, so
@@ -2866,7 +2869,7 @@ export function clearDiagnosticsForPath(
 	state.pushDiagnostics?.delete(normalizedPath);
 	const pending = state.pendingDiagnostics?.get(normalizedPath);
 	if (pending) {
-		clearTimeout(pending);
+		clearTimeout(pending.timer);
 		// #3482: the scan answered; its receipt is dropped with the cache it
 		// would have filled, so it still counts toward the backlog.
 		countPublication(state, normalizedPath);
@@ -3976,9 +3979,9 @@ export function setupIncomingHandlers(
 				// (a #4764 retraction keeps its timer), so it is older: cancel it
 				// as a newer receipt does, or it overwrites this answer and the
 				// wait's pending-receipt rule defers to it.
-				const olderTimer = state.pendingDiagnostics.get(normalizedPath);
-				if (olderTimer) {
-					clearTimeout(olderTimer);
+				const olderReceipt = state.pendingDiagnostics.get(normalizedPath);
+				if (olderReceipt) {
+					clearTimeout(olderReceipt.timer);
 					state.pendingDiagnostics.delete(normalizedPath);
 					countPublication(state, normalizedPath);
 				}
@@ -3997,9 +4000,9 @@ export function setupIncomingHandlers(
 			// A raw per-publication receipt, not itself a settle.
 			logSequence(false, "publication", 0);
 
-			const existingTimer = state.pendingDiagnostics.get(normalizedPath);
-			if (existingTimer) {
-				clearTimeout(existingTimer);
+			const existingReceipt = state.pendingDiagnostics.get(normalizedPath);
+			if (existingReceipt) {
+				clearTimeout(existingReceipt.timer);
 				// #3482: the replaced receipt is a scan that answered and will never
 				// be stored; count it so the backlog is not left one short.
 				countPublication(state, normalizedPath);
@@ -4046,7 +4049,10 @@ export function setupIncomingHandlers(
 				logSequence(true, "quiet-window", Date.now() - publishReceivedAt);
 			}, strategy.debounceMs);
 
-			state.pendingDiagnostics.set(normalizedPath, timer);
+			state.pendingDiagnostics.set(normalizedPath, {
+				timer,
+				hasEligibleFinding: () => newDiags.length > 0 && !isSupersededPush(),
+			});
 		},
 	);
 	const analyzedNotification = getStrategy(
@@ -6209,12 +6215,14 @@ export async function clientWaitForDiagnostics(
 		};
 
 		const onPullRegistered = (): void => finish(PULL_REGISTERED);
-		// A failed load withdraws the deferred clean answer. A stored finding
-		// still gets its quiet window; loading alone is not a failure.
+		// A failed load withdraws the deferred clean answer. A finding can
+		// still answer an ordinary wait after its quiet window.
 		const onServerStatusChanged = (): void => {
 			if (
 				readinessBlockOf(state)?.reason === "server-load-failed" &&
-				!answerStored()
+				!answerStored() &&
+				(options.pullOnly ||
+					!state.pendingDiagnostics.get(normalizedPath)?.hasEligibleFinding())
 			)
 				finish("deadline-expired");
 		};
@@ -7601,7 +7609,7 @@ async function closeDocumentOnce(
 	else {
 		const pending = state.pendingDiagnostics?.get(normalizedPath);
 		if (pending) {
-			clearTimeout(pending);
+			clearTimeout(pending.timer);
 			// The receipt is dropped with the close, but still counts as answered.
 			countPublication(state, normalizedPath);
 		}
@@ -7706,7 +7714,7 @@ async function clientShutdownOnce(
 	state.shutdownRequested = true;
 	state.isConnected = false;
 	state.isDestroyed = true;
-	for (const timer of state.pendingDiagnostics.values()) {
+	for (const { timer } of state.pendingDiagnostics.values()) {
 		clearTimeout(timer);
 	}
 	state.pendingDiagnostics.clear();
