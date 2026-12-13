@@ -1232,14 +1232,24 @@ function armExitRemoval(): void {
 	state.armed = true;
 	// Removal may record a refused lock. Run before the NDJSON exit flush.
 	process.prependOnceListener("exit", (code) => {
-		if (state.target) removeOwnEntryAtExit(state.target, code);
+		// Retire a v1 target installed by a queued older writer after arming.
+		const current = exitRemovalState();
+		if (state.target)
+			removeOwnEntryAtExit(
+				state.target,
+				code,
+				state.quitDeadline ?? current.quitDeadline,
+			);
 	});
 }
 
-function removeOwnEntryAtExit(target: string, code: number): void {
+function removeOwnEntryAtExit(
+	target: string,
+	code: number,
+	deadline: number | undefined,
+): void {
 	if (!endHeldChildren() || code !== 0 || !fs.existsSync(target)) return;
 	const selfStart = ownProcessStartIfKnown();
-	const deadline = exitRemovalState().quitDeadline;
 	if (deadline === undefined || Date.now() < deadline) {
 		withInstanceRegistryLockSync(
 			target,

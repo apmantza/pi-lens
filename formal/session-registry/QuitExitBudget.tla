@@ -6,6 +6,9 @@ CONSTANT SharedDeadline
 VARIABLES phase, elapsed, exitAt, own, peer, entry, recorded
 vars == <<phase, elapsed, exitAt, own, peer, entry, recorded>>
 Budget == 2
+\* Limit abstracts the effective captured-deadline ?? current-deadline value.
+\* Late v1 cell replacement cannot refresh a captured quit deadline; reference
+\* identity and reverse-order fallback are checked by runtime witnesses.
 Limit == IF SharedDeadline THEN Budget ELSE exitAt + Budget
 Init == /\ phase = "drain" /\ elapsed = 0 /\ exitAt = 0
         /\ own = TRUE /\ peer = FALSE /\ entry = TRUE /\ recorded = FALSE
@@ -33,7 +36,7 @@ Exit == /\ phase = "exit"
         /\ (own \/ ~peer \/ elapsed >= Limit)
         /\ phase' = "done"
         /\ entry' = IF elapsed >= Limit \/ own THEN entry ELSE FALSE
-        /\ recorded' = entry' /\ elapsed >= Limit
+        /\ recorded' = (entry' /\ elapsed >= Limit)
         /\ UNCHANGED <<elapsed, exitAt, own, peer>>
 Next == /\ phase # "done"
         /\ (LandOwn \/ PeerTake \/ PeerRelease \/ DrainDone \/ DrainTimeout \/ Tick \/ Exit)

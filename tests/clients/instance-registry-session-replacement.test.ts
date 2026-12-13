@@ -44,6 +44,8 @@ type Ledger = typeof import("../../clients/degradation-ledger.js");
 
 let registry: Registry;
 let ledger: Ledger;
+let removeExitListeners: () => void;
+let previousExitState: { target: string | undefined; armed: boolean };
 
 function registryFilePath(): string {
 	return path.join(dir, "instances.json");
@@ -106,6 +108,31 @@ beforeEach(async () => {
 	vi.resetModules();
 	registry = await import("../../clients/instance-registry.js");
 	ledger = await import("../../clients/degradation-ledger.js");
+	const singletons = await import("../../clients/process-singletons.js");
+	previousExitState = singletons.getProcessSingleton(
+		"instance-registry.exit-removal",
+		2,
+		() => ({ target: undefined as string | undefined, armed: false }),
+	);
+	const callbacks: Parameters<typeof process.prependOnceListener>[1][] = [];
+	const prepend = process.prependOnceListener.bind(process);
+	vi.spyOn(process, "prependOnceListener").mockImplementation(
+		(event, listener) => {
+			if (event === "exit") callbacks.push(listener);
+			return prepend(event, listener);
+		},
+	);
+	removeExitListeners = () => {
+		for (const listener of callbacks) process.removeListener("exit", listener);
+	};
+	singletons._seedProcessSingletonCellForTests(
+		"instance-registry.exit-removal",
+		{
+			schema: "pi-lens.process-singletons",
+			version: 2,
+			value: { target: undefined, armed: false, quitDeadline: undefined },
+		},
+	);
 });
 
 afterEach(async () => {
@@ -115,6 +142,18 @@ afterEach(async () => {
 	// one case lands in the next case's directory. A queued mutation resolves
 	// the registry path when it runs, so the pin stays until the drain ends.
 	await registry._settleRegistryMutationsForTests();
+	// Preserve the sink's once-listener, whose process-wide writer state
+	// outlives a case; remove exactly the callbacks this fixture armed.
+	removeExitListeners();
+	const singletons = await import("../../clients/process-singletons.js");
+	singletons._seedProcessSingletonCellForTests(
+		"instance-registry.exit-removal",
+		{
+			schema: "pi-lens.process-singletons",
+			version: 2,
+			value: previousExitState,
+		},
+	);
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousHome;
 	removeTempDirSync(dir);
@@ -232,6 +271,37 @@ describe("instance registry across a session replacement (#3498)", () => {
 			vi.unstubAllEnvs();
 		}
 	});
+
+	it.each(["before quit", "after quit"])(
+		"keeps the armed deadline when v1 replaces the cell %s (#6099)",
+		async (ordering) => {
+			await registry.registerInstance(ROOT_A);
+			const row = fs.readFileSync(registryFilePath(), "utf8");
+			const exitRemoval = process.listeners("exit")[0];
+			const singletons = await import("../../clients/process-singletons.js");
+			if (ordering === "after quit")
+				await registry.deregisterInstance({
+					processExiting: true,
+					quitDeadline: 0,
+				});
+			// This is the shipped v1 writer's real singleton call. The actual
+			// pi-loader probe separately drives recordLspChild from that build.
+			const late = singletons.getProcessSingleton(
+				"instance-registry.exit-removal",
+				1,
+				() => ({ target: registryFilePath(), armed: true }),
+			);
+			if (ordering === "before quit")
+				await registry.deregisterInstance({
+					processExiting: true,
+					quitDeadline: 0,
+				});
+			fs.writeFileSync(registryFilePath(), row);
+			exitRemoval(0);
+			expect(ownEntry()).toBeDefined();
+			expect(late.target).toBeUndefined();
+		},
+	);
 
 	it("retires the captured exit target when a v1 cell is replaced (#6099 F7)", async () => {
 		await registry.registerInstance(ROOT_A);
