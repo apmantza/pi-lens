@@ -629,6 +629,59 @@ describe("which calls pay for git status (#4732)", () => {
 		};
 	}
 
+	/** A pi `write` of `export const Store` into `target`, with `Store` cached for `owner`. */
+	async function writeDuplicateExport(
+		label: string,
+		owner: string,
+		target: string,
+	): Promise<string | undefined> {
+		const runtime = runtimeFor(`dup-export-${label}`);
+		const ownerPath = path.join(repoDir, owner);
+		const targetPath = path.join(repoDir, target);
+		runtime.cachedExports.set("Store", ownerPath);
+		// An existing target: a write to a missing one returns before the check.
+		fs.writeFileSync(targetPath, "// placeholder\n");
+		const write = {
+			toolName: "write",
+			toolCallId: `dup-export-${label}-write`,
+			input: { path: targetPath, content: "export const Store = 1;\n" },
+		};
+		const verdict = (await runHandlerExpectingNoThrow(() =>
+			handleToolCall(callDeps(runtime, write)),
+		)) as { block?: boolean; reason?: string } | undefined;
+		return verdict?.reason;
+	}
+
+	it("lets a test file define an export name another test file already has", async () => {
+		// Two test files with a local helper of the same name are not a
+		// duplicate; the STOP sent an agent to write the file through the shell.
+		expect(
+			await writeDuplicateExport("test-to-test", "a.test.ts", "b.test.ts"),
+		).toBeUndefined();
+	});
+
+	it("lets a source file define an export name only a test file has", async () => {
+		expect(
+			await writeDuplicateExport("test-owner", "a.test.ts", "store.ts"),
+		).toBeUndefined();
+	});
+
+	it("lets a test file define an export name a source file has", async () => {
+		expect(
+			await writeDuplicateExport("test-target", "store.ts", "b.test.ts"),
+		).toBeUndefined();
+	});
+
+	it("still stops a source file redefining another source file's export", async () => {
+		expect(
+			await writeDuplicateExport(
+				"source-to-source",
+				"store.ts",
+				"other-store.ts",
+			),
+		).toContain("Redefining existing export(s)");
+	});
+
 	it("drops an export a refused relative path's edit removed, so a pi write of that name lands", async () => {
 		// RECURRENCE GUARDED: #4737 r3 verify R3-F1. The cachedExports refresh
 		// stayed keyed on filePath, so a refused relative path skipped it. The
