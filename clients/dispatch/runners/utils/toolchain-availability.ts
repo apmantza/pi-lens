@@ -182,6 +182,13 @@ export function createToolchainAvailability(
 			sweepTransientCause = sweep.transientCause;
 			sweepHostStallMs = sweep.hostStallMs;
 			sweepEvidence = sweep.evidence;
+			// #6130 R1: the memo keeps the budget the sweep it memoizes ran
+			// under, so a later memo-hit record (the findPath()-then-
+			// isAvailable() order) names the budget actually enforced instead
+			// of the warm config default no sweep ran under. A superseded
+			// sweep's write is refused here, so its stale budget never lands in
+			// the memo; its own flight-local return still reports it.
+			sweepBudgetMs = flight.budgetMs;
 			if (sweep.foundPath) toolPath = sweep.foundPath;
 		});
 		return { foundPath: sweep.foundPath, budgetMs: flight.budgetMs };

@@ -562,6 +562,12 @@ describe("first-use probe budget (#6118)", () => {
 	});
 
 	it("gives a never-probed tool the first-use budget, in the spawn and the record", async () => {
+		// #6130 R2: the enforced timeout is `deadlineAt - Date.now()` across two
+		// Date.now() calls, so a real-clock millisecond tick between them makes
+		// the correct value 7999 (CI job 151038894473 hit it at this head).
+		// Freeze Date as the neighbouring deadline tests do: both draws then
+		// read the same constant and the exact assertion cannot race.
+		vi.useFakeTimers({ toFake: ["Date"] });
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
 		tempDirs.push(cwd);
 		safeSpawnAsync.mockResolvedValue(successResult);
@@ -607,6 +613,8 @@ describe("first-use probe budget (#6118)", () => {
 	});
 
 	it("does not clobber an explicit caller probe budget on first use", async () => {
+		// #6130 R2: same real-clock race as the first-use test above; freeze Date.
+		vi.useFakeTimers({ toFake: ["Date"] });
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
 		tempDirs.push(cwd);
 		safeSpawnAsync.mockResolvedValue(successResult);
@@ -678,6 +686,9 @@ describe("first-use probe budget (#6118)", () => {
 		// the selected budget, so a joiner used to record the budget IT selected
 		// while the flight enforced the owner's. The flight owns its budget: the
 		// joiner's record names what the flight enforced.
+		// #6130 R2: the spawn-timeout assertion below spans two Date.now() calls;
+		// freeze Date so a real-clock tick between them cannot shift the value.
+		vi.useFakeTimers({ toFake: ["Date"] });
 		const cwd = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-flight-budget-"),
 		);
@@ -771,20 +782,28 @@ describe("first-use toolchain probe budget (#6118)", () => {
 	};
 
 	it("gives a never-probed toolchain the first-use budget, in the spawn and the record", async () => {
-		safeSpawnAsync.mockResolvedValue(successResult);
-		const availability = createToolchainAvailability(
-			toolchainConfig("faketoolchain-first-use"),
-		);
+		// #6130 R2: the enforced timeout is `deadlineAt - Date.now()` across two
+		// Date.now() calls in the sweep; freeze Date as the neighbouring deadline
+		// tests do so a real-clock millisecond tick cannot shift the value.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			safeSpawnAsync.mockResolvedValue(successResult);
+			const availability = createToolchainAvailability(
+				toolchainConfig("faketoolchain-first-use"),
+			);
 
-		expect(await availability.isAvailable()).toBe(true);
-		expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
-			FIRST_USE_TOOLCHAIN_BUDGET_MS,
-		);
-		expect(decisions()[0]).toMatchObject({
-			tool: "faketoolchain-first-use",
-			outcome: "success",
-			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
-		});
+			expect(await availability.isAvailable()).toBe(true);
+			expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+				FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			);
+			expect(decisions()[0]).toMatchObject({
+				tool: "faketoolchain-first-use",
+				outcome: "success",
+				budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps the warm budget on a retry after a transient timeout", async () => {
@@ -845,6 +864,30 @@ describe("first-use toolchain probe budget (#6118)", () => {
 		// The memo answers the second call; the budget is a ceiling on the
 		// spawn, not a per-call wait.
 		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+	});
+
+	it("records the enforced first-use budget when isAvailable follows a memoized findPath", async () => {
+		// Recurrence #6130 R1: the production order (go-vet, then the session
+		// summary) is findPath()-then-isAvailable(). The second call answers from
+		// the memo and probes nothing, but its decision record must still name
+		// the budget the ESTABLISHING sweep enforced — the 8 s first-use
+		// ceiling — not the warm config default no sweep ever ran under.
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-memo-record"),
+		);
+
+		expect(await availability.findPath()).toBe(
+			"faketoolchain-memo-record-bare",
+		);
+		expect(await availability.isAvailable()).toBe(true);
+		// One sweep, one record: the memo answers the second call.
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketoolchain-memo-record",
+			outcome: "success",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
 	});
 
 	it("records the enforced first-use budget after a reset", async () => {
