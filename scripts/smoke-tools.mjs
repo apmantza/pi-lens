@@ -113,15 +113,17 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
-const commandPathModule = fs.existsSync(
-	path.join(repoRoot, "dist", "clients", "command-path.js"),
-)
-	? await import(
-			pathToFileURL(path.join(repoRoot, "dist", "clients", "command-path.js"))
-				.href
-		)
-	: undefined;
+let commandPathModule;
 const LOMBOK_DOWNLOAD_URL = "https://projectlombok.org/downloads/lombok.jar";
+
+async function loadCommandPathModule() {
+	if (commandPathModule !== undefined) return commandPathModule;
+	const entry = path.join(repoRoot, "dist", "clients", "command-path.js");
+	commandPathModule = fs.existsSync(entry)
+		? await import(pathToFileURL(entry).href)
+		: undefined;
+	return commandPathModule;
+}
 
 /**
  * The identity of a path: the spelling the OS names it by, with an 8.3 short
@@ -3836,15 +3838,22 @@ function phaseAnswer(result) {
 }
 
 /** A copy of the row's committed project nested in the session workspace. */
-function nestedFixtureCopy(fx, workspace, name) {
+function nestedFixtureCopy(fx, workspace, name, initRepo = gitExecFileSync) {
 	const root = path.join(workspace, name);
 	fs.cpSync(path.join(repoRoot, fx.dir), root, { recursive: true });
+	const liveConfig = path.join(workspace, ".pi-lens", "lsp.json");
+	if (fs.existsSync(liveConfig)) {
+		fs.mkdirSync(path.join(root, ".pi-lens"), { recursive: true });
+		fs.copyFileSync(liveConfig, path.join(root, ".pi-lens", "lsp.json"));
+	}
 	if (fx.confirmedCleanProjectBoundary) {
 		try {
-			gitExecFileSync(["init", "-q"], { cwd: root, stdio: "ignore" });
-		} catch {
-			// The production root marker is best effort; the client still reports
-			// its normal unavailable result when git cannot initialize the fixture.
+			initRepo(root);
+		} catch (err) {
+			throw new Error(
+				`fresh project boundary setup failed for ${fx.lang}: ${err?.message ?? err}`,
+				{ cause: err },
+			);
 		}
 	}
 	return path.join(root, fx.file);
@@ -3990,7 +3999,12 @@ const GRID_PHASE_RUNNERS = {
 	// client is rooted inside the copy.
 	async secondProject(fx, ctx) {
 		const project = path.join(ctx.workspace, "second-project");
-		const file = nestedFixtureCopy(fx, ctx.workspace, "second-project");
+		const file = nestedFixtureCopy(
+			fx,
+			ctx.workspace,
+			"second-project",
+			ctx.initRepo,
+		);
 		ctx.initRepo(project);
 		let found;
 		const appeared = await pollUntil(async () => {
@@ -4031,7 +4045,12 @@ const GRID_PHASE_RUNNERS = {
 	// check's time, and `runGridPhases` compares it with the row's recorded
 	// baseline.
 	async confirmedClean(fx, ctx) {
-		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
+		const file = nestedFixtureCopy(
+			fx,
+			ctx.workspace,
+			"clean-project",
+			ctx.initRepo,
+		);
 		fs.writeFileSync(file, fx.kit.cleanText);
 		return ctx.untilClean(file);
 	},
@@ -4156,6 +4175,7 @@ function formatGridCensus(fixtures, rows) {
 }
 
 export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
+	await loadCommandPathModule();
 	const lspToolEntry = path.join(
 		repoRoot,
 		"dist",
@@ -6282,6 +6302,7 @@ async function main() {
 	// dist/clients/latency-logger.js reads its log dir into a top-level const
 	// at module load, not lazily per write.
 	withScratchHome();
+	await loadCommandPathModule();
 
 	const {
 		langs,

@@ -56,6 +56,8 @@ export interface LspFixture {
 	auxiliaryServerIds?: string[];
 	auxiliarySourceMatch?: string;
 	gitInit?: boolean;
+	/** #6117: the budgeted confirmedClean phase runs in a fresh nested git project, so it measures a fresh client. */
+	confirmedCleanProjectBoundary?: boolean;
 	clean?: boolean;
 	/** #5949: one cell per phase of the LSP phase grid. */
 	phases?: Record<string, unknown>;

@@ -59,9 +59,14 @@ function budgetedRow(multiple: number, lang = typescript.lang) {
  * measured number, so the number is the input here; the real-server night is
  * the nightly's job, not this file's.
  */
-function ctxWith(workspace: string, clean: { ok: boolean; elapsedMs: number }) {
+function ctxWith(
+	workspace: string,
+	clean: { ok: boolean; elapsedMs: number },
+	initRepo?: (dir: string) => void,
+) {
 	return {
 		workspace,
+		initRepo,
 		untilClean: async () => ({
 			ok: clean.ok,
 			elapsedMs: clean.elapsedMs,
@@ -70,6 +75,34 @@ function ctxWith(workspace: string, clean: { ok: boolean; elapsedMs: number }) {
 				? `confirmed clean on call 1 (${clean.elapsedMs} ms)`
 				: `never confirmed clean: silent after 1 calls over ${clean.elapsedMs} ms`,
 		}),
+	};
+}
+
+function ctxWithOverrideWitness(
+	workspace: string,
+	clean: { ok: boolean; elapsedMs: number },
+	initRepo?: (dir: string) => void,
+) {
+	return {
+		workspace,
+		initRepo,
+		untilClean: async (file: string) => {
+			const copiedConfig = JSON.parse(
+				fs.readFileSync(
+					path.join(path.dirname(file), ".pi-lens", "lsp.json"),
+					"utf8",
+				),
+			);
+			expect(copiedConfig.serverOverrides).toEqual({
+				python: { command: "/tmp/tools/pyright-langserver" },
+			});
+			return {
+				ok: clean.ok,
+				elapsedMs: clean.elapsedMs,
+				polls: 1,
+				detail: `confirmed clean on call 1 (${clean.elapsedMs} ms)`,
+			};
+		},
 	};
 }
 
@@ -153,6 +186,44 @@ describe("evaluateFirstCleanBudget (#6117)", () => {
 });
 
 describe("runGridPhases applies the budget (#6117)", () => {
+	it("carries the live explicit-command override into the fresh clean copy", async () => {
+		const workspace = tempWorkspace();
+		fs.mkdirSync(path.join(workspace, ".pi-lens"));
+		fs.writeFileSync(
+			path.join(workspace, ".pi-lens", "lsp.json"),
+			JSON.stringify({
+				serverOverrides: {
+					python: { command: "/tmp/tools/pyright-langserver" },
+				},
+			}),
+		);
+		const rows = await runGridPhases(
+			budgetedRow(3),
+			true,
+			ctxWithOverrideWitness(workspace, { ok: true, elapsedMs: 1200 }),
+			{ typescript: { baselineMs: 3000 } },
+		);
+		expect(rows[0].state).toBe("pass");
+	});
+
+	it("fails the row when its fresh project boundary cannot be created", async () => {
+		const workspace = tempWorkspace();
+		const rows = await runGridPhases(
+			{
+				...budgetedRow(3, "python-explicit-command"),
+				confirmedCleanProjectBoundary: true,
+			},
+			true,
+			ctxWith(workspace, { ok: true, elapsedMs: 1200 }, () => {
+				throw new Error("git init denied by probe");
+			}),
+			{ "python-explicit-command": { baselineMs: 3000 } },
+		);
+		expect(rows[0].state).toBe("fail");
+		expect(rows[0].detail).toContain("fresh project boundary setup failed");
+		expect(rows[0].detail).toContain("git init denied by probe");
+	});
+
 	it("fails a budgeted row with no baseline entry, naming the row", async () => {
 		const rows = await runGridPhases(
 			budgetedRow(3),
