@@ -514,3 +514,119 @@ describe("govulncheck's compensating available rows (#1606)", () => {
 		}
 	});
 });
+
+/**
+ * #6118 — the first-use probe budget: a cold first `--version` spawn gets a
+ * stated larger budget than the warm 5 s one.
+ *
+ * Recurrence (run 48778726118, tool-smoke-windows-notify-inputs): the cold
+ * first `helm version --short` spawn took 5268 ms and read
+ * `availability_decision outcome=transient cause=probe-timeout
+ * durationMs=5268 budgetMs=5000`, so helm-lint read
+ * `failed(unavailable: helm unavailable (transient))` on the first edit; the
+ * same command took 1.6 s then 0.2 s by hand. A fixed budget sized for a warm
+ * host decided a cold first use.
+ *
+ * The first-use signal is the availability latch itself: `getOutcome() ===
+ * null` at flight start — the latch has never recorded. An explicit caller
+ * `probeTimeout` is never clobbered, a transient verdict's cooldown retries
+ * keep the warm budget, and a typed ENOENT still reads `missing` at once.
+ */
+
+/**
+ * #6118: the stated first-use probe budget. The observed cold floor is 5268 ms
+ * (helm, run 48778726118); 15 s is ~2.85x it, paid once per (cwd, tool), and
+ * only when the latch has never recorded. Pinned here as a literal so moving
+ * the constant re-arms this test.
+ */
+const FIRST_USE_PROBE_BUDGET_MS = 15_000;
+const WARM_PROBE_BUDGET_MS = 5_000;
+
+const successResult = { stdout: "v3.14.0", stderr: "", status: 0 };
+
+/** The `timeout` option the production code handed the probe spawn. */
+const probeTimeoutArg = (callIndex = 0): number | undefined => {
+	const call = safeSpawnAsync.mock.calls[callIndex];
+	return call?.[2]?.timeout;
+};
+
+describe("first-use probe budget (#6118)", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("gives a never-probed tool the first-use budget, in the spawn and the record", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const checker = createAvailabilityChecker("faketool");
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		// The budget is what the spawn layer enforces, so the captured spawn
+		// option is the observable: on the warm-sized 5 s budget the cold helm
+		// spawn (5268 ms) could never finish inside it.
+		expect(probeTimeoutArg()).toBe(FIRST_USE_PROBE_BUDGET_MS);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketool",
+			outcome: "success",
+			budgetMs: FIRST_USE_PROBE_BUDGET_MS,
+		});
+	});
+
+	it("keeps the warm budget on a cooldown retry after a transient timeout", async () => {
+		vi.useFakeTimers();
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValueOnce(timeoutResult);
+		const checker = createAvailabilityChecker("faketool");
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(false);
+		expect(decisions()[0]).toMatchObject({
+			outcome: "transient",
+			cause: "probe-timeout",
+		});
+		// The first flight carries the first-use budget even though it timed
+		// out: the retry ladder, not the budget, owns what happens next.
+		expect(probeTimeoutArg(0)).toBe(FIRST_USE_PROBE_BUDGET_MS);
+
+		// Past the stated cooldown, the retry is not a first use: the latch
+		// holds `transient`, so the probe keeps the warm budget.
+		const retryAfterMs = decisions()[0]?.retryAfterMs as number;
+		expect(retryAfterMs).toBeGreaterThan(0);
+		await vi.advanceTimersByTimeAsync(retryAfterMs + 1);
+		safeSpawnAsync.mockResolvedValue(successResult);
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		expect(probeTimeoutArg(1)).toBe(WARM_PROBE_BUDGET_MS);
+	});
+
+	it("does not clobber an explicit caller probe budget on first use", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const checker = createAvailabilityChecker("faketool", "", ["--version"], {
+			probeTimeout: 2500,
+		});
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		expect(probeTimeoutArg()).toBe(2500);
+		expect(decisions()[0]).toMatchObject({ budgetMs: 2500 });
+	});
+
+	it("reads a typed ENOENT as missing at once on first use", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValue(notFoundResult);
+		const checker = createAvailabilityChecker("faketool");
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(false);
+		// Missing stays a latching verdict with no cooldown ladder: the budget
+		// is a ceiling on a slow spawn, and an ENOENT spawn spends none of it.
+		expect(decisions()[0]).toMatchObject({
+			outcome: "missing",
+			cause: "not-found",
+		});
+		expect(decisions()[0]?.retryAfterMs).toBeUndefined();
+		expect(checker.getOutcome(cwd)).toBe("missing");
+	});
+});

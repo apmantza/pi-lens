@@ -817,6 +817,25 @@ type AvailabilityCache = {
 /** Longest probe output kept for a rejected binary, chars from the end. */
 const REJECTED_OUTPUT_CHARS = 2000;
 
+/**
+ * The warm probe budget for a version probe with no explicit caller override,
+ * ms. A warm binary answers in a fraction of it; the budget is a ceiling, not
+ * a wait.
+ */
+const DEFAULT_PROBE_BUDGET_MS = 5_000;
+
+/**
+ * #6118: the FIRST-USE probe budget, ms. A cold first spawn of a present
+ * binary pays the host's first-launch cost (on the cold Windows image the
+ * first `helm version --short` took 5268 ms against the 5 s warm budget, run
+ * 48778726118, and read `transient cause=probe-timeout`), so the flight whose
+ * latch has never recorded gets 15 s — ~2.85x the observed cold floor, paid
+ * once per (cwd, tool). An explicit caller `probeTimeout` is never clobbered;
+ * a transient verdict's cooldown retries keep the warm budget; a typed ENOENT
+ * spends none of it (the spawn fails at once whatever the ceiling).
+ */
+const FIRST_USE_PROBE_BUDGET_MS = 15_000;
+
 export interface AvailabilityCheckerOptions {
 	probeTimeout?: number;
 	fastPath?: (cwd: string) => string | null | Promise<string | null>;
@@ -1429,6 +1448,7 @@ export function createAvailabilityChecker(
 		resolvedCwd: string,
 		verdict: AvailabilityVerdictNote,
 		publishes: boolean,
+		budgetMs: number,
 	): void {
 		let retryAfterMs: number | undefined;
 		if (publishes) {
@@ -1480,7 +1500,7 @@ export function createAvailabilityChecker(
 					hostStallMs: verdict.hostStallMs,
 				}),
 				...(retryAfterMs !== undefined && { retryAfterMs }),
-				budgetMs: options.probeTimeout ?? 5000,
+				budgetMs,
 			},
 			resolvedCwd,
 		);
@@ -1537,6 +1557,18 @@ export function createAvailabilityChecker(
 
 		const promiseGeneration = checkerGeneration;
 		let promise: Promise<boolean>;
+		// #6118: the budget THIS flight probes under, decided once at its start.
+		// `getOutcome() === null` is the latch's "never recorded" state — the
+		// first use — and only that: a transient verdict's cooldown retry reads
+		// `transient` here and keeps the warm budget, and an explicit caller
+		// `probeTimeout` outranks both. The resets above (a replaced trust, a
+		// re-bound PATH, removed-binary feedback) have already cleared the latch,
+		// so a re-probe of a changed entry reads as a first use, which it is.
+		const probeBudgetMs =
+			options.probeTimeout ??
+			(cache.latch.getOutcome() === null
+				? FIRST_USE_PROBE_BUDGET_MS
+				: DEFAULT_PROBE_BUDGET_MS);
 		// Whether this flight is still the current one for its key. A trust
 		// change replaces it in the table with a newer flight (#4776); once
 		// replaced, nothing it settles may reach the shared entry (#5595 B1).
@@ -1546,6 +1578,7 @@ export function createAvailabilityChecker(
 				resolvedCwd,
 				verdict,
 				inFlightByCwd.get(key)?.promise === promise,
+				probeBudgetMs,
 			);
 		promise = (async () => {
 			const fastPath = await options.fastPath?.(resolvedCwd);
@@ -1669,12 +1702,12 @@ export function createAvailabilityChecker(
 							// (#2894): nothing it answers is read out of a project.
 							options.pathOnly
 								? probeToolAsync(cmd, versionArgs, {
-										timeout: options.probeTimeout ?? 5000,
+										timeout: probeBudgetMs,
 										...(env !== undefined && { env }),
 										input: "",
 									})
 								: safeSpawnAsync(cmd, versionArgs, {
-										timeout: options.probeTimeout ?? 5000,
+										timeout: probeBudgetMs,
 										cwd: resolvedCwd,
 										env,
 										input: "",
@@ -1690,7 +1723,7 @@ export function createAvailabilityChecker(
 					command,
 					resolvedCwd,
 					elapsedMs,
-					options.probeTimeout ?? 5000,
+					probeBudgetMs,
 					result.failure,
 				);
 
