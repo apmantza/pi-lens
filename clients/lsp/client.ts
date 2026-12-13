@@ -4880,12 +4880,71 @@ async function pullDiagnosticSource(
 			report.kind === "unchanged"
 				? undefined
 				: normalizeLspDiagnostics(report.items ?? []);
+
+		// A malformed related report can still fail this source. Do not publish
+		// its primary answer, resultId or completion until processing succeeds.
+		// #1531: related files are stored without a per-path version bump.
+		let relatedCount = 0;
+		if (report.relatedDocuments) {
+			for (const [relatedUri, related] of Object.entries(
+				report.relatedDocuments,
+			)) {
+				const relatedPath = uriToPath(relatedUri);
+				const relatedNormalized = normalizeMapKey(relatedPath);
+				// #6104: the primary report's own rule. An empty report whose request
+				// did not stay settled is no answer, so it replaces nothing: neither a
+				// finding nor an answer given since (#6073).
+				if (
+					reportCarriesNothing(related ?? {}) &&
+					!pullAnswerIsSettled(state, statusAtSend)
+				) {
+					continue;
+				}
+				// #1667: a related document's report belongs to the SAME source as
+				// the request that carried it, so it stores and inherits under that
+				// source's key too.
+				if (related?.kind === "unchanged") {
+					relatedCount += pullSourceDiagnostics(
+						state,
+						relatedNormalized,
+						identifier,
+					).length;
+				} else {
+					const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
+					storePullSourceDiagnostics(
+						state,
+						relatedNormalized,
+						identifier,
+						relatedItems,
+					);
+					// #1104: a related document's diagnostics were NOT computed against
+					// content we independently sent/fingerprinted (we never requested
+					// it directly) — its binding stays honestly "unknown" rather than
+					// borrowing the primary document's hash.
+					state.diagnosticBindings.delete(relatedNormalized);
+					relatedCount += relatedItems.length;
+				}
+				dateAnswer(relatedNormalized);
+				if (related?.resultId !== undefined) {
+					state.pullResultIds.set(
+						pullSourceKey(relatedNormalized, identifier),
+						related.resultId,
+					);
+				}
+			}
+		}
+
 		if (full)
 			storePullSourceDiagnostics(state, normalizedPath, identifier, full);
 		const primaryCount =
 			full?.length ??
 			pullSourceDiagnostics(state, normalizedPath, identifier).length;
 		dateAnswer(normalizedPath);
+		if (report.resultId !== undefined) {
+			state.pullResultIds.set(sourceKey, report.resultId);
+		} else {
+			state.pullResultIds.delete(sourceKey);
+		}
 
 		// #6114: a full finding stands alone. The union needs all replies and
 		// at least one full report, regardless of which source answers last.
@@ -4911,72 +4970,9 @@ async function pullDiagnosticSource(
 			}
 			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
 		}
-		let totalCount = primaryCount;
-		if (report.resultId !== undefined) {
-			state.pullResultIds.set(sourceKey, report.resultId);
-		} else {
-			state.pullResultIds.delete(sourceKey);
-		}
-
-		// #1531 note (pre-existing, unchanged): a related document's diagnostics are
-		// STORED below but earn no version bump and therefore no per-path stamp —
-		// exactly as before, since this loop never bumped the global counter either.
-		// A wait on a path that only ever hears about itself through some other
-		// document's `relatedDocuments` sees no freshness evidence and rides its
-		// timeout. Direction is under-detection, and correcting it means deciding
-		// what a related-document publication is evidence OF (its binding is
-		// honestly "unknown" per #1104), so it stays out of scope here.
-		if (report.relatedDocuments) {
-			for (const [relatedUri, related] of Object.entries(
-				report.relatedDocuments,
-			)) {
-				const relatedPath = uriToPath(relatedUri);
-				const relatedNormalized = normalizeMapKey(relatedPath);
-				// #6104: the primary report's own rule. An empty report whose request
-				// did not stay settled is no answer, so it replaces nothing: neither a
-				// finding nor an answer given since (#6073).
-				if (
-					reportCarriesNothing(related ?? {}) &&
-					!pullAnswerIsSettled(state, statusAtSend)
-				) {
-					continue;
-				}
-				// #1667: a related document's report belongs to the SAME source as
-				// the request that carried it, so it stores and inherits under that
-				// source's key too.
-				if (related?.kind === "unchanged") {
-					totalCount += pullSourceDiagnostics(
-						state,
-						relatedNormalized,
-						identifier,
-					).length;
-				} else {
-					const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
-					storePullSourceDiagnostics(
-						state,
-						relatedNormalized,
-						identifier,
-						relatedItems,
-					);
-					// #1104: a related document's diagnostics were NOT computed against
-					// content we independently sent/fingerprinted (we never requested
-					// it directly) — its binding stays honestly "unknown" rather than
-					// borrowing the primary document's hash.
-					state.diagnosticBindings.delete(relatedNormalized);
-					totalCount += relatedItems.length;
-				}
-				dateAnswer(relatedNormalized);
-				if (related?.resultId !== undefined) {
-					state.pullResultIds.set(
-						pullSourceKey(relatedNormalized, identifier),
-						related.resultId,
-					);
-				}
-			}
-		}
-
 		state.documentPullOutcome = "answered";
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
+		const totalCount = primaryCount + relatedCount;
 		return totalCount > 0
 			? { status: "found", count: totalCount, primaryCount }
 			: { status: "clean" };

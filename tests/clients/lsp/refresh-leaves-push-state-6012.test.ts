@@ -35,7 +35,7 @@ const finding = (message: string) =>
 			start: { line: 0, character: 0 },
 			end: { line: 0, character: 1 },
 		},
-	}) as never;
+	}) as const;
 
 type Publish = (params: {
 	uri: string;
@@ -258,6 +258,50 @@ describe("replacement pull evidence (#6114)", () => {
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(await wait).toBe(answered ? "answered" : "deadline-expired");
 	});
+
+	// A malformed related report used to fail after its primary had already
+	// helped certify clean. Only a valid sibling's own finding can stand.
+	it.each(["alone", "first", "last", "with finding"])(
+		"rejects a malformed replacement reply %s (#6114)",
+		async (order) => {
+			const { state, send, refresh, addSource } = wire("pull");
+			const named = order !== "alone";
+			if (named) addSource("semantic");
+			send.mockResolvedValue(clean);
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+				pullOnly: true,
+			});
+			await vi.advanceTimersByTimeAsync(50);
+			const baseline = state.diagnosticsVersion;
+			const invalid = {
+				...clean,
+				resultId: "invalid",
+				relatedDocuments: {
+					"file:///project/other.ts": {
+						kind: "full",
+						items: [{ ...finding("bad"), message: 7 }],
+					},
+				},
+			};
+			const items = order === "with finding" ? [finding("sibling")] : [];
+			const last = gatedPromise<unknown>();
+			send.mockResolvedValueOnce(order === "last" ? clean : invalid);
+			if (named) send.mockReturnValueOnce(last.promise);
+			await refresh();
+			await vi.advanceTimersByTimeAsync(0);
+			if (named) last.resolve(order === "last" ? invalid : { ...clean, items });
+			await vi.advanceTimersByTimeAsync(200);
+			expect(state.pullFailureHistory).toHaveLength(1);
+			expect(await wait).toBe(items.length ? "answered" : "deadline-expired");
+			expect(diagnosticsVersionForPath(state, TEST_KEY) > baseline).toBe(
+				items.length > 0,
+			);
+			expect([...state.pullResultIds.values()]).not.toContain("invalid");
+			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(
+				named ? items : undefined,
+			);
+		},
+	);
 
 	it("retiring an empty source keeps a complete replacement answer (#6114)", async () => {
 		const { state, send, refresh, addSource, retire } = wire("pull");
