@@ -56,6 +56,8 @@ export interface LspFixture {
 	auxiliaryServerIds?: string[];
 	auxiliarySourceMatch?: string;
 	gitInit?: boolean;
+	/** #6117: the budgeted confirmedClean phase runs in a fresh nested git project, so it measures a fresh client. */
+	confirmedCleanProjectBoundary?: boolean;
 	clean?: boolean;
 	/** #5949: one cell per phase of the LSP phase grid. */
 	phases?: Record<string, unknown>;
@@ -106,7 +108,66 @@ export interface LspFixture {
 	 * including a silent fallback to classic — is a FAILURE even when
 	 * diagnostics arrived. */
 	expectLaunchVariant?: string;
+	/** #6117: the row's first clean check (the confirmedClean phase) carries a
+	 * time budget: `multiple` x the row's recorded baseline in
+	 * scripts/lib/smoke-first-clean-baselines.json. A missing or unusable
+	 * baseline entry fails the row "no baseline", never green. */
+	firstCleanBudget?: { multiple: number };
+	/** #6117: an explicit-command override for a built-in server, written into
+	 * the copied fixture workspace's `.pi-lens/lsp.json` (`lsp.serverOverrides`).
+	 * A synchronous or asynchronous callback can use the run's resolved paths.
+	 * Command resolution failures reject bootstrap and belong to the row. */
+	serverOverrides?:
+		| Record<
+				string,
+				{ command?: string | string[]; env?: Record<string, string> }
+		  >
+		| ((args: {
+				resolvedTools?: Map<string, string>;
+		  }) =>
+				| Record<
+						string,
+						{ command?: string | string[]; env?: Record<string, string> }
+				  >
+				| undefined
+				| Promise<
+						| Record<
+								string,
+								{ command?: string | string[]; env?: Record<string, string> }
+						  >
+						| undefined
+				  >);
 }
+/** #6117: one budgeted row's first-clean-check verdict. */
+export function evaluateFirstCleanBudget(input: {
+	lang: string;
+	multiple: number;
+	elapsedMs: number;
+	baselines: Record<string, { baselineMs?: number; note?: string } | undefined>;
+}): {
+	verdict: "within-budget" | "over-budget" | "no-baseline";
+	detail: string;
+};
+/** #6117: the committed per-row baseline table; unreadable reads as empty. */
+export function readFirstCleanBaselines(
+	file?: string,
+): Record<string, { baselineMs?: number; note?: string }>;
+/** #5949/#6117: run one row's grid phases; `firstCleanBaselines` feeds the
+ * budgeted row's confirmedClean comparison. */
+export function runGridPhases(
+	fx: LspFixture,
+	appearsPassed: boolean,
+	ctx: unknown,
+	firstCleanBaselines?: Record<string, { baselineMs?: number; note?: string }>,
+): Promise<
+	Array<{
+		lang: string;
+		runner: string;
+		state: string;
+		detail: string;
+		diags: number;
+	}>
+>;
 export interface FormatFixture {
 	lang: string;
 	dir: string;

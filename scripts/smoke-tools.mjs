@@ -113,7 +113,24 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
+let commandPathModule;
 const LOMBOK_DOWNLOAD_URL = "https://projectlombok.org/downloads/lombok.jar";
+
+class FixtureCommandResolutionError extends Error {
+	constructor(detail) {
+		super(`fixture command resolution failed: ${detail}`);
+		this.name = "FixtureCommandResolutionError";
+	}
+}
+
+async function loadCommandPathModule() {
+	if (commandPathModule !== undefined) return commandPathModule;
+	const entry = path.join(repoRoot, "dist", "clients", "command-path.js");
+	commandPathModule = fs.existsSync(entry)
+		? await import(pathToFileURL(entry).href)
+		: undefined;
+	return commandPathModule;
+}
 
 /**
  * The identity of a path: the spelling the OS names it by, with an 8.3 short
@@ -806,6 +823,93 @@ const LSP_FIXTURES = [
 			configText: JSON.stringify({ venvPath: ".", venv: ".venv" }),
 			sitePackages: [".venv", "lib", "python3.12", "site-packages"],
 			rootMarker: "setup.py",
+		},
+	},
+	// #6117: the same Pyright the row above auto-discovers, launched through an
+	// explicit `lsp.serverOverrides.python.command` — the shape #6114 regressed
+	// on: a first clean check waited out the pull budget (~21 s on 4.6.1 vs
+	// ~2.7 s on 4.6.0, the verdict right either way, so no verdict-only gate
+	// caught it). The handshake layer's `expectLaunchVariant: "override"`
+	// proves the explicit command launched instead of a silent fallback to
+	// auto-discovery. The confirmedClean phase (a never-dirty file on the
+	// nested copy's own freshly started client — the #6114 repro shape) carries
+	// this row's first clean check and its time budget: a night slower than
+	// `firstCleanBudget.multiple` x the recorded baseline reds with both
+	// numbers, and a budgeted row with no baseline entry reds "no baseline",
+	// never green. The callback also discovers an already-managed or PATH
+	// command for importers that do not pass resolvedTools. A missing command
+	// fails this row instead of launching the wrong server silently.
+	// Not in the Windows opt-in subset: the override names the
+	// POSIX `.bin` shim absolutely; a Windows row would need its `.cmd` shim.
+	{
+		lang: "python-explicit-command",
+		// Give the measured nested copy its own root so confirmedClean starts a
+		// fresh Python client instead of reusing the warmed session client.
+		confirmedCleanProjectBoundary: true,
+		phases: {
+			appears: RUN,
+			fixToClean: NOT_BUILT,
+			repeatWriteSilent: NOT_BUILT,
+			createdModule: NOT_BUILT,
+			secondProject: NOT_BUILT,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				'"""Tool-smoke fixture, clean variant (#5949)."""\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nresult = add(1, 2)\n',
+		},
+		lspGateMarker: 'gate_seed: int = "not a number"',
+		dir: "tests/fixtures/tool-smoke/python",
+		file: "bad.py",
+		serverHint: "pyright (explicit serverOverrides command)",
+		tools: ["pyright"],
+		disableServers: ["python-jedi"],
+		expectLaunchVariant: "override",
+		// #6117: the confirmedClean phase's first clean check is the budgeted
+		// measurement. The baseline lives per row in
+		// scripts/lib/smoke-first-clean-baselines.json; this row states the
+		// multiple only.
+		firstCleanBudget: { multiple: 3 },
+		serverOverrides: async ({ resolvedTools }) => {
+			// The explicit command names the managed `pyright-langserver`
+			// absolutely — the shape a user's `.venv/bin/basedpyright-langserver`
+			// takes (#6114's repro). `ensureTool("pyright")` resolved the
+			// package's `pyright` bin; the langserver bin ships beside it in the
+			// same `.bin` directory. A missing resolution is an error: the row
+			// must not silently handshake without its explicit override.
+			const commandPath = await loadCommandPathModule();
+			if (!commandPath) {
+				throw new FixtureCommandResolutionError(
+					"dist/clients/command-path.js is unavailable",
+				);
+			}
+			// Use the installer's store lookup before PATH; callers need no map
+			// when --install populated pi-lens's private tools directory.
+			const { getToolPath } = await import(
+				pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js"))
+					.href
+			);
+			const resolved =
+				resolvedTools?.get("pyright") ??
+				(await getToolPath("pyright", { storeOnly: true })) ??
+				"pyright";
+			const pathCandidate =
+				resolved && !path.isAbsolute(resolved)
+					? commandPath.findCommandOnPath(resolved, false)
+					: resolved;
+			const pyright = pathCandidate ? path.resolve(pathCandidate) : undefined;
+			if (!pyright || !path.isAbsolute(pyright)) {
+				throw new FixtureCommandResolutionError(
+					"pyright was not found on PATH",
+				);
+			}
+			const langserver = path.join(path.dirname(pyright), "pyright-langserver");
+			if (!fs.existsSync(langserver)) {
+				throw new FixtureCommandResolutionError(
+					`pyright-langserver is missing beside ${pyright}`,
+				);
+			}
+			return { python: { command: langserver } };
 		},
 	},
 	// Clean (no-diagnostic) counterpart — bench-only signal for the clean-file edit
@@ -3763,10 +3867,94 @@ function phaseAnswer(result) {
 }
 
 /** A copy of the row's committed project nested in the session workspace. */
-function nestedFixtureCopy(fx, workspace, name) {
+function nestedFixtureCopy(fx, workspace, name, initRepo = gitExecFileSync) {
 	const root = path.join(workspace, name);
 	fs.cpSync(path.join(repoRoot, fx.dir), root, { recursive: true });
+	const liveConfig = path.join(workspace, ".pi-lens", "lsp.json");
+	if (fs.existsSync(liveConfig)) {
+		fs.mkdirSync(path.join(root, ".pi-lens"), { recursive: true });
+		fs.copyFileSync(liveConfig, path.join(root, ".pi-lens", "lsp.json"));
+	}
+	if (fx.confirmedCleanProjectBoundary) {
+		try {
+			initRepo(root);
+		} catch (err) {
+			throw new Error(
+				`fresh project boundary setup failed for ${fx.lang}: ${err?.message ?? err}`,
+				{ cause: err },
+			);
+		}
+	}
 	return path.join(root, fx.file);
+}
+
+/**
+ * #6117: the per-row first-clean-check baselines, committed beside the phase
+ * grid's issue snapshot. A budgeted row (a fixture carrying `firstCleanBudget`)
+ * reds when its file holds no usable entry for the row's `lang`: the baseline
+ * is measured evidence, and a row nobody measured must never read green.
+ */
+const FIRST_CLEAN_BASELINES_PATH = path.join(
+	repoRoot,
+	"scripts",
+	"lib",
+	"smoke-first-clean-baselines.json",
+);
+
+/**
+ * The committed baseline table, as `{ "<lang>": { baselineMs, note } }`. An
+ * unreadable or malformed file reads as empty, so every budgeted row reds
+ * "no baseline" rather than passing on a file nobody can parse.
+ */
+export function readFirstCleanBaselines(file = FIRST_CLEAN_BASELINES_PATH) {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? parsed
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * #6117: one budgeted row's first-clean-check verdict, through the real gate
+ * on `runGridPhases`. A `run` cell's phase verdict says clean or not; this says
+ * whether the clean check arrived inside the row's stated multiple of its
+ * recorded baseline — the #6114 shape (verdict right, time ~8x the healthy
+ * value) that every verdict-only layer passed. Fail-closed in both directions:
+ * a missing or unusable baseline entry, or a non-positive `multiple`, reads
+ * `no-baseline` (never green), and an elapsed time over `multiple` x the
+ * baseline reads `over-budget` with both numbers in the detail, so a slow
+ * night is readable from the row alone.
+ */
+export function evaluateFirstCleanBudget({
+	lang,
+	multiple,
+	elapsedMs,
+	baselines,
+}) {
+	const entry = baselines?.[lang];
+	const baselineMs = entry?.baselineMs;
+	const usable = (value) =>
+		typeof value === "number" && Number.isFinite(value) && value > 0;
+	if (!usable(baselineMs) || !usable(multiple)) {
+		return {
+			verdict: "no-baseline",
+			detail: `no usable baseline for ${lang} in scripts/lib/smoke-first-clean-baselines.json (first clean check took ${elapsedMs} ms; record a baseline of more than 0 ms and a positive multiple before this row can pass)`,
+		};
+	}
+	const limitMs = Math.round(baselineMs * multiple);
+	if (elapsedMs > limitMs) {
+		return {
+			verdict: "over-budget",
+			detail: `first clean check took ${elapsedMs} ms, over the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+		};
+	}
+	return {
+		verdict: "within-budget",
+		detail: `first clean check took ${elapsedMs} ms, within the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+	};
 }
 
 /**
@@ -3840,7 +4028,12 @@ const GRID_PHASE_RUNNERS = {
 	// client is rooted inside the copy.
 	async secondProject(fx, ctx) {
 		const project = path.join(ctx.workspace, "second-project");
-		const file = nestedFixtureCopy(fx, ctx.workspace, "second-project");
+		const file = nestedFixtureCopy(
+			fx,
+			ctx.workspace,
+			"second-project",
+			ctx.initRepo,
+		);
 		ctx.initRepo(project);
 		let found;
 		const appeared = await pollUntil(async () => {
@@ -3876,9 +4069,17 @@ const GRID_PHASE_RUNNERS = {
 	// #5943: a file that was never dirty must read confirmed clean, not only
 	// complete a handshake. For kotlin (#6039), the copy shares the workspace
 	// client so the cell covers a file created after startup under a running
-	// kotlin-language-server client.
+	// kotlin-language-server client. The result also carries the poll's
+	// `elapsedMs`/`polls`: on a budgeted row (#6117) this is the first clean
+	// check's time, and `runGridPhases` compares it with the row's recorded
+	// baseline.
 	async confirmedClean(fx, ctx) {
-		const file = nestedFixtureCopy(fx, ctx.workspace, "clean-project");
+		const file = nestedFixtureCopy(
+			fx,
+			ctx.workspace,
+			"clean-project",
+			ctx.initRepo,
+		);
 		fs.writeFileSync(file, fx.kit.cleanText);
 		return ctx.untilClean(file);
 	},
@@ -3890,9 +4091,17 @@ const GRID_PHASE_RUNNERS = {
  * phase as a known defect and reds a passing one as stale (its issue is
  * fixed and the cell must flip); an `exempt` cell does not run. When
  * `appears` did not pass, no later phase can mean anything, so each is
- * reported as not reached.
+ * reported as not reached. `firstCleanBaselines` is the committed baseline
+ * table (#6117): a row carrying `firstCleanBudget` has its confirmedClean
+ * phase's first-clean-check time compared with its recorded baseline, and
+ * the budget verdict joins the cell's.
  */
-async function runGridPhases(fx, appearsPassed, ctx) {
+export async function runGridPhases(
+	fx,
+	appearsPassed,
+	ctx,
+	firstCleanBaselines = readFirstCleanBaselines(),
+) {
 	const rows = [];
 	for (const phase of LSP_PHASES) {
 		if (phase === "appears") continue;
@@ -3924,6 +4133,27 @@ async function runGridPhases(fx, appearsPassed, ctx) {
 				diags: 0,
 			});
 			continue;
+		}
+		// #6117: a budgeted row's first clean check reds over the stated
+		// multiple of its recorded baseline, and a budgeted row with no usable
+		// baseline entry reds "no baseline" — never green. The budget reads the
+		// phase only when it confirmed clean; a phase that never confirmed is
+		// already a failed row, and comparing its time would double-count.
+		if (
+			phase === "confirmedClean" &&
+			fx.firstCleanBudget &&
+			result.ok &&
+			typeof result.elapsedMs === "number"
+		) {
+			const budget = evaluateFirstCleanBudget({
+				lang: fx.lang,
+				multiple: fx.firstCleanBudget.multiple,
+				elapsedMs: result.elapsedMs,
+				baselines: firstCleanBaselines,
+			});
+			if (budget.verdict !== "within-budget") {
+				result = { ok: false, detail: `${budget.detail}; ${result.detail}` };
+			}
 		}
 		rows.push({
 			lang: fx.lang,
@@ -3974,6 +4204,7 @@ function formatGridCensus(fixtures, rows) {
 }
 
 export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
+	await loadCommandPathModule();
 	const lspToolEntry = path.join(
 		repoRoot,
 		"dist",
@@ -4049,18 +4280,28 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 			// A missing or malformed census cannot admit a gate row.
 		}
 	}
+	// #6117: the committed first-clean-check baselines, read once per run and
+	// injected through `deps` by the tests that drive a budgeted row.
+	const firstCleanBaselines =
+		deps?.firstCleanBaselines ?? readFirstCleanBaselines();
 	for (const fx of selected) {
+		// #6117: a fixture's `serverOverrides` may name a binary this row's
+		// `ensureTool` step resolved; the map feeds the override resolution at
+		// bootstrap (and the handshake layer, which launches the same server).
+		const resolvedTools = new Map();
 		await ensureFixtureTools(
 			fx.tools ?? [],
 			install
 				? ensureTool
 				: (toolId) => ensureTool(toolId, { allowInstall: false }),
 			getInstallAttempt,
-			(toolId, resolved) =>
-				verbose &&
-				console.error(
-					`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
-				),
+			(toolId, resolved) => {
+				if (resolved) resolvedTools.set(toolId, resolved);
+				if (verbose)
+					console.error(
+						`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
+					);
+			},
 		);
 		const handshakeUnavailable = handshakeCensus[fx.lang]?.state !== "pass";
 		if (handshakeUnavailable) {
@@ -4083,6 +4324,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				initLSPConfig,
 				repoRoot,
 				tmpPrefix: "pi-lens-smoke-gate-",
+				resolvedTools,
 			}));
 			if (fx.setup) {
 				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
@@ -4220,6 +4462,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 						getLSPService,
 						deps,
 					}),
+					firstCleanBaselines,
 				)),
 			);
 		} catch (err) {
@@ -4330,6 +4573,11 @@ async function gridPhaseContext(
 			}, poll);
 			return {
 				ok: result.ok,
+				// #6117: the raw measurement travels with the verdict, so a
+				// budgeted row's confirmedClean cell can compare it with the
+				// recorded baseline instead of reading the rendered string.
+				elapsedMs: result.elapsedMs,
+				polls: result.polls,
 				detail: result.ok
 					? `confirmed clean on call ${result.polls} (${result.elapsedMs} ms)`
 					: `never confirmed clean: ${last?.summary} after ${result.polls} calls over ${result.elapsedMs} ms`,
@@ -5024,11 +5272,17 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 	const lsp = getLSPService();
 	const rows = [];
 	for (const fx of selected) {
+		// #6117: a fixture's `serverOverrides` may name a binary this row's
+		// `ensureTool` step resolved; the map feeds the override resolution at
+		// bootstrap, so the handshake launches the same explicit command the
+		// gate's row does.
+		const resolvedTools = new Map();
 		const { unavailableTools, attemptSnapshots } = await ensureFixtureTools(
 			fx.tools ?? [],
 			ensureTool,
 			getInstallAttempt,
 			(toolId, resolved) => {
+				if (resolved) resolvedTools.set(toolId, resolved);
 				if (verbose) {
 					console.error(
 						`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
@@ -5036,60 +5290,71 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 				}
 			},
 		);
-		// #2369/#2655/#2658: every fixture's temp workspace registers itself as a
-		// served session root unconditionally (not only for `disableServers`
-		// fixtures) — see lib/lsp-fixture-workspace.mjs / lib/lsp-fixture-
-		// session-guard.mjs for why this can't be conditional. `fx.setup`/
-		// `fx.lombokJar` (below) don't touch git/LSP-config state, so running
-		// them after registration+gitInit+disable+assert is order-safe.
-		const { workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(
-			fx,
-			{ initLSPConfig, repoRoot, tmpPrefix: "pi-lens-smoke-" },
-		);
-		if (verbose && fx.disableServers) {
-			console.error(
-				`[${fx.lang}] disabled [${fx.disableServers.join(",")}] via .pi-lens/lsp.json → expecting ${fx.expectServerId}`,
-			);
-		}
-		if (fx.setup) {
-			if (verbose) {
-				const desc = Array.isArray(fx.setup) ? fx.setup.join(" ") : fx.setup;
-				console.error(`[${fx.lang}] setup: ${desc}`);
-			}
-			const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
-			if (!setupResult.ok) {
-				rows.push({
-					lang: fx.lang,
-					runner: fx.serverHint,
-					state: "setup-failed",
-					detail: setupResult.detail,
-					diags: 0,
-				});
-				cleanup();
-				continue;
-			}
-		}
-		if (fx.lombokJar) {
-			try {
-				const jar = await ensureSmokeLombokJar(workspace, verbose);
-				if (verbose) console.error(`[${fx.lang}] lombok.jar → ${jar}`);
-			} catch (err) {
-				rows.push({
-					lang: fx.lang,
-					runner: fx.serverHint,
-					state: "skip",
-					detail: `lombok.jar unavailable: ${err?.message ?? err}`,
-					diags: 0,
-				});
-				cleanup();
-				continue;
-			}
-		}
 		const auxIds = fx.auxiliaryServerIds ?? [];
 		const useAux = auxIds.length > 0;
 		const push = (state, detail, diags = 0) =>
 			rows.push({ lang: fx.lang, runner: fx.serverHint, state, detail, diags });
+		// #6129/F7: the bootstrap (and the setup that consumes it) sits INSIDE the
+		// per-row try, in `runLspGate`'s exact shape: `workspace`/`absFile`/
+		// `cleanup` are declared before the try, `finally` owns `cleanup?.()`, and
+		// one row's rejection — a `FixtureCommandResolutionError` from an
+		// unresolvable `serverOverrides` command — pushes one named fail row while
+		// the loop still runs the next row and still reaches the shutdown, the
+		// census write and the report below. Before the fold, a throw here escaped
+		// to `main().catch`, exited 2, and skipped every later fixture.
+		let workspace;
+		let absFile;
+		let cleanup;
 		try {
+			// #2369/#2655/#2658: every fixture's temp workspace registers itself as a
+			// served session root unconditionally (not only for `disableServers`
+			// fixtures) — see lib/lsp-fixture-workspace.mjs / lib/lsp-fixture-
+			// session-guard.mjs for why this can't be conditional. `fx.setup`/
+			// `fx.lombokJar` (below) don't touch git/LSP-config state, so running
+			// them after registration+gitInit+disable+assert is order-safe.
+			({ workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
+				initLSPConfig,
+				repoRoot,
+				tmpPrefix: "pi-lens-smoke-",
+				resolvedTools,
+			}));
+			if (verbose && fx.disableServers) {
+				console.error(
+					`[${fx.lang}] disabled [${fx.disableServers.join(",")}] via .pi-lens/lsp.json → expecting ${fx.expectServerId}`,
+				);
+			}
+			if (fx.setup) {
+				if (verbose) {
+					const desc = Array.isArray(fx.setup) ? fx.setup.join(" ") : fx.setup;
+					console.error(`[${fx.lang}] setup: ${desc}`);
+				}
+				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
+				if (!setupResult.ok) {
+					rows.push({
+						lang: fx.lang,
+						runner: fx.serverHint,
+						state: "setup-failed",
+						detail: setupResult.detail,
+						diags: 0,
+					});
+					continue;
+				}
+			}
+			if (fx.lombokJar) {
+				try {
+					const jar = await ensureSmokeLombokJar(workspace, verbose);
+					if (verbose) console.error(`[${fx.lang}] lombok.jar → ${jar}`);
+				} catch (err) {
+					rows.push({
+						lang: fx.lang,
+						runner: fx.serverHint,
+						state: "skip",
+						detail: `lombok.jar unavailable: ${err?.message ?? err}`,
+						diags: 0,
+					});
+					continue;
+				}
+			}
 			if (!lsp.supportsLSP(absFile)) {
 				push("skip", "no LSP server registered for this file");
 				continue;
@@ -5411,7 +5676,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			cleanup();
+			cleanup?.();
 		}
 	}
 
@@ -6077,6 +6342,7 @@ async function main() {
 	// dist/clients/latency-logger.js reads its log dir into a top-level const
 	// at module load, not lazily per write.
 	withScratchHome();
+	await loadCommandPathModule();
 
 	const {
 		langs,
