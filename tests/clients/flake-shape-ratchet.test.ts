@@ -225,6 +225,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the defect is wall-clock only (super-linear ast-grep rule YAML language extraction); a fake clock measures nothing",
 	},
+	"elapsed-time-assertion:clients/instance-registry-quit.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
+	},
+
 	"elapsed-time-assertion:clients/lsp/partial-message-timer.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -1052,6 +1058,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// persist registrations through the production cross-process lock; an
 	// in-process double cannot reproduce the race, and serialization prevents
 	// it from overlapping the timing-sensitive occupancy sampler.
+	"real-process-spawn:clients/instance-registry-quit.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6081 proves physical exit-listener cleanup with a pinned real Node child; a mock cannot execute process exit",
+	},
 	"real-process-spawn:clients/instance-registry-race.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2435,7 +2446,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:real-harness/lsp-host-exit-5699.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5699: the server's start shows only as the pid file it writes, its death after pi quits only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker (#5733 r4) only as a sessionstart.log line; none exposes an awaitable, and each poll is bounded by its own timeout",
+			"#5699: the server's start shows only as the pid file it writes, its death after pi quits only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker (#5733 r4) only as a sessionstart.log line; none exposes an awaitable, and each poll is bounded by its own timeout. #6132 F3: the stall hold likewise exposes no awaitable — the quit trigger must wait for the fixture's recorded hold file before pi.quit(), bounded by its own 30 s timeout",
 	},
 	"ungoverned-wait-for:support/mock-session-teardown.ts": {
 		detector: "ungoverned-wait-for",
