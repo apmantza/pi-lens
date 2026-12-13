@@ -1169,6 +1169,10 @@ export const wallClockBudgetInclude = [
 	"tests/scripts/seed-matrix-from-bot-branch-real-git.test.ts",
 	// #3674: real git worktrees and the real hook script (flake-shape admission).
 	"tests/scripts/setup-git-hooks.test.ts",
+	// #6129 F7: the handshake phase's one-named-failed-row contract lives in
+	// the CLI's own exit code, report and census write; only a real child
+	// process is the script under test (flake-shape admission).
+	"tests/scripts/smoke-tools-handshake-per-row.test.ts",
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",

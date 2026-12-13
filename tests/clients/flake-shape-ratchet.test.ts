@@ -2052,6 +2052,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"git resolves core.hooksPath per worktree at its own process boundary; the real script and husky binary are the subject",
 	},
+	// #6129 F7: the defect is the CLI handshake phase's own process abort —
+	// one row's FixtureCommandResolutionError exiting 2 before shutdown,
+	// census and report — and only the real entry point shows that exit code
+	// and the missing report.
+	"real-process-spawn:scripts/smoke-tools-handshake-per-row.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the handshake phase's process abort (exit 2, skipped census and report) is the subject; no in-process call is the script under test",
+	},
 	// 2026-09-06 (#2369): the fixture-ordering defect (an earlier LSP_FIXTURES
 	// entry registering a foreign session root, declining a later one) lives
 	// in the CLI's own module-load order; only a real child process is the

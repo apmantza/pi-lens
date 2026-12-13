@@ -98,69 +98,74 @@ for (const fx of fixtures) {
 	}
 
 	const auxIds = fx.auxiliaryServerIds ?? [];
-	// #2658: every fixture registers its OWN workspace unconditionally (via
-	// bootstrapFixtureWorkspace's early initLSPConfig call), not only when
-	// `disabledServers` below turns out non-empty — the exact #2369/#2655
-	// ordering bug this script shared with its four siblings.
-	const { absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
-		initLSPConfig,
-		repoRoot,
-		tmpPrefix: "bench-lsp-",
-		resolvedTools,
-		// Measure ONE server in isolation: disable every other server matching
-		// this file so neither an auxiliary (opengrep/ast-grep) nor an alternate
-		// primary can spawn alongside the server under test.
-		//   - auxiliary fixture → target = the auxiliary(ies); all primaries disabled
-		//   - alternate fixture → target = first primary NOT in fx.disableServers
-		//   - primary fixture   → target = the default (first matching) primary
-		// getServersForFileWithConfig is in registry order — the same order
-		// getClientForFile tries — so primaries[0] is the default it would select.
-		// Computed here (a function, not a static list) because it needs a real
-		// file path inside the already-copied, already-registered workspace.
-		disableServers: ({ absFile: file }) => {
-			const matching = getServersForFileWithConfig(file);
-			let targetIds;
-			if (auxIds.length) {
-				targetIds = new Set(auxIds);
-			} else {
-				const explicitlyDisabled = new Set(fx.disableServers ?? []);
-				const primaries = matching.filter(
-					(s) => !isAuxiliary(s) && !explicitlyDisabled.has(s.id),
-				);
-				targetIds = new Set(primaries.length ? [primaries[0].id] : []);
-			}
-			return matching.map((s) => s.id).filter((id) => !targetIds.has(id));
-		},
-	});
-
-	if (!lsp.supportsLSP(absFile)) {
-		results.push({
-			lang: fx.lang,
-			server: fx.serverHint,
-			role,
-			status: "no-lsp",
-		});
-		cleanup();
-		continue;
-	}
-	let content = fs.readFileSync(absFile, "utf8");
-	const touchOptions = {
-		diagnostics: "document",
-		collectDiagnostics: true,
-		clientScope: auxIds.length ? "with-auxiliary" : "primary",
-		...(auxIds.length ? { auxiliaryServerIds: auxIds } : {}),
-		maxClientWaitMs: 40000,
-		// Production-realistic diagnostic cap. Each fixture spawns a SINGLE
-		// server (primaries disabled for aux fixtures), so this is that one
-		// server's per-server ceiling (#242): the wait early-returns the moment
-		// it publishes and only caps the tail. 3000ms covers the slowest strategy
-		// budget (rust-analyzer) and reflects the dispatch per-edit cap.
-		maxDiagnosticsWaitMs: 3000,
-		source: "bench",
-	};
-	const touch = (c) => lsp.touchFile(absFile, c, touchOptions);
-
+	// #6129/F7 sweep: the bootstrap sits INSIDE the per-row try, so a
+	// FixtureCommandResolutionError from an unresolvable serverOverrides command
+	// records this row's named error below instead of aborting the whole
+	// benchmark before its report (the shape F7 fixed in runLspHandshake).
+	let absFile;
+	let cleanup;
 	try {
+		// #2658: every fixture registers its OWN workspace unconditionally (via
+		// bootstrapFixtureWorkspace's early initLSPConfig call), not only when
+		// `disabledServers` below turns out non-empty — the exact #2369/#2655
+		// ordering bug this script shared with its four siblings.
+		({ absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
+			initLSPConfig,
+			repoRoot,
+			tmpPrefix: "bench-lsp-",
+			resolvedTools,
+			// Measure ONE server in isolation: disable every other server matching
+			// this file so neither an auxiliary (opengrep/ast-grep) nor an alternate
+			// primary can spawn alongside the server under test.
+			//   - auxiliary fixture → target = the auxiliary(ies); all primaries disabled
+			//   - alternate fixture → target = first primary NOT in fx.disableServers
+			//   - primary fixture   → target = the default (first matching) primary
+			// getServersForFileWithConfig is in registry order — the same order
+			// getClientForFile tries — so primaries[0] is the default it would select.
+			// Computed here (a function, not a static list) because it needs a real
+			// file path inside the already-copied, already-registered workspace.
+			disableServers: ({ absFile: file }) => {
+				const matching = getServersForFileWithConfig(file);
+				let targetIds;
+				if (auxIds.length) {
+					targetIds = new Set(auxIds);
+				} else {
+					const explicitlyDisabled = new Set(fx.disableServers ?? []);
+					const primaries = matching.filter(
+						(s) => !isAuxiliary(s) && !explicitlyDisabled.has(s.id),
+					);
+					targetIds = new Set(primaries.length ? [primaries[0].id] : []);
+				}
+				return matching.map((s) => s.id).filter((id) => !targetIds.has(id));
+			},
+		}));
+
+		if (!lsp.supportsLSP(absFile)) {
+			results.push({
+				lang: fx.lang,
+				server: fx.serverHint,
+				role,
+				status: "no-lsp",
+			});
+			continue;
+		}
+		let content = fs.readFileSync(absFile, "utf8");
+		const touchOptions = {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: auxIds.length ? "with-auxiliary" : "primary",
+			...(auxIds.length ? { auxiliaryServerIds: auxIds } : {}),
+			maxClientWaitMs: 40000,
+			// Production-realistic diagnostic cap. Each fixture spawns a SINGLE
+			// server (primaries disabled for aux fixtures), so this is that one
+			// server's per-server ceiling (#242): the wait early-returns the moment
+			// it publishes and only caps the tail. 3000ms covers the slowest strategy
+			// budget (rust-analyzer) and reflects the dispatch per-edit cap.
+			maxDiagnosticsWaitMs: 3000,
+			source: "bench",
+		};
+		const touch = (c) => lsp.touchFile(absFile, c, touchOptions);
+
 		const c0 = performance.now();
 		const cold = await touch(content);
 		const coldMs = performance.now() - c0;
@@ -208,7 +213,7 @@ for (const fx of fixtures) {
 	} finally {
 		// Best-effort: on Windows the warm server still holds handles, so the dir
 		// may not delete until the process exits. Leaking temp dirs is fine.
-		cleanup();
+		cleanup?.();
 	}
 }
 

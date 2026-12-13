@@ -5281,60 +5281,71 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 				}
 			},
 		);
-		// #2369/#2655/#2658: every fixture's temp workspace registers itself as a
-		// served session root unconditionally (not only for `disableServers`
-		// fixtures) — see lib/lsp-fixture-workspace.mjs / lib/lsp-fixture-
-		// session-guard.mjs for why this can't be conditional. `fx.setup`/
-		// `fx.lombokJar` (below) don't touch git/LSP-config state, so running
-		// them after registration+gitInit+disable+assert is order-safe.
-		const { workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(
-			fx,
-			{ initLSPConfig, repoRoot, tmpPrefix: "pi-lens-smoke-", resolvedTools },
-		);
-		if (verbose && fx.disableServers) {
-			console.error(
-				`[${fx.lang}] disabled [${fx.disableServers.join(",")}] via .pi-lens/lsp.json → expecting ${fx.expectServerId}`,
-			);
-		}
-		if (fx.setup) {
-			if (verbose) {
-				const desc = Array.isArray(fx.setup) ? fx.setup.join(" ") : fx.setup;
-				console.error(`[${fx.lang}] setup: ${desc}`);
-			}
-			const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
-			if (!setupResult.ok) {
-				rows.push({
-					lang: fx.lang,
-					runner: fx.serverHint,
-					state: "setup-failed",
-					detail: setupResult.detail,
-					diags: 0,
-				});
-				cleanup();
-				continue;
-			}
-		}
-		if (fx.lombokJar) {
-			try {
-				const jar = await ensureSmokeLombokJar(workspace, verbose);
-				if (verbose) console.error(`[${fx.lang}] lombok.jar → ${jar}`);
-			} catch (err) {
-				rows.push({
-					lang: fx.lang,
-					runner: fx.serverHint,
-					state: "skip",
-					detail: `lombok.jar unavailable: ${err?.message ?? err}`,
-					diags: 0,
-				});
-				cleanup();
-				continue;
-			}
-		}
 		const auxIds = fx.auxiliaryServerIds ?? [];
 		const useAux = auxIds.length > 0;
 		const push = (state, detail, diags = 0) =>
 			rows.push({ lang: fx.lang, runner: fx.serverHint, state, detail, diags });
+		// #6129/F7: the bootstrap (and the setup that consumes it) sits INSIDE the
+		// per-row try, in `runLspGate`'s exact shape: `workspace`/`absFile`/
+		// `cleanup` are declared before the try, `finally` owns `cleanup?.()`, and
+		// one row's rejection — a `FixtureCommandResolutionError` from an
+		// unresolvable `serverOverrides` command — pushes one named fail row while
+		// the loop still runs the next row and still reaches the shutdown, the
+		// census write and the report below. Before the fold, a throw here escaped
+		// to `main().catch`, exited 2, and skipped every later fixture.
+		let workspace;
+		let absFile;
+		let cleanup;
 		try {
+			// #2369/#2655/#2658: every fixture's temp workspace registers itself as a
+			// served session root unconditionally (not only for `disableServers`
+			// fixtures) — see lib/lsp-fixture-workspace.mjs / lib/lsp-fixture-
+			// session-guard.mjs for why this can't be conditional. `fx.setup`/
+			// `fx.lombokJar` (below) don't touch git/LSP-config state, so running
+			// them after registration+gitInit+disable+assert is order-safe.
+			({ workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
+				initLSPConfig,
+				repoRoot,
+				tmpPrefix: "pi-lens-smoke-",
+				resolvedTools,
+			}));
+			if (verbose && fx.disableServers) {
+				console.error(
+					`[${fx.lang}] disabled [${fx.disableServers.join(",")}] via .pi-lens/lsp.json → expecting ${fx.expectServerId}`,
+				);
+			}
+			if (fx.setup) {
+				if (verbose) {
+					const desc = Array.isArray(fx.setup) ? fx.setup.join(" ") : fx.setup;
+					console.error(`[${fx.lang}] setup: ${desc}`);
+				}
+				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
+				if (!setupResult.ok) {
+					rows.push({
+						lang: fx.lang,
+						runner: fx.serverHint,
+						state: "setup-failed",
+						detail: setupResult.detail,
+						diags: 0,
+					});
+					continue;
+				}
+			}
+			if (fx.lombokJar) {
+				try {
+					const jar = await ensureSmokeLombokJar(workspace, verbose);
+					if (verbose) console.error(`[${fx.lang}] lombok.jar → ${jar}`);
+				} catch (err) {
+					rows.push({
+						lang: fx.lang,
+						runner: fx.serverHint,
+						state: "skip",
+						detail: `lombok.jar unavailable: ${err?.message ?? err}`,
+						diags: 0,
+					});
+					continue;
+				}
+			}
 			if (!lsp.supportsLSP(absFile)) {
 				push("skip", "no LSP server registered for this file");
 				continue;
@@ -5656,7 +5667,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			cleanup();
+			cleanup?.();
 		}
 	}
 
