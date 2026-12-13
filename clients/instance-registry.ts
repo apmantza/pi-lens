@@ -22,7 +22,6 @@
  */
 
 import * as fs from "node:fs";
-import type { ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import { writeFileAtomic, writeFileAtomicAsync } from "./atomic-write.js";
 import {
@@ -61,6 +60,7 @@ import {
 	ownPidNamespace,
 	ownProcessStart,
 	ownProcessStartIfKnown,
+	type ProcessTableOptions,
 	readProcessStart,
 } from "./process-snapshot.js";
 import { bounded, withDeadline } from "./deadline-utils.js";
@@ -217,9 +217,14 @@ function processStartForRegistry(
 		return Promise.resolve(
 			childPid === undefined ? ownProcessStartIfKnown() : undefined,
 		);
-	const options = {
+	// #6132 F1: the options carry the process-snapshot owner's own type, not a
+	// local `node:child_process` binding: a type-only child_process import in
+	// this file joins the spawn census population (the census regex reads the
+	// clause across the preceding `import * as`), and this module spawns
+	// nothing itself.
+	const options: ProcessTableOptions = {
 		timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
-		onTimeout: (child: ChildProcess) =>
+		onTimeout: (child) =>
 			terminateScannerChild(child, {
 				kind: "orphan-backstop-scanner-escalated",
 				timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,

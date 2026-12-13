@@ -2437,7 +2437,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:real-harness/lsp-host-exit-5699.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5699: the server's start shows only as the pid file it writes, its death after pi quits only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker (#5733 r4) only as a sessionstart.log line; none exposes an awaitable, and each poll is bounded by its own timeout",
+			"#5699: the server's start shows only as the pid file it writes, its death after pi quits only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker (#5733 r4) only as a sessionstart.log line; none exposes an awaitable, and each poll is bounded by its own timeout. #6132 F3: the stall hold likewise exposes no awaitable — the quit trigger must wait for the fixture's recorded hold file before pi.quit(), bounded by its own 30 s timeout",
 	},
 	"ungoverned-wait-for:support/mock-session-teardown.ts": {
 		detector: "ungoverned-wait-for",

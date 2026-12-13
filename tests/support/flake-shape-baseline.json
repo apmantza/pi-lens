@@ -461,7 +461,7 @@
     "mcp/lsp-host-exit-5699.test.ts": 3,
     "mcp/lsp-resident-budget-5700.smoke.test.ts": 1,
     "mcp/turn-end-route.smoke.test.ts": 1,
-    "real-harness/lsp-host-exit-5699.test.ts": 5,
+    "real-harness/lsp-host-exit-5699.test.ts": 6,
     "support/mock-session-teardown.ts": 1,
     "tools/lens-diagnostics.test.ts": 1,
     "tools/lsp-diagnostics.test.ts": 1,

@@ -21,6 +21,7 @@ function runQuit(
 	cache: "warm" | "cold",
 	mode:
 		| "ordinary"
+		| "listener"
 		| "expired"
 		| "stalled"
 		| "queued"
@@ -88,7 +89,8 @@ function runQuit(
 		syncBuiltinESMExports();
 		if (${JSON.stringify(mode)} === 'peer') fs.writeFileSync(file+'.lock', process.ppid+' '+Date.now()+'\\n');
 		const started=Date.now();
-		process.on('exit', () => console.log(JSON.stringify({ ms:Date.now()-started, spawns, identityCorrect })));
+		let rowBeforeExit;
+		process.on('exit', () => console.log(JSON.stringify({ ms:Date.now()-started, spawns, identityCorrect, rowBeforeExit })));
 		let release;
 		if (${JSON.stringify(mode)} === 'queued' || ${JSON.stringify(mode)} === 'queued-heartbeat') {
 			void queueRegistryMutation(()=>new Promise(resolve=>{release=resolve}));
@@ -105,6 +107,11 @@ function runQuit(
 			// timer ends, an inner 2s exit timer must not hold natural exit.
 			setTimeout(()=>{}, 80);
 			void registry.settleRegistryWritesBeforeExit();
+		} else if (${JSON.stringify(mode)} === 'listener') {
+			// #6132 F2: skip the settle join's final-slot removal, so the
+			// physical exit listener is the only path that can remove the row.
+			rowBeforeExit=JSON.parse(fs.readFileSync(file,'utf8')).instances.some((r)=>r.pid===process.pid);
+			process.exit(0);
 		} else {
 			await registry.settleRegistryWritesBeforeExit();
 			process.exit(0);
@@ -132,15 +139,30 @@ function runQuit(
 	const rows = fs.existsSync(file)
 		? JSON.parse(fs.readFileSync(file, "utf8")).instances
 		: [];
-	return { home, rows, ms: output.ms as number };
+	return {
+		home,
+		rows,
+		ms: output.ms as number,
+		rowBeforeExit: output.rowBeforeExit as boolean | undefined,
+	};
 }
 
 it.each(["warm", "cold"] as const)(
-	"removes a %s row through the physical quit listener without spawning (#6081)",
+	"removes a %s row in the quit join without spawning (#6081)",
 	(cache) => {
 		expect(runQuit(cache, "ordinary").rows).toEqual([]);
 	},
 );
+
+it("removes the row only through the physical exit listener when the settle join is skipped (#6081)", () => {
+	// #6132 F2: the ordinary case's settle join removes the row before
+	// process.exit, so its assertion cannot prove the exit listener. This
+	// child skips the join's removal and reports the row it saw immediately
+	// before exit: the parent can then attribute the removal to the listener.
+	const result = runQuit("warm", "listener");
+	expect(result.rowBeforeExit).toBe(true);
+	expect(result.rows).toEqual([]);
+});
 
 it.each(["queued", "none"] as const)(
 	"leaves %s registration absent at quit (#6081)",
