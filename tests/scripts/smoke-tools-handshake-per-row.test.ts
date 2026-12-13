@@ -71,6 +71,12 @@ afterEach(() => {
 	}
 });
 
+function hasPyrightLauncher(dir: string): boolean {
+	return ["pyright", "pyright.cmd", "pyright.exe"].some((name) =>
+		fs.existsSync(path.join(dir, name)),
+	);
+}
+
 function runHandshake(
 	entry = SMOKE_ENTRY,
 	args = ["--lsp", "python-explicit-command", "typescript-clean"],
@@ -96,9 +102,14 @@ function runHandshake(
 		inherited[key] = value;
 	}
 	const env = mergeWindowsEnvironment(inherited, {
-		PATH: [path.join(repoRoot, "node_modules", ".bin"), inherited.PATH]
-			.filter(Boolean)
-			.join(path.delimiter),
+		// #6129 F9: drop every inherited PATH directory that holds a pyright
+		// launcher, so "unresolvable" holds on a host with a global pyright.
+		PATH: [
+			path.join(repoRoot, "node_modules", ".bin"),
+			...(inherited.PATH ?? "")
+				.split(path.delimiter)
+				.filter((dir) => dir && !hasPyrightLauncher(dir)),
+		].join(path.delimiter),
 		HOME: home,
 		USERPROFILE: home,
 		PI_LENS_HOME: home,
