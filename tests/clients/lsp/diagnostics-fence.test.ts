@@ -482,7 +482,11 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 			if (cached) h.state.pushDiagnostics.set(KEY, [STALE]);
 			// A stand-in handle: only the map entry's presence is read here.
 			const timer = {} as ReturnType<typeof setTimeout>;
-			if (pending) h.state.pendingDiagnostics.set(KEY, timer);
+			if (pending)
+				h.state.pendingDiagnostics.set(KEY, {
+					timer,
+					hasEligibleFinding: () => false,
+				});
 
 			h.publish({ uri: URI, diagnostics });
 

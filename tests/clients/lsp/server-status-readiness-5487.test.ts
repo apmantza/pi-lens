@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
-// flake-shape: elapsed-time-assertion — two cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test and the margin is several seconds against a 900 ms fixture window
+// flake-shape: elapsed-time-assertion — a fake clock cannot time the child’s replies. A failed load must return promptly, silence after loading must not restart the budget, and the #6114 replacement must finish below 1000 ms rather than at the 1500 ms deadline, excluding a measured worker pause.
 // flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
@@ -38,6 +38,12 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
+import {
+	checkCrossProcessLspBudget,
+	_resetLspBudgetDecisionForTests,
+} from "../../../clients/lsp-budget.js";
+import { _resetInstanceRegistryEnabledForTests } from "../../../clients/instance-registry.js";
+import { createLSPClient } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
@@ -45,6 +51,10 @@ import {
 	markPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	normalizeLoggedPath,
+	normalizeMapKey,
+} from "../../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
@@ -52,6 +62,7 @@ import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { measureMaxSyncBlockMs } from "../../support/perf-harness.js";
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 
@@ -99,12 +110,23 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		service = new LSPService();
 	});
 	afterEach(async () => {
+		_resetLspBudgetDecisionForTests();
+		_resetInstanceRegistryEnabledForTests();
 		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
 		vi.unstubAllEnvs();
 		await service.shutdown();
 		procs.length = 0;
 		removeTempDirSync(tmp);
 	});
+
+	async function spawnFixture(fixtureEnv: Record<string, string>) {
+		const proc = await spawnFakeLspServer({
+			cwd: tmp,
+			env: { ...process.env, ...fixtureEnv },
+		});
+		procs.push(proc);
+		return proc;
+	}
 
 	/** One pull-mode "rust" server on `.fkr` files whose fixture env is `fixtureEnv`. */
 	function register(
@@ -121,14 +143,10 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			// The cascade reads a TypeScript neighbour from the client's store.
 			autoPropagateDiagnostics: extension === ".ts",
 			root: async () => tmp,
-			spawn: async () => {
-				const proc = await spawnFakeLspServer({
-					cwd: tmp,
-					env: { ...process.env, ...fixtureEnv },
-				});
-				procs.push(proc);
-				return { process: proc, source: "test" };
-			},
+			spawn: async () => ({
+				process: await spawnFixture(fixtureEnv),
+				source: "test",
+			}),
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(extension) ? [server] : [],
@@ -750,6 +768,274 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const pullsSeen = (trace: string) =>
 			fs.readFileSync(trace, "utf8").match(/^recv textDocument\/diagnostic/gm)
 				?.length ?? 0;
+
+		async function applyPullOnlyPressure() {
+			vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "1");
+			vi.stubEnv("PI_LENS_CROSS_PROCESS_BUDGET", "1");
+			vi.stubEnv("PI_LENS_LSP_BUDGET_CEILING", "1");
+			_resetInstanceRegistryEnabledForTests();
+			const now = new Date().toISOString();
+			const childPid = procs[0].process.pid;
+			if (!childPid) throw new Error("fixture pid missing");
+			await checkCrossProcessLspBudget({
+				registry: [
+					{
+						pid: process.pid,
+						startedAt: now,
+						heartbeatAt: now,
+						projectRoot: tmp,
+						rssBytes: 0,
+						lspChildCount: 1,
+						lspChildren: [
+							{
+								pid: childPid,
+								serverId: "fake-rust",
+								command: process.execPath,
+								spawnedAt: now,
+							},
+						],
+					},
+				],
+			});
+		}
+
+		// #6119 + #6114: a refresh withdraws the first pull; an empty publish
+		// cannot answer for its replacement, but an empty replacement can.
+		it.each([false, true])(
+			"judges the refreshed pull after an empty push (answered %s, #6114)",
+			async (answered) => {
+				const trace = path.join(tmp, "refresh-empty.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					...script({
+						edits: [
+							[
+								[10, "empty"],
+								[30, "refresh"],
+							],
+						],
+						pulls: [
+							"empty+after100",
+							answered ? "empty+after140" : "empty+after3000",
+						],
+					}),
+				});
+				fs.writeFileSync(file, CLEAN);
+				const acquired = await service.getClientForFile(file);
+				if (!acquired) throw new Error("client missing");
+				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
+				const check = async () => {
+					const result = await touch(file, CLEAN);
+					expect(await wait.mock.results[0].value).toBe(
+						answered ? "answered" : "deadline-expired",
+					);
+					expect(pullsSeen(trace)).toBe(2);
+					expect(result?.diags).toEqual([]);
+					if (answered) expect(result?.confirmation).toBe("confirmed");
+					else {
+						expect(result?.inconclusive).toBe(true);
+						expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+					}
+				};
+				if (!answered) return check();
+
+				// The sampler runs during async waits. Discount at most one gap
+				// while descheduled, never CPU work or a wait for the deadline.
+				const cpu = process.cpuUsage();
+				const started = performance.now();
+				const gapMs = await measureMaxSyncBlockMs(check);
+				const elapsedMs = performance.now() - started;
+				const { user, system } = process.cpuUsage(cpu);
+				const offCpuMs = Math.max(0, elapsedMs - (user + system) / 1_000);
+				expect(elapsedMs - Math.min(gapMs, offCpuMs)).toBeLessThan(1_000);
+			},
+			15_000,
+		);
+
+		// #6115 F1: an inherited slice predates the second touch; only a new
+		// finding accepted while its failed pull is held can answer that wait.
+		it.each([false, true])(
+			"dates a finding slice against the real touch wait (replacement %s, #6114)",
+			async (replacement) => {
+				const trace = path.join(tmp, "finding-stamp.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_REGISTER_PULL_DYNAMICALLY: "1",
+					FAKE_LSP_PULL_IDENTIFIER: "semantic",
+					...script({
+						pulls: [
+							"empty",
+							"finding",
+							"empty",
+							replacement ? "refresh+fail" : "fail",
+							"fail",
+							"finding+new",
+						],
+					}),
+				});
+				const acquired = await service.getClientForFile(file);
+				if (!acquired) throw new Error("client missing");
+				await waitFor(
+					() =>
+						acquired.client.getWorkspaceDiagnosticsSupport()
+							.diagnosticProviderKind,
+					(kind) => kind === "dynamic",
+				);
+				// A disk Created in the seed's clock tick forces a resync and clears PUB1.
+				const readBuffer = () =>
+					service.touchFile(file, DIRTY, {
+						silent: true,
+						diagnostics: "document",
+						collectDiagnostics: true,
+						clientScope: "primary",
+						source: "dispatch",
+					});
+				const seed = await readBuffer();
+				expect(seed?.diags.map((d) => d.code)).toEqual(["PUB1"]);
+				await applyPullOnlyPressure();
+				writeDurableLatencyRows();
+				await flushLatencyLog();
+				const start = readNdjsonRows(getLatencyLogPath()).rows.length;
+				expect(pullsSeen(trace)).toBe(2);
+				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
+				const result = await readBuffer();
+				expect(fs.readFileSync(trace, "utf8")).not.toContain(
+					"recv textDocument/didChange",
+				);
+				expect(wait).toHaveBeenCalledWith(
+					file,
+					expect.any(Number),
+					expect.objectContaining({ pullOnly: true }),
+				);
+				expect(await wait.mock.results[0].value).toBe(
+					replacement ? "answered" : "deadline-expired",
+				);
+				expect(result?.diags.map((d) => d.code)).toEqual([
+					replacement ? "PUB2" : "PUB1",
+				]);
+				expect(pullsSeen(trace)).toBe(replacement ? 6 : 4);
+				await flushLatencyLog();
+				const rows = readNdjsonRows<{ phase?: string; filePath?: string }>(
+					getLatencyLogPath(),
+				);
+				expect(rows.skipped).toBe(0);
+				const ownRows = rows.rows
+					.slice(start)
+					.filter(
+						(row) =>
+							row.filePath === normalizeLoggedPath(normalizeMapKey(file)) ||
+							row.filePath === normalizeLoggedPath(tmp),
+					);
+				expect(ownRows.some((row) => row.phase === "lsp_pull_failed")).toBe(
+					true,
+				);
+				expect(
+					ownRows.filter(
+						(row) => row.phase === "lsp_pull_skipped_budget_exhausted",
+					),
+				).toHaveLength(0);
+			},
+			15_000,
+		);
+
+		// #6110 and #6114: the same empty push follows the foreground failure.
+		// Only the replacement pull can confirm the touch.
+		it.each(["fail", "empty"])(
+			"touchFile with an empty push and refresh reply %s (#6114)",
+			async (reply) => {
+				const trace = path.join(tmp, "empty-push.log");
+				const file = register({
+					FAKE_LSP_TRACE_FILE: trace,
+					...script({
+						pulls: ["refresh+fail", reply],
+						firstPull: [[0, "empty"]],
+					}),
+				});
+				const result = await touch(file, CLEAN);
+				expect(pullsSeen(trace)).toBe(2);
+				expect(result?.diags).toEqual([]);
+				if (reply === "empty") expect(result?.confirmation).toBe("confirmed");
+				else {
+					expect(result?.inconclusive).toBe(true);
+					expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+				}
+			},
+			15_000,
+		);
+
+		// #6114: a refresh supersedes the first pull. The replacement can arrive
+		// during the command override's retry window, before the push wait arms.
+		describe.each(["override", undefined] as const)(
+			"Python refresh with launch variant %s (#6114)",
+			(launchVariant) => {
+				async function check(first: string, replacement: string) {
+					const file = path.join(tmp, "main.py");
+					const trace = path.join(tmp, "trace.log");
+					const proc = await spawnFixture({
+						FAKE_LSP_TRACE_FILE: trace,
+						...script({
+							edits: [[[30, "refresh"]]],
+							pulls: [first, replacement],
+						}),
+					});
+					const client = await createLSPClient({
+						serverId: "python",
+						launchVariant,
+						process: proc,
+						root: tmp,
+					});
+					try {
+						const minVersion = client.diagnosticsVersion;
+						await client.notify.open(file, "x = 1\n", "python");
+						const outcome = await client.waitForDiagnostics(file, 10_000, {
+							minVersion,
+							pullSettleSource: "pull-warmup",
+							abortSignal: AbortSignal.timeout(2_000),
+						});
+						expect(pullsSeen(trace)).toBe(2);
+						return {
+							outcome,
+							fresh: client.getDiagnosticsVersionForPath(file) > minVersion,
+							codes: client.getDiagnostics(file).map((d) => d.code),
+						};
+					} finally {
+						await client.shutdown();
+					}
+				}
+
+				it("takes the empty refresh answer without waiting for the deadline", async () => {
+					expect(await check("empty+after100", "empty+after140")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: [],
+					});
+				});
+
+				it("ignores the obsolete finding even if it arrives last", async () => {
+					expect(await check("finding+after180", "empty")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: [],
+					});
+				});
+
+				it("keeps an error that arrives after the stale empty reply", async () => {
+					expect(await check("empty+after100", "finding+after420")).toEqual({
+						outcome: "answered",
+						fresh: true,
+						codes: ["PUB1"],
+					});
+				});
+
+				it("does not count the stale reply when the refresh fails", async () => {
+					expect(await check("empty+after100", "fail")).toEqual({
+						outcome: "aborted",
+						fresh: false,
+						codes: [],
+					});
+				});
+			},
+		);
 
 		it.each<[string, Steps]>([
 			[

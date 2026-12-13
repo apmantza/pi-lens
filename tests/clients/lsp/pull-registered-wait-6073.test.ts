@@ -366,6 +366,35 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(seen).toEqual({ outcome: "answered", atMs: 50 });
 	});
 
+	// #6114: a real timer can wake just before the hold ends. The owner's
+	// 5 ms floor admits a retry at 245 ms and refuses one at 246 ms.
+	it.each([245, 246])(
+		"uses the usable retry floor after a %i ms hold (#6114)",
+		async (interval) => {
+			vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", String(interval));
+			vi.resetModules();
+			const fresh = await import("../../../clients/lsp/client.js");
+			const ledger = await import("../../../clients/degradation-ledger.js");
+			const { state, pulls } = pullingState((n) =>
+				n === 1 ? clean() : found(),
+			);
+			register(state);
+			const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));
+			await vi.advanceTimersByTimeAsync(BUDGET);
+
+			expect(pulls).toHaveLength(interval === 245 ? 2 : 1);
+			expect(seen).toEqual({
+				outcome: "answered",
+				atMs: interval === 245 ? 245 : 250,
+			});
+			expect(
+				ledger
+					.getDegradationSummary()
+					.find((row) => row.kind === "lsp-pull-skipped-budget-exhausted"),
+			).toBeUndefined();
+		},
+	);
+
 	it("a dropped answer takes no stored finding with it", async () => {
 		const { state } = pullingState((n, token) =>
 			n === 1 ? clean() : held(n, token),
