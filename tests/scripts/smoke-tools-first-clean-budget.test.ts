@@ -1,0 +1,239 @@
+// #6117: the first-clean-check time budget on the LSP phase grid. A verdict
+// that is right but late passed every verdict-only layer in 4.6.1 (#6114:
+// ~21 s vs ~2.7 s), so a budgeted row's confirmedClean cell compares its
+// measured first clean check with the row's committed baseline: over the
+// stated multiple reds with both numbers, and a budgeted row with no usable
+// baseline entry reds "no baseline", never green.
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	evaluateFirstCleanBudget,
+	LSP_FIXTURES,
+	readFirstCleanBaselines,
+	runGridPhases,
+} from "../../scripts/smoke-tools.mjs";
+import { RUN } from "../../scripts/lib/lsp-phase-grid.mjs";
+
+const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
+const temps: string[] = [];
+afterEach(() => {
+	for (const dir of temps.splice(0))
+		fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** A budgeted copy of a real row: only `confirmedClean` runs. */
+function budgetedRow(multiple: number, lang = typescript.lang) {
+	return {
+		...typescript,
+		lang,
+		phases: {
+			appears: RUN,
+			fixToClean: {
+				exempt: "the budget cell is the measurement under test #6117",
+			},
+			repeatWriteSilent: {
+				exempt: "the budget cell is the measurement under test #6117",
+			},
+			createdModule: {
+				exempt: "the budget cell is the measurement under test #6117",
+			},
+			secondProject: {
+				exempt: "the budget cell is the measurement under test #6117",
+			},
+			confirmedClean: RUN,
+		},
+		firstCleanBudget: { multiple },
+	};
+}
+
+/**
+ * The grid's own context seam, with only the measurement scripted: the real
+ * `nestedFixtureCopy` copies the real fixture, and `untilClean` answers the
+ * elapsed time the case under test compares. A budget is a comparison of a
+ * measured number, so the number is the input here; the real-server night is
+ * the nightly's job, not this file's.
+ */
+function ctxWith(workspace: string, clean: { ok: boolean; elapsedMs: number }) {
+	return {
+		workspace,
+		untilClean: async () => ({
+			ok: clean.ok,
+			elapsedMs: clean.elapsedMs,
+			polls: 1,
+			detail: clean.ok
+				? `confirmed clean on call 1 (${clean.elapsedMs} ms)`
+				: `never confirmed clean: silent after 1 calls over ${clean.elapsedMs} ms`,
+		}),
+	};
+}
+
+function tempWorkspace() {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-budget-"));
+	temps.push(dir);
+	return dir;
+}
+
+const baselineFile = path.resolve(
+	import.meta.dirname,
+	"../../scripts/lib/smoke-first-clean-baselines.json",
+);
+
+describe("evaluateFirstCleanBudget (#6117)", () => {
+	it("passes a first clean check within the stated multiple", () => {
+		const verdict = evaluateFirstCleanBudget({
+			lang: "row",
+			multiple: 3,
+			elapsedMs: 2500,
+			baselines: { row: { baselineMs: 1000 } },
+		});
+		expect(verdict.verdict).toBe("within-budget");
+		expect(verdict.detail).toContain("2500 ms");
+	});
+
+	it("reds over the multiple with both numbers in the detail", () => {
+		const verdict = evaluateFirstCleanBudget({
+			lang: "row",
+			multiple: 3,
+			elapsedMs: 20123,
+			baselines: { row: { baselineMs: 3000 } },
+		});
+		expect(verdict.verdict).toBe("over-budget");
+		expect(verdict.detail).toContain("20123 ms");
+		expect(verdict.detail).toContain("baseline of 3000 ms");
+		expect(verdict.detail).toContain("limit 9000 ms");
+	});
+
+	it("reds a missing baseline entry as 'no baseline', never green", () => {
+		const verdict = evaluateFirstCleanBudget({
+			lang: "row",
+			multiple: 3,
+			elapsedMs: 10,
+			baselines: {},
+		});
+		expect(verdict.verdict).toBe("no-baseline");
+		expect(verdict.detail).toContain("no usable baseline for row");
+	});
+
+	it("reds a malformed baseline or multiple as 'no baseline'", () => {
+		const malformed: Array<
+			Record<string, { baselineMs?: number; note?: string } | undefined>
+		> = [
+			{ row: { baselineMs: 0 } },
+			// A hand-edited file can carry any JSON shape; the evaluator must
+			// refuse it, not trust the declaration.
+			{ row: { baselineMs: "fast" } } as unknown as Record<
+				string,
+				{ baselineMs?: number; note?: string }
+			>,
+			{ row: {} },
+		];
+		for (const baselines of malformed) {
+			const verdict = evaluateFirstCleanBudget({
+				lang: "row",
+				multiple: 3,
+				elapsedMs: 10,
+				baselines,
+			});
+			expect(verdict.verdict, JSON.stringify(baselines)).toBe("no-baseline");
+		}
+		const verdict = evaluateFirstCleanBudget({
+			lang: "row",
+			multiple: 0,
+			elapsedMs: 10,
+			baselines: { row: { baselineMs: 100 } },
+		});
+		expect(verdict.verdict).toBe("no-baseline");
+	});
+});
+
+describe("runGridPhases applies the budget (#6117)", () => {
+	it("fails a budgeted row with no baseline entry, naming the row", async () => {
+		const rows = await runGridPhases(
+			budgetedRow(3),
+			true,
+			ctxWith(tempWorkspace(), { ok: true, elapsedMs: 1200 }),
+			{},
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].state).toBe("fail");
+		expect(rows[0].detail).toContain("no usable baseline");
+	});
+
+	it("fails a budgeted row over its multiple, with both numbers", async () => {
+		const rows = await runGridPhases(
+			budgetedRow(3, "python-explicit-command"),
+			true,
+			ctxWith(tempWorkspace(), { ok: true, elapsedMs: 20123 }),
+			{
+				"python-explicit-command": { baselineMs: 3000 },
+			},
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].state).toBe("fail");
+		expect(rows[0].detail).toContain("20123 ms");
+		expect(rows[0].detail).toContain("baseline of 3000 ms");
+	});
+
+	it("passes a budgeted row within its multiple", async () => {
+		const rows = await runGridPhases(
+			budgetedRow(3, "python-explicit-command"),
+			true,
+			ctxWith(tempWorkspace(), { ok: true, elapsedMs: 1200 }),
+			{ "python-explicit-command": { baselineMs: 3000 } },
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].state).toBe("pass");
+		expect(rows[0].detail).toContain("confirmed clean");
+	});
+
+	it("leaves an unbudgeted row's verdict alone whatever its time", async () => {
+		const rows = await runGridPhases(
+			{ ...typescript },
+			true,
+			ctxWith(tempWorkspace(), { ok: true, elapsedMs: 999999 }),
+			{},
+		);
+		// The real row runs every phase; only the confirmedClean cell carries a
+		// time, and only a budgeted row compares it.
+		const confirmed = rows.find((row) => row.runner.endsWith("confirmedClean"));
+		expect(confirmed?.state).toBe("pass");
+	});
+
+	it("keeps a phase that never confirmed clean failing without a budget verdict", async () => {
+		const rows = await runGridPhases(
+			budgetedRow(3),
+			true,
+			ctxWith(tempWorkspace(), { ok: false, elapsedMs: 400 }),
+			{},
+		);
+		expect(rows[0].state).toBe("fail");
+		expect(rows[0].detail).toContain("never confirmed clean");
+		expect(rows[0].detail).not.toContain("no usable baseline");
+	});
+});
+
+describe("the committed baseline table (#6117)", () => {
+	it("holds a usable, reasoned entry for every budgeted fixture row", () => {
+		const baselines = readFirstCleanBaselines(baselineFile);
+		const budgeted = LSP_FIXTURES.filter((f) => f.firstCleanBudget);
+		expect(budgeted.length).toBeGreaterThan(0);
+		const langs = new Set(LSP_FIXTURES.map((f) => f.lang));
+		for (const [lang, entry] of Object.entries(baselines)) {
+			expect(langs.has(lang), lang).toBe(true);
+			expect(entry.baselineMs, lang).toBeGreaterThan(0);
+			expect(String(entry.note ?? "").length, lang).toBeGreaterThan(20);
+		}
+		for (const fx of budgeted) {
+			expect(fx.firstCleanBudget?.multiple, fx.lang).toBeGreaterThan(0);
+			expect(baselines[fx.lang], fx.lang).toBeDefined();
+		}
+	});
+
+	it("reads an unreadable table as empty, so budgeted rows red instead of pass", () => {
+		expect(
+			readFirstCleanBaselines(path.join(os.tmpdir(), "no-such-file.json")),
+		).toEqual({});
+	});
+});

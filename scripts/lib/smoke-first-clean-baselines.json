@@ -1,0 +1,6 @@
+{
+	"python-explicit-command": {
+		"baselineMs": 3000,
+		"note": "Healthy explicit-command first clean check, measured on the #6115 head (fixed wait) 2026-12-13; 4.6.0 was ~2.7 s (#6114), 3x covers runner wobble while the ~20 s regression stays over the limit."
+	}
+}

@@ -176,13 +176,29 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		workspace = claimScratchDir(SCRATCH_DIR_ROOT, tmpPrefix);
 	}
 	fs.cpSync(path.join(repoRoot, fx.dir), workspace, { recursive: true });
-	if (fx.customServer) {
+	// #6117: `serverOverrides` is the built-in server's explicit-command
+	// override (the `lsp.serverOverrides` namespace of the project config),
+	// written into the fixture workspace's `.pi-lens/lsp.json` beside the
+	// custom server and the deny list. It may be a function of the run's
+	// resolved tool paths (`resolvedTools`: the Map `ensureFixtureTools`
+	// captured), so a fixture can name a binary the installer resolved this
+	// run; it returns undefined when that binary is not there, and the row's
+	// own launch-variant expectation reds the silent fallback to
+	// auto-discovery.
+	const serverOverrides =
+		typeof fx.serverOverrides === "function"
+			? fx.serverOverrides({ resolvedTools: opts.resolvedTools })
+			: fx.serverOverrides;
+	if (fx.customServer || serverOverrides) {
 		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
 		fs.writeFileSync(
 			path.join(workspace, ".pi-lens", "lsp.json"),
 			JSON.stringify(
 				{
-					servers: { [fx.customServer.id]: fx.customServer },
+					...(fx.customServer
+						? { servers: { [fx.customServer.id]: fx.customServer } }
+						: {}),
+					...(serverOverrides ? { serverOverrides } : {}),
 					disabledServers: fx.disableServers ?? [],
 				},
 				null,

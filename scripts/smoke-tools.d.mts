@@ -106,7 +106,60 @@ export interface LspFixture {
 	 * including a silent fallback to classic — is a FAILURE even when
 	 * diagnostics arrived. */
 	expectLaunchVariant?: string;
+	/** #6117: the row's first clean check (the confirmedClean phase) carries a
+	 * time budget: `multiple` x the row's recorded baseline in
+	 * scripts/lib/smoke-first-clean-baselines.json. A missing or unusable
+	 * baseline entry fails the row "no baseline", never green. */
+	firstCleanBudget?: { multiple: number };
+	/** #6117: an explicit-command override for a built-in server, written into
+	 * the copied fixture workspace's `.pi-lens/lsp.json` (`lsp.serverOverrides`).
+	 * A function of the run's resolved tool paths returns undefined when the
+	 * binary is not there, so the row's `expectLaunchVariant` reds a silent
+	 * fallback to auto-discovery. */
+	serverOverrides?:
+		| Record<
+				string,
+				{ command?: string | string[]; env?: Record<string, string> }
+		  >
+		| ((args: {
+				resolvedTools?: Map<string, string>;
+		  }) =>
+				| Record<
+						string,
+						{ command?: string | string[]; env?: Record<string, string> }
+				  >
+				| undefined);
 }
+/** #6117: one budgeted row's first-clean-check verdict. */
+export function evaluateFirstCleanBudget(input: {
+	lang: string;
+	multiple: number;
+	elapsedMs: number;
+	baselines: Record<string, { baselineMs?: number; note?: string } | undefined>;
+}): {
+	verdict: "within-budget" | "over-budget" | "no-baseline";
+	detail: string;
+};
+/** #6117: the committed per-row baseline table; unreadable reads as empty. */
+export function readFirstCleanBaselines(
+	file?: string,
+): Record<string, { baselineMs?: number; note?: string }>;
+/** #5949/#6117: run one row's grid phases; `firstCleanBaselines` feeds the
+ * budgeted row's confirmedClean comparison. */
+export function runGridPhases(
+	fx: LspFixture,
+	appearsPassed: boolean,
+	ctx: unknown,
+	firstCleanBaselines?: Record<string, { baselineMs?: number; note?: string }>,
+): Promise<
+	Array<{
+		lang: string;
+		runner: string;
+		state: string;
+		detail: string;
+		diags: number;
+	}>
+>;
 export interface FormatFixture {
 	lang: string;
 	dir: string;
