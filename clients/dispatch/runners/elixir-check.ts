@@ -6,6 +6,7 @@ import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -166,11 +167,21 @@ const elixirCheckRunner: RunnerDefinition = {
 
 		let command: string | undefined;
 		let args: string[] = [];
+		// #6130 R3: ONE wall deadline for the serial mix-then-elixirc search,
+		// drawn once and passed down (the dart-analyze seam): each checker's
+		// first-use budget otherwise restarts per candidate, and a hanging mix
+		// plus a hanging elixirc ran past the 10 s tool_result_edit wall before
+		// either verdict could render.
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
 		const mixProject = hasToolConfig("mix", cwd);
-		if (mixProject && (await mix.isAvailableAsync(cwd))) {
+		if (
+			mixProject &&
+			(await mix.isAvailableAsync(cwd, availabilityDeadlineAt))
+		) {
 			command = "mix";
 			args = ["compile", "--warnings-as-errors"];
-		} else if (await elixirc.isAvailableAsync(cwd)) {
+		} else if (await elixirc.isAvailableAsync(cwd, availabilityDeadlineAt)) {
 			const outDir = path.join(getProjectDataDir(cwd), "elixir-check");
 			fs.mkdirSync(outDir, { recursive: true });
 			command = "elixirc";
