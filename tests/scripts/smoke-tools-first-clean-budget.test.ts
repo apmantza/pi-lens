@@ -14,6 +14,7 @@ import {
 	readFirstCleanBaselines,
 	runGridPhases,
 } from "../../scripts/smoke-tools.mjs";
+import type { LspFixture } from "../../scripts/smoke-tools.mjs";
 import { RUN } from "../../scripts/lib/lsp-phase-grid.mjs";
 import {
 	expectPlantedStaleRow,
@@ -206,6 +207,8 @@ describe("runGridPhases applies the budget (#6117)", () => {
 			expect(override).toEqual({
 				python: { command: langserver },
 			});
+			// DfYeO: importers without resolvedTools must discover the same command.
+			expect(await fixture.serverOverrides({})).toEqual(override);
 		} finally {
 			process.env.PATH = previousPath;
 		}
@@ -365,4 +368,17 @@ describe("the committed baseline table (#6117)", () => {
 			verdict,
 		});
 	});
+});
+
+// #6129 DfYeR: the declaration must admit the callback bootstrap awaits.
+const asyncOverride: LspFixture["serverOverrides"] = async () => ({
+	python: { command: "pyright-langserver" },
+});
+it("awaits an async fixture override admitted by the declaration", async () => {
+	expect(typeof asyncOverride).toBe("function");
+	if (typeof asyncOverride === "function") {
+		expect(await asyncOverride({})).toEqual({
+			python: { command: "pyright-langserver" },
+		});
+	}
 });

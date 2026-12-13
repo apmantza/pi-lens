@@ -15,9 +15,7 @@
  *
  * The case drives the exact nightly `--lsp` entry point over two rows with the
  * first unresolvable: `python-explicit-command` (without `--install` the
- * handshake imports no installer, its `resolvedTools` stays empty, and the
- * `serverOverrides` callback throws on every host — the throw does not depend
- * on PATH) followed by `typescript-clean` (its server is a pinned
+ * private home has no managed pyright, and this host has no pyright on PATH) followed by `typescript-clean` (its server is a pinned
  * devDependency bin in `node_modules/.bin`, so the row runs on every host).
  *
  * After the fold: exit 1 (one failed row), the first row is ONE named fail row
@@ -73,7 +71,11 @@ afterEach(() => {
 	}
 });
 
-function runHandshake(): {
+function runHandshake(
+	entry = SMOKE_ENTRY,
+	args = ["--lsp", "python-explicit-command", "typescript-clean"],
+	prepareHome?: (home: string) => void,
+): {
 	status: number | null;
 	stdout: string;
 	stderr: string;
@@ -81,6 +83,7 @@ function runHandshake(): {
 } {
 	const home = freshTmpDir("pi-lens-6129-home-");
 	const dataDir = freshTmpDir("pi-lens-6129-data-");
+	prepareHome?.(home);
 	// The child must see a production-shaped env: every harness PI_LENS_*/
 	// PILENS_* variable is stripped first (the suite's own tool template,
 	// install-disable flag and config path would otherwise shape the child's
@@ -101,16 +104,31 @@ function runHandshake(): {
 		PI_LENS_HOME: home,
 		PILENS_DATA_DIR: dataDir,
 	});
-	const result = spawnSync(
-		process.execPath,
-		[SMOKE_ENTRY, "--lsp", "python-explicit-command", "typescript-clean"],
-		{
-			cwd: repoRoot,
-			env,
-			encoding: "utf8",
-			timeout: CHILD_TIMEOUT_MS,
-		},
-	);
+	// Report CLIs write docs relative to their entry; use a scratch repo.
+	if (entry !== SMOKE_ENTRY) {
+		const scratch = freshTmpDir("pi-lens-report-cli-");
+		fs.mkdirSync(path.join(scratch, "scripts"));
+		fs.mkdirSync(path.join(scratch, "docs"));
+		fs.copyFileSync(entry, path.join(scratch, "scripts", path.basename(entry)));
+		for (const name of ["dist", "tests"])
+			fs.symlinkSync(
+				path.join(repoRoot, name),
+				path.join(scratch, name),
+				"junction",
+			);
+		for (const name of ["lib", "smoke-tools.mjs"])
+			fs.symlinkSync(
+				path.join(repoRoot, "scripts", name),
+				path.join(scratch, "scripts", name),
+			);
+		entry = path.join(scratch, "scripts", path.basename(entry));
+	}
+	const result = spawnSync(process.execPath, [entry, ...args], {
+		cwd: repoRoot,
+		env,
+		encoding: "utf8",
+		timeout: CHILD_TIMEOUT_MS,
+	});
 	if (result.error) {
 		throw new Error(
 			`smoke-tools --lsp child failed to run: ${result.error.message}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`,
@@ -187,3 +205,70 @@ describe("smoke-tools --lsp: one unresolvable row fails by name and the run stil
 		},
 	);
 });
+
+// #6129 DfYeO: report producers must reach their report after bootstrap fails.
+describe.each([
+	["characterize-lsp.mjs", "Diagnostic-mode matrix"],
+	["server-capabilities.mjs", "Wrote docs/servercapabilities.md"],
+])("report producer %s", (script, report) => {
+	it(
+		"contains an unresolvable explicit command in its named row",
+		{ timeout: 60_000 },
+		() => {
+			const result = runHandshake(path.join(repoRoot, "scripts", script), [
+				"python-explicit-command",
+			]);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stderr).not.toContain("FixtureCommandResolutionError:");
+			expect(result.stdout + result.stderr).toContain(report);
+			expect(result.stdout + result.stderr).toContain(
+				"fixture command resolution failed:",
+			);
+			expect(result.stdout + result.stderr).toContain(
+				"python-explicit-command",
+			);
+		},
+	);
+});
+
+// DfYeO: exercise the real installed-tool lookup without starting an LSP.
+it(
+	"discovers managed pyright outside PATH without a resolvedTools map",
+	{ timeout: 60_000 },
+	() => {
+		const entry = path.join(
+			freshTmpDir("pi-lens-override-probe-"),
+			"override.mjs",
+		);
+		fs.writeFileSync(
+			entry,
+			`import { LSP_FIXTURES } from ${JSON.stringify(new URL("../../scripts/smoke-tools.mjs", import.meta.url).href)};
+console.log(JSON.stringify(await LSP_FIXTURES.find(f => f.lang === "python-explicit-command").serverOverrides({})));`,
+		);
+		const result = runHandshake(entry, [], (home) => {
+			const bin = path.join(home, "tools", "node_modules", ".bin");
+			fs.mkdirSync(bin, { recursive: true });
+			// Version-only process boundary fixture: copied from real pyright --version.
+			fs.writeFileSync(
+				path.join(bin, "pyright"),
+				`#!${process.execPath}\nconsole.log("pyright 1.1.407");\n`,
+				{ mode: 0o755 },
+			);
+			fs.writeFileSync(path.join(bin, "pyright-langserver"), "", {
+				mode: 0o755,
+			});
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout)).toEqual({
+			python: {
+				command: path.join(
+					result.home,
+					"tools",
+					"node_modules",
+					".bin",
+					"pyright-langserver",
+				),
+			},
+		});
+	},
+);

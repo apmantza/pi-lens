@@ -115,9 +115,8 @@ export interface LspFixture {
 	firstCleanBudget?: { multiple: number };
 	/** #6117: an explicit-command override for a built-in server, written into
 	 * the copied fixture workspace's `.pi-lens/lsp.json` (`lsp.serverOverrides`).
-	 * A function of the run's resolved tool paths returns undefined when the
-	 * binary is not there, so the row's `expectLaunchVariant` reds a silent
-	 * fallback to auto-discovery. */
+	 * A synchronous or asynchronous callback can use the run's resolved paths.
+	 * Command resolution failures reject bootstrap and belong to the row. */
 	serverOverrides?:
 		| Record<
 				string,
@@ -130,7 +129,14 @@ export interface LspFixture {
 						string,
 						{ command?: string | string[]; env?: Record<string, string> }
 				  >
-				| undefined);
+				| undefined
+				| Promise<
+						| Record<
+								string,
+								{ command?: string | string[]; env?: Record<string, string> }
+						  >
+						| undefined
+				  >);
 }
 /** #6117: one budgeted row's first-clean-check verdict. */
 export function evaluateFirstCleanBudget(input: {

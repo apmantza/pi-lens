@@ -182,9 +182,8 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 	// custom server and the deny list. It may be a function of the run's
 	// resolved tool paths (`resolvedTools`: the Map `ensureFixtureTools`
 	// captured), so a fixture can name a binary the installer resolved this
-	// run; it returns undefined when that binary is not there, and the row's
-	// own launch-variant expectation reds the silent fallback to
-	// auto-discovery.
+	// run. A rejected callback fails bootstrap; callers contain it in their
+	// per-row error handling.
 	const serverOverrides =
 		typeof fx.serverOverrides === "function"
 			? await fx.serverOverrides({ resolvedTools: opts.resolvedTools })

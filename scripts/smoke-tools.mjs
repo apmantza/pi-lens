@@ -836,10 +836,10 @@ const LSP_FIXTURES = [
 	// this row's first clean check and its time budget: a night slower than
 	// `firstCleanBudget.multiple` x the recorded baseline reds with both
 	// numbers, and a budgeted row with no baseline entry reds "no baseline",
-	// never green. Needs `--install` like every nightly step: without it the
-	// handshake layer imports no installer, `resolvedTools` stays empty, and
-	// the row reds its variant assertion instead of launching the wrong
-	// server silently. Not in the Windows opt-in subset: the override names the
+	// never green. The callback also discovers an already-managed or PATH
+	// command for importers that do not pass resolvedTools. A missing command
+	// fails this row instead of launching the wrong server silently.
+	// Not in the Windows opt-in subset: the override names the
 	// POSIX `.bin` shim absolutely; a Windows row would need its `.cmd` shim.
 	{
 		lang: "python-explicit-command",
@@ -877,13 +877,22 @@ const LSP_FIXTURES = [
 			// package's `pyright` bin; the langserver bin ships beside it in the
 			// same `.bin` directory. A missing resolution is an error: the row
 			// must not silently handshake without its explicit override.
-			const resolved = resolvedTools?.get("pyright");
 			const commandPath = await loadCommandPathModule();
 			if (!commandPath) {
 				throw new FixtureCommandResolutionError(
 					"dist/clients/command-path.js is unavailable",
 				);
 			}
+			// Use the installer's store lookup before PATH; callers need no map
+			// when --install populated pi-lens's private tools directory.
+			const { getToolPath } = await import(
+				pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js"))
+					.href
+			);
+			const resolved =
+				resolvedTools?.get("pyright") ??
+				(await getToolPath("pyright", { storeOnly: true })) ??
+				"pyright";
 			const pathCandidate =
 				resolved && !path.isAbsolute(resolved)
 					? commandPath.findCommandOnPath(resolved, false)
