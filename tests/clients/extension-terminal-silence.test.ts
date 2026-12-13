@@ -23,6 +23,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { matchingCloseIndex } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(".");
 
@@ -181,17 +182,23 @@ export function findRawTerminalWrites(source: string): string[] {
 }
 
 describe("extension path terminal silence (#1333)", () => {
-	it("has no console.* or process.std*.write under clients/, tools/, index.ts, i18n.ts", () => {
-		const violations: string[] = [];
-		for (const file of extensionPathFiles()) {
-			const relative = toRepoRelative(file);
-			if (ALLOWED_FILES.has(relative)) continue;
-			for (const hit of findRawTerminalWrites(fs.readFileSync(file, "utf8"))) {
-				violations.push(`${relative}:${hit}`);
+	it(
+		"has no console.* or process.std*.write under clients/, tools/, index.ts, i18n.ts",
+		() => {
+			const violations: string[] = [];
+			for (const file of extensionPathFiles()) {
+				const relative = toRepoRelative(file);
+				if (ALLOWED_FILES.has(relative)) continue;
+				for (const hit of findRawTerminalWrites(
+					fs.readFileSync(file, "utf8"),
+				)) {
+					violations.push(`${relative}:${hit}`);
+				}
 			}
-		}
-		expect(violations).toEqual([]);
-	});
+			expect(violations).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("fires on a bare console.error — including one inside a catch block", () => {
 		// The exact shape the shipped `no-console-except-error` rules PERMIT, and
@@ -230,21 +237,25 @@ describe("extension path terminal silence (#1333)", () => {
 		expect(findRawTerminalWrites(source)).toHaveLength(1);
 	});
 
-	it("leaves the hosts that own their stdout contract alone", () => {
-		// mcp/ deliberately writes (JSON-RPC + its own console.log→error guard);
-		// scanning it would be wrong, so assert it is outside the scan set.
-		const scanned = new Set(extensionPathFiles().map(toRepoRelative));
-		for (const owned of ["mcp/server.ts", "scripts", "bin", "tests"]) {
-			expect([...scanned].some((file) => file.startsWith(owned))).toBe(false);
-		}
-		// ...and that mcp/ really does still write, so this carve-out is live.
-		const mcpServer = path.join(REPO_ROOT, "mcp", "server.ts");
-		if (fs.existsSync(mcpServer)) {
-			expect(
-				findRawTerminalWrites(fs.readFileSync(mcpServer, "utf8")).length,
-			).toBeGreaterThan(0);
-		}
-	});
+	it(
+		"leaves the hosts that own their stdout contract alone",
+		() => {
+			// mcp/ deliberately writes (JSON-RPC + its own console.log→error guard);
+			// scanning it would be wrong, so assert it is outside the scan set.
+			const scanned = new Set(extensionPathFiles().map(toRepoRelative));
+			for (const owned of ["mcp/server.ts", "scripts", "bin", "tests"]) {
+				expect([...scanned].some((file) => file.startsWith(owned))).toBe(false);
+			}
+			// ...and that mcp/ really does still write, so this carve-out is live.
+			const mcpServer = path.join(REPO_ROOT, "mcp", "server.ts");
+			if (fs.existsSync(mcpServer)) {
+				expect(
+					findRawTerminalWrites(fs.readFileSync(mcpServer, "utf8")).length,
+				).toBeGreaterThan(0);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 // #1338 review: the guard must install as index.ts's FIRST import — a

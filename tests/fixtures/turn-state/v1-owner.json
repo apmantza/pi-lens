@@ -1,0 +1,14 @@
+{
+  "files": {
+    "owned.ts": {
+      "modifiedRanges": [{ "start": 1, "end": 3 }],
+      "importsChanged": true,
+      "lastEdit": "2099-10-09T10:00:00.000Z"
+    }
+  },
+  "turnCycles": 1,
+  "maxCycles": 3,
+  "lastUpdated": "2099-10-09T10:00:00.000Z",
+  "sessionId": "owner-session",
+  "owner": { "kind": "pi", "id": "owner-session", "pid": 1, "lastSeen": "2099-10-09T10:00:00.000Z", "sessionStartedAt": 4070944800000 }
+}

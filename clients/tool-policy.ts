@@ -5,6 +5,7 @@ import { normalizeToml } from "./cargo-manifest.js";
 import { TOOLS } from "./installer/index.js";
 import { isJstsFactFile, TERRAGRUNT_FILENAMES } from "./file-kinds.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { readProjectJson } from "./json-cache-read.js";
 import { logLatency } from "./latency-logger.js";
 import { resolvePackagePath } from "./package-root.js";
 import { relativeInside, walkUpDirs } from "./path-utils.js";
@@ -2340,17 +2341,15 @@ export function hasNearestPackageJsonDependency(
 ): boolean {
 	const pkgPath = findNearestPackageJsonPath(cwd);
 	if (!pkgPath) return false;
-	try {
-		const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as {
-			dependencies?: Record<string, string>;
-			devDependencies?: Record<string, string>;
-		};
-		return Boolean(
-			pkg.dependencies?.[dependencyName] ??
-			pkg.devDependencies?.[dependencyName],
-		);
-	} catch {}
-	return false;
+	const pkg = readProjectJson<{
+		dependencies?: Record<string, string>;
+		devDependencies?: Record<string, string>;
+	} | null>(pkgPath);
+	if (pkg.kind !== "ok") return false;
+	return Boolean(
+		pkg.value?.dependencies?.[dependencyName] ??
+		pkg.value?.devDependencies?.[dependencyName],
+	);
 }
 
 // Empirically verified against the real `oxfmt` npm package (0.62.0), a
@@ -2396,15 +2395,8 @@ export function hasOxfmtSvelteConfig(cwd: string): boolean {
 	if (!hasNearestPackageJsonDependency(cwd, "svelte")) return false;
 	for (const dir of toolConfigDirs(cwd)) {
 		const rcPath = path.join(dir, ".oxfmtrc.json");
-		if (fs.existsSync(rcPath)) {
-			try {
-				const cfg = JSON.parse(fs.readFileSync(rcPath, "utf-8")) as Record<
-					string,
-					unknown
-				>;
-				if (cfg.svelte === true) return true;
-			} catch {}
-		}
+		const rc = readProjectJson<Record<string, unknown> | null>(rcPath);
+		if (rc.kind === "ok" && rc.value?.svelte === true) return true;
 		// oxfmt.toml is TOML; pi-lens has no TOML parser dependency, so this is
 		// a top-level line match for the single boolean key rather than a full
 		// parse — presence of the file alone is NOT sufficient, since a TOML

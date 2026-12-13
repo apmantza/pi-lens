@@ -347,6 +347,11 @@ const GATE_EXEMPT: Readonly<
 		reason:
 			"not a project gate: `place()[key] =`, `overlay[name] ??=` and `set[ruleName] ??=` build the detekt overlay rule map keyed by config names; its `not-configured` still owes requiresConfig",
 	},
+	"lsp.ts": {
+		mutes: ["`skipReason` named outside an object-literal key"],
+		reason:
+			"not a project gate: it reads the touch's own decline of a file outside every registered session root (#6105) and returns the literal `outside-project-root`; the session's roots decide it, no project config",
+	},
 	"phpstan.ts": {
 		mutes: ["a computed member in `assignment_expression.left`"],
 		reason:

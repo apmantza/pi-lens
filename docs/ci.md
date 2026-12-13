@@ -40,8 +40,11 @@ reads as advisory unless the PR author is a bot (#4090, #5062).
 
 On a pull request, `TLA+ models`
 model-checks only when `formal/` (or its checker or ci.yml) changed: its shards
-skip at job level and the aggregate still reports. Push and merge-queue runs
-always model-check (`changes` sets `formal=true` for every non-PR event). A REQUIRED job never skips at
+skip at job level and the aggregate still reports. A master push model-checks
+only when its own range changes `formal/` or what runs it (`changes` passes
+`--before` and `--after`, #3878); `tla-nightly.yml` runs every model nightly
+and reports note-only drift. Every other event, and a push whose range cannot be
+read, model-checks (`changes` sets `formal=true`). A REQUIRED job never skips at
 job level: ci-verdict and the merge train demand a literal `success`. Implicit
 `success()` reads every ancestor, so a job behind a skippable ancestor skips even
 when its direct needs are green.
@@ -66,6 +69,34 @@ reds the job, and no step of it is `continue-on-error`. The tmp-fixture
 hygiene census asserts on every lane, `win32` included, and its teardown
 prints `verdict=asserted`. A census a lane declines still leaves a record:
 it prints `verdict=declined`, so a quarantine shows in the log.
+
+## The weekly Windows full suite
+
+`unit-windows-nightly.yml` (the file and workflow id keep their old name) runs
+the Vitest suite on `windows-latest` once a week, Saturday 01:45 UTC, and on
+dispatch. It is advisory: no pull request carries a row for it. A failure the
+known-red baseline (`tests/support/windows-nightly-known-red.json`) does not
+name, or a baselined test that now passes, files or refreshes one tracking
+issue (`weekly: Windows full suite differs from its known-red baseline`, label
+`nightly-drift`) when the run is scheduled or on `master`; a dispatch from
+another branch runs the comparison and leaves the tracker alone.
+
+It leaves out the test files the `Unit tests Windows` leg already runs
+(`scripts/lib/win32-gate-population.mjs`, `--files`), computed from the
+checkout at run time (`scripts/windows-weekly-population.mjs`) so the two
+cannot drift: a file that leaves that leg rejoins the weekly run on the next
+one. Every other test file runs: a classifier that also left out the files it
+proved platform-free was tried and removed, because source-text rules cannot
+close every spelling of a host access and the skip saved under 0.1% of worker
+time.
+
+Each shard records its own `skip-files.txt` and `population.json` beside its
+results. The comparison counts the distinct test files observed across all
+shards and holds that count to exactly the population's `runFiles`, so a run
+that lost files, or ran files the skip list should have left out, or whose
+shards disagree on the population, reads as incomplete. It checks the union,
+not each shard's slice: a shard that ran another shard's files too is not
+caught.
 
 ## Smoke paths and shard weights
 

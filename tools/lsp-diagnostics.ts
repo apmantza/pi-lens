@@ -30,6 +30,7 @@ import {
 	describeRootFallback,
 	type LspRootFallback,
 } from "../clients/lsp/server.js";
+import { getLspLaunchNotFound } from "../clients/lsp/server-launch.js";
 import { isAuxiliary } from "../clients/lsp/server-traits.js";
 import {
 	describePythonCompileWithheld,
@@ -58,7 +59,11 @@ import {
 	loadProjectRulePolicy,
 } from "../clients/dispatch/finding-policy.js";
 import { readFileContent } from "../clients/dispatch/runners/utils.js";
-import { NO_SERVER_REASON } from "../clients/dispatch/types.js";
+import {
+	cleanVerdict,
+	NO_SERVER_REASON,
+	SKIP_REASON_PHRASE,
+} from "../clients/dispatch/types.js";
 import { lookForOutOfBandChanges } from "../clients/out-of-band-changes.js";
 import { hasStrictDispositionMarks } from "../clients/diagnostic-dispositions.js";
 import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
@@ -145,8 +150,11 @@ type LspHealthLike = {
 type PrimaryUnavailableTally = {
 	count: number;
 	cause: PrimaryUnavailableCause | undefined;
-	/** #4806: the root verdicts of those files, which name why no server ran. */
-	rootFallbackReasons: readonly string[];
+	/**
+	 * #4806, #6051: why no server ran for those files: a binary no launch path
+	 * held, else the root verdict (a missing project).
+	 */
+	unavailableReasons: readonly string[];
 };
 
 type BatchOptions = {
@@ -277,6 +285,8 @@ type FileDiagnosticResult = {
 	primaryUnavailable?: string;
 	/** #4403: see `DiagnosticsCollectionResult.primaryUnavailableCause`. */
 	primaryUnavailableCause?: PrimaryUnavailableCause;
+	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
+	skipReason?: "outside-project-root";
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
 	noClientAnswered?: true;
 	/**
@@ -290,6 +300,10 @@ type FileDiagnosticResult = {
 	 * analyzing" or "never asked". Never render this bucket as "0 diagnostics".
 	 */
 	confirmation?: "clean" | "unconfirmed";
+	/** #5258: no recognized confirmation arrived for this content. */
+	unanswered?: true;
+	/** #5943: auxiliaries that did not confirm when the primary confirmed clean. */
+	unconfirmedAuxiliaryServerIds?: readonly string[];
 	/** #4638 review (F6): what the declaration withheld from this file's delivery. */
 	withheldCompile?: PythonCompileWithheld;
 	tooLargeReason?: string;
@@ -352,8 +366,9 @@ export type BatchOutcomeDetail = {
 	reason?: string | undefined;
 };
 
-function assertNeverBatchFileOutcome(value: never): never {
-	throw new Error(`Unhandled batch file outcome: ${String(value)}`);
+/** An exhaustive switch over a closed union: the compiler proves this unreachable. */
+function assertNever(what: string, value: never): never {
+	throw new Error(`Unhandled ${what}: ${String(value)}`);
 }
 
 /** Render the bounded per-file outcomes shared by batch, directory, and fold surfaces. */
@@ -377,7 +392,7 @@ export function renderBatchOutcomeLines(
 			case "inconclusive":
 				break;
 			default:
-				assertNeverBatchFileOutcome(outcome.outcome);
+				assertNever("batch file outcome", outcome.outcome);
 		}
 	}
 	return lines;
@@ -866,6 +881,29 @@ function serverNotReadyText(notReady: ServerNotReady): string {
 	return `workspace failed to load${detail ? ` (${detail})` : ""}; fix the project manifest`;
 }
 
+/**
+ * #5258: the evidence a collection carries that a server answered for this
+ * file's current content.
+ *   - `none`: no recognized confirmation kind (the `getDiagnostics` fallback,
+ *     an incumbent answer without one, or a kind this build does not know).
+ *     Nothing answered, so nothing here is clean.
+ *   - `trusted`: a recognized kind that speaks for the primary: a
+ *     primary-scope touch (it runs the primary's own confirmation, TypeScript's
+ *     sync request included), a touch whose primary is not TypeScript, or the
+ *     warm incumbent's answer (its `with-auxiliary` touch confirms TypeScript
+ *     on a publication, on the judged silence the per-edit path accepts, or
+ *     on a lapsed wait its gate does not retire, which #6026 owns).
+ *   - `aggregate`: a recognized kind from a local all-scope TypeScript touch.
+ *     The aggregate gate can settle on silence plus a liveness ping, so the
+ *     primary's own answer is a row it published, a capability tier that is
+ *     not silent-on-clean, or the tsserver sync request.
+ */
+type PrimaryAnswer = "none" | "trusted" | "aggregate";
+
+/** #5258: one wording for a read no recognized confirmation answered. */
+const NO_ANSWER_REASON =
+	"no language server answer for this file's current content arrived";
+
 type DiagnosticsCollectionResult = {
 	diagnostics: LSPDiagnostic[];
 	tooLargeReason?: string;
@@ -882,17 +920,15 @@ type DiagnosticsCollectionResult = {
 	/** #5487: see {@link FileDiagnosticResult.serverNotReady}. */
 	serverNotReady?: ServerNotReady;
 	/**
-	 * True only when `touchFile` explicitly preserved completion of its configured
-	 * diagnostics policy. This is distinct from merely receiving an empty array;
-	 * scope-specific consumers may still require a stricter fallback (see
-	 * `canTrustTouchConfirmation`).
+	 * #5258: what answered for this content, read by `resolvePrimaryVerdict`
+	 * and nothing else. Distinct from merely receiving an empty array.
 	 */
-	confirmedByTouch: boolean;
+	answer: PrimaryAnswer;
 	/**
 	 * #1470/#1493: server ids the touch carries no evidence for — an auxiliary whose
 	 * push wait was cut off by the aux grace timer (#1470), or one that stayed silent
 	 * with no stored publication for this content (#1493). Empty when every spawned
-	 * server got to answer. `confirmedByTouch` stays TRUE in that case: the primary's
+	 * server got to answer. The touch's `answer` stays a confirmation in that case: the primary's
 	 * own confirmation is untouched, and conflating the two would report a hung or
 	 * silent opengrep as "typescript could not confirm clean", a different lie. The caller
 	 * demotes the FILE-level verdict to "unconfirmed" while keeping the primary line
@@ -1000,7 +1036,7 @@ async function collectDiagnosticsForFile(
 			return {
 				diagnostics: [],
 				timedOut: false,
-				confirmedByTouch: false,
+				answer: "none",
 				unconfirmedServerIds: [],
 				diagnosticsUnsupportedServerIds: [],
 				content,
@@ -1044,22 +1080,30 @@ async function collectDiagnosticsForFile(
 					// provenance a local touch does (an `available: true` answer is
 					// already gated on `fresh && !inconclusive`, but that is NOT
 					// evidence a silent-on-clean server was confirmed — only the
-					// explicit flag is). The incumbent always touches with
-					// `clientScope: "with-auxiliary"`, so this is an AGGREGATE
-					// confirmation: it carries the same caveat all-scope local
-					// touches do, and classic TypeScript still needs the primary-only
-					// tsserver sync check below rather than this verdict.
-					// #1470: `"partial"` counts, for the same reason the local touch
-					// branch below accepts it — the incumbent's primary confirmed; only
-					// a named auxiliary did not.
-					confirmedByTouch:
-						attached.response.confirmation !== undefined &&
-						primaryServerId(absPath) !== "typescript",
+					// explicit flag is). #1470: `"partial"` counts, for the same
+					// reason the local touch branch below accepts it — the
+					// incumbent's primary confirmed; only a named auxiliary did not.
+					// #5258 (#5658 review F1): this process has no local client, so
+					// the incumbent's kind is the whole answer. TypeScript used to
+					// fall through to a local classification that found no snapshot
+					// and read clean whatever the incumbent sent; an answer with no
+					// recognized kind now reads unconfirmed. The incumbent touches
+					// `with-auxiliary`, never the all-scope liveness gate; it
+					// confirms TypeScript on a publication, on the cascade class's
+					// judged silence, or on a lapsed wait its gate does not retire
+					// (#6026 owns that last path), so a confirmed kind is the
+					// incumbent's word, not proof of a publication.
+					answer: touchCompletedConfirmationPolicy(attached.response)
+						? "trusted"
+						: "none",
 					// #1470: the incumbent's narrowed verdict, carried as an explicit DTO
 					// field across the socket. An older incumbent omits it → empty → the
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
 					diagnosticsUnsupportedServerIds: [],
+					...(answer.skipReason !== undefined && {
+						skipReason: answer.skipReason,
+					}),
 					content,
 					...(attached.response.projectIdentity !== undefined && {
 						projectIdentity: attached.response.projectIdentity,
@@ -1140,12 +1184,19 @@ async function collectDiagnosticsForFile(
 	// clients carries one; the getDiagnostics fallback leaves it undefined →
 	// "unknown", no demotion).
 	const binding = touched?.binding;
-	// #1470: `"partial"` counts here. `confirmedByTouch` feeds
-	// `canTrustTouchConfirmation`, which asks about the PRIMARY's own verdict —
-	// and a partial touch is one whose primary confirmed while an auxiliary was
-	// cut off. Excluding it would render "Primary LSP: unconfirmed" for a primary
-	// that did confirm. The coverage gap is carried separately, below.
-	const confirmedByTouch = touchCompletedConfirmationPolicy(touched);
+	// #1470: `"partial"` counts here. The answer is about the PRIMARY's own
+	// verdict — and a partial touch is one whose primary confirmed while an
+	// auxiliary was cut off. Excluding it would render "Primary LSP:
+	// unconfirmed" for a primary that did confirm. The coverage gap is carried
+	// separately, below. A primary-scope touch runs the primary's own
+	// confirmation path (TypeScript's sync fallback included); an all-scope
+	// TypeScript touch can settle on the aggregate silent-clean gate without
+	// it, so its primary is checked again (`resolvePrimaryVerdict`).
+	const answer: PrimaryAnswer = !touchCompletedConfirmationPolicy(touched)
+		? "none"
+		: serverScope === "primary" || primaryServerId(absPath) !== "typescript"
+			? "trusted"
+			: "aggregate";
 	const primaryUnavailable = describePrimaryUnavailable(
 		touched,
 		fallbackHealth,
@@ -1158,7 +1209,7 @@ async function collectDiagnosticsForFile(
 		timedOut,
 		...(serverNotReady !== undefined && { serverNotReady }),
 		skipReason: touched?.skipReason,
-		confirmedByTouch,
+		answer,
 		...(noClientAnswered && { noClientAnswered: true as const }),
 		...(primaryUnavailable !== undefined && {
 			primaryUnavailable: primaryUnavailable.text,
@@ -1173,6 +1224,36 @@ async function collectDiagnosticsForFile(
 		content,
 		binding,
 	};
+}
+
+/**
+ * #6051: the launch outcome of a primary whose every candidate path came back
+ * `tool-not-found`. The binary is what is missing, so no sentence about a
+ * project root may stand in for it.
+ */
+function describeLaunchNotFound(
+	serverId: string | undefined,
+): string | undefined {
+	const outcome =
+		serverId === undefined ? undefined : getLspLaunchNotFound(serverId);
+	return outcome === undefined
+		? undefined
+		: `${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(", ")}); install it or put it on PATH`;
+}
+
+/**
+ * #4806, #6051: the durable cause named beside "no primary answered". A launch
+ * that found no binary wins over the root verdict: the root sentence stays for
+ * a server that never ran at all (declined at a project-less root, #4806).
+ */
+function describeUnavailableReason(
+	serverId: string | undefined,
+	rootFallback: LspRootFallback | undefined,
+): string | undefined {
+	return (
+		describeLaunchNotFound(serverId) ??
+		(rootFallback && describeRootFallback(rootFallback, false))
+	);
 }
 
 /**
@@ -1237,38 +1318,120 @@ function diagnosticsToFileDiags(
 }
 
 /**
- * #533: classify an EMPTY diagnostic result as "clean" (the server actually
- * confirmed no issues) or "unconfirmed" (came from a push-only,
- * silent-on-clean server — classic typescript-language-server — that
- * publishes nothing on a clean→clean transition, so an empty result here is
- * indistinguishable from "still analyzing" or "never asked"). Reuses the same
- * capability-snapshot classifier the #458 cascade lane already trusts
- * (`classifyCascadeWaitTier`) so this tool's notion of "silent tier-3" stays
- * in lockstep with the rest of the LSP layer instead of drifting via a second
- * copy of the server-strategy table.
- *
- * #5258 (shape 10): a classification that cannot run (a rejected capability
- * read, a throwing registry) is "unconfirmed" with a record, never "clean":
- * "confirmed clean" renders only from an answer, and a lookup that failed
- * answered nothing. A missing snapshot (no live client) is not a throw: the
- * wait policy reads it as `waits`, which stays clean here (a named residual on
- * #5258; `primaryUnavailable` is judged before this read).
+ * #533: the primary's capability tier, read only when the primary published
+ * nothing for an aggregate touch. Reuses the capability-snapshot classifier
+ * the #458 cascade lane already trusts (`classifyCascadeWaitTier`) so this
+ * tool's notion of "silent tier-3" stays in lockstep with the rest of the LSP
+ * layer. `undefined` when the primary has no live snapshot (the wait policy
+ * reads that as `waits`, which is no evidence of an answer) or the read
+ * failed (#5258, shape 10: recorded, never a pass).
  */
-async function classifyEmptyResult(
+async function readPrimaryTier(
 	file: string,
 	lspService: NonNullable<ReturnType<typeof getLSPService>>,
-): Promise<"clean" | "unconfirmed"> {
+): Promise<ReturnType<typeof classifyCascadeWaitTier> | undefined> {
 	try {
-		const snapshots = await lspService.getCapabilitySnapshots(file);
-		const tier = classifyCascadeWaitTier(lspService, file, snapshots);
-		return tier === "tier3-silent" ? "unconfirmed" : "clean";
+		const capabilities = await lspService.getCapabilitySnapshots(file);
+		const primaryId = primaryServerId(file);
+		if (!capabilities.some((entry) => entry.serverId === primaryId)) {
+			return undefined;
+		}
+		return classifyCascadeWaitTier(lspService, file, capabilities);
 	} catch (cause) {
 		recordDegradationOnce({
 			kind: "lsp-empty-classification-failed",
 			subject: file,
 			reason: `the silent-on-clean classification of an empty answer failed (${cause instanceof Error ? cause.message : String(cause)}); the file reads unconfirmed, not clean`,
 		});
-		return "unconfirmed";
+		return undefined;
+	}
+}
+
+/**
+ * #5258: the one positive predicate behind every clean this tool reports. A
+ * file is `proven` only when a server answered for its current content: a
+ * recognized confirmation kind that speaks for the primary, a row the primary
+ * published on an aggregate touch, a capability tier that is not
+ * silent-on-clean, or the tsserver sync request (#611). A missing or unknown
+ * confirmation is `unanswered`, and so is an aggregate touch whose primary
+ * gave none of those three; a timeout, a skip, a custom server that has
+ * not published (#5128) and a missing primary (#4322) are unproven too.
+ *
+ * `confirmation` is then `"clean"` (proven, nothing at this severity),
+ * `undefined` (proven, with findings) or `"unconfirmed"` (unproven, findings
+ * or not), so an absent field never stands for an unanswered file. The later
+ * demotions (content binding, root fallback, auxiliary gap) only lower it.
+ */
+async function resolvePrimaryVerdict(
+	file: string,
+	severity: string,
+	collected: Pick<
+		DiagnosticsCollectionResult,
+		| "diagnostics"
+		| "answer"
+		| "timedOut"
+		| "skipReason"
+		| "primaryUnavailable"
+		| "diagnosticsUnsupportedServerIds"
+	>,
+	lspService: NonNullable<ReturnType<typeof getLSPService>>,
+): Promise<{
+	confirmation: "clean" | "unconfirmed" | undefined;
+	diagnostics: LSPDiagnostic[];
+	unanswered: boolean;
+}> {
+	const raw = collected.diagnostics;
+	const proven = (rows: LSPDiagnostic[]) => ({
+		confirmation:
+			applySeverityFilter(rows, severity).length === 0
+				? ("clean" as const)
+				: undefined,
+		diagnostics: rows,
+		unanswered: false,
+	});
+	const unproven = (unanswered: boolean) => ({
+		confirmation: "unconfirmed" as const,
+		diagnostics: raw,
+		unanswered,
+	});
+	if (
+		collected.diagnosticsUnsupportedServerIds.length > 0 ||
+		collected.skipReason !== undefined ||
+		collected.primaryUnavailable !== undefined ||
+		// #570: a timed-out priming check is never a confirmed answer; its
+		// rows are shown, and the rendered text names the deadline.
+		collected.timedOut
+	) {
+		return unproven(false);
+	}
+	switch (collected.answer) {
+		case "none":
+			return unproven(true);
+		case "trusted":
+			return proven(raw);
+		case "aggregate": {
+			const primaryId = primaryServerId(file);
+			if (raw.some((row) => row.serverId === primaryId)) return proven(raw);
+			const tier = await readPrimaryTier(file, lspService);
+			if (tier !== undefined && tier !== "tier3-silent") return proven(raw);
+			// #611: a silent-on-clean primary (classic typescript-language-server)
+			// answers only through the sync request. Its rows are the primary's,
+			// so they carry its id beside any auxiliary rows.
+			const sync = await attemptTsserverSyncDiagnostics(file, lspService);
+			// PR #6027 review B3: without the sync the primary never answered,
+			// so any rows here are auxiliary-only, as for an unanswered read.
+			if (sync === undefined) return unproven(true);
+			return proven([
+				...raw,
+				...sync.map((row) =>
+					row.serverId === undefined && primaryId !== undefined
+						? { ...row, serverId: primaryId }
+						: row,
+				),
+			]);
+		}
+		default:
+			return assertNever("primary answer", collected.answer);
 	}
 }
 
@@ -1289,62 +1452,6 @@ async function primaryRootFallback(
 	return seen.find((fallback) => fallback.requiresProjectRoot);
 }
 
-// --- #611/#707: tier-3 silent escape hatch (typescript.tsserverRequest sync
-// commands) — implementation extracted to clients/lsp/tsserver-sync.ts and
-// re-used from there by the per-edit dispatch path (#707). ---
-
-/**
- * #611: resolve an EMPTY diagnostic result for a Tier-3 silent server (see
- * `classifyCascadeWaitTier` — today only classic typescript-language-server,
- * native-ts7 is explicitly excluded there) with a definitive answer instead of
- * defaulting straight to "unconfirmed". `confirmed: true` with an empty
- * `diagnostics` array is a genuinely confirmed clean result; `confirmed: true`
- * with a non-empty array means the sync command surfaced real diagnostics the
- * server had computed but never published (silentOnClean) — these must be
- * surfaced to the caller, not discarded. `confirmed: false` is the existing
- * "unconfirmed" fallback (command unavailable, error, or the file isn't part
- * of any project).
- *
- * #5258: the tier read is `classifyEmptyResult`'s, so a read that fails is not
- * a clean answer here either; it falls to the direct sync request, which
- * answers only where the server advertises it (`attemptTsserverSyncDiagnostics`
- * never throws).
- */
-async function resolveEmptyResult(
-	file: string,
-	lspService: NonNullable<ReturnType<typeof getLSPService>>,
-): Promise<{ confirmed: boolean; diagnostics: LSPDiagnostic[] }> {
-	if ((await classifyEmptyResult(file, lspService)) === "clean") {
-		return { confirmed: true, diagnostics: [] };
-	}
-	const syncDiagnostics = await attemptTsserverSyncDiagnostics(
-		file,
-		lspService,
-	);
-	if (syncDiagnostics === undefined) {
-		return { confirmed: false, diagnostics: [] };
-	}
-	return { confirmed: true, diagnostics: syncDiagnostics };
-}
-
-/**
- * A primary-scope touch is authoritative because `touchFile` runs that
- * primary's own confirmation path (including TypeScript's sync fallback). For
- * all-scope TypeScript touches, the aggregate silent-clean gate can settle
- * without that primary-only sync request, so preserve `resolveEmptyResult`'s
- * existing tsserver fallback instead of accepting the aggregate verdict.
- */
-function canTrustTouchConfirmation(
-	file: string,
-	serverScope: "primary" | "all",
-	confirmedByTouch: boolean,
-): boolean {
-	return (
-		confirmedByTouch &&
-		(serverScope === "primary" || primaryServerId(file) !== "typescript")
-	);
-}
-
 /**
  * #571: reconcile this tool's fresh LSP result into the footer cache
  * (`widget-state.ts`'s `allDiagnostics`) — same shared choke point
@@ -1360,11 +1467,22 @@ function canTrustTouchConfirmation(
  *
  * `rawDiags` (pre-severity-filter) is what gets written — the footer records
  * the true known state, independent of this call's display-only severity
- * filter. A non-empty result is definitionally confirmed (the server DID
- * answer with real diagnostics); an empty result is only confirmed when
- * `classifyEmptyResult` (#533) says "clean", not "unconfirmed" (silent
- * push-only server — indistinguishable from still-analyzing/never-asked, so
- * must not overwrite a real prior footer entry).
+ * filter. A check that proved the file (`resolvePrimaryVerdict`, #533, #5258)
+ * replaces the footer's rows with them. A read nothing answered, or whose
+ * primary is unavailable (`auxiliariesOnly`, #4322, #5258), writes nothing. One
+ * that did not prove the file but heard some server (the primary timed out, has
+ * not published or is still loading) only ADDS its rows (#6034, which revises
+ * #570's "a non-empty answer is confirmed"): the server that did not answer
+ * still holds its earlier rows, a second server on the file may have answered
+ * while the first did not, and neither a stored row nor a blocker says whose it
+ * is. So it removes no row, retires no blocker (`confirmed: false`, `blocking:
+ * true`) and leaves the record unfinished; a real finding it carries still
+ * reaches the footer (#570's purpose). The fixed error of a server that did
+ * answer stays until the next proven read; per-server removal waits on the
+ * blocker ledger (#5999). An empty unproven result writes nothing: it is
+ * "unconfirmed" (silent push-only server, indistinguishable from
+ * still-analyzing/never-asked), and must not overwrite a real prior footer
+ * entry.
  *
  * #692: `retagAuxiliaryDiagnostics` re-tags aux-sourced entries (ast-grep,
  * opengrep, zizmor, typos) with their real tool id + semantic policy before
@@ -1378,8 +1496,9 @@ function canTrustTouchConfirmation(
 /**
  * #1561: what the reconcile actually established about this file.
  *
- * `confirmed: false` means the result was not trustworthy enough to write
- * anywhere (unconfirmed, content-binding mismatch, or the reconcile threw), and
+ * `confirmed: false` means the result was not trustworthy enough to replace
+ * the footer's rows or retire a blocker (unconfirmed, whose findings are only
+ * added, #6034; content-binding mismatch; or the reconcile threw), and
  * `blocking` is then pinned `true` — an unknown verdict must never read as
  * evidence of clean.
  */
@@ -1629,10 +1748,13 @@ function reconcileWidgetFromLspResult(
 	// stale view: not confirmed, still blocking.
 	auxiliariesOnly = false,
 ): LspReconcileVerdict {
-	if (auxiliariesOnly) return { confirmed: false, blocking: true };
-	const confirmed =
-		(rawDiags.length > 0 || confirmation !== "unconfirmed") && !boundMismatch;
-	if (!confirmed) return { confirmed: false, blocking: true };
+	// A stale view adds nothing either: its rows are not the content's.
+	if (auxiliariesOnly || boundMismatch) {
+		return { confirmed: false, blocking: true };
+	}
+	const incomplete = confirmation === "unconfirmed";
+	if (incomplete && rawDiags.length === 0)
+		return { confirmed: false, blocking: true };
 	try {
 		// #692: provenance label ONLY — must never affect `rule`/identity (see
 		// `ConvertLspDiagnosticsOptions.scanOrigin`'s doc comment).
@@ -1651,7 +1773,9 @@ function reconcileWidgetFromLspResult(
 			true,
 			writeIndex,
 			observedAt,
+			incomplete,
 		);
+		// An incomplete check adds rows and is never the answer (`false`).
 		if (!reconciled) return { confirmed: false, blocking: true };
 		// #1561: the blocking tally comes from the SAME `isBlocking` predicate the
 		// footer counts with — no second severity rule for the blocker-retire
@@ -1785,11 +1909,17 @@ async function collectFileDiagnosticResult(
 		}
 	}
 
+	const collected = await collectDiagnosticsForFile(
+		file,
+		lspService,
+		cwd,
+		waitMs,
+		serverScope,
+		excludeServerIds,
+	);
 	const {
-		diagnostics: rawDiags,
 		timedOut,
 		serverNotReady,
-		confirmedByTouch,
 		unconfirmedServerIds,
 		diagnosticsUnsupportedServerIds,
 		content: collectedContent,
@@ -1800,57 +1930,23 @@ async function collectFileDiagnosticResult(
 		primaryUnavailableCause,
 		noClientAnswered,
 		projectIdentity,
-	} = await collectDiagnosticsForFile(
-		file,
-		lspService,
-		cwd,
-		waitMs,
-		serverScope,
-		excludeServerIds,
-	);
+	} = collected;
 	if (tooLargeReason !== undefined) {
 		return { file, diagnostics: [], outcome: "too_large", tooLargeReason };
 	}
 	const health = lspService.getDiagnosticsHealth?.(file) as
 		| LspHealthLike
 		| undefined;
-	// #570: a timed-out priming check is never a confirmed "clean" — treat it
-	// as unconfirmed without consulting the (unrelated) silent-tier
-	// classifier, and remember why so the rendered text is accurate.
-	// #611: a genuinely empty (not just severity-filtered-away) push-based
-	// result gets a shot at the tier-3 sync escape hatch before "unconfirmed"
-	// — it may surface real diagnostics the server never published, which must
-	// be merged in rather than discarded.
-	let effectiveRawDiags = rawDiags;
-	let confirmation: "clean" | "unconfirmed" | undefined;
-	if (
-		diagnosticsUnsupportedServerIds.length > 0 ||
-		skipReason !== undefined ||
-		primaryUnavailable !== undefined
-	) {
-		// #5128: a custom server with no pull provider that has not published is
-		// unconfirmed (it may publish later), never "unsupported". Not a clean
-		// result and not a timeout either.
-		confirmation = "unconfirmed";
-	} else if (timedOut) {
-		if (applySeverityFilter(rawDiags, severity).length === 0) {
-			confirmation = "unconfirmed";
-		}
-	} else if (canTrustTouchConfirmation(file, serverScope, confirmedByTouch)) {
-		if (applySeverityFilter(rawDiags, severity).length === 0) {
-			confirmation = "clean";
-		}
-	} else if (rawDiags.length === 0) {
-		const resolved = await resolveEmptyResult(file, lspService);
-		effectiveRawDiags = resolved.diagnostics;
-		confirmation = resolved.confirmed
-			? resolved.diagnostics.length === 0
-				? "clean"
-				: undefined
-			: "unconfirmed";
-	} else if (applySeverityFilter(rawDiags, severity).length === 0) {
-		confirmation = await classifyEmptyResult(file, lspService);
-	}
+	// #5258: one predicate decides whether a server answered for this
+	// content (`resolvePrimaryVerdict`); the demotions below only lower it.
+	const primaryVerdict = await resolvePrimaryVerdict(
+		file,
+		severity,
+		collected,
+		lspService,
+	);
+	let effectiveRawDiags = primaryVerdict.diagnostics;
+	let confirmation = primaryVerdict.confirmation;
 	// #1095: a result whose content binding demonstrably mismatches disk is
 	// demoted to "unconfirmed" — it must neither confirm the footer nor be cached
 	// as clean, regardless of how many diagnostics it carries (the #1092
@@ -1870,7 +1966,9 @@ async function collectFileDiagnosticResult(
 	// be claiming coverage this batch does not have. Demote it — that also keeps
 	// the entry out of the workspace cache below, which would otherwise replay the
 	// partial answer as a confirmed clean on every later sweep.
-	if (unconfirmedServerIds.length > 0 && confirmation === "clean") {
+	const auxiliaryUnconfirmedOnly =
+		unconfirmedServerIds.length > 0 && confirmation === "clean";
+	if (auxiliaryUnconfirmedOnly) {
 		confirmation = "unconfirmed";
 	}
 	// #1645 review F3: one demotion rule for every writer of the widget store.
@@ -1911,7 +2009,8 @@ async function collectFileDiagnosticResult(
 		// #3505 r1 F1: the widget row is observed at the read, as the cache
 		// entry recorded below is.
 		scannedAt,
-		primaryUnavailable !== undefined,
+		// #5258: an unanswered read is not the file's current view either.
+		primaryUnavailable !== undefined || primaryVerdict.unanswered,
 	);
 	if (verdict.confirmed && !verdict.blocking) {
 		onConfirmedNoBlockers?.({
@@ -1985,7 +2084,15 @@ async function collectFileDiagnosticResult(
 				serverNotReady,
 				inconclusiveReason: serverNotReadyText(serverNotReady),
 			}),
+		// #5258: the per-file reason and the tally name the missing answer.
+		...(primaryVerdict.unanswered && {
+			unanswered: true as const,
+			inconclusiveReason: NO_ANSWER_REASON,
+		}),
 		...(rootFallback && { rootFallback }),
+		...(auxiliaryUnconfirmedOnly && {
+			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
+		}),
 		...(skipReason !== undefined && { skipReason }),
 		...(primaryUnavailable !== undefined && {
 			primaryUnavailable,
@@ -2031,20 +2138,7 @@ async function runFileDiagnostics(
 	);
 	// #3505 r2: the widget row is observed at the read, not after the touch.
 	const observedAt = Date.now();
-	const {
-		diagnostics: rawDiags,
-		timedOut,
-		serverNotReady,
-		confirmedByTouch,
-		unconfirmedServerIds,
-		diagnosticsUnsupportedServerIds,
-		content: collectedContent,
-		binding,
-		tooLargeReason,
-		skipReason,
-		primaryUnavailable,
-		projectIdentity,
-	} = await collectDiagnosticsForFile(
+	const collected = await collectDiagnosticsForFile(
 		absPath,
 		lspService,
 		cwd,
@@ -2053,6 +2147,18 @@ async function runFileDiagnostics(
 		excludeServerIds,
 		true,
 	);
+	const {
+		timedOut,
+		serverNotReady,
+		unconfirmedServerIds,
+		diagnosticsUnsupportedServerIds,
+		content: collectedContent,
+		binding,
+		tooLargeReason,
+		skipReason,
+		primaryUnavailable,
+		projectIdentity,
+	} = collected;
 	if (tooLargeReason !== undefined) {
 		return {
 			content: [{ type: "text" as const, text: tooLargeReason }],
@@ -2072,44 +2178,17 @@ async function runFileDiagnostics(
 		| LspHealthLike
 		| undefined;
 	const unavailable = lspUnavailableMessage(absPath, lspHealth);
-	// #533: an empty result needs a confirmed/unconfirmed verdict — a push-only,
-	// silent-on-clean server (classic typescript) publishes nothing on a
-	// clean→clean edit, so "0 diagnostics" from it is unverifiable, not clean.
-	// #570: a timed-out priming check is a second, distinct reason a result
-	// can be unconfirmed — checked first since it's a property of THIS check,
-	// not a general server-capability classification.
-	// #611: a genuinely empty (not just severity-filtered-away) result gets a
-	// shot at the tier-3 sync escape hatch before "unconfirmed" — real
-	// diagnostics it surfaces are merged in, not discarded.
-	let effectiveRawDiags = rawDiags;
-	let confirmation: "clean" | "unconfirmed" | undefined;
-	if (
-		diagnosticsUnsupportedServerIds.length > 0 ||
-		skipReason !== undefined ||
-		primaryUnavailable !== undefined
-	) {
-		confirmation = "unconfirmed";
-	} else if (timedOut) {
-		if (applySeverityFilter(rawDiags, severity).length === 0) {
-			confirmation = "unconfirmed";
-		}
-	} else if (
-		canTrustTouchConfirmation(absPath, serverScope, confirmedByTouch)
-	) {
-		if (applySeverityFilter(rawDiags, severity).length === 0) {
-			confirmation = "clean";
-		}
-	} else if (rawDiags.length === 0) {
-		const resolved = await resolveEmptyResult(absPath, lspService);
-		effectiveRawDiags = resolved.diagnostics;
-		confirmation = resolved.confirmed
-			? resolved.diagnostics.length === 0
-				? "clean"
-				: undefined
-			: "unconfirmed";
-	} else if (applySeverityFilter(rawDiags, severity).length === 0) {
-		confirmation = await classifyEmptyResult(absPath, lspService);
-	}
+	// #533/#570/#611/#5258: one predicate decides whether a server answered
+	// for this content (`resolvePrimaryVerdict`); the demotions below only
+	// lower it.
+	const primaryVerdict = await resolvePrimaryVerdict(
+		absPath,
+		severity,
+		collected,
+		lspService,
+	);
+	let effectiveRawDiags = primaryVerdict.diagnostics;
+	let confirmation = primaryVerdict.confirmation;
 	// #1095: demote a result whose content binding mismatches disk to
 	// "unconfirmed" (the #1092 re-cementing path) — a non-empty stale result is no
 	// longer "definitionally confirmed". "unknown"/true bindings are unchanged.
@@ -2157,7 +2236,18 @@ async function runFileDiagnostics(
 	const filtered = applySeverityFilter(effectiveRawDiags, severity);
 	const total = filtered.length;
 	const truncated = total > MAX_DIAGNOSTICS;
-	const limited = truncated ? filtered.slice(0, MAX_DIAGNOSTICS) : filtered;
+	const primaryId = primaryServerId(absPath);
+	// PR #6027 review B4: the primary's verdict and count read every primary
+	// row, and the cap drops auxiliary rows first: sync rows arrive last, so a
+	// plain slice hid the primary's error behind a "confirmed clean" line.
+	const primaryRows = filtered.filter((d) => d.serverId === primaryId);
+	const auxiliaryRows = filtered.filter((d) => d.serverId !== primaryId);
+	const primaryDiags = primaryRows.slice(0, MAX_DIAGNOSTICS);
+	const auxiliaryDiags = auxiliaryRows.slice(
+		0,
+		MAX_DIAGNOSTICS - primaryDiags.length,
+	);
+	const limited = truncated ? [...primaryDiags, ...auxiliaryDiags] : filtered;
 	const unconfirmed = confirmation === "unconfirmed";
 	const verdict = reconcileWidgetFromLspResult(
 		absPath,
@@ -2168,7 +2258,8 @@ async function runFileDiagnostics(
 		collectedContent,
 		boundMismatch,
 		observedAt,
-		primaryUnavailable !== undefined,
+		// #5258: an unanswered read is not the file's current view either.
+		primaryUnavailable !== undefined || primaryVerdict.unanswered,
 	);
 	// #1561: a confirmed current view with nothing at the blocking tier retires
 	// this file's stale inline blocker — the store #571 corrected the footer for
@@ -2189,9 +2280,10 @@ async function runFileDiagnostics(
 		});
 	}
 
-	const primaryId = primaryServerId(absPath);
-	const primaryDiags = limited.filter((d) => d.serverId === primaryId);
-	const auxiliaryDiags = limited.filter((d) => d.serverId !== primaryId);
+	const noAnswerLine =
+		`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
+		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
+		"the next edit.";
 
 	// Primary confirmation is always its own line, independent of how many
 	// auxiliary findings exist — a wall of ast-grep/opengrep noise must never
@@ -2202,9 +2294,12 @@ async function runFileDiagnostics(
 		// #4806: no client ran, so the root verdict is the durable cause (a
 		// project-less directory), which the start-problem wording cannot name.
 		if (primaryUnavailable !== undefined) {
-			return rootFallback
-				? `${primaryUnavailable} ${describeRootFallback(rootFallback, false)}.`
-				: primaryUnavailable;
+			const why = describeUnavailableReason(primaryId, rootFallback);
+			return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
+		}
+		// #6105: nothing was asked, so no server-shaped cause fits.
+		if (skipReason !== undefined) {
+			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
 		}
 		if (diagnosticsUnsupportedServerIds.length > 0) {
 			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
@@ -2227,23 +2322,33 @@ async function runFileDiagnostics(
 				"check the file from inside its project and re-run."
 			);
 		}
-		// #1470: a file demoted ONLY because an auxiliary was cut off must not render
-		// the silent-on-clean text — the primary did confirm, and saying otherwise is
-		// the same overclaim in the opposite direction. The coverage line below names
-		// what is actually missing.
-		if (unconfirmed && !primaryCoverageGapOnly) {
-			return (
-				`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
-				"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
-				"typescript-language-server never publishes on a clean re-check). " +
-				"NOT the same as 0 diagnostics; re-check after an edit, or use " +
-				"waitMs to wait longer."
-			);
-		}
-		if (primaryDiags.length === 0) {
-			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`;
-		}
-		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryDiags.length} diagnostic${primaryDiags.length === 1 ? "" : "s"}.`;
+		// #5258 (#5658 review F1): no recognized confirmation arrived, so nothing
+		// answered for this content; the silent-on-clean wording would name a
+		// cause this file does not have.
+		if (primaryVerdict.unanswered) return noAnswerLine;
+		// #5258: the clean line reads the predicate's proof, never the absence
+		// of an unconfirmed marker. #1470: a file demoted ONLY because an
+		// auxiliary was cut off keeps its primary's proof; the coverage line
+		// below names what is actually missing.
+		const primaryClean = cleanVerdict({
+			// A file no primary handles has no primary verdict to prove.
+			scope: primaryId ? 1 : 0,
+			proven: !unconfirmed || primaryCoverageGapOnly ? 1 : 0,
+			findings: primaryRows.length,
+		});
+		const notCleanLine =
+			unconfirmed && !primaryCoverageGapOnly
+				? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
+					"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
+					"typescript-language-server never publishes on a clean re-check). " +
+					"NOT the same as 0 diagnostics; re-check after an edit, or use " +
+					"waitMs to wait longer."
+				: primaryRows.length > 0
+					? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}.`
+					: noAnswerLine;
+		return primaryClean
+			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`
+			: notCleanLine;
 	})();
 
 	// #1470: this is the narrowing made readable. It states exactly which servers
@@ -2305,7 +2410,7 @@ async function runFileDiagnostics(
 		if (unavailable) lines.unshift(unavailable, "");
 		if (truncated) {
 			lines.unshift(
-				`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}):`,
+				`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}; auxiliary rows dropped first):`,
 			);
 		}
 		text = lines.join("\n");
@@ -2320,7 +2425,7 @@ async function runFileDiagnostics(
 			serverScope,
 			...(unavailable ? { unavailable } : {}),
 			primaryServerId: primaryId,
-			primaryDiagnosticsCount: primaryDiags.length,
+			primaryDiagnosticsCount: primaryRows.length,
 			auxiliaryDiagnosticsCount: auxiliaryDiags.length,
 			diagnostics: limited.map((d) => ({
 				line: d.range?.start?.line,
@@ -2363,40 +2468,73 @@ async function runFileDiagnostics(
  * #533: tally the per-file discriminated outcome across a batch/directory
  * result set. `unconfirmed` files are those whose diagnostics collapsed to an
  * empty array from a push-only, silent-on-clean server (see
- * `classifyEmptyResult`) — they must never be folded into "clean" in the
+ * `resolvePrimaryVerdict`) — they must never be folded into "clean" in the
  * aggregate render, or a majority-unconfirmed result reads as a false "0
  * diagnostics across N files".
  */
+type AuxiliaryUnconfirmedTally = {
+	count: number;
+	serverIds: readonly string[];
+};
+
 function tallyConfirmation(results: FileDiagnosticResult[]): {
 	clean: number;
 	unconfirmed: number;
 	timedOut: number;
-	serverNotReady: ServerNotReady[];
+	notChecked: string[];
 	primaryUnavailable: PrimaryUnavailableTally;
 	rootFallbackReasons: string[];
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
 	tooLarge: number;
 } {
 	let clean = 0;
 	let unconfirmed = 0;
 	let timedOut = 0;
-	const serverNotReady: ServerNotReady[] = [];
+	const notChecked: string[] = [];
 	let primaryUnavailable = 0;
 	const primaryUnavailableCauses: PrimaryUnavailableCause[] = [];
-	const primaryUnavailableRootReasons = new Set<string>();
+	const primaryUnavailableReasons = new Set<string>();
 	const rootFallbackReasons = new Set<string>();
+	let auxiliaryUnconfirmedCount = 0;
+	const auxiliaryUnconfirmedServerIds = new Set<string>();
 	let tooLarge = 0;
 	for (const result of results) {
 		if (result.tooLargeReason) {
 			tooLarge += 1;
 			continue;
 		}
-		if (result.diagnostics.length > 0) continue;
+		// #5258: an unanswered read is counted even when auxiliaries gave it
+		// findings, so the directory scan says the primary did not answer.
+		// #6034: so is any unproven read with rows (a timed-out or unpublished
+		// primary): its rows are not the file's view. One whose primary is
+		// unavailable keeps its own line (`auxiliaryOnlyFindingsLine`).
+		if (
+			result.diagnostics.length > 0 &&
+			!result.unanswered &&
+			(result.confirmation !== "unconfirmed" ||
+				result.primaryUnavailable !== undefined)
+		)
+			continue;
+		// #5258: an unanswered file with a more specific outcome (no language
+		// server handles it, or its server is unavailable) is not counted as an
+		// unconfirmed check; `classifyBatchFileOutcome` owns that split.
+		if (
+			result.unanswered &&
+			classifyBatchFileOutcome(result) !== "inconclusive"
+		) {
+			continue;
+		}
 		if (result.confirmation === "unconfirmed") {
 			unconfirmed += 1;
 			// #570: timed-out checks are a subset of "unconfirmed" — tallied
 			// separately so the aggregate text can say WHY, not just THAT.
 			// #5487: a server that said why it gave no verdict did not time out.
-			if (result.serverNotReady) serverNotReady.push(result.serverNotReady);
+			// #5258: neither did a read no recognized confirmation answered.
+			if (result.serverNotReady)
+				notChecked.push(serverNotReadyText(result.serverNotReady));
+			else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
+			else if (result.skipReason)
+				notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
 			else if (result.timedOut) timedOut += 1;
 			// #4322: so is a file whose language server never answered.
 			if (result.primaryUnavailable !== undefined) {
@@ -2404,15 +2542,26 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				if (result.primaryUnavailableCause !== undefined)
 					primaryUnavailableCauses.push(result.primaryUnavailableCause);
 			}
-			if (result.rootFallback) {
-				// #4806: a file no server answered names its root verdict with the
-				// unavailable files, not with the files a hosted server answered.
-				if (result.primaryUnavailable !== undefined) {
-					primaryUnavailableRootReasons.add(
-						describeRootFallback(result.rootFallback, false),
-					);
-				} else {
-					rootFallbackReasons.add(describeRootFallback(result.rootFallback));
+			// #4806: a file no server answered names its cause with the unavailable
+			// files, not with the files a hosted server answered. #6051: a missing
+			// binary is that cause even where no project root was found either.
+			if (result.primaryUnavailable !== undefined) {
+				const why = describeUnavailableReason(
+					result.primaryServerId,
+					result.rootFallback,
+				);
+				if (why) primaryUnavailableReasons.add(why);
+			} else if (result.rootFallback) {
+				rootFallbackReasons.add(describeRootFallback(result.rootFallback));
+			}
+			// #5943: primary confirmed clean, only auxiliary server(s) unconfirmed.
+			if (
+				result.unconfirmedAuxiliaryServerIds &&
+				result.unconfirmedAuxiliaryServerIds.length > 0
+			) {
+				auxiliaryUnconfirmedCount += 1;
+				for (const serverId of result.unconfirmedAuxiliaryServerIds) {
+					auxiliaryUnconfirmedServerIds.add(serverId);
 				}
 			}
 		} else if (classifyBatchFileOutcome(result) === "clean") {
@@ -2424,13 +2573,17 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 		clean,
 		unconfirmed,
 		timedOut,
-		serverNotReady,
+		notChecked,
 		primaryUnavailable: {
 			count: primaryUnavailable,
 			cause: combinePrimaryUnavailableCauses(primaryUnavailableCauses),
-			rootFallbackReasons: [...primaryUnavailableRootReasons],
+			unavailableReasons: [...primaryUnavailableReasons],
 		},
 		rootFallbackReasons: [...rootFallbackReasons],
+		auxiliaryUnconfirmed: {
+			count: auxiliaryUnconfirmedCount,
+			serverIds: [...auxiliaryUnconfirmedServerIds],
+		},
 		tooLarge,
 	};
 }
@@ -2444,6 +2597,13 @@ function classifyBatchFileOutcome(
 	// for the file. The result is unconfirmed, but "unavailable" names why.
 	if (result.noClientAnswered && result.primaryUnavailable !== undefined) {
 		return "unavailable";
+	}
+	// #5258: nothing answered because no language server handles the file, or
+	// its server's health says it is unavailable: the specific outcome, never
+	// an unconfirmed check and never clean.
+	if (result.unanswered && result.diagnostics.length === 0) {
+		if (!result.primaryServerId) return "unsupported";
+		if (result.unavailable) return "unavailable";
 	}
 	// A timed-out/unconfirmed answer may contain partial findings, but it cannot
 	// honestly be called a complete findings result. Keep the raw findings for
@@ -2477,9 +2637,16 @@ function inconclusiveBatchResult(
 function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 	return (
 		result.tooLargeReason ??
+		(result.skipReason !== undefined
+			? SKIP_REASON_PHRASE[result.skipReason]
+			: undefined) ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
-		result.inconclusiveReason ??
+		// #5258: only an inconclusive file carries the no-answer wording; an
+		// unsupported or unavailable one keeps its specific reason below.
+		(result.outcome === "inconclusive"
+			? result.inconclusiveReason
+			: undefined) ??
 		result.error ??
 		result.unavailable
 	);
@@ -2529,9 +2696,13 @@ function unconfirmedReasonClause(
 	primaryUnavailable: PrimaryUnavailableTally = {
 		count: 0,
 		cause: undefined,
-		rootFallbackReasons: [],
+		unavailableReasons: [],
 	},
-	serverNotReady: readonly ServerNotReady[] = [],
+	notChecked: readonly string[] = [],
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally = {
+		count: 0,
+		serverIds: [],
+	},
 ): string {
 	// #4322: a fourth, disjoint reason — no language server answered at all.
 	// The rest of the unconfirmed files keep their own explanation.
@@ -2539,30 +2710,50 @@ function unconfirmedReasonClause(
 		const head =
 			`${primaryUnavailable.count} with no primary language server answer ` +
 			`(${PRIMARY_UNAVAILABLE_CAUSE[primaryUnavailable.cause ?? "unstarted"]})` +
-			(primaryUnavailable.rootFallbackReasons.length > 0
-				? `: ${primaryUnavailable.rootFallbackReasons.join("; ")}`
+			(primaryUnavailable.unavailableReasons.length > 0
+				? `: ${primaryUnavailable.unavailableReasons.join("; ")}`
 				: "");
 		const rest = unconfirmed - primaryUnavailable.count;
 		return rest > 0
-			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, serverNotReady)}`
+			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, notChecked, auxiliaryUnconfirmed)}`
 			: `${head}.`;
 	}
 	// #5487: a fifth, disjoint reason — the server said why it gave no verdict
 	// (still loading, or its workspace failed to load). Not a timeout: one line
-	// per cause, with the next step.
-	if (serverNotReady.length > 0) {
+	// per cause, with the next step. #5258: a read nothing answered is the
+	// same shape, with its own cause.
+	if (notChecked.length > 0) {
 		const counts = new Map<string, number>();
-		for (const notReady of serverNotReady) {
-			const text = serverNotReadyText(notReady);
+		for (const text of notChecked) {
 			counts.set(text, (counts.get(text) ?? 0) + 1);
 		}
 		const head = [...counts]
 			.map(([text, count]) => `${count} not checked: ${text}.`)
 			.join(" ");
-		const rest = unconfirmed - serverNotReady.length;
+		const rest = unconfirmed - notChecked.length;
 		return rest > 0
-			? `${head} The other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`
+			? `${head} The other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons, undefined, undefined, auxiliaryUnconfirmed)}`
 			: head;
+	}
+	// #5943 (CR2): primary confirmed clean, only auxiliary server(s) did not
+	// confirm. Name the auxiliary server(s) instead of blaming a silent
+	// primary. This branch is checked BEFORE the #3750 root-fallback one so a
+	// mixed batch names both: the recursion below passes the root-fallback
+	// reasons on, and an earlier return here would swallow them the other way.
+	if (auxiliaryUnconfirmed.count > 0) {
+		const names = auxiliaryUnconfirmed.serverIds.join(", ");
+		const label =
+			auxiliaryUnconfirmed.serverIds.length === 1
+				? `auxiliary server ${names}`
+				: `auxiliary servers ${names}`;
+		const head =
+			auxiliaryUnconfirmed.count === unconfirmed
+				? `${label} did not confirm clean (primary confirmed clean)`
+				: `${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (primary confirmed clean)`;
+		const rest = unconfirmed - auxiliaryUnconfirmed.count;
+		return rest > 0
+			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`
+			: `${head}.`;
 	}
 	// #3750: a third, disjoint reason — the file's server root fell back, so its
 	// empty answer was demoted (`primaryRootFallback`). Named per server.
@@ -2618,9 +2809,10 @@ async function collectBatchDiagnostics(
 	clean: number;
 	unconfirmed: number;
 	timedOut: number;
-	serverNotReady: ServerNotReady[];
+	notChecked: string[];
 	rootFallbackReasons: string[];
 	primaryUnavailable: PrimaryUnavailableTally;
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
 	outcomeCounts: Record<BatchFileOutcome, number>;
 	incompleteFiles: number;
 }> {
@@ -2755,9 +2947,10 @@ async function collectBatchDiagnostics(
 		clean,
 		unconfirmed,
 		timedOut,
-		serverNotReady,
+		notChecked,
 		primaryUnavailable,
 		rootFallbackReasons,
+		auxiliaryUnconfirmed,
 	} = tallyConfirmation(results);
 	for (const result of results) {
 		result.outcome = classifyBatchFileOutcome(result);
@@ -2803,9 +2996,10 @@ async function collectBatchDiagnostics(
 		clean,
 		unconfirmed,
 		timedOut,
-		serverNotReady,
+		notChecked,
 		rootFallbackReasons,
 		primaryUnavailable,
+		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles: Math.max(0, files.length - results.length),
 	};
@@ -2933,9 +3127,10 @@ async function runBatchFileDiagnostics(
 		clean,
 		unconfirmed,
 		timedOut,
-		serverNotReady,
+		notChecked,
 		rootFallbackReasons,
 		primaryUnavailable,
+		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles,
 	} = await collectBatchDiagnostics(absPaths, severity, lspService, options);
@@ -3004,7 +3199,7 @@ async function runBatchFileDiagnostics(
 		lines.push(
 			"",
 			`${clean} file${clean === 1 ? "" : "s"} confirmed clean, ${unconfirmed} unconfirmed: ` +
-				`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, serverNotReady)} NOT the same as 0 diagnostics.`,
+				`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`,
 		);
 	}
 	const auxiliaryOnlyLine = auxiliaryOnlyFindingsLine(results);
@@ -3224,9 +3419,10 @@ async function runDirectoryDiagnostics(
 		clean,
 		unconfirmed,
 		timedOut,
-		serverNotReady,
+		notChecked,
 		rootFallbackReasons,
 		primaryUnavailable,
+		auxiliaryUnconfirmed,
 		outcomeCounts,
 	} = await collectBatchDiagnostics(
 		filesToProcess,
@@ -3262,7 +3458,7 @@ async function runDirectoryDiagnostics(
 		const cleanLine =
 			unconfirmed > 0
 				? `${clean} clean · ${unconfirmed} unconfirmed: ` +
-					`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, serverNotReady)} NOT the same as 0 diagnostics.`
+					`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`
 				: withheldDisclosure
 					? `No diagnostics found. ${withheldDisclosure}`
 					: "No diagnostics found.";
@@ -3313,7 +3509,8 @@ async function runDirectoryDiagnostics(
 								timedOut,
 								rootFallbackReasons,
 								primaryUnavailable,
-								serverNotReady,
+								notChecked,
+								auxiliaryUnconfirmed,
 							),
 					]
 				: []),

@@ -72,16 +72,21 @@ import {
 	markDisposition,
 } from "../../clients/diagnostic-dispositions.js";
 import {
+	clearGitGuardTestFailure,
 	evaluateGitGuard,
+	mergeGitGuardTestFailure,
 	syncGitGuardRecord,
 	writeGitGuardRecord,
 } from "../../clients/git-guard.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
+import { readDeliverySlot } from "../../clients/turn-end-deliveries.js";
 import {
 	AUTOMATION_FRAMING,
 	BLOCKER_CAPPED_MARK,
+	acknowledgeTurnEndFindings,
 	BLOCKER_REPEAT_HEADING,
 	consumeTurnEndFindings,
+	peekTurnEndFindings,
 } from "../../clients/runtime-context.js";
 import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -1559,7 +1564,7 @@ describe("#4161: a turn whose session was replaced drains nothing of its success
 describe("F6: a resolved retirement the signature dedupe would suppress (#3813)", () => {
 	// Recurrence (#3776 verify r3 F6): an identical second retirement on
 	// consecutive turns (same file, count and ordinal) was consumed by the
-	// coordinator and then silenced by `turn-end-findings-last`.
+	// coordinator and then silenced by the last-delivery signature.
 	it("delivers the second identical retirement; it is a new event", async () => {
 		const rig = makeRig("pi-lens-3813-f6-");
 		try {
@@ -2438,6 +2443,15 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			...(deliveryAddress === undefined ? {} : { deliveryAddress }),
 		});
 	}
+	/** The next request of one named session (and address), as production reads. */
+	const takeAs = (rig: Rig, session: string, address?: string) =>
+		consumeTurnEndFindings(
+			rig.cacheManager,
+			rig.cwd,
+			rig.runtime,
+			session,
+			address,
+		)?.messages[0]?.content;
 	const take = (rig: Rig, atPromptTail: boolean, blockersLive = true) =>
 		consumeTurnEndFindings(
 			rig.cacheManager,
@@ -2750,6 +2764,422 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			}
 		});
 	}
+
+	for (const lensGuard of [false, true]) {
+		it(`keeps a first delivery no request took across a duplicate turn (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
+			// RECURRENCE GUARDED: #5999 S1. Under `--lens-guard` the duplicate turn
+			// end marks the project's record consumed, so a first delivery no
+			// request had taken reached nobody; a repeat staged over it would drop
+			// its one-shot parts.
+			const rig = makeRig("pi-lens-5999-untaken-");
+			rig.lensGuard = lensGuard;
+			try {
+				fillerBlocker(rig, 300);
+				await readOnlyTurn(rig);
+				touch(rig, "filler.ts");
+				await readOnlyTurn(rig);
+				const taken = takeAs(rig, SESSION);
+				expect(taken).toContain("Unresolved from this turn — filler.ts");
+				expect(taken).not.toContain(BLOCKER_REPEAT_HEADING);
+			} finally {
+				rig.cleanup();
+			}
+		});
+	}
+
+	for (const lensGuard of [false, true]) {
+		it(`stages the session's own copy before the record (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
+			// RECURRENCE GUARDED: PR #6075 review F1's cause, two copies written in
+			// two steps. Record first, a turn end that stopped between the two left
+			// only the copy another session's turn end replaces.
+			const rig = makeRig("pi-lens-5999-order-");
+			rig.lensGuard = lensGuard;
+			const atRecordWrite: Array<string | undefined> = [];
+			const write = rig.cacheManager.writeCache.bind(rig.cacheManager);
+			rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
+				if (scanner === "turn-end-findings") {
+					atRecordWrite.push(readDeliverySlot(cwd, SESSION).staged?.content);
+					throw new Error("the disk refuses the record");
+				}
+				write(scanner, data, cwd, meta);
+			};
+			try {
+				fillerBlocker(rig, 300);
+				// Off the gate the turn end reports the refused write by throwing.
+				await readOnlyTurn(rig).catch(() => undefined);
+				expect(atRecordWrite).toEqual([
+					expect.stringContaining("Unresolved from this turn — filler.ts"),
+				]);
+				rig.cacheManager.writeCache = write;
+				write(
+					"turn-end-findings",
+					{ content: "OTHER-SESSION-BLOCKER", deliverTo: "other-session" },
+					rig.cwd,
+				);
+				expect(takeAs(rig, SESSION)).toContain(
+					"Unresolved from this turn — filler.ts",
+				);
+			} finally {
+				rig.cleanup();
+			}
+		});
+	}
+
+	it("leaves the last full delivery's key and time alone when it stages a repeat", async () => {
+		// RECURRENCE GUARDED: the duplicate check reads `last` for 30 minutes
+		// after a full delivery. Renewed by each repeat, a blocker's one-line
+		// repeats would go on for a whole session and its full text never again.
+		const rig = makeRig("pi-lens-5999-repeat-key-");
+		try {
+			fillerBlocker(rig, 300);
+			await endTurn(rig);
+			const told = readDeliverySlot(rig.cwd, SESSION).last;
+			expect(told?.signature).toContain("filler.ts");
+			vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+			await readOnlyTurn(rig);
+			const after = readDeliverySlot(rig.cwd, SESSION);
+			expect(after.staged?.repeat).toBe(true);
+			expect(after.last).toEqual(told);
+		} finally {
+			vi.useRealTimers();
+			rig.cleanup();
+		}
+	});
+
+	it("stages its repeat while another session's first delivery waits in the record", async () => {
+		// RECURRENCE GUARDED: #5999 N3. The duplicate turn end asked whether ANY
+		// message waited, so another session's unread one held back this
+		// session's repeat and its blocker was not composed for the next prompt.
+		const rig = makeRig("pi-lens-5999-other-waits-");
+		try {
+			fillerBlocker(rig, 300);
+			await endTurn(rig);
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{ content: "OTHER-SESSION-BLOCKER", deliverTo: "other-session" },
+				rig.cwd,
+			);
+			await readOnlyTurn(rig);
+			expect(takeAs(rig, SESSION)).toContain(BLOCKER_REPEAT_HEADING);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells a new MCP session its blockers though the address is the same", async () => {
+		// RECURRENCE GUARDED: #5999 S1 keys the slot by address, and the MCP host
+		// has one address for every session. Judged by address alone, the last
+		// delivery of an ended session would silence the next one's first.
+		const rig = makeRig("pi-lens-5999-mcp-session-");
+		try {
+			const tell = async (session: string): Promise<string | undefined> => {
+				rig.runtime.setTelemetryIdentity({ sessionId: session });
+				fillerBlocker(rig, 300);
+				await readOnlyTurn(rig, "host-address");
+				return takeAs(rig, session, "host-address");
+			};
+			expect(await tell("mcp-session-1")).toContain("filler.ts");
+			expect(await tell("mcp-session-1")).toBeUndefined();
+			expect(await tell("mcp-session-2")).toContain("filler.ts");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	// The slot owns P's message; the record only adds what the slot lacks.
+	// RECURRENCE GUARDED, every cell below: PR #6075 verify r5 F8 and F9. The
+	// reader compared write times, so a gate rewrite, always the newest, took
+	// the place of a message it carried only the blockers of.
+	describe("a gate rewrite never takes the place of the waiting message", () => {
+		const FAILURE = "❌ 1 test failed\n  adds numbers";
+		const other = (): RuntimeCoordinator => {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "session-other" });
+			runtime.beginTurn();
+			return runtime;
+		};
+		const cleans = (rig: Rig, name: string): void =>
+			syncGitGuardRecord(
+				other(),
+				rig.cacheManager,
+				rig.cwd,
+				path.join(rig.cwd, name),
+				undefined,
+				true,
+			);
+		const fails = (rig: Rig, runtime = rig.runtime): void => {
+			fs.writeFileSync(path.join(rig.cwd, "t.test.ts"), "test();\n");
+			mergeGitGuardTestFailure(rig.cacheManager, rig.cwd, runtime, FAILURE, [
+				path.join(rig.cwd, "t.test.ts"),
+			]);
+		};
+		/** Which parts of P's messages a text holds. */
+		const parts = (text = "") =>
+			["a.ts", "b.ts", "c.ts"]
+				.filter((name) => text.includes(`Unresolved from this turn — ${name}`))
+				.concat(
+					text.includes("past.ts cited past EOF") ? ["advisory"] : [],
+					text.includes("Resolved this turn: fixed.ts") ? ["resolved"] : [],
+					text.includes(FAILURE) ? ["failure"] : [],
+				);
+		/** P, resumed in a new process, as each host reads its message. */
+		const readers = {
+			pi: {
+				address: undefined,
+				take: (rig: Rig): string | undefined => {
+					const resumed = new RuntimeCoordinator();
+					resumed.setTelemetryIdentity({ sessionId: SESSION });
+					return consumeTurnEndFindings(
+						rig.cacheManager,
+						rig.cwd,
+						resumed,
+						SESSION,
+						SESSION,
+					)?.messages[0]?.content;
+				},
+			},
+			mcp: {
+				address: "host-address",
+				take: (rig: Rig): string | undefined => {
+					const args = [SESSION, "host-address"] as const;
+					const told = peekTurnEndFindings(
+						rig.cacheManager,
+						rig.cwd,
+						rig.runtime,
+						false,
+						...args,
+					)?.messages[0]?.content;
+					acknowledgeTurnEndFindings(rig.cacheManager, rig.cwd, ...args);
+					return told;
+				},
+			},
+		};
+		const turnEnd = (rig: Rig, deliveryAddress?: string): Promise<void> =>
+			handleTurnEnd({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd, undefined, true),
+				...(deliveryAddress === undefined ? {} : { deliveryAddress }),
+			});
+
+		for (const [host, { address, take: request }] of Object.entries(readers)) {
+			for (const [write, act, expected] of [
+				["nothing", () => {}, ["a.ts", "b.ts", "c.ts"]],
+				[
+					"a clean write of a.ts",
+					(rig: Rig) => cleans(rig, "a.ts"),
+					["b.ts", "c.ts"],
+				],
+				[
+					"a failing run",
+					(rig: Rig) => fails(rig),
+					["a.ts", "b.ts", "c.ts", "failure"],
+				],
+			] as const) {
+				it(`tells c.ts, staged in the slot alone, after ${write} (${host})`, async () => {
+					const rig = makeRig("pi-lens-5999-slot-owns-");
+					try {
+						namedBlocker(rig, "a.ts", 60);
+						namedBlocker(rig, "b.ts", 60);
+						await turnEnd(rig, address);
+						rig.runtime.beginTurn();
+						namedBlocker(rig, "c.ts", 60);
+						const store = rig.cacheManager.writeCache.bind(rig.cacheManager);
+						rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
+							if (scanner === "turn-end-findings")
+								throw new Error("the disk refuses the record");
+							store(scanner, data, cwd, meta);
+						};
+						await turnEnd(rig, address);
+						rig.cacheManager.writeCache = store;
+						act(rig);
+						expect(parts(request(rig))).toEqual(expected);
+						expect(request(rig)).toBeUndefined();
+					} finally {
+						rig.cleanup();
+					}
+				});
+			}
+
+			for (const [write, act, expected] of [
+				[
+					"a clean write of one blocker",
+					(rig: Rig) => cleans(rig, "a.ts"),
+					["b.ts", "resolved"],
+				],
+				[
+					"a failing run",
+					(rig: Rig) => fails(rig),
+					["a.ts", "b.ts", "resolved", "failure"],
+				],
+				[
+					"a failing run that passed since",
+					(rig: Rig) => {
+						fails(rig);
+						clearGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, [
+							path.join(rig.cwd, "t.test.ts"),
+						]);
+					},
+					["a.ts", "b.ts", "resolved"],
+				],
+			] as const) {
+				it(`keeps the message's other parts after ${write} (${host})`, async () => {
+					const rig = makeRig("pi-lens-5999-parts-");
+					try {
+						const { file } = namedBlocker(rig, "fixed.ts", 60);
+						rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+						namedBlocker(rig, "a.ts", 60);
+						namedBlocker(rig, "b.ts", 60);
+						await turnEnd(rig, address);
+						act(rig);
+						const told = request(rig);
+						expect(parts(told)).toEqual(expected);
+						// Nothing changed on disk since either copy was stamped.
+						expect(told).toContain("Address 🔴 blockers before continuing");
+						expect(request(rig)).toBeUndefined();
+					} finally {
+						rig.cleanup();
+					}
+				});
+			}
+		}
+
+		it("tells a one-shot advisory that no later turn end composes again", async () => {
+			const rig = makeRig("pi-lens-5999-one-shot-");
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				namedBlocker(rig, "b.ts", 60);
+				pastEofRecord(rig, "past.ts", "z");
+				await turnEnd(rig);
+				cleans(rig, "a.ts");
+				expect(parts(readers.pi.take(rig))).toEqual(["b.ts", "advisory"]);
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("tells a newer message the record alone holds, beside the slot's older one", async () => {
+			// The turn end's slot write was refused and its process died, so the
+			// slot's file has the message before it. A slot told alone would settle
+			// the record with c.ts unread.
+			const rig = makeRig("pi-lens-5999-record-only-");
+			const store = path.join(
+				getProjectDataDir(rig.cwd),
+				"cache",
+				"turn-end-deliveries.json",
+			);
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await turnEnd(rig);
+				const older = fs.readFileSync(store, "utf8");
+				rig.runtime.beginTurn();
+				namedBlocker(rig, "c.ts", 60);
+				await turnEnd(rig);
+				fs.writeFileSync(store, older);
+				expect(parts(readers.pi.take(rig))).toEqual(["a.ts", "c.ts"]);
+				expect(readers.pi.take(rig)).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("tells what the record adds though every file the slot's message names is deleted", async () => {
+			// A message whose every file is gone is settled untold. Judged by the
+			// slot's stamp alone, the failure went with it.
+			const rig = makeRig("pi-lens-5999-deleted-");
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await turnEnd(rig);
+				fails(rig);
+				fs.rmSync(path.join(rig.cwd, "a.ts"));
+				const told = readers.pi.take(rig);
+				expect(parts(told)).toContain("failure");
+				expect(told).toContain("Historical finding");
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("reads historical when either copy's files moved on, or its stamp cannot say", async () => {
+			const rig = makeRig("pi-lens-5999-stale-copy-");
+			try {
+				const { file } = namedBlocker(rig, "a.ts", 60);
+				const cases: Array<() => void> = [
+					// The slot's: edited after the turn end, before the rewrite.
+					() => {
+						fs.appendFileSync(file, "// since\n");
+						fails(rig);
+					},
+					// The record's, by a writer that stamps nothing, or part of it.
+					...[undefined, true].map((truncated) => () => {
+						const stamp = readDeliverySlot(rig.cwd, SESSION).staged?.provenance;
+						rig.cacheManager.writeCache(
+							"turn-end-findings",
+							{
+								content: FAILURE,
+								deliverTo: SESSION,
+								provenance: truncated && stamp && { ...stamp, truncated },
+							},
+							rig.cwd,
+						);
+					}),
+				];
+				for (const [index, rewrite] of cases.entries()) {
+					// A failure the record still holds would join the slot's message.
+					rig.cacheManager.clearCache("turn-end-findings", rig.cwd);
+					rig.runtime.beginTurn();
+					namedBlocker(rig, "a.ts", 60 + index);
+					await turnEnd(rig);
+					rewrite();
+					const told = readers.pi.take(rig);
+					expect(parts(told)).toEqual(["a.ts", "failure"]);
+					expect(told).toContain("Historical finding");
+				}
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("drops the message when the files of both copies are deleted", async () => {
+			const rig = makeRig("pi-lens-5999-both-deleted-");
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await turnEnd(rig);
+				fails(rig);
+				fs.rmSync(path.join(rig.cwd, "a.ts"));
+				fs.rmSync(path.join(rig.cwd, "t.test.ts"));
+				expect(readers.pi.take(rig)).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("gives a failing run to any request, with the repeat it was added to", async () => {
+			// A repeat waits for a request that opens a prompt and goes untold once
+			// no blocker is live; a failure is news and does neither.
+			const rig = makeRig("pi-lens-5999-repeat-news-");
+			rig.lensGuard = true;
+			try {
+				namedBlocker(rig, "a.ts", 60);
+				await endTurn(rig);
+				await readOnlyTurn(rig);
+				const midPrompt = (blockersLive: boolean) =>
+					consumeTurnEndFindings(
+						rig.cacheManager,
+						rig.cwd,
+						rig.runtime,
+						SESSION,
+						SESSION,
+						{ atPromptTail: false, blockersLive },
+					)?.messages[0]?.content;
+				expect(midPrompt(true)).toBeUndefined();
+				fails(rig);
+				const told = midPrompt(false);
+				expect(told).toContain(BLOCKER_REPEAT_HEADING);
+				expect(parts(told)).toEqual(["a.ts", "failure"]);
+			} finally {
+				rig.cleanup();
+			}
+		});
+	});
 
 	it("reads a record a release before #5240 wrote as an ordinary message", () => {
 		// RECURRENCE GUARDED: #5240 adds `repeat` to the durable record. A record

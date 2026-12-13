@@ -28,7 +28,7 @@ fixes its members says so instead of quoting a before and after.
    identity key: it folds `..` lexically before the link resolves, so
    `/repo/link/../f.ts` keys a different file than the kernel does. Screen: does
    any spelling reach `normalizeMapKey` or `realpathOrResolve` through a
-   `path.resolve` first? Enforced by `tests/config/path-identity-sweep.test.ts`
+   `path.resolve` first? Enforced by the `path-identity` row of `tests/support/kernel-registry.ts`
    (partial: a raw realpath or a raw `path.resolve` key outside
    `clients/path-utils.ts`).
 
@@ -42,6 +42,19 @@ fixes its members says so instead of quoting a before and after.
     capturing only the path the tool's renderer emits. Enforced by
     `tests/config/reported-path-attribution-sweep.test.ts` (shrink-only census).
     ADR: docs/adr/0009-reported-path-attribution.md
+    Consolidation verdict: folded onto `clients/path-utils.ts`
+    (`isUnderDir` for two spellings, `isWithinIdentity`, `isWithinForm` and
+    `isWithinPathForm` for paths in one form, `relativeInside` and
+    `toProjectRelativePath` for relative text); deleting that module would send
+    ten runtime copies back to hand-rolling a `..` test. A file's identity in a
+    keyed set or an equality goes through `normalizeMapKey` or `pathsEqual`.
+    Stays distributed: the bare-Node `scripts/` predicates that cannot import
+    the TypeScript seam (two in `scripts/hooks/guard-bash.mjs`, and
+    `isOutsideRelative` in `scripts/lib/pr-worktree.mjs`, which both of that
+    file's rails share), the frozen `legacyActionableWarningId`, and
+    `isSameOrWithin` in `clients/lsp/server-roots.ts`, which folds the drive
+    case already. `extractSpawnMarker` takes an absolute value, then
+    `relativeInside`.
 
 39. **Walk-up result used as eligibility:** return ownership and start-directory
     identity separately; enumerate root-position by ambient-input cells.
@@ -346,6 +359,17 @@ file-scoped worklist and receives no project-wide scanner output.
     sentence (#5243). Screen: for
     each proof sentence a composer emits, which input proves the step ran,
     and does the failed branch render something else?
+
+95. **Default checked against one peer:** a default or guard derived from one
+    provider or edit tool names the peers it was not checked against. Census:
+    not countable as one command. Enforcer:
+    `tests/config/parameter-schema-structure.test.ts` and
+    `tests/clients/dispatch/runner-capture-coverage.test.ts` (partial). The
+    schema test runs two provider profiles: `PORTABLE_WIRE` over every
+    registered pi and MCP tool, and `STRICT_CONVERTED` over the pi tools that
+    carry `constrainedSampling`. It checks no other provider's defaults and
+    not the peers a default names. Screen: which provider or edit tool was
+    this checked against, and which peers were not?
 
 </important>
 
@@ -755,9 +779,8 @@ file-scoped worklist and receives no project-wide scanner output.
     admitted and an import alias of the shared one is refused (no live member
     either way). Screen: does this case call a walker or read a binding one
     produced, and is its budget one of those two forms? Census: 399
-    under `tests/` (158 in `tests/config`, all budgeted; 241 outside it, of which
-    87 are refused and admitted by name in
-    `tests/config/tree-census-timeout.baseline.json`, and 154 budgeted). Enforcer:
+    under `tests/` (158 in `tests/config`, 241 outside it), all budgeted, with no baseline to
+    excuse one. Enforcer:
     `tests/config/tree-census-timeout.test.ts` (it derives the declaration
     callee from the file's vitest imports, resolves walker aliases, reads a walk
     reached through a helper module under `tests/` — its verdict derived from

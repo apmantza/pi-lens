@@ -25,6 +25,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
+import { RUNNER_DESCRIPTORS as REPLAY_DESCRIPTORS } from "../../../helpers/runner-descriptors.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
 const { safeSpawnAsync, getLinterPolicyForCwd } = vi.hoisted(() => ({
@@ -65,32 +66,6 @@ vi.mock(
 		lspPrimaryCoversFile: () => false,
 	}),
 );
-
-/** Same descriptor set as the captured-real-output replay: every CLI parser. */
-const RUNNER_DESCRIPTORS: Record<string, { module: string; kind: string }> = {
-	actionlint: { module: "actionlint", kind: "yaml" },
-	eslint: { module: "eslint", kind: "jsts" },
-	htmlhint: { module: "htmlhint", kind: "html" },
-	"biome-check-json": { module: "biome-check", kind: "jsts" },
-	hadolint: { module: "hadolint", kind: "docker" },
-	markdownlint: { module: "markdownlint", kind: "markdown" },
-	mypy: { module: "mypy", kind: "python" },
-	oxlint: { module: "oxlint", kind: "jsts" },
-	"php-lint": { module: "php-lint", kind: "php" },
-	phpstan: { module: "phpstan", kind: "php" },
-	pyright: { module: "pyright", kind: "python" },
-	"ruff-lint": { module: "ruff", kind: "python" },
-	shellcheck: { module: "shellcheck", kind: "shell" },
-	shfmt: { module: "shfmt", kind: "shell" },
-	spellcheck: { module: "spellcheck", kind: "markdown" },
-	sqlfluff: { module: "sqlfluff", kind: "sql" },
-	stylelint: { module: "stylelint", kind: "css" },
-	taplo: { module: "taplo", kind: "toml" },
-	terragrunt: { module: "terragrunt", kind: "terragrunt" },
-	tflint: { module: "tflint", kind: "terraform" },
-	vale: { module: "vale", kind: "markdown" },
-	yamllint: { module: "yamllint", kind: "yaml" },
-};
 
 /**
  * The standard battery. Each case feeds EVERY runner through its normal spawn
@@ -214,11 +189,9 @@ const BATTERY_EXEMPT: Record<string, string> = {
 		"renders chart templates - side-effecting argv; needs its own safety review before battery admission",
 	"javac.ts": "not yet fuzzed; #1839 burn-down",
 	"ktlint.ts": "not yet fuzzed; #1839 burn-down",
-	"php-lint.ts": "not yet fuzzed; #1839 burn-down",
 	"prisma-validate.ts": "not yet fuzzed; #1839 burn-down",
 	"psscriptanalyzer.ts": "not yet fuzzed; #1839 burn-down",
 	"rubocop.ts": "not yet fuzzed; #1839 burn-down",
-	"ruff.ts": "not yet fuzzed; #1839 burn-down",
 	"rust-clippy.ts": "not yet fuzzed; #1839 burn-down",
 	"spotbugs.ts":
 		"flag-gated via withSpotbugsGroup; needs a gate-open mock before admission",
@@ -229,6 +202,19 @@ const BATTERY_EXEMPT: Record<string, string> = {
 };
 
 const NON_RUNNER_FILES = new Set(["index.ts", "utils.ts"]);
+
+/**
+ * The runners this battery fuzzes: the shared replay descriptors
+ * (`tests/helpers/runner-descriptors.ts`, tied to the runner registry by
+ * `runner-capture-coverage.test.ts`) minus the runners exempted above. The
+ * battery used to keep its own hand copy of the table, which no test tied to
+ * the registry (#5951).
+ */
+const RUNNER_DESCRIPTORS = Object.fromEntries(
+	Object.entries(REPLAY_DESCRIPTORS).filter(
+		([, descriptor]) => !BATTERY_EXEMPT[`${descriptor.module}.ts`],
+	),
+);
 
 function createCtx(kind: string, filePath: string, cwd: string) {
 	return {

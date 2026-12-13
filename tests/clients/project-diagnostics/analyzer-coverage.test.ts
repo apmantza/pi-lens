@@ -57,19 +57,15 @@ describe("mode=full analyzer coverage guardrail (#585, #1004)", () => {
 	// this file too.
 	//
 	// Not every turn_end cache write is an analyzer-shaped, mode=full-relevant
-	// result, though: `errorDebt`/`turn-end-findings`/`turn-end-findings-last`
-	// are turn-end BOOKKEEPING (a one-shot aggregated context-injection message
-	// and its dedupe signature, not a distinct analyzer's findings) — there is
+	// result, though: `errorDebt`/`turn-end-findings` are turn-end BOOKKEEPING
+	// (the latter a one-shot aggregated context-injection message, not a
+	// distinct analyzer's findings) — there is
 	// no runner-adapter for them and there never should be, so they're
 	// explicitly excluded rather than silently ignored. Adding a NEW
 	// bookkeeping-only cache key means adding it here deliberately; anything
 	// else found by the grep must resolve to an `ANALYZER_IDS` member or this
 	// test fails — fail-closed, not fail-silent.
-	const TURN_END_BOOKKEEPING_KEYS = new Set([
-		"errorDebt",
-		"turn-end-findings",
-		"turn-end-findings-last",
-	]);
+	const TURN_END_BOOKKEEPING_KEYS = new Set(["errorDebt", "turn-end-findings"]);
 
 	// The one place a turn_end cache KEY differs from the `ANALYZER_IDS` id
 	// that reads it back (`test-runner-findings` cache key → `test-runner`

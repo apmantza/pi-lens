@@ -17,6 +17,7 @@
  * comment the code used to carry.
  */
 
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -158,7 +159,7 @@ describe("madge --warning is not a usable skip channel under --json (#3436)", ()
 		expect(group).toBeDefined();
 		expect(group?.count).toBe(1);
 		const latest = group?.latestReasons.at(-1);
-		expect(latest?.subject).toBe(tmp);
+		expect(latest?.subject).toBe(truncateForLedger(tmp));
 		expect(latest?.reason).toContain("--json");
 		expect(latest?.reason).toContain("--warning");
 	});
@@ -184,7 +185,7 @@ describe("madge --warning is not a usable skip channel under --json (#3436)", ()
 		);
 		expect(group?.count).toBe(1);
 		const latest = group?.latestReasons.at(-1);
-		expect(latest?.subject).toBe(tmp);
+		expect(latest?.subject).toBe(truncateForLedger(tmp));
 		// The reason names the discriminator a reader acts on.
 		expect(latest?.reason).toContain("--json");
 		expect(latest?.reason).toContain("--warning");

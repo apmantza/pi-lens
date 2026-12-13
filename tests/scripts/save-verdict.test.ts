@@ -192,10 +192,14 @@ describe("describeArm: the quoted observation", () => {
 
 describe("fixturePolicy: the clean-gate token comes from the fixture", () => {
 	it("reads the harness's own declaration", () => {
-		expect(fixturePolicy({ lspGate: true })).toBe("Gated.");
-		expect(fixturePolicy({ lspGateExempt: "no toolchain" })).toBe(
-			"Exempt from the clean gate.",
-		);
+		expect(fixturePolicy({ phases: { appears: "run" } })).toBe("Gated.");
+		expect(
+			fixturePolicy({
+				phases: {
+					appears: { exempt: "the runner provisions no toolchain #4119" },
+				},
+			}),
+		).toBe("Exempt from the clean gate.");
 		expect(fixturePolicy({ auxiliaryServerIds: ["opengrep"] })).toBe(
 			"Auxiliary, not gated.",
 		);
@@ -209,7 +213,7 @@ const measure = (overrides: Record<string, unknown> = {}) => {
 		server: "cpp",
 		save: "save",
 		mode: "push-only",
-		fixture: { lang: "cpp", lspGate: true },
+		fixture: { lang: "cpp", phases: { appears: "run" } },
 		arms: { noSave: arm(3, 97), saveAlone: arm(0) },
 		waitMs: 6000,
 		...overrides,
@@ -300,7 +304,7 @@ describe("saveVerdictCells: the three columns a run owns", () => {
 				server: "cpp",
 				save: "save",
 				mode: "push-only",
-				fixture: { lang: "cpp", lspGate: true },
+				fixture: { lang: "cpp", phases: { appears: "run" } },
 				arms: { noSave: arm(0), saveAlone: arm(2, 54) },
 				waitMs: 6000,
 				failures,
@@ -482,14 +486,17 @@ const REAL_DOC = [
 const measureExpert = () =>
 	measure({
 		server: "expert",
-		fixture: { lang: "expert", lspGate: true },
+		fixture: { lang: "expert", phases: { appears: "run" } },
 		arms: { noSave: arm(0), silence: arm(1, 3000), saveAlone: arm(0) },
 	});
 const measureFsharp = () =>
 	measure({
 		server: "fsharp",
 		save: "save+text",
-		fixture: { lang: "fsharp", lspGateExempt: "0 findings in every run" },
+		fixture: {
+			lang: "fsharp",
+			phases: { appears: { exempt: "0 findings in every nightly run #5949" } },
+		},
 		arms: { noSave: arm(0), saveAlone: arm(0) },
 	});
 
@@ -555,7 +562,7 @@ describe("refreshSaveVerdictTable: a night with no answer keeps the last answer 
 		const unknown = refreshSaveVerdictTable(REAL_DOC, [
 			measure({
 				server: "cmake",
-				fixture: { lang: "cmake", lspGate: true },
+				fixture: { lang: "cmake", phases: { appears: "run" } },
 				arms: { noSave: arm(0), saveAlone: arm(0) },
 			}),
 		]);
@@ -564,7 +571,7 @@ describe("refreshSaveVerdictTable: a night with no answer keeps the last answer 
 		const again = refreshSaveVerdictTable(unknown.text, [
 			measure({
 				server: "cmake",
-				fixture: { lang: "cmake", lspGate: true },
+				fixture: { lang: "cmake", phases: { appears: "run" } },
 				arms: { noSave: arm(0), silence: arm(2), saveAlone: arm(0) },
 			}),
 		]);
@@ -580,7 +587,7 @@ describe("refreshSaveVerdictTable: a night with no answer keeps the last answer 
 			refreshSaveVerdictTable(text, [
 				measure({
 					server: "expert",
-					fixture: { lang: "expert", lspGate: true },
+					fixture: { lang: "expert", phases: { appears: "run" } },
 					arms,
 				}),
 			]);
@@ -641,7 +648,12 @@ describe("refreshSaveVerdictTable: a settled verdict flips only after two agreei
 		measure({
 			server: "powershell",
 			save: "save+text",
-			fixture: { lang: "powershell", lspGateExempt: "PSES is intermittent" },
+			fixture: {
+				lang: "powershell",
+				phases: {
+					appears: { exempt: "PSES lands its finding intermittently #5949" },
+				},
+			},
 			arms,
 		});
 	// The 2026-11-15 observation, job 132931889411: no-save=0 silence=0

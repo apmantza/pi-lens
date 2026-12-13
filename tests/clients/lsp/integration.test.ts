@@ -11,7 +11,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 // SHUTDOWN_REQUEST_TIMEOUT_MS is read at MODULE LOAD in client.ts, so the env
 // override must land before the static import below evaluates — vi.hoisted
 // runs this ahead of every import in the file. Shrinks the "cold start
@@ -32,7 +40,10 @@ import { removeTempDirSync } from "../test-utils.js";
 import { waitFor } from "../interleaving-kit.js";
 import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
-import { getDegradationSummary } from "../../../clients/degradation-ledger.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { registerMutationBridge } from "../../../clients/mutation-bridge.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { readChangesSince } from "../../../clients/project-changes.js";
@@ -712,6 +723,209 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 			}
 		},
 	);
+});
+
+describe("LSP Client Integration — the pull capability (#6014)", () => {
+	// One spawned fake per case, with the shape's env; the client under test
+	// is the real one, over the real wire.
+	async function startClient(env: Record<string, string>) {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: { ...process.env, ...env },
+		});
+		const client = await createLSPClient({
+			serverId: "fake-pull-capability",
+			process: proc,
+			root: process.cwd(),
+		});
+		onTestFinished(async () => {
+			await client.shutdown().catch(() => undefined);
+			await killProcessTree(proc.process, proc.pid).catch(() => undefined);
+		});
+		return client;
+	}
+
+	// Recurrence: #6014. vscode-json-language-server 1.3.4 (and css, html and
+	// svelte-language-server) advertise `diagnosticProvider` and answer every
+	// pull with -32601 unless the client declares `textDocument.diagnostic`;
+	// the edit then waited on a push 500 ms later, or on the deadline.
+	it("a server that pulls only for a declared capability answers the wait by pull", async () => {
+		const client = await startClient({
+			FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY: "1",
+		});
+		const filePath = path.join(process.cwd(), "pull-capability.json");
+		await client.notify.open(filePath, '{ "a": }\n', "json");
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000);
+
+		expect(outcome).toBe("answered");
+		expect(client.getWorkspaceDiagnosticsSupport().mode).toBe("pull");
+		expect(client.getDiagnostics(filePath).map((d) => d.message)).toEqual([
+			"actual diagnostic",
+		]);
+	});
+
+	// Recurrence: pyright 1.1.414 registers `textDocument/diagnostic` only
+	// under `dynamicRegistration`; without it the server stays on its versioned
+	// publish 250 ms after the change.
+	it("a server that registers pull dynamically does so for the declared capability", async () => {
+		const client = await startClient({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_REGISTER_PULL_DYNAMICALLY: "1",
+		});
+
+		const support = await waitFor(
+			() => client.getWorkspaceDiagnosticsSupport(),
+			(s) => s.mode === "pull",
+			{ timeoutMs: 3_000 },
+		).catch(() => client.getWorkspaceDiagnosticsSupport());
+
+		expect(support).toMatchObject({
+			mode: "pull",
+			diagnosticProviderKind: "dynamic",
+		});
+	});
+
+	// Recurrence: #6073. csharp-ls 0.28.0 registers its pull about 50 ms after
+	// `initialize` and never publishes. The case above waits for mode pull
+	// first; a wait already armed as a push wait never read the mode again, sent
+	// no pull and ran out its whole budget on the first C# check of a session.
+	async function waitAcrossRegistration(
+		env: Record<string, string>,
+		text: string,
+	) {
+		const client = await startClient({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+			...env,
+		});
+		const pulls: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "textDocument/diagnostic")
+					pulls.push(params.method);
+			},
+		);
+		const filePath = path.join(process.cwd(), "pull-registered-late.cs");
+		await client.notify.open(filePath, text, "csharp");
+		expect(client.getWorkspaceDiagnosticsSupport().mode).toBe("push-only");
+		const wait = client.waitForDiagnostics(filePath, 3_000);
+		await client.connection.sendNotification("$/test/registerPull");
+		const outcome = await wait;
+		return {
+			outcome,
+			pulls: pulls.length,
+			messages: client.getDiagnostics(filePath).map((d) => d.message),
+		};
+	}
+
+	it("a pull registered after the wait is armed answers that wait", async () => {
+		expect(await waitAcrossRegistration({}, "int x = a;\n")).toEqual({
+			outcome: "answered",
+			pulls: 1,
+			messages: ["actual diagnostic"],
+		});
+	});
+
+	// The false-clean side of #6073: the woken wait takes the pull path's own
+	// readiness gate (#5487), so the empty report of a server that announced it
+	// is loading is held, and the finding of the loaded server is the answer.
+	it("a woken wait holds the empty pull of a server that is still loading", async () => {
+		const result = await waitAcrossRegistration(
+			{ FAKE_LSP_LOADING_MS: "400" },
+			"int x = a;\n",
+		);
+
+		expect(result.outcome).toBe("answered");
+		expect(result.messages).toEqual(["actual diagnostic"]);
+	});
+
+	// Recurrence: #6014. A refusal was dropped without a trace and re-pulled on
+	// every edit: the server reads push-only after its first refusal, the next
+	// wait sends no pull, and the ledger counts it.
+	it("a server that refuses the pull is a push server after its first refusal", async () => {
+		resetDegradationLedger();
+		const client = await startClient({
+			FAKE_LSP_RESPOND_PULL_WITH: "-32601",
+			FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+		});
+		const received: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				received.push(params.method);
+			},
+		);
+		const filePath = path.join(process.cwd(), "pull-refused.json");
+		await client.notify.open(filePath, '{ "a": 1 }\n', "json");
+
+		const first = await client.waitForDiagnostics(filePath, 400);
+		const second = await client.waitForDiagnostics(filePath, 400);
+
+		expect([first, second]).toEqual(["deadline-expired", "deadline-expired"]);
+		expect(client.getWorkspaceDiagnosticsSupport()).toMatchObject({
+			mode: "push-only",
+			diagnosticProviderKind: "refused",
+		});
+		expect(
+			received.filter((method) => method === "textDocument/diagnostic"),
+		).toEqual(["textDocument/diagnostic"]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed")?.count,
+		).toBe(1);
+		resetDegradationLedger();
+	});
+
+	// Recurrence: #6014 remainder. `characterize-lsp` wrote `pull` for a server
+	// whose pulls only ever timed out, because `mode` reads the advertised
+	// capability. The outcome field separates a pull that answered from one
+	// that was only advertised.
+	it("reads no pull outcome before a pull, and answered after one stores a report", async () => {
+		const client = await startClient({
+			FAKE_LSP_PULL_NEEDS_CLIENT_CAPABILITY: "1",
+		});
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+		const filePath = path.join(process.cwd(), "pull-outcome-answered.json");
+		await client.notify.open(filePath, '{ "a": }\n', "json");
+
+		await client.waitForDiagnostics(filePath, 3_000);
+
+		expect(client.getWorkspaceDiagnosticsSupport()).toMatchObject({
+			mode: "pull",
+			pullOutcome: "answered",
+		});
+	});
+
+	// Recurrence: #6014 review r1 F4. A project-wide `workspace/diagnostic`
+	// timeout is no document pull: the matrix claims what the document pulls
+	// did, so it must not read `failed` for a server that was never asked one.
+	it("a timed-out workspace pull leaves the document pull outcome unread", async () => {
+		const client = await startClient({
+			FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+			FAKE_LSP_HANG_METHODS: "workspace/diagnostic",
+		});
+
+		const result = await client.requestWorkspaceDiagnostics(600);
+
+		expect(result).toBeUndefined();
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+	});
+
+	it("a server whose pulls only time out keeps mode pull and reads failed", async () => {
+		const client = await startClient({
+			FAKE_LSP_HANG_METHODS: "textDocument/diagnostic",
+		});
+		const filePath = path.join(process.cwd(), "pull-outcome-timeout.json");
+		await client.notify.open(filePath, '{ "a": 1 }\n', "json");
+
+		await client.waitForDiagnostics(filePath, 400);
+
+		expect(client.getWorkspaceDiagnosticsSupport()).toMatchObject({
+			mode: "pull",
+			pullOutcome: "failed",
+		});
+	});
 });
 
 describe("LSP Client Integration — cold start", () => {
@@ -1602,6 +1816,110 @@ describe("LSP Client Integration — a timed-out read-only command is cancelled 
 	it(
 		"sends $/cancelRequest and drops the busy count for a projectInfo the server answers with RequestCancelled",
 		() => expectTimedOutProjectInfoReleased("cancel"),
+		15_000,
+	);
+});
+
+/**
+ * #5970: a Windows-shaped root or file reaches the wire as a Windows file URI
+ * on every host. Before #5970 these builders called `pathToFileURL`, which on
+ * Linux reads `C:\repo` as a relative name and sends a URI under the process
+ * cwd (`file:///<cwd>/C:%5Crepo`), so the class failed only on a Windows host
+ * (#5943, #5954). The expected URIs are written out by hand, not derived from
+ * `pathToUri`, so the cells read the wire, not the helper.
+ */
+describe("LSP Client Integration — Windows-shaped paths reach the wire as Windows file URIs (#5970)", () => {
+	const shapes = [
+		{
+			name: "a drive path",
+			root: "C:\\Users\\dev\\repo",
+			rootUri: "file:///C:/Users/dev/repo",
+			glob: "C:/Users/dev/repo/**",
+		},
+		{
+			name: "a UNC path",
+			root: "\\\\server\\share\\repo",
+			rootUri: "file://server/share/repo",
+			glob: "//server/share/repo/**",
+		},
+		{
+			name: "an 8.3 short name",
+			root: "C:\\Users\\RUNNER~1\\repo",
+			rootUri: "file:///C:/Users/RUNNER%7E1/repo",
+			glob: "C:/Users/RUNNER~1/repo/**",
+		},
+	] as const;
+
+	// Each rename filter is anchored at the root as the host spells it, so a
+	// rename reaches the wire only when the filter match reads the URI as that
+	// Windows path (`fileOperationUriCandidates`), not as `/C:/...`.
+	it.each(shapes)(
+		"initialize, workspaceFolders, willRenameFiles and didRenameFiles carry $name as a Windows URI",
+		async ({ root, rootUri, glob }) => {
+			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-win-uri-"));
+			const trace = path.join(tmp, "trace.log");
+			const proc = await spawnFakeLspServer({
+				cwd: tmp,
+				env: {
+					...process.env,
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_TRACE_URIS: "1",
+					FAKE_LSP_ASK_WORKSPACE_FOLDERS: "1",
+					FAKE_LSP_WILL_RENAME: "true",
+					FAKE_LSP_DID_RENAME: "true",
+					FAKE_LSP_WILL_RENAME_GLOB: glob,
+					FAKE_LSP_DID_RENAME_GLOB: glob,
+				},
+			});
+			const client = await createLSPClient({
+				serverId: "fake-win-uri",
+				process: proc,
+				root,
+			});
+			const oldFile = `${root}\\old.ts`;
+			const newFile = `${root}\\new.ts`;
+			const traced = (): string[] =>
+				fs.existsSync(trace)
+					? fs
+							.readFileSync(trace, "utf-8")
+							.split("\n")
+							.filter((line) => line.startsWith("uri "))
+					: [];
+			try {
+				await client.willRenameFiles(oldFile, newFile);
+				await client.didRenameFiles(oldFile, newFile);
+				const expected = [
+					`uri initialize rootUri ${rootUri}`,
+					`uri initialize workspaceFolders[0].uri ${rootUri}`,
+					`uri workspace/workspaceFolders:result result[0].uri ${rootUri}`,
+					`uri workspace/willRenameFiles files[0].oldUri ${rootUri}/old.ts`,
+					`uri workspace/willRenameFiles files[0].newUri ${rootUri}/new.ts`,
+					`uri workspace/didRenameFiles files[0].oldUri ${rootUri}/old.ts`,
+					`uri workspace/didRenameFiles files[0].newUri ${rootUri}/new.ts`,
+				];
+				// didRenameFiles is a notification and the workspaceFolders answer
+				// races the requests, so wait on the trace itself, under a
+				// real-clock deadline, until it holds as many lines as expected.
+				const lines = await waitFor(
+					traced,
+					(read) => read.length >= expected.length,
+					{ timeoutMs: 5_000 },
+				).catch(traced);
+				expect([...lines].sort()).toEqual([...expected].sort());
+			} finally {
+				try {
+					await client.shutdown();
+				} catch {
+					/* ignore */
+				}
+				try {
+					await killProcessTree(proc.process, proc.pid);
+				} catch {
+					/* ignore */
+				}
+				removeTempDirSync(tmp);
+			}
+		},
 		15_000,
 	);
 });

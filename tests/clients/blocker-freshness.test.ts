@@ -795,6 +795,9 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 	// counts getInlineBlockersSnapshot().length with no `stale` filter, so a
 	// demoted record still gates a commit. If a later change teaches the guard
 	// to honor `stale`, it must exclude security-category sources first.
+	// #5932 does not honor `stale`: the commit gate retires a record only once
+	// its own file's bytes changed, and a blocking row still on a line the
+	// commit adds is refused by the staged-delta read (#5553, seeded lanes).
 	it("a self-drift demotion does NOT open the git-guard commit gate", async () => {
 		const dir = makeDir("pi-lens-fresh-guardpin-");
 		const target = path.join(dir, "config.ts");

@@ -61,7 +61,11 @@ import {
 } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { type LSPProcess } from "../../../clients/lsp/launch.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
+import {
+	attemptTsserverSyncDiagnostics,
+	TSSERVER_REQUEST_COMMAND,
+} from "../../../clients/lsp/tsserver-sync.js";
 import { LspRequestTimeoutError } from "../../../clients/lsp/request-timeout-error.js";
 import { spawnAbortScope } from "../../../clients/spawn-abort-scope.js";
 import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
@@ -716,20 +720,18 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 		"the %s-scope clean-confirm ping is cancelled when the bound aborts, and the touch stays unconfirmed",
 		async (clientScope) => {
 			const filePath = register("workspace/symbol", "lua");
-			if (clientScope === "with-auxiliary") {
-				// The with-auxiliary gate refuses a client the touch itself started, so
-				// a cold touch never reaches the ping this row is about (#5775 review
-				// F2). Warm the client first with a touch that waits for nothing, and
-				// show it sent no ping of its own.
-				await service.touchFile(filePath, "fn main() {}\n", {
-					diagnostics: "none",
-					clientScope,
-					source: "dispatch",
-				});
-				expect(
-					lines().some((line) => line.startsWith("recv workspace/symbol")),
-				).toBe(false);
-			}
+			// Every gate refuses a collecting touch on a client it started itself
+			// (#5775 review F2, all three gates since #6055), so a cold touch never
+			// reaches the ping this row is about. Warm the client first with a touch
+			// that waits for nothing, and show it sent no ping of its own.
+			await service.touchFile(filePath, "fn main() {}\n", {
+				diagnostics: "none",
+				clientScope,
+				source: "dispatch",
+			});
+			expect(
+				lines().some((line) => line.startsWith("recv workspace/symbol")),
+			).toBe(false);
 			const turn = new AbortController();
 			const touch = bounded(
 				() =>
@@ -1185,6 +1187,53 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 		);
 	}, 20_000);
 
+	// #6015 r2: the touch's tsserver sync confirm runs on this channel, bounded
+	// by the touch's own deadline and the abort it captured at entry. A hook
+	// clears the ambient slot once its Escape resolves, so a bound that fell
+	// back to the slot ran the request to the 2.5 s probe ceiling.
+	it("a bound read-only command ends on its own abort, not the ambient slot", async () => {
+		await withHangingServer(
+			"",
+			async (ctx) => {
+				const abort = new AbortController();
+				const call = ctx.client.executeReadOnlyCommand(
+					...projectInfo(ctx.file),
+					{ abortSignal: abort.signal },
+				);
+				await ctx.received("workspace/executeCommand");
+				abort.abort();
+				expect(await call).toEqual({ executed: false, reason: "aborted" });
+				await ctx.barrier();
+				expect(ctx.cancels()).toBe(1);
+			},
+			wedgedTsserver,
+		);
+	}, 20_000);
+
+	it("a bound read-only command ends at its own timeout and owns an undefined abort", async () => {
+		await withHangingServer(
+			"",
+			async (ctx) => {
+				// The ambient slot says aborted; the caller named no abort of its own.
+				const gone = new AbortController();
+				gone.abort();
+				const outcome = await spawnAbortScope.run(gone.signal, () =>
+					ctx.client.executeReadOnlyCommand(...projectInfo(ctx.file), {
+						timeoutMs: 100,
+						abortSignal: undefined,
+					}),
+				);
+				expect(outcome).toEqual({
+					executed: false,
+					reason: "workspace/executeCommand timed out after 100ms",
+				});
+				await ctx.barrier();
+				expect(ctx.cancels()).toBe(1);
+			},
+			wedgedTsserver,
+		);
+	}, 20_000);
+
 	it("a read-only command begun under an aborted scope sends nothing", async () => {
 		await withHangingServer(
 			"",
@@ -1237,6 +1286,60 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 				expect(Date.now() - abortedAt).toBeLessThan(500);
 			},
 			wedgedTsserver,
+		);
+	}, 20_000);
+});
+
+describe("fake-lsp-server typescript.tsserverRequest URI resolution (#5943)", () => {
+	it("misses on a raw path and confirms clean when attemptTsserverSyncDiagnostics sends a file:// URI", async () => {
+		await withHangingServer(
+			"",
+			async (ctx) => {
+				// Raw host path must miss (like typescript-language-server 5.3.0 toOpenDocument on Windows).
+				await expect(
+					ctx.client.executeCommand(TSSERVER_REQUEST_COMMAND, [
+						"semanticDiagnosticsSync",
+						{ file: ctx.file, includeLinePosition: true },
+					]),
+				).rejects.toThrow(/No Project/);
+
+				// Raw Windows-shaped path must also miss on any host.
+				await expect(
+					ctx.client.executeCommand(TSSERVER_REQUEST_COMMAND, [
+						"semanticDiagnosticsSync",
+						{
+							file: "C:\\Users\\dev\\repo\\clean.ts",
+							includeLinePosition: true,
+						},
+					]),
+				).rejects.toThrow(/No Project/);
+
+				// Real request builder sends a file:// URI and confirms clean.
+				const diags = await attemptTsserverSyncDiagnostics(ctx.file, {
+					getAdvertisedCommands: async () => ctx.client.getAdvertisedCommands(),
+					executeCommand: async (_file, cmd, args) =>
+						ctx.client.executeCommand(cmd, args),
+				});
+				expect(diags).toEqual([]);
+
+				// Explicit URI form also resolves projectInfo.
+				const info = await ctx.client.executeReadOnlyCommand(
+					TSSERVER_REQUEST_COMMAND,
+					[
+						"projectInfo",
+						{ file: pathToUri(ctx.file), needFileNameList: false },
+					],
+				);
+				expect(info.executed).toBe(true);
+				expect((info.result as { success?: boolean })?.success).toBe(true);
+			},
+			{
+				env: {
+					FAKE_LSP_TSSERVER_SYNC: "1",
+					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				},
+				serverId: "typescript",
+			},
 		);
 	}, 20_000);
 });

@@ -1575,7 +1575,8 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 	// go with it; whichever of the two PRs lands second deletes them.
 	"clients/lsp/launch.ts#launchLSP:459c017b#PATH": "dual-spelling",
 	"clients/lsp/launch.ts#launchLSP:d1a02f78#Path": "dual-spelling",
-	"clients/lsp/server.ts#tryGemInstall:6891b8bb#PATH": "live-process-env",
+	"clients/lsp/server-launch.ts#tryGemInstall:6891b8bb#PATH":
+		"live-process-env",
 	"clients/python-environment.ts#augmentPythonEnvironment:0f4140e0#Path":
 		"dual-spelling",
 	"clients/python-environment.ts#augmentPythonEnvironment:459c017b#PATH":

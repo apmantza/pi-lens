@@ -174,6 +174,7 @@ async function importServerBoundTo(home: string): Promise<{
 	server: typeof import("../../../clients/lsp/server.js");
 	launch: typeof import("../../../clients/lsp/launch.js");
 	client: typeof import("../../../clients/lsp/client.js");
+	ledger: typeof import("../../../clients/degradation-ledger.js");
 }> {
 	process.env.PI_LENS_HOME = home;
 	// vitest-setup.ts disables tool installs for the ordinary suite; this lane
@@ -184,6 +185,7 @@ async function importServerBoundTo(home: string): Promise<{
 		server: await import("../../../clients/lsp/server.js"),
 		launch: await import("../../../clients/lsp/launch.js"),
 		client: await import("../../../clients/lsp/client.js"),
+		ledger: await import("../../../clients/degradation-ledger.js"),
 	};
 }
 
@@ -351,7 +353,8 @@ describe.skipIf(!RUN_LIVE_CLASSIC_REPAIR)(
 			);
 			const beforeMtimeMs = fs.statSync(manifestPath).mtimeMs;
 
-			const { server } = await importServerBoundTo(home);
+			const { server, ledger } = await importServerBoundTo(home);
+			ledger.resetDegradationLedger();
 			server._resetClassicTsRepairForTests();
 
 			process.chdir(root);
@@ -374,10 +377,17 @@ describe.skipIf(!RUN_LIVE_CLASSIC_REPAIR)(
 			expect(typeScriptVersion(toolsDir)).toBe(ts7Version);
 			expect(fs.existsSync(tsserverPathIn(toolsDir))).toBe(false);
 			expect(fs.statSync(manifestPath).mtimeMs).toBe(beforeMtimeMs);
-			// Discovery still resolves the managed wrapper; it simply has no
-			// tsserver to hand it.
-			expect(spawned?.launchVariant).toBe("classic");
-			expect(spawned?.initialization).toBeUndefined();
+			// #4296/#4299: without an admitted tsserver.js, launchClassicTypeScript
+			// refuses to start the wrapper (an unset hint would let the wrapper
+			// resolve untrusted project code) and records a typescript-compiler
+			// degradation instead.
+			expect(spawned).toBeUndefined();
+			const compilerDegradations = ledger
+				.getDegradationSummary()
+				.filter((group) => group.kind === "lsp-registry-decision")
+				.flatMap((group) => group.latestReasons)
+				.filter((entry) => entry.subject.startsWith("typescript-compiler:"));
+			expect(compilerDegradations).toHaveLength(1);
 		}, 180_000);
 	},
 );

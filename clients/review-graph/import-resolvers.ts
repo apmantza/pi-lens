@@ -24,6 +24,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readProjectJson } from "../json-cache-read.js";
 import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
 	aliasedImportTargets,
@@ -235,13 +236,15 @@ function pickExportsMain(exportsField: unknown): string | undefined {
  * `main`/`module`/`exports`-main first, then the conventional index files. */
 function workspaceEntryCandidates(pkgRoot: string): string[] {
 	let main: string | undefined;
-	try {
-		const pkg = JSON.parse(
-			fs.readFileSync(path.join(pkgRoot, "package.json"), "utf-8"),
-		) as { main?: string; module?: string; exports?: unknown };
+	// A missing or unreadable package.json falls through to index candidates.
+	const read = readProjectJson<{
+		main?: string;
+		module?: string;
+		exports?: unknown;
+	} | null>(path.join(pkgRoot, "package.json"));
+	if (read.kind === "ok" && read.value) {
+		const pkg = read.value;
 		main = pickExportsMain(pkg.exports) ?? pkg.module ?? pkg.main;
-	} catch {
-		// missing/unreadable package.json — fall through to index candidates
 	}
 	const candidates: string[] = [];
 	if (main) {

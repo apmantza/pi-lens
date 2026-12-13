@@ -631,9 +631,9 @@ async function resolveGoFmtBinary(): Promise<string | null> {
 
 /**
  * The binary a formatter runs for `toolId` (#5410, #5492 r2): the formatter
- * ladder (the project's own `.venv` or `node_modules/.bin` at exactly the
- * project root, then PATH with a version check, then managed), asked at the
- * root the formatter spawns in. A parent directory's `.venv` is another
+ * ladder (the project's own `.venv` or `node_modules/.bin` from the root the
+ * formatter spawns in up to the trusted project root, then PATH with a version
+ * check, then managed). A directory above the trusted root holds another
  * project's interpreter and is never walked to (#2544 r4 F2). PATH outranks
  * managed here, unlike the runners, because the formatter's version decides
  * the bytes it writes. No install: `shouldAutoInstallTool` decides that.

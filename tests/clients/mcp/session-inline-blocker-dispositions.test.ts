@@ -266,8 +266,12 @@ describe("MCP turn-end adapter honors inline-blocker dispositions (#3246)", () =
 		});
 
 		// GG-3283-01 on this host too: bytes that move outside dispatch make the
-		// verdict stale, and the gate must not keep allowing on it.
+		// verdict stale, and the gate must not keep allowing on it. The writer's
+		// mtime sits 60 s behind the verdict's read, so the write reaches only the
+		// content check, whatever the clock gap to the read (#5932).
 		fs.writeFileSync(filePath, "alpha();\nbeta();\n");
+		const behind = new Date(Date.now() - 60_000);
+		fs.utimesSync(filePath, behind, behind);
 		expect(
 			evaluateGitGuard(ctx.runtime, ctx.cacheManager, tmpDir),
 		).toMatchObject({ block: true, unknown: true });

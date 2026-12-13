@@ -76,8 +76,8 @@ Registration follows the class, not a directory, through
 holding any file the config loader layers (`PROJECT_CONFIG_LOCATIONS`, else
 the session root), a `linked-worktree` file the
 same below the worktree root, spelled as the file spells it (the session-root
-registry contains lexically; the class compares identities, #4689), and an
-`adopted` or `none` file registers nothing —
+registry canonicalises keys through `normalizeMapKey`; the class
+compares identities, #4689), and an `adopted` or `none` file registers nothing —
 an adopted root reaches LSP only through `resolveServerRoot`'s adopted branch
 and `ClientRegistry.admitAdoptedRoot`. A linked worktree is its own workspace,
 so its edits take the same dispatch, formatting, autofix and LSP treatment as a
@@ -138,19 +138,23 @@ The principles govern building, testing, and closes-versus-refs. pi-lens adds:
 - A core-domain rule lives in its owning module; every other caller asks that
   owner. A fix that re-derives an owned rule at a consumer is wrong: extend the
   owner, or create a new one only with a stated reason (#3781, #3794, #3796).
-- A change on a lifecycle, timing, or identity seam extends or adds a TLA+
-  model in step with the code (#3802, #3878). `formal/coverage-map.json` maps
-  source globs to model families; `scripts/check-pr-body.mjs` requires a
-  `.tla`/`.cfg` change under any one of a mapped row's families, or a
-  `TLA+ unaffected: <family> — <reason>` line, and `validateCoverageMap` reds a
-  family without its map row. `unmodelled` rows and rows of 4+ families stay
-  advisory, except the `index.ts` row (`docs/pi-lens-fixer.md` "Before code").
-  The unaffected line never covers a change to behaviour an as-built config
-  constant encodes: flip the constant and its configs in the same PR. A round
-  that writes a state-space table for a seam whose row is `unmodelled`, or that
-  no row maps, adds a model family and its map row in the same PR; the only
-  alternative is a `TLA+ deferred: <reason>` line that the maintainer accepts.
-  Screen: does this round's state table have a model that runs in CI?
+- A lifecycle seam created or redesigned needs its model in the same PR
+  (#3878, maintainer decision 2026-12-10). `formal/coverage-map.json` maps
+  source globs to families; `scripts/lib/tla-coverage.mjs` owns the six-family
+  per-PR gate. A retained row needs a `.tla`/`.cfg` move or a
+  `TLA+ unaffected: <family> — <reason>` line for any retained family on it.
+  Other known families print notes naming their models; unknown families fail
+  closed. A kept family drops to note-only after 60 days with no model move
+  that found a defect. The clock started 2026-12-10 (the commit date of #6036;
+  owner apmantza). A PR whose model move found a defect adds
+  `{family, pr, date}` to `sunset.defectFindingMoves` in the map, taken from
+  its `### Detection` section. The nightly's sunset step files the tracking
+  issue when a family passes 60 days without one, and the maintainer then
+  drops it from `GATED_FAMILIES`. TLC runs on model changes in PRs and master
+  pushes, and in `tla-nightly.yml`; the nightly prints note-only drift and
+  maintains one tracking issue. A changed as-built config constant still moves
+  its configs and switch pin in the same PR. A new family adds its coverage-map
+  row in the same PR.
 
 <important if="delegating work or coordinating a lane">
 
@@ -291,6 +295,7 @@ entry's screen, or its first sentence when it has none.
 79. **Prefix churn from a non-append write:** Screen: drive two real-session requests that differ only in the writer, and compare the head and pi-ai's collapsed head.
 84. **Tool-state prose blind to a posture:** Screen: render the prose under each posture combination and each host, and assert every clause is true (#4293, #4294 enabled axis; #4682 lazy axis and the hand list that dropped two tools).
 90. **Generated proof line for a step that did not run:** Screen: for each proof sentence a composer emits, which input proves the step ran, and does the failed branch render something else?
+95. **Default checked against one peer:** Screen: which provider or edit tool was this checked against, and which peers were not?
 
 </important>
 
@@ -486,7 +491,16 @@ spans and never re-search stale bytes. Normalized oldText matches map back to
 one raw span only when the normalized span has no length-expanding fold (for
 example `ﬁ`→`fi`); the existing end validation remains the final guard. When
 oldText is absent, the preflight wording distinguishes an unchanged full-file
-read binding from actual content drift (#4265). Authorship (`writtenThisSession`)
+read binding from actual content drift (#4265). Native writes with a matching disk-derived pre-image and saved post-write
+hash refresh the newest bridge binding and retire older bindings; they add
+no read coverage or caller binding. Async writers leave bindings stale.
+A post-write hash mismatch retains the latest stale binding and refuses the
+refresh; deleting that binding would bypass range-free content checks. Without edit ranges, a newer
+non-provisional read supersedes a stale binding only when its hashes cover
+every real file line (excluding the trailing EOF phantom) and match disk
+(`newerReadSupersedesBinding`). A failed post-write binding capture retires
+all bindings. Unavailable capture or a post-write hash mismatch records
+`read-guard-binding-capture-failed` once per file per session. Authorship (`writtenThisSession`)
 follows content identity (#4131): it holds the bytes the conversation last
 wrote, `stat` only pre-filters the hash, and another writer's byte change ends
 it at the next zero-read edit, bash write or drain on the file

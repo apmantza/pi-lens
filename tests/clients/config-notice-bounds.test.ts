@@ -42,6 +42,7 @@ import {
 } from "../support/sweep-kit.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const notices: string[] = [];
 const userNotices: string[] = [];
@@ -496,29 +497,33 @@ describe("round 7, F2: ONE buffer-notes-then-finalize seam, not one per loader",
 	 * behavioral probe can see: two correct copies pass every behavioral test
 	 * right up until one of them is edited.
 	 */
-	it("composes the ignored-config note record in exactly one module", () => {
-		const repoRoot = path.resolve(__dirname, "..", "..");
-		const files = listSourceFiles(path.join(repoRoot, "clients"), {
-			extensions: [".ts"],
-			skipTests: true,
-		});
-		// A walk that found nothing must fail, not read as clean (defect shape 10).
-		assertNonEmptyScan("config-0001 record-literal sweep", files.length, 60);
+	it(
+		"composes the ignored-config note record in exactly one module",
+		() => {
+			const repoRoot = path.resolve(__dirname, "..", "..");
+			const files = listSourceFiles(path.join(repoRoot, "clients"), {
+				extensions: [".ts"],
+				skipTests: true,
+			});
+			// A walk that found nothing must fail, not read as clean (defect shape 10).
+			assertNonEmptyScan("config-0001 record-literal sweep", files.length, 60);
 
-		const composers = files.filter((file) =>
-			// `strings: "keep"`: the needle IS a string literal, so blanking string
-			// contents would blind the sweep to every hit. Comments still go, which
-			// is what matters here — three modules DISCUSS this record in prose.
-			/\bcode:\s*"PILENS_CFG_0001"/.test(
-				stripSource(fs.readFileSync(file, "utf8"), { strings: "keep" }),
-			),
-		);
+			const composers = files.filter((file) =>
+				// `strings: "keep"`: the needle IS a string literal, so blanking string
+				// contents would blind the sweep to every hit. Comments still go, which
+				// is what matters here — three modules DISCUSS this record in prose.
+				/\bcode:\s*"PILENS_CFG_0001"/.test(
+					stripSource(fs.readFileSync(file, "utf8"), { strings: "keep" }),
+				),
+			);
 
-		expect(
-			composers.map((file) => relativePosix(repoRoot, file)),
-			composers.join(", "),
-		).toEqual(["clients/config-resolve.ts"]);
-	});
+			expect(
+				composers.map((file) => relativePosix(repoRoot, file)),
+				composers.join(", "),
+			).toEqual(["clients/config-resolve.ts"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("bounds and tiers BOTH loaders' notes through that one seam", async () => {
 		const { ignoredRecordCollector } =

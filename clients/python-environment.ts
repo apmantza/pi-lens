@@ -7,6 +7,7 @@ import {
 	parseTomlScalarString,
 	parseTomlStringArray,
 } from "./cargo-manifest.js";
+import { readProjectJsonAsync } from "./json-cache-read.js";
 import { resolveLanguage } from "./language-registry.js";
 import { parseJsonc } from "./review-graph/tsconfig-paths.js";
 import {
@@ -211,15 +212,67 @@ const PROJECT_VENV_DIRS: ReadonlyArray<{
 export const PROJECT_VENV_DIR_NAMES: ReadonlyArray<string> =
 	PROJECT_VENV_DIRS.map((venv) => venv.dir);
 
+/** The root-level venv directories of `root`, in the order the resolver prefers them. */
+function projectVenvCandidates(
+	root: string,
+): Array<{ root: string; source: PythonEnvironmentSource }> {
+	return PROJECT_VENV_DIRS.map((venv) => ({
+		root: path.join(root, venv.dir),
+		source: venv.source,
+	}));
+}
+
 /**
- * Resolve the interpreter and executable directory for the project's Python
- * environment without activating it or invoking a package manager.
+ * Environments `detectPythonEnvironment` finds from whichever directory the
+ * root is: a shell's own activation, never a directory's.
  */
-export async function detectPythonEnvironment(
+const FOUND_FROM_ANY_ROOT = new Set<PythonEnvironmentSource>([
+	"virtual-env",
+	"conda",
+]);
+
+/** True when a project-sourced interpreter may not be used: trust is not `trusted`. */
+function projectSourceRefused(source: PythonEnvironmentSource): boolean {
+	return (
+		PROJECT_SOURCED_PYTHON_SOURCES.has(source) &&
+		getProjectTrustState() !== "trusted"
+	);
+}
+
+/** The interpreter a venv directory holds, or `undefined` when it holds none. */
+async function interpreterIn(
+	venvRoot: string,
+): Promise<{ binDir: string; pythonPath: string } | undefined> {
+	const binDir = pythonEnvironmentBinDir(venvRoot);
+	const pythonPath = path.join(
+		binDir,
+		process.platform === "win32" ? "python.exe" : "python",
+	);
+	try {
+		await access(pythonPath);
+		return { binDir, pythonPath };
+	} catch {
+		// The marker can outlive its environment. Continue to the next candidate.
+	}
+	return undefined;
+}
+
+interface PythonEnvironmentCandidate {
+	root: string;
+	source: PythonEnvironmentSource;
+}
+
+/**
+ * The environment directories `projectRoot` can resolve, in the order the
+ * resolver prefers them, before any trust or interpreter check. The one list
+ * both readers use: `detectPythonEnvironment` takes the first that holds an
+ * interpreter, and `hasProjectVenv` asks which of them a directory owns.
+ */
+async function pythonEnvironmentCandidates(
 	projectRoot: string,
-	homeDir: string = os.homedir(),
-	options: { allowAmbient?: boolean } = {},
-): Promise<PythonEnvironment | undefined> {
+	homeDir: string,
+	allowAmbient: boolean,
+): Promise<PythonEnvironmentCandidate[]> {
 	// The path identity once at the seam entry so `isStartDir` below compares
 	// like with like: `walkUpDirs` climbs its input's identity (#4689 item 6),
 	// and the member and containment checks below read the same axis.
@@ -251,7 +304,6 @@ export async function detectPythonEnvironment(
 	const uvProjectEnvironment = process.env.UV_PROJECT_ENVIRONMENT;
 	// PEP 723 `uv run --script` environments are cache-keyed by script content;
 	// without a stable project marker or explicit path, they remain undiscoverable.
-	const allowAmbient = options.allowAmbient ?? true;
 	const isWithinProjectRoot = (candidateRoot: string): boolean => {
 		// Both sides are identities (#4847 review F1): an ambient root spelled
 		// through a link to the project is inside it.
@@ -283,12 +335,10 @@ export async function detectPythonEnvironment(
 			: []),
 		{ root: process.env.VIRTUAL_ENV, source: "virtual-env" },
 		{ root: process.env.CONDA_PREFIX, source: "conda" },
-		...PROJECT_VENV_DIRS.map((venv) => ({
-			root: path.join(root, venv.dir),
-			source: venv.source,
-		})),
+		...projectVenvCandidates(root),
 	];
 
+	const resolvable: PythonEnvironmentCandidate[] = [];
 	for (const candidate of candidates) {
 		if (!candidate.root) continue;
 		if (
@@ -297,16 +347,68 @@ export async function detectPythonEnvironment(
 			!isWithinProjectRoot(candidate.root)
 		)
 			continue;
+		resolvable.push({ root: candidate.root, source: candidate.source });
+	}
+	return resolvable;
+}
+
+/**
+ * Whether `nested` owns an environment `detectPythonEnvironment` resolves at
+ * it: a candidate of the one list above that lives INSIDE `nested`, holds an
+ * interpreter, and passes the same trust gate. Inputs, by where the answer
+ * lives:
+ *
+ * - `.venv`, `venv`: at `nested` itself, so owned.
+ * - `UV_PROJECT_ENVIRONMENT`: uv applies it only where `nested` is a project
+ *   root, anchored there (or at the workspace root for a member), so a
+ *   relative value is owned when it lands inside `nested`. An absolute value
+ *   is owned only if it points inside `nested`; one elsewhere is the shell's
+ *   process-wide choice and is not nested-owned.
+ * - the workspace `.venv`: at the workspace root, not owned by a member.
+ * - `VIRTUAL_ENV`, `CONDA_PREFIX`: found from any root, so moving the root
+ *   loses nothing and they never veto.
+ *
+ * The Python LSP root asks it only when a checker config above would take
+ * over a nearer marker (#5978). Unknown or untrusted trust skips the
+ * project-sourced candidates without touching the project, and records no
+ * degradation: the answer is a probe, not a resolution.
+ */
+export async function hasProjectVenv(nested: string): Promise<boolean> {
+	const owner = realpathOrResolve(nested);
+	for (const candidate of await pythonEnvironmentCandidates(
+		nested,
+		os.homedir(),
+		true,
+	)) {
+		if (FOUND_FROM_ANY_ROOT.has(candidate.source)) continue;
+		if (relativeInside(owner, candidate.root) === undefined) continue;
+		if (projectSourceRefused(candidate.source)) continue;
+		if (await interpreterIn(candidate.root)) return true;
+	}
+	return false;
+}
+
+/**
+ * Resolve the interpreter and executable directory for the project's Python
+ * environment without activating it or invoking a package manager.
+ */
+export async function detectPythonEnvironment(
+	projectRoot: string,
+	homeDir: string = os.homedir(),
+	options: { allowAmbient?: boolean } = {},
+): Promise<PythonEnvironment | undefined> {
+	for (const candidate of await pythonEnvironmentCandidates(
+		projectRoot,
+		homeDir,
+		options.allowAmbient ?? true,
+	)) {
 		// A project-sourced interpreter (`.venv`, a uv workspace venv) is a
 		// project-local executable and carries the same trust gate as every other
 		// one (#4268 acceptance 1, MED-6): unknown/untrusted falls through to a
 		// global interpreter, while an explicitly exported `VIRTUAL_ENV`,
 		// `CONDA_PREFIX` or `UV_PROJECT_ENVIRONMENT` remains the user's own
 		// choice. Explicit untrusted always refuses.
-		if (
-			PROJECT_SOURCED_PYTHON_SOURCES.has(candidate.source) &&
-			getProjectTrustState() !== "trusted"
-		) {
+		if (projectSourceRefused(candidate.source)) {
 			if (
 				recordDegradationOnce({
 					kind: "trust-refusal",
@@ -324,21 +426,10 @@ export async function detectPythonEnvironment(
 			}
 			continue;
 		}
-		const binDir = pythonEnvironmentBinDir(candidate.root);
-		const pythonPath = path.join(
-			binDir,
-			process.platform === "win32" ? "python.exe" : "python",
-		);
-		try {
-			await access(pythonPath);
-			return {
-				root: candidate.root,
-				binDir,
-				pythonPath,
-				source: candidate.source,
-			};
-		} catch {
-			// The marker can outlive its environment. Continue to the next candidate.
+		// The marker can outlive its environment: no interpreter, next candidate.
+		const interpreter = await interpreterIn(candidate.root);
+		if (interpreter) {
+			return { root: candidate.root, ...interpreter, source: candidate.source };
 		}
 	}
 
@@ -616,12 +707,21 @@ function withSource(
 	return level ? { ...level, source, file } : undefined;
 }
 
+/** Record one unreadable manifest or config, once per file (not a missing one). */
+function recordDeclarationUnreadable(filePath: string, err: unknown): void {
+	recordDegradationOnce({
+		kind: "python-target-version-unreadable",
+		subject: filePath,
+		reason: `Python manifest or config could not be read (target version or checker-config probe): ${err instanceof Error ? err.message : String(err)}`,
+	});
+}
+
 /**
  * Read a declaration file. A missing file declares nothing, which is what the
  * walk is for; any other read failure is recorded once and also declares
  * nothing, so a probe never throws over an unreadable manifest.
  */
-async function readDeclarationFile(
+export async function readDeclarationFile(
 	filePath: string,
 ): Promise<string | undefined> {
 	try {
@@ -633,34 +733,23 @@ async function readDeclarationFile(
 			// to keep looking; every other failure is recorded just below.
 			return undefined;
 		}
-		recordDegradationOnce({
-			kind: "python-target-version-unreadable",
-			subject: filePath,
-			reason: `Python syntax-level declaration could not be read: ${err instanceof Error ? err.message : String(err)}`,
-		});
+		recordDeclarationUnreadable(filePath, err);
 		return undefined;
 	}
 }
 
 /**
- * pyright's `pythonVersion`, from its own JSON config, decoded through the
- * review graph's `parseJsonc` — the one JSONC reader in the tree (comments and
- * trailing commas, outside string literals). Text that does not parse is no
- * declaration: inventing a failure record for a commented config would
- * misreport a file pyright accepts.
+ * pyright's `pythonVersion` out of its parsed JSON config. The file is read
+ * through the shared project-JSON reader (BOM dropped, UTF-16 named and
+ * recorded) with the review graph's `parseJsonc` as its grammar: the one JSONC
+ * reader in the tree (comments and trailing commas, outside string literals).
+ * A value that is not an object with a string `pythonVersion` is no
+ * declaration: inventing a failure record for a config pyright accepts would
+ * misreport it.
  */
-function parsePyrightJsonVersion(
-	content: string,
+function pyrightJsonVersion(
+	parsed: unknown,
 ): DeclaredPythonVersion | undefined {
-	let parsed: unknown;
-	try {
-		parsed = parseJsonc<unknown>(content);
-	} catch {
-		// none: unparseable text is no declaration (pyright reads JSONC, so a
-		// commented config is a file pyright still accepts, not a failure); the
-		// read that could fail is recorded as `python-target-version-unreadable`.
-		return undefined;
-	}
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		return undefined;
 	}
@@ -738,11 +827,19 @@ async function readPyrightTier(
 	pyprojectPath: string,
 ): Promise<TierRead> {
 	const configPath = join(dir, "pyrightconfig.json");
-	const config = await readDeclarationFile(configPath);
-	if (config !== undefined) {
+	const read = await readProjectJsonAsync<unknown>(configPath, (text) =>
+		parseJsonc<unknown>(text),
+	);
+	// The file owns the directory whether or not it declares a level: text that
+	// does not parse, or UTF-16 (recorded by the reader), is no declaration but
+	// still pyright's config. A read that failed (EACCES, a directory) is
+	// recorded and falls through, as `readDeclarationFile` does.
+	if (read.kind === "error" && read.sourceText === undefined) {
+		recordDeclarationUnreadable(configPath, read.error);
+	} else if (read.kind !== "missing") {
 		return {
 			declaration: withSource(
-				parsePyrightJsonVersion(config),
+				read.kind === "ok" ? pyrightJsonVersion(read.value) : undefined,
 				"pyright-python-version",
 				configPath,
 			),

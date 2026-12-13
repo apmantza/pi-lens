@@ -43,7 +43,7 @@ import { handleToolCall } from "../../clients/runtime-tool-call.js";
 import {
 	clearLastAnalyzedStateCache,
 	handleToolResult,
-	isFailedGitIntegrationCommand,
+	isGitIntegrationCommand,
 } from "../../clients/runtime-tool-result.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { CacheManager } from "../../clients/cache-manager.js";
@@ -64,6 +64,8 @@ import {
 	SAME_HEAD_DIRTY_SET_CAP,
 } from "../../clients/opaque-mutation-scan.js";
 import { extractWrittenPathsFromCommand } from "../../clients/bash-file-access.js";
+import { delayInside } from "../support/fault-injection.js";
+import { subscribeDiskChange } from "../../clients/disk-changes.js";
 import {
 	normalizeFilePath,
 	normalizeMapKey,
@@ -638,7 +640,7 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 			fs.writeFileSync(worktreeSide, "worktree side\n", "utf8");
 
 			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
-				excludeIndexOnlyWhenUnmerged: true,
+				integration: "failed",
 			});
 			expect(outcome.verdict).toBe("recovered");
 			expect(outcome.paths).toEqual(
@@ -681,7 +683,7 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 			fs.utimesSync(imported, old, old);
 
 			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
-				excludeIndexOnlyWhenUnmerged: true,
+				integration: "failed",
 			});
 			expect(outcome.verdict).toBe("recovered");
 			expect(outcome.paths).not.toContain(normalizeMapKey(imported));
@@ -723,11 +725,103 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 			).not.toMatch(/^(?:U.|.U|DD|AA)/m);
 
 			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
-				excludeIndexOnlyWhenUnmerged: true,
+				integration: "failed",
 			});
 			expect(outcome.verdict).toBe("recovered");
 			expect(outcome.paths).toContain(normalizeMapKey(generated));
 			expect(outcome.excludedIncomingCount).toBeUndefined();
+		},
+	);
+
+	// #5896: a successful merge --no-commit stages its whole result and leaves
+	// the worktree matching the index, so every clean index-only entry is the
+	// other side's content and is excluded without needing an unmerged entry.
+	it(
+		"excludes the whole staged result of a clean merge --no-commit",
+		{ timeout: 20_000 },
+		async () => {
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(
+				path.join(repoDir, "src", "imported.ts"),
+				"incoming\n",
+				"utf8",
+			);
+			fs.writeFileSync(
+				path.join(repoDir, "src", "added.ts"),
+				"added\n",
+				"utf8",
+			);
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "base.ts"), "local\n", "utf8");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+			const startedAt = Date.now();
+			// This just-committed fixture has no integration marker yet.
+			const integrationMarkersBefore = [null, null] as const;
+			execSync("git merge --no-commit incoming", { cwd: repoDir });
+
+			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
+				integration: "clean",
+				integrationMarkersBefore,
+				dirtyBefore: [],
+			});
+			expect(outcome.verdict).toBe("recovered");
+			expect(outcome.paths).toEqual([]);
+			expect(outcome.excludedIncomingCount).toBe(2);
+		},
+	);
+
+	// The agent's same-command edit sits on top of the staged result: its
+	// worktree status is no longer clean index-only, so it stays eligible and
+	// keeps its credit. The exclusion is the index state, not the file.
+	it(
+		"keeps a same-command edit to a merged file eligible",
+		{ timeout: 20_000 },
+		async () => {
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(
+				path.join(repoDir, "src", "imported.ts"),
+				"incoming\n",
+				"utf8",
+			);
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "base.ts"), "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+			const startedAt = Date.now();
+			// Arm the clean exclusion like the adjacent staged-result test: this
+			// just-committed fixture has no integration marker yet, so the
+			// pre-merge snapshot is two absent markers and the merge's own
+			// MERGE_HEAD marks the change. Without it the failed arm keeps this
+			// row inert and a clean-arm regression that drops AM entries passes.
+			const integrationMarkersBefore = [null, null] as const;
+			execSync("git merge --no-commit incoming", { cwd: repoDir });
+			fs.appendFileSync(
+				path.join(repoDir, "src", "imported.ts"),
+				"agent edit\n",
+				"utf8",
+			);
+			expect(
+				execFileSync("git", ["status", "--porcelain"], {
+					cwd: repoDir,
+					encoding: "utf8",
+				}),
+			).toContain("AM src/imported.ts");
+
+			const outcome = await recoverOpaqueChangesViaGit(repoDir, startedAt, {
+				integration: "clean",
+				integrationMarkersBefore,
+				dirtyBefore: [],
+				scriptCredit: { observedWriters: () => new Set<string>() },
+			});
+			expect(outcome.verdict).toBe("recovered");
+			expect(outcome.paths).toEqual([
+				normalizeMapKey(path.join(repoDir, "src", "imported.ts")),
+			]);
+			expect(outcome.excludedIncomingCount).toBeUndefined();
+			expect(outcome.scriptCredit?.credited).toEqual([
+				normalizeMapKey(path.join(repoDir, "src", "imported.ts")),
+			]);
 		},
 	);
 
@@ -1216,6 +1310,19 @@ describe("git integration command family", () => {
 		["git pull --no-rebase origin main", true],
 		["git revert --no-edit HEAD", true],
 		["git am --3way patch.mbox", true],
+		// #5896: the no-commit forms leave the result staged and HEAD unmoved,
+		// the exact state the recovery would otherwise credit.
+		["git merge --no-commit origin/main", true],
+		["git cherry-pick -n abc123", true],
+		["git revert -n HEAD", true],
+		["git merge --squash other", true],
+		["git merge incoming | cat", true],
+		["git merge incoming & wait", true],
+		["g=git; $g merge incoming", false],
+		["eval 'git merge incoming'", false],
+		["alias integrate='git merge'; integrate incoming", false],
+		["git merge $branch", false],
+		["(git merge incoming)", false],
 		// OUT: the incoming content is the agent's own work.
 		["git stash pop", false],
 		["git stash apply", false],
@@ -1226,25 +1333,14 @@ describe("git integration command family", () => {
 		["git commit -am wip", false],
 		["python gen.py", false],
 	])("classifies %j as integration=%s", (command, expected) => {
-		expect(isFailedGitIntegrationCommand(command, true)).toBe(expected);
-	});
-
-	it("stays inert unless the command actually failed", () => {
-		expect(isFailedGitIntegrationCommand("git merge origin/main", false)).toBe(
-			false,
-		);
-		expect(
-			isFailedGitIntegrationCommand("git merge origin/main", undefined),
-		).toBe(false);
+		expect(isGitIntegrationCommand(command)).toBe(expected);
 	});
 
 	it("reads past git's value-taking global options", () => {
-		expect(isFailedGitIntegrationCommand("git -C /repo merge main", true)).toBe(
+		expect(isGitIntegrationCommand("git -C /repo merge main")).toBe(true);
+		expect(isGitIntegrationCommand("git -c core.x=1 cherry-pick abc")).toBe(
 			true,
 		);
-		expect(
-			isFailedGitIntegrationCommand("git -c core.x=1 cherry-pick abc", true),
-		).toBe(true);
 	});
 });
 
@@ -1519,6 +1615,1100 @@ describe("failed Git integration recovery dispatch", () => {
 					delete process.env.PI_LENS_TEST_MODE;
 				else process.env.PI_LENS_TEST_MODE = previousTestMode;
 			}
+		},
+	);
+});
+
+// #5896: a merge that SUCCEEDS (`--no-commit`, `pull --no-rebase`, a
+// cherry-pick or revert without a commit) stages the other side's content and
+// leaves the worktree matching the index. HEAD does not move, so the head-move
+// look sees nothing, and opaque recovery reads the staged entries with an
+// mtime inside the command's window and clean before it — the exact credit
+// profile of the agent's own script write. Every clean index-only entry of a
+// clean integration is the other side's content, so it takes the failed
+// integration's exclusion instead of the agent's blocker channel.
+describe("clean Git integration recovery dispatch (#5896)", () => {
+	let repoDir = "";
+
+	beforeEach(() => {
+		repoDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-opaque-integration-clean-"),
+		);
+		initCommittedRepo(repoDir, {
+			"src/conflict.ts": "base\n",
+			"src/imported.ts": "base\n",
+		});
+	});
+
+	afterEach(() => removeTempDirSync(repoDir));
+
+	function integrationRuntime(sessionId: string): RuntimeCoordinator {
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = repoDir;
+		runtime.setTelemetryIdentity({ sessionId });
+		return runtime;
+	}
+
+	function callDepsFor(runtime: RuntimeCoordinator, command: string) {
+		return {
+			event: { toolName: "bash", input: { command } },
+			ctx: { cwd: repoDir },
+			lensEnabled: true,
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+			resetLSPService: () => {},
+		} as Parameters<typeof handleToolCall>[0];
+	}
+
+	function cleanResultDepsFor(
+		runtime: RuntimeCoordinator,
+		command: string,
+		isError = false,
+	) {
+		return {
+			event: {
+				toolName: "bash",
+				isError,
+				input: { command },
+				content: [
+					{
+						type: "text",
+						text: isError ? "merge conflict" : "Merge made the index.\n",
+					},
+				],
+			},
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			biomeClient: {},
+			ruffClient: {},
+			testRunnerClient: {},
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+		} as unknown as Parameters<typeof handleToolResult>[0];
+	}
+
+	async function pipelineMock() {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		return vi.mocked(runPipeline);
+	}
+
+	async function dispatchedWrites() {
+		return (
+			(await pipelineMock()).mock.calls
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				.map(([ctx]) => ctx as any)
+				.filter((ctx) => ctx?.filePath !== undefined)
+				.map((ctx) => ({
+					filePath: String(ctx.filePath),
+					authored: ctx.allowAutonomousWriters === true,
+				}))
+		);
+	}
+
+	async function appendedLatencyRows(
+		beforeLines: Set<string>,
+	): Promise<string[]> {
+		await flushLatencyLog();
+		const latencyPath = path.join(getGlobalPiLensDir(), "latency.log");
+		if (!fs.existsSync(latencyPath)) return [];
+		return fs
+			.readFileSync(latencyPath, "utf8")
+			.split("\n")
+			.filter((l) => l.trim() && !beforeLines.has(l));
+	}
+
+	async function latencyBaseline(): Promise<Set<string>> {
+		await flushLatencyLog();
+		const latencyPath = path.join(getGlobalPiLensDir(), "latency.log");
+		return new Set(
+			fs.existsSync(latencyPath)
+				? fs.readFileSync(latencyPath, "utf8").split("\n")
+				: [],
+		);
+	}
+
+	function seedIncomingBranch(): void {
+		execSync("git checkout -qb incoming", { cwd: repoDir });
+		const imported = path.join(repoDir, "src", "imported.ts");
+		fs.writeFileSync(imported, "incoming\n");
+		fs.writeFileSync(path.join(repoDir, "src", "added.ts"), "added\n");
+		execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+		execSync("git checkout -q master", { cwd: repoDir });
+		// One local commit so master is not the merge base: the merge has real
+		// work to do and `--no-commit` stages its result.
+		fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "local\n");
+		execSync("git add -A && git commit -qm local", { cwd: repoDir });
+	}
+
+	// #5918 r8 admits five real-git call sites: explicit staging, index
+	// restore setup + execution, and control execution + cached-diff observation.
+	// #5918 r8: literal dash operands after -- must keep the agent's scan.
+	// Real git is required to distinguish incoming staging from explicit add.
+	it.each(["-agent.ts", "./-agent.ts", "--weird.ts", "src/agent.ts"])(
+		"dispatches explicitly staged literal operands after a pending merge (D1,D2,D6): %s",
+		{ timeout: 30_000 },
+		async (operand) => {
+			seedIncomingBranch();
+			const command = `git merge --no-commit incoming && echo agent > ./${operand} && git add -- ${operand}`;
+			const runtime = integrationRuntime("literal-staged-operand");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, operand)),
+			);
+		},
+	);
+
+	// #5918 r8 D4: real index restores must refresh the literal dash path.
+	it.each(["restore", "checkout"])(
+		"refreshes a literal dash path restored from the index (D4): %s",
+		{ timeout: 30_000 },
+		async (verb) => {
+			const file = path.join(repoDir, "-x.ts");
+			fs.writeFileSync(file, "original\n");
+			execSync("git add -- -x.ts", { cwd: repoDir });
+			fs.writeFileSync(file, "edited\n");
+			const command = `git ${verb} -- -x.ts`;
+			const runtime = integrationRuntime("literal-index-restore");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect(fs.readFileSync(file, "utf8")).toBe("original\n");
+			expect(await dispatchedWrites()).toEqual([
+				{ filePath: normalizeMapKey(file), authored: true },
+			]);
+		},
+	);
+
+	// D3 keeps the accepted scope-staging ambiguity; D5 verifies real dry-run
+	// staging has no index effect. These controls do not prove a new branch.
+	it.each(["git add -A -- src", "git add -n src/agent.ts"])(
+		"keeps scope-staging and dry-run controls (D3,D5): %s",
+		{ timeout: 30_000 },
+		async (stage) => {
+			seedIncomingBranch();
+			const file = path.join(repoDir, "src/agent.ts");
+			const command = `git merge --no-commit incoming && echo agent > src/agent.ts && ${stage}`;
+			const runtime = integrationRuntime("literal-stage-control");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			const staged = execSync("git diff --cached --name-only", { cwd: repoDir })
+				.toString()
+				.split("\n");
+			expect(staged.includes("src/agent.ts")).toBe(stage.includes("-A"));
+			const dispatched = (await dispatchedWrites()).map((d) => d.filePath);
+			if (stage.includes("-A"))
+				expect(dispatched).not.toContain(normalizeMapKey(file));
+			else expect(dispatched).toContain(normalizeMapKey(file));
+		},
+	);
+
+	// #5918 r6 admits two bounded real-git calls (command + status) to prove
+	// the patch is the only staged path; an index stub cannot prove that.
+	// #5918 r6 / CR 7A31L5: HEAD movement cannot attribute a later patch
+	// to the merge. Exercise the real call/result handlers and real index.
+	it(
+		"dispatches an indexed agent patch after a completed merge (M6)",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			const patch = path.join(tmpDir, "agent.patch");
+			fs.writeFileSync(
+				patch,
+				"diff --git a/src/agent.ts b/src/agent.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/agent.ts\n@@ -0,0 +1 @@\n+agent\n",
+			);
+			const command = `git merge incoming && git apply --index "${patch}"`;
+			const runtime = integrationRuntime("completed-merge-agent-patch");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			expect(
+				execSync("git status --porcelain", { cwd: repoDir }).toString().trim(),
+			).toBe("A  src/agent.ts");
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/agent.ts")),
+			);
+		},
+	);
+
+	// #5918 r5: an old marker belongs to its earlier call, not the refused
+	// integration that follows an opaque agent write (Greptile 7A3lO1).
+	it.each([
+		"git merge other",
+		"git merge --ff-only incoming",
+		"git merge incoming",
+	])(
+		"dispatches agent edits despite an earlier squash marker (M1): %s",
+		{ timeout: 30_000 },
+		async (merge) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("stale-squash-marker");
+			const first = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, first)),
+			);
+			execSync(first, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, first));
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			const before = fs.readFileSync(marker, "utf8");
+			const script = path.join(tmpDir, "stale-marker-edit.cjs");
+			fs.writeFileSync(
+				script,
+				"require('fs').appendFileSync('src/imported.ts','agent'); require('child_process').execSync('git add -A');",
+			);
+			const command = `node "${script}"; ${merge} || true`;
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			expect(fs.existsSync(marker)).toBe(merge !== "git merge incoming");
+			if (fs.existsSync(marker))
+				expect(fs.readFileSync(marker, "utf8")).toBe(before);
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each(["", "; git merge incoming || true"])(
+		"dispatches an opaque script under an old unresolved merge (M2): %s",
+		{ timeout: 30_000 },
+		async (tail) => {
+			seedIncomingBranch();
+			// Make incoming conflict too, leaving MERGE_HEAD after the first call.
+			execSync("git checkout -q incoming", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src/conflict.ts"), "other side\n");
+			execSync(
+				"git add -A && git commit -qm conflict && git checkout -q master",
+				{ cwd: repoDir },
+			);
+			const runtime = integrationRuntime("stale-merge-marker");
+			const first = "git merge incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, first)),
+			);
+			expect(() => execSync(first, { cwd: repoDir })).toThrow();
+			await handleToolResult(cleanResultDepsFor(runtime, first, true));
+			expect(fs.existsSync(path.join(repoDir, ".git", "MERGE_HEAD"))).toBe(
+				true,
+			);
+			const script = path.join(tmpDir, "unresolved-marker-edit.cjs");
+			fs.writeFileSync(
+				script,
+				"require('fs').appendFileSync('src/imported.ts','agent'); require('child_process').execSync('git add -A');",
+			);
+			const command = `node "${script}"${tail}`;
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it(
+		"excludes a second squash whose marker content changes (M3)",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			execSync("git checkout -qb other incoming", { cwd: repoDir });
+			fs.writeFileSync(
+				path.join(repoDir, "src/imported.ts"),
+				"second incoming\n",
+			);
+			execSync(
+				"git add -A && git commit -qm second && git checkout -q master",
+				{ cwd: repoDir },
+			);
+			const runtime = integrationRuntime("changed-squash-marker");
+			const first = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, first)),
+			);
+			execSync(first, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, first));
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			const baseline = fs.readFileSync(marker, "utf8");
+			const coarseTime = new Date("2026-01-01T00:00:00Z");
+			fs.utimesSync(marker, coarseTime, coarseTime);
+			// Restore the index without deleting the first call's squash message.
+			execSync("git restore --source=HEAD --staged --worktree .", {
+				cwd: repoDir,
+			});
+			expect(fs.readFileSync(marker, "utf8")).toBe(baseline);
+			const command = "git merge --squash other";
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			fs.utimesSync(marker, coarseTime, coarseTime);
+			expect(fs.statSync(marker).mtimeMs).toBe(coarseTime.getTime());
+			expect(fs.readFileSync(marker, "utf8")).not.toBe(baseline);
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).not.toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each(["unreadable", "oversized"])(
+		"retains dispatch with %s pre-call marker content (M5)",
+		{ timeout: 30_000 },
+		async (kind) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("unavailable-marker-content");
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			if (kind === "unreadable") fs.mkdirSync(marker);
+			else fs.writeFileSync(marker, Buffer.alloc(8 * 1024 * 1024 + 1, 120));
+			const command = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			if (kind === "unreadable") fs.rmdirSync(marker);
+			else fs.unlinkSync(marker);
+			execSync(command, { cwd: repoDir });
+			(await pipelineMock()).mockClear();
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+			expect(
+				getDegradationSummary().some(
+					(row) =>
+						row.kind === "opaque-capture-refused" &&
+						row.latestReasons.some((reason) =>
+							reason.subject.endsWith(":integration-markers"),
+						),
+				),
+			).toBe(true);
+		},
+	);
+
+	it(
+		"retains dispatch when the post-call marker cannot be read",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("unavailable-post-marker");
+			const command = "git merge --squash incoming";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			const marker = path.join(repoDir, ".git", "SQUASH_MSG");
+			fs.unlinkSync(marker);
+			fs.mkdirSync(marker);
+			(await pipelineMock()).mockClear();
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each(["|| true", "; true"])(
+		"dispatches staged agent work when a refused merge is masked by %s",
+		{ timeout: 30_000 },
+		async (tail) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("masked-refusal");
+			const script = path.join(tmpDir, "edit-and-stage.cjs");
+			fs.writeFileSync(
+				script,
+				"require('fs').writeFileSync('src/generated.ts','agent'); require('fs').appendFileSync('src/imported.ts','agent'); require('child_process').execSync('git add -A');",
+			);
+			const command = `node "${script}"; git merge incoming ` + tail;
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			const dispatched = (await dispatchedWrites()).map((d) => d.filePath);
+			expect(dispatched).toContain(
+				normalizeMapKey(path.join(repoDir, "src/generated.ts")),
+			);
+			expect(dispatched).toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each([
+		"git merge --no-commit incoming && false",
+		"git merge --squash incoming && false",
+	])(
+		"excludes incoming bytes despite a failing continuation: %s",
+		{ timeout: 30_000 },
+		async (command) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("successful-integration-failed-call");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			expect(() => execSync(command, { cwd: repoDir })).toThrow();
+			await handleToolResult(cleanResultDepsFor(runtime, command, true));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).not.toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each([
+		"git merge --no-commit incoming; true",
+		"git merge --no-commit incoming | cat",
+		"git merge --no-commit incoming & wait",
+	])(
+		"uses checkout evidence for a successful shell integration shape: %s",
+		{ timeout: 30_000 },
+		async (command) => {
+			seedIncomingBranch();
+			const runtime = integrationRuntime("integration-shell-shape");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).not.toContain(
+				normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+			);
+		},
+	);
+
+	it.each(["git cherry-pick -n incoming", "git revert -n HEAD"])(
+		"keeps dispatch when integration has only AUTO_MERGE evidence: %s",
+		{ timeout: 30_000 },
+		async (command) => {
+			seedIncomingBranch();
+			const target = path.join(
+				repoDir,
+				"src",
+				command.includes("cherry-pick") ? "imported.ts" : "conflict.ts",
+			);
+			const runtime = integrationRuntime("integration-no-token");
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+			expect((await dispatchedWrites()).map((d) => d.filePath)).toContain(
+				normalizeMapKey(target),
+			);
+		},
+	);
+
+	it(
+		"resolves secondary-session restore operands from the host cwd",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			const primary = path.join(tmpDir, "primary");
+			execFileSync("git", ["worktree", "add", "--detach", primary], {
+				cwd: repoDir,
+			});
+			const runtime = integrationRuntime("secondary-cwd");
+			runtime.projectRoot = primary;
+			const command = "git checkout incoming -- src/imported.ts";
+			(await pipelineMock()).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			const deps = cleanResultDepsFor(runtime, command);
+			deps.cwd = repoDir;
+			await handleToolResult(deps);
+			expect(await dispatchedWrites()).toEqual([
+				{
+					filePath: normalizeMapKey(path.join(repoDir, "src/imported.ts")),
+					authored: false,
+				},
+			]);
+		},
+	);
+
+	it(
+		"does not dispatch a successful merge --no-commit's incoming files as the agent's writes",
+		{ timeout: 30_000 },
+		async () => {
+			const imported = path.join(repoDir, "src", "imported.ts");
+			const added = path.join(repoDir, "src", "added.ts");
+			seedIncomingBranch();
+
+			const runtime = integrationRuntime("clean-integration");
+			const command = "git merge --no-commit incoming";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			const listed = dispatched
+				.map((d) => `${d.filePath} authored=${d.authored}`)
+				.join(", ");
+			expect(
+				dispatched.map((d) => d.filePath),
+				listed,
+			).not.toContain(normalizeMapKey(imported));
+			expect(listed).not.toContain(normalizeMapKey(added));
+		},
+	);
+
+	// The exclusion is silent by construction, as in the failed case: the
+	// dropped files simply never dispatch. This row is the production evidence
+	// that the clean-integration filter ran and how much it removed.
+	it(
+		"records how many incoming paths a successful merge excluded",
+		{ timeout: 30_000 },
+		async () => {
+			const previousTestMode = process.env.PI_LENS_TEST_MODE;
+			process.env.PI_LENS_TEST_MODE = "0";
+			try {
+				seedIncomingBranch();
+
+				const runtime = integrationRuntime("clean-integration-telemetry");
+				const command = "git merge --no-commit incoming";
+				const beforeLines = await latencyBaseline();
+
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(callDepsFor(runtime, command)),
+				);
+				execSync(command, { cwd: repoDir });
+				await handleToolResult(cleanResultDepsFor(runtime, command));
+
+				const appended = await appendedLatencyRows(beforeLines);
+				const record = appended.find((l) =>
+					l.includes("opaque_mutation_incoming_excluded"),
+				);
+				expect(record, appended.join("\n")).toBeDefined();
+				expect(record).toContain("excluded:2");
+			} finally {
+				if (previousTestMode === undefined)
+					delete process.env.PI_LENS_TEST_MODE;
+				else process.env.PI_LENS_TEST_MODE = previousTestMode;
+			}
+		},
+	);
+
+	// The same outcome through `git pull --no-commit`: fetch + merge, so the
+	// staged result is the remote's content and HEAD does not move. The remote
+	// must DIVERGE (CR4, review round 2): a fast-forwardable pull ignores
+	// --no-commit, stages nothing, and the exclusion would have nothing to act
+	// on — the case passed pre-fix and survived the clean arm's removal.
+	it(
+		"does not dispatch a successful pull --no-commit's incoming files",
+		{ timeout: 30_000 },
+		async () => {
+			// Clone BEFORE the local commit, then let both sides commit, so the
+			// pull has a real merge to stage.
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "imported.ts"), "incoming\n");
+			fs.writeFileSync(path.join(repoDir, "src", "added.ts"), "added\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			const originDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-opaque-origin-clean-"),
+			);
+			const remoteAdded = path.join(repoDir, "src", "remote-added.ts");
+			try {
+				execSync(`git clone -q "${repoDir}" "${originDir}"`);
+				execSync("git config user.email t@t.local", { cwd: originDir });
+				execSync("git config user.name t", { cwd: originDir });
+				// Local side: one commit master the clone does not have.
+				fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "local\n");
+				execSync("git add -A && git commit -qm local", { cwd: repoDir });
+				// Remote side: one commit on top of the shared base, adding a
+				// file master never touched, so the merge conflicts nowhere.
+				fs.writeFileSync(
+					path.join(originDir, "src", "remote-added.ts"),
+					"remote\n",
+				);
+				execSync("git add -A && git commit -qm remote", { cwd: originDir });
+
+				const runtime = integrationRuntime("clean-pull");
+				const command = `git pull --no-rebase --no-commit "${originDir}" master`;
+				(await pipelineMock()).mockClear();
+
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(callDepsFor(runtime, command)),
+				);
+				execSync(command, { cwd: repoDir });
+				// CR4: the staged state is the mechanism under test. Assert it
+				// before the recovery runs, so removing the clean arm reds this
+				// case instead of the fixture quietly fast-forwarding.
+				expect(
+					execFileSync("git", ["status", "--porcelain"], {
+						cwd: repoDir,
+						encoding: "utf8",
+					}),
+				).toContain("A  src/remote-added.ts");
+				await handleToolResult(cleanResultDepsFor(runtime, command));
+
+				const dispatched = (await dispatchedWrites()).map((d) => d.filePath);
+				expect(dispatched).not.toContain(normalizeMapKey(remoteAdded));
+			} finally {
+				removeTempDirSync(originDir);
+			}
+		},
+	);
+
+	// #5896's sibling shape: `git checkout <ref> -- <files>` restores content
+	// from another ref. It still dispatches (the #1668 freshness rule: a stale
+	// diagnostic must not survive the restore) but takes an uncredited write's
+	// verdict — no authorship, no blocker channel, no format/autofix.
+	it(
+		"withholds the credit of a git checkout <ref> -- path restore",
+		{ timeout: 30_000 },
+		async () => {
+			const restored = path.join(repoDir, "src", "imported.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(restored, "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(restored, "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("vcs-restored");
+			const command = "git checkout incoming -- src/imported.ts";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(restored), authored: false },
+			]);
+		},
+	);
+
+	// #2060 F5 through the handler: an opaque write staged during the same
+	// command that then fails to merge stays dispatched and credited. This is
+	// the direction the failed/clean mapping protects: mapping the refused
+	// merge to the clean outcome would exclude the agent's staged file.
+	it(
+		"keeps an opaque write staged during a refused merge dispatched",
+		{ timeout: 30_000 },
+		async () => {
+			const generated = path.join(repoDir, "src", "generated.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(path.join(repoDir, "src", "conflict.ts"), "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("refused-merge-f5");
+			const command =
+				"node -e \"require('fs').writeFileSync('src/generated.ts','gen')\" && git add -A && git merge incoming";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			expect(() => execSync(command, { cwd: repoDir })).toThrow();
+			// The refusal is the mechanism under test: no unmerged entry exists.
+			expect(
+				execFileSync("git", ["status", "--porcelain"], {
+					cwd: repoDir,
+					encoding: "utf8",
+				}),
+			).not.toMatch(/^(?:U.|.U|DD|AA)/m);
+			await handleToolResult(cleanResultDepsFor(runtime, command, true));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched.map((d) => d.filePath)).toContain(
+				normalizeMapKey(generated),
+			);
+			// #5616: the command failed, so its unnamed write stays uncredited —
+			// disclosed, not stopped on. The pin is the dispatch itself: mapping
+			// the refused merge to the clean outcome would exclude the file.
+			expect(
+				dispatched.find((d) => d.filePath === normalizeMapKey(generated))
+					?.authored,
+			).toBe(false);
+		},
+	);
+
+	// A plain `git checkout -- <file>` restores the agent's own staged state
+	// (the index), not another ref's content: full credit stays.
+	it(
+		"keeps the credit of a git checkout -- path restore from the index",
+		{ timeout: 30_000 },
+		async () => {
+			const restored = path.join(repoDir, "src", "imported.ts");
+			fs.writeFileSync(restored, "staged\n");
+			execSync("git add -A", { cwd: repoDir });
+			fs.writeFileSync(restored, "dirty\n");
+
+			const runtime = integrationRuntime("index-restored");
+			const command = "git checkout -- src/imported.ts";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(restored), authored: true },
+			]);
+		},
+	);
+
+	// The sweep's OUT case, pinned end to end: `git stash pop` brings the
+	// agent's OWN stashed work back, so recovery keeps crediting it.
+	it(
+		"keeps the credit of a git stash pop of the agent's own work",
+		{ timeout: 30_000 },
+		async () => {
+			const stashed = path.join(repoDir, "src", "imported.ts");
+			fs.writeFileSync(stashed, "agent work\n");
+			execSync("git stash -q", { cwd: repoDir });
+
+			const runtime = integrationRuntime("stash-pop");
+			const command = "git stash pop";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(stashed), authored: true },
+			]);
+		},
+	);
+
+	// R1 (review round 2): a DIRECTORY operand names what the VCS wrote, so its
+	// recovered files must take the uncredited verdict too. Round 1's
+	// source-extension operand test left this family credited with blockers —
+	// the exact #5896 defect, one operand spelling later.
+	it(
+		"withholds the credit of a git checkout <ref> -- directory restore",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+
+			const runtime = integrationRuntime("vcs-restored-dir");
+			const command = "git checkout incoming -- src";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			const imported = dispatched.find(
+				(d) =>
+					d.filePath ===
+					normalizeMapKey(path.join(repoDir, "src", "imported.ts")),
+			);
+			expect(
+				imported,
+				dispatched
+					.map((d) => `${d.filePath} authored=${d.authored}`)
+					.join(", "),
+			).toBeDefined();
+			expect(imported?.authored).toBe(false);
+			const added = dispatched.find(
+				(d) =>
+					d.filePath === normalizeMapKey(path.join(repoDir, "src", "added.ts")),
+			);
+			expect(added?.authored).toBe(false);
+		},
+	);
+
+	// R2/CR1 (review round 2): an agent edit that follows a restore in the SAME
+	// command is the agent's own write again — the last segment that wrote the
+	// file decides. The scan names the sed edit, so the rewritten evidence
+	// clears the withholding.
+	it(
+		"keeps the credit of an agent edit that follows a checkout <ref> -- restore in the same command",
+		{ timeout: 30_000 },
+		async () => {
+			const restored = path.join(repoDir, "src", "imported.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(restored, "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(restored, "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("vcs-restored-then-edit");
+			const command =
+				"git checkout incoming -- src/imported.ts && sed -i 's/incoming/edited/' src/imported.ts";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(restored), authored: true },
+			]);
+		},
+	);
+
+	// R2/CR1's unnamed half: a post-restore write the scan cannot name (a node
+	// one-liner) still re-authored the bytes. Status evidence answers: the
+	// worktree no longer matches the index the restore staged. In-doubt fails
+	// toward crediting the agent, never toward skipping the edit.
+	it(
+		"keeps the credit of a post-restore edit the scan cannot name",
+		{ timeout: 30_000 },
+		async () => {
+			const restored = path.join(repoDir, "src", "imported.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(restored, "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(restored, "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("vcs-restored-unnamed-edit");
+			const command =
+				"git checkout incoming -- src/imported.ts && node -e \"require('fs').appendFileSync('src/imported.ts','agent\\n')\"";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(restored), authored: true },
+			]);
+		},
+	);
+
+	// R2/CR1 staging evidence (review round 2): an agent edit the scan cannot
+	// name, hidden again by the command's own `git add` (the worktree matches
+	// the index once more), keeps its credit through the rewritten set — the
+	// Y-status evidence alone answers "edited" only while the worktree diverges.
+	it(
+		"keeps the credit of a post-restore edit the command stages after",
+		{ timeout: 30_000 },
+		async () => {
+			const restored = path.join(repoDir, "src", "imported.ts");
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(restored, "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(restored, "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("vcs-restored-staged-edit");
+			const command =
+				"git checkout incoming -- src/imported.ts && node -e \"require('fs').appendFileSync('src/imported.ts','agent\\n')\" && git add src/imported.ts";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			expect(dispatched).toEqual([
+				{ filePath: normalizeMapKey(restored), authored: true },
+			]);
+		},
+	);
+
+	// R3/CR2 (review round 2): an agent edit the command stages AFTER a clean
+	// integration is the agent's work, not the other side's content. The
+	// command's own `git add` names the path, so the exclusion must keep it.
+	it(
+		"keeps an agent edit the command stages after a clean integration",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+
+			const runtime = integrationRuntime("clean-integration-staged-edit");
+			const command =
+				"git merge --no-commit incoming && echo agent >> src/imported.ts && git add src/imported.ts";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			const imported = dispatched.find(
+				(d) =>
+					d.filePath ===
+					normalizeMapKey(path.join(repoDir, "src", "imported.ts")),
+			);
+			expect(
+				imported,
+				dispatched
+					.map((d) => `${d.filePath} authored=${d.authored}`)
+					.join(", "),
+			).toBeDefined();
+			expect(imported?.authored).toBe(true);
+		},
+	);
+
+	// CR3 (review round 2): an excluded integration path never dispatches, but
+	// a dependent dispatched in the primary phase must still be checked
+	// against its NEW bytes, so it joins the awaited resync send. The real
+	// subscriber seam (disk-changes) is the delivery's read-back.
+	it(
+		"sends a merge's excluded incoming paths to the awaited resync population",
+		{ timeout: 30_000 },
+		async () => {
+			seedIncomingBranch();
+			const seen: string[] = [];
+			const hold = vi.fn(async () => {});
+			delayInside(hold, 30);
+			let subscriberCompleted = false;
+			const dispatchSawCompleted: boolean[] = [];
+			const pipeline = await pipelineMock();
+			const original = pipeline.getMockImplementation()!;
+			pipeline.mockImplementation(async (...args) => {
+				dispatchSawCompleted.push(subscriberCompleted);
+				return original(...args);
+			});
+			const unsubscribe = subscribeDiskChange(
+				"opaque-integration-resync-test",
+				async (change) => {
+					if (
+						change.origin === "bash-recovery" &&
+						Array.isArray(change.paths)
+					) {
+						seen.push(...change.paths);
+						await hold();
+						subscriberCompleted = true;
+					}
+				},
+				["bash-recovery"],
+			);
+			try {
+				const runtime = integrationRuntime("clean-integration-resync");
+				const command =
+					"git merge --no-commit incoming && echo agent > src/dependent.ts";
+				(await pipelineMock()).mockClear();
+
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(callDepsFor(runtime, command)),
+				);
+				execSync(command, { cwd: repoDir });
+				await handleToolResult(cleanResultDepsFor(runtime, command));
+				expect(dispatchSawCompleted).toEqual([true]);
+
+				// The excluded files never dispatch, but their bytes reach the
+				// awaited primary send.
+				const dispatched = (await dispatchedWrites()).map((d) => d.filePath);
+				expect(dispatched).toContain(
+					normalizeMapKey(path.join(repoDir, "src/dependent.ts")),
+				);
+				expect(dispatched).not.toContain(
+					normalizeMapKey(path.join(repoDir, "src", "imported.ts")),
+				);
+				expect(seen.join("\n")).toContain(
+					normalizeMapKey(path.join(repoDir, "src", "imported.ts")),
+				);
+			} finally {
+				pipeline.mockImplementation(original);
+				unsubscribe();
+			}
+		},
+	);
+
+	// R4 (review round 2): `git checkout --theirs -- <file>` stages the other
+	// side's content during conflict resolution — neither an integration nor a
+	// ref restore in round 1's table, so the incoming content kept credit.
+	it.each(["conflict.ts", "café.ts", "unicode-λ.ts", "日本語.ts"])(
+		"withholds the credit of a git checkout --theirs -- path restore: %s",
+		{ timeout: 30_000 },
+		async (fileName) => {
+			const conflicted = path.join(repoDir, "src", fileName);
+			// Both sides edit conflict.ts, so the merge actually conflicts and the
+			// `||` arm runs (seedIncomingBranch's disjoint changes would merge
+			// cleanly and move HEAD instead).
+			execSync("git checkout -qb incoming", { cwd: repoDir });
+			fs.writeFileSync(conflicted, "incoming\n");
+			execSync("git add -A && git commit -qm incoming", { cwd: repoDir });
+			execSync("git checkout -q master", { cwd: repoDir });
+			fs.writeFileSync(conflicted, "local\n");
+			execSync("git add -A && git commit -qm local", { cwd: repoDir });
+
+			const runtime = integrationRuntime("conflict-side");
+			const command =
+				"git merge incoming || git checkout --theirs -- " +
+				"'src/" +
+				fileName +
+				"'";
+			(await pipelineMock()).mockClear();
+
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDepsFor(runtime, command)),
+			);
+			execSync(command, { cwd: repoDir });
+			await handleToolResult(cleanResultDepsFor(runtime, command));
+
+			const dispatched = await dispatchedWrites();
+			const entry = dispatched.find(
+				(d) => d.filePath === normalizeMapKey(conflicted),
+			);
+			expect(
+				entry,
+				dispatched
+					.map((d) => `${d.filePath} authored=${d.authored}`)
+					.join(", "),
+			).toBeDefined();
+			expect(entry?.authored).toBe(false);
 		},
 	);
 });

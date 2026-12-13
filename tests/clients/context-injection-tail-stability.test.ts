@@ -123,6 +123,7 @@ async function session(
 	name: string,
 	responses: Parameters<typeof startPiSession>[0]["responses"],
 	flags: ReadonlyMap<string, boolean> = RETAIN,
+	options?: { captureUi?: boolean },
 ): Promise<PiSession> {
 	const cwd = `${fixture.root}/${name}/proj`;
 	fs.mkdirSync(cwd, { recursive: true });
@@ -134,6 +135,7 @@ async function session(
 		startupMode: "quick",
 		flags,
 		responses,
+		...(options?.captureUi ? { captureUi: true } : {}),
 	});
 }
 
@@ -421,6 +423,394 @@ describe("request N+1 keeps the exact prefix request N sent", () => {
 			expect((await contextRows(handle))[atThird]).toMatchObject({
 				retention: { retainedNew: false, declined: "entry-cap" },
 			});
+		});
+	});
+
+	it("warns the operator once per session on retain decline and warns again in a new session (#5935)", async () => {
+		const findings = ["A", "B", "C", "D"].map(
+			(letter) => `TAIL_WARN_FINDING_${letter}_END`,
+		);
+		await withRetainConfig({ retainMaxEntries: 2 }, async () => {
+			const cwd1 = `${fixture.root}/tail-warn-s1/proj`;
+			const first = await session(
+				"tail-warn-s1",
+				[
+					...findings.map((finding) => stagingReply(cwd1, finding)),
+					readCall(cwd1),
+					fauxAssistantMessage("done"),
+				],
+				RETAIN,
+				{ captureUi: true },
+			);
+			await first.prompt("look at the notes");
+
+			// Two declines in the same session (3rd and 4th injections past cap 2)
+			// still emit only one operator warning through ctx.ui.notify.
+			const declineRows1 = (await contextRows(first)).filter(
+				(row) =>
+					(row.retention as { declined?: string } | undefined)?.declined ===
+					"entry-cap",
+			);
+			expect(declineRows1.length).toBeGreaterThanOrEqual(2);
+
+			const warnings1 = first.notifications.filter(
+				(notice) =>
+					notice.type === "warning" &&
+					notice.message.includes("context-injection retention declined"),
+			);
+			expect(warnings1).toHaveLength(1);
+			expect(warnings1[0]?.message).toContain("entry-cap");
+			expect(warnings1[0]?.message).toContain(
+				"contextInjection.retainMaxEntries",
+			);
+			expect(warnings1[0]?.message).toMatch(/cached prefix/i);
+
+			// Existing degradation row in latency.log stays intact.
+			const latency1 = await first.latencyRows();
+			expect(latency1.skipped).toBe(0);
+			const sessionId1 = first.session.sessionManager.getSessionId();
+			const degradationRows1 = latency1.rows.filter((row) => {
+				const typed = row as {
+					phase?: unknown;
+					metadata?: { kind?: unknown; subject?: unknown };
+				};
+				return (
+					typed.phase === "degradation_ledger" &&
+					typed.metadata?.kind === "context-injection-retain-declined" &&
+					typed.metadata?.subject === `entry-cap:${sessionId1}`
+				);
+			});
+			expect(degradationRows1).toHaveLength(1);
+			await first.dispose();
+
+			// A new session warns again when its cap fills.
+			const cwd2 = `${fixture.root}/tail-warn-s2/proj`;
+			const second = await session(
+				"tail-warn-s2",
+				[
+					...findings.slice(0, 3).map((finding) => stagingReply(cwd2, finding)),
+					readCall(cwd2),
+					fauxAssistantMessage("done"),
+				],
+				RETAIN,
+				{ captureUi: true },
+			);
+			await second.prompt("look at the notes");
+			const warnings2 = second.notifications.filter(
+				(notice) =>
+					notice.type === "warning" &&
+					notice.message.includes("context-injection retention declined"),
+			);
+			expect(warnings2).toHaveLength(1);
+			expect(warnings2[0]?.message).toContain("entry-cap");
+			expect(warnings2[0]?.message).toContain(
+				"contextInjection.retainMaxEntries",
+			);
+		});
+	});
+
+	it("routes a retain-decline warning to the declining session's own UI even after a sibling session starts (#5935)", async () => {
+		interface ContextRunner {
+			emitContext(
+				messages: Array<{ role: string; content: unknown }>,
+			): Promise<Array<{ role: string; content: unknown }>>;
+		}
+		await withRetainConfig({ retainMaxEntries: 1 }, async () => {
+			const sessionA = await session(
+				"tail-warn-own-ctx-a",
+				[fauxAssistantMessage("unused")],
+				RETAIN,
+				{ captureUi: true },
+			);
+			const runnerA = (
+				sessionA.session as unknown as { extensionRunner: ContextRunner }
+			).extensionRunner;
+			const first = [{ role: "user", content: "q0" }];
+			stage(sessionA.cwd, "TAIL_OWN_CTX_A1");
+			await runnerA.emitContext(first);
+
+			// Session B starts while A is live, overwriting the process-global
+			// latestEventCtx with B's own ctx.
+			const sessionB = await session(
+				"tail-warn-own-ctx-b",
+				[fauxAssistantMessage("unused")],
+				RETAIN,
+				{ captureUi: true },
+			);
+
+			// A's next request declines on entry-cap (cap=1). Its warning must
+			// reach A's own UI, never B's.
+			const second = [
+				...first,
+				{ role: "assistant", content: "a0" },
+				{ role: "user", content: "q1" },
+			];
+			stage(sessionA.cwd, "TAIL_OWN_CTX_A2");
+			await runnerA.emitContext(second);
+
+			const warningsA = sessionA.notifications.filter(
+				(notice) =>
+					notice.type === "warning" &&
+					notice.message.includes("context-injection retention declined"),
+			);
+			const warningsB = sessionB.notifications.filter(
+				(notice) =>
+					notice.type === "warning" &&
+					notice.message.includes("context-injection retention declined"),
+			);
+			expect(warningsA).toHaveLength(1);
+			expect(warningsA[0]?.message).toContain("entry-cap");
+			expect(warningsB).toHaveLength(0);
+			await sessionB.dispose();
+			await sessionA.dispose();
+
+			// Mode suppression is also scoped to the declining request's own ctx:
+			// a print-mode sibling cannot suppress a TUI session, while a print-mode
+			// session suppresses its own warning.
+			const sessionC = await session(
+				"tail-warn-own-ctx-tui",
+				[fauxAssistantMessage("unused")],
+				RETAIN,
+				{ captureUi: true },
+			);
+			const runnerC = (
+				sessionC.session as unknown as { extensionRunner: ContextRunner }
+			).extensionRunner;
+			const sessionCId = sessionC.session.sessionManager.getSessionId();
+			stage(sessionC.cwd, "TAIL_OWN_CTX_C1", sessionCId);
+			await runnerC.emitContext(first);
+
+			// Start a print-mode sibling (no captureUi -> headless print mode) with
+			// its own uiContext spy to prove its own decline is suppressed by mode.
+			const printCwd = path.join(
+				fixture.root,
+				"tail-warn-own-ctx-print",
+				"proj",
+			);
+			fs.mkdirSync(path.join(printCwd, ".git"), { recursive: true });
+			const host = hostModule();
+			const sessionCSession = sessionC.session as unknown as {
+				readonly model: unknown;
+				readonly modelRuntime: unknown;
+				readonly settingsManager: unknown;
+				readonly resourceLoader: unknown;
+			};
+			const createdPrint = await host.createAgentSessionFromServices({
+				services: {
+					cwd: printCwd,
+					agentDir: path.join(fixture.root, "agent"),
+					modelRuntime: sessionCSession.modelRuntime,
+					settingsManager: sessionCSession.settingsManager,
+					resourceLoader: sessionCSession.resourceLoader,
+				},
+				sessionManager: host.SessionManager.inMemory(printCwd),
+				model: sessionCSession.model,
+			} as unknown as Parameters<
+				typeof host.createAgentSessionFromServices
+			>[0]);
+			const printSession = createdPrint.session as unknown as {
+				readonly sessionManager: { getSessionId(): string };
+				readonly extensionRunner: ContextRunner;
+				bindExtensions(bindings: {
+					mode?: "tui" | "print" | "json" | "rpc";
+					uiContext?: Record<string, unknown>;
+					onError: (error: unknown) => void;
+				}): Promise<void>;
+				dispose(): void;
+			};
+			const printNotices: Array<{ message: string; type?: string }> = [];
+			try {
+				await printSession.bindExtensions({
+					mode: "print",
+					uiContext: {
+						notify(message: string, type?: string) {
+							printNotices.push({ message, type });
+						},
+						setStatus() {},
+						setWidget() {},
+						setWorkingMessage() {},
+						setFooter() {},
+						setTitle() {},
+						setEditorText() {},
+						getEditorText: () => "",
+						setToolsExpanded() {},
+						getToolsExpanded: () => false,
+						theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+					},
+					onError: () => undefined,
+				});
+
+				// TUI session C declines while print-mode sibling is latestEventCtx:
+				// C still warns its own UI.
+				stage(sessionC.cwd, "TAIL_OWN_CTX_C2", sessionCId);
+				await runnerC.emitContext(second);
+				const warningsC = sessionC.notifications.filter(
+					(notice) =>
+						notice.type === "warning" &&
+						notice.message.includes("context-injection retention declined"),
+				);
+				expect(warningsC).toHaveLength(1);
+				expect(warningsC[0]?.message).toContain("entry-cap");
+
+				// Print-mode sibling's own decline stays suppressed by its own mode.
+				const printId = printSession.sessionManager.getSessionId();
+				stage(printCwd, "TAIL_OWN_CTX_P1", printId);
+				await printSession.extensionRunner.emitContext(first);
+				stage(printCwd, "TAIL_OWN_CTX_P2", printId);
+				await printSession.extensionRunner.emitContext(second);
+				expect(printNotices).toHaveLength(0);
+			} finally {
+				printSession.dispose();
+			}
+		});
+	});
+
+	it("resets the retain-decline warning latch and retained entries on an admitted sequential-replacement session_start for the same id, not on duplicate delivery or live siblings (#5935)", async () => {
+		interface EmbeddedRunner {
+			emit(event: Record<string, unknown>): Promise<unknown>;
+			emitContext(
+				messages: Array<{ role: string; content: unknown }>,
+			): Promise<Array<{ role: string; content: unknown }>>;
+		}
+		interface EmbeddedSession {
+			readonly model: unknown;
+			readonly modelRuntime: unknown;
+			readonly settingsManager: unknown;
+			readonly resourceLoader: unknown;
+			readonly sessionManager: { getSessionId(): string };
+			readonly extensionRunner: EmbeddedRunner;
+			bindExtensions(bindings: {
+				uiContext?: Record<string, unknown>;
+				mode?: "tui" | "print" | "json" | "rpc";
+				onError: (error: unknown) => void;
+			}): Promise<void>;
+			dispose(): void;
+		}
+		await withRetainConfig({ retainMaxEntries: 1 }, async () => {
+			const primary = await session(
+				"tail-warn-seq-replace-primary",
+				[fauxAssistantMessage("unused")],
+				RETAIN,
+				{ captureUi: true },
+			);
+			const primarySession = primary.session as unknown as EmbeddedSession;
+			const t1 = [{ role: "user", content: "q0" }];
+			const t2 = [
+				...t1,
+				{ role: "assistant", content: "a0" },
+				{ role: "user", content: "q1" },
+			];
+			const t3 = [
+				...t2,
+				{ role: "assistant", content: "a1" },
+				{ role: "user", content: "q2" },
+			];
+			const declineWarnings = (
+				list: ReadonlyArray<{ message: string; type?: string }>,
+			) =>
+				list.filter(
+					(notice) =>
+						notice.type === "warning" &&
+						notice.message.includes("context-injection retention declined"),
+				);
+
+			// Primary fills cap=1 and declines once -> 1 warning.
+			stage(primary.cwd, "SEQ_PRIMARY_1");
+			await primarySession.extensionRunner.emitContext(t1);
+			stage(primary.cwd, "SEQ_PRIMARY_2");
+			await primarySession.extensionRunner.emitContext(t2);
+			expect(declineWarnings(primary.notifications)).toHaveLength(1);
+
+			const siblingCwd = path.join(
+				fixture.root,
+				"tail-warn-seq-replace-sibling",
+				"proj",
+			);
+			fs.mkdirSync(path.join(siblingCwd, ".git"), { recursive: true });
+			const host = hostModule();
+			const created = await host.createAgentSessionFromServices({
+				services: {
+					cwd: siblingCwd,
+					agentDir: path.join(fixture.root, "agent"),
+					modelRuntime: primarySession.modelRuntime,
+					settingsManager: primarySession.settingsManager,
+					resourceLoader: primarySession.resourceLoader,
+				},
+				sessionManager: host.SessionManager.inMemory(siblingCwd),
+				model: primarySession.model,
+			} as unknown as Parameters<
+				typeof host.createAgentSessionFromServices
+			>[0]);
+			const sibling = created.session as unknown as EmbeddedSession;
+			const siblingNotices: Array<{ message: string; type?: string }> = [];
+			try {
+				await sibling.bindExtensions({
+					mode: "tui",
+					uiContext: {
+						notify(message: string, type?: string) {
+							siblingNotices.push({ message, type });
+						},
+						setStatus() {},
+						setWidget() {},
+						setWorkingMessage() {},
+						setFooter() {},
+						setTitle() {},
+						setEditorText() {},
+						getEditorText: () => "",
+						setToolsExpanded() {},
+						getToolsExpanded: () => false,
+						theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+					},
+					onError: () => undefined,
+				});
+				const siblingId = sibling.sessionManager.getSessionId();
+				expect(siblingId).not.toBe(
+					primarySession.sessionManager.getSessionId(),
+				);
+
+				// Sibling fills cap=1 and declines once -> 1 warning.
+				stage(siblingCwd, "SEQ_SIBLING_1", siblingId);
+				await sibling.extensionRunner.emitContext(t1);
+				stage(siblingCwd, "SEQ_SIBLING_2", siblingId);
+				await sibling.extensionRunner.emitContext(t2);
+				expect(declineWarnings(siblingNotices)).toHaveLength(1);
+
+				// Admitted sequential-replacement session_start for the SAME primary
+				// session id (no session_shutdown in between).
+				const replacementEvent = { type: "session_start", reason: "reload" };
+				await primarySession.extensionRunner.emit(replacementEvent);
+
+				// Primary's retained entry was cleared along with its warning latch.
+				const afterReplace = (await primarySession.extensionRunner.emitContext(
+					t1,
+				)) as PiProviderRequest;
+				expect(count(afterReplace, "SEQ_PRIMARY_1")).toBe(0);
+
+				// Sibling's retained entry and warning latch are untouched.
+				const siblingAfter = (await sibling.extensionRunner.emitContext(
+					t1,
+				)) as PiProviderRequest;
+				expect(count(siblingAfter, "SEQ_SIBLING_1")).toBe(1);
+				stage(siblingCwd, "SEQ_SIBLING_3", siblingId);
+				await sibling.extensionRunner.emitContext(t3);
+				expect(declineWarnings(siblingNotices)).toHaveLength(1);
+
+				// Primary fills cap=1 and declines again -> warns a 2nd time.
+				stage(primary.cwd, "SEQ_PRIMARY_FRESH_1");
+				await primarySession.extensionRunner.emitContext(t1);
+				stage(primary.cwd, "SEQ_PRIMARY_FRESH_2");
+				await primarySession.extensionRunner.emitContext(t2);
+				expect(declineWarnings(primary.notifications)).toHaveLength(2);
+
+				// Duplicate delivery of the SAME session_start event object does NOT
+				// reset the latch or retained entries.
+				await primarySession.extensionRunner.emit(replacementEvent);
+				stage(primary.cwd, "SEQ_PRIMARY_AFTER_DUP");
+				await primarySession.extensionRunner.emitContext(t3);
+				expect(declineWarnings(primary.notifications)).toHaveLength(2);
+			} finally {
+				sibling.dispose();
+			}
 		});
 	});
 

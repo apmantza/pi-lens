@@ -10,6 +10,12 @@ import {
 	SCRATCH_DIR_ROOT,
 	sweepScratchDirs,
 } from "./scratch-dir.mjs";
+// #6014 r2: how long `readMeasuredDiagnosticMode` waits for a pull outcome,
+// measured on rust-analyzer 1.99.1 (the pull answered 3.0 s after the
+// capability read). Ten seconds is the answered-late bound with margin; it is
+// spent only by an advertised pull that never sent one.
+const PULL_OUTCOME_WAIT_MS = 10_000;
+const PULL_OUTCOME_POLL_MS = 250;
 const importProjectTrust = (repoRoot) =>
 	import(
 		pathToFileURL(path.join(repoRoot, "dist", "clients", "project-trust.js"))
@@ -52,6 +58,66 @@ export async function fixtureTrustRefusal(repoRoot) {
 	const { getProjectTrustState } = await importProjectTrust(repoRoot);
 	const state = getProjectTrustState();
 	return state === "trusted" ? undefined : `refused: project trust is ${state}`;
+}
+
+/**
+ * #6014. The diagnostic mode a measurement may claim for a server, from the
+ * client's `getWorkspaceDiagnosticsSupport()`. `mode` reads the advertised
+ * `diagnosticProvider`, so a server whose pulls only time out still said
+ * `pull` and the matrix row, Tier 1 and `n/a (pull)` with it, rested on the
+ * capability. A `pull` claim needs a pull that answered: `failed` (every pull
+ * timed out or errored, the verdict came from a push) reads `push-only`, and
+ * no pull yet reads `unknown`: the caller keeps the prior row and classifies
+ * no push behaviour for it. Undefined when there is no support to read (no
+ * client), so the caller's own fallbacks stay in order.
+ */
+export function measuredDiagnosticMode(support) {
+	if (!support) return undefined;
+	if (support.mode !== "pull") return support.mode;
+	if (support.pullOutcome === "answered") return "pull";
+	return support.pullOutcome === "failed" ? "push-only" : "unknown";
+}
+
+/**
+ * #6014 review r1 F1/F2/F7. The one read of a measured mode, taken AFTER the
+ * pull outcome settles. An advertised pull with no outcome yet is not
+ * `unknown` for good: rust-analyzer answers its pull seconds after the touch
+ * returned (inconclusive, server-loading), so a read taken at the touch read
+ * `unknown` on every run and kept its curated row stale. While the advertised
+ * mode is `pull` and no pull has answered or failed, the read polls, up to
+ * `waitMs`, and then takes what it has (`unknown`). A push server, a failed
+ * outcome and a missing client are answered at once. A caller reads this once
+ * at the end of its measurement, never after its first touch: a first pull
+ * that errors and a second that answers is `pull`, not `push-only` (F7).
+ *
+ * Returns the claimed mode (`measuredDiagnosticMode`) and the outcome behind
+ * it, so a log line can say why a server read push-only or unknown (F5).
+ *
+ * @param {() => Promise<{ mode: string, pullOutcome?: "answered" | "failed" } | null | undefined>} readSupport
+ * @param {{ waitMs?: number, pollMs?: number, sleep?: (ms: number) => Promise<unknown> }} [opts]
+ * @returns {Promise<{ mode: string | undefined, pullOutcome: "answered" | "failed" | undefined }>}
+ */
+export async function readMeasuredDiagnosticMode(readSupport, opts = {}) {
+	const {
+		waitMs = PULL_OUTCOME_WAIT_MS,
+		pollMs = PULL_OUTCOME_POLL_MS,
+		sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	} = opts;
+	let support = await readSupport();
+	for (
+		let waited = 0;
+		support?.mode === "pull" &&
+		support.pullOutcome === undefined &&
+		waited < waitMs;
+		waited += pollMs
+	) {
+		await sleep(pollMs);
+		support = await readSupport();
+	}
+	return {
+		mode: measuredDiagnosticMode(support),
+		pullOutcome: support?.pullOutcome,
+	};
 }
 
 /**

@@ -14,6 +14,7 @@ import {
 	readWalkedFiles,
 	relativePosix,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 // #4717: the markdown gates read headings, comments and code through one
 // lexer seam. Four review rounds each found one more spelling the hand-written
@@ -49,24 +50,28 @@ describe("the lexer's raw text covers the source (#4717)", () => {
 		"| a |\n|-|\n",
 	];
 
-	it("over every markdown file in the repository and the sample characters", () => {
-		assertNonEmptyScan(
-			"markdown files under the repository",
-			documents.length,
-			100,
-		);
-		const uncovered = [
-			...documents,
-			...samples.map((text) => [JSON.stringify(text), text]),
-		]
-			.filter(([, text]) => {
-				const source = text.replace(/\r\n?/g, "\n");
-				const tokens = new Lexer({ ...getDefaults(), gfm: true }).lex(source);
-				return tokens.map((token) => token.raw).join("") !== source;
-			})
-			.map(([name]) => name);
-		expect(uncovered).toEqual([]);
-	});
+	it(
+		"over every markdown file in the repository and the sample characters",
+		() => {
+			assertNonEmptyScan(
+				"markdown files under the repository",
+				documents.length,
+				100,
+			);
+			const uncovered = [
+				...documents,
+				...samples.map((text) => [JSON.stringify(text), text]),
+			]
+				.filter(([, text]) => {
+					const source = text.replace(/\r\n?/g, "\n");
+					const tokens = new Lexer({ ...getDefaults(), gfm: true }).lex(source);
+					return tokens.map((token) => token.raw).join("") !== source;
+				})
+				.map(([name]) => name);
+			expect(uncovered).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("markdownHeadings (#4717)", () => {

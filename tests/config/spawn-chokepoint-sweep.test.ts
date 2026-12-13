@@ -138,7 +138,7 @@ const ADMITTED: Readonly<Record<string, Admission>> = {
 const UNBOUND_MENTIONS: Readonly<
 	Record<string, { mentions: number; reason: string }>
 > = {
-	"clients/tree-sitter-client.ts": {
+	"clients/tree-sitter-post-filters.ts": {
 		mentions: 1,
 		reason:
 			"a tree-sitter rule compares a captured import specifier with the text child_process; it reads analysed code and binds no module",

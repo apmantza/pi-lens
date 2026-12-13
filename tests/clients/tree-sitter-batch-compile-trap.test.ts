@@ -24,6 +24,7 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { loadWebTreeSitter } from "../../clients/deps/web-tree-sitter.js";
 import { TreeSitterClient } from "../../clients/tree-sitter-client.js";
+import type { PostFilterEnv } from "../../clients/tree-sitter-post-filters.js";
 import type { TreeSitterQuery } from "../../clients/tree-sitter-query-loader.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
@@ -464,19 +465,22 @@ describe("a single-rule consumer is keyed by rule id and query text (#3678 F4)",
 	// query. Two rules with one query text still consume differently when one
 	// carries a post_filter: its `applyPostFilter` can trap where the plain
 	// rule's consume cannot, and a shared identity lets the plain rule's success
-	// decay that trap entry.
+	// decay that trap entry. The trap is injected where the real filter reads
+	// the tree: `not_in_test_block` asks the navigator the post-filter module
+	// is handed (#277 moved the filter out of the client).
 	it("does not let a plain rule decay the trap entry of a same-query rule with a post_filter", async () => {
 		const { client, onAbort } = await liveClient();
 		vi.spyOn(
-			client as unknown as { applyPostFilter: () => boolean },
-			"applyPostFilter",
+			(client as unknown as { postFilterEnv: PostFilterEnv }).postFilterEnv
+				.navigator,
+			"isInTestBlock",
 		).mockImplementation(() => {
 			throw trap();
 		});
 		const file = pythonFile();
 		const filtered = {
 			...rule("filtered-id", "fn"),
-			post_filter: "any_filter",
+			post_filter: "not_in_test_block",
 		};
 		const plain = rule("plain-id", "fn");
 

@@ -36,6 +36,7 @@ import {
 } from "../../clients/sgconfig.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 // #4530: the ast-grep CLI under test is this checkout's own devDependency, found
 // through the test runner's `node_modules/.bin` PATH entry. That entry is the
@@ -251,101 +252,109 @@ describe(
 	"project rule precedence follow-ups",
 	{ timeout: HEAVY_IO_TIMEOUT_MS },
 	() => {
-		it("discovers nested primary and secondary rules in deterministic precedence order", () => {
-			const root = makeProject();
-			writeRule(root, PRIMARY_RULES, "nested/typescript/primary.yml", {
-				id: "layered-rule",
-				message: "primary winner",
-				pattern: "layered($A)",
-			});
-			writeRule(root, SECONDARY_RULES, "typescript/shadowed.yml", {
-				id: "layered-rule",
-				message: "secondary loser",
-				pattern: "layered($A)",
-			});
-			writeRule(root, SECONDARY_RULES, "typescript/unique.yaml", {
-				id: "secondary-unique",
-				message: "secondary unique",
-				pattern: "secondaryUnique($A)",
-			});
+		it(
+			"discovers nested primary and secondary rules in deterministic precedence order",
+			() => {
+				const root = makeProject();
+				writeRule(root, PRIMARY_RULES, "nested/typescript/primary.yml", {
+					id: "layered-rule",
+					message: "primary winner",
+					pattern: "layered($A)",
+				});
+				writeRule(root, SECONDARY_RULES, "typescript/shadowed.yml", {
+					id: "layered-rule",
+					message: "secondary loser",
+					pattern: "layered($A)",
+				});
+				writeRule(root, SECONDARY_RULES, "typescript/unique.yaml", {
+					id: "secondary-unique",
+					message: "secondary unique",
+					pattern: "secondaryUnique($A)",
+				});
 
-			const sources = getAstGrepRuleSources(root);
-			expect(sources.map(({ origin, tier }) => `${origin}:${tier}`)).toEqual([
-				"project:primary",
-				"project:secondary",
-				"bundled:primary",
-				"bundled:secondary",
-			]);
-			const config = requireConfig(root);
-			expect(byId(config, "layered-rule")).toEqual([
-				expect.objectContaining({ message: "primary winner" }),
-			]);
-			expect(byId(config, "secondary-unique")).toHaveLength(1);
-			expect(
-				documents(config).some(
-					(document) =>
-						document.id === "detect-angular-sce-disabled-javascript",
-				),
-			).toBe(true);
+				const sources = getAstGrepRuleSources(root);
+				expect(sources.map(({ origin, tier }) => `${origin}:${tier}`)).toEqual([
+					"project:primary",
+					"project:secondary",
+					"bundled:primary",
+					"bundled:secondary",
+				]);
+				const config = requireConfig(root);
+				expect(byId(config, "layered-rule")).toEqual([
+					expect.objectContaining({ message: "primary winner" }),
+				]);
+				expect(byId(config, "secondary-unique")).toHaveLength(1);
+				expect(
+					documents(config).some(
+						(document) =>
+							document.id === "detect-angular-sce-disabled-javascript",
+					),
+				).toBe(true);
 
-			_resetBaselineSgconfigForTests();
-			expect(fs.readFileSync(requireConfig(root), "utf8")).toBe(
-				fs.readFileSync(config, "utf8"),
-			);
-		});
+				_resetBaselineSgconfigForTests();
+				expect(fs.readFileSync(requireConfig(root), "utf8")).toBe(
+					fs.readFileSync(config, "utf8"),
+				);
+			},
+			TREE_WALK_TIMEOUT_MS,
+		);
 
-		it("invalidates for preserved-mtime content edits, path changes, additions, and removals", () => {
-			const root = makeProject();
-			const override = writeRule(root, PRIMARY_RULES, "override.yml", {
-				id: "no-typeof-undefined",
-				message: "project winner",
-				pattern: "projectOnly($A)",
-			});
-			const initialConfig = requireConfig(root);
-			expect(byId(initialConfig, "no-typeof-undefined")).toEqual([
-				expect.objectContaining({ message: "project winner" }),
-			]);
+		it(
+			"invalidates for preserved-mtime content edits, path changes, additions, and removals",
+			() => {
+				const root = makeProject();
+				const override = writeRule(root, PRIMARY_RULES, "override.yml", {
+					id: "no-typeof-undefined",
+					message: "project winner",
+					pattern: "projectOnly($A)",
+				});
+				const initialConfig = requireConfig(root);
+				expect(byId(initialConfig, "no-typeof-undefined")).toEqual([
+					expect.objectContaining({ message: "project winner" }),
+				]);
 
-			const stat = fs.statSync(override);
-			const original = fs.readFileSync(override, "utf8");
-			const retired = original.replace(
-				"no-typeof-undefined",
-				"retired-override-id",
-			);
-			expect(retired).toHaveLength(original.length);
-			fs.writeFileSync(override, retired);
-			fs.utimesSync(override, stat.atime, stat.mtime);
-			const contentChanged = requireConfig(root);
-			expect(byId(contentChanged, "retired-override-id")).toHaveLength(1);
-			expect(byId(contentChanged, "no-typeof-undefined")).toHaveLength(1);
+				const stat = fs.statSync(override);
+				const original = fs.readFileSync(override, "utf8");
+				const retired = original.replace(
+					"no-typeof-undefined",
+					"retired-override-id",
+				);
+				expect(retired).toHaveLength(original.length);
+				fs.writeFileSync(override, retired);
+				fs.utimesSync(override, stat.atime, stat.mtime);
+				const contentChanged = requireConfig(root);
+				expect(byId(contentChanged, "retired-override-id")).toHaveLength(1);
+				expect(byId(contentChanged, "no-typeof-undefined")).toHaveLength(1);
 
-			const primaryDir = path.join(root, PRIMARY_RULES);
-			const nestedDir = path.join(primaryDir, "nested");
-			const moved = path.join(nestedDir, "renamed.yml");
-			fs.mkdirSync(nestedDir, { recursive: true });
-			const primaryStat = fs.statSync(primaryDir);
-			const nestedStat = fs.statSync(nestedDir);
-			const sentinel = new Date("2000-01-01T00:00:00.000Z");
-			fs.utimesSync(contentChanged, sentinel, sentinel);
-			fs.renameSync(override, moved);
-			fs.utimesSync(primaryDir, primaryStat.atime, primaryStat.mtime);
-			fs.utimesSync(nestedDir, nestedStat.atime, nestedStat.mtime);
-			const pathChanged = requireConfig(root);
-			expect(pathChanged).toBe(contentChanged);
-			expect(fs.statSync(pathChanged).mtimeMs).toBeGreaterThan(
-				sentinel.getTime(),
-			);
-			expect(byId(pathChanged, "retired-override-id")).toHaveLength(1);
+				const primaryDir = path.join(root, PRIMARY_RULES);
+				const nestedDir = path.join(primaryDir, "nested");
+				const moved = path.join(nestedDir, "renamed.yml");
+				fs.mkdirSync(nestedDir, { recursive: true });
+				const primaryStat = fs.statSync(primaryDir);
+				const nestedStat = fs.statSync(nestedDir);
+				const sentinel = new Date("2000-01-01T00:00:00.000Z");
+				fs.utimesSync(contentChanged, sentinel, sentinel);
+				fs.renameSync(override, moved);
+				fs.utimesSync(primaryDir, primaryStat.atime, primaryStat.mtime);
+				fs.utimesSync(nestedDir, nestedStat.atime, nestedStat.mtime);
+				const pathChanged = requireConfig(root);
+				expect(pathChanged).toBe(contentChanged);
+				expect(fs.statSync(pathChanged).mtimeMs).toBeGreaterThan(
+					sentinel.getTime(),
+				);
+				expect(byId(pathChanged, "retired-override-id")).toHaveLength(1);
 
-			writeRule(root, PRIMARY_RULES, "added.yml", {
-				id: "added-rule",
-				message: "added",
-				pattern: "added($A)",
-			});
-			expect(byId(requireConfig(root), "added-rule")).toHaveLength(1);
-			fs.rmSync(path.join(root, PRIMARY_RULES, "added.yml"));
-			expect(byId(requireConfig(root), "added-rule")).toHaveLength(0);
-		});
+				writeRule(root, PRIMARY_RULES, "added.yml", {
+					id: "added-rule",
+					message: "added",
+					pattern: "added($A)",
+				});
+				expect(byId(requireConfig(root), "added-rule")).toHaveLength(1);
+				fs.rmSync(path.join(root, PRIMARY_RULES, "added.yml"));
+				expect(byId(requireConfig(root), "added-rule")).toHaveLength(0);
+			},
+			TREE_WALK_TIMEOUT_MS,
+		);
 
 		it("refreshes NAPI project-rule caches after a preserved-mtime, equal-size ID edit", () => {
 			const root = makeProject();
@@ -400,50 +409,54 @@ describe(
 			);
 		});
 
-		it("isolates two workspace roots and keeps nested language-root evaluation on the workspace rules", () => {
-			const rootA = makeProject();
-			const rootB = makeProject();
-			writeRule(rootA, PRIMARY_RULES, "winner.yml", {
-				id: "workspace-winner",
-				message: "workspace A",
-				pattern: "workspaceRule($A)",
-			});
-			writeRule(rootB, PRIMARY_RULES, "winner.yml", {
-				id: "workspace-winner",
-				message: "workspace B",
-				pattern: "workspaceRule($A)",
-			});
+		it(
+			"isolates two workspace roots and keeps nested language-root evaluation on the workspace rules",
+			() => {
+				const rootA = makeProject();
+				const rootB = makeProject();
+				writeRule(rootA, PRIMARY_RULES, "winner.yml", {
+					id: "workspace-winner",
+					message: "workspace A",
+					pattern: "workspaceRule($A)",
+				});
+				writeRule(rootB, PRIMARY_RULES, "winner.yml", {
+					id: "workspace-winner",
+					message: "workspace B",
+					pattern: "workspaceRule($A)",
+				});
 
-			const configA = requireConfig(rootA);
-			const textA = fs.readFileSync(configA, "utf8");
-			const configB = requireConfig(rootB);
-			expect(configB).not.toBe(configA);
-			expect(fs.readFileSync(configA, "utf8")).toBe(textA);
-			expect(byId(configA, "workspace-winner")).toEqual([
-				expect.objectContaining({ message: "workspace A" }),
-			]);
-			expect(byId(configB, "workspace-winner")).toEqual([
-				expect.objectContaining({ message: "workspace B" }),
-			]);
+				const configA = requireConfig(rootA);
+				const textA = fs.readFileSync(configA, "utf8");
+				const configB = requireConfig(rootB);
+				expect(configB).not.toBe(configA);
+				expect(fs.readFileSync(configA, "utf8")).toBe(textA);
+				expect(byId(configA, "workspace-winner")).toEqual([
+					expect.objectContaining({ message: "workspace A" }),
+				]);
+				expect(byId(configB, "workspace-winner")).toEqual([
+					expect.objectContaining({ message: "workspace B" }),
+				]);
 
-			const nestedRoot = path.join(rootA, "packages", "app");
-			fs.mkdirSync(nestedRoot, { recursive: true });
-			const diagnostics = napiDiagnostics(
-				rootA,
-				path.join(nestedRoot, "input.ts"),
-				"workspaceRule(value);\n",
-				"typescript",
-				nestedRoot,
-			);
-			expect(diagnostics).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({
-						rule: "workspace-winner",
-						message: "[slop] workspace A",
-					}),
-				]),
-			);
-		});
+				const nestedRoot = path.join(rootA, "packages", "app");
+				fs.mkdirSync(nestedRoot, { recursive: true });
+				const diagnostics = napiDiagnostics(
+					rootA,
+					path.join(nestedRoot, "input.ts"),
+					"workspaceRule(value);\n",
+					"typescript",
+					nestedRoot,
+				);
+				expect(diagnostics).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							rule: "workspace-winner",
+							message: "[slop] workspace A",
+						}),
+					]),
+				);
+			},
+			TREE_WALK_TIMEOUT_MS,
+		);
 
 		cliIt(
 			"launches raw ast-grep LSP with the workspace-rooted project winner",

@@ -46,6 +46,8 @@ vi.mock("../../clients/widget-state.js", () => ({
 }));
 
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { type LSPServerInfo } from "../../clients/lsp/server.js";
 import {
 	type DiskChange,
 	subscribeDiskChange,
@@ -91,7 +93,11 @@ function resetServiceDouble() {
 				return [];
 			}),
 			getDiagnosticsHealth: vi.fn().mockReturnValue(undefined),
-			getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+			// A live TypeScript client has a capability snapshot; the tier it
+			// classifies to is `mocked.cascadeTier`.
+			getCapabilitySnapshots: vi
+				.fn()
+				.mockResolvedValue([{ serverId: "typescript" }]),
 			runWorkspaceDiagnostics: vi.fn(),
 			// #2598: `collectDiagnosticsForFile` now touches unconditionally —
 			// the real `LSPService` defines `touchFile` on every shape, so the
@@ -101,9 +107,25 @@ function resetServiceDouble() {
 			// `no_clients` return), and it is the state these cases want: the
 			// tool falls through to `getDiagnostics`, where their fixtures
 			// live. Cases that want the touch itself to answer install their
-			// own `touchFile` on the double.
+			// own `touchFile` on the double, or call `answerTouches`.
 			touchFile: vi.fn(async () => undefined),
 		}),
+	);
+}
+
+/**
+ * #5258: a collecting touch that resolved a file's clients answers with a
+ * confirmation kind (clients/lsp/index.ts); the default double's `undefined`
+ * touch is a read no client answered, which never reads clean. A case that
+ * models an answered read routes the touch through the double's own
+ * `getDiagnostics` fixtures; `answered` names the files a client serves.
+ */
+function answerTouches(answered: (file: string) => boolean = () => true) {
+	const service = mocked.service as any;
+	service.touchFile = vi.fn(async (file: string) =>
+		answered(file)
+			? { diags: await service.getDiagnostics(file), confirmation: "confirmed" }
+			: undefined,
 	);
 }
 
@@ -456,6 +478,9 @@ describe("lsp_diagnostics tool", () => {
 	});
 
 	it("returns honest mixed per-file outcomes and aggregate counts (#837)", async () => {
+		answerTouches(
+			(file) => file.endsWith("clean.ts") || file.endsWith("bad.ts"),
+		);
 		const tool = createLspDiagnosticsTool();
 		const tmpDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-lsp-diag-outcomes-"),
@@ -1024,6 +1049,7 @@ describe("lsp_diagnostics tool", () => {
 		});
 
 		it("single file: still renders a plain clean result when the server is NOT tier3-silent", async () => {
+			answerTouches();
 			mocked.cascadeTier = "waits";
 			const tool = createLspDiagnosticsTool();
 			const tmpDir = fs.mkdtempSync(
@@ -1053,6 +1079,20 @@ describe("lsp_diagnostics tool", () => {
 
 		it("batch: mixed found/clean/unconfirmed never collapses to a bare '0 diagnostics'", async () => {
 			mocked.cascadeTier = "tier3-silent";
+			// Every touch answers, and the real service tags each row with the
+			// server that published it, so bad.ts's error is the primary's
+			// answer. The silent primary's empty files are unconfirmed (an
+			// unanswered read with findings would be counted too).
+			const service = mocked.service as any;
+			service.touchFile = vi.fn(async (file: string) => ({
+				diags: (await service.getDiagnostics(file)).map(
+					(row: Record<string, unknown>) => ({
+						...row,
+						serverId: "typescript",
+					}),
+				),
+				confirmation: "confirmed",
+			}));
 			const tool = createLspDiagnosticsTool();
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-diag-batch-mixed-"),
@@ -1178,7 +1218,9 @@ describe("lsp_diagnostics tool", () => {
 		function mockExecuteCommand(
 			bodies: Partial<
 				Record<
-					"semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
+					| "semanticDiagnosticsSync"
+					| "syntacticDiagnosticsSync"
+					| "suggestionDiagnosticsSync",
 					unknown[]
 				>
 			>,
@@ -1189,7 +1231,8 @@ describe("lsp_diagnostics tool", () => {
 					async (_file: string, _command: string, args: unknown[]) => {
 						const sub = args[0] as
 							| "semanticDiagnosticsSync"
-							| "syntacticDiagnosticsSync";
+							| "syntacticDiagnosticsSync"
+							| "suggestionDiagnosticsSync";
 						return {
 							executed: true,
 							result: {
@@ -1202,6 +1245,7 @@ describe("lsp_diagnostics tool", () => {
 		}
 
 		it("confirmed-clean via sync path: both sync commands return an empty body", async () => {
+			answerTouches();
 			mocked.cascadeTier = "tier3-silent";
 			(mocked.service as any).getAdvertisedCommands = vi
 				.fn()
@@ -1236,6 +1280,7 @@ describe("lsp_diagnostics tool", () => {
 		});
 
 		it("real diagnostics surfaced via sync path: semanticDiagnosticsSync returns a finding tsserver never published", async () => {
+			answerTouches();
 			mocked.cascadeTier = "tier3-silent";
 			(mocked.service as any).getAdvertisedCommands = vi
 				.fn()
@@ -1280,6 +1325,69 @@ describe("lsp_diagnostics tool", () => {
 					line: 1,
 					character: 8,
 				});
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+
+		// #6043 (V3 of #6026 verify round 4): `resolveEmptyResult`'s fallback hands
+		// the seam the service, whose per-file settings carry the codes the
+		// operator excluded through lsp.serverOverrides. The push leaves them out;
+		// the fallback listed them. A suggestion the push would carry (TS6387) is
+		// listed with the rest.
+		it("the sync fallback lists the suggestions and leaves out the codes the file's client excluded (#6043)", async () => {
+			answerTouches();
+			mocked.cascadeTier = "tier3-silent";
+			(mocked.service as any).getAdvertisedCommands = vi
+				.fn()
+				.mockResolvedValue(["typescript.tsserverRequest"]);
+			(mocked.service as any).getSentSettings = vi
+				.fn()
+				.mockResolvedValue({ diagnostics: { ignoredCodes: [2322] } });
+			(mocked.service as any).executeCommand = mockExecuteCommand({
+				semanticDiagnosticsSync: [
+					{
+						message: "Type 'number' is not assignable to type 'string'.",
+						category: "error",
+						code: 2322,
+						startLocation: { line: 1, offset: 7 },
+						endLocation: { line: 1, offset: 12 },
+					},
+				],
+				suggestionDiagnosticsSync: [
+					{
+						message: "The signature '(): number' of 'old' is deprecated.",
+						category: "suggestion",
+						code: 6387,
+						startLocation: { line: 3, offset: 26 },
+						endLocation: { line: 3, offset: 29 },
+					},
+				],
+			});
+
+			const tool = createLspDiagnosticsTool();
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-lsp-diag-6043-"),
+			);
+			const file = path.join(tmpDir, "clean.ts");
+			fs.writeFileSync(file, "const value = 1;\n");
+
+			try {
+				const result = (await tool.execute(
+					"diag-6043",
+					{ path: file, severity: "all" },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				)) as any;
+
+				expect((mocked.service as any).getSentSettings).toHaveBeenCalledWith(
+					file,
+				);
+				expect(result.details?.totalDiagnostics).toBe(1);
+				const text = String(result.content[0]?.text);
+				expect(text).toContain("is deprecated");
+				expect(text).not.toContain("not assignable");
 			} finally {
 				removeTempDirSync(tmpDir);
 			}
@@ -1444,6 +1552,7 @@ describe("lsp_diagnostics tool", () => {
 		});
 
 		it("native-ts7 (classifyCascadeWaitTier='waits') never attempts the sync path", async () => {
+			answerTouches();
 			mocked.cascadeTier = "waits";
 			const getAdvertisedCommands = vi
 				.fn()
@@ -1522,7 +1631,10 @@ describe("lsp_diagnostics tool", () => {
 		});
 
 		it("single file: a confirmed (non-inconclusive) touchFile result still renders plain clean", async () => {
-			const touchFile = vi.fn().mockResolvedValue({ diags: [] });
+			// #5258: a collecting touch that completed its policy says so.
+			const touchFile = vi
+				.fn()
+				.mockResolvedValue({ diags: [], confirmation: "confirmed" });
 			(mocked.service as any).touchFile = touchFile;
 			const tool = createLspDiagnosticsTool();
 			const tmpDir = fs.mkdtempSync(
@@ -2150,10 +2262,10 @@ describe("lsp_diagnostics tool", () => {
 		/**
 		 * #1253: the severity-filtered-to-empty branch.
 		 *
-		 * `canTrustTouchConfirmation` gates on the touch's own provenance, so a
+		 * `resolvePrimaryVerdict` gates on the touch's own provenance, so a
 		 * confirmed touch that DID return diagnostics — which the requested
 		 * severity floor then filters away — now yields "clean". The pre-#1253
-		 * arrangement fell through to `classifyEmptyResult`, which for a
+		 * arrangement fell through to the empty-result classification, which for a
 		 * tier3-silent server answers "unconfirmed": the server's silence was
 		 * treated as unexplained even though it had demonstrably answered.
 		 *
@@ -2219,6 +2331,7 @@ describe("lsp_diagnostics tool", () => {
 	// touchFile-timeout path also feeds into (`confirmation === "unconfirmed"`).
 	describe("#571 footer reconciliation", () => {
 		it("reconciles a confirmed non-empty result into the footer with a freshly-drawn writeIndex", async () => {
+			answerTouches();
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-diag-reconcile-"),
 			);
@@ -2258,7 +2371,9 @@ describe("lsp_diagnostics tool", () => {
 			);
 			const file = path.join(tmpDir, "race.ts");
 			fs.writeFileSync(file, "const value = 1;\n");
-			const pending: Array<(value: { diags: any[] }) => void> = [];
+			const pending: Array<
+				(value: { diags: any[]; confirmation: "confirmed" }) => void
+			> = [];
 			(mocked.service as any).touchFile = vi.fn(
 				() => new Promise((resolve) => pending.push(resolve)),
 			);
@@ -2300,9 +2415,9 @@ describe("lsp_diagnostics tool", () => {
 				// The newer clean result settles first. It is affirmative here (the
 				// test server is not the silent tier), so it may reconcile. The old
 				// blocker then settles late and must be dropped by its earlier token.
-				pending[1]?.({ diags: [] });
+				pending[1]?.({ diags: [], confirmation: "confirmed" });
 				await newer;
-				pending[0]?.({ diags: oldDiagnostics });
+				pending[0]?.({ diags: oldDiagnostics, confirmation: "confirmed" });
 				await old;
 
 				expect(reconcileScanDiagnosticsMock).toHaveBeenCalledTimes(2);
@@ -2389,6 +2504,8 @@ describe("lsp_diagnostics tool", () => {
 					source: "ts",
 				})),
 				binding: { boundToCurrentDisk: bound },
+				// #5258: a touch that composed a binding completed its policy.
+				confirmation: "confirmed",
 			};
 		}
 
@@ -2451,6 +2568,7 @@ describe("lsp_diagnostics tool", () => {
 		});
 
 		it("reconciles a confirmed CLEAN (empty, non-tier3-silent) result — corrects a stale footer to empty", async () => {
+			answerTouches();
 			mocked.cascadeTier = "waits";
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-diag-reconcile-clean-"),
@@ -2480,6 +2598,7 @@ describe("lsp_diagnostics tool", () => {
 		});
 
 		it("batch mode also reconciles each confirmed file", async () => {
+			answerTouches();
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-diag-reconcile-batch-"),
 			);
@@ -2529,6 +2648,7 @@ describe("lsp_diagnostics tool", () => {
 		}
 
 		it("single file: a `// nosemgrep` comment on the finding's line drops it from lsp_diagnostics", async () => {
+			answerTouches();
 			(mocked.service as any).getDiagnostics = vi
 				.fn()
 				.mockResolvedValue([semgrepDiag(0)]);
@@ -2630,6 +2750,7 @@ describe("lsp_diagnostics tool", () => {
 	// entirely for a fast, low-noise "does this have real type errors" check.
 	describe("primary/auxiliary confirmation split + serverScope", () => {
 		it("single file: splits mixed-source diagnostics into a Primary line and an Auxiliary findings section", async () => {
+			answerTouches();
 			(mocked.service as any).getDiagnostics = vi
 				.fn()
 				.mockImplementation(async (filePath: string) => {
@@ -3037,5 +3158,786 @@ describe("lsp_diagnostics severity validation (#5138 D9)", () => {
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
+	});
+});
+
+describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
+	beforeEach(resetServiceDouble);
+
+	const tsError = {
+		message: "Type 'number' is not assignable to type 'string'.",
+		category: "error",
+		code: 2322,
+		startLocation: { line: 1, offset: 7 },
+		endLocation: { line: 1, offset: 8 },
+	};
+	const auxRow = {
+		severity: 2,
+		message: "aux finding",
+		range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+		source: "ast-grep",
+		serverId: "ast-grep",
+	};
+
+	function syncAnswers(body: unknown[] | undefined) {
+		const service = mocked.service as any;
+		service.getAdvertisedCommands = vi
+			.fn()
+			.mockResolvedValue(
+				body === undefined ? [] : ["typescript.tsserverRequest"],
+			);
+		service.executeCommand = vi.fn(
+			async (_file: string, _command: string, args: unknown[]) => ({
+				executed: true,
+				result: {
+					success: true,
+					body: args[0] === "semanticDiagnosticsSync" ? (body ?? []) : [],
+				},
+			}),
+		);
+	}
+
+	async function check(
+		params: Record<string, unknown>,
+		name = "probe.ts",
+	): Promise<{ text: string; details: any }> {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		const file = path.join(tmpDir, name);
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-5258",
+				{
+					...params,
+					...(params.paths ? { paths: [file] } : { path: file }),
+				},
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			return {
+				text: String(result.content[0]?.text),
+				details: result.details,
+			};
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	}
+
+	// Recurrence: the getDiagnostics fallback (the touch resolved no client)
+	// returned the last known answer and the empty-result classifier read the
+	// file clean, though no server answered this content.
+	it("a read no touch answered is unconfirmed, single file and batch", async () => {
+		const single = await check({ severity: "all" });
+		expect(single.text).not.toContain("confirmed clean");
+		expect(single.text).toContain(
+			"Primary LSP (typescript): unconfirmed — no language server answer",
+		);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			clean: 0,
+			inconclusive: 1,
+		});
+		expect(batch.text).toContain(
+			"1 not checked: no language server answer for this file's current content arrived.",
+		);
+	});
+
+	// The fallback's rows are the last known answer, not a view of these
+	// bytes: they neither reach the footer nor retire a recorded blocker.
+	async function staleFallbackRows(mode: "path" | "paths") {
+		const onConfirmedNoBlockers = vi.fn();
+		// A warning: a non-blocking view is what would retire a blocker.
+		(mocked.service as any).getDiagnostics = vi
+			.fn()
+			.mockResolvedValue([{ ...auxRow, message: "stale warning" }]);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		const file = path.join(tmpDir, "stale.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			const result = (await createLspDiagnosticsTool(
+				() => 1,
+				onConfirmedNoBlockers,
+			).execute(
+				"diag-5258-rows",
+				{
+					severity: "all",
+					...(mode === "paths" ? { paths: [file] } : { path: file }),
+				},
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			expect(String(result.content[0]?.text)).toContain("stale warning");
+			expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+			expect(onConfirmedNoBlockers).not.toHaveBeenCalled();
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	}
+
+	it("an unanswered single-file read with findings writes no footer row", async () => {
+		await staleFallbackRows("path");
+	});
+
+	it("an unanswered batch read with findings writes no footer row", async () => {
+		await staleFallbackRows("paths");
+	});
+
+	// The unanswered rule must not turn a file no server handles into an
+	// unconfirmed check: its outcome stays unsupported, and the unconfirmed
+	// tally does not count it under a cause it does not have.
+	it("a file no language server handles stays unsupported and out of the unconfirmed tally", async () => {
+		const result = await check(
+			{ paths: true, severity: "all" },
+			"notes.unserved",
+		);
+		expect(result.details?.outcomeCounts).toMatchObject({
+			unsupported: 1,
+			inconclusive: 0,
+		});
+		expect(result.text).not.toContain("unconfirmed");
+	});
+
+	// Recurrence (PR #6027 review G1): `tallyConfirmation` skipped every result
+	// with findings before its unanswered branch, so a directory scan of a file
+	// that only an auxiliary answered printed its rows and never said the
+	// primary did not answer.
+	it("a directory scan names an unanswered read that has auxiliary rows", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		fs.writeFileSync(path.join(tmpDir, "probe.ts"), "export const v = 1;\n");
+		// No confirmation kind: nothing answered for this content.
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow] });
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-5258-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("aux finding");
+			expect(text).toContain("1 unconfirmed");
+			expect(text).toContain(
+				"no language server answer for this file's current content arrived",
+			);
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Recurrence (PR #6027 review F3): an unsupported or unavailable file's
+	// reason degraded to the generic "no answer arrived" wording, hiding the
+	// specific cause the base reported.
+	it("an unsupported file gets no no-answer reason", async () => {
+		const result = await check(
+			{ paths: true, severity: "all" },
+			"notes.unserved",
+		);
+		const [outcome] = result.details?.outcomes ?? [];
+		expect(outcome?.outcome).toBe("unsupported");
+		expect(String(outcome?.reason ?? "")).not.toContain(
+			"no language server answer",
+		);
+	});
+
+	it("an unavailable file keeps its health reason", async () => {
+		(mocked.service as any).getDiagnosticsHealth = vi.fn().mockReturnValue({
+			health: "no_clients",
+			serverCountAttempted: 0,
+			serverCountReady: 0,
+		});
+		const result = await check({ paths: true, severity: "all" });
+		const [outcome] = result.details?.outcomes ?? [];
+		expect(outcome?.outcome).toBe("unavailable");
+		expect(outcome?.reason).toContain("LSP unavailable");
+		expect(String(outcome?.reason)).not.toContain("no language server answer");
+	});
+
+	// Gates fail closed: `touchCompletedConfirmationPolicy` admits the two
+	// kinds by name.
+	it("a local touch with an unrecognized confirmation kind is unconfirmed", async () => {
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [], confirmation: "settled" });
+		const result = await check({ severity: "all", serverScope: "primary" });
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.details?.unconfirmed).toBe(true);
+	});
+
+	// Recurrence: a file no primary server handles read "Primary LSP:
+	// confirmed clean." on an auxiliary-only touch that confirmed: there was
+	// no primary to answer.
+	it("a confirmed touch for a file no primary handles never reads confirmed clean", async () => {
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		const result = await check({ severity: "all" }, "notes.unserved");
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.text).toContain("Primary LSP: unconfirmed — no language");
+	});
+
+	// Recurrence: an all-scope TypeScript touch confirmed on the aggregate
+	// gate, and a primary with no live snapshot was read as `waits`, so clean.
+	it("an aggregate TypeScript answer with no live primary snapshot is unconfirmed", async () => {
+		(mocked.service as any).getCapabilitySnapshots = vi
+			.fn()
+			.mockResolvedValue([]);
+		syncAnswers(undefined);
+		answerTouches();
+		const result = await check({ severity: "all" });
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.details?.unconfirmed).toBe(true);
+	});
+
+	// Recurrence (PR #6027 review F4): the shared classifier reads a primary
+	// with no snapshot of its own as `waits`, which proves clean. A live
+	// auxiliary snapshot must not stand for the primary's.
+	it("an auxiliary-only snapshot does not prove TypeScript clean", async () => {
+		(mocked.service as any).getCapabilitySnapshots = vi
+			.fn()
+			.mockResolvedValue([{ serverId: "ast-grep" }]);
+		mocked.cascadeTier = "waits";
+		syncAnswers(undefined);
+		answerTouches();
+		const result = await check({ severity: "all" });
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.details?.unconfirmed).toBe(true);
+	});
+
+	// Recurrence: the sync rows carried no server id, so they rendered as
+	// auxiliary findings beside "Primary LSP (typescript): confirmed clean."
+	it("tsserver sync findings are the primary's, never beside a confirmed clean", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		syncAnswers([tsError]);
+		answerTouches();
+		const result = await check({ severity: "all" });
+		expect(result.text).toContain("Primary LSP (typescript): 1 diagnostic.");
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.text).not.toContain("Auxiliary findings");
+	});
+
+	// Recurrence: an auxiliary row skipped the silent primary's check, so the
+	// primary line read clean on the aggregate gate's silence.
+	it("a silent primary beside an auxiliary finding is checked, not read clean", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow], confirmation: "confirmed" });
+		syncAnswers(undefined);
+		const unanswered = await check({ severity: "all" });
+		expect(unanswered.text).toContain("aux finding");
+		expect(unanswered.text).not.toContain("confirmed clean");
+		expect(unanswered.details?.unconfirmed).toBe(true);
+
+		syncAnswers([]);
+		const answered = await check({ severity: "all" });
+		expect(answered.text).toContain(
+			"Primary LSP (typescript): confirmed clean.",
+		);
+		expect(answered.text).toContain("aux finding");
+	});
+
+	// Recurrence (PR #6027 review B3): a failed tsserver sync left the view
+	// auxiliary-only, yet the non-empty shortcut wrote it to the footer. The
+	// blocker retire reads the same reconcile verdict; the real-stack proof
+	// that an auxiliary-only view retires nothing is the #4322 case "does not
+	// retire a language-server blocker or replace its footer rows on typos'
+	// finding alone" (this file's widget-state mock has no `isBlocking`).
+	async function failedSyncBesideAuxRow(paths: boolean) {
+		mocked.cascadeTier = "tier3-silent";
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow], confirmation: "confirmed" });
+		syncAnswers(undefined);
+		const result = await check({
+			severity: "all",
+			...(paths && { paths: true }),
+		});
+		expect(result.text).toContain("aux finding");
+		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+		return result;
+	}
+
+	// The empty half of B3: a failed sync is the same missing answer, so the
+	// batch names it the way it names every other unanswered read.
+	it("an empty failed sync is not checked, single file and batch", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		syncAnswers(undefined);
+		answerTouches();
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain(
+			"Primary LSP (typescript): unconfirmed — no language server answer",
+		);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+		expect(batch.text).toContain(
+			"1 not checked: no language server answer for this file's current content arrived.",
+		);
+	});
+
+	it("a failed sync beside an auxiliary row writes no footer row", async () => {
+		const result = await failedSyncBesideAuxRow(false);
+		expect(result.text).toContain(
+			"Primary LSP (typescript): unconfirmed — no language server answer",
+		);
+	});
+
+	// Recurrence (PR #6027 review B5): the same file in a batch or directory
+	// was inconclusive, but the tally skipped it for its findings, so no line
+	// said the primary check was incomplete.
+	it("a batch counts a failed sync beside an auxiliary row as not checked", async () => {
+		const result = await failedSyncBesideAuxRow(true);
+		expect(result.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+		expect(result.text).toContain(
+			"1 not checked: no language server answer for this file's current content arrived.",
+		);
+	});
+
+	it("a directory scan counts a failed sync beside an auxiliary row", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: [auxRow], confirmation: "confirmed" });
+		syncAnswers(undefined);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5258-"));
+		fs.writeFileSync(path.join(tmpDir, "probe.ts"), "export const v = 1;\n");
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-5258-dir-sync",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("aux finding");
+			expect(text).toContain(
+				"1 not checked: no language server answer for this file's current content arrived.",
+			);
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Recurrence (PR #6027 review B4): the primary line counted the capped
+	// rows, and the sync rows come last, so 200 auxiliary rows pushed the
+	// primary's error out and the line read "confirmed clean".
+	it("the display cap never hides a primary error behind a clean line", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		const auxRows = Array.from({ length: 200 }, (_, index) => ({
+			...auxRow,
+			message: `aux finding ${index}`,
+		}));
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: auxRows, confirmation: "confirmed" });
+		syncAnswers([tsError]);
+		const result = await check({ severity: "all" });
+		expect(result.text).toContain(
+			"Found 201 diagnostics (showing first 200; auxiliary rows dropped first)",
+		);
+		expect(result.text).not.toContain("confirmed clean");
+		expect(result.text).toContain("Primary LSP (typescript): 1 diagnostic.");
+		expect(result.text).toContain(tsError.message);
+		expect(result.text).toContain("Auxiliary findings (199):");
+		expect(result.details?.primaryDiagnosticsCount).toBe(1);
+		expect(
+			result.details?.diagnostics.map((row: any) => row.message),
+		).toContain(tsError.message);
+	});
+
+	// The other half of B4: the primary line and its count read every
+	// primary row, not the 200 the cap shows.
+	it("the primary count is the uncapped one", async () => {
+		mocked.cascadeTier = "tier3-silent";
+		syncAnswers(Array.from({ length: 201 }, () => tsError));
+		answerTouches();
+		const result = await check({ severity: "all" });
+		expect(result.text).toContain("Primary LSP (typescript): 201 diagnostics.");
+		expect(result.details?.primaryDiagnosticsCount).toBe(201);
+	});
+});
+
+describe("lsp_diagnostics auxiliary-only unconfirmed reason (#5943)", () => {
+	beforeEach(resetServiceDouble);
+
+	it("batch mode names the unconfirmed auxiliary server instead of blaming a silent primary", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-reason-"),
+		);
+		const file = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(file, "export const ok = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: false,
+			confirmation: "partial",
+			unconfirmedServerIds: ["ast-grep"],
+			diagnosticsUnsupportedServerIds: [],
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-only-batch",
+				{ paths: [file], severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			// Verdict stays unconfirmed/inconclusive (no retirement change).
+			expect(result.details?.outcomeCounts?.inconclusive).toBe(1);
+			expect(result.details?.outcomeCounts?.clean).toBe(0);
+			// Reason names the auxiliary server, not a silent primary.
+			expect(text).toContain("ast-grep");
+			expect(text).toContain("primary confirmed clean");
+			expect(text).not.toContain("from a server that cannot confirm clean");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("directory mode names the unconfirmed auxiliary server instead of blaming a silent primary", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-dir-"),
+		);
+		const file = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(file, "export const ok = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: false,
+			confirmation: "partial",
+			unconfirmedServerIds: ["typos"],
+			diagnosticsUnsupportedServerIds: [],
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-only-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("typos");
+			expect(text).toContain("primary confirmed clean");
+			expect(text).not.toContain("from a server that cannot confirm clean");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// #5943 CR2 (CodeRabbit PRRT_kwDORt8rec7BnsjL): a batch can mix the two
+	// unconfirmed reasons — one file whose primary's root fell back and one
+	// whose primary confirmed clean but an auxiliary did not. The clause must
+	// name BOTH, not let whichever branch runs first swallow the other.
+	it("mixed batch names both the unconfirmed auxiliary server and the root-fallback file", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-lsp-aux-mixed-"),
+		);
+		const auxFile = path.join(tmpDir, "clean.ts");
+		fs.writeFileSync(auxFile, "export const ok = 1;\n");
+		const fallbackFile = path.join(tmpDir, "orphan.rs");
+		fs.writeFileSync(fallbackFile, "let x = 1\n");
+		// A server that needs a project and finds no marker: `root` answers
+		// undefined, so `resolveLspServerCwd` records the root fallback
+		// (`requiresProjectRoot` is what demotes the file, #3750).
+		const fallbackServer = {
+			id: "rust",
+			name: "rust-analyzer",
+			role: "language",
+			requiresProjectRoot: true,
+			extensions: [".rs"],
+			root: async () => undefined,
+			rootMarkers: ["Cargo.toml"],
+		} as unknown as LSPServerInfo;
+		const typescriptServer = {
+			id: "typescript",
+			name: "TypeScript Language Server",
+			role: "language",
+			extensions: [".ts", ".tsx"],
+			root: async () => undefined,
+			rootMarkers: ["tsconfig.json", "package.json"],
+		} as unknown as LSPServerInfo;
+		_setServersForFileForTests((filePath: string) =>
+			filePath.endsWith(".rs") ? [fallbackServer] : [typescriptServer],
+		);
+		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
+			if (filePath === auxFile) {
+				return {
+					diags: [],
+					inconclusive: false,
+					confirmation: "partial",
+					unconfirmedServerIds: ["ast-grep"],
+					diagnosticsUnsupportedServerIds: [],
+				};
+			}
+			return {
+				diags: [],
+				inconclusive: false,
+				confirmation: "confirmed",
+				unconfirmedServerIds: [],
+				diagnosticsUnsupportedServerIds: [],
+			};
+		});
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-aux-mixed-batch",
+				{ paths: [auxFile, fallbackFile], severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(result.details?.outcomeCounts?.inconclusive).toBe(2);
+			// Both reasons named: the auxiliary server and the root-fallback
+			// clause (#3750's wording is per server, not per file).
+			expect(text).toContain("auxiliary server ast-grep");
+			expect(text).toContain("no project root found");
+		} finally {
+			_setServersForFileForTests(undefined);
+			removeTempDirSync(tmpDir);
+		}
+	});
+});
+
+// Recurrence (#6034, from PR #6027 round 3, and its round-2 review): a
+// timed-out primary, or a custom primary that has not published, beside an
+// auxiliary row reconciled that view into the footer ("non-empty counts as
+// confirmed", #570) and retired the blocker the read could not speak for.
+// The first fix skipped the write and so left a second language server that
+// DID answer unable to update the footer, while the old rule still let a
+// primary-tagged row replace the rows of a server that had not answered. The
+// rule now: a read that did not prove the file only ADDS its rows (the sixth
+// argument, `incomplete`, is true), whoever tagged them, and never retires a
+// blocker; the store tests of the added rows are in
+// widget-incomplete-scan-6034.test.ts and the real-stack file.
+describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
+	beforeEach(resetServiceDouble);
+
+	const row = (message: string, serverId?: string) => ({
+		severity: 2,
+		message,
+		range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+		source: serverId ?? "unknown",
+		...(serverId !== undefined && { serverId }),
+	});
+	// The real service tags each row with the server that published it.
+	const auxRow = row("aux finding", "ast-grep");
+	const primaryRow = row("primary finding", "typescript");
+
+	type Touch = Record<string, unknown>;
+	async function run(
+		touch: Touch,
+		{
+			name = "probe.ts",
+			mode = "path",
+		}: { name?: string; mode?: "path" | "paths" | "directory" } = {},
+	) {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue(touch);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6034-"));
+		const file = path.join(tmpDir, name);
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			const result = (await createLspDiagnosticsTool(() => 1).execute(
+				"diag-6034",
+				{
+					severity: "all",
+					...(mode === "paths" && { paths: [file] }),
+					...(mode === "path" && { path: file }),
+					...(mode === "directory" && { path: tmpDir }),
+				},
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			return {
+				text: String(result.content[0]?.text),
+				details: result.details,
+			};
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	}
+
+	const timedOut = (...diags: object[]): Touch => ({
+		diags,
+		inconclusive: true,
+	});
+	const unpublished = (...diags: object[]): Touch => ({
+		diags,
+		confirmation: "confirmed",
+		diagnosticsUnsupportedServerIds: ["typescript"],
+	});
+	const stillLoading = (...diags: object[]): Touch => ({
+		diags,
+		inconclusive: true,
+		inconclusiveReason: "server-loading",
+	});
+
+	const unprovenReads: Array<[string, (...diags: object[]) => Touch, string]> =
+		[
+			["a timed-out primary", timedOut, "Primary LSP: check timed out"],
+			[
+				"a custom primary that has not published",
+				unpublished,
+				"a custom server with no pull provider has not published",
+			],
+			[
+				"a primary still loading its workspace",
+				stillLoading,
+				"server still loading the workspace",
+			],
+		];
+
+	// What each footer write was asked to do: add (the sixth argument,
+	// `incomplete`) or replace (the confirmed answer).
+	const footerWrites = () =>
+		reconcileScanDiagnosticsMock.mock.calls.map((call) =>
+			call[2] === true && call[5] === true ? "adds" : "replaces",
+		);
+
+	for (const [label, touch, primaryLine] of unprovenReads) {
+		for (const mode of ["path", "paths", "directory"] as const) {
+			it(
+				label +
+					" beside an auxiliary row only adds it to the footer (" +
+					mode +
+					")",
+				async () => {
+					const result = await run(touch(auxRow), { mode });
+					expect(result.text).toContain("aux finding");
+					if (mode === "path") expect(result.text).toContain(primaryLine);
+					expect(footerWrites()).toEqual(["adds"]);
+				},
+			);
+		}
+
+		// The #570 exception, narrowed: a row the primary itself published is
+		// still delivered to the footer, but added, not replacing the rows of a
+		// server that has not answered (the F1 shape).
+		it(
+			label + " that published a finding adds it, replacing nothing (#570)",
+			async () => {
+				const result = await run(touch(primaryRow, auxRow));
+				expect(result.text).toContain("primary finding");
+				expect(footerWrites()).toEqual(["adds"]);
+			},
+		);
+
+		// An untagged row is no different: it is added, never a replacement.
+		it(
+			label + " beside an untagged row only adds it to the footer",
+			async () => {
+				const result = await run(touch(row("untagged finding")));
+				expect(result.text).toContain("untagged finding");
+				expect(footerWrites()).toEqual(["adds"]);
+			},
+		);
+
+		// Nothing to add writes nothing: an empty unproven read must not touch
+		// the footer (#533), and must not create a record.
+		it(label + " with no rows writes nothing", async () => {
+			await run(touch());
+			expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+		});
+
+		// A stale view is not added either (#1095).
+		it(
+			label + " whose content binding mismatches disk adds nothing",
+			async () => {
+				await run({
+					...touch(primaryRow),
+					binding: { contentHash: "stale", boundToCurrentDisk: false },
+				});
+				expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+			},
+		);
+	}
+
+	// A file kind no primary server handles: its auxiliaries are the only
+	// check it has. One that answered completely replaces as before; one that
+	// timed out is incomplete like any other.
+	it("a file no primary handles keeps replacing from a complete read and only adds from an unproven one", async () => {
+		const complete = await run(
+			{ diags: [auxRow], confirmation: "confirmed" },
+			{ name: "notes.unserved" },
+		);
+		expect(complete.text).toContain("aux finding");
+		expect(footerWrites()).toEqual(["replaces"]);
+		for (const [, touch] of unprovenReads) {
+			reconcileScanDiagnosticsMock.mockClear();
+			const result = await run(touch(auxRow), { name: "notes.unserved" });
+			expect(result.text).toContain("aux finding");
+			expect(footerWrites()).toEqual(["adds"]);
+		}
+	});
+
+	// The batch and the directory scan name the missing answer beside the
+	// rows, as they do for an unanswered read (#5258 G1).
+	it("a batch counts a timed-out primary beside an auxiliary row as not confirmed", async () => {
+		const result = await run(timedOut(auxRow), { mode: "paths" });
+		expect(result.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+		expect(result.details?.timedOutFiles).toBe(1);
+	});
+
+	it("a directory scan counts a timed-out primary beside an auxiliary row", async () => {
+		const result = await run(timedOut(auxRow), { mode: "directory" });
+		expect(result.details?.unconfirmedFiles).toBe(1);
+		expect(result.details?.timedOutFiles).toBe(1);
+	});
+
+	// One flag answers both readers: a timed-out read is not the file's view
+	// whoever tagged its rows, so the tally counts the primary's own finding too.
+	it("a directory scan counts a timed-out primary's own finding as not confirmed", async () => {
+		const result = await run(timedOut(primaryRow), { mode: "directory" });
+		expect(result.details?.unconfirmedFiles).toBe(1);
+		expect(result.details?.timedOutFiles).toBe(1);
+	});
+
+	// The two reads that speak for nothing, whoever tagged the rows (the
+	// pre-#6034 rule, kept as one term of the same predicate): a primary row
+	// on a read no confirmation answered, or on one whose primary never
+	// started, is the last known answer, not this content's.
+	it("a primary-tagged row on a read nothing answered writes no footer row", async () => {
+		const result = await run({ diags: [primaryRow] });
+		expect(result.text).toContain("primary finding");
+		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
+	});
+
+	// The unavailable primary keeps its own line; the unconfirmed tally does
+	// not count the same file a second time (#4322, kept by #6034's tally).
+	it("an unavailable primary beside an auxiliary row is named once, not tallied again", async () => {
+		for (const mode of ["paths", "directory"] as const) {
+			const result = await run(
+				{
+					diags: [auxRow],
+					inconclusive: true,
+					inconclusiveReason: "primary-unavailable",
+					inconclusiveServerIds: ["typescript"],
+				},
+				{ mode },
+			);
+			expect(result.text).toContain(
+				"1 file with auxiliary or fallback findings only",
+			);
+			expect(result.text).not.toContain("unconfirmed:");
+		}
+	});
+
+	it("a primary-tagged row on a read whose primary is unavailable writes no footer row", async () => {
+		const result = await run({
+			diags: [primaryRow],
+			inconclusive: true,
+			inconclusiveReason: "primary-unavailable",
+			inconclusiveServerIds: ["typescript"],
+		});
+		expect(result.text).toContain("primary finding");
+		expect(result.text).toContain("not available");
+		expect(reconcileScanDiagnosticsMock).not.toHaveBeenCalled();
 	});
 });

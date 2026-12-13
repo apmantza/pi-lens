@@ -22,6 +22,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readProjectJson } from "../../../json-cache-read.js";
 import { findCommandOnPath } from "../../../command-path.js";
 import { recordDegradationOnce } from "../../../degradation-ledger.js";
 import { resolvePackagePath } from "../../../package-root.js";
@@ -48,9 +49,11 @@ export function locateCli2Entry(command: string): string | null {
 	candidates.push(path.dirname(realpathOrResolve(shim)));
 	for (const dir of candidates) {
 		try {
-			const manifest = JSON.parse(
-				fs.readFileSync(path.join(dir, "package.json"), "utf8"),
-			) as { name?: unknown; exports?: unknown };
+			const read = readProjectJson<{ name?: unknown; exports?: unknown }>(
+				path.join(dir, "package.json"),
+			);
+			if (read.kind !== "ok") continue;
+			const manifest = read.value;
 			if (manifest.name !== PACKAGE_NAME) continue;
 			const root =
 				manifest.exports && typeof manifest.exports === "object"

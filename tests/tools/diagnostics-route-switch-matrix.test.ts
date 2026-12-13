@@ -147,6 +147,9 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	getAdvertisedCommands: STATUS,
 	executeCommand: NAVIGATION,
 	executeReadOnlyCommandOnLiveClient: NAVIGATION,
+	// #6043: the settings tree a file's client sent its server, read so a sync
+	// reply is filtered as the server filters its publications.
+	getSentSettings: STATUS,
 	getOperationSupport: STATUS,
 	getCapabilitySnapshots: STATUS,
 	getWorkspaceDiagnosticsSupport: STATUS,

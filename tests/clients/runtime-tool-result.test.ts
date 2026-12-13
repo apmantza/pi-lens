@@ -1,3 +1,5 @@
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
+import { captureReadContentBinding } from "../../clients/read-guard.js";
 // lane: windows-vitest — #3294's case-spelling cell asserts the host
 // filesystem's own answer; no external toolchain is required because the
 // production handleToolResult path and pipeline boundary are in-process.
@@ -395,8 +397,8 @@ it("announces a linked-worktree edit the pipeline found nothing in (#2050 AC3)",
 			(entry) => entry.kind === "tool-result-linked-worktree",
 		);
 		expect(worktreeRows).toHaveLength(1);
-		expect(worktreeRows[0]?.latestReasons[0]?.subject).toContain(
-			path.basename(worktree),
+		expect(worktreeRows[0]?.latestReasons[0]?.subject).toBe(
+			truncateForLedger(worktree),
 		);
 		// The advisory is gated by its own once-per-root row, and that record is
 		// what a reader can count: one clean run, one row.
@@ -423,6 +425,11 @@ it("announces a linked-worktree edit the pipeline found nothing in (#2050 AC3)",
 		fs.writeFileSync(worktreeFile, "export const value = 2;\n");
 		await handleToolResult(editResult());
 		expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 2);
+		// #5998: a run given no hold lets its late formatter child, or a
+		// package-wide fixer's sibling rewrite, end a blocker nobody re-checked.
+		expect(vi.mocked(runPipeline).mock.lastCall?.[0].ownWrite).toBeTypeOf(
+			"function",
+		);
 		expect(
 			getDegradationSummary().filter(
 				(entry) => entry.kind === "tool-result-linked-worktree",
@@ -512,8 +519,8 @@ it("records the linked-worktree row for a worktree under a pi-owned temp dir", a
 		expect(
 			getDegradationSummary()
 				.filter((entry) => entry.kind === "tool-result-linked-worktree")
-				.map((entry) => path.basename(entry.latestReasons[0]?.subject ?? "")),
-		).toEqual([path.basename(worktree)]);
+				.map((entry) => entry.latestReasons[0]?.subject ?? ""),
+		).toEqual([truncateForLedger(worktree)]);
 	} finally {
 		vi.mocked(runPipeline).mockReset();
 		env.cleanup();
@@ -3169,9 +3176,11 @@ describe("monorepo turn-state cwd alignment", () => {
 				expect(delivered).toEqual(ownRuns.map((r) => r.filePath).sort());
 				// Dropped at admission, under the edited file's subject: the
 				// overflow `.then`, whose subject is the run's file, never sees it.
-				expect(staleWrites).toContain(`runtime-session:${filePath}`);
+				expect(staleWrites).toContain(
+					truncateForLedger(`runtime-session:${filePath}`),
+				);
 				expect(staleWrites).not.toContain(
-					`runtime-session:${sessionOneRun.filePath}`,
+					truncateForLedger(`runtime-session:${sessionOneRun.filePath}`),
 				);
 			} finally {
 				env.cleanup();
@@ -3249,7 +3258,7 @@ describe("monorepo turn-state cwd alignment", () => {
 				getDegradationSummary()
 					.find((e) => e.kind === "generation-guard-stale-write")
 					?.latestReasons.map((e) => e.subject),
-			).toContain(`runtime-session:${filePath}`);
+			).toContain(truncateForLedger(`runtime-session:${filePath}`));
 		} finally {
 			env.cleanup();
 		}
@@ -3368,6 +3377,293 @@ describe("monorepo turn-state cwd alignment", () => {
 // (#3528's stale-allow shape), its ranges into session 2's turn-state
 // worklist (#2504's shape), deferrals the drain then credits, the turn
 // summary, and the git-guard cache.
+it("keeps an external change during native analysis bootstrap outside the binding", async () => {
+	// #5925 review: the second native record follows an await, not a second write.
+	const env = setupTestEnvironment("pi-lens-native-binding-bootstrap-");
+	try {
+		const content = "export const x = 1;\n";
+		const filePath = createTempFile(env.tmpDir, "binding.ts", content);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		runtime.recordToolCallAttribution("binding-bootstrap", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding: runtime.readGuard.captureWriteBinding(filePath),
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => {
+			fs.writeFileSync(filePath, "export const x = 9;\n");
+			return { biomeClient: {}, ruffClient: {} };
+		});
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "binding-bootstrap",
+				input: { path: filePath, content },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		expect(requestBootstrapClients).toHaveBeenCalled();
+		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
+	} finally {
+		env.cleanup();
+	}
+});
+
+it("keeps bootstrap-external bytes out of a binding the write already replaced", async () => {
+	// #5925 review: an external writer during the bootstrap await must not be
+	// captured by the second record either, when the write replaced the bytes
+	// the binding vouched for. The pre-image comparison keeps it stale.
+	const env = setupTestEnvironment(
+		"pi-lens-native-binding-bootstrap-replaced-",
+	);
+	try {
+		const readContent = "export const x = 1;\n";
+		const writeContent = "export const x = 2;\n";
+		const filePath = createTempFile(
+			env.tmpDir,
+			"binding-replaced.ts",
+			readContent,
+		);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		// The tool_call captured the bytes before the write replaced them.
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+		fs.writeFileSync(filePath, writeContent);
+		runtime.recordToolCallAttribution("binding-bootstrap-replaced", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => {
+			fs.writeFileSync(filePath, "export const x = 9;\n");
+			return { biomeClient: {}, ruffClient: {} };
+		});
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "binding-bootstrap-replaced",
+				input: { path: filePath, content: writeContent },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		expect(requestBootstrapClients).toHaveBeenCalled();
+		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
+	} finally {
+		env.cleanup();
+	}
+});
+
+// #5925 r6 (state-table P1): a pre-image vouches for the file the tool_call
+// captured it for. A retargeted result (`path_attribution_refused` logs, but
+// gates nothing) must not refresh the executed file's binding from another
+// file's pre-image: the refreshed binding matches the post-write disk, so a
+// range-free edit sails past the content gate.
+it("keeps a retargeted write's pre-image out of the executed file's binding", async () => {
+	const env = setupTestEnvironment("pi-lens-5925-retarget-");
+	try {
+		const sameBytes = "export const x = 1;\n";
+		const callTarget = createTempFile(env.tmpDir, "call-target.ts", sameBytes);
+		const filePath = createTempFile(env.tmpDir, "executed.ts", sameBytes);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		const readArgs = {
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+		} as const;
+		runtime.readGuard.recordRead({
+			filePath: callTarget,
+			...readArgs,
+			contentBinding: captureReadContentBinding(callTarget, 1, 2),
+		});
+		runtime.readGuard.recordRead({
+			filePath,
+			...readArgs,
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		// Identical bytes arm the real laundering window: the other file's
+		// pre-image hash equals this file's binding hash.
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(callTarget);
+		expect(preWriteBinding?.hash).toBe(
+			captureReadContentBinding(filePath, 1, 2)?.hash,
+		);
+		const written = "export const x = 2;\n";
+		fs.writeFileSync(filePath, written);
+		runtime.recordToolCallAttribution("retargeted-write", {
+			resolvedPath: callTarget,
+			skipped: true,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => ({
+			biomeClient: {},
+			ruffClient: {},
+		}));
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "retargeted-write",
+				input: { path: filePath, content: written },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		// P1's named record: the retarget is legible, never silent.
+		expect(logLatency).toHaveBeenCalledWith(
+			expect.objectContaining({ phase: "path_attribution_refused" }),
+		);
+		// The stale binding must block the next range-free edit.
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("block");
+	} finally {
+		env.cleanup();
+	}
+});
+
+// #5925 r6 (state-table P2): when the tool_result executes on the path the
+// tool_call attributed, the native write still refreshes the binding, so a
+// range-free edit on the written bytes is allowed.
+it("still refreshes a binding whose native write executed on the attributed path", async () => {
+	const env = setupTestEnvironment("pi-lens-5925-own-path-");
+	try {
+		const content = "export const x = 1;\n";
+		const filePath = createTempFile(env.tmpDir, "own-path.ts", content);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.readGuard.recordRead({
+			filePath,
+			requestedOffset: 1,
+			requestedLimit: 2,
+			effectiveOffset: 1,
+			effectiveLimit: 2,
+			expandedByLsp: false,
+			turnIndex: 0,
+			writeIndex: 0,
+			timestamp: Date.now(),
+			contentBinding: captureReadContentBinding(filePath, 1, 2),
+		});
+		const preWriteBinding = runtime.readGuard.captureWriteBinding(filePath);
+		const written = "export const x = 2;\n";
+		fs.writeFileSync(filePath, written);
+		runtime.recordToolCallAttribution("own-path-write", {
+			resolvedPath: filePath,
+			skipped: false,
+			originCwd: env.tmpDir,
+			preWriteBinding,
+		});
+		requestBootstrapClients.mockImplementationOnce(async () => ({
+			biomeClient: {},
+			ruffClient: {},
+		}));
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+		});
+		await handleToolResult({
+			event: {
+				toolName: "write",
+				toolCallId: "own-path-write",
+				input: { path: filePath, content: written },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: (name: string) => name === "no-lsp" || name === "no-complexity",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			_bypassDebounce: true,
+		} as any);
+		// The own pre-image matched, so the binding refreshed to the written
+		// bytes and the next range-free edit is allowed.
+		expect(runtime.readGuard.checkEdit(filePath).action).toBe("allow");
+	} finally {
+		env.cleanup();
+	}
+});
+
 describe("runtime-tool-result writers across a replacement (#3596)", () => {
 	const LONG_AGO = new Date("2000-01-01T00:00:00Z");
 
@@ -8240,4 +8536,204 @@ describe("cachedExports compares files by identity, not spelling (#2556)", () =>
 			env.cleanup();
 		}
 	});
+});
+
+// RECURRENCE GUARDED: shape 32 / #2556. The read-guard refresh after an edit
+// kept the edited file and the pipeline's `changedFiles` in one `Set` of
+// `path.resolve` spellings and told the file apart from a side effect with
+// `===`. The pipeline reports a changed file in the spelling its tool printed
+// (a link, or on win32 another drive-letter case), so the edited file came back
+// as a second, "other" file: the native-edit credit guard (#4387) did not skip
+// it, and its whole-file stamp erased the edit's read-range scope.
+describe("the read-guard refresh tells the edited file by identity (#2556)", () => {
+	const editWithChangedFile = async (
+		editedPath: string,
+		changedFile: string,
+		projectRoot: string,
+	) => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		vi.mocked(runPipeline).mockReset();
+		vi.mocked(runPipeline).mockResolvedValue({
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+			changedFiles: [changedFile],
+		});
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = projectRoot;
+		runtime.beginTurn();
+		const recordWritten = vi.spyOn(runtime.readGuard, "recordWritten");
+		await handleToolResult({
+			event: {
+				toolName: "edit",
+				input: { path: editedPath },
+				details: { diff: "+  1 export const kept = 1;" },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			biomeClient: {},
+			ruffClient: {},
+			resetLSPService: () => {},
+			readGuard: runtime.readGuard,
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+		} as any);
+		return recordWritten.mock.calls.filter(
+			([, options]) => options?.authorship === "whole-file",
+		);
+	};
+
+	it("does not whole-file stamp the edited file when changedFiles names it through a link", async () => {
+		const env = setupTestEnvironment("pi-lens-2556-own-link-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const real = createTempFile(
+				env.tmpDir,
+				"real/src/a.ts",
+				"export const kept = 1;\n",
+			);
+			fs.symlinkSync(
+				path.join(env.tmpDir, "real"),
+				path.join(env.tmpDir, "link"),
+			);
+			const stamped = await editWithChangedFile(
+				real,
+				path.join(env.tmpDir, "link", "src", "a.ts"),
+				env.tmpDir,
+			);
+			expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	it("still stamps a genuine side-effect file named beside the edited one", async () => {
+		// The other direction of the same guard: identity must not swallow a
+		// different file, or a formatter's neighbour loses its stamp.
+		const env = setupTestEnvironment("pi-lens-2556-own-neighbour-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const real = createTempFile(
+				env.tmpDir,
+				"real/src/a.ts",
+				"export const kept = 1;\n",
+			);
+			const neighbour = createTempFile(
+				env.tmpDir,
+				"real/src/b.ts",
+				"export const other = 1;\n",
+			);
+			const stamped = await editWithChangedFile(real, neighbour, env.tmpDir);
+			expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([neighbour]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	// RECURRENCE GUARDED: #2556 r1 F2 (shape 1). The refresh folded every
+	// reported path with `path.resolve` before keying it, and `resolve` folds
+	// `<link>/..` lexically where the kernel opens the link target's parent, so a
+	// side-effect file the pipeline named that way was looked up at a path that
+	// does not exist and lost its stamp. Windows folds `..` before the kernel
+	// sees the path, so the two readings agree there and the cell is POSIX-only.
+	it.skipIf(process.platform === "win32")(
+		"stamps a side-effect file the pipeline names through a link and a dot-dot segment",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-2556-own-dotdot-");
+			const previousDataDir = process.env.PILENS_DATA_DIR;
+			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+			try {
+				const real = createTempFile(
+					env.tmpDir,
+					"real/src/a.ts",
+					"export const kept = 1;\n",
+				);
+				const neighbour = createTempFile(
+					env.tmpDir,
+					"real/b.ts",
+					"export const other = 1;\n",
+				);
+				fs.mkdirSync(path.join(env.tmpDir, "real", "sub"));
+				fs.symlinkSync(
+					path.join(env.tmpDir, "real", "sub"),
+					path.join(env.tmpDir, "link"),
+				);
+				// Spelled by concatenation: `path.join` would fold the `..` itself. The
+				// kernel opens `real/b.ts`; a lexical fold names `<tmp>/b.ts`.
+				const stamped = await editWithChangedFile(
+					real,
+					[env.tmpDir, "link", "..", "b.ts"].join(path.sep),
+					env.tmpDir,
+				);
+				expect(
+					stamped.map(([stampedPath]) => fs.realpathSync.native(stampedPath)),
+				).toEqual([fs.realpathSync.native(neighbour)]);
+			} finally {
+				if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+				else process.env.PILENS_DATA_DIR = previousDataDir;
+				env.cleanup();
+			}
+		},
+	);
+
+	// RECURRENCE GUARDED: #2556 r2 F2 fold. Keeping an absolute spelling out of
+	// `resolve` must leave a relative one resolved against the cwd, as before.
+	it("stamps a side-effect file the pipeline names by a relative path", async () => {
+		const env = setupTestEnvironment("pi-lens-2556-own-relative-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const real = createTempFile(
+				env.tmpDir,
+				"real/src/a.ts",
+				"export const kept = 1;\n",
+			);
+			const neighbour = createTempFile(
+				env.tmpDir,
+				"real/src/b.ts",
+				"export const other = 1;\n",
+			);
+			const stamped = await editWithChangedFile(
+				real,
+				path.relative(process.cwd(), neighbour),
+				env.tmpDir,
+			);
+			expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([neighbour]);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	// lane: windows-vitest — #2556: changedFiles that spells the edited file's drive letter in lower case; only a real Windows host folds that case. The pipeline boundary is in-process, so no toolchain is required.
+	it.skipIf(process.platform !== "win32")(
+		"does not whole-file stamp the edited file when changedFiles spells its drive in lower case",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-2556-own-drive-");
+			try {
+				const real = createTempFile(
+					env.tmpDir,
+					"src/a.ts",
+					"export const kept = 1;\n",
+				);
+				const lowerDrive = real.slice(0, 1).toLowerCase() + real.slice(1);
+				const stamped = await editWithChangedFile(real, lowerDrive, env.tmpDir);
+				expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 });

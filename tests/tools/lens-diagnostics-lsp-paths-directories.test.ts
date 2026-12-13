@@ -41,27 +41,30 @@ function text(result: ToolResult): string {
 
 function makeService(findingFiles: string[]) {
 	const findings = new Set(findingFiles.map((file) => path.resolve(file)));
-	return makeLspServiceDouble({
-		// `undefined` is what the real `touchFile` resolves to when it resolves
-		// no client; the tool then falls through to `getDiagnostics`, where this
-		// double's per-file findings live (the shape
-		// tests/tools/lsp-diagnostics.test.ts established for the same reason).
-		touchFile: vi.fn(async () => undefined),
-		getDiagnostics: vi.fn(async (file: string) =>
-			findings.has(path.resolve(file))
-				? [
-						{
-							severity: 1,
-							message: `finding in ${path.basename(file)}`,
-							range: {
-								start: { line: 0, character: 0 },
-								end: { line: 0, character: 1 },
-							},
-							source: "ts",
+	const findingsFor = (file: string) =>
+		findings.has(path.resolve(file))
+			? [
+					{
+						severity: 1 as const,
+						message: `finding in ${path.basename(file)}`,
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
 						},
-					]
-				: [],
-		),
+						source: "ts",
+						serverId: "typescript",
+					},
+				]
+			: [];
+	return makeLspServiceDouble({
+		// #5258: a clean needs an answer, so each touch answers with the
+		// file's own findings; the `getDiagnostics` fallback a touch that
+		// resolves no client falls through to is an unconfirmed read.
+		touchFile: vi.fn(async (file: string) => ({
+			diags: findingsFor(file),
+			confirmation: "confirmed" as const,
+		})),
+		getDiagnostics: vi.fn(async (file: string) => findingsFor(file)),
 		getDiagnosticsHealth: vi.fn(() => undefined),
 		getCapabilitySnapshots: vi.fn(async () => []),
 	});

@@ -112,7 +112,7 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 		const raw = catalogText();
 		const { blocks } = parseCatalogBlocks(raw);
 		const owned = blocks.flatMap((block) => block.entryNumbers);
-		assertNonEmptyScan("catalog shapes inside a block", owned.length, 94);
+		assertNonEmptyScan("catalog shapes inside a block", owned.length, 95);
 		expect(
 			blocks
 				.filter((block) => block.outsideBlock)
@@ -289,10 +289,10 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 
 	it("keeps every numbered defect shape exactly once", () => {
 		const numbers = shapeNumbers(catalogText());
-		expect(numbers).toHaveLength(94);
-		expect(new Set(numbers).size).toBe(94);
+		expect(numbers).toHaveLength(95);
+		expect(new Set(numbers).size).toBe(95);
 		expect(numbers.sort((a, b) => a - b)).toEqual(
-			Array.from({ length: 94 }, (_, index) => index + 1),
+			Array.from({ length: 95 }, (_, index) => index + 1),
 		);
 	});
 
@@ -301,7 +301,7 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 		const counterfeit = catalogText()
 			.replace(/^1\. \*\*.*$/m, "")
 			.concat("\n<!--\n1. **Counterfeit shape:** hidden comment\n-->\n");
-		expect(shapeNumbers(counterfeit)).toHaveLength(93);
+		expect(shapeNumbers(counterfeit)).toHaveLength(94);
 		expect(shapeNumbers(counterfeit)).not.toContain(1);
 	});
 

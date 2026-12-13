@@ -2,33 +2,29 @@
 	"provenance": {
 		"runner": "cue-vet",
 		"tool": "cue",
-		"version": "0.17.1",
+		"version": "0.18.0",
 		"command": "cue vet -c=false .",
 		"argv": [
 			"vet",
 			"-c=false",
 			"."
 		],
-		"workspace": "tests/fixtures/tool-smoke/cue-vet",
-		"platform": "linux-x64",
-		"capturedAt": "2026-10-14",
 		"versionArgv": [
 			"version"
-		]
+		],
+		"workspace": "tests/fixtures/tool-smoke/cue-vet",
+		"platform": "linux-x64",
+		"capturedAt": "2026-12-09"
 	},
-	"file": "bad.cue",
-	"exitCode": 1,
-	"stdout": "",
-	"stderr": "a: conflicting values int and \"hello\" (mismatched types int and string):\n    ./bad.cue:18:4\n    ./bad.cue:18:10\n",
 	"availability": [
 		{
 			"command": "cue",
 			"argv": [
 				"version"
 			],
-			"version": "0.17.1",
+			"version": "0.18.0",
 			"exitCode": 0,
-			"stdout": "cue version v0.17.1\n\nCUE language version v0.17.1\n\nGo version go1.26.5\n      -buildmode exe\n       -compiler gc\n       -trimpath true\n     CGO_ENABLED 0\n          GOARCH amd64\n            GOOS linux\n         GOAMD64 v1\n",
+			"stdout": "cue version v0.18.0\n\nCUE language version v0.18.0\n\nGo version go1.27.4\n      -buildmode exe\n       -compiler gc\n       -trimpath true\n     CGO_ENABLED 0\n          GOARCH amd64\n            GOOS linux\n         GOAMD64 v1\n",
 			"stderr": ""
 		}
 	],
@@ -40,9 +36,13 @@
 			"-c=false",
 			"."
 		],
-		"version": "0.17.1",
+		"version": "0.18.0",
 		"exitCode": 0,
 		"stdout": "",
 		"stderr": ""
-	}
+	},
+	"file": "bad.cue",
+	"exitCode": 1,
+	"stdout": "",
+	"stderr": "a: conflicting values int and \"hello\" (mismatched types int and string):\n    ./bad.cue:18:4\n    ./bad.cue:18:10\n"
 }

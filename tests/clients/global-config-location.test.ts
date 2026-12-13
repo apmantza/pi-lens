@@ -22,6 +22,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
 
@@ -185,8 +186,14 @@ describe("global config location resolution", () => {
 			(candidate) => candidate.kind === "config-location-shadowed",
 		);
 		expect(group?.count).toBe(1);
-		expect(group?.latestReasons[0]?.subject).toBe(legacyPath);
-		expect(group?.latestReasons[0]?.reason).toContain(globalConfigPath);
+		// The ledger keeps the first 200 characters of a field, so the expected
+		// values are the stored forms (#6040).
+		expect(group?.latestReasons[0]?.subject).toBe(
+			truncateForLedger(legacyPath),
+		);
+		expect(group?.latestReasons[0]?.reason).toContain(
+			truncateForLedger(`shadowed global config ${globalConfigPath}`),
+		);
 		expect(fs.existsSync(path.join(maintainerHome, ".pi-lens"))).toBe(
 			realHomeConfigBefore,
 		);
@@ -219,10 +226,14 @@ describe("global config location resolution", () => {
 		);
 		expect(group?.count).toBe(1);
 		expect(group?.latestReasons[0]?.subject).toBe(
-			fs.realpathSync(path.join(realHome, ".pi-lens", "config.json")),
+			truncateForLedger(
+				fs.realpathSync(path.join(realHome, ".pi-lens", "config.json")),
+			),
 		);
 		expect(group?.latestReasons[0]?.reason).toContain(
-			fs.realpathSync(path.join(realAgent, "extensions", "pi-lens.json")),
+			truncateForLedger(
+				`shadowed global config ${fs.realpathSync(path.join(realAgent, "extensions", "pi-lens.json"))}`,
+			),
 		);
 		expect(group?.latestReasons[0]?.reason).not.toContain("home-alias");
 		expect(group?.latestReasons[0]?.reason).not.toContain("agent-alias");
@@ -347,7 +358,7 @@ describe("degraded global config reads are retained and reported (#3251 review H
 			(group) => group.kind === "config-location-probe-failed",
 		);
 		expect(group?.latestReasons[0]?.subject).toBe(
-			path.join(home, ".pi-lens", "config.json"),
+			truncateForLedger(path.join(home, ".pi-lens", "config.json")),
 		);
 		// The reason names the error CLASS, never the message (#2431/#2451):
 		// statSync's ENOTDIR is a plain Error, so the class is "Error".
@@ -398,7 +409,7 @@ describe("degraded global config reads are retained and reported (#3251 review H
 			(group) => group.kind === "config-location-probe-failed",
 		);
 		expect(group?.latestReasons[0]?.subject).toBe(
-			path.join(home, "agent", "extensions", "pi-lens.json"),
+			truncateForLedger(path.join(home, "agent", "extensions", "pi-lens.json")),
 		);
 		// The reason names the error CLASS, never the message (#2431/#2451):
 		// statSync's ENOTDIR is a plain Error, so the class is "Error".

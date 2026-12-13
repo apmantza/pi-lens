@@ -444,9 +444,9 @@ describe("brief-catalog.mjs CLI", () => {
 	it("reports the real catalog's population and pointer in this repo", () => {
 		const run = runCli(["--diff", "HEAD"], REPO_ROOT);
 		expect(run.status).toBe(0);
-		// Pin the real counts: 7 trigger blocks, 94 entries, all hinted today,
+		// Pin the real counts: 7 trigger blocks, 95 entries, all hinted today,
 		// so the fail-closed population is 0.
-		expect(run.stdout).toContain("selected: 0 of 94 entries in 0 of 7 blocks");
+		expect(run.stdout).toContain("selected: 0 of 95 entries in 0 of 7 blocks");
 		expect(run.stdout).toContain("by trigger: 0, always: 0");
 		expect(run.stdout).toContain(
 			"no machine-readable hint, included fail-closed: 0",
@@ -640,7 +640,7 @@ describe("brief-catalog.mjs CLI", () => {
 			blocks: unknown[];
 			counts: { totalEntries: number; totalBlocks: number };
 		};
-		expect(payload.counts.totalEntries).toBe(94);
+		expect(payload.counts.totalEntries).toBe(95);
 		expect(payload.counts.totalBlocks).toBe(7);
 		expect(payload.blocks).toHaveLength(0);
 	});

@@ -101,6 +101,7 @@ import {
 	auditRegistry,
 	listSourceFiles,
 } from "../../../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../../../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -190,7 +191,8 @@ const EXPECTED_FILES = 80;
 // 128 -> 127 (#5410 F4): oxlint's `vp --version` probe moved onto the shared
 // resolver, so its spawn site and its wrapper row go.
 // 127 -> 126 (#5410 D9): the lazy installer's direct spawns went with the file.
-const EXPECTED_DIRECT_SITES = 125;
+// #5896: the integration-effect marker query adds one repository read (127 -> 128).
+const EXPECTED_DIRECT_SITES = 128;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -238,6 +240,9 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
+	"clients/opaque-mutation-scan.ts:readGitIntegrationMarkers",
+	"clients/opaque-mutation-scan.ts:readIndexStageHashes",
+	"clients/opaque-mutation-scan.ts:readWorktreeBlobHashes",
 	"clients/opengrep-client.ts:runScan",
 	"clients/pipeline.ts:tryEslintFix",
 	"clients/pipeline.ts:analysePipeline",
@@ -273,6 +278,10 @@ const EXPECTED_WRAPPERS = [
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:02eb5ccf~02eb5ccf",
+		"readGitIntegrationMarkers receives the recovery root directly; it queries that checkout's marker paths, not a project tool configuration (#5918)",
+	],
+	[
 		"clients/child-unref.ts#spawnCollectStdoutResult:499d1fcc",
 		"forwards a caller-supplied SpawnOptions object unchanged; its process-snapshot caller supplies no cwd and its argv does not resolve project configuration",
 	],
@@ -304,6 +313,14 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
 		"clients/metrics/complexity-baseline.ts#readAtDefaultBranch:166fb4b8~7330fe93",
 		"resolveDefaultBranch runs `git for-each-ref` with cwd = existingDir(path.dirname(realpathOrResolve(filePath))), the nearest existing directory of the file's own identity, so a file link answers its target's repository (#4966); it reads ref names only and resolves no project configuration from the dispatch cwd (#5087)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:ab43863c~ab43863c",
+		"readIndexStageHashes runs `git ls-files --stage` with cwd = recoverOpaqueChangesViaGit's own `root`, the worktree whose index holds the conflict-side stages it compares; it reads object ids and resolves no project configuration from the dispatch cwd (#5896)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:5a514e27~5a514e27",
+		"readWorktreeBlobHashes runs `git hash-object` with cwd = recoverOpaqueChangesViaGit's own `root`, so the object ids use that repository's own hash format; it reads file bytes and resolves no project configuration from the dispatch cwd (#5896)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#seedGitHeadAt:5ae73b47~5ae73b47",
@@ -362,19 +379,19 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"the analysis root reaches runAnalyze as `key` (path.resolve(targetDir)); the name carries no `cwd`, so the wrapper rule reads it as unsupplied. Same #2894 verdict as dead-code-client: the input is a directory, and `resolveToolCwd` dirnames its `file` argument",
 	],
 	[
-		"clients/lsp/server.ts#tryGoInstallGopls:a28791c7",
+		"clients/lsp/server-launch.ts#tryGoInstallGopls:a28791c7",
 		"`go install golang.org/x/tools/gopls@latest` — installs into the Go tool directory",
 	],
 	[
-		"clients/lsp/server.ts#tryDotnetToolInstall:408e7057",
+		"clients/lsp/server-launch.ts#tryDotnetToolInstall:408e7057",
 		"`dotnet tool install --tool-path <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
-		"clients/lsp/server.ts#tryDotnetToolInstall:f9b474e8",
+		"clients/lsp/server-launch.ts#tryDotnetToolInstall:f9b474e8",
 		"`dotnet tool update --tool-path <pi-lens bin>` — the update half of the same install",
 	],
 	[
-		"clients/lsp/server.ts#tryGemInstall:b2e61c88",
+		"clients/lsp/server-launch.ts#tryGemInstall:b2e61c88",
 		"`gem install <gem> --bindir <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
@@ -427,6 +444,10 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/opaque-mutation-scan.ts#readGitIntegrationMarkers:5feab072~edb3d44f",
+		"cwd is the recovery root whose private MERGE_HEAD and SQUASH_MSG paths git rev-parse locates; the query reads integration evidence and resolves no tool configuration (#5896)",
+	],
 	[
 		"clients/staged-delta.ts#runGit:67db8378~b01c76f2",
 		"#5553: cwd is the directory the agent's own git command runs in (the session cwd after any literal `cd` the planner followed), so the replayed `git commit --dry-run` resolves the repository and the pathspecs exactly as the real command will; a tool-cwd root would change both",
@@ -644,6 +665,14 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is readGitHead's own `root` parameter — `git rev-parse HEAD` names the commit of the worktree at that directory, which is the query's subject (#4493)",
 	],
 	[
+		"clients/opaque-mutation-scan.ts#readIndexStageHashes:cd844e0f~edb3d44f",
+		"cwd is readIndexStageHashes's own `root` parameter — `git ls-files --stage` lists the index of the worktree at that directory, which is the query's subject (#5896)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#readWorktreeBlobHashes:d1731118~edb3d44f",
+		"cwd is readWorktreeBlobHashes's own `root` parameter — `git hash-object` hashes the given files in the format of the repository at that directory, which is the query's subject (#5896)",
+	],
+	[
 		"clients/opaque-mutation-scan.ts#readGitStatusEntries:35a903e1~dbf27697",
 		"cwd is readGitStatusEntries's own `cwd` option — `git status --porcelain` reports the worktree at that directory, which is the query's subject, not a config-resolution start; its three callers below are the checked sites (#2894, #4612)",
 	],
@@ -691,7 +720,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"runAutofix forwards its own `cwd` parameter into tryEslintFix",
 	],
 	[
-		"clients/pipeline.ts#analysePipeline:128f8f18~dbf27697",
+		"clients/pipeline.ts#analysePipeline:a480b144~dbf27697",
 		"analysePipeline forwards its language `cwd` into runAutofix and separately passes the authoritative session root for adopted-writer admission (#4309)",
 	],
 	[
@@ -832,22 +861,26 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 		detail: `${site.file}:${site.line} (${site.callee})`,
 	});
 
-	it("scans the whole runner directory and finds the pinned population", () => {
-		// The emptiness guard first (defect shape 10, #1718): a sweep that
-		// matched nothing must fail, not read as clean.
-		assertNonEmptyScan(
-			"runner-spawn-cwd-sweep: spawn-bearing source files scanned",
-			files.length,
-		);
-		assertNonEmptyScan(
-			"runner-spawn-cwd-sweep: spawn and wrapper call sites found",
-			sites.length,
-		);
-		expect(files.length, "spawn population files").toBe(EXPECTED_FILES);
-		expect(sites.filter((site) => site.kind === "direct")).toHaveLength(
-			EXPECTED_DIRECT_SITES,
-		);
-	});
+	it(
+		"scans the whole runner directory and finds the pinned population",
+		() => {
+			// The emptiness guard first (defect shape 10, #1718): a sweep that
+			// matched nothing must fail, not read as clean.
+			assertNonEmptyScan(
+				"runner-spawn-cwd-sweep: spawn-bearing source files scanned",
+				files.length,
+			);
+			assertNonEmptyScan(
+				"runner-spawn-cwd-sweep: spawn and wrapper call sites found",
+				sites.length,
+			);
+			expect(files.length, "spawn population files").toBe(EXPECTED_FILES);
+			expect(sites.filter((site) => site.kind === "direct")).toHaveLength(
+				EXPECTED_DIRECT_SITES,
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("the population rule admits exactly what the scan can see", () => {
 		// The population predicate must admit every child-process binding spelling
@@ -933,14 +966,18 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 		).toBe(false);
 	});
 
-	it("finds at least one spawn seam in every population file", () => {
-		const seen = new Set(sites.map((site) => site.file));
-		expect(
-			files
-				.map((file) => path.relative(REPO_ROOT, file))
-				.filter((file) => !seen.has(file)),
-		).toEqual([]);
-	});
+	it(
+		"finds at least one spawn seam in every population file",
+		() => {
+			const seen = new Set(sites.map((site) => site.file));
+			expect(
+				files
+					.map((file) => path.relative(REPO_ROOT, file))
+					.filter((file) => !seen.has(file)),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("discovers exactly the known spawn-routing wrappers", () => {
 		const discovered = sites
@@ -1011,40 +1048,44 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 		).toEqual([]);
 	});
 
-	it("no runner reaches safeSpawn* under an alias or through call/apply", () => {
-		// R3-F2. These spellings are not sites, so they cannot move the pinned
-		// population and nothing else in this file would notice them. Zero
-		// occupancy today; asserted so it stays that way.
-		const patterns: ReadonlyArray<{ what: string; re: RegExp }> = [
-			{
-				what: "aliased import (`safeSpawnAsync as x`)",
-				re: /\bsafeSpawn(?:Async|Sync)\s+as\s+\w+/,
-			},
-			{
-				what: "indirect call (`safeSpawnAsync.call/.apply`)",
-				re: /\bsafeSpawn(?:Async|Sync)\s*\.\s*(?:call|apply|bind)\b/,
-			},
-			{
-				what: "Reflect.apply(safeSpawnAsync, …)",
-				re: /\bReflect\s*\.\s*apply\s*\(\s*safeSpawn(?:Async|Sync)\b/,
-			},
-		];
-		const offenders: string[] = [];
-		for (const file of files) {
-			const source = fs.readFileSync(file, "utf8");
-			for (const { what, re } of patterns) {
-				if (re.test(source)) {
-					offenders.push(`  ${path.relative(REPO_ROOT, file)}: ${what}`);
+	it(
+		"no runner reaches safeSpawn* under an alias or through call/apply",
+		() => {
+			// R3-F2. These spellings are not sites, so they cannot move the pinned
+			// population and nothing else in this file would notice them. Zero
+			// occupancy today; asserted so it stays that way.
+			const patterns: ReadonlyArray<{ what: string; re: RegExp }> = [
+				{
+					what: "aliased import (`safeSpawnAsync as x`)",
+					re: /\bsafeSpawn(?:Async|Sync)\s+as\s+\w+/,
+				},
+				{
+					what: "indirect call (`safeSpawnAsync.call/.apply`)",
+					re: /\bsafeSpawn(?:Async|Sync)\s*\.\s*(?:call|apply|bind)\b/,
+				},
+				{
+					what: "Reflect.apply(safeSpawnAsync, …)",
+					re: /\bReflect\s*\.\s*apply\s*\(\s*safeSpawn(?:Async|Sync)\b/,
+				},
+			];
+			const offenders: string[] = [];
+			for (const file of files) {
+				const source = fs.readFileSync(file, "utf8");
+				for (const { what, re } of patterns) {
+					if (re.test(source)) {
+						offenders.push(`  ${path.relative(REPO_ROOT, file)}: ${what}`);
+					}
 				}
 			}
-		}
-		expect(
-			offenders,
-			"a spawn reached this way is invisible to the scan -- it is not a " +
-				"call site, so it cannot move the pinned population either, and " +
-				"#2691's shape would ride in uncounted. Call safeSpawnAsync / " +
-				"safeSpawnSync by name:\n" +
-				offenders.join("\n"),
-		).toEqual([]);
-	});
+			expect(
+				offenders,
+				"a spawn reached this way is invisible to the scan -- it is not a " +
+					"call site, so it cannot move the pinned population either, and " +
+					"#2691's shape would ride in uncounted. Call safeSpawnAsync / " +
+					"safeSpawnSync by name:\n" +
+					offenders.join("\n"),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

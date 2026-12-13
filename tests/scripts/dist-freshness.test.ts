@@ -13,6 +13,7 @@ import {
 	findStaleDistFiles,
 } from "../../scripts/pre-push-targeted-tests.mjs";
 import { listSourceFiles, stripSource } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -58,40 +59,47 @@ describe("dist freshness (#4239)", () => {
 		expect(findStaleDistFiles(root)[0]?.reason).toBe("stale");
 	});
 
-	it("keeps DIST_IMPORTS complete for static scripts/lib dist imports (#4239)", () => {
-		const outputs = new Set<string>(DIST_IMPORTS.map(({ output }) => output));
-		const imports: string[] = [];
-		for (const file of listSourceFiles(path.resolve("scripts/lib"), {
-			extensions: [".mjs"],
-			skipDeclarations: false,
-		})) {
-			const source = readFileSync(file, "utf8");
-			const blanked = stripSource(source);
-			for (const match of blanked.matchAll(/\bfrom\b/g)) {
-				let index = match.index + match[0].length;
-				while (/\s/.test(source[index] ?? "")) index++;
-				if (source[index] !== '"' && source[index] !== "'") continue;
-				const quote = source[index++];
-				const end = source.indexOf(quote, index);
-				const specifier = source.slice(index, end);
-				if (specifier.includes("/dist/"))
-					imports.push(
-						path.posix.normalize(
-							path.posix.join(
-								path.posix.dirname(
-									path.relative(process.cwd(), file).split(path.sep).join("/"),
+	it(
+		"keeps DIST_IMPORTS complete for static scripts/lib dist imports (#4239)",
+		() => {
+			const outputs = new Set<string>(DIST_IMPORTS.map(({ output }) => output));
+			const imports: string[] = [];
+			for (const file of listSourceFiles(path.resolve("scripts/lib"), {
+				extensions: [".mjs"],
+				skipDeclarations: false,
+			})) {
+				const source = readFileSync(file, "utf8");
+				const blanked = stripSource(source);
+				for (const match of blanked.matchAll(/\bfrom\b/g)) {
+					let index = match.index + match[0].length;
+					while (/\s/.test(source[index] ?? "")) index++;
+					if (source[index] !== '"' && source[index] !== "'") continue;
+					const quote = source[index++];
+					const end = source.indexOf(quote, index);
+					const specifier = source.slice(index, end);
+					if (specifier.includes("/dist/"))
+						imports.push(
+							path.posix.normalize(
+								path.posix.join(
+									path.posix.dirname(
+										path
+											.relative(process.cwd(), file)
+											.split(path.sep)
+											.join("/"),
+									),
+									specifier,
 								),
-								specifier,
 							),
-						),
-					);
+						);
+				}
 			}
-		}
-		expect(imports).toEqual([
-			"dist/clients/lsp/server-traits.js",
-			"dist/clients/lsp/server-traits.js",
-			"dist/clients/lsp/server-traits.js",
-		]);
-		for (const output of imports) expect(outputs.has(output)).toBe(true);
-	});
+			expect(imports).toEqual([
+				"dist/clients/lsp/server-traits.js",
+				"dist/clients/lsp/server-traits.js",
+				"dist/clients/lsp/server-traits.js",
+			]);
+			for (const output of imports) expect(outputs.has(output)).toBe(true);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });

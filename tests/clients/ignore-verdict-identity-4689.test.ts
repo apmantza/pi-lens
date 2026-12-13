@@ -28,8 +28,8 @@ import {
 	getProjectIgnoreMatcher,
 	invalidateProjectIgnoreMatcherForPath,
 	isPathIgnoredByProject,
-	isWithinPathForm,
 } from "../../clients/file-utils.js";
+import { isWithinPathForm } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { CacheManager } from "../../clients/cache-manager.js";

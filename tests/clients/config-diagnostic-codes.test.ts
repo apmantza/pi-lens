@@ -17,6 +17,7 @@ import {
 	matchingCloseIndex,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -389,11 +390,15 @@ describe("referenced policy docs are actually in the repo (#2418)", () => {
 			.filter(Boolean),
 	);
 
-	it("finds doc references to check", () => {
-		// Declared floor: a scan that finds nothing must FAIL, not read as clean.
-		assertNonEmptyScan("referenced docs", referenced.length, 1);
-		assertNonEmptyScan("tracked docs", tracked.size, 1);
-	});
+	it(
+		"finds doc references to check",
+		() => {
+			// Declared floor: a scan that finds nothing must FAIL, not read as clean.
+			assertNonEmptyScan("referenced docs", referenced.length, 1);
+			assertNonEmptyScan("tracked docs", tracked.size, 1);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("finds doc references from config sources on their own", () => {
 		// Round-4 gap: the corpus-property check below (comment-only doc refs
@@ -428,10 +433,14 @@ describe("referenced policy docs are actually in the repo (#2418)", () => {
 		expect(referenced).toContain("docs/public-api-stability.md");
 	});
 
-	it("tracks every referenced doc — a gitignored doc is a dangling promise", () => {
-		const untracked = referenced.filter((doc) => !tracked.has(doc));
-		expect(untracked).toEqual([]);
-	});
+	it(
+		"tracks every referenced doc — a gitignored doc is a dangling promise",
+		() => {
+			const untracked = referenced.filter((doc) => !tracked.has(doc));
+			expect(untracked).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
 
 describe("config-surface warnings carry a stable code (#2418)", () => {

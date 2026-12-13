@@ -30,6 +30,16 @@ import {
 } from "../../../clients/lsp/client.js";
 import { writeFileAtomicAsync } from "../../../clients/atomic-write.js";
 import { noteAtomicReplace } from "../../../clients/path-birth.js";
+import {
+	FILE_CHANGED,
+	FILE_CREATED,
+	FILE_DELETED,
+} from "../../../clients/lsp/watch-queue.js";
+import {
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -38,6 +48,50 @@ import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
 useTrackedTempDirs("pi-lens-4320-");
 
 type Frame = Array<{ uri: string; type: number }>;
+
+type LSPTestClient = NonNullable<Awaited<ReturnType<typeof createLSPClient>>>;
+
+/**
+ * #5974 F1 (review of #5977): the requests `documentUri` names, each sent for a
+ * file spelled through the link. `method` is the wire method the fake server
+ * traces; `send` makes the call.
+ */
+const LINK_REQUESTS: Array<{
+	name: string;
+	method: string;
+	send: (client: LSPTestClient, file: string) => Promise<unknown>;
+}> = [
+	{
+		name: "definition",
+		method: "textDocument/definition",
+		send: (c, f) => c.definition(f, 0, 0),
+	},
+	{
+		name: "hover",
+		method: "textDocument/hover",
+		send: (c, f) => c.hover(f, 0, 0),
+	},
+	{
+		name: "documentSymbol",
+		method: "textDocument/documentSymbol",
+		send: (c, f) => c.documentSymbol(f),
+	},
+	{
+		name: "rename",
+		method: "textDocument/rename",
+		send: (c, f) => c.rename(f, 0, 0, "renamed"),
+	},
+	{
+		name: "codeAction",
+		method: "textDocument/codeAction",
+		send: (c, f) => c.codeAction(f, 0, 0, 0, 1),
+	},
+	{
+		name: "pull diagnostics",
+		method: "textDocument/diagnostic",
+		send: (c, f) => c.waitForDiagnostics(f, 2_000),
+	},
+];
 
 describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
@@ -52,15 +106,21 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	 */
 	const OLD_FILE = fileURLToPath(import.meta.url);
 
-	const startClient = async (): Promise<void> => {
+	const startClient = async (
+		root = dir,
+		env: Record<string, string> = {},
+		serverId = "fake-watch-4320",
+		launchVariant?: "override",
+	): Promise<void> => {
 		proc = await spawnFakeLspServer({
-			cwd: dir,
-			env: { ...process.env, FAKE_LSP_ECHO_WATCHED_FILES: "1" },
+			cwd: root,
+			env: { ...process.env, FAKE_LSP_ECHO_WATCHED_FILES: "1", ...env },
 		});
 		client = await createLSPClient({
-			serverId: "fake-watch-4320",
+			serverId,
 			process: proc,
-			root: dir,
+			root,
+			launchVariant,
 		});
 		client.connection.onNotification(
 			"$/test/watchedFilesReceived",
@@ -324,5 +384,270 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 
 		// the sentinel's frame is the only one: the silent open sent none
 		expect(received).toHaveLength(1);
+	});
+
+	/**
+	 * #5974: the client root is a path identity (#5954), while pi's own write
+	 * and the out-of-band look can spell a file through a link to it (on
+	 * Windows, the 8.3 `RUNNER~1` TEMP). pyright left a missing import in place
+	 * for a module pi-lens created, and ignored a `pyrightconfig.json` created
+	 * after start, because the watched-files events named the link spelling,
+	 * outside its workspace (Windows smoke run 48298666749). Built as
+	 * `<dir>/ws` (the root) and `<dir>/ws-link` pointing at it.
+	 */
+	describe("a file spelled outside the root it lives in (#5974)", () => {
+		let root: string;
+		let link: string;
+
+		beforeEach((ctx) => {
+			root = path.join(dir, "ws");
+			link = path.join(dir, "ws-link");
+			fs.mkdirSync(root);
+			try {
+				fs.symlinkSync(root, link, "junction");
+			} catch {
+				ctx.skip("cannot create a directory link here");
+			}
+		});
+
+		it("names a file pi-lens opens through the link by its root spelling", async () => {
+			await startClient(root);
+			const spelled = path.join(link, "created_mod.ts");
+			fs.writeFileSync(spelled, "export const m = 1;\n");
+
+			await client!.notify.open(spelled, "export const m = 1;\n", "typescript");
+
+			const expected = pathToFileURL(path.join(root, "created_mod.ts")).href;
+			expect((await framesReceived(1))[0].map((c) => c.uri)).toEqual([
+				expected,
+			]);
+			// the didOpen went out under the same URI the open recorded
+			expect(client!.getDocumentUri(spelled)).toBe(expected);
+		});
+
+		it("names an out-of-band change spelled through the link by its root spelling", async () => {
+			await startClient(root);
+			const config = path.join(link, "pyrightconfig.json");
+			fs.writeFileSync(config, "{}\n");
+
+			client!.notify.watchedFileChange(config, 1);
+			client!.notify.watchedFileChange(path.join(link, "gone.py"), 3);
+			client!.notify.flushWatched!();
+
+			expect((await framesReceived(1))[0]).toEqual([
+				{
+					uri: pathToFileURL(path.join(root, "pyrightconfig.json")).href,
+					type: 1,
+				},
+				{ uri: pathToFileURL(path.join(root, "gone.py")).href, type: 3 },
+			]);
+		});
+
+		// Recurrence guarded: re-spelling every path through its real directory
+		// would move an in-tree linked directory's files to their target's name
+		// (and pay a realpath per touch), where master named them as spelled.
+		it("keeps the spelling of a file already inside the root", async () => {
+			fs.mkdirSync(path.join(root, "real"));
+			fs.symlinkSync(
+				path.join(root, "real"),
+				path.join(root, "linked"),
+				"junction",
+			);
+			await startClient(root);
+			const spelled = path.join(root, "linked", "inside.ts");
+
+			client!.notify.watchedFileChange(spelled, 2);
+			client!.notify.flushWatched!();
+
+			expect((await framesReceived(1))[0]).toEqual([
+				{ uri: pathToFileURL(spelled).href, type: 2 },
+			]);
+		});
+
+		// Recurrence guarded: a file outside the root in every spelling keeps
+		// the caller's spelling, as on master, rather than its target's.
+		it("keeps the spelling of a file outside the root either way", async () => {
+			const other = path.join(dir, "other");
+			fs.mkdirSync(other);
+			fs.symlinkSync(other, path.join(dir, "other-link"), "junction");
+			await startClient(root);
+			const spelled = path.join(dir, "other-link", "outside.ts");
+
+			client!.notify.watchedFileChange(spelled, 2);
+			client!.notify.flushWatched!();
+
+			expect((await framesReceived(1))[0]).toEqual([
+				{ uri: pathToFileURL(spelled).href, type: 2 },
+			]);
+		});
+
+		// #5974 F1 (review of #5977): a request for a file opened through the
+		// link must name the URI didOpen sent. Reverting one request's site to a
+		// raw pathToFileURL names the link spelling and reds that row alone; the
+		// suite stayed green without these rows. Each row reads both URIs off the
+		// fake server's wire.
+		it.each(LINK_REQUESTS)(
+			"$name names the file by the URI didOpen sent (#5974)",
+			async ({ method, send }) => {
+				const trace = path.join(dir, "wire.log");
+				await startClient(root, {
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_RENAME: "1",
+				});
+				const real = path.join(root, "nav_mod.ts");
+				fs.writeFileSync(real, "export const n = 1;\n");
+				const spelled = path.join(link, "nav_mod.ts");
+
+				await client!.notify.open(
+					spelled,
+					"export const n = 1;\n",
+					"typescript",
+				);
+				await send(client!, spelled);
+
+				const wire = fs.readFileSync(trace, "utf8").split("\n");
+				const sentWith = (what: string): string[] =>
+					wire
+						.filter((line) => line.startsWith(`recv ${what} `))
+						.map((line) => line.slice(`recv ${what} `.length));
+				const [opened] = sentWith("textDocument/didOpen");
+				expect(opened).toBe(pathToFileURL(real).href);
+				const requested = sentWith(method);
+				expect(requested.length).toBeGreaterThan(0);
+				expect(requested.filter((uri) => uri !== opened)).toEqual([]);
+			},
+		);
+	});
+
+	// #6039: kotlin-language-server 1.3.13 treats workspace/didChangeWatchedFiles
+	// Created (1) for an unopened post-start file as a temporary source file,
+	// after which didOpen and later didChange never publish diagnostics.
+	describe("kotlin skipUnopenedCreatedWatch (#6039)", () => {
+		const flushChangedSentinel = async (): Promise<Frame[]> => {
+			const targetCount = received.length + 1;
+			client!.notify.watchedFileChange(OLD_FILE, FILE_CHANGED);
+			const frames = await framesReceived(targetCount);
+			expect(frames.at(-1)).toEqual([
+				{ uri: pathToFileURL(OLD_FILE).href, type: FILE_CHANGED },
+			]);
+			return frames;
+		};
+
+		it("omits Created before didOpen on announceCreated + open for kotlin, sending only Changed after open", async () => {
+			await startClient(dir, {}, "kotlin");
+			const file = path.join(dir, "PostStart.kt");
+			fs.writeFileSync(file, "val answer: Int = 1\n");
+			const entry = { filePath: file, stat: fs.statSync(file) };
+
+			client!.notify.announceCreated!([entry]);
+			await client!.notify.open(file, "val answer: Int = 1\n", "kotlin");
+
+			const frames = await framesReceived(1);
+			expect(frames).toEqual([
+				[{ uri: pathToFileURL(file).href, type: FILE_CHANGED }],
+			]);
+		});
+
+		it("omits Created on a direct post-start open for kotlin without prior announceCreated", async () => {
+			await startClient(dir, {}, "kotlin");
+			const file = path.join(dir, "DirectOpen.kt");
+			fs.writeFileSync(file, "val direct: Int = 2\n");
+
+			await client!.notify.open(file, "val direct: Int = 2\n", "kotlin");
+			const frames = await flushChangedSentinel();
+
+			const fileChanges = frames
+				.flat()
+				.filter((c) => c.uri === pathToFileURL(file).href);
+			expect(fileChanges).toEqual([]);
+		});
+
+		it("omits external Created for an unopened kotlin file, but still sends Deleted and Created for an open file", async () => {
+			await startClient(dir, {}, "kotlin");
+			const unopened = path.join(dir, "Unopened.kt");
+			fs.writeFileSync(unopened, "fun u() {}\n");
+
+			client!.notify.watchedFileChange(unopened, FILE_CREATED);
+			const afterUnopened = await flushChangedSentinel();
+			expect(
+				afterUnopened
+					.flat()
+					.filter((c) => c.uri === pathToFileURL(unopened).href),
+			).toEqual([]);
+
+			client!.notify.watchedFileChange(unopened, FILE_DELETED);
+			const afterDelete = await framesReceived(received.length + 1);
+			expect(afterDelete.at(-1)).toEqual([
+				{ uri: pathToFileURL(unopened).href, type: FILE_DELETED },
+			]);
+
+			await client!.notify.open(unopened, "fun u() {}\n", "kotlin");
+			client!.notify.watchedFileChange(unopened, FILE_CREATED);
+			const afterOpenCreated = await framesReceived(received.length + 1);
+			expect(afterOpenCreated.at(-1)).toEqual([
+				{ uri: pathToFileURL(unopened).href, type: FILE_CREATED },
+			]);
+		});
+
+		it("inherits skipUnopenedCreatedWatch on a kotlin command-override launch", async () => {
+			await startClient(dir, {}, "kotlin", "override");
+			const file = path.join(dir, "Override.kt");
+			fs.writeFileSync(file, "val over: Int = 3\n");
+			const entry = { filePath: file, stat: fs.statSync(file) };
+
+			client!.notify.announceCreated!([entry]);
+			await client!.notify.open(file, "val over: Int = 3\n", "kotlin");
+
+			const frames = await framesReceived(1);
+			expect(frames).toEqual([
+				[{ uri: pathToFileURL(file).href, type: FILE_CHANGED }],
+			]);
+		});
+
+		it("records workspace file creation for cache invalidation even when unopened Created is omitted for kotlin", async () => {
+			resetWorkspaceDiagnosticsCacheSession();
+			await startClient(dir, {}, "kotlin");
+			const announced = path.join(dir, "CacheInvalidate.kt");
+			fs.writeFileSync(announced, "fun helper() {}\n");
+			const entry = { filePath: announced, stat: fs.statSync(announced) };
+			const rootKey = normalizeMapKey(dir);
+
+			expect(
+				workspaceFileCreatedAtFor(
+					(id) => id === "kotlin",
+					(r) => r === rootKey,
+					(c) => c.path === normalizeMapKey(announced),
+				),
+			).toBe(0);
+
+			client!.notify.announceCreated!([entry]);
+
+			expect(
+				workspaceFileCreatedAtFor(
+					(id) => id === "kotlin",
+					(r) => r === rootKey,
+					(c) => c.path === normalizeMapKey(announced),
+				),
+			).toBeGreaterThan(0);
+
+			// Confirm the wire notification itself was still omitted.
+			const frames = await flushChangedSentinel();
+			expect(
+				frames.flat().filter((c) => c.uri === pathToFileURL(announced).href),
+			).toEqual([]);
+		});
+
+		it("keeps sending Created on announceCreated for servers without skipUnopenedCreatedWatch", async () => {
+			await startClient(dir, {}, "typescript");
+			const file = path.join(dir, "Normal.ts");
+			fs.writeFileSync(file, "export const n = 1;\n");
+			const entry = { filePath: file, stat: fs.statSync(file) };
+
+			client!.notify.announceCreated!([entry]);
+			const frames = await framesReceived(1);
+			expect(frames[0]).toEqual([
+				{ uri: pathToFileURL(file).href, type: FILE_CREATED },
+			]);
+		});
 	});
 });

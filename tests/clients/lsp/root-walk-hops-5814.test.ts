@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import {
 	declinesProjectlessRoot,
@@ -30,13 +31,14 @@ import { removeTempDirSync } from "../test-utils.js";
  * calls started in one synchronous stretch: a caller that awaits each call
  * before starting the next makes one round per call. It counts call starts, not
  * waits: libuv's thread pool bounds how many run at once. `fault` lets a cell fail
- * or delay one path's `stat`.
+ * or delay one path's `stat`; `readdirs` names each recorded `readdir` target.
  */
 const probes = vi.hoisted(() => ({
 	recording: false,
 	calls: 0,
 	rounds: 0,
 	roundOpen: false,
+	readdirs: [] as string[],
 	fault: undefined as
 		| ((target: string) => Promise<never> | undefined)
 		| undefined,
@@ -62,6 +64,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		}) as typeof actual.stat,
 		readdir: ((...args: Parameters<typeof actual.readdir>) => {
 			probes.record();
+			if (probes.recording) probes.readdirs.push(String(args[0]));
 			return actual.readdir(...args);
 		}) as typeof actual.readdir,
 	};
@@ -90,6 +93,7 @@ afterEach(() => {
 	probes.fault = undefined;
 	probes.calls = 0;
 	probes.rounds = 0;
+	probes.readdirs = [];
 	removeTempDirSync(sandbox);
 });
 
@@ -321,5 +325,91 @@ describe("LSP root marker precedence (#5814)", () => {
 		expect(await server("typescript").root(file)).toBe(
 			path.join(sandbox, "repo", ".pi", "agent"),
 		);
+	});
+});
+
+describe("C# solution hoisting probes (#5937)", () => {
+	// F4: round 2 put the C# glob markers in the shared boundary list, so every
+	// marker-less boundary probe of every server paid three `readdir`s (0.27 ms
+	// on master, 0.88-1.15 ms on round 2, for a 501-file directory).
+	it("probes C# project markers for C# servers only", async () => {
+		const dir = path.dirname(write("repo", "lib", "keep.txt"));
+
+		probes.recording = true;
+		expect(await hasProjectBoundaryMarker(dir, server("typescript"))).toBe(
+			false,
+		);
+		probes.recording = false;
+		expect(probes.readdirs).toEqual([]);
+
+		probes.recording = true;
+		expect(await hasProjectBoundaryMarker(dir, server("csharp"))).toBe(false);
+		probes.recording = false;
+		expect(probes.readdirs.length).toBeGreaterThan(0);
+		expect(new Set(probes.readdirs)).toEqual(new Set([dir]));
+	});
+
+	// CR3/F2: the hoisting walk read a `.git` probe that timed out as "no
+	// .git" and climbed on to a solution above the repository.
+	it("keeps the nearest .csproj root when a probe in the hoisting walk times out", async () => {
+		fs.writeFileSync(
+			write("Outer.sln"),
+			[
+				"Microsoft Visual Studio Solution File, Format Version 12.00",
+				'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "repo\\App\\App.csproj", "{11111111-1111-1111-1111-111111111111}"',
+				"EndProject",
+				"",
+			].join("\n"),
+		);
+		write("repo", "App", "App.csproj");
+		const file = write("repo", "App", "Program.cs");
+		const appDir = path.join(sandbox, "repo", "App");
+		const gitDir = path.join(sandbox, "repo", ".git");
+		vi.spyOn(process, "cwd").mockReturnValue(sandbox);
+		const csharp = server("csharp");
+
+		// Without the repository boundary the walk reaches Outer.sln; with it,
+		// the walk stops at App. The wedge below is the only difference.
+		expect(await csharp.root(file)).toBe(sandbox);
+		write("repo", ".git", "HEAD");
+		expect(await csharp.root(file)).toBe(appDir);
+
+		// Arm on the hoisting walk's own listing of App, so the nearest-root
+		// lookup before it answers with real probes.
+		let armed = false;
+		const realReaddir = fs.promises.readdir;
+		vi.spyOn(fs.promises, "readdir").mockImplementation(((
+			...args: Parameters<typeof realReaddir>
+		) => {
+			if (String(args[0]) === appDir) armed = true;
+			return realReaddir(...args);
+		}) as typeof realReaddir);
+		let reached!: () => void;
+		const wedged = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		let release!: (reason: Error) => void;
+		const held = new Promise<never>((_, reject) => {
+			release = reject;
+		});
+		held.catch(() => {});
+		probes.fault = (target) => {
+			if (!armed || target !== gitDir) return undefined;
+			reached();
+			return held;
+		};
+
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const pending = csharp.root(file);
+			await wedged;
+			await vi.advanceTimersByTimeAsync(
+				HOOK_WALL_BUDGET_MS.tool_result_edit + 1,
+			);
+			expect(await pending).toBe(appDir);
+		} finally {
+			vi.useRealTimers();
+			release(errno("ENOENT"));
+		}
 	});
 });

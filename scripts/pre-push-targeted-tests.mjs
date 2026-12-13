@@ -173,6 +173,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #4535: walks clients/tools/mcp/scripts + index.ts for every use of
 	// `subscribeDiskChange`, so a subscriber added without a census row reds.
 	"tests/clients/disk-change-census-4535.test.ts",
+	// #5551: walks the production trees for every in-place writer, so a writer
+	// added without a census row reds here and not first in CI (PR #6075).
+	"tests/clients/writers-census-5551.test.ts",
 	// #3937: walks clients/tools/mcp/scripts + index.ts for bridge-entry
 	// construction sites (provenance fold over the source tree).
 	"tests/clients/mutation-bridge-lineage-epoch-sweep.test.ts",
@@ -229,6 +232,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #4239: walks scripts/lib for static dist/ imports and checks each is in
 	// DIST_IMPORTS, so a new governance import of dist/ cannot dodge the rebuild.
 	"tests/scripts/dist-freshness.test.ts",
+	// #277: reads every definition module under clients/lsp/servers/ as the
+	// nightly promotion's corpus, so a new or renamed module must arm it.
+	"tests/scripts/lsp-idle-eviction-promote.test.ts",
 	// #3613 R2: walks clients/ for direct turn-state `sessions[` access outside
 	// CacheManager, so a production change must arm it.
 	"tests/config/turn-state-partition-owner-sweep.test.ts",
@@ -240,9 +246,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// reads and maps each to a matrix route; a new route must arm it. The whole
 	// file, matrix included, measured ~28 s alone (2026-10-14).
 	"tests/tools/diagnostics-route-switch-matrix.test.ts",
-	// #4689: walks clients/ for raw realpath calls and raw path.resolve keys
-	// outside the path identity seam.
-	"tests/config/path-identity-sweep.test.ts",
+	// #6001: walks clients/, tools/, mcp/ and index.ts for every kernel registry
+	// primitive (path identity, project JSON reads) outside its owner.
+	"tests/config/kernel-registry-sweep.test.ts",
 	// #2556: walks clients/, tools/, mcp/, index.ts AND tests/support/ for a
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.
@@ -371,6 +377,15 @@ const SOURCE_OWN_TESTS = {
 	"scripts/lib/walk-files.mjs": [
 		"tests/support/source-walkers-vanished-dir.test.ts",
 		"tests/support/sweep-kit.test.ts",
+	],
+	// #6019 (Greptile P2): the kernel registry imports both matchers and the
+	// sweep imports only the registry, so the import index selects no sweep
+	// for a matcher-only edit.
+	"tests/support/path-identity-scan.ts": [
+		"tests/config/kernel-registry-sweep.test.ts",
+	],
+	"tests/support/project-json-read-scan.ts": [
+		"tests/config/kernel-registry-sweep.test.ts",
 	],
 };
 

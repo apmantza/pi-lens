@@ -309,8 +309,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// glossary does NOT retire — `freshness` retires `age` only where
 		// REFERENCE DRIFT is meant, and none of these compare evidence against a
 		// reference. Renaming them would spell a TTL as a freshness verdict,
-		// which is the confusion the glossary exists to prevent.
-		"clients/cache-manager.ts": 16,
+		// which is the confusion the glossary exists to prevent. 16 -> 15
+		// (#5997): `inspectCacheDetail` reads the stamp once.
+		"clients/cache-manager.ts": 15,
 		"clients/project-diagnostics/extractors.ts": 3,
 		"clients/runtime-coordinator.ts": 2,
 	},
@@ -323,7 +324,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/cache-observability.ts": 10,
 		"clients/lsp/diagnostic-binding.ts": 4,
 		"clients/lsp/index.ts": 13,
-		"clients/lsp/server.ts": 3,
+		"clients/lsp/servers/auxiliary.ts": 3,
 		"clients/mcp/session.ts": 4,
 		"clients/observed-mutation.ts": 7,
 		// 12 -> 11 (#2050): the prescan's `let baseline` local moved into
@@ -353,7 +354,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
-		"clients/lsp/server.ts": 3,
+		"clients/lsp/server-roots.ts": 3,
 		"clients/lsp/workspace-diagnostics-cache.ts": 13,
 		"clients/project-diagnostics/runner-adapters/runner-findings.ts": 8,
 		"clients/review-graph/builder.ts": 4,
@@ -394,7 +395,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 	},
 	error: {
 		"clients/actionable-warnings.ts": 1,
-		"clients/advisory-provenance.ts": 8,
+		// 8 -> 6 (#5932): `statFindingPath` moved to the freshness kernel.
+		"clients/advisory-provenance.ts": 6,
 		// 47 -> 48 (#5097): the `error` of an apply refused after an abort.
 		// 48 -> 54 (#5417): the `error` of a refused or failed `applyRewrite`.
 		"clients/ast-grep-client.ts": 54,
@@ -407,7 +409,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/config-core/normalize.ts": 2,
 		"clients/config-core/resolve.ts": 2,
 		"clients/config-locations.ts": 5,
-		"clients/config-resolve.ts": 14,
+		// 14 -> 16 (#5980): `parseConfigJson` maps the reader's `error` onto
+		// `ConfigReadOutcome.error`.
+		"clients/config-resolve.ts": 16,
 		"clients/config-warn.ts": 18,
 		"clients/dead-code-client.ts": 4,
 		"clients/degradation-ledger.ts": 10,
@@ -469,15 +473,23 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/installer/managed-tool-refresh.ts": 2,
 		"clients/instance-reaper.ts": 4,
 		"clients/instance-registry-lock.ts": 3,
+		// New (#5980): the reader's own `error` is the thrown value and the `error`
+		// field of its `ProjectJsonRead` status, not a delivery tier.
+		// 20 -> 23 (#1741): `readOwnJson` maps that status's `error` field to
+		// its own kinds' `cause`, three reads, not a delivery tier.
+		"clients/json-cache-read.ts": 23,
 		"clients/knip-client.ts": 3,
 		"clients/lens-config.ts": 4,
 		"clients/live-bus-emitter.ts": 4,
 		"clients/lsp/cascade-tier.ts": 1,
 		"clients/lsp/client-registry.ts": 4,
-		"clients/lsp/client.ts": 12,
+		// 12 -> 9 (#6014): `recordPullFailure` names its thrown value `failure`.
+		"clients/lsp/client.ts": 9,
 		"clients/lsp/index.ts": 24,
 		"clients/lsp/launch.ts": 1,
-		"clients/lsp/server.ts": 13,
+		// 13 -> 11 (#5980): two package.json reads answer through `readProjectJsonAsync`.
+		"clients/lsp/server-launch.ts": 7,
+		"clients/lsp/server-roots.ts": 4,
 		"clients/mcp/ipc.ts": 8,
 		"clients/mcp/review.ts": 8,
 		"clients/mcp/session.ts": 1,
@@ -490,7 +502,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// field twice on one line, as the guard and as the message.
 		// 3 -> 5 (#4493): readGitHead and listGitHeadDelta read the spawn
 		// result's `error` field (SpawnResult.error), not a delivery tier.
-		"clients/opaque-mutation-scan.ts": 5,
+		// 5 -> 7 (#5896 r2): readIndexStageHashes and readWorktreeBlobHashes
+		// read the spawn result's `error` field (SpawnResult.error), not a
+		// delivery tier.
+		// #5896: the marker spawn must inspect the fixed SafeSpawnResult.error field.
+		"clients/opaque-mutation-scan.ts": 8,
 		// 11 -> 8 (#5411): opengrep's hand-rolled report lifecycle is gone, so the
 		// `result.error` read of its own spawn moved to `clients/report-scan.ts`.
 		"clients/opengrep-client.ts": 8,
@@ -508,6 +524,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/project-snapshot-persist-worker.ts": 1,
 		"clients/project-snapshot.ts": 7,
 		"clients/project-trust.ts": 1,
+		// New (#5980): the pyrightconfig read branches on the reader's `error` kind and
+		// hands its `error` field to the unreadable record, not a delivery tier.
+		"clients/python-environment.ts": 1,
 		"clients/review-graph-logger.ts": 1,
 		"clients/review-graph/builder.ts": 17,
 		"clients/ruff-client.ts": 7,
@@ -517,7 +536,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// not a local `value.error` test.
 		"clients/runtime-turn.ts": 9,
 		// 52 -> 53 (#4530): a lookup refusal builds its SpawnResult's `error`.
-		"clients/safe-spawn.ts": 53,
+		"clients/safe-spawn.ts": 51,
 		// 2 -> 6: the report-scan seam (`runReportScan`) carries the `result.error` reads
 		// gitleaks (3) and trivy (3) each had, plus the failure record; net 8 -> 6.
 		// 6 -> 2 (#5411): the seam itself moved to `clients/report-scan.ts`, so what
@@ -536,12 +555,18 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 6 -> 7 (#5259): the stage-time idle read's `delivery-failed` record
 		// carries the thrown text in the record's own `error` field.
 		"clients/test-runner-delivery.ts": 7,
-		"clients/tool-agreement.ts": 2,
+		// 2 -> 1 (#5980): `readJson` reads the status the reader returns.
+		"clients/tool-agreement.ts": 1,
+		// New (#5980): the rules read rethrows the reader's `error` into its one
+		// handler, not a delivery tier.
+		"clients/tool-config-presence.ts": 1,
 		"clients/tree-sitter-cache.ts": 4,
 		// #3605: 18 -> 6. The rewritten wasm classifier, `reportWasmAbort` and
 		// the `parseFileAndUse` consume catch name their parameter `thrown`.
-		"clients/tree-sitter-client.ts": 6,
+		// 6 -> 2 (#277): four uses of `error` moved with `evaluatePostFilter`.
+		"clients/tree-sitter-client.ts": 2,
 		"clients/tree-sitter-logger.ts": 1,
+		"clients/tree-sitter-post-filters.ts": 4,
 		"clients/tree-sitter-symbol-extractor.ts": 3,
 		"clients/warm-attach.ts": 14,
 		"clients/word-index-logger.ts": 1,
@@ -564,7 +589,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 32 -> 36 (#5138): the read_symbol handler renders `result.error` as the
 		// pi tool does (condition test, message, structured `error` field).
 		// 36 -> 37 (#4353): the warm side-channel's shared-name skip line.
-		"mcp/server.ts": 37,
+		// 37 -> 38 (#5986): the line for a workspace socket another server holds.
+		// 38 -> 39 (#5995 F1): the claim's one-listen `error` listener.
+		// 39 -> 40 (#5995 V1): the line for a claim lock that could not be written.
+		"mcp/server.ts": 40,
 	},
 	filter: {
 		"clients/actionable-warnings.ts": 10,
@@ -612,7 +640,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 7 (#3436): deleting `parseMadgeSkips` removed its two
 		// `Array.prototype.filter` uses; `localSkips`/the skip channel it served
 		// were structurally always zero under `--json`.
-		"clients/dependency-checker.ts": 7,
+		// 7 -> 4 (#2556): the cycle-membership filters (one per cache-hit, spawn
+		// and batch-fold read) are `cyclesInvolving`'s one.
+		"clients/dependency-checker.ts": 4,
 		"clients/diagnostic-dispositions.ts": 3,
 		"clients/diagnostic-tracker.ts": 1,
 		"clients/diagnostics-publish.ts": 2,
@@ -622,7 +652,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 5 -> 7 (#5287): `auxiliaryNotRunSentences` splits the not-run servers
 		// into switched-off and opt-in ones, two `Array.prototype.filter` calls,
 		// not a delivery filter.
-		"clients/dispatch/auxiliary-lsp.ts": 7,
+		// 7 -> 8 (#6105): `dropExcludedServers` filters the answered server ids
+		// beside the coverage-gap names, one more `Array.prototype.filter` call.
+		"clients/dispatch/auxiliary-lsp.ts": 8,
 		// 16 -> 17 (#4484): `heldBackBlockers` keeps the blocking findings the
 		// delta calls not new, an `Array.prototype.filter` call, not a delivery
 		// filter.
@@ -639,7 +671,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 23 -> 25 (#5258 r2): the stated-cause rows and the unexplained subset
 		// the mixed notice names, `Array.prototype.filter` calls, not a
 		// delivery filter.
-		"clients/dispatch/dispatcher.ts": 25,
+		"clients/dispatch/dispatcher.ts": 24,
 		"clients/dispatch/fact-runner.ts": 1,
 		"clients/dispatch/fact-scheduler.ts": 2,
 		"clients/dispatch/facts/function-facts.ts": 2,
@@ -716,7 +748,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// end's rewrite keep the sections and files nothing re-checked.
 		// 14 -> 15 (#5553): the staged-delta planner keeps the commands that
 		// may commit, one `Array.prototype.filter`.
-		"clients/git-guard.ts": 15,
+		// 15 -> 18 (#5999 S1): three `Array.prototype.filter` calls that take a
+		// resolved blocker out of a waiting message.
+		"clients/git-guard.ts": 18,
 		"clients/gitleaks-client.ts": 1,
 		"clients/govulncheck-client.ts": 1,
 		"clients/gradle-ktfmt-style.ts": 1,
@@ -729,7 +763,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `filter` use left to pin.
 		"clients/installer/index.ts": 4,
 		"clients/installer/managed-tool-refresh.ts": 2,
-		"clients/instance-reaper.ts": 3,
+		// 3 → 5 (#5985): two `.filter(` calls, the group's members by pgid
+		// and the dead entries whose group kill is unconfirmed; neither is a
+		// delivery filter.
+		"clients/instance-reaper.ts": 5,
 		// 11 → 10 (#3587): deregisterInstanceRootNow's whole-entry removal now
 		// shares withoutOwnEntry's own `.filter(` instead of inlining a second
 		// one; the net `.filter(` count in the file drops by one.
@@ -747,10 +784,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// shared reader in tools/shared.ts owns the rule.
 		"clients/lens-engine.ts": 2,
 		"clients/lens-flag-registry.ts": 2,
-		"clients/lens-map.ts": 2,
 		"clients/lsp-budget.ts": 1,
 		"clients/lsp/aggregation.ts": 6,
-		"clients/lsp/client-registry.ts": 2,
+		// 2 -> 3 (#5957 r2): `mergeClassicInitialization` drops the user's plugin
+		// entries the launch names again, one `Array.prototype.filter`, not a
+		// delivery filter.
+		"clients/lsp/client-registry.ts": 3,
 		"clients/lsp/client.ts": 18,
 		"clients/lsp/config.ts": 3,
 		"clients/lsp/diagnostic-binding.ts": 1,
@@ -776,14 +815,20 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `Array.prototype.filter` call, not a delivery filter.
 		"clients/lsp/launch.ts": 2,
 		"clients/lsp/ruby-drive-dirs.ts": 1,
-		"clients/lsp/server.ts": 5,
+		"clients/lsp/server-launch.ts": 1,
+		"clients/lsp/server-roots.ts": 2,
+		"clients/lsp/server.ts": 1,
+		"clients/lsp/servers/typescript.ts": 1,
 		// 1 (#4403): `disabledPrimaryServerIds` is an `Array.prototype.filter`
 		// over registered servers, not a delivery filter.
 		// 1 -> 3 (#4403 round 4): `disabledPrimaries` selects the file's
 		// primaries once, then splits them into disabled ones and the
 		// `fallbackFor` alternates standing in for a disabled owner.
 		"clients/lsp/session-roots.ts": 3,
-		"clients/lsp/tsserver-sync.ts": 1,
+		// 1 -> 3 (#6015 r3): two `Array.prototype.filter` calls, one keeping the
+		// numeric and string codes of the operator's `ignoredCodes`, one leaving
+		// those codes out of a sync reply. Neither is a delivery filter.
+		"clients/lsp/tsserver-sync.ts": 3,
 		"clients/lsp/wait-policy/classification.ts": 1,
 		// 1 -> 2 (#3752): the count-vs-list merge adds one `result.warnings.filter`
 		// to fold the dispatcher's warnings bucket into the serialized list.
@@ -799,7 +844,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 1 -> 2 (#4502): readSameHeadDiscards keeps the paths that were dirty
 		// before a command and are clean after it, another
 		// `Array.prototype.filter` call.
-		"clients/opaque-mutation-scan.ts": 2,
+		// 2 -> 3 (#5896 r2): readWorktreeBlobHashes splits the hash-object
+		// listing and drops empty lines, another `Array.prototype.filter` call.
+		"clients/opaque-mutation-scan.ts": 3,
 		// 2 -> 5 (#5906): the partial-coverage path set gains two more
 		// `Array.prototype.filter` calls (the covered-path exclusion and the
 		// pathless-warning split), not a delivery filter.
@@ -847,6 +894,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/review-graph/workspace-modules.ts": 6,
 		"clients/ruff-client.ts": 1,
 		"clients/runtime-agent-end.ts": 7,
+		// 0 -> 1 (#5999 S1): one `Array.prototype.filter`, the record's paragraphs
+		// the slot lacks.
+		"clients/runtime-context.ts": 1,
 		// 3 -> 4 (#4921): `getInlineBlockersSnapshot` keeps one turn session's
 		// records, an `Array.prototype.filter` call, not a delivery gate.
 		// 4 -> 5 (#4990): the per-source row retirement keeps the rows the clean
@@ -912,14 +962,18 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/tool-policy.ts": 2,
 		"clients/tool-render.ts": 1,
 		"clients/tool-set-policy.ts": 3,
-		"clients/tree-sitter-client.ts": 13,
+		// 13 -> 0 (#277): all 13 uses sat in the code that moved to
+		// `clients/tree-sitter-post-filters.ts` with `evaluatePostFilter`.
 		"clients/tree-sitter-navigator.ts": 2,
+		"clients/tree-sitter-post-filters.ts": 13,
 		"clients/tree-sitter-query-loader.ts": 5,
 		"clients/tree-sitter-shared.ts": 1,
 		"clients/tree-sitter-symbol-extractor.ts": 2,
 		"clients/trivy-client.ts": 1,
 		// 0 -> 1 (#3901): `stillReportedParked`, the one re-check of a parked item
 		// against a fresh run, shared by the knip and dead-code lanes.
+		// #5999 S1: one `Array.prototype.filter` over the stored slots.
+		"clients/turn-end-deliveries.ts": 1,
 		"clients/turn-end/delivery-holds.ts": 1,
 		"clients/turn-end/lanes/secrets.ts": 3,
 		"clients/turn-summary-render.ts": 3,
@@ -973,7 +1027,12 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"mcp/analyze-cli.ts": 1,
 		// 9 -> 8 (#5041): pilens_symbol_search's own entry filter is deleted; the
 		// shared reader in tools/shared.ts applies the rule now.
-		"mcp/server.ts": 8,
+		// 8 -> 7 (#5987): the turn-end reply's blank-part filter moved to
+		// `turnEndReply` in clients/mcp/session.ts.
+		"mcp/server.ts": 7,
+		// 1 (#5987): `turnEndReply` drops the empty reply parts, an
+		// `Array.prototype.filter` call, not a delivery filter.
+		"clients/mcp/session.ts": 1,
 		"mcp/tool-arguments.ts": 4,
 		// #1416: /lens-health's effective tool projection adds two semantic
 		// filters; keep the existing census entry pinned to the live population.
@@ -1089,7 +1148,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 12 -> 13 (#5378 R2 F4): the basename split moved into
 		// `basenameForOperand`, which reads a Windows-SHAPED operand with
 		// `path.win32`, so the module gains a second `path` identifier use.
-		"clients/bash-file-access.ts": 13,
+		"clients/bash-file-access.ts": 11,
 		// 10 -> 7 (#4268): the hand-built `path.join` candidate list folds onto the
 		// shared `findLocalBinAt` trust seam, one construction site for the shim.
 		// 7 -> 3 (#5410 r2): the managed `.bin` join (`path.join` x4) moved to the
@@ -1146,7 +1205,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 28 -> 29 (#5446): the root gate reads the extension with `path.extname`.
 		// 29 -> 30 (#5898): `importsChanged` reads the extension with
 		// `path.extname`, a path operation like the rest.
-		"clients/dependency-checker.ts": 30,
+		// 30 -> 26 (#2556): the cycle lookups hold their path identity in one
+		// `cyclesInvolving` and no longer resolve or compare a spelling per site.
+		"clients/dependency-checker.ts": 26,
 		"clients/diagnostic-dispositions.ts": 10,
 		"clients/diagnostic-logger.ts": 3,
 		"clients/diagnostics-publish.ts": 6,
@@ -1238,7 +1299,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/zig-check.ts": 4,
 		"clients/dispatch/suppress-writer.ts": 2,
 		"clients/disposition-logger.ts": 3,
-		"clients/durable-store.ts": 13,
+		// 13 -> 11 (#5983): `readLocked(path)` left with its read-error-to-undefined
+		// catch; the typed-fault reader takes `storePath`.
+		"clients/durable-store.ts": 11,
 		// 5 -> 4 (#4907): the queried `path` resolves through `resolveHostToolPath`,
 		// so its `path.resolve(cwd, file)` leaves the module.
 		"clients/effective-config.ts": 4,
@@ -1288,7 +1351,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/generation-lock.ts": 7,
 		// 7 -> 8 (#5553): the staged-delta planner follows a literal `cd` with
 		// `path.resolve`, as bash resolves it against the directory before it.
-		"clients/git-guard.ts": 8,
+		"clients/git-guard.ts": 6,
 		"clients/git-tracked-ignore.ts": 3,
 		// 20 -> 19 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/gitleaks-client.ts": 18,
@@ -1315,7 +1378,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// the registry path armed at the first write.
 		"clients/instance-registry.ts": 3,
 		"clients/jscpd-client.ts": 6,
-		"clients/json-cache-read.ts": 4,
 		"clients/knip-client.ts": 24,
 		// 14 -> 12 (#4689 r2): the language-root clamp asks `isUnderDir`
 		// instead of taking a `path.relative` of two spellings.
@@ -1337,7 +1399,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// of handing the entries to the glob matcher.
 		"clients/lens-engine.ts": 7,
 		"clients/lens-flag-registry.ts": 13,
-		"clients/lens-map.ts": 14,
 		// 9 -> 10 (#5702): the retention sweep's runRetentionRow joins the
 		// directory to each enumerated name (`path.join(directory, name)`);
 		// the session-state row routes through sessionsDir, its owner.
@@ -1428,8 +1489,28 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 113 -> 110 (#5814): the three `stat(path.join(...))` probes of the
 		// extension-bounded walk and the agent-level read fold onto the shared
 		// marker probe.
-		"clients/lsp/server.ts": 110,
-		"clients/lsp/session-roots.ts": 7,
+		// 110 -> 116 (#5937): `csharpSolutionRoot` and `solutionDeclaresAnyProject`
+		// use `node:path` (`join`, `sep`, `resolve`, `parse`) to resolve
+		// `.sln`/`.slnx` project entries and walk ancestors.
+		// 116 -> 115 (#5954): `sessionHoistCeiling` returns the cwd's identity
+		// through `realpathOrResolve`, not `path.resolve`.
+		// 115 -> 116 (#5978): `pyprojectDeclaresChecker` joins `node:path` to name
+		// the directory's `pyproject.toml`.
+		// #277: 116 -> 124. clients/lsp/server.ts split into nine modules;
+		// each of the eight new ones imports `node:path` as `path`, one use each.
+		"clients/lsp/server-launch.ts": 24,
+		"clients/lsp/server-roots.ts": 34,
+		"clients/lsp/server.ts": 2,
+		"clients/lsp/servers/dotnet.ts": 7,
+		"clients/lsp/servers/jvm.ts": 7,
+		"clients/lsp/servers/python.ts": 6,
+		"clients/lsp/servers/rust.ts": 4,
+		"clients/lsp/servers/simple.ts": 10,
+		// 30 -> 31 (#5957): the Vue served-document check reads the extension
+		// as `path.extname(...).toLowerCase()`, the form extension-case-fold-sweep requires.
+		"clients/lsp/servers/typescript.ts": 31,
+		// 7 -> 3 (#5954): sessionRoots canonicalises through normalizeMapKey.
+		"clients/lsp/session-roots.ts": 3,
 		// 13 -> 15 (#4346): a creation's path joins the entry's dependency
 		// scope test (Go package directory, created-file stem/directory names).
 		// 12 -> 11 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
@@ -1448,7 +1529,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// name and the stale-socket owner marker. No path-key owner changes.
 		// 7 -> 9 (#4353): the bound-name identity check anchors its token on the
 		// endpoint's own directory and file name.
-		"clients/mcp/ipc.ts": 9,
+		// 9 -> 11 (#5995 F1): the claim lock sits beside the bound socket.
+		"clients/mcp/ipc.ts": 11,
 		// 7 -> 6 (#4966): the two `path.dirname(filePath)` starts of the commit lookup become one inside `getCurrentCommit`.
 		"clients/metrics-history.ts": 6,
 		// 30 -> 31 (#5137): the text header prints the report's own `path`.
@@ -1475,7 +1557,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 12 (#2050): resolveOpaqueRecoveryRoots resolves each candidate
 		// (a `cd` target, and a recognised write's `path.dirname`) before asking
 		// which checkout owns it, and keys the admission set on the resolved root.
-		"clients/opaque-mutation-scan.ts": 12,
+		// 12 -> 14 (#5896 r2): the conflict-side comparison resolves each entry's
+		// root-relative path (`path.relative`) for its stage and object reads.
+		"clients/opaque-mutation-scan.ts": 14,
 		// 6 -> 8 (#5906): the report-reading code's own path fields and the
 		// canonical-key helper's `path.isAbsolute`, not the path-key
 		// namespace. Round 1 held 17; the warned-path entry now carries one
@@ -1739,6 +1823,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `target` resolved against the scan root, one more `path` operation, same
 		// sense as the four above (a filesystem path operation).
 		"clients/trivy-client.ts": 4,
+		// #5999 S1: the store's own file, four `node:path` uses.
+		"clients/turn-end-deliveries.ts": 4,
 		"clients/warm-attach.ts": 3,
 		// 7 -> 8 (#5258): the footer names the unchecked file by its basename, a
 		// filesystem path operation. 8 -> 9 (#5301): the restored state is
@@ -1858,7 +1944,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// tell the two senses apart.
 		"clients/io-bridge-contract.ts": 2,
 		"clients/io-bridge.ts": 2,
-		"clients/lsp/document-drift.ts": 19,
+		// #6104: two compares of a `SyncedDocumentRecord` by identity.
+		"clients/lsp/document-drift.ts": 21,
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 36,
 		// #2416: migration records are the public config diagnostic rows; the
@@ -1964,7 +2051,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/cache-observability.ts": 18,
 		"clients/call-graph.ts": 6,
 		"clients/child-unref.ts": 6,
-		"clients/config-resolve.ts": 11,
+		// 11 -> 12 (#5980): `parseConfigJson` builds one more `ConfigReadOutcome`.
+		"clients/config-resolve.ts": 12,
 		"clients/dead-code-client.ts": 3,
 		// #5413: the reset-dropped rerun's answer is a `status: "skipped"`
 		// `RunnerResult`, the same member sense as every row here.
@@ -2076,7 +2164,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// discriminant: host fields, not a pi-lens status vocabulary. 14 -> 13
 		// (#5701): replacing the buffered fetch removes that fetch `res.status`.
 		"clients/installer/managed-tool-refresh.ts": 13,
-		"clients/instance-reaper.ts": 15,
+		// 15 -> 20 (#5985): the group search reads the process-table query's
+		// and the owner-tag read's own `status` field, as the backstop does.
+		// 20 -> 21 (#5985 B2): a failed owner-tag read keeps the dead entry.
+		"clients/instance-reaper.ts": 21,
 		"clients/knip-client.ts": 4,
 		"clients/latency-logger.ts": 1,
 		"clients/lens-config.ts": 2,
@@ -2093,7 +2184,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 4,
 		"clients/lsp/launch.ts": 1,
-		"clients/lsp/server.ts": 4,
+		"clients/lsp/server-launch.ts": 4,
 		"clients/mcp/analyze.ts": 9,
 		// 1 -> 3 (fresh-analyze fork on the spawn seam): the worker's exit
 		// check and its error text read `SpawnResult.status`.
@@ -2108,12 +2199,18 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// result's exit `status`, not a delivery status.
 		// 26 -> 27 (#4502): readGitStatusEntries checks the spawn result's exit
 		// `status` once for every porcelain read it now serves.
-		"clients/opaque-mutation-scan.ts": 27,
+		// 27 -> 35 (#5896 r2): the conflict-side comparison reads the spawn
+		// result's exit `status` twice (stage and object reads), plus the
+		// entry-status fields the pure-restored verdict names.
+		// #5896: the marker query checks SafeSpawnResult.status, not a stored disposition.
+		"clients/opaque-mutation-scan.ts": 36,
 		// 9 -> 7 (#5411): a report is judged by its content, not the exit status.
 		"clients/opengrep-client.ts": 6,
 		"clients/package-manager.ts": 2,
 		"clients/pipeline.ts": 3,
-		"clients/process-snapshot.ts": 14,
+		// 14 -> 16 (#5985 B2): the Linux owner-tag read answers its own
+		// `status` (ok, gone, unreadable) per member.
+		"clients/process-snapshot.ts": 16,
 		"clients/project-diagnostics/runner-adapters/runner-findings.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 1,
 		"clients/project-lens-config.ts": 4,
@@ -2196,7 +2293,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `version` field (35 -> 38), a protocol name that cannot be renamed.
 		// 38 -> 37 (#4907): the folded didChange send names its parameter
 		// `documentVersion` and keeps `version` only as the wire field.
-		"clients/lsp/client.ts": 37,
+		// 37 -> 39 (#6050): `fsharp/documentAnalyzed` names the document it checked
+		// by the same wire field, declared once and read once.
+		"clients/lsp/client.ts": 39,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,
@@ -2209,7 +2308,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// field (read, type-checked, major-parsed), the `NativeTypeScriptLsp` and
 		// alias result `version` members, and the native launch's session-start
 		// line; none is a pi-lens generation identity.
-		"clients/lsp/server.ts": 27,
+		// 27 -> 26 (#5980): the two manifest reads drop their `let version`
+		// declarations; `findTsserverPath`'s `{ version?: unknown }` type adds one.
+		"clients/lsp/servers/typescript.ts": 26,
 		"clients/lsp/workspace-diagnostics-cache.ts": 6,
 		"clients/mcp/ipc.ts": 15,
 		"clients/metrics-history.ts": 3,

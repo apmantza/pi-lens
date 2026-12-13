@@ -35,6 +35,7 @@ import {
 import { isWithinForm, normalizeMapKey, rootsOverlap } from "../path-utils.js";
 import {
 	assertInstallAllowed,
+	getProjectTrustState,
 	readAdoptedProjectTrust,
 	type ProjectTrustState,
 	isLspSpawnAllowedByTrust,
@@ -51,7 +52,7 @@ import type {
 	LSPPullFailure,
 	LSPShutdownOptions,
 } from "./client.js";
-import { createLSPClient } from "./client.js";
+import { createLSPClient, killProcessTree } from "./client.js";
 import { getServerInitOverride } from "./config.js";
 import {
 	refuseUntrustedLspExecution,
@@ -64,7 +65,6 @@ import {
 	getServerById,
 	hasProjectBoundaryMarker,
 	isDirectLspCommandTemporarilyUnavailable,
-	isSameOrWithin,
 	resolveLspServerCwd,
 	type LSPServerInfo,
 	type LSPSpawnResult,
@@ -140,6 +140,33 @@ export function mergeInitializationOptions(
 	if (!override) return base;
 	if (!base) return override;
 	return deepMergeObjects(base, override);
+}
+
+/**
+ * #5957: the classic launch merges over the user's options, so its `plugins`
+ * array would replace the user's. The launch's admitted plugins append to the
+ * user's list instead, and a user entry the launch names again yields to the
+ * launch's admitted one; every other key keeps "the launch wins".
+ */
+function mergeClassicInitialization(
+	user: Record<string, unknown> | undefined,
+	launched: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+	const merged = mergeInitializationOptions(user, launched);
+	const userPlugins = user?.plugins;
+	const launchedPlugins = launched?.plugins;
+	if (merged && Array.isArray(userPlugins) && Array.isArray(launchedPlugins)) {
+		const named = new Set(
+			launchedPlugins.map((plugin) => (plugin as { name?: unknown }).name),
+		);
+		merged.plugins = [
+			...userPlugins.filter(
+				(plugin) => !named.has((plugin as { name?: unknown })?.name),
+			),
+			...launchedPlugins,
+		];
+	}
+	return merged;
 }
 
 export const BROKEN_BASE_COOLDOWN_MS = 15_000;
@@ -291,6 +318,7 @@ export type LSPClientAcquisitionOutcome =
 	| "cold-spawn-joined"
 	| "spawn-failure"
 	| "spawn-failure-joined"
+	| "trust-refused"
 	| "declined";
 
 /**
@@ -355,7 +383,10 @@ export class ClientRegistry {
 	 * its own attempt's write. Cardinality matches `state.clients` — one entry
 	 * per (server, root) — and a successful spawn deletes its entry.
 	 */
-	private readonly lastSpawnVerdict = new Map<string, "failed" | "declined">();
+	private readonly lastSpawnVerdict = new Map<
+		string,
+		"failed" | "declined" | "trust-refused"
+	>();
 	/** Consecutive failure counts for exponential backoff circuit breaker */
 	private readonly failureCounts = new Map<string, number>();
 	/**
@@ -471,9 +502,7 @@ export class ClientRegistry {
 	}
 
 	fileIsOutsideRegisteredRoots(filePath: string): boolean {
-		const roots = getSessionRootsForTelemetry(128);
-		if (roots.length === 0) return isOutsideAllSessionRoots(filePath);
-		return !roots.some((root) => isSameOrWithin(root, filePath));
+		return isOutsideAllSessionRoots(filePath);
 	}
 
 	private admitAdoptedRoot(root: string, filePath: string): boolean {
@@ -915,7 +944,10 @@ export class ClientRegistry {
 	 * a failure, which is exactly why the outcome cannot be inferred from
 	 * breaker state.
 	 */
-	private noteSpawnVerdict(key: string, verdict: "failed" | "declined"): void {
+	private noteSpawnVerdict(
+		key: string,
+		verdict: "failed" | "declined" | "trust-refused",
+	): void {
 		this.lastSpawnVerdict.set(key, verdict);
 	}
 
@@ -946,6 +978,52 @@ export class ClientRegistry {
 	}
 
 	async ensureClientForServer(
+		filePath: string,
+		server: LSPServerInfo,
+		resolvedRoots?: Map<string, string>,
+		onSpawnInFlight?: (serverId: string) => void,
+		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
+		rootMemo?: Map<string, Promise<string | undefined>>,
+	): Promise<SpawnedServer | undefined> {
+		const acquired = await this.acquireClientForServer(
+			filePath,
+			server,
+			resolvedRoots,
+			onSpawnInFlight,
+			onOutcome,
+			rootMemo,
+		);
+		return acquired && this.servesDocument(server, filePath, acquired.client)
+			? acquired
+			: undefined;
+	}
+
+	/** #5957: warm readers and acquisitions ask the same initialized-launch predicate. */
+	servesDocument(
+		server: LSPServerInfo,
+		filePath: string,
+		client: LSPClientInfo,
+	): boolean {
+		const served =
+			server.servesDocument?.(
+				filePath,
+				this.documentLaunches.get(client) ?? {},
+			) ?? true;
+		if (!served)
+			recordDegradationOnce({
+				kind: "lsp-registry-decision",
+				subject: `document-declined:${server.id}:${normalizeMapKey(client.root)}`,
+				reason: `document declined: ${server.id} launch ${client.getLaunchVariant() ?? "unknown"} does not serve this document without its plugin`,
+			});
+		return served;
+	}
+
+	private readonly documentLaunches = new WeakMap<
+		LSPClientInfo,
+		Pick<LSPSpawnResult, "launchVariant" | "initialization">
+	>();
+
+	private async acquireClientForServer(
 		filePath: string,
 		server: LSPServerInfo,
 		resolvedRoots?: Map<string, string>,
@@ -1062,24 +1140,25 @@ export class ClientRegistry {
 			return undefined;
 		}
 
+		const reuse = (client: LSPClientInfo): SpawnedServer => {
+			this.unavailableLogged.delete(key);
+			this.clientLastUsedAt.set(key, Date.now());
+			this.scheduleIdleEviction(key, server);
+			if (!this.warmStartLogged.has(key)) {
+				logSessionStart(
+					`lsp warm-start ${server.id}: reused root=${root} file=${filePath}`,
+				);
+				this.warmStartLogged.add(key);
+			}
+			// #1934: the pool paid nothing. This is the outcome the reuse rate
+			// is built from, so it is reported on the ONE path that returns a
+			// client without spawning.
+			onOutcome?.("warm-reuse");
+			return { client, info: server };
+		};
 		const existing = this.clients.get(key);
 		if (existing) {
-			if (existing.isAlive()) {
-				this.unavailableLogged.delete(key);
-				this.clientLastUsedAt.set(key, Date.now());
-				this.scheduleIdleEviction(key, server);
-				if (!this.warmStartLogged.has(key)) {
-					logSessionStart(
-						`lsp warm-start ${server.id}: reused root=${root} file=${filePath}`,
-					);
-					this.warmStartLogged.add(key);
-				}
-				// #1934: the pool paid nothing. This is the outcome the reuse rate
-				// is built from, so it is reported on the ONE path that returns a
-				// client without spawning.
-				onOutcome?.("warm-reuse");
-				return { client: existing, info: server };
-			}
+			if (existing.isAlive()) return reuse(existing);
 			// Dead client — was previously alive, now needs respawn
 			const spawnedAt = this.clientSpawnedAt.get(key);
 			// #1127: capture BEFORE calling existing.shutdown() below — both
@@ -1311,6 +1390,10 @@ export class ClientRegistry {
 				// `server.root()` and dead-client cleanup above are async. A reset during
 				// either gap must not let this retired generation start a late spawn.
 				if (this.checkDestroyed()) return undefined;
+				// #6120: another key's eviction can hold the gate until our
+				// first caller has published the client and cleared inFlight.
+				const published = this.clients.get(key);
+				if (published?.isAlive()) return { warm: reuse(published) };
 				if (!(await this.makeCapacityForClient(key))) return undefined;
 				const promise = this.spawnClient(
 					server,
@@ -1323,6 +1406,7 @@ export class ClientRegistry {
 				return { promise, startedSpawn: true };
 			});
 			if (!started) return undefined;
+			if (started.warm) return started.warm;
 			spawnPromise = started.promise;
 			startedSpawn = started.startedSpawn;
 		}
@@ -1357,11 +1441,13 @@ export class ClientRegistry {
 					? startedSpawn
 						? "cold-spawn"
 						: "cold-spawn-joined"
-					: this.lastSpawnVerdict.get(key) === "failed"
-						? startedSpawn
-							? "spawn-failure"
-							: "spawn-failure-joined"
-						: "declined",
+					: this.lastSpawnVerdict.get(key) === "trust-refused"
+						? "trust-refused"
+						: this.lastSpawnVerdict.get(key) === "failed"
+							? startedSpawn
+								? "spawn-failure"
+								: "spawn-failure-joined"
+							: "declined",
 			);
 			return spawned;
 		} catch (err) {
@@ -1424,22 +1510,32 @@ export class ClientRegistry {
 		allowInstall: boolean,
 	): Promise<SpawnedServer | undefined> {
 		const adopted = this.analysisRootModeForFile(filePath) === "adopted";
+		// #6098: the trust answer the refusal below is decided on. The verdict
+		// reads the same value, so an `unknown` answer (a host that gave none) is
+		// recorded as a failed start and only an `untrusted` one as a refusal.
+		let refusalTrust: ProjectTrustState | undefined;
 		try {
 			if (server.executesProjectCode === true) {
+				refusalTrust = adopted
+					? await this.trustForAdoptedRoot(root)
+					: getProjectTrustState();
 				refuseUntrustedLspExecution(
 					{
 						kind: "project-code-server",
 						serverId: server.id,
 						root,
 					},
-					adopted ? await this.trustForAdoptedRoot(root) : undefined,
+					refusalTrust,
 				);
 			}
 		} catch (error) {
 			logSessionStart(
 				`lsp spawn ${server.id}: refused — ${error instanceof Error ? error.message : String(error)}`,
 			);
-			this.noteSpawnVerdict(key, "failed");
+			this.noteSpawnVerdict(
+				key,
+				refusalTrust === "untrusted" ? "trust-refused" : "failed",
+			);
 			return undefined;
 		}
 		// Admission is normally performed by compileLspRegistry. Keep this
@@ -1449,7 +1545,7 @@ export class ClientRegistry {
 			logSessionStart(
 				`lsp spawn ${server.id}: refused — ${projectTrustDenialReason()}`,
 			);
-			this.noteSpawnVerdict(key, "declined");
+			this.noteSpawnVerdict(key, "trust-refused");
 			return undefined;
 		}
 		// #4806: a server whose process aborts without a project file below its
@@ -1483,15 +1579,15 @@ export class ClientRegistry {
 					}),
 				);
 
-			// The service was shut down while a launch was in flight. Kill the raw
+			// The service was shut down while a launch was in flight. End the raw
 			// process — no LSPClient exists yet — and bail out without marking the
-			// key broken (this is not a server failure).
+			// key broken (this is not a server failure). #5985 L1: through the
+			// shutdown ladder, which ends the whole process group and escalates to
+			// SIGKILL; a bare SIGTERM to the leader left a hardy server running.
 			const abortSpawn = (launched: LSPSpawnResult | undefined): undefined => {
-				try {
-					launched?.process?.process?.kill();
-				} catch {
-					// pi-lens-ignore: missing-error-propagation — best-effort kill on aborted spawn
-				}
+				const raw = launched?.process;
+				if (raw?.process)
+					void killProcessTree(raw.process, raw.pid, { fast: true });
 				logSessionStart(
 					`lsp spawn ${server.id}: aborted (service shut down mid-spawn)`,
 				);
@@ -1555,13 +1651,13 @@ export class ClientRegistry {
 				return undefined;
 			}
 
-			const connect = (launched: LSPSpawnResult) => {
+			const connect = async (launched: LSPSpawnResult) => {
 				const override = getServerInitOverride(server.id, filePath);
 				// #4299: the compiler owner's admitted path must survive config
 				// merging; otherwise the wrapper can fork a different compiler.
 				const mergedInit =
 					launched.launchVariant === "classic"
-						? mergeInitializationOptions(
+						? mergeClassicInitialization(
 								override?.initializationOptions,
 								launched.initialization,
 							)
@@ -1574,7 +1670,7 @@ export class ClientRegistry {
 				// the replacement can publish a snapshot.
 				this.hooks.rearmFirstContact(server.id);
 
-				return createLSPClient({
+				const client = await createLSPClient({
 					serverId: server.id,
 					process: launched.process,
 					root,
@@ -1596,6 +1692,13 @@ export class ClientRegistry {
 					// #5700: the registry's resident budget, read per spawn.
 					openDocumentCap: getLspOpenDocumentCap(),
 				});
+				this.documentLaunches.set(client, {
+					...(launched.launchVariant
+						? { launchVariant: launched.launchVariant }
+						: {}),
+					...(mergedInit ? { initialization: mergedInit } : {}),
+				});
+				return client;
 			};
 
 			let client: Awaited<ReturnType<typeof createLSPClient>>;

@@ -38,7 +38,14 @@ function npmInstall(root, pkg) {
 	const r = spawnSync(
 		"npm",
 		["install", "--no-audit", "--no-fund", "--no-save", `${pkg}@latest`],
-		{ cwd: root, encoding: "utf8", timeout: 240_000 },
+		// `npm` is `npm.cmd` on Windows, which spawn cannot start without a shell;
+		// the arguments are this file's own constants.
+		{
+			cwd: root,
+			encoding: "utf8",
+			timeout: 240_000,
+			shell: process.platform === "win32",
+		},
 	);
 	if (r.error || r.status !== 0) {
 		return `npm install ${pkg}@latest failed: ${(r.error?.message ?? r.stderr ?? "").trim().slice(0, 300)}`;
@@ -117,8 +124,13 @@ export const TEST_RUNNER_ROWS = [
 					reason: `python3 -m venv is unavailable (${`${venv.stdout ?? ""}${venv.stderr ?? ""}${venv.error?.message ?? ""}`.trim().replace(/\s+/g, " ").slice(0, 160)})`,
 				};
 			}
+			// pip's venv layout: `Scripts\python.exe` on Windows, `bin/python` else.
+			const venvPython =
+				process.platform === "win32"
+					? path.join(root, ".venv", "Scripts", "python.exe")
+					: path.join(root, ".venv", "bin", "python");
 			const pip = spawnSync(
-				path.join(root, ".venv", "bin", "python"),
+				venvPython,
 				[
 					"-m",
 					"pip",

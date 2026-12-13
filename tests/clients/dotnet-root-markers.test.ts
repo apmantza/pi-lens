@@ -92,4 +92,27 @@ describe("dotnet root markers single source of truth (#895)", () => {
 			);
 		}
 	});
+
+	// Recurrence guarded (#6051): the F# marker list was hand-copied with only
+	// `*.sln`, so a project whose solution is the new XML `.slnx` was not an F#
+	// root in either consumer while the C# list read it. fsautocomplete, started
+	// with `AutomaticWorkspaceInit` (#5904), peeks its root with Ionide.ProjInfo's
+	// `WorkspacePeek`, which reads a `.slnx`. The marker is spelled out here, not
+	// derived, so a list that drops it again reds this case.
+	it("roots an F# file at a directory whose only marker is a .slnx solution", async () => {
+		const { FSharpServer } = await import("../../clients/lsp/server.js");
+		const { resolveLanguageRootForFile } =
+			await import("../../clients/language-profile.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-dotnet-slnx-"));
+		dirs.push(tmp);
+		const workspace = path.join(tmp, "repo");
+		const project = path.join(workspace, "nested");
+		const file = path.join(project, "src", "Program.fs");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(project, "App.slnx"), "<Solution />\n");
+		fs.writeFileSync(file, "// test\n");
+
+		await expect(FSharpServer.root(file)).resolves.toBe(project);
+		expect(resolveLanguageRootForFile(file, workspace)).toBe(project);
+	});
 });

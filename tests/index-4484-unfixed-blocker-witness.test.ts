@@ -202,7 +202,9 @@ const boundary = vi.hoisted(() => {
 			| "inconclusive"
 			| "inconclusiveReport"
 			| "partial"
+			| "declined"
 			| "stale"
+			| "unsupported"
 			| "throw"
 			| "hold",
 		/**
@@ -366,6 +368,22 @@ const boundary = vi.hoisted(() => {
 					inconclusive: true,
 					inconclusiveServerIds: ["typescript"],
 				};
+			// #6105 r2: the Python primary gives no diagnostics: the service sends
+			// no confirmation, and names the auxiliary that answered these bytes.
+			if (lsp.mode === "unsupported")
+				return {
+					diags: (lsp.diagnose(content) as Array<{ serverId?: string }>).filter(
+						(d) => d.serverId === "ast-grep",
+					),
+					diagnosticsUnsupportedServerIds: ["python"],
+					answeredServerIds: ["ast-grep"],
+					binding: { boundToCurrentDisk: true },
+				};
+			// #6105: the service's answer for a file outside every registered
+			// session root (tests/clients/lsp/deno-root-decline-5720.test.ts reads
+			// it off the real one). No server was asked.
+			if (lsp.mode === "declined")
+				return { diags: [], skipReason: "outside-project-root" };
 			if (lsp.mode === "stale")
 				return {
 					diags: [
@@ -396,15 +414,20 @@ const boundary = vi.hoisted(() => {
 							? reject(
 									new Error("connection closed: the JSON RPC server exited"),
 								)
-							: resolve({ diags: lsp.diagnose(content) }),
+							: resolve({
+									diags: lsp.diagnose(content),
+									confirmation: "confirmed",
+								}),
 					);
 					lsp.onHold?.();
 				});
 			// #5812 r5: a server with `diag` answers these bytes, which the real
 			// service names in `answeredServerIds` on every collecting touch
-			// (tests/scripts/touch-result.test.ts pins it).
+			// (tests/scripts/touch-result.test.ts pins it). #5258: a collecting
+			// touch that completed its policy says so, as the real service does.
 			return {
 				diags: lsp.diagnose(content),
+				confirmation: "confirmed",
 				...(ag.diag && { answeredServerIds: ["ast-grep"] }),
 			};
 		},
@@ -570,6 +593,10 @@ beforeEach(async () => {
 		supportsLSP: () => boundary.lsp.enabled,
 		hasLSP: async () => boundary.lsp.enabled,
 		touchFile: boundary.lsp.touch,
+		// #5258: the live TypeScript client's snapshot (no pull support, so the
+		// wait tier is `waits`): an all-scope `lsp_diagnostics` read proves its
+		// primary from it once the aggregate touch confirmed.
+		getCapabilitySnapshots: async () => [{ serverId: "typescript" }],
 		hasServerPublishedForFileRoot: async (serverId: string) =>
 			serverId === "ast-grep" && boundary.ag.published,
 	});
@@ -812,17 +839,21 @@ async function openSession(
 				(injected?.messages ?? []).map((m) => m.content).join("\n\n"),
 			);
 		},
-		/** `sessionId`: the read of another session on this activation (#5788 N3). */
-		async sessionDiagnostics(sessionId?: string): Promise<string> {
+		/**
+		 * `sessionId`: the read of another session on this activation (#5788 N3).
+		 * `cwd`: a read whose working directory is not the project root (#5932).
+		 */
+		async sessionDiagnostics(
+			sessionId?: string,
+			cwd: string = tmpDir,
+		): Promise<string> {
 			const lens = pi.tools.get("lens_diagnostics") as Tool;
 			const out = await lens.execute(
 				`zz-${name}`,
 				{ source: "session", mode: "all" },
 				undefined,
 				null,
-				sessionId === undefined
-					? { cwd: tmpDir }
-					: makeCtx({ cwd: tmpDir, sessionId }),
+				sessionId === undefined ? { cwd } : makeCtx({ cwd, sessionId }),
 			);
 			return scrub((out.content ?? []).map((p) => p.text ?? "").join("\n"));
 		},
@@ -1362,6 +1393,26 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		await fixAndDrain(s);
 	}, 120_000);
 
+	// #6105 recurrence: the touch declined the file and asked no server. The run
+	// read as a clean verdict, so the recorded BAD_CALL, still on disk, left the
+	// record, the footer and the commit gate.
+	it("keeps a blocker, its footer row and the gate when the touch declines the file (#6105)", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("declined", "src/carry-declined.ts", V_FIXED);
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		expect(s.widgetBlocking()).toBe(1);
+		boundary.lsp.mode = "declined";
+		const w2 = await s.write(V2_OTHER_LINE);
+		expect(w2).not.toMatch(/✓ .*clean/);
+		expect(w2).toMatch(STILL_UNFIXED);
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.endTurn()).not.toContain("Resolved this turn");
+		expect(s.widgetBlocking()).toBe(1);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
 	// #5017 recurrence: the server answered with findings it computed for older
 	// bytes (`boundToCurrentDisk: false`). The run read as a verdict, so the
 	// recorded BAD_CALL, still on disk, left the record and the gate opened on a
@@ -1456,6 +1507,82 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		expect(peekSettledRunnerFindings().length).toBeGreaterThanOrEqual(1);
 		expect(await s.endTurn()).toMatch(
 			/Resolved this turn: src\/carry-deferred-fail\.ts/,
+		);
+		expect(await s.commitBlocked()).toBe(false);
+		pendingCleanup = undefined;
+	}, 120_000);
+
+	// Recurrence (#5998 remainder, since #4484 r2 in v4.4.4): an edit kept the
+	// blocker while the server was slow, its late answer reported the error,
+	// and the same bytes were written again (`sed -i` with no match, an editor
+	// save). The mtime moved past the answer's mark, so the freshness gate
+	// called the answer stale, and the settle read "no finding kept" as "no
+	// longer reported": it retired the blocker and the commit went through.
+	// A late answer in hand: `lateAnswerKeptUnderRewrite` settles it and then
+	// writes the same bytes again, the mtime a second after the answer's mark.
+	async function lateAnswerKeptUnderRewrite(
+		s: Awaited<ReturnType<typeof openSession>>,
+	): Promise<void> {
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		boundary.lsp.mode = "hold";
+		expect(await s.edit(V2_OTHER_LINE, [3])).toMatch(STILL_UNFIXED);
+		// The answer arrives after the edit and still reports the error.
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+		const settled = peekSettledRunnerFindings();
+		expect(settled.length).toBeGreaterThanOrEqual(1);
+		expect(settled[0]?.result?.diagnostics.length).toBeGreaterThanOrEqual(1);
+		// The same bytes again, from outside the session.
+		fs.writeFileSync(s.target, V2_OTHER_LINE);
+		const later = new Date(settled[0]!.markedAtMs + 1_000);
+		fs.utimesSync(s.target, later, later);
+	}
+
+	/** The agent fixes the file while the server is slow; its answer settles clean. */
+	async function fixedAnswerSettles(
+		s: Awaited<ReturnType<typeof openSession>>,
+	): Promise<void> {
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		await s.write(V_FIXED);
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+	}
+
+	it("keeps a blocker at the commit gate when the same bytes are written again after its late answer settled (#5998)", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("sb", "src/late-same-bytes.ts", V_FIXED);
+		await lateAnswerKeptUnderRewrite(s);
+		expect(await s.commitBlocked()).toBe(true);
+		// The stale answer ends nothing, and asking again changes nothing.
+		expect(await s.commitBlocked()).toBe(true);
+		// Control: a later fresh answer without the finding ends it.
+		await fixedAnswerSettles(s);
+		expect(await s.commitBlocked()).toBe(false);
+		pendingCleanup = undefined;
+	}, 120_000);
+
+	it("keeps a blocker through the turn end when the same bytes are written again after its late answer settled (#5998)", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("sbt", "src/late-same-bytes-turn.ts", V_FIXED);
+		await lateAnswerKeptUnderRewrite(s);
+		// No commit asks first: only the turn end's late lane judges the answer.
+		const turnEnd = await s.endTurn();
+		expect(turnEnd).toMatch(/STOP[^]*L2/);
+		expect(turnEnd).not.toContain("Resolved this turn");
+		expect(await s.commitBlocked()).toBe(true);
+		// Control: a later fresh answer without the finding ends it at turn end.
+		await fixedAnswerSettles(s);
+		expect(await s.endTurn()).toMatch(
+			/Resolved this turn: src\/late-same-bytes-turn\.ts/,
 		);
 		expect(await s.commitBlocked()).toBe(false);
 		pendingCleanup = undefined;
@@ -3021,6 +3148,34 @@ describe("#5727 witness: an auxiliary's answer judges its own recorded blocker",
 		await fixAndDrain(s);
 	}, 120_000);
 
+	// Recurrence (#6105 r2): a primary that gives no diagnostics read as a
+	// verdict, so the auxiliary's findings retired the primary's blocker.
+	it.each([false, true])(
+		"unsupported primary lets the auxiliary judge only its own inline blocker (still reported %s)",
+		async (stillReported) => {
+			boundary.lsp.enabled = true;
+			boundary.ag.diag = true;
+			const s = await openSession(
+				"py-unsupported" + stillReported,
+				"src/py-unsupported" + stillReported + ".py",
+				PY_CLEAN,
+			);
+			expect(await s.write(PY_BOTH)).toContain("🔴 STOP — 2 issue(s)");
+			boundary.lsp.mode = "unsupported";
+			const rewrite = await s.write(
+				stillReported ? PY_BOTH + "# again\n" : PY_BOTH_AUX_FIXED,
+			);
+			expect(rewrite).toContain("python:undefined-name");
+			expect(await s.commitBlocked()).toBe(true);
+			if (stillReported)
+				expect(await s.commitReason()).toContain("Call without try/except");
+			else expect(rewrite).not.toContain("ast-grep:unchecked");
+			boundary.lsp.mode = "answer";
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
+
 	// One server, two findings, one fixed: its answer still holds the other,
 	// so only the fixed one retires.
 	it("retires the fixed one of two ast-grep blockers while the primary does not answer (#5727)", async () => {
@@ -4084,34 +4239,40 @@ describe("#5790 witness: a cascade note with no finding does not hold the commit
 	// finding, and the ast-grep server answered that rewrite. The row stayed
 	// through every later write and held the commit: the write note named
 	// only dispatch runners, and no runner is called `ast-grep`.
-	it("retires a neighbour's pending auxiliary row once that auxiliary answers its rewrite", async () => {
-		boundary.lsp.enabled = true;
-		boundary.ag.diag = true;
-		const s = await openSession("cz", TARGET, TARGET_FIXED);
-		removeNeighbourOnCleanup();
-		const neighbour = path.join(tmpDir, NEIGHBOUR);
-		fs.writeFileSync(
-			neighbour,
-			NEIGHBOUR_FIXED + "export function f(): unknown {\n\treturn c;\n}\n",
-		);
-		const pendingTools = () =>
-			listCascadePendingNeighbors()
-				.filter((e) => e.filePath === neighbour)
-				.flatMap((e) => e.errors.map((error) => error.tool));
-		try {
-			await s.write(TARGET_FIXED + "export const d = 4;\n");
-			expect(await s.endTurn()).toContain(CASCADE_ERRORS);
-			expect(pendingTools()).toEqual(["ast-grep"]);
-			expect(await s.commitReason()).toContain(HOLD_REMEDY);
-			await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
-			await s.endTurn();
-			expect(pendingTools()).toEqual([]);
-			expect(await s.commitReason()).toBe("");
-		} finally {
-			forgetCascadePendingNeighbor(neighbour);
-		}
-		await fixAndDrain(s);
-	}, 120_000);
+	it.each(["answer", "unsupported"] as const)(
+		"retires a neighbour's pending auxiliary row once that auxiliary answers its rewrite (primary %s)",
+		async (mode) => {
+			boundary.lsp.enabled = true;
+			boundary.ag.diag = true;
+			const s = await openSession("cz" + mode, TARGET, TARGET_FIXED);
+			removeNeighbourOnCleanup();
+			const neighbour = path.join(tmpDir, NEIGHBOUR);
+			fs.writeFileSync(
+				neighbour,
+				NEIGHBOUR_FIXED + "export function f(): unknown {\n\treturn c;\n}\n",
+			);
+			const pendingTools = () =>
+				listCascadePendingNeighbors()
+					.filter((e) => e.filePath === neighbour)
+					.flatMap((e) => e.errors.map((error) => error.tool));
+			try {
+				await s.write(TARGET_FIXED + "export const d = 4;\n");
+				expect(await s.endTurn()).toContain(CASCADE_ERRORS);
+				expect(pendingTools()).toEqual(["ast-grep"]);
+				expect(await s.commitReason()).toContain(HOLD_REMEDY);
+				boundary.lsp.mode = mode;
+				await s.writeOther(NEIGHBOUR, NEIGHBOUR_FIXED);
+				await s.endTurn();
+				expect(pendingTools()).toEqual([]);
+				expect(await s.commitReason()).toBe("");
+			} finally {
+				boundary.lsp.mode = "answer";
+				forgetCascadePendingNeighbor(neighbour);
+			}
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
 
 	// Recurrence (#5812 round 6, verify R5-1): ast-grep answered an edit on
 	// another line of the neighbour, and the lsp runner withheld its blocker
@@ -4610,6 +4771,171 @@ describe("#5910 witness: a promoted warning stays pending until it is fixed", ()
 		expect(w2).not.toContain("Still unfixed");
 		expect(s.widgetBlocking()).toBe(0);
 		expect(await s.commitReason()).toBe("");
+		await fixAndDrain(s);
+	}, 120_000);
+});
+
+/**
+ * #5932 witness: a recorded blocker whose own file changed on disk after
+ * pi-lens read it is no longer a live blocker, and nothing else retires it.
+ *
+ * Recurrence prevented: a Windows session on 4.5.3 whose bundled
+ * typescript-language-server 5.3.0 answered every re-check inconclusive. The
+ * agent fixed the file, the session cache dropped its entries for the edited
+ * file, and the inline-blocker record still withheld the all-clear and the
+ * commit, with no line or rule `lens_diagnostic_mark` could take. Each cell is
+ * one row of the PR's state table; the server is the boundary double in its
+ * inconclusive mode (Scenario C of the #5932 assessment).
+ */
+describe("#5932 witness: a pending blocker and its own file's change", () => {
+	const RECORD_HELD = "no check has retired";
+	const RETIRED = "inline-blocker-file-changed";
+	/** The single-file re-check's words for a check with no verdict. */
+	const INCONCLUSIVE = "NOT the same as 0 diagnostics";
+	/** An edit pi-lens never saw: new bytes, with an mtime past the read stamp. */
+	const editOutside = (target: string, content: string) => {
+		fs.writeFileSync(target, content);
+		const later = new Date(Date.now() + 2_000);
+		fs.utimesSync(target, later, later);
+	};
+	const rowsFor = async (kind: string, file: string): Promise<number> =>
+		(await degradationRows(kind)).filter((row) =>
+			String(row.subject ?? "").endsWith(file),
+		).length;
+	/** Record V1's blocker, then a re-check that cannot confirm clean. */
+	const heldAfterInconclusiveRecheck = async (name: string, file: string) => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(name, file, V_FIXED);
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		boundary.lsp.mode = "inconclusive";
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toContain(
+			INCONCLUSIVE,
+		);
+		return s;
+	};
+
+	it("S1 (gate first): an outside edit after an inconclusive re-check opens the commit gate", async () => {
+		const s = await heldAfterInconclusiveRecheck("s1g", "src/s1-gate.ts");
+		expect(await s.commitBlocked()).toBe(true);
+		editOutside(s.target, V_FIXED);
+		expect(await s.commitReason()).toBe("");
+		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(1);
+		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S1 and S6 (session read first): both stores shed the changed file at one read", async () => {
+		const s = await heldAfterInconclusiveRecheck("s1s", "src/s1-session.ts");
+		expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+		expect(s.widgetBlocking()).toBe(1);
+		editOutside(s.target, V_FIXED);
+		const read = await s.sessionReport();
+		expect(read.text).not.toContain(RECORD_HELD);
+		// S6: the widget sheds the same file at the same read, and neither store
+		// turns the change into a clean claim.
+		expect(s.widgetBlocking()).toBe(0);
+		expect(read.details.clean).not.toBe(true);
+		expect(await rowsFor(RETIRED, "s1-session.ts")).toBe(1);
+		expect(await s.commitBlocked()).toBe(false);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence: PR #5948 review CR3. A session read whose working directory
+	// is not the project root wrote the retire into that directory's guard
+	// record, and the root's record, which the file's own write had made,
+	// still named the file, so the commit stayed refused.
+	it("S1 (session read from below the root): the retire reaches the root's guard record", async () => {
+		const s = await heldAfterInconclusiveRecheck("s1c", "src/s1-cwd.ts");
+		editOutside(s.target, V_FIXED);
+		expect(
+			await s.sessionDiagnostics(undefined, path.dirname(s.target)),
+		).not.toContain(RECORD_HELD);
+		expect(await rowsFor(RETIRED, "s1-cwd.ts")).toBe(1);
+		expect(await s.commitReason()).toBe("");
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S2: an inconclusive re-check of an untouched file retires nothing", async () => {
+		const s = await heldAfterInconclusiveRecheck("s2", "src/s2-untouched.ts");
+		expect(await s.settleCall({ source: "lsp", waitMs: 30000 })).toContain(
+			INCONCLUSIVE,
+		);
+		expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await rowsFor(RETIRED, "s2-untouched.ts")).toBe(0);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("S3: a host write that keeps the error re-observes the blocker and holds it", async () => {
+		const s = await heldAfterInconclusiveRecheck("s3", "src/s3-rewrite.ts");
+		boundary.lsp.mode = "answer";
+		expect(await s.write(V2_OTHER_LINE)).toMatch(STILL_UNFIXED);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.sessionDiagnostics()).toContain("BAD_CALL");
+		expect(await rowsFor(RETIRED, "s3-rewrite.ts")).toBe(0);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence: PR #5948 review F1 and F4. A write pi-lens analysed without
+	// authorship still found the blocker, so the record stayed; a later touch of
+	// those bytes was judged against the verdict's older bytes and retired the
+	// live blocker, opening the commit gate.
+	it("S3 (withheld write): bytes pi-lens read and found blocked hold the blocker through a touch", async () => {
+		const s = await heldAfterInconclusiveRecheck("s3w", "src/s3-withheld.ts");
+		boundary.lsp.mode = "answer";
+		expect(
+			await s.bash(V2_OTHER_LINE, "node tools/gen.js > src/s3-withheld.ts"),
+		).toContain("withheld");
+		const later = new Date(Date.now() + 2_000);
+		fs.utimesSync(s.target, later, later);
+		expect(await s.commitBlocked()).toBe(true);
+		expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+		expect(await rowsFor(RETIRED, "s3-withheld.ts")).toBe(0);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Recurrence: #5950's grid (B1). The session read dropped a deleted file's
+	// record, the commit gate's memo still held it, and `git commit` stayed
+	// refused for a file with nothing left to fix. A deleted file unblocks
+	// (maintainer, 2026-12-09).
+	it("S4: a deleted file's record leaves the session read and the commit gate, as #1245 decides", async () => {
+		const s = await heldAfterInconclusiveRecheck("s4", "src/s4-deleted.ts");
+		expect(await s.commitBlocked()).toBe(true);
+		fs.rmSync(s.target);
+		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);
+		expect(await s.commitBlocked()).toBe(false);
+		expect(await rowsFor(RETIRED, "s4-deleted.ts")).toBe(0);
+		boundary.lsp.mode = "answer";
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// POSIX only: `chmod` cannot make a path unreadable on Windows, and root
+	// reads through it.
+	it("S5: a file whose state cannot be read keeps its blocker, with one record", async (cell) => {
+		if (process.platform === "win32" || process.getuid?.() === 0) cell.skip();
+		const s = await heldAfterInconclusiveRecheck(
+			"s5",
+			"s5-locked/unreadable.ts",
+		);
+		const dir = path.dirname(s.target);
+		fs.chmodSync(dir, 0o000);
+		try {
+			expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+			expect(await s.commitBlocked()).toBe(true);
+			expect(await s.sessionDiagnostics()).toContain(RECORD_HELD);
+			// One record per file per session, however many reads judged it.
+			expect(
+				await rowsFor("inline-blocker-freshness-unknown", "unreadable.ts"),
+			).toBe(1);
+			expect(await rowsFor(RETIRED, "unreadable.ts")).toBe(0);
+		} finally {
+			fs.chmodSync(dir, 0o755);
+		}
+		boundary.lsp.mode = "answer";
 		await fixAndDrain(s);
 	}, 120_000);
 });

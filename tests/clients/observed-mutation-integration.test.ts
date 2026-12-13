@@ -2523,9 +2523,21 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 			);
 			for (const filePath of files)
 				fs.writeFileSync(filePath, `${SOURCE}const d = 4;\n`);
-			await handleToolResult(toolResultDeps({ event, runtime, cacheManager }));
+			const result = await handleToolResult(
+				toolResultDeps({ event, runtime, cacheManager }),
+			);
 
 			expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(32);
+			// #6009 (defect shape 10): the agent reads the bound, not only the ledger.
+			expect(
+				(result?.content ?? [])
+					.slice(1)
+					.map((block) => (block as { text?: string }).text),
+			).toEqual([
+				expect.stringMatching(
+					/analysed 32 of 33 changed paths.*\b1 not analysed/,
+				),
+			]);
 			const cap = getDegradationSummary().find(
 				(group) => group.kind === "observed-mutation-dispatch-cap",
 			);
@@ -3024,48 +3036,60 @@ const EMPTY_KNIP_RESULT = {
 	summary: "",
 };
 
-/** One #5812 F2 case: a neighbour with an answered note and a pending error. */
+/**
+ * One #5812 F2 case: a neighbour with an answered note and a pending error.
+ * #6009: `count` neighbours (`n1.ts`...), `neighbour` being the first, for a
+ * case whose write names more files than the dispatch cap.
+ */
 async function withAnsweredNeighbour(
 	prefix: string,
 	body: (ctx: {
 		env: ReturnType<typeof setupTestEnvironment>;
 		neighbour: string;
+		neighbours: string[];
 		runtime: RuntimeCoordinator;
 		cacheManager: CacheManager;
 		turnEnd: () => Promise<void>;
-		heldErrorCount: () => number | undefined;
+		heldErrorCount: (file?: string) => number | undefined;
 	}) => Promise<void>,
+	count = 1,
 ): Promise<void> {
 	const env = setupTestEnvironment(prefix);
 	const previousDataDir = process.env.PILENS_DATA_DIR;
 	process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-	const neighbour = path.join(env.tmpDir, "n1.ts");
+	const neighbours = Array.from({ length: count }, (_, index) =>
+		path.join(env.tmpDir, `n${index + 1}.ts`),
+	);
+	const neighbour = neighbours[0] as string;
 	try {
-		fs.writeFileSync(neighbour, "export const n = 1;\n");
 		const { runtime, cacheManager } = newSession(env.tmpDir);
-		// An earlier write a language server answered, then the error a later
-		// turn end delivered for the file.
-		noteCascadeWrite(neighbour, ["lsp"]);
-		recordDeliveredCascadeNeighbor(
-			neighbour,
-			[
-				{
-					id: "ts:2304",
-					message: "Cannot find name 'BAD_CALL'.",
-					filePath: neighbour,
-					line: 1,
-					column: 1,
-					severity: "error",
-					semantic: "blocking",
-					tool: "lsp",
-				},
-			],
-			0,
-			Date.now() - 60_000,
-		);
+		for (const file of neighbours) {
+			fs.writeFileSync(file, "export const n = 1;\n");
+			// An earlier write a language server answered, then the error a later
+			// turn end delivered for the file.
+			noteCascadeWrite(file, ["lsp"]);
+			recordDeliveredCascadeNeighbor(
+				file,
+				[
+					{
+						id: "ts:2304",
+						message: "Cannot find name 'BAD_CALL'.",
+						filePath: file,
+						line: 1,
+						column: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "lsp",
+					},
+				],
+				0,
+				Date.now() - 60_000,
+			);
+		}
 		await body({
 			env,
 			neighbour,
+			neighbours,
 			runtime,
 			cacheManager,
 			turnEnd: async () => {
@@ -3086,13 +3110,15 @@ async function withAnsweredNeighbour(
 					resetFormatService: () => {},
 				} as never);
 			},
-			heldErrorCount: () =>
-				listCascadePendingNeighbors().find((e) => e.filePath === neighbour)
+			heldErrorCount: (file = neighbour) =>
+				listCascadePendingNeighbors().find((e) => e.filePath === file)
 					?.errorCount,
 		});
 	} finally {
-		forgetCascadePendingNeighbor(neighbour);
-		noteCascadeWrite(neighbour, []);
+		for (const file of neighbours) {
+			forgetCascadePendingNeighbor(file);
+			noteCascadeWrite(file, []);
+		}
 		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 		else process.env.PILENS_DATA_DIR = previousDataDir;
 		env.cleanup();
@@ -3227,6 +3253,127 @@ describe("#5812 F2: a write that never dispatches voids the file's earlier answe
 				await turnEnd();
 				expect(heldErrorCount()).toBe(1);
 			},
+		);
+	});
+});
+
+describe("#6009: a bash command's recovered paths past the dispatch cap are recorded, not analysed", () => {
+	// RECURRENCE GUARDED: #6009. Only the observed branch capped its fan-out,
+	// so a bash command that wrote N untracked files dispatched all N and
+	// returned N blocks. The cap must bound the ANALYSIS and nothing else: a
+	// capped path keeps its change-log row, turn-state range, receipt and
+	// cascade write, so the commit gate reads it as unconfirmed, never clean.
+	// The fixture root is no git checkout, so this is the stat strategy's
+	// recovery; the git strategy is `index-2050-worktree-bash-dispatch-witness`.
+	const CAP = 32;
+	const EXTRA = 3;
+
+	it("caps dispatch at 32, counts once, records every path", async () => {
+		await withAnsweredNeighbour(
+			"pi-lens-6009-bash-cap-",
+			async ({
+				env,
+				neighbours,
+				runtime,
+				cacheManager,
+				turnEnd,
+				heldErrorCount,
+			}) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockClear();
+				const receipts = vi.spyOn(runtime, "recordMutationToolReceipt");
+				const event = {
+					toolName: "bash",
+					toolCallId: "call-6009",
+					input: { command: "node codemod.js" },
+					content: [{ type: "text", text: "done" }],
+				};
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(
+						toolCallDeps({ event, cwd: env.tmpDir, runtime, cacheManager }),
+					),
+				);
+				for (const file of neighbours)
+					fs.writeFileSync(file, "export const n = 2;\n");
+				const result = await handleToolResult(
+					toolResultDeps({ event, runtime, cacheManager }),
+				);
+
+				// (1) the dispatch is bounded at the cap.
+				expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(CAP);
+				// (2) one summary line for the call, not one per capped path.
+				expect(
+					(result?.content ?? [])
+						.slice(1)
+						.map((block) => (block as { text?: string }).text),
+				).toEqual([
+					expect.stringMatching(
+						new RegExp(
+							`analysed ${CAP} of ${CAP + EXTRA} changed paths.*\\b${EXTRA} not analysed`,
+						),
+					),
+				]);
+				// (3) one counted record for the event.
+				expect(
+					getDegradationSummary().find(
+						(group) => group.kind === "observed-mutation-dispatch-cap",
+					),
+				).toMatchObject({ count: 1 });
+				// (4) every recovered path, capped or not, keeps its change-log row,
+				// turn-state range and receipt...
+				expect(
+					readChangesSince(env.tmpDir, 0, 1_000)
+						.map((entry) => path.basename(entry.filePath))
+						.sort(),
+				).toEqual(neighbours.map((file) => path.basename(file)).sort());
+				expect(
+					Object.keys(cacheManager.readTurnState(env.tmpDir).files),
+				).toHaveLength(CAP + EXTRA);
+				expect(new Set(receipts.mock.calls.map((call) => call[0]))).toEqual(
+					new Set(neighbours),
+				);
+				// ...and its cascade write: each file's earlier answered note is
+				// voided, so the turn end cannot read a neighbour error as covered.
+				await turnEnd();
+				for (const file of neighbours) expect(heldErrorCount(file)).toBe(1);
+			},
+			CAP + EXTRA,
+		);
+	});
+
+	it("dispatches every path of a command that stays under the cap, with no summary line", async () => {
+		// The cap must not touch a call that fits it: no degradation record and
+		// no extra block, and every path is analysed.
+		await withAnsweredNeighbour(
+			"pi-lens-6009-under-cap-",
+			async ({ env, neighbours, runtime, cacheManager }) => {
+				const { runPipeline } = await import("../../clients/pipeline.js");
+				vi.mocked(runPipeline).mockClear();
+				const event = {
+					toolName: "bash",
+					toolCallId: "call-6009-under",
+					input: { command: "node codemod.js" },
+					content: [{ type: "text", text: "done" }],
+				};
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(
+						toolCallDeps({ event, cwd: env.tmpDir, runtime, cacheManager }),
+					),
+				);
+				for (const file of neighbours)
+					fs.writeFileSync(file, "export const n = 2;\n");
+				const result = await handleToolResult(
+					toolResultDeps({ event, runtime, cacheManager }),
+				);
+				expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(CAP);
+				expect(result).toBeUndefined();
+				expect(
+					getDegradationSummary().find(
+						(group) => group.kind === "observed-mutation-dispatch-cap",
+					),
+				).toBeUndefined();
+			},
+			CAP,
 		);
 	});
 });

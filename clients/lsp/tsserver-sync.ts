@@ -16,8 +16,9 @@
  *   workspace/executeCommand {
  *     command: "typescript.tsserverRequest",
  *     arguments: [
- *       "semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
- *       { file: "<absolute path>", includeLinePosition: true }
+ *       "semanticDiagnosticsSync" | "syntacticDiagnosticsSync" |
+ *         "suggestionDiagnosticsSync",
+ *       { file: "<file:// URI>", includeLinePosition: true }
  *     ]
  *   }
  *
@@ -36,7 +37,7 @@
 import type { LSPDiagnostic } from "./client.js";
 import type { LspLaunchVariant } from "./server-traits.js";
 import { logLatency } from "../latency-logger.js";
-import { normalizeMapKey } from "../path-utils.js";
+import { type FileUri, normalizeMapKey, pathToUri } from "../path-utils.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -57,7 +58,7 @@ export interface TsserverSyncCapableService {
 	executeCommand?: (
 		filePath: string | undefined,
 		command: string,
-		args?: unknown[],
+		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 	/**
 	 * #1640: the non-spawning, non-mutating probe channel
@@ -69,9 +70,34 @@ export interface TsserverSyncCapableService {
 	executeReadOnlyCommandOnLiveClient?: (
 		filePath: string,
 		command: string,
-		args?: unknown[],
+		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
+	/**
+	 * #6043: the settings tree the server's client sent for `file`
+	 * (`LSPClientInfo.getSentSettings`). A sync reply is not filtered by the
+	 * server, so {@link attemptTsserverSyncDiagnostics} reads the codes the
+	 * server leaves out of its publications from these (#6015 r3). Each caller
+	 * supplies how to reach the client; the exclusion rule stays in one place.
+	 */
+	getSentSettings?: (
+		file: string,
+	) =>
+		| Readonly<Record<string, unknown>>
+		| undefined
+		| Promise<Readonly<Record<string, unknown>> | undefined>;
 }
+
+/**
+ * The `executeCommand` arguments of a `typescript.tsserverRequest` that names
+ * a file (#5970). typescript-language-server 5.3.0 parses the `file` field as
+ * a URI, so a raw `C:\x\a.ts` became scheme `c` (#5943). The field is a
+ * `FileUri`, which only `pathToUri` produces, so a raw path fails to compile
+ * on every lane instead of failing on a Windows host.
+ */
+export type TsserverFileRequestArgs = [
+	command: string,
+	args: { file: FileUri } & Record<string, unknown>,
+];
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -83,7 +109,7 @@ export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
 export interface TsserverProjectIdentityCommandChannel {
 	executeCommand?: (
 		command: string,
-		args?: unknown[],
+		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
 }
 
@@ -222,7 +248,10 @@ export async function probeTsserverProjectIdentity(
 	try {
 		const outcome = await options.commandChannel.executeCommand(
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file: options.file, needFileNameList: false }],
+			[
+				"projectInfo",
+				{ file: pathToUri(options.file), needFileNameList: false },
+			],
 		);
 		if (!outcome.executed) {
 			logOutcome("not-executed");
@@ -299,7 +328,7 @@ export async function fetchTsserverProjectIdentity(
 		const outcome = await svc.executeReadOnlyCommandOnLiveClient(
 			file,
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file, needFileNameList: false }],
+			["projectInfo", { file: pathToUri(file), needFileNameList: false }],
 		);
 		if (!outcome.executed) return undefined;
 		const response = outcome.result as
@@ -377,12 +406,15 @@ function tsserverSyncDiagnosticToLsp(
 async function runTsserverSyncCommand(
 	svc: TsserverSyncCapableService,
 	file: string,
-	command: "semanticDiagnosticsSync" | "syntacticDiagnosticsSync",
+	command:
+		| "semanticDiagnosticsSync"
+		| "syntacticDiagnosticsSync"
+		| "suggestionDiagnosticsSync",
 ): Promise<TsserverSyncRawDiagnostic[] | undefined> {
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
 		command,
-		{ file, includeLinePosition: true },
+		{ file: pathToUri(file), includeLinePosition: true },
 	]);
 	if (!outcome.executed) return undefined;
 	const result = outcome.result as
@@ -395,13 +427,43 @@ async function runTsserverSyncCommand(
 }
 
 /**
+ * #6015 r3 (CodeRabbit CMzPW): the codes typescript-language-server drops
+ * from its publications, read as it reads them: `diagnostics.ignoredCodes` of
+ * the settings its client sent in `workspace/didChangeConfiguration`, matched
+ * by exact `code` (5.3.0 `didChangeConfiguration` and
+ * `DiagnosticsManager.isDiagnosticIgnored`). The operator sets them through
+ * `lsp.serverOverrides.typescript.initializationOptions`, which the client
+ * sends as those settings. Its `typescript.tsserverRequest` passes tsserver's
+ * reply through unfiltered.
+ */
+function tsserverIgnoredDiagnosticCodes(
+	settings: Readonly<Record<string, unknown>> | undefined,
+): ReadonlySet<number | string> {
+	const codes = (
+		settings?.diagnostics as { ignoredCodes?: unknown } | undefined
+	)?.ignoredCodes;
+	return new Set(
+		(Array.isArray(codes) ? codes : []).filter(
+			(code): code is number | string =>
+				typeof code === "number" || typeof code === "string",
+		),
+	);
+}
+
+/**
  * #611/#707: attempt classic typescript-language-server's
  * `typescript.tsserverRequest` escape hatch — a genuine synchronous
  * request/response tsserver command, not push/timing-dependent — to get a
  * definitive answer for a Tier-3 silent server's empty push-based result.
- * Runs BOTH `semanticDiagnosticsSync` and `syntacticDiagnosticsSync`
- * (mirroring what the server itself publishes on a dirty file) so a
- * syntax-only error isn't missed.
+ * Runs `semanticDiagnosticsSync`, `syntacticDiagnosticsSync` and
+ * `suggestionDiagnosticsSync`: the three kinds the server publishes on a dirty
+ * file, so a syntax-only error and an advisory hint (TS6387 deprecated, TS7027
+ * unreachable) are not missed (#6043). The answer leaves out the codes the
+ * server's own settings exclude, so it equals what the push would carry.
+ * This is the one seam of that contract: the touch path and the
+ * `lsp_diagnostics` tool both call it and supply only how to reach the
+ * server and its settings. Any one of the three requests failing is
+ * `undefined`: a partial answer does not certify the file.
  *
  * Returns `undefined` (never throws, never hangs beyond the existing
  * `executeCommand` anti-deadlock backstop) when: the command isn't advertised
@@ -438,13 +500,28 @@ export async function attemptTsserverSyncDiagnostics(
 		const advertised = await svc.getAdvertisedCommands(file);
 		if (!advertised.includes(TSSERVER_REQUEST_COMMAND)) return undefined;
 
-		const [semantic, syntactic] = await Promise.all([
+		const [semantic, syntactic, suggestion] = await Promise.all([
 			runTsserverSyncCommand(svc, file, "semanticDiagnosticsSync"),
 			runTsserverSyncCommand(svc, file, "syntacticDiagnosticsSync"),
+			runTsserverSyncCommand(svc, file, "suggestionDiagnosticsSync"),
 		]);
-		if (semantic === undefined || syntactic === undefined) return undefined;
+		if (
+			semantic === undefined ||
+			syntactic === undefined ||
+			suggestion === undefined
+		) {
+			return undefined;
+		}
 
-		return [...syntactic, ...semantic].map(tsserverSyncDiagnosticToLsp);
+		const ignored = tsserverIgnoredDiagnosticCodes(
+			await svc.getSentSettings?.(file),
+		);
+		return [...syntactic, ...semantic, ...suggestion]
+			.map(tsserverSyncDiagnosticToLsp)
+			.filter(
+				(diagnostic) =>
+					diagnostic.code === undefined || !ignored.has(diagnostic.code),
+			);
 	} catch {
 		return undefined;
 	}

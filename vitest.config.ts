@@ -510,6 +510,9 @@ const lspSpawnHeavyInclude = [
 	// initialize handshake plus a pull round trip per case -- the same
 	// #1022/#2332 contention class as its lane siblings.
 	"tests/tools/lsp-diagnostics-root-fallback-3750.test.ts",
+	// #5954: the same RustServer PATH shim under a session rooted at a link;
+	// waits on a real initialize handshake plus a pull round trip like #3750's.
+	"tests/tools/lsp-diagnostics-symlink-root-5954.test.ts",
 	// #4532 gap 13: the production lsp_diagnostics handler and LSPService over
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
@@ -677,6 +680,8 @@ export const wallClockBudgetInclude = [
 	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
 	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
 	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
+	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
+	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
 	// #2507: a real headless child whose own exit decision is the subject — it
 	// must not drain mid `lsp_diagnostics`, and must still exit by itself
 	// afterwards. Real child spawn (flake-shape admission), and it also spawns a
@@ -717,6 +722,11 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts",
 	// #2703 review r1: the push-wait settle guard drains one real setImmediate tick so Node can deliver `unhandledRejection` (flake-shape admission).
 	"tests/clients/lsp/push-wait-settle-rejection.test.ts",
+	// #5978: a real python3 venv and a real pyright-langserver child (skipped,
+	// with a named reason, when none is installed); each case waits on the
+	// handshake and one diagnostics round of up to 30 s, in the serialized lane
+	// (flake-shape admission).
+	"tests/clients/lsp/python-root-config-5978.integration.test.ts",
 	"tests/clients/lsp/refresh-and-sync-kind.test.ts",
 	// #5097: a real fake-server child that hangs one method, read through the wire trace and the busy count; the 500 ms abort bound is a wall-clock assertion (flake-shape admission).
 	"tests/clients/lsp/request-sender-5097.test.ts",
@@ -732,9 +742,15 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/service-notify-inflight-throttle-real-stream.test.ts",
 	"tests/clients/lsp/service-rename-file.test.ts",
 	"tests/clients/lsp/shutdown-live-wedged-process.test.ts",
+	// #6055: the clean-confirm gates read the client's push-finding record after a real publish stream (flake-shape admission).
+	"tests/clients/lsp/silence-verdict-6055.test.ts",
 	// #5775: client doubles sleep their own 50 ms diagnostics budget (flake-shape
 	// admission, raw-timer-wait).
 	"tests/clients/lsp/silent-clean-auxiliary.test.ts",
+	// #2556: spawns the fake server with a `--config` argument and reads the
+	// client's registry row for that child (flake-shape admission,
+	// real-process-spawn; the row is in flake-shape-baseline.json).
+	"tests/clients/lsp/spawn-marker-containment-2556.test.ts",
 	"tests/clients/lsp/teardown-logging.test.ts",
 	// #4742: a real git checkout and a real pyright-langserver child (skipped,
 	// with a named reason, when none is installed): the stale bytes live only in
@@ -747,6 +763,7 @@ export const wallClockBudgetInclude = [
 	// #5131: the recompile-on-notice clear exists only on a real stdio wire to a
 	// real fake-server child; the handshake is the same #1022/#2332 shape as its
 	// lane siblings.
+	"tests/clients/lsp/vue-primary-5957.test.ts",
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/lsp/watched-files-created-4320.test.ts",
 	// #2776: the real fake-server wire is the only way to reproduce the
@@ -783,6 +800,9 @@ export const wallClockBudgetInclude = [
 	"tests/clients/opaque-any-tool-4732.test.ts",
 	// #4534: the read-guard-off recovery witness drives the real LSP service
 	// on the shared fake-server child to observe the recovered bytes arrive.
+	// #5973: a real `git ls-files --stage` over a conflicted repo is the subject
+	// (flake-shape admission).
+	"tests/clients/opaque-mutation-index-key.test.ts",
 	"tests/clients/opaque-mutation-scan.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk
@@ -829,6 +849,10 @@ export const wallClockBudgetInclude = [
 	"tests/clients/runtime-turn-test-worktree-root.test.ts",
 	"tests/clients/safe-spawn-ambient-signal.test.ts",
 	"tests/clients/safe-spawn-failure-taxonomy.test.ts",
+	// #5985 L2-L4: real host processes, a runner group that outlives its
+	// leader, and a next host's start-time sweep; the member's death is polled
+	// on real time (flake-shape admission).
+	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
 	"tests/clients/safe-spawn-input.test.ts",
 	// #5064: a real node child is started through vi.importActual beside the
 	// same file's child_process mock (flake-shape admission).

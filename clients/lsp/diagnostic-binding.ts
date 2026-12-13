@@ -404,14 +404,20 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
  * status line. `disabledFallback` is a disabled primary whose `fallbackFor`
  * alternate did not answer either (round 4, N1). `either` is a mix: some
  * primaries could not start, and the operator disabled the others.
+ * #6098: `trustRefused` is a start the registry refused because pi has not
+ * trusted the project; `eitherTrust` is a mix in which at least one primary was
+ * refused for that reason and another did not answer for another one.
  */
 export const PRIMARY_UNAVAILABLE_CAUSE = {
 	unstarted: "it could not be started, or was still starting",
+	trustRefused: "it was refused because the project is not trusted",
 	disabled: "it is disabled in config by lsp.disabledServers",
 	disabledFallback:
 		"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting",
 	either:
 		"it could not be started, was still starting, or is disabled in config by lsp.disabledServers",
+	eitherTrust:
+		"it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers",
 } as const;
 
 export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
@@ -422,12 +428,22 @@ export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
  * in for a disabled owner (`disabledPrimaries` in clients/lsp/session-roots.ts).
  * An empty id list (a touch that found no client and could not say which) is
  * `unstarted`.
+ *
+ * #6098: `trustRefusedServerIds` are the ids whose start the registry itself
+ * reported as refused by project trust (the `trust-refused` acquisition
+ * outcome), never an id inferred from the trust state: a primary that failed
+ * for another reason in an untrusted project is not named here. Every id
+ * refused is `trustRefused`; a refusal beside any other id is `eitherTrust`.
  */
 export function primaryUnavailableCause(
 	serverIds: readonly string[],
 	disabledServerIds: readonly string[],
 	fallbackServerIds: readonly string[] = [],
+	trustRefusedServerIds: ReadonlySet<string> = new Set(),
 ): PrimaryUnavailableCause {
+	const wasRefused = (id: string) => trustRefusedServerIds.has(id);
+	if (serverIds.some(wasRefused))
+		return serverIds.every(wasRefused) ? "trustRefused" : "eitherTrust";
 	const disabled = new Set(disabledServerIds);
 	if (disabled.size === 0) return "unstarted";
 	if (serverIds.every((id) => disabled.has(id))) return "disabled";
@@ -437,13 +453,19 @@ export function primaryUnavailableCause(
 		: "either";
 }
 
-/** #4403: the combined cause of several files' or runners' causes. */
+/**
+ * #4403: the combined cause of several files' or runners' causes. #6098: a mix
+ * that holds a trust refusal keeps naming it.
+ */
 export function combinePrimaryUnavailableCauses(
 	causes: Iterable<PrimaryUnavailableCause>,
 ): PrimaryUnavailableCause | undefined {
 	const distinct = new Set(causes);
 	if (distinct.size === 0) return undefined;
-	return distinct.size === 1 ? [...distinct][0] : "either";
+	if (distinct.size === 1) return [...distinct][0];
+	return distinct.has("trustRefused") || distinct.has("eitherTrust")
+		? "eitherTrust"
+		: "either";
 }
 
 /**
@@ -474,11 +496,18 @@ export function touchCoverageGap(
  * language server confirmed clean and a scanner never reported" — the same overclaim
  * pointing the other way. Pair this with {@link touchCoverageGap}, which names
  * what the touch does not speak for.
+ *
+ * #5258: the two kinds are admitted by name and anything else is no
+ * confirmation. The warm incumbent's answer reaches a reader as parsed JSON,
+ * so a kind this build does not know (a newer peer's value) must not read as
+ * an answer the way `!== undefined` let it.
  */
 export function touchCompletedConfirmationPolicy(
-	result: TouchFileResult | undefined,
+	result: { readonly confirmation?: string } | undefined,
 ): boolean {
-	return result?.confirmation !== undefined;
+	return (
+		result?.confirmation === "confirmed" || result?.confirmation === "partial"
+	);
 }
 
 /**
@@ -492,7 +521,8 @@ export function touchCompletedConfirmationPolicy(
  *   - `silent`   → the wait settled with nothing published for this touch. The
  *     usual cause is the auxiliary's own budget lapsing, but not the only one: a
  *     debounce-skipped notify (#743/#1253) leaves the auxiliary nothing new to
- *     answer, and a wait satisfied by a non-empty cache can settle at ~0ms, so
+ *     answer, and a wait satisfied by a stored answer (non-empty, or versioned
+ *     for the sent document version since #6013) can settle at ~0ms, so
  *     `silent` does NOT imply the auxiliary spent its budget. It means only
  *     that no publication landed during this wait — which is why the coverage
  *     policy below pairs it with `publishedThisContent`.
@@ -515,6 +545,11 @@ export function touchCompletedConfirmationPolicy(
  *     distinct from `silent` deliberately: `silent` is the reserved signal for a
  *     scanner that HAD the content and published nothing, which is the whole
  *     subject of #1493 — recording a deferral there would corrupt it.
+ *   - `unbound` (#6041) → a publication without a version landed while the
+ *     auxiliary still owed an answer for a send of other bytes, so it may be
+ *     that send's answer (opengrep answers out of order). Not an answer and no
+ *     collect-later mark: the stored publication stays unattributed until the
+ *     next one is stored, so the drain could not deliver it either.
  */
 type AuxiliaryWaitOutcome =
 	| "answered"
@@ -523,7 +558,8 @@ type AuxiliaryWaitOutcome =
 	| "cut_off"
 	| "deferred"
 	| "demoted"
-	| "aborted";
+	| "aborted"
+	| "unbound";
 
 /** One auxiliary's contribution to a touch, as {@link auxiliaryCoverageGap} reads it. */
 export interface AuxiliaryWaitEvidence {
@@ -555,22 +591,32 @@ export interface AuxiliaryWaitEvidence {
  * aggregate rows compute that field from `auxCoversThisContent` directly
  * (#2914), while their `outcome` field still reads the stamp through this
  * predicate. Absent evidence fails closed.
+ *
+ * #6041: the stamp proves a publication landed, not which send it answers. A
+ * late answer to an earlier send of other bytes moves it just the same.
+ * `earlierSendMayAnswer` is the client's verdict on the stored publication
+ * (`answerBacklogForPath`: a send of other bytes was owed when it was stored);
+ * undefined means the client cannot say (a double that predates the
+ * accessor) and keeps the stamp rule.
  */
 export function auxiliaryPublicationEvidence({
 	bindingMatchesContent,
 	baseline,
 	currentPathVersion,
 	raced = true,
+	earlierSendMayAnswer,
 }: {
 	bindingMatchesContent: boolean;
 	baseline: number | undefined;
 	currentPathVersion: number | undefined;
 	/** Whether the raced wait established the stamp evidence for this row. */
 	raced?: boolean;
+	earlierSendMayAnswer?: boolean | undefined;
 }): boolean {
 	return (
 		bindingMatchesContent ||
-		(raced &&
+		(earlierSendMayAnswer !== true &&
+			raced &&
 			Number.isFinite(baseline) &&
 			currentPathVersion !== undefined &&
 			currentPathVersion > (baseline as number))

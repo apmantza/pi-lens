@@ -17,7 +17,8 @@
  * REAL `clearDiagnosticsForPath`, over `createMockState`. Only the client
  * factory and the server list are doubles (the process boundary). The touch's
  * own write lands, the server answers (stored), publishes again (pending in its
- * quiet window), and a `workspace/diagnostic/refresh` clear lands mid-wait.
+ * quiet window), and a clear lands mid-wait (what a later didChange does; a
+ * `workspace/diagnostic/refresh` no longer clears push state, #6012).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LSPClientState } from "../../../clients/lsp/client.js";
@@ -73,7 +74,7 @@ type Publish = (params: {
 	version?: number;
 }) => void;
 
-/** A client over a real state, and the refresh clear for its path. */
+/** A client over a real state, and the clear for its path. */
 async function realClient() {
 	const real = await import("../../../clients/lsp/client.js");
 	const state: LSPClientState = createMockState();
@@ -131,7 +132,7 @@ async function realClient() {
 			options?: Parameters<typeof real.clientWaitForDiagnostics>[3],
 		) => real.clientWaitForDiagnostics(state, p, timeoutMs, options),
 	};
-	// workspace/diagnostic/refresh drops every open document's state.
+	// A resync (a later didChange) drops the path's state.
 	const clear = () => real.clearDiagnosticsForPath(state, key);
 	return { client, clear };
 }

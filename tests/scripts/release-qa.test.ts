@@ -51,7 +51,6 @@ import {
 	classifyGlobalConfigLocation,
 	classifyLanguagesConfig,
 	rowProjectDir,
-	classifyToolSchemaItems,
 	classifyRowOutcome,
 	classifySelftestOutput,
 	classifyRunFailure,
@@ -101,8 +100,6 @@ import {
 	summarizeToolEnds,
 } from "../../scripts/release-qa.mjs";
 import { effectiveConfig } from "../../clients/effective-config.js";
-import { schemaWithCwd } from "../../mcp/input-schema.js";
-import { createLspNavigationTool } from "../../tools/lsp-navigation.js";
 import { withGlobalConfig } from "../support/global-config.js";
 import { renderToolText } from "../../tools/render-compact.js";
 import {
@@ -1925,148 +1922,6 @@ describe("release-QA row projects keep the server's path spelling (#5917 review)
 			setupTestEnvironment("pi-lens-rqa-symlink-").tmpDir,
 		);
 		expect(rowProjectDir(root, "x")).toBe(path.join(root, "x-project"));
-	});
-});
-
-describe("release-QA tool-schema-no-array-type reads the advertised schemas (#5915, #5873)", () => {
-	/** What `tools/list` advertises for the tool: the production projection. */
-	function advertised(): { tools: any[] } {
-		return {
-			tools: [
-				{
-					name: "pilens_lsp_navigation",
-					inputSchema: schemaWithCwd(
-						createLspNavigationTool(() => undefined).parameters,
-					),
-				},
-			],
-		};
-	}
-	const deepCopy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
-
-	it("passes the schema the production tool declares", () => {
-		const judged = classifyToolSchemaItems(advertised());
-		expect(judged).toMatchObject({ status: "pass" });
-		expect(judged.shows).toContain("commandArguments.items = {}");
-	});
-
-	it("fails the array-valued item type #5873 removed", () => {
-		const list = deepCopy(advertised());
-		list.tools[0].inputSchema.properties.commandArguments.items = {
-			type: ["string", "number", "boolean", "object", "array", "null"],
-		};
-		expect(classifyToolSchemaItems(list).status).toBe("fail");
-	});
-
-	it("fails an array-valued type nested below another tool's items", () => {
-		const list = deepCopy(advertised());
-		list.tools.push({
-			name: "pilens_other",
-			inputSchema: {
-				type: "object",
-				properties: {
-					rows: {
-						type: "array",
-						items: {
-							type: "object",
-							properties: { cell: { type: ["string", "null"] } },
-						},
-					},
-				},
-			},
-		});
-		const judged = classifyToolSchemaItems(list);
-		expect(judged.status).toBe("fail");
-		expect(judged.shows).toContain("pilens_other.properties.rows.items");
-	});
-
-	it("passes an array-valued type that is not under items, and a property named items", () => {
-		const list = deepCopy(advertised());
-		list.tools.push({
-			name: "pilens_other",
-			inputSchema: {
-				type: "object",
-				properties: {
-					items: { type: ["string", "null"] },
-					nullable: { type: ["string", "null"] },
-				},
-			},
-		});
-		expect(classifyToolSchemaItems(list).status).toBe("pass");
-	});
-
-	it("fails, not vacuously passes, when commandArguments is gone", () => {
-		const list = deepCopy(advertised());
-		delete list.tools[0].inputSchema.properties.commandArguments;
-		expect(classifyToolSchemaItems(list).status).toBe("fail");
-	});
-
-	it("fails when commandArguments is no longer an array schema", () => {
-		const list = deepCopy(advertised());
-		list.tools[0].inputSchema.properties.commandArguments.type = "object";
-		expect(classifyToolSchemaItems(list).status).toBe("fail");
-	});
-
-	it("fails when commandArguments has no object items schema", () => {
-		const list = deepCopy(advertised());
-		delete list.tools[0].inputSchema.properties.commandArguments.items;
-		expect(classifyToolSchemaItems(list).status).toBe("fail");
-	});
-
-	it("fails an empty or absent tool list", () => {
-		expect(classifyToolSchemaItems({ tools: [] }).status).toBe("fail");
-		expect(classifyToolSchemaItems(undefined).status).toBe("fail");
-	});
-
-	// The walk descends into `prefixItems` as an item position (#5873): a tuple
-	// schema's array-valued `type` is refused like an `items` one. Removing the
-	// `prefixItems` descent passes this case, so the rule has a red of its own.
-	it("fails an array-valued type under a tuple schema's prefixItems", () => {
-		const list = deepCopy(advertised());
-		list.tools.push({
-			name: "pilens_other",
-			inputSchema: {
-				type: "object",
-				properties: {
-					pair: {
-						type: "array",
-						prefixItems: [{ type: "string" }, { type: ["string", "null"] }],
-					},
-				},
-			},
-		});
-		const judged = classifyToolSchemaItems(list);
-		expect(judged.status).toBe("fail");
-		expect(judged.shows).toContain(
-			"pilens_other.properties.pair.prefixItems[1].type",
-		);
-	});
-
-	// `enum`, `const`, `default` and `examples` hold data, not schemas: an object
-	// there that carries an array-valued `type` is an example value, not a
-	// schema, and is not refused even below `items` (#5873). Dropping the skip
-	// reds this case, because the walk then reads the data as schemas.
-	it("passes array-valued data under items enum, const, default and examples", () => {
-		const list = deepCopy(advertised());
-		list.tools.push({
-			name: "pilens_other",
-			inputSchema: {
-				type: "object",
-				properties: {
-					rows: {
-						type: "array",
-						items: {
-							type: "object",
-							enum: [{ type: ["string", "null"] }],
-							const: { type: ["string", "null"] },
-							default: { type: ["string", "null"] },
-							examples: [{ type: ["string", "null"] }],
-						},
-					},
-				},
-			},
-		});
-		expect(classifyToolSchemaItems(list).status).toBe("pass");
 	});
 });
 

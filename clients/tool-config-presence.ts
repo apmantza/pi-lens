@@ -42,7 +42,11 @@ import * as path from "node:path";
 import { hasTomlTable, normalizeToml } from "./cargo-manifest.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
-import { readJsonCache } from "./json-cache-read.js";
+import {
+	ProjectJsonEncodingError,
+	readJsonCache,
+	readProjectJson,
+} from "./json-cache-read.js";
 import {
 	findNearestMarkerRoot,
 	isAtOrAboveHomeDir,
@@ -781,16 +785,18 @@ type MarkdownlintRulesAdmission =
  * The parser each rules-config extension is read with (#5891 r4). The
  * parser comes from this allowlist alone: an extension it does not name
  * declines, so no JavaScript file ever reaches a JSON or YAML parser as a
- * fallback. `executable` is JavaScript markdownlint-cli2 loads itself.
+ * fallback. `executable` is JavaScript markdownlint-cli2 loads itself; `json`
+ * is read through the shared project-JSON reader (BOM dropped, UTF-16 named,
+ * #5980), `yaml` through js-yaml, which drops a BOM itself.
  */
 const MARKDOWNLINT_RULES_PARSERS: ReadonlyMap<
 	string,
-	((content: string) => unknown) | "executable"
-> = new Map<string, ((content: string) => unknown) | "executable">([
-	[".json", (content) => parseJsonc<unknown>(content)],
-	[".jsonc", (content) => parseJsonc<unknown>(content)],
-	[".yaml", (content) => loadYaml(content)],
-	[".yml", (content) => loadYaml(content)],
+	"json" | "yaml" | "executable"
+> = new Map<string, "json" | "yaml" | "executable">([
+	[".json", "json"],
+	[".jsonc", "json"],
+	[".yaml", "yaml"],
+	[".yml", "yaml"],
 	[".cjs", "executable"],
 	[".mjs", "executable"],
 ]);
@@ -806,7 +812,7 @@ const MARKDOWNLINT_RULES_PARSERS: ReadonlyMap<
  */
 function readMarkdownlintRulesConfig(
 	configPath: string,
-	parse: ((content: string) => unknown) | "executable",
+	parse: "json" | "yaml" | "executable",
 ): MarkdownlintRulesAdmission {
 	const unparseable = "the markdownlint rules config cannot be parsed";
 	let stage: "read" | "parse" = "read";
@@ -819,14 +825,35 @@ function readMarkdownlintRulesConfig(
 			};
 		}
 		if (parse === "executable") return { ok: true, parsed: undefined };
-		const content = fs.readFileSync(configPath, "utf8");
-		stage = "parse";
-		parsed = parse(content);
+		if (parse === "json") {
+			const read = readProjectJson<unknown>(configPath, (text) =>
+				parseJsonc<unknown>(text),
+			);
+			if (read.kind === "missing") {
+				throw new Error("the file was removed after the size check");
+			}
+			if (read.kind !== "ok") {
+				// The reader answers with a kind; the one handler below turns it into
+				// the decline, so a failure never reads as a clean parse.
+				stage =
+					read.kind === "error" && read.sourceText === undefined
+						? "read"
+						: "parse";
+				throw read.error;
+			}
+			parsed = read.value;
+		} else {
+			const content = fs.readFileSync(configPath, "utf8");
+			stage = "parse";
+			parsed = loadYaml(content);
+		}
 	} catch (err) {
 		const reason =
-			stage === "parse"
-				? unparseable
-				: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`;
+			err instanceof ProjectJsonEncodingError
+				? `the markdownlint rules config is ${err.encoding}, not UTF-8; re-save it as UTF-8`
+				: stage === "parse"
+					? unparseable
+					: `failed to read markdownlint-cli2 config: ${err instanceof Error ? err.message : String(err)}`;
 		recordDegradationOnce({
 			kind: "autofix-agreement-unavailable",
 			subject: "node:markdownlint",

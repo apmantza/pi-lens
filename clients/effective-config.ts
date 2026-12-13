@@ -86,9 +86,11 @@ import {
 // (`clients/lsp/session-roots.ts`) gates enrollment with. A second
 // hand-rolled `path.relative`/prefix check here is how the two would drift
 // apart on a Windows-shaped path (AGENTS.md defect shape 2).
-import { isSameOrWithin } from "./lsp/server.js";
+import { isSameOrWithin, LSP_SERVERS } from "./lsp/server.js";
+import { getLspLaunchNotFound } from "./lsp/server-launch.js";
 import {
 	homeRelativePath,
+	isUnderDir,
 	realpathOrResolve,
 	resolveHostToolPath,
 } from "./path-utils.js";
@@ -170,11 +172,25 @@ interface RedactedServerSpec {
 	readonly covers?: readonly string[];
 }
 
+/**
+ * What the view says about a server: the gate's reason, or `tool-not-found`
+ * (#6051), a fact the launcher knows and the gate cannot: a launch this session
+ * found no binary at any candidate path.
+ */
+export type ServerViewReason = ServerSelectionReason | "tool-not-found";
+
 /** One server's answer for a file, with the reason and the tier that decided. */
 export interface EffectiveServerDecision {
 	readonly id: string;
 	readonly selected: boolean;
-	readonly reason: ServerSelectionReason;
+	readonly reason: ServerViewReason;
+	/**
+	 * Only with `tool-not-found`: the launch paths tried, home-relative like
+	 * every path here. The latest launch's record, the one `lsp_diagnostics`
+	 * names; a server not yet launched this session carries none, so a missing
+	 * record is not a claim that the binary exists.
+	 */
+	readonly tried?: readonly string[];
 	/** `"auxiliary"` for cross-cutting scanners; absent for language servers. */
 	readonly role?: string;
 	/** The provenance of the config leaf that produced a config-made decision. */
@@ -552,7 +568,9 @@ export async function effectiveConfig(
 	// path-shape-aware comparator, not a hand-rolled prefix check, so a
 	// Windows-shaped `cwd`/`file` pair is judged the same way on every host OS.
 	const fileOutsideCwd =
-		requestedFile !== undefined && !isSameOrWithin(cwd, requestedFile);
+		requestedFile !== undefined &&
+		!isSameOrWithin(cwd, requestedFile) &&
+		!isUnderDir(requestedFile, cwd);
 	const absolute = fileOutsideCwd ? undefined : requestedFile;
 
 	// ONE RESOLUTION ANSWERS THE WHOLE QUERY (#2427 review round 5, F-R4-1),
@@ -1005,10 +1023,29 @@ async function fileView(
 		const policyDecided =
 			entry.reason === "configured-for-language" ||
 			entry.reason === "not-configured-for-language";
+		// #6051: a server the gate attaches, whose latest launch found no binary,
+		// would not run: the launcher's record (the one `lsp_diagnostics` names)
+		// replaces the green light. A denied or non-matching server keeps the
+		// gate's own answer, which is the fact the asker can act on. The record
+		// belongs to the catalog launcher, keyed by server id: a command override
+		// (a trusted project's copy, `compileLspRegistry`) or a custom server runs
+		// a launcher that never writes it, so only the catalog object itself is
+		// read against it (#6066 review F4).
+		const notFound =
+			entry.selected && LSP_SERVERS.includes(entry.server)
+				? getLspLaunchNotFound(entry.server.id)
+				: undefined;
 		return {
 			id: entry.server.id,
-			selected: entry.selected,
-			reason: entry.reason,
+			selected: entry.selected && notFound === undefined,
+			reason: notFound === undefined ? entry.reason : "tool-not-found",
+			...(notFound === undefined
+				? {}
+				: {
+						tried: notFound.tried.map((tried) =>
+							homeRelativeWithRealFallback(tried, homeDir, realHomeDir),
+						),
+					}),
 			...(entry.server.role === undefined ? {} : { role: entry.server.role }),
 			...(entry.reason === "disabled-by-config"
 				? decidedByOrNothing(decidedByDeny(entry.server.id))

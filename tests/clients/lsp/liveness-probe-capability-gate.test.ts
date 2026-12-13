@@ -20,6 +20,7 @@
  * statement about what leaves the process.
  */
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -175,6 +176,42 @@ describe("liveness probe — capability gated (#1969)", () => {
 		expect(methods).not.toContain("workspace/symbol");
 		expect(alive).toBe(true);
 		expect(await unsupportedGroup()).toBeUndefined();
+	}, 15_000);
+
+	// Recurrence: #6061 r2 F1. lua-language-server answers the probe after its
+	// idle wake, up to 1087 ms on the maintainer host
+	// (tests/fixtures/lsp-wait-measurements/lua-liveness-ping-6055.json). The
+	// 300 ms default read that live server dead, so lsp_diagnostics in all scope
+	// read 5 of 8 clean Lua files inconclusive.
+	it("the default probe wait admits the slowest measured answer of a live, idle lua-language-server", async () => {
+		const measured = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../../fixtures/lsp-wait-measurements/lua-liveness-ping-6055.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as unknown;
+		const samples: number[] = [];
+		const collect = (value: unknown): void => {
+			if (typeof value === "number") samples.push(value);
+			else if (Array.isArray(value)) value.forEach(collect);
+			else if (value !== null && typeof value === "object")
+				Object.values(value).forEach(collect);
+		};
+		collect((measured as Record<string, unknown>).rawIdle);
+		collect((measured as Record<string, unknown>).rawEditCycle);
+		collect((measured as Record<string, unknown>).productPath);
+		const slowest = Math.max(...samples);
+		expect(slowest).toBe(1087);
+		// A fresh module graph, so the default is read from the source with no
+		// environment override left by another case.
+		vi.resetModules();
+		client = await startClient({
+			FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS: String(slowest),
+		});
+		expect(await client.pingLiveness?.()).toBe(true);
 	}, 15_000);
 
 	// Recurrence: #4907 rounds 2-3. `PI_LENS_LSP_LIVENESS_PING_TIMEOUT_MS` is the

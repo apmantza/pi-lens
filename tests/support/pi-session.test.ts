@@ -77,6 +77,38 @@ function systemMessages(
 }
 
 describe("pi-session: the built extension in a real AgentSession (#4632)", () => {
+	// Recurrence (#6106 review F5): with the option dropped, every tier test
+	// stayed green, and an untrusted session test ran trusted.
+	it.each([undefined, false, true])(
+		"keeps projectTrusted=%s through start, resume and restart",
+		async (projectTrusted) => {
+			const seen: boolean[] = [];
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: path.join(fixture.root, "trust-" + String(projectTrusted), "proj"),
+				...(projectTrusted !== undefined ? { projectTrusted } : {}),
+				inlineFactory: async () => (pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						seen.push(ctx.isProjectTrusted());
+					});
+				},
+				responses: [fauxAssistantMessage(fauxText("one"))],
+			});
+			await handle.prompt("one");
+			const resumed = await handle.resume([
+				fauxAssistantMessage(fauxText("two")),
+			]);
+			await resumed.prompt("two");
+			const restarted = await resumed.restart({ reason: "new" }, [
+				fauxAssistantMessage(fauxText("three")),
+			]);
+			await restarted.prompt("three");
+			expect(seen).toEqual(Array(3).fill(projectTrusted ?? true));
+			expect(restarted.errors).toEqual([]);
+		},
+		30_000,
+	);
+
 	it("runs session_start and a turn through the loaded copy", async () => {
 		const handle = await startPiSession({
 			root: fixture.root,
@@ -995,6 +1027,49 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 			if (priorThreshold === undefined)
 				delete process.env.PI_LENS_SLOW_FS_THRESHOLD_US;
 			else process.env.PI_LENS_SLOW_FS_THRESHOLD_US = priorThreshold;
+		}
+	});
+
+	it("pins each session's retention default on its own, whatever an earlier session pinned", async () => {
+		// #6109 (PR #6111 review): the pin stays in `PI_LENS_CONFIG_PATH` until
+		// `afterAll`, and a later start read it as a case's own config, so every
+		// session inherited the retention of the first one in the file. A path a
+		// case sets itself still wins.
+		const pinned = (): unknown =>
+			JSON.parse(
+				fs.readFileSync(process.env.PI_LENS_CONFIG_PATH as string, "utf8"),
+			);
+		const startIn = (name: string, retainInjectionsDefault?: boolean) =>
+			startPiSession({
+				root: fixture.root,
+				cwd: path.join(fixture.root, name, "proj"),
+				...(retainInjectionsDefault === undefined
+					? {}
+					: { retainInjectionsDefault }),
+				responses: [],
+			});
+		const first = await startIn("retain-pin-default", true);
+		expect(pinned()).toEqual({});
+		await first.dispose();
+		const second = await startIn("retain-pin-off");
+		expect(pinned()).toEqual({ contextInjection: { retain: false } });
+		await second.dispose();
+		const third = await startIn("retain-pin-default-again", true);
+		expect(pinned()).toEqual({});
+		await third.dispose();
+
+		const own = path.join(fixture.root, "retain-pin-own-config.json");
+		fs.writeFileSync(
+			own,
+			JSON.stringify({ contextInjection: { retain: true } }),
+		);
+		vi.stubEnv("PI_LENS_CONFIG_PATH", own);
+		try {
+			const fourth = await startIn("retain-pin-own");
+			expect(process.env.PI_LENS_CONFIG_PATH).toBe(own);
+			await fourth.dispose();
+		} finally {
+			vi.unstubAllEnvs();
 		}
 	});
 

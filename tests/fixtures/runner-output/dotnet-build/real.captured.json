@@ -2,7 +2,7 @@
 	"provenance": {
 		"runner": "dotnet-build",
 		"tool": "dotnet",
-		"version": "10.0.402",
+		"version": "11.0.100",
 		"command": "dotnet build toolsmoke.csproj --nologo --verbosity minimal",
 		"argv": [
 			"build",
@@ -11,26 +11,22 @@
 			"--verbosity",
 			"minimal"
 		],
-		"workspace": "tests/fixtures/tool-smoke/csharp",
-		"platform": "linux-x64",
-		"capturedAt": "2026-10-14",
 		"versionArgv": [
 			"--version"
-		]
+		],
+		"workspace": "tests/fixtures/tool-smoke/csharp",
+		"platform": "linux-x64",
+		"capturedAt": "2026-12-09"
 	},
-	"file": "Program.cs",
-	"exitCode": 1,
-	"stdout": "  Determining projects to restore...\n  Restored __WORKSPACE__/toolsmoke.csproj (in 1.92 sec).\n__WORKSPACE__/Program.cs(7,17): error CS0029: Cannot implicitly convert type 'string' to 'int' [__WORKSPACE__/toolsmoke.csproj]\n\nBuild FAILED.\n\n__WORKSPACE__/Program.cs(7,17): error CS0029: Cannot implicitly convert type 'string' to 'int' [__WORKSPACE__/toolsmoke.csproj]\n    0 Warning(s)\n    1 Error(s)\n\nTime Elapsed 00:00:03.28\n",
-	"stderr": "",
 	"availability": [
 		{
 			"command": "dotnet",
 			"argv": [
 				"--version"
 			],
-			"version": "9.0.319",
+			"version": "11.0.100",
 			"exitCode": 0,
-			"stdout": "9.0.319\n",
+			"stdout": "11.0.100\n",
 			"stderr": ""
 		}
 	],
@@ -44,9 +40,13 @@
 			"--verbosity",
 			"minimal"
 		],
-		"version": "9.0.319",
+		"version": "11.0.100",
 		"exitCode": 0,
-		"stdout": "  Determining projects to restore...\n  Restored __WORKSPACE__/toolsmoke.csproj (in 44 ms).\n  toolsmoke -> __WORKSPACE__/bin/Debug/net9.0/toolsmoke.dll\n\nBuild succeeded.\n    0 Warning(s)\n    0 Error(s)\n\nTime Elapsed 00:00:00.75\n",
+		"stdout": "  Determining projects to restore...\n  Restored __WORKSPACE__/toolsmoke.csproj (in 2 ms).\n  toolsmoke -> __WORKSPACE__/bin/Debug/net9.0/toolsmoke.dll\n\nBuild succeeded.\n    0 Warning(s)\n    0 Error(s)\n\nTime Elapsed 00:00:01.88\n",
 		"stderr": ""
-	}
+	},
+	"file": "Program.cs",
+	"exitCode": 1,
+	"stdout": "  Determining projects to restore...\n  Restored __WORKSPACE__/toolsmoke.csproj (in 1 ms).\n__WORKSPACE__/Program.cs(7,17): error CS0029: Cannot implicitly convert type 'string' to 'int' [__WORKSPACE__/toolsmoke.csproj]\n\nBuild FAILED.\n\n__WORKSPACE__/Program.cs(7,17): error CS0029: Cannot implicitly convert type 'string' to 'int' [__WORKSPACE__/toolsmoke.csproj]\n    0 Warning(s)\n    1 Error(s)\n\nTime Elapsed 00:00:00.17\n",
+	"stderr": ""
 }

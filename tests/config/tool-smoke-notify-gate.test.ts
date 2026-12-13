@@ -31,12 +31,13 @@ const WORKFLOW_PATH = ".github/workflows/tool-smoke.yml";
 const JOB_NAME = "tool-smoke";
 const NOTIFY_JOB = "tool-smoke-notify";
 const PRS_JOB = "tool-smoke-prs";
+const SONAR_JOB = "sonar-master-gate";
 const NOTIFY_STEP_NAME = "Notify on tool-smoke red";
 const CLEAN_SIGNAL_NOTIFY_STEP_NAME = "Notify on silentOnClean drift";
 const DOCS_REFRESH_STEP_NAME = "Open/update LSP-docs refresh PR";
 const NOTIFY_IF =
 	"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')";
-const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true')`;
+const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')`;
 
 type Step = {
 	name?: unknown;
@@ -108,6 +109,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 	it("keeps the smoke job read-only and the notify job at issues: write only", () => {
 		expect(smokeJob.permissions).toEqual({
 			contents: "read",
+			issues: "read",
 			"pull-requests": "read",
 		});
 		expect(notifyJob.permissions).toEqual({
@@ -156,7 +158,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 	});
 
-	it("reads all nine gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
+	it("reads all ten gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
 		const env = notifyStep.env ?? {};
 		expect(env.TOOL_LAYER_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.tool_layer }}",
@@ -174,6 +176,13 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 		expect(env.LSP_CASCADE_LOG).toBe(
 			"${{ runner.temp }}/tool-smoke-lsp-cascade.log",
+		);
+		// #5949/#5965: the live LSP suites gating layer.
+		expect(env.LIVE_SUITES_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.live_suites }}",
+		);
+		expect(env.LIVE_SUITES_LOG).toBe(
+			"${{ runner.temp }}/tool-smoke-live-suites.log",
 		);
 		expect(env.LENS_FULL_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.lens_full }}",
@@ -210,6 +219,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"lsp_handshake",
 			"lsp_gate",
 			"lsp_cascade",
+			"live_suites",
 			"lens_full",
 			"format_layer",
 			"resolution_layer",
@@ -227,6 +237,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"lsp_gate",
 		);
 		expect(findStep(workflow, "LSP cascade layer").id).toBe("lsp_cascade");
+		expect(findStep(workflow, "Live LSP suites").id).toBe("live_suites");
 		expect(findStep(workflow, "lens_diagnostics mode=full row").id).toBe(
 			"lens_full",
 		);
@@ -255,7 +266,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 
 	// Recurrence: #4077, the staging steps skipped when a layer failed, which
 	// hands the writer an empty or missing artifact exactly on a red night.
-	it("stages and uploads the notifier inputs after every gating layer and the Sonar gate, on every outcome", () => {
+	it("stages and uploads the notifier inputs after every gating layer, on every outcome", () => {
 		const steps = smokeJob.steps as Step[];
 		const index = (name: string) =>
 			steps.findIndex(
@@ -267,11 +278,11 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"LSP handshake layer",
 			"LSP diagnostics clean-gate",
 			"LSP cascade layer",
+			"Live LSP suites",
 			"lens_diagnostics mode=full row",
 			"Format layer",
 			"Resolution layer",
 			"LSP evaluated floor",
-			"SonarCloud master quality gate",
 		])
 			expect(stage).toBeGreaterThan(index(layer));
 		expect(steps[stage].if).toBe("always()");
@@ -298,7 +309,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		expect(stage).toBe(index("LSP capability census") + 1);
 		expect(stage).toBeLessThan(index("Format layer"));
 		const condition =
-			"always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true')";
+			"always() && (steps.docs_diff.outputs.changed == 'true' || steps.idle_promote.outputs.promoted == 'true' || steps.runner_recapture.outputs.drifted == 'true')";
 		expect(steps[stage].if).toBe(condition);
 		expect(steps[stage + 1].if).toBe(condition);
 		expect((steps[stage + 1] as Step).with?.name).toBe("tool-smoke-pr-inputs");
@@ -310,28 +321,52 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		expect(download?.with?.name).toBe("tool-smoke-pr-inputs");
 	});
 
-	it("keeps the Sonar master gate as a real end-of-layers gate before staging and notification (#3319)", () => {
-		const steps = workflow.jobs?.[JOB_NAME]?.steps as Step[];
-		const sonarIndex = steps.findIndex(
-			(step) => step.name === "SonarCloud master quality gate",
-		);
-		// Only the notifier hand-off (stage + upload) follows it.
+	// Recurrence: #5944. The gate was the last step of `tool-smoke`, so master's
+	// Sonar ERROR reddened the LSP job on 15 of its last 30 runs while every LSP
+	// row passed, and a real LSP red read the same as a Sonar red. The gate is
+	// its own job now; nothing may depend on it and the smoke job may not run it.
+	it("keeps the Sonar master gate in its own job that no other job waits on (#3319, #5944)", () => {
+		const workflow = loadWorkflow();
+		const smokeSteps = (workflow.jobs?.[JOB_NAME]?.steps ?? []) as Step[];
 		expect(
-			steps.slice(sonarIndex + 1).map((s) => String(s.name ?? s.uses)),
-		).toEqual([
+			smokeSteps.filter((s) =>
+				String(s.run ?? "").includes("sonar-master-gate"),
+			),
+		).toEqual([]);
+		// Only the notifier hand-off (stage + upload) ends the smoke job.
+		expect(smokeSteps.slice(-2).map((s) => String(s.name ?? s.uses))).toEqual([
 			"Stage the notifier inputs",
 			expect.stringContaining("actions/upload-artifact@"),
 		]);
-		const sonarStep = steps[sonarIndex] as Step & {
-			"continue-on-error"?: unknown;
+		const sonarJob = workflow.jobs?.[SONAR_JOB] as Job & {
+			"timeout-minutes"?: unknown;
 		};
+		expect(sonarJob).toBeDefined();
+		// Reads MASTER's gate: scoped to the schedule / master ref like the
+		// notifier, so a PR's exact-head branch dispatch cannot go red on
+		// master's Sonar state (it did on 2026-09-24, PR #3350's nightly). No
+		// `always()`: the job has no `needs`, so there is no earlier failure to
+		// outlive.
+		expect(sonarJob.if).toBe(
+			"github.event_name == 'schedule' || github.ref == 'refs/heads/master'",
+		);
+		expect(sonarJob.needs).toBeUndefined();
+		expect(sonarJob["continue-on-error"]).not.toBe(true);
+		expect(sonarJob.permissions).toEqual({ contents: "read" });
+		expect(typeof sonarJob["timeout-minutes"]).toBe("number");
+		const sonarStep = findStep(
+			workflow,
+			"SonarCloud master quality gate",
+			SONAR_JOB,
+		) as Step & { "continue-on-error"?: unknown };
 		expect(sonarStep.id).toBe("sonar_master_gate");
-		// Reads MASTER's gate: scoped to the schedule / master ref exactly like
-		// the notifier below, so a PR's exact-head branch dispatch cannot go red
-		// on master's Sonar state (it did on 2026-09-24, PR #3350's nightly).
-		expect(sonarStep.if).toBe(NOTIFY_IF);
 		expect(sonarStep.run).toBe("node scripts/sonar-master-gate.mjs");
 		expect(sonarStep["continue-on-error"]).not.toBe(true);
+		// No job's conclusion may hang on the Sonar job.
+		for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+			const needs = ([] as unknown[]).concat(job.needs ?? []);
+			expect(needs, `${name} needs ${SONAR_JOB}`).not.toContain(SONAR_JOB);
+		}
 	});
 
 	// Mutation-proof: this is #2723's ACTUAL bug, reproduced against the fix.
@@ -423,6 +458,7 @@ describe("each gating layer step's pipe keeps set -o pipefail (#2723 review F4)"
 		"LSP handshake layer",
 		"LSP diagnostics clean-gate",
 		"LSP cascade layer",
+		"Live LSP suites",
 		"lens_diagnostics mode=full row",
 		"Format layer",
 		"Resolution layer",
@@ -524,6 +560,8 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		["Resolution layer", "RESOLUTION_LAYER_LOG"],
 		// #3405/#4999: the eighth tracked layer, same hand-maintained pair.
 		["LSP save verdict", "SAVE_VERDICT_LOG"],
+		// #5949/#5965: gating layer; its log feeds the tool-smoke red notifier.
+		["Live LSP suites", "LIVE_SUITES_LOG"],
 	])("%s's tee target matches env.%s", (stepName, envVar) => {
 		const step = findStep(workflow, stepName);
 		const fromTee = teeLogFilename(step.run as string);
@@ -542,5 +580,56 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		const mutatedFilename = teeLogFilename(mutatedRun);
 		const envFilename = envLogFilename((notifyStep.env ?? {}).TOOL_LAYER_LOG);
 		expect(mutatedFilename).not.toBe(envFilename);
+	});
+});
+
+// #5949/#5965: once the six live LSP suites pass, the step is gating (no
+// continue-on-error) and reports through the shared tool-smoke red notifier
+// rather than its temporary advisory tracker.
+describe("the live LSP suites step is a gating layer wired to the tool-smoke red notifier (#5965)", () => {
+	const workflow = loadWorkflow();
+	const step = findStep(workflow, "Live LSP suites") as Step & {
+		"continue-on-error"?: unknown;
+	};
+	const notifySteps = (workflow.jobs?.[NOTIFY_JOB]?.steps ?? []) as Step[];
+
+	it("is gating (not continue-on-error)", () => {
+		expect(step["continue-on-error"]).toBeUndefined();
+	});
+
+	it("has no separate advisory live-suites notifier step", () => {
+		expect(
+			notifySteps.some(
+				(s) =>
+					typeof s.name === "string" &&
+					s.name.includes("Notify on live LSP suites red"),
+			),
+		).toBe(false);
+	});
+});
+
+// #5949 review R5: the clean-gate step reads the grid's cited issue states
+// live before the gate. Recurrence: #5904, a cell exempt under an issue that
+// had closed; the check is what reds it, and `|| true` in place of
+// `|| status=1` let every other test pass while the check could never red.
+// Only the known-good form passes: the check's status is kept, the gate runs
+// after it either way, and the step exits with the kept status.
+describe("the clean-gate step keeps the live grid-issue check's exit status (#5949)", () => {
+	const run = String(
+		findStep(loadWorkflow(), "LSP diagnostics clean-gate").run,
+	);
+	const lines = run
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+
+	it("runs the check with its failure recorded, then the gate, then exits with the record", () => {
+		expect(lines).toEqual([
+			"set -o pipefail",
+			"status=0",
+			'node scripts/smoke-tools.mjs --grid-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
+			'node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
+			'exit "$status"',
+		]);
 	});
 });

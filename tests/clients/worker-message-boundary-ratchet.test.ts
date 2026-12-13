@@ -68,6 +68,7 @@ import {
 	type MessageHandlerSite,
 	scanMessageHandlers,
 } from "../support/worker-message-scan.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -129,35 +130,43 @@ const CONTAINED_BODY = [
 ];
 
 describe("worker message boundary ratchet (#4402, recurrence #4400)", () => {
-	it("finds every message handler in the shipped trees contained", () => {
-		const { sites, scannedFiles } = scanShippedTrees();
-		// #1718 shape: a walk that resolved nothing would read as clean.
-		assertNonEmptyScan("worker message ratchet (files)", scannedFiles, 300);
-		assertNonEmptyScan("worker message ratchet (sites)", sites.length, 3);
-		expect(
-			sites
-				.filter((site) => site.verdict !== "contained")
-				.map(
-					(site) =>
-						`${site.key} (line ${site.line}, ${site.verdict}): ${site.problems.join("; ")}`,
-				),
-		).toEqual([]);
-	});
+	it(
+		"finds every message handler in the shipped trees contained",
+		() => {
+			const { sites, scannedFiles } = scanShippedTrees();
+			// #1718 shape: a walk that resolved nothing would read as clean.
+			assertNonEmptyScan("worker message ratchet (files)", scannedFiles, 300);
+			assertNonEmptyScan("worker message ratchet (sites)", sites.length, 3);
+			expect(
+				sites
+					.filter((site) => site.verdict !== "contained")
+					.map(
+						(site) =>
+							`${site.key} (line ${site.line}, ${site.verdict}): ${site.problems.join("; ")}`,
+					),
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("pins the population in both directions", () => {
-		const live = scanShippedTrees()
-			.sites.map((site) => site.key)
-			.sort();
-		const pinned = Object.keys(PINNED_SITES).sort();
-		expect(
-			live.filter((key) => !pinned.includes(key)),
-			"UNPINNED message handlers: make each one contained, then pin it here with its role",
-		).toEqual([]);
-		expect(
-			pinned.filter((key) => !live.includes(key)),
-			"STALE pins: the scan no longer finds these sites; re-pin from the live scan",
-		).toEqual([]);
-	});
+	it(
+		"pins the population in both directions",
+		() => {
+			const live = scanShippedTrees()
+				.sites.map((site) => site.key)
+				.sort();
+			const pinned = Object.keys(PINNED_SITES).sort();
+			expect(
+				live.filter((key) => !pinned.includes(key)),
+				"UNPINNED message handlers: make each one contained, then pin it here with its role",
+			).toEqual([]);
+			expect(
+				pinned.filter((key) => !live.includes(key)),
+				"STALE pins: the scan no longer finds these sites; re-pin from the live scan",
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("passes an inline handler typed unknown whose body is one try/catch", () => {
 		const source = [

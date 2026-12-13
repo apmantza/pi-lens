@@ -30,6 +30,7 @@ import {
 } from "vitest";
 import {
 	buildProjectSnapshotFromRuntime,
+	loadProjectSnapshot,
 	saveProjectSnapshot,
 	waitForProjectSnapshotPersistsForTests,
 } from "../../clients/project-snapshot.js";
@@ -501,6 +502,59 @@ describe("warm-pipeline size-skip notify (#775)", () => {
 			env.cleanup();
 		}
 	});
+
+	// #5911 W1/W2: the old warmup must not save the replacement runtime.
+	it.each([false, true])(
+		"warmup snapshot respects its arming session (switch: %s)",
+		async (switchSession) => {
+			const env = setupTestEnvironment("pi-lens-warm-skip-notify-snapshot-");
+			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+			const restoreQuick = armFirstQuickSession();
+			const gate = suspendAt(
+				resolveStartupScanContextAsyncSpy,
+				scanSeam.actual,
+			);
+			try {
+				const cwdA = path.join(env.tmpDir, "project-a");
+				const cwdB = path.join(env.tmpDir, "project-b");
+				writeSourceFiles(cwdA, 3);
+				writeSourceFiles(cwdB, 3);
+				const runtime = new RuntimeCoordinator();
+				const dbg: string[] = [];
+				await handleSessionStart(
+					makeDeps(
+						cwdA,
+						() => {},
+						runtime,
+						(m) => dbg.push(m),
+					),
+				);
+				await gate.admitted;
+				await waitForProjectSnapshotPersistsForTests();
+				const before = loadProjectSnapshot(cwdA);
+				if (switchSession) {
+					process.env.PI_LENS_STARTUP_MODE = "quick";
+					await handleSessionStart(makeDeps(cwdB, () => {}, runtime));
+				}
+				gate.release();
+				await gate.completed;
+				await waitFor(
+					() => dbg,
+					(lines) => lines.some((m) => m.includes("warmup: total")),
+					{ timeoutMs: 8_000 },
+				);
+				await waitForProjectSnapshotPersistsForTests();
+				const after = loadProjectSnapshot(cwdA);
+				if (switchSession) expect(after).toEqual(before);
+				else expect(after?.startupScan).toMatchObject({ canWarmCaches: true });
+			} finally {
+				gate.restore();
+				restoreQuick();
+				await waitForProjectSnapshotPersistsForTests();
+				env.cleanup();
+			}
+		},
+	);
 
 	// #4126 N2 (verify probe P5): session 1 skips at a 100-entry cap and tells
 	// the user to raise PI_LENS_STARTUP_SCAN_MAX_ENTRIES. They do, and the next

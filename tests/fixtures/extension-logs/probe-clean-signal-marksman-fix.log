@@ -1,0 +1,2 @@
+{"ts":"2026-12-11T01:24:26.600Z","pid":1948848,"turnId":"turn:0","level":"debug","subsystem":"lsp-pub","message":"server=marksman pubVersion=undefined docVersion=0 diags=1","metadata":{"path":"/proj/marksman-fix/bad.md"}}
+{"ts":"2026-12-11T01:24:30.226Z","pid":1948848,"turnId":"turn:0","level":"debug","subsystem":"lsp-pub","message":"server=marksman pubVersion=undefined docVersion=2 diags=0","metadata":{"path":"/proj/marksman-fix/bad.md"}}

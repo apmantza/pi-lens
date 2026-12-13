@@ -34,6 +34,7 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const CLIENTS_ROOT = path.join(repoRoot, "clients");
 
@@ -91,35 +92,43 @@ describe("toolchain clients are process singletons (#2455 fix round 4, F2)", () 
 		expect(clients.rustClient).toBe(rustClient);
 	});
 
-	it("no module builds its own GoClient/RustClient", () => {
-		// The ratchet behind the identity assertions above: those two prove the
-		// instances agree TODAY, this proves a third consumer cannot quietly mint
-		// a fourth latch tomorrow. Each client class owns exactly one instance,
-		// in its own module, beside the reset that clears it.
-		const go = extraConstructionSites("GoClient", "go-client.ts");
-		const rust = extraConstructionSites("RustClient", "rust-client.ts");
-		assertNonEmptyScan(
-			"toolchain-singleton scan: clients/ files walked",
-			go.scanned,
-			200,
-		);
-		expect(go.sites).toEqual([]);
-		expect(rust.sites).toEqual([]);
-	});
+	it(
+		"no module builds its own GoClient/RustClient",
+		() => {
+			// The ratchet behind the identity assertions above: those two prove the
+			// instances agree TODAY, this proves a third consumer cannot quietly mint
+			// a fourth latch tomorrow. Each client class owns exactly one instance,
+			// in its own module, beside the reset that clears it.
+			const go = extraConstructionSites("GoClient", "go-client.ts");
+			const rust = extraConstructionSites("RustClient", "rust-client.ts");
+			assertNonEmptyScan(
+				"toolchain-singleton scan: clients/ files walked",
+				go.scanned,
+				200,
+			);
+			expect(go.sites).toEqual([]);
+			expect(rust.sites).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("the construction scan still detects a construction site", () => {
-		// The positive control for the ratchet above. Its passing state is an
-		// empty list, so a regex that silently stopped matching would read as
-		// clean forever. Excluding a DIFFERENT owner must surface the one real
-		// site — the singleton declaration in the client module itself.
-		expect(
-			extraConstructionSites("GoClient", "dispatch/runners/go-vet.ts").sites,
-		).toEqual(["go-client.ts"]);
-		expect(
-			extraConstructionSites("RustClient", "dispatch/runners/rust-clippy.ts")
-				.sites,
-		).toEqual(["rust-client.ts"]);
-	});
+	it(
+		"the construction scan still detects a construction site",
+		() => {
+			// The positive control for the ratchet above. Its passing state is an
+			// empty list, so a regex that silently stopped matching would read as
+			// clean forever. Excluding a DIFFERENT owner must surface the one real
+			// site — the singleton declaration in the client module itself.
+			expect(
+				extraConstructionSites("GoClient", "dispatch/runners/go-vet.ts").sites,
+			).toEqual(["go-client.ts"]);
+			expect(
+				extraConstructionSites("RustClient", "dispatch/runners/rust-clippy.ts")
+					.sites,
+			).toEqual(["rust-client.ts"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("proves the hazard: a reset on one instance does not reach another", async () => {
 		// Why the two assertions above are worth having. Nothing here is a

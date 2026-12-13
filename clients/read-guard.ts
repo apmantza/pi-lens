@@ -137,6 +137,7 @@ export interface ReadGuardVerdict {
 		snapshot?: {
 			status: "match" | "mismatch" | "unavailable";
 			mismatchedLines: number[];
+			/** The first `SNAPSHOT_LINE_SAMPLE` of them. */
 			missingLines: number[];
 		};
 		/** Content-verified new location of a range that drifted since it was read. */
@@ -617,6 +618,16 @@ function splitLines(text: string): string[] {
 	return text.split(/\r?\n/);
 }
 
+/** The file's lines now; none when it cannot be read, so no hash matches. */
+function readLinesOrNone(filePath: string): string[] {
+	try {
+		return splitLines(fs.readFileSync(filePath, "utf-8"));
+	} catch {
+		// none: no line matches its hash, so the guard blocks and logs the verdict.
+		return [];
+	}
+}
+
 /** `splitLines` semantics, but without scanning/allocating beyond `maxLines`. */
 function splitLinesThrough(text: string, maxLines: number): string[] {
 	if (maxLines <= 0) return [];
@@ -894,58 +905,18 @@ export function deliveredLineEvidence(
 	};
 }
 
-export function currentLinesMatchReadSnapshot(
-	filePath: string,
-	read: ReadRecord,
-	[startLine, endLine]: [number, number],
-): {
-	checked: boolean;
-	matches: boolean;
-	missingLines: number[];
-	mismatchedLines: number[];
-} {
-	const hashes = read.lineHashes ?? {};
-	const missingLines: number[] = [];
-	const mismatchedLines: number[] = [];
-	for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
-		if (!readRangeCoversLine(read, lineNo) || hashes[lineNo] === undefined) {
-			missingLines.push(lineNo);
+/** How many line numbers one snapshot validation lists, beside its counts. */
+const SNAPSHOT_LINE_SAMPLE = 20;
+
+/** Every line any read hashed, ascending. */
+function hashedLinesOf(reads: readonly ReadRecord[]): number[] {
+	const lines = new Set<number>();
+	for (const read of reads) {
+		for (const key of Object.keys(read.lineHashes ?? {})) {
+			lines.add(Number(key));
 		}
 	}
-	if (missingLines.length > 0) {
-		return { checked: false, matches: false, missingLines, mismatchedLines };
-	}
-
-	let lines: string[];
-	try {
-		lines = splitLines(fs.readFileSync(filePath, "utf-8"));
-	} catch {
-		return {
-			checked: true,
-			matches: false,
-			missingLines,
-			mismatchedLines: [...Array(endLine - startLine + 1)].map(
-				(_, index) => startLine + index,
-			),
-		};
-	}
-
-	for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
-		if (lineNo < 1 || lineNo > lines.length) {
-			mismatchedLines.push(lineNo);
-			continue;
-		}
-		if (lineContentHash(lines[lineNo - 1] ?? "") !== hashes[lineNo]) {
-			mismatchedLines.push(lineNo);
-		}
-	}
-
-	return {
-		checked: true,
-		matches: mismatchedLines.length === 0,
-		missingLines,
-		mismatchedLines,
-	};
+	return [...lines].sort((a, b) => a - b);
 }
 
 // --- ReadGuard Class ---
@@ -1800,6 +1771,7 @@ export class ReadGuard {
 			return verdict;
 		}
 
+		const hashedLinesCache: { value?: number[] } = {};
 		let viaSymbol = false;
 		for (const range of rangesToCheck) {
 			const coverage = this.checkCoverage(filePath, range);
@@ -1839,12 +1811,11 @@ export class ReadGuard {
 				});
 				return verdict;
 			}
-			// After the coverage gate, so the per-line check below only ever walks
-			// a range some read covers, never an arbitrary caller-supplied one.
 			const snapshotValidation = this.validateRangeSnapshot(
 				filePath,
 				range,
 				!!options?.skipSnapshotCheck,
+				hashedLinesCache,
 			);
 			if (snapshotValidation.shouldBlock && !options?.skipSnapshotCheck) {
 				const [editStart, editEnd] = range;
@@ -2023,6 +1994,17 @@ export class ReadGuard {
 		});
 	}
 
+	/** Disk-derived pre-image for an internal writer; no binding means no capture. */
+	captureWriteBinding(rawFilePath: string): ReadContentBinding | undefined {
+		const binding = [...(this.reads.get(this.key(rawFilePath)) ?? [])]
+			.reverse()
+			.find((read) => read.contentBinding)?.contentBinding;
+		return (
+			binding &&
+			captureReadContentBinding(rawFilePath, binding.offset, binding.limit)
+		);
+	}
+
 	/**
 	 * Refresh the FileTime stamp after the model's own write lands on disk.
 	 * Call this from the tool_result handler so the next checkEdit on the same
@@ -2030,6 +2012,7 @@ export class ReadGuard {
 	 * A deferred writer passes the `branchEpoch` it captured before awaiting;
 	 * a write from before a `/tree` is then not credited (#3521).
 	 */
+
 	recordWritten(
 		rawFilePath: string,
 		opts?: {
@@ -2041,6 +2024,8 @@ export class ReadGuard {
 			 * (#3525).
 			 */
 			stampFileTime?: boolean;
+			/** Native writer's disk-derived pre-image; callers must capture it, never copy a stored binding. */
+			preWriteBinding?: ReadContentBinding | undefined;
 			/** The bytes a `write` wrote: its creation read's evidence (#3524). */
 			writtenContent?: string;
 			/**
@@ -2089,6 +2074,38 @@ export class ReadGuard {
 		// after an external delete can still find this entry's real key.
 		this.knownPathIndex.set(normalizeEphemeralMapKey(rawFilePath), filePath);
 		if (opts?.stampFileTime !== false) this.fileTime.read(filePath);
+		// #5920: refresh only when the writer replaced the bytes the binding
+		// vouches for, and the post-image equals the saved native write hash.
+		// Async writers supply no pre-image and keep the binding stale.
+		// Refresh only that disk-derived check, never read coverage or
+		// line hashes. Retire older bindings so a failed capture cannot expose
+		// an older stale one. A hash mismatch keeps the latest stale binding:
+		// deleting it would let range-free edits bypass the content gate.
+		// FileTime and authorship retain their own rules.
+		const boundReads = this.reads.get(filePath) ?? [];
+		const lastBoundRead = [...boundReads]
+			.reverse()
+			.find((read) => read.contentBinding !== undefined);
+		if (
+			lastBoundRead?.contentBinding &&
+			(opts?.stampFileTime !== false || opts.authorship === "whole-file") &&
+			opts?.preWriteBinding?.hash === lastBoundRead.contentBinding.hash
+		) {
+			const previousBinding = lastBoundRead.contentBinding;
+			const { offset, limit } = previousBinding;
+			const binding = captureReadContentBinding(filePath, offset, limit);
+			for (const read of boundReads) delete read.contentBinding;
+			if (binding !== undefined)
+				lastBoundRead.contentBinding =
+					binding.hash === opts.contentHash ? binding : previousBinding;
+			if (binding === undefined || binding.hash !== opts.contentHash)
+				recordDegradationOnce({
+					kind: "read-guard-binding-capture-failed",
+					subject: filePath,
+					reason:
+						"post-write binding unavailable or differs from written bytes; refresh refused",
+				});
+		}
 		this.creditAuthorship(filePath, opts);
 		if (this.reads.has(filePath)) this.consumedReadFiles.add(filePath);
 		this.touchFile(filePath);
@@ -2613,9 +2630,15 @@ export class ReadGuard {
 		reads: ReadRecord[],
 		touchedLines?: [number, number],
 		editRanges?: [number, number][],
+		requireWholeFile = false,
 	): boolean {
 		let lines: string[];
 		try {
+			if (
+				requireWholeFile &&
+				fs.statSync(filePath).size > READ_BINDING_MAX_BYTES
+			)
+				return false;
 			lines = splitLines(fs.readFileSync(filePath, "utf-8"));
 		} catch {
 			return false;
@@ -2624,6 +2647,18 @@ export class ReadGuard {
 		const rangesToCheck = requestedEditRanges(touchedLines, editRanges);
 
 		if (!rangesToCheck) {
+			if (requireWholeFile) {
+				return reads.some(
+					(candidate) =>
+						candidate.provisional !== true &&
+						this.readRangeHashesStillMatch(candidate, lines, [
+							1,
+							lines.length > 1 && lines.at(-1) === ""
+								? lines.length - 1
+								: lines.length,
+						]),
+				);
+			}
 			const lastRead = reads.at(-1);
 			return !!lastRead && this.readHashesStillMatch(lastRead, lines);
 		}
@@ -2655,6 +2690,7 @@ export class ReadGuard {
 		 * `shouldBlock` verdict may never reach the gate (#1904 item 1).
 		 */
 		snapshotCheckSkipped: boolean,
+		hashedLinesCache: { value?: number[] },
 	): {
 		status: "match" | "mismatch" | "unavailable";
 		missingLines: number[];
@@ -2662,38 +2698,60 @@ export class ReadGuard {
 		shouldBlock: boolean;
 	} {
 		const reads = this.reads.get(filePath) ?? [];
-		// Judge each line by the newest read that delivered it (#3522), in runs
-		// that share one read. A line no read delivered (only in a context zone)
-		// or whose newest view carries no hash for it cannot be checked and is
-		// reported missing; it never blocks and never lets an older read speak
-		// for it.
-		const runs: Array<{ read: ReadRecord; range: [number, number] }> = [];
+		// Judge each line by the newest read that delivered it (#3522). A line no
+		// read delivered (only in a context zone) or whose newest view carries no
+		// hash for it cannot be checked and is counted missing; it never blocks
+		// and never lets an older read speak for it.
+		//
+		// A read recorded as "the whole file" (`Number.MAX_SAFE_INTEGER` lines)
+		// covers any range, so the walk must not step through one (#5920): at a
+		// line without a hash it jumps to the next line any read hashed. It
+		// advances by one only from a hashed line, and no line past the safe
+		// integers is hashed (`isValidRange`), so `lineNo += 1` always moves.
+		let currentLines: string[] | undefined;
+		let nextHashed = 0;
+		let runCount = 0;
+		let lastView: ReadRecord | undefined;
+		let checkedLineCount = 0;
+		let missingLineCount = 0;
 		const missingLines: number[] = [];
-		for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
+		const mismatchedLines: number[] = [];
+		let lineNo = startLine;
+		while (lineNo <= endLine) {
 			const view = newestViewOfLine(reads, lineNo);
-			if (!view || view.lineHashes?.[lineNo] === undefined) {
-				missingLines.push(lineNo);
+			const expected = view?.lineHashes?.[lineNo];
+			if (expected !== undefined) {
+				currentLines ??= readLinesOrNone(filePath);
+				if (view !== lastView) runCount += 1;
+				lastView = view;
+				checkedLineCount += 1;
+				const current = currentLines[lineNo - 1];
+				if (current === undefined || lineContentHash(current) !== expected)
+					mismatchedLines.push(lineNo);
+				lineNo += 1;
 				continue;
 			}
-			const last = runs.at(-1);
-			if (last?.read === view && last.range[1] === lineNo - 1) {
-				last.range[1] = lineNo;
-			} else {
-				runs.push({ read: view, range: [lineNo, lineNo] });
+			lastView = undefined;
+			hashedLinesCache.value ??= hashedLinesOf(reads);
+			let next = hashedLinesCache.value[nextHashed] ?? Number.POSITIVE_INFINITY;
+			while (next <= lineNo) {
+				nextHashed += 1;
+				next = hashedLinesCache.value[nextHashed] ?? Number.POSITIVE_INFINITY;
 			}
-		}
-		const mismatchedLines: number[] = [];
-		let checkedLineCount = 0;
-		for (const { read, range } of runs) {
-			checkedLineCount += range[1] - range[0] + 1;
-			mismatchedLines.push(
-				...currentLinesMatchReadSnapshot(filePath, read, range).mismatchedLines,
-			);
+			const gapEnd = Math.min(next - 1, endLine);
+			missingLineCount += gapEnd - lineNo + 1;
+			for (
+				let n = lineNo;
+				n <= gapEnd && missingLines.length < SNAPSHOT_LINE_SAMPLE;
+				n += 1
+			)
+				missingLines.push(n);
+			lineNo = next;
 		}
 		const status: "match" | "mismatch" | "unavailable" =
 			mismatchedLines.length > 0
 				? "mismatch"
-				: missingLines.length === 0
+				: missingLineCount === 0
 					? "match"
 					: "unavailable";
 		const shouldBlock = status === "mismatch";
@@ -2717,12 +2775,12 @@ export class ReadGuard {
 			metadata: {
 				range: [startLine, endLine],
 				status,
-				viewRunCount: runs.length,
+				viewRunCount: runCount,
 				checkedLineCount,
-				missingLineCount: missingLines.length,
+				missingLineCount,
 				mismatchedLineCount: mismatchedLines.length,
-				missingLines: missingLines.slice(0, 20),
-				mismatchedLines: mismatchedLines.slice(0, 20),
+				missingLines,
+				mismatchedLines: mismatchedLines.slice(0, SNAPSHOT_LINE_SAMPLE),
 				enforced: shouldBlock || status === "match",
 				outcome,
 			},
@@ -2765,7 +2823,7 @@ export class ReadGuard {
 	 * carry a read-time hash for the line, and that hash must equal the bytes on
 	 * disk now. A newer partial, unhashed, search-slack-only, or stale read is
 	 * not eligible. A producer that supplies only `editRanges` gives the range
-	 * the check judges; a call with no range at all still blocks.
+	 * the check judges; a call with no range needs hashes for every disk line.
 	 */
 	private newerReadSupersedesBinding(
 		filePath: string,
@@ -2775,11 +2833,21 @@ export class ReadGuard {
 		editRanges?: [number, number][],
 	): boolean {
 		const rangesToCheck = requestedEditRanges(touchedLines, editRanges);
-		if (!rangesToCheck) return false;
 
 		const boundIndex = fileReads.lastIndexOf(boundRead);
 		if (boundIndex < 0) return false;
 
+		if (!rangesToCheck) {
+			return this.canIgnoreStalenessByHashes(
+				filePath,
+				fileReads.slice(boundIndex + 1),
+				touchedLines,
+				editRanges,
+				true,
+			);
+		}
+
+		const currentLines = readLinesOrNone(filePath);
 		// Newest-first reads recorded after the bound one. Iterating a reversed
 		// slice types `candidate` as `ReadRecord`: a raw `fileReads[i]` narrows to
 		// `ReadRecord | undefined` under `noUncheckedIndexedAccess` and would add
@@ -2787,18 +2855,12 @@ export class ReadGuard {
 		// range). The order is exactly the old `length - 1` down to `boundIndex + 1`.
 		for (const candidate of fileReads.slice(boundIndex + 1).reverse()) {
 			if (candidate.provisional === true) continue;
-			// `currentLinesMatchReadSnapshot` reads the disk itself and reports
-			// `checked: false` for a candidate that covers no hash, so a partial
-			// or unhashed newer read never reaches disk and never qualifies.
-			const deliversEveryEditedLine = rangesToCheck.every((range) => {
-				const evidence = currentLinesMatchReadSnapshot(
-					filePath,
-					candidate,
-					range,
-				);
-				return evidence.checked && evidence.matches;
-			});
-			if (deliversEveryEditedLine) return true;
+			if (
+				rangesToCheck.every((range) =>
+					this.readRangeHashesStillMatch(candidate, currentLines, range),
+				)
+			)
+				return true;
 		}
 		return false;
 	}

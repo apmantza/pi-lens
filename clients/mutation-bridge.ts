@@ -54,6 +54,7 @@
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	classifyBridgeMutation,
+	isValidRange,
 	type BridgeMutationEntry,
 	type MutatingToolClassification,
 } from "./mutating-tool.js";
@@ -188,24 +189,6 @@ export interface MutationBridgeDeps {
 	dbg?: (msg: string) => void;
 	/** Test seam for the deferred-format event; defaults to the real publisher. */
 	publishFormatQueued?: typeof publishFormatQueued;
-}
-
-/**
- * A 1-indexed closed `[start, end]` line range. The one range check both
- * bridges use: this module's v1 entries and `clients/io-bridge.ts`'s v2
- * facets (#3654).
- */
-export function isValidRange(value: unknown): value is [number, number] {
-	if (!Array.isArray(value) || value.length !== 2) return false;
-	const [start, end] = value;
-	return (
-		typeof start === "number" &&
-		typeof end === "number" &&
-		Number.isInteger(start) &&
-		Number.isInteger(end) &&
-		start >= 1 &&
-		end >= start
-	);
 }
 
 /**

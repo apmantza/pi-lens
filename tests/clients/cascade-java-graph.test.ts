@@ -56,6 +56,7 @@ describe("computeCascadeForFile over a real Java import graph (#5040)", () => {
 				touchFile: vi.fn(async (file: string) => {
 					touched.push(file);
 					return {
+						confirmation: "confirmed",
 						diags: [
 							javaError(
 								"The method foo(String) in the type Lib is not applicable",

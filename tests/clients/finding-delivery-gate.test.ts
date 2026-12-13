@@ -47,6 +47,7 @@ import {
 	type DeliverySurfaceEntry,
 } from "../../clients/finding-delivery-gate.js";
 import { LENS_TOOL_NAMES, TOOL_REGISTRY } from "../../clients/tool-config.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
@@ -254,51 +255,67 @@ function withSyntheticTree<T>(
 describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () => {
 	const repo = scanRenderSeams(REPO_ROOT);
 
-	it("every render seam in every production file is tagged with its own file's surface", () => {
-		expect(repo.problems, repo.problems.join("\n")).toEqual([]);
-	});
+	it(
+		"every render seam in every production file is tagged with its own file's surface",
+		() => {
+			expect(repo.problems, repo.problems.join("\n")).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// The population, sized (#3165 item 4): the scan reads every production
 	// file and finds each shape where it lives today. A floor per shape keeps a
 	// broken pattern from passing as a clean tree.
-	it("scans the whole production tree and finds every seam shape", () => {
-		expect(repo.scanned).toBeGreaterThan(300);
-		const filesOf = (shape: string) =>
-			[
-				...new Set(
-					(repo.seamsByShape[shape] ?? []).map((at) => at.split(":")[0]),
-				),
-			].sort();
-		expect(filesOf("turn-end tier push")).toEqual(["clients/runtime-turn.ts"]);
-		expect(repo.seamsByShape["turn-end tier push"]?.length).toBeGreaterThan(15);
-		expect(filesOf("lens_diagnostics mode report")).toEqual([
-			"tools/lens-diagnostics.ts",
-		]);
-		expect(filesOf("cascade neighbour render")).toEqual([
-			"clients/cascade-format.ts",
-			"clients/dispatch/integration.ts",
-			// #4487: the turn_end re-render of a partly-owned or labeled section.
-			"clients/runtime-turn.ts",
-		]);
-	});
+	it(
+		"scans the whole production tree and finds every seam shape",
+		() => {
+			expect(repo.scanned).toBeGreaterThan(300);
+			const filesOf = (shape: string) =>
+				[
+					...new Set(
+						(repo.seamsByShape[shape] ?? []).map((at) => at.split(":")[0]),
+					),
+				].sort();
+			expect(filesOf("turn-end tier push")).toEqual([
+				"clients/runtime-turn.ts",
+			]);
+			expect(repo.seamsByShape["turn-end tier push"]?.length).toBeGreaterThan(
+				15,
+			);
+			expect(filesOf("lens_diagnostics mode report")).toEqual([
+				"tools/lens-diagnostics.ts",
+			]);
+			expect(filesOf("cascade neighbour render")).toEqual([
+				"clients/cascade-format.ts",
+				"clients/dispatch/integration.ts",
+				// #4487: the turn_end re-render of a partly-owned or labeled section.
+				"clients/runtime-turn.ts",
+			]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// #3165 acceptance 1: the seam lives in a file nobody listed.
-	it("RED PROOF: an untagged render seam in a NEW file is flagged", () => {
-		const problems = withSyntheticTree(
-			{
-				"clients/cascade-preview.ts": `export function preview(cwd, neighbors) {
+	it(
+		"RED PROOF: an untagged render seam in a NEW file is flagged",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"clients/cascade-preview.ts": `export function preview(cwd, neighbors) {
 	return formatCascadeNeighborDiagnostics(cwd, neighbors, { noun: "neighbor" });
 }
 `,
-			},
-			(root) => scanRenderSeams(root).problems,
-		);
-		expect(problems).toEqual([
-			expect.stringMatching(
-				/^clients\/cascade-preview\.ts:2: untagged cascade neighbour render seam/,
-			),
-		]);
-	});
+				},
+				(root) => scanRenderSeams(root).problems,
+			);
+			expect(problems).toEqual([
+				expect.stringMatching(
+					/^clients\/cascade-preview\.ts:2: untagged cascade neighbour render seam/,
+				),
+			]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("RED PROOF: a tag borrowing another file's surface is flagged", () => {
 		const problems = seamProblems(
@@ -344,19 +361,23 @@ function handleTurnEnd() {
 
 	// #3165 acceptance 3: the scan reads code, not prose. Each seam shape
 	// quoted in a comment and in a string is no seam at all.
-	it("RED PROOF: a seam-shaped call inside a comment or a string is not mistaken for a real seam", () => {
-		const problems = withSyntheticTree(
-			{
-				"clients/notes.ts": `// see advisoryParts.push(x) and formatCascadeNeighborDiagnostics(cwd, n)
+	it(
+		"RED PROOF: a seam-shaped call inside a comment or a string is not mistaken for a real seam",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"clients/notes.ts": `// see advisoryParts.push(x) and formatCascadeNeighborDiagnostics(cwd, n)
 /* function formatLegacyMode() was retired */
 export const hint = "call formatCascadeNeighborDiagnostics(cwd, n) here";
 `,
-			},
-			(root) => scanRenderSeams(root),
-		);
-		expect(problems.problems).toEqual([]);
-		expect(problems.seamsByShape).toEqual({});
-	});
+				},
+				(root) => scanRenderSeams(root),
+			);
+			expect(problems.problems).toEqual([]);
+			expect(problems.seamsByShape).toEqual({});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// RED PROOF (R1a): a second seam pasted right after an already-tagged one,
 	// with no tag of its own, must NOT inherit the first seam's tag.
@@ -880,127 +901,164 @@ function noFindingsReadProblems(
 }
 
 describe("finding-delivery-gate sink census (#1634)", () => {
-	it("every production file with an agent-facing sink is a surface file or classified", () => {
-		const problems = censusProblems(REPO_ROOT, SINK_FILES, DELIVERY_SURFACES, {
-			minFlagged: 20,
-			minScanned: 300,
-		});
-		expect(problems, problems.join("\n")).toEqual([]);
-	});
+	it(
+		"every production file with an agent-facing sink is a surface file or classified",
+		() => {
+			const problems = censusProblems(
+				REPO_ROOT,
+				SINK_FILES,
+				DELIVERY_SURFACES,
+				{
+					minFlagged: 20,
+					minScanned: 300,
+				},
+			);
+			expect(problems, problems.join("\n")).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("RED PROOF: a NEW file with a tool-result sink is unclassified", () => {
-		const problems = withSyntheticTree(
-			{
-				"tools/finding-digest.ts": `export function digest(text: string) {
+	it(
+		"RED PROOF: a NEW file with a tool-result sink is unclassified",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"tools/finding-digest.ts": `export function digest(text: string) {
 	return { content: [{ type: "text", text }] };
 }
 `,
-			},
-			(root) => censusProblems(root, {}, DELIVERY_SURFACES),
-		);
-		expect(problems.join("\n")).toContain(
-			"tools/finding-digest.ts (tool result text, tool result content)",
-		);
-	});
+				},
+				(root) => censusProblems(root, {}, DELIVERY_SURFACES),
+			);
+			expect(problems.join("\n")).toContain(
+				"tools/finding-digest.ts (tool result text, tool result content)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("RED PROOF: a sink named only in a comment is no sink", () => {
-		const { sinks } = withSyntheticTree(
-			{
-				"tools/notes.ts": `// returns { type: "text" } and sets block: true
+	it(
+		"RED PROOF: a sink named only in a comment is no sink",
+		() => {
+			const { sinks } = withSyntheticTree(
+				{
+					"tools/notes.ts": `// returns { type: "text" } and sets block: true
 export const unrelated = 1;
 `,
-			},
-			(root) => scanSinkFiles(root),
-		);
-		expect(sinks).toEqual({});
-	});
+				},
+				(root) => scanSinkFiles(root),
+			);
+			expect(sinks).toEqual({});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("RED PROOF: a classified file whose sink is gone is stale", () => {
-		const problems = withSyntheticTree(
-			{ "tools/quiet.ts": "export const unrelated = 1;\n" },
-			(root) =>
-				censusProblems(
-					root,
-					{
-						"tools/quiet.ts": {
-							noFindings: "it used to print a progress line",
+	it(
+		"RED PROOF: a classified file whose sink is gone is stale",
+		() => {
+			const problems = withSyntheticTree(
+				{ "tools/quiet.ts": "export const unrelated = 1;\n" },
+				(root) =>
+					censusProblems(
+						root,
+						{
+							"tools/quiet.ts": {
+								noFindings: "it used to print a progress line",
+							},
 						},
-					},
-					DELIVERY_SURFACES,
-					{ minFlagged: 0, minScanned: 1 },
+						DELIVERY_SURFACES,
+						{ minFlagged: 0, minScanned: 1 },
+					),
+			);
+			expect(problems.join("\n")).toContain("tools/quiet.ts");
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"RED PROOF: a surface file classified a second time is flagged",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"tools/lsp-navigation.ts":
+						'export const r = { content: [{ type: "text", text: "" }] };\n',
+				},
+				(root) =>
+					censusProblems(root, {
+						"tools/lsp-navigation.ts": {
+							noFindings: "a second home for one file",
+						},
+					}),
+			);
+			expect(problems).toContainEqual(
+				expect.stringContaining(
+					"tools/lsp-navigation.ts is a registered surface file",
 				),
-		);
-		expect(problems.join("\n")).toContain("tools/quiet.ts");
-	});
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("RED PROOF: a surface file classified a second time is flagged", () => {
-		const problems = withSyntheticTree(
-			{
-				"tools/lsp-navigation.ts":
-					'export const r = { content: [{ type: "text", text: "" }] };\n',
-			},
-			(root) =>
-				censusProblems(root, {
-					"tools/lsp-navigation.ts": {
-						noFindings: "a second home for one file",
-					},
-				}),
-		);
-		expect(problems).toContainEqual(
-			expect.stringContaining(
-				"tools/lsp-navigation.ts is a registered surface file",
-			),
-		);
-	});
-
-	it("RED PROOF: a classification naming an unknown surface is flagged", () => {
-		const problems = withSyntheticTree(
-			{
-				"tools/digest.ts":
-					'export const r = { content: [{ type: "text", text: "" }] };\n',
-			},
-			(root) =>
-				censusProblems(root, {
-					"tools/digest.ts": { delivers: ["digest:made-up"] },
-				}),
-		);
-		expect(problems).toContainEqual(
-			expect.stringContaining('"digest:made-up"'),
-		);
-	});
+	it(
+		"RED PROOF: a classification naming an unknown surface is flagged",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"tools/digest.ts":
+						'export const r = { content: [{ type: "text", text: "" }] };\n',
+				},
+				(root) =>
+					censusProblems(root, {
+						"tools/digest.ts": { delivers: ["digest:made-up"] },
+					}),
+			);
+			expect(problems).toContainEqual(
+				expect.stringContaining('"digest:made-up"'),
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// #4459 review F1 plant (a): the alias `mcp/server.ts` itself uses.
-	it("RED PROOF: a NEW file rendering through an aliased renderToolText is unclassified", () => {
-		const problems = withSyntheticTree(
-			{
-				"tools/finding-digest.ts": `import { renderToolText as toolText } from "./render-compact.js";
+	it(
+		"RED PROOF: a NEW file rendering through an aliased renderToolText is unclassified",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"tools/finding-digest.ts": `import { renderToolText as toolText } from "./render-compact.js";
 export const digest = (text: string) => toolText(text);
 `,
-			},
-			(root) => censusProblems(root, {}, DELIVERY_SURFACES),
-		);
-		expect(problems.join("\n")).toContain(
-			"tools/finding-digest.ts (rendered tool text)",
-		);
-	});
+				},
+				(root) => censusProblems(root, {}, DELIVERY_SURFACES),
+			);
+			expect(problems.join("\n")).toContain(
+				"tools/finding-digest.ts (rendered tool text)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	// #4459 review F1 plant (b): no `type: "text"` literal anywhere.
-	it("RED PROOF: a NEW file whose tool result types its text through a constant is unclassified", () => {
-		const problems = withSyntheticTree(
-			{
-				"tools/finding-digest.ts": `const TEXT = "text" as const;
+	it(
+		"RED PROOF: a NEW file whose tool result types its text through a constant is unclassified",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"tools/finding-digest.ts": `const TEXT = "text" as const;
 export function digest(text: string) {
 	const block = { type: TEXT, text };
 	return block;
 }
 `,
-			},
-			(root) => censusProblems(root, {}, DELIVERY_SURFACES),
-		);
-		expect(problems.join("\n")).toContain(
-			"tools/finding-digest.ts (tool result text constant)",
-		);
-	});
+				},
+				(root) => censusProblems(root, {}, DELIVERY_SURFACES),
+			);
+			expect(problems.join("\n")).toContain(
+				"tools/finding-digest.ts (tool result text constant)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("every noFindings sink file and noFindings MCP handler reads no findings", () => {
 		const problems = noFindingsReadProblems(REPO_ROOT);
@@ -1180,20 +1238,24 @@ export const report = (cwd: string) => ({ content: [{ type: "text", text: JSON.s
 	});
 
 	// #4459 verify r2 plant (g).
-	it("RED PROOF: a NEW file sending findings through the host's user message is unclassified", () => {
-		const problems = withSyntheticTree(
-			{
-				"clients/finding-steer.ts": `export function steer(pi: { sendUserMessage(text: string): void }, rawFindings: string) {
+	it(
+		"RED PROOF: a NEW file sending findings through the host's user message is unclassified",
+		() => {
+			const problems = withSyntheticTree(
+				{
+					"clients/finding-steer.ts": `export function steer(pi: { sendUserMessage(text: string): void }, rawFindings: string) {
 	pi.sendUserMessage(rawFindings);
 }
 `,
-			},
-			(root) => censusProblems(root, {}, DELIVERY_SURFACES),
-		);
-		expect(problems.join("\n")).toContain(
-			"clients/finding-steer.ts (host message)",
-		);
-	});
+				},
+				(root) => censusProblems(root, {}, DELIVERY_SURFACES),
+			);
+			expect(problems.join("\n")).toContain(
+				"clients/finding-steer.ts (host message)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("RED PROOF: a read named only in a comment or a string is no read", () => {
 		const problems = withSyntheticTree(

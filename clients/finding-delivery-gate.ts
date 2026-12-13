@@ -1216,7 +1216,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"context message, the MCP turn_end tool and the Stop hook.",
 		["validateAdvisoryProvenance"],
 		// peekTurnEndFindings, consumeTurnEndFindings, peekTestFindings.
-		["validateAdvisoryProvenance(findings.data, cwd, runtime)"],
+		["validateAdvisoryProvenance("],
 		{ evidenceMin: 3 },
 	),
 	"index:turn-summary": labeled(

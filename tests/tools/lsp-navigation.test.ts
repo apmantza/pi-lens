@@ -833,6 +833,46 @@ describe("lsp_navigation tool", () => {
 		]);
 	});
 
+	// #5970: two servers spell one Windows file differently (pyright sends
+	// `c%3A`, typescript-language-server `C:`). The dedupe key held the raw URI,
+	// so the symbol came back twice; the search read decoded the drive URI with
+	// the host's rules, which on Linux named `/C:/...`, a file that never exists.
+	it("deduplicates one workspaceSymbol across two Windows drive spellings (#5970)", async () => {
+		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+		const range = {
+			start: { line: 1, character: 2 },
+			end: { line: 1, character: 17 },
+		};
+		(
+			mocked.service as { workspaceSymbol: ReturnType<typeof vi.fn> }
+		).workspaceSymbol = vi.fn().mockResolvedValue([
+			{
+				name: "ReportProcessor",
+				kind: 12,
+				location: { uri: "file:///c%3A/Users/dev/repo/report.ts", range },
+			},
+			{
+				name: "ReportProcessor",
+				kind: 12,
+				location: { uri: "file:///C:/Users/dev/repo/report.ts", range },
+			},
+		]);
+
+		const result = await tool.execute(
+			"workspace-symbol-dedupe-5970",
+			{ operation: "workspaceSymbol", query: "ReportProcessor" },
+			new AbortController().signal,
+			null,
+			{ cwd: "." },
+		);
+
+		expect(result.isError).toBeUndefined();
+		expect(result.details?.resultCount).toBe(1);
+		expect(result.details?.searchReads).toEqual([
+			{ file: "c:\\Users\\dev\\repo\\report.ts", startLine: 2, endLine: 2 },
+		]);
+	});
+
 	it("attaches searchReads for call hierarchy incoming and outgoing ranges", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
 		const sourceItem = {

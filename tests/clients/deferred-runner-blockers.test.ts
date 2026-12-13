@@ -565,13 +565,311 @@ describe("deferred blocker recording (#3814)", () => {
 						outOfEditScope: [blocking(filePath)],
 					},
 				},
-				{ kept: [] },
+				{ kept: [], stale: [] },
 			);
 			expect(retired).toBe(0);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
 		} finally {
 			env.cleanup();
 		}
+	});
+
+	// Recurrence (#6105 r2): a settled run without a primary verdict retired
+	// nothing, so a blocker its auxiliary had just answered clean held the gate.
+	it.each([
+		"clean",
+		"reported",
+		"out-of-edit",
+		"stale",
+		"silent",
+		"confirmed",
+		"unconfirmed",
+	] as const)(
+		"a settled skipped primary retires only answered auxiliary blockers (%s)",
+		(answer) => {
+			const env = setupTestEnvironment("pi-lens-6105-settle-");
+			try {
+				const filePath = path.join(env.tmpDir, "app.ts");
+				fs.writeFileSync(filePath, "alpha();\n");
+				const runtime = new RuntimeCoordinator();
+				const primary = {
+					...blocking(filePath),
+					runnerId: "lsp",
+					serverId: "python",
+				};
+				const auxiliary = {
+					...primary,
+					id: "aux:1",
+					tool: "ast-grep",
+					serverId: "ast-grep",
+					rule: "aux-rule",
+				};
+				const untagged = {
+					...primary,
+					id: "untagged:1",
+					serverId: undefined,
+					rule: "untagged",
+				};
+				const other = {
+					...auxiliary,
+					id: "other:1",
+					runnerId: "other",
+					rule: "other",
+				};
+				const rows = [primary, auxiliary, untagged, other];
+				runtime.recordInlineBlockers(
+					filePath,
+					"🔴 STOP",
+					4,
+					undefined,
+					[1],
+					{
+						size: 9,
+						sha256: createHash("sha256")
+							.update(fs.readFileSync(filePath))
+							.digest("hex"),
+					},
+					rows,
+					undefined,
+					500,
+				);
+				const result: RunnerResult = {
+					status: answer === "confirmed" ? "succeeded" : "skipped",
+					diagnostics: [],
+					semantic: "none",
+					...(answer === "unconfirmed" && {
+						unconfirmedServerIds: ["ast-grep"],
+					}),
+					...(answer !== "silent" && { answeredServerIds: ["ast-grep"] }),
+					...(answer === "out-of-edit" && { outOfEditScope: [auxiliary] }),
+				};
+				const retired = retireSettledRunnerBlockers(
+					runtime,
+					{
+						filePath,
+						cwd: env.tmpDir,
+						projectRoot: env.tmpDir,
+						runnerId: "lsp",
+						markedAtMs: 1000,
+						result,
+					},
+					{
+						kept: answer === "reported" ? [auxiliary] : [],
+						stale: answer === "stale" ? [auxiliary] : [],
+					},
+				);
+				expect(retired).toBe(
+					answer === "confirmed" ? 3 : answer === "clean" ? 1 : 0,
+				);
+				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual(
+					answer === "confirmed"
+						? [other]
+						: answer === "clean"
+							? [primary, untagged, other]
+							: rows,
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// #5998 remainder: a settled answer the freshness gate called stale says
+	// nothing about the recorded blocker, so it retires nothing. Recurrence:
+	// the same bytes written again after a collect-later typescript run
+	// settled moved the file's mtime past the run's mark; the gate dropped
+	// the run's finding as stale and the retire read "no finding kept" as "no
+	// longer reported", so a blocked commit went through.
+	describe("a settled answer judged stale (#5998)", () => {
+		const recordBlocker = (
+			runtime: RuntimeCoordinator,
+			filePath: string,
+		): Diagnostic => {
+			const sha256 = createHash("sha256")
+				.update(fs.readFileSync(filePath))
+				.digest("hex");
+			const recorded = { ...blocking(filePath), runnerId: RUNNER_ID };
+			runtime.recordInlineBlockers(
+				filePath,
+				"🔴 STOP",
+				1,
+				undefined,
+				[1],
+				{ size: 9, sha256 },
+				[recorded],
+				undefined,
+				500,
+			);
+			return recorded;
+		};
+		const settledAt = (
+			filePath: string,
+			cwd: string,
+			markedAtMs: number,
+			diagnostics: Diagnostic[],
+		) => ({
+			filePath,
+			cwd,
+			projectRoot: cwd,
+			runnerId: RUNNER_ID,
+			markedAtMs,
+			result: {
+				status: "succeeded" as const,
+				diagnostics,
+				semantic: "blocking" as const,
+			},
+		});
+
+		it("keeps the blocker that a stale finding still reports, and retires it when the stale finding is another one", () => {
+			const env = setupTestEnvironment("pi-lens-5998-stale-unit-");
+			try {
+				const filePath = path.join(env.tmpDir, "app.ts");
+				fs.writeFileSync(filePath, "alpha();\n");
+				const runtime = new RuntimeCoordinator();
+				const recorded = recordBlocker(runtime, filePath);
+				const pending = settledAt(filePath, env.tmpDir, 1_000, []);
+				expect(
+					retireSettledRunnerBlockers(runtime, pending, {
+						kept: [],
+						stale: [blocking(filePath)],
+					}),
+				).toBe(0);
+				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
+					recorded,
+				]);
+				// A run that names only another finding saw this one gone. Holding on
+				// any stale finding kept a fixed blocker: mypy reports the files it
+				// imports, so an edit of b.py held the fixed error of a.py.
+				const otherFile = path.join(env.tmpDir, "b.ts");
+				fs.writeFileSync(otherFile, "alpha();\n");
+				for (const other of [
+					{ ...blocking(filePath), rule: "other", message: "another error" },
+					{ ...blocking(filePath), line: 7 },
+					blocking(otherFile),
+				]) {
+					recordBlocker(runtime, filePath);
+					expect(
+						retireSettledRunnerBlockers(runtime, pending, {
+							kept: [],
+							stale: [other],
+						}),
+					).toBe(1);
+					expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+				}
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		// Recurrence it prevents: a guard written as one flag over the settled
+		// batch (any stale answer holds everything) would keep a fixed file's
+		// blocker for as long as another file's answer is stale.
+		it("holds only the blocker of the answer that was stale, across files and runners in one batch", async () => {
+			const env = setupTestEnvironment("pi-lens-5998-stale-batch-");
+			try {
+				const fileA = path.join(env.tmpDir, "a.ts");
+				const fileB = path.join(env.tmpDir, "b.ts");
+				fs.writeFileSync(fileA, "alpha();\n");
+				fs.writeFileSync(fileB, "alpha();\n");
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				const baseline = (file: string) => ({
+					size: 9,
+					sha256: createHash("sha256")
+						.update(fs.readFileSync(file))
+						.digest("hex"),
+				});
+				const row = (file: string, runnerId: string): Diagnostic => ({
+					...blocking(file),
+					id: `${runnerId}:1`,
+					tool: runnerId,
+					runnerId,
+				});
+				const record = (file: string, rows: Diagnostic[]) =>
+					runtime.recordInlineBlockers(
+						file,
+						"🔴 STOP",
+						1,
+						undefined,
+						[1],
+						baseline(file),
+						rows,
+						undefined,
+						500,
+					);
+				record(fileA, [row(fileA, "runner-x"), row(fileA, "runner-y")]);
+				record(fileB, [row(fileB, "runner-x")]);
+				const settle = (
+					filePath: string,
+					runnerId: string,
+					diagnostics: Diagnostic[],
+				) =>
+					deferRunnerFindings({
+						filePath,
+						cwd: env.tmpDir,
+						projectRoot: env.tmpDir,
+						runnerId,
+						// Marked long before the files' mtime: a finding is stale.
+						markedAtMs: 1_000,
+						promise: Promise.resolve({
+							status: "succeeded",
+							diagnostics,
+							semantic: "blocking",
+						} satisfies RunnerResult),
+					});
+				settle(fileA, "runner-x", [row(fileA, "runner-x")]);
+				settle(fileA, "runner-y", []);
+				settle(fileB, "runner-x", []);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				const result = absorbSettledRunnerBlockers(runtime, env.tmpDir);
+				expect(result.retired).toBe(2);
+				expect(
+					runtime.getInlineBlockerDiagnostics(fileA)?.map((d) => d.runnerId),
+				).toEqual(["runner-x"]);
+				expect(runtime.getInlineBlockerDiagnostics(fileB)).toBeUndefined();
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		it("reads the verdict the freshness gate gives: a touched file is stale and keeps the record, a clean answer retires it", () => {
+			const env = setupTestEnvironment("pi-lens-5998-stale-judge-");
+			try {
+				const filePath = path.join(env.tmpDir, "app.ts");
+				fs.writeFileSync(filePath, "alpha();\n");
+				const runtime = new RuntimeCoordinator();
+				const recorded = recordBlocker(runtime, filePath);
+				// The run reported the error; the file's mtime (now) is far past
+				// its mark (1 s after the epoch), as after a same-bytes rewrite.
+				const stalePending = settledAt(filePath, env.tmpDir, 1_000, [
+					blocking(filePath),
+				]);
+				const verdict = judgeDeferredRunnerFindings(stalePending, env.tmpDir, {
+					quiet: true,
+				});
+				expect(verdict.stale).toHaveLength(1);
+				expect(verdict.kept).toEqual([]);
+				expect(
+					retireSettledRunnerBlockers(runtime, stalePending, verdict),
+				).toBe(0);
+				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
+					recorded,
+				]);
+				// A later answer with no finding, marked after the touch, is the
+				// evidence that ends the blocker.
+				const clean = settledAt(filePath, env.tmpDir, Date.now() + 60_000, []);
+				const cleanVerdict = judgeDeferredRunnerFindings(clean, env.tmpDir, {
+					quiet: true,
+				});
+				expect(cleanVerdict.stale).toHaveLength(0);
+				expect(retireSettledRunnerBlockers(runtime, clean, cleanVerdict)).toBe(
+					1,
+				);
+				expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+			} finally {
+				env.cleanup();
+			}
+		});
 	});
 
 	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
@@ -632,7 +930,7 @@ describe("deferred blocker recording (#3814)", () => {
 			const retired = retireSettledRunnerBlockers(
 				runtime,
 				pending(settled, 2_000),
-				{ kept: settled },
+				{ kept: settled, stale: [] },
 			);
 			expect(retired).toBe(1);
 			// The recorded row itself stays, promotion note and all.
@@ -704,6 +1002,7 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(
 				retireSettledRunnerBlockers(runtime, pending(settled, 2_000), {
 					kept: settled,
+					stale: [],
 				}),
 			).toBe(1);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
@@ -750,6 +1049,7 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(
 				retireSettledRunnerBlockers(runtime, pending(settled, 2_000), {
 					kept: settled,
+					stale: [],
 				}),
 			).toBe(1);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
@@ -799,7 +1099,7 @@ describe("deferred blocker recording (#3814)", () => {
 							...(coveredBy ? { coveredBy } : {}),
 						},
 					},
-					{ kept: [] },
+					{ kept: [], stale: [] },
 				);
 			expect(settled({ runnerId: "lsp", serverId: "ast-grep" })).toBe(0);
 			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
@@ -820,7 +1120,7 @@ describe("deferred blocker recording (#3814)", () => {
 						coveredBy: { runnerId: "lsp", serverId: "ast-grep" },
 					},
 				},
-				{ kept: [] },
+				{ kept: [], stale: [] },
 			);
 			expect(ran).toBe(1);
 			runtime.recordInlineBlockers(
@@ -868,6 +1168,7 @@ describe("deferred blocker recording (#3814)", () => {
 					runnerId: "lsp",
 					serverId: "ast-grep",
 				},
+				stale = false,
 			) => {
 				const pending = {
 					filePath,
@@ -895,12 +1196,13 @@ describe("deferred blocker recording (#3814)", () => {
 					1_000,
 				);
 				const retired = retireSettledRunnerBlockers(runtime, pending, {
-					kept: [napiCopy],
+					kept: stale ? [] : [napiCopy],
+					stale: stale ? [napiCopy] : [],
 				});
 				const recorded = recordDeferredRunnerBlockers(
 					runtime,
 					pending,
-					[napiCopy],
+					stale ? [] : [napiCopy],
 					bytes,
 				);
 				return {
@@ -913,6 +1215,19 @@ describe("deferred blocker recording (#3814)", () => {
 			};
 			expect(
 				settle(laneCopy("ast-grep:no-unknown-returns", "ast-grep")),
+			).toEqual({
+				retired: 1,
+				recorded: 0,
+				left: ["lsp:ast-grep:no-unknown-returns"],
+			});
+			// #5998: the same when the freshness gate called the run's copy stale.
+			// Reading it raw would hold the run's own row beside the lane's copy.
+			expect(
+				settle(
+					laneCopy("ast-grep:no-unknown-returns", "ast-grep"),
+					undefined,
+					true,
+				),
 			).toEqual({
 				retired: 1,
 				recorded: 0,

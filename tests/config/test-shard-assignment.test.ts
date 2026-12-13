@@ -150,6 +150,54 @@ describe("#3771 duration-balanced Unit tests shards", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
+	// Recurrence prevented (#5981): the weekly Windows run leaves files out by a
+	// list, and every shard reads the same list. A file the list names that
+	// still lands in a shard runs twice-counted against the population; a file
+	// it does not name must still run exactly once; a list a shard cannot read
+	// must not fall back to "run everything", which would give that shard a
+	// different population than its siblings.
+	it(
+		"leaves out the files PI_LENS_SHARD_SKIP_FILE names before the cut, and runs every other file once",
+		async () => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-shard-skip-"));
+			const before = process.env.PI_LENS_SHARD_SKIP_FILE;
+			try {
+				const files = realTestFiles();
+				const skipped = files.filter((_, i) => i % 7 === 0);
+				const listFile = path.join(dir, "skip.txt");
+				fs.writeFileSync(listFile, `${skipped.join("\r\n")}\r\n`);
+				process.env.PI_LENS_SHARD_SKIP_FILE = listFile;
+				const log: string[] = [];
+				const specs = specsFor(files);
+				const slices: string[][] = [];
+				for (let index = 1; index <= 4; index += 1) {
+					const mine = await sequencerFor(index, 4, log).shard(
+						specs as never[],
+					);
+					slices.push(mine.map((spec) => (spec as unknown as Spec).moduleId));
+				}
+				const ran = slices.flat();
+				const skippedIds = new Set(skipped.map((f) => path.join(ROOT, f)));
+				expect(ran.filter((id) => skippedIds.has(id))).toEqual([]);
+				expect(ran).toHaveLength(files.length - skipped.length);
+				expect(new Set(ran).size).toBe(ran.length);
+				expect(log.join("\n")).toContain(
+					`${skipped.length} of ${files.length} files skipped by PI_LENS_SHARD_SKIP_FILE`,
+				);
+
+				process.env.PI_LENS_SHARD_SKIP_FILE = path.join(dir, "absent.txt");
+				await expect(
+					sequencerFor(1, 4).shard(specs as never[]),
+				).rejects.toThrow(/ENOENT/);
+			} finally {
+				if (before === undefined) delete process.env.PI_LENS_SHARD_SKIP_FILE;
+				else process.env.PI_LENS_SHARD_SKIP_FILE = before;
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
 	// Recurrence: an unknown file's cost. A zero cost would park every new file
 	// on the lightest shard regardless of size; the median keeps the planned
 	// load honest. Pinned through the planned mean the shard logs, on a tiny

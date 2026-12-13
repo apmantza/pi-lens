@@ -2,12 +2,18 @@ import type { CacheManager } from "./cache-manager.js";
 import type { TurnEndFindingsCache } from "./git-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
+	joinProvenance,
 	provenanceStamp,
 	validateAdvisoryProvenance,
 	type AdvisoryProvenance,
 } from "./advisory-provenance.js";
 import type { TestRunnerFindingsCache } from "./project-diagnostics/runner-adapters/runner-findings.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import {
+	readDeliverySlot,
+	updateDeliverySlot,
+	type StagedTurnEnd,
+} from "./turn-end-deliveries.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	resolveLensToolName,
@@ -170,6 +176,86 @@ function addressedElsewhere(
 }
 
 /**
+ * `slot` whole, and after it each paragraph of `persisted` that it lacks. What
+ * the record adds is news: the message is then no repeat, which would wait for
+ * a new prompt and go untold once no blocker is live.
+ */
+function withRecordNews(
+	slot: StagedTurnEnd,
+	persisted: StagedTurnEnd,
+): StagedTurnEnd {
+	const told = new Set(slot.content.split("\n\n"));
+	const news = persisted.content
+		.split("\n\n")
+		.filter((paragraph) => !told.has(paragraph));
+	if (news.length === 0) return slot;
+	return {
+		...slot,
+		content: [slot.content, ...news].join("\n\n"),
+		provenance: joinProvenance(slot.provenance, persisted.provenance),
+		repeat: undefined,
+	};
+}
+
+/**
+ * #5999 S1: the turn-end message waiting for this reader. `persisted` is the
+ * project's record while it is addressed to the reader.
+ *
+ * The reader's own slot owns the message and is told whole. The record, whoever
+ * wrote it last, only adds what the slot lacks: a commit-gate rewrite holds the
+ * blockers alone, and may rewrite a message older than the slot's. The two
+ * copies are not ordered, so a paragraph the slot already dropped can be told
+ * once more; a live one is never lost to the other copy. With no waiting slot
+ * the record is the message, as in every release before the slots. A reader
+ * with no address has no slot.
+ */
+export function waitingTurnEnd(
+	cacheManager: CacheManager,
+	cwd: string,
+	sessionId: string | undefined,
+	address: string | undefined = sessionId,
+):
+	| { message: StagedTurnEnd; persisted?: Partial<TurnEndFindingsCache> }
+	| undefined {
+	const stored = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
+		"turn-end-findings",
+		cwd,
+	);
+	const staged =
+		address === undefined ? undefined : readDeliverySlot(cwd, address).staged;
+	const persisted = stored?.data;
+	if (
+		!persisted?.content ||
+		persisted.consumed === true ||
+		addressedElsewhere(persisted, sessionId, address) !== undefined
+	)
+		return staged && { message: staged };
+	const recorded = { ...persisted, content: persisted.content };
+	return {
+		message: staged ? withRecordNews(staged, recorded) : recorded,
+		persisted,
+	};
+}
+
+/**
+ * Settle a message the reader takes, in the record and in its slot. Both hold
+ * for this process even when the slot's file cannot be written
+ * (`updateDeliverySlot`), so the reader may deliver it.
+ */
+function settleWaiting(
+	cacheManager: CacheManager,
+	cwd: string,
+	persisted: Partial<TurnEndFindingsCache> | undefined,
+	address: string | undefined,
+): void {
+	if (persisted) settleStagedTurnEnd(cacheManager, cwd, persisted);
+	// A reader that names no session takes any record: the addressee's copy goes.
+	const addressee = persisted?.deliverTo ?? address;
+	if (addressee !== undefined)
+		updateDeliverySlot(cwd, addressee, { staged: undefined });
+}
+
+/**
  * Read a turn-end finding without changing its durable delivery state.
  * `sessionId` and `address` name the reader (`addressedElsewhere`).
  */
@@ -181,29 +267,16 @@ export function peekTurnEndFindings(
 	sessionId?: string,
 	address?: string,
 ): ContextResult | undefined {
-	const findings = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
-		"turn-end-findings",
-		cwd,
-	);
-	if (!findings?.data?.content || findings.data.consumed === true) return;
-	if (addressedElsewhere(findings.data, sessionId, address) !== undefined)
-		return;
-	const validation = validateAdvisoryProvenance(findings.data, cwd, runtime);
+	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
+	if (!waiting) return;
+	const { content, provenance } = waiting.message;
+	const validation = validateAdvisoryProvenance(waiting.message, cwd, runtime);
 	if (logDelivery)
-		logProvenanceDecision(
-			validation,
-			findings.data.provenance,
-			"turn-end",
-			cwd,
-		);
+		logProvenanceDecision(validation, provenance, "turn-end", cwd);
 	if (validation.allFilesDeleted) return;
 	return {
 		messages: [
-			turnEndMessage(
-				findings.data.content,
-				validation.status === "current",
-				findings.data.provenance,
-			),
+			turnEndMessage(content, validation.status === "current", provenance),
 		],
 	};
 }
@@ -213,7 +286,8 @@ export function peekTurnEndFindings(
  * address a message for it carries (`addressedElsewhere`). A message another
  * session's turn end composed (`deliverTo`), or the blocker text of a record
  * another session owns, is that session's: the read leaves it untouched for
- * that session's next request.
+ * that session's next request, and takes this reader's own slot instead
+ * (`waitingTurnEnd`, #5999 S1).
  */
 export function consumeTurnEndFindings(
 	cacheManager: CacheManager,
@@ -229,21 +303,26 @@ export function consumeTurnEndFindings(
 		blockersLive: true,
 	},
 ): ContextResult | undefined {
-	const findings = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
-		"turn-end-findings",
-		cwd,
-	);
-	if (!findings?.data?.content || findings.data.consumed === true) return;
-	if (addressedElsewhere(findings.data, sessionId, address) !== undefined)
-		return;
-	if (findings.data.repeat === true && !repeat.atPromptTail) return;
-	const validation = validateAdvisoryProvenance(findings.data, cwd, runtime);
-	logProvenanceDecision(validation, findings.data.provenance, "turn-end", cwd);
-	settleStagedTurnEnd(cacheManager, cwd, findings.data);
+	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
+	if (!waiting) return;
+	const { message, persisted } = waiting;
+	if (message.repeat === true && !repeat.atPromptTail) return;
+	const validation = validateAdvisoryProvenance(message, cwd, runtime);
+	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
+	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
 	if (validation.allFilesDeleted) return;
 	// Marked, fixed or retired since it was staged: nothing is left to repeat.
-	if (findings.data.repeat === true && !repeat.blockersLive) return;
-	const staged = findings.data.content;
+	// #5999 S1: not when the coordinator took a new session since (a primary's
+	// `/new` empties its blocker store, a live subagent's records included): an
+	// emptied store says nothing about the blocker, and the message reads as
+	// historical.
+	if (
+		message.repeat === true &&
+		!repeat.blockersLive &&
+		!validation.reasons.includes("session-mismatch")
+	)
+		return;
+	const staged = message.content;
 	const current = validation.status === "current";
 	// #5532: a message of collapsed lines alone is just those lines.
 	const onlyCappedLines = staged
@@ -256,21 +335,21 @@ export function consumeTurnEndFindings(
 	// blocker it renders within the cap counts: in full toward the cap, as its
 	// pointer line toward the cap's one row. A record from before #5532, or an
 	// MCP turn end's, lists none.
-	if (Array.isArray(findings.data.blockerDeliveries))
-		for (const delivery of findings.data.blockerDeliveries)
+	if (Array.isArray(message.blockerDeliveries))
+		for (const delivery of message.blockerDeliveries)
 			runtime?.recordBlockerDelivery(
 				delivery.filePath,
 				delivery.shown,
 				delivery.displayPath,
 			);
-	if (findings.data.repeat !== true)
+	if (message.repeat !== true)
 		return {
 			messages: onlyCappedLines
 				? lines(staged)
-				: [turnEndMessage(staged, current, findings.data.provenance)],
+				: [turnEndMessage(staged, current, message.provenance)],
 		};
-	const repeatBodies = Array.isArray(findings.data.repeatBodies)
-		? { repeatBodies: findings.data.repeatBodies }
+	const repeatBodies = Array.isArray(message.repeatBodies)
+		? { repeatBodies: message.repeatBodies }
 		: {};
 	return {
 		messages: onlyCappedLines
@@ -281,7 +360,7 @@ export function consumeTurnEndFindings(
 							? staged
 							: `${staged}\n\n${blockerRepeatPointer()}`,
 						current,
-						findings.data.provenance,
+						message.provenance,
 					),
 				],
 		...repeatBodies,
@@ -427,25 +506,9 @@ export function acknowledgeTurnEndFindings(
 	sessionId?: string,
 	address?: string,
 ): void {
-	const findings = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
-		"turn-end-findings",
-		cwd,
-	);
-	if (!findings?.data?.content || findings.data.consumed === true) return;
-	if (addressedElsewhere(findings.data, sessionId, address) !== undefined)
-		return;
-	if (
-		findings.data.hasBlockers === true &&
-		typeof findings.data.sessionId === "string"
-	) {
-		cacheManager.writeCache(
-			"turn-end-findings",
-			{ ...findings.data, consumed: true },
-			cwd,
-		);
-	} else {
-		cacheManager.clearCache("turn-end-findings", cwd);
-	}
+	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
+	if (!waiting) return;
+	settleWaiting(cacheManager, cwd, waiting.persisted, address ?? sessionId);
 }
 
 export function acknowledgeTestFindings(

@@ -36,7 +36,7 @@ afterAll(() => {
 describe("post-filter repairs (#879)", () => {
 	it("has an implementation for every shipped post_filter reference", () => {
 		const source = fs.readFileSync(
-			path.join(process.cwd(), "clients", "tree-sitter-client.ts"),
+			path.join(process.cwd(), "clients", "tree-sitter-post-filters.ts"),
 			"utf8",
 		);
 		const implemented = new Set(

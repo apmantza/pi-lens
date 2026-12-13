@@ -2,6 +2,8 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { normalizeLoggedPath } from "../../../clients/path-utils.js";
 import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 
 const FIXTURE_ROOT = path.join(process.cwd(), "project-trust-fixture");
@@ -39,6 +41,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	async function setup(
@@ -333,6 +336,216 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 		},
 		scaledTestTimeout(60_000),
 	);
+
+	describe("#6098 the touch names why a primary did not answer", () => {
+		// Recurrence: an untrusted project's edit result, `lens_diagnostics` and
+		// sweep all said "could not be started, or was still starting", because
+		// the verdict re-derived the cause and never read the refusal.
+		async function twoPrimaries(admittedFails: boolean) {
+			const { trust, service, spawn } = await setup();
+			const admittedSpawn = vi.fn(async () => undefined);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					root: async () => FIXTURE_ROOT,
+					spawn,
+				},
+				...(admittedFails
+					? [
+							{
+								id: "pyright",
+								name: "Pyright",
+								extensions: [".py"],
+								trustAllowed: true,
+								root: async () => FIXTURE_ROOT,
+								spawn: admittedSpawn,
+							},
+						]
+					: []),
+			]);
+			return { trust, service, spawn };
+		}
+
+		it("only primary refused", async () => {
+			const { trust, service, spawn } = await setup();
+			trust.setProjectTrustState("untrusted");
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+			});
+
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result).toMatchObject({
+				diags: [],
+				inconclusive: true,
+				inconclusiveReason: "primary-unavailable",
+				primaryUnavailableCause: "trustRefused",
+			});
+			trust.resetProjectTrust();
+		});
+
+		it("project-code server refused", async () => {
+			const { trust, service, spawn } = await setup(false, "rust", true);
+			trust.setProjectTrustState("untrusted");
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+			});
+
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result?.primaryUnavailableCause).toBe("trustRefused");
+			trust.resetProjectTrust();
+		});
+
+		it("unknown trust is not a refusal", async () => {
+			// Unknown trust is an older host with no signal: pi has not said no.
+			const { service, spawn } = await setup(false, "rust", true);
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+				nameUnansweredPrimaries: true,
+			});
+
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result?.primaryUnavailableCause).toBe("unstarted");
+		});
+
+		it("failure for another reason is not a refusal", async () => {
+			// An admitted server (the user's own config) whose binary is missing
+			// fails whatever pi says about the project: not a trust refusal.
+			const { trust, service, spawn } = await setup();
+			trust.setProjectTrustState("untrusted");
+			const spawnMissing = vi.fn(async () => undefined);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					trustAllowed: true,
+					root: async () => FIXTURE_ROOT,
+					spawn: spawnMissing,
+				},
+			]);
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+				nameUnansweredPrimaries: true,
+			});
+
+			expect(spawnMissing).toHaveBeenCalled();
+			expect(spawn).not.toHaveBeenCalled();
+			expect(result?.primaryUnavailableCause).toBe("unstarted");
+			trust.resetProjectTrust();
+		});
+
+		it("refused beside a failure", async () => {
+			const { trust, service } = await twoPrimaries(true);
+			trust.setProjectTrustState("untrusted");
+
+			const result = await service.touchFile(FIXTURE_FILE, "x = 1\n", {
+				collectDiagnostics: true,
+			});
+
+			expect(result?.primaryUnavailableCause).toBe("eitherTrust");
+			trust.resetProjectTrust();
+		});
+
+		it("getDiagnostics' health states the refusal, not an unstarted start", async () => {
+			// Round 3 review F3b: the no-client read collects the refused ids too,
+			// so an agent reading `getDiagnosticsHealth` sees the trust cause, not
+			// "could not be started". `spawn` staying silent is the guard: the
+			// refusal happens before any process.
+			const { trust, service, spawn } = await setup(false, "json", true);
+			trust.setProjectTrustState("untrusted");
+
+			const diags = await service.getDiagnostics(FIXTURE_FILE, "full");
+			expect(diags).toEqual([]);
+			expect(spawn).not.toHaveBeenCalled();
+			const health = service.getDiagnosticsHealth(FIXTURE_FILE);
+			expect(String(health?.failureKind ?? "")).toMatch(/^no_clients/);
+			expect(health?.unavailablePrimaryServerIds).toContain("json");
+			expect(health?.primaryUnavailableCause).toBe("trustRefused");
+			trust.resetProjectTrust();
+		});
+
+		it("a refused warm-up beside a failing admitted server is not retried and states the mixed cause", async () => {
+			// Round 3 review F3c: the sweep's warm-up accepts `eitherTrust` (a
+			// refusal beside any other id) like a plain refusal: no backoff, no
+			// second attempt, and the group's files name `primary_trust_mixed`.
+			// The sweep reads the representative file from disk, so this one lives
+			// in a real probe-home fixture (the touch-only cells above never read).
+			const base = fs.mkdtempSync(
+				path.join(process.cwd(), ".probe-home", "trust-mixed-"),
+			);
+			const mixedFile = path.join(base, "main.py");
+			fs.writeFileSync(mixedFile, "x = 1\n");
+			try {
+				await mixedWarmup(base, mixedFile);
+			} finally {
+				fs.rmSync(base, { recursive: true, force: true });
+			}
+		});
+
+		async function mixedWarmup(root: string, file: string) {
+			const { trust, service, spawn } = await setup();
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			const { flushLatencyLog, getLatencyLogPath } =
+				await import("../../../clients/latency-logger.js");
+			const attempts = async () => {
+				await flushLatencyLog();
+				const { rows, skipped } = readNdjsonRows(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				return rows
+					.filter(
+						(row) =>
+							row.phase === "lsp_sweep_warmup_failed" &&
+							row.filePath === normalizeLoggedPath(file),
+					)
+					.map((row) => (row.metadata as { attempt: number }).attempt);
+			};
+			const admittedSpawn = vi.fn(async () => undefined);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					id: "python",
+					name: "Python",
+					extensions: [".py"],
+					root: async () => root,
+					spawn,
+				},
+				{
+					id: "pyright",
+					name: "Pyright",
+					extensions: [".py"],
+					trustAllowed: true,
+					root: async () => root,
+					spawn: admittedSpawn,
+				},
+			]);
+			trust.setProjectTrustState("untrusted");
+
+			const first = await service.runWorkspaceDiagnostics(root, {
+				files: [file],
+			});
+			expect(first.length).toBeGreaterThan(0);
+			for (const result of first)
+				expect(result.unconfirmedReason).toBe("primary_trust_mixed");
+			// #6102: spawn counts miss retries hidden by the registry cooldown.
+			// Count the real warm-up attempt rows for this unique file instead.
+			expect(await attempts()).toEqual([1]);
+
+			const second = await service.runWorkspaceDiagnostics(root, {
+				files: [file],
+			});
+			// A refusal is not cached cold: the next sweep makes one fresh
+			// warm-up attempt and retains the cause rather than a cached skip.
+			expect(await attempts()).toEqual([1, 1]);
+			for (const result of second)
+				expect(result.unconfirmedReason).toBe("primary_trust_mixed");
+			trust.resetProjectTrust();
+		}
+	});
 
 	it("forces allowInstall=false for the spawn options under denial", async () => {
 		// Trust denial short-circuits before spawn, so the install policy is

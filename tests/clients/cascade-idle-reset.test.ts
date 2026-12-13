@@ -239,7 +239,7 @@ describe("#3483 cascade: a neighbour lost to an idle reset stays unconfirmed", (
 				if (filePath === n1) {
 					if (options.reset) destroyed = true;
 					n1Entered();
-					return { diags: options.n1Diags };
+					return { diags: options.n1Diags, confirmation: "confirmed" };
 				}
 				await n1Touched;
 				// Destroyed: the entry return. Live: no client for this file.

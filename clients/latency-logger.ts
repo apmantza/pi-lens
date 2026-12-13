@@ -190,6 +190,7 @@ const LAST_PHASE_EXCLUDED = new Set([
 	"test_runner_failed_target_state",
 	"turn_end_test_selection",
 	"lsp_aux_wait_outcome",
+	"lsp_first_contact_probe_end",
 	"tool_set_mutation",
 	"tool_set_decision",
 	"availability_decision",

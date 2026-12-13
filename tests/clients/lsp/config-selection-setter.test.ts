@@ -26,6 +26,7 @@ import {
 	stripSource,
 } from "../../support/sweep-kit.js";
 import { repoRoot } from "../../support/flake-shape-scan.js";
+import { TREE_WALK_TIMEOUT_MS } from "../../support/test-timeout-scale.js";
 
 afterEach(() => {
 	resetLSPConfigStateForTests();
@@ -90,34 +91,38 @@ describe("_setServersForFileForTests", () => {
 		).toContain("typescript");
 	});
 
-	it("is named by no product source file", () => {
-		// Product source = everything shipped: clients, tools, mcp, scripts and
-		// the entry file. Only the defining module (and its built twin) may carry the name.
-		const defining = new Set(
-			["ts", "js"].map((ext) =>
-				path.join(repoRoot, `clients/lsp/config.${ext}`),
-			),
-		);
-		const roots = ["clients", "tools", "mcp", "scripts"].map((dir) =>
-			path.join(repoRoot, dir),
-		);
-		const files = [
-			path.join(repoRoot, "index.ts"),
-			...roots.flatMap((root) =>
-				fs.existsSync(root)
-					? listSourceFiles(root, {
-							extensions: [".ts", ".mjs", ".js"],
-							skipTests: true,
-						})
-					: [],
-			),
-		].filter((file) => !defining.has(file));
-		assertNonEmptyScan("product source files", files.length, 100);
-		const naming = files
-			.filter((file) => namesSetter(fs.readFileSync(file, "utf8")))
-			.map((file) => relativePosix(repoRoot, file));
-		expect(naming.join(",")).toBe("");
-	});
+	it(
+		"is named by no product source file",
+		() => {
+			// Product source = everything shipped: clients, tools, mcp, scripts and
+			// the entry file. Only the defining module (and its built twin) may carry the name.
+			const defining = new Set(
+				["ts", "js"].map((ext) =>
+					path.join(repoRoot, `clients/lsp/config.${ext}`),
+				),
+			);
+			const roots = ["clients", "tools", "mcp", "scripts"].map((dir) =>
+				path.join(repoRoot, dir),
+			);
+			const files = [
+				path.join(repoRoot, "index.ts"),
+				...roots.flatMap((root) =>
+					fs.existsSync(root)
+						? listSourceFiles(root, {
+								extensions: [".ts", ".mjs", ".js"],
+								skipTests: true,
+							})
+						: [],
+				),
+			].filter((file) => !defining.has(file));
+			assertNonEmptyScan("product source files", files.length, 100);
+			const naming = files
+				.filter((file) => namesSetter(fs.readFileSync(file, "utf8")))
+				.map((file) => relativePosix(repoRoot, file));
+			expect(naming.join(",")).toBe("");
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("reads code, not prose: a comment that mentions the setter is no use of it", () => {
 		// Recurrence: a raw-text scan reds on a doc comment in `clients/` that

@@ -772,9 +772,10 @@ describe("computeCascadeForFile", () => {
 			);
 
 			mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
-			const touchFile = vi
-				.fn()
-				.mockResolvedValue({ diags: [lspError("cross-file type error")] });
+			const touchFile = vi.fn().mockResolvedValue({
+				diags: [lspError("cross-file type error")],
+				confirmation: "confirmed",
+			});
 			installLspService({
 				...makeLspServiceDouble(),
 				getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
@@ -2660,9 +2661,10 @@ describe("computeCascadeForFile", () => {
 				installLspService({
 					...makeLspServiceDouble(),
 					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
-					touchFile: vi
-						.fn()
-						.mockResolvedValue({ diags: [lspError("python broken")] }),
+					touchFile: vi.fn().mockResolvedValue({
+						diags: [lspError("python broken")],
+						confirmation: "confirmed",
+					}),
 					getDiagnostics: vi.fn(),
 				});
 
@@ -2733,7 +2735,10 @@ describe("computeCascadeForFile", () => {
 								setMtime(primary, T_EDIT);
 							}
 							vi.setSystemTime(T_REC);
-							return { diags: [lspError("cross-file error")] };
+							return {
+								diags: [lspError("cross-file error")],
+								confirmation: "confirmed",
+							};
 						}),
 						getDiagnostics: vi.fn(),
 					});
@@ -2822,9 +2827,10 @@ describe("computeCascadeForFile", () => {
 				installLspService({
 					...makeLspServiceDouble(),
 					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
-					touchFile: vi
-						.fn()
-						.mockResolvedValue({ diags: [lspError("cascade result")] }),
+					touchFile: vi.fn().mockResolvedValue({
+						diags: [lspError("cascade result")],
+						confirmation: "confirmed",
+					}),
 					getDiagnostics: vi.fn(),
 				});
 
@@ -2874,6 +2880,67 @@ describe("computeCascadeForFile", () => {
 				expect(getFileDiagnostics(neighbor)?.[0]?.message).toBe(
 					"cascade result",
 				);
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		// #6105: a neighbour the touch declined (an unregistered worktree) carries
+		// no `inconclusive` flag, so its empty list read as a confirmed clean: it
+		// wiped the neighbour's footer row, and the run said nothing about it.
+		it("a DECLINED active touch does NOT wipe a live footer finding, and the run names the neighbour (#6105)", async () => {
+			const env = setupTestEnvironment("cascade-reconcile-declined-touch-");
+			try {
+				const primary = path.join(env.tmpDir, "model.py");
+				const neighbor = path.join(env.tmpDir, "api.py");
+				fs.writeFileSync(primary, "class User: pass\n");
+				fs.writeFileSync(neighbor, "from model import User\n");
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					touchFile: vi.fn().mockResolvedValue({
+						diags: [],
+						skipReason: "outside-project-root",
+					}),
+					getDiagnostics: vi.fn(),
+				});
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const { recordDiagnostics, getFileDiagnostics } =
+					await import("../../clients/widget-state.js");
+				recordDiagnostics(
+					neighbor,
+					[
+						{
+							tool: "lsp",
+							severity: "error",
+							semantic: "blocking",
+							message: "live cross-file error",
+						},
+					],
+					1,
+				);
+
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 5,
+				});
+
+				expect(getFileDiagnostics(neighbor)?.map((d) => d.message)).toEqual([
+					"live cross-file error",
+				]);
+				expect(run.observedNeighborPaths).toBeUndefined();
+				expect(run.result?.formatted).toContain(
+					"no clean result was confirmed:\n  api.py",
+				);
+				const touched = mocks.logCascade.mock.calls
+					.map(([entry]) => entry)
+					.find((entry) => entry.phase === "neighbor_touch");
+				expect(touched?.metadata).toMatchObject({
+					inconclusive: true,
+					skipReason: "outside-project-root",
+				});
 			} finally {
 				env.cleanup();
 			}
@@ -4600,8 +4667,11 @@ describe("computeCascadeForFile", () => {
 				);
 				const touchFile = vi
 					.fn()
-					.mockResolvedValueOnce({ diags: [] })
-					.mockResolvedValueOnce({ diags: [lspError("broken by the edit")] });
+					.mockResolvedValueOnce({ diags: [], confirmation: "confirmed" })
+					.mockResolvedValueOnce({
+						diags: [lspError("broken by the edit")],
+						confirmation: "confirmed",
+					});
 				installLspService({
 					...makeLspServiceDouble(),
 					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),

@@ -81,6 +81,11 @@ function sweepShapeFiles(): Array<{ file: string; source: string }> {
 }
 
 const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
+	// #5960 r3 (F7): the nested-copy skip reads two named real rows (prisma,
+	// typescript) through LSP_FIXTURES. It walks no population, and its empty
+	// checks assert the probe's own silence, not a directory or fixture sweep.
+	"tests/scripts/clean-signal.test.ts":
+		"single-row lookups of two real LSP fixtures by language (prisma, typescript), no population walk; the empty checks are the probe's own silence assertions",
 	// #5411: an outcome table over four report-scanning clients. Its readdir
 	// census asks whether one run left a report directory behind in its own
 	// scratch parent, so there is no source population to floor.
@@ -126,6 +131,10 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"registry relation assertions without a blindable source walk",
 	"tests/clients/lsp/server-policy.test.ts":
 		"server policy behavior cases, not the LSP fixture population sweep",
+	// #5937: a pass-through recorder over node:fs/promises readdir; one cell
+	// asserts a TypeScript boundary probe lists nothing on one fixture dir.
+	"tests/clients/lsp/root-walk-hops-5814.test.ts":
+		"root-walk probe-count cells over a fixture tree; its readdir recorder asserts one boundary probe made no listing (#5937), not a production population sweep",
 	"tests/clients/ephemeral-root.test.ts":
 		"temporary-checkout behavior cases (#1129); it lists one fixture checkout and one sweep directory, not a source population sweep",
 	"tests/tools/path-glob-5371-reader.test.ts":

@@ -17,9 +17,10 @@
  * workflow's `add-paths` produces for that PR.
  */
 import { describe, expect, it } from "vitest";
-import { lintLocalPrBody } from "../../scripts/check-pr-body.mjs";
+import { lintLocalPrBody, testCorpus } from "../../scripts/check-pr-body.mjs";
 import { renderPromotionBody } from "../../scripts/lib/lsp-idle-eviction-promote.mjs";
 import { buildRefreshPrBody } from "../../scripts/lib/refresh-flips.mjs";
+import { renderDriftBody } from "../../scripts/runner-capture-drift.mjs";
 
 const fileDiff = (file: string) =>
 	`diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`;
@@ -33,13 +34,16 @@ const REFRESH_DIFF = [
 	.map(fileDiff)
 	.join("");
 const PROMOTE_DIFF = [
-	"clients/lsp/server.ts",
+	"clients/lsp/servers/simple.ts",
 	"tests/config/lsp-idle-eviction-reasons.json",
 	"tests/config/lsp-idle-eviction-registry.test.ts",
 	".changelog/3989-lsp-idle-eviction-promote.md",
 ]
 	.map(fileDiff)
 	.join("");
+
+const DRIFT_TITLE =
+	"test(fixtures): re-capture drifted runner fixtures (refs #5951)";
 
 const REFRESH_TITLE = "docs(nightly): refresh LSP capability docs (refs #3217)";
 const PROMOTE_TITLE =
@@ -50,11 +54,28 @@ const PROMOTE_TITLE =
 const postImages = (diff: string) =>
 	new Map([...diff.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => [m[1], "new\n"]));
 
-function lint(body: string, title: string, diff: string) {
-	// Only the PR diff is the workflow's. Every other git read throws, which the
-	// lint answers with its in-process walk of tests/, so a citation in a body
-	// is still judged against the tree and no git process is spawned (the
-	// real-process-spawn ratchet, tests/clients/flake-shape-ratchet.test.ts).
+// Walk tests/ once per file rather than once per lint() call (#6044): each
+// rendered body cites real census/registry test files under tests/, and a
+// per-call in-process walk timed out at 5000 ms on CI shard 1.
+const noGit = (() => {
+	throw new Error("git is not available in this test");
+}) as never;
+const sharedCorpus = testCorpus({
+	cwd: process.cwd(),
+	workingTree: true,
+	git: noGit,
+});
+
+function lint(
+	body: string,
+	title: string,
+	diff: string,
+	corpusOverride = sharedCorpus,
+) {
+	// Only the PR diff is the workflow's. Every other git read throws, so no
+	// git process is spawned (the real-process-spawn ratchet,
+	// tests/clients/flake-shape-ratchet.test.ts). Citations are checked against
+	// the real tests/ tree via `sharedCorpus`, walked once for the whole file.
 	const git = ((args: string[]) => {
 		if (args[0] === "diff") return diff;
 		throw new Error("git is not available in this test");
@@ -64,13 +85,16 @@ function lint(body: string, title: string, diff: string) {
 	// composers' output.
 	const trackers = title.includes("#3217")
 		? ["460", "390", "529", "3217"]
-		: ["3989", "3645", "3622", "1332"];
+		: title.includes("#5951")
+			? ["5951"]
+			: ["3989", "3645", "3622", "1332"];
 	return lintLocalPrBody(body, process.cwd(), git, {
 		title,
 		headFiles: postImages(diff),
 		bugClosing: false,
 		bugReferenced: false,
 		refsRemainderTrackers: trackers.map(Number),
+		testCorpus: corpusOverride,
 	});
 }
 
@@ -151,6 +175,19 @@ describe("the LSP-docs refresh PR body passes the body lint (#5062)", () => {
 		expect(testsSection(body)).not.toContain("classified the flips");
 		expect(testsSection(body)).toContain("The flip check could not run");
 	});
+
+	// #6044: lintLocalPrBody must forward a caller-supplied testCorpus instead
+	// of re-walking tests/ on every call. An empty corpus proves the forwarded
+	// value is used rather than falling back to a full tree walk.
+	it("uses the supplied testCorpus without re-walking tests/ (#6044)", () => {
+		const body = buildRefreshPrBody({ flips: [], landing: "manual" });
+		const emptyCorpus = { paths: new Set<string>(), titles: new Set<string>() };
+		const result = lint(body, REFRESH_TITLE, REFRESH_DIFF, emptyCorpus);
+		expect(result.valid).toBe(false);
+		expect(result.errors.join("\n")).toContain(
+			"tests/config/lsp-first-publish-census.test.ts",
+		);
+	});
 });
 
 describe("the idle-eviction promotion PR body passes the body lint (#5062)", () => {
@@ -179,5 +216,84 @@ describe("the idle-eviction promotion PR body passes the body lint (#5062)", () 
 		expect(lint(body, PROMOTE_TITLE, PROMOTE_DIFF).errors).toEqual([]);
 		// The marker the next night's closed-PR scan reads must survive.
 		expect(body).toContain("<!-- idle-evict-set: ");
+	});
+});
+
+describe("the runner-fixture drift PR body passes the body lint (#6011)", () => {
+	// Recurrence: PR #6010, the first nightly fixture PR, said `Refs #5951` with
+	// no `Remaining #5951:` line (land.sh exit 4, REFS-NO-REMAINDER) and none of
+	// the template sections, so `pr-body.sh` refused a one-line edit until the
+	// orchestrator rewrote the whole body by hand. The drift below is the shape
+	// of #6010's captured summary: changed fixtures, held rows, skipped rows.
+	const drifted = ["cue-vet", "dart-analyze", "javac", "rubocop"].map(
+		(dir) => ({
+			rel: `${dir}/real.captured.json`,
+			kind: "changed" as const,
+			tool: dir.split("-")[0],
+			changes: [
+				"version 1.0.0 → 1.1.0",
+				"availability probe answers",
+				"clean run",
+			],
+		}),
+	);
+	const held = [
+		{
+			rel: "fish-indent/real.captured.json",
+			tool: "fish",
+			reason: "CI tool older than fixture" as const,
+			fixtureVersion: "4.9.3",
+			runnerVersion: "3.7.0",
+		},
+	];
+	const diff = drifted
+		.map((d) => fileDiff(`tests/fixtures/runner-output/${d.rel}`))
+		.join("");
+
+	it("passes as generated, with a Remaining line for #5951", () => {
+		const body = renderDriftBody(
+			drifted,
+			["actionlint", "vale"],
+			36,
+			["x/y"],
+			held,
+		);
+		expect(body).toMatch(/^Remaining #5951: \S.+$/m);
+		expect(lint(body, DRIFT_TITLE, diff).errors).toEqual([]);
+	});
+
+	it("passes with nothing held and every fixture re-captured", () => {
+		const body = renderDriftBody(drifted, [], 36);
+		expect(lint(body, DRIFT_TITLE, diff).errors).toEqual([]);
+	});
+
+	it("keeps the drift table under the change outline", () => {
+		const body = renderDriftBody(drifted, [], 36);
+		const outline = body.indexOf("## Change outline");
+		expect(outline).toBeGreaterThan(-1);
+		expect(body.indexOf("| Fixture | Tool | What moved |")).toBeGreaterThan(
+			outline,
+		);
+		expect(body.indexOf("## Proof and checks")).toBeGreaterThan(
+			body.indexOf("| Fixture | Tool | What moved |"),
+		);
+	});
+
+	it("passes at the table cap, with every fixture held and skipped", () => {
+		const many = Array.from({ length: 45 }, (_, i) => ({
+			...drifted[0],
+			rel: `r${i}/real.captured.json`,
+			tool: `t${i}`,
+		}));
+		const manyHeld = Array.from({ length: 45 }, (_, i) => ({
+			...held[0],
+			rel: `h${i}/real.captured.json`,
+		}));
+		const skipped = Array.from({ length: 45 }, (_, i) => `tool-${i}`);
+		const body = renderDriftBody(many, skipped, 120, [], manyHeld);
+		const bigDiff = many
+			.map((d) => fileDiff(`tests/fixtures/runner-output/${d.rel}`))
+			.join("");
+		expect(lint(body, DRIFT_TITLE, bigDiff).errors).toEqual([]);
 	});
 });

@@ -1,10 +1,25 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
 
 const fixtures = path.join(process.cwd(), "tests", "fixtures", "turn-state");
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+/**
+ * The project data directory for a fixture project, pinned inside it: an
+ * ambient `PILENS_DATA_DIR` (a prove-diff scratch tree sets one) moved the
+ * reader away from a hand-built `<cwd>/.pi-lens` and redded every case.
+ */
+function fixtureDataDir(cwd: string): string {
+	vi.stubEnv("PILENS_DATA_DIR", path.join(cwd, "data"));
+	return getProjectDataDir(cwd);
+}
 
 describe("#3613 turn-state durable record corpus", () => {
 	it("reads the v1 record through the new CacheManager reader", () => {
@@ -15,7 +30,7 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-v1-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
@@ -57,13 +72,12 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
 				JSON.stringify(parsed),
 			);
-			// CacheManager resolves the legacy project-local directory when present.
 			const state = new CacheManager(false).readTurnState(cwd);
 			expect(state.sessions?.expired).toBeUndefined();
 			expect(state.sessions?.["secondary-a"]).toBeDefined();
@@ -92,7 +106,7 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
@@ -119,7 +133,7 @@ describe("#3613 turn-state durable record corpus", () => {
 			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-"),
 		);
 		try {
-			const dataDir = path.join(cwd, ".pi-lens");
+			const dataDir = fixtureDataDir(cwd);
 			fs.mkdirSync(dataDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(dataDir, "turn-state.json"),
@@ -138,6 +152,90 @@ describe("#3613 turn-state durable record corpus", () => {
 			).toBeUndefined();
 			expect(cache.readTurnState(cwd).sessions?.["secondary-b"]).toBeDefined();
 			expect(cache.readTurnState(cwd).owner?.id).toBe("primary");
+		} finally {
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
+	// RECURRENCE GUARDED: #5987. The reader now prefers a session's own
+	// partition and gives a writer beside a live foreign owner one of its own;
+	// every released shape must still resolve each owner to its own worklist.
+	it.each([
+		["v1-owner.json", "owner-session", undefined, ["owned.ts"]],
+		["v2.json", "secondary-a", "secondary-a", ["secondary.ts"]],
+		["v3-foreign-partition.json", "pi-beside", "pi-beside", ["mine.ts"]],
+	] as const)(
+		"resolves the owner's own worklist in %s",
+		(name, owner, partition, files) => {
+			const parsed = JSON.parse(
+				fs.readFileSync(path.join(fixtures, name), "utf8"),
+			);
+			const cwd = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-turn-state-fixture-5987-"),
+			);
+			try {
+				const dataDir = fixtureDataDir(cwd);
+				fs.mkdirSync(dataDir, { recursive: true });
+				fs.writeFileSync(
+					path.join(dataDir, "turn-state.json"),
+					JSON.stringify(parsed),
+				);
+				const cache = new CacheManager(false);
+				const id = cache.selectTurnStateWorklist(cwd, {
+					kind: "pi",
+					id: owner,
+				}).partition;
+				expect(id).toBe(partition);
+				expect(Object.keys(cache.readTurnState(cwd, id).files)).toEqual(files);
+				// The envelope a pre-partition reader projects is unchanged.
+				expect(Object.keys(cache.readTurnState(cwd).files)).toEqual(
+					Object.keys(parsed.files),
+				);
+			} finally {
+				fs.rmSync(cwd, { recursive: true, force: true });
+			}
+		},
+	);
+
+	// RECURRENCE GUARDED: #5994 r4 (T-CB5yt). A pre-PR build's claim left the
+	// claimant's secondary partition beside the envelope it took (this record
+	// is what 9b0ce22c1 wrote). This build's writer preferred that partition,
+	// while the holder's turn end selects the envelope, so the holder's next
+	// edit was never covered.
+	it("writes a holder's edit to the envelope its turn end selects", () => {
+		const parsed = JSON.parse(
+			fs.readFileSync(path.join(fixtures, "v2-claimed-secondary.json"), "utf8"),
+		);
+		const cwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-turn-state-fixture-5994-"),
+		);
+		try {
+			const dataDir = fixtureDataDir(cwd);
+			fs.mkdirSync(dataDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(dataDir, "turn-state.json"),
+				JSON.stringify(parsed),
+			);
+			const edited = path.join(cwd, "src", "new.ts");
+			fs.mkdirSync(path.dirname(edited), { recursive: true });
+			fs.writeFileSync(edited, "export const x = 1;\n");
+			const cache = new CacheManager(false);
+			cache.addModifiedRange(
+				edited,
+				{ start: 1, end: 1 },
+				false,
+				cwd,
+				"pi-s",
+				"pi",
+			);
+			const selection = cache.selectTurnStateWorklist(cwd, {
+				kind: "pi",
+				id: "pi-s",
+			});
+			expect(Object.keys(selection.worklist.files).sort()).toEqual([
+				"src/new.ts",
+				"src/primary.ts",
+			]);
 		} finally {
 			fs.rmSync(cwd, { recursive: true, force: true });
 		}

@@ -10,6 +10,7 @@ import { bounded, withBudget } from "./deadline-utils.js";
 import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
 import type { DeadCodeResult } from "./dead-code-client.js";
 import { deadCodeIssueCount } from "./dead-code-client.js";
+import { readProjectJsonAsync } from "./json-cache-read.js";
 import { logDeadCodeScan } from "./dead-code-logger.js";
 import {
 	incrementDegradationCount,
@@ -55,10 +56,8 @@ import { resetCascadeTierSessionState } from "./lsp/cascade-tier.js";
 import type { LSPShutdownOptions } from "./lsp/client.js";
 import { initLSPConfig, loadLSPConfig } from "./lsp/config.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "./lsp/workspace-diagnostics-session.js";
-import {
-	resetDirectLspCommandAvailability,
-	resetLSPCaseSensitivityState,
-} from "./lsp/server.js";
+import { resetDirectLspCommandAvailability } from "./lsp/server-launch.js";
+import { resetLSPCaseSensitivityState } from "./lsp/server-roots.js";
 import { loadLspService } from "./lsp-lazy.js";
 import type { OpengrepResult } from "./opengrep-client.js";
 import { resetManagedToolRefreshSession } from "./installer/managed-tool-refresh-session.js";
@@ -170,6 +169,7 @@ interface SessionStartDeps {
 	globalConfig?: PiLensGlobalConfig;
 	projectConfig?: PiLensProjectConfig;
 	notify: (msg: string, level: "info" | "warning" | "error") => void;
+	projectTrustNotice?: string;
 	dbg: (msg: string) => void;
 	log: (msg: string) => void;
 	/**
@@ -1203,16 +1203,18 @@ async function probePrettierInstall(
 ): Promise<void> {
 	const pkgPath = path.join(analysisRoot, "package.json");
 	try {
-		const raw = await nodeFs.promises.readFile(pkgPath, "utf-8");
-		const pkg = JSON.parse(raw) as {
+		const read = await readProjectJsonAsync<{
 			dependencies?: Record<string, string>;
 			devDependencies?: Record<string, string>;
 			prettier?: unknown;
-		};
+		} | null>(pkgPath);
+		// No readable package.json at the cwd root: nothing declares prettier.
+		if (read.kind !== "ok") return;
+		const pkg = read.value;
 		const usesPrettier =
-			!!pkg.devDependencies?.prettier ||
-			!!pkg.dependencies?.prettier ||
-			pkg.prettier !== undefined;
+			!!pkg?.devDependencies?.prettier ||
+			!!pkg?.dependencies?.prettier ||
+			pkg?.prettier !== undefined;
 		if (usesPrettier) {
 			dbg("session_start: project uses prettier, ensuring install...");
 			ensureTool("prettier")
@@ -2404,6 +2406,8 @@ export interface SessionStartGuidanceOptions {
 	 * introduced by the agent's own edits (`contextInjection.requirePreExistingFixes`).
 	 */
 	requirePreExistingFixes?: boolean | undefined;
+	/** One-session notice for a host trust denial; delivered outside the prompt prefix. */
+	projectTrustNotice?: string | undefined;
 }
 
 /** Compose the read-substitute funnel from whichever of its tools are enabled. */
@@ -2497,6 +2501,7 @@ export function renderSessionStartGuidance(
 		lines.push("Key tools (see each tool's own description for args):");
 		lines.push(...bullets);
 	}
+	if (options.projectTrustNotice) lines.push(options.projectTrustNotice);
 	return [lines.join("\n")];
 }
 
@@ -2721,12 +2726,14 @@ export async function handleSessionStart(
 						);
 						// Best-effort: a save failure must never affect warmup itself —
 						// saveRuntimeProjectSnapshot already swallows its own errors.
-						saveRuntimeProjectSnapshot({
-							cwd: warmupSnapshotRoot,
-							runtime: deps.runtime,
-							startupScan: scan,
-							dbg: warmupDbg,
-						});
+						if (deps.runtime.isCurrentSession(sessionGenerationAtStart)) {
+							saveRuntimeProjectSnapshot({
+								cwd: warmupSnapshotRoot,
+								runtime: deps.runtime,
+								startupScan: scan,
+								dbg: warmupDbg,
+							});
+						}
 					}
 					logLatency({
 						type: "phase",
@@ -3147,6 +3154,19 @@ export async function handleSessionStart(
 		});
 		logHostReadyDelay(deps, cwd);
 		emitSmellsSessionStartLine(dbg, sessionStartMs);
+		if (
+			deps.projectTrustNotice &&
+			runtime.isCurrentSession(sessionGenerationAtStart)
+		) {
+			cacheManager.writeCache<SessionStartGuidanceRecord>(
+				"session-start-guidance",
+				{
+					content: deps.projectTrustNotice,
+					sessionId: runtime.telemetrySessionId,
+				},
+				cwd,
+			);
+		}
 		return;
 	}
 
@@ -3364,6 +3384,7 @@ export async function handleSessionStart(
 		disabledToolNames: deps.disabledToolNames,
 		requirePreExistingFixes:
 			deps.globalConfig?.contextInjection?.requirePreExistingFixes,
+		projectTrustNotice: deps.projectTrustNotice,
 	});
 
 	runtime.projectRulesScan = scanProjectRules(analysisRoot);

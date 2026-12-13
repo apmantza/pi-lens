@@ -43,7 +43,12 @@ import {
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { logActionableWarningsEvent } from "./actionable-warnings-logger.js";
 import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
-import { commitDurableStore } from "./durable-store.js";
+import {
+	commitDurableStore,
+	DurableStoreUnreadableError,
+	jsonObjectStore,
+	readDurableStore,
+} from "./durable-store.js";
 import { hashContentBytes } from "./content-stamp.js";
 import { establishToolAgreement } from "./tool-agreement.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
@@ -341,30 +346,15 @@ function serializeAction(action: LSPCodeAction): ActionableWarningAction {
 	};
 }
 
-function deserializeSuppressionState(
-	contents: string | undefined,
-): WarningStateFile {
-	try {
-		const parsed = JSON.parse(contents ?? "") as unknown;
-		return parsed && typeof parsed === "object"
-			? (parsed as WarningStateFile)
-			: {};
-	} catch {
-		return {};
-	}
-}
+const SUPPRESSION_STATE_SHAPE = jsonObjectStore<WarningStateFile>(["warnings"]);
 
+/** A file this process cannot read as itself reads as no suppression and is
+ * recorded once (#5983): the warnings it would have hidden are shown. */
 function readSuppressionState(cwd: string): WarningStateFile {
-	const statePath = path.join(
-		getProjectDataDir(cwd),
-		"cache",
-		"actionable-warning-state.json",
+	return readDurableStore(
+		path.join(getProjectDataDir(cwd), "cache", "actionable-warning-state.json"),
+		SUPPRESSION_STATE_SHAPE,
 	);
-	try {
-		return deserializeSuppressionState(fs.readFileSync(statePath, "utf8"));
-	} catch {
-		return {};
-	}
 }
 
 function updateWarningState(
@@ -382,7 +372,7 @@ function updateWarningState(
 	hook?.();
 	commitDurableStore({
 		path: statePath,
-		deserialize: deserializeSuppressionState,
+		shape: SUPPRESSION_STATE_SHAPE,
 		merge: (state) => {
 			const now = new Date().toISOString();
 			state.warnings ??= {};
@@ -1424,7 +1414,14 @@ function assembleReport(
 	},
 ): ActionableWarningsReport {
 	const merged = mergeWarnings(records);
-	updateWarningState(cwd, merged);
+	try {
+		updateWarningState(cwd, merged);
+	} catch (err) {
+		// none: a store this process cannot read as itself stays as it is; the
+		// seam recorded the refusal once (#5983) and this advisory report carries
+		// on with no suppression applied. Any other failure is not this refusal.
+		if (!(err instanceof DurableStoreUnreadableError)) throw err;
+	}
 	// legacyId is #1816 migration bookkeeping for updateWarningState above —
 	// strip it before the report leaves this function, so it never lands in
 	// the `<project-data-dir>/cache/actionable-warnings.json` cache file or any
@@ -2155,6 +2152,8 @@ export async function applyConservativeActionableWarningFixes(args: {
 	maxFixes?: number;
 	dbg?: (msg: string) => void;
 	mutationContext?: LspMutationContext;
+	/** #5998: keeps the fixed file's blocker record across each fix. */
+	ownWrite?: (filePath: string) => (wrote?: boolean) => void;
 }): Promise<ActionableWarningsAutofixSummary> {
 	const summary: ActionableWarningsAutofixSummary = {
 		considered: 0,
@@ -2279,6 +2278,7 @@ export async function applyConservativeActionableWarningFixes(args: {
 					summary.skipped.push({ id: warning.id, reason: "multi_file_edit" });
 					continue;
 				}
+				const settleOwnWrite = args.ownWrite?.(target);
 				const applied = await applyWorkspaceEdit(edit, args.cwd, {
 					// #3541: the code action's positions are the server's view of
 					// `content`; inside pi's queue the edit applies only to it. A
@@ -2292,7 +2292,13 @@ export async function applyConservativeActionableWarningFixes(args: {
 								},
 							}
 						: {}),
+				}).catch((err: unknown) => {
+					// A refused edit wrote nothing: the bytes that made it stale are
+					// somebody else's.
+					settleOwnWrite?.(false);
+					throw err;
 				});
+				settleOwnWrite?.();
 				appliedResults.push(applied);
 				for (const changedFile of applied.files) changedFiles.add(changedFile);
 				summary.applied++;

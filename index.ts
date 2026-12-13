@@ -27,6 +27,7 @@ import {
 import {
 	adoptProjectTrustFromPorts,
 	assertInstallAllowed,
+	UNTRUSTED_PROJECT_NOTICE,
 	readProjectTrustFromContext,
 	setHostProjectTrustLoader,
 } from "./clients/project-trust.js";
@@ -245,6 +246,7 @@ import {
 	consumeSessionStartGuidance,
 	consumeTurnEndFindings,
 } from "./clients/runtime-context.js";
+import { updateDeliverySlot } from "./clients/turn-end-deliveries.js";
 import {
 	consumeStagedTestRunnerFindings,
 	deliverStagedTestRunnerFindings,
@@ -364,6 +366,7 @@ import {
 	logCacheUsage,
 	observeCacheContext,
 	observeCachePrefix,
+	observedProviderCacheHit,
 	recordToolResultDelivery,
 	recordTurnEndAdvisoryBytes,
 } from "./clients/cache-observability.js";
@@ -1461,13 +1464,30 @@ function activateExtension(hostPi: ExtensionAPI) {
 		retainLimitsFromConfig(globalConfig?.contextInjection),
 	);
 	let lensWidgetVisible = globalConfig?.widget?.visible !== false;
+	// The header row is a click target: a plain left click hides every row below
+	// it until the next header click. Session-scoped, so a widget hidden and
+	// mounted again keeps the user's choice.
+	let lensWidgetCollapsed = false;
 	let mountedLensWidgetUi: LensWidgetUi | undefined;
 	let widgetMountFailureLogged = false;
-	type LensWidgetTui = { requestRender: () => void };
+	type LensWidgetTui = { requestRender: (force?: boolean) => void };
 	type LensWidgetTheme = { fg: (color: string, s: string) => string };
+	/** The subset of pi-tui's `TuiMouseEvent` the header click reads. */
+	type LensWidgetMouseEvent = {
+		type: string;
+		button: string;
+		y: number;
+		shift: boolean;
+		alt: boolean;
+		ctrl: boolean;
+	};
 	type LensWidgetComponent = {
 		render: (width: number) => string[];
 		invalidate: () => void;
+		/** Optional: hosts predating mouse dispatch never call it. */
+		handleMouse?: (
+			event: LensWidgetMouseEvent,
+		) => { handled: true } | undefined;
 	};
 	type LensWidgetFactory = (
 		tui: LensWidgetTui,
@@ -1483,6 +1503,38 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const widgetPlacement: "aboveEditor" | "belowEditor" =
 		globalConfig?.widget?.position ?? "belowEditor";
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
+
+	/** True when a mouse event is the widget's collapse toggle: an unmodified
+	 * left `click` on row 0, or on row 1 while collapsed. A one-line frame has no
+	 * body to hide, so it takes no toggle at all (#6049 review). */
+	function isWidgetCollapseClick(
+		event: LensWidgetMouseEvent,
+		collapsed: boolean,
+		contentLines: number,
+	): boolean {
+		if (contentLines <= 1) return false;
+		if (event.type !== "click" || event.button !== "left") return false;
+		if (event.shift || event.alt || event.ctrl) return false;
+		return event.y === 0 || (collapsed && event.y === 1);
+	}
+
+	/** Flip the widget's collapsed state for one event. Kept beside the mount
+	 * rather than inside it so its branches do not raise that function's
+	 * complexity (#6049 review). */
+	function toggleWidgetCollapsed(
+		event: LensWidgetMouseEvent,
+		tui: LensWidgetTui,
+		contentLines: number,
+	): { handled: true } | undefined {
+		if (!isWidgetCollapseClick(event, lensWidgetCollapsed, contentLines)) {
+			return undefined;
+		}
+		lensWidgetCollapsed = !lensWidgetCollapsed;
+		// The collapsed↔expanded step changes the widget's height, so the host
+		// needs a forced repaint, not a plain invalidation.
+		tui.requestRender(true);
+		return { handled: true as const };
+	}
 
 	/**
 	 * #1334 S2: the widget is a terminal-only custom component. The host's own
@@ -1517,18 +1569,31 @@ function activateExtension(hostPi: ExtensionAPI) {
 			(tui: LensWidgetTui, theme: LensWidgetTheme) => {
 				// #3959: read once per mount, like the other session-scoped flags.
 				const compactWidget = getLensFlag("lens-compact-widget") === true;
+				// The CONTENT lines this component drew last, separator excluded. A
+				// click on a one-line widget (an LSP-only session's header) has no body
+				// to hide, and flipping the state unseen would make the next blocker
+				// frame open collapsed (#6049 review).
+				let renderedLines = 0;
 				renderInvalidator = () => tui.requestRender();
 				setRenderCallback(() => {
 					scheduleStaleReconcile();
 					hostPorts.render.invalidate();
 				});
+				// `ui.compactWidget` already draws the header alone, so there is no
+				// body left to collapse there.
+				const handleMouse = compactWidget
+					? undefined
+					: (event: LensWidgetMouseEvent) =>
+							toggleWidgetCollapsed(event, tui, renderedLines);
 				return {
 					render: (width: number) => {
 						scheduleStaleReconcile();
 						const lines = renderWidget(width, theme, {
 							compact: compactWidget,
 							hideWhenClean: widgetHideWhenClean,
+							collapsed: lensWidgetCollapsed,
 						});
+						renderedLines = lines.length;
 						// Above the editor, a trailing blank line separates the
 						// widget from the next widget stacked beneath it.
 						return widgetPlacement === "aboveEditor" && lines.length > 0
@@ -1539,6 +1604,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 						renderInvalidator = undefined;
 						setRenderCallback(() => {});
 					},
+					// exactOptionalPropertyTypes: only present when it exists, so the
+					// strict-optional ratchet sees no new `undefined` assignment.
+					...(handleMouse ? { handleMouse } : {}),
 				};
 			},
 			{ placement: widgetPlacement },
@@ -1680,53 +1748,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 			];
 
 			notifyUi(ctx, lines.join("\n"), "info");
-		},
-	});
-
-	pi.registerCommand("lens-map", {
-		description:
-			"Render the review graph as a self-contained interactive HTML project map (pan/zoom/hover/click) and write it to disk. Usage: /lens-map",
-		handler: async (_args, ctx) => {
-			const cwd = ctx.cwd ?? process.cwd();
-			try {
-				const { generateLensMap } = await import("./clients/lens-map.js");
-				const result = await generateLensMap(cwd);
-				// testFileCount is normally 0 (the review graph excludes tests by
-				// role since #260) — only mention it when the map-level guard
-				// actually dropped something.
-				const testNote =
-					result.testFileCount > 0
-						? `, ${result.testFileCount} test files excluded`
-						: "";
-				// Compiled twins (X.js merged into X.ts) only occur in
-				// compile-in-place projects — mention only when something merged.
-				const twinNote =
-					result.compiledTwinCount > 0
-						? `, ${result.compiledTwinCount} compiled twins merged`
-						: "";
-				// Untracked-gitignored files dropped from the map (0 outside a
-				// git repo, where the filter degrades to a no-op).
-				const ignoredNote =
-					result.ignoredFileCount > 0
-						? `, ${result.ignoredFileCount} gitignored files excluded`
-						: "";
-				const lines = [
-					`🗺️ Project map written to ${result.filePath}`,
-					`${result.fileCount} files, ${result.edgeCount} edges, ${result.externalCount} external deps excluded${testNote}${twinNote}${ignoredNote}.`,
-				];
-				if (result.truncated) {
-					lines.push(
-						"Graph exceeded the map's node cap — showing the highest-degree files only (see the in-page note).",
-					);
-				}
-				notifyUi(ctx, lines.join("\n"), "info");
-			} catch (err) {
-				notifyUi(
-					ctx,
-					`Failed to generate the project map: ${err instanceof Error ? err.message : String(err)}`,
-					"error",
-				);
-			}
 		},
 	});
 
@@ -2723,6 +2744,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
 						);
 					}
+					// #6098: told once per session start, to the user here and to the
+					// model through the session-start guidance. `unknown` (an MCP host, a
+					// pi without the accessor) stays silent: nothing says the project is
+					// untrusted.
+					const projectTrustNotice =
+						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
+					if (projectTrustNotice !== undefined)
+						notifyUi(ctx, projectTrustNotice, "warning");
 
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager
@@ -2912,6 +2941,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// reaches handleSessionStart and so never publishes an expectation
 					// line of its own — must not re-arm a live primary's claims.
 					resetOncePerSessionPhases();
+					// #5935: an admitted full session_start (including sequential-replacement
+					// for the same session id without an intervening session_shutdown) clears
+					// the incoming session's retained entries and warning latch together,
+					// leaving live siblings and duplicate deliveries untouched.
+					injectionLedger.clearSession(stableSessionId);
 					// #2858: pi owns one observation set per session file. A replacement
 					// shutdown emits the ending file's row before the next set opens.
 					// Open this before the handler below can hang (#2859), so the
@@ -3051,6 +3085,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 						handlerEnteredAt,
 						globalConfig,
 						projectConfig: loadPiLensProjectConfig(runtime.projectRoot),
+						projectTrustNotice,
 						// #2967: the session-start orientation renders from the set the
 						// registration predicate actually loaded, never a constant.
 						disabledToolNames: disabledTools,
@@ -4697,6 +4732,16 @@ function activateExtension(hostPi: ExtensionAPI) {
 					},
 					stableSessionId,
 				);
+				// #5999 S1: its delivery slot goes with it, or every ended subagent
+				// would hold one of the project's slots until the window passed.
+				updateDeliverySlot(shutdownCwd, stableSessionId, {
+					staged: undefined,
+					last: undefined,
+				});
+			} else if (stableSessionId !== undefined && shutdownCwd !== undefined) {
+				// #5987 r2: its work beside another process's envelope sits in its
+				// own partition; mark it for the in-process successor's claim.
+				cacheManager.departTurnStatePartition(shutdownCwd, stableSessionId);
 			}
 			emitCacheUsageSummaryAtSessionEnd(stableSessionId, localRole);
 			clearCachePrefixSession(stableSessionId, localRole);
@@ -5062,12 +5107,18 @@ function activateExtension(hostPi: ExtensionAPI) {
 				return;
 			}
 
+			// #6109: the endpoint the evidence rule compares against, read the same
+			// way the cache records read it.
+			const hostIdentity = readHostModelIdentity(ctx);
 			// #4743: off, the ledger is neither read nor written, and the request is
 			// exactly what it was without the flag. #5770, #5852: unset, it is on
 			// for the API, provider and base URL THIS request's model reports
 			// (`ctx.model` is the host's live model, so a mid-session switch
 			// changes the answer at the next request); the flag and
-			// `contextInjection.retain` decide alone.
+			// `contextInjection.retain` decide alone. #6109: and on once this
+			// session's own usage records prove the provider serves cached prompts,
+			// which is the only evidence a self-hosted engine behind a public
+			// hostname leaves.
 			const retainInjections = resolveRetainInjections(
 				resolvePiLensFlagWithSource(
 					"lens-retain-injections",
@@ -5077,6 +5128,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 				),
 				ctx.model,
 				prefixSessionId,
+				observedProviderCacheHit(
+					prefixSessionId,
+					hostIdentity.provider,
+					hostIdentity.model,
+					sessionRole,
+				),
 			);
 			const ledger = retainInjections ? injectionLedger : undefined;
 
@@ -5088,6 +5145,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				prefixSessionId,
 				existingMessages,
 				appendToUserPromptContent,
+				(message, level) => notifyUi(ctx, message, level),
 			);
 			const base = rebuilt?.messages ?? existingMessages;
 			const retention = (

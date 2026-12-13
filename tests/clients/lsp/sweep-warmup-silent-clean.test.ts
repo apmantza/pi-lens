@@ -123,7 +123,7 @@ function makeSyncResponse(
 function makeTier3SilentTsClient(
 	root: string,
 	options: {
-		executeCommand?: ReturnType<typeof vi.fn>;
+		executeReadOnlyCommand?: ReturnType<typeof vi.fn>;
 		advertisedCommands?: string[];
 		warmupWaitPending?: boolean;
 	} = {},
@@ -133,10 +133,11 @@ function makeTier3SilentTsClient(
 		ms: number;
 		pullSettleSource?: string;
 	}> = [];
-	const executeCommand = options.executeCommand ?? makeSyncResponse({});
+	const executeReadOnlyCommand =
+		options.executeReadOnlyCommand ?? makeSyncResponse({});
 	return {
 		waitCalls,
-		executeCommand,
+		executeReadOnlyCommand,
 		client: {
 			isAlive: () => true,
 			shutdown: async () => {},
@@ -145,7 +146,10 @@ function makeTier3SilentTsClient(
 				mode: "push-only" as const,
 				diagnosticProviderKind: "none",
 			}),
-			getOperationSupport: () => ({}),
+			// #6055: a real client answers the clean-confirm probe and its push-finding
+			// record; this one never published, so it has nothing to withdraw.
+			getOperationSupport: () => ({ workspaceSymbol: true }),
+			hasUnwithdrawnPushFindings: () => false,
 			getAdvertisedCommands: () =>
 				options.advertisedCommands ?? ["typescript.tsserverRequest"],
 			getRawCapabilityKeys: () => [],
@@ -179,13 +183,15 @@ function makeTier3SilentTsClient(
 			getDiagnostics: vi.fn(() => []),
 			getAllDiagnostics: vi.fn(() => new Map()),
 			pingLiveness: vi.fn().mockResolvedValue(true),
-			executeCommand,
+			executeReadOnlyCommand,
 		},
 	};
 }
 
-function syncSubCommands(executeCommand: ReturnType<typeof vi.fn>): string[] {
-	return executeCommand.mock.calls
+function syncSubCommands(
+	executeReadOnlyCommand: ReturnType<typeof vi.fn>,
+): string[] {
+	return executeReadOnlyCommand.mock.calls
 		.filter(([command]) => command === "typescript.tsserverRequest")
 		.map(([, args]) => (args as [string, unknown])[0]);
 }
@@ -220,7 +226,8 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(".ts") ? [server] : [],
 		);
-		const { client, executeCommand, waitCalls } = makeTier3SilentTsClient(tmp);
+		const { client, executeReadOnlyCommand, waitCalls } =
+			makeTier3SilentTsClient(tmp);
 		createLSPClient.mockResolvedValue(client);
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -232,7 +239,7 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 
 		// The verdict came from the #707 sync commands, not from an expired
 		// push budget: both sub-commands went out on the warm-up's own touch.
-		expect(syncSubCommands(executeCommand)).toEqual(
+		expect(syncSubCommands(executeReadOnlyCommand)).toEqual(
 			expect.arrayContaining([
 				"semanticDiagnosticsSync",
 				"syntacticDiagnosticsSync",
@@ -285,9 +292,9 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 		// older/differently-configured typescript-language-server): the sync
 		// path returns `undefined` and the push wait lapses with nothing
 		// published. #799's generic gate must still read that silence as clean.
-		const executeCommand = vi.fn();
+		const executeReadOnlyCommand = vi.fn();
 		const { client } = makeTier3SilentTsClient(tmp, {
-			executeCommand,
+			executeReadOnlyCommand,
 			advertisedCommands: [],
 			warmupWaitPending: false,
 		});
@@ -305,6 +312,10 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 
 		expect(warm.failedServerIds).toEqual([]);
 		expect(warm.performedWarmup).toBe(true);
+		// #6055: the warm-up starts this client and collects nothing, so the
+		// gate certifies it on attempt 1. Refusing it as a cold client would
+		// pass only on the retry, after a failed attempt and a second wait.
+		expect(latencyRows("lsp_sweep_warmup_failed")).toEqual([]);
 		const second = await service.ensureWarmForSweep(filePath, {
 			timeoutMs: 1000,
 		});
@@ -322,8 +333,8 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 		// server never published. The warm-up must reach its verdict from them
 		// and then drop them — they are primary-scope-only evidence, and the
 		// sweep's own `clientScope: "all"` touch is what speaks for this file.
-		const { client, executeCommand } = makeTier3SilentTsClient(tmp, {
-			executeCommand: makeSyncResponse({
+		const { client, executeReadOnlyCommand } = makeTier3SilentTsClient(tmp, {
+			executeReadOnlyCommand: makeSyncResponse({
 				semanticDiagnosticsSync: [DIRTY_SYNC_DIAGNOSTIC],
 			}),
 		});
@@ -336,7 +347,7 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 			timeoutMs: 1000,
 		});
 
-		expect(syncSubCommands(executeCommand).length).toBeGreaterThan(0);
+		expect(syncSubCommands(executeReadOnlyCommand).length).toBeGreaterThan(0);
 		expect(warm.failedServerIds).toEqual([]);
 		expect(service.getLastKnownDiagnostics(filePath)).toBeUndefined();
 	});
@@ -375,7 +386,7 @@ describe("runWorkspaceDiagnostics warm-up on a tier3-silent group (#3187)", () =
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(".ts") ? [server] : [],
 		);
-		const { client, executeCommand } = makeTier3SilentTsClient(tmp);
+		const { client, executeReadOnlyCommand } = makeTier3SilentTsClient(tmp);
 		createLSPClient.mockResolvedValue(client);
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -386,7 +397,7 @@ describe("runWorkspaceDiagnostics warm-up on a tier3-silent group (#3187)", () =
 		// The sweep's own pre-loop warm-up is what certified the group: the
 		// per-file touches run `clientScope: "all"` and never reach the #707
 		// gate, so these sub-commands can only have come from the warm-up.
-		expect(syncSubCommands(executeCommand)).toEqual(
+		expect(syncSubCommands(executeReadOnlyCommand)).toEqual(
 			expect.arrayContaining([
 				"semanticDiagnosticsSync",
 				"syntacticDiagnosticsSync",

@@ -1215,6 +1215,37 @@ describe(
 			}
 		});
 
+		it("full mode preinstalls prettier for a package.json that starts with a UTF-8 BOM (#5980)", async () => {
+			// Recurrence: the probe parsed package.json with a bare `JSON.parse`, so
+			// a BOM (Windows PowerShell and Visual Studio write one) read as "no
+			// package.json" and a prettier project never got the preinstall.
+			const { env, ensureTool } = await runSessionStart("full", (tmpDir) => {
+				fs.writeFileSync(
+					path.join(tmpDir, "package.json"),
+					String.fromCharCode(0xfeff) +
+						JSON.stringify({ devDependencies: { prettier: "^3.0.0" } }),
+				);
+			});
+
+			try {
+				// The probe is fire-and-forget behind an async read: wait on the real
+				// effect (the `prettier` request), not a timer.
+				await waitForCondition(
+					() =>
+						(ensureTool.mock.calls as unknown as string[][]).some(
+							(call) => call[0] === "prettier",
+						),
+					Boolean,
+					{
+						yieldControl: () =>
+							new Promise<void>((resolve) => setImmediate(resolve)),
+					},
+				);
+			} finally {
+				await env.cleanup();
+			}
+		});
+
 		it("quick mode skips build-cache cleanup and error-debt checks", async () => {
 			const { env, notify, scanDirectory, ensureTool } =
 				await runSessionStart("quick");

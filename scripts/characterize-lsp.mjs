@@ -20,6 +20,7 @@ import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
 	fixtureTrustRefusal,
+	readMeasuredDiagnosticMode,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
 
@@ -91,13 +92,19 @@ for (const fx of fixtures) {
 			maxDiagnosticsWaitMs: 2500,
 			source: "characterize",
 		});
-		const support = await lsp.getWorkspaceDiagnosticsSupport(absFile);
+		// #6014 r2: one read, after the pull outcome settles (a pull that lands
+		// seconds after the touch returned is `pull`, not `unknown`).
+		const { mode: measured, pullOutcome } = await readMeasuredDiagnosticMode(
+			() => lsp.getWorkspaceDiagnosticsSupport(absFile),
+		);
 		// #4514: a server trust kept from launching is `refused: <reason>`, never
 		// the "unknown" a slow or absent server also reads as.
-		const mode =
-			support?.mode ?? (await fixtureTrustRefusal(repoRoot)) ?? "unknown";
+		const mode = measured ?? (await fixtureTrustRefusal(repoRoot)) ?? "unknown";
 		rows.push({ lang: fx.lang, server: fx.serverHint, mode });
-		console.error(`[${fx.lang}] mode=${mode}`);
+		// #6014 r2: the outcome behind the mode, so a push-only or unknown read
+		// is attributable from the nightly log.
+		const why = pullOutcome ? ` pull=${pullOutcome}` : "";
+		console.error(`[${fx.lang}] mode=${mode}${why}`);
 	} catch (e) {
 		rows.push({
 			lang: fx.lang,

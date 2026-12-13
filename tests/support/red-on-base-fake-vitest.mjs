@@ -27,6 +27,12 @@ if (args.includes("--build")) {
 	process.exit(scenario.buildExit ?? 0);
 }
 
+// A fake `npm run build:dist` (#6062).
+if (args.includes("--build-dist")) {
+	probe({ phase: "build-dist" });
+	process.exit(scenario.distExit ?? 0);
+}
+
 // A governance test that reads Git state (tracked-control-bytes, the gitignore
 // shadow scan): green only in a tree whose index lists the committed files.
 const gitIndexListsScenario = () => {

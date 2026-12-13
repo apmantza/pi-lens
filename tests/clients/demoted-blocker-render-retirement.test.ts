@@ -44,6 +44,7 @@ import {
 } from "../../clients/dispatch/utils/format-utils.js";
 import { _resetSharedLineCountCacheForTests } from "../../clients/diagnostic-line-freshness.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { readDeliverySlot } from "../../clients/turn-end-deliveries.js";
 import {
 	cancelLSPIdleReset,
 	handleTurnEnd,
@@ -409,9 +410,9 @@ describe("turn-end demoted blocker (#1944)", () => {
 			expect(content).toContain("will not be served again");
 
 			// The retired payload must not survive as a suppression signature.
-			expect(
-				cacheManager.readCache("turn-end-findings-last", env.tmpDir),
-			).toBeFalsy();
+			const slot = readDeliverySlot(env.tmpDir, "s-1944-ledger");
+			expect(slot.staged?.content).toContain("Retired after this delivery");
+			expect(slot.last).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}

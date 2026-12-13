@@ -30,8 +30,14 @@
  *   and pi's row stays. Before #5744 the guard rethrew: Node exited 7, ran no
  *   exit listener, and the server outlived pi.
  *
- * Linux only: the cases read process liveness and adopt the server for
- * cleanup through `/proc` (`tests/support/kill-guard.ts`).
+ * POSIX (Linux and macOS) runs all four cases; liveness is
+ * `process.kill(pid, 0)` and the kill guard's `/proc` adoption of the server
+ * for cleanup is Linux only and inert elsewhere. Windows runs the quit and
+ * crash cases in its own block: its pi dies by TerminateProcess, and the
+ * kernel's kill-on-close job ends the direct child (#5694). The unconfirmed
+ * quit and the vanished marker are POSIX residual and registry cases. The
+ * macOS leg of `Install test` runs this file on a push to master or a
+ * dispatch (`.github/workflows/ci.yml`, the "POSIX case-insensitive anchors" step).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -44,6 +50,7 @@ import {
 } from "../../scripts/lib/scratch-dir.mjs";
 import { removeTempDirSync } from "../clients/test-utils.js";
 import { adoptProcessTree } from "../support/kill-guard.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import {
 	createRealPiProject,
 	realHarnessFixtureRoot,
@@ -60,8 +67,8 @@ const KILL_ON_SHUTDOWN = path.join(
 	"kill-on-shutdown-extension.mjs",
 );
 const CRASH = path.join(realHarnessFixtureRoot, FIXTURE, "crash-extension.mjs");
-const DEATH_WAIT_MS = 10_000;
-const REAP_WAIT_MS = 30_000;
+const DEATH_WAIT_MS = scaledTestTimeout(10_000);
+const REAP_WAIT_MS = scaledTestTimeout(30_000);
 
 const servers: number[] = [];
 const dirs: string[] = [];
@@ -194,32 +201,76 @@ function registryRows(home: string): RegistryRow[] {
 	}
 }
 
-// lane: real-harness (Linux); /proc is the liveness and ownership evidence.
-describe.runIf(process.platform === "linux")(
+/** pi quits: the server is gone and pi's row is gone with it. */
+async function quitOutcome() {
+	const ws = stubbornHome();
+	const pids = await withRealPi(
+		{
+			fixture: FIXTURE,
+			script: "script.json",
+			home: ws.home,
+			project: ws.project,
+			env: ENV,
+			args: ARGS,
+		},
+		async (pi) => {
+			const launched = await launchServer(pi, ws.pidFile);
+			await pi.quit();
+			return launched;
+		},
+	);
+	return {
+		serverSurvives: await survives(pids.server, DEATH_WAIT_MS),
+		hostRowLeft: registryRows(ws.home).some((row) => row.pid === pids.host),
+	};
+}
+
+/** pi crashes after the server started: the server is gone, pi's row stays
+ *  and pi exits 1. */
+async function crashOutcome() {
+	const ws = stubbornHome();
+	const outcome = await withRealPi(
+		{
+			fixture: FIXTURE,
+			script: "script.json",
+			home: ws.home,
+			project: ws.project,
+			env: ENV,
+			args: ARGS,
+			extensions: [CRASH],
+		},
+		async (pi) => {
+			const launched = await launchServer(pi, ws.pidFile);
+			// Nothing emits this event: the wait ends when pi exits, and
+			// rejects with pi's exit code. No request may follow the crash,
+			// since a write to a dead pi's stdin fails EPIPE.
+			const exitCode = pi.events("lsp-host-exit-never-emitted").then(
+				() => "pi did not exit",
+				(error: { code?: number | null }) => error.code,
+			);
+			// The command returns before its timer throws, so pi answers.
+			await pi.prompt("/real-harness-crash");
+			return { launched, exitCode: await exitCode };
+		},
+	);
+	return {
+		exitCode: outcome.exitCode,
+		serverSurvives: await survives(outcome.launched.server, DEATH_WAIT_MS),
+		hostRowKept: registryRows(ws.home).some(
+			(row) => row.pid === outcome.launched.host,
+		),
+	};
+}
+
+// lane: real-harness (Linux), `Install test` (macOS).
+describe.runIf(process.platform !== "win32")(
 	"a language server that ignores EOF and SIGTERM ends with a pi quit (#5699)",
 	() => {
 		it("ends the server and drops pi's row when pi quits", async () => {
-			const ws = stubbornHome();
-			const pids = await withRealPi(
-				{
-					fixture: FIXTURE,
-					script: "script.json",
-					home: ws.home,
-					project: ws.project,
-					env: ENV,
-					args: ARGS,
-				},
-				async (pi) => {
-					const launched = await launchServer(pi, ws.pidFile);
-					await pi.quit();
-					return launched;
-				},
-			);
-
-			expect({
-				serverSurvives: await survives(pids.server, DEATH_WAIT_MS),
-				hostRowLeft: registryRows(ws.home).some((row) => row.pid === pids.host),
-			}).toEqual({ serverSurvives: false, hostRowLeft: false });
+			expect(await quitOutcome()).toEqual({
+				serverSurvives: false,
+				hostRowLeft: false,
+			});
 		}, 180_000);
 
 		it("keeps an unconfirmed quit's row for the next session to reap", async () => {
@@ -265,39 +316,11 @@ describe.runIf(process.platform === "linux")(
 		}, 240_000);
 
 		it("ends the server and keeps a crashed pi's row after LSP start", async () => {
-			const ws = stubbornHome();
-			const outcome = await withRealPi(
-				{
-					fixture: FIXTURE,
-					script: "script.json",
-					home: ws.home,
-					project: ws.project,
-					env: ENV,
-					args: ARGS,
-					extensions: [CRASH],
-				},
-				async (pi) => {
-					const launched = await launchServer(pi, ws.pidFile);
-					// Nothing emits this event: the wait ends when pi exits, and
-					// rejects with pi's exit code. No request may follow the crash,
-					// since a write to a dead pi's stdin fails EPIPE.
-					const exitCode = pi.events("lsp-host-exit-never-emitted").then(
-						() => "pi did not exit",
-						(error: { code?: number | null }) => error.code,
-					);
-					// The command returns before its timer throws, so pi answers.
-					await pi.prompt("/real-harness-crash");
-					return { launched, exitCode: await exitCode };
-				},
-			);
-
-			expect({
-				exitCode: outcome.exitCode,
-				serverSurvives: await survives(outcome.launched.server, DEATH_WAIT_MS),
-				hostRowKept: registryRows(ws.home).some(
-					(row) => row.pid === outcome.launched.host,
-				),
-			}).toEqual({ exitCode: 1, serverSurvives: false, hostRowKept: true });
+			expect(await crashOutcome()).toEqual({
+				exitCode: 1,
+				serverSurvives: false,
+				hostRowKept: true,
+			});
 		}, 180_000);
 
 		// #5733 r4 F2: the exit hook also ran after an uncaught exception and
@@ -361,5 +384,39 @@ describe.runIf(process.platform === "linux")(
 			);
 			expect(marker()).toMatch(/exited without shutdown$/);
 		}, 240_000);
+	},
+);
+
+// Windows pi runs its quit teardown and exits, or exits 1 through its exit
+// listeners on a crash; the server, the host's direct child, ends with it, by
+// the ledger or by the kill-on-close job (#5694). Not proven here: a server
+// behind cmd.exe or an npm shim (the containment file's routes), and the
+// POSIX-only unconfirmed quit.
+// lane: windows-vitest
+describe.runIf(process.platform === "win32")(
+	"a language server that ignores EOF ends with a pi quit on Windows (#5699)",
+	() => {
+		it(
+			"ends the server and drops pi's row when pi quits",
+			async () => {
+				expect(await quitOutcome()).toEqual({
+					serverSurvives: false,
+					hostRowLeft: false,
+				});
+			},
+			scaledTestTimeout(180_000),
+		);
+
+		it(
+			"ends the server and keeps a crashed pi's row after LSP start",
+			async () => {
+				expect(await crashOutcome()).toEqual({
+					exitCode: 1,
+					serverSurvives: false,
+					hostRowKept: true,
+				});
+			},
+			scaledTestTimeout(180_000),
+		);
 	},
 );

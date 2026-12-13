@@ -25,7 +25,20 @@ Issue: #3484.
     content. `shouldSkipNotify` finds A's `markTouched` entry, so B
     sends nothing and waits with no baseline.
 - **`clientWaitForDiagnostics`** (`clients/lsp/client.ts`):
-  - the early return: fresh, not `isVersionStale`, and a non-empty cache;
+  - the early return: fresh, not `isVersionStale`, and a stored answer
+    (`storedAnswerSettles`): a non-empty cache, or since #6013 an empty one
+    whose publish named a version, for a wait that sent a version
+    (`minVersion`; a wait with no baseline settles only on a non-empty
+    cache). A dependent's version does not move when its dependency changes,
+    so a stored versioned empty answer may be stale for a wait that cannot
+    say which version it asked for. `DiagnosticsFreshness` carries the
+    clause as `StoredAnswer` but does not discriminate it: settling on any
+    stored answer passes every passing config, because a version-less server
+    is safe only under the fence (`Fence*`), which already holds its earlier
+    publishes, and the unfenced one is the known `UnfencedVersionless`
+    residual. `DependencyAnswer` discriminates the baseline gate
+    (`DependencyMutVersionClause`, below). Its tests are in
+    `tests/clients/lsp/pending-receipt-wait-4782.test.ts`;
   - otherwise it registers a listener. `onDiagnostics` re-checks those
     conditions and (re)arms a quiet-window timer. In `DiagnosticsFreshness.tla`
     the timer resolves the wait without checking again. The code checks again
@@ -275,6 +288,14 @@ imports:
   (`isSupersededPush`);
 - the waiter is the skipped dispatch touch (no baseline). It starts after
   the drain reply, or, without `Drain`, once the phase wrote its last send.
+  Its early return takes a non-empty cache only: a stored versioned empty
+  answer settles a wait that sent a version, not this one (#6013, review of
+  #6021 F1);
+- `StaleClean` starts the model with no phase at all: a clean answer for
+  `a.ts`, computed against the old `z.ts`, is already stored, the server
+  re-checks only on `z.ts`'s change, and the answer after it is a finding. A
+  dependent's version does not move, so no client-side version check can tell
+  the stored answer from a current one (clangd, gopls, fsharp, cue).
 
 `PendingGuard` is the fix: neither the early return nor the quiet-window
 settle takes the cache while the slot holds a later receipt. `Republish`
@@ -284,12 +305,13 @@ is a server property: having read `z.ts`'s change, the server publishes
 `Clear` (`MaxClears`, #4785 F4) is a clear of `a.ts`'s stored state while its
 wait is open: `clearDiagnosticsForPath` (`clients/lsp/client.ts:2169`) empties
 the stored answer and cancels the receipt in the slot in one tick. Production
-reaches it from a `workspace/diagnostic/refresh`
-(`clients/lsp/client.ts:3587`) and from a later `didChange`
-(`clients/lsp/client.ts:5050`); `tests/clients/lsp/touch-cleared-deferred-wait-4785.test.ts`
-drives it mid-wait. The wait's own state is untouched, so the quiet window
-fires on an emptied cache, and the answer guard (`answerStored`,
-`clients/lsp/client.ts:4689`) makes it keep waiting instead of resolving. The
+reaches it from a later `didChange` (`clients/lsp/client.ts:5050`);
+`tests/clients/lsp/touch-cleared-deferred-wait-4785.test.ts` drives it
+mid-wait. A `workspace/diagnostic/refresh` no longer reaches it: the handler
+drops pull state only and leaves push state to the publish path (#6012). The
+wait's own state is untouched, so the quiet window fires on an emptied cache,
+and the answer guard (`answerStored`, `clients/lsp/client.ts:4689`) makes it
+keep waiting instead of resolving. The
 touch reads "no answer" only from a wait that ran to its budget, so an early
 resolve on an emptied cache reads as a confirmed clean. `MaxClears = 0` is the
 model before this action: nothing empties the cache after a store.
@@ -335,7 +357,11 @@ the three newest invariants it passes all 874.
 | `DependencyResend` | pass | pass | 1647 | 0 |
 | `DependencyMutNoResend` | violated NoPhantomFinding | violated NoPhantomFinding | 110 | 0 |
 | `DependencyResendVersionless` | violated NoPhantomFinding (residual) | violated NoPhantomFinding | 286 | 0 |
+| `DependencyBaselineGate` | pass | pass | 60 | 1 |
+| `DependencyMutVersionClause` | violated NoPhantomFinding | violated NoPhantomFinding | 6 | 1 |
 
+Every config but the last two sets `StaleClean = FALSE`, where
+the scenario is the one it had before, so their counts are unchanged.
 Every config before `DependencyResend` sets `Resend = FALSE`,
 `Versioned = FALSE` and `Drain = TRUE`, where the three new variables are
 constant, so their counts are the ones they had before the re-send was
@@ -436,9 +462,11 @@ A clear after the wait resolved (`touchFile` reads a few awaits later) is not
 modelled, and `Clear` is restricted to an open wait. In the code the window is
 open on a touch with auxiliaries: the primary's wait resolves, the aux waits
 run (`clients/lsp/index.ts:5431-5434`), and a refresh handled in that gap
-empties the primary's cache before the merge. `SettleNeedsAnswer` cannot
-express it, because it needs a read-time ghost on the cache `touchFile` reads.
-Unreproduced.
+emptied the primary's cache before the merge. That was live (#6012:
+rust-analyzer's cargo-check errors read clean) and is closed at the handler,
+not in the model: a refresh no longer clears push state. `SettleNeedsAnswer` cannot express a
+clear between the settle and the read, because it needs a read-time ghost on
+the cache `touchFile` reads.
 
 ### The re-send (#4782 item 1)
 
@@ -470,9 +498,95 @@ nothing can drop it. 8 states: `ServerRead` (a), `ServerPublish`,
 `Read`. The 40 typescript-language-server probe runs after the fix never
 showed it.
 
+**`DependencyBaselineGate`** (clangd, gopls: `Versioned = TRUE`,
+`StaleClean = TRUE`) passes all five invariants over 60 states. The wait has
+no baseline, so its early return does not take the stored versioned clean
+answer; it listens, and settles on the finding the server publishes after
+`z.ts`'s change. A scratch invariant forbidding a settled read of the finding
+is violated, so the config reaches that settle.
+
+**`DependencyMutVersionClause`** is the same config with the version clause
+open to a wait that sent no version (head ab224c0db). 6 states: the wait
+starts, the early return takes the stored versioned clean answer, and the
+read is computed against `z.ts`'s old bytes.
+
 Not modelled here: a publish computed before the server read `a.ts`'s own
 change (the #3484 shape above), the slot's unstored exits other than the
 superseded drop (config-failure refusal; the unit file pins it),
 seed-first-push strategies, and a parallel tool's send of `a.ts` during the
 phase (the `#3481` read stamps; `tests/clients/head-move-resync-4493.test.ts`
 pins it).
+
+## The silence verdict (#6055)
+
+`SilenceVerdict.tla` models when a silent-on-clean server's silence may read
+clean. The models above treat a lapse as "an empty cache is not a result" and
+never model the conversion of that lapse into a clean verdict, which the
+clean-confirm gates in `LSPService.touchFile` make. marksman and
+lua-language-server publish only when a document's diagnostic set changes
+(measured on 9 servers), so their silence means "unchanged".
+
+- **The server**: with `PublishesChanges` it publishes exactly when its set
+  differs from the set it last published; without it, it may skip a publish
+  (kotlin before #6046). A server the touch started may analyze after the
+  window (its handshake comes first); with `Late` a running one may too.
+- **The record**: `hasUnwithdrawnPushFindings`, set by each receipt to whether
+  the set was non-empty, and dropped with the client on a restart.
+- **`SilenceSettle`**: the wait lapsed with no publish for this touch, and the
+  touch reads clean only if the guard holds. The guard is `judgeSilence`
+  (`clients/lsp/wait-policy/classification.ts`): the client was running before
+  the touch and holds no unwithdrawn finding. Tier and liveness are fixed TRUE.
+
+`NoSilentFalseClean`: a clean verdict is only given for content whose true set
+is empty. `SilenceNeverClean` (a clean verdict only from a publish) is the
+witness for the other direction: `SilenceCleanReachable` expects it violated,
+so a guard that refuses every silence fails the check.
+
+| Config | Expect | What it is |
+|---|---|---|
+| `SilenceUnchanged` | pass | as built after #6055 |
+| `SilenceCleanReachable` | violated SilenceNeverClean | witness: the shipped guard reads a clean silence clean |
+| `SilenceMutNoUnwithdrawn` | violated NoSilentFalseClean | the held check without the record check (F2's sibling patch) |
+| `SilenceMutExpiredExclusion` | violated NoSilentFalseClean | no guard: the #5306 exclusion (F1), and the #799 and #814 gates before #6055 (F2) |
+| `SilenceMutNoHeld` | violated NoSilentFalseClean | a gate that trusts a client the touch started |
+| `SilenceMutEveryScanMarked` | violated NoSilentFalseClean | the marker on a server that may skip a publish |
+| `SilenceLateResidual` | violated NoSilentFalseClean | accepted residual: a finding past the window under load |
+
+These verdicts were not run through TLC on the authoring host (no JVM); the
+`TLA+ models` CI job checks them. CI's TLC (run 48594379687) reached 75 states
+for the pass and 7 to 44 at the first violation.
+
+## Declined primary (#5957)
+
+`DeclinedPrimary.tla` is a separate, tiny module: one `.vue` document, the
+TypeScript primary, and the Vue fallback. It owns the one transition the
+answers above never reach, a primary that declines the document. The
+primary's launch is known only once it initialized: `served` is a classic
+launch whose initialization names `@vue/typescript-plugin`; any other launch
+is `declined` (`servesDocument`, `clients/lsp/servers/typescript.ts`,
+enforced at every acquisition exit by `ClientRegistry.servesDocument`).
+
+- `OpenOnlyServed` (I1): `didOpen` reaches the primary only on a served
+  launch. The declined pair never sends the document, so the server-content
+  family's quiescence (server = disk) has no new pair to cover.
+- `DeclinedNeverAnswered` (#5014): a settled declined-primary verdict is
+  `primary-unavailable`; the fallback cannot substitute its answer
+  (`unansweredPrimaries`, `clients/lsp/index.ts`). The model admits `pending`
+  too: the code awaits the fallback's acquisition before it settles.
+- `FallbackOnlyDeclined`: Vue receives the document only as the fallback of
+  a declined primary.
+
+Its constant is `Mutant`, classified `notCodeChoice` in
+`formal/switch-pins.json`. Tests: `tests/clients/lsp/vue-primary-5957.test.ts`
+(T3, T4, T6, U1, A1).
+
+| Config | Expect | Distinct states |
+|---|---|---|
+| `DeclinedPrimary` | pass | 15 |
+| `MutDeclinedPrimaryOpen` | violated `OpenOnlyServed` (fail-open: the declined primary still gets `didOpen`) | 5 |
+| `MutDeclinedPrimaryFallbackClean` | violated `DeclinedNeverAnswered` (the fallback stands in) | 12 |
+| `MutDeclinedPrimaryFallbackAlways` | violated `FallbackOnlyDeclined` (Vue opens beside a serving primary) | 5 |
+
+TLC 1.7.4, `-workers 1`, 0.6 s each. Not modelled: freshness of an answer,
+the bytes a server holds, crash and respawn, and a disabled TypeScript
+(R1 in the #5957 PR body).

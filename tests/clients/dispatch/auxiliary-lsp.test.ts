@@ -1178,6 +1178,8 @@ describe("every auxiliary kill switch is a registered switch (#4946)", () => {
 					diag({ serverId: "typescript", source: "ts", message: "primary" }),
 				],
 				unconfirmedServerIds: [serverId, "typescript"],
+				// #6105: a switched-off server's answer retires no row here either.
+				answeredServerIds: [serverId, "typescript"],
 			};
 			const excluded = configDisabledAuxiliaryLspServerIds((name) =>
 				resolvePiLensFlag(name, name === flag, {}),
@@ -1185,6 +1187,7 @@ describe("every auxiliary kill switch is a registered switch (#4946)", () => {
 			const kept = dropExcludedServers(answer, excluded);
 			expect(kept.diagnostics.map((d) => d.message)).toEqual(["primary"]);
 			expect(kept.unconfirmedServerIds).toEqual(["typescript"]);
+			expect(kept.answeredServerIds).toEqual(["typescript"]);
 			// Nothing switched off: the answer is unchanged.
 			expect(dropExcludedServers(answer, new Set()).diagnostics).toHaveLength(
 				3,

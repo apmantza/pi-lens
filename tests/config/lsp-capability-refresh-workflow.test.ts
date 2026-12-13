@@ -1,7 +1,8 @@
-// flake-shape: real-process-spawn — the subject is the census tracker step's own bash (`bash -c` over the workflow run text, #5676); only that shell shows which verdict its clean loop reaches, and the stubs are gh and the tracker script, host boundaries a test cannot reach.
+// flake-shape: real-process-spawn — the subject is the census and live-suites tracker steps' own bash (`bash -c` over the workflow run text, #5676, #5949); only that shell shows which verdict its clean loop reaches, and the stubs are gh and the tracker script, host boundaries a test cannot reach.
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -255,6 +256,13 @@ type CensusCase = {
 	outputs: Partial<Record<(typeof CENSUS_OUTPUTS)[number], string>>;
 };
 
+/** A tracker step to drive: its name, and the logs to seed under runner.temp. */
+type TrackerStep = { name: string; logs?: Record<string, string> };
+
+const CENSUS_TRACKER: TrackerStep = {
+	name: "Notify on LSP capability census (file/update/close tracking issue)",
+};
+
 /**
  * #5676: the census tracker's clean verdict read `needs.tool-smoke.result`
  * beside the census outputs, so a job failure outside the census (#5675, the
@@ -281,7 +289,7 @@ function resolveCensusExpression(
 	if (expression === "needs.tool-smoke.result") return census.jobResult;
 	const output = /^needs\.tool-smoke\.outputs\.([a-z_]+)$/.exec(expression);
 	if (output)
-		return census.outputs[output[1] as (typeof CENSUS_OUTPUTS)[number]] ?? "";
+		return (census.outputs as Record<string, string>)[output[1]] ?? "";
 	if (expression === "runner.temp") return runnerTemp;
 	if (expression.startsWith("github.")) return `<${expression}>`;
 	throw new Error(
@@ -289,16 +297,17 @@ function resolveCensusExpression(
 	);
 }
 
-/** Runs the census tracker step's shell once and reports the tracker call it made. */
-function runCensusTracker(census: CensusCase): {
+/** Runs a tracker step's shell once and reports the tracker call it made. */
+function runCensusTracker(
+	census: CensusCase,
+	tracker: TrackerStep = CENSUS_TRACKER,
+): {
 	verdict: "clean" | "drift" | "silent";
 	title: string;
 	body: string;
 } {
 	const step = loadWorkflow().jobs["tool-smoke-notify"].steps.find(
-		(candidate: any) =>
-			candidate.name ===
-			"Notify on LSP capability census (file/update/close tracking issue)",
+		(candidate: any) => candidate.name === tracker.name,
 	);
 	const root = mkdtempSync(join(tmpdir(), "pi-lens-census-tracker-"));
 	try {
@@ -315,6 +324,17 @@ function runCensusTracker(census: CensusCase): {
 			join(work, "scripts", "upsert-tracking-issue.mjs"),
 			TRACKER_STUB,
 		);
+		// The real failure extractor the trackers' bodies call (#5949 B2), with
+		// the two modules it imports.
+		mkdirSync(join(work, "scripts", "lib"));
+		for (const rel of [
+			"extract-vitest-failures.mjs",
+			"lib/vitest-summary.mjs",
+			"lib/is-main-module.mjs",
+		])
+			copyFileSync(resolve(ROOT, "scripts", rel), join(work, "scripts", rel));
+		for (const [name, text] of Object.entries(tracker.logs ?? {}))
+			writeFileSync(join(runnerTemp, name), text);
 		const env: Record<string, string> = {
 			PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(
 				delimiter,

@@ -208,3 +208,13 @@ describe("assertFixtureWorkspaceRegistered: the guard shared by all five LSP har
 		).rejects.toThrow(workspace);
 	});
 });
+
+// Review 5966 R8: an empty `--grid-issues=` is falsy, so `if (gridIssues)` let
+// it fall through into the full default smoke (killed by a 30 s timeout in
+// the review's probe) instead of reaching the mode check that refuses it.
+describe("smoke-tools --grid-issues with an empty mode (#5949)", () => {
+	it("is refused by the mode check, not run as the default smoke", () => {
+		const { stderr } = runSmokeLsp(["--grid-issues="]);
+		expect(stderr).toContain("--grid-issues takes refresh or check, not ");
+	});
+});

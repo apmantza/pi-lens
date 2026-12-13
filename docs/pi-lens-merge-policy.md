@@ -311,12 +311,6 @@ operator's private notes, so a different orchestrator can run the same train.
   then found the real cause in `tools/lsp-diagnostics.ts` (primary/auxiliary
   partition by `diagnostic.source`). Principles §1 "Premise first" already
   said this; the train had been dispatching fixers on the orchestrator's guess.
-- **Every "should have been caught by" names a nightly or smoke row, and
-  the row is filed the same day.** A detection retrospective that ends in
-  prose is not a retrospective. #2776 (emmylua_ls declares pull diagnostics
-  but only pushes → false "confirmed clean") was reachable by a
-  declared-vs-observed channel probe the capability matrix never ran, and by
-  the custom-`lsp.servers` population the matrix never covers.
 - **Brief pre-flight by touched surface (2026-09-09).** Before dispatching a
   fixer, read what the fix WILL touch and put the matching dependents into the
   brief's required test set. Every row below cost at least one extra round
@@ -715,7 +709,7 @@ Each row cost a lane at least once; the prose above carries the record.
 | Writing incident numbers and examples into an `AGENTS.md` rule | AGENTS.md stays lean; issues, PRs and examples go to `HISTORY.md` (maintainer, 2026-10-10). `tests/config/agents-governance.test.ts` ratchets the reference count down only |
 | Routing a review finding as one PR's bug when it is a member of a class | Name the shape, grep for members, and record the verdict before the fix round; `plegma-delegate-guard` refuses a fix brief with a HIGH/MEDIUM finding and no `Shape:` line |
 | Dispatching a fixer on an issue's text without checking it against the code | Grep the claimed gap on master before the brief. A stale premise turns the lane into a no-op or a witness-only PR |
-| Writing off a worker's reds as "sandbox" without a same-env base run | Accept a sandbox attribution only with the same test names red on origin/master under the same env vars. Hundreds of guard reds can hide one real red |
+| Writing off a worker's reds as "sandbox" or "inherited" without a same-env base run | Accept the attribution only when origin/master shows the same test names red under the same env vars with the same failure message. Hundreds of guard reds can hide one real red, and a matching name can hide a different cause: on 2026-12-10 three suite reds called inherited failed on base through an unpinned chooser and on the branch through a leftover model pin |
 | Folding a reviewer's remedy after running only the file the reviewer named | Run every test that references the changed symbol (`rg -l <symbol> tests`) before pushing a fold |
 | Refreshing a census or matrix cell from a probe artifact | shape 76: the row must come from the subject's own emitter, never from an order-sensitive drain (#4615) |
 | Reading a cancelled shard as a failure, or assuming a rerun clears it | shape 77: check the shard's own step conclusions and its measured runtime against the cap (#4672) |
@@ -900,3 +894,4 @@ Each row cost a lane at least once; the prose above carries the record.
 | Opening a release bump PR without the highlights file | The 4.5.3 roll said READY with no `.changelog/highlights/4.5.3.md`, and CodeRabbit found it on #5818 after the land had started (2026-11-27). The roll's verdict now refuses READY until a well-formed highlights file exists ("Release roll", step 2) |
 | Writing a highlight from an entry's headline alone | The 4.5.3 bullet said injections repeat unchanged by default; the entry's own caps (64 entries by default) bound that, and the correction needed #5819 after the tag. Check each highlight clause against the full entry text, its caps and its opt-outs, before asking for approval |
 | Running a commit or push after a step that can fail, through a `;` or a newline | A `cd` into a removed worktree failed, and the commands after it ran in the main checkout; `git commit -am` reached the maintainer's uncommitted files and only a failing hook stopped it (2026-11-27). The orchestrator's command guard now refuses a commit, push, land or PR create after any `;` or newline break in the command |
+| Writing a state table that places the outside write only before the write | #5925's round-2 table put the outside write before the own write (C1-C3); Greptile and CodeRabbit then found the windows after it (G3), once the verify had said merge-ready (2026-12-07). The reviewer's per-change table now has a write-then-record row: one cell per await window |

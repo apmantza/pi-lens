@@ -95,8 +95,9 @@ function resolveLocalVp(cwd: string): string | null {
 }
 
 // `packageDir` is where the project's own `vp` is looked up, walking up to the
-// HOME ceiling; past that the shared registry ladder answers (project shim at
-// exactly `cwd`, then PATH with a version check, held in the shared latch).
+// trusted project root; past that the shared registry ladder answers (project
+// shim from `cwd` to the root, then PATH with a version check, held in the
+// shared latch).
 async function resolveVitePlusCommand(
 	packageDir: string,
 	cwd: string,

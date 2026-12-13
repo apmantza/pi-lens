@@ -23,8 +23,7 @@
  *   actionable-warnings.ts `legacyActionableWarningId`,
  *   test-runner-client.ts glob path, file-utils.ts `displayProjectDataPath`.
  * - private, no exported route that carries a backslash, or a constant input:
- *   config-locations.ts `isLspScoped`, lsp/client.ts
- *   `fileOperationUriCandidates`, lsp/server.ts `markerExists`, tool-cwd.ts
+ *   config-locations.ts `isLspScoped`, lsp/server.ts `markerExists`, tool-cwd.ts
  *   `walkMarkerRoot`, dispatch/integration.ts cascade neighbours and
  *   `getAvailableRunners`, lens-engine.ts `recentLatency`, resolved-config.ts
  *   `isLegacyLspFile`, tools/lsp-navigation.ts latency phase.
@@ -39,6 +38,9 @@
  * service or graph double this file does not carry: dispatch/integration.ts's
  * cascade neighbour path (tests/clients/cascade-compute.test.ts) and
  * lsp/index.ts's rename description (tests/clients/lsp/service-rename-file.test.ts).
+ * lsp/client.ts `fileOperationUriCandidates` gained a backslash source when it
+ * moved onto `decodeFileUri` (#5970); its Windows rename filter cells live in
+ * tests/clients/lsp/integration.test.ts.
  */
 
 import * as fs from "node:fs";
