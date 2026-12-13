@@ -52,6 +52,7 @@
  * real spawned `node` children, including the VITEST-set-but-unpinned case.
  */
 
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isWithinIdentity, normalizeFilePath } from "./path-utils.js";
@@ -217,6 +218,16 @@ function resolveProbeHomeDir(): string | undefined {
 	if (memo.resolution) return memo.resolution.probeHome;
 	const cwd = process.cwd();
 	const probeHome = computeProbeHomeDir(cwd);
+	if (probeHome) {
+		try {
+			fs.mkdirSync(probeHome, { recursive: true });
+			fs.writeFileSync(path.join(probeHome, ".gitignore"), "*\n", {
+				flag: "wx",
+			});
+		} catch {
+			// none: Existing ignore files are normal; logging this write failure could recurse into log-directory resolution.
+		}
+	}
 	memo.resolution = {
 		probeHome,
 		event: probeHome ? { probeHome } : undefined,

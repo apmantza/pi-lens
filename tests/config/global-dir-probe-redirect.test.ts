@@ -6,10 +6,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 // `tests/config/git-fixture-governance.test.ts` requires every direct Git
 // spawn under tests/ to route through this helper. It is also the RIGHT
-// wrapper here rather than a concession: it pins GIT_CONFIG_NOSYSTEM and
-// points GIT_CONFIG_GLOBAL at a nonexistent fixture file, so a developer's
-// own `core.excludesFile` cannot be what makes the assertion below pass —
-// the repo's committed `.gitignore` has to do the work on its own.
+// wrapper here rather than a concession: it isolates Git configuration so a
+// developer's `core.excludesFile` cannot make an ignore assertion pass.
 import { execFileSync } from "../support/git-fixture-env.js";
 import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { getGlobalPiLensDir } from "../../clients/file-utils.js";
@@ -223,7 +221,7 @@ describe("getGlobalPiLensLogDir probe-home redirect (#2506)", () => {
 		}
 	}, 40_000);
 
-	it("redirects a probe whose cwd is under os.tmpdir() with no worktree segment", async () => {
+	it("keeps a temporary Git checkout clean after writing a probe log", async () => {
 		const { root, fakeHome } = makeFixture("probe-tmpdir");
 		// No `.claude/worktrees` anywhere in this path and no PILENS_PROBE: the
 		// tmpdir branch is the ONLY thing that can fire here.
@@ -231,6 +229,7 @@ describe("getGlobalPiLensLogDir probe-home redirect (#2506)", () => {
 		fs.mkdirSync(probeCwd, { recursive: true });
 
 		try {
+			execFileSync("git", ["init", "--quiet"], { cwd: probeCwd });
 			// The child's os.tmpdir() IS the fixture root, so cwd sits under it.
 			const facts = await runChild(probeCwd, fakeHome, root);
 			expect(
@@ -241,10 +240,58 @@ describe("getGlobalPiLensLogDir probe-home redirect (#2506)", () => {
 			expect(facts.logDir).toBe(path.join(probeCwd, ".pi-lens-probe-home"));
 			expect(facts.globalDir).toBe(path.join(fakeHome, ".pi-lens"));
 			expect(facts.toolsDir).toBe(path.join(fakeHome, ".pi-lens", "tools"));
+			expect(
+				fs.readFileSync(path.join(facts.logDir, "latency.log"), "utf8"),
+			).toContain("config-ignored");
+			expect(
+				execFileSync(
+					"git",
+					["status", "--porcelain", "--untracked-files=all"],
+					{
+						cwd: probeCwd,
+						encoding: "utf8",
+					},
+				),
+			).toBe("");
+			expect(
+				fs.readFileSync(path.join(facts.logDir, ".gitignore"), "utf8"),
+			).toBe("*\n");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	}, 40_000);
+
+	it.each(["existing file", "directory collision"])(
+		"keeps writing probe logs with an ignore-path %s",
+		async (scenario) => {
+			const { root, fakeHome } = makeFixture("probe-ignore-existing");
+			const probeCwd = path.join(root, "scratch-probe");
+			const probeHome = path.join(probeCwd, ".pi-lens-probe-home");
+			const ignorePath = path.join(probeHome, ".gitignore");
+
+			try {
+				fs.mkdirSync(probeHome, { recursive: true });
+				if (scenario === "existing file") {
+					fs.writeFileSync(ignorePath, "# existing rules\n*\n");
+				} else {
+					fs.mkdirSync(ignorePath);
+				}
+
+				await runChild(probeCwd, fakeHome, root);
+				expect(
+					fs.readFileSync(path.join(probeHome, "latency.log"), "utf8"),
+				).toContain("config-ignored");
+				if (scenario === "existing file") {
+					expect(fs.readFileSync(ignorePath, "utf8")).toBe(
+						"# existing rules\n*\n",
+					);
+				}
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+		40_000,
+	);
 
 	it("PILENS_PROBE=1 forces the redirect from an ordinary checkout neither branch would catch", async () => {
 		const { root, fakeHome, isolatedTmp } = makeFixture("probe-force");
