@@ -88,9 +88,13 @@ for (const fx of fixtures) {
 	resetLSPService({ fast: true });
 	resetLSPConfigStateForTests?.();
 	lsp = getLSPService();
+	const resolvedTools = new Map();
 
 	if (install && ensureTool) {
-		for (const t of fx.tools ?? []) await ensureTool(t).catch(() => undefined);
+		for (const t of fx.tools ?? []) {
+			const resolved = await ensureTool(t).catch(() => undefined);
+			if (resolved) resolvedTools.set(t, resolved);
+		}
 	}
 
 	const auxIds = fx.auxiliaryServerIds ?? [];
@@ -102,6 +106,7 @@ for (const fx of fixtures) {
 		initLSPConfig,
 		repoRoot,
 		tmpPrefix: "bench-lsp-",
+		resolvedTools,
 		// Measure ONE server in isolation: disable every other server matching
 		// this file so neither an auxiliary (opengrep/ast-grep) nor an alternate
 		// primary can spawn alongside the server under test.

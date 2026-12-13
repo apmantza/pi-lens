@@ -113,6 +113,14 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
+const commandPathModule = fs.existsSync(
+	path.join(repoRoot, "dist", "clients", "command-path.js"),
+)
+	? await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "command-path.js"))
+				.href
+		)
+	: undefined;
 const LOMBOK_DOWNLOAD_URL = "https://projectlombok.org/downloads/lombok.jar";
 
 /**
@@ -826,6 +834,9 @@ const LSP_FIXTURES = [
 	// POSIX `.bin` shim absolutely; a Windows row would need its `.cmd` shim.
 	{
 		lang: "python-explicit-command",
+		// Give the measured nested copy its own root so confirmedClean starts a
+		// fresh Python client instead of reusing the warmed session client.
+		confirmedCleanProjectBoundary: true,
 		phases: {
 			appears: RUN,
 			fixToClean: NOT_BUILT,
@@ -858,7 +869,12 @@ const LSP_FIXTURES = [
 			// same `.bin` directory. A missing, non-absolute or absent resolution
 			// returns undefined: the row then handshakes without an override and
 			// its `expectLaunchVariant: "override"` reds the silent fallback.
-			const pyright = resolvedTools?.get("pyright");
+			const resolved = resolvedTools?.get("pyright");
+			const pathCandidate =
+				resolved && !path.isAbsolute(resolved)
+					? commandPathModule?.findCommandOnPath(resolved, false)
+					: resolved;
+			const pyright = pathCandidate ? path.resolve(pathCandidate) : undefined;
 			if (!pyright || !path.isAbsolute(pyright)) return undefined;
 			const langserver = path.join(path.dirname(pyright), "pyright-langserver");
 			if (!fs.existsSync(langserver)) return undefined;
@@ -3823,6 +3839,14 @@ function phaseAnswer(result) {
 function nestedFixtureCopy(fx, workspace, name) {
 	const root = path.join(workspace, name);
 	fs.cpSync(path.join(repoRoot, fx.dir), root, { recursive: true });
+	if (fx.confirmedCleanProjectBoundary) {
+		try {
+			gitExecFileSync(["init", "-q"], { cwd: root, stdio: "ignore" });
+		} catch {
+			// The production root marker is best effort; the client still reports
+			// its normal unavailable result when git cannot initialize the fixture.
+		}
+	}
 	return path.join(root, fx.file);
 }
 
