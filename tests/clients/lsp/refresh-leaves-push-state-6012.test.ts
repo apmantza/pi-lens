@@ -319,14 +319,17 @@ describe("replacement pull evidence (#6114)", () => {
 		expect(await wait).toBe("answered");
 	});
 
-	// #6115 F3: unchanged findings have only the complete union's new stamp.
+	// A surviving finding can stand alone, but clean needs the original union date.
 	it.each([
-		["empty", true],
-		["finding", true],
-		["finding", false],
+		["empty", true, "finding"],
+		["finding", true, "finding"],
+		["finding", false, "finding"],
+		["empty", true, "empty"],
+		["finding", true, "empty"],
+		["finding", false, "empty"],
 	] as const)(
-		"retiring a %s source preserves the answer date (replacement %s, #6114)",
-		async (retired, renewed) => {
+		"retiring a %s source preserves the answer date (replacement %s, survivor %s, #6114)",
+		async (retired, renewed, survivor) => {
 			const { state, send, addSource, retire } = wire("pull");
 			addSource("semantic");
 			const full = (items: unknown[]) => ({
@@ -334,11 +337,9 @@ describe("replacement pull evidence (#6114)", () => {
 				resultId: "seed",
 				items,
 			});
-			send
-				.mockResolvedValueOnce(full([finding("survives")]))
-				.mockResolvedValueOnce(
-					full(retired === "finding" ? [finding("retires")] : []),
-				);
+			const kept = survivor === "finding" ? [finding("survives")] : [];
+			const removed = full(retired === "finding" ? [finding("retires")] : []);
+			send.mockResolvedValueOnce(full(kept)).mockResolvedValueOnce(removed);
 			const check = () =>
 				clientWaitForDiagnostics(state, TEST_FILE, 5_000, { pullOnly: true });
 			const seed = check();
@@ -347,20 +348,14 @@ describe("replacement pull evidence (#6114)", () => {
 			send.mockRejectedValue(new Error("foreground failed"));
 			const first = check();
 			await vi.advanceTimersByTimeAsync(50);
-			// A full reply from the retiring source renews the complete union, while
-			// the survivor's unchanged slice still has its pre-wait finding stamp.
 			send
 				.mockResolvedValueOnce({ kind: "unchanged", resultId: "seed" })
-				.mockResolvedValueOnce(
-					full(retired === "finding" ? [finding("retires")] : []),
-				);
+				.mockResolvedValueOnce(removed);
 			const replacement = renewed ? check() : undefined;
 			await vi.advanceTimersByTimeAsync(50);
 			await retire("semantic");
 			await vi.advanceTimersByTimeAsync(5_000);
-			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual([
-				finding("survives"),
-			]);
+			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(kept);
 			if (replacement) expect(await replacement).toBe("answered");
 			expect(await first).toBe(renewed ? "answered" : "deadline-expired");
 		},
@@ -390,16 +385,17 @@ describe("replacement pull evidence (#6114)", () => {
 		expect(settled).toHaveBeenCalledWith("answered");
 	});
 
-	// #6114: a loading notice can invalidate an empty union, never a finding
-	// confirmed by this round but held in a slice older than the wait.
+	// Neither loading nor a later incomplete fan-out erases a confirmed finding.
 	it.each([
-		["unchanged", false],
-		["full", false],
-		["unchanged", true],
-		["full", true],
+		["unchanged", "ready"],
+		["full", "ready"],
+		["unchanged", "loading"],
+		["full", "loading"],
+		["unchanged", "partial"],
+		["full", "partial"],
 	] as const)(
-		"a complete round renews an inherited finding when %s arrives last (loading %s, #6114)",
-		async (last, thenLoading) => {
+		"a complete round renews an inherited finding when %s arrives last (then %s, #6114)",
+		async (last, next) => {
 			const { state, send, loading, addSource } = wire("pull");
 			addSource("semantic");
 			const findings = [finding("inherited")];
@@ -430,7 +426,15 @@ describe("replacement pull evidence (#6114)", () => {
 			reply.resolve(last === "full" ? clean : unchanged);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(await second).toBe("answered");
-			if (thenLoading) loading();
+			if (next === "loading") loading();
+			if (next === "partial") {
+				// Bare rebuilds the union. Semantic fails: the finding stands for
+				// the first waiter, but is not newer than the third one's baseline.
+				send.mockResolvedValueOnce(clean);
+				const third = check();
+				await vi.advanceTimersByTimeAsync(250);
+				expect(await third).toBe("deadline-expired");
+			}
 			await vi.advanceTimersByTimeAsync(500);
 			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(findings);
 			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(

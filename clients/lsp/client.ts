@@ -4961,12 +4961,18 @@ async function pullDiagnosticSource(
 		if (finding || complete) {
 			bumpDiagnosticsVersion(state, normalizedPath);
 			state.pullAnswerVersions ??= new WeakMap();
-			if (finding)
-				state.pullAnswerVersions.set(finding, state.diagnosticsVersion);
 			if (complete) {
 				const union = state.documentPullDiagnostics.get(normalizedPath);
 				if (union)
 					state.pullAnswerVersions.set(union, state.diagnosticsVersion);
+				// A later partial round can rebuild the union without replacing an
+				// unchanged finding. Keep its confirmation on the slice too.
+				for (const slice of pullSourcesFor(state, normalizedPath).values()) {
+					if (slice.length > 0)
+						state.pullAnswerVersions.set(slice, state.diagnosticsVersion);
+				}
+			} else if (finding) {
+				state.pullAnswerVersions.set(finding, state.diagnosticsVersion);
 			}
 			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
 		}
