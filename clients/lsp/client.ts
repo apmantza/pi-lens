@@ -2395,15 +2395,15 @@ function retirePullSource(state: LSPClientState, identifier: string): void {
 		sources,
 	] of state.documentPullDiagnosticsBySource ?? []) {
 		const retired = sources.get(identifier);
-		if (retired === undefined) continue;
 		sources.delete(identifier);
 		// Removing an empty slice changes no findings and preserves the union's stamp.
-		if (retired.length > 0) {
+		if (retired?.length) {
 			const previous = state.documentPullDiagnostics.get(normalizedPath);
 			const stamp = previous && state.pullAnswerVersions?.get(previous);
 			storePullUnion(state, normalizedPath, sources, stamp);
 		}
-		bumpDiagnosticsVersion(state, normalizedPath);
+		if (retired) bumpDiagnosticsVersion(state, normalizedPath);
+		// Even a source that never answered may have hidden the bare answer.
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 	}
 }

@@ -563,6 +563,34 @@ describe("replacement pull evidence (#6114)", () => {
 		},
 	);
 
+	// An unanswered source has no slice to remove, but its registration alone
+	// hid a complete answer. Retirement must wake the wait without dating it.
+	it.each([0, 1])(
+		"rechecks a bare pull when an unanswered source retires (baseline %i, #6114)",
+		async (minVersion) => {
+			const { state, send, addSource, retire } = wire("pull");
+			send.mockResolvedValueOnce(clean);
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+				minVersion,
+			});
+			await vi.advanceTimersByTimeAsync(50);
+			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(1);
+			addSource("semantic");
+			await vi.advanceTimersByTimeAsync(200);
+			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
+			expect(state.pendingPushWaits.size).toBe(1);
+			await retire("semantic");
+			await vi.advanceTimersByTimeAsync(0);
+			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(1);
+			expect(state.pendingPushWaits.size).toBe(minVersion === 0 ? 0 : 1);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(await wait).toBe(
+				minVersion === 0 ? "answered" : "deadline-expired",
+			);
+			expect(send).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it.each(["failed refresh", "new source"])(
 		"a %s during the hold withdraws the first clean answer (#6114)",
 		async (event) => {
