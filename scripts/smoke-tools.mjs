@@ -819,7 +819,10 @@ const LSP_FIXTURES = [
 	// this row's first clean check and its time budget: a night slower than
 	// `firstCleanBudget.multiple` x the recorded baseline reds with both
 	// numbers, and a budgeted row with no baseline entry reds "no baseline",
-	// never green. Not in the Windows opt-in subset: the override names the
+	// never green. Needs `--install` like every nightly step: without it the
+	// handshake layer imports no installer, `resolvedTools` stays empty, and
+	// the row reds its variant assertion instead of launching the wrong
+	// server silently. Not in the Windows opt-in subset: the override names the
 	// POSIX `.bin` shim absolutely; a Windows row would need its `.cmd` shim.
 	{
 		lang: "python-explicit-command",
