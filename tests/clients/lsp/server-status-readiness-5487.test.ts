@@ -62,6 +62,7 @@ import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { measureMaxSyncBlockMs } from "../../support/perf-harness.js";
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 
@@ -823,20 +824,30 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				const acquired = await service.getClientForFile(file);
 				if (!acquired) throw new Error("client missing");
 				const wait = vi.spyOn(acquired.client, "waitForDiagnostics");
-				const started = Date.now();
-				const result = await touch(file, CLEAN);
-				expect(await wait.mock.results[0].value).toBe(
-					answered ? "answered" : "deadline-expired",
-				);
-				expect(pullsSeen(trace)).toBe(2);
-				expect(result?.diags).toEqual([]);
-				if (answered) {
-					expect(result?.confirmation).toBe("confirmed");
-					expect(Date.now() - started).toBeLessThan(1_000);
-				} else {
-					expect(result?.inconclusive).toBe(true);
-					expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
-				}
+				const check = async () => {
+					const result = await touch(file, CLEAN);
+					expect(await wait.mock.results[0].value).toBe(
+						answered ? "answered" : "deadline-expired",
+					);
+					expect(pullsSeen(trace)).toBe(2);
+					expect(result?.diags).toEqual([]);
+					if (answered) expect(result?.confirmation).toBe("confirmed");
+					else {
+						expect(result?.inconclusive).toBe(true);
+						expect(result?.inconclusiveServerIds).toEqual(["fake-rust"]);
+					}
+				};
+				if (!answered) return check();
+
+				// The sampler runs during async waits. Discount at most one gap
+				// while descheduled, never CPU work or a wait for the deadline.
+				const cpu = process.cpuUsage();
+				const started = performance.now();
+				const gapMs = await measureMaxSyncBlockMs(check);
+				const elapsedMs = performance.now() - started;
+				const { user, system } = process.cpuUsage(cpu);
+				const offCpuMs = Math.max(0, elapsedMs - (user + system) / 1_000);
+				expect(elapsedMs - Math.min(gapMs, offCpuMs)).toBeLessThan(1_000);
 			},
 			15_000,
 		);
