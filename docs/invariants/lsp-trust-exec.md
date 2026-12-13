@@ -279,10 +279,12 @@
   inconclusive with reason `server-loading`
   (`resolveTouchVerdict`), never clean. A workspace the server says failed to
   load (`health: "error"`) is not ready either: its touch is inconclusive with
-  reason `server-load-failed` and the server's message, at once, because no
-  wait fixes it; `health: "warning"` stays ready. A server that announces
-  nothing, or a notice without a boolean `quiescent`, is unchanged: the gate
-  keys on what the server announced, never on a server id or a strategy row.
+  reason `server-load-failed` and the server's message when no answer can
+  settle. A queued or stored finding can still answer an ordinary wait deferred
+  from a clean pull, but the wait stops early if the finding no longer qualifies.
+  `health: "warning"` stays ready. A server that announces nothing, or a notice
+  without a boolean `quiescent`, is unchanged: the gate keys on what the server
+  announced, never on a server id or a strategy row.
   The diagnostics tool names either cause and its next step, never a timeout
   (`serverNotReadyText`, `tools/lsp-diagnostics.ts`); a server that died while
   loading lapses as a plain diagnostics wait (`readinessBlockOf`).

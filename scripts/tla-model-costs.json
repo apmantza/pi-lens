@@ -1015,7 +1015,14 @@
 		"formal/turn-state-worklist/Shipped.cfg": 0.633,
 		"formal/session-registry/Quit6081Shared.cfg": 0.73,
 		"formal/session-registry/Quit6081TwoDeadlines.cfg": 0.65,
-		"formal/session-registry/Quit6081LateRemoval.cfg": 0.68
+		"formal/session-registry/Quit6081LateRemoval.cfg": 0.68,
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 0.9,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 0.9,
+		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 0.9,
+		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 0.9
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -1984,6 +1991,13 @@
 		"formal/turn-state-worklist/Shipped.cfg": 1400,
 		"formal/session-registry/Quit6081Shared.cfg": 91,
 		"formal/session-registry/Quit6081TwoDeadlines.cfg": 85,
-		"formal/session-registry/Quit6081LateRemoval.cfg": 25
+		"formal/session-registry/Quit6081LateRemoval.cfg": 25,
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 1366,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 1309,
+		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 1142,
+		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 1081,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 590,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 1117,
+		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 1366
 	}
 }

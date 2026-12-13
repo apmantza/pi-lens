@@ -1184,11 +1184,11 @@ function cancelPullAfterLoading() {
 // and `superseded` (empty, one version old) publish; `ready`, `warning`,
 // `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
 // pulls in order, the last entry repeating: `empty`, `finding`, `unchanged`,
-// `fail`. Words joined with `+` add to one reply: a status event goes out just
-// before it, `related` reports the first pulled document as `unchanged` and
-// `related-empty` as a full report with no finding, and `after<ms>` holds the
-// reply, so a request the server got before a notice is answered after it. The
-// step `refresh` sends `workspace/diagnostic/refresh`.
+// `fail`. A `+` joins modifiers: `new` distinguishes PUB2 from PUB1, a status
+// or `refresh` goes out just before the reply. `related` reports the first pulled
+// document as `unchanged` and `related-empty` as a full report with no finding.
+// `after<ms>` holds the reply across a notice. The step `refresh` sends
+// `workspace/diagnostic/refresh`.
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
@@ -1199,8 +1199,12 @@ const WIRE_FINDING = {
 	message: "scripted finding",
 	range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
 };
-/** True when `event` is a status notice, which this sends. */
-function sendWireStatus(event) {
+/** These signals can accompany a particular reply or run on a timer. */
+function sendWireSignal(event) {
+	if (event === "refresh") {
+		send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+		return true;
+	}
 	if (!["ready", "warning", "loading", "failed"].includes(event)) return false;
 	send({
 		jsonrpc: "2.0",
@@ -1215,11 +1219,7 @@ function sendWireStatus(event) {
 function playWireSteps(steps, uri, version) {
 	for (const [ms, event] of steps ?? []) {
 		setTimeout(() => {
-			if (sendWireStatus(event)) return;
-			if (event === "refresh") {
-				send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
-				return;
-			}
+			if (sendWireSignal(event)) return;
 			send({
 				jsonrpc: "2.0",
 				method: "textDocument/publishDiagnostics",
@@ -1247,7 +1247,7 @@ function answerScriptedPull(id, uri) {
 	return true;
 }
 function replyToScriptedPull(id, uri, answer, first) {
-	const words = answer.split("+").filter((word) => !sendWireStatus(word));
+	const words = answer.split("+").filter((word) => !sendWireSignal(word));
 	if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
@@ -1256,10 +1256,11 @@ function replyToScriptedPull(id, uri, answer, first) {
 		const related = words.includes("related")
 			? unchanged
 			: words.includes("related-empty") && full([]);
+		const finding = words.includes("new")
+			? { ...WIRE_FINDING, code: "PUB2", message: "replacement finding" }
+			: WIRE_FINDING;
 		const result = {
-			...(words.includes("unchanged")
-				? unchanged
-				: full(words.includes("finding") ? [WIRE_FINDING] : [])),
+			...(words.includes("unchanged") ? unchanged : full(words.includes("finding") ? [finding] : [])),
 			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
 		};
 		send({ jsonrpc: "2.0", id, result });
@@ -1303,6 +1304,7 @@ function registerPull() {
 					registerOptions: {
 						interFileDependencies: false,
 						workspaceDiagnostics: false,
+						...(process.env.FAKE_LSP_PULL_IDENTIFIER && { identifier: process.env.FAKE_LSP_PULL_IDENTIFIER }),
 					},
 				},
 			],

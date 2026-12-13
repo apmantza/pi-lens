@@ -293,9 +293,14 @@ const ADMITTED_SITES: Readonly<
 	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort": {
 		release: "none",
 		reason:
-			"the diagnostics emitter's named-constant event (PENDING_RECEIPT_DROPPED), not the abort event; an emitter of ours, not a signal",
+			"#6114: a deferred pull listens for SERVER_STATUS_CHANGED on the diagnostics emitter, not an abort signal; finish() removes it, checked in refresh-leaves-push-state-6012.test.ts",
 	},
 	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort #2": {
+		release: "none",
+		reason:
+			"the diagnostics emitter's named-constant event (PENDING_RECEIPT_DROPPED), not the abort event; an emitter of ours, not a signal",
+	},
+	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort #3": {
 		release: "none",
 		reason:
 			"#6073: the diagnostics emitter's PULL_REGISTERED event, not an abort signal; the listener is removed in finish() on every settle, which push-wait-shutdown-cancel.test.ts pins by event name",

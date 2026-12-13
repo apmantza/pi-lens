@@ -2180,7 +2180,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 34 -> 37 (#5097): the already-aborted guard and the abort branch of
 		// `pullDiagnosticSource` return the same `{ status: "unavailable" }`, and
 		// the aborted wait reads the pull outcome's `status` once more.
-		"clients/lsp/client.ts": 37,
+		// 37 -> 35 (#6114): one guard handles a direct reply before abort and pull-only checks.
+		"clients/lsp/client.ts": 35,
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 4,
 		"clients/lsp/launch.ts": 1,
