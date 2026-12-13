@@ -1,7 +1,8 @@
 /**
  * Retained context injections (#4743, `--lens-retain-injections`; on by
  * default for the `anthropic-messages` API (#5770), the `claude-bridge` API
- * (#5931), and a locally served model (#5852), off for every other request).
+ * (#5931), a locally served model (#5852), and a session whose provider has
+ * already served a cached prompt (#6109), off for every other request).
  *
  * pi rebuilds every provider request from its own transcript, and pi-lens's
  * findings ride ONE request: `context_with_system` returns an amended copy and
@@ -121,11 +122,24 @@ export interface RetainModelFacts {
 	readonly baseUrl?: unknown;
 }
 
-/** Which unset-default rule turned retention on for a request (#5852). */
-type RetainDefaultRule = "api" | "local-provider" | "local-endpoint";
+/**
+ * Which unset-default rule turned retention on for a request (#5852, #6109).
+ *
+ * `observed-cache` is the one rule that does not read the model: a provider
+ * that has already returned cached prompt tokens for this session caches by
+ * prefix, whatever its API, vendor or hostname says. A self-hosted engine
+ * behind a public hostname (`https://qwen.example.dev/v1`) is exactly the case
+ * the model facts cannot name (#6109).
+ */
+type RetainDefaultRule =
+	| "api"
+	| "local-provider"
+	| "local-endpoint"
+	| "observed-cache";
 
 function retainDefaultRule(
 	model: RetainModelFacts | undefined,
+	observedCacheHit: boolean,
 ): RetainDefaultRule | undefined {
 	if (typeof model?.api === "string" && RETAIN_DEFAULT_APIS.has(model.api))
 		return "api";
@@ -135,6 +149,7 @@ function retainDefaultRule(
 	)
 		return "local-provider";
 	if (isLocalEndpoint(model?.baseUrl)) return "local-endpoint";
+	if (observedCacheHit) return "observed-cache";
 	return undefined;
 }
 
@@ -146,20 +161,22 @@ function retainDefaultRule(
  * direction) decides alone: only a setting that resolved to the registry
  * default, which nobody chose, falls back to the model. The default is on for
  * an `anthropic-messages` or `claude-bridge` API, for pi's own llama.cpp
- * provider, and for a base URL on this machine or its own network
- * ({@link isLocalEndpoint}); the API rule answers first. A model with none
- * of those, or no facts at all, keeps today's default, off. When a
- * rule turned retention on, the session's first request it decided writes one
- * `context_injection_retain_default` latency row naming the rule, so a reader
- * can tell a default from a choice and which default.
+ * provider, for a base URL on this machine or its own network
+ * ({@link isLocalEndpoint}), and for a session whose provider has already
+ * served a cached prompt (`observedCacheHit`, #6109); the rules answer in that
+ * order. A model with none of those, or no facts at all, keeps today's
+ * default, off. When a rule turned retention on, the session's first request it
+ * decided writes one `context_injection_retain_default` latency row naming the
+ * rule, so a reader can tell a default from a choice and which default.
  */
 export function resolveRetainInjections(
 	setting: Pick<ResolvedPiLensFlag, "value" | "source">,
 	model: RetainModelFacts | undefined,
 	sessionId: string | undefined,
+	observedCacheHit: boolean,
 ): boolean {
 	if (setting.source !== "default") return Boolean(setting.value);
-	const rule = retainDefaultRule(model);
+	const rule = retainDefaultRule(model, observedCacheHit);
 	if (!rule) return false;
 	if (
 		claimPhaseOncePerSession(

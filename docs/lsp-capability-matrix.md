@@ -326,7 +326,6 @@ carries the named admission until then.
 | svelte | svelte-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
 | deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.8 | global-path | — | — | — |
 | ruby | ruby-lsp | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
-| csharp | csharp-ls | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
 | typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | — | — |
 | markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | — | — |
 | lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | — | — |
@@ -386,6 +385,7 @@ first night characterize-lsp did not measure the server, kept until it does.
 |---|---|---|---|---|---|---|
 | cmake | push-only | cmake-language-server | ci | 0.1.11 | global-path | — |
 | fallow | push-only | fallow-lsp (auxiliary) | ci | — | archive-dist | — |
+| csharp | push-only | csharp-ls | ci | — | — | — |
 
 ## Key findings
 - **Mode ≠ tier, and the split needs BOTH axes.** Push-only further splits along
@@ -560,9 +560,9 @@ dispatched nightly replaces it on the first night that reaches the server.
 | gleam | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture gleam) |
 | go | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture go) |
 | zig | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture zig) |
-| rust | `save` | inconclusive | Measured: inconclusive — pull mode: every arm is a textDocument/diagnostic request, so no arm has the save as its only new input (arms: no-save silent (6000 ms), save alone 3 diagnostics, saved write silent (6000 ms)). Gated. | `node scripts/probe-save-verdict.mjs` (fixture rust) |
+| rust | `save` | inconclusive | Measured: inconclusive — pull mode: every arm is a textDocument/diagnostic request, so no arm has the save as its only new input (arms: no-save silent (6000 ms), save alone 5 diagnostics, saved write silent (6000 ms)). Gated. | `node scripts/probe-save-verdict.mjs` (fixture rust-borrow) |
 | terraform | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture terraform) |
-| fsharp | `save+text` | no | Source: a save holds the source and refreshes code lenses; diagnostics come from open and change checks. Gated: the 0 findings came from the missing AutomaticWorkspaceInit option (#5904, fixed by #5916). | ionide/FsAutoComplete `8f011f1395a4`, `src/FsAutoComplete/LspServers/AdaptiveFSharpLspServer.fs` (`TextDocumentDidSave`); nightly run 39845687189 |
+| fsharp | `save+text` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture fsharp-script) |
 | zizmor | · (registered dynamically) | no | Source: `didSave` is registered dynamically and pi-lens does not map that registration, so no save is sent. Auxiliary, not gated. | zizmor `crates/zizmor/src/lsp.rs` (`initialized`); `clients/lsp/wait-policy/strategies.ts:400-410` (#3548) |
 | clojure | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 2 publish events. Gated. | `node scripts/probe-save-verdict.mjs` (fixture clojure) |
 | fish | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture fish) |
@@ -642,7 +642,7 @@ Telemetry only — never a CI gate. Compares each probed server's observed
 marker; a mismatch means the marker may need a human update (#529). `unknown`
 observations are never compared (a slow/absent server is not evidence either way).
 
-_None observed as of the last probe run._
+- **[silent-not-marked]** observed silent on clean transitions but wait-policy/strategies.ts has no silentOnClean marker for "lua-custom-provenance" — cascade is burning the full in-lane wait it could skip (the pre-#458 situation)
 
 ## Capability matrix refresh state (nightly-generated)
 
@@ -655,5 +655,5 @@ the pending `idle-eviction-doc` flips (#5667).
 Regenerated every run; never a measurement.
 
 ```json
-{"clean-behavior":{"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1}},"first-publish":{"fallow":{"pendingFirstPublish":"direct","runs":1}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]}},"save-verdict":{"fsharp":{"pendingSaveVerdict":"yes (saved write)","runs":1}}}
+{"clean-behavior":{"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1}},"first-publish":{"fallow":{"pendingFirstPublish":"direct","runs":1}},"withdrawal":{"clojure":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"cpp":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"cue":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"dart":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"dockerfile":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"dockerfile-official":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"fish":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"fsharp":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"gleam":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"go":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"jedi":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"kotlin":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"lua":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"markdown":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"php":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"powershell":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"prisma":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"shell":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"terraform":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"toml":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"typescript":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"typst":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"yaml":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"zig":{"pendingValue":"yes","runs":1,"day":"2026-12-12"}},"open-clean":{"clojure":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"cpp":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"cue":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"dart":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"dockerfile":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"dockerfile-official":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"fish":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"go":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"jedi":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"kotlin":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"lua":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"markdown":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"php":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"powershell":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"shell":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"terraform":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"toml":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"typescript":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"typst":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"yaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"zig":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]}},"save-verdict":{"powershell":{"pendingSaveVerdict":"yes","runs":1}}}
 ```
