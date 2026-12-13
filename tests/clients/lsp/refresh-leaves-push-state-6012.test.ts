@@ -20,6 +20,7 @@ import {
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { installBusSinkReader } from "../../support/bus-sink-reader.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -51,8 +52,9 @@ function handler<T>(calls: unknown[][], method: string): T {
 	return callback as T;
 }
 
-function wire(mode: "pull" | "push-only") {
+function wire(mode: "pull" | "push-only", serverId = "test-server") {
 	const state = createMockState({
+		serverId,
 		workspaceDiagnosticsSupport: {
 			advertised: mode === "pull",
 			mode,
@@ -562,6 +564,45 @@ describe("replacement pull evidence (#6114)", () => {
 			expect(settled).toHaveBeenCalledWith(outcome, pushedAtSettle);
 		},
 	);
+
+	describe("deferred TypeScript settlement", () => {
+		const { latencyRows } = installBusSinkReader();
+
+		it.each([true, false])(
+			"attributes the deferred answer to the right source (pullOnly %s, #6114)",
+			async (pullOnly) => {
+				const { state, send, refresh, publish } = wire("pull", "typescript");
+				const stale = gatedPromise<typeof clean>();
+				send.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(clean);
+				const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
+					minVersion: 0,
+					pullOnly,
+					pullSettleSource: "pull-warmup",
+				});
+				await vi.advanceTimersByTimeAsync(50);
+				await refresh();
+				await vi.advanceTimersByTimeAsync(0);
+				publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
+				stale.resolve(clean);
+				await vi.advanceTimersByTimeAsync(0);
+				expect(state.pendingPushWaits.size).toBe(1);
+				// TypeScript stores at +50 and finishes its quiet window at +100.
+				await vi.advanceTimersByTimeAsync(100);
+				expect(state.pendingPushWaits.size).toBe(0);
+				expect(await wait).toBe("answered");
+				const sequence = (await latencyRows()).filter(
+					(row) => row.phase === "lsp_typescript_diagnostic_sequence",
+				);
+				expect(sequence).toMatchObject([
+					{ metadata: { settleSource: "publication" } },
+					{ metadata: { settleSource: "quiet-window" } },
+					...(pullOnly
+						? [{ durationMs: 150, metadata: { settleSource: "pull-warmup" } }]
+						: []),
+				]);
+			},
+		);
+	});
 
 	// Failed loading invalidates a deferred clean answer, not a stored finding.
 	it.each([
