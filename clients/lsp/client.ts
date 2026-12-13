@@ -4694,6 +4694,45 @@ function aggregatePullOutcomes(
 		: { status: "unavailable" };
 }
 
+type PullRound = { remaining: number; full: boolean };
+
+/** A full finding stands alone. Only a complete fan-out with a full reply
+ * confirms the union and any findings inherited from unchanged sources. */
+function confirmPullAnswer(
+	state: LSPClientState,
+	normalizedPath: string,
+	full: LSPDiagnostic[] | undefined,
+	round: PullRound | undefined,
+): void {
+	if (round) {
+		round.remaining--;
+		round.full ||= full !== undefined;
+	}
+	const complete = round
+		? round.remaining === 0 &&
+			round.full &&
+			allPullSourcesCurrent(state, normalizedPath)
+		: full?.length === 0;
+	const answer = complete
+		? state.documentPullDiagnostics.get(normalizedPath)
+		: full;
+	if (!answer || (!complete && answer.length === 0)) return;
+
+	bumpDiagnosticsVersion(state, normalizedPath);
+	// #1104: the generation check excluded any intervening resync.
+	state.diagnosticBindings.set(normalizedPath, {
+		contentHash: state.documentContentHashes.get(normalizedPath)?.hash,
+	});
+	state.pullAnswerVersions ??= new WeakMap();
+	state.pullAnswerVersions.set(answer, state.diagnosticsVersion);
+	// A later partial round can rebuild the union without replacing a finding.
+	if (!complete) return;
+	for (const slice of pullSourcesFor(state, normalizedPath).values()) {
+		if (slice.length > 0)
+			state.pullAnswerVersions.set(slice, state.diagnosticsVersion);
+	}
+}
+
 /** {@link pullDiagnosticSource}: the call's abort ended the wait for the reply. */
 const PULL_ABORTED = Symbol("pull-aborted");
 
@@ -4703,7 +4742,7 @@ async function pullDiagnosticSource(
 	budgetMs: number,
 	identifier: string | undefined,
 	abortSignal: AbortSignal | undefined,
-	round?: { remaining: number; full: boolean },
+	round?: PullRound,
 ): Promise<PullSourceOutcome> {
 	if (!isClientAlive(state)) return { status: "unavailable" };
 	// #5911: the request owner supplies its captured signal. Background refresh
@@ -4839,13 +4878,6 @@ async function pullDiagnosticSource(
 			const answer = pulledAnswer(state, answered, identifier);
 			noteAnsweredUnder(state, answer, statusAtSend?.revision);
 		};
-		// #1104: the fingerprint of the content we last sent for this document —
-		// the SAME `documentContentHashes` entry the push binding path uses
-		// (`recordSentContent` runs unconditionally on every didOpen/didChange,
-		// regardless of push/pull mode), so this costs no extra read. A pull
-		// response describes whatever the server had when it answered, which for
-		// a pi-lens-opened document is exactly that last-sent payload.
-		const sentHash = state.documentContentHashes.get(normalizedPath)?.hash;
 		// #1667: two ways this answer can already be obsolete, and neither may
 		// write. Report the round trip as unavailable - a superseded answer is not
 		// evidence the file is clean (#240).
@@ -4946,36 +4978,7 @@ async function pullDiagnosticSource(
 			state.pullResultIds.delete(sourceKey);
 		}
 
-		// #6114: a full finding stands alone. The union needs all replies and
-		// at least one full report, regardless of which source answers last.
-		if (round) {
-			round.remaining--;
-			round.full ||= full !== undefined;
-		}
-		const complete = round
-			? round.remaining === 0 &&
-				round.full &&
-				allPullSourcesCurrent(state, normalizedPath)
-			: full?.length === 0;
-		const finding = full?.length ? full : undefined;
-		if (finding || complete) {
-			bumpDiagnosticsVersion(state, normalizedPath);
-			state.pullAnswerVersions ??= new WeakMap();
-			if (complete) {
-				const union = state.documentPullDiagnostics.get(normalizedPath);
-				if (union)
-					state.pullAnswerVersions.set(union, state.diagnosticsVersion);
-				// A later partial round can rebuild the union without replacing an
-				// unchanged finding. Keep its confirmation on the slice too.
-				for (const slice of pullSourcesFor(state, normalizedPath).values()) {
-					if (slice.length > 0)
-						state.pullAnswerVersions.set(slice, state.diagnosticsVersion);
-				}
-			} else if (finding) {
-				state.pullAnswerVersions.set(finding, state.diagnosticsVersion);
-			}
-			state.diagnosticBindings.set(normalizedPath, { contentHash: sentHash });
-		}
+		confirmPullAnswer(state, normalizedPath, full, round);
 		state.documentPullOutcome = "answered";
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 		const totalCount = primaryCount + relatedCount;
@@ -5916,13 +5919,10 @@ export async function clientWaitForDiagnostics(
 	const freshPullAnswer = (): LSPDiagnostic[] | undefined => {
 		const union = state.documentPullDiagnostics.get(normalizedPath);
 		if (!union) return undefined;
-		// A complete round can confirm an older finding. Only clean needs readiness.
-		if (
-			fresh(union) &&
-			(union.length > 0 || allPullSourcesCurrent(state, normalizedPath))
-		)
-			return union;
-		if (union.length === 0) return undefined;
+		if (union.length === 0)
+			return fresh(union) && allPullSourcesCurrent(state, normalizedPath)
+				? union
+				: undefined;
 		// A later empty slice rebuilds the union but leaves a sibling's finding intact.
 		for (const slice of state.documentPullDiagnosticsBySource
 			?.get(normalizedPath)
