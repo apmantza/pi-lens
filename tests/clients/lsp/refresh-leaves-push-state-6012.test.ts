@@ -67,10 +67,9 @@ function wire(mode: "pull" | "push-only") {
 	setupIncomingHandlers(state, {});
 	const notices = vi.mocked(state.connection.onNotification).mock.calls;
 	const requests = vi.mocked(state.connection.onRequest).mock.calls;
-	const announce = handler<(params: { quiescent: boolean }) => void>(
-		notices,
-		"experimental/serverStatus",
-	);
+	const announce = handler<
+		(params: { quiescent: boolean; health?: string }) => void
+	>(notices, "experimental/serverStatus");
 	const unregister = handler<
 		(params: { unregisterations: { id: string }[] }) => Promise<unknown>
 	>(requests, "client/unregisterCapability");
@@ -82,6 +81,7 @@ function wire(mode: "pull" | "push-only") {
 			requests,
 			"workspace/diagnostic/refresh",
 		),
+		announce,
 		loading: () => announce({ quiescent: false }),
 		addSource(identifier: string) {
 			state.dynamicRegistrations.set(identifier, {
@@ -560,6 +560,45 @@ describe("replacement pull evidence (#6114)", () => {
 				await vi.advanceTimersByTimeAsync(Math.min(500, budget - 251));
 			}
 			expect(settled).toHaveBeenCalledWith(outcome, pushedAtSettle);
+		},
+	);
+
+	// Failed loading invalidates a deferred clean answer, not a stored finding.
+	it.each([
+		["ordinary", false, []],
+		["pull-only", true, []],
+		["stored finding", false, [finding("late")]],
+	] as const)(
+		"a failed load ends only an unanswered deferral: %s (#6114)",
+		async (_, pullOnly, items) => {
+			const { state, send, refresh, publish, announce } = wire("pull");
+			send.mockResolvedValue(clean);
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 2_000, {
+				minVersion: 0,
+				pullOnly,
+			});
+			await vi.advanceTimersByTimeAsync(50);
+			await refresh();
+			await vi.advanceTimersByTimeAsync(199);
+			publish({ uri: URI, version: 3, diagnostics: [...items] });
+			await vi.advanceTimersByTimeAsync(2);
+			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+			if (items.length) await vi.advanceTimersByTimeAsync(150);
+			announce({ quiescent: true, health: "warning" });
+			expect(state.pendingPushWaits.size).toBe(1);
+			announce({ quiescent: false, health: "error" });
+			expect(state.pendingPushWaits.size).toBe(1);
+			announce({ quiescent: true, health: "error" });
+			if (items.length) await vi.advanceTimersByTimeAsync(150);
+			expect(state.pendingPushWaits.size).toBe(0);
+			expect(await wait).toBe(items.length ? "answered" : "deadline-expired");
+			expect(diagnosticsVersionForPath(state, TEST_KEY) > 0).toBe(
+				items.length > 0,
+			);
+			expect(
+				state.diagnosticEmitter.listenerCount("server-status-changed"),
+			).toBe(0);
+			expect(send).toHaveBeenCalledTimes(2);
 		},
 	);
 

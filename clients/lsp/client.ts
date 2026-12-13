@@ -6141,6 +6141,7 @@ export async function clientWaitForDiagnostics(
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 			state.diagnosticEmitter.off(PULL_REGISTERED, onPullRegistered);
+			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, onServerStatusChanged);
 			clearTimeout(timeout);
 			cancelSignal?.removeEventListener("abort", onAborted);
 			state.pendingPushWaits.delete(shutdownCancel);
@@ -6208,7 +6209,18 @@ export async function clientWaitForDiagnostics(
 		};
 
 		const onPullRegistered = (): void => finish(PULL_REGISTERED);
+		// A failed load withdraws the deferred clean answer. A stored finding
+		// still gets its quiet window; loading alone is not a failure.
+		const onServerStatusChanged = (): void => {
+			if (
+				readinessBlockOf(state)?.reason === "server-load-failed" &&
+				!answerStored()
+			)
+				finish("deadline-expired");
+		};
 
+		if (deferredPull)
+			state.diagnosticEmitter.on(SERVER_STATUS_CHANGED, onServerStatusChanged);
 		state.diagnosticEmitter.on("diagnostics", onDiagnostics);
 		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
