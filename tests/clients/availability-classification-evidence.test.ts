@@ -20,7 +20,9 @@ import { removeTempDirSync } from "./test-utils.js";
 import {
 	classifyProbeFailure,
 	describeProbeEvidence,
+	TRANSIENT_BASE_COOLDOWN_MS,
 } from "../../clients/dispatch/runners/utils/availability-policy.js";
+import { createToolchainAvailability } from "../../clients/dispatch/runners/utils/toolchain-availability.js";
 
 const { safeSpawnAsync, logLatencySpy, ensureTool, getInstallAttempt } =
 	vi.hoisted(() => ({
@@ -632,5 +634,113 @@ describe("first-use probe budget (#6118)", () => {
 		});
 		expect(decisions()[0]?.retryAfterMs).toBeUndefined();
 		expect(checker.getOutcome(cwd)).toBe("missing");
+	});
+});
+
+/**
+ * #6118 round 2: the toolchain PATH sweep (the Go/Rust toolchain resolution)
+ * carried the same cold-vs-warm defect as the version probe — every candidate
+ * probe ran under the client's fixed warm budget (3 s in go-client and
+ * rust-client). The first-use ceiling is wall-bound for the same reason as
+ * the version-probe budget: the sweep runs inside the 10 s blocking edit
+ * wall, and a budget that outlives the wall is abandoned before any verdict
+ * renders, so the host reads the bare write result with no skip reason.
+ * Pinned as a literal so moving the constant re-arms these cases.
+ */
+const FIRST_USE_TOOLCHAIN_BUDGET_MS = 8_000;
+
+describe("first-use toolchain probe budget (#6118)", () => {
+	const toolchainConfig = (tool: string) => ({
+		tool,
+		label: tool,
+		windowsPaths: [`${tool}-bare`],
+		unixPaths: [`${tool}-bare`],
+		probeArgs: ["version"],
+		budgetMs: 3_000,
+		log: () => {},
+	});
+
+	const successResult = {
+		stdout: "v1.2.3",
+		stderr: "",
+		status: 0,
+		error: undefined,
+	};
+
+	it("gives a never-probed toolchain the first-use budget, in the spawn and the record", async () => {
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-first-use"),
+		);
+
+		expect(await availability.isAvailable()).toBe(true);
+		expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+			FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketoolchain-first-use",
+			outcome: "success",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
+	});
+
+	it("keeps the warm budget on a retry after a transient timeout", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			safeSpawnAsync.mockResolvedValueOnce(timeoutResult);
+			const availability = createToolchainAvailability(
+				toolchainConfig("faketoolchain-retry"),
+			);
+			expect(await availability.isAvailable()).toBe(false);
+			expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+				FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			);
+			expect(decisions()[0]).toMatchObject({
+				outcome: "transient",
+				cause: "probe-timeout",
+			});
+
+			// Past the stated cooldown the retry is not a first use: the latch
+			// holds `transient`, so the sweep keeps the client's warm budget.
+			vi.setSystemTime(new Date(Date.now() + TRANSIENT_BASE_COOLDOWN_MS + 1));
+			safeSpawnAsync.mockResolvedValue(successResult);
+
+			expect(await availability.isAvailable()).toBe(true);
+			expect(safeSpawnAsync.mock.calls[1]?.[2]?.timeout).toBe(3_000);
+			expect(decisions()[1]).toMatchObject({
+				outcome: "success",
+				budgetMs: 3_000,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reads a genuinely absent toolchain as missing at once on first use", async () => {
+		safeSpawnAsync.mockResolvedValue(notFoundResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-missing"),
+		);
+
+		expect(await availability.isAvailable()).toBe(false);
+		// The budget is a ceiling on a slow spawn; an ENOENT spends none of it.
+		expect(decisions()[0]).toMatchObject({
+			outcome: "missing",
+			cause: "not-found",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
+	});
+
+	it("does not re-probe a memoized toolchain path", async () => {
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-memo"),
+		);
+
+		expect(await availability.isAvailable()).toBe(true);
+		expect(await availability.findPath()).toBe("faketoolchain-memo-bare");
+		// The memo answers the second call; the budget is a ceiling on the
+		// spawn, not a per-call wait.
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
 	});
 });

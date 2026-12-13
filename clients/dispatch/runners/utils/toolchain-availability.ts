@@ -97,6 +97,24 @@ const toolchainProbeFlights = createAvailabilityProbeFlight<
 >({ generation: toolchainGenerations.current });
 
 /**
+ * #6118: the FIRST-USE toolchain probe budget, ms. A cold first spawn of a
+ * present toolchain pays the host's first-launch cost (the same cold Windows
+ * floor that decided #6118's version-probe budget: 5268 ms, run
+ * 48778726118), so the sweep whose latch has never recorded runs under 8 s
+ * instead of the client's warm `config.budgetMs`. The ceiling stays BELOW
+ * the blocking edit wall (`HOOK_WALL_BUDGET_MS.tool_result_edit`, 10 s): the
+ * sweep runs inside that wall, and a budget that outlives it is abandoned
+ * before any verdict renders, so the host reads the bare write result with no
+ * skip reason (the wall-bound rationale the version-probe first-use budget in
+ * `runner-helpers.ts` states, same value). The latch only records from the
+ * `isAvailable` path, so a `findPath`-only sweep reads `null` until a
+ * toolchain is found; that is harmless, because a genuinely absent toolchain
+ * ENOENTs at once whatever the ceiling, a found path is memoized, and a
+ * transient verdict's retry reads non-null and keeps `config.budgetMs`.
+ */
+const FIRST_USE_TOOLCHAIN_PROBE_BUDGET_MS = 8_000;
+
+/**
  * Own one toolchain's availability: sweep the platform candidate list, memoize
  * the path that answered, and park the verdict behind the shared latch so a
  * timed-out probe expires instead of latching "the toolchain is not installed"
@@ -113,6 +131,8 @@ export function createToolchainAvailability(
 	let sweepHostStallMs = 0;
 	/** What the last classified candidate returned, for the decision record. */
 	let sweepEvidence: ProbeEvidence | undefined;
+	/** The budget the last committed sweep probed under, for the record. */
+	let sweepBudgetMs = config.budgetMs;
 	const ensureFlight = createSingleFlight<boolean>({
 		generation: toolchainGenerations.current,
 	});
@@ -122,11 +142,18 @@ export function createToolchainAvailability(
 
 		const paths =
 			process.platform === "win32" ? config.windowsPaths : config.unixPaths;
+		// #6118: the budget THIS sweep probes under, decided once at its start.
+		// `getOutcome() === null` is the latch's "never recorded" state — the
+		// first use — and only that; a reset clears the latch, so a re-probe of
+		// a fresh session reads as the first use it is.
+		const probeBudgetMs =
+			availabilityLatch.getOutcome() === null
+				? FIRST_USE_TOOLCHAIN_PROBE_BUDGET_MS
+				: config.budgetMs;
 		const handle = toolchainGenerations.capture();
 		const shared = toolchainProbeFlights.run(
 			`toolchain:${config.tool}|${config.probeArgs.join("|")}|${config.windowsPaths.join("|")}|${config.unixPaths.join("|")}`,
-			() =>
-				probeAvailabilityCandidates(paths, config.probeArgs, config.budgetMs),
+			() => probeAvailabilityCandidates(paths, config.probeArgs, probeBudgetMs),
 		);
 		const sweep = await shared.promise;
 		// A reset may have landed while this sweep was running. Its answer then
@@ -143,6 +170,7 @@ export function createToolchainAvailability(
 			sweepTransientCause = sweep.transientCause;
 			sweepHostStallMs = sweep.hostStallMs;
 			sweepEvidence = sweep.evidence;
+			sweepBudgetMs = probeBudgetMs;
 			if (sweep.foundPath) toolPath = sweep.foundPath;
 		});
 		return sweep.foundPath;
@@ -177,7 +205,7 @@ export function createToolchainAvailability(
 				elapsedMs: Date.now() - startedAt,
 				latched: !superseded,
 				hostStallMs: sweepHostStallMs,
-				budgetMs: config.budgetMs,
+				budgetMs: sweepBudgetMs,
 				classifiedBy: "probe",
 				...(sweepEvidence !== undefined && { evidence: sweepEvidence }),
 			});
@@ -200,7 +228,7 @@ export function createToolchainAvailability(
 			latched: !superseded && outcome !== "transient",
 			hostStallMs: sweepHostStallMs,
 			...(retryAfterMs > 0 && { retryAfterMs }),
-			budgetMs: config.budgetMs,
+			budgetMs: sweepBudgetMs,
 			// Derived from the sweep's own candidate probes, and carrying what the
 			// last of them returned (#1500).
 			classifiedBy: "probe",
