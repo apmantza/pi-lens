@@ -15,6 +15,7 @@ import {
 	runGridPhases,
 } from "../../scripts/smoke-tools.mjs";
 import { RUN } from "../../scripts/lib/lsp-phase-grid.mjs";
+import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const temps: string[] = [];
@@ -235,5 +236,23 @@ describe("the committed baseline table (#6117)", () => {
 		expect(
 			readFirstCleanBaselines(path.join(os.tmpdir(), "no-such-file.json")),
 		).toEqual({});
+	});
+
+	// #5072: the row-without-producer direction. A baseline entry for a lang no
+	// fixture carries is a free pass the shape check above would report; this
+	// cell plants one and runs the same comparison over the falsified corpus.
+	it("a planted row for a lang no fixture carries is reported (#5072)", () => {
+		const planted = "5072-gone-row";
+		const rows = {
+			...readFirstCleanBaselines(baselineFile),
+			[planted]: { baselineMs: 100, note: "planted row with no producer" },
+		};
+		const langs = new Set(LSP_FIXTURES.map((f) => f.lang));
+		const verdict = Object.keys(rows).filter((lang) => !langs.has(lang));
+		expectPlantedStaleRow({
+			baseline: "scripts/lib/smoke-first-clean-baselines.json",
+			rowKey: planted,
+			verdict,
+		});
 	});
 });
