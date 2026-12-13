@@ -114,6 +114,9 @@ function runQuit(
 			process.exit(0);
 		} else {
 			await registry.settleRegistryWritesBeforeExit();
+			// #6132 CodeRabbit DgPcL: read the row after the settle join and
+			// before exit, so the ordinary case proves the join removed it.
+			rowBeforeExit=fs.existsSync(file) && JSON.parse(fs.readFileSync(file,'utf8')).instances.some((r)=>r.pid===process.pid);
 			process.exit(0);
 		}
 	`,
@@ -150,7 +153,10 @@ function runQuit(
 it.each(["warm", "cold"] as const)(
 	"removes a %s row in the quit join without spawning (#6081)",
 	(cache) => {
-		expect(runQuit(cache, "ordinary").rows).toEqual([]);
+		const result = runQuit(cache, "ordinary");
+		// The settle join, not the exit listener, removed the row.
+		expect(result.rowBeforeExit).toBe(false);
+		expect(result.rows).toEqual([]);
 	},
 );
 
