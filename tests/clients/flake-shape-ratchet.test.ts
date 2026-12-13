@@ -1467,6 +1467,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real gitignore rules and index entries decide shadow files outside the test process",
 	},
+	"real-process-spawn:config/global-dir-probe-redirect.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the regression uses Git itself to initialize a temporary checkout and report its untracked files after the real probe logger flushes; a filesystem assertion cannot tell whether Git ignores those files",
+	},
 	"real-process-spawn:config/heavy-advisory-gate-workflow.test.ts": {
 		detector: "real-process-spawn",
 		reason:

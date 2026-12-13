@@ -80,7 +80,8 @@
  * rather than through the three names above (`log-sink-write-failure`,
  * `log-sink-rotated`, `log-sink-rotate-failed`, `log-sink-option-conflict`,
  * `log-sink-truncate-refused`,
- * `process-singleton-reset`, `global-dir-probe-redirect` — each one's own
+ * `process-singleton-reset`, `global-dir-probe-redirect`,
+ * `probe-home-ignore-file-failed` — each one's own
  * `DegradationKind` doc comment explains why it cannot go through
  * `recordDegradation`). #3140: `process-singleton-reset` was live at this
  * exact path, undeclared, invisible to a scan that only walked the three

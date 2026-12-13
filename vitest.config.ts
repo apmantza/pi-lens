@@ -903,6 +903,8 @@ export const wallClockBudgetInclude = [
 	"tests/config/agents-governance.test.ts",
 	"tests/config/baseline-owner-governance.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
+	// #6128: real Git status decides whether the redirected logs are untracked.
+	"tests/config/global-dir-probe-redirect.test.ts",
 	// #3926: the real `Record Windows Vitest outcome` bash block is executed at
 	// its true process boundary under GitHub's bash flags (a fixture Node
 	// program runs under the real `node`; no PATH/delimiter/executable mock),

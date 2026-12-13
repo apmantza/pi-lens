@@ -34,7 +34,10 @@ import {
 // `getGlobalPiLensLogDir()`'s probe-home-redirect event is therefore written
 // into `probe-home-state.ts` and read back here instead. See that module's doc
 // comment for the full account.
-import { getProbeHomeRedirectEvent } from "./probe-home-state.js";
+import {
+	getProbeHomeIgnoreFileFailure,
+	getProbeHomeRedirectEvent,
+} from "./probe-home-state.js";
 // #4689: path-utils is a dependency leaf below this module, so its identity
 // fallback tally is pulled here at read time, like the sinks above.
 import {
@@ -1895,6 +1898,14 @@ export type DegradationKind =
 	| "powershell-run-failed"
 	/** `pre-edit-capture-incomplete`: #4543: first-write capture exceeded its deadline or capacity (once/session). */
 	| "pre-edit-capture-incomplete"
+	/**
+	 * `probe-home-ignore-file-failed`: #6128: the probe home or its `.gitignore`
+	 * could not be created, other than an existing regular ignore file, so
+	 * redirected logs may appear in Git status. Same read-time fold as
+	 * `global-dir-probe-redirect`; subject is the probe home and the reason
+	 * names the error code.
+	 */
+	| "probe-home-ignore-file-failed"
 	/** `process-bridge-unavailable`: A mounted process bridge refused calls during a primary-session gap. */
 	| "process-bridge-unavailable"
 	/**
@@ -3170,6 +3181,22 @@ export function getDegradationSummary(): DegradationGroup[] {
 					subject: truncateForLedger(probeHomeRedirect.probeHome),
 					reason: truncateForLedger(
 						"PI_LENS_HOME unset with cwd in an agent worktree/tmp probe context, or PILENS_PROBE=1 forced it; LOGS redirected away from the real home directory (tools, bin and instances.json are unaffected)",
+					),
+				},
+			],
+		});
+	}
+	const ignoreFileFailure = getProbeHomeIgnoreFileFailure();
+	if (ignoreFileFailure) {
+		summary.push({
+			kind: "probe-home-ignore-file-failed",
+			count: 1,
+			droppedCount: 0,
+			latestReasons: [
+				{
+					subject: truncateForLedger(ignoreFileFailure.probeHome),
+					reason: truncateForLedger(
+						`could not create the probe home or its .gitignore (${ignoreFileFailure.code})`,
 					),
 				},
 			],

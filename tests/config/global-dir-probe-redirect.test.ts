@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — Git status decides whether the redirected log dirties a temporary checkout (#6128).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -638,6 +639,78 @@ describe("the recorded resolution is visible through the leaf's reader (#2506)",
 			const stored = getProbeHomeResolution();
 			expect(stored?.probeHome).toBe(resolved);
 			expect(stored?.event?.probeHome).toBe(resolved);
+		} finally {
+			process.chdir(savedCwd);
+			if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = savedHome;
+			if (savedProbe === undefined) delete process.env.PILENS_PROBE;
+			else process.env.PILENS_PROBE = savedProbe;
+			_resetProbeHomeRedirectStateForTests();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not record an existing ignore file as a failure (#6128)", () => {
+		const root = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-probe-ignore-existing-"),
+		);
+		const probeHome = path.join(root, ".pi-lens-probe-home");
+		fs.mkdirSync(probeHome, { recursive: true });
+		fs.writeFileSync(path.join(probeHome, ".gitignore"), "*\n");
+		const savedHome = process.env.PI_LENS_HOME;
+		const savedProbe = process.env.PILENS_PROBE;
+		const savedCwd = process.cwd();
+		try {
+			delete process.env.PI_LENS_HOME;
+			process.env.PILENS_PROBE = "1";
+			_resetProbeHomeRedirectStateForTests();
+			process.chdir(root);
+
+			getGlobalPiLensLogDir();
+			expect(
+				getDegradationSummary().some(
+					(entry) => entry.kind === "probe-home-ignore-file-failed",
+				),
+			).toBe(false);
+		} finally {
+			process.chdir(savedCwd);
+			if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = savedHome;
+			if (savedProbe === undefined) delete process.env.PILENS_PROBE;
+			else process.env.PILENS_PROBE = savedProbe;
+			_resetProbeHomeRedirectStateForTests();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("records an ignore-file failure in the degradation ledger (#6128)", () => {
+		const root = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-probe-ignore-failure-"),
+		);
+		const probeHome = path.join(root, ".pi-lens-probe-home");
+		fs.mkdirSync(path.join(probeHome, ".gitignore"), { recursive: true });
+		const savedHome = process.env.PI_LENS_HOME;
+		const savedProbe = process.env.PILENS_PROBE;
+		const savedCwd = process.cwd();
+		try {
+			delete process.env.PI_LENS_HOME;
+			process.env.PILENS_PROBE = "1";
+			_resetProbeHomeRedirectStateForTests();
+			process.chdir(root);
+
+			const resolved = getGlobalPiLensLogDir();
+			const group = getDegradationSummary().find(
+				(entry) => entry.kind === "probe-home-ignore-file-failed",
+			);
+			expect(pathsEqual(resolved, probeHome)).toBe(true);
+			expect(group?.latestReasons).toEqual([
+				{
+					subject: resolved,
+					reason: expect.stringMatching(
+						/^could not create the probe home or its \.gitignore \([A-Z]+\)$/,
+					),
+				},
+			]);
 		} finally {
 			process.chdir(savedCwd);
 			if (savedHome === undefined) delete process.env.PI_LENS_HOME;

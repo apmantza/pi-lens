@@ -121,7 +121,7 @@
     "config/baseline-owner-governance.test.ts": 1,
     "config/dependency-boundaries.test.ts": 2,
     "config/gitignore-tracked-shadow.test.ts": 2,
-    "config/global-dir-probe-redirect.test.ts": 2,
+    "config/global-dir-probe-redirect.test.ts": 4,
     "config/heavy-advisory-gate-workflow.test.ts": 3,
     "config/lsp-capability-refresh-workflow.test.ts": 2,
     "config/oxlint-advisory-rule-floor-gate.test.ts": 3,
