@@ -635,6 +635,109 @@ describe("first-use probe budget (#6118)", () => {
 		expect(decisions()[0]?.retryAfterMs).toBeUndefined();
 		expect(checker.getOutcome(cwd)).toBe("missing");
 	});
+
+	it("draws checker fallback rungs down from one outer deadline", async () => {
+		// Recurrence #6130 F3/Da4mA: the checker ladder must not give a
+		// second rung another full first-use allowance.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const cwd = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-checker-deadline-"),
+			);
+			tempDirs.push(cwd);
+			const localBin = path.join(cwd, "node_modules", ".bin");
+			fs.mkdirSync(localBin, { recursive: true });
+			fs.writeFileSync(path.join(localBin, "fallback-tool"), "#!/bin/sh\n");
+			(await import("../../clients/project-trust.js")).setProjectTrustState(
+				"trusted",
+			);
+			safeSpawnAsync.mockImplementation(async () => {
+				if (safeSpawnAsync.mock.calls.length === 1) {
+					vi.setSystemTime(new Date(Date.now() + 3_000));
+				}
+				return notFoundResult;
+			});
+			const checker = createAvailabilityChecker(
+				"fallback-tool",
+				"",
+				["--version"],
+				{ projectBinDirs: ["node_modules/.bin"] },
+			);
+
+			expect(await checker.isAvailableAsync(cwd)).toBe(false);
+			expect(safeSpawnAsync.mock.calls.map((call) => call[2]?.timeout)).toEqual(
+				[FIRST_USE_PROBE_BUDGET_MS, 5_000],
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("the joining checker records the flight-owned budget, not its own", async () => {
+		// Recurrence #6130 F1: the shared version-probe flight is keyed without
+		// the selected budget, so a joiner used to record the budget IT selected
+		// while the flight enforced the owner's. The flight owns its budget: the
+		// joiner's record names what the flight enforced.
+		const cwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-flight-budget-"),
+		);
+		tempDirs.push(cwd);
+		let releaseSpawn!: (value: typeof successResult) => void;
+		let admitSpawn!: () => void;
+		let bAtSeam!: () => void;
+		const spawnAdmitted = new Promise<void>((resolve) => {
+			admitSpawn = resolve;
+		});
+		const bAtProbeSeam = new Promise<void>((resolve) => {
+			bAtSeam = resolve;
+		});
+		safeSpawnAsync.mockImplementation(async () => {
+			admitSpawn();
+			return new Promise((resolve) => {
+				releaseSpawn = resolve;
+			});
+		});
+		const owner = createAvailabilityChecker("faketool");
+		const joiner = createAvailabilityChecker("faketool", "", ["--version"], {
+			probeTimeout: 2500,
+			// The production seam's own pre-probe await: it parks the joiner's
+			// chain at a point this test can observe, so the release order below
+			// is event-driven, never a turn count.
+			environment: async () => {
+				bAtSeam();
+				return {};
+			},
+		});
+
+		const ownerAnswer = owner.isAvailableAsync(cwd);
+		await spawnAdmitted; // The owner's flight is open; its spawn holds it.
+		const joinerAnswer = joiner.isAvailableAsync(cwd);
+		await bAtProbeSeam; // The joiner passed resolution; it is at the seam.
+		// Drain the joiner's join microtasks: with the flight still held, the
+		// joiner reaches the shared flight and parks on it. A key divergence
+		// would spawn a second probe instead.
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		releaseSpawn(successResult);
+		expect(await ownerAnswer).toBe(true);
+		expect(await joinerAnswer).toBe(true);
+		// One flight, one spawn: the fix makes the flight own its budget, it
+		// does not fragment the sharing.
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		expect(probeTimeoutArg(0)).toBe(FIRST_USE_PROBE_BUDGET_MS);
+		const rows = decisions();
+		expect(rows).toHaveLength(2);
+		// Both records carry the budget the flight enforced: the owner's first-use
+		// 8 s for the owner AND the joiner — not the joiner's own 2.5 s selection.
+		expect(
+			rows
+				.map((row) => [row?.classifiedBy, row?.budgetMs])
+				.sort(([a], [b]) => (a as string).localeCompare(b as string)),
+		).toEqual([
+			["joined", FIRST_USE_PROBE_BUDGET_MS],
+			["probe", FIRST_USE_PROBE_BUDGET_MS],
+		]);
+	});
 });
 
 /**
@@ -742,5 +845,54 @@ describe("first-use toolchain probe budget (#6118)", () => {
 		// The memo answers the second call; the budget is a ceiling on the
 		// spawn, not a per-call wait.
 		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+	});
+
+	it("records the enforced first-use budget after a reset", async () => {
+		// Recurrence #6130 F2: a superseded first-use sweep still reports the
+		// budget it enforced, rather than the warm config default.
+		let release!: (value: typeof successResult) => void;
+		safeSpawnAsync.mockReturnValueOnce(
+			new Promise((resolve) => {
+				release = resolve;
+			}),
+		);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-reset-budget"),
+		);
+		const inFlight = availability.isAvailable();
+		availability.reset();
+		release(successResult);
+		await expect(inFlight).resolves.toBe(true);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketoolchain-reset-budget",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
+	});
+
+	it("draws fallback probes down from one first-use deadline", async () => {
+		// Recurrence #6130 F3/Da4mA: a fallback candidate must not receive a
+		// fresh full allowance after the first candidate consumes part of it.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			safeSpawnAsync.mockImplementation(async () => {
+				if (safeSpawnAsync.mock.calls.length === 1) {
+					vi.setSystemTime(new Date(Date.now() + 3_000));
+				}
+				return timeoutResult;
+			});
+			const availability = createToolchainAvailability({
+				...toolchainConfig("faketoolchain-fallback-budget"),
+				unixPaths: ["first-candidate", "second-candidate"],
+				windowsPaths: ["first-candidate", "second-candidate"],
+			});
+
+			expect(await availability.isAvailable()).toBe(false);
+			expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+				FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			);
+			expect(safeSpawnAsync.mock.calls[1]?.[2]?.timeout).toBe(5_000);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

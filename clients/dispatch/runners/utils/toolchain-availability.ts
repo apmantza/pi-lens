@@ -92,9 +92,10 @@ export interface ToolchainAvailability {
  */
 const toolchainGenerations = createGenerationSource("toolchain-availability");
 
-const toolchainProbeFlights = createAvailabilityProbeFlight<
-	Awaited<ReturnType<typeof probeAvailabilityCandidates>>
->({ generation: toolchainGenerations.current });
+const toolchainProbeFlights = createAvailabilityProbeFlight<{
+	result: Awaited<ReturnType<typeof probeAvailabilityCandidates>>;
+	budgetMs: number;
+}>({ generation: toolchainGenerations.current });
 
 /**
  * #6118: the FIRST-USE toolchain probe budget, ms. A cold first spawn of a
@@ -137,8 +138,11 @@ export function createToolchainAvailability(
 		generation: toolchainGenerations.current,
 	});
 
-	async function findPath(): Promise<string | null> {
-		if (toolPath) return toolPath;
+	async function findPathWithBudget(): Promise<{
+		foundPath: string | null;
+		budgetMs: number;
+	}> {
+		if (toolPath) return { foundPath: toolPath, budgetMs: sweepBudgetMs };
 
 		const paths =
 			process.platform === "win32" ? config.windowsPaths : config.unixPaths;
@@ -153,9 +157,17 @@ export function createToolchainAvailability(
 		const handle = toolchainGenerations.capture();
 		const shared = toolchainProbeFlights.run(
 			`toolchain:${config.tool}|${config.probeArgs.join("|")}|${config.windowsPaths.join("|")}|${config.unixPaths.join("|")}`,
-			() => probeAvailabilityCandidates(paths, config.probeArgs, probeBudgetMs),
+			async () => ({
+				result: await probeAvailabilityCandidates(
+					paths,
+					config.probeArgs,
+					probeBudgetMs,
+				),
+				budgetMs: probeBudgetMs,
+			}),
 		);
-		const sweep = await shared.promise;
+		const flight = await shared.promise;
+		const sweep = flight.result;
 		// A reset may have landed while this sweep was running. Its answer then
 		// describes the session that just ended, so it must not write itself back
 		// into the memo `reset()` just cleared, nor into the classification fields
@@ -170,16 +182,22 @@ export function createToolchainAvailability(
 			sweepTransientCause = sweep.transientCause;
 			sweepHostStallMs = sweep.hostStallMs;
 			sweepEvidence = sweep.evidence;
-			sweepBudgetMs = probeBudgetMs;
 			if (sweep.foundPath) toolPath = sweep.foundPath;
 		});
-		return sweep.foundPath;
+		return { foundPath: sweep.foundPath, budgetMs: flight.budgetMs };
+	}
+
+	async function findPath(): Promise<string | null> {
+		const { foundPath } = await findPathWithBudget();
+		return foundPath;
 	}
 
 	async function resolveAvailability(): Promise<boolean> {
 		const startedAt = Date.now();
 		const handle = toolchainGenerations.capture();
-		const resolvedPath = await findPath();
+		const sweep = await findPathWithBudget();
+		const resolvedPath = sweep.foundPath;
+		const decisionBudgetMs = sweep.budgetMs;
 		const found = resolvedPath !== null;
 		// #2455 fix round 3, F2: a reset during the probe opened a NEW session.
 		// This flight answers the OLD one, so writing its verdict into the
@@ -205,7 +223,7 @@ export function createToolchainAvailability(
 				elapsedMs: Date.now() - startedAt,
 				latched: !superseded,
 				hostStallMs: sweepHostStallMs,
-				budgetMs: sweepBudgetMs,
+				budgetMs: decisionBudgetMs,
 				classifiedBy: "probe",
 				...(sweepEvidence !== undefined && { evidence: sweepEvidence }),
 			});
@@ -228,7 +246,7 @@ export function createToolchainAvailability(
 			latched: !superseded && outcome !== "transient",
 			hostStallMs: sweepHostStallMs,
 			...(retryAfterMs > 0 && { retryAfterMs }),
-			budgetMs: sweepBudgetMs,
+			budgetMs: decisionBudgetMs,
 			// Derived from the sweep's own candidate probes, and carrying what the
 			// last of them returned (#1500).
 			classifiedBy: "probe",

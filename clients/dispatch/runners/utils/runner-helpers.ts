@@ -983,9 +983,11 @@ const availabilityGeneration = createGenerationSource("dispatch-availability");
 export const getDispatchAvailabilityGeneration = (): number =>
 	availabilityGeneration.current();
 
-const checkerProbeFlights = createAvailabilityProbeFlight<
-	Awaited<ReturnType<typeof safeSpawnAsync>>
->({ generation: getDispatchAvailabilityGeneration });
+const checkerProbeFlights = createAvailabilityProbeFlight<{
+	result: Awaited<ReturnType<typeof safeSpawnAsync>>;
+	budgetMs: number;
+	deadlineAt: number;
+}>({ generation: getDispatchAvailabilityGeneration });
 
 export function recordAvailabilityProbeOverrun(
 	tool: string,
@@ -1337,7 +1339,7 @@ export function createAvailabilityChecker(
 	versionArgs: string[] = ["--version"],
 	options: AvailabilityCheckerOptions = {},
 ): {
-	isAvailableAsync: (cwd?: string) => Promise<boolean>;
+	isAvailableAsync: (cwd?: string, deadlineAt?: number) => Promise<boolean>;
 	getCommand: (cwd?: string) => string | null;
 	getOutcome: (cwd?: string) => AvailabilityOutcome | null;
 	getVerdict: (cwd?: string) => AvailabilityVerdict;
@@ -1517,7 +1519,10 @@ export function createAvailabilityChecker(
 		);
 	}
 
-	async function isAvailableAsync(cwd?: string): Promise<boolean> {
+	async function isAvailableAsync(
+		cwd?: string,
+		outerDeadlineAt?: number,
+	): Promise<boolean> {
 		ensureCurrentGeneration();
 		const resolvedCwd = cwd || process.cwd();
 		const cache = getCache(resolvedCwd);
@@ -1575,11 +1580,20 @@ export function createAvailabilityChecker(
 		// `probeTimeout` outranks both. The resets above (a replaced trust, a
 		// re-bound PATH, removed-binary feedback) have already cleared the latch,
 		// so a re-probe of a changed entry reads as a first use, which it is.
-		const probeBudgetMs =
+		const selectedProbeBudgetMs =
 			options.probeTimeout ??
 			(cache.latch.getOutcome() === null
 				? FIRST_USE_PROBE_BUDGET_MS
 				: DEFAULT_PROBE_BUDGET_MS);
+		const probeBudgetMs =
+			outerDeadlineAt === undefined
+				? selectedProbeBudgetMs
+				: Math.min(
+						selectedProbeBudgetMs,
+						Math.max(0, outerDeadlineAt - Date.now()),
+					);
+		let enforcedProbeBudgetMs = probeBudgetMs;
+		let probeDeadlineAt = outerDeadlineAt;
 		// Whether this flight is still the current one for its key. A trust
 		// change replaces it in the table with a newer flight (#4776); once
 		// replaced, nothing it settles may reach the shared entry (#5595 B1).
@@ -1589,7 +1603,7 @@ export function createAvailabilityChecker(
 				resolvedCwd,
 				verdict,
 				inFlightByCwd.get(key)?.promise === promise,
-				probeBudgetMs,
+				enforcedProbeBudgetMs,
 			);
 		promise = (async () => {
 			const fastPath = await options.fastPath?.(resolvedCwd);
@@ -1708,24 +1722,41 @@ export function createAvailabilityChecker(
 				try {
 					const shared = checkerProbeFlights.run(
 						`checker:${command}|${versionArgs.join("|")}|${key}|${trustGeneration}|${checkerFlightGeneration}|${windowsExt}|${cmd}|${JSON.stringify(Object.entries(env ?? {}).sort(([a], [b]) => compareOrdinal(a, b)))}`,
-						() =>
-							// A bare PATH-only probe goes through the cwd-less probe seam
-							// (#2894): nothing it answers is read out of a project.
-							options.pathOnly
-								? probeToolAsync(cmd, versionArgs, {
-										timeout: probeBudgetMs,
+						async () => {
+							const deadlineAt = probeDeadlineAt ?? Date.now() + probeBudgetMs;
+							// The spawn draws the SMALLER of the selected budget and
+							// the remaining outer deadline: an outer wall deadline is
+							// the ceiling the whole check fits under, not a larger
+							// budget of its own — without the min, a wall-bound caller
+							// (dart-analyze's 10 s edit wall) hands the probe the full
+							// wall and spends the margin the first-use budget exists to
+							// keep (#6130 F3). The flight returns the timeout it
+							// enforced, so every joiner's record names the budget the
+							// flight actually enforced.
+							const remainingMs = Math.max(
+								0,
+								Math.min(probeBudgetMs, deadlineAt - Date.now()),
+							);
+							const result = options.pathOnly
+								? await probeToolAsync(cmd, versionArgs, {
+										timeout: remainingMs,
 										...(env !== undefined && { env }),
 										input: "",
 									})
-								: safeSpawnAsync(cmd, versionArgs, {
-										timeout: probeBudgetMs,
+								: await safeSpawnAsync(cmd, versionArgs, {
+										timeout: remainingMs,
 										cwd: resolvedCwd,
 										env,
 										input: "",
-									}),
+									});
+							return { result, budgetMs: remainingMs, deadlineAt };
+						},
 					);
 					probeJoined = shared.joined;
-					result = await shared.promise;
+					const flight = await shared.promise;
+					enforcedProbeBudgetMs = flight.budgetMs;
+					probeDeadlineAt ??= flight.deadlineAt;
+					result = flight.result;
 				} finally {
 					hostStallMs = stallSampler.stop();
 				}
@@ -1734,7 +1765,7 @@ export function createAvailabilityChecker(
 					command,
 					resolvedCwd,
 					elapsedMs,
-					probeBudgetMs,
+					enforcedProbeBudgetMs,
 					result.failure,
 				);
 

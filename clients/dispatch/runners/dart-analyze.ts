@@ -13,6 +13,7 @@ import type {
 } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { semanticFor } from "../types.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 
 const dart = createAvailabilityChecker("dart", ".exe");
 const flutter = createAvailabilityChecker("flutter", ".bat");
@@ -168,9 +169,15 @@ const dartAnalyzeRunner: RunnerDefinition = {
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "dart-analyze");
 		const absPath = path.resolve(cwd, ctx.filePath);
-		const dartAvailable = await dart.isAvailableAsync(cwd);
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
+		const dartAvailable = await dart.isAvailableAsync(
+			cwd,
+			availabilityDeadlineAt,
+		);
 		const flutterAvailable =
-			!dartAvailable && (await flutter.isAvailableAsync(cwd));
+			!dartAvailable &&
+			(await flutter.isAvailableAsync(cwd, availabilityDeadlineAt));
 		if (!dartAvailable && !flutterAvailable) {
 			return toolAbsentSkip(cwd, { checker: dart });
 		}
