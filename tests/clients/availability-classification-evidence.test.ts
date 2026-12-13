@@ -535,11 +535,15 @@ describe("govulncheck's compensating available rows (#1606)", () => {
 
 /**
  * #6118: the stated first-use probe budget. The observed cold floor is 5268 ms
- * (helm, run 48778726118); 15 s is ~2.85x it, paid once per (cwd, tool), and
- * only when the latch has never recorded. Pinned here as a literal so moving
- * the constant re-arms this test.
+ * (helm, run 48778726118); 8 s is ~1.5x it, paid once per (cwd, tool), and
+ * only when the latch has never recorded. The ceiling stays below the 10 s
+ * blocking edit wall (`HOOK_WALL_BUDGET_MS.tool_result_edit`): a probe that
+ * outlives the wall is abandoned before its verdict renders, so the host
+ * reads the bare write result instead of an honest skip (the real-harness
+ * hang test reds above it). Pinned here as a literal so moving the constant
+ * re-arms this test.
  */
-const FIRST_USE_PROBE_BUDGET_MS = 15_000;
+const FIRST_USE_PROBE_BUDGET_MS = 8_000;
 const WARM_PROBE_BUDGET_MS = 5_000;
 
 const successResult = { stdout: "v3.14.0", stderr: "", status: 0 };

@@ -829,12 +829,23 @@ const DEFAULT_PROBE_BUDGET_MS = 5_000;
  * binary pays the host's first-launch cost (on the cold Windows image the
  * first `helm version --short` took 5268 ms against the 5 s warm budget, run
  * 48778726118, and read `transient cause=probe-timeout`), so the flight whose
- * latch has never recorded gets 15 s — ~2.85x the observed cold floor, paid
+ * latch has never recorded gets 8 s — ~1.5x the observed cold floor, paid
  * once per (cwd, tool). An explicit caller `probeTimeout` is never clobbered;
  * a transient verdict's cooldown retries keep the warm budget; a typed ENOENT
  * spends none of it (the spawn fails at once whatever the ceiling).
+ *
+ * The ceiling stays BELOW the blocking edit wall
+ * (`HOOK_WALL_BUDGET_MS.tool_result_edit`, 10 s): the availability probe
+ * runs inside that wall, and a budget that outlives it can never answer the
+ * turn — the wall abandons the wait first and the host receives the bare
+ * write result with no skip reason, while an honest `probe did not finish`
+ * needs the verdict rendered before the wall expires (round-2 red:
+ * `tests/real-harness/clean-verdict.test.ts`, the 40 s hanging probe). The
+ * ~2 s the budget leaves inside the wall cover the verdict render and the
+ * hook's remaining awaits; raising the constant above the wall re-arms that
+ * test.
  */
-const FIRST_USE_PROBE_BUDGET_MS = 15_000;
+const FIRST_USE_PROBE_BUDGET_MS = 8_000;
 
 export interface AvailabilityCheckerOptions {
 	probeTimeout?: number;
