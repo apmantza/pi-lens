@@ -5,6 +5,7 @@ import type { CacheManager } from "./cache-manager.js";
 import { resolveSessionConfigRoot } from "./analysis-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
+import { isTestFileName } from "./file-role.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import { evaluateGitGuard, isGitCommitOrPushAttempt } from "./git-guard.js";
 import { gateStagedDelta } from "./staged-delta.js";
@@ -2014,7 +2015,15 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	// --- Pre-write duplicate detection ---
 	// Check if new content redefines functions that already exist elsewhere.
 	// Uses cachedExports (populated at session_start via ast-grep scan).
-	if (isWriteOrEdit && runtime.cachedExports.size > 0) {
+	// Test files are exempt on both sides: two test files that each define a
+	// local helper of the same name are not a duplicate, and "import instead"
+	// is wrong advice between them. A refused write there also tends to be
+	// routed around through the shell, which skips every other check.
+	if (
+		isWriteOrEdit &&
+		runtime.cachedExports.size > 0 &&
+		!(filePath && isTestFileName(filePath))
+	) {
 		const newContent = getNewContentFromToolCall(event);
 		if (newContent) {
 			const dupeWarnings: string[] = [];
@@ -2042,6 +2051,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				const existingFile = runtime.cachedExports.get(name);
 				if (
 					existingFile &&
+					!isTestFileName(existingFile) &&
 					!pathsEqual(existingFile, filePath) &&
 					!currentFileExports?.has(name)
 				) {

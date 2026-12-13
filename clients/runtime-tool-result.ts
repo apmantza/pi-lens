@@ -40,6 +40,7 @@ import {
 	resolveToolCallFilePath,
 } from "./path-utils.js";
 import { detectFileKind } from "./file-kinds.js";
+import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
 import { isSessionBookkeepingRoot } from "./analysis-root.js";
 import {
@@ -1537,9 +1538,20 @@ function refreshCachedExports(
 	}
 	try {
 		const freshContent = nodeFs.readFileSync(filePath, "utf-8");
+		// A source write of a name a test file holds takes the slot: the
+		// pre-write guard exempts a test-owned name on its owner side, and
+		// leaving the slot on the test file would let every later source
+		// definition of the name pass too (PR #6131 review F5). An existing
+		// non-test owner stays — first writer wins there, as before — and a
+		// test write never takes a source file's name.
+		const writtenIsTest = isTestFileName(filePath);
 		for (const match of freshContent.matchAll(exportRe)) {
 			const name = match[1];
-			if (!runtime.cachedExports.has(name)) {
+			const existing = runtime.cachedExports.get(name);
+			if (
+				existing === undefined ||
+				(!writtenIsTest && isTestFileName(existing))
+			) {
 				runtime.cachedExports.set(name, filePath);
 			}
 		}
