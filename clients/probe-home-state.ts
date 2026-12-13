@@ -258,8 +258,8 @@ function isIgnoreFile(probeHome: string): boolean {
 		return fs.statSync(path.join(probeHome, ".gitignore")).isFile();
 	} catch {
 		// none: the caller records the original create failure when this check fails.
-		return false;
 	}
+	return false;
 }
 
 /**

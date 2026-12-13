@@ -683,44 +683,55 @@ describe("the recorded resolution is visible through the leaf's reader (#2506)",
 		}
 	});
 
-	it("records an ignore-file failure in the degradation ledger (#6128)", () => {
-		const root = fs.mkdtempSync(
-			path.join(os.tmpdir(), "pi-lens-probe-ignore-failure-"),
-		);
-		const probeHome = path.join(root, ".pi-lens-probe-home");
-		fs.mkdirSync(path.join(probeHome, ".gitignore"), { recursive: true });
-		const savedHome = process.env.PI_LENS_HOME;
-		const savedProbe = process.env.PILENS_PROBE;
-		const savedCwd = process.cwd();
-		try {
-			delete process.env.PI_LENS_HOME;
-			process.env.PILENS_PROBE = "1";
-			_resetProbeHomeRedirectStateForTests();
-			process.chdir(root);
-
-			const resolved = getGlobalPiLensLogDir();
-			const group = getDegradationSummary().find(
-				(entry) => entry.kind === "probe-home-ignore-file-failed",
+	it.each(["ignore path is a directory", "probe home is a file"])(
+		"records an ignore-file failure in the degradation ledger when the %s (#6128)",
+		(scenario) => {
+			const root = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-probe-ignore-failure-"),
 			);
-			expect(pathsEqual(resolved, probeHome)).toBe(true);
-			expect(group?.latestReasons).toEqual([
-				{
-					subject: resolved,
-					reason: expect.stringMatching(
-						/^could not create the probe home or its \.gitignore \([A-Z]+\)$/,
-					),
-				},
-			]);
-		} finally {
-			process.chdir(savedCwd);
-			if (savedHome === undefined) delete process.env.PI_LENS_HOME;
-			else process.env.PI_LENS_HOME = savedHome;
-			if (savedProbe === undefined) delete process.env.PILENS_PROBE;
-			else process.env.PILENS_PROBE = savedProbe;
-			_resetProbeHomeRedirectStateForTests();
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
+			const probeHome = path.join(root, ".pi-lens-probe-home");
+			const savedHome = process.env.PI_LENS_HOME;
+			const savedProbe = process.env.PILENS_PROBE;
+			const savedCwd = process.cwd();
+			try {
+				if (scenario === "probe home is a file") {
+					// mkdir throws EEXIST, but stat cannot look up .gitignore beneath a file.
+					fs.writeFileSync(probeHome, "occupies the probe home");
+				} else {
+					fs.mkdirSync(path.join(probeHome, ".gitignore"), { recursive: true });
+				}
+				delete process.env.PI_LENS_HOME;
+				process.env.PILENS_PROBE = "1";
+				_resetProbeHomeRedirectStateForTests();
+				process.chdir(root);
+
+				const resolved = getGlobalPiLensLogDir();
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "probe-home-ignore-file-failed",
+				);
+				expect(pathsEqual(resolved, probeHome)).toBe(true);
+				expect(group?.latestReasons).toEqual([
+					{
+						subject: resolved,
+						reason:
+							scenario === "probe home is a file"
+								? "could not create the probe home or its .gitignore (EEXIST)"
+								: expect.stringMatching(
+										/^could not create the probe home or its \.gitignore \([A-Z]+\)$/,
+									),
+					},
+				]);
+			} finally {
+				process.chdir(savedCwd);
+				if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = savedHome;
+				if (savedProbe === undefined) delete process.env.PILENS_PROBE;
+				else process.env.PILENS_PROBE = savedProbe;
+				_resetProbeHomeRedirectStateForTests();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	// round 3 (#2515/#2516): the reason string used to say "PI_LENS_HOME
 	// unset outside test mode", a leftover from the #2516 round 2 `isTestMode()`
