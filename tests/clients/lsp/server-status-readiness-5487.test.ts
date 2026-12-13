@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of the readiness notice, the empty pull and the empty publish comes from a real server over stdio; a stub cannot send that sequence
-// flake-shape: elapsed-time-assertion — three cases assert a real touch ends well inside its budget (a failed workspace load must not spend the 60 s budget; a silent server must not hold the touch for loading time plus a whole budget); the bound is the behaviour under test; the #6114 replacement must finish below 1000 ms against its 1500 ms deadline, and the loading cases have several seconds of margin against a 900 ms fixture window
+// flake-shape: elapsed-time-assertion — a fake clock cannot time the child’s replies. A failed load must return promptly, silence after loading must not restart the budget, and the #6114 replacement must finish below 1000 ms rather than at the 1500 ms deadline, excluding a measured worker pause.
 // flake-shape: raw-timer-wait — the two clean-signal probe cases (#6014) sleep on the real clock between touches and poll for a pull that lands after the touch, against a fixture server whose loading window is wall-clock; they assert the mode written, not elapsed time
 /**
  * #5487: a cold rust-analyzer touch read clean while the server was still
