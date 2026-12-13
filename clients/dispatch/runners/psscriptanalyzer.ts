@@ -5,6 +5,7 @@ import {
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { probeToolAsync } from "../../tool-probe.js";
@@ -170,8 +171,16 @@ export function resetPsScriptAnalyzerAvailability(): void {
  * loop only concludes "missing" when every candidate answered with a durable
  * failure. One transient candidate makes the whole verdict transient, and the
  * next turn after the cooldown probes again.
+ *
+ * #6130 R3b: the serial pwsh/powershell search shares ONE wall deadline with
+ * the module probe (the dart-analyze seam, drawn in `run`), passed down as
+ * safe-spawn's `deadlineAt`: the earlier of `timeout` and `deadlineAt` wins,
+ * so a candidate spends at most the remaining wall instead of a fresh
+ * PS_TIMEOUT_MS.
  */
-async function resolvePowerShellCmd(): Promise<string | null> {
+async function resolvePowerShellCmd(
+	availabilityDeadlineAt: number,
+): Promise<string | null> {
 	const memo = psCmdLatch.read();
 	if (memo !== null) return memo ? psCmd : null;
 
@@ -197,7 +206,11 @@ async function resolvePowerShellCmd(): Promise<string | null> {
 		const result = await probeToolAsync(
 			candidate,
 			["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
-			{ timeout: PS_TIMEOUT_MS, resourceLabel: "psscriptanalyzer" },
+			{
+				timeout: PS_TIMEOUT_MS,
+				deadlineAt: availabilityDeadlineAt,
+				resourceLabel: "psscriptanalyzer",
+			},
 		);
 		const hostStallMs = sampler.stop();
 		const elapsedMs = Date.now() - startedAt;
@@ -246,7 +259,10 @@ function moduleVerdict(cmd: string): AvailabilityVerdict {
 	};
 }
 
-async function checkModuleAvailable(cmd: string): Promise<boolean> {
+async function checkModuleAvailable(
+	cmd: string,
+	availabilityDeadlineAt: number,
+): Promise<boolean> {
 	let latch = psAnalyzerLatchByCmd.get(cmd);
 	if (!latch) {
 		latch = createAvailabilityLatch();
@@ -265,7 +281,11 @@ async function checkModuleAvailable(cmd: string): Promise<boolean> {
 			"-Command",
 			"if (Get-Module -ListAvailable PSScriptAnalyzer) { exit 0 } else { exit 1 }",
 		],
-		{ timeout: PS_TIMEOUT_MS, resourceLabel: "psscriptanalyzer" },
+		{
+			timeout: PS_TIMEOUT_MS,
+			deadlineAt: availabilityDeadlineAt,
+			resourceLabel: "psscriptanalyzer",
+		},
 	);
 	const hostStallMs = sampler.stop();
 	const elapsedMs = Date.now() - startedAt;
@@ -361,10 +381,19 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 	skipTestFiles: false,
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
-		const cmd = await resolvePowerShellCmd();
+		// #6130 R3b: ONE wall deadline for the whole serial availability
+		// search (pwsh, then powershell, then the module probe), drawn once
+		// and passed down through safe-spawn's `deadlineAt` — the dart-analyze
+		// seam the R3 serial searches use. Each raw probe otherwise restarts a
+		// fresh PS_TIMEOUT_MS (30 s): a slow-rejecting pwsh plus a hanging
+		// powershell ran 60 s against the 10 s tool_result_edit wall, so the
+		// first edit's skip verdict rendered only after the wall abandoned it.
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
+		const cmd = await resolvePowerShellCmd(availabilityDeadlineAt);
 		if (!cmd) return toolAbsentSkip(ctx.cwd);
 
-		if (!(await checkModuleAvailable(cmd))) {
+		if (!(await checkModuleAvailable(cmd, availabilityDeadlineAt))) {
 			return toolAbsentSkip(ctx.cwd, { verdict: moduleVerdict(cmd) });
 		}
 

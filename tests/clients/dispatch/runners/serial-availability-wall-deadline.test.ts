@@ -8,10 +8,12 @@
  * edit's skip verdict rendered only after the wall had abandoned it (the
  * repro probe quoted in PR_BODY.md: wall fired at 10005 ms, search settled
  * at 24073 ms). dart-analyze already drew one deadline and passed it down
- * (dart-analyze-availability-deadline.test.ts); these three searches run
+ * (dart-analyze-availability-deadline.test.ts); these searches run
  * through the same seam now: one deadline drawn once at the search's start,
  * every probe capped by the smaller of its selected budget and the
- * remaining wall.
+ * remaining wall. R3b folds the last row: psscriptanalyzer's raw
+ * pwsh/powershell/module probeToolAsync chain, whose fresh 30 s
+ * (PS_TIMEOUT_MS) budgets predate #6118 and are the same restart shape.
  *
  * The spawn double honours the contract safe-spawn documents — the earlier
  * of `timeout` and the absolute `deadlineAt` wins, floored at 0 — because
@@ -231,6 +233,34 @@ describe("serial availability searches draw down one wall deadline (#6130 R3)", 
 
 		expect(output).toContain("elixir-check");
 		expect(effectiveTimeouts).toEqual([FIRST_USE_PROBE_BUDGET_MS, 2_000]);
+		expect(elapsedMs).toBeLessThanOrEqual(EDIT_WALL_MS);
+	});
+
+	// #6130 R3b fold: the psscriptanalyzer pwsh/powershell/module chain is a
+	// raw probeToolAsync search with fresh 30 s (PS_TIMEOUT_MS) budgets that
+	// #6118 never touched — the same restart shape on the same seam. It draws
+	// the same one wall deadline now, through safe-spawn's deadlineAt.
+	it("psscriptanalyzer: a slow-rejecting pwsh caps the hanging powershell probe at the remaining wall", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const fixture = makeFixture("ps-serial", "build.ps1");
+		// pwsh rejects after 3 s, then powershell hangs: no interpreter
+		// answers, so the module probe is never reached and the search ends
+		// in the absent skip.
+		script = [
+			{ mode: "reject", afterMs: 3_000 }, // pwsh
+			{ mode: "hang" }, // powershell
+		];
+		const { default: runner, resetPsScriptAnalyzerAvailability } =
+			await import("../../../../clients/dispatch/runners/psscriptanalyzer.js");
+		resetPsScriptAnalyzerAvailability();
+		const { elapsedMs, output } = await runSerialSearch(runner, fixture);
+
+		expect(output).toContain("psscriptanalyzer");
+		// One wall deadline for the serial search: pwsh spends 3 s of the
+		// 10 s wall, powershell draws the remaining 7 s instead of a fresh
+		// 30 s. On bf7571da9 each probe drew a fresh 30 s (PS_TIMEOUT_MS)
+		// and the search ran 60 s — 50 s past the wall.
+		expect(effectiveTimeouts).toEqual([EDIT_WALL_MS, EDIT_WALL_MS - 3_000]);
 		expect(elapsedMs).toBeLessThanOrEqual(EDIT_WALL_MS);
 	});
 });
