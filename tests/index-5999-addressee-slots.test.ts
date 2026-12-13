@@ -15,7 +15,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { toRunnerDisplayPath } from "../clients/dispatch/runner-context.js";
+import { toPosix } from "../clients/path-utils.js";
 import { readDeliverySlot } from "../clients/turn-end-deliveries.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
@@ -41,16 +41,6 @@ import {
 
 const fixture = piSessionFixture();
 
-/**
- * The display path the turn-end composer renders into the blocker line, the
- * one function the line's own producer (`clients/runtime-turn.ts`,
- * `toRunnerDisplayPath`) and this expectation share. `path.join` alone is the
- * wrong shape on Windows: the composer's display path is always forward-slashed
- * there, while `path.join` answers native separators (#6122).
- */
-const displayPath = (cwd: string, file: string): string =>
-	toRunnerDisplayPath(cwd, path.join(cwd, file));
-
 beforeAll(() => warmGuardedSession(fixture.root));
 
 /** Two real pi sessions; the other two-session files budget 60 s. */
@@ -59,8 +49,6 @@ const TWO_SESSION_TIMEOUT_MS = 60_000;
 const P_FILE = path.join("src", "mine.ts");
 const S_FILE = path.join("src", "theirs.ts");
 const HEADER = (file: string): string => `Unresolved from this turn — ${file}`;
-const HEADER_AT = (cwd: string, file: string): string =>
-	HEADER(displayPath(cwd, file));
 
 /** The default flag set: `GUARDED_FLAGS` with the commit gate off. */
 const UNGUARDED_FLAGS = GUARDED_FLAGS.filter(([name]) => name !== "lens-guard");
@@ -127,18 +115,18 @@ describe("#5999 S1: a replaced turn-end message still reaches its own session", 
 					...raise(proj, S_FILE),
 					endTurn("s looks"),
 				]);
-				expect(await ask(p, "raise")).toContain(HEADER_AT(proj, P_FILE));
+				expect(await ask(p, "raise")).toContain(HEADER(toPosix(P_FILE)));
 				expect(await ask(s, "raise another")).toContain(
-					HEADER_AT(proj, S_FILE),
+					HEADER(toPosix(S_FILE)),
 				);
 
 				const first = await ask(p, "anything new?");
 				const second = await ask(p, "and now?");
 				const theirs = await ask(s, "anything new?");
 				expect({
-					first: first.includes(HEADER(P_FILE)),
-					second: second.includes(HEADER(P_FILE)),
-					theirs: theirs.includes(HEADER(S_FILE)),
+					first: first.includes(HEADER(toPosix(P_FILE))),
+					second: second.includes(HEADER(toPosix(P_FILE))),
+					theirs: theirs.includes(HEADER(toPosix(S_FILE))),
 				}).toEqual({ first: true, second: true, theirs: true });
 				// Each session still reads only its own.
 				expect(first + second).not.toContain("theirs.ts");
@@ -168,10 +156,10 @@ describe("#5999 S1: a replaced turn-end message still reaches its own session", 
 			const pId = p.session.sessionManager.getSessionId();
 			const sId = s.session.sessionManager.getSessionId();
 			expect(readDeliverySlot(proj, pId).staged?.content).toContain(
-				displayPath(proj, P_FILE),
+				toPosix(P_FILE),
 			);
 			expect(readDeliverySlot(proj, sId).staged?.content).toContain(
-				displayPath(proj, S_FILE),
+				toPosix(S_FILE),
 			);
 
 			await s.dispose();
@@ -179,7 +167,7 @@ describe("#5999 S1: a replaced turn-end message still reaches its own session", 
 
 			const reloaded = await p.restart({ reason: "reload" }, [endTurn("back")]);
 			expect(readDeliverySlot(proj, pId).staged?.content).toContain(
-				displayPath(proj, P_FILE),
+				toPosix(P_FILE),
 			);
 			expect(reloaded.errors).toEqual([]);
 			await reloaded.dispose();
@@ -210,14 +198,14 @@ describe("#5999 S1: a blocker that is gone leaves its session's waiting message"
 				endTurn("s wrote"),
 			]);
 			const raised = await ask(p, "raise two");
-			expect(raised).toContain(HEADER_AT(proj, fixed));
-			expect(raised).toContain(HEADER_AT(proj, P_FILE));
+			expect(raised).toContain(HEADER(toPosix(fixed)));
+			expect(raised).toContain(HEADER(toPosix(P_FILE)));
 			await ask(s, "fix one, raise another");
 
 			const next = await ask(p, "anything new?");
 			expect({
-				live: next.includes(HEADER(P_FILE)),
-				fixed: next.includes(HEADER(fixed)),
+				live: next.includes(HEADER(toPosix(P_FILE))),
+				fixed: next.includes(HEADER(toPosix(fixed))),
 				theirs: next.includes("theirs.ts"),
 			}).toEqual({ live: true, fixed: false, theirs: false });
 			expect(p.errors).toEqual([]);
@@ -250,7 +238,7 @@ describe("#5999 S1: a blocker that is gone leaves its session's waiting message"
 			await p.prompt("raise");
 			const pId = p.session.sessionManager.getSessionId();
 			expect(readDeliverySlot(proj, pId).staged?.content).toContain(
-				HEADER_AT(proj, P_FILE),
+				HEADER(toPosix(P_FILE)),
 			);
 			await p.prompt("mark it");
 			await p.prompt("/lens-context-toggle");
