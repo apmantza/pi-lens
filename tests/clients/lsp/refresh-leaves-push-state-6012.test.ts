@@ -239,8 +239,15 @@ describe("replacement pull evidence (#6114)", () => {
 		});
 		await refresh();
 		await vi.advanceTimersByTimeAsync(500);
-		if (later) publish({ uri: URI, version: 3, diagnostics: [...later] });
-		await vi.advanceTimersByTimeAsync(500);
+		if (later) {
+			const before = vi.getTimerCount();
+			publish({ uri: URI, version: 3, diagnostics: [...later] });
+			// At store, only an admissible answer starts the wait's quiet timer.
+			await vi.advanceTimersByTimeAsync(150);
+			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+			expect(vi.getTimerCount() - before).toBe(answered ? 1 : 0);
+		}
+		await vi.advanceTimersByTimeAsync(later ? 350 : 500);
 		if (later) expect(state.pushDiagnostics.get(TEST_KEY)).toEqual(later);
 		expect(send).toHaveBeenCalledTimes(4);
 		// The service also reads this stamp after an unanswered wait.
