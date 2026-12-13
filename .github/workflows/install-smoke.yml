@@ -105,11 +105,9 @@ on:
       - "clients/lsp-lazy.ts"
       - "scripts/resolve-newest-in-range-host.mjs"
       - "scripts/lib/resolve-newest-in-range-host.mjs"
-      # Review F3: these four are on host-range-smoke/host-latest-smoke's
-      # critical path (the retry wrapper both installs go through, the
-      # drift-notifier and its pure report/body builder) but were missing
-      # from this filter — a PR touching only one of them would have gotten
-      # NO install-smoke coverage at all, PR-gating or otherwise.
+      # Review F3: these four are used by host-range-smoke and by the
+      # strict-install.yml host-latest-smoke job. Keep them in the PR
+      # path filter so helper-only changes still get install coverage.
       - "scripts/npm-retry.mjs"
       - "scripts/lib/retry.mjs"
       - "scripts/notify-install-smoke-drift.mjs"

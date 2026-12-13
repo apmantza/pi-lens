@@ -3,7 +3,7 @@
 // gh) so the body/lookup logic is unit-testable without a live `gh` CLI,
 // mirroring scripts/lib/drift-issue.mjs's own testing pattern for the SAME
 // reason (that file: nightly `tool-smoke` silentOnClean drift; this file:
-// nightly `install-smoke` host-latest install drift). `findDriftTrackingIssue`
+// nightly `strict-install.yml` host-latest install drift). `findDriftTrackingIssue`
 // from drift-issue.mjs is reused directly (its title parameter was
 // generalized for this second consumer) rather than a second title-matching
 // copy. drift-issue.mjs's OWN close condition is a computed finding COUNT

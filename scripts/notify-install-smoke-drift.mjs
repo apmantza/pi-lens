@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * #2613 (review S2/T3): makes a genuine install-smoke `host-latest-smoke`
+ * #2613 (review S2/T3): makes a genuine strict-install.yml `host-latest-smoke`
  * nightly failure ACTIONABLE, and closes the tracker once it resolves — the
  * acceptance criterion this PR's first round missed ("closed when green
  * again"). File-or-update a SINGLE persistent tracking issue on failure,
@@ -177,7 +177,7 @@ function main(env) {
 			label: "area:installer,area:tests",
 			clean: true,
 			closeWhenClean: true,
-			closeComment: `Nightly install-smoke ran \`@latest\` (${report.version}) cleanly — self-resolved, closing (#2613).`,
+			closeComment: `Nightly strict-install.yml ran \`@latest\` (${report.version}) cleanly — self-resolved, closing (#2613).`,
 			gh,
 		});
 		if (result.action === "closed") {
