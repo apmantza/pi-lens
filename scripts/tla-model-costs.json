@@ -1012,12 +1012,12 @@
 		"formal/turn-state-worklist/PreFix.cfg": 0.597,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
 		"formal/turn-state-worklist/Shipped.cfg": 0.633,
-		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 1,
-		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 0.9,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 0.9,
 		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 0.8,
 		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 0.8,
-		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 0.9,
-		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 0.8,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 0.9,
 		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 0.9
 	},
 	"states": {
@@ -1985,12 +1985,12 @@
 		"formal/turn-state-worklist/PreFix.cfg": 13,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 55,
 		"formal/turn-state-worklist/Shipped.cfg": 1400,
-		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 1621,
-		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 1504,
-		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 1322,
-		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 1249,
-		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 654,
-		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 1291,
-		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 1621
+		"formal/lsp-diagnostics-freshness/PullAnswer.cfg": 1366,
+		"formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg": 1309,
+		"formal/lsp-diagnostics-freshness/PullMutPending.cfg": 1142,
+		"formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg": 1081,
+		"formal/lsp-diagnostics-freshness/PullMutRetire.cfg": 590,
+		"formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg": 1117,
+		"formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg": 1366
 	}
 }

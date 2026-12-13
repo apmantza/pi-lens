@@ -1,9 +1,9 @@
 ------------------------------ MODULE PullAnswer ------------------------------
-(* #6114/#6115. One document, two pull sources, and one replacement round.
+(* #6114/#6115. One document, two sources, a replacement and a later partial round.
    Arrays are identities: a full slice write rebuilds the union (stamp 0),
-   while unchanged retains its slice. Only an accepted complete round dates
-   the union. Retirement takes a subset of that same answer, without dating it.
-   `proof` is a ghost acceptance date, independent of the rebuilt array's stamp.
+   while unchanged retains its slice. A complete round dates the union and
+   its finding slices. Retirement takes a subset without renewing the date.
+   `proof` is a ghost date for the surviving answer, independent of array stamps.
    The round covers both receipt orders, full/unchanged/failed replies, edit
    and refresh invalidation, old versus during-wait slices, both wait modes,
    push empty/finding/pending, and empty/non-empty source retirement.
@@ -43,7 +43,7 @@ Init ==
 HasFinding == \E s \in sources : slices[s] = "finding"
 FreshSlice == \E s \in sources : slices[s] = "finding" /\ stamps[s] > baseline
 Complete == \A s \in sources : slices[s] /= "missing"
-PullReady == (unionStamp > baseline /\ Complete) \/
+PullReady == (~HasFinding /\ unionStamp > baseline /\ Complete) \/
              (\E s \in sources : slices[s] = "finding" /\
                  (Mutant = "oldSlice" \/ stamps[s] > baseline))
 ActualFresh == (proof > baseline /\ Complete) \/ FreshSlice
@@ -71,7 +71,9 @@ Reply(s, kind, value) ==
            complete == nextRemaining = {} /\ ~isFailed /\ (fullSeen \/ isFull) /\
                        (\A t \in sources : nextSlices[t] /= "missing")
        IN /\ slices' = nextSlices
-          /\ stamps' = IF isFull THEN [stamps EXCEPT ![s] = IF value = "finding" THEN 2 ELSE 0] ELSE stamps
+          /\ stamps' = IF complete THEN [t \in S |-> IF nextSlices[t] = "finding" THEN 2 ELSE 0]
+                        ELSE IF isFull THEN [stamps EXCEPT ![s] = IF value = "finding" THEN 2 ELSE 0]
+                        ELSE stamps
           /\ unionStamp' = IF complete THEN 2 ELSE IF isFull THEN 0 ELSE unionStamp
           /\ proof' = IF complete THEN 2 ELSE IF isFull THEN 0 ELSE proof
           /\ remaining' = nextRemaining
@@ -80,6 +82,17 @@ Reply(s, kind, value) ==
           /\ phase' = IF nextRemaining = {} THEN 2 ELSE 1
     /\ UNCHANGED <<scenario, sources, baseline, push, pending, pullOnly,
                    settled, verdict, decisionFresh>>
+(* After a complete replacement one source answers empty and the other fails.
+   Only a finding on the untouched source still has independent evidence. *)
+LaterPartial(s) ==
+    /\ scenario = "round" /\ phase = 2 /\ proof > baseline
+    /\ slices' = [slices EXCEPT ![s] = "empty"]
+    /\ stamps' = [stamps EXCEPT ![s] = 0]
+    /\ unionStamp' = 0
+    /\ proof' = IF \E t \in sources \ {s} : slices[t] = "finding" THEN proof ELSE 0
+    /\ failed' = TRUE /\ phase' = 3
+    /\ UNCHANGED <<scenario, sources, baseline, remaining, fullSeen, push,
+                   pending, pullOnly, settled, verdict, decisionFresh>>
 Retire(s) ==
     /\ scenario = "round" /\ phase = 2
     /\ sources' = sources \ {s}
@@ -132,7 +145,8 @@ Schedule ==
     /\ decisionFresh' = (settled' /\ ActualFresh)
     /\ UNCHANGED <<scenario, sources, baseline, remaining, fullSeen, failed, pullOnly>>
 Next == Begin \/ (\E s \in S, k \in {"full", "unchanged", "failed"}, v \in {"empty", "finding"} : Reply(s,k,v))
-        \/ Retire("semantic") \/ Keep \/ Drain \/ Decide \/ Edit \/ Schedule
+        \/ (\E s \in S : LaterPartial(s)) \/ Retire("semantic") \/ Keep
+        \/ Drain \/ Decide \/ Edit \/ Schedule
 Spec == Init /\ [][Next]_vars
 TypeOK ==
     /\ phase \in 0..Len(Wire) /\ sources \subseteq S /\ "bare" \in sources
