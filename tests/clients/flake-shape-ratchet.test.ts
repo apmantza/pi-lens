@@ -225,6 +225,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the defect is wall-clock only (super-linear ast-grep rule YAML language extraction); a fake clock measures nothing",
 	},
+	"elapsed-time-assertion:clients/instance-registry-quit.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
+	},
+
 	"elapsed-time-assertion:clients/lsp/partial-message-timer.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -1052,6 +1058,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// persist registrations through the production cross-process lock; an
 	// in-process double cannot reproduce the race, and serialization prevents
 	// it from overlapping the timing-sensitive occupancy sampler.
+	"real-process-spawn:clients/instance-registry-quit.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6081 proves physical exit-listener cleanup with a pinned real Node child; a mock cannot execute process exit",
+	},
 	"real-process-spawn:clients/instance-registry-race.test.ts": {
 		detector: "real-process-spawn",
 		reason:

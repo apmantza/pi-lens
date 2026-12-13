@@ -202,7 +202,7 @@ function registryRows(home: string): RegistryRow[] {
 }
 
 /** pi quits: the server is gone and pi's row is gone with it. */
-async function quitOutcome() {
+async function quitOutcome(stallRegistry = false) {
 	const ws = stubbornHome();
 	const pids = await withRealPi(
 		{
@@ -212,9 +212,19 @@ async function quitOutcome() {
 			project: ws.project,
 			env: ENV,
 			args: ARGS,
+			extensions: stallRegistry
+				? [
+						path.join(
+							realHarnessFixtureRoot,
+							FIXTURE,
+							"stall-registry-extension.mjs",
+						),
+					]
+				: [],
 		},
 		async (pi) => {
 			const launched = await launchServer(pi, ws.pidFile);
+			if (stallRegistry) await pi.prompt("/real-harness-stall-registry");
 			await pi.quit();
 			return launched;
 		},
@@ -268,6 +278,13 @@ describe.runIf(process.platform !== "win32")(
 	() => {
 		it("ends the server and drops pi's row when pi quits", async () => {
 			expect(await quitOutcome()).toEqual({
+				serverSurvives: false,
+				hostRowLeft: false,
+			});
+		}, 180_000);
+
+		it("drops pi's row when a heartbeat holds the lock at quit (#6081)", async () => {
+			expect(await quitOutcome(true)).toEqual({
 				serverSurvives: false,
 				hostRowLeft: false,
 			});
@@ -400,6 +417,17 @@ describe.runIf(process.platform === "win32")(
 			"ends the server and drops pi's row when pi quits",
 			async () => {
 				expect(await quitOutcome()).toEqual({
+					serverSurvives: false,
+					hostRowLeft: false,
+				});
+			},
+			scaledTestTimeout(180_000),
+		);
+
+		it(
+			"drops pi's row when a heartbeat holds the lock at quit (#6081)",
+			async () => {
+				expect(await quitOutcome(true)).toEqual({
 					serverSurvives: false,
 					hostRowLeft: false,
 				});

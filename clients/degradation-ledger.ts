@@ -865,6 +865,9 @@ export type DegradationKind =
 	| "installer-verification-inconclusive"
 	/** `installer-verification-output-truncated`: A managed-tool verification probe exceeded its retained output bound. */
 	| "installer-verification-output-truncated"
+	/** `instance-registry-child-removal-deferred`: #6081: quit retains child evidence for whole-host exit removal. Counted
+	 * per host; informational because the exit listener owns that cleanup. */
+	| "instance-registry-child-removal-deferred"
 	| "instance-registry-corrupt"
 	/**
 	 * `instance-registry-deregister-landed`: #3498: a removal queued by `deregisterInstance` (whole entry, at
@@ -893,10 +896,11 @@ export type DegradationKind =
 	| "instance-registry-deregister-root-failed"
 	/**
 	 * `instance-registry-exit-settle-timeout`: #5745: a process about to exit
-	 * explicitly (the MCP `fresh` worker) waited `settleRegistryWritesBeforeExit`'s
-	 * 2 s bound for its queued registry writes and gave up; its entry may outlive it.
+	 * explicitly waited for queued registry writes and gave up: the MCP worker
+	 * has a 2 s bound; pi quit shares its hook deadline (#6081). The entry may outlive it.
 	 */
 	| "instance-registry-exit-settle-timeout"
+
 	/**
 	 * `instance-registry-identity-fallback`: #3071: a registration-record write fell back to the process cwd because
 	 * the session's identity carried no `projectRoot` — `instance-registry.ts`
@@ -934,6 +938,9 @@ export type DegradationKind =
 	 * resolved lock target path.
 	 */
 	| "instance-registry-lock-timeout"
+	/** `instance-registry-quit-removal-deferred`: #6081: the exit listener exhausted the shared quit deadline or could
+	 * not prove row ownership; it kept the row for the next session. Once per host; a degraded cleanup. */
+	| "instance-registry-quit-removal-deferred"
 	/**
 	 * `instance-registry-registration-missing`: #3071: an LSP child was recorded before `registerInstance` had run for
 	 * this process (or its entry was reaped) — `instance-registry.ts`
@@ -3227,6 +3234,7 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	"data_dir_migrated",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
+	"instance-registry-child-removal-deferred",
 	"instance-registry-deregister-landed",
 	// #3813: a part the cap cut was kept pending for the next turn, which is
 	// the cap and its re-offer working together; the agent's message carries

@@ -652,6 +652,8 @@ export const wallClockBudgetInclude = [
 	// real-spawn race in the fully serialized phase so it cannot overlap the
 	// timing-sensitive occupancy sampler; the investigation estimates ~4 s
 	// of serial cost.
+	// #6081: physical exit and referenced timer liveness need real child processes.
+	"tests/clients/instance-registry-quit.test.ts",
 	"tests/clients/instance-registry-race.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
