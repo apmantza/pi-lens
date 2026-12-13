@@ -1140,24 +1140,25 @@ export class ClientRegistry {
 			return undefined;
 		}
 
+		const reuse = (client: LSPClientInfo): SpawnedServer => {
+			this.unavailableLogged.delete(key);
+			this.clientLastUsedAt.set(key, Date.now());
+			this.scheduleIdleEviction(key, server);
+			if (!this.warmStartLogged.has(key)) {
+				logSessionStart(
+					`lsp warm-start ${server.id}: reused root=${root} file=${filePath}`,
+				);
+				this.warmStartLogged.add(key);
+			}
+			// #1934: the pool paid nothing. This is the outcome the reuse rate
+			// is built from, so it is reported on the ONE path that returns a
+			// client without spawning.
+			onOutcome?.("warm-reuse");
+			return { client, info: server };
+		};
 		const existing = this.clients.get(key);
 		if (existing) {
-			if (existing.isAlive()) {
-				this.unavailableLogged.delete(key);
-				this.clientLastUsedAt.set(key, Date.now());
-				this.scheduleIdleEviction(key, server);
-				if (!this.warmStartLogged.has(key)) {
-					logSessionStart(
-						`lsp warm-start ${server.id}: reused root=${root} file=${filePath}`,
-					);
-					this.warmStartLogged.add(key);
-				}
-				// #1934: the pool paid nothing. This is the outcome the reuse rate
-				// is built from, so it is reported on the ONE path that returns a
-				// client without spawning.
-				onOutcome?.("warm-reuse");
-				return { client: existing, info: server };
-			}
+			if (existing.isAlive()) return reuse(existing);
 			// Dead client — was previously alive, now needs respawn
 			const spawnedAt = this.clientSpawnedAt.get(key);
 			// #1127: capture BEFORE calling existing.shutdown() below — both
@@ -1389,6 +1390,10 @@ export class ClientRegistry {
 				// `server.root()` and dead-client cleanup above are async. A reset during
 				// either gap must not let this retired generation start a late spawn.
 				if (this.checkDestroyed()) return undefined;
+				// #6120: another key's eviction can hold the gate until our
+				// first caller has published the client and cleared inFlight.
+				const published = this.clients.get(key);
+				if (published?.isAlive()) return { warm: reuse(published) };
 				if (!(await this.makeCapacityForClient(key))) return undefined;
 				const promise = this.spawnClient(
 					server,
@@ -1401,6 +1406,7 @@ export class ClientRegistry {
 				return { promise, startedSpawn: true };
 			});
 			if (!started) return undefined;
+			if (started.warm) return started.warm;
 			spawnPromise = started.promise;
 			startedSpawn = started.startedSpawn;
 		}

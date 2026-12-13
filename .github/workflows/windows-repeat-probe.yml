@@ -3,8 +3,10 @@ name: Windows repeat probe (manual)
 # Manual only, never a PR gate. Runs one Vitest file N times on windows-latest
 # so a flake's rate can be measured on a real Windows host (#4756: the
 # NearestRoot memo's directory-mtime key). The per-run logs go to an artifact;
-# the job summary carries the pass/fail count. The job exits 0 after the loop
-# so a red run is data, not a failed check.
+# the job summary carries the pass/fail count of ALL N runs. A failing run does
+# not end the loop (#5944, from #5970: bash's `-e` did), and the job is red when
+# any run failed, so the count and the verdict agree. The loop is
+# `scripts/repeat-command.mjs`, which has a test.
 
 on:
   workflow_dispatch:
@@ -80,25 +82,7 @@ jobs:
           REPEAT: ${{ inputs.repeat }}
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
         run: |
-          set -u
-          dir="$RUNNER_TEMP/repeat-logs"
-          mkdir -p "$dir"
-          : > "$dir/summary.txt"
-          pass=0
-          fail=0
-          for ((i = 1; i <= REPEAT; i++)); do
-            node_modules/.bin/vitest run "$TEST_FILE" --configLoader runner > "$dir/run-$i.log" 2>&1
-            rc=$?
-            if [[ $rc -eq 0 ]]; then
-              pass=$((pass + 1))
-              echo "run $i/$REPEAT: PASS" | tee -a "$dir/summary.txt"
-            else
-              fail=$((fail + 1))
-              echo "run $i/$REPEAT: FAIL (exit $rc)" | tee -a "$dir/summary.txt"
-            fi
-          done
-          echo "$TEST_FILE: passed=$pass failed=$fail of $REPEAT" | tee -a "$dir/summary.txt"
-          { echo "### Windows repeat probe"; echo; echo '```'; cat "$dir/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          node scripts/repeat-command.mjs --repeat="$REPEAT" --log-dir="$RUNNER_TEMP/repeat-logs" --label="$TEST_FILE" -- node node_modules/vitest/vitest.mjs run "$TEST_FILE" --configLoader runner
 
       - name: Upload run logs
         if: always()

@@ -366,6 +366,7 @@ import {
 	logCacheUsage,
 	observeCacheContext,
 	observeCachePrefix,
+	observedProviderCacheHit,
 	recordToolResultDelivery,
 	recordTurnEndAdvisoryBytes,
 } from "./clients/cache-observability.js";
@@ -5106,12 +5107,18 @@ function activateExtension(hostPi: ExtensionAPI) {
 				return;
 			}
 
+			// #6109: the endpoint the evidence rule compares against, read the same
+			// way the cache records read it.
+			const hostIdentity = readHostModelIdentity(ctx);
 			// #4743: off, the ledger is neither read nor written, and the request is
 			// exactly what it was without the flag. #5770, #5852: unset, it is on
 			// for the API, provider and base URL THIS request's model reports
 			// (`ctx.model` is the host's live model, so a mid-session switch
 			// changes the answer at the next request); the flag and
-			// `contextInjection.retain` decide alone.
+			// `contextInjection.retain` decide alone. #6109: and on once this
+			// session's own usage records prove the provider serves cached prompts,
+			// which is the only evidence a self-hosted engine behind a public
+			// hostname leaves.
 			const retainInjections = resolveRetainInjections(
 				resolvePiLensFlagWithSource(
 					"lens-retain-injections",
@@ -5121,6 +5128,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 				),
 				ctx.model,
 				prefixSessionId,
+				observedProviderCacheHit(
+					prefixSessionId,
+					hostIdentity.provider,
+					hostIdentity.model,
+					sessionRole,
+				),
 			);
 			const ledger = retainInjections ? injectionLedger : undefined;
 

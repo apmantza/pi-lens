@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+	assertCwdResolutionLog,
 	classify,
 	fixtureDispatchCwd,
 	FIXTURES,
@@ -273,5 +274,68 @@ describe("tool-smoke cwd-sensitive rows (#2697)", () => {
 			detail: "runner skipped (tool/config unavailable)",
 			diags: 0,
 		});
+	});
+});
+
+// Recurrence: #5944 (found by #6084's mutation job). The cwd check was only
+// ever exercised through a live dispatch, so a check that accepted a log line
+// naming ANY directory, or any reason, stayed green: the row would pass while
+// the tool ran in the wrong directory. Each case writes the log the production
+// logger writes (one NDJSON object per line, the text in `message`) and judges
+// it through the harness's own check.
+describe("tool-smoke cwd resolution log check (#5944)", () => {
+	const found = FIXTURES.find((row) => row.lang === "yaml-nested-config");
+	if (!found) throw new Error("yaml-nested-config fixture row is missing");
+	const fixture = found;
+	const reason = fixture.expectedReason;
+
+	function check(lines: string[]) {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-cwd-log-"));
+		const workspace = path.join(dir, "workspace");
+		fs.mkdirSync(path.join(workspace, "packages", "app"), { recursive: true });
+		const logPath = path.join(dir, "extension.log");
+		fs.writeFileSync(
+			logPath,
+			lines
+				.map((line) =>
+					JSON.stringify({
+						ts: "2026-12-11T00:00:00.000Z",
+						level: "debug",
+						subsystem: "tool-cwd",
+						message: line.replaceAll("<workspace>", workspace),
+					}),
+				)
+				.join("\n"),
+		);
+		return assertCwdResolutionLog(fixture, workspace, "runner", "yamllint", {
+			flushExtensionLog: async () => {},
+			getExtensionLogPath: () => logPath,
+		}).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
+	}
+
+	const expectedDir = ["<workspace>", "packages", "app"].join(path.sep);
+	const line = (cwd: string, why: string) =>
+		["cwd runner yamllint cwd=", cwd, " reason=", why].join("");
+
+	it("accepts the line for the expected directory and reason", async () => {
+		await expect(
+			check([line(expectedDir, String(reason))]),
+		).resolves.toBeUndefined();
+	});
+
+	it("throws when the log names another directory", async () => {
+		await expect(check([line("<workspace>", String(reason))])).rejects.toThrow(
+			/missing cwd resolution log: cwd runner yamllint cwd=/,
+		);
+	});
+
+	it("throws when the log names the right directory for another reason of the same length", async () => {
+		await expect(
+			check([line(expectedDir, String(reason).replace(/.$/, "X"))]),
+		).rejects.toThrow(/missing cwd resolution log/);
+	});
+
+	it("throws when the log has no resolution line at all", async () => {
+		await expect(check([])).rejects.toThrow(/missing cwd resolution log/);
 	});
 });
