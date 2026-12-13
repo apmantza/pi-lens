@@ -186,6 +186,42 @@ describe("evaluateFirstCleanBudget (#6117)", () => {
 });
 
 describe("runGridPhases applies the budget (#6117)", () => {
+	it("resolves the explicit command when an importing consumer invokes the callback", async () => {
+		const bin = tempWorkspace();
+		const pyright = path.join(bin, "pyright");
+		const langserver = path.join(bin, "pyright-langserver");
+		fs.writeFileSync(pyright, "#!/bin/sh\n");
+		fs.writeFileSync(langserver, "#!/bin/sh\n");
+		fs.chmodSync(pyright, 0o755);
+		fs.chmodSync(langserver, 0o755);
+		const previousPath = process.env.PATH;
+		process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
+		try {
+			const fixture = LSP_FIXTURES.find(
+				(f) => f.lang === "python-explicit-command",
+			) as { serverOverrides: (ctx: unknown) => unknown };
+			const override = await fixture.serverOverrides({
+				resolvedTools: new Map([["pyright", "pyright"]]),
+			});
+			expect(override).toEqual({
+				python: { command: langserver },
+			});
+		} finally {
+			process.env.PATH = previousPath;
+		}
+	});
+
+	it("throws a named error when the explicit command cannot be resolved", async () => {
+		const fixture = LSP_FIXTURES.find(
+			(f) => f.lang === "python-explicit-command",
+		) as { serverOverrides: (ctx: unknown) => unknown };
+		await expect(
+			fixture.serverOverrides({
+				resolvedTools: new Map([["pyright", "missing-pyright"]]),
+			}),
+		).rejects.toMatchObject({ name: "FixtureCommandResolutionError" });
+	});
+
 	it("carries the live explicit-command override into the fresh clean copy", async () => {
 		const workspace = tempWorkspace();
 		fs.mkdirSync(path.join(workspace, ".pi-lens"));

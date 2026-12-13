@@ -116,6 +116,13 @@ const repoRoot = path.resolve(__dirname, "..");
 let commandPathModule;
 const LOMBOK_DOWNLOAD_URL = "https://projectlombok.org/downloads/lombok.jar";
 
+class FixtureCommandResolutionError extends Error {
+	constructor(detail) {
+		super(`fixture command resolution failed: ${detail}`);
+		this.name = "FixtureCommandResolutionError";
+	}
+}
+
 async function loadCommandPathModule() {
 	if (commandPathModule !== undefined) return commandPathModule;
 	const entry = path.join(repoRoot, "dist", "clients", "command-path.js");
@@ -863,23 +870,36 @@ const LSP_FIXTURES = [
 		// scripts/lib/smoke-first-clean-baselines.json; this row states the
 		// multiple only.
 		firstCleanBudget: { multiple: 3 },
-		serverOverrides: ({ resolvedTools }) => {
+		serverOverrides: async ({ resolvedTools }) => {
 			// The explicit command names the managed `pyright-langserver`
 			// absolutely — the shape a user's `.venv/bin/basedpyright-langserver`
 			// takes (#6114's repro). `ensureTool("pyright")` resolved the
 			// package's `pyright` bin; the langserver bin ships beside it in the
-			// same `.bin` directory. A missing, non-absolute or absent resolution
-			// returns undefined: the row then handshakes without an override and
-			// its `expectLaunchVariant: "override"` reds the silent fallback.
+			// same `.bin` directory. A missing resolution is an error: the row
+			// must not silently handshake without its explicit override.
 			const resolved = resolvedTools?.get("pyright");
+			const commandPath = await loadCommandPathModule();
+			if (!commandPath) {
+				throw new FixtureCommandResolutionError(
+					"dist/clients/command-path.js is unavailable",
+				);
+			}
 			const pathCandidate =
 				resolved && !path.isAbsolute(resolved)
-					? commandPathModule?.findCommandOnPath(resolved, false)
+					? commandPath.findCommandOnPath(resolved, false)
 					: resolved;
 			const pyright = pathCandidate ? path.resolve(pathCandidate) : undefined;
-			if (!pyright || !path.isAbsolute(pyright)) return undefined;
+			if (!pyright || !path.isAbsolute(pyright)) {
+				throw new FixtureCommandResolutionError(
+					"pyright was not found on PATH",
+				);
+			}
 			const langserver = path.join(path.dirname(pyright), "pyright-langserver");
-			if (!fs.existsSync(langserver)) return undefined;
+			if (!fs.existsSync(langserver)) {
+				throw new FixtureCommandResolutionError(
+					`pyright-langserver is missing beside ${pyright}`,
+				);
+			}
 			return { python: { command: langserver } };
 		},
 	},

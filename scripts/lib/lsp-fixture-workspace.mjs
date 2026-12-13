@@ -187,7 +187,7 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 	// auto-discovery.
 	const serverOverrides =
 		typeof fx.serverOverrides === "function"
-			? fx.serverOverrides({ resolvedTools: opts.resolvedTools })
+			? await fx.serverOverrides({ resolvedTools: opts.resolvedTools })
 			: fx.serverOverrides;
 	if (fx.customServer || serverOverrides) {
 		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
